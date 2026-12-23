@@ -566,7 +566,7 @@
   right: 0;
   bottom: 0;
   width: 100%;
-  height: 74%;
+  height: 100%;
   display: block;
 }
 
@@ -576,24 +576,24 @@
   pointer-events: none;
   background: linear-gradient(
     to bottom,
-    color-mix(in oklab, var(--vela-popover-bg) 76%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 46%, transparent) 32%,
-    color-mix(in oklab, var(--vela-popover-bg) 18%, transparent) 50%,
-    color-mix(in oklab, var(--vela-popover-bg) 16%, transparent) 68%,
-    color-mix(in oklab, var(--vela-popover-bg) 64%, transparent) 84%,
-    color-mix(in oklab, var(--vela-popover-bg) 84%, transparent) 100%
+    color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 66%, transparent) 34%,
+    color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 64%,
+    color-mix(in oklab, var(--vela-popover-bg) 20%, transparent) 76%,
+    color-mix(in oklab, var(--vela-popover-bg) 28%, transparent) 90%,
+    color-mix(in oklab, var(--vela-popover-bg) 42%, transparent) 100%
   );
 }
 
 :root[data-theme="dark"] .vela-scenic-scrim {
   background: linear-gradient(
     to bottom,
-    color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 32%,
-    color-mix(in oklab, var(--vela-popover-bg) 18%, transparent) 50%,
-    color-mix(in oklab, var(--vela-popover-bg) 16%, transparent) 68%,
-    color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 84%,
-    color-mix(in oklab, var(--vela-popover-bg) 80%, transparent) 100%
+    color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 75%, transparent) 34%,
+    color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 64%,
+    color-mix(in oklab, var(--vela-popover-bg) 24%, transparent) 76%,
+    color-mix(in oklab, var(--vela-popover-bg) 32%, transparent) 90%,
+    color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 100%
   );
 }
 
@@ -603,38 +603,25 @@
   :root:not([data-theme]) .vela-scenic-scrim {
     background: linear-gradient(
       to bottom,
-      color-mix(in oklab, var(--vela-popover-bg) 74%, transparent) 0%,
-      color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 32%,
-      color-mix(in oklab, var(--vela-popover-bg) 18%, transparent) 50%,
-      color-mix(in oklab, var(--vela-popover-bg) 16%, transparent) 68%,
-      color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 84%,
-      color-mix(in oklab, var(--vela-popover-bg) 80%, transparent) 100%
+      color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 0%,
+      color-mix(in oklab, var(--vela-popover-bg) 75%, transparent) 34%,
+      color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 64%,
+      color-mix(in oklab, var(--vela-popover-bg) 24%, transparent) 76%,
+      color-mix(in oklab, var(--vela-popover-bg) 32%, transparent) 90%,
+      color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 100%
     );
   }
 }
 
-/* Promote muted popover labels to full primary ink while scenic backdrop is visible (WCAG AA >= 4.5:1). */
+/* Promote muted quick-menu labels/icons to full primary ink with a soft halo while scenic art is active (WCAG AA >= 4.5:1). */
 .vela-scenic-host:has(> .vela-scenic-root[data-scenic-visible="true"])
 .vela-scenic-label {
   color: var(--vela-ink);
-  transition: color 200ms var(--vela-ease-out);
-}
-
-/* Soft frosted plate behind floating footer labels so Paper-Cut landmarks stay vivid while meeting >= 4.5:1. */
-.vela-scenic-chip {
-  padding: 2px 7px;
-  margin: -2px -7px;
-  border-radius: 7px;
+  text-shadow: 0 0 10px
+    color-mix(in oklab, var(--vela-popover-bg) 82%, transparent);
   transition:
-    background-color 240ms var(--vela-ease-out),
-    color 200ms var(--vela-ease-out);
-}
-
-.vela-scenic-host:has(> .vela-scenic-root[data-scenic-visible="true"])
-  .vela-scenic-chip {
-  background: color-mix(in oklab, var(--vela-popover-bg) 82%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+    color 200ms var(--vela-ease-out),
+    text-shadow 200ms var(--vela-ease-out);
 }
 
 /* High Contrast locks >= 7:1 surfaces by suppressing decorative scenic backdrops completely. */

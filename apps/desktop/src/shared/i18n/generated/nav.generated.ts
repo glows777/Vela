@@ -72,13 +72,11 @@ export type SimpleMessageKey =
   | "nav.sidebar.newProject" | "nav.sidebar.newSession" | "nav.sidebar.noProjects"
   | "nav.sidebar.pagesAria" | "nav.sidebar.projects" | "nav.sidebar.removeProjectTitle"
   | "nav.sidebar.resizeAria" | "nav.sidebar.searchAria" | "nav.sidebar.searchLabel"
-  | "nav.theme.appearance" | "nav.theme.customColorLink" | "nav.theme.modeAuto"
-  | "nav.theme.modeDark" | "nav.theme.modeHighContrast" | "nav.theme.modeHighContrastShort"
-  | "nav.theme.modeLabel" | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk"
-  | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific"
-  | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria" | "nav.theme.textSize"
-  | "nav.theme.textSizeDefault" | "nav.theme.textSizeLarge" | "nav.theme.textSizeSmall"
-  | "nav.theme.textSizeXl" | "nav.theme.triggerTitle"
+  | "nav.theme.appearance" | "nav.theme.appearanceSettings" | "nav.theme.checkUpdates"
+  | "nav.theme.commandPalette" | "nav.theme.modeAuto" | "nav.theme.modeDark" | "nav.theme.modeLabel"
+  | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk" | "nav.theme.presetDesc.linen"
+  | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific" | "nav.theme.presetDesc.vela"
+  | "nav.theme.switcherAria" | "nav.theme.triggerTitle"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }
@@ -104,5 +102,4 @@ export interface ParameterizedMessageParams {
   readonly "nav.sidebar.larkGroups": { readonly count: number }
   readonly "nav.sidebar.newSessionTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.removeProjectConfirm": { readonly cwd: string | number; readonly name: string | number }
-  readonly "nav.theme.summaryCustom": { readonly hex: string | number; readonly mode: string | number }
 }

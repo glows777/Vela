@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { ChatTextSize, ThemeAppearance } from '../shared/bridge.ts'
+import type { ThemeAppearance } from '../shared/bridge.ts'
 import type { LocalePreference } from '../shared/i18n/index.ts'
 import { styles } from './app-styles.ts'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
@@ -71,6 +71,7 @@ import {
   useFrameSnapshot,
 } from './store.ts'
 import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
+import { vela } from './vela.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
@@ -506,7 +507,6 @@ export function App({ resume }: { resume?: Resume }) {
     (
       patch: Partial<
         ThemeAppearance & {
-          chatTextSize: ChatTextSize
           locale: LocalePreference
         }
       >,
@@ -517,11 +517,14 @@ export function App({ resume }: { resume?: Resume }) {
       }),
     [view],
   )
-  const applyAppearance = (
-    patch: Partial<ThemeAppearance & { chatTextSize: ChatTextSize }>,
-  ) => {
+  const applyAppearance = (patch: Partial<ThemeAppearance>) => {
     void saveAppearance(patch).catch(() => {})
   }
+  const checkUpdates = useCallback(() => {
+    void vela
+      ?.update?.('check')
+      ?.catch((cause) => reportPageError(errorViewFor(view), cause))
+  }, [view])
 
   const paletteItems = !paletteOpen
     ? EMPTY_PALETTE_ITEMS
@@ -657,13 +660,10 @@ export function App({ resume }: { resume?: Resume }) {
         }
         footerExtra={<SidebarHerdrFooter onOpenSettings={openHerdrSettings} />}
         appearance={snapshot.settings}
-        chatTextSize={snapshot.settings.chatTextSize}
         localePreference={snapshot.settings.locale ?? 'system'}
         onUpdateAppearance={saveAppearance}
-        onUpdateChatTextSize={(chatTextSize) =>
-          saveAppearance({ chatTextSize })
-        }
         onUpdateLocale={(nextLocale) => saveAppearance({ locale: nextLocale })}
+        onCheckUpdates={checkUpdates}
       />
       <InspectorNavigation.Provider value={navigation}>
         {view.name === 'agent' ? (

@@ -1,37 +1,33 @@
-import { ArrowRight } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { Monitor, Moon, Palette, RefreshCw, Search, Sun } from 'lucide-react'
+import {
+  AnimatePresence,
+  LayoutGroup,
+  motion,
+  useReducedMotion,
+} from 'motion/react'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
-import type {
-  ChatTextSize,
-  ThemeAppearance,
-  ThemePreference,
-  ThemePresetId,
-} from '../../shared/bridge.ts'
+import type { ThemeAppearance } from '../../shared/bridge.ts'
 import type { LocalePreference } from '../../shared/i18n/index.ts'
-import { normalizeThemeAccent } from '../../shared/theme-engine.ts'
-import {
-  DEFAULT_THEME_PRESET,
-  THEME_PRESET_LIST,
-} from '../../shared/theme-palettes.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { savePreferences } from '../store.ts'
-import { useResolvedThemeMode } from '../theme.ts'
+import { cn } from '../ui/cn.ts'
 import {
   buildLanguageOptions,
   LanguageReel,
   resolveBrowserSystemLocale,
 } from '../ui/language-reel.tsx'
-import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 import {
   ScenicBackdrop,
@@ -40,38 +36,38 @@ import {
 import { TurningText } from '../ui/turning-text.tsx'
 import { styles } from './theme-popover-styles.ts'
 
-const CHAT_SIZE_PX: Record<ChatTextSize, number> = {
-  small: 12,
-  default: 14,
-  large: 16,
-  xl: 18,
-}
-
 const POPOVER_WIDTH = 264
 const EDGE_MARGIN = 12
 
-/** Compact one-click appearance and language switcher anchored to the sidebar footer next to Settings. */
+type QuickThemeMode = 'system' | 'light' | 'dark'
+
+/** Compact sidebar footer quick menu: actions, 3-mode theme bar, and morphing language reel. */
 export function ThemePopover({
   appearance,
-  chatTextSize,
   localePreference,
   collapsed = false,
+  settingsShortcut,
+  paletteShortcut,
   onUpdate,
-  onUpdateChatTextSize,
   onUpdateLocale,
   onOpenSettings,
+  onOpenPalette,
+  onCheckUpdates,
 }: {
   appearance: ThemeAppearance
-  chatTextSize?: ChatTextSize
   localePreference?: LocalePreference
   collapsed?: boolean
+  settingsShortcut?: string
+  paletteShortcut?: string
   onUpdate: (patch: Partial<ThemeAppearance>) => unknown
-  onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
   onUpdateLocale?: (locale: LocalePreference) => unknown
   onOpenSettings?: () => void
+  onOpenPalette?: () => void
+  onCheckUpdates?: () => unknown
 }) {
   const { preference: storeLocalePreference, t } = useI18n()
   const reduced = useReducedMotion() ?? false
+  const modeGroupId = useId()
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const scenic = useScenicBackdropState()
@@ -81,7 +77,6 @@ export function ThemePopover({
   })
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
-  const resolvedMode = useResolvedThemeMode(appearance.theme)
   const activeLocalePreference = localePreference ?? storeLocalePreference
   const systemResolvedLocale = resolveBrowserSystemLocale()
   const languageOptions = useMemo(() => buildLanguageOptions(t), [t])
@@ -180,42 +175,16 @@ export function ThemePopover({
     }
   }, [open, closePopover, updatePosition])
 
-  const activePreset: ThemePresetId =
-    appearance.themePreset ?? DEFAULT_THEME_PRESET
-  const activeAccent = normalizeThemeAccent(appearance.themeAccent) ?? ''
-  const hasCustomAccent = Boolean(activeAccent)
-  const isHighContrast = resolvedMode === 'high-contrast'
-  const modeOptions: readonly { value: ThemePreference; label: string }[] = [
-    { value: 'system', label: t('nav.theme.modeAuto') },
-    { value: 'light', label: t('nav.theme.modeLight') },
-    { value: 'dark', label: t('nav.theme.modeDark') },
-    { value: 'high-contrast', label: t('nav.theme.modeHighContrastShort') },
-  ]
-  const chatSizeOptions: readonly {
-    value: ChatTextSize
+  const quickModeOptions: readonly {
+    value: QuickThemeMode
     label: string
-    title: string
+    icon: typeof Monitor
   }[] = [
-    { value: 'small', label: 'S', title: t('nav.theme.textSizeSmall') },
-    { value: 'default', label: 'M', title: t('nav.theme.textSizeDefault') },
-    { value: 'large', label: 'L', title: t('nav.theme.textSizeLarge') },
-    { value: 'xl', label: 'XL', title: t('nav.theme.textSizeXl') },
+    { value: 'system', label: t('nav.theme.modeAuto'), icon: Monitor },
+    { value: 'light', label: t('nav.theme.modeLight'), icon: Sun },
+    { value: 'dark', label: t('nav.theme.modeDark'), icon: Moon },
   ]
-  const presetLabel =
-    THEME_PRESET_LIST.find((item) => item.id === activePreset)?.label ?? 'Mono'
-  const modeLabel = isHighContrast
-    ? t('nav.theme.modeHighContrast')
-    : resolvedMode === 'dark'
-      ? t('nav.theme.modeDark')
-      : t('nav.theme.modeLight')
-  const summaryLabel = isHighContrast
-    ? t('nav.theme.modeHighContrast')
-    : hasCustomAccent
-      ? t('nav.theme.summaryCustom', {
-          hex: activeAccent.toUpperCase(),
-          mode: modeLabel,
-        })
-      : `${presetLabel} · ${modeLabel}`
+  const hasActions = Boolean(onOpenSettings || onOpenPalette || onCheckUpdates)
 
   return (
     <>
@@ -286,22 +255,102 @@ export function ThemePopover({
                   />
 
                   <div className={styles.content}>
-                    <div className={styles.head}>
-                      <TurningText
-                        text={t('nav.theme.appearance')}
-                        delayMs={20}
-                      />
-                      <span className={styles.summary}>{summaryLabel}</span>
-                    </div>
+                    {hasActions ? (
+                      <div className={styles.actions}>
+                        {onOpenSettings ? (
+                          <button
+                            type="button"
+                            className={styles.actionRow}
+                            onClick={() => {
+                              closePopover(false)
+                              onOpenSettings()
+                            }}
+                          >
+                            <span className={styles.actionMain}>
+                              <Palette
+                                size={14}
+                                className={styles.actionIcon}
+                                aria-hidden="true"
+                              />
+                              <span className={styles.actionLabel}>
+                                <TurningText
+                                  text={t('nav.theme.appearanceSettings')}
+                                  delayMs={20}
+                                />
+                              </span>
+                            </span>
+                            {settingsShortcut ? (
+                              <span
+                                className={styles.actionShortcut}
+                                aria-hidden="true"
+                              >
+                                {settingsShortcut}
+                              </span>
+                            ) : null}
+                          </button>
+                        ) : null}
 
-                    <MacSegmented
-                      label={t('nav.theme.modeLabel')}
-                      value={appearance.theme}
-                      options={modeOptions}
-                      fullWidth
-                      animateLocale
-                      onChange={(theme) => commitUpdate({ theme })}
-                    />
+                        {onOpenPalette ? (
+                          <button
+                            type="button"
+                            className={styles.actionRow}
+                            onClick={() => {
+                              closePopover(false)
+                              onOpenPalette()
+                            }}
+                          >
+                            <span className={styles.actionMain}>
+                              <Search
+                                size={14}
+                                className={styles.actionIcon}
+                                aria-hidden="true"
+                              />
+                              <span className={styles.actionLabel}>
+                                <TurningText
+                                  text={t('nav.theme.commandPalette')}
+                                  delayMs={45}
+                                />
+                              </span>
+                            </span>
+                            {paletteShortcut ? (
+                              <span
+                                className={styles.actionShortcut}
+                                aria-hidden="true"
+                              >
+                                {paletteShortcut}
+                              </span>
+                            ) : null}
+                          </button>
+                        ) : null}
+
+                        {onCheckUpdates ? (
+                          <button
+                            type="button"
+                            className={styles.actionRow}
+                            onClick={() => {
+                              closePopover(false)
+                              void Promise.resolve()
+                                .then(() => onCheckUpdates())
+                                .catch(() => {})
+                            }}
+                          >
+                            <span className={styles.actionMain}>
+                              <RefreshCw
+                                size={14}
+                                className={styles.actionIcon}
+                                aria-hidden="true"
+                              />
+                              <span className={styles.actionLabel}>
+                                <TurningText
+                                  text={t('nav.theme.checkUpdates')}
+                                  delayMs={70}
+                                />
+                              </span>
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {error ? (
                       <p className={styles.error} role="alert">
@@ -309,46 +358,61 @@ export function ThemePopover({
                       </p>
                     ) : null}
 
-                    {chatTextSize && onUpdateChatTextSize ? (
-                      <>
-                        <div className={styles.divider} aria-hidden="true" />
-                        <div className={styles.sizeBlock}>
-                          <div className={styles.sizeHead}>
-                            <TurningText
-                              text={t('nav.theme.textSize')}
-                              delayMs={55}
-                            />
-                            <span className={styles.sizeValue}>
-                              {CHAT_SIZE_PX[chatTextSize]}px
-                            </span>
-                          </div>
-                          <MacSegmented
-                            label={t('nav.theme.textSize')}
-                            value={chatTextSize}
-                            options={chatSizeOptions}
-                            fullWidth
-                            onChange={(next) => {
-                              setError('')
-                              void Promise.resolve(
-                                onUpdateChatTextSize(next),
-                              ).catch((cause) => {
-                                setError(errorMessage(cause))
-                              })
-                            }}
-                          />
-                        </div>
-                      </>
+                    {hasActions ? (
+                      <div className={styles.divider} aria-hidden="true" />
                     ) : null}
 
-                    <div className={styles.scenicStage} aria-hidden="true" />
-                    <div className={styles.divider} aria-hidden="true" />
-                    <div className={styles.languageRow}>
-                      <span className={styles.languageLabel}>
-                        <TurningText
-                          text={t('settings.general.language.group')}
-                          delayMs={70}
-                        />
-                      </span>
+                    <div className={styles.toolbar}>
+                      <LayoutGroup id={modeGroupId}>
+                        <div
+                          role="radiogroup"
+                          aria-label={t('nav.theme.modeLabel')}
+                          className={styles.modeTrack}
+                        >
+                          {quickModeOptions.map((option) => {
+                            const active = appearance.theme === option.value
+                            const Icon = option.icon
+                            return (
+                              <label
+                                key={option.value}
+                                title={option.label}
+                                className={cn(
+                                  styles.modeBtn,
+                                  active
+                                    ? styles.modeBtnActive
+                                    : styles.modeBtnIdle,
+                                )}
+                              >
+                                {active ? (
+                                  <NavPill
+                                    layoutId="quick-theme-pill"
+                                    dependency={appearance.theme}
+                                    className={styles.modePill}
+                                  />
+                                ) : null}
+                                <input
+                                  type="radio"
+                                  name={modeGroupId}
+                                  value={option.value}
+                                  checked={active}
+                                  aria-label={option.label}
+                                  className={styles.modeInput}
+                                  onChange={() =>
+                                    commitUpdate({ theme: option.value })
+                                  }
+                                />
+                                <Icon
+                                  size={14}
+                                  strokeWidth={1.9}
+                                  className={styles.modeIcon}
+                                  aria-hidden="true"
+                                />
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </LayoutGroup>
+
                       <LanguageReel
                         label={t('settings.general.language.group')}
                         value={activeLocalePreference}
@@ -359,26 +423,6 @@ export function ThemePopover({
                         onChange={handleLocaleChange}
                       />
                     </div>
-
-                    {onOpenSettings ? (
-                      <>
-                        <div className={styles.divider} aria-hidden="true" />
-                        <button
-                          type="button"
-                          className={styles.settingsLink}
-                          onClick={() => {
-                            closePopover(false)
-                            onOpenSettings()
-                          }}
-                        >
-                          <TurningText
-                            text={t('nav.theme.customColorLink')}
-                            delayMs={90}
-                          />
-                          <ArrowRight size={12} aria-hidden="true" />
-                        </button>
-                      </>
-                    ) : null}
                   </div>
                 </motion.div>
               ) : null}

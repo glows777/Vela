@@ -23,7 +23,6 @@ import {
 } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
-  ChatTextSize,
   Connection,
   LocalProject,
   Project,
@@ -208,11 +207,10 @@ export function Sidebar({
   agentsSection,
   footerExtra,
   appearance,
-  chatTextSize,
   localePreference,
   onUpdateAppearance,
-  onUpdateChatTextSize,
   onUpdateLocale,
+  onCheckUpdates,
 }: {
   projects: Project[]
   sessions: Record<string, Session>
@@ -245,18 +243,16 @@ export function Sidebar({
   agentsSection?: ReactNode
   /** Optional extra footer status row rendered below Lark and above Settings. */
   footerExtra?: ReactNode
-  /** Current theme appearance for the compact sidebar footer theme switcher. */
+  /** Current theme appearance for the compact sidebar footer quick menu. */
   appearance?: ThemeAppearance
-  /** Active chat text size tier surfaced in the compact appearance popover. */
-  chatTextSize?: ChatTextSize
-  /** Active locale preference surfaced in the compact appearance popover. */
+  /** Active locale preference surfaced in the compact quick menu. */
   localePreference?: LocalePreference
-  /** Persists updates made from the sidebar footer theme switcher. */
+  /** Persists updates made from the sidebar footer quick menu. */
   onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => unknown
-  /** Persists chat text size updates from the compact appearance popover. */
-  onUpdateChatTextSize?: (chatTextSize: ChatTextSize) => unknown
-  /** Persists display language updates from the compact appearance popover. */
+  /** Persists display language updates from the compact quick menu. */
   onUpdateLocale?: (locale: LocalePreference) => unknown
+  /** Triggers an immediate Desktop update check from the quick menu. */
+  onCheckUpdates?: () => unknown
 }) {
   const { locale, t } = useI18n()
   const lark = connections.lark
@@ -611,13 +607,15 @@ export function Sidebar({
             {appearance && onUpdateAppearance ? (
               <ThemePopover
                 appearance={appearance}
-                chatTextSize={chatTextSize}
                 localePreference={localePreference}
                 collapsed={sidebarCollapsed}
+                settingsShortcut={settingsShortcut}
+                paletteShortcut={paletteShortcut}
                 onUpdate={onUpdateAppearance}
-                onUpdateChatTextSize={onUpdateChatTextSize}
                 onUpdateLocale={onUpdateLocale}
                 onOpenSettings={onSettings}
+                onOpenPalette={onOpenPalette}
+                onCheckUpdates={onCheckUpdates}
               />
             ) : null}
           </div>
