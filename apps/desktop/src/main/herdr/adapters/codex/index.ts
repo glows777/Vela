@@ -309,24 +309,8 @@ export const codexAdapter: HerdrEngineAdapter = {
   },
 
   async resolveBinding(ctx) {
-    // Tier 1: OSC 7577 / terminal.keep resume command & explicit argv hints BEFORE codex-fd.ts fallback.
-    const keepSessionId = extractCodexKeepResumeSessionId(
-      ctx.terminal,
-      ctx.argv,
-    )
-    if (keepSessionId) {
-      const bound = await codexAdapter.resolveById?.(
-        keepSessionId,
-        ctx.cwd,
-        'argv',
-        ctx.on,
-        ctx.io,
-      )
-      if (bound) return bound
-      if (ctx.isLive) return makePendingBinding('codex', keepSessionId)
-    }
-
-    if (isValidPid(ctx.probePid)) {
+    const resolveFromOpenFd = async () => {
+      if (!isValidPid(ctx.probePid)) return null
       const open = await findCodexOpenSession({
         pid: ctx.probePid,
         on: ctx.on,
@@ -340,6 +324,8 @@ export const codexAdapter: HerdrEngineAdapter = {
             createdMs: ctx.terminal.created_ms,
             argv: ctx.argv,
             local: ctx.io.isLocal(ctx.on),
+            title: ctx.terminal.title,
+            cwd: ctx.cwd,
           })
         ) {
           const abs = validateTranscriptPath('codex', open.path, ctx.on, ctx.io)
@@ -365,6 +351,37 @@ export const codexAdapter: HerdrEngineAdapter = {
         if (bound) return bound
         if (ctx.isLive) return makePendingBinding('codex', open.sessionId)
       }
+      return null
+    }
+
+    const hasPersistedLabel = Boolean(
+      ctx.terminal.labels['vela.session']?.trim(),
+    )
+    if (ctx.isLive && hasPersistedLabel) {
+      const fdBound = await resolveFromOpenFd()
+      if (fdBound) return fdBound
+    }
+
+    // Tier 1: OSC 7577 / terminal.keep resume command & explicit argv hints BEFORE codex-fd.ts fallback.
+    const keepSessionId = extractCodexKeepResumeSessionId(
+      ctx.terminal,
+      ctx.argv,
+    )
+    if (keepSessionId) {
+      const bound = await codexAdapter.resolveById?.(
+        keepSessionId,
+        ctx.cwd,
+        'argv',
+        ctx.on,
+        ctx.io,
+      )
+      if (bound) return bound
+      if (ctx.isLive) return makePendingBinding('codex', keepSessionId)
+    }
+
+    if (!ctx.isLive || !hasPersistedLabel) {
+      const fdBound = await resolveFromOpenFd()
+      if (fdBound) return fdBound
     }
 
     if (ctx.isGuiLaunch && ctx.isLive) {

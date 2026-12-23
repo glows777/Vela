@@ -14,6 +14,7 @@ import {
   extractUuidV7TimestampMs,
   findCodexOpenSession,
   hasCodexResumeIntent,
+  hasCodexSessionTitle,
   isStaleUncorroboratedCodexLaunch,
   parseCodexLsofFds,
   parseLinuxFdFlagsWritable,
@@ -1978,6 +1979,542 @@ describe('strict session binding (2A)', () => {
       sessionId: UUID_A,
       path: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`,
       source: 'argv',
+    })
+  })
+
+  test('Issue #1174: live codex/agy runtime proof beats stale persisted vela.session, syncs label on /resume, and allows title-corroborated Codex resume + Claude cross-cwd/PID fallback', async () => {
+    const launchMs = Date.UTC(2026, 11, 23, 10, 6, 44)
+    const oldMs = launchMs - 8 * 60 * 60_000
+    const staleEmptyId = makeUuidV7(launchMs - 60_000, '000000001174')
+    const resumedId = makeUuidV7(oldMs, '000000001175')
+    const resumedRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T10-02-01-${resumedId}.jsonl`
+    const resumedLock = `/home/bob/.codex/thread-writer-locks/${resumedId}.lock`
+
+    // 1. Live Codex terminal with stale persisted vela.session (repro of t1g5):
+    // live FD+lock for resumedId overrides stale vela.session, while finished terminal falls back to vela.session.
+    const codexRemoteIo: TranscriptIO = {
+      homeDir: '/Users/local',
+      isLocal: () => false,
+      async readLines() {
+        throw new Error('unused')
+      },
+      async readLocalFile() {
+        return null
+      },
+      async exec({ argv }) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return {
+            code: 0,
+            stdout: '/home/bob\n',
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: `0100002\t${resumedLock}\n0100002\t/home/bob/${resumedRel}\n`,
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        if (argv[0] === 'find') {
+          return {
+            code: 0,
+            stdout: argv.some((a) => a.includes(resumedId))
+              ? `${resumedRel}\n`
+              : '',
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        return {
+          code: 1,
+          stdout: '',
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+        }
+      },
+    }
+
+    const codexTerminal = makeTerminal({
+      machine: 'devbox',
+      cwd: '/home/bob',
+      created_ms: launchMs,
+      title: 'Year-end letter | bob',
+      argv: ['codex', '--no-daemon'],
+      foreground: {
+        pid: 1983,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/home/bob',
+      },
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `codex:id:${staleEmptyId}`,
+      },
+    })
+    const liveCodex = await resolveSessionBinding({
+      terminal: codexTerminal,
+      io: codexRemoteIo,
+    })
+    expect(liveCodex).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: resumedId,
+      path: resumedRel,
+      source: 'pid',
+    })
+
+    // persistAutoSessionLabel overwrites stale vela.session and supports A -> B -> A round-trip.
+    const persisted = new Set<string>()
+    const labelCalls: Array<[string, Record<string, string>]> = []
+    const fullTerm = {
+      ...codexTerminal,
+      engine: 'codex',
+      name: null,
+      title: 'Year-end letter | bob',
+      created_ms: launchMs,
+      finished_ms: null,
+      pid: 1983,
+      parent: null,
+      cols: 80,
+      rows: 24,
+      keep: false,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      reported: false,
+      status_ms: null,
+      records: {},
+      first_message: null,
+      template: null,
+      identity: 'id-codex-1174',
+    }
+    persistAutoSessionLabel({
+      terminal: fullTerm,
+      binding: liveCodex,
+      labelFn: async (addr, labels) => {
+        labelCalls.push([addr, labels])
+      },
+      persisted,
+    })
+    expect(labelCalls).toEqual([
+      [codexTerminal.address, { 'vela.session': `codex:id:${resumedId}` }],
+    ])
+    // Switching back to staleEmptyId later is allowed (not blocked by earlier set entry).
+    persistAutoSessionLabel({
+      terminal: {
+        ...fullTerm,
+        labels: {
+          ...fullTerm.labels,
+          'vela.session': `codex:id:${resumedId}`,
+        },
+      },
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: staleEmptyId,
+        path: resumedRel,
+        source: 'pid',
+      },
+      labelFn: async (addr, labels) => {
+        labelCalls.push([addr, labels])
+      },
+      persisted,
+    })
+    expect(labelCalls).toHaveLength(2)
+    expect(labelCalls[1]?.[1]).toEqual({
+      'vela.session': `codex:id:${staleEmptyId}`,
+    })
+
+    // Finished Codex terminal (no live PID) still falls back to vela.session.
+    const finishedCodex = await resolveSessionBinding({
+      terminal: {
+        ...codexTerminal,
+        state: 'finished',
+        foreground: null,
+        labels: { 'vela.session': `codex:id:${resumedId}` },
+      },
+      io: codexRemoteIo,
+    })
+    expect(finishedCodex).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: resumedId,
+      path: resumedRel,
+      source: 'label',
+    })
+
+    // 2. Codex freshness guard (repro of t1g4): rejects generic idle titles ('', 'codex', bare cwd basename),
+    // but accepts uncorroborated historical rollout once Codex sets a thread-specific terminal title.
+    expect(hasCodexSessionTitle('', '/Users/glows777')).toBe(false)
+    expect(hasCodexSessionTitle('codex', '/Users/glows777')).toBe(false)
+    expect(hasCodexSessionTitle('glows777', '/Users/glows777')).toBe(false)
+    expect(hasCodexSessionTitle('⠋ codex', '/Users/glows777')).toBe(false)
+    expect(hasCodexSessionTitle('zsh', '/Users/glows777')).toBe(false)
+    expect(hasCodexSessionTitle('/Users/glows777', '/Users/glows777')).toBe(
+      false,
+    )
+    expect(hasCodexSessionTitle('~/repo', '/Users/glows777/repo')).toBe(false)
+    expect(
+      hasCodexSessionTitle(
+        '写一封年末给我的信（第一版 · 10:12） | glows777',
+        '/Users/glows777',
+      ),
+    ).toBe(true)
+    const uncorroboratedOld = {
+      kind: 'rollout' as const,
+      path: `/Users/glows777/${resumedRel}`,
+      sessionId: resumedId,
+      lockVerified: false,
+    }
+    expect(
+      isStaleUncorroboratedCodexLaunch({
+        open: uncorroboratedOld,
+        isGuiLaunch: true,
+        createdMs: launchMs,
+        argv: ['codex', '--no-daemon'],
+        local: true,
+        title: 'glows777',
+        cwd: '/Users/glows777',
+      }),
+    ).toBe(true)
+    expect(
+      isStaleUncorroboratedCodexLaunch({
+        open: uncorroboratedOld,
+        isGuiLaunch: true,
+        createdMs: launchMs,
+        argv: ['codex', '--no-daemon'],
+        local: true,
+        title: '写一封年末给我的信（第一版 · 10:12） | glows777',
+        cwd: '/Users/glows777',
+      }),
+    ).toBe(false)
+
+    // 3. Live Agy presence lock overrides stale persisted vela.session.
+    const agyRemoteIo: TranscriptIO = {
+      homeDir: '/Users/local',
+      isLocal: () => false,
+      async readLines() {
+        throw new Error('unused')
+      },
+      async readLocalFile() {
+        return null
+      },
+      async exec({ argv }) {
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          return {
+            code: 0,
+            stdout: 'Linux\n',
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        if (argv[0] === 'python3') {
+          return {
+            code: 0,
+            stdout: `.gemini/antigravity-cli/presence/${UUID_B}.lock\n`,
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        return {
+          code: 1,
+          stdout: '',
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+        }
+      },
+    }
+    const liveAgy = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        cwd: '/home/bob/repo',
+        argv: ['agy'],
+        foreground: {
+          pid: 2222,
+          name: 'agy',
+          argv: ['agy'],
+          cwd: '/home/bob/repo',
+        },
+        labels: {
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+          'vela.session': `agy:id:${UUID_A}`,
+        },
+      }),
+      io: agyRemoteIo,
+    })
+    expect(liveAgy).toMatchObject({
+      kind: 'file',
+      engine: 'agy',
+      sessionId: UUID_B,
+      source: 'lock',
+    })
+
+    // 3b. Transient lock/FD probe miss must NEVER let launch argv override persisted vela.session (Codex P2).
+    const agyMissIo: TranscriptIO = {
+      ...agyRemoteIo,
+      async exec({ argv }) {
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          return {
+            code: 0,
+            stdout: 'Linux\n',
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          }
+        }
+        return {
+          code: 0,
+          stdout: '',
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+        }
+      },
+    }
+    const agyTransientMiss = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        cwd: '/home/bob/repo',
+        argv: ['agy', '--resume', UUID_A],
+        foreground: {
+          pid: 2222,
+          name: 'agy',
+          argv: ['agy', '--resume', UUID_A],
+          cwd: '/home/bob/repo',
+        },
+        labels: {
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+          'vela.session': `agy:id:${UUID_B}`,
+        },
+      }),
+      io: agyMissIo,
+    })
+    expect(agyTransientMiss).toMatchObject({
+      kind: 'file',
+      engine: 'agy',
+      sessionId: UUID_B,
+      source: 'label',
+    })
+
+    // Codex launched with `codex resume <old>` whose vela.session synced to `resumedId` must keep `resumedId` on FD miss.
+    const codexMissIo = makeIO(makeTempHome(), {
+      onExec(argv) {
+        if (argv[0] === 'find') {
+          const pattern = argv[argv.indexOf('-name') + 1] ?? ''
+          if (pattern.includes(resumedId)) {
+            return { code: 0, stdout: `${resumedRel}\n`, stderr: '' }
+          }
+          if (pattern.includes(staleEmptyId)) {
+            return {
+              code: 0,
+              stdout: `.codex/sessions/2026/12/23/rollout-2026-12-23T17-00-00-${staleEmptyId}.jsonl\n`,
+              stderr: '',
+            }
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const codexTransientMiss = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        cwd: '/home/bob/repo',
+        argv: ['codex', 'resume', staleEmptyId],
+        foreground: {
+          pid: 2223,
+          name: 'codex',
+          argv: ['codex', 'resume', staleEmptyId],
+          cwd: '/home/bob/repo',
+        },
+        labels: {
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+          'vela.session': `codex:id:${resumedId}`,
+        },
+      }),
+      io: codexMissIo,
+    })
+    expect(codexTransientMiss).toMatchObject({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: resumedId,
+      source: 'label',
+    })
+
+    // Static argv binding must NOT overwrite vela.session, and A -> B -> A -> B with stale snapshot re-syncs B.
+    const syncWrites: Array<Record<string, string>> = []
+    const syncPersisted = new Set<string>()
+    const stubTerm = {
+      address: 't-sync',
+      machine: null,
+      engine: 'codex' as const,
+      name: null,
+      title: '',
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `codex:id:${staleEmptyId}`,
+      },
+      argv: ['codex'],
+      cwd: '/workspace/app',
+      state: 'live' as const,
+      created_ms: launchMs,
+      finished_ms: null,
+      pid: 1,
+      parent: null,
+      cols: 80,
+      rows: 24,
+      keep: false,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: true,
+      status: null,
+      status_ms: null,
+      records: {},
+      foreground: null,
+      first_message: null,
+      template: null,
+      identity: '',
+    }
+    const stubLabelFn = async (
+      _addr: string,
+      labels: Record<string, string>,
+    ) => {
+      syncWrites.push(labels)
+    }
+    persistAutoSessionLabel({
+      terminal: stubTerm,
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: resumedId,
+        path: resumedRel,
+        source: 'argv',
+      },
+      labelFn: stubLabelFn,
+      persisted: syncPersisted,
+    })
+    expect(syncWrites).toEqual([])
+    persistAutoSessionLabel({
+      terminal: stubTerm,
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: resumedId,
+        path: resumedRel,
+        source: 'pid',
+      },
+      labelFn: stubLabelFn,
+      persisted: syncPersisted,
+    })
+    // Returning to A while terminal.labels still shows A clears B's dedupe key so A -> B writes B again.
+    persistAutoSessionLabel({
+      terminal: stubTerm,
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: staleEmptyId,
+        path: resumedRel,
+        source: 'pid',
+      },
+      labelFn: stubLabelFn,
+      persisted: syncPersisted,
+    })
+    persistAutoSessionLabel({
+      terminal: stubTerm,
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: resumedId,
+        path: resumedRel,
+        source: 'pid',
+      },
+      labelFn: stubLabelFn,
+      persisted: syncPersisted,
+    })
+    expect(syncWrites).toEqual([
+      { 'vela.session': `codex:id:${resumedId}` },
+      { 'vela.session': `codex:id:${resumedId}` },
+    ])
+
+    // 4. Claude cross-cwd resolveById & live PID fallback when stale vela.session file does not exist.
+    const claudeHome = makeTempHome()
+    mkdirSync(join(claudeHome, '.claude', 'sessions'), { recursive: true })
+    const otherProjDir = join(
+      claudeHome,
+      '.claude',
+      'projects',
+      encodeClaudeCwd('/workspace/other-worktree'),
+    )
+    mkdirSync(otherProjDir, { recursive: true })
+    const resumedClaudePath = join(otherProjDir, `${UUID_B}.jsonl`)
+    writeFileSync(
+      resumedClaudePath,
+      `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'old worktree msg' } })}\n`,
+    )
+    writeFileSync(
+      join(claudeHome, '.claude', 'sessions', '4321.json'),
+      JSON.stringify({
+        pid: 4321,
+        sessionId: UUID_B,
+        cwd: '/workspace/other-worktree',
+      }),
+    )
+    const claudeIo = makeIO(claudeHome)
+    // Cross-cwd label lookup finds UUID_B in /workspace/other-worktree even when terminal cwd is /workspace/app.
+    const crossDirBound = await resolveSessionBinding({
+      terminal: makeTerminal({
+        cwd: '/workspace/app',
+        foreground: {
+          pid: 9999,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/workspace/app',
+        },
+        labels: { 'vela.session': `claude:id:${UUID_B}` },
+      }),
+      io: claudeIo,
+    })
+    expect(crossDirBound).toEqual({
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_B,
+      path: resumedClaudePath,
+      source: 'label',
+    })
+    // Stale non-existent vela.session (UUID_A) falls back to live existing PID file (UUID_B).
+    const claudeLiveFallback = await resolveSessionBinding({
+      terminal: makeTerminal({
+        cwd: '/workspace/app',
+        foreground: {
+          pid: 4321,
+          name: 'claude',
+          argv: ['claude', '--session-id', UUID_A],
+          cwd: '/workspace/app',
+        },
+        labels: {
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+          'vela.session': `claude:id:${UUID_A}`,
+        },
+      }),
+      io: claudeIo,
+    })
+    expect(claudeLiveFallback).toEqual({
+      kind: 'file',
+      engine: 'claude',
+      sessionId: UUID_B,
+      path: resumedClaudePath,
+      source: 'pid',
     })
   })
 })

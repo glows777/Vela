@@ -111,6 +111,7 @@ export type HerdrTranscriptController = {
   revalidating: boolean
   silentSyncSeq: number
   loadEarlierError: string | null
+  refresh: () => Promise<void>
   loadEarlier: () => Promise<void>
   listCandidates: () => Promise<HerdrTranscriptCandidate[]>
   bind: (sessionId: string, path: string) => Promise<void>
@@ -144,6 +145,14 @@ export function useHerdrTranscript(
   const [trackedKey, setTrackedKey] = useState(nextTrackedKey)
   const activeKeyRef = useRef(nextTrackedKey)
   activeKeyRef.current = nextTrackedKey
+  const lastSessionKeyRef = useRef<string | null>(
+    initialCached &&
+      (initialCached.binding.kind === 'file' ||
+        initialCached.binding.kind === 'vela-rpc')
+      ? `${initialCached.binding.kind}:${initialCached.binding.engine}:${initialCached.binding.sessionId}`
+      : null,
+  )
+  const updateSeqRef = useRef(0)
   const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
 
@@ -173,6 +182,18 @@ export function useHerdrTranscript(
 
   const commitTranscript = useCallback(
     (targetAddress: string, next: HerdrTranscriptState<Message>) => {
+      const nextSession =
+        next.binding.kind === 'file' || next.binding.kind === 'vela-rpc'
+          ? `${next.binding.kind}:${next.binding.engine}:${next.binding.sessionId}`
+          : null
+      if (
+        lastSessionKeyRef.current &&
+        nextSession &&
+        lastSessionKeyRef.current !== nextSession
+      ) {
+        setLivePreview(null)
+      }
+      if (nextSession) lastSessionKeyRef.current = nextSession
       setState((prev) => {
         const reconciled = reconcileTranscriptState(prev, next)
         writeCachedHerdrTranscript(targetAddress, cacheIdentity, reconciled)
@@ -194,10 +215,16 @@ export function useHerdrTranscript(
     let wasHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const cached = readCachedHerdrTranscript(terminal.address, cacheIdentity)
+    lastSessionKeyRef.current =
+      cached &&
+      (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc')
+        ? `${cached.binding.kind}:${cached.binding.engine}:${cached.binding.sessionId}`
+        : null
     setLoading(cached === null)
     setRevalidating(cached !== null)
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
+        updateSeqRef.current += 1
         if (next.backgroundRefresh) setSilentSyncSeq((n) => n + 1)
         commitTranscript(terminal.address, next)
       }
@@ -253,6 +280,25 @@ export function useHerdrTranscript(
       void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
     }
   }, [shouldLoad, terminal.address, cacheIdentity, commitTranscript])
+
+  const refresh = useCallback(async () => {
+    if (!shouldLoad) return
+    const targetAddress = terminal.address
+    const targetKey = nextTrackedKey
+    const seqBefore = updateSeqRef.current
+    try {
+      const next = await vela.herdr.getTranscript(targetAddress, true)
+      if (
+        activeKeyRef.current !== targetKey ||
+        updateSeqRef.current !== seqBefore
+      ) {
+        return
+      }
+      commitTranscript(targetAddress, next)
+    } catch {
+      // Errors are surfaced on transcript state or ignored on background rebind.
+    }
+  }, [shouldLoad, terminal.address, nextTrackedKey, commitTranscript])
 
   const loadEarlier = useCallback(async () => {
     if (loadingEarlierRef.current) return
@@ -313,6 +359,7 @@ export function useHerdrTranscript(
     revalidating,
     silentSyncSeq,
     loadEarlierError,
+    refresh,
     loadEarlier,
     listCandidates,
     bind,

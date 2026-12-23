@@ -14,6 +14,7 @@ import {
   encodePiCwd,
 } from '../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
+import { terminalBindingSignature } from '../src/main/herdr/transcript-watch.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
@@ -2054,6 +2055,464 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         'First reply',
         'Second reply for HUD and chat',
       ])
+    } finally {
+      unsub()
+      service.dispose()
+    }
+  })
+
+  test('Issue #1174: terminalBindingSignature ignores Claude spinner glyphs but detects title and status.title changes', () => {
+    const base = makeTerminal({
+      engine: 'claude',
+      title: '⠋ Working on issue',
+      status: { state: 'working', app: 'claude-code', title: 'Initial' },
+    })
+    const nextSpinner = makeTerminal({
+      ...base,
+      title: '⠙ Working on issue',
+    })
+    const resumedTitle = makeTerminal({
+      ...base,
+      title: '✳ Resumed historical thread',
+    })
+    const resumedStatusTitle = makeTerminal({
+      ...base,
+      status: { state: 'idle', app: 'claude-code', title: 'Resumed Agy' },
+    })
+
+    expect(terminalBindingSignature(base)).toBe(
+      terminalBindingSignature(nextSpinner),
+    )
+    expect(terminalBindingSignature(resumedTitle)).not.toBe(
+      terminalBindingSignature(base),
+    )
+    expect(terminalBindingSignature(resumedStatusTitle)).not.toBe(
+      terminalBindingSignature(base),
+    )
+  })
+
+  test('Issue #1174: watched live Codex terminal rebinds on /resume title change and updates vela.session', async () => {
+    const home = makeHome()
+    const cwd = '/home/bob/app'
+    const oldId = '019d8f34-1111-7000-8000-000000000001'
+    const newId = '019d8f34-2222-7000-8000-000000000002'
+    const oldRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T17-00-00-${oldId}.jsonl`
+    const newRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T10-12-00-${newId}.jsonl`
+    const makeCodexRollout = (id: string, prompt: string, reply: string) =>
+      `${[
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id, cwd },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          payload: { type: 'user_message', message: prompt },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          payload: { type: 'agent_message', message: reply },
+        }),
+      ].join('\n')}\n`
+
+    const files: Record<string, string> = {
+      [oldRel]: makeCodexRollout(oldId, 'Old prompt', 'Old reply'),
+      [newRel]: makeCodexRollout(
+        newId,
+        'Resumed prompt',
+        'Resumed historical reply',
+      ),
+    }
+
+    let activeRel = oldRel
+    let activeLockId = oldId
+
+    const termInit = makeTerminal({
+      address: 'devbox/t-codex-resume',
+      machine: 'devbox',
+      engine: 'codex',
+      title: 'app',
+      cwd,
+      pid: 100,
+      created_ms: Date.now(),
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `codex:id:${oldId}`,
+      },
+      argv: ['codex'],
+      foreground: { pid: 200, name: 'codex', argv: ['codex'], cwd },
+      status: { state: 'idle', app: 'codex' },
+    })
+    const { client, pushTerminals } = makeFakeClient([termInit], files)
+    const labelWrites: Array<{
+      terminal: string
+      labels: Record<string, string>
+    }> = []
+    const labeledClient = {
+      ...client,
+      async label(terminal: string, labels: Record<string, string>) {
+        labelWrites.push({ terminal, labels })
+      },
+      async machineExec({ argv }: { argv: string[] }) {
+        let stdout = ''
+        let code = 1
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          stdout = '/home/bob\n'
+          code = 0
+        } else if (argv[0] === 'sh' && argv[1] === '-c') {
+          stdout = `0100002\t/home/bob/${activeRel}\n0100002\t/home/bob/.codex/thread-writer-locks/${activeLockId}.lock\n`
+          code = 0
+        }
+        return {
+          stdout,
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    const service = new HerdrTranscriptService({
+      client: labeledClient,
+      homeDir: home,
+    })
+    const unsub = service.onUpdate((state) => updates.push(state))
+    try {
+      const initial = await service.getTranscript('devbox/t-codex-resume', true)
+      expect(initial.binding.kind).toBe('file')
+      if (initial.binding.kind === 'file') {
+        expect(initial.binding.sessionId).toBe(oldId)
+      }
+      expect(initial.messages.map((m) => m.text)).toEqual([
+        'Old prompt',
+        'Old reply',
+      ])
+
+      // Simulate in-TUI `/resume` switching writer lock + rollout FD and updating terminal title.
+      activeRel = newRel
+      activeLockId = newId
+      pushTerminals([
+        {
+          ...termInit,
+          title: '写一封年末给我的信',
+        },
+      ])
+
+      await waitUntil(
+        () =>
+          updates.some(
+            (u) =>
+              u.binding.kind === 'file' &&
+              u.binding.sessionId === newId &&
+              u.messages.some((m) => m.text === 'Resumed historical reply'),
+          ),
+        'codex /resume rebind update',
+      )
+      expect(
+        labelWrites.some(
+          (w) =>
+            w.terminal === 'devbox/t-codex-resume' &&
+            w.labels['vela.session'] === `codex:id:${newId}`,
+        ),
+      ).toBe(true)
+    } finally {
+      unsub()
+      service.dispose()
+    }
+  })
+
+  test('Issue #1174: live Agy terminal rebinds on Terminal->Chat refresh (getTranscript(addr, true)) without flickering on transient probe miss', async () => {
+    const home = makeHome()
+    const oldId = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const newId = 'bbbbbbbb-2222-4222-8222-222222222222'
+    const makeAgyTranscript = (prompt: string, reply: string) =>
+      `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          content: prompt,
+          timestamp: '2026-12-23T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          content: reply,
+          created_at: '2026-12-23T10:00:01.000Z',
+        }),
+      ].join('\n')}\n`
+
+    const files: Record<string, string> = {
+      [`.gemini/antigravity-cli/brain/${oldId}/.system_generated/logs/transcript.jsonl`]:
+        makeAgyTranscript('Old agy prompt', 'Old agy reply'),
+      [`.gemini/antigravity-cli/brain/${newId}/.system_generated/logs/transcript.jsonl`]:
+        makeAgyTranscript('Resumed agy prompt', 'Resumed agy history'),
+    }
+
+    let activeLockId: string | null = oldId
+    const termInit = makeTerminal({
+      address: 'devbox/t-agy-resume',
+      machine: 'devbox',
+      engine: 'agy',
+      title: '',
+      cwd: '/home/bob/app',
+      pid: 100,
+      created_ms: Date.now(),
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `agy:id:${oldId}`,
+      },
+      argv: ['agy'],
+      foreground: {
+        pid: 200,
+        name: 'agy',
+        argv: ['agy'],
+        cwd: '/home/bob/app',
+      },
+      status: { state: 'idle', app: 'agy' },
+    })
+    const { client } = makeFakeClient([termInit], files)
+    const labelWrites: Array<{
+      terminal: string
+      labels: Record<string, string>
+    }> = []
+    const labeledClient = {
+      ...client,
+      async label(terminal: string, labels: Record<string, string>) {
+        labelWrites.push({ terminal, labels })
+      },
+      async machineExec({ argv }: { argv: string[] }) {
+        let stdout = ''
+        let code = 1
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          stdout = 'Linux\n'
+          code = 0
+        } else if (argv[0] === 'python3') {
+          stdout = activeLockId
+            ? `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
+            : ''
+          code = 0
+        }
+        return {
+          stdout,
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    const service = new HerdrTranscriptService({
+      client: labeledClient,
+      homeDir: home,
+    })
+    const unsub = service.onUpdate((state) => updates.push(state))
+    try {
+      const initial = await service.getTranscript('devbox/t-agy-resume', true)
+      expect(initial.binding.kind).toBe('file')
+      if (initial.binding.kind === 'file') {
+        expect(initial.binding.sessionId).toBe(oldId)
+      }
+      expect(initial.messages.map((m) => m.text)).toEqual([
+        'Old agy prompt',
+        'Old agy reply',
+      ])
+
+      // Simulate in-TUI `/resume` switching presence lock while terminal title stays empty.
+      activeLockId = newId
+
+      // Switching back from Terminal -> Chat calls getTranscript(addr, true).
+      await service.getTranscript('devbox/t-agy-resume', true)
+      await waitUntil(
+        () =>
+          updates.some(
+            (u) =>
+              u.binding.kind === 'file' &&
+              u.binding.sessionId === newId &&
+              u.messages.some((m) => m.text === 'Resumed agy history'),
+          ),
+        'agy background rebind on Terminal->Chat refresh',
+      )
+      expect(
+        labelWrites.some(
+          (w) =>
+            w.terminal === 'devbox/t-agy-resume' &&
+            w.labels['vela.session'] === `agy:id:${newId}`,
+        ),
+      ).toBe(true)
+
+      // Transient probe miss must NOT drop the already-bound resumed transcript.
+      const countBeforeTransient = updates.length
+      activeLockId = null
+      const afterMiss = await service.getTranscript('devbox/t-agy-resume', true)
+      expect(afterMiss.binding.kind).toBe('file')
+      if (afterMiss.binding.kind === 'file') {
+        expect(afterMiss.binding.sessionId).toBe(newId)
+      }
+      await Bun.sleep(40)
+      expect(updates.length).toBe(countBeforeTransient)
+    } finally {
+      unsub()
+      service.dispose()
+    }
+  })
+
+  test('Issue #1174: in-flight background rebind aborts cleanly when bindTranscript or setPaused(true) intervenes', async () => {
+    const home = makeHome()
+    const oldId = 'cccccccc-1111-4111-8111-111111111111'
+    const newId = 'dddddddd-2222-4222-8222-222222222222'
+    const manualId = 'eeeeeeee-3333-4333-8333-333333333333'
+    const makeAgyTranscript = (prompt: string, reply: string) =>
+      `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          content: prompt,
+          timestamp: '2026-12-23T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          content: reply,
+          created_at: '2026-12-23T10:00:01.000Z',
+        }),
+      ].join('\n')}\n`
+
+    const manualRel = `.gemini/antigravity-cli/brain/${manualId}/.system_generated/logs/transcript.jsonl`
+    const newRel = `.gemini/antigravity-cli/brain/${newId}/.system_generated/logs/transcript.jsonl`
+    const files: Record<string, string> = {
+      [`.gemini/antigravity-cli/brain/${oldId}/.system_generated/logs/transcript.jsonl`]:
+        makeAgyTranscript('Old prompt', 'Old reply'),
+      [newRel]: makeAgyTranscript('Rebound prompt', 'Rebound reply'),
+      [manualRel]: makeAgyTranscript('Manual prompt', 'Manual reply'),
+    }
+
+    let activeLockId = oldId
+    let releaseSlowRead: (() => void) | null = null
+    let holdNewRead = false
+
+    const termInit = makeTerminal({
+      address: 'devbox/t-agy-race',
+      machine: 'devbox',
+      engine: 'agy',
+      title: '',
+      cwd: '/home/bob/app',
+      pid: 100,
+      created_ms: Date.now(),
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `agy:id:${oldId}`,
+      },
+      argv: ['agy'],
+      foreground: {
+        pid: 200,
+        name: 'agy',
+        argv: ['agy'],
+        cwd: '/home/bob/app',
+      },
+      status: { state: 'idle', app: 'agy' },
+    })
+    const { client } = makeFakeClient([termInit], files)
+    const labelWrites: Array<Record<string, string>> = []
+    const racedClient = {
+      ...client,
+      async label(_terminal: string, labels: Record<string, string>) {
+        labelWrites.push(labels)
+      },
+      async fileRead(params: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        if (holdNewRead && params.path === newRel) {
+          await new Promise<void>((resolve) => {
+            releaseSlowRead = resolve
+          })
+        }
+        return client.fileRead(params)
+      },
+      async machineExec({ argv }: { argv: string[] }) {
+        let stdout = ''
+        let code = 1
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          stdout = 'Linux\n'
+          code = 0
+        } else if (argv[0] === 'python3') {
+          stdout = `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
+          code = 0
+        }
+        return {
+          stdout,
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    const service = new HerdrTranscriptService({
+      client: racedClient,
+      homeDir: home,
+    })
+    const unsub = service.onUpdate((state) => updates.push(state))
+    try {
+      await service.getTranscript('devbox/t-agy-race', true)
+      activeLockId = newId
+      holdNewRead = true
+
+      // Trigger background rebind via cache hit and wait until fileRead for newRel is in flight.
+      await service.getTranscript('devbox/t-agy-race', true)
+      await waitUntil(
+        () => releaseSlowRead !== null,
+        'slow background read started',
+      )
+
+      // Intervene with manual bindTranscript BEFORE the slow background read finishes.
+      const manualState = await service.bindTranscript(
+        'devbox/t-agy-race',
+        manualId,
+        manualRel,
+      )
+      expect(manualState.binding.kind).toBe('file')
+      if (manualState.binding.kind === 'file') {
+        expect(manualState.binding.sessionId).toBe(manualId)
+      }
+
+      // Let the slow background read finish: it MUST NOT overwrite manual binding or write vela.session.
+      holdNewRead = false
+      const release = releaseSlowRead as (() => void) | null
+      release?.()
+      await Bun.sleep(40)
+
+      const current = await service.getTranscript('devbox/t-agy-race', true)
+      expect(current.binding.kind).toBe('file')
+      if (current.binding.kind === 'file') {
+        expect(current.binding.sessionId).toBe(manualId)
+      }
+      expect(labelWrites).toEqual([])
+      expect(
+        updates.some(
+          (u) => u.binding.kind === 'file' && u.binding.sessionId === newId,
+        ),
+      ).toBe(false)
     } finally {
       unsub()
       service.dispose()

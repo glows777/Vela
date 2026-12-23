@@ -110,6 +110,7 @@ export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
     cwd: terminal.cwd,
     argv: terminal.argv,
     state: terminal.state,
+    title: terminal.title,
     created_ms: terminal.created_ms,
     pid: terminal.pid,
     foreground: terminal.foreground,
@@ -144,6 +145,14 @@ export function bindingKeyOf(binding: SessionBinding): string {
   return `unbound:${binding.engine}:${binding.reason}`
 }
 
+const LEADING_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+
+function normalizeBindingTitle(raw: string | undefined): string | null {
+  if (!raw) return null
+  const stripped = raw.replace(LEADING_TITLE_SPINNER_RE, '').trim()
+  return stripped || null
+}
+
 export function terminalBindingSignature(terminal: HerdrTerminal): string {
   const fg = terminal.foreground
   return JSON.stringify([
@@ -155,6 +164,8 @@ export function terminalBindingSignature(terminal: HerdrTerminal): string {
     fg?.name ?? null,
     fg?.cwd ?? null,
     terminal.status?.app ?? null,
+    normalizeBindingTitle(terminal.title),
+    normalizeBindingTitle(terminal.status?.title),
     terminal.labels['vela.session'] ?? null,
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] ?? null,
     terminal.labels['alma.session'] ?? null,

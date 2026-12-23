@@ -365,10 +365,50 @@ export function hasCodexResumeIntent(argv: readonly string[]): boolean {
   return false
 }
 
+const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+const GENERIC_SHELL_TITLES = new Set([
+  'codex',
+  'zsh',
+  '-zsh',
+  'bash',
+  '-bash',
+  'sh',
+  '-sh',
+  'fish',
+  '-fish',
+])
+
+/**
+ * True when Codex has updated the terminal window title to a thread-specific title
+ * (e.g. `<thread title> | <cwd>` after an in-TUI `/resume`), rather than its default
+ * idle title (`codex`, shell names, empty, full/tilde cwd, or bare directory basename).
+ */
+export function hasCodexSessionTitle(
+  title: string | undefined,
+  cwd?: string,
+): boolean {
+  const trimmed = title?.replace(CODEX_TITLE_SPINNER_RE, '').trim()
+  if (!trimmed) return false
+  if (GENERIC_SHELL_TITLES.has(trimmed.toLowerCase())) return false
+  if (trimmed === '~' || trimmed === '/' || trimmed.startsWith('~/')) {
+    return false
+  }
+  const normalizedCwd = cwd?.replace(/\/+$/, '') || cwd || ''
+  if (normalizedCwd) {
+    if (trimmed === normalizedCwd || trimmed === `${normalizedCwd}/`) {
+      return false
+    }
+    const dirName = basename(normalizedCwd).trim()
+    if (dirName && trimmed === dirName) return false
+  }
+  return true
+}
+
 /**
  * Reject an uncorroborated (`lockVerified: false`) Codex rollout on a fresh GUI launch
- * when the session predates `createdMs` beyond the 60s skew window and `argv` has no
- * resume intent. Never rejects lock-verified rollouts (preserving in-terminal `/resume`).
+ * when the session predates `createdMs` beyond the 60s skew window and neither `argv`
+ * nor a thread-specific terminal title corroborates an active resumed session.
+ * Never rejects lock-verified rollouts (preserving in-terminal `/resume`).
  */
 export function isStaleUncorroboratedCodexLaunch(input: {
   open: Extract<CodexOpenSession, { kind: 'rollout' }>
@@ -376,6 +416,8 @@ export function isStaleUncorroboratedCodexLaunch(input: {
   createdMs?: number
   argv: readonly string[]
   local: boolean
+  title?: string
+  cwd?: string
 }): boolean {
   if (input.open.lockVerified || !input.isGuiLaunch) return false
   if (
@@ -386,6 +428,7 @@ export function isStaleUncorroboratedCodexLaunch(input: {
     return false
   }
   if (hasCodexResumeIntent(input.argv)) return false
+  if (hasCodexSessionTitle(input.title, input.cwd)) return false
   const sessionCreatedMs =
     extractUuidV7TimestampMs(input.open.sessionId) ??
     (input.local ? extractLocalRolloutFilenameMs(input.open.path) : null)
