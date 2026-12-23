@@ -15,17 +15,11 @@ import type {
   HerdrTranscriptCandidate,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import {
-  type LocalVelaCandidatesLister,
-  listCandidates,
-  resolveSessionBinding,
-} from './binding.ts'
+import { type LocalVelaCandidatesLister, listCandidates } from './binding.ts'
 import {
   buildLivePreviewContext,
   createTranscriptLivePreviewPoller,
-  extractLastTurnPrompts,
   type HerdrLivePreviewPoller,
-  isTranscriptAwaitingReply,
 } from './live-preview-poller.ts'
 import {
   dispatchLocalVelaSessionChanged,
@@ -38,6 +32,7 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  buildCommittedTranscriptMeta,
   executeBackgroundRefresh,
   executeLoadEarlier,
   type HerdrTranscriptServiceOptions,
@@ -45,6 +40,7 @@ import {
   loadTranscriptForBinding,
   persistAutoSessionLabel,
   resolveActiveTerminalBinding,
+  resolveBindingForLoad,
   type TranscriptCacheEntry,
   validateManualBinding,
 } from './transcript-load.ts'
@@ -217,7 +213,11 @@ export class HerdrTranscriptService {
           this.lastEmittedSig.set(address, stateSignature(cached.state))
         }
         this.touchCache(address, cached)
-        void this.refreshCachedInBackground(address, cached.bindingKey)
+        void this.refreshCachedInBackground(
+          address,
+          cached.bindingKey,
+          watch || this.watched.has(address),
+        )
         return cached.state
       }
     }
@@ -273,20 +273,15 @@ export class HerdrTranscriptService {
       return unboundTranscriptState(address, 'terminal_not_found')
     }
 
-    const cached = this.cache.get(address)
-    const manual = this.manualBindings.get(address)
-    const canReuseBinding =
-      (watchMode === 'refresh' || watchMode === 'none') &&
-      !forceRebind &&
-      isReusableTranscriptCache(terminal, cached, manual)
-    const binding = canReuseBinding
-      ? cached!.binding
-      : await resolveSessionBinding({
-          terminal: toBindingTerminal(terminal),
-          io: this.io,
-          manual: manual ?? null,
-        })
-    if (!canReuseBinding) this.onBindingResolved?.(terminal, binding)
+    const { binding, reused } = await resolveBindingForLoad({
+      terminal,
+      cached: this.cache.get(address),
+      manual: this.manualBindings.get(address),
+      watchMode,
+      forceRebind,
+      io: this.io,
+    })
+    if (!reused) this.onBindingResolved?.(terminal, binding)
 
     const state = await this.loadForBinding(terminal, binding)
     persistAutoSessionLabel({
@@ -510,7 +505,7 @@ export class HerdrTranscriptService {
     this.unwatchAll()
     this.watchGen.clear()
     invalidateCachedPrefetches(this.cache.values())
-    for (const c of [
+    const collections: Array<{ clear(): void }> = [
       this.cache,
       this.manualBindings,
       this.backgroundRefreshes,
@@ -521,9 +516,8 @@ export class HerdrTranscriptService {
       this.persistedSessionLabels,
       this.lastEmittedSig,
       this.listeners,
-    ]) {
-      c.clear()
-    }
+    ]
+    for (const c of collections) c.clear()
   }
 
   private bumpWatchGen(address: string): number {
@@ -535,45 +529,57 @@ export class HerdrTranscriptService {
   private async refreshCachedInBackground(
     address: string,
     expectedBindingKey: string,
+    allowRebind: boolean,
   ): Promise<void> {
     if (this.disposed || this.paused || this.backgroundRefreshes.has(address)) {
       return
     }
     this.backgroundRefreshes.add(address)
     try {
+      const initialCached = this.cache.get(address)
+      const manual = this.manualBindings.get(address)
+      const expectedManualKey = manualBindingKeyOf(manual)
       const result = await executeBackgroundRefresh({
-        address,
         expectedBindingKey,
         terminal: this.findTerminal(address),
-        cached: this.cache.get(address),
-        manual: this.manualBindings.get(address),
+        cached: initialCached,
+        manual,
+        allowRebind,
         io: this.io,
-        labelFn: this.client.label?.bind(this.client),
-        persistedSessionLabels: this.persistedSessionLabels,
+        pageSize: this.pageSize,
+        fetchVelaMessages: this.fetchVelaMessages,
+        getSessionTitle: this.getSessionTitle,
         isAborted: () => this.disposed || this.paused,
-        getCurrentBindingKey: () => this.cache.get(address)?.bindingKey,
-        onBindingChanged: (terminal, cached, binding) => {
-          cached.reader?.invalidatePrefetch()
-          this.livePreviewPoller?.clear(address)
-          this.localVelaPreview.clear(address)
-          this.onBindingResolved?.(terminal, binding)
-        },
-        loadForBinding: (terminal, binding) =>
-          this.loadForBinding(terminal, binding),
+        getCurrentCached: () => this.cache.get(address),
       })
+      const latestTerminal = this.findTerminal(address)
       if (
         !result ||
+        !latestTerminal ||
         this.disposed ||
-        this.cache.get(address)?.bindingKey !== result.bindingKey
+        this.paused ||
+        this.inFlightRefreshes.has(address) ||
+        this.cache.get(address) !== initialCached ||
+        manualBindingKeyOf(this.manualBindings.get(address)) !==
+          expectedManualKey
       ) {
         return
       }
-      if (
-        !this.paused &&
-        this.desiredWatched.has(address) &&
-        this.watched.has(address)
-      ) {
-        this.ensureWatched(result.terminal, result.binding, result.state, true)
+      if (result.bindingChanged) {
+        initialCached?.reader?.invalidatePrefetch()
+        this.livePreviewPoller?.clear(address)
+        this.localVelaPreview.clear(address)
+        this.onBindingResolved?.(latestTerminal, result.binding)
+        persistAutoSessionLabel({
+          terminal: latestTerminal,
+          binding: result.binding,
+          labelFn: this.client.label?.bind(this.client),
+          persisted: this.persistedSessionLabels,
+        })
+      }
+      this.touchCache(address, result.entry)
+      if (this.desiredWatched.has(address) && this.watched.has(address)) {
+        this.ensureWatched(latestTerminal, result.binding, result.state, true)
       }
       this.emitIfChanged(
         result.bindingChanged
@@ -763,13 +769,7 @@ export class HerdrTranscriptService {
     if (this.lastEmittedSig.get(state.terminal) === sig) return
     this.lastEmittedSig.set(state.terminal, sig)
     this.emit(state)
-    const { lastAssistantText } = extractLastTurnPrompts(state.messages)
-    const committed = {
-      totalLines: state.totalLines,
-      lastMessageId: state.messages.at(-1)?.id ?? null,
-      awaitingReply: isTranscriptAwaitingReply(state),
-      lastAssistantText,
-    }
+    const committed = buildCommittedTranscriptMeta(state)
     this.livePreviewPoller?.notifyTranscriptCommitted(state.terminal, committed)
     this.localVelaPreview.notifyTranscriptCommitted(state.terminal, committed)
   }

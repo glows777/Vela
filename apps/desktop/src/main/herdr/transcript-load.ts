@@ -15,6 +15,10 @@ import {
 } from './binding.ts'
 import type { HerdrClient } from './client.ts'
 import {
+  extractLastTurnPrompts,
+  isTranscriptAwaitingReply,
+} from './live-preview-poller.ts'
+import {
   assertUnderAllowedRoot,
   detectTerminalEngine,
   isTranscriptEngine,
@@ -34,6 +38,7 @@ import {
   bindingKeyOf,
   emptyBindingState,
   failedBindingState,
+  isReusableTranscriptCache,
   manualBindingKeyOf,
   parsedToTranscriptState,
   type ResolvedActiveBinding,
@@ -224,15 +229,16 @@ async function resolveLiveBackgroundBinding(input: {
   terminal: HerdrTerminal
   cached: TranscriptCacheEntry
   manual: ManualBinding | undefined
+  allowRebind: boolean
   io: TranscriptIO
 }): Promise<{
   binding: SessionBinding
   bindingKey: string
   bindingChanged: boolean
 }> {
-  const { terminal, cached, manual, io } = input
+  const { terminal, cached, manual, allowRebind, io } = input
   const resolved =
-    terminal.state === 'live' && !manual
+    allowRebind && terminal.state === 'live' && !manual
       ? await resolveSessionBinding({
           terminal: toBindingTerminal(terminal),
           io,
@@ -261,34 +267,27 @@ async function resolveLiveBackgroundBinding(input: {
 }
 
 /**
- * Runs a single background refresh against a cached transcript entry, re-checking live
- * runtime proofs for `/resume` rebinds and syncing `vela.session` when changed.
+ * Runs a stateless background refresh against a cached transcript entry, re-checking live
+ * runtime proofs for `/resume` rebinds without mutating cache or labels before the caller
+ * re-validates commit invariants.
  */
 export async function executeBackgroundRefresh(input: {
-  address: string
   expectedBindingKey: string
   terminal: HerdrTerminal | undefined
   cached: TranscriptCacheEntry | undefined
   manual: ManualBinding | undefined
+  allowRebind: boolean
   io: TranscriptIO
-  labelFn?: HerdrClient['label']
-  persistedSessionLabels: Set<string>
+  pageSize?: number
+  fetchVelaMessages?: VelaMessagesFetcher
+  getSessionTitle?: (address: string) => string | undefined
   isAborted: () => boolean
-  getCurrentBindingKey: () => string | undefined
-  onBindingChanged: (
-    terminal: HerdrTerminal,
-    cached: TranscriptCacheEntry,
-    binding: SessionBinding,
-  ) => void
-  loadForBinding: (
-    terminal: HerdrTerminal,
-    binding: SessionBinding,
-  ) => Promise<HerdrTranscriptState<Message>>
+  getCurrentCached: () => TranscriptCacheEntry | undefined
 }): Promise<{
-  terminal: HerdrTerminal
   binding: SessionBinding
   bindingKey: string
   bindingChanged: boolean
+  entry: TranscriptCacheEntry
   state: HerdrTranscriptState<Message>
 } | null> {
   const {
@@ -296,13 +295,13 @@ export async function executeBackgroundRefresh(input: {
     terminal,
     cached,
     manual,
+    allowRebind,
     io,
-    labelFn,
-    persistedSessionLabels,
+    pageSize,
+    fetchVelaMessages,
+    getSessionTitle,
     isAborted,
-    getCurrentBindingKey,
-    onBindingChanged,
-    loadForBinding,
+    getCurrentCached,
   } = input
   if (
     !terminal ||
@@ -314,23 +313,58 @@ export async function executeBackgroundRefresh(input: {
     return null
   }
   const { binding, bindingKey, bindingChanged } =
-    await resolveLiveBackgroundBinding({ terminal, cached, manual, io })
-  if (isAborted() || getCurrentBindingKey() !== expectedBindingKey) {
+    await resolveLiveBackgroundBinding({
+      terminal,
+      cached,
+      manual,
+      allowRebind,
+      io,
+    })
+  if (isAborted() || getCurrentCached() !== cached) {
     return null
   }
-  if (bindingChanged) {
-    onBindingChanged(terminal, cached, binding)
+  const loaded = await loadTranscriptForBinding({
+    terminal,
+    binding,
+    cached,
+    getCached: getCurrentCached,
+    manualKey: manualBindingKeyOf(manual),
+    io,
+    pageSize,
+    fetchVelaMessages,
+    getSessionTitle,
+  })
+  return {
+    binding,
+    bindingKey,
+    bindingChanged,
+    entry: loaded.entry,
+    state: loaded.state,
   }
-  const state = await loadForBinding(terminal, binding)
-  if (bindingChanged) {
-    persistAutoSessionLabel({
-      terminal,
-      binding,
-      labelFn,
-      persisted: persistedSessionLabels,
-    })
-  }
-  return { terminal, binding, bindingKey, bindingChanged, state }
+}
+
+/** Resolves the session binding for a full transcript load or refresh, reusing cache when permitted. */
+export async function resolveBindingForLoad(input: {
+  terminal: HerdrTerminal
+  cached: TranscriptCacheEntry | undefined
+  manual: ManualBinding | undefined
+  watchMode: 'start' | 'refresh' | 'none'
+  forceRebind: boolean
+  io: TranscriptIO
+}): Promise<{ binding: SessionBinding; reused: boolean }> {
+  const { terminal, cached, manual, watchMode, forceRebind, io } = input
+  const reused =
+    (watchMode === 'refresh' || watchMode === 'none') &&
+    !forceRebind &&
+    isReusableTranscriptCache(terminal, cached, manual)
+  const binding = reused
+    ? cached!.binding
+    : await resolveSessionBinding({
+        terminal: toBindingTerminal(terminal),
+        io,
+        manual: manual ?? null,
+      })
+  return { binding, reused }
 }
 
 /** Resolves the currently active binding for a terminal, reusing a fresh cached entry when unchanged. */
@@ -377,17 +411,20 @@ export function persistAutoSessionLabel(input: {
     (binding.engine !== 'codex' &&
       binding.engine !== 'agy' &&
       binding.engine !== 'claude') ||
-    (binding.source !== 'pid' &&
-      binding.source !== 'lock' &&
-      !(binding.engine === 'codex' && binding.source === 'argv')) ||
+    (binding.source !== 'pid' && binding.source !== 'lock') ||
     typeof labelFn !== 'function'
   ) {
     return
   }
   const desired = `${binding.engine}:id:${binding.sessionId}`
-  if (terminal.labels['vela.session'] === desired) return
   const prefix = `${terminal.address}:`
   const key = `${prefix}${binding.engine}:${binding.sessionId}`
+  if (terminal.labels['vela.session'] === desired) {
+    for (const existing of [...persisted]) {
+      if (existing.startsWith(prefix)) persisted.delete(existing)
+    }
+    return
+  }
   if (persisted.has(key)) return
   for (const existing of [...persisted]) {
     if (existing.startsWith(prefix)) persisted.delete(existing)
@@ -398,6 +435,19 @@ export function persistAutoSessionLabel(input: {
   }).catch(() => {
     persisted.delete(key)
   })
+}
+
+/** Builds the committed-transcript snapshot used to settle live terminal previews. */
+export function buildCommittedTranscriptMeta(
+  state: HerdrTranscriptState<Message>,
+) {
+  const { lastAssistantText } = extractLastTurnPrompts(state.messages)
+  return {
+    totalLines: state.totalLines,
+    lastMessageId: state.messages.at(-1)?.id ?? null,
+    awaitingReply: isTranscriptAwaitingReply(state),
+    lastAssistantText,
+  }
 }
 
 /** Validates and builds a manual transcript binding under the engine's allowed root. */

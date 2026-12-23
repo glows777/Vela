@@ -152,6 +152,7 @@ export function useHerdrTranscript(
       ? `${initialCached.binding.kind}:${initialCached.binding.engine}:${initialCached.binding.sessionId}`
       : null,
   )
+  const updateSeqRef = useRef(0)
   const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
 
@@ -168,11 +169,6 @@ export function useHerdrTranscript(
     const cached = shouldLoad
       ? readCachedHerdrTranscript(terminal.address, cacheIdentity)
       : null
-    lastSessionKeyRef.current =
-      cached &&
-      (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc')
-        ? `${cached.binding.kind}:${cached.binding.engine}:${cached.binding.sessionId}`
-        : null
     setState(cached)
     setLivePreview(null)
     setLoading(shouldLoad && cached === null)
@@ -219,10 +215,16 @@ export function useHerdrTranscript(
     let wasHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const cached = readCachedHerdrTranscript(terminal.address, cacheIdentity)
+    lastSessionKeyRef.current =
+      cached &&
+      (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc')
+        ? `${cached.binding.kind}:${cached.binding.engine}:${cached.binding.sessionId}`
+        : null
     setLoading(cached === null)
     setRevalidating(cached !== null)
     const unsubscribe = vela.herdr.onTranscriptUpdate((next) => {
       if (!cancelled && next.terminal === terminal.address) {
+        updateSeqRef.current += 1
         if (next.backgroundRefresh) setSilentSyncSeq((n) => n + 1)
         commitTranscript(terminal.address, next)
       }
@@ -283,9 +285,15 @@ export function useHerdrTranscript(
     if (!shouldLoad) return
     const targetAddress = terminal.address
     const targetKey = nextTrackedKey
+    const seqBefore = updateSeqRef.current
     try {
       const next = await vela.herdr.getTranscript(targetAddress, true)
-      if (activeKeyRef.current !== targetKey) return
+      if (
+        activeKeyRef.current !== targetKey ||
+        updateSeqRef.current !== seqBefore
+      ) {
+        return
+      }
       commitTranscript(targetAddress, next)
     } catch {
       // Errors are surfaced on transcript state or ignored on background rebind.

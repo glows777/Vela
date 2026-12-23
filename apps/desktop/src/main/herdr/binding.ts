@@ -112,11 +112,10 @@ async function resolveRef(
 
 const LIVE_RUNTIME_FIRST_ENGINES = new Set<NormalizedEngine>(['codex', 'agy'])
 
-function hasConcreteLiveBinding(binding: SessionBinding): boolean {
+function isVerifiedLiveRuntimeProof(binding: SessionBinding): boolean {
   return (
-    binding.kind === 'file' ||
-    binding.kind === 'vela-rpc' ||
-    (binding.kind === 'pending' && Boolean(binding.sessionId))
+    binding.kind === 'file' &&
+    (binding.source === 'pid' || binding.source === 'lock')
   )
 }
 
@@ -194,7 +193,7 @@ export async function resolveSessionBinding(input: {
   let runtimeBinding: SessionBinding | null = null
   if (isLive && LIVE_RUNTIME_FIRST_ENGINES.has(engine) && adapter) {
     runtimeBinding = await resolveRuntimeBinding()
-    if (hasConcreteLiveBinding(runtimeBinding)) {
+    if (isVerifiedLiveRuntimeProof(runtimeBinding)) {
       return runtimeBinding
     }
   }

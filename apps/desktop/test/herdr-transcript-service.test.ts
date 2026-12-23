@@ -2368,4 +2368,154 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       service.dispose()
     }
   })
+
+  test('Issue #1174: in-flight background rebind aborts cleanly when bindTranscript or setPaused(true) intervenes', async () => {
+    const home = makeHome()
+    const oldId = 'cccccccc-1111-4111-8111-111111111111'
+    const newId = 'dddddddd-2222-4222-8222-222222222222'
+    const manualId = 'eeeeeeee-3333-4333-8333-333333333333'
+    const makeAgyTranscript = (prompt: string, reply: string) =>
+      `${[
+        JSON.stringify({
+          type: 'USER_INPUT',
+          content: prompt,
+          timestamp: '2026-12-23T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          content: reply,
+          created_at: '2026-12-23T10:00:01.000Z',
+        }),
+      ].join('\n')}\n`
+
+    const manualRel = `.gemini/antigravity-cli/brain/${manualId}/.system_generated/logs/transcript.jsonl`
+    const newRel = `.gemini/antigravity-cli/brain/${newId}/.system_generated/logs/transcript.jsonl`
+    const files: Record<string, string> = {
+      [`.gemini/antigravity-cli/brain/${oldId}/.system_generated/logs/transcript.jsonl`]:
+        makeAgyTranscript('Old prompt', 'Old reply'),
+      [newRel]: makeAgyTranscript('Rebound prompt', 'Rebound reply'),
+      [manualRel]: makeAgyTranscript('Manual prompt', 'Manual reply'),
+    }
+
+    let activeLockId = oldId
+    let releaseSlowRead: (() => void) | null = null
+    let holdNewRead = false
+
+    const termInit = makeTerminal({
+      address: 'devbox/t-agy-race',
+      machine: 'devbox',
+      engine: 'agy',
+      title: '',
+      cwd: '/home/bob/app',
+      pid: 100,
+      created_ms: Date.now(),
+      labels: {
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+        'vela.session': `agy:id:${oldId}`,
+      },
+      argv: ['agy'],
+      foreground: {
+        pid: 200,
+        name: 'agy',
+        argv: ['agy'],
+        cwd: '/home/bob/app',
+      },
+      status: { state: 'idle', app: 'agy' },
+    })
+    const { client } = makeFakeClient([termInit], files)
+    const labelWrites: Array<Record<string, string>> = []
+    const racedClient = {
+      ...client,
+      async label(_terminal: string, labels: Record<string, string>) {
+        labelWrites.push(labels)
+      },
+      async fileRead(params: {
+        path: string
+        offset?: number
+        limit?: number
+      }) {
+        if (holdNewRead && params.path === newRel) {
+          await new Promise<void>((resolve) => {
+            releaseSlowRead = resolve
+          })
+        }
+        return client.fileRead(params)
+      },
+      async machineExec({ argv }: { argv: string[] }) {
+        let stdout = ''
+        let code = 1
+        if (argv[0] === 'uname' && argv[1] === '-s') {
+          stdout = 'Linux\n'
+          code = 0
+        } else if (argv[0] === 'python3') {
+          stdout = `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
+          code = 0
+        }
+        return {
+          stdout,
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }
+      },
+    }
+
+    const updates: HerdrTranscriptState<Message>[] = []
+    const service = new HerdrTranscriptService({
+      client: racedClient,
+      homeDir: home,
+    })
+    const unsub = service.onUpdate((state) => updates.push(state))
+    try {
+      await service.getTranscript('devbox/t-agy-race', true)
+      activeLockId = newId
+      holdNewRead = true
+
+      // Trigger background rebind via cache hit and wait until fileRead for newRel is in flight.
+      await service.getTranscript('devbox/t-agy-race', true)
+      await waitUntil(
+        () => releaseSlowRead !== null,
+        'slow background read started',
+      )
+
+      // Intervene with manual bindTranscript BEFORE the slow background read finishes.
+      const manualState = await service.bindTranscript(
+        'devbox/t-agy-race',
+        manualId,
+        manualRel,
+      )
+      expect(manualState.binding.kind).toBe('file')
+      if (manualState.binding.kind === 'file') {
+        expect(manualState.binding.sessionId).toBe(manualId)
+      }
+
+      // Let the slow background read finish: it MUST NOT overwrite manual binding or write vela.session.
+      holdNewRead = false
+      const release = releaseSlowRead as (() => void) | null
+      release?.()
+      await Bun.sleep(40)
+
+      const current = await service.getTranscript('devbox/t-agy-race', true)
+      expect(current.binding.kind).toBe('file')
+      if (current.binding.kind === 'file') {
+        expect(current.binding.sessionId).toBe(manualId)
+      }
+      expect(labelWrites).toEqual([])
+      expect(
+        updates.some(
+          (u) => u.binding.kind === 'file' && u.binding.sessionId === newId,
+        ),
+      ).toBe(false)
+    } finally {
+      unsub()
+      service.dispose()
+    }
+  })
 })

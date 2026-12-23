@@ -365,21 +365,42 @@ export function hasCodexResumeIntent(argv: readonly string[]): boolean {
   return false
 }
 
+const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+const GENERIC_SHELL_TITLES = new Set([
+  'codex',
+  'zsh',
+  '-zsh',
+  'bash',
+  '-bash',
+  'sh',
+  '-sh',
+  'fish',
+  '-fish',
+])
+
 /**
  * True when Codex has updated the terminal window title to a thread-specific title
  * (e.g. `<thread title> | <cwd>` after an in-TUI `/resume`), rather than its default
- * idle title (`codex`, empty, or bare working-directory basename).
+ * idle title (`codex`, shell names, empty, full/tilde cwd, or bare directory basename).
  */
 export function hasCodexSessionTitle(
   title: string | undefined,
   cwd?: string,
 ): boolean {
-  const trimmed = title?.trim()
+  const trimmed = title?.replace(CODEX_TITLE_SPINNER_RE, '').trim()
   if (!trimmed) return false
-  if (trimmed.toLowerCase() === 'codex') return false
-  if (trimmed === '~' || trimmed === '/') return false
-  const dirName = cwd ? basename(cwd.replace(/\/+$/, '') || cwd).trim() : ''
-  if (dirName && trimmed === dirName) return false
+  if (GENERIC_SHELL_TITLES.has(trimmed.toLowerCase())) return false
+  if (trimmed === '~' || trimmed === '/' || trimmed.startsWith('~/')) {
+    return false
+  }
+  const normalizedCwd = cwd?.replace(/\/+$/, '') || cwd || ''
+  if (normalizedCwd) {
+    if (trimmed === normalizedCwd || trimmed === `${normalizedCwd}/`) {
+      return false
+    }
+    const dirName = basename(normalizedCwd).trim()
+    if (dirName && trimmed === dirName) return false
+  }
   return true
 }
 
