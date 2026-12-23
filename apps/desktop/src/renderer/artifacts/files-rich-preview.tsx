@@ -24,6 +24,7 @@ import {
 import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
 import { SessionArtifactsContext } from './artifact-context.tsx'
+import { MediaArtifactStage } from './media-artifact-stage.tsx'
 import { MermaidFigure } from './mermaid-figure.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
 
@@ -151,6 +152,19 @@ export function FilesRichPreview({
     }
   }, [handle, kind, syncIframeTheme])
 
+  const resolveSvgText = useCallback(async (): Promise<string> => {
+    const current = handleRef.current
+    if (current && typeof vela?.artifacts?.readText === 'function') {
+      return vela.artifacts.readText(current.token)
+    }
+    if (textContent !== undefined) return textContent
+    const preview = await vela.workspaceInspector.readFile(
+      targetRef.current,
+      path,
+    )
+    return preview.binary ? '' : preview.content
+  }, [path, textContent])
+
   if (kind === 'markdown') {
     if (loadingText) {
       return (
@@ -188,7 +202,11 @@ export function FilesRichPreview({
         className="flex flex-1 min-h-0 overflow-hidden bg-paper"
         data-files-rich-preview="mermaid"
       >
-        <MermaidFigure source={textContent ?? ''} variant="stage" />
+        <MermaidFigure
+          source={textContent ?? ''}
+          title={path}
+          variant="stage"
+        />
       </div>
     )
   }
@@ -213,17 +231,14 @@ export function FilesRichPreview({
 
   if (kind === 'image' || kind === 'svg') {
     return (
-      <div
-        className="flex flex-1 min-h-0 items-center justify-center overflow-auto bg-canvas p-6"
-        data-files-rich-preview={kind}
-      >
-        <img
-          key={mediaUrl}
-          src={mediaUrl}
-          alt={path}
-          className="max-w-full max-h-full object-contain rounded-inner"
-        />
-      </div>
+      <MediaArtifactStage
+        kind={kind}
+        src={mediaUrl}
+        title={path}
+        token={handle.token}
+        resolveSvgText={kind === 'svg' ? resolveSvgText : undefined}
+        dataAttributes={{ 'data-files-rich-preview': kind }}
+      />
     )
   }
 

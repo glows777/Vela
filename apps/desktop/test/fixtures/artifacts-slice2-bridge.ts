@@ -26,6 +26,8 @@ export function installSlice2RendererBridge({
   const openPopoutCalls: Array<{ token: string; title?: string }> = []
   const setNetworkCalls: Array<{ token: string; allowNetwork: boolean }> = []
   const openInBrowserCalls: string[] = []
+  const saveFileCalls: unknown[] = []
+  const copyImageCalls: unknown[] = []
 
   const w = window as unknown as {
     __s2Log: Record<string, unknown>
@@ -48,6 +50,8 @@ export function installSlice2RendererBridge({
     openPopoutCalls,
     setNetworkCalls,
     openInBrowserCalls,
+    saveFileCalls,
+    copyImageCalls,
   }
 
   const realArtifacts = w.__realArtifactsBridge
@@ -789,6 +793,15 @@ export function installSlice2RendererBridge({
       openInBrowser: (token: string) => {
         openInBrowserCalls.push(token)
         return realArtifacts.openInBrowser!(token)
+      },
+      readText: (token: string) => realArtifacts.readText!(token),
+      saveFile: (input: unknown) => {
+        saveFileCalls.push(input)
+        return realArtifacts.saveFile!(input)
+      },
+      copyImage: (input: unknown) => {
+        copyImageCalls.push(input)
+        return realArtifacts.copyImage!(input)
       },
     },
   }

@@ -57,6 +57,7 @@ mock.module('electron', () => ({
   },
   protocol: { registerSchemesAsPrivileged: () => {} },
   clipboard: {},
+  ClipboardItem: class {},
   ipcMain: { handle: () => {}, removeHandler: () => {} },
   shell: {},
   net: { fetch: async () => new Response(null), isOnline: () => false },

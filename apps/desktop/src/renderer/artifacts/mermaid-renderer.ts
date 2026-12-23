@@ -94,21 +94,49 @@ function decodeXmlEntities(input: string): string {
     })
 }
 
+const SAFE_RASTER_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=]+$/i
+
+export type SvgSanitizeOptions = {
+  /**
+   * Allows safe raster `data:image/<raster>;base64,...` URIs strictly on
+   * `<image>` elements (never `image/svg+xml`, never `<a>`/`<use>`).
+   * Defaults to `false` for Mermaid diagrams; enabled for SVG artifact export.
+   */
+  allowRasterImageDataUrls?: boolean
+}
+
 /**
  * Strict SVG `href` / `xlink:href` allowlist shared by string and DOM sanitizers:
  * - Decodes XML character references and strips ASCII controls/whitespace
  *   (which Chromium ignores when parsing URL schemes like `java\tscript:`).
- * - Allows ONLY `#...` local fragments (and ONLY `#...` on `<use>`), or
- *   explicit `http://` / `https://` URLs on links.
+ * - Allows ONLY `#...` local fragments (and ONLY `#...` on `<use>`),
+ *   explicit `http://` / `https://` URLs on links, or (when opted in) safe
+ *   base64 raster `data:image/...` URLs strictly on `<image>` elements.
  */
-export function isSafeSvgHref(rawValue: string, tagName: string): boolean {
+export function isSafeSvgHref(
+  rawValue: string,
+  tagName: string,
+  options?: SvgSanitizeOptions,
+): boolean {
   const normalized = decodeXmlEntities(rawValue)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control/whitespace that browsers ignore in URL schemes
     .replace(/[\x00-\x20\x7f]+/g, '')
     .trim()
   if (!normalized) return false
   if (normalized.startsWith('#')) return true
-  if (tagName.toLowerCase() === 'use') return false
+  const lowerTag = tagName.toLowerCase()
+  const localTag = lowerTag.includes(':')
+    ? lowerTag.slice(lowerTag.indexOf(':') + 1)
+    : lowerTag
+  if (
+    options?.allowRasterImageDataUrls &&
+    localTag === 'image' &&
+    SAFE_RASTER_IMAGE_DATA_URL_RE.test(normalized)
+  ) {
+    return true
+  }
+  if (localTag === 'use') return false
   return /^https?:\/\//i.test(normalized)
 }
 
@@ -117,7 +145,10 @@ export function isSafeSvgHref(rawValue: string, tagName: string): boolean {
  * rejects non-SVG output, strips script/foreignObject/embed/SMIL tags and event
  * handlers, and enforces the strict `isSafeSvgHref` allowlist on every `href`.
  */
-export function sanitizeMermaidSvg(svg: string): string {
+export function sanitizeMermaidSvg(
+  svg: string,
+  options?: SvgSanitizeOptions,
+): string {
   const trimmed = svg.trim()
   if (!/^<svg\b/i.test(trimmed)) {
     throw new Error('Diagram renderer did not produce valid SVG output')
@@ -138,7 +169,7 @@ export function sanitizeMermaidSvg(svg: string): string {
             bare?: string,
           ): string => {
             const val = dbl ?? sgl ?? bare ?? ''
-            return isSafeSvgHref(val, tagName) ? attrMatch : ''
+            return isSafeSvgHref(val, tagName, options) ? attrMatch : ''
           },
         )
         return `<${tagName}${cleanedAttrs}${selfClose}>`

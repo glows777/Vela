@@ -55,6 +55,7 @@ export interface DialogContentProps
   extends ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
   title: string
   description?: string
+  bodyClassName?: string
   children: ReactNode
 }
 
@@ -187,6 +188,7 @@ export function isStaleOutsidePointer(
 export function DialogContent({
   title,
   description,
+  bodyClassName,
   children,
   className,
   onEscapeKeyDown,
@@ -255,7 +257,7 @@ export function DialogContent({
           <X size={16} aria-hidden="true" />
         </DialogPrimitive.Close>
       </header>
-      <div className="flex flex-col gap-4">{children}</div>
+      <div className={cn('flex flex-col gap-4', bodyClassName)}>{children}</div>
     </>
   )
 

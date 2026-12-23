@@ -6,11 +6,15 @@
 import {
   ARTIFACT_INLINE_LANGUAGES,
   ARTIFACT_MAX_BYTES,
+  ARTIFACT_MIME_TYPES,
   type ArtifactInlineLanguage,
   type ArtifactRegisterInput,
+  type ArtifactSaveFileResult,
   type ArtifactSessionHandle,
   type ArtifactUpdateInput,
+  getArtifactMimeType,
   isAllowedArtifactMime,
+  isTextReadableArtifactMime,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
@@ -23,9 +27,56 @@ const MAX_IDENTIFIER_LENGTH = 256
 const MAX_TITLE_LENGTH = 256
 const MAX_BLOCK_INDEX = 10_000
 const MAX_INLINE_ASSETS = 64
+const MAX_BASE64_CHARS = Math.ceil((ARTIFACT_MAX_BYTES * 4) / 3) + 4
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in IPC identifiers
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip NUL and C0 controls from suggested save filenames
+const CONTROL_CHARS_GLOBAL_RE = /[\x00-\x1f\x7f]+/g
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const INLINE_LANGUAGE_SET = new Set<string>(ARTIFACT_INLINE_LANGUAGES)
+
+const MIME_ALLOWED_SAVE_EXTS: Readonly<Record<string, readonly string[]>> = {
+  'image/png': ['png'],
+  'image/svg+xml': ['svg'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/webp': ['webp'],
+  'image/gif': ['gif'],
+  'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/x-icon': ['ico'],
+  'text/html': ['html', 'htm'],
+  'text/markdown': ['md', 'markdown'],
+  'text/plain': ['txt', 'mmd', 'mermaid', 'jsx', 'tsx', 'ts'],
+  'application/pdf': ['pdf'],
+  'application/json': ['json', 'map'],
+  'text/css': ['css'],
+  'text/javascript': ['js', 'mjs', 'cjs'],
+  'application/xml': ['xml'],
+  'application/octet-stream': ['bin'],
+}
+
+export type ResolvedArtifactSaveInput =
+  | {
+      kind: 'token'
+      token: string
+      suggestedName: string
+      mime: string
+    }
+  | {
+      kind: 'bytes'
+      bytes: Uint8Array
+      suggestedName: string
+      mime: string
+    }
+
+export type ResolvedArtifactCopyImageInput =
+  | { kind: 'png'; bytes: Uint8Array }
+  | { kind: 'token'; token: string }
+
+export type ArtifactsDispatchContext = {
+  senderWindow?: unknown
+}
 
 export type ArtifactsDispatchDeps = {
   registry: ArtifactRegistry
@@ -37,6 +88,14 @@ export type ArtifactsDispatchDeps = {
   closePopoutByToken?: (token: string) => void
   closePopoutByScope?: (scope: string) => void
   openInBrowser?: (token: string) => Promise<boolean>
+  readText?: (token: string) => Promise<string>
+  saveFile?: (
+    input: ResolvedArtifactSaveInput,
+    context?: ArtifactsDispatchContext,
+  ) => Promise<ArtifactSaveFileResult>
+  copyImage?: (
+    input: ResolvedArtifactCopyImageInput,
+  ) => boolean | Promise<boolean>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -265,10 +324,229 @@ function assertWorkspaceResolverAvailable(
   }
 }
 
+function isPngBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  )
+}
+
+function decodeStrictBase64(value: unknown, label: string): Uint8Array {
+  if (typeof value !== 'string') {
+    throw new TypeError(`${label} must be a base64 string`)
+  }
+  if (value.length === 0) {
+    throw new RangeError(`${label} must not be empty`)
+  }
+  if (value.length > MAX_BASE64_CHARS) {
+    throw new RangeError(`${label} exceeds ${ARTIFACT_MAX_BYTES}-byte limit`)
+  }
+  if (value.length % 4 !== 0 || !STRICT_BASE64_RE.test(value)) {
+    throw new TypeError(`${label} is not valid base64`)
+  }
+  const buf = Buffer.from(value, 'base64')
+  if (buf.byteLength === 0) {
+    throw new RangeError(`${label} must not be empty`)
+  }
+  if (buf.byteLength > ARTIFACT_MAX_BYTES) {
+    throw new RangeError(
+      `${label} of ${buf.byteLength} bytes exceeds ${ARTIFACT_MAX_BYTES}-byte limit`,
+    )
+  }
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+}
+
+/**
+ * Sanitizes a user/renderer-supplied export filename down to a safe basename
+ * with control characters, path separators, traversal segments, and Windows
+ * reserved device names removed, enforcing a MIME-consistent extension so
+ * untrusted names cannot suggest executable extensions or drop version numbers.
+ */
+export function sanitizeSaveFilename(
+  rawName: string | undefined,
+  mime?: string,
+): string {
+  const cleaned = (rawName ?? '')
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .replaceAll('\\', '/')
+  const segments = cleaned
+    .split('/')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part !== '.' && part !== '..')
+  const rawBase = segments.at(-1) ?? ''
+  const stripped = rawBase
+    .replace(/[<>:"/\\|?*]+/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const dotIdx = stripped.lastIndexOf('.')
+  const hasCandidateExt =
+    dotIdx > 0 &&
+    dotIdx < stripped.length - 1 &&
+    /^[a-z0-9]{1,8}$/i.test(stripped.slice(dotIdx + 1))
+  const candidateExt = hasCandidateExt
+    ? stripped.slice(dotIdx + 1).toLowerCase()
+    : ''
+
+  const mimeEssence = (mime?.split(';', 1)[0] ?? '').trim().toLowerCase()
+  const allowedExts = MIME_ALLOWED_SAVE_EXTS[mimeEssence]
+
+  let rawStem: string
+  let ext: string
+  if (allowedExts) {
+    if (candidateExt && allowedExts.includes(candidateExt)) {
+      rawStem = stripped.slice(0, dotIdx)
+      ext = candidateExt
+    } else {
+      rawStem = stripped
+      ext = allowedExts[0]!
+    }
+  } else if (candidateExt && Object.hasOwn(ARTIFACT_MIME_TYPES, candidateExt)) {
+    rawStem = stripped.slice(0, dotIdx)
+    ext = candidateExt
+  } else {
+    rawStem = stripped
+    ext = ''
+  }
+
+  let stem = rawStem.slice(0, 120).replace(/[. ]+$/, '') || 'artifact'
+  const firstSegment = stem.split('.', 1)[0] ?? ''
+  if (
+    WINDOWS_RESERVED_NAME_RE.test(stem) ||
+    WINDOWS_RESERVED_NAME_RE.test(firstSegment)
+  ) {
+    stem = `_${stem}`
+  }
+
+  return ext ? `${stem}.${ext}` : stem
+}
+
+function assertSaveFileInput(
+  value: unknown,
+  registry: ArtifactRegistry,
+): ResolvedArtifactSaveInput {
+  if (!isRecord(value)) {
+    throw new TypeError('saveFile input must be an object')
+  }
+  if (value.token !== undefined) {
+    if (value.dataBase64 !== undefined || value.text !== undefined) {
+      throw new TypeError(
+        'saveFile cannot combine token with dataBase64 or text',
+      )
+    }
+    const token = assertToken(value.token)
+    if (
+      value.suggestedName !== undefined &&
+      (typeof value.suggestedName !== 'string' ||
+        value.suggestedName.length > MAX_TITLE_LENGTH)
+    ) {
+      throw new TypeError(
+        `suggestedName must be a string up to ${MAX_TITLE_LENGTH} characters`,
+      )
+    }
+    const entry = registry.peek(token)
+    if (!entry) {
+      throw new Error(`Unknown artifact token: ${token}`)
+    }
+    if (entry.mode === 'mcp-app') {
+      throw new Error('MCP App artifacts cannot be saved directly')
+    }
+    const suggestedName = sanitizeSaveFilename(
+      (value.suggestedName as string | undefined) ?? entry.entryPath,
+      entry.mime,
+    )
+    return {
+      kind: 'token',
+      token,
+      suggestedName,
+      mime: entry.mime,
+    }
+  }
+
+  if (
+    typeof value.suggestedName !== 'string' ||
+    value.suggestedName.trim().length === 0 ||
+    value.suggestedName.length > MAX_TITLE_LENGTH
+  ) {
+    throw new TypeError(
+      `suggestedName must be a non-empty string up to ${MAX_TITLE_LENGTH} characters`,
+    )
+  }
+  const hasBase64 = value.dataBase64 !== undefined
+  const hasText = value.text !== undefined
+  if (hasBase64 === hasText) {
+    throw new TypeError('saveFile requires exactly one of dataBase64 or text')
+  }
+  const explicitMime = assertOptionalMime(value.mime)
+  let bytes: Uint8Array
+  if (hasBase64) {
+    bytes = decodeStrictBase64(value.dataBase64, 'dataBase64')
+  } else {
+    if (typeof value.text !== 'string' || value.text.length === 0) {
+      throw new RangeError('text must be a non-empty string')
+    }
+    const encoded = Buffer.from(assertInlineContent(value.text, 'text'), 'utf8')
+    bytes = new Uint8Array(
+      encoded.buffer,
+      encoded.byteOffset,
+      encoded.byteLength,
+    )
+  }
+  const preliminaryName = sanitizeSaveFilename(
+    value.suggestedName,
+    explicitMime,
+  )
+  const resolvedMime = explicitMime ?? getArtifactMimeType(preliminaryName)
+  const suggestedName = sanitizeSaveFilename(value.suggestedName, resolvedMime)
+  return {
+    kind: 'bytes',
+    bytes,
+    suggestedName,
+    mime: resolvedMime,
+  }
+}
+
+function assertCopyImageInput(
+  value: unknown,
+  registry: ArtifactRegistry,
+): ResolvedArtifactCopyImageInput {
+  if (!isRecord(value)) {
+    throw new TypeError('copyImage input must be an object')
+  }
+  if (value.token !== undefined) {
+    if (value.pngBase64 !== undefined) {
+      throw new TypeError('copyImage cannot combine token with pngBase64')
+    }
+    const token = assertToken(value.token)
+    const entry = registry.peek(token)
+    if (!entry) {
+      throw new Error(`Unknown artifact token: ${token}`)
+    }
+    if (entry.mode === 'mcp-app') {
+      throw new Error('MCP App artifacts cannot be copied as images')
+    }
+    return { kind: 'token', token }
+  }
+  const bytes = decodeStrictBase64(value.pngBase64, 'pngBase64')
+  if (!isPngBytes(bytes)) {
+    throw new TypeError('pngBase64 must contain valid PNG image data')
+  }
+  return { kind: 'png', bytes }
+}
+
 /** Validates and executes a single Artifacts IPC request. */
 export async function dispatchArtifactsRequest(
   request: unknown,
   deps: ArtifactsDispatchDeps,
+  context?: ArtifactsDispatchContext,
 ): Promise<unknown> {
   if (!isRecord(request) || typeof request.method !== 'string') {
     throw new TypeError('Invalid Artifacts IPC request')
@@ -334,6 +612,39 @@ export async function dispatchArtifactsRequest(
         throw new Error(`Unknown artifact token: ${token}`)
       }
       return deps.openInBrowser(token)
+    }
+    case 'readText': {
+      const token = assertToken(request.token)
+      if (!deps.readText) {
+        throw new Error('Artifact text reader handler is unavailable')
+      }
+      const entry = deps.registry.peek(token)
+      if (!entry) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      if (entry.mode === 'mcp-app') {
+        throw new Error('MCP App artifacts cannot be read as text')
+      }
+      if (!isTextReadableArtifactMime(entry.mime)) {
+        throw new TypeError(
+          `Artifact MIME type ${entry.mime} is not readable as text`,
+        )
+      }
+      return deps.readText(token)
+    }
+    case 'saveFile': {
+      if (!deps.saveFile) {
+        throw new Error('Artifact save file handler is unavailable')
+      }
+      const input = assertSaveFileInput(request.input, deps.registry)
+      return deps.saveFile(input, context)
+    }
+    case 'copyImage': {
+      if (!deps.copyImage) {
+        throw new Error('Artifact clipboard image handler is unavailable')
+      }
+      const input = assertCopyImageInput(request.input, deps.registry)
+      return deps.copyImage(input)
     }
     default:
       throw new Error(`Unsupported Artifacts IPC method: ${request.method}`)

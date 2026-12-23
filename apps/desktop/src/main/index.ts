@@ -626,6 +626,20 @@ async function startDesktop() {
       artifactPopoutController
         ? artifactPopoutController.openInBrowser(token)
         : Promise.resolve(false),
+    readText: (token) =>
+      artifactPopoutController
+        ? artifactPopoutController.readText(token)
+        : Promise.reject(
+            new Error('Artifact text reader handler is unavailable'),
+          ),
+    saveFile: (input, context) =>
+      artifactPopoutController
+        ? artifactPopoutController.saveFile(input, context)
+        : Promise.resolve({ saved: false }),
+    copyImage: (input) =>
+      artifactPopoutController
+        ? artifactPopoutController.copyImage(input)
+        : Promise.resolve(false),
   })
   intelligentUiController = setupIntelligentUiIpc({ mainDir })
   openArtifactsController = setupOpenArtifactsIpc({

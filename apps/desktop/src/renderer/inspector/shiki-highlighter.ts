@@ -229,6 +229,7 @@ const SHIKI_LANG_LOADERS = {
   make: () => import('@shikijs/langs/make'),
   markdown: () => import('@shikijs/langs/markdown'),
   mdx: () => import('@shikijs/langs/mdx'),
+  mermaid: () => import('@shikijs/langs/mermaid'),
   diff: () => import('@shikijs/langs/diff'),
   nix: () => import('@shikijs/langs/nix'),
 } satisfies Record<string, () => Promise<LangModule>>
@@ -335,6 +336,8 @@ const SHIKI_LANGUAGE_ALIASES: ReadonlyMap<string, ShikiLanguageId> = new Map(
     md: 'markdown',
     markdown: 'markdown',
     mdx: 'mdx',
+    mmd: 'mermaid',
+    mermaid: 'mermaid',
     diff: 'diff',
     patch: 'diff',
     nix: 'nix',

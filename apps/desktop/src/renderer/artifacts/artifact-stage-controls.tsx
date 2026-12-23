@@ -529,6 +529,59 @@ export function ArtifactStageFallback({
   )
 }
 
+/** Empty state for `<ArtifactsPanel />` when the session has no artifacts yet. */
+export function ArtifactsEmptyState({
+  maximized = false,
+  sidebarCollapsed = false,
+  isMac = false,
+  onClose,
+  showHeader = false,
+}: {
+  maximized?: boolean
+  sidebarCollapsed?: boolean
+  isMac?: boolean
+  onClose?: () => void
+  showHeader?: boolean
+}) {
+  const { t } = useI18n()
+  return (
+    <section
+      className="flex flex-1 flex-col min-h-0 bg-paper text-ink"
+      data-artifacts-panel="true"
+      aria-label={t('artifacts.panel.title')}
+    >
+      {showHeader ? (
+        <header
+          className="flex flex-none items-center justify-between gap-2 h-[var(--vela-header-height)] px-3.5 border-b border-b-hairline data-[maximized=true]:app-drag data-[maximized=true]:data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]"
+          data-maximized={maximized ? 'true' : undefined}
+          data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+          data-mac={isMac ? 'true' : undefined}
+        >
+          <h2 className="m-0 text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em] text-ink">
+            {t('artifacts.panel.title')}
+          </h2>
+          <div className="flex flex-none items-center gap-1 app-no-drag">
+            {onClose ? (
+              <button
+                type="button"
+                aria-label={t('artifacts.actions.closeArtifacts')}
+                title={t('common.action.close')}
+                onClick={onClose}
+                className="grid place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </header>
+      ) : null}
+      <div className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--vela-text-xs)] text-muted">
+        {t('artifacts.empty')}
+      </div>
+    </section>
+  )
+}
+
 /** Syntax-highlighted line-numbered source code view for `<ArtifactsPanel />`. */
 export function ArtifactCodeView({
   title,
