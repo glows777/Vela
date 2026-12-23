@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react'
 import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
+import type { McpAppHandle } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
@@ -21,6 +22,8 @@ import {
   buildArtifactRegisterInput,
   type SessionArtifactItem,
 } from './artifact-types.ts'
+import { buildMcpAppRequestKey } from './mcp-app-stage.tsx'
+import { buildOpenArtifactRequestKey } from './open-artifact-stage.tsx'
 
 /** Observes an element's live client dimensions for clamping anchored popovers/notes. */
 export function useElementSize(
@@ -244,5 +247,117 @@ export function useArtifactStageData(options: {
     sourceText,
     resolveSourceText,
     resetForActiveChange,
+  }
+}
+
+/**
+ * Tracks Open Artifacts (`viewUrl`/`embedUrl`) and MCP App (`McpAppHandle`) stage handles
+ * keyed by each child stage's request key so switching between revisions of the same
+ * underlying resource preserves pop-out availability without stale handles across reloads
+ * or resource switches.
+ */
+export function useExternalArtifactStageState(options: {
+  scope: string
+  active: SessionArtifactItem | null
+  reloadNonce: number
+}) {
+  const { scope, active, reloadNonce } = options
+  const [oaStageState, setOaStageState] = useState<{
+    key: string
+    viewUrl: string | null
+    embedUrl: string | null
+  } | null>(null)
+  const [mcpAppState, setMcpAppState] = useState<{
+    key: string
+    handle: McpAppHandle
+  } | null>(null)
+
+  const oaStageKey =
+    active?.source.kind === 'open-artifacts'
+      ? buildOpenArtifactRequestKey({
+          url: active.source.url,
+          fallbackViewUrl: active.source.viewUrl,
+          reloadNonce,
+        })
+      : null
+  const activeOaFallbackViewUrl =
+    active?.source.kind === 'open-artifacts' ? active.source.viewUrl : null
+  const oaEmbedUrl =
+    oaStageKey && oaStageState?.key === oaStageKey
+      ? oaStageState.embedUrl
+      : null
+  const oaViewUrl =
+    oaStageKey && oaStageState?.key === oaStageKey
+      ? oaStageState.viewUrl
+      : activeOaFallbackViewUrl
+
+  const mcpStageKey =
+    active?.source.kind === 'mcp-app'
+      ? buildMcpAppRequestKey({
+          scope,
+          server: active.source.server,
+          tool: active.source.tool,
+          resourceUri: active.source.resourceUri,
+          cwd: active.source.cwd,
+          sessionId: active.source.sessionId,
+          title: active.title,
+          reloadNonce,
+        })
+      : null
+  const mcpAppHandle =
+    mcpStageKey && mcpAppState?.key === mcpStageKey ? mcpAppState.handle : null
+
+  const handleOaViewUrlChange = useCallback(
+    (nextViewUrl: string | null) => {
+      setOaStageState((prev) => {
+        if (!oaStageKey) return null
+        return {
+          key: oaStageKey,
+          viewUrl: nextViewUrl,
+          embedUrl: prev?.key === oaStageKey ? prev.embedUrl : null,
+        }
+      })
+    },
+    [oaStageKey],
+  )
+
+  const handleOaEmbedUrlChange = useCallback(
+    (nextEmbedUrl: string | null) => {
+      setOaStageState((prev) => {
+        if (!oaStageKey) return null
+        if (!nextEmbedUrl) {
+          return prev?.key === oaStageKey
+            ? { key: oaStageKey, viewUrl: prev.viewUrl, embedUrl: null }
+            : null
+        }
+        return {
+          key: oaStageKey,
+          viewUrl:
+            prev?.key === oaStageKey ? prev.viewUrl : activeOaFallbackViewUrl,
+          embedUrl: nextEmbedUrl,
+        }
+      })
+    },
+    [oaStageKey, activeOaFallbackViewUrl],
+  )
+
+  const handleMcpAppHandleChange = useCallback(
+    (nextHandle: McpAppHandle | null) => {
+      setMcpAppState(
+        nextHandle && mcpStageKey
+          ? { key: mcpStageKey, handle: nextHandle }
+          : null,
+      )
+    },
+    [mcpStageKey],
+  )
+
+  return {
+    oaViewUrl,
+    oaEmbedUrl,
+    mcpAppHandle,
+    handleOaViewUrlChange,
+    handleOaEmbedUrlChange,
+    handleMcpAppHandleChange,
   }
 }

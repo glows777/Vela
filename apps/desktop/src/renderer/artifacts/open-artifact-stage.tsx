@@ -69,6 +69,14 @@ function toOpenArtifactsTheme(theme: VelaThemeSnapshot): OpenArtifactsTheme {
   }
 }
 
+export function buildOpenArtifactRequestKey(input: {
+  url: string
+  fallbackViewUrl: string | null
+  reloadNonce: number
+}): string {
+  return `${input.url}\0${input.fallbackViewUrl ?? ''}\0${input.reloadNonce}`
+}
+
 export function OpenArtifactStage({
   scope,
   url,
@@ -83,7 +91,11 @@ export function OpenArtifactStage({
   onClose,
 }: OpenArtifactStageProps) {
   const { t } = useI18n()
-  const requestKey = `${url}\0${reloadNonce}`
+  const requestKey = buildOpenArtifactRequestKey({
+    url,
+    fallbackViewUrl,
+    reloadNonce,
+  })
   const [loaded, setLoaded] = useState<{
     key: string
     result: OpenArtifactsViewResult

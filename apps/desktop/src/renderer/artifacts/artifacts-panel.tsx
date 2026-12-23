@@ -10,7 +10,6 @@
 
 import { Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { McpAppHandle } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
@@ -56,6 +55,7 @@ import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
 import {
   useArtifactStageData,
   useElementSize,
+  useExternalArtifactStageState,
 } from './use-artifact-stage-data.ts'
 
 export type ArtifactsPanelProps = {
@@ -111,9 +111,6 @@ export function ArtifactsPanel({
     null,
   )
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [oaViewUrl, setOaViewUrl] = useState<string | null>(null)
-  const [oaEmbedUrl, setOaEmbedUrl] = useState<string | null>(null)
-  const [mcpAppHandle, setMcpAppHandle] = useState<McpAppHandle | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [copiedSource, setCopiedSource] = useState(false)
 
@@ -149,11 +146,6 @@ export function ArtifactsPanel({
     setPicked(null)
     setRuntimeError(null)
     setReloadNonce(0)
-    setOaViewUrl(
-      active?.source.kind === 'open-artifacts' ? active.source.viewUrl : null,
-    )
-    setOaEmbedUrl(null)
-    setMcpAppHandle(null)
     setActionNotice(null)
     if (noticeTimerRef.current) {
       clearTimeout(noticeTimerRef.current)
@@ -161,6 +153,15 @@ export function ArtifactsPanel({
     }
     resetForActiveChange()
   }
+
+  const {
+    oaViewUrl,
+    oaEmbedUrl,
+    mcpAppHandle,
+    handleOaViewUrlChange,
+    handleOaEmbedUrlChange,
+    handleMcpAppHandleChange,
+  } = useExternalArtifactStageState({ scope, active, reloadNonce })
 
   useEffect(() => {
     return () => {
@@ -662,8 +663,8 @@ export function ArtifactsPanel({
             fallbackViewUrl={active.source.viewUrl}
             reloadNonce={reloadNonce}
             theme={theme}
-            onViewUrlChange={setOaViewUrl}
-            onEmbedUrlChange={setOaEmbedUrl}
+            onViewUrlChange={handleOaViewUrlChange}
+            onEmbedUrlChange={handleOaEmbedUrlChange}
             onSendFeedback={onSendFeedback}
             onNotice={showTransientNotice}
             onClose={onClose}
@@ -681,7 +682,7 @@ export function ArtifactsPanel({
             toolResult={active.source.toolResult}
             reloadNonce={reloadNonce}
             theme={theme}
-            onHandleChange={setMcpAppHandle}
+            onHandleChange={handleMcpAppHandleChange}
             onSendFeedback={onSendFeedback}
             onNotice={showTransientNotice}
           />

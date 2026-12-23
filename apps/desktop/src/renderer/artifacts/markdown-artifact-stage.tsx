@@ -145,6 +145,8 @@ export function MarkdownArtifactStage({
   const stageSize = useElementSize(stageRef)
   const [selectionDraft, setSelectionDraft] =
     useState<ArtifactPickedElement | null>(null)
+  const selectionDraftRef = useRef<ArtifactPickedElement | null>(null)
+  selectionDraftRef.current = selectionDraft
   const [activeNote, setActiveNote] = useState<ArtifactPickedElement | null>(
     null,
   )
@@ -300,11 +302,26 @@ export function MarkdownArtifactStage({
       })
     }
 
-    readSelectionRef.current = readSelection
+    const repositionSelection = () => {
+      if (!selectionDraftRef.current) return
+      readSelection()
+    }
+
+    readSelectionRef.current = repositionSelection
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        selectionDraftRef.current = null
         setSelectionDraft(null)
+        const sel = window.getSelection()
+        if (
+          sel &&
+          !sel.isCollapsed &&
+          sel.rangeCount > 0 &&
+          proseRef.current?.contains(sel.getRangeAt(0).startContainer)
+        ) {
+          sel.removeAllRanges()
+        }
       }
     }
 
@@ -313,18 +330,19 @@ export function MarkdownArtifactStage({
       if (!(target instanceof Node)) return
       if (pillRef.current?.contains(target)) return
       if (proseRef.current?.contains(target)) return
+      selectionDraftRef.current = null
       setSelectionDraft(null)
     }
 
     const scroller = scrollRef.current
     document.addEventListener('selectionchange', readSelection)
-    scroller?.addEventListener('scroll', readSelection, { passive: true })
+    scroller?.addEventListener('scroll', repositionSelection, { passive: true })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('mousedown', onMouseDown)
     return () => {
       readSelectionRef.current = null
       document.removeEventListener('selectionchange', readSelection)
-      scroller?.removeEventListener('scroll', readSelection)
+      scroller?.removeEventListener('scroll', repositionSelection)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('mousedown', onMouseDown)
     }

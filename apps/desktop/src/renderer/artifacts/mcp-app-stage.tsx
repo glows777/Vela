@@ -40,6 +40,28 @@ export type McpAppStageProps = {
   onNotice?: (message: string) => void
 }
 
+export function buildMcpAppRequestKey(input: {
+  scope: string
+  server: string
+  tool: string
+  resourceUri: string
+  cwd?: string
+  sessionId?: string
+  title: string
+  reloadNonce: number
+}): string {
+  return [
+    input.scope,
+    input.server,
+    input.tool,
+    input.resourceUri,
+    input.cwd ?? '',
+    input.sessionId ?? '',
+    input.title,
+    String(input.reloadNonce),
+  ].join('\0')
+}
+
 export function McpAppStage({
   scope,
   server,
@@ -62,7 +84,16 @@ export function McpAppStage({
     handle: McpAppHandle
   } | null>(null)
   const [loadError, setLoadError] = useState<ArtifactLoadError | null>(null)
-  const requestKey = `${scope}\0${server}\0${tool}\0${resourceUri}\0${reloadNonce}`
+  const requestKey = buildMcpAppRequestKey({
+    scope,
+    server,
+    tool,
+    resourceUri,
+    cwd,
+    sessionId,
+    title,
+    reloadNonce,
+  })
   const handle = loaded?.key === requestKey ? loaded.handle : null
 
   const callbacksRef = useRef({ onHandleChange, onSendFeedback, onNotice })

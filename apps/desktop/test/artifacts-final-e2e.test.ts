@@ -523,7 +523,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   const mcpCard = page
     .locator('[data-artifact-card]')
     .filter({ hasText: 'Inspect Metrics' })
-    .first()
+    .last()
   await mcpCard.waitFor({ timeout: 10_000 })
   await mcpCard.click()
 
@@ -618,6 +618,64 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
         const res = await probe?.info()
         return Boolean(
           res?.windows.some((w) => w.childText.includes('Read-only pop-out')),
+        )
+      }),
+    true,
+  )
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        __finalPopoutProbe?: { closeAll: () => Promise<boolean> }
+      }
+    ).__finalPopoutProbe?.closeAll(),
+  )
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: { info: () => Promise<{ count: number }> }
+          }
+        ).__finalPopoutProbe
+        return (await probe?.info())?.count ?? -1
+      }),
+    0,
+  )
+
+  // Switching between two revisions of the same MCP App resource preserves Pop out window
+  // and passes the newly selected revision's toolResult into the popped-out window.
+  await projPanel.locator('[data-artifact-switcher-trigger="true"]').click()
+  await page
+    .locator('[data-artifact-switcher-item]')
+    .filter({ hasText: 'v1' })
+    .first()
+    .click()
+  await mcpFrame.getByText('p95 Latency: 18 ms').waitFor({ timeout: 10_000 })
+  await projPanel.locator('[data-artifact-overflow-trigger="true"]').click()
+  expect(
+    await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
+  ).toBe(1)
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: {
+              info: () => Promise<{
+                count: number
+                hasPreloadExposed: boolean
+                windows: Array<{ childText: string }>
+              }>
+            }
+          }
+        ).__finalPopoutProbe
+        const res = await probe?.info()
+        return Boolean(
+          res &&
+            res.count === 1 &&
+            !res.hasPreloadExposed &&
+            res.windows.some((w) => w.childText.includes('p95 Latency: 18 ms')),
         )
       }),
     true,
