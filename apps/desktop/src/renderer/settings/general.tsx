@@ -16,10 +16,6 @@ import {
   LanguageReel,
   resolveBrowserSystemLocale,
 } from '../ui/language-reel.tsx'
-import {
-  ScenicBackdrop,
-  useScenicBackdropState,
-} from '../ui/scenic-backdrop.tsx'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
@@ -34,7 +30,6 @@ export { buildLanguageOptions }
 export function General({ settings }: { settings: SettingsState }) {
   const { locale, t } = useI18n()
   const [error, setError] = useState('')
-  const scenic = useScenicBackdropState()
 
   const updatePref = (
     patch: Partial<
@@ -103,11 +98,6 @@ export function General({ settings }: { settings: SettingsState }) {
   const localePreference: LocalePreference = settings.locale ?? 'system'
   const activeCoverage = LOCALE_COVERAGE[locale]
 
-  const handleLanguageChange = (nextLocale: LocalePreference) => {
-    scenic.triggerForPreference(nextLocale)
-    updatePref({ locale: nextLocale })
-  }
-
   return (
     <>
       <div className={styles.panelHead}>
@@ -115,9 +105,7 @@ export function General({ settings }: { settings: SettingsState }) {
           <h2 className={styles.title2}>
             <TurningText text={t('settings.general.title')} delayMs={25} />
           </h2>
-          <p className={styles.note}>
-            <TurningText text={t('settings.general.note')} delayMs={55} />
-          </p>
+          <p className={styles.note}>{t('settings.general.note')}</p>
         </div>
       </div>
       {error ? (
@@ -144,15 +132,7 @@ export function General({ settings }: { settings: SettingsState }) {
         <TurningText text={t('settings.general.language.group')} delayMs={65} />
       </p>
       <div className={cn(styles.card, 'relative overflow-visible')}>
-        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-paper">
-          <ScenicBackdrop
-            previewLocale={scenic.previewLocale}
-            triggeredLocale={scenic.triggeredLocale}
-            triggerKey={scenic.triggerKey}
-            variant="card"
-          />
-        </div>
-        <div className={cn(styles.cardRow, 'relative z-[1]')}>
+        <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <label className={styles.cardTitle} htmlFor="general-language">
               <TurningText
@@ -161,10 +141,7 @@ export function General({ settings }: { settings: SettingsState }) {
               />
             </label>
             <span className={styles.cardSub}>
-              <TurningText
-                text={t('settings.general.language.description')}
-                delayMs={85}
-              />
+              {t('settings.general.language.description')}
             </span>
             {activeCoverage.percent < 100 ? (
               <span className={styles.cardSub} data-locale-fallback-note="true">
@@ -180,10 +157,9 @@ export function General({ settings }: { settings: SettingsState }) {
             value={localePreference}
             options={languageOptions}
             systemResolvedLocale={systemResolvedLocale}
-            expandDirection="down"
+            expandDirection="up"
             size="settings"
-            onPreviewLocale={scenic.setPreviewLocale}
-            onChange={handleLanguageChange}
+            onChange={(nextLocale) => updatePref({ locale: nextLocale })}
           />
         </div>
       </div>
