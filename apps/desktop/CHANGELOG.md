@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.24] - 2026-12-23
+
 ### Fixed
 
 - Fixed Herdr GUI showing an empty or stale transcript after running `/resume` inside a live agent TUI (`codex`, `agy`, `claude`, `pi`, and `vela`): live `codex` and `agy` sessions now prioritize authoritative runtime proofs (OSC 7577 / FD + lock / presence lock) ahead of previously persisted `vela.session` labels and keep `vela.session` synced when the active session changes; `terminalBindingSignature` tracks spinner-normalized terminal and status titles while returning from `Terminal` to `Chat` re-verifies the live binding in the background without flicker; `isStaleUncorroboratedCodexLaunch` allows in-TUI `/resume` historical rollouts corroborated by a thread-specific terminal title while still rejecting cold-launch background scans; and Claude `resolveById` verifies file existence with cross-project lookup and live PID fallback when resuming across directories. [#1174](https://github.com/glows777/Vela/issues/1174)
