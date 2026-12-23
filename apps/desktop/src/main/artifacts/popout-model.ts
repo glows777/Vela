@@ -461,6 +461,8 @@ export function createArtifactPopoutManager(
       const resolvedTitle =
         input.title?.trim() || input.sourceHandle.title || 'App'
       const snapshotSignature = JSON.stringify({
+        resource:
+          options.getSnapshotSignature?.(input.sourceHandle.token) ?? null,
         theme: input.theme,
         toolArguments: input.toolArguments ?? null,
         toolResult: input.toolResult ?? null,

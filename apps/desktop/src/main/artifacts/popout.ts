@@ -177,6 +177,9 @@ export function createArtifactPopoutController(
         if (entry.mode === 'workspace') {
           return `ws:${entry.allowNetwork ? '1' : '0'}:${entry.entryPath}`
         }
+        if (entry.mode === 'mcp-app') {
+          return `mcp:${createHash('sha256').update(entry.bytes).update('\0').update(JSON.stringify(entry.mcpAppCsp)).digest('hex')}`
+        }
         return undefined
       },
       createUrlPopoutWindow: ({ url, daemonOrigin, title }) => {
