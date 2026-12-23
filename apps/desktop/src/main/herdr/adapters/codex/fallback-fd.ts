@@ -56,15 +56,25 @@ const remoteHomeInFlightByIo = new WeakMap<
   Map<string, Promise<string | null>>
 >()
 
+const MAX_REMOTE_LOCK_PATHS = 128
+
 const REMOTE_LOCK_MTIME_SCRIPT = [
   'import os,stat,sys',
+  'home=os.path.expanduser("~")',
+  'if not os.path.isabs(home): sys.exit(2)',
+  'allowed=os.path.realpath(os.path.join(home,".codex","thread-writer-locks"))',
   'for p in sys.argv[1:]:',
+  '  if not os.path.isabs(p): sys.exit(2)',
   '  try:',
   '    st=os.lstat(p)',
-  '    if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):',
-  '      print(f"{max(st.st_mtime_ns, st.st_ctime_ns) / 1e6:.3f}\\t{p}")',
   '  except OSError:',
-  '    pass',
+  '    sys.exit(2)',
+  '  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:',
+  '    sys.exit(2)',
+  '  real=os.path.realpath(p)',
+  '  if os.path.dirname(real)!=allowed or os.path.basename(real)!=os.path.basename(p):',
+  '    sys.exit(2)',
+  '  print(f"{max(st.st_mtime_ns, st.st_ctime_ns) / 1e6:.3f}\\t{p}")',
 ].join('\n')
 
 const REMOTE_LINUX_PROC_FD_SCRIPT = [
@@ -442,7 +452,9 @@ async function enrichRemoteLockMtimes(
     const matched = matchCodexLockEntry(entry, opts)
     if (matched) lockPaths.add(matched.path)
   }
-  if (lockPaths.size <= 1) return entries
+  if (lockPaths.size <= 1 || lockPaths.size > MAX_REMOTE_LOCK_PATHS) {
+    return entries
+  }
   const res = await io
     .exec({
       on,

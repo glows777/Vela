@@ -3,7 +3,7 @@
  * (`codex --no-daemon`) open file descriptors.
  */
 
-import { lstatSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, posix, resolve } from 'node:path'
 import { assertUnderAllowedRoot } from '../../parsers/normalize.ts'
 
@@ -143,7 +143,23 @@ export function matchCodexLockEntry(
   const lockDir = resolve(options.homeDir, '.codex', 'thread-writer-locks')
   if (dirname(resolve(filePath)) !== lockDir) return null
   const stat = lstatSync(filePath, { throwIfNoEntry: false })
-  if (stat && (stat.isSymbolicLink() || !stat.isFile())) return null
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
+      return null
+    }
+    try {
+      const canonicalFile = realpathSync(filePath)
+      const canonicalLockDir = realpathSync(lockDir)
+      if (
+        dirname(canonicalFile) !== canonicalLockDir ||
+        basename(canonicalFile) !== name
+      ) {
+        return null
+      }
+    } catch {
+      return null
+    }
+  }
   const mtimeMs =
     typeof entry.mtimeMs === 'number' && Number.isFinite(entry.mtimeMs)
       ? entry.mtimeMs
@@ -231,8 +247,15 @@ export function selectUniqueCodexSession(
 
   if (locks.size > 1) {
     const allLocks = [...locks.values()]
+    const withMtimeCount = allLocks.filter(
+      (item) => item.mtimeMs !== undefined,
+    ).length
+    // Fail closed on partial mtime data so an unstat'd lock never causes a stale rollout to win.
+    if (withMtimeCount > 0 && withMtimeCount < allLocks.length) {
+      return null
+    }
     let candidates = allLocks
-    if (allLocks.every((item) => item.mtimeMs !== undefined)) {
+    if (withMtimeCount === allLocks.length) {
       let maxMtime = -Infinity
       for (const item of allLocks) {
         if (item.mtimeMs! > maxMtime) maxMtime = item.mtimeMs!

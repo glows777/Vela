@@ -1,8 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
+  closeSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -2609,7 +2613,8 @@ describe('strict session binding (2A)', () => {
       lockVerified: true,
     })
 
-    // 4. Tied / missing mtimeMs falls back ONLY to the unique rollout-backed lock, and rejects ties without one.
+    // 4. Tied / missing mtimeMs falls back ONLY to the unique rollout-backed lock;
+    // partial mtime data (e.g. one lock unstat'd while another has a higher mtime) MUST fail closed.
     expect(
       selectUniqueCodexSession(
         [fd(lockLaunch, 1000), fd(lockB, 1000), fd(rolloutB)],
@@ -2633,8 +2638,49 @@ describe('strict session binding (2A)', () => {
         { local: true, homeDir: home },
       ),
     ).toBeNull()
+    expect(
+      selectUniqueCodexSession(
+        [
+          fd(`/home/bob/.codex/thread-writer-locks/${launchId}.lock`),
+          fd(`/home/bob/.codex/thread-writer-locks/${idB}.lock`, 2000),
+          fd(`/home/bob/.codex/thread-writer-locks/${idC}.lock`, 3000),
+          fd(
+            `/home/bob/.codex/sessions/2026/12/23/rollout-2026-12-23T10-00-00-${idB}.jsonl`,
+          ),
+        ],
+        { local: false, homeDir: home, remoteHome: '/home/bob' },
+      ),
+    ).toBeNull()
 
-    // 5. Codex label resolution (`resolveById`) finds local & remote forked `<threadId>_<forkId>.jsonl`.
+    // Local hardlink (nlink > 1) and symlink locks are strictly rejected.
+    const hardlinkId = '55555555-5555-7555-8555-555555555555'
+    const hardlinkLock = join(lockDir, `${hardlinkId}.lock`)
+    const outsideTarget = join(home, 'outside-lock-target')
+    writeFileSync(outsideTarget, '')
+    linkSync(outsideTarget, hardlinkLock)
+    expect(
+      selectUniqueCodexSession([fd(hardlinkLock, 9999)], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toBeNull()
+    const symlinkId = '66666666-6666-7666-8666-666666666666'
+    const symlinkLock = join(lockDir, `${symlinkId}.lock`)
+    symlinkSync(outsideTarget, symlinkLock)
+    expect(
+      selectUniqueCodexSession([fd(symlinkLock, 9999)], {
+        local: true,
+        homeDir: home,
+      }),
+    ).toBeNull()
+
+    // 5. Codex label resolution (`resolveById`) finds local & remote forked `<threadId>_<forkId>.jsonl`
+    // and ignores non-UUID `<threadId>_backup.jsonl` decoys.
+    const decoyBackup = join(
+      sessionsDir,
+      `rollout-2026-12-23T10-06-00-${idC}_backup.jsonl`,
+    )
+    writeFileSync(decoyBackup, '{}\n')
     const localForkBound = await resolveSessionBinding({
       terminal: makeTerminal({
         state: 'finished',
@@ -2652,13 +2698,18 @@ describe('strict session binding (2A)', () => {
     })
 
     const remoteForkRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T10-05-00-${idC}_${forkId}.jsonl`
+    const remoteBackupRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T10-06-00-${idC}_backup.jsonl`
     const remoteForkIo = makeIO(home, {
       onExec(argv) {
         if (argv[0] === 'find' && argv.includes(`rollout-*-${idC}.jsonl`)) {
           return { code: 0, stdout: '', stderr: '' }
         }
         if (argv[0] === 'find' && argv.includes(`rollout-*-${idC}_*.jsonl`)) {
-          return { code: 0, stdout: `${remoteForkRel}\n`, stderr: '' }
+          return {
+            code: 0,
+            stdout: `${remoteForkRel}\n${remoteBackupRel}\n`,
+            stderr: '',
+          }
         }
         return { code: 1, stdout: '', stderr: '' }
       },
@@ -2728,7 +2779,7 @@ describe('strict session binding (2A)', () => {
       lockVerified: true,
     })
 
-    // 7. Agy conversations/<uuid>.db fallback pure helpers.
+    // 7. Agy conversations/<uuid>.db fallback pure helpers (strictly single-DB only; fails closed on multi-DB).
     const dbA = `/Users/alice/.gemini/antigravity-cli/conversations/${UUID_A}.db`
     const dbAWal = `${dbA}-wal`
     const dbAShm = `${dbA}-shm`
@@ -2748,46 +2799,46 @@ describe('strict session binding (2A)', () => {
     ).toBe(false)
 
     // Single conversation DB (even with -wal/-shm sidecars) binds cleanly.
-    expect(
-      selectFallbackAgyConversationDb([
-        { path: dbA, mtimeMs: 1000 },
-        { path: dbAWal, mtimeMs: 1200 },
-        { path: dbAShm, mtimeMs: 1100 },
-      ]),
-    ).toEqual({
+    expect(selectFallbackAgyConversationDb([dbA, dbAWal, dbAShm])).toEqual({
       sessionId: UUID_A,
       lockPath: dbA,
       dataDir: '/Users/alice/.gemini/antigravity-cli',
     })
 
-    // Multiple open DBs pick strictly newest mtime (including newer -wal beating older .db).
-    expect(
-      selectFallbackAgyConversationDb([
-        { path: dbA, mtimeMs: 1000 },
-        { path: dbB, mtimeMs: 1500 },
-        { path: dbAWal, mtimeMs: 2500 },
-      ]),
-    ).toEqual({
-      sessionId: UUID_A,
-      lockPath: dbA,
-      dataDir: '/Users/alice/.gemini/antigravity-cli',
-    })
+    // Multiple open DBs ALWAYS fail closed (`null`) so cross-process writes cannot hijack bindings.
+    expect(selectFallbackAgyConversationDb([dbA, dbB, dbAWal])).toBeNull()
 
-    // Tied or missing mtime across multiple DBs fails closed (null).
-    expect(
-      selectFallbackAgyConversationDb([
-        { path: dbA, mtimeMs: 2000 },
-        { path: dbB, mtimeMs: 2000 },
-      ]),
-    ).toBeNull()
-    expect(
-      selectFallbackAgyConversationDb([
-        { path: dbA, mtimeMs: 2000 },
-        { path: dbB },
-      ]),
-    ).toBeNull()
+    // 8. Local Agy DB fallback enforces agyDataDir containment (unrelated `/tmp/.../conversations/<uuid>.db` cannot shadow).
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      const agyDataRoot = join(home, '.gemini', 'antigravity-cli')
+      const agyConvDir = join(agyDataRoot, 'conversations')
+      const decoyConvDir = join(home, 'other-app', 'conversations')
+      mkdirSync(agyConvDir, { recursive: true })
+      mkdirSync(decoyConvDir, { recursive: true })
+      const realDb = join(agyConvDir, `${UUID_A}.db`)
+      const decoyDb = join(decoyConvDir, `${UUID_B}.db`)
+      writeFileSync(realDb, '')
+      writeFileSync(decoyDb, '')
+      const fdReal = openSync(realDb, 'r')
+      const fdDecoy = openSync(decoyDb, 'r')
+      try {
+        const localFound = await findAgyPresenceLock({
+          pid: process.pid,
+          on: null,
+          io: makeIO(home),
+        })
+        expect(localFound).toEqual({
+          sessionId: UUID_A,
+          lockPath: realpathSync(realDb),
+          dataDir: realpathSync(agyDataRoot),
+        })
+      } finally {
+        closeSync(fdReal)
+        closeSync(fdDecoy)
+      }
+    }
 
-    // 8. Remote Linux & Darwin Agy fallback when 0 presence locks held; presence lock still wins; unanchored rejected.
+    // 9. Remote Linux & Darwin Agy fallback when 0 presence locks held; single DB binds, multi-DB & unanchored fail closed.
     const remoteLinuxDbIo = makeIO(home, {
       onExec(argv) {
         if (argv[0] === 'uname')
@@ -2796,8 +2847,8 @@ describe('strict session binding (2A)', () => {
           return {
             code: 0,
             stdout: [
-              `1000.000\t.gemini/antigravity-cli/conversations/${UUID_A}.db`,
-              `2500.000\t.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+              `.gemini/antigravity-cli/conversations/${UUID_B}.db`,
+              `.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
             ].join('\n'),
             stderr: '',
           }
@@ -2817,6 +2868,32 @@ describe('strict session binding (2A)', () => {
       dataDir: '.gemini/antigravity-cli',
     })
 
+    // Multiple remote open DBs fail closed (`null`).
+    const remoteLinuxMultiDbIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'uname')
+          return { code: 0, stdout: 'Linux\n', stderr: '' }
+        if (argv[0] === 'python3' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: [
+              `.gemini/antigravity-cli/conversations/${UUID_A}.db`,
+              `.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findAgyPresenceLock({
+        pid: 888,
+        on: 'linux-agy-multi',
+        io: remoteLinuxMultiDbIo,
+      }),
+    ).toBeNull()
+
     // Unanchored remote DB path outside `.gemini/antigravity-cli` is strictly rejected.
     const remoteUnanchoredDbIo = makeIO(home, {
       onExec(argv) {
@@ -2825,7 +2902,7 @@ describe('strict session binding (2A)', () => {
         if (argv[0] === 'python3' && argv[1] === '-c') {
           return {
             code: 0,
-            stdout: `2500.000\t/tmp/evil/conversations/${UUID_B}.db\n`,
+            stdout: `/tmp/evil/conversations/${UUID_B}.db\n`,
             stderr: '',
           }
         }
@@ -2853,7 +2930,7 @@ describe('strict session binding (2A)', () => {
               'f20',
               'D0x100',
               'i101',
-              `n/Users/bob/.gemini/antigravity-cli/conversations/${UUID_A}.db`,
+              `n/Users/bob/.gemini/antigravity-cli/conversations/${UUID_B}.db`,
               'f21',
               'D0x100',
               'i102',
@@ -2867,8 +2944,8 @@ describe('strict session binding (2A)', () => {
           return {
             code: 0,
             stdout: [
-              `1000.000\t.gemini/antigravity-cli/conversations/${UUID_A}.db`,
-              `3000.000\t.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+              `.gemini/antigravity-cli/conversations/${UUID_B}.db`,
+              `.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
             ].join('\n'),
             stderr: '',
           }

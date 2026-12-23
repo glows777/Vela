@@ -5,7 +5,7 @@
 
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, join, posix } from 'node:path'
 import {
   allowedRootPath,
   allowedRootRelative,
@@ -206,6 +206,9 @@ async function remoteListDirEntries(
     .filter((line) => Boolean(line) && !line.includes('/'))
 }
 
+const CODEX_FORK_TAIL_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i
+
 export async function findUniqueEngineFile(
   engine: 'pi' | 'codex' | 'claude',
   suffix: string,
@@ -221,11 +224,10 @@ export async function findUniqueEngineFile(
   const matchesName = (name: string): boolean => {
     if (isClaude) return name === suffix
     if (isCodexForkPrefix) {
-      return (
-        name.startsWith('rollout-') &&
-        name.endsWith('.jsonl') &&
-        name.includes(suffix)
-      )
+      if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) return false
+      const idx = name.indexOf(suffix)
+      if (idx < 0) return false
+      return CODEX_FORK_TAIL_RE.test(name.slice(idx + suffix.length))
     }
     return (!isCodex || name.startsWith('rollout-')) && name.endsWith(suffix)
   }
@@ -258,7 +260,8 @@ export async function findUniqueEngineFile(
       : isClaude
         ? suffix
         : `*${suffix}`
-  const hits = await remoteFindFiles(on, rel, depth, glob, io)
+  const rawHits = await remoteFindFiles(on, rel, depth, glob, io)
+  const hits = rawHits.filter((hit) => matchesName(posix.basename(hit)))
   return hits.length === 1
     ? validateTranscriptPath(engine, hits[0]!, on, io)
     : null
