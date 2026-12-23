@@ -217,8 +217,16 @@ export async function findUniqueEngineFile(
   const depth = subDir ? Math.max(1, maxDepth - 1) : maxDepth
   const isCodex = engine === 'codex'
   const isClaude = engine === 'claude'
+  const isCodexForkPrefix = isCodex && suffix.endsWith('_')
   const matchesName = (name: string): boolean => {
     if (isClaude) return name === suffix
+    if (isCodexForkPrefix) {
+      return (
+        name.startsWith('rollout-') &&
+        name.endsWith('.jsonl') &&
+        name.includes(suffix)
+      )
+    }
     return (!isCodex || name.startsWith('rollout-')) && name.endsWith(suffix)
   }
   if (io.isLocal(on)) {
@@ -243,7 +251,13 @@ export async function findUniqueEngineFile(
       ? validateTranscriptPath(engine, hits[0]!, on, io)
       : null
   }
-  const glob = isCodex ? `rollout-*${suffix}` : isClaude ? suffix : `*${suffix}`
+  const glob = isCodexForkPrefix
+    ? `rollout-*${suffix}*.jsonl`
+    : isCodex
+      ? `rollout-*${suffix}`
+      : isClaude
+        ? suffix
+        : `*${suffix}`
   const hits = await remoteFindFiles(on, rel, depth, glob, io)
   return hits.length === 1
     ? validateTranscriptPath(engine, hits[0]!, on, io)

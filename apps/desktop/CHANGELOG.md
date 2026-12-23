@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed Codex and Antigravity (`agy`) in-TUI `/resume` binding failures verified against live `codex-cli 0.180.0` and `agy 1.6.1` binaries: `selectUniqueCodexSession` now handles multiple open `thread-writer-locks/*.lock` FDs retained by Codex across `/resume` switches (picking the most recently touched writer lock or unique rollout-backed lock) and matches forked rollout filenames (`rollout-...-<threadId>_<forkId>.jsonl`); `findAgyPresenceLock` now falls back to open `conversations/<uuid>.db` (`.db-wal`/`.db-shm`) strictly when a live `agy` process holds zero exclusive `presence/<uuid>.lock` files (such as resuming a conversation already open in another CLI instance); and `agy` now exposes `/resume` (`opensTerminal: true`) in built-in slash commands. [#1176](https://github.com/glows777/Vela/issues/1176)
+
 ## [0.14.24] - 2026-12-23
 
 ### Fixed

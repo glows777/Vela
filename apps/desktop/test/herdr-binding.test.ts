@@ -24,9 +24,11 @@ import {
 import { parseCodexOsc7577ResumeCommand } from '../src/main/herdr/adapters/codex/index.ts'
 import {
   findAgyPresenceLock,
+  isConversationDbPath,
   isPresenceLockPath,
   parseDarwinLsofLocks,
   parseLinuxFdInfoLock,
+  selectFallbackAgyConversationDb,
   selectSinglePresenceLock,
 } from '../src/main/herdr/agy-lock.ts'
 import {
@@ -919,10 +921,16 @@ describe('strict session binding (2A)', () => {
       selectUniqueCodexSession([wFd(lockA)], { local: true, homeDir: home }),
     ).toEqual({ kind: 'lock', sessionId: UUID_A })
     expect(
-      selectUniqueCodexSession([wFd(lockA), wFd(lockB)], {
-        local: true,
-        homeDir: home,
-      }),
+      selectUniqueCodexSession(
+        [
+          { ...wFd(lockA), mtimeMs: 1000 },
+          { ...wFd(lockB), mtimeMs: 1000 },
+        ],
+        {
+          local: true,
+          homeDir: home,
+        },
+      ),
     ).toBeNull()
     expect(
       selectUniqueCodexSession(
@@ -2515,6 +2523,369 @@ describe('strict session binding (2A)', () => {
       sessionId: UUID_B,
       path: resumedClaudePath,
       source: 'pid',
+    })
+  })
+
+  test('Issue #1176: Codex multi-lock /resume (B->C->B), forked rollouts, remote mtime enrichment, and Agy conversations/*.db fallback', async () => {
+    const home = makeTempHome()
+    const lockDir = join(home, '.codex', 'thread-writer-locks')
+    const sessionsDir = join(home, '.codex', 'sessions', '2026', '12', '23')
+    mkdirSync(lockDir, { recursive: true })
+    mkdirSync(sessionsDir, { recursive: true })
+
+    const launchId = '11111111-1111-7111-8111-111111111111'
+    const idB = '22222222-2222-7222-8222-222222222222'
+    const idC = '33333333-3333-7333-8333-333333333333'
+    const forkId = '44444444-4444-7444-8444-444444444444'
+    const lockLaunch = join(lockDir, `${launchId}.lock`)
+    const lockB = join(lockDir, `${idB}.lock`)
+    const lockC = join(lockDir, `${idC}.lock`)
+    const rolloutB = join(
+      sessionsDir,
+      `rollout-2026-12-23T10-00-00-${idB}.jsonl`,
+    )
+    const rolloutCFork = join(
+      sessionsDir,
+      `rollout-2026-12-23T10-05-00-${idC}_${forkId}.jsonl`,
+    )
+    for (const file of [lockLaunch, lockB, lockC]) writeFileSync(file, '')
+    writeFileSync(rolloutB, '{}\n')
+    writeFileSync(rolloutCFork, '{}\n')
+
+    const fd = (path: string, mtimeMs?: number) => ({
+      path,
+      writable: true,
+      ...(mtimeMs !== undefined ? { mtimeMs } : {}),
+    })
+
+    // 1. Codex COLD -> B: keeps empty launch lock + opens newer B lock & B rollout.
+    expect(
+      selectUniqueCodexSession(
+        [fd(lockLaunch, 1000), fd(lockB, 2000), fd(rolloutB)],
+        { local: true, homeDir: home },
+      ),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutB,
+      sessionId: idB,
+      lockVerified: true,
+    })
+
+    // 2. Codex B -> C (forked rollout `<idC>_<forkId>.jsonl`): C lock is newest, matches forked rollout.
+    expect(
+      selectUniqueCodexSession(
+        [
+          fd(lockLaunch, 1000),
+          fd(lockB, 2000),
+          fd(rolloutB),
+          fd(lockC, 3000),
+          fd(rolloutCFork),
+        ],
+        { local: true, homeDir: home },
+      ),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutCFork,
+      sessionId: idC,
+      lockVerified: true,
+    })
+
+    // 3. Codex C -> back to B: re-touched B lock beats C lock even with both rollouts open.
+    expect(
+      selectUniqueCodexSession(
+        [
+          fd(lockLaunch, 1000),
+          fd(lockB, 4000),
+          fd(rolloutB),
+          fd(lockC, 3000),
+          fd(rolloutCFork),
+        ],
+        { local: true, homeDir: home },
+      ),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutB,
+      sessionId: idB,
+      lockVerified: true,
+    })
+
+    // 4. Tied / missing mtimeMs falls back ONLY to the unique rollout-backed lock, and rejects ties without one.
+    expect(
+      selectUniqueCodexSession(
+        [fd(lockLaunch, 1000), fd(lockB, 1000), fd(rolloutB)],
+        { local: true, homeDir: home },
+      ),
+    ).toEqual({
+      kind: 'rollout',
+      path: rolloutB,
+      sessionId: idB,
+      lockVerified: true,
+    })
+    expect(
+      selectUniqueCodexSession(
+        [
+          fd(lockLaunch, 1000),
+          fd(lockB, 1000),
+          fd(lockC, 1000),
+          fd(rolloutB),
+          fd(rolloutCFork),
+        ],
+        { local: true, homeDir: home },
+      ),
+    ).toBeNull()
+
+    // 5. Codex label resolution (`resolveById`) finds local & remote forked `<threadId>_<forkId>.jsonl`.
+    const localForkBound = await resolveSessionBinding({
+      terminal: makeTerminal({
+        state: 'finished',
+        argv: ['codex'],
+        labels: { 'vela.session': `codex:id:${idC}` },
+      }),
+      io: makeIO(home),
+    })
+    expect(localForkBound).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: idC,
+      path: rolloutCFork,
+      source: 'label',
+    })
+
+    const remoteForkRel = `.codex/sessions/2026/12/23/rollout-2026-12-23T10-05-00-${idC}_${forkId}.jsonl`
+    const remoteForkIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'find' && argv.includes(`rollout-*-${idC}.jsonl`)) {
+          return { code: 0, stdout: '', stderr: '' }
+        }
+        if (argv[0] === 'find' && argv.includes(`rollout-*-${idC}_*.jsonl`)) {
+          return { code: 0, stdout: `${remoteForkRel}\n`, stderr: '' }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const remoteForkBound = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'box-fork',
+        state: 'finished',
+        argv: ['codex'],
+        labels: { 'vela.session': `codex:id:${idC}` },
+      }),
+      io: remoteForkIo,
+    })
+    expect(remoteForkBound).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: idC,
+      path: remoteForkRel,
+      source: 'label',
+    })
+
+    // 6. Remote Codex enriches multi-lock mtimes via python3 and picks the newest resumed thread.
+    const remoteMtimeCalls: string[][] = []
+    const remoteMultiLockIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+          return { code: 0, stdout: '/home/bob\n', stderr: '' }
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: `${[
+              `0100002\t/home/bob/.codex/thread-writer-locks/${launchId}.lock`,
+              `0100002\t/home/bob/.codex/thread-writer-locks/${idB}.lock`,
+              `0100002\t/home/bob/.codex/thread-writer-locks/${idC}.lock`,
+              `0100002\t/home/bob/.codex/sessions/2026/12/23/rollout-2026-12-23T10-00-00-${idB}.jsonl`,
+              `0100002\t/home/bob/${remoteForkRel}`,
+            ].join('\n')}\n`,
+            stderr: '',
+          }
+        }
+        if (argv[0] === 'python3' && argv[1] === '-c') {
+          remoteMtimeCalls.push(argv)
+          return {
+            code: 0,
+            stdout: [
+              `1000.000\t/home/bob/.codex/thread-writer-locks/${launchId}.lock`,
+              `2000.000\t/home/bob/.codex/thread-writer-locks/${idB}.lock`,
+              `3500.000\t/home/bob/.codex/thread-writer-locks/${idC}.lock`,
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    const remoteResumed = await findCodexOpenSession({
+      pid: 777,
+      on: 'box-remote-codex',
+      io: remoteMultiLockIo,
+    })
+    expect(remoteMtimeCalls.length).toBe(1)
+    expect(remoteResumed).toEqual({
+      kind: 'rollout',
+      path: remoteForkRel,
+      sessionId: idC,
+      lockVerified: true,
+    })
+
+    // 7. Agy conversations/<uuid>.db fallback pure helpers.
+    const dbA = `/Users/alice/.gemini/antigravity-cli/conversations/${UUID_A}.db`
+    const dbAWal = `${dbA}-wal`
+    const dbAShm = `${dbA}-shm`
+    const dbB = `/Users/alice/.gemini/antigravity-cli/conversations/${UUID_B}.db`
+    expect(isConversationDbPath(dbA)).toBe(true)
+    expect(isConversationDbPath(dbAWal)).toBe(true)
+    expect(isConversationDbPath(dbAShm)).toBe(true)
+    expect(
+      isConversationDbPath(
+        `/Users/alice/.gemini/antigravity-cli/presence/${UUID_A}.db`,
+      ),
+    ).toBe(false)
+    expect(
+      isConversationDbPath(
+        '/Users/alice/.gemini/antigravity-cli/conversations/not-a-uuid.db',
+      ),
+    ).toBe(false)
+
+    // Single conversation DB (even with -wal/-shm sidecars) binds cleanly.
+    expect(
+      selectFallbackAgyConversationDb([
+        { path: dbA, mtimeMs: 1000 },
+        { path: dbAWal, mtimeMs: 1200 },
+        { path: dbAShm, mtimeMs: 1100 },
+      ]),
+    ).toEqual({
+      sessionId: UUID_A,
+      lockPath: dbA,
+      dataDir: '/Users/alice/.gemini/antigravity-cli',
+    })
+
+    // Multiple open DBs pick strictly newest mtime (including newer -wal beating older .db).
+    expect(
+      selectFallbackAgyConversationDb([
+        { path: dbA, mtimeMs: 1000 },
+        { path: dbB, mtimeMs: 1500 },
+        { path: dbAWal, mtimeMs: 2500 },
+      ]),
+    ).toEqual({
+      sessionId: UUID_A,
+      lockPath: dbA,
+      dataDir: '/Users/alice/.gemini/antigravity-cli',
+    })
+
+    // Tied or missing mtime across multiple DBs fails closed (null).
+    expect(
+      selectFallbackAgyConversationDb([
+        { path: dbA, mtimeMs: 2000 },
+        { path: dbB, mtimeMs: 2000 },
+      ]),
+    ).toBeNull()
+    expect(
+      selectFallbackAgyConversationDb([
+        { path: dbA, mtimeMs: 2000 },
+        { path: dbB },
+      ]),
+    ).toBeNull()
+
+    // 8. Remote Linux & Darwin Agy fallback when 0 presence locks held; presence lock still wins; unanchored rejected.
+    const remoteLinuxDbIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'uname')
+          return { code: 0, stdout: 'Linux\n', stderr: '' }
+        if (argv[0] === 'python3' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: [
+              `1000.000\t.gemini/antigravity-cli/conversations/${UUID_A}.db`,
+              `2500.000\t.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findAgyPresenceLock({
+        pid: 888,
+        on: 'linux-agy',
+        io: remoteLinuxDbIo,
+      }),
+    ).toEqual({
+      sessionId: UUID_B,
+      lockPath: `.gemini/antigravity-cli/conversations/${UUID_B}.db`,
+      dataDir: '.gemini/antigravity-cli',
+    })
+
+    // Unanchored remote DB path outside `.gemini/antigravity-cli` is strictly rejected.
+    const remoteUnanchoredDbIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'uname')
+          return { code: 0, stdout: 'Linux\n', stderr: '' }
+        if (argv[0] === 'python3' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: `2500.000\t/tmp/evil/conversations/${UUID_B}.db\n`,
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findAgyPresenceLock({
+        pid: 889,
+        on: 'linux-agy-evil',
+        io: remoteUnanchoredDbIo,
+      }),
+    ).toBeNull()
+
+    // Remote Darwin fallback probes open conversations/*.db via python3 when 0 presence locks exist.
+    const remoteDarwinDbIo = makeIO(home, {
+      onExec(argv) {
+        if (argv[0] === 'uname')
+          return { code: 0, stdout: 'Darwin\n', stderr: '' }
+        if (argv[0] === '/usr/sbin/lsof') {
+          return {
+            code: 0,
+            stdout: [
+              'p912',
+              'f20',
+              'D0x100',
+              'i101',
+              `n/Users/bob/.gemini/antigravity-cli/conversations/${UUID_A}.db`,
+              'f21',
+              'D0x100',
+              'i102',
+              `n/Users/bob/.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+              '',
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        if (argv[0] === 'python3' && argv[1] === '-c') {
+          return {
+            code: 0,
+            stdout: [
+              `1000.000\t.gemini/antigravity-cli/conversations/${UUID_A}.db`,
+              `3000.000\t.gemini/antigravity-cli/conversations/${UUID_B}.db-wal`,
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    })
+    expect(
+      await findAgyPresenceLock({
+        pid: 912,
+        on: 'darwin-agy-db',
+        io: remoteDarwinDbIo,
+      }),
+    ).toEqual({
+      sessionId: UUID_B,
+      lockPath: `.gemini/antigravity-cli/conversations/${UUID_B}.db`,
+      dataDir: '.gemini/antigravity-cli',
     })
   })
 })

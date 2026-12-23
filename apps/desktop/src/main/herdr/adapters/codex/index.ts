@@ -48,7 +48,7 @@ import {
 import { buildCodexLaunchArgv, prepareCodexLaunch } from './launch.ts'
 
 const CODEX_UUID_RE =
-  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i
 // biome-ignore lint/suspicious/noControlCharactersInRegex: match OSC 7577 terminal.keep resume-command frames
 const OSC_7577_RE = /\x1b\]7577;([^\x07\x1b]*)(?:\x07|\x1b\\|$)/g
 const OSC_7577_META_SUFFIX_RE = /(?::(?:pid|time|mac)=[^:\s]*)+$/
@@ -296,13 +296,9 @@ export const codexAdapter: HerdrEngineAdapter = {
 
   async resolveById(sessionId, _cwd, source, on, io) {
     if (!isValidSessionId(sessionId)) return null
-    const found = await findUniqueEngineFile(
-      'codex',
-      `-${sessionId}.jsonl`,
-      4,
-      on,
-      io,
-    )
+    const found =
+      (await findUniqueEngineFile('codex', `-${sessionId}.jsonl`, 4, on, io)) ??
+      (await findUniqueEngineFile('codex', `-${sessionId}_`, 4, on, io))
     return found
       ? makeFileBinding('codex', sessionId, found, source, on, io)
       : null
