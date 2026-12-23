@@ -458,7 +458,7 @@ export async function verifyWave1ShellLayout(
     )
     expect(await settingsHexInput.inputValue()).toBe('')
 
-    // One-click sidebar Appearance popover (Mode + 5 Presets + Text size + Settings link).
+    // Streamlined sidebar Appearance popover (Mode + Text size + Language + Settings link; presets live in Settings).
     const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
     expect(await appearanceBtn.getAttribute('class')).not.toContain(
       'active:scale',
@@ -471,16 +471,21 @@ export async function verifyWave1ShellLayout(
     expect(popBox!.x).toBeGreaterThanOrEqual(0)
     expect(popBox!.y).toBeGreaterThanOrEqual(0)
     expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
-    // Simplified footer popover omits custom hex/tint controls and links to Settings instead.
+    // Streamlined footer popover omits custom hex/tint and the 5 preset swatches, linking to Settings instead.
     expect(await popover.getByLabel('Custom theme hex color').count()).toBe(0)
+    expect(
+      await popover.getByRole('group', { name: 'Theme presets' }).count(),
+    ).toBe(0)
+    expect(await popover.getByRole('button', { name: 'Mono' }).count()).toBe(0)
     expect(
       await popover
         .getByRole('button', { name: 'Custom color in Settings' })
         .count(),
     ).toBe(1)
 
-    // Switch from High Contrast into Mono preset (auto-exits HC into Light).
-    await popover.getByRole('button', { name: 'Mono' }).click()
+    // Switch from High Contrast into Light mode via popover (restores Mono light palette).
+    const modeGroup = popover.getByRole('radiogroup', { name: 'Theme mode' })
+    await modeGroup.getByText('Light', { exact: true }).click()
     const monoBg = await resolveCssColor(
       page,
       PRESET_TOKEN_OVERRIDES.mono.light['vela-sidebar'],
@@ -496,17 +501,7 @@ export async function verifyWave1ShellLayout(
       )
     }, monoBg)
 
-    // Switch preset to Pacific via popover, then verify failed persistence surfaces an alert and rolls back.
-    await popover.getByRole('button', { name: 'Pacific' }).click()
-    await page.waitForFunction(
-      () => document.documentElement.dataset.themePreset === 'pacific',
-    )
-    expect(
-      await popover
-        .getByRole('button', { name: 'Pacific' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true')
-
+    // Verify failed persistence via popover surfaces an alert and rolls back cleanly.
     await page.evaluate(() => {
       const orig = window.vela.savePreferences
       window.vela.savePreferences = async () => {
@@ -514,13 +509,13 @@ export async function verifyWave1ShellLayout(
         throw new Error('Preferences file is read-only')
       }
     })
-    await popover.getByRole('button', { name: 'Linen' }).click()
+    await modeGroup.getByText('Dark', { exact: true }).click()
     await popover
       .getByRole('alert')
       .filter({ hasText: 'Preferences file is read-only' })
       .waitFor()
     await page.waitForFunction(
-      () => document.documentElement.dataset.themePreset === 'pacific',
+      () => document.documentElement.dataset.theme === 'light',
     )
 
     // Collapsing the sidebar via keyboard shortcut auto-closes an open Appearance popover.
@@ -560,6 +555,18 @@ export async function verifyWave1ShellLayout(
       .click()
     await popover.waitFor({ state: 'hidden' })
 
+    // Switch preset to Pacific in Settings › General › Appearance (sole home for the 5 palette cards).
+    const palettes = page.getByRole('group', { name: 'Theme palettes' })
+    await palettes.getByRole('button', { name: /Pacific/ }).click()
+    await page.waitForFunction(
+      () => document.documentElement.dataset.themePreset === 'pacific',
+    )
+    expect(
+      await palettes
+        .getByRole('button', { name: /Pacific/ })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+
     // Verify full OKLCH custom color engine + Reset in Settings › General › Appearance.
     await settingsHexInput.fill('#0071e3')
     await settingsHexInput.press('Enter')
@@ -582,7 +589,6 @@ export async function verifyWave1ShellLayout(
     )
     // Typing valid hex then picking Mono palette card cancels pending debounce cleanly.
     await settingsHexInput.fill('#0071e3')
-    const palettes = page.getByRole('group', { name: 'Theme palettes' })
     await palettes.getByRole('button', { name: /Mono/ }).click()
     await page.waitForTimeout(260)
     await page.waitForFunction((expectedBg) => {

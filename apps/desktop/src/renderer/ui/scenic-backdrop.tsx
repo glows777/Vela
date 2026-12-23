@@ -8,33 +8,32 @@ import { cn } from './cn.ts'
 import { resolveBrowserSystemLocale } from './language-reel.tsx'
 import { getScenicScene } from './scenic-scenes.tsx'
 
-const SCENIC_DEFAULT_DURATION_MS = 2200
+const SCENIC_DEFAULT_DURATION_MS = 2400
 
-/** Shared state controller pairing a `LanguageReel` with a `<ScenicBackdrop>`. */
+interface ScenicPlaybackState {
+  readonly locale: SupportedLocale
+  readonly key: number
+  readonly visible: boolean
+}
+
+/** Shared commit-only state controller pairing `ThemePopover`'s `LanguageReel` with `<ScenicBackdrop>`. */
 export function useScenicBackdropState() {
-  const [previewLocale, setPreviewLocale] = useState<SupportedLocale | null>(
-    null,
-  )
   const [trigger, setTrigger] = useState<{
     locale: SupportedLocale | null
     key: number
   }>({ locale: null, key: 0 })
 
   const triggerForPreference = useCallback((pref: LocalePreference) => {
-    setPreviewLocale(null)
     const resolved: SupportedLocale =
       pref === 'system' ? resolveBrowserSystemLocale() : pref
     setTrigger((prev) => ({ locale: resolved, key: prev.key + 1 }))
   }, [])
 
   const reset = useCallback(() => {
-    setPreviewLocale(null)
     setTrigger({ locale: null, key: 0 })
   }, [])
 
   return {
-    previewLocale,
-    setPreviewLocale,
     reset,
     triggeredLocale: trigger.locale,
     triggerKey: trigger.key,
@@ -43,97 +42,71 @@ export function useScenicBackdropState() {
 }
 
 export interface ScenicBackdropProps {
-  /** Locale gently previewed while hovering or arrow-navigating inside the open reel. */
-  previewLocale?: SupportedLocale | null
-  /** Locale committed by selecting a language (plays full 2.2s backdrop then fades out). */
+  /** Locale committed by selecting a language (plays once on commit, holds, then softly fades out). */
   triggeredLocale?: SupportedLocale | null
-  /** Monotonic trigger counter incremented on each language selection. */
+  /** Monotonic trigger counter incremented on each language commit. */
   triggerKey?: number
-  /** Active display duration in milliseconds for committed language switches. */
+  /** Active display duration in milliseconds before soft fade-out begins. */
   durationMs?: number
-  /** Layout styling density: `'popover'` for `ThemePopover`, `'card'` for Settings card. */
-  variant?: 'popover' | 'card'
   className?: string
 }
 
 /**
- * Animated multi-layer colorful scenic backdrop clipped neatly behind popover or card controls
- * with a soft theme-token scrim preserving WCAG text legibility in both Light and Dark modes.
+ * Commit-only multi-layer Paper-Cut Woodblock scenic backdrop clipped neatly behind
+ * `ThemePopover` controls with a calibrated scrim preserving WCAG AA legibility.
  */
 export function ScenicBackdrop({
-  previewLocale = null,
   triggeredLocale = null,
   triggerKey = 0,
   durationMs = SCENIC_DEFAULT_DURATION_MS,
-  variant = 'popover',
   className,
 }: ScenicBackdropProps) {
   const uid = useId().replaceAll(':', '')
   const reduced = useReducedMotion() ?? false
-  const [committed, setCommitted] = useState<{
-    locale: SupportedLocale
-    key: number
-  } | null>(null)
-  const lastLocaleRef = useRef<SupportedLocale | null>(null)
-  const lastKeyRef = useRef(0)
+  const initialActive =
+    triggerKey > 0 && triggeredLocale && getScenicScene(triggeredLocale)
+      ? { locale: triggeredLocale, key: triggerKey, visible: true }
+      : null
+  const [playback, setPlayback] = useState<ScenicPlaybackState | null>(
+    initialActive,
+  )
+  const lastKeyRef = useRef(initialActive ? initialActive.key : 0)
 
-  // Latch new trigger keys into `committed` state and clear cleanly on reset (`triggerKey <= 0`).
+  // Latch new commit trigger keys into playback state and clear cleanly on reset (`triggerKey <= 0`).
   useEffect(() => {
     if (triggerKey <= 0) {
       lastKeyRef.current = 0
-      setCommitted(null)
+      setPlayback(null)
       return
     }
     if (triggerKey === lastKeyRef.current) return
     lastKeyRef.current = triggerKey
     if (!triggeredLocale || !getScenicScene(triggeredLocale)) {
-      setCommitted(null)
+      setPlayback(null)
       return
     }
-    setCommitted({ locale: triggeredLocale, key: triggerKey })
+    setPlayback({ locale: triggeredLocale, key: triggerKey, visible: true })
   }, [triggerKey, triggeredLocale])
 
-  // Idempotent auto-clear timer keyed solely on `[committed, durationMs]` so StrictMode
-  // remounts or prop updates can never leave `committed` stuck visible.
+  // Idempotent hold timer: keeps `renderKey` stable while fading out so layers never remount mid-fade.
   useEffect(() => {
-    if (!committed) return
-    const activeKey = committed.key
+    if (!playback?.visible) return
+    const activeKey = playback.key
     const timer = window.setTimeout(() => {
-      setCommitted((current) =>
-        current && current.key === activeKey ? null : current,
+      setPlayback((current) =>
+        current && current.key === activeKey
+          ? { ...current, visible: false }
+          : current,
       )
     }, durationMs)
     return () => {
       window.clearTimeout(timer)
     }
-  }, [committed, durationMs])
+  }, [playback?.key, playback?.visible, durationMs])
 
-  const previewScene = getScenicScene(previewLocale)
-  const committedScene = getScenicScene(committed?.locale)
-  const activeLocale = previewScene
-    ? previewScene.id
-    : committedScene
-      ? committedScene.id
-      : null
-  const mode: 'preview' | 'commit' | 'idle' = previewScene
-    ? 'preview'
-    : committedScene
-      ? 'commit'
-      : 'idle'
-
-  if (activeLocale) {
-    lastLocaleRef.current = activeLocale
-  }
-
-  const renderedLocale = activeLocale ?? lastLocaleRef.current
-  const scene = getScenicScene(renderedLocale)
-  const visible = activeLocale !== null
-  const renderKey =
-    mode === 'commit' && committed
-      ? `commit-${committed.locale}-${committed.key}`
-      : renderedLocale
-        ? `preview-${renderedLocale}`
-        : 'idle'
+  const scene = getScenicScene(playback?.locale)
+  const visible = Boolean(playback?.visible && scene)
+  const mode: 'commit' | 'idle' = visible ? 'commit' : 'idle'
 
   return (
     <div
@@ -141,16 +114,19 @@ export function ScenicBackdrop({
       className={cn('vela-scenic-root', className)}
       data-scenic-backdrop="true"
       data-scenic-visible={visible ? 'true' : 'false'}
-      data-scenic-locale={renderedLocale ?? ''}
+      data-scenic-locale={playback?.locale ?? ''}
       data-scenic-mode={mode}
       data-reduced-motion={reduced ? 'true' : undefined}
     >
-      {scene ? (
-        <div key={renderKey} className="vela-scenic-art">
-          {scene.render({ uid, variant })}
+      {scene && playback ? (
+        <div
+          key={`commit-${playback.locale}-${playback.key}`}
+          className="vela-scenic-art"
+        >
+          {scene.render({ uid })}
         </div>
       ) : null}
-      <div className="vela-scenic-scrim" data-variant={variant} />
+      <div className="vela-scenic-scrim" />
     </div>
   )
 }

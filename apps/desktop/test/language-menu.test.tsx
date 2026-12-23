@@ -84,23 +84,27 @@ describe('ScenicBackdrop registry & TurningText idle purity', () => {
 
     const zhHtml = renderToStaticMarkup(
       createElement(ScenicBackdrop, {
-        previewLocale: 'zh-Hans',
-        variant: 'popover',
+        triggeredLocale: 'zh-Hans',
+        triggerKey: 1,
       }),
     )
     expect(zhHtml).toContain('data-scenic-visible="true"')
+    expect(zhHtml).toContain('data-scenic-mode="commit"')
     expect(zhHtml).toContain('data-scenic-scene="zh-Hans"')
+    expect(zhHtml).toContain('<feDropShadow')
     expect(zhHtml).toContain('vela-scenic-layer-cross')
     expect(zhHtml).toContain('vela-scenic-layer-petals')
 
     const enHtml = renderToStaticMarkup(
       createElement(ScenicBackdrop, {
-        previewLocale: 'en',
-        variant: 'card',
+        triggeredLocale: 'en',
+        triggerKey: 2,
       }),
     )
     expect(enHtml).toContain('data-scenic-visible="true"')
+    expect(enHtml).toContain('data-scenic-mode="commit"')
     expect(enHtml).toContain('data-scenic-scene="en"')
+    expect(enHtml).toContain('<feDropShadow')
     expect(enHtml).toContain('vela-scenic-layer-cross-rev')
     expect(enHtml).toContain('vela-scenic-layer-birds')
   })
@@ -280,6 +284,14 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
       await popover.waitFor()
 
+      // Streamlined ThemePopover omits the 5 theme preset swatches (presets live in Settings -> General -> Appearance).
+      expect(await popover.getByRole('button', { name: 'Mono' }).count()).toBe(
+        0,
+      )
+      expect(
+        await popover.getByRole('group', { name: 'Theme presets' }).count(),
+      ).toBe(0)
+
       const popReelTrigger = popover.getByRole('combobox', {
         name: 'Language',
         exact: true,
@@ -291,26 +303,47 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         await popover.locator('[data-language-globe="true"]').count(),
       ).toBe(1)
 
-      // Open LanguageReel -> options become visible; hovering 简体中文 previews zh-Hans scenic backdrop.
+      // Curtain-reveal guard: `.vela-lang-reel-names` stays pinned at its fixed expanded width
+      // across closed and open states so morphing never squishes option labels.
+      const closedNamesMetrics = await popover.evaluate(() => {
+        const names = document.querySelector<HTMLElement>(
+          '[role="dialog"] .vela-lang-reel-names',
+        )!
+        const cs = getComputedStyle(names)
+        return { position: cs.position, width: parseFloat(cs.width) }
+      })
+      expect(closedNamesMetrics.position).toBe('absolute')
+      expect(closedNamesMetrics.width).toBeGreaterThanOrEqual(168)
+
+      // Open LanguageReel -> options become visible; hovering 简体中文 must NOT trigger preview scenic backdrop (commit-only).
       await popReelTrigger.click()
       expect(await popReelTrigger.getAttribute('aria-expanded')).toBe('true')
+      const openNamesWidth = await popover.evaluate(() => {
+        const names = document.querySelector<HTMLElement>(
+          '[role="dialog"] .vela-lang-reel-names',
+        )!
+        return parseFloat(getComputedStyle(names).width)
+      })
+      expect(openNamesWidth).toBe(closedNamesMetrics.width)
+
       const zhOption = popover.getByRole('option', {
         name: '简体中文',
         exact: true,
       })
       await zhOption.waitFor()
       await zhOption.hover()
+      await page.waitForTimeout(120)
 
-      await page.waitForFunction(() => {
+      const hoverScenic = await popover.evaluate(() => {
         const el = document.querySelector(
           '[role="dialog"] [data-scenic-backdrop="true"]',
         )
-        return (
-          el?.getAttribute('data-scenic-visible') === 'true' &&
-          el?.getAttribute('data-scenic-mode') === 'preview' &&
-          el?.getAttribute('data-scenic-locale') === 'zh-Hans'
-        )
+        return {
+          visible: el?.getAttribute('data-scenic-visible'),
+          mode: el?.getAttribute('data-scenic-mode'),
+        }
       })
+      expect(hoverScenic).toEqual({ visible: 'false', mode: 'idle' })
 
       // Keyboard navigation updates aria-activedescendant; first Escape closes reel ONLY, keeping ThemePopover open!
       await page.keyboard.press('Home')
@@ -338,9 +371,60 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       await page.keyboard.press('Escape')
       await popover.waitFor({ state: 'hidden' })
 
-      // Re-open ThemePopover and switch to 简体中文 via keyboard Enter to test commit backdrop + TurningText!
+      // Re-open ThemePopover and switch to 简体中文 via keyboard Enter to test commit backdrop + delayed globe spin + TurningText!
       await appearanceTrigger.click()
       await popover.waitFor()
+      // Observe globe `data-spin-key` and first meridian `d` mutation in-page so delay measurement
+      // is immune to Playwright IPC round-trip latency under parallel CI load.
+      const restingMeridianD = await popover.evaluate(() => {
+        const globe = document.querySelector<SVGSVGElement>(
+          '[role="dialog"] [data-language-globe="true"]',
+        )!
+        const meridian = globe.querySelectorAll('path')[1]!
+        const resting = meridian.getAttribute('d') ?? ''
+        const tracker = {
+          commitAt: 0,
+          firstMoveAt: 0,
+          movedD: '',
+          stop: () => {},
+        }
+        const obs = new MutationObserver((records) => {
+          const now = performance.now()
+          for (const rec of records) {
+            if (
+              rec.target === globe &&
+              rec.attributeName === 'data-spin-key' &&
+              globe.getAttribute('data-spin-key') === '1' &&
+              tracker.commitAt === 0
+            ) {
+              tracker.commitAt = now
+            }
+            if (
+              rec.target === meridian &&
+              rec.attributeName === 'd' &&
+              tracker.firstMoveAt === 0
+            ) {
+              const nextD = meridian.getAttribute('d') ?? ''
+              if (nextD && nextD !== resting) {
+                tracker.firstMoveAt = now
+                tracker.movedD = nextD
+              }
+            }
+          }
+        })
+        obs.observe(globe, {
+          attributes: true,
+          attributeFilter: ['data-spin-key'],
+        })
+        obs.observe(meridian, { attributes: true, attributeFilter: ['d'] })
+        tracker.stop = () => obs.disconnect()
+        ;(
+          window as unknown as { __globeSpinTracker?: typeof tracker }
+        ).__globeSpinTracker = tracker
+        return resting
+      })
+      expect(restingMeridianD).toContain('M12 3A')
+
       await popReelTrigger.click()
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
@@ -365,6 +449,46 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         'zh-Hans',
       )
 
+      // LanguageReel options render static text (zero nested TurningText).
+      expect(
+        await zhPopover
+          .locator('[data-language-reel="true"] [data-turning="true"]')
+          .count(),
+      ).toBe(0)
+
+      // Wait for the delayed 3D globe spin to begin and verify the >= 200ms (220ms target) reveal delay.
+      await page.waitForFunction(
+        () =>
+          ((
+            window as unknown as {
+              __globeSpinTracker?: { firstMoveAt: number }
+            }
+          ).__globeSpinTracker?.firstMoveAt ?? 0) > 0,
+        undefined,
+        { timeout: 3_000 },
+      )
+      const spinTiming = await page.evaluate(() => {
+        const w = window as unknown as {
+          __globeSpinTracker?: {
+            commitAt: number
+            firstMoveAt: number
+            movedD: string
+            stop: () => void
+          }
+        }
+        const tracker = w.__globeSpinTracker!
+        tracker.stop()
+        delete w.__globeSpinTracker
+        return {
+          commitAt: tracker.commitAt,
+          delayMs: tracker.firstMoveAt - tracker.commitAt,
+          movedD: tracker.movedD,
+        }
+      })
+      expect(spinTiming.commitAt).toBeGreaterThan(0)
+      expect(spinTiming.movedD).not.toBe(restingMeridianD)
+      expect(spinTiming.delayMs).toBeGreaterThanOrEqual(200)
+
       // LanguageGlobe spins exactly once per language switch (no double-spin snap when IPC emits locale_changed).
       const popGlobe = zhPopover.locator('[data-language-globe="true"]')
       expect(await popGlobe.getAttribute('data-spin-key')).toBe('1')
@@ -376,14 +500,14 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         { timeout: 5_000 },
       )
 
-      // Scenic backdrop auto-fades out cleanly after ~2.2s.
+      // Scenic backdrop auto-fades out cleanly after ~2.4s hold.
       await page.waitForFunction(
         () =>
           document
             .querySelector('[role="dialog"] [data-scenic-backdrop="true"]')
             ?.getAttribute('data-scenic-visible') === 'false',
         undefined,
-        { timeout: 5_000 },
+        { timeout: 6_000 },
       )
 
       // Closing and reopening ThemePopover must NOT replay the previous scenic backdrop (regression check).
@@ -418,7 +542,7 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         () => document.documentElement.dataset.theme === 'light',
       )
 
-      // Open Settings via popover link and verify Settings -> General -> Language uses LanguageReel (#general-language).
+      // Open Settings via popover link and verify Settings -> General -> Language uses upward LanguageReel with no card ScenicBackdrop.
       await zhPopover
         .getByRole('button', { name: '在设置中自定义颜色', exact: true })
         .click()
@@ -428,6 +552,13 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       await settingsReel.waitFor()
       expect(await settingsReel.getAttribute('role')).toBe('combobox')
       expect(await settingsReel.textContent()).toBe('简体中文')
+      expect(
+        await page.locator('main [data-scenic-backdrop="true"]').count(),
+      ).toBe(0)
+      const settingsReelExpand = await settingsReel.evaluate((el) =>
+        el.closest('[data-language-reel="true"]')?.getAttribute('data-expand'),
+      )
+      expect(settingsReelExpand).toBe('up')
 
       await settingsReel.click()
       await page.getByRole('option', { name: 'English', exact: true }).click()
@@ -436,6 +567,18 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
           document.documentElement.lang === 'en' &&
           localStorage.getItem('vela:locale') === 'en',
       )
+      // Long description sentences in Settings -> General stay crisp static text (no TurningText).
+      const descTurningCount = await page.evaluate(() => {
+        const note = document.querySelector('main p')
+        const sub = document.querySelector(
+          'label[for="general-language"] + span',
+        )
+        return (
+          (note?.querySelectorAll('[data-turning="true"]').length ?? 0) +
+          (sub?.querySelectorAll('[data-turning="true"]').length ?? 0)
+        )
+      })
+      expect(descTurningCount).toBe(0)
       await page
         .getByRole('heading', { name: 'General', exact: true })
         .waitFor()

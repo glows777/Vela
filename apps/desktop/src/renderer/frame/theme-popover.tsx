@@ -40,14 +40,6 @@ import {
 import { TurningText } from '../ui/turning-text.tsx'
 import { styles } from './theme-popover-styles.ts'
 
-const PRESET_DESC_KEYS = {
-  mono: 'nav.theme.presetDesc.mono',
-  vela: 'nav.theme.presetDesc.vela',
-  linen: 'nav.theme.presetDesc.linen',
-  pacific: 'nav.theme.presetDesc.pacific',
-  dusk: 'nav.theme.presetDesc.dusk',
-} as const
-
 const CHAT_SIZE_PX: Record<ChatTextSize, number> = {
   small: 12,
   default: 14,
@@ -225,14 +217,6 @@ export function ThemePopover({
         })
       : `${presetLabel} · ${modeLabel}`
 
-  const selectPreset = (presetId: ThemePresetId) => {
-    commitUpdate({
-      ...(isHighContrast ? { theme: 'light' } : {}),
-      themePreset: presetId,
-      themeAccent: '',
-    })
-  }
-
   return (
     <>
       <button
@@ -297,10 +281,8 @@ export function ThemePopover({
                   }
                 >
                   <ScenicBackdrop
-                    previewLocale={scenic.previewLocale}
                     triggeredLocale={scenic.triggeredLocale}
                     triggerKey={scenic.triggerKey}
-                    variant="popover"
                   />
 
                   <div className={styles.content}>
@@ -309,9 +291,7 @@ export function ThemePopover({
                         text={t('nav.theme.appearance')}
                         delayMs={20}
                       />
-                      <span className={styles.summary}>
-                        <TurningText text={summaryLabel} delayMs={45} />
-                      </span>
+                      <span className={styles.summary}>{summaryLabel}</span>
                     </div>
 
                     <MacSegmented
@@ -322,39 +302,6 @@ export function ThemePopover({
                       animateLocale
                       onChange={(theme) => commitUpdate({ theme })}
                     />
-
-                    <fieldset
-                      className={styles.presetRow}
-                      aria-label={t('nav.theme.presetsAria')}
-                    >
-                      {THEME_PRESET_LIST.map((preset) => {
-                        const selected =
-                          resolvedMode !== 'high-contrast' &&
-                          !hasCustomAccent &&
-                          activePreset === preset.id
-                        const descKey = PRESET_DESC_KEYS[preset.id]
-                        const desc = descKey ? t(descKey) : preset.description
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            className={styles.presetBtn}
-                            aria-pressed={selected}
-                            title={`${preset.label} — ${desc}`}
-                            onClick={() => selectPreset(preset.id)}
-                          >
-                            <span
-                              className={styles.swatch}
-                              style={{ background: preset.swatch }}
-                              aria-hidden="true"
-                            />
-                            <span className={styles.presetName}>
-                              {preset.label}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </fieldset>
 
                     {error ? (
                       <p className={styles.error} role="alert">
@@ -393,6 +340,7 @@ export function ThemePopover({
                       </>
                     ) : null}
 
+                    <div className={styles.scenicStage} aria-hidden="true" />
                     <div className={styles.divider} aria-hidden="true" />
                     <div className={styles.languageRow}>
                       <span className={styles.languageLabel}>
@@ -408,7 +356,6 @@ export function ThemePopover({
                         systemResolvedLocale={systemResolvedLocale}
                         expandDirection="up"
                         size="compact"
-                        onPreviewLocale={scenic.setPreviewLocale}
                         onChange={handleLocaleChange}
                       />
                     </div>
