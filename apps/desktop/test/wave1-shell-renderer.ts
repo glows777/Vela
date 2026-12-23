@@ -458,7 +458,7 @@ export async function verifyWave1ShellLayout(
     )
     expect(await settingsHexInput.inputValue()).toBe('')
 
-    // Streamlined sidebar Appearance popover (Mode + Text size + Language + Settings link; presets live in Settings).
+    // Compact sidebar Appearance Quick Menu (3 actions + 3-icon Theme mode + LanguageReel; presets/HC/Text size live in Settings).
     const appearanceBtn = sidebar.getByRole('button', { name: 'Appearance' })
     expect(await appearanceBtn.getAttribute('class')).not.toContain(
       'active:scale',
@@ -471,21 +471,44 @@ export async function verifyWave1ShellLayout(
     expect(popBox!.x).toBeGreaterThanOrEqual(0)
     expect(popBox!.y).toBeGreaterThanOrEqual(0)
     expect(popBox!.x + popBox!.width).toBeLessThanOrEqual(1280)
-    // Streamlined footer popover omits custom hex/tint and the 5 preset swatches, linking to Settings instead.
+    expect(popBox!.height).toBeLessThanOrEqual(204)
+    // Compact Quick Menu omits custom hex/tint, preset swatches, Text size, and HC, linking to Settings instead.
     expect(await popover.getByLabel('Custom theme hex color').count()).toBe(0)
     expect(
       await popover.getByRole('group', { name: 'Theme presets' }).count(),
     ).toBe(0)
     expect(await popover.getByRole('button', { name: 'Mono' }).count()).toBe(0)
     expect(
+      await popover.getByRole('radiogroup', { name: 'Text size' }).count(),
+    ).toBe(0)
+    expect(
       await popover
-        .getByRole('button', { name: 'Custom color in Settings' })
+        .getByRole('button', { name: 'Appearance & Theme', exact: true })
+        .count(),
+    ).toBe(1)
+    expect(
+      await popover
+        .getByRole('button', { name: 'Command Palette', exact: true })
+        .count(),
+    ).toBe(1)
+    expect(
+      await popover
+        .getByRole('button', { name: 'Check for updates', exact: true })
         .count(),
     ).toBe(1)
 
-    // Switch from High Contrast into Light mode via popover (restores Mono light palette).
+    // While High Contrast is active, none of the 3 compact theme radios falsely lights up;
+    // clicking Light exits High Contrast and restores the Mono light palette.
     const modeGroup = popover.getByRole('radiogroup', { name: 'Theme mode' })
-    await modeGroup.getByText('Light', { exact: true }).click()
+    expect(await modeGroup.getByRole('radio').count()).toBe(3)
+    for (const label of ['Auto', 'Light', 'Dark'] as const) {
+      expect(
+        await modeGroup
+          .getByRole('radio', { name: label, exact: true })
+          .isChecked(),
+      ).toBe(false)
+    }
+    await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click()
     const monoBg = await resolveCssColor(
       page,
       PRESET_TOKEN_OVERRIDES.mono.light['vela-sidebar'],
@@ -509,7 +532,7 @@ export async function verifyWave1ShellLayout(
         throw new Error('Preferences file is read-only')
       }
     })
-    await modeGroup.getByText('Dark', { exact: true }).click()
+    await modeGroup.getByRole('radio', { name: 'Dark', exact: true }).click()
     await popover
       .getByRole('alert')
       .filter({ hasText: 'Preferences file is read-only' })
@@ -531,17 +554,23 @@ export async function verifyWave1ShellLayout(
           ?.getAttribute('data-collapsed') === null,
     )
 
-    // Re-open popover, verify quick Text size segmented control updates `--vela-chat-text-size`,
-    // then clicking "Custom color in Settings" dismisses popover and stays on Settings › General.
+    // Re-open Quick Menu, click "Appearance & Theme" to dismiss popover and stay on Settings › General,
+    // then verify Chat text size in Settings › General › Appearance updates `--vela-chat-text-size`.
     await appearanceBtn.click()
     await popover.waitFor()
-    const sizeGroup = popover.getByRole('radiogroup', { name: 'Text size' })
+    await popover
+      .getByRole('button', { name: 'Appearance & Theme', exact: true })
+      .click()
+    await popover.waitFor({ state: 'hidden' })
+
+    const chatSizeSelect = page.locator('#general-chat-size')
     for (const [label, expectedPx] of [
-      ['S', '12px'],
+      ['Small', '12px'],
       ['XL', '18px'],
-      ['M', '14px'],
+      ['Default', '14px'],
     ] as const) {
-      await sizeGroup.getByText(label, { exact: true }).click()
+      await chatSizeSelect.click()
+      await page.getByRole('option', { name: label, exact: true }).click()
       await page.waitForFunction(
         (px) =>
           getComputedStyle(document.documentElement)
@@ -550,10 +579,6 @@ export async function verifyWave1ShellLayout(
         expectedPx,
       )
     }
-    await popover
-      .getByRole('button', { name: 'Custom color in Settings' })
-      .click()
-    await popover.waitFor({ state: 'hidden' })
 
     // Switch preset to Pacific in Settings › General › Appearance (sole home for the 5 palette cards).
     const palettes = page.getByRole('group', { name: 'Theme palettes' })

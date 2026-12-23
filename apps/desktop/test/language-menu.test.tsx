@@ -275,7 +275,7 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       // Initial mount has zero TurningText transition DOM spans.
       expect(await page.locator('[data-turning="true"]').count()).toBe(0)
 
-      // Open sidebar footer Appearance popover.
+      // Open sidebar footer Appearance Quick Menu.
       const appearanceTrigger = page.getByRole('button', {
         name: 'Appearance',
         exact: true,
@@ -284,13 +284,57 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       const popover = page.getByRole('dialog', { name: 'Appearance switcher' })
       await popover.waitFor()
 
-      // Streamlined ThemePopover omits the 5 theme preset swatches (presets live in Settings -> General -> Appearance).
+      // Compact Quick Menu omits preset swatches, Text size, HC, and dead scenicStage gap.
+      const popBox = await popover.boundingBox()
+      expect(popBox).not.toBeNull()
+      expect(popBox!.height).toBeGreaterThanOrEqual(165)
+      expect(popBox!.height).toBeLessThanOrEqual(204)
       expect(await popover.getByRole('button', { name: 'Mono' }).count()).toBe(
         0,
       )
       expect(
         await popover.getByRole('group', { name: 'Theme presets' }).count(),
       ).toBe(0)
+      expect(
+        await popover.getByRole('radiogroup', { name: 'Text size' }).count(),
+      ).toBe(0)
+      const modeRadios = popover
+        .getByRole('radiogroup', { name: 'Theme mode' })
+        .getByRole('radio')
+      expect(await modeRadios.count()).toBe(3)
+      expect(
+        await popover
+          .getByRole('button', { name: 'Appearance & Theme', exact: true })
+          .count(),
+      ).toBe(1)
+
+      // Quick Menu action: Command Palette closes popover and opens Command Palette.
+      await popover
+        .getByRole('button', { name: 'Command Palette', exact: true })
+        .click()
+      await popover.waitFor({ state: 'hidden' })
+      const paletteInput = page.getByPlaceholder(
+        'Search projects, sessions, commands, or messages…',
+      )
+      await paletteInput.waitFor()
+      await page.keyboard.press('Escape')
+      await paletteInput.waitFor({ state: 'hidden' })
+
+      // Quick Menu action: Check for updates closes popover and reveals Desktop updates dialog.
+      await appearanceTrigger.click()
+      await popover.waitFor()
+      await popover
+        .getByRole('button', { name: 'Check for updates', exact: true })
+        .click()
+      await popover.waitFor({ state: 'hidden' })
+      const updateDialog = page.locator('[data-update-dialog]')
+      await updateDialog.waitFor()
+      await page.keyboard.press('Escape')
+      await updateDialog.waitFor({ state: 'hidden' })
+
+      // Re-open Quick Menu to verify LanguageReel + commit-only ScenicBackdrop lifecycle.
+      await appearanceTrigger.click()
+      await popover.waitFor()
 
       const popReelTrigger = popover.getByRole('combobox', {
         name: 'Language',
@@ -520,32 +564,69 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
       )
       expect(await zhPopBackdrop.getAttribute('data-scenic-mode')).toBe('idle')
 
-      // High Contrast mode locks >= 7:1 surfaces by suppressing ScenicBackdrop completely.
+      // 3-icon theme mode switcher toggles Dark / Light via click & arrow keys (no HC inside popover).
+      const zhModeGroup = zhPopover.getByRole('radiogroup', {
+        name: '主题模式',
+      })
+      expect(await zhModeGroup.getByRole('radio').count()).toBe(3)
+      const darkRadio = zhModeGroup.getByRole('radio', {
+        name: '深色',
+        exact: true,
+      })
+      const lightRadio = zhModeGroup.getByRole('radio', {
+        name: '浅色',
+        exact: true,
+      })
+      const autoRadio = zhModeGroup.getByRole('radio', {
+        name: '自动',
+        exact: true,
+      })
+      await darkRadio.click()
+      await page.waitForFunction(
+        () => document.documentElement.dataset.theme === 'dark',
+      )
+      expect(await darkRadio.isChecked()).toBe(true)
+      await darkRadio.press('ArrowLeft')
+      await page.waitForFunction(
+        () => document.documentElement.dataset.theme === 'light',
+      )
+      expect(await lightRadio.isChecked()).toBe(true)
+
+      // Open Settings via Quick Menu "Appearance & Theme" row -> switch to High Contrast -> verify Quick Menu
+      // neither falsely highlights any of Auto/Light/Dark nor displays ScenicBackdrop in High Contrast.
       await zhPopover
-        .getByRole('radiogroup', { name: '主题模式' })
-        .getByText('高对比', { exact: true })
+        .getByRole('button', { name: '外观与主题', exact: true })
         .click()
+      await zhPopover.waitFor({ state: 'hidden' })
+
+      const themeSelect = page.locator('#general-theme')
+      await themeSelect.waitFor()
+      await themeSelect.click()
+      await page.getByRole('option', { name: '高对比度', exact: true }).click()
       await page.waitForFunction(
         () => document.documentElement.dataset.theme === 'high-contrast',
+      )
+
+      await page.getByRole('button', { name: '外观', exact: true }).click()
+      await zhPopover.waitFor()
+      expect(await autoRadio.isChecked()).toBe(false)
+      expect(await lightRadio.isChecked()).toBe(false)
+      expect(await darkRadio.isChecked()).toBe(false)
+      expect(await zhModeGroup.locator('[data-nav-pill="true"]').count()).toBe(
+        0,
       )
       const hcDisplay = await zhPopBackdrop.evaluate(
         (el) => getComputedStyle(el).display,
       )
       expect(hcDisplay).toBe('none')
 
-      // Restore Light mode before navigating to Settings.
-      await zhPopover
-        .getByRole('radiogroup', { name: '主题模式' })
-        .getByText('浅色', { exact: true })
-        .click()
+      // Clicking Light in the 3-icon toolbar exits High Contrast cleanly, then Escape closes popover.
+      await lightRadio.click()
       await page.waitForFunction(
         () => document.documentElement.dataset.theme === 'light',
       )
-
-      // Open Settings via popover link and verify Settings -> General -> Language uses upward LanguageReel with no card ScenicBackdrop.
-      await zhPopover
-        .getByRole('button', { name: '在设置中自定义颜色', exact: true })
-        .click()
+      expect(await lightRadio.isChecked()).toBe(true)
+      await page.keyboard.press('Escape')
       await zhPopover.waitFor({ state: 'hidden' })
 
       const settingsReel = page.locator('#general-language')

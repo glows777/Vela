@@ -2,7 +2,6 @@ import { LayoutGroup } from 'motion/react'
 import { type ReactNode, useId } from 'react'
 import { cn } from './cn.ts'
 import { NavPill } from './nav-pill.tsx'
-import { TurningText } from './turning-text.tsx'
 
 interface MacSegmentedOption<T extends string> {
   value: T
@@ -19,8 +18,6 @@ export interface MacSegmentedProps<T extends string> {
   onChange: (value: T) => void
   disabled?: boolean
   fullWidth?: boolean
-  /** Animate option labels with `<TurningText>` when the active locale changes. */
-  animateLocale?: boolean
   className?: string
 }
 
@@ -32,7 +29,6 @@ export function MacSegmented<T extends string>({
   onChange,
   disabled,
   fullWidth = false,
-  animateLocale = false,
   className,
 }: MacSegmentedProps<T>) {
   const groupName = useId()
@@ -47,7 +43,7 @@ export function MacSegmented<T extends string>({
           className,
         )}
       >
-        {options.map((option, index) => {
+        {options.map((option) => {
           const active = option.value === value
           const isDisabled = Boolean(disabled || option.disabled)
           return (
@@ -83,13 +79,7 @@ export function MacSegmented<T extends string>({
                   {option.icon}
                 </span>
               ) : null}
-              <span className="relative z-[1]">
-                {animateLocale ? (
-                  <TurningText text={option.label} delayMs={25 + index * 20} />
-                ) : (
-                  option.label
-                )}
-              </span>
+              <span className="relative z-[1]">{option.label}</span>
             </label>
           )
         })}
