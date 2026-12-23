@@ -7,13 +7,7 @@ export const styles = {
   content: 'relative z-[1] flex flex-col gap-[11px]',
   head: 'flex items-center justify-between gap-2 text-[length:var(--vela-text-xs)] font-semibold text-ink',
   summary: 'vela-scenic-label text-[11px] font-medium text-subtle truncate',
-  presetRow: 'grid grid-cols-5 gap-[4px] m-0 p-0 border-0 min-w-0',
-  presetBtn:
-    'group/preset flex flex-col items-center gap-[5px] py-[6px] px-[2px] border-0 rounded-[10px] bg-transparent cursor-default transition-[background-color] duration-[120ms] ease-standard hover:bg-sidebar-hover aria-pressed:bg-fill-quiet',
-  swatch:
-    'block size-[24px] rounded-[var(--vela-radius-round)] shadow-[inset_0_1px_1px_rgba(255,255,255,0.22),inset_0_0_0_1px_rgba(128,128,128,0.28)] transition-[transform,box-shadow] duration-[140ms] ease-vela-out group-hover/preset:scale-[1.07] group-aria-pressed/preset:shadow-[0_0_0_2px_var(--vela-paper),0_0_0_3.5px_var(--vela-ink)]',
-  presetName:
-    'vela-scenic-label text-[10.5px] font-medium text-muted tracking-[-0.01em] group-aria-pressed/preset:text-ink group-aria-pressed/preset:font-semibold',
+  scenicStage: 'min-h-[56px]',
   divider: 'h-px bg-hairline -my-[2px]',
   sizeHead:
     'vela-scenic-label flex items-center justify-between gap-2 text-[11px] font-medium text-muted',
@@ -21,8 +15,9 @@ export const styles = {
   sizeValue:
     'vela-scenic-label font-mono text-[10.5px] text-muted tabular-nums',
   languageRow: 'flex items-center justify-between gap-2 min-h-[32px]',
-  languageLabel: 'text-[11.5px] font-medium text-ink',
+  languageLabel:
+    'vela-scenic-label vela-scenic-chip text-[11.5px] font-medium text-ink',
   settingsLink:
-    'flex items-center justify-between gap-2 w-full py-[3px] px-[4px] -mx-[4px] border-0 rounded-[7px] bg-transparent text-left text-[11.5px] font-medium text-ink cursor-default transition-[background-color,color] duration-[120ms] ease-standard hover:bg-sidebar-hover hover:text-ink',
+    'vela-scenic-label flex items-center justify-between gap-2 w-full py-[3px] px-[4px] -mx-[4px] border-0 rounded-[7px] bg-transparent text-left text-[11.5px] font-medium text-ink cursor-default transition-[background-color,color] duration-[120ms] ease-standard hover:bg-sidebar-hover hover:text-ink',
   error: 'm-0 text-[11px] leading-[1.35] text-accent-ink break-words',
 } as const

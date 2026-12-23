@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Polished the Vela Desktop language menu, motion pacing (`0.7×`), Paper-Cut scenic backdrop, and sidebar footer `Appearance` popover: switched `LanguageReel` to an absolute fixed-width curtain-reveal layout (`540ms` `cubic-bezier(0.32, 0.72, 0, 1)` morph, `310ms` sliding highlight, fixed anchor slot, static crisp option labels with zero squishing or ellipsis jumping), delayed the 3D `LanguageGlobe` meridian spin by `220ms` (`2070ms` rotation) so the globe fades into view before spinning, slowed `<TurningText>` to graceful `0.7×` pacing (`655ms` in / `340ms` out, `24ms` / `17ms` stagger, `560ms` width morph) while scoping it strictly to short 1–3 word labels (removing it from long Settings descriptions and right-aligned composite popover summaries), upgraded `<ScenicBackdrop>` to commit-only 6-layer **Art Style A · Paper-Cut Woodblock** artwork (`zh-Hans` Jiangnan water town and `en` Manhattan golden dusk, lower `74%` breathing band, `885ms` layer rise, `3.7–4.0s` sampan/cab cross, `2400ms` hold, `480ms` soft fade-out) behind a light calibrated WCAG AA scrim (suppressed in High Contrast mode), streamlined `ThemePopover` by removing the 5 theme preset swatches (presets stay in **Settings → General → Appearance**) in favor of a clean airy scenic stage, and cleaned up **Settings → General → Language** (`expandDirection="up"`, no form-row backdrop). [#1167](https://github.com/glows777/Vela/issues/1167)
+
 ## [0.14.22] - 2026-12-22
 
 ### Added

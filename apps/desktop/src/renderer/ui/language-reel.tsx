@@ -22,7 +22,6 @@ import { cn } from './cn.ts'
 import { LanguageGlobe } from './language-globe.tsx'
 import { useOverlayLayer } from './overlay-stack.ts'
 import type { SelectOption } from './select.tsx'
-import { TurningText } from './turning-text.tsx'
 
 const ROW_HEIGHT = 32
 const LIST_PAD = 4
@@ -81,10 +80,9 @@ export interface LanguageReelProps {
   label: string
   value: LocalePreference
   options: readonly SelectOption<LocalePreference>[]
-  /** Resolved locale when `value === 'system'`, used for hover/select scenic previews. */
+  /** Resolved locale when `value === 'system'`, used to deduplicate globe spins on locale switches. */
   systemResolvedLocale?: SupportedLocale
   onChange: (value: LocalePreference) => void
-  onPreviewLocale?: (locale: SupportedLocale | null) => void
   disabled?: boolean
   /** Direction the expanded listbox grows from the collapsed pill. */
   expandDirection?: 'up' | 'down'
@@ -105,7 +103,6 @@ export function LanguageReel({
   options,
   systemResolvedLocale,
   onChange,
-  onPreviewLocale,
   disabled = false,
   expandDirection = 'up',
   size = 'compact',
@@ -149,14 +146,10 @@ export function LanguageReel({
     setSpinKey((count) => count + 1)
   }, [activeLocale])
 
-  const closeReel = useCallback(
-    (restoreFocus = false) => {
-      setOpen(false)
-      onPreviewLocale?.(null)
-      if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
-    },
-    [onPreviewLocale],
-  )
+  const closeReel = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }, [])
 
   useOverlayLayer({
     id: `language-reel-${listId}`,
@@ -243,8 +236,6 @@ export function LanguageReel({
   const highlightIndex = (nextIndex: number) => {
     const clamped = Math.max(0, Math.min(options.length - 1, nextIndex))
     setActiveIdx(clamped)
-    const option = options[clamped]
-    if (option) onPreviewLocale?.(resolveOptionLocale(option.value))
     document
       .getElementById(optionId(clamped))
       ?.scrollIntoView?.({ block: 'nearest' })
@@ -300,8 +291,6 @@ export function LanguageReel({
         const next =
           key === 'Home' ? 0 : key === 'End' ? options.length - 1 : selectedIdx
         openReel(next)
-        const opt = options[next]
-        if (opt) onPreviewLocale?.(resolveOptionLocale(opt.value))
         return
       }
       if (key === 'Home') highlightIndex(0)
@@ -311,16 +300,13 @@ export function LanguageReel({
   }
 
   const selectedOption = options[selectedIdx]
-  const anchorWidth = size === 'settings' ? 204 : collapsedWidth
+  const anchorWidth = size === 'settings' ? 204 : 118
 
   return (
     <div
       ref={rootRef}
       className={cn('vela-lang-reel-anchor', className)}
       style={{ width: anchorWidth }}
-      onPointerLeave={() => {
-        if (open) onPreviewLocale?.(null)
-      }}
     >
       <div
         className="vela-lang-reel"
@@ -371,6 +357,7 @@ export function LanguageReel({
             inert={!open ? true : undefined}
             className="vela-lang-reel-names"
             style={{
+              width: expandedWidth,
               transform: open
                 ? 'translateY(0px)'
                 : `translateY(${-(selectedIdx * ROW_HEIGHT + LIST_PAD)}px)`,
@@ -401,7 +388,6 @@ export function LanguageReel({
                   onPointerEnter={() => {
                     if (!open) return
                     setActiveIdx(idx)
-                    onPreviewLocale?.(resolveOptionLocale(opt.value))
                   }}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -412,9 +398,7 @@ export function LanguageReel({
                     selectIndex(idx)
                   }}
                 >
-                  <span className="vela-lang-reel-item-label">
-                    <TurningText text={opt.label} delayMs={idx * 25} />
-                  </span>
+                  <span className="vela-lang-reel-item-label">{opt.label}</span>
                   <Check
                     size={14}
                     strokeWidth={2.2}

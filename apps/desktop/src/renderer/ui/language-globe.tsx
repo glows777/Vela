@@ -2,7 +2,8 @@ import { useReducedMotion } from 'motion/react'
 import { useEffect, useRef } from 'react'
 
 const GLOBE_MERIDIANS = [25, -25, 155, 205] as const
-const GLOBE_SPIN_DURATION_MS = 1400
+const GLOBE_SPIN_DELAY_MS = 220
+const GLOBE_SPIN_DURATION_MS = 2070
 const BACK_MERIDIAN_OPACITY = 0.28
 
 interface MeridianArc {
@@ -75,6 +76,7 @@ export function LanguageGlobe({
     if (typeof requestAnimationFrame !== 'function') return
 
     let rafId = 0
+    let delayTimer = 0
     let start = 0
 
     const applyOffset = (angle: number) => {
@@ -96,9 +98,14 @@ export function LanguageGlobe({
       }
     }
 
-    rafId = requestAnimationFrame(step)
+    delayTimer = window.setTimeout(() => {
+      delayTimer = 0
+      rafId = requestAnimationFrame(step)
+    }, GLOBE_SPIN_DELAY_MS)
+
     return () => {
-      cancelAnimationFrame(rafId)
+      if (delayTimer) window.clearTimeout(delayTimer)
+      if (rafId) cancelAnimationFrame(rafId)
       applyOffset(0)
     }
   }, [spinKey, offsetDeg, motionReduced])

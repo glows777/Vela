@@ -76,9 +76,9 @@ export type SimpleMessageKey =
   | "nav.theme.modeDark" | "nav.theme.modeHighContrast" | "nav.theme.modeHighContrastShort"
   | "nav.theme.modeLabel" | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk"
   | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific"
-  | "nav.theme.presetDesc.vela" | "nav.theme.presetsAria" | "nav.theme.switcherAria"
-  | "nav.theme.textSize" | "nav.theme.textSizeDefault" | "nav.theme.textSizeLarge"
-  | "nav.theme.textSizeSmall" | "nav.theme.textSizeXl" | "nav.theme.triggerTitle"
+  | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria" | "nav.theme.textSize"
+  | "nav.theme.textSizeDefault" | "nav.theme.textSizeLarge" | "nav.theme.textSizeSmall"
+  | "nav.theme.textSizeXl" | "nav.theme.triggerTitle"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }

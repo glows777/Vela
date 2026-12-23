@@ -130,7 +130,7 @@ export function TurningText({
     const inLen = Array.from(transition.toText).length
     const outLen = Array.from(transition.fromText).length
     const totalMs =
-      Math.max(0, delayMs) + 560 + Math.max(inLen * 17, outLen * 12) + 80
+      Math.max(0, delayMs) + 760 + Math.max(inLen * 24, outLen * 17) + 80
     const timer = window.setTimeout(() => {
       if (hostRef.current) hostRef.current.style.width = ''
       setTransition((current) =>
