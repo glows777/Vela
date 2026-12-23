@@ -834,6 +834,7 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
           }),
           openPopout: noopAsync,
           openInBrowser: noopAsync,
+          readText: async () => '',
           saveFile: async () => ({ saved: false }),
           copyImage: async () => true,
         },

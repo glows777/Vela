@@ -205,6 +205,7 @@ export type ArtifactRequest =
   | { method: 'list'; scope?: string }
   | { method: 'openPopout'; token: string; title?: string }
   | { method: 'openInBrowser'; token: string }
+  | { method: 'readText'; token: string }
   | { method: 'saveFile'; input: ArtifactSaveFileInput }
   | { method: 'copyImage'; input: ArtifactCopyImageInput }
 
@@ -220,6 +221,7 @@ export interface ArtifactBridge {
   list(scope?: string): Promise<ArtifactSessionHandle[]>
   openPopout(token: string, title?: string): Promise<boolean>
   openInBrowser(token: string): Promise<boolean>
+  readText(token: string): Promise<string>
   saveFile(input: ArtifactSaveFileInput): Promise<ArtifactSaveFileResult>
   copyImage(input: ArtifactCopyImageInput): Promise<boolean>
 }
@@ -381,6 +383,23 @@ export function isAllowedArtifactMime(mime: string): boolean {
     .toLowerCase()
     .replace(/\s*;\s*/g, '; ')
   return SAFE_ARTIFACT_MIME_SET.has(normalized)
+}
+
+const TEXT_READABLE_ARTIFACT_MIMES: ReadonlySet<string> = new Set([
+  'image/svg+xml',
+  'text/html',
+  'text/markdown',
+  'text/plain',
+  'text/css',
+  'text/javascript',
+  'application/json',
+  'application/xml',
+])
+
+/** True when an artifact MIME essence is UTF-8 text or SVG (safe for `readText`). */
+export function isTextReadableArtifactMime(mime: string): boolean {
+  const essence = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
+  return TEXT_READABLE_ARTIFACT_MIMES.has(essence)
 }
 
 /** True when the MIME essence is `text/html` (the only content type eligible for bridge script injection). */

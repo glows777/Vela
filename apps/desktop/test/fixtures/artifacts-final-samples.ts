@@ -239,6 +239,7 @@ app.whenReady().then(() => {
     closePopoutByToken: (t) => popout!.closeByToken(t),
     closePopoutByScope: (s) => popout!.closeByScope(s),
     openInBrowser: async () => true,
+    readText: (t) => popout!.readText(t),
     saveFile: async (input) => ({ saved: true, path: '/tmp/' + input.suggestedName }),
     copyImage: (input) => popout!.copyImage(input),
   })
@@ -324,6 +325,7 @@ contextBridge.exposeInMainWorld('__realArtifactsBridge', {
   list: (scope?: string) => askArtifacts({ method: 'list', scope }),
   openPopout: (token: string, title?: string) => askArtifacts({ method: 'openPopout', token, title }),
   openInBrowser: (token: string) => askArtifacts({ method: 'openInBrowser', token }),
+  readText: (token: string) => askArtifacts({ method: 'readText', token }),
   saveFile: (input: unknown) => askArtifacts({ method: 'saveFile', input } as ArtifactRequest),
   copyImage: (input: unknown) => askArtifacts({ method: 'copyImage', input } as ArtifactRequest),
 })

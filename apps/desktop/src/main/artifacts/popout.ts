@@ -23,9 +23,10 @@ import {
   nativeImage,
   shell,
 } from 'electron'
-import type {
-  ArtifactSaveFileResult,
-  ArtifactSessionHandle,
+import {
+  type ArtifactSaveFileResult,
+  type ArtifactSessionHandle,
+  isTextReadableArtifactMime,
 } from '../../shared/artifacts.ts'
 import type { ThemeAppearance } from '../../shared/bridge.ts'
 import { resolveTheme, windowMaterialOptions } from '../window-material.ts'
@@ -50,6 +51,7 @@ const POPOUT_MIN_HEIGHT = 360
 
 export type ArtifactPopoutController = ArtifactPopoutManager & {
   openInBrowser(token: string): Promise<boolean>
+  readText(token: string): Promise<string>
   saveFile(
     input: ResolvedArtifactSaveInput,
     context?: ArtifactsDispatchContext,
@@ -189,6 +191,23 @@ export function createArtifactPopoutController(
         throw new Error(`Could not open artifact in browser: ${openError}`)
       }
       return true
+    },
+
+    async readText(token: string): Promise<string> {
+      const { bytes, mime } = await readArtifactBytes(
+        token,
+        'MCP App artifacts cannot be read as text',
+      )
+      if (!isTextReadableArtifactMime(mime)) {
+        throw new TypeError(
+          `Artifact MIME type ${mime} is not readable as text`,
+        )
+      }
+      return Buffer.from(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      ).toString('utf8')
     },
 
     async saveFile(

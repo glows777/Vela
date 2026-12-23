@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   dispatchArtifactsRequest,
   type ResolvedArtifactCopyImageInput,
@@ -6,6 +9,7 @@ import {
   sanitizeSaveFilename,
 } from '../src/main/artifacts/dispatch.ts'
 import { createArtifactRegistry } from '../src/main/artifacts/registry.ts'
+import { createArtifactWorkspaceProxy } from '../src/main/artifacts/workspace-proxy.ts'
 import {
   buildMermaidPopoutHtml,
   clampSuggestedFilename,
@@ -13,6 +17,10 @@ import {
   parseDataUrlBase64,
   suggestedExportStem,
 } from '../src/renderer/artifacts/media-export.ts'
+import {
+  isSafeSvgHref,
+  sanitizeMermaidSvg,
+} from '../src/renderer/artifacts/mermaid-renderer.ts'
 import { readVelaThemeSnapshot } from '../src/renderer/artifacts/theme-sync.ts'
 import {
   clampScale,
@@ -25,7 +33,10 @@ import {
   wheelScaleFromDelta,
   zoomAtPoint,
 } from '../src/renderer/components/pan-zoom-math.ts'
-import { ARTIFACT_MAX_BYTES } from '../src/shared/artifacts.ts'
+import {
+  ARTIFACT_MAX_BYTES,
+  isTextReadableArtifactMime,
+} from '../src/shared/artifacts.ts'
 import { SAMPLE_PNG_BASE64 } from './fixtures/artifacts-slice2-samples.ts'
 
 describe('pan-zoom pure geometry & SVG intrinsic sizing', () => {
@@ -211,6 +222,45 @@ describe('media-export pure helpers & CSP-safe Mermaid pop-out HTML', () => {
     expect(() =>
       normalizeSvgForExport('<?xml version="1.0"?><div>not svg</div>'),
     ).toThrow(/valid SVG/)
+  })
+
+  test('normalizeSvgForExport preserves safe raster data:image URIs strictly on <image> while stripping unsafe data URIs and non-<image> tags', () => {
+    const pngUri = `data:image/png;base64,${SAMPLE_PNG_BASE64}`
+    const svgWithEmbedded = [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 100">',
+      `  <image id="good-png" href="${pngUri}" width="10" height="10"/>`,
+      `  <image id="good-xlink" xlink:href="data:image/jpeg;base64,/9j/4AAQ" width="10" height="10"/>`,
+      '  <image id="bad-svg" href="data:image/svg+xml;base64,PHN2Zz4=" width="10" height="10"/>',
+      `  <a id="bad-link" href="${pngUri}"><text>x</text></a>`,
+      `  <use id="bad-use" href="${pngUri}"/>`,
+      '  <image id="bad-js" href="javascript:alert(1)" width="10" height="10"/>',
+      '</svg>',
+    ].join('\n')
+
+    const { svg } = normalizeSvgForExport(svgWithEmbedded)
+    expect(svg).toContain(`id="good-png" href="${pngUri}"`)
+    expect(svg).toContain(
+      'id="good-xlink" xlink:href="data:image/jpeg;base64,/9j/4AAQ"',
+    )
+    expect(svg).not.toContain('data:image/svg+xml')
+    expect(svg).toContain('<a id="bad-link"><text>x</text></a>')
+    expect(svg).toContain('<use id="bad-use"/>')
+    expect(svg).not.toContain('javascript:')
+
+    // Default Mermaid sanitizer stays strict and strips even raster data:image URIs.
+    expect(isSafeSvgHref(pngUri, 'image')).toBe(false)
+    expect(
+      isSafeSvgHref(pngUri, 'image', { allowRasterImageDataUrls: true }),
+    ).toBe(true)
+    expect(
+      isSafeSvgHref('data:image/svg+xml;base64,PHN2Zz4=', 'image', {
+        allowRasterImageDataUrls: true,
+      }),
+    ).toBe(false)
+    expect(isSafeSvgHref(pngUri, 'a', { allowRasterImageDataUrls: true })).toBe(
+      false,
+    )
+    expect(sanitizeMermaidSvg(svgWithEmbedded)).not.toContain('data:image/png')
   })
 
   test('parseDataUrlBase64, suggestedExportStem, and clampSuggestedFilename handle valid, malformed, and long inputs', () => {
@@ -630,5 +680,110 @@ describe('dispatch.ts saveFile & copyImage validation boundaries', () => {
         deps,
       ),
     ).rejects.toThrow(/cannot combine token/)
+  })
+
+  test('readText returns full untruncated >512 KiB SVG text and rejects binary, mcp-app, and unknown tokens', async () => {
+    const workspaceDir = realpathSync(
+      mkdtempSync(join(tmpdir(), 'vela-svg-rt-')),
+    )
+    disposables.push(() =>
+      rmSync(workspaceDir, { recursive: true, force: true }),
+    )
+
+    // > 512 KiB valid workspace SVG (above workspaceInspector.readFile's 512 KiB preview cap, well under 8 MiB).
+    const filler = `<!-- ${'x'.repeat(1024)} -->\n`.repeat(560)
+    const largeSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600">\n${filler}<rect width="1200" height="600"/></svg>`
+    expect(Buffer.byteLength(largeSvg, 'utf8')).toBeGreaterThan(512 * 1024)
+    writeFileSync(join(workspaceDir, 'large.svg'), largeSvg, 'utf8')
+    writeFileSync(
+      join(workspaceDir, 'shot.png'),
+      Buffer.from(SAMPLE_PNG_BASE64, 'base64'),
+    )
+
+    const registry = createArtifactRegistry()
+    disposables.push(() => registry.dispose())
+    const proxy = createArtifactWorkspaceProxy({
+      resolveSessionCwd: async () => workspaceDir,
+    })
+
+    const largeSvgHandle = registry.register({
+      scope: 's:readtext',
+      source: {
+        kind: 'workspace',
+        target: { kind: 'session', sessionId: 's1' },
+        path: 'large.svg',
+      },
+    })
+    const pngHandle = registry.register({
+      scope: 's:readtext',
+      source: {
+        kind: 'workspace',
+        target: { kind: 'session', sessionId: 's1' },
+        path: 'shot.png',
+      },
+    })
+    const mcpHandle = registry.registerMcpApp({
+      scope: 's:readtext',
+      source: {
+        kind: 'mcp-app',
+        server: 'analytics',
+        tool: 'chart',
+        resourceUri: 'ui://analytics/chart',
+      },
+      html: '<html></html>',
+      csp: {},
+    })
+
+    const deps = {
+      registry,
+      readText: async (token: string) => {
+        const entry = registry.peek(token)
+        if (entry?.mode !== 'workspace') {
+          throw new Error('Unexpected entry')
+        }
+        const asset = await proxy.readAsset(entry.target, entry.entryPath, {
+          mimeOverride: entry.mimeOverride,
+        })
+        return Buffer.from(
+          asset.bytes.buffer,
+          asset.bytes.byteOffset,
+          asset.bytes.byteLength,
+        ).toString('utf8')
+      },
+    }
+
+    const fullText = (await dispatchArtifactsRequest(
+      { method: 'readText', token: largeSvgHandle.token },
+      deps,
+    )) as string
+    expect(fullText.length).toBe(largeSvg.length)
+    expect(fullText.endsWith('</svg>')).toBe(true)
+    expect(normalizeSvgForExport(fullText).width).toBe(1200)
+
+    expect(isTextReadableArtifactMime('image/svg+xml')).toBe(true)
+    expect(isTextReadableArtifactMime('text/plain; charset=utf-8')).toBe(true)
+    expect(isTextReadableArtifactMime('image/png')).toBe(false)
+    expect(isTextReadableArtifactMime('application/pdf')).toBe(false)
+
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'readText', token: pngHandle.token },
+        deps,
+      ),
+    ).rejects.toThrow(/not readable as text/)
+
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'readText', token: mcpHandle.token },
+        deps,
+      ),
+    ).rejects.toThrow(/MCP App/)
+
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'readText', token: '0'.repeat(32) },
+        deps,
+      ),
+    ).rejects.toThrow(/Unknown artifact token/)
   })
 })

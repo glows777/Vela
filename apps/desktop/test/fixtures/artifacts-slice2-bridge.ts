@@ -794,6 +794,7 @@ export function installSlice2RendererBridge({
         openInBrowserCalls.push(token)
         return realArtifacts.openInBrowser!(token)
       },
+      readText: (token: string) => realArtifacts.readText!(token),
       saveFile: (input: unknown) => {
         saveFileCalls.push(input)
         return realArtifacts.saveFile!(input)

@@ -51,9 +51,11 @@ const WIDE_SWIMLANE_MERMAID = [
 
 const VIEWBOX_ONLY_SVG = [
   '<?xml version="1.0" encoding="UTF-8"?>',
-  '<!-- Wide viewBox-only SVG without explicit width/height -->',
+  '<!-- Wide viewBox-only SVG (>512 KiB) with embedded raster PNG image -->',
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" stroke-width="2">',
+  `  <!-- ${'p'.repeat(540 * 1024)} -->`,
   '  <rect x="16" y="16" width="1168" height="568" rx="18" fill="#d6efe0" stroke="#2b6369"/>',
+  `  <image href="data:image/png;base64,${SAMPLE_PNG_BASE64}" x="40" y="40" width="32" height="32"/>`,
   '  <text x="600" y="310" text-anchor="middle" font-size="32" fill="#0f3331">Wide ViewBox SVG</text>',
   '</svg>',
 ].join('\n')
@@ -226,13 +228,16 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
       const origReadFile = w.vela.workspaceInspector.readFile
       w.vela.workspaceInspector.readFile = async (target, relPath) => {
         if (relPath === 'assets/wide-viewbox.svg') {
+          // Simulate workspaceInspector.readFile's 512 KiB truncation so this test
+          // proves FilesRichPreview uses `vela.artifacts.readText(token)` for full SVG export.
+          const truncated = viewboxOnlySvg.slice(0, 512 * 1024)
           return {
             path: relPath,
-            content: viewboxOnlySvg,
+            content: truncated,
             size: viewboxOnlySvg.length,
             binary: false,
-            truncated: false,
-            lineCount: viewboxOnlySvg.split('\n').length,
+            truncated: true,
+            lineCount: truncated.split('\n').length,
           }
         }
         return origReadFile(target, relPath)

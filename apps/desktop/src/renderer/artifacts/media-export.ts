@@ -161,13 +161,18 @@ export function parseDataUrlBase64(
  * and `viewBox` on the root `<svg>` element so standalone exports and Chromium
  * `<img>` rasterization always preserve crisp natural dimensions.
  */
-export function normalizeSvgForExport(svgMarkup: string): {
+export function normalizeSvgForExport(
+  svgMarkup: string,
+  options: { allowRasterImageDataUrls?: boolean } = {},
+): {
   svg: string
   width: number
   height: number
 } {
   const stripped = stripLeadingSvgProlog(svgMarkup)
-  const sanitized = sanitizeMermaidSvg(stripped)
+  const sanitized = sanitizeMermaidSvg(stripped, {
+    allowRasterImageDataUrls: options.allowRasterImageDataUrls ?? true,
+  })
   const parsed = parseSvgIntrinsicSize(sanitized)
   const width = Math.max(1, Math.ceil(parsed?.width ?? DEFAULT_SVG_WIDTH))
   const height = Math.max(1, Math.ceil(parsed?.height ?? DEFAULT_SVG_HEIGHT))
@@ -346,7 +351,9 @@ export function buildMermaidPopoutHtml(
   title: string,
   labels?: Partial<MermaidPopoutLabels>,
 ): string {
-  const { svg, width, height } = normalizeSvgForExport(svgMarkup)
+  const { svg, width, height } = normalizeSvgForExport(svgMarkup, {
+    allowRasterImageDataUrls: false,
+  })
   const safeTitle = escapeHtml(title.trim() || 'Diagram')
   const t = theme.tokens
   const isDark = theme.appearance === 'dark'

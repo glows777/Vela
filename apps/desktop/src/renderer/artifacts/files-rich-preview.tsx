@@ -153,6 +153,10 @@ export function FilesRichPreview({
   }, [handle, kind, syncIframeTheme])
 
   const resolveSvgText = useCallback(async (): Promise<string> => {
+    const current = handleRef.current
+    if (current && typeof vela?.artifacts?.readText === 'function') {
+      return vela.artifacts.readText(current.token)
+    }
     if (textContent !== undefined) return textContent
     const preview = await vela.workspaceInspector.readFile(
       targetRef.current,

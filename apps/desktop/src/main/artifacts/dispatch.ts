@@ -14,6 +14,7 @@ import {
   type ArtifactUpdateInput,
   getArtifactMimeType,
   isAllowedArtifactMime,
+  isTextReadableArtifactMime,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
@@ -87,6 +88,7 @@ export type ArtifactsDispatchDeps = {
   closePopoutByToken?: (token: string) => void
   closePopoutByScope?: (scope: string) => void
   openInBrowser?: (token: string) => Promise<boolean>
+  readText?: (token: string) => Promise<string>
   saveFile?: (
     input: ResolvedArtifactSaveInput,
     context?: ArtifactsDispatchContext,
@@ -610,6 +612,25 @@ export async function dispatchArtifactsRequest(
         throw new Error(`Unknown artifact token: ${token}`)
       }
       return deps.openInBrowser(token)
+    }
+    case 'readText': {
+      const token = assertToken(request.token)
+      if (!deps.readText) {
+        throw new Error('Artifact text reader handler is unavailable')
+      }
+      const entry = deps.registry.peek(token)
+      if (!entry) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      if (entry.mode === 'mcp-app') {
+        throw new Error('MCP App artifacts cannot be read as text')
+      }
+      if (!isTextReadableArtifactMime(entry.mime)) {
+        throw new TypeError(
+          `Artifact MIME type ${entry.mime} is not readable as text`,
+        )
+      }
+      return deps.readText(token)
     }
     case 'saveFile': {
       if (!deps.saveFile) {

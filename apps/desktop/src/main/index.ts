@@ -626,6 +626,12 @@ async function startDesktop() {
       artifactPopoutController
         ? artifactPopoutController.openInBrowser(token)
         : Promise.resolve(false),
+    readText: (token) =>
+      artifactPopoutController
+        ? artifactPopoutController.readText(token)
+        : Promise.reject(
+            new Error('Artifact text reader handler is unavailable'),
+          ),
     saveFile: (input, context) =>
       artifactPopoutController
         ? artifactPopoutController.saveFile(input, context)

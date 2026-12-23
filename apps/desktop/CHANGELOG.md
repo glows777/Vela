@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a shared interactive **`<PanZoomCanvas />`** (25%–800% trackpad pinch and `⌘`/`Ctrl`+wheel cursor-anchored zoom, drag-to-pan, double-click `Fit ↔ 100%`, keyboard `+`/`-`/`0`/`1`, theme-aware checkerboard toggle, and translucent bottom-right HUD pill) with **Copy PNG / Copy image** and native **Save SVG / Save PNG / Save as…** across Mermaid diagrams, SVG and Image artifacts in `ArtifactsPanel` and `FilesPanel`, and the chat Image Lightbox, plus an inline Mermaid toolbar (`Diagram | Code | Copy | Expand | Open`) with Shiki Mermaid highlighting, full-viewport pan-zoom lightbox, and isolated Mermaid pop-out windows. [#1165](https://github.com/glows777/Vela/issues/1165)
+
 ## [0.14.22] - 2026-12-22
 
 ### Added

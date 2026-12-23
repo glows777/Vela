@@ -340,6 +340,16 @@ export function ArtifactsPanel({
     workspaceTextKey,
   ])
 
+  const resolveSvgText = useCallback(async (): Promise<string> => {
+    if (!active) return ''
+    if (active.source.kind === 'inline') return active.source.content
+    const current = handleRef.current
+    if (current && typeof vela?.artifacts?.readText === 'function') {
+      return vela.artifacts.readText(current.token)
+    }
+    return resolveSourceText()
+  }, [active, resolveSourceText])
+
   const handleCopySource = useCallback(() => {
     void resolveSourceText()
       .then((text) => vela.copyMessageCode(text))
@@ -723,9 +733,7 @@ export function ArtifactsPanel({
             src={iframeSrc}
             title={active.title}
             token={handle?.token}
-            resolveSvgText={
-              active.kind === 'svg' ? resolveSourceText : undefined
-            }
+            resolveSvgText={active.kind === 'svg' ? resolveSvgText : undefined}
             dataAttributes={{ 'data-artifact-media-preview': active.kind }}
           />
         ) : iframeSrc ? (
