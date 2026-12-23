@@ -4,9 +4,12 @@
  */
 
 import type {
+  ArtifactBridge,
   ArtifactInlineLanguage,
   ArtifactKind,
   ArtifactRegisterInput,
+  ArtifactSaveFileResult,
+  ArtifactSessionHandle,
 } from '../../shared/artifacts.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
@@ -287,4 +290,63 @@ export function offsetPickedElementRect(
       height: picked.rect.height,
     },
   }
+}
+
+/**
+ * Exports an artifact via native `Save as…` without truncating large workspace files:
+ * - Framed artifacts (`activeHandle`) stream directly from their active token.
+ * - Unframed workspace-backed artifacts (`markdown` / `mermaid`) mint a transient
+ *   workspace token so main-process `workspaceProxy` streams full untruncated bytes
+ *   (up to `ARTIFACT_MAX_BYTES = 8 MiB`) instead of `workspaceInspector.readFile`'s
+ *   512 KiB preview cap, and unconditionally revoke the token in `finally`.
+ * - Inline `markdown` / `mermaid` artifacts save their full in-memory source text.
+ */
+export async function saveArtifactItem(options: {
+  bridge: Pick<ArtifactBridge, 'register' | 'saveFile' | 'revoke'>
+  scope: string
+  item: SessionArtifactItem
+  activeHandle: ArtifactSessionHandle | null
+  resolveSourceText: () => Promise<string>
+}): Promise<ArtifactSaveFileResult> {
+  const { bridge, scope, item, activeHandle, resolveSourceText } = options
+  const suggestedName = suggestedArtifactSaveName(item)
+
+  if (activeHandle) {
+    return bridge.saveFile({
+      token: activeHandle.token,
+      suggestedName,
+    })
+  }
+
+  if (item.source.kind === 'workspace') {
+    const registerInput = buildArtifactRegisterInput(scope, item)
+    if (!registerInput || typeof bridge.register !== 'function') {
+      throw new Error('Workspace artifact export is unavailable')
+    }
+    const created = await bridge.register(registerInput)
+    try {
+      return await bridge.saveFile({
+        token: created.token,
+        suggestedName,
+      })
+    } finally {
+      if (typeof bridge.revoke === 'function') {
+        void bridge.revoke(created.token).catch(() => {})
+      }
+    }
+  }
+
+  if (item.kind === 'markdown' || item.kind === 'mermaid') {
+    const text = await resolveSourceText()
+    return bridge.saveFile({
+      suggestedName,
+      text,
+      mime:
+        item.kind === 'markdown'
+          ? 'text/markdown; charset=utf-8'
+          : 'text/plain; charset=utf-8',
+    })
+  }
+
+  return { saved: false }
 }

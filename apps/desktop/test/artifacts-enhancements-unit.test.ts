@@ -17,6 +17,7 @@ import {
   isArtifactExportableKind,
   offsetPickedElementRect,
   type SessionArtifactItem,
+  saveArtifactItem,
   suggestedArtifactSaveName,
 } from '../src/renderer/artifacts/artifact-types.ts'
 import { computeMarkdownSelectionPillPosition } from '../src/renderer/artifacts/markdown-artifact-stage.tsx'
@@ -836,6 +837,143 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
       selector: 'button#cta',
       textExcerpt: 'Ship now',
       rect: { x: 244, y: 76, width: 120, height: 32 },
+    })
+  })
+
+  test('saveArtifactItem streams workspace markdown/mermaid via transient workspace token (no 512 KiB truncation) and always revokes token', async () => {
+    const registry = createArtifactRegistry()
+    const saveCalls: unknown[] = []
+    const revokedTokens: string[] = []
+    let failNextSave = false
+    let cancelNextSave = false
+
+    const bridge = {
+      async register(input: Parameters<typeof registry.register>[0]) {
+        return registry.register(input)
+      },
+      async saveFile(input: unknown) {
+        saveCalls.push(input)
+        if (failNextSave) {
+          failNextSave = false
+          throw new Error('disk full')
+        }
+        if (cancelNextSave) {
+          cancelNextSave = false
+          return { saved: false }
+        }
+        return { saved: true, path: '/tmp/out' }
+      },
+      async revoke(token: string) {
+        revokedTokens.push(token)
+        return registry.revoke(token)
+      },
+    }
+
+    const makeItem = (
+      kind: SessionArtifactItem['kind'],
+      title: string,
+      source: SessionArtifactItem['source'],
+    ): SessionArtifactItem => ({
+      id: `id-${title}`,
+      groupKey: `g-${title}`,
+      version: 1,
+      versionCount: 1,
+      title,
+      kind,
+      kindLabel: kind,
+      source,
+      codeLanguage: kind,
+      messageId: 'm1',
+      inlineBlockCard: false,
+    })
+
+    const wsMd = makeItem('markdown', 'large-spec.md', {
+      kind: 'workspace',
+      target: { kind: 'session', sessionId: 's1' },
+      path: 'brain/conv-1/large-spec.md',
+      mime: 'text/markdown; charset=utf-8',
+    })
+    const wsMmd = makeItem('mermaid', 'large-flow.mmd', {
+      kind: 'workspace',
+      target: { kind: 'session', sessionId: 's1' },
+      path: 'docs/large-flow.mmd',
+      mime: 'text/plain; charset=utf-8',
+    })
+    const inlineMd = makeItem('markdown', 'Inline Spec', {
+      kind: 'inline',
+      messageId: 'm1',
+      blockIndex: 0,
+      language: 'markdown',
+      content: '# Full Inline Spec',
+    })
+
+    const neverResolveText = async () => {
+      throw new Error(
+        'workspaceInspector.readFile preview must not be used for workspace Save As',
+      )
+    }
+
+    // 1. Workspace Markdown registers transient workspace token -> saveFile({ token }) -> revokes token
+    const mdRes = await saveArtifactItem({
+      bridge,
+      scope: 'session:s1',
+      item: wsMd,
+      activeHandle: null,
+      resolveSourceText: neverResolveText,
+    })
+    expect(mdRes).toEqual({ saved: true, path: '/tmp/out' })
+    expect(registry.size()).toBe(0)
+    expect(revokedTokens).toHaveLength(1)
+    expect(saveCalls[0]).toEqual({
+      token: revokedTokens[0],
+      suggestedName: 'large-spec.md',
+    })
+
+    // 2. Workspace Mermaid on user cancel still revokes transient token cleanly
+    cancelNextSave = true
+    const mmdCancel = await saveArtifactItem({
+      bridge,
+      scope: 'session:s1',
+      item: wsMmd,
+      activeHandle: null,
+      resolveSourceText: neverResolveText,
+    })
+    expect(mmdCancel).toEqual({ saved: false })
+    expect(registry.size()).toBe(0)
+    expect(revokedTokens).toHaveLength(2)
+    expect(saveCalls[1]).toEqual({
+      token: revokedTokens[1],
+      suggestedName: 'large-flow.mmd',
+    })
+
+    // 3. Workspace Markdown when saveFile throws still revokes transient token in finally
+    failNextSave = true
+    await expect(
+      saveArtifactItem({
+        bridge,
+        scope: 'session:s1',
+        item: wsMd,
+        activeHandle: null,
+        resolveSourceText: neverResolveText,
+      }),
+    ).rejects.toThrow(/disk full/)
+    expect(registry.size()).toBe(0)
+    expect(revokedTokens).toHaveLength(3)
+
+    // 4. Inline Markdown saves in-memory text without registering a workspace token
+    const inlineRes = await saveArtifactItem({
+      bridge,
+      scope: 'session:s1',
+      item: inlineMd,
+      activeHandle: null,
+      resolveSourceText: async () => '# Full Inline Spec',
+    })
+    expect(inlineRes).toEqual({ saved: true, path: '/tmp/out' })
+    expect(revokedTokens).toHaveLength(3)
+    expect(saveCalls[3]).toEqual({
+      suggestedName: 'inline-spec.md',
+      text: '# Full Inline Spec',
+      mime: 'text/markdown; charset=utf-8',
     })
   })
 })

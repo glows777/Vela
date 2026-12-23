@@ -40,7 +40,7 @@ import {
   isArtifactExportableKind,
   offsetPickedElementRect,
   type SessionArtifactItem,
-  suggestedArtifactSaveName,
+  saveArtifactItem,
 } from './artifact-types.ts'
 import { MarkdownArtifactStage } from './markdown-artifact-stage.tsx'
 import {
@@ -227,29 +227,13 @@ export function ArtifactsPanel({
   const handleSaveAs = useCallback(() => {
     const bridge = vela?.artifacts
     if (!active || !bridge?.saveFile) return
-    const suggestedName = suggestedArtifactSaveName(active)
-
-    const savePromise =
-      active.kind === 'markdown' || active.kind === 'mermaid'
-        ? resolveSourceText().then((text) =>
-            bridge.saveFile({
-              suggestedName,
-              text,
-              mime:
-                active.kind === 'markdown'
-                  ? 'text/markdown; charset=utf-8'
-                  : 'text/plain; charset=utf-8',
-            }),
-          )
-        : handleRef.current
-          ? bridge.saveFile({
-              token: handleRef.current.token,
-              suggestedName,
-            })
-          : null
-
-    if (!savePromise) return
-    void savePromise.then(
+    void saveArtifactItem({
+      bridge,
+      scope,
+      item: active,
+      activeHandle: handleRef.current,
+      resolveSourceText,
+    }).then(
       (result) => {
         if (result.saved) {
           showTransientNotice(t('artifacts.feedback.saved'))
@@ -257,7 +241,7 @@ export function ArtifactsPanel({
       },
       (cause) => showTransientNotice(errorMessage(cause)),
     )
-  }, [active, handleRef, resolveSourceText, showTransientNotice, t])
+  }, [active, handleRef, resolveSourceText, scope, showTransientNotice, t])
 
   const handleToggleNetwork = useCallback(() => {
     const current = handleRef.current

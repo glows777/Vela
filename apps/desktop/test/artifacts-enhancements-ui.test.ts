@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -68,14 +68,30 @@ let page: Page | undefined
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-1166-ui-'))
   localWorkspace = seedLocalArtifactWorkspace(scratch)
+  mkdirSync(join(localWorkspace, 'brain/conv-1'), { recursive: true })
   writeFileSync(
     join(localWorkspace, 'docs/architecture.md'),
     RICH_MARKDOWN_DOC,
     'utf8',
   )
   writeFileSync(
+    join(localWorkspace, 'brain/conv-1/architecture.md'),
+    RICH_MARKDOWN_DOC,
+    'utf8',
+  )
+  writeFileSync(
     join(localWorkspace, 'docs/short.md'),
     SINGLE_HEADING_MD,
+    'utf8',
+  )
+  writeFileSync(
+    join(localWorkspace, 'brain/conv-1/short.md'),
+    SINGLE_HEADING_MD,
+    'utf8',
+  )
+  writeFileSync(
+    join(localWorkspace, 'docs/workspace-flow.mmd'),
+    'flowchart LR\n  W[Workspace File] --> S[Full Untruncated Save]\n',
     'utf8',
   )
   const desktop = resolve(import.meta.dir, '..')
@@ -208,6 +224,14 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
                       status: 'done',
                     },
                     {
+                      id: 'tool-mmd-ws',
+                      name: 'Write',
+                      input: {
+                        file_path: `${localCwd}/docs/workspace-flow.mmd`,
+                      },
+                      status: 'done',
+                    },
+                    {
                       id: 'tool-img',
                       name: 'Write',
                       input: { file_path: `${localCwd}/assets/preview.png` },
@@ -247,6 +271,18 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
             binary: false,
             truncated: false,
             lineCount: shortMd.split('\n').length,
+          }
+        }
+        if (relPath === 'docs/workspace-flow.mmd') {
+          const mmd =
+            'flowchart LR\n  W[Workspace File] --> S[Full Untruncated Save]\n'
+          return {
+            path: relPath,
+            content: mmd,
+            size: mmd.length,
+            binary: false,
+            truncated: false,
+            lineCount: 2,
           }
         }
         return origReadFile(target, relPath)
@@ -408,6 +444,10 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await panel.locator('[data-mermaid-stage="true"]').waitFor()
   await triggerSaveAs()
 
+  await selectArtifact('workspace-flow.mmd')
+  await panel.locator('[data-mermaid-stage="true"]').waitFor()
+  await triggerSaveAs()
+
   await selectArtifact('architecture.md')
   await panel.locator('[data-artifact-markdown-preview="true"]').waitFor()
   await triggerSaveAs()
@@ -417,9 +457,23 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
       page!.evaluate(
         () =>
           ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
-            .__s2Log?.saveFileCalls.length ?? 0) === 6,
+            .__s2Log?.saveFileCalls.length ?? 0) === 7,
       ),
     true,
+  )
+
+  // Verify transient workspace tokens registered for unframed Save As are revoked cleanly (0 leaks)
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const list = await (
+          window as unknown as {
+            vela: { artifacts: { list: () => Promise<unknown[]> } }
+          }
+        ).vela.artifacts.list()
+        return list.length
+      }),
+    0,
   )
 
   const saveSummary = await page.evaluate(() => {
@@ -474,10 +528,16 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
       hasText: true,
     },
     {
-      hasToken: false,
+      hasToken: true,
+      suggestedName: 'workspace-flow.mmd',
+      mime: undefined,
+      hasText: false,
+    },
+    {
+      hasToken: true,
       suggestedName: 'architecture.md',
-      mime: 'text/markdown; charset=utf-8',
-      hasText: true,
+      mime: undefined,
+      hasText: false,
     },
   ])
 
