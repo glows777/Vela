@@ -223,6 +223,8 @@ export type ArtifactPopoutManagerOptions = {
   cloneToken?: (sourceToken: string) => ArtifactSessionHandle
   /** Releases an owned pop-out token when the pop-out window closes or disposes. */
   onReleaseToken?: (ownedToken: string) => void
+  /** Optional snapshot signature for a source token so content/CSP updates refresh open pop-outs. */
+  getSnapshotSignature?: (token: string) => string | undefined
   /** Factory for hardened loopback URL pop-out windows (Open Artifacts). */
   createUrlPopoutWindow?: (options: {
     url: string
@@ -358,27 +360,70 @@ export function createArtifactPopoutManager(
     })
   }
 
+  const openOrRefresh = (spec: {
+    key: string
+    resolvedTitle: string
+    snapshotSignature?: string
+    create: () => {
+      scope: string
+      ownedTokens: readonly string[]
+      window: PopoutWindowLike
+    }
+  }): boolean => {
+    if (disposed) return false
+    const existing = entries.get(spec.key)
+    if (existing) {
+      if (existing.window.isDestroyed()) {
+        entries.delete(spec.key)
+        releaseTokens(existing.ownedTokens)
+      } else if (existing.snapshotSignature === spec.snapshotSignature) {
+        return focusExisting(spec.key, spec.resolvedTitle)
+      }
+    }
+
+    const created = spec.create()
+    if (existing && !existing.window.isDestroyed()) {
+      closeEntry(spec.key, existing)
+    }
+    trackWindow(
+      spec.key,
+      created.scope,
+      created.ownedTokens,
+      created.window,
+      spec.snapshotSignature,
+    )
+    return true
+  }
+
   return {
     open(handle, titleOverride) {
-      if (disposed) return false
-      const key = artifactPopoutSourceKey(handle)
       const resolvedTitle = titleOverride?.trim() || handle.title || 'Artifact'
-      if (focusExisting(key, resolvedTitle)) return true
-
-      const ownedHandle = options.cloneToken
-        ? options.cloneToken(handle.token)
-        : handle
-      let win: PopoutWindowLike
-      try {
-        win = createPopoutWindow({ handle: ownedHandle, title: resolvedTitle })
-      } catch (error) {
-        if (options.cloneToken) {
-          options.onReleaseToken?.(ownedHandle.token)
-        }
-        throw error
-      }
-      trackWindow(key, ownedHandle.scope, [ownedHandle.token], win)
-      return true
+      return openOrRefresh({
+        key: artifactPopoutSourceKey(handle),
+        resolvedTitle,
+        snapshotSignature: options.getSnapshotSignature?.(handle.token),
+        create: () => {
+          const ownedHandle = options.cloneToken
+            ? options.cloneToken(handle.token)
+            : handle
+          try {
+            const win = createPopoutWindow({
+              handle: ownedHandle,
+              title: resolvedTitle,
+            })
+            return {
+              scope: ownedHandle.scope,
+              ownedTokens: [ownedHandle.token],
+              window: win,
+            }
+          } catch (error) {
+            if (options.cloneToken) {
+              options.onReleaseToken?.(ownedHandle.token)
+            }
+            throw error
+          }
+        },
+      })
     },
 
     openUrl(input) {
@@ -389,17 +434,21 @@ export function createArtifactPopoutManager(
       if (!isValidOpenArtifactsPopoutUrl(input.url, input.daemonOrigin)) {
         throw new Error('Rejected disallowed Open Artifacts pop-out URL')
       }
-      const key = artifactPopoutUrlKey(input.scope, input.artifactId)
+      const createUrlWin = options.createUrlPopoutWindow
       const resolvedTitle = input.title?.trim() || 'Artifact'
-      if (focusExisting(key, resolvedTitle)) return true
-
-      const win = options.createUrlPopoutWindow({
-        url: input.url,
-        daemonOrigin: input.daemonOrigin,
-        title: resolvedTitle,
+      return openOrRefresh({
+        key: artifactPopoutUrlKey(input.scope, input.artifactId),
+        resolvedTitle,
+        create: () => ({
+          scope: input.scope,
+          ownedTokens: [],
+          window: createUrlWin({
+            url: input.url,
+            daemonOrigin: input.daemonOrigin,
+            title: resolvedTitle,
+          }),
+        }),
       })
-      trackWindow(key, input.scope, [], win)
-      return true
     },
 
     openMcpApp(input) {
@@ -407,7 +456,8 @@ export function createArtifactPopoutManager(
       if (!options.prepareMcpAppPopout || !options.createMcpAppPopoutWindow) {
         throw new Error('MCP App pop-out window factory is unavailable')
       }
-      const key = artifactPopoutSourceKey(input.sourceHandle)
+      const prepare = options.prepareMcpAppPopout
+      const createMcpWin = options.createMcpAppPopoutWindow
       const resolvedTitle =
         input.title?.trim() || input.sourceHandle.title || 'App'
       const snapshotSignature = JSON.stringify({
@@ -415,34 +465,26 @@ export function createArtifactPopoutManager(
         toolArguments: input.toolArguments ?? null,
         toolResult: input.toolResult ?? null,
       })
-      const existing = entries.get(key)
-      if (existing) {
-        if (existing.window.isDestroyed()) {
-          entries.delete(key)
-          releaseTokens(existing.ownedTokens)
-        } else if (existing.snapshotSignature === snapshotSignature) {
-          return focusExisting(key, resolvedTitle)
-        }
-      }
-
-      const { hostHandle, childHandle } = options.prepareMcpAppPopout(input)
-      const ownedTokens = [hostHandle.token, childHandle.token]
-      let win: PopoutWindowLike
-      try {
-        win = options.createMcpAppPopoutWindow({
-          hostHandle,
-          childHandle,
-          title: resolvedTitle,
-        })
-      } catch (error) {
-        releaseTokens(ownedTokens)
-        throw error
-      }
-      if (existing && !existing.window.isDestroyed()) {
-        closeEntry(key, existing)
-      }
-      trackWindow(key, hostHandle.scope, ownedTokens, win, snapshotSignature)
-      return true
+      return openOrRefresh({
+        key: artifactPopoutSourceKey(input.sourceHandle),
+        resolvedTitle,
+        snapshotSignature,
+        create: () => {
+          const { hostHandle, childHandle } = prepare(input)
+          const ownedTokens = [hostHandle.token, childHandle.token]
+          try {
+            const win = createMcpWin({
+              hostHandle,
+              childHandle,
+              title: resolvedTitle,
+            })
+            return { scope: hostHandle.scope, ownedTokens, window: win }
+          } catch (error) {
+            releaseTokens(ownedTokens)
+            throw error
+          }
+        },
+      })
     },
 
     closeByToken(token) {

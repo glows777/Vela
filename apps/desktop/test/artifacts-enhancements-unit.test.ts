@@ -1026,4 +1026,107 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
       mime: 'text/markdown; charset=utf-8',
     })
   })
+
+  test('openMarkdownPopout refreshes open pop-out when captured Markdown content changes and revokes stale tokens', async () => {
+    const registry = createArtifactRegistry()
+    const createdWindows: Array<{
+      token: string
+      title: string
+      win: FakePopoutWindow
+    }> = []
+    const manager = createArtifactPopoutManager(
+      ({ handle, title }) => {
+        const win = new FakePopoutWindow(title)
+        createdWindows.push({ token: handle.token, title, win })
+        return win
+      },
+      {
+        cloneToken: (sourceToken) => registry.clone(sourceToken),
+        onReleaseToken: (ownedToken) => {
+          registry.revoke(ownedToken)
+        },
+        getSnapshotSignature: (token) => {
+          const entry = registry.peek(token)
+          return entry?.mode === 'inline'
+            ? Buffer.from(entry.bytes).toString('utf8')
+            : undefined
+        },
+      },
+    )
+
+    try {
+      const bridge = {
+        register: async (input: ArtifactRegisterInput) =>
+          registry.register(input),
+        openPopout: async (token: string, title?: string) => {
+          const handle = registry.list().find((h) => h.token === token)
+          if (!handle) throw new Error('missing handle')
+          return manager.open(handle, title)
+        },
+        revoke: async (token: string) => registry.revoke(token),
+      }
+
+      const theme: VelaThemeSnapshot = {
+        appearance: 'light',
+        theme: 'light',
+        accent: 'teal',
+        palette: 'paper',
+        tokens: {},
+      }
+
+      // 1. Initial Markdown pop-out opens window #1
+      await openMarkdownPopout({
+        bridge,
+        scope: 'session:s1',
+        artifactId: 'ws:docs/architecture.md',
+        title: 'architecture.md',
+        htmlFragment: '<h1>Version 1</h1>',
+        theme,
+      })
+      expect(createdWindows).toHaveLength(1)
+      expect(manager.count()).toBe(1)
+      const first = createdWindows[0]!
+      expect(registry.size()).toBe(1)
+
+      // 2. Identical capture focuses window #1 without cloning a new window
+      await openMarkdownPopout({
+        bridge,
+        scope: 'session:s1',
+        artifactId: 'ws:docs/architecture.md',
+        title: 'architecture.md',
+        htmlFragment: '<h1>Version 1</h1>',
+        theme,
+      })
+      expect(createdWindows).toHaveLength(1)
+      expect(first.win.focusCount).toBe(1)
+      expect(registry.size()).toBe(1)
+
+      // 3. Reloaded / edited Markdown capture replaces window #1 and revokes its stale cloned token
+      await openMarkdownPopout({
+        bridge,
+        scope: 'session:s1',
+        artifactId: 'ws:docs/architecture.md',
+        title: 'architecture.md',
+        htmlFragment: '<h1>Version 2</h1>',
+        theme,
+      })
+      expect(createdWindows).toHaveLength(2)
+      expect(manager.count()).toBe(1)
+      expect(first.win.isDestroyed()).toBe(true)
+      expect(registry.peek(first.token)).toBeUndefined()
+      const second = createdWindows[1]!
+      const secondEntry = registry.peek(second.token)
+      expect(
+        secondEntry?.mode === 'inline' &&
+          Buffer.from(secondEntry.bytes).toString('utf8'),
+      ).toContain('Version 2')
+      expect(registry.size()).toBe(1)
+
+      second.win.close()
+      expect(manager.count()).toBe(0)
+      expect(registry.size()).toBe(0)
+    } finally {
+      manager.dispose()
+    }
+  })
 })

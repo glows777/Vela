@@ -11,6 +11,7 @@
  * - All pop-out windows and exported temp previews are disposed on token revoke / quit
  */
 
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -166,6 +167,17 @@ export function createArtifactPopoutController(
       cloneToken: (sourceToken) => options.registry.clone(sourceToken),
       onReleaseToken: (ownedToken) => {
         options.registry.revoke(ownedToken)
+      },
+      getSnapshotSignature: (token) => {
+        const entry = options.registry.peek(token)
+        if (!entry) return undefined
+        if (entry.mode === 'inline') {
+          return `inline:${entry.allowNetwork ? '1' : '0'}:${createHash('sha256').update(entry.bytes).digest('hex')}`
+        }
+        if (entry.mode === 'workspace') {
+          return `ws:${entry.allowNetwork ? '1' : '0'}:${entry.entryPath}`
+        }
+        return undefined
       },
       createUrlPopoutWindow: ({ url, daemonOrigin, title }) => {
         const { popout, isInitialLoadPending } = createHardenedPopoutWindow(
