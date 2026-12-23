@@ -155,7 +155,7 @@ export function parseSvgIntrinsicSize(svgMarkup: string): Size2D | null {
 
   const attrValue = (name: string): string | undefined => {
     const re = new RegExp(
-      `\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+      `(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
       'i',
     )
     const m = re.exec(tag)

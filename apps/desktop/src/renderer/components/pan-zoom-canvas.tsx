@@ -186,6 +186,8 @@ export function PanZoomCanvas({
   const dragRef = useRef<DragState | null>(null)
   const userInteractedRef = useRef(false)
   const prevResetKeyRef = useRef(resetKey)
+  const actionGenRef = useRef(0)
+  const mountedRef = useRef(true)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -203,17 +205,33 @@ export function PanZoomCanvas({
   const contentSizeRef = useRef(effectiveContent)
   contentSizeRef.current = effectiveContent
 
-  if (prevResetKeyRef.current !== resetKey) {
-    prevResetKeyRef.current = resetKey
-    userInteractedRef.current = false
-  }
-
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
     }
   }, [])
+
+  // Reset transient interaction/feedback state synchronously whenever `resetKey` changes.
+  useIsomorphicLayoutEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return
+    prevResetKeyRef.current = resetKey
+    userInteractedRef.current = false
+    actionGenRef.current += 1
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = undefined
+    }
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = undefined
+    }
+    setCopied(false)
+    setFeedback(null)
+    setBusyAction(null)
+  }, [resetKey])
 
   // Auto-Fit synchronously on mount, resetKey change, or viewport/content resize before manual pan/zoom.
   useIsomorphicLayoutEffect(() => {
@@ -396,7 +414,7 @@ export function PanZoomCanvas({
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.altKey) return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       const target = event.target
       if (
         target instanceof HTMLInputElement ||
@@ -421,20 +439,47 @@ export function PanZoomCanvas({
     [applyActualSize, applyFit, stepZoom],
   )
 
+  const runGuardedAction = useCallback(
+    <T,>(
+      actionId: string,
+      task: () => Promise<T> | T,
+      onSuccess: (result: T, gen: number) => void,
+    ) => {
+      if (busyAction) return
+      const gen = actionGenRef.current
+      setBusyAction(actionId)
+      void Promise.resolve(task())
+        .then(
+          (result) => {
+            if (!mountedRef.current || actionGenRef.current !== gen) return
+            onSuccess(result, gen)
+          },
+          (cause) => {
+            if (!mountedRef.current || actionGenRef.current !== gen) return
+            showFeedback('error', errorMessage(cause))
+          },
+        )
+        .finally(() => {
+          if (mountedRef.current && actionGenRef.current === gen) {
+            setBusyAction(null)
+          }
+        })
+    },
+    [busyAction, showFeedback],
+  )
+
   const runCopy = useCallback(() => {
-    if (!onCopyImage || busyAction) return
-    setBusyAction('copy')
-    void Promise.resolve(onCopyImage())
-      .then(
-        () => {
-          setCopied(true)
-          if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-          copyTimerRef.current = setTimeout(() => setCopied(false), 1600)
-        },
-        (cause) => showFeedback('error', errorMessage(cause)),
-      )
-      .finally(() => setBusyAction(null))
-  }, [busyAction, onCopyImage, showFeedback])
+    if (!onCopyImage) return
+    runGuardedAction('copy', onCopyImage, (_result, gen) => {
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current && actionGenRef.current === gen) {
+          setCopied(false)
+        }
+      }, 1600)
+    })
+  }, [onCopyImage, runGuardedAction])
 
   const runSave = useCallback(
     (
@@ -443,20 +488,14 @@ export function PanZoomCanvas({
         | (() => Promise<boolean | undefined> | boolean | undefined)
         | undefined,
     ) => {
-      if (!fn || busyAction) return
-      setBusyAction(actionId)
-      void Promise.resolve(fn())
-        .then(
-          (saved) => {
-            if (saved !== false) {
-              showFeedback('ok', t('artifacts.canvas.saved'))
-            }
-          },
-          (cause) => showFeedback('error', errorMessage(cause)),
-        )
-        .finally(() => setBusyAction(null))
+      if (!fn) return
+      runGuardedAction(actionId, fn, (saved) => {
+        if (saved !== false) {
+          showFeedback('ok', t('artifacts.canvas.saved'))
+        }
+      })
     },
-    [busyAction, showFeedback, t],
+    [runGuardedAction, showFeedback, t],
   )
 
   const fitScale = computeFitScale(viewportSize, effectiveContent, fitPadding)
@@ -483,6 +522,7 @@ export function PanZoomCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
       className={cn(

@@ -44,6 +44,88 @@ function sanitizeCssValue(value: string | undefined, fallback: string): string {
   return trimmed
 }
 
+function sanitizeCssFontStack(
+  value: string | undefined,
+  fallback: string,
+): string {
+  if (!value) return fallback
+  const trimmed = value.trim()
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters in embedded CSS font stacks
+  if (!trimmed || /[{}<>;\\\x00-\x1f\x7f]/.test(trimmed)) return fallback
+  if (/(?:url|expression)\s*\(/i.test(trimmed)) return fallback
+  const doubleQuotes = (trimmed.match(/"/g) ?? []).length
+  const singleQuotes = (trimmed.match(/'/g) ?? []).length
+  if (doubleQuotes % 2 !== 0 || singleQuotes % 2 !== 0) return fallback
+  return trimmed
+}
+
+/**
+ * Strips leading UTF-8 BOM, XML declarations/PIs, `<!DOCTYPE ...>`, and
+ * leading XML comments so real-world SVGs from Illustrator/Inkscape/Figma/Graphviz
+ * start cleanly at `<svg` before sanitization.
+ */
+function stripLeadingSvgProlog(raw: string): string {
+  let rest = raw.replace(/^\uFEFF/, '').trimStart()
+  while (rest.length > 0) {
+    if (rest.startsWith('<!--')) {
+      const end = rest.indexOf('-->', 4)
+      if (end < 0) break
+      rest = rest.slice(end + 3).trimStart()
+      continue
+    }
+    if (rest.startsWith('<?')) {
+      const end = rest.indexOf('?>', 2)
+      if (end < 0) break
+      rest = rest.slice(end + 2).trimStart()
+      continue
+    }
+    if (/^<!doctype\b/i.test(rest)) {
+      let i = 9
+      let inSubset = false
+      let quote: string | null = null
+      while (i < rest.length) {
+        const ch = rest[i]!
+        if (quote) {
+          if (ch === quote) quote = null
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '[') {
+          inSubset = true
+        } else if (ch === ']') {
+          inSubset = false
+        } else if (ch === '>' && !inSubset) {
+          i += 1
+          break
+        }
+        i += 1
+      }
+      rest = rest.slice(i).trimStart()
+      continue
+    }
+    break
+  }
+  return rest
+}
+
+/**
+ * Clamps a user/alt-text filename candidate cleanly inside the IPC filename length
+ * limit (`<= 120` chars) while preserving readable basename text.
+ */
+export function clampSuggestedFilename(
+  raw: string | undefined,
+  fallback = 'image',
+): string {
+  const base = (raw ?? '').replaceAll('\\', '/').split('/').at(-1) ?? ''
+  const cleaned = base
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control chars before clamping suggested filename
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+    .trim()
+  return cleaned || fallback
+}
+
 /**
  * Produces a clean filename stem from an artifact title or path for `.svg`/`.png` export.
  */
@@ -84,7 +166,8 @@ export function normalizeSvgForExport(svgMarkup: string): {
   width: number
   height: number
 } {
-  const sanitized = sanitizeMermaidSvg(svgMarkup)
+  const stripped = stripLeadingSvgProlog(svgMarkup)
+  const sanitized = sanitizeMermaidSvg(stripped)
   const parsed = parseSvgIntrinsicSize(sanitized)
   const width = Math.max(1, Math.ceil(parsed?.width ?? DEFAULT_SVG_WIDTH))
   const height = Math.max(1, Math.ceil(parsed?.height ?? DEFAULT_SVG_HEIGHT))
@@ -93,12 +176,12 @@ export function normalizeSvgForExport(svgMarkup: string): {
     /<svg\b([^>]*)>/i,
     (_full, rawAttrs: string) => {
       let attrs = rawAttrs
-        .replace(/\s+\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-        .replace(/\s+\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      if (!/\bxmlns\s*=/i.test(attrs)) {
+        .replace(/\s+width\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\s+height\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      if (!/(?:^|\s)xmlns\s*=/i.test(attrs)) {
         attrs += ' xmlns="http://www.w3.org/2000/svg"'
       }
-      if (!/\bviewBox\s*=/i.test(attrs)) {
+      if (!/(?:^|\s)viewBox\s*=/i.test(attrs)) {
         attrs += ` viewBox="0 0 ${width} ${height}"`
       }
       return `<svg${attrs} width="${width}" height="${height}">`
@@ -292,11 +375,11 @@ export function buildMermaidPopoutHtml(
     t['--vela-fill-quiet'],
     isDark ? 'rgba(230,242,236,0.08)' : 'rgba(18,47,48,0.06)',
   )
-  const sans = sanitizeCssValue(
+  const sans = sanitizeCssFontStack(
     t['--vela-family-sans'],
     '-apple-system, BlinkMacSystemFont, sans-serif',
   )
-  const mono = sanitizeCssValue(
+  const mono = sanitizeCssFontStack(
     t['--vela-family-mono'],
     'ui-monospace, monospace',
   )

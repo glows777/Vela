@@ -6,6 +6,7 @@
 import {
   ARTIFACT_INLINE_LANGUAGES,
   ARTIFACT_MAX_BYTES,
+  ARTIFACT_MIME_TYPES,
   type ArtifactInlineLanguage,
   type ArtifactRegisterInput,
   type ArtifactSaveFileResult,
@@ -31,25 +32,27 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip NUL and C0 controls from suggested save filenames
 const CONTROL_CHARS_GLOBAL_RE = /[\x00-\x1f\x7f]+/g
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const INLINE_LANGUAGE_SET = new Set<string>(ARTIFACT_INLINE_LANGUAGES)
 
-const MIME_TO_SAVE_EXT: Readonly<Record<string, string>> = {
-  'image/png': 'png',
-  'image/svg+xml': 'svg',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/avif': 'avif',
-  'image/bmp': 'bmp',
-  'image/x-icon': 'ico',
-  'text/html': 'html',
-  'text/markdown': 'md',
-  'text/plain': 'txt',
-  'application/pdf': 'pdf',
-  'application/json': 'json',
-  'text/css': 'css',
-  'text/javascript': 'js',
-  'application/xml': 'xml',
+const MIME_ALLOWED_SAVE_EXTS: Readonly<Record<string, readonly string[]>> = {
+  'image/png': ['png'],
+  'image/svg+xml': ['svg'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/webp': ['webp'],
+  'image/gif': ['gif'],
+  'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/x-icon': ['ico'],
+  'text/html': ['html', 'htm'],
+  'text/markdown': ['md', 'markdown'],
+  'text/plain': ['txt', 'mmd', 'mermaid', 'jsx', 'tsx', 'ts'],
+  'application/pdf': ['pdf'],
+  'application/json': ['json', 'map'],
+  'text/css': ['css'],
+  'text/javascript': ['js', 'mjs', 'cjs'],
+  'application/xml': ['xml'],
+  'application/octet-stream': ['bin'],
 }
 
 export type ResolvedArtifactSaveInput =
@@ -360,8 +363,9 @@ function decodeStrictBase64(value: unknown, label: string): Uint8Array {
 
 /**
  * Sanitizes a user/renderer-supplied export filename down to a safe basename
- * with control characters, path separators, and traversal segments removed,
- * appending a sensible extension derived from `mime` when missing.
+ * with control characters, path separators, traversal segments, and Windows
+ * reserved device names removed, enforcing a MIME-consistent extension so
+ * untrusted names cannot suggest executable extensions or drop version numbers.
  */
 export function sanitizeSaveFilename(
   rawName: string | undefined,
@@ -382,20 +386,44 @@ export function sanitizeSaveFilename(
     .trim()
 
   const dotIdx = stripped.lastIndexOf('.')
-  const hasValidExt =
+  const hasCandidateExt =
     dotIdx > 0 &&
     dotIdx < stripped.length - 1 &&
     /^[a-z0-9]{1,8}$/i.test(stripped.slice(dotIdx + 1))
-
-  const rawStem = hasValidExt ? stripped.slice(0, dotIdx) : stripped
-  const stem = rawStem.slice(0, 120).replace(/[. ]+$/, '') || 'artifact'
-  const existingExt = hasValidExt
+  const candidateExt = hasCandidateExt
     ? stripped.slice(dotIdx + 1).toLowerCase()
     : ''
 
   const mimeEssence = (mime?.split(';', 1)[0] ?? '').trim().toLowerCase()
-  const mimeExt = MIME_TO_SAVE_EXT[mimeEssence]
-  const ext = existingExt || mimeExt || ''
+  const allowedExts = MIME_ALLOWED_SAVE_EXTS[mimeEssence]
+
+  let rawStem: string
+  let ext: string
+  if (allowedExts) {
+    if (candidateExt && allowedExts.includes(candidateExt)) {
+      rawStem = stripped.slice(0, dotIdx)
+      ext = candidateExt
+    } else {
+      rawStem = stripped
+      ext = allowedExts[0]!
+    }
+  } else if (candidateExt && Object.hasOwn(ARTIFACT_MIME_TYPES, candidateExt)) {
+    rawStem = stripped.slice(0, dotIdx)
+    ext = candidateExt
+  } else {
+    rawStem = stripped
+    ext = ''
+  }
+
+  let stem = rawStem.slice(0, 120).replace(/[. ]+$/, '') || 'artifact'
+  const firstSegment = stem.split('.', 1)[0] ?? ''
+  if (
+    WINDOWS_RESERVED_NAME_RE.test(stem) ||
+    WINDOWS_RESERVED_NAME_RE.test(firstSegment)
+  ) {
+    stem = `_${stem}`
+  }
+
   return ext ? `${stem}.${ext}` : stem
 }
 

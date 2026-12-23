@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -49,6 +49,17 @@ const WIDE_SWIMLANE_MERMAID = [
   '  Registry-->>Client: Release ready',
 ].join('\n')
 
+const VIEWBOX_ONLY_SVG = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<!-- Wide viewBox-only SVG without explicit width/height -->',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" stroke-width="2">',
+  '  <rect x="16" y="16" width="1168" height="568" rx="18" fill="#d6efe0" stroke="#2b6369"/>',
+  '  <text x="600" y="310" text-anchor="middle" font-size="32" fill="#0f3331">Wide ViewBox SVG</text>',
+  '</svg>',
+].join('\n')
+
+const LONG_ALT_IMAGE_NAME = `${'Detailed release screenshot annotation '.repeat(8)}snapshot`
+
 let scratch = ''
 let localWorkspace = ''
 let app: ElectronApplication | undefined
@@ -57,6 +68,11 @@ let page: Page | undefined
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-pz-ui-'))
   localWorkspace = seedLocalArtifactWorkspace(scratch)
+  await writeFile(
+    join(localWorkspace, 'assets/wide-viewbox.svg'),
+    VIEWBOX_ONLY_SVG,
+    'utf8',
+  )
   const desktop = resolve(import.meta.dir, '..')
   await ensureTestRendererBundle(desktop, scratch)
   await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
@@ -124,10 +140,10 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
     svgContent: SAMPLE_SVG,
   })
 
-  // Enrich the Release Dashboard transcript with a wide 7-swimlane Mermaid diagram
-  // and an inline assistant local image so all 4 visual surfaces are exercised in real Electron.
+  // Enrich the Release Dashboard transcript with a wide 7-swimlane Mermaid diagram,
+  // a >256-char alt text assistant image, and a viewBox-only XML-prolog SVG in FilesPanel.
   await page.addInitScript(
-    ({ wideMermaid, pngDataUrl, localCwd }) => {
+    ({ wideMermaid, pngDataUrl, localCwd, viewboxOnlySvg, longAltName }) => {
       const w = window as unknown as {
         vela: {
           herdr: {
@@ -139,6 +155,28 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
               path: string,
               opts?: { thumbnail?: boolean },
             ) => Promise<string | undefined>
+          }
+          workspaceInspector: {
+            listDir: (
+              target: unknown,
+              dir?: string,
+            ) => Promise<{
+              rootName: string
+              dir: string
+              truncated: boolean
+              entries: Array<{ name: string; path: string; kind: string }>
+            }>
+            readFile: (
+              target: unknown,
+              relPath: string,
+            ) => Promise<{
+              path: string
+              content: string
+              size: number
+              binary: boolean
+              truncated: boolean
+              lineCount: number
+            }>
           }
         }
       }
@@ -157,7 +195,7 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
                     wideMermaid,
                     '```',
                     '',
-                    `![Release Snapshot](${localCwd}/assets/preview.png)`,
+                    `![${longAltName}](${localCwd}/assets/preview.png)`,
                   ].join('\n'),
                 }
               : msg,
@@ -166,11 +204,46 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
         return res
       }
       w.vela.herdr.readAssistantImage = async () => pngDataUrl
+
+      const origListDir = w.vela.workspaceInspector.listDir
+      w.vela.workspaceInspector.listDir = async (target, dir) => {
+        const res = await origListDir(target, dir)
+        if (dir === 'assets') {
+          return {
+            ...res,
+            entries: [
+              ...res.entries,
+              {
+                name: 'wide-viewbox.svg',
+                path: 'assets/wide-viewbox.svg',
+                kind: 'file',
+              },
+            ],
+          }
+        }
+        return res
+      }
+      const origReadFile = w.vela.workspaceInspector.readFile
+      w.vela.workspaceInspector.readFile = async (target, relPath) => {
+        if (relPath === 'assets/wide-viewbox.svg') {
+          return {
+            path: relPath,
+            content: viewboxOnlySvg,
+            size: viewboxOnlySvg.length,
+            binary: false,
+            truncated: false,
+            lineCount: viewboxOnlySvg.split('\n').length,
+          }
+        }
+        return origReadFile(target, relPath)
+      }
     },
     {
       wideMermaid: WIDE_SWIMLANE_MERMAID,
       pngDataUrl: `data:image/png;base64,${SAMPLE_PNG_BASE64}`,
       localCwd: localWorkspace,
+      viewboxOnlySvg: VIEWBOX_ONLY_SVG,
+      longAltName: LONG_ALT_IMAGE_NAME,
     },
   )
 
@@ -238,7 +311,7 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
   await lightboxCanvas.locator('[data-pan-zoom-fit="true"]').click()
   expect(await readScale(lightboxCanvas)).toBeCloseTo(fitScale, 2)
 
-  // Copy PNG, Save SVG, Save PNG from Mermaid lightbox
+  // Copy PNG, Save SVG, Save PNG from Mermaid lightbox (zero error feedback)
   await lightboxCanvas.locator('[data-pan-zoom-copy="true"]').click()
   await waitUntil(
     () =>
@@ -249,6 +322,9 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
       ),
     true,
   )
+  expect(
+    await lightboxCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
   await lightboxCanvas.locator('[data-pan-zoom-export-svg="true"]').click()
   await lightboxCanvas.locator('[data-pan-zoom-export-png="true"]').click()
   await waitUntil(
@@ -260,6 +336,9 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
       ),
     true,
   )
+  expect(
+    await lightboxCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
 
   const mermaidExports = await page.evaluate(() => {
     const log = (
@@ -416,6 +495,9 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
       ),
     true,
   )
+  expect(
+    await svgCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
   await svgCanvas.locator('[data-pan-zoom-export-svg="true"]').click()
   await svgCanvas.locator('[data-pan-zoom-export-png="true"]').click()
   await waitUntil(
@@ -428,9 +510,42 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
     true,
   )
 
-  // 4. FilesPanel PNG preview via <MediaArtifactStage /> (checkerboard + Copy image + Save as)
+  // 4. FilesPanel: viewBox-only XML-prolog SVG renders at true 1200×600 (not Chromium's 300×150 default) + Copy/Export PNG
   await page.locator('[data-inspector-trigger="files"]').click()
   await page.getByRole('button', { name: 'assets', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'wide-viewbox.svg', exact: true })
+    .click()
+  const wideSvgCanvas = page.locator(
+    '[data-files-rich-preview="svg"][data-pan-zoom-canvas="true"]',
+  )
+  await wideSvgCanvas.waitFor()
+  const wideSvgImg = wideSvgCanvas.locator('img')
+  await waitUntil(
+    () =>
+      wideSvgImg.evaluate(
+        (el) =>
+          (el as HTMLImageElement).style.width === '1200px' &&
+          (el as HTMLImageElement).style.height === '600px',
+      ),
+    true,
+  )
+  await waitUntil(async () => (await readScale(wideSvgCanvas)) < 0.99, true)
+  await wideSvgCanvas.locator('[data-pan-zoom-copy="true"]').click()
+  await waitUntil(
+    () =>
+      page!.evaluate(
+        () =>
+          ((window as unknown as { __s2Log?: { copyImageCalls: unknown[] } })
+            .__s2Log?.copyImageCalls.length ?? 0) === 3,
+      ),
+    true,
+  )
+  expect(
+    await wideSvgCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
+
+  // FilesPanel PNG preview via <MediaArtifactStage /> (checkerboard + Copy image + Save as)
   await page.getByRole('button', { name: 'preview.png', exact: true }).click()
   const fileImgCanvas = page.locator(
     '[data-files-rich-preview="image"][data-pan-zoom-canvas="true"]',
@@ -451,21 +566,24 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
           }
         ).__s2Log
         return (
-          (log?.copyImageCalls.length ?? 0) === 3 &&
+          (log?.copyImageCalls.length ?? 0) === 4 &&
           (log?.saveFileCalls.length ?? 0) === 5
         )
       }),
     true,
   )
+  expect(
+    await fileImgCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
 
-  // 5. Chat Image Lightbox (<ImageViewer />) upgraded with <PanZoomCanvas />, checkerboard, Copy & Save as
+  // 5. Chat Image Lightbox (<ImageViewer />) with >256-char alt text, pan/zoom, checkerboard, Copy & Save as
   const chatImgBtn = page.getByRole('button', {
-    name: 'View Release Snapshot',
+    name: `View ${LONG_ALT_IMAGE_NAME}`,
     exact: true,
   })
   await chatImgBtn.scrollIntoViewIfNeeded()
   await chatImgBtn.click()
-  const imgDialog = page.getByRole('dialog', { name: 'Release Snapshot' })
+  const imgDialog = page.getByRole('dialog', { name: LONG_ALT_IMAGE_NAME })
   await imgDialog.waitFor()
   const chatCanvas = imgDialog.locator('[data-pan-zoom-canvas="true"]')
   await chatCanvas.waitFor()
@@ -488,12 +606,15 @@ test('Issue #1165 real Electron E2E: Mermaid pan-zoom/lightbox/pop-out, SVG & Im
           }
         ).__s2Log
         return (
-          (log?.copyImageCalls.length ?? 0) === 4 &&
+          (log?.copyImageCalls.length ?? 0) === 5 &&
           (log?.saveFileCalls.length ?? 0) === 6
         )
       }),
     true,
   )
+  expect(
+    await chatCanvas.locator('[data-pan-zoom-feedback="error"]').count(),
+  ).toBe(0)
 
   // Escape closes chat lightbox cleanly and restores focus
   await page.keyboard.press('Escape')

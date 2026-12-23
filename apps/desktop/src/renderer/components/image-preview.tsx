@@ -11,6 +11,7 @@ import {
 import { createTranslator } from '../../shared/i18n/index.ts'
 import { externalImageUrl, type OutputImage } from '../../shared/images.ts'
 import {
+  clampSuggestedFilename,
   parseDataUrlBase64,
   rasterizeImageUrlToPngBase64,
 } from '../artifacts/media-export.ts'
@@ -65,10 +66,11 @@ function FullImage({ name, load }: { name: string; load: LoadImage }) {
     if (typeof bridge?.saveFile !== 'function') {
       throw new Error(t('artifacts.error.previewServiceUnavailable'))
     }
+    const suggestedName = clampSuggestedFilename(name, 'image')
     const parsed = parseDataUrlBase64(src)
     if (parsed) {
       const res = await bridge.saveFile({
-        suggestedName: name,
+        suggestedName,
         dataBase64: parsed.base64,
         mime: parsed.mime,
       })
@@ -76,7 +78,7 @@ function FullImage({ name, load }: { name: string; load: LoadImage }) {
     }
     const pngBase64 = await rasterizeImageUrlToPngBase64(src)
     const res = await bridge.saveFile({
-      suggestedName: name,
+      suggestedName,
       dataBase64: pngBase64,
       mime: 'image/png',
     })

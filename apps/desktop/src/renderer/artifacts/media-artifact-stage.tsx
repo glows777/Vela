@@ -5,11 +5,12 @@
  * and native Save / Export PNG actions without duplicating stage logic.
  */
 
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   PanZoomCanvas,
   useNaturalImageSize,
 } from '../components/pan-zoom-canvas.tsx'
+import { parseSvgIntrinsicSize } from '../components/pan-zoom-math.ts'
 import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import {
@@ -47,6 +48,45 @@ export function MediaArtifactStage({
 }: MediaArtifactStageProps) {
   const { t } = useI18n()
   const { naturalSize, onImageLoad } = useNaturalImageSize(src)
+  const [svgSize, setSvgSize] = useState<{
+    src: string
+    width: number
+    height: number
+  } | null>(null)
+  const resolveSvgTextRef = useRef(resolveSvgText)
+  resolveSvgTextRef.current = resolveSvgText
+  const hasSvgResolver = Boolean(resolveSvgText)
+
+  // Chromium reports 300×150 naturalWidth/Height for viewBox-only or width="100%"
+  // SVGs inside <img>; prefer parsed intrinsic SVG geometry whenever available.
+  useEffect(() => {
+    if (kind !== 'svg' || !hasSvgResolver) return
+    let cancelled = false
+    void resolveSvgTextRef.current?.().then(
+      (svgText) => {
+        if (cancelled || !svgText) return
+        const parsed = parseSvgIntrinsicSize(svgText)
+        if (parsed && parsed.width > 0 && parsed.height > 0) {
+          setSvgSize({
+            src,
+            width: Math.ceil(parsed.width),
+            height: Math.ceil(parsed.height),
+          })
+        }
+      },
+      () => {
+        // Fall back to img natural dimensions if source text read fails.
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [kind, src, hasSvgResolver])
+
+  const effectiveSize =
+    kind === 'svg' && svgSize && svgSize.src === src
+      ? { width: svgSize.width, height: svgSize.height }
+      : naturalSize
 
   const stem = suggestedExportStem(title, kind === 'svg' ? 'vector' : 'image')
 
@@ -126,7 +166,7 @@ export function MediaArtifactStage({
 
   return (
     <PanZoomCanvas
-      contentSize={naturalSize}
+      contentSize={effectiveSize}
       resetKey={src}
       surfaceClassName="bg-canvas"
       allowCheckerboard
@@ -151,8 +191,8 @@ export function MediaArtifactStage({
         draggable={false}
         onLoad={onImageLoad}
         style={
-          naturalSize
-            ? { width: naturalSize.width, height: naturalSize.height }
+          effectiveSize
+            ? { width: effectiveSize.width, height: effectiveSize.height }
             : undefined
         }
         className="block max-w-none max-h-none select-none rounded-inner"

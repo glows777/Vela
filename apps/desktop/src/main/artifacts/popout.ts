@@ -12,6 +12,7 @@
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -224,7 +225,7 @@ export function createArtifactPopoutController(
       if (result.canceled || !result.filePath) {
         return { saved: false }
       }
-      writeFileSync(result.filePath, bytes)
+      await writeFile(result.filePath, bytes)
       return { saved: true, path: result.filePath }
     },
 
