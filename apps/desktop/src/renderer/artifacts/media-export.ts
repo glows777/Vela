@@ -125,7 +125,6 @@ export function clampSuggestedFilename(
     .trim()
   return cleaned || fallback
 }
-
 /**
  * Produces a clean filename stem from an artifact title or path for `.svg`/`.png` export.
  */

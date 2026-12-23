@@ -10,115 +10,63 @@ import {
   openTransientHtmlPopout,
   readPopoutThemeColors,
 } from './media-export.ts'
-import { isSafeSvgHref, sanitizeMermaidSvg } from './mermaid-renderer.ts'
+import { isSafeSvgHref } from './mermaid-renderer.ts'
 import type { VelaThemeSnapshot } from './theme-sync.ts'
 
-const STRIP_WITH_CONTENT_TAGS =
-  'script|iframe|object|embed|applet|style|link|meta|base|noscript|template|form|input|textarea|select|button|foreignObject|animate|set|animateMotion|animateTransform|audio|video|source|portal|canvas|math'
-const STRIP_PAIRED_RE = new RegExp(
-  `<(${STRIP_WITH_CONTENT_TAGS})\\b[\\s\\S]*?<\\/\\1\\s*>`,
-  'gi',
-)
-const STRIP_UNPAIRED_RE = new RegExp(
-  `<\\/?(${STRIP_WITH_CONTENT_TAGS})\\b[^>]*\\/?>`,
-  'gi',
-)
-const SVG_BLOCK_RE = /<svg\b[\s\S]*?<\/svg\s*>/gi
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
 const UNSAFE_CSS_RE =
   /expression\s*\(|url\s*\(|@import|javascript:|vbscript:|-moz-binding|behavior\s*:/i
 const SAFE_DATA_IMAGE_RE =
   /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=]+$/i
 
-const ALLOWED_HTML_TAGS: ReadonlySet<string> = new Set([
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'p',
-  'br',
-  'hr',
-  'div',
-  'span',
-  'section',
-  'article',
-  'blockquote',
-  'pre',
-  'code',
-  'ul',
-  'ol',
-  'li',
-  'dl',
-  'dt',
-  'dd',
-  'table',
-  'thead',
-  'tbody',
-  'tfoot',
-  'tr',
-  'th',
-  'td',
-  'caption',
-  'a',
-  'strong',
-  'b',
-  'em',
-  'i',
-  'u',
-  's',
-  'del',
-  'ins',
-  'mark',
-  'small',
-  'sub',
-  'sup',
-  'abbr',
-  'kbd',
-  'samp',
-  'var',
-  'q',
-  'cite',
-  'figure',
-  'figcaption',
-  'details',
-  'summary',
-  'img',
-])
+const wordSet = (words: string): ReadonlySet<string> =>
+  new Set(words.trim().split(/\s+/))
 
-const VOID_HTML_TAGS: ReadonlySet<string> = new Set(['br', 'hr', 'img'])
+const DROP_SUBTREE_TAGS = wordSet(
+  'script iframe object embed applet link meta base noscript template form input textarea select button foreignobject animate set animatemotion animatetransform audio video source portal canvas math',
+)
 
-const SAFE_PASSTHROUGH_ATTRS: ReadonlySet<string> = new Set([
-  'alt',
-  'title',
-  'colspan',
-  'rowspan',
-  'scope',
-  'align',
-  'start',
-  'reversed',
-  'open',
-  'id',
-  'dir',
-  'lang',
-  'aria-label',
-  'aria-hidden',
-  'role',
-  'width',
-  'height',
-  'class',
-])
+const ALLOWED_HTML_TAGS = wordSet(
+  'h1 h2 h3 h4 h5 h6 p br hr div span section article blockquote pre code ul ol li dl dt dd table thead tbody tfoot tr th td caption a strong b em i u s del ins mark small sub sup abbr kbd samp var q cite figure figcaption details summary img',
+)
 
-function sanitizeInlineSvgStyle(svg: string): string {
-  return svg.replace(
-    /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
-    (_full, css: string) => {
-      if (UNSAFE_CSS_RE.test(css)) return ''
-      return `<style>${css}</style>`
-    },
-  )
+const VOID_HTML_TAGS = wordSet('br hr img')
+
+const ALLOWED_SVG_TAGS = wordSet(
+  'svg g path rect circle ellipse line polyline polygon text tspan defs marker clippath lineargradient radialgradient stop pattern mask symbol use title desc switch style a',
+)
+
+const SVG_CANONICAL_TAG_MAP: Readonly<Record<string, string>> = {
+  clippath: 'clipPath',
+  lineargradient: 'linearGradient',
+  radialgradient: 'radialGradient',
 }
+
+const SVG_CANONICAL_ATTR_MAP: Readonly<Record<string, string>> = {
+  viewbox: 'viewBox',
+  preserveaspectratio: 'preserveAspectRatio',
+  markerwidth: 'markerWidth',
+  markerheight: 'markerHeight',
+  markerunits: 'markerUnits',
+  refx: 'refX',
+  refy: 'refY',
+  gradientunits: 'gradientUnits',
+  gradienttransform: 'gradientTransform',
+  patternunits: 'patternUnits',
+  patterntransform: 'patternTransform',
+  clippathunits: 'clipPathUnits',
+  maskunits: 'maskUnits',
+  textlength: 'textLength',
+  pathlength: 'pathLength',
+  spreadmethod: 'spreadMethod',
+}
+
+const SAFE_HTML_ATTRS = wordSet(
+  'alt title colspan rowspan scope align start reversed open id dir lang aria-label aria-hidden role width height class',
+)
+
+const SAFE_SVG_ATTRS = wordSet(
+  'xmlns viewbox preserveaspectratio width height x y x1 y1 x2 y2 cx cy r rx ry dx dy fx fy fr d points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit opacity transform text-anchor dominant-baseline alignment-baseline font-family font-size font-weight font-style letter-spacing marker-start marker-mid marker-end markerwidth markerheight markerunits refx refy orient clip-path clip-rule clippathunits mask maskunits offset stop-color stop-opacity gradientunits gradienttransform patternunits patterntransform spreadmethod textlength pathlength paint-order vector-effect shape-rendering color display visibility overflow id class role aria-label aria-hidden aria-roledescription data-mermaid-version',
+)
 
 function isSafeImgSrc(rawValue: string): boolean {
   const normalized = rawValue
@@ -129,31 +77,48 @@ function isSafeImgSrc(rawValue: string): boolean {
   return SAFE_DATA_IMAGE_RE.test(normalized) || /^https?:\/\//i.test(normalized)
 }
 
-function sanitizeTagAttributes(tagName: string, rawAttrs: string): string {
-  const attrRe =
-    /\s+([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
-  const kept: string[] = []
-  let hasHref = false
+function isSafeInlineSvgCss(css: string): boolean {
+  return !UNSAFE_CSS_RE.test(css) && !css.includes('<') && !css.includes('>')
+}
 
-  for (const match of rawAttrs.matchAll(attrRe)) {
-    const rawName = match[1] ?? ''
-    const name = rawName.toLowerCase()
-    const value = match[2] ?? match[3] ?? match[4] ?? ''
+type RawAttr = { name: string; value: string }
+
+function sanitizeAllowedAttrs(
+  tag: string,
+  attrs: readonly RawAttr[],
+  inSvg: boolean,
+): string {
+  const kept: string[] = []
+  let hasHtmlHref = false
+
+  for (const attr of attrs) {
+    const name = attr.name.toLowerCase()
+    const value = attr.value
     if (!name || name.startsWith('on')) continue
-    if (name === 'srcdoc' || name === 'formaction' || name === 'action') {
+    if (
+      name === 'srcdoc' ||
+      name === 'formaction' ||
+      name === 'action' ||
+      name === 'xlink:actuate'
+    ) {
       continue
     }
 
-    if (name === 'href') {
-      if (tagName === 'a' && isSafeSvgHref(value, 'a')) {
-        kept.push(`href="${escapeHtml(value.trim())}"`)
-        hasHref = true
+    if (name === 'href' || (inSvg && name === 'xlink:href')) {
+      const targetTag = inSvg ? tag : 'a'
+      if (
+        (inSvg ? tag === 'a' || tag === 'use' : tag === 'a') &&
+        isSafeSvgHref(value, targetTag)
+      ) {
+        const outName = name === 'xlink:href' ? 'href' : name
+        kept.push(`${outName}="${escapeHtml(value.trim())}"`)
+        if (!inSvg) hasHtmlHref = true
       }
       continue
     }
 
     if (name === 'src') {
-      if (tagName === 'img' && isSafeImgSrc(value)) {
+      if (!inSvg && tag === 'img' && isSafeImgSrc(value)) {
         kept.push(`src="${escapeHtml(value.trim())}"`)
       }
       continue
@@ -167,68 +132,323 @@ function sanitizeTagAttributes(tagName: string, rawAttrs: string): string {
       continue
     }
 
-    if (SAFE_PASSTHROUGH_ATTRS.has(name)) {
+    if (inSvg) {
+      if (SAFE_SVG_ATTRS.has(name)) {
+        const canonical = SVG_CANONICAL_ATTR_MAP[name] ?? name
+        kept.push(`${canonical}="${escapeHtml(value)}"`)
+      }
+    } else if (SAFE_HTML_ATTRS.has(name)) {
       kept.push(`${name}="${escapeHtml(value)}"`)
     }
   }
 
-  if (tagName === 'a' && hasHref) {
+  if (!inSvg && tag === 'a' && hasHtmlHref) {
     kept.push('rel="noopener noreferrer"')
   }
   return kept.length > 0 ? ` ${kept.join(' ')}` : ''
 }
 
+function serializeDomNode(node: Node, inSvg: boolean): string {
+  if (node.nodeType === 3) {
+    return escapeHtml(node.nodeValue ?? '')
+  }
+  if (node.nodeType !== 1) return ''
+
+  const el = node as Element
+  const tag = el.localName.toLowerCase()
+  const isSvgNode =
+    inSvg || el.namespaceURI === 'http://www.w3.org/2000/svg' || tag === 'svg'
+
+  if (DROP_SUBTREE_TAGS.has(tag)) return ''
+  if (tag === 'style') {
+    if (!inSvg) return ''
+    const css = el.textContent ?? ''
+    return isSafeInlineSvgCss(css) ? `<style>${css}</style>` : ''
+  }
+
+  const rawAttrs: RawAttr[] = Array.from(el.attributes, (a) => ({
+    name: a.name,
+    value: a.value,
+  }))
+
+  if (isSvgNode) {
+    if (!ALLOWED_SVG_TAGS.has(tag)) return ''
+    const outTag = SVG_CANONICAL_TAG_MAP[tag] ?? tag
+    const attrs = sanitizeAllowedAttrs(tag, rawAttrs, true)
+    let inner = ''
+    for (const child of Array.from(el.childNodes)) {
+      inner += serializeDomNode(child, true)
+    }
+    return `<${outTag}${attrs}>${inner}</${outTag}>`
+  }
+
+  if (!ALLOWED_HTML_TAGS.has(tag)) {
+    let inner = ''
+    for (const child of Array.from(el.childNodes)) {
+      inner += serializeDomNode(child, false)
+    }
+    return inner
+  }
+
+  const attrs = sanitizeAllowedAttrs(tag, rawAttrs, false)
+  if (VOID_HTML_TAGS.has(tag)) {
+    return `<${tag}${attrs} />`
+  }
+  let inner = ''
+  for (const child of Array.from(el.childNodes)) {
+    inner += serializeDomNode(child, false)
+  }
+  return `<${tag}${attrs}>${inner}</${tag}>`
+}
+
+function isTagNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0)
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === '-' ||
+    ch === ':'
+  )
+}
+
+function isAttrNameChar(ch: string): boolean {
+  return isTagNameChar(ch) || ch === '_' || ch === '.'
+}
+
+function isAsciiSpace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'
+}
+
+/**
+ * Character-level state-machine sanitizer used when `DOMParser` is unavailable.
+ * Every text byte is HTML-escaped and every kept tag/attribute is rebuilt from
+ * the explicit allowlist, preventing nested-tag re-formation (`<<foo>script>`),
+ * slash-delimited attributes (`<svg/onload=...>`, `<a/href="javascript:...">`),
+ * and HTML-in-SVG breakout tags (`<svg><img/onerror=...></svg>`).
+ */
+export function sanitizeMarkdownPopoutHtmlString(rawHtml: string): string {
+  const len = rawHtml.length
+  let i = 0
+  let out = ''
+  let svgDepth = 0
+  const dropStack: string[] = []
+  let inSvgStyle = false
+  let svgStyleBuf = ''
+
+  const appendText = (text: string) => {
+    if (dropStack.length > 0) return
+    if (inSvgStyle) {
+      svgStyleBuf += text
+      return
+    }
+    out += text.replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  }
+
+  while (i < len) {
+    const lt = rawHtml.indexOf('<', i)
+    if (lt < 0) {
+      appendText(rawHtml.slice(i))
+      break
+    }
+    if (lt > i) {
+      appendText(rawHtml.slice(i, lt))
+    }
+
+    // HTML comments are discarded cleanly.
+    if (rawHtml.startsWith('<!--', lt)) {
+      const end = rawHtml.indexOf('-->', lt + 4)
+      i = end >= 0 ? end + 3 : len
+      continue
+    }
+
+    let pos = lt + 1
+    let isClosing = false
+    if (pos < len && rawHtml[pos] === '/') {
+      isClosing = true
+      pos += 1
+    }
+
+    const nameStart = pos
+    if (pos < len && /[a-zA-Z]/.test(rawHtml[pos]!)) {
+      pos += 1
+      while (pos < len && isTagNameChar(rawHtml[pos]!)) pos += 1
+    }
+
+    // Not a valid tag opener (for example `<<foo>script>` or `a < b`): emit `<` as escaped text.
+    if (
+      pos === nameStart ||
+      (pos < len &&
+        !isAsciiSpace(rawHtml[pos]!) &&
+        rawHtml[pos] !== '/' &&
+        rawHtml[pos] !== '>')
+    ) {
+      appendText('<')
+      i = lt + 1
+      continue
+    }
+
+    const tag = rawHtml.slice(nameStart, pos).toLowerCase()
+    const attrs: RawAttr[] = []
+    let selfClosing = false
+    let closedTag = false
+
+    while (pos < len) {
+      while (
+        pos < len &&
+        (isAsciiSpace(rawHtml[pos]!) || rawHtml[pos] === '/')
+      ) {
+        if (rawHtml[pos] === '/' && pos + 1 < len && rawHtml[pos + 1] === '>') {
+          selfClosing = true
+        }
+        pos += 1
+      }
+      if (pos >= len) break
+      if (rawHtml[pos] === '>') {
+        pos += 1
+        closedTag = true
+        break
+      }
+
+      const attrStart = pos
+      while (pos < len && isAttrNameChar(rawHtml[pos]!)) pos += 1
+      if (pos === attrStart) {
+        pos += 1
+        continue
+      }
+      const attrName = rawHtml.slice(attrStart, pos)
+      while (pos < len && isAsciiSpace(rawHtml[pos]!)) pos += 1
+
+      let attrValue = ''
+      if (pos < len && rawHtml[pos] === '=') {
+        pos += 1
+        while (pos < len && isAsciiSpace(rawHtml[pos]!)) pos += 1
+        if (pos < len && (rawHtml[pos] === '"' || rawHtml[pos] === "'")) {
+          const quote = rawHtml[pos]!
+          pos += 1
+          const valStart = pos
+          while (pos < len && rawHtml[pos] !== quote) pos += 1
+          attrValue = rawHtml.slice(valStart, pos)
+          if (pos < len && rawHtml[pos] === quote) pos += 1
+        } else {
+          const valStart = pos
+          while (
+            pos < len &&
+            !isAsciiSpace(rawHtml[pos]!) &&
+            rawHtml[pos] !== '>' &&
+            rawHtml[pos] !== '/'
+          ) {
+            pos += 1
+          }
+          attrValue = rawHtml.slice(valStart, pos)
+        }
+      }
+      attrs.push({ name: attrName, value: attrValue })
+    }
+
+    if (!closedTag) {
+      appendText('<')
+      i = lt + 1
+      continue
+    }
+
+    i = pos
+
+    if (inSvgStyle) {
+      if (isClosing && tag === 'style') {
+        if (isSafeInlineSvgCss(svgStyleBuf)) {
+          out += `<style>${svgStyleBuf}</style>`
+        }
+        inSvgStyle = false
+        svgStyleBuf = ''
+      }
+      continue
+    }
+
+    if (dropStack.length > 0) {
+      if (isClosing && dropStack.at(-1) === tag) {
+        dropStack.pop()
+      } else if (!isClosing && !selfClosing && dropStack.at(-1) === tag) {
+        dropStack.push(tag)
+      }
+      continue
+    }
+
+    const inSvg = svgDepth > 0 || tag === 'svg'
+
+    if (tag === 'style') {
+      if (!isClosing && !selfClosing && svgDepth > 0) {
+        inSvgStyle = true
+        svgStyleBuf = ''
+      } else if (!isClosing && !selfClosing) {
+        dropStack.push('style')
+      }
+      continue
+    }
+
+    if (DROP_SUBTREE_TAGS.has(tag)) {
+      if (!isClosing && !selfClosing) {
+        dropStack.push(tag)
+      }
+      continue
+    }
+
+    if (inSvg) {
+      if (!ALLOWED_SVG_TAGS.has(tag)) {
+        // Drop HTML-in-SVG breakout tags (e.g. `<svg><img/onerror=...></svg>`) cleanly.
+        continue
+      }
+      const outTag = SVG_CANONICAL_TAG_MAP[tag] ?? tag
+      if (isClosing) {
+        if (tag === 'svg' && svgDepth > 0) svgDepth -= 1
+        out += `</${outTag}>`
+      } else {
+        const sanitizedAttrs = sanitizeAllowedAttrs(tag, attrs, true)
+        if (tag === 'svg' && !selfClosing) svgDepth += 1
+        out += selfClosing
+          ? `<${outTag}${sanitizedAttrs} />`
+          : `<${outTag}${sanitizedAttrs}>`
+      }
+      continue
+    }
+
+    if (!ALLOWED_HTML_TAGS.has(tag)) {
+      continue
+    }
+
+    if (isClosing) {
+      if (!VOID_HTML_TAGS.has(tag)) {
+        out += `</${tag}>`
+      }
+    } else {
+      const sanitizedAttrs = sanitizeAllowedAttrs(tag, attrs, false)
+      out += VOID_HTML_TAGS.has(tag)
+        ? `<${tag}${sanitizedAttrs} />`
+        : `<${tag}${sanitizedAttrs}>`
+    }
+  }
+
+  return out
+}
+
 /**
  * Strictly sanitizes rendered Markdown HTML for zero-script pop-out windows:
- * - Preserves inline Mermaid `<svg>` blocks via `sanitizeMermaidSvg`
- * - Strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<button>`,
- *   and all `on*` event attributes
- * - Rejects `javascript:`, `data:`, and `vbscript:` `href` values
+ * - Uses `DOMParser` + explicit element/attribute allowlist rebuild in browser/Electron
+ * - Falls back to the allowlist state-machine tokenizer (`sanitizeMarkdownPopoutHtmlString`)
+ *   in DOM-free Node/Bun environments
+ * - Preserves safe semantic HTML and inline Mermaid `<svg>` blocks while stripping
+ *   `<script>`, `<iframe>`, `on*` event attributes, HTML-in-SVG breakouts, and unsafe URLs
  */
 export function sanitizeMarkdownPopoutHtmlFragment(rawHtml: string): string {
-  const svgPlaceholders: string[] = []
-  let working = rawHtml.replace(SVG_BLOCK_RE, (svgMatch) => {
-    try {
-      const cleaned = sanitizeInlineSvgStyle(sanitizeMermaidSvg(svgMatch))
-      const token = `\uE000VELA_SVG_${svgPlaceholders.length}\uE001`
-      svgPlaceholders.push(cleaned)
-      return token
-    } catch {
-      return ''
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(rawHtml, 'text/html')
+    let rebuilt = ''
+    for (const child of Array.from(doc.body.childNodes)) {
+      rebuilt += serializeDomNode(child, false)
     }
-  })
-
-  working = working.replace(HTML_COMMENT_RE, '')
-
-  // Iterate paired-tag stripping until fixed point so nested tags cannot re-form.
-  let prev = ''
-  while (working !== prev) {
-    prev = working
-    working = working.replace(STRIP_PAIRED_RE, '')
+    return rebuilt
   }
-  working = working.replace(STRIP_UNPAIRED_RE, '')
-
-  // Enforce strict tag and attribute allowlist on remaining HTML tags.
-  working = working.replace(
-    /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>/g,
-    (_full, slash: string, rawTag: string, rawAttrs: string) => {
-      const tag = rawTag.toLowerCase()
-      if (!ALLOWED_HTML_TAGS.has(tag)) return ''
-      if (slash) {
-        return VOID_HTML_TAGS.has(tag) ? '' : `</${tag}>`
-      }
-      const attrs = sanitizeTagAttributes(tag, rawAttrs)
-      return VOID_HTML_TAGS.has(tag) ? `<${tag}${attrs} />` : `<${tag}${attrs}>`
-    },
-  )
-
-  return working.replace(
-    /\uE000VELA_SVG_(\d+)\uE001/g,
-    (_m, idxStr: string) => {
-      const idx = Number.parseInt(idxStr, 10)
-      return svgPlaceholders[idx] ?? ''
-    },
-  )
+  return sanitizeMarkdownPopoutHtmlString(rawHtml)
 }
 
 /** Clones a rendered Markdown DOM container, removes interactive app chrome, and sanitizes its HTML. */

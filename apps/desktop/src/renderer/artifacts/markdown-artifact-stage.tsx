@@ -190,9 +190,9 @@ export function MarkdownArtifactStage({
         | 4
       const id = `vela-md-heading-${idx}`
       el.dataset.mdHeadingIndex = String(idx)
-      if (!el.id) el.id = id
+      el.id = id
       el.style.scrollMarginTop = '24px'
-      found.push({ id: el.id, index: idx, level, text })
+      found.push({ id, index: idx, level, text })
       idx += 1
     }
     setHeadings(found)
@@ -241,9 +241,12 @@ export function MarkdownArtifactStage({
     return () => scroller.removeEventListener('scroll', onScroll)
   }, [headings])
 
+  const readSelectionRef = useRef<(() => void) | null>(null)
+
   // Track non-empty text selections inside the Markdown container for floating Comment pill.
   useEffect(() => {
     if (!onSendFeedback) {
+      readSelectionRef.current = null
       setSelectionDraft(null)
       return
     }
@@ -297,6 +300,8 @@ export function MarkdownArtifactStage({
       })
     }
 
+    readSelectionRef.current = readSelection
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSelectionDraft(null)
@@ -317,12 +322,20 @@ export function MarkdownArtifactStage({
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('mousedown', onMouseDown)
     return () => {
+      readSelectionRef.current = null
       document.removeEventListener('selectionchange', readSelection)
       scroller?.removeEventListener('scroll', readSelection)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('mousedown', onMouseDown)
     }
   }, [onSendFeedback])
+
+  // Re-sync floating selection pill rect when container dimensions change.
+  useEffect(() => {
+    if (stageSize.width > 0 && stageSize.height > 0) {
+      readSelectionRef.current?.()
+    }
+  }, [stageSize.width, stageSize.height])
 
   const handleJumpToHeading = useCallback(
     (headingIndex: number) => {
@@ -424,7 +437,7 @@ export function MarkdownArtifactStage({
                 const indentPx = Math.max(0, item.level - minHeadingLevel) * 12
                 return (
                   <button
-                    key={item.id}
+                    key={item.index}
                     type="button"
                     data-markdown-toc-item={item.index}
                     data-active={isActive ? 'true' : undefined}

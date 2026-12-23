@@ -24,6 +24,7 @@ import {
   buildMarkdownPopoutHtml,
   openMarkdownPopout,
   sanitizeMarkdownPopoutHtmlFragment,
+  sanitizeMarkdownPopoutHtmlString,
 } from '../src/renderer/artifacts/markdown-popout.ts'
 import { readVelaThemeSnapshot } from '../src/renderer/artifacts/theme-sync.ts'
 
@@ -422,6 +423,11 @@ describe('Issue #1166: Read-only MCP App pop-out security, CSP, and token lifecy
 
     const deps = {
       registry,
+      openPopout: () => true,
+      openInBrowser: async () => true,
+      readText: async () => 'text',
+      saveFile: async () => ({ saved: true }),
+      copyImage: async () => true,
       openMcpAppPopout: (input: Parameters<typeof manager.openMcpApp>[0]) =>
         manager.openMcpApp(input),
       closePopoutByScope: (scope: string) => {
@@ -495,10 +501,58 @@ describe('Issue #1166: Read-only MCP App pop-out security, CSP, and token lifecy
     )
     expect(await childRes.text()).not.toContain('data-vela-artifact-bridge')
 
-    // Host token network policy cannot be widened
+    // Internal MCP App pop-out host token is omitted from list() and fails closed across all registry/IPC entrypoints
+    expect(registry.list().some((h) => h.token === hostToken)).toBe(false)
+    expect(
+      (
+        (await dispatchArtifactsRequest({ method: 'list' }, deps)) as Array<{
+          token: string
+        }>
+      ).some((h) => h.token === hostToken),
+    ).toBe(false)
     expect(() => registry.setNetwork(hostToken, true)).toThrow(
-      /Cannot override network policy/i,
+      /internal pop-out host/i,
     )
+    expect(() => registry.clone(hostToken)).toThrow(/internal pop-out host/i)
+    expect(() =>
+      registry.update({ token: hostToken, content: '<h1>hijacked</h1>' }),
+    ).toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest(
+        {
+          method: 'update',
+          input: { token: hostToken, content: '<h1>hijacked</h1>' },
+        },
+        deps,
+      ),
+    ).rejects.toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'openPopout', token: hostToken },
+        deps,
+      ),
+    ).rejects.toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'saveFile', input: { token: hostToken } },
+        deps,
+      ),
+    ).rejects.toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'copyImage', input: { token: hostToken } },
+        deps,
+      ),
+    ).rejects.toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest(
+        { method: 'openInBrowser', token: hostToken },
+        deps,
+      ),
+    ).rejects.toThrow(/internal pop-out host/i)
+    await expect(
+      dispatchArtifactsRequest({ method: 'readText', token: hostToken }, deps),
+    ).rejects.toThrow(/internal pop-out host/i)
 
     // Navigation guard allows ONLY host main frame + exact direct child iframe
     expect(
@@ -610,6 +664,25 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
     expect(doc.toLowerCase()).not.toContain('<script')
     expect(doc).toContain('data-theme="dark"')
     expect(doc).toContain('<title>Release Spec</title>')
+
+    // Regression tests for nested-tag re-formation, slash-delimited attributes, and HTML-in-SVG breakouts
+    for (const payload of [
+      '<<foo>script>alert(1)<<foo>/script>',
+      '<svg/onload=alert(1)></svg>',
+      '<svg><img/src=x/onerror=alert(1)></svg>',
+      '<svg><a/href="javascript:alert(1)">click</a></svg>',
+    ]) {
+      for (const out of [
+        sanitizeMarkdownPopoutHtmlFragment(payload),
+        sanitizeMarkdownPopoutHtmlString(payload),
+      ]) {
+        const outLower = out.toLowerCase()
+        expect(outLower).not.toContain('<script')
+        expect(outLower).not.toContain('onerror=')
+        expect(outLower).not.toContain('onload=')
+        expect(outLower).not.toContain('javascript:')
+      }
+    }
   })
 
   test('openMarkdownPopout always revokes transient token in finally even when openPopout rejects', async () => {

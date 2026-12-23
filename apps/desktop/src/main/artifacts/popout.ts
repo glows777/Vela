@@ -45,7 +45,7 @@ import {
   shouldAllowPopoutNavigation,
   shouldAllowUrlPopoutNavigation,
 } from './popout-model.ts'
-import type { ArtifactRegistry } from './registry.ts'
+import { type ArtifactRegistry, isInternalPopoutHostEntry } from './registry.ts'
 import type { ArtifactWorkspaceProxy } from './workspace-proxy.ts'
 
 const POPOUT_DEFAULT_WIDTH = 960
@@ -280,6 +280,9 @@ export function createArtifactPopoutController(
     }
     if (entry.mode === 'mcp-app') {
       throw new Error(mcpAppError)
+    }
+    if (isInternalPopoutHostEntry(entry)) {
+      throw new Error('Internal pop-out host shells cannot be exported')
     }
     if (entry.mode === 'inline') {
       return {

@@ -26,7 +26,11 @@ import {
   type ResolvedMcpAppPopoutInput,
   type ResolvedUrlPopoutInput,
 } from './popout-model.ts'
-import { type ArtifactRegistry, isValidArtifactToken } from './registry.ts'
+import {
+  type ArtifactRegistry,
+  isInternalPopoutHostEntry,
+  isValidArtifactToken,
+} from './registry.ts'
 
 const MAX_IDENTIFIER_LENGTH = 256
 const MAX_TITLE_LENGTH = 256
@@ -440,6 +444,15 @@ export function sanitizeSaveFilename(
   return ext ? `${stem}.${ext}` : stem
 }
 
+function assertNotInternalPopoutHost(
+  entry: ReturnType<ArtifactRegistry['peek']>,
+  action: string,
+): void {
+  if (isInternalPopoutHostEntry(entry)) {
+    throw new Error(`Internal pop-out host shells cannot be ${action}`)
+  }
+}
+
 function assertSaveFileInput(
   value: unknown,
   registry: ArtifactRegistry,
@@ -470,6 +483,7 @@ function assertSaveFileInput(
     if (entry.mode === 'mcp-app') {
       throw new Error('MCP App artifacts cannot be saved directly')
     }
+    assertNotInternalPopoutHost(entry, 'saved directly')
     const suggestedName = sanitizeSaveFilename(
       (value.suggestedName as string | undefined) ?? entry.entryPath,
       entry.mime,
@@ -544,6 +558,7 @@ function assertCopyImageInput(
     if (entry.mode === 'mcp-app') {
       throw new Error('MCP App artifacts cannot be copied as images')
     }
+    assertNotInternalPopoutHost(entry, 'copied as images')
     return { kind: 'token', token }
   }
   const bytes = decodeStrictBase64(value.pngBase64, 'pngBase64')
@@ -700,6 +715,10 @@ export async function dispatchArtifactsRequest(
       if (!deps.openPopout) {
         throw new Error('Artifact pop-out window handler is unavailable')
       }
+      assertNotInternalPopoutHost(
+        deps.registry.peek(token),
+        'popped out directly',
+      )
       const handle = deps.registry.list().find((item) => item.token === token)
       if (!handle) {
         throw new Error(`Unknown artifact token: ${token}`)
@@ -728,9 +747,11 @@ export async function dispatchArtifactsRequest(
       if (!deps.openInBrowser) {
         throw new Error('Artifact external browser handler is unavailable')
       }
-      if (!deps.registry.peek(token)) {
+      const entry = deps.registry.peek(token)
+      if (!entry) {
         throw new Error(`Unknown artifact token: ${token}`)
       }
+      assertNotInternalPopoutHost(entry, 'opened in an external browser')
       return deps.openInBrowser(token)
     }
     case 'readText': {
@@ -745,6 +766,7 @@ export async function dispatchArtifactsRequest(
       if (entry.mode === 'mcp-app') {
         throw new Error('MCP App artifacts cannot be read as text')
       }
+      assertNotInternalPopoutHost(entry, 'read as text')
       if (!isTextReadableArtifactMime(entry.mime)) {
         throw new TypeError(
           `Artifact MIME type ${entry.mime} is not readable as text`,

@@ -108,6 +108,13 @@ type ArtifactRegistryEntry =
   | WorkspaceArtifactEntry
   | McpAppArtifactEntry
 
+/** True when a registry entry is an internal main-process-only pop-out host shell. */
+export function isInternalPopoutHostEntry(
+  entry: ArtifactRegistryEntry | undefined,
+): boolean {
+  return Boolean(entry && entry.mode === 'inline' && entry.allowedFrameOrigin)
+}
+
 export type ArtifactRegistryOptions = {
   maxEntries?: number
   maxTotalInlineBytes?: number
@@ -399,6 +406,9 @@ export function createArtifactRegistry(
           'MCP App artifacts cannot be cloned into standalone pop-out windows',
         )
       }
+      if (isInternalPopoutHostEntry(existing)) {
+        throw new Error('Internal pop-out host shells cannot be cloned')
+      }
       const ts = now()
       const clonedToken = mintToken()
       if (existing.mode === 'inline') {
@@ -579,6 +589,9 @@ export function createArtifactRegistry(
           'Only inline artifacts can be updated in place; workspace files are read live',
         )
       }
+      if (isInternalPopoutHostEntry(existing)) {
+        throw new Error('Internal pop-out host shells cannot be updated')
+      }
       const nextMime = input.mime ?? existing.mime
       if (!isAllowedArtifactMime(nextMime)) {
         throw new TypeError(`Unsupported artifact MIME type: ${nextMime}`)
@@ -632,7 +645,7 @@ export function createArtifactRegistry(
           'Cannot override network policy on MCP App artifacts; CSP is fixed by validated resource metadata',
         )
       }
-      if (existing.mode === 'inline' && existing.allowedFrameOrigin) {
+      if (isInternalPopoutHostEntry(existing)) {
         throw new Error(
           'Cannot override network policy on internal pop-out host shells',
         )
@@ -677,6 +690,7 @@ export function createArtifactRegistry(
     list(scope) {
       const result: ArtifactSessionHandle[] = []
       for (const entry of entries.values()) {
+        if (isInternalPopoutHostEntry(entry)) continue
         if (scope === undefined || entry.scope === scope) {
           result.push(toHandle(entry))
         }
