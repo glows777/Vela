@@ -21,12 +21,18 @@ import {
   validateRelativePath,
   type WorkspaceResolverDeps,
 } from '../workspace-inspector/resolve.ts'
+import {
+  isValidOpenArtifactsPopoutUrl,
+  type ResolvedMcpAppPopoutInput,
+  type ResolvedUrlPopoutInput,
+} from './popout-model.ts'
 import { type ArtifactRegistry, isValidArtifactToken } from './registry.ts'
 
 const MAX_IDENTIFIER_LENGTH = 256
 const MAX_TITLE_LENGTH = 256
 const MAX_BLOCK_INDEX = 10_000
 const MAX_INLINE_ASSETS = 64
+const MAX_MCP_POPOUT_JSON_BYTES = 2 * 1024 * 1024
 const MAX_BASE64_CHARS = Math.ceil((ARTIFACT_MAX_BYTES * 4) / 3) + 4
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in IPC identifiers
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
@@ -81,9 +87,14 @@ export type ArtifactsDispatchContext = {
 export type ArtifactsDispatchDeps = {
   registry: ArtifactRegistry
   getWorkspaceResolver?: () => WorkspaceResolverDeps
+  getOpenArtifactsOrigin?: () => string | null
   openPopout?: (
     handle: ArtifactSessionHandle,
     title?: string,
+  ) => boolean | Promise<boolean>
+  openPopoutUrl?: (input: ResolvedUrlPopoutInput) => boolean | Promise<boolean>
+  openMcpAppPopout?: (
+    input: ResolvedMcpAppPopoutInput,
   ) => boolean | Promise<boolean>
   closePopoutByToken?: (token: string) => void
   closePopoutByScope?: (scope: string) => void
@@ -542,6 +553,98 @@ function assertCopyImageInput(
   return { kind: 'png', bytes }
 }
 
+function assertBoundedJsonValue(value: unknown, label: string): unknown {
+  let encoded: string | undefined
+  try {
+    encoded = JSON.stringify(value)
+  } catch {
+    throw new TypeError(`${label} must be JSON-serializable`)
+  }
+  if (encoded === undefined) {
+    throw new TypeError(`${label} must be JSON-serializable`)
+  }
+  const byteLength = Buffer.byteLength(encoded, 'utf8')
+  if (byteLength > MAX_MCP_POPOUT_JSON_BYTES) {
+    throw new RangeError(
+      `${label} of ${byteLength} bytes exceeds ${MAX_MCP_POPOUT_JSON_BYTES}-byte limit`,
+    )
+  }
+  return JSON.parse(encoded)
+}
+
+function assertPopoutUrlInput(
+  value: unknown,
+  getOpenArtifactsOrigin?: () => string | null,
+): ResolvedUrlPopoutInput {
+  if (!isRecord(value)) {
+    throw new TypeError('openPopoutUrl input must be an object')
+  }
+  const scope = assertIdentifier(value.scope, 'scope')
+  const artifactId = assertIdentifier(value.artifactId, 'artifactId')
+  const title = assertOptionalTitle(value.title)
+  const activeOrigin = getOpenArtifactsOrigin
+    ? getOpenArtifactsOrigin()
+    : undefined
+  if (!isValidOpenArtifactsPopoutUrl(value.url, activeOrigin)) {
+    throw new Error('Rejected disallowed Open Artifacts pop-out URL')
+  }
+  const daemonOrigin = activeOrigin ?? new URL(value.url).origin
+  return {
+    scope,
+    artifactId,
+    url: value.url,
+    daemonOrigin,
+    ...(title !== undefined ? { title } : {}),
+  }
+}
+
+function assertMcpAppPopoutInput(
+  value: unknown,
+  registry: ArtifactRegistry,
+): ResolvedMcpAppPopoutInput {
+  if (!isRecord(value)) {
+    throw new TypeError('openMcpAppPopout input must be an object')
+  }
+  const token = assertToken(value.token)
+  const title = assertOptionalTitle(value.title)
+  const theme = value.theme ?? 'light'
+  if (theme !== 'light' && theme !== 'dark') {
+    throw new TypeError('theme must be "light" or "dark"')
+  }
+  const entry = registry.peek(token)
+  if (!entry) {
+    throw new Error(`Unknown artifact token: ${token}`)
+  }
+  if (entry.mode !== 'mcp-app') {
+    throw new TypeError('openMcpAppPopout requires an MCP App artifact token')
+  }
+  const sourceHandle = registry.list().find((item) => item.token === token)
+  if (!sourceHandle) {
+    throw new Error(`Unknown artifact token: ${token}`)
+  }
+  let toolArguments: Record<string, unknown> | undefined
+  if (value.toolArguments !== undefined) {
+    if (!isRecord(value.toolArguments)) {
+      throw new TypeError('toolArguments must be a plain object')
+    }
+    toolArguments = assertBoundedJsonValue(
+      value.toolArguments,
+      'toolArguments',
+    ) as Record<string, unknown>
+  }
+  const toolResult =
+    value.toolResult !== undefined
+      ? assertBoundedJsonValue(value.toolResult, 'toolResult')
+      : undefined
+  return {
+    sourceHandle,
+    theme,
+    ...(title !== undefined ? { title } : {}),
+    ...(toolArguments !== undefined ? { toolArguments } : {}),
+    ...(toolResult !== undefined ? { toolResult } : {}),
+  }
+}
+
 /** Validates and executes a single Artifacts IPC request. */
 export async function dispatchArtifactsRequest(
   request: unknown,
@@ -602,6 +705,23 @@ export async function dispatchArtifactsRequest(
         throw new Error(`Unknown artifact token: ${token}`)
       }
       return deps.openPopout(handle, title)
+    }
+    case 'openPopoutUrl': {
+      if (!deps.openPopoutUrl) {
+        throw new Error('Artifact URL pop-out window handler is unavailable')
+      }
+      const input = assertPopoutUrlInput(
+        request.input,
+        deps.getOpenArtifactsOrigin,
+      )
+      return deps.openPopoutUrl(input)
+    }
+    case 'openMcpAppPopout': {
+      if (!deps.openMcpAppPopout) {
+        throw new Error('MCP App pop-out window handler is unavailable')
+      }
+      const input = assertMcpAppPopoutInput(request.input, deps.registry)
+      return deps.openMcpAppPopout(input)
     }
     case 'openInBrowser': {
       const token = assertToken(request.token)

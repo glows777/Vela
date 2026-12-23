@@ -5,7 +5,9 @@
 
 import {
   ARTIFACT_BRIDGE_SOURCE,
+  ARTIFACT_SCHEME,
   type ArtifactNetworkPolicy,
+  isValidArtifactToken,
   type McpUiCsp,
 } from '../../shared/artifacts.ts'
 
@@ -111,6 +113,28 @@ function buildMcpAppCsp(csp: McpUiCsp): string {
   ].join('; ')
 }
 
+/** Validates that `origin` is strictly `vela-artifact://<32-hex-token>` with no port or credentials. */
+export function assertSafeArtifactFrameOrigin(origin: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    throw new TypeError(`Invalid artifact frame origin: ${origin}`)
+  }
+  const token = parsed.hostname.toLowerCase()
+  if (
+    parsed.protocol !== `${ARTIFACT_SCHEME}:` ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== '' ||
+    !isValidArtifactToken(token) ||
+    `${ARTIFACT_SCHEME}://${token}` !== origin
+  ) {
+    throw new TypeError(`Disallowed artifact frame origin: ${origin}`)
+  }
+  return `${ARTIFACT_SCHEME}://${token}`
+}
+
 /**
  * Builds the strict Content-Security-Policy header applied uniformly to every
  * `vela-artifact://` response regardless of payload size or status code.
@@ -125,6 +149,9 @@ export function buildArtifactCsp(policy: ArtifactNetworkPolicy): string {
   const connectSrc = policy.allowNetwork
     ? 'connect-src https: http://127.0.0.1:*'
     : "connect-src 'none'"
+  const frameSrc = policy.allowedFrameOrigin
+    ? `frame-src ${assertSafeArtifactFrameOrigin(policy.allowedFrameOrigin)}`
+    : null
   return [
     "default-src 'none'",
     "script-src 'self' 'unsafe-inline' blob:",
@@ -132,6 +159,7 @@ export function buildArtifactCsp(policy: ArtifactNetworkPolicy): string {
     imgSrc,
     "font-src 'self' data:",
     connectSrc,
+    ...(frameSrc ? [frameSrc] : []),
     "form-action 'none'",
     "base-uri 'none'",
     "object-src 'none'",

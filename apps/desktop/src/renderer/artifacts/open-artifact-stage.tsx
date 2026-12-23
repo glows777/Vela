@@ -37,6 +37,7 @@ export type OpenArtifactStageProps = {
   reloadNonce: number
   theme: VelaThemeSnapshot
   onViewUrlChange?: (viewUrl: string | null) => void
+  onEmbedUrlChange?: (embedUrl: string | null) => void
   onSendFeedback?: (
     text: string,
     mode?: 'send' | 'draft',
@@ -76,6 +77,7 @@ export function OpenArtifactStage({
   reloadNonce,
   theme,
   onViewUrlChange,
+  onEmbedUrlChange,
   onSendFeedback,
   onNotice,
   onClose,
@@ -93,12 +95,14 @@ export function OpenArtifactStage({
   tRef.current = t
   const callbacksRef = useRef({
     onViewUrlChange,
+    onEmbedUrlChange,
     onSendFeedback,
     onNotice,
     onClose,
   })
   callbacksRef.current = {
     onViewUrlChange,
+    onEmbedUrlChange,
     onSendFeedback,
     onNotice,
     onClose,
@@ -123,6 +127,7 @@ export function OpenArtifactStage({
       setLoaded(null)
       setLoadError({ key: 'artifacts.error.openArtifactServiceUnavailable' })
       callbacksRef.current.onViewUrlChange?.(fallbackViewUrl)
+      callbacksRef.current.onEmbedUrlChange?.(null)
       return
     }
 
@@ -130,12 +135,14 @@ export function OpenArtifactStage({
     setLoadError(null)
     viewTicketRef.current = null
     callbacksRef.current.onViewUrlChange?.(fallbackViewUrl)
+    callbacksRef.current.onEmbedUrlChange?.(null)
 
     void bridge.view(url).then(
       (result) => {
         if (cancelled) return
         if (!isSafeEmbedUrl(result.embedUrl)) {
           setLoadError({ key: 'artifacts.error.previewUrlDisallowed' })
+          callbacksRef.current.onEmbedUrlChange?.(null)
           return
         }
         viewTicketRef.current = result.view ?? null
@@ -143,11 +150,13 @@ export function OpenArtifactStage({
         callbacksRef.current.onViewUrlChange?.(
           result.viewUrl || fallbackViewUrl,
         )
+        callbacksRef.current.onEmbedUrlChange?.(result.embedUrl)
       },
       (cause) => {
         if (!cancelled) {
           setLoaded(null)
           setLoadError({ text: errorMessage(cause) })
+          callbacksRef.current.onEmbedUrlChange?.(null)
         }
       },
     )
@@ -155,6 +164,7 @@ export function OpenArtifactStage({
     return () => {
       cancelled = true
       viewTicketRef.current = null
+      callbacksRef.current.onEmbedUrlChange?.(null)
     }
   }, [url, requestKey, fallbackViewUrl])
 

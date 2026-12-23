@@ -22,6 +22,7 @@
   "artifacts.actions.reload": "Reload",
   "artifacts.actions.restoreSplit": "Restore split",
   "artifacts.actions.restoreSplitView": "Restore split view",
+  "artifacts.actions.saveAs": "Save as…",
   "artifacts.approval.requiredAria": "Action approval required",
   "artifacts.canvas.actualSize": "1:1",
   "artifacts.canvas.actualSizeAria": "Actual size (100%)",
@@ -68,6 +69,7 @@
   "artifacts.error.previewUnavailable": "Preview unavailable.",
   "artifacts.error.previewUrlDisallowed": "Preview URL is not allowed.",
   "artifacts.feedback.drafted": "Saved to composer draft",
+  "artifacts.feedback.saved": "✓ Saved",
   "artifacts.feedback.sent": "✓ Sent to agent",
   "artifacts.iui.actionsAria": "Interactive view actions",
   "artifacts.iui.chart.ariaLabel": {
@@ -135,10 +137,20 @@
   "artifacts.kind.pdf": "PDF",
   "artifacts.kind.vector": "Vector",
   "artifacts.loadingPreview": "Loading preview…",
+  "artifacts.markdown.commentSelection": "Comment",
+  "artifacts.markdown.commentSelectionAria": "Comment on selected text",
+  "artifacts.markdown.outline": "Outline",
+  "artifacts.markdown.outlineAria": "Document outline",
   "artifacts.mode.code": "Code",
   "artifacts.mode.preview": "Preview",
   "artifacts.mode.viewModeAria": "Artifact view mode",
   "artifacts.panel.title": "Artifacts",
   "artifacts.switcher.countHeader": "Artifacts ({count})",
-  "artifacts.switcher.sessionAria": "Session artifacts"
+  "artifacts.switcher.sessionAria": "Session artifacts",
+  "artifacts.viewport.aria": "Preview viewport size",
+  "artifacts.viewport.fill": "Fill (100%)",
+  "artifacts.viewport.mobile": "Mobile (390px)",
+  "artifacts.viewport.mobileCaption": "Mobile · 390 px",
+  "artifacts.viewport.tablet": "Tablet (768px)",
+  "artifacts.viewport.tabletCaption": "Tablet · 768 px"
 }

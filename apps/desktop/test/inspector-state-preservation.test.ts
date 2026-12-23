@@ -833,6 +833,8 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
             allowNetwork,
           }),
           openPopout: noopAsync,
+          openPopoutUrl: noopAsync,
+          openMcpAppPopout: noopAsync,
           openInBrowser: noopAsync,
           readText: async () => '',
           saveFile: async () => ({ saved: false }),

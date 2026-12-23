@@ -18,6 +18,8 @@ export function createArtifactsBridge(): ArtifactBridge {
     revokeScope: (scope) => ask({ method: 'revokeScope', scope }),
     list: (scope) => ask({ method: 'list', scope }),
     openPopout: (token, title) => ask({ method: 'openPopout', token, title }),
+    openPopoutUrl: (input) => ask({ method: 'openPopoutUrl', input }),
+    openMcpAppPopout: (input) => ask({ method: 'openMcpAppPopout', input }),
     openInBrowser: (token) => ask({ method: 'openInBrowser', token }),
     readText: (token) => ask({ method: 'readText', token }),
     saveFile: (input) => ask({ method: 'saveFile', input }),

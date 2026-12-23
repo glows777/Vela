@@ -11,6 +11,16 @@ import {
   type ArtifactSessionHandle,
   isValidArtifactToken,
 } from '../../shared/artifacts.ts'
+import {
+  isAllowedOpenArtifactsSubframeUrl,
+  isLoopbackDaemonOrigin,
+  type OpenArtifactsSubframeContext,
+} from './open-artifacts-security.ts'
+
+const MAX_POPOUT_URL_LENGTH = 2048
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in pop-out URLs
+const POPOUT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const EMPTY_REMOTE_ORIGINS: ReadonlySet<string> = new Set()
 
 const popoutWindows = new WeakSet<object>()
 
@@ -31,21 +41,16 @@ export type PopoutFrameNavigationInput = {
   allowedUrl: string
   isMainFrame: boolean
   initialLoadPending: boolean
+  /** Optional single owned `vela-artifact://<childToken>/...` iframe URL permitted inside an MCP App pop-out host. */
+  allowedChildUrl?: string
+  /** True when the navigating subframe's immediate parent is the pop-out's main frame. */
+  isDirectChildOfMainFrame?: boolean
 }
 
-/**
- * Strict navigation guard for Artifact pop-out windows:
- * - Only the exact initial `vela-artifact://<token>/...` load into the main frame is allowed.
- * - Any subsequent main-frame navigation, external URL, cross-token URL, or subframe navigation is denied.
- */
-export function shouldAllowPopoutNavigation(
-  input: PopoutFrameNavigationInput,
-): boolean {
-  if (!input.isMainFrame || !input.initialLoadPending) return false
-  if (input.url !== input.allowedUrl) return false
+function isValidArtifactSchemeUrl(rawUrl: string): boolean {
   let parsed: URL
   try {
-    parsed = new URL(input.url)
+    parsed = new URL(rawUrl)
   } catch {
     return false
   }
@@ -58,6 +63,138 @@ export function shouldAllowPopoutNavigation(
     return false
   }
   return isValidArtifactToken(parsed.hostname.toLowerCase())
+}
+
+/**
+ * Strict navigation guard for Artifact pop-out windows:
+ * - Main frame: ONLY the exact initial `vela-artifact://<token>/...` load is allowed.
+ * - Subframe: denied by default; for read-only MCP App pop-out hosts, ONLY the single
+ *   owned `allowedChildUrl` directly inside the main frame is allowed.
+ */
+export function shouldAllowPopoutNavigation(
+  input: PopoutFrameNavigationInput,
+): boolean {
+  if (!input.isMainFrame) {
+    return Boolean(
+      input.allowedChildUrl &&
+        input.isDirectChildOfMainFrame === true &&
+        input.url === input.allowedChildUrl &&
+        isValidArtifactSchemeUrl(input.url),
+    )
+  }
+  if (!input.initialLoadPending) return false
+  if (input.url !== input.allowedUrl) return false
+  return isValidArtifactSchemeUrl(input.url)
+}
+
+/**
+ * Validates that a pop-out URL is strictly a local loopback Open Artifacts embed
+ * URL (`http://127.0.0.1:<port>/...`) with zero embedded credentials or controls,
+ * and matches `activeOrigin` whenever an active daemon origin constraint is supplied
+ * (`null` explicitly fails closed when the daemon is disconnected).
+ */
+export function isValidOpenArtifactsPopoutUrl(
+  rawUrl: unknown,
+  activeOrigin?: string | null,
+): rawUrl is string {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_POPOUT_URL_LENGTH ||
+    POPOUT_CONTROL_CHARS_RE.test(rawUrl)
+  ) {
+    return false
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (
+    parsed.protocol !== 'http:' ||
+    parsed.hostname !== '127.0.0.1' ||
+    parsed.port === '' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    !isLoopbackDaemonOrigin(parsed.origin)
+  ) {
+    return false
+  }
+  if (activeOrigin === null) return false
+  if (activeOrigin !== undefined) {
+    if (!isLoopbackDaemonOrigin(activeOrigin)) return false
+    return parsed.origin === activeOrigin
+  }
+  return true
+}
+
+export type UrlPopoutFrameNavigationInput = {
+  url: string
+  allowedUrl: string
+  daemonOrigin: string
+  isMainFrame: boolean
+  initialLoadPending: boolean
+  isInitiatedByMainFrame: boolean
+  frameUrl?: string | null
+  initiatorUrl?: string | null
+  parentFrameUrl?: string | null
+}
+
+/**
+ * Strict navigation guard for Open Artifacts loopback URL pop-out windows:
+ * - Main frame: ONLY the exact initial loopback embed URL is permitted.
+ * - Subframes: ONLY origins authorized by the live Open Artifacts daemon policy
+ *   (`daemonOrigin`, `*.type.localhost:<port>`, `*.frame.localhost:<port>`).
+ */
+export function shouldAllowUrlPopoutNavigation(
+  input: UrlPopoutFrameNavigationInput,
+  options?: {
+    allowSubframe?: (
+      url: string,
+      context: OpenArtifactsSubframeContext,
+    ) => boolean
+  },
+): boolean {
+  if (input.isMainFrame) {
+    return (
+      input.initialLoadPending &&
+      input.url === input.allowedUrl &&
+      isValidOpenArtifactsPopoutUrl(input.url, input.daemonOrigin)
+    )
+  }
+  const context: OpenArtifactsSubframeContext = {
+    isInitiatedByMainFrame: input.isInitiatedByMainFrame,
+    frameUrl: input.frameUrl,
+    initiatorUrl: input.initiatorUrl,
+    parentFrameUrl: input.parentFrameUrl,
+  }
+  if (options?.allowSubframe) {
+    return options.allowSubframe(input.url, context)
+  }
+  return isAllowedOpenArtifactsSubframeUrl(
+    input.url,
+    context,
+    null,
+    EMPTY_REMOTE_ORIGINS,
+    input.daemonOrigin,
+  )
+}
+
+export type ResolvedUrlPopoutInput = {
+  scope: string
+  artifactId: string
+  url: string
+  daemonOrigin: string
+  title?: string
+}
+
+export type ResolvedMcpAppPopoutInput = {
+  sourceHandle: ArtifactSessionHandle
+  title?: string
+  theme: 'light' | 'dark'
+  toolArguments?: Record<string, unknown>
+  toolResult?: unknown
 }
 
 export type PopoutWindowLike = {
@@ -84,8 +221,33 @@ export type ArtifactPopoutManagerOptions = {
    * (closing the drawer, switching artifacts, or switching tabs).
    */
   cloneToken?: (sourceToken: string) => ArtifactSessionHandle
-  /** Releases the owned pop-out token when the pop-out window closes or disposes. */
+  /** Releases an owned pop-out token when the pop-out window closes or disposes. */
   onReleaseToken?: (ownedToken: string) => void
+  /** Factory for hardened loopback URL pop-out windows (Open Artifacts). */
+  createUrlPopoutWindow?: (options: {
+    url: string
+    daemonOrigin: string
+    title: string
+  }) => PopoutWindowLike
+  /** Mints owned host + child tokens for a read-only MCP App pop-out window. */
+  prepareMcpAppPopout?: (input: ResolvedMcpAppPopoutInput) => {
+    hostHandle: ArtifactSessionHandle
+    childHandle: ArtifactSessionHandle
+  }
+  /** Factory for read-only MCP App pop-out windows hosting a single child iframe. */
+  createMcpAppPopoutWindow?: (options: {
+    hostHandle: ArtifactSessionHandle
+    childHandle: ArtifactSessionHandle
+    title: string
+  }) => PopoutWindowLike
+}
+
+/** Stable deduplication key for a loopback URL pop-out window within a scope. */
+export function artifactPopoutUrlKey(
+  scope: string,
+  artifactId: string,
+): string {
+  return `${scope}\0url\0${artifactId}`
 }
 
 /**
@@ -113,6 +275,8 @@ export function artifactPopoutSourceKey(handle: ArtifactSessionHandle): string {
 
 export type ArtifactPopoutManager = {
   open(handle: ArtifactSessionHandle, titleOverride?: string): boolean
+  openUrl(input: ResolvedUrlPopoutInput): boolean
+  openMcpApp(input: ResolvedMcpAppPopoutInput): boolean
   closeByToken(token: string): boolean
   closeByScope(scope: string): number
   has(token: string): boolean
@@ -122,16 +286,17 @@ export type ArtifactPopoutManager = {
 
 type PopoutEntry = {
   scope: string
-  ownedToken: string
+  ownedTokens: readonly string[]
   window: PopoutWindowLike
 }
 
 /**
  * Manages secondary Artifact pop-out windows keyed by source artifact identity.
- * Each pop-out owns a cloned token (when `cloneToken` is provided) so closing the
- * side panel or switching artifacts never kills the pop-out window, while closing
- * the pop-out window, revoking the session scope, LRU-evicting the owned token,
- * or quitting the app cleans up both the window and its token with zero leaks.
+ * Each pop-out owns cloned token(s) (when `cloneToken` / `prepareMcpAppPopout`
+ * is provided) so closing the side panel or switching artifacts never kills the
+ * pop-out window, while closing the pop-out window, revoking the session scope,
+ * LRU-evicting an owned token, or quitting the app cleans up every window and
+ * owned token with zero leaks.
  */
 export function createArtifactPopoutManager(
   createPopoutWindow: PopoutWindowFactory,
@@ -140,12 +305,50 @@ export function createArtifactPopoutManager(
   const entries = new Map<string, PopoutEntry>()
   let disposed = false
 
+  const releaseTokens = (tokens: readonly string[]) => {
+    for (const token of tokens) {
+      options.onReleaseToken?.(token)
+    }
+  }
+
   const closeEntry = (key: string, entry: PopoutEntry) => {
     entries.delete(key)
     if (!entry.window.isDestroyed()) {
       entry.window.destroy()
     }
-    options.onReleaseToken?.(entry.ownedToken)
+    releaseTokens(entry.ownedTokens)
+  }
+
+  const focusExisting = (key: string, resolvedTitle: string): boolean => {
+    const existing = entries.get(key)
+    if (!existing) return false
+    if (!existing.window.isDestroyed()) {
+      if (existing.window.isMinimized()) existing.window.restore()
+      existing.window.setTitle(resolvedTitle)
+      existing.window.show()
+      existing.window.focus()
+      return true
+    }
+    entries.delete(key)
+    releaseTokens(existing.ownedTokens)
+    return false
+  }
+
+  const trackWindow = (
+    key: string,
+    scope: string,
+    ownedTokens: readonly string[],
+    win: PopoutWindowLike,
+  ) => {
+    registerArtifactPopoutWindow(win)
+    entries.set(key, { scope, ownedTokens, window: win })
+    win.on('closed', () => {
+      const current = entries.get(key)
+      if (current?.window === win) {
+        entries.delete(key)
+        releaseTokens(current.ownedTokens)
+      }
+    })
   }
 
   return {
@@ -153,18 +356,7 @@ export function createArtifactPopoutManager(
       if (disposed) return false
       const key = artifactPopoutSourceKey(handle)
       const resolvedTitle = titleOverride?.trim() || handle.title || 'Artifact'
-      const existing = entries.get(key)
-      if (existing) {
-        if (!existing.window.isDestroyed()) {
-          if (existing.window.isMinimized()) existing.window.restore()
-          existing.window.setTitle(resolvedTitle)
-          existing.window.show()
-          existing.window.focus()
-          return true
-        }
-        entries.delete(key)
-        options.onReleaseToken?.(existing.ownedToken)
-      }
+      if (focusExisting(key, resolvedTitle)) return true
 
       const ownedHandle = options.cloneToken
         ? options.cloneToken(handle.token)
@@ -178,26 +370,62 @@ export function createArtifactPopoutManager(
         }
         throw error
       }
-      registerArtifactPopoutWindow(win)
-      entries.set(key, {
-        scope: ownedHandle.scope,
-        ownedToken: ownedHandle.token,
-        window: win,
+      trackWindow(key, ownedHandle.scope, [ownedHandle.token], win)
+      return true
+    },
+
+    openUrl(input) {
+      if (disposed) return false
+      if (!options.createUrlPopoutWindow) {
+        throw new Error('URL pop-out window factory is unavailable')
+      }
+      if (!isValidOpenArtifactsPopoutUrl(input.url, input.daemonOrigin)) {
+        throw new Error('Rejected disallowed Open Artifacts pop-out URL')
+      }
+      const key = artifactPopoutUrlKey(input.scope, input.artifactId)
+      const resolvedTitle = input.title?.trim() || 'Artifact'
+      if (focusExisting(key, resolvedTitle)) return true
+
+      const win = options.createUrlPopoutWindow({
+        url: input.url,
+        daemonOrigin: input.daemonOrigin,
+        title: resolvedTitle,
       })
-      win.on('closed', () => {
-        const current = entries.get(key)
-        if (current?.window === win) {
-          entries.delete(key)
-          options.onReleaseToken?.(current.ownedToken)
-        }
-      })
+      trackWindow(key, input.scope, [], win)
+      return true
+    },
+
+    openMcpApp(input) {
+      if (disposed) return false
+      if (!options.prepareMcpAppPopout || !options.createMcpAppPopoutWindow) {
+        throw new Error('MCP App pop-out window factory is unavailable')
+      }
+      const key = artifactPopoutSourceKey(input.sourceHandle)
+      const resolvedTitle =
+        input.title?.trim() || input.sourceHandle.title || 'App'
+      if (focusExisting(key, resolvedTitle)) return true
+
+      const { hostHandle, childHandle } = options.prepareMcpAppPopout(input)
+      const ownedTokens = [hostHandle.token, childHandle.token]
+      let win: PopoutWindowLike
+      try {
+        win = options.createMcpAppPopoutWindow({
+          hostHandle,
+          childHandle,
+          title: resolvedTitle,
+        })
+      } catch (error) {
+        releaseTokens(ownedTokens)
+        throw error
+      }
+      trackWindow(key, hostHandle.scope, ownedTokens, win)
       return true
     },
 
     closeByToken(token) {
       let closed = false
       for (const [key, entry] of [...entries.entries()]) {
-        if (entry.ownedToken === token) {
+        if (entry.ownedTokens.includes(token)) {
           closeEntry(key, entry)
           closed = true
         }
@@ -220,10 +448,10 @@ export function createArtifactPopoutManager(
       for (const [key, entry] of [...entries.entries()]) {
         if (entry.window.isDestroyed()) {
           entries.delete(key)
-          options.onReleaseToken?.(entry.ownedToken)
+          releaseTokens(entry.ownedTokens)
           continue
         }
-        if (entry.ownedToken === token) return true
+        if (entry.ownedTokens.includes(token)) return true
       }
       return false
     },
@@ -232,7 +460,7 @@ export function createArtifactPopoutManager(
       for (const [key, entry] of [...entries.entries()]) {
         if (entry.window.isDestroyed()) {
           entries.delete(key)
-          options.onReleaseToken?.(entry.ownedToken)
+          releaseTokens(entry.ownedTokens)
         }
       }
       return entries.size

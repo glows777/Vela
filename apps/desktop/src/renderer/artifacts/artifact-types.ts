@@ -11,6 +11,9 @@ import type {
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import { suggestedExportStem } from './media-export.ts'
+
+export type ArtifactViewportMode = 'fill' | 'tablet' | 'mobile'
 
 type SessionArtifactSource =
   | {
@@ -241,4 +244,47 @@ export function buildArtifactRegisterInput(
     }
   }
   return null
+}
+
+/** True when the artifact kind supports native `Save as…` export from the overflow menu. */
+export function isArtifactExportableKind(kind: ArtifactKind): boolean {
+  return kind !== 'open-artifacts' && kind !== 'mcp-app'
+}
+
+/** Produces a clean default filename with extension for universal `Save as…` export. */
+export function suggestedArtifactSaveName(item: SessionArtifactItem): string {
+  if (item.kind === 'markdown') {
+    return `${suggestedExportStem(item.title, 'document')}.md`
+  }
+  if (item.kind === 'mermaid') {
+    return `${suggestedExportStem(item.title, 'diagram')}.mmd`
+  }
+  if (item.source.kind === 'workspace') {
+    const normalized = item.source.path.replaceAll('\\', '/')
+    const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+    if (base) return base
+  }
+  if (item.source.kind === 'inline') {
+    return `${suggestedExportStem(item.title, 'artifact')}.${item.source.language}`
+  }
+  return suggestedExportStem(item.title, 'artifact')
+}
+
+/** Translates iframe-local picked element bounds into the enclosing `<ArtifactsPanel />` canvas frame. */
+export function offsetPickedElementRect(
+  picked: ArtifactPickedElement,
+  iframeRect: { left: number; top: number },
+  canvasRect: { left: number; top: number },
+): ArtifactPickedElement {
+  const offsetX = Math.round(iframeRect.left - canvasRect.left)
+  const offsetY = Math.round(iframeRect.top - canvasRect.top)
+  return {
+    ...picked,
+    rect: {
+      x: picked.rect.x + offsetX,
+      y: picked.rect.y + offsetY,
+      width: picked.rect.width,
+      height: picked.rect.height,
+    },
+  }
 }

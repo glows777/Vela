@@ -22,6 +22,7 @@
   "artifacts.actions.reload": "重新加载",
   "artifacts.actions.restoreSplit": "恢复分栏",
   "artifacts.actions.restoreSplitView": "恢复分栏视图",
+  "artifacts.actions.saveAs": "另存为…",
   "artifacts.approval.requiredAria": "需要审批操作",
   "artifacts.canvas.actualSize": "1:1",
   "artifacts.canvas.actualSizeAria": "实际大小（100%）",
@@ -68,6 +69,7 @@
   "artifacts.error.previewUnavailable": "无法预览。",
   "artifacts.error.previewUrlDisallowed": "不允许访问该预览 URL。",
   "artifacts.feedback.drafted": "已保存到输入框草稿",
+  "artifacts.feedback.saved": "✓ 已保存",
   "artifacts.feedback.sent": "✓ 已发送给 Agent",
   "artifacts.iui.actionsAria": "交互视图操作",
   "artifacts.iui.chart.ariaLabel": {
@@ -133,10 +135,20 @@
   "artifacts.kind.pdf": "PDF 文档",
   "artifacts.kind.vector": "矢量图",
   "artifacts.loadingPreview": "正在加载预览…",
+  "artifacts.markdown.commentSelection": "批注",
+  "artifacts.markdown.commentSelectionAria": "批注所选文本",
+  "artifacts.markdown.outline": "大纲",
+  "artifacts.markdown.outlineAria": "文档大纲",
   "artifacts.mode.code": "源码",
   "artifacts.mode.preview": "预览",
   "artifacts.mode.viewModeAria": "Artifact 查看模式",
   "artifacts.panel.title": "Artifacts",
   "artifacts.switcher.countHeader": "Artifacts（{count}）",
-  "artifacts.switcher.sessionAria": "会话 Artifacts"
+  "artifacts.switcher.sessionAria": "会话 Artifacts",
+  "artifacts.viewport.aria": "预览视口尺寸",
+  "artifacts.viewport.fill": "铺满（100%）",
+  "artifacts.viewport.mobile": "手机（390px）",
+  "artifacts.viewport.mobileCaption": "手机 · 390 px",
+  "artifacts.viewport.tablet": "平板（768px）",
+  "artifacts.viewport.tabletCaption": "平板 · 768 px"
 }

@@ -226,6 +226,8 @@ app.whenReady().then(() => {
     registry,
     getWorkspaceResolver: getResolver,
     openPopout: (h, title) => popout!.open(h, title),
+    openPopoutUrl: (input) => popout!.openUrl(input),
+    openMcpAppPopout: (input) => popout!.openMcpApp(input),
     closePopoutByToken: (t) => popout!.closeByToken(t),
     closePopoutByScope: (s) => popout!.closeByScope(s),
     openInBrowser: async () => true,
@@ -242,6 +244,23 @@ app.whenReady().then(() => {
       }
     }
     return { count: popouts.length, hasPreloadExposed }
+  })
+  ipcMain.handle('s2:popout-details', async () => {
+    const popouts = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && isArtifactPopoutWindow(w))
+    const details: Array<{ title: string; url: string; hasUserScript: boolean; hasSvg: boolean; text: string }> = []
+    for (const w of popouts) {
+      const info = await w.webContents
+        .executeJavaScript('({ hasUserScript: document.querySelectorAll("script:not([data-vela-artifact-bridge])").length > 0, hasSvg: document.querySelectorAll("svg").length > 0, text: (document.body && document.body.innerText) || "" })')
+        .catch(() => ({ hasUserScript: true, hasSvg: false, text: '' }))
+      details.push({
+        title: w.getTitle(),
+        url: w.webContents.getURL(),
+        hasUserScript: Boolean(info.hasUserScript),
+        hasSvg: Boolean(info.hasSvg),
+        text: String(info.text || ''),
+      })
+    }
+    return details
   })
   const win = new BrowserWindow({
     show: process.platform === 'linux', width: 1440, height: 900, useContentSize: true,
@@ -275,12 +294,15 @@ contextBridge.exposeInMainWorld('__realArtifactsBridge', {
   revokeScope: (scope: string) => ask({ method: 'revokeScope', scope }),
   list: (scope?: string) => ask({ method: 'list', scope }),
   openPopout: (token: string, title?: string) => ask({ method: 'openPopout', token, title }),
+  openPopoutUrl: (input: unknown) => ask({ method: 'openPopoutUrl', input } as ArtifactRequest),
+  openMcpAppPopout: (input: unknown) => ask({ method: 'openMcpAppPopout', input } as ArtifactRequest),
   openInBrowser: (token: string) => ask({ method: 'openInBrowser', token }),
   readText: (token: string) => ask({ method: 'readText', token }),
   saveFile: (input: unknown) => ask({ method: 'saveFile', input } as ArtifactRequest),
   copyImage: (input: unknown) => ask({ method: 'copyImage', input } as ArtifactRequest),
 })
 contextBridge.exposeInMainWorld('__s2PopoutProbe', () => ipcRenderer.invoke('s2:popout-info'))
+contextBridge.exposeInMainWorld('__s2PopoutDetails', () => ipcRenderer.invoke('s2:popout-details'))
 `
   writeFileSync(preloadEntrySrc, preloadCode, 'utf8')
 

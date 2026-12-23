@@ -3,28 +3,21 @@
  *
  * Design invariants (Approved v3 Style A):
  * - ONE single 52px header aligned with `HerdrTopbar` (no nested double headers, no permanent side rail)
- * - Full-bleed 100% canvas with live theme sync, runtime error `Fix in chat`, and anchored warm-paper comments
+ * - Full-bleed 100% canvas (with Fill/Tablet/Mobile viewport switcher for HTML/JSX),
+ *   live theme sync, runtime error `Fix in chat`, universal `Save as…`, and anchored warm-paper comments
  * - Zero implementation plumbing vocabulary in primary UI chrome
  */
 
 import { Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
-import { ReplyText } from '../components/streaming-markdown.tsx'
+import type { McpAppHandle } from '../../shared/mcp-apps.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import {
-  inspectorStyles as codeStyles,
-  inspectorTargetKey,
-} from '../inspector/inspector-styles.ts'
-import { IntelligentUiContext } from '../intelligent-ui/index.ts'
+import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import {
-  type ArtifactFeedbackOutcome,
-  SessionArtifactsContext,
-} from './artifact-context.tsx'
+import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
 import { useArtifactIframeBridge } from './artifact-iframe-bridge.ts'
 import {
   ArtifactCodeView,
@@ -33,23 +26,37 @@ import {
   ArtifactOverflowMenu,
   ArtifactSwitcherPopover,
   ArtifactsEmptyState,
+  ArtifactViewportFrame,
+  ArtifactViewportToggle,
 } from './artifact-stage-controls.tsx'
 import {
   type ArtifactPickedElement,
   type ArtifactRuntimeError,
+  type ArtifactViewportMode,
   artifactFeedbackPath,
   artifactHasSourceCode,
-  buildArtifactRegisterInput,
   formatArtifactCommentMessage,
   formatArtifactFixMessage,
+  isArtifactExportableKind,
+  offsetPickedElementRect,
   type SessionArtifactItem,
+  suggestedArtifactSaveName,
 } from './artifact-types.ts'
+import { MarkdownArtifactStage } from './markdown-artifact-stage.tsx'
+import {
+  captureRenderedMarkdownHtml,
+  openMarkdownPopout,
+} from './markdown-popout.ts'
 import { McpAppStage } from './mcp-app-stage.tsx'
 import { MediaArtifactStage } from './media-artifact-stage.tsx'
-import { openMermaidPopout } from './media-export.ts'
+import { escapeHtml, openMermaidPopout } from './media-export.ts'
 import { MermaidFigure } from './mermaid-figure.tsx'
 import { OpenArtifactStage } from './open-artifact-stage.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
+import {
+  useArtifactStageData,
+  useElementSize,
+} from './use-artifact-stage-data.ts'
 
 export type ArtifactsPanelProps = {
   scope: string
@@ -66,16 +73,6 @@ export type ArtifactsPanelProps = {
   isMac?: boolean
   onToggleMaximize?: () => void
   onClose?: () => void
-}
-
-function isSandboxFramedKind(kind: SessionArtifactItem['kind']): boolean {
-  return (
-    kind === 'html' ||
-    kind === 'jsx' ||
-    kind === 'svg' ||
-    kind === 'image' ||
-    kind === 'pdf'
-  )
 }
 
 function isBridgeInteractiveKind(
@@ -107,6 +104,7 @@ export function ArtifactsPanel({
   )
 
   const [mode, setMode] = useState<'preview' | 'code'>('preview')
+  const [viewport, setViewport] = useState<ArtifactViewportMode>('fill')
   const [commentMode, setCommentMode] = useState(false)
   const [picked, setPicked] = useState<ArtifactPickedElement | null>(null)
   const [runtimeError, setRuntimeError] = useState<ArtifactRuntimeError | null>(
@@ -114,30 +112,15 @@ export function ArtifactsPanel({
   )
   const [reloadNonce, setReloadNonce] = useState(0)
   const [oaViewUrl, setOaViewUrl] = useState<string | null>(null)
-  const [registered, setRegistered] = useState<{
-    id: string
-    handle: ArtifactSessionHandle
-  } | null>(null)
-  const handle =
-    active && registered?.id === active.id ? registered.handle : null
-  const [loadError, setLoadError] = useState<
-    | { key: 'artifacts.error.previewServiceUnavailable' }
-    | { text: string }
-    | null
-  >(null)
+  const [oaEmbedUrl, setOaEmbedUrl] = useState<string | null>(null)
+  const [mcpAppHandle, setMcpAppHandle] = useState<McpAppHandle | null>(null)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
-  const [workspaceText, setWorkspaceText] = useState<{
-    key: string
-    reload: number
-    content: string
-  } | null>(null)
   const [copiedSource, setCopiedSource] = useState(false)
-  const [canvasSize, setCanvasSize] = useState({ width: 640, height: 480 })
 
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
-  const activeRef = useRef<SessionArtifactItem | null>(active)
-  const handleRef = useRef<ArtifactSessionHandle | null>(null)
+  const canvasSize = useElementSize(canvasRef)
+  const markdownContentRef = useRef<HTMLDivElement | null>(null)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -146,22 +129,37 @@ export function ArtifactsPanel({
   )
   const prevActiveIdRef = useRef<string | null>(active?.id ?? null)
 
-  activeRef.current = active
-  handleRef.current = handle
+  const {
+    handle,
+    handleRef,
+    setRegistered,
+    loadError,
+    setLoadError,
+    sourceText,
+    resolveSourceText,
+    resetForActiveChange,
+  } = useArtifactStageData({ scope, active, mode, reloadNonce })
 
   // Reset per-artifact transient UI state on selection change.
   if (prevActiveIdRef.current !== (active?.id ?? null)) {
     prevActiveIdRef.current = active?.id ?? null
     setMode('preview')
+    setViewport('fill')
     setCommentMode(false)
     setPicked(null)
     setRuntimeError(null)
-    setLoadError(null)
-    setWorkspaceText(null)
     setReloadNonce(0)
     setOaViewUrl(
       active?.source.kind === 'open-artifacts' ? active.source.viewUrl : null,
     )
+    setOaEmbedUrl(null)
+    setMcpAppHandle(null)
+    setActionNotice(null)
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = undefined
+    }
+    resetForActiveChange()
   }
 
   useEffect(() => {
@@ -171,131 +169,21 @@ export function ArtifactsPanel({
     }
   }, [])
 
-  // Measure canvas bounds for clamping anchored warm-paper comments.
-  useEffect(() => {
-    const node = canvasRef.current
-    if (!node) return
-    const measure = () => {
-      setCanvasSize({
-        width: node.clientWidth || 640,
-        height: node.clientHeight || 480,
-      })
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-
-  const registrationKey = useMemo(() => {
-    if (!active || !isSandboxFramedKind(active.kind)) return null
-    if (active.source.kind === 'inline') {
-      if (active.source.language === 'markdown') return null
-      const { messageId, blockIndex, language, content } = active.source
-      return `${scope}\0${active.id}\0inline\0${active.title}\0${messageId}\0${blockIndex}\0${language}\0${content}`
-    }
-    if (active.source.kind === 'workspace') {
-      return `${scope}\0${active.id}\0ws\0${active.title}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}\0${active.source.mime ?? ''}`
-    }
-    return null
-  }, [scope, active])
-
-  // Register active artifact with the main-process sandbox protocol when applicable.
-  // Keyed on immutable fields so unrelated chat streaming updates never reload the iframe.
-  useEffect(() => {
-    const current = activeRef.current
-    if (!registrationKey || !current) {
-      setRegistered(null)
-      setLoadError(null)
+  const handlePickElement = useCallback((rawPicked: ArtifactPickedElement) => {
+    const iframeEl = iframeRef.current
+    const canvasEl = canvasRef.current
+    if (!iframeEl || !canvasEl) {
+      setPicked(rawPicked)
       return
     }
-    const bridge = vela?.artifacts
-    if (typeof bridge?.register !== 'function') {
-      setRegistered(null)
-      setLoadError({ key: 'artifacts.error.previewServiceUnavailable' })
-      return
-    }
-    const registerInput = buildArtifactRegisterInput(scope, current)
-    if (!registerInput) {
-      setRegistered(null)
-      return
-    }
-
-    let cancelled = false
-    let registeredToken: string | null = null
-    const activeId = current.id
-    setLoadError(null)
-
-    void bridge.register(registerInput).then(
-      (created) => {
-        if (cancelled) {
-          void bridge.revoke(created.token).catch(() => {})
-          return
-        }
-        registeredToken = created.token
-        setRegistered({ id: activeId, handle: created })
-      },
-      (cause) => {
-        if (!cancelled) {
-          setRegistered(null)
-          setLoadError({ text: errorMessage(cause) })
-        }
-      },
+    setPicked(
+      offsetPickedElementRect(
+        rawPicked,
+        iframeEl.getBoundingClientRect(),
+        canvasEl.getBoundingClientRect(),
+      ),
     )
-
-    return () => {
-      cancelled = true
-      if (registeredToken && typeof bridge.revoke === 'function') {
-        void bridge.revoke(registeredToken).catch(() => {})
-      }
-    }
-  }, [scope, registrationKey])
-
-  const workspaceTextKey =
-    active?.source.kind === 'workspace' && artifactHasSourceCode(active.kind)
-      ? `${active.id}\0${inspectorTargetKey(active.source.target)}\0${active.source.path}`
-      : null
-  const workspaceSource =
-    workspaceText && workspaceText.key === workspaceTextKey
-      ? workspaceText.content
-      : null
-  const workspaceTextFresh =
-    workspaceText !== null &&
-    workspaceText.key === workspaceTextKey &&
-    workspaceText.reload === reloadNonce
-
-  // Lazily load text source for workspace-backed artifacts when needed (Code view, Markdown, or Mermaid).
-  // Keyed on `reloadNonce` so Reload invalidates cached workspace text and re-reads fresh content.
-  useEffect(() => {
-    const current = activeRef.current
-    if (!workspaceTextKey || current?.source.kind !== 'workspace') return
-    const needsText =
-      mode === 'code' ||
-      current.kind === 'markdown' ||
-      current.kind === 'mermaid'
-    if (!needsText || workspaceTextFresh) return
-    let cancelled = false
-    void vela.workspaceInspector
-      .readFile(current.source.target, current.source.path)
-      .then(
-        (preview) => {
-          if (!cancelled && !preview.binary) {
-            setWorkspaceText({
-              key: workspaceTextKey,
-              reload: reloadNonce,
-              content: preview.content,
-            })
-          }
-        },
-        (cause) => {
-          if (!cancelled) setLoadError({ text: errorMessage(cause) })
-        },
-      )
-    return () => {
-      cancelled = true
-    }
-  }, [workspaceTextKey, mode, reloadNonce, workspaceTextFresh])
+  }, [])
 
   const { handleIframeLoad } = useArtifactIframeBridge({
     iframeRef,
@@ -305,7 +193,7 @@ export function ArtifactsPanel({
     commentMode,
     theme,
     onRuntimeError: setRuntimeError,
-    onPickElement: setPicked,
+    onPickElement: handlePickElement,
   })
 
   const showTransientNotice = useCallback((message: string) => {
@@ -313,32 +201,6 @@ export function ArtifactsPanel({
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
     noticeTimerRef.current = setTimeout(() => setActionNotice(null), 2400)
   }, [])
-
-  const resolveSourceText = useCallback(async (): Promise<string> => {
-    if (!active) return ''
-    if (active.source.kind === 'inline') return active.source.content
-    if (active.source.kind !== 'workspace') return ''
-    if (workspaceTextFresh && workspaceSource !== null) return workspaceSource
-    const preview = await vela.workspaceInspector.readFile(
-      active.source.target,
-      active.source.path,
-    )
-    if (preview.binary) return ''
-    if (workspaceTextKey) {
-      setWorkspaceText({
-        key: workspaceTextKey,
-        reload: reloadNonce,
-        content: preview.content,
-      })
-    }
-    return preview.content
-  }, [
-    active,
-    reloadNonce,
-    workspaceSource,
-    workspaceTextFresh,
-    workspaceTextKey,
-  ])
 
   const resolveSvgText = useCallback(async (): Promise<string> => {
     if (!active) return ''
@@ -348,8 +210,7 @@ export function ArtifactsPanel({
       return vela.artifacts.readText(current.token)
     }
     return resolveSourceText()
-  }, [active, resolveSourceText])
-
+  }, [active, handleRef, resolveSourceText])
   const handleCopySource = useCallback(() => {
     void resolveSourceText()
       .then((text) => vela.copyMessageCode(text))
@@ -362,6 +223,41 @@ export function ArtifactsPanel({
         (cause) => showTransientNotice(errorMessage(cause)),
       )
   }, [resolveSourceText, showTransientNotice])
+
+  const handleSaveAs = useCallback(() => {
+    const bridge = vela?.artifacts
+    if (!active || !bridge?.saveFile) return
+    const suggestedName = suggestedArtifactSaveName(active)
+
+    const savePromise =
+      active.kind === 'markdown' || active.kind === 'mermaid'
+        ? resolveSourceText().then((text) =>
+            bridge.saveFile({
+              suggestedName,
+              text,
+              mime:
+                active.kind === 'markdown'
+                  ? 'text/markdown; charset=utf-8'
+                  : 'text/plain; charset=utf-8',
+            }),
+          )
+        : handleRef.current
+          ? bridge.saveFile({
+              token: handleRef.current.token,
+              suggestedName,
+            })
+          : null
+
+    if (!savePromise) return
+    void savePromise.then(
+      (result) => {
+        if (result.saved) {
+          showTransientNotice(t('artifacts.feedback.saved'))
+        }
+      },
+      (cause) => showTransientNotice(errorMessage(cause)),
+    )
+  }, [active, handleRef, resolveSourceText, showTransientNotice, t])
 
   const handleToggleNetwork = useCallback(() => {
     const current = handleRef.current
@@ -378,13 +274,14 @@ export function ArtifactsPanel({
       },
       (cause) => showTransientNotice(errorMessage(cause)),
     )
-  }, [active, showTransientNotice])
+  }, [active, handleRef, setRegistered, showTransientNotice])
 
   const handlePopout = useCallback(() => {
     const bridge = vela?.artifacts
-    if (!bridge?.openPopout) return
-    if (active?.kind === 'mermaid') {
-      if (typeof bridge.register !== 'function') return
+    if (!active || !bridge) return
+
+    if (active.kind === 'mermaid') {
+      if (typeof bridge.register !== 'function' || !bridge.openPopout) return
       const targetTitle = active.title
       const targetId = active.id
       void resolveSourceText()
@@ -407,12 +304,75 @@ export function ArtifactsPanel({
         .catch((cause) => showTransientNotice(errorMessage(cause)))
       return
     }
+
+    if (active.kind === 'markdown') {
+      if (typeof bridge.register !== 'function' || !bridge.openPopout) return
+      const targetTitle = active.title
+      const targetId = active.id
+      const domNode = markdownContentRef.current
+      const fragmentPromise = domNode
+        ? Promise.resolve(captureRenderedMarkdownHtml(domNode))
+        : resolveSourceText().then(
+            (source) => `<pre><code>${escapeHtml(source)}</code></pre>`,
+          )
+      void fragmentPromise
+        .then((htmlFragment) =>
+          openMarkdownPopout({
+            bridge,
+            scope,
+            artifactId: targetId,
+            title: targetTitle,
+            htmlFragment,
+            theme,
+          }),
+        )
+        .catch((cause) => showTransientNotice(errorMessage(cause)))
+      return
+    }
+
+    if (active.source.kind === 'open-artifacts') {
+      if (!oaEmbedUrl || typeof bridge.openPopoutUrl !== 'function') return
+      void bridge
+        .openPopoutUrl({
+          scope,
+          artifactId: active.source.artifactId,
+          url: oaEmbedUrl,
+          title: active.title,
+        })
+        .catch((cause) => showTransientNotice(errorMessage(cause)))
+      return
+    }
+
+    if (active.source.kind === 'mcp-app') {
+      if (!mcpAppHandle || typeof bridge.openMcpAppPopout !== 'function') return
+      void bridge
+        .openMcpAppPopout({
+          token: mcpAppHandle.artifact.token,
+          title: active.title,
+          theme: theme.appearance,
+          toolArguments: active.source.toolArguments,
+          toolResult: active.source.toolResult,
+        })
+        .catch((cause) => showTransientNotice(errorMessage(cause)))
+      return
+    }
+
     const current = handleRef.current
-    if (!current) return
-    void bridge.openPopout(current.token, active?.title).catch((cause) => {
+    if (!current || !bridge.openPopout) return
+    void bridge.openPopout(current.token, active.title).catch((cause) => {
       showTransientNotice(errorMessage(cause))
     })
-  }, [active, resolveSourceText, scope, showTransientNotice, t, theme])
+  }, [
+    active,
+    handleRef,
+    mcpAppHandle,
+    oaEmbedUrl,
+    resolveSourceText,
+    scope,
+    showTransientNotice,
+    t,
+    theme,
+  ])
 
   const handleOpenInBrowser = useCallback(() => {
     if (active?.source.kind === 'open-artifacts') {
@@ -428,14 +388,14 @@ export function ArtifactsPanel({
     void vela.artifacts.openInBrowser(current.token).catch((cause) => {
       showTransientNotice(errorMessage(cause))
     })
-  }, [active, oaViewUrl, showTransientNotice])
+  }, [active, handleRef, oaViewUrl, showTransientNotice])
 
   const handleReload = useCallback(() => {
     setRuntimeError(null)
     setPicked(null)
     setLoadError(null)
     setReloadNonce((n) => n + 1)
-  }, [])
+  }, [setLoadError])
 
   const handleSubmitComment = useCallback(
     (comment: string) => {
@@ -485,11 +445,6 @@ export function ArtifactsPanel({
     )
   }, [active, onSendFeedback, runtimeError, showTransientNotice, t])
 
-  const sourceText =
-    active?.source.kind === 'inline'
-      ? active.source.content
-      : (workspaceSource ?? '')
-
   if (!active) {
     return (
       <ArtifactsEmptyState
@@ -503,10 +458,18 @@ export function ArtifactsPanel({
   }
 
   const hasSource = artifactHasSourceCode(active.kind)
-  const canComment =
-    isBridgeInteractiveKind(active.kind) &&
-    mode === 'preview' &&
-    Boolean(handle && onSendFeedback)
+  const isInteractivePreview =
+    isBridgeInteractiveKind(active.kind) && mode === 'preview'
+  const canComment = isInteractivePreview && Boolean(handle && onSendFeedback)
+  const canPopout =
+    Boolean(handle) ||
+    active.kind === 'mermaid' ||
+    active.kind === 'markdown' ||
+    (active.source.kind === 'open-artifacts' && Boolean(oaEmbedUrl)) ||
+    (active.source.kind === 'mcp-app' && Boolean(mcpAppHandle))
+  const canSaveAs =
+    isArtifactExportableKind(active.kind) &&
+    (active.kind === 'markdown' || active.kind === 'mermaid' || Boolean(handle))
   const canOpenBrowser =
     active.source.kind === 'open-artifacts'
       ? Boolean(oaViewUrl ?? active.source.viewUrl)
@@ -567,6 +530,16 @@ export function ArtifactsPanel({
             />
           ) : null}
 
+          {isInteractivePreview ? (
+            <ArtifactViewportToggle
+              value={viewport}
+              onChange={(next) => {
+                setViewport(next)
+                setPicked(null)
+              }}
+            />
+          ) : null}
+
           {canComment ? (
             <button
               type="button"
@@ -604,18 +577,20 @@ export function ArtifactsPanel({
           ) : null}
 
           <ArtifactOverflowMenu
-            canPopout={Boolean(handle) || active.kind === 'mermaid'}
+            canPopout={canPopout}
             canToggleNetwork={Boolean(
               handle && isBridgeInteractiveKind(active.kind),
             )}
             allowNetwork={handle?.allowNetwork === true}
             canCopySource={hasSource}
+            canSaveAs={canSaveAs}
             canOpenBrowser={canOpenBrowser}
             copied={copiedSource}
             onPopout={handlePopout}
             onToggleNetwork={handleToggleNetwork}
             onReload={handleReload}
             onCopySource={handleCopySource}
+            onSaveAs={handleSaveAs}
             onOpenInBrowser={handleOpenInBrowser}
           />
 
@@ -686,18 +661,15 @@ export function ArtifactsPanel({
             variant="stage"
           />
         ) : active.kind === 'markdown' ? (
-          <IntelligentUiContext.Provider value={undefined}>
-            <SessionArtifactsContext.Provider value={undefined}>
-              <div
-                className="flex-1 min-h-0 overflow-y-auto px-7 py-6 bg-paper"
-                data-artifact-markdown-preview="true"
-              >
-                <div className="mx-auto max-w-[720px]">
-                  <ReplyText text={sourceText} live={false} />
-                </div>
-              </div>
-            </SessionArtifactsContext.Provider>
-          </IntelligentUiContext.Provider>
+          <MarkdownArtifactStage
+            source={sourceText}
+            title={active.title}
+            artifactPath={artifactFeedbackPath(active)}
+            onSendFeedback={onSendFeedback}
+            onNotice={showTransientNotice}
+            contentElementRef={markdownContentRef}
+            dataAttributes={{ 'data-artifact-markdown-preview': 'true' }}
+          />
         ) : active.source.kind === 'open-artifacts' ? (
           <OpenArtifactStage
             scope={scope}
@@ -707,6 +679,7 @@ export function ArtifactsPanel({
             reloadNonce={reloadNonce}
             theme={theme}
             onViewUrlChange={setOaViewUrl}
+            onEmbedUrlChange={setOaEmbedUrl}
             onSendFeedback={onSendFeedback}
             onNotice={showTransientNotice}
             onClose={onClose}
@@ -724,6 +697,7 @@ export function ArtifactsPanel({
             toolResult={active.source.toolResult}
             reloadNonce={reloadNonce}
             theme={theme}
+            onHandleChange={setMcpAppHandle}
             onSendFeedback={onSendFeedback}
             onNotice={showTransientNotice}
           />
@@ -737,20 +711,25 @@ export function ArtifactsPanel({
             dataAttributes={{ 'data-artifact-media-preview': active.kind }}
           />
         ) : iframeSrc ? (
-          <iframe
-            ref={iframeRef}
-            key={`${active.id}:${reloadNonce}:${handle?.allowNetwork ? 'net' : 'off'}`}
-            title={active.title}
-            src={iframeSrc}
-            sandbox={
-              active.kind === 'pdf'
-                ? undefined
-                : 'allow-scripts allow-same-origin allow-forms'
-            }
-            onLoad={handleIframeLoad}
-            className="block flex-1 size-full border-0 bg-paper"
-            data-artifact-iframe="true"
-          />
+          <ArtifactViewportFrame
+            interactive={isInteractivePreview}
+            viewport={viewport}
+          >
+            <iframe
+              ref={iframeRef}
+              key={`${active.id}:${reloadNonce}:${handle?.allowNetwork ? 'net' : 'off'}`}
+              title={active.title}
+              src={iframeSrc}
+              sandbox={
+                active.kind === 'pdf'
+                  ? undefined
+                  : 'allow-scripts allow-same-origin allow-forms'
+              }
+              onLoad={handleIframeLoad}
+              className="block flex-1 size-full border-0 bg-paper"
+              data-artifact-iframe="true"
+            />
+          </ArtifactViewportFrame>
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
             {t('artifacts.loadingPreview')}
