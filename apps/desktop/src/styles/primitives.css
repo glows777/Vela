@@ -2334,4 +2334,35 @@
     border: 2px solid var(--vela-ink);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
   }
+
+  .vela-checkerboard {
+    background-color: var(--vela-paper);
+    background-image:
+      linear-gradient(
+        45deg,
+        color-mix(in srgb, var(--vela-ink) 8%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        -45deg,
+        color-mix(in srgb, var(--vela-ink) 8%, transparent) 25%,
+        transparent 25%
+      ),
+      linear-gradient(
+        45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--vela-ink) 8%, transparent) 75%
+      ),
+      linear-gradient(
+        -45deg,
+        transparent 75%,
+        color-mix(in srgb, var(--vela-ink) 8%, transparent) 75%
+      );
+    background-size: 16px 16px;
+    background-position:
+      0 0,
+      0 8px,
+      8px -8px,
+      -8px 0;
+  }
 }

@@ -42,7 +42,9 @@ export function setupArtifactsIpc(
     if (!isMainFrameSender(event.sender, event.senderFrame)) {
       throw new Error('Rejected Artifacts IPC request from unauthorized frame')
     }
-    return dispatchArtifactsRequest(request, deps)
+    const senderWindow =
+      BrowserWindow.fromWebContents(event.sender) ?? undefined
+    return dispatchArtifactsRequest(request, deps, { senderWindow })
   })
 
   return {

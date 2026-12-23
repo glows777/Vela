@@ -19,5 +19,7 @@ export function createArtifactsBridge(): ArtifactBridge {
     list: (scope) => ask({ method: 'list', scope }),
     openPopout: (token, title) => ask({ method: 'openPopout', token, title }),
     openInBrowser: (token) => ask({ method: 'openInBrowser', token }),
+    saveFile: (input) => ask({ method: 'saveFile', input }),
+    copyImage: (input) => ask({ method: 'copyImage', input }),
   }
 }

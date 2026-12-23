@@ -17,6 +17,9 @@ export const styles = {
   localLinkStrip: 'flex flex-wrap items-start gap-2.5 mt-1.5 mb-[0.65em]',
   proseWithStrip: '!mb-1.5',
   standaloneMediaRow: 'flex flex-wrap items-start gap-2.5',
-  viewer: 'w-[min(1000px,calc(100vw-48px))]',
-  full: 'block max-w-full max-h-[75vh] object-contain mx-auto',
+  viewer:
+    'w-[min(1120px,calc(100vw-48px))] h-[min(82vh,820px)] overflow-hidden',
+  viewerStatus:
+    'flex flex-1 min-h-0 items-center justify-center text-[length:var(--vela-text-sm)] text-muted',
+  full: 'block max-w-none max-h-none select-none',
 } as const

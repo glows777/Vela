@@ -10,6 +10,10 @@ import {
 } from 'react'
 import { createTranslator } from '../../shared/i18n/index.ts'
 import { externalImageUrl, type OutputImage } from '../../shared/images.ts'
+import {
+  parseDataUrlBase64,
+  rasterizeImageUrlToPngBase64,
+} from '../artifacts/media-export.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import {
   Dialog,
@@ -20,12 +24,15 @@ import {
 import { vela } from '../vela.ts'
 import { AssistantImageContext } from './assistant-image-context.ts'
 import { styles } from './image-preview-styles.ts'
+import { PanZoomCanvas, useNaturalImageSize } from './pan-zoom-canvas.tsx'
 
 export type LoadImage = () => Promise<string | undefined>
 
 function FullImage({ name, load }: { name: string; load: LoadImage }) {
   const { t } = useI18n()
   const [src, setSrc] = useState<string | null>()
+  const { naturalSize, onImageLoad } = useNaturalImageSize(src)
+
   useEffect(() => {
     if (src !== undefined) return
     let active = true
@@ -41,25 +48,85 @@ function FullImage({ name, load }: { name: string; load: LoadImage }) {
       active = false
     }
   }, [load, src])
-  if (src)
+
+  const handleCopyImage = useCallback(async () => {
+    if (!src) return
+    const bridge = vela?.artifacts
+    if (typeof bridge?.copyImage !== 'function') {
+      throw new Error(t('artifacts.error.previewServiceUnavailable'))
+    }
+    const pngBase64 = await rasterizeImageUrlToPngBase64(src)
+    await bridge.copyImage({ pngBase64 })
+  }, [src, t])
+
+  const handleSaveAs = useCallback(async () => {
+    if (!src) return false
+    const bridge = vela?.artifacts
+    if (typeof bridge?.saveFile !== 'function') {
+      throw new Error(t('artifacts.error.previewServiceUnavailable'))
+    }
+    const parsed = parseDataUrlBase64(src)
+    if (parsed) {
+      const res = await bridge.saveFile({
+        suggestedName: name,
+        dataBase64: parsed.base64,
+        mime: parsed.mime,
+      })
+      return res.saved
+    }
+    const pngBase64 = await rasterizeImageUrlToPngBase64(src)
+    const res = await bridge.saveFile({
+      suggestedName: name,
+      dataBase64: pngBase64,
+      mime: 'image/png',
+    })
+    return res.saved
+  }, [name, src, t])
+
+  if (src) {
     return (
-      <img
-        className={styles.full}
-        src={src}
-        alt={name}
-        onError={() => setSrc(null)}
-      />
+      <PanZoomCanvas
+        contentSize={naturalSize}
+        resetKey={src}
+        surfaceClassName="bg-canvas"
+        allowCheckerboard
+        onCopyImage={handleCopyImage}
+        onSaveAs={handleSaveAs}
+        ariaLabel={name}
+        className="flex-1 min-h-0 rounded-inner border border-hairline"
+      >
+        <img
+          className={styles.full}
+          src={src}
+          alt={name}
+          draggable={false}
+          onLoad={onImageLoad}
+          style={
+            naturalSize
+              ? { width: naturalSize.width, height: naturalSize.height }
+              : undefined
+          }
+          onError={() => setSrc(null)}
+        />
+      </PanZoomCanvas>
     )
+  }
   if (src === null)
     return (
-      <span role="status">
-        {t('chat.image.unavailable')}{' '}
-        <button type="button" onClick={() => setSrc(undefined)}>
-          {t('common.action.retry')}
-        </button>
-      </span>
+      <div className={styles.viewerStatus}>
+        <span role="status">
+          {t('chat.image.unavailable')}{' '}
+          <button type="button" onClick={() => setSrc(undefined)}>
+            {t('common.action.retry')}
+          </button>
+        </span>
+      </div>
     )
-  return <span role="status">{t('chat.image.loading')}</span>
+  return (
+    <div className={styles.viewerStatus}>
+      <span role="status">{t('chat.image.loading')}</span>
+    </div>
+  )
 }
 
 type ViewerImage = { name: string; load: LoadImage }
@@ -81,6 +148,7 @@ function ImageViewerContent({
   return (
     <DialogContent
       className={styles.viewer}
+      bodyClassName="flex-1 min-h-0 overflow-hidden"
       title={image?.name ?? ''}
       aria-describedby={undefined}
       onCloseAutoFocus={onCloseAutoFocus}

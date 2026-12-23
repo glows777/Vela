@@ -14,10 +14,25 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { BrowserWindow, shell } from 'electron'
-import type { ArtifactSessionHandle } from '../../shared/artifacts.ts'
+import {
+  BrowserWindow,
+  ClipboardItem,
+  clipboard,
+  dialog,
+  nativeImage,
+  shell,
+} from 'electron'
+import type {
+  ArtifactSaveFileResult,
+  ArtifactSessionHandle,
+} from '../../shared/artifacts.ts'
 import type { ThemeAppearance } from '../../shared/bridge.ts'
 import { resolveTheme, windowMaterialOptions } from '../window-material.ts'
+import type {
+  ArtifactsDispatchContext,
+  ResolvedArtifactCopyImageInput,
+  ResolvedArtifactSaveInput,
+} from './dispatch.ts'
 import {
   type ArtifactPopoutManager,
   createArtifactPopoutManager,
@@ -34,6 +49,11 @@ const POPOUT_MIN_HEIGHT = 360
 
 export type ArtifactPopoutController = ArtifactPopoutManager & {
   openInBrowser(token: string): Promise<boolean>
+  saveFile(
+    input: ResolvedArtifactSaveInput,
+    context?: ArtifactsDispatchContext,
+  ): Promise<ArtifactSaveFileResult>
+  copyImage(input: ResolvedArtifactCopyImageInput): Promise<boolean>
 }
 
 export type ArtifactPopoutControllerOptions = {
@@ -116,6 +136,36 @@ export function createArtifactPopoutController(
     },
   )
 
+  const readArtifactBytes = async (
+    token: string,
+    mcpAppError: string,
+  ): Promise<{ bytes: Uint8Array; mime: string; entryPath: string }> => {
+    const entry = options.registry.peek(token)
+    if (!entry) {
+      throw new Error(`Unknown artifact token: ${token}`)
+    }
+    if (entry.mode === 'mcp-app') {
+      throw new Error(mcpAppError)
+    }
+    if (entry.mode === 'inline') {
+      return {
+        bytes: entry.bytes,
+        mime: entry.mime,
+        entryPath: entry.entryPath,
+      }
+    }
+    const asset = await options.workspaceProxy.readAsset(
+      entry.target,
+      entry.entryPath,
+      { mimeOverride: entry.mimeOverride },
+    )
+    return {
+      bytes: asset.bytes,
+      mime: asset.mime,
+      entryPath: entry.entryPath,
+    }
+  }
+
   return {
     open: (handle, titleOverride) => manager.open(handle, titleOverride),
     closeByToken: (token) => manager.closeByToken(token),
@@ -124,44 +174,99 @@ export function createArtifactPopoutController(
     count: () => manager.count(),
 
     async openInBrowser(token: string): Promise<boolean> {
-      const entry = options.registry.peek(token)
-      if (!entry) {
-        throw new Error(`Unknown artifact token: ${token}`)
-      }
-
-      if (entry.mode === 'mcp-app') {
-        throw new Error(
-          'MCP App artifacts cannot be opened in an external browser',
-        )
-      }
-
-      let bytes: Uint8Array
-      let mime: string
-      if (entry.mode === 'inline') {
-        bytes = entry.bytes
-        mime = entry.mime
-      } else {
-        const asset = await options.workspaceProxy.readAsset(
-          entry.target,
-          entry.entryPath,
-          { mimeOverride: entry.mimeOverride },
-        )
-        bytes = asset.bytes
-        mime = asset.mime
-      }
+      const { bytes, mime, entryPath } = await readArtifactBytes(
+        token,
+        'MCP App artifacts cannot be opened in an external browser',
+      )
 
       const dir = ensureExportDir()
-      const fileName = safeBrowserExportFilename(
-        entry.token,
-        entry.entryPath,
-        mime,
-      )
+      const fileName = safeBrowserExportFilename(token, entryPath, mime)
       const targetPath = path.join(dir, fileName)
       writeFileSync(targetPath, bytes, { mode: 0o600 })
       const openError = await shell.openPath(targetPath)
       if (openError) {
         throw new Error(`Could not open artifact in browser: ${openError}`)
       }
+      return true
+    },
+
+    async saveFile(
+      input: ResolvedArtifactSaveInput,
+      context?: ArtifactsDispatchContext,
+    ): Promise<ArtifactSaveFileResult> {
+      const bytes =
+        input.kind === 'bytes'
+          ? input.bytes
+          : (
+              await readArtifactBytes(
+                input.token,
+                'MCP App artifacts cannot be saved directly',
+              )
+            ).bytes
+
+      const senderWindow =
+        context?.senderWindow instanceof BrowserWindow &&
+        !context.senderWindow.isDestroyed()
+          ? context.senderWindow
+          : undefined
+      const owner =
+        senderWindow ?? BrowserWindow.getFocusedWindow() ?? undefined
+      const ext = path.posix.extname(input.suggestedName).slice(1).toLowerCase()
+      const dialogOptions: Electron.SaveDialogOptions = {
+        defaultPath: input.suggestedName,
+        ...(ext
+          ? { filters: [{ name: ext.toUpperCase(), extensions: [ext] }] }
+          : {}),
+      }
+      const result = owner
+        ? await dialog.showSaveDialog(owner, dialogOptions)
+        : await dialog.showSaveDialog(dialogOptions)
+      if (result.canceled || !result.filePath) {
+        return { saved: false }
+      }
+      writeFileSync(result.filePath, bytes)
+      return { saved: true, path: result.filePath }
+    },
+
+    async copyImage(input: ResolvedArtifactCopyImageInput): Promise<boolean> {
+      const bytes =
+        input.kind === 'png'
+          ? input.bytes
+          : (
+              await readArtifactBytes(
+                input.token,
+                'MCP App artifacts cannot be copied as images',
+              )
+            ).bytes
+
+      let image = nativeImage.createFromBuffer(
+        Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      )
+      if (image.isEmpty() && input.kind === 'token') {
+        try {
+          const photon = await import('@silvia-odwyer/photon-node')
+          const decoded = photon.PhotonImage.new_from_byteslice(bytes)
+          try {
+            const pngBytes = decoded.get_bytes()
+            image = nativeImage.createFromBuffer(Buffer.from(pngBytes))
+          } finally {
+            decoded.free()
+          }
+        } catch {
+          // Fall through to the explicit empty-image error below.
+        }
+      }
+      if (image.isEmpty()) {
+        throw new Error('Could not decode image data for clipboard copy')
+      }
+      const pngBuffer = image.toPNG()
+      await clipboard.write([
+        new ClipboardItem({
+          'image/png': new Blob([new Uint8Array(pngBuffer)], {
+            type: 'image/png',
+          }),
+        }),
+      ])
       return true
     },
 

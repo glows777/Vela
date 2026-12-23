@@ -167,6 +167,35 @@ export type ArtifactHostCommand =
       enabled: boolean
     }
 
+type ArtifactSaveFileInput =
+  | {
+      token: string
+      suggestedName?: string
+    }
+  | {
+      suggestedName: string
+      dataBase64: string
+      mime?: string
+    }
+  | {
+      suggestedName: string
+      text: string
+      mime?: string
+    }
+
+export type ArtifactSaveFileResult = {
+  saved: boolean
+  path?: string
+}
+
+type ArtifactCopyImageInput =
+  | {
+      pngBase64: string
+    }
+  | {
+      token: string
+    }
+
 export type ArtifactRequest =
   | { method: 'register'; input: ArtifactRegisterInput }
   | { method: 'update'; input: ArtifactUpdateInput }
@@ -176,6 +205,8 @@ export type ArtifactRequest =
   | { method: 'list'; scope?: string }
   | { method: 'openPopout'; token: string; title?: string }
   | { method: 'openInBrowser'; token: string }
+  | { method: 'saveFile'; input: ArtifactSaveFileInput }
+  | { method: 'copyImage'; input: ArtifactCopyImageInput }
 
 export interface ArtifactBridge {
   register(input: ArtifactRegisterInput): Promise<ArtifactSessionHandle>
@@ -189,6 +220,8 @@ export interface ArtifactBridge {
   list(scope?: string): Promise<ArtifactSessionHandle[]>
   openPopout(token: string, title?: string): Promise<boolean>
   openInBrowser(token: string): Promise<boolean>
+  saveFile(input: ArtifactSaveFileInput): Promise<ArtifactSaveFileResult>
+  copyImage(input: ArtifactCopyImageInput): Promise<boolean>
 }
 
 const PREVIEWABLE_EXTENSION_TO_KIND: Readonly<Record<string, ArtifactKind>> = {

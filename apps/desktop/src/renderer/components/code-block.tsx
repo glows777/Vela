@@ -339,6 +339,7 @@ export function CodeBlock({
     return (
       <MermaidFigure
         source={source}
+        title={matchedArtifact?.title}
         streaming={Boolean(scope?.live)}
         dataSource={dataSource}
         onOpen={

@@ -32,6 +32,7 @@ import {
   ArtifactErrorStrip,
   ArtifactOverflowMenu,
   ArtifactSwitcherPopover,
+  ArtifactsEmptyState,
 } from './artifact-stage-controls.tsx'
 import {
   type ArtifactPickedElement,
@@ -44,6 +45,8 @@ import {
   type SessionArtifactItem,
 } from './artifact-types.ts'
 import { McpAppStage } from './mcp-app-stage.tsx'
+import { MediaArtifactStage } from './media-artifact-stage.tsx'
+import { openMermaidPopout } from './media-export.ts'
 import { MermaidFigure } from './mermaid-figure.tsx'
 import { OpenArtifactStage } from './open-artifact-stage.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
@@ -368,14 +371,38 @@ export function ArtifactsPanel({
   }, [active, showTransientNotice])
 
   const handlePopout = useCallback(() => {
+    const bridge = vela?.artifacts
+    if (!bridge?.openPopout) return
+    if (active?.kind === 'mermaid') {
+      if (typeof bridge.register !== 'function') return
+      const targetTitle = active.title
+      const targetId = active.id
+      void resolveSourceText()
+        .then((source) =>
+          openMermaidPopout({
+            bridge,
+            scope,
+            artifactId: targetId,
+            title: targetTitle,
+            source,
+            theme,
+            labels: {
+              fit: t('artifacts.canvas.fit'),
+              actualSize: t('artifacts.canvas.actualSize'),
+              zoomIn: t('artifacts.canvas.zoomIn'),
+              zoomOut: t('artifacts.canvas.zoomOut'),
+            },
+          }),
+        )
+        .catch((cause) => showTransientNotice(errorMessage(cause)))
+      return
+    }
     const current = handleRef.current
-    if (!current || !vela?.artifacts?.openPopout) return
-    void vela.artifacts
-      .openPopout(current.token, active?.title)
-      .catch((cause) => {
-        showTransientNotice(errorMessage(cause))
-      })
-  }, [active?.title, showTransientNotice])
+    if (!current) return
+    void bridge.openPopout(current.token, active?.title).catch((cause) => {
+      showTransientNotice(errorMessage(cause))
+    })
+  }, [active, resolveSourceText, scope, showTransientNotice, t, theme])
 
   const handleOpenInBrowser = useCallback(() => {
     if (active?.source.kind === 'open-artifacts') {
@@ -455,40 +482,13 @@ export function ArtifactsPanel({
 
   if (!active) {
     return (
-      <section
-        className="flex flex-1 flex-col min-h-0 bg-paper text-ink"
-        data-artifacts-panel="true"
-        aria-label={t('artifacts.panel.title')}
-      >
-        {onClose || onToggleMaximize ? (
-          <header
-            className="flex flex-none items-center justify-between gap-2 h-[var(--vela-header-height)] px-3.5 border-b border-b-hairline data-[maximized=true]:app-drag data-[maximized=true]:data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]"
-            data-maximized={maximized ? 'true' : undefined}
-            data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
-            data-mac={isMac ? 'true' : undefined}
-          >
-            <h2 className="m-0 text-[length:var(--vela-text-sm)] font-semibold tracking-[-0.015em] text-ink">
-              {t('artifacts.panel.title')}
-            </h2>
-            <div className="flex flex-none items-center gap-1 app-no-drag">
-              {onClose ? (
-                <button
-                  type="button"
-                  aria-label={t('artifacts.actions.closeArtifacts')}
-                  title={t('common.action.close')}
-                  onClick={onClose}
-                  className="grid place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink"
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          </header>
-        ) : null}
-        <div className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--vela-text-xs)] text-muted">
-          {t('artifacts.empty')}
-        </div>
-      </section>
+      <ArtifactsEmptyState
+        maximized={maximized}
+        sidebarCollapsed={sidebarCollapsed}
+        isMac={isMac}
+        onClose={onClose}
+        showHeader={Boolean(onClose || onToggleMaximize)}
+      />
     )
   }
 
@@ -594,7 +594,7 @@ export function ArtifactsPanel({
           ) : null}
 
           <ArtifactOverflowMenu
-            canPopout={Boolean(handle)}
+            canPopout={Boolean(handle) || active.kind === 'mermaid'}
             canToggleNetwork={Boolean(
               handle && isBridgeInteractiveKind(active.kind),
             )}
@@ -670,7 +670,11 @@ export function ArtifactsPanel({
             language={active.codeLanguage}
           />
         ) : active.kind === 'mermaid' ? (
-          <MermaidFigure source={sourceText} variant="stage" />
+          <MermaidFigure
+            source={sourceText}
+            title={active.title}
+            variant="stage"
+          />
         ) : active.kind === 'markdown' ? (
           <IntelligentUiContext.Provider value={undefined}>
             <SessionArtifactsContext.Provider value={undefined}>
@@ -714,17 +718,16 @@ export function ArtifactsPanel({
             onNotice={showTransientNotice}
           />
         ) : (active.kind === 'svg' || active.kind === 'image') && iframeSrc ? (
-          <div
-            className="flex flex-1 min-h-0 items-center justify-center overflow-auto bg-canvas p-6"
-            data-artifact-media-preview={active.kind}
-          >
-            <img
-              key={iframeSrc}
-              src={iframeSrc}
-              alt={active.title}
-              className="max-w-full max-h-full object-contain rounded-inner"
-            />
-          </div>
+          <MediaArtifactStage
+            kind={active.kind}
+            src={iframeSrc}
+            title={active.title}
+            token={handle?.token}
+            resolveSvgText={
+              active.kind === 'svg' ? resolveSourceText : undefined
+            }
+            dataAttributes={{ 'data-artifact-media-preview': active.kind }}
+          />
         ) : iframeSrc ? (
           <iframe
             ref={iframeRef}

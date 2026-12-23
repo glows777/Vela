@@ -834,6 +834,8 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
           }),
           openPopout: noopAsync,
           openInBrowser: noopAsync,
+          saveFile: async () => ({ saved: false }),
+          copyImage: async () => true,
         },
         workspaceInspector: {
           gitStatus: async () => ({

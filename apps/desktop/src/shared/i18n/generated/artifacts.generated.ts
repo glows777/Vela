@@ -11,18 +11,24 @@ export type SimpleMessageKey =
   | "artifacts.actions.networkBlocked" | "artifacts.actions.openInBrowser"
   | "artifacts.actions.popOutWindow" | "artifacts.actions.reload" | "artifacts.actions.restoreSplit"
   | "artifacts.actions.restoreSplitView" | "artifacts.approval.requiredAria"
+  | "artifacts.canvas.actualSize" | "artifacts.canvas.actualSizeAria"
+  | "artifacts.canvas.checkerboard" | "artifacts.canvas.controlsAria"
+  | "artifacts.canvas.copiedImage" | "artifacts.canvas.copyImage" | "artifacts.canvas.copyPng"
+  | "artifacts.canvas.exportPng" | "artifacts.canvas.exportSvg" | "artifacts.canvas.fit"
+  | "artifacts.canvas.fitAria" | "artifacts.canvas.saveAs" | "artifacts.canvas.saved"
+  | "artifacts.canvas.viewportAria" | "artifacts.canvas.zoomIn" | "artifacts.canvas.zoomOut"
   | "artifacts.card.clickToView" | "artifacts.card.open" | "artifacts.comment.addAria"
   | "artifacts.comment.closeNoteAria" | "artifacts.comment.onSelection"
   | "artifacts.comment.placeholder" | "artifacts.comment.sendToAgent"
-  | "artifacts.diagram.actionsAria" | "artifacts.diagram.code" | "artifacts.diagram.label"
-  | "artifacts.diagram.openInPanel" | "artifacts.diagram.previewAria"
-  | "artifacts.diagram.renderFailedInline" | "artifacts.diagram.renderFailedStage"
-  | "artifacts.diagram.rendering" | "artifacts.empty" | "artifacts.error.fixInChat"
-  | "artifacts.error.mcpServiceUnavailable" | "artifacts.error.openArtifactServiceUnavailable"
-  | "artifacts.error.previewServiceUnavailable" | "artifacts.error.previewUnavailable"
-  | "artifacts.error.previewUrlDisallowed" | "artifacts.feedback.drafted"
-  | "artifacts.feedback.sent" | "artifacts.iui.actionsAria" | "artifacts.iui.chart.empty"
-  | "artifacts.iui.chart.kind.area" | "artifacts.iui.chart.kind.bar"
+  | "artifacts.diagram.actionsAria" | "artifacts.diagram.code" | "artifacts.diagram.copySource"
+  | "artifacts.diagram.expandLightbox" | "artifacts.diagram.label" | "artifacts.diagram.openInPanel"
+  | "artifacts.diagram.previewAria" | "artifacts.diagram.renderFailedInline"
+  | "artifacts.diagram.renderFailedStage" | "artifacts.diagram.rendering" | "artifacts.empty"
+  | "artifacts.error.fixInChat" | "artifacts.error.mcpServiceUnavailable"
+  | "artifacts.error.openArtifactServiceUnavailable" | "artifacts.error.previewServiceUnavailable"
+  | "artifacts.error.previewUnavailable" | "artifacts.error.previewUrlDisallowed"
+  | "artifacts.feedback.drafted" | "artifacts.feedback.sent" | "artifacts.iui.actionsAria"
+  | "artifacts.iui.chart.empty" | "artifacts.iui.chart.kind.area" | "artifacts.iui.chart.kind.bar"
   | "artifacts.iui.chart.kind.line" | "artifacts.iui.chart.kind.sparkline"
   | "artifacts.iui.chart.none" | "artifacts.iui.choice.defaultLabel" | "artifacts.iui.diff.modeDiff"
   | "artifacts.iui.diff.modeOriginal" | "artifacts.iui.diff.modeRevised"
@@ -51,6 +57,7 @@ export type SimpleMessageKey =
   | "artifacts.panel.title" | "artifacts.switcher.sessionAria"
 
 export interface ParameterizedMessageParams {
+  readonly "artifacts.canvas.resetZoomAria": { readonly percent: string | number }
   readonly "artifacts.code.sourceAria": { readonly title: string | number }
   readonly "artifacts.error.lineCol": { readonly col: string | number; readonly line: string | number }
   readonly "artifacts.error.lineOnly": { readonly line: string | number }

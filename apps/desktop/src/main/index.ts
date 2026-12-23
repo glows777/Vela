@@ -626,6 +626,14 @@ async function startDesktop() {
       artifactPopoutController
         ? artifactPopoutController.openInBrowser(token)
         : Promise.resolve(false),
+    saveFile: (input, context) =>
+      artifactPopoutController
+        ? artifactPopoutController.saveFile(input, context)
+        : Promise.resolve({ saved: false }),
+    copyImage: (input) =>
+      artifactPopoutController
+        ? artifactPopoutController.copyImage(input)
+        : Promise.resolve(false),
   })
   intelligentUiController = setupIntelligentUiIpc({ mainDir })
   openArtifactsController = setupOpenArtifactsIpc({
