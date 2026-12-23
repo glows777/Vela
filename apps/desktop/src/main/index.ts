@@ -600,6 +600,11 @@ async function startDesktop() {
     registry: artifactRegistry,
     workspaceProxy: artifactWorkspaceProxy,
     getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
+    allowOpenArtifactsSubframe: (url, context) =>
+      openArtifactsController?.client.isAllowedEmbedFrameNavigation(
+        url,
+        context,
+      ) ?? false,
   })
   artifactProtocolController = installArtifactProtocol(
     session.defaultSession,
@@ -616,8 +621,13 @@ async function startDesktop() {
   artifactsIpcController = setupArtifactsIpc({
     registry: artifactRegistry,
     getWorkspaceResolver,
+    getOpenArtifactsOrigin: () =>
+      openArtifactsController?.getActiveOrigin() ?? null,
     openPopout: (handle, title) =>
       artifactPopoutController?.open(handle, title) ?? false,
+    openPopoutUrl: (input) => artifactPopoutController?.openUrl(input) ?? false,
+    openMcpAppPopout: (input) =>
+      artifactPopoutController?.openMcpApp(input) ?? false,
     closePopoutByToken: (token) =>
       artifactPopoutController?.closeByToken(token),
     closePopoutByScope: (scope) =>

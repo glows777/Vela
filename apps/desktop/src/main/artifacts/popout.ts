@@ -11,6 +11,7 @@
  * - All pop-out windows and exported temp previews are disposed on token revoke / quit
  */
 
+import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -35,13 +36,17 @@ import type {
   ResolvedArtifactCopyImageInput,
   ResolvedArtifactSaveInput,
 } from './dispatch.ts'
+import { buildMcpAppPopoutHostHtml } from './mcp-app-popout.ts'
+import type { OpenArtifactsSubframeContext } from './open-artifacts-security.ts'
 import {
   type ArtifactPopoutManager,
   createArtifactPopoutManager,
+  type ResolvedMcpAppPopoutInput,
   safeBrowserExportFilename,
   shouldAllowPopoutNavigation,
+  shouldAllowUrlPopoutNavigation,
 } from './popout-model.ts'
-import type { ArtifactRegistry } from './registry.ts'
+import { type ArtifactRegistry, isInternalPopoutHostEntry } from './registry.ts'
 import type { ArtifactWorkspaceProxy } from './workspace-proxy.ts'
 
 const POPOUT_DEFAULT_WIDTH = 960
@@ -63,6 +68,62 @@ export type ArtifactPopoutControllerOptions = {
   registry: ArtifactRegistry
   workspaceProxy: ArtifactWorkspaceProxy
   getThemeAppearance?: () => ThemeAppearance
+  allowOpenArtifactsSubframe?: (
+    url: string,
+    context: OpenArtifactsSubframeContext,
+  ) => boolean
+}
+
+function createHardenedPopoutWindow(
+  title: string,
+  getThemeAppearance?: () => ThemeAppearance,
+): {
+  popout: BrowserWindow
+  isInitialLoadPending: () => boolean
+} {
+  const appearance = getThemeAppearance?.() ?? { theme: 'system' }
+  const resolvedTheme = resolveTheme(appearance.theme ?? 'system')
+  const material = windowMaterialOptions(resolvedTheme, appearance)
+  const popout = new BrowserWindow({
+    title,
+    width: POPOUT_DEFAULT_WIDTH,
+    height: POPOUT_DEFAULT_HEIGHT,
+    minWidth: POPOUT_MIN_WIDTH,
+    minHeight: POPOUT_MIN_HEIGHT,
+    show: false,
+    autoHideMenuBar: true,
+    backgroundColor: material.backgroundColor,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  })
+
+  let initialLoadPending = true
+  let shown = false
+  const reveal = () => {
+    if (shown || popout.isDestroyed()) return
+    shown = true
+    popout.show()
+  }
+
+  popout.once('ready-to-show', reveal)
+  popout.webContents.once('did-finish-load', () => {
+    initialLoadPending = false
+    reveal()
+  })
+  popout.webContents.once('did-fail-load', () => {
+    initialLoadPending = false
+  })
+  popout.on('page-title-updated', (event) => event.preventDefault())
+  popout.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  popout.webContents.on('will-navigate', (event) => event.preventDefault())
+
+  return {
+    popout,
+    isInitialLoadPending: () => initialLoadPending,
+  }
 }
 
 /** Creates the Electron main-process controller for Artifact pop-out windows and OS browser launch. */
@@ -80,54 +141,25 @@ export function createArtifactPopoutController(
 
   const manager = createArtifactPopoutManager(
     ({ handle, title }: { handle: ArtifactSessionHandle; title: string }) => {
-      const appearance = options.getThemeAppearance?.() ?? { theme: 'system' }
-      const resolvedTheme = resolveTheme(appearance.theme ?? 'system')
-      const material = windowMaterialOptions(resolvedTheme, appearance)
-      const popout = new BrowserWindow({
+      const { popout, isInitialLoadPending } = createHardenedPopoutWindow(
         title,
-        width: POPOUT_DEFAULT_WIDTH,
-        height: POPOUT_DEFAULT_HEIGHT,
-        minWidth: POPOUT_MIN_WIDTH,
-        minHeight: POPOUT_MIN_HEIGHT,
-        show: false,
-        autoHideMenuBar: true,
-        backgroundColor: material.backgroundColor,
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-        },
-      })
-
-      let initialLoadPending = true
-      let shown = false
-      const reveal = () => {
-        if (shown || popout.isDestroyed()) return
-        shown = true
-        popout.show()
-      }
-
-      popout.once('ready-to-show', reveal)
-      popout.webContents.once('did-finish-load', () => {
-        initialLoadPending = false
-        reveal()
-      })
-      popout.webContents.once('did-fail-load', () => {
-        initialLoadPending = false
-      })
-      popout.on('page-title-updated', (event) => event.preventDefault())
-      popout.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      popout.webContents.on('will-navigate', (event) => event.preventDefault())
-      popout.webContents.on('will-frame-navigate', (details) => {
+        options.getThemeAppearance,
+      )
+      const guard = (details: {
+        url: string
+        isMainFrame: boolean
+        preventDefault: () => void
+      }) => {
         const allowed = shouldAllowPopoutNavigation({
           url: details.url,
           allowedUrl: handle.url,
           isMainFrame: details.isMainFrame,
-          initialLoadPending,
+          initialLoadPending: isInitialLoadPending(),
         })
         if (!allowed) details.preventDefault()
-      })
-
+      }
+      popout.webContents.on('will-frame-navigate', guard)
+      popout.webContents.on('will-redirect', guard)
       void popout.loadURL(handle.url)
       return popout
     },
@@ -135,6 +167,120 @@ export function createArtifactPopoutController(
       cloneToken: (sourceToken) => options.registry.clone(sourceToken),
       onReleaseToken: (ownedToken) => {
         options.registry.revoke(ownedToken)
+      },
+      getSnapshotSignature: (token) => {
+        const entry = options.registry.peek(token)
+        if (!entry) return undefined
+        if (entry.mode === 'inline') {
+          return `inline:${entry.allowNetwork ? '1' : '0'}:${createHash('sha256').update(entry.bytes).digest('hex')}`
+        }
+        if (entry.mode === 'workspace') {
+          return `ws:${entry.allowNetwork ? '1' : '0'}:${entry.entryPath}`
+        }
+        if (entry.mode === 'mcp-app') {
+          return `mcp:${createHash('sha256').update(entry.bytes).update('\0').update(JSON.stringify(entry.mcpAppCsp)).digest('hex')}`
+        }
+        return undefined
+      },
+      createUrlPopoutWindow: ({ url, daemonOrigin, title }) => {
+        const { popout, isInitialLoadPending } = createHardenedPopoutWindow(
+          title,
+          options.getThemeAppearance,
+        )
+        const guard = (details: {
+          url: string
+          isMainFrame: boolean
+          initiator?: Electron.WebFrameMain | null
+          frame?: Electron.WebFrameMain | null
+          preventDefault: () => void
+        }) => {
+          const parentFrame = details.frame?.parent
+          const allowed = shouldAllowUrlPopoutNavigation(
+            {
+              url: details.url,
+              allowedUrl: url,
+              daemonOrigin,
+              isMainFrame: details.isMainFrame,
+              initialLoadPending: isInitialLoadPending(),
+              isInitiatedByMainFrame:
+                details.initiator != null &&
+                details.initiator === popout.webContents.mainFrame,
+              frameUrl: details.frame?.url,
+              initiatorUrl: details.initiator?.url,
+              parentFrameUrl: details.isMainFrame
+                ? null
+                : (parentFrame?.url ?? null),
+            },
+            options.allowOpenArtifactsSubframe
+              ? { allowSubframe: options.allowOpenArtifactsSubframe }
+              : undefined,
+          )
+          if (!allowed) details.preventDefault()
+        }
+        popout.webContents.on('will-frame-navigate', guard)
+        popout.webContents.on('will-redirect', guard)
+        void popout.loadURL(url)
+        return popout
+      },
+      prepareMcpAppPopout: (input: ResolvedMcpAppPopoutInput) => {
+        const childHandle = options.registry.cloneMcpAppForPopout(
+          input.sourceHandle.token,
+        )
+        try {
+          const source = input.sourceHandle.source
+          if (source.kind !== 'mcp-app') {
+            throw new TypeError('Expected an MCP App artifact source')
+          }
+          const resolvedTitle =
+            input.title?.trim() || input.sourceHandle.title || 'App'
+          const hostHtml = buildMcpAppPopoutHostHtml({
+            childUrl: childHandle.url,
+            childOrigin: childHandle.origin,
+            title: resolvedTitle,
+            theme: input.theme,
+            toolArguments: input.toolArguments,
+            toolResult: input.toolResult,
+          })
+          const hostHandle = options.registry.registerMcpAppPopoutHost({
+            scope: input.sourceHandle.scope,
+            title: resolvedTitle,
+            html: hostHtml,
+            childOrigin: childHandle.origin,
+            source,
+          })
+          return { hostHandle, childHandle }
+        } catch (error) {
+          options.registry.revoke(childHandle.token)
+          throw error
+        }
+      },
+      createMcpAppPopoutWindow: ({ hostHandle, childHandle, title }) => {
+        const { popout, isInitialLoadPending } = createHardenedPopoutWindow(
+          title,
+          options.getThemeAppearance,
+        )
+        const guard = (details: {
+          url: string
+          isMainFrame: boolean
+          frame?: Electron.WebFrameMain | null
+          preventDefault: () => void
+        }) => {
+          const allowed = shouldAllowPopoutNavigation({
+            url: details.url,
+            allowedUrl: hostHandle.url,
+            isMainFrame: details.isMainFrame,
+            initialLoadPending: isInitialLoadPending(),
+            allowedChildUrl: childHandle.url,
+            isDirectChildOfMainFrame:
+              !details.isMainFrame &&
+              details.frame?.parent === popout.webContents.mainFrame,
+          })
+          if (!allowed) details.preventDefault()
+        }
+        popout.webContents.on('will-frame-navigate', guard)
+        popout.webContents.on('will-redirect', guard)
+        void popout.loadURL(hostHandle.url)
+        return popout
       },
     },
   )
@@ -149,6 +295,9 @@ export function createArtifactPopoutController(
     }
     if (entry.mode === 'mcp-app') {
       throw new Error(mcpAppError)
+    }
+    if (isInternalPopoutHostEntry(entry)) {
+      throw new Error('Internal pop-out host shells cannot be exported')
     }
     if (entry.mode === 'inline') {
       return {
@@ -171,6 +320,8 @@ export function createArtifactPopoutController(
 
   return {
     open: (handle, titleOverride) => manager.open(handle, titleOverride),
+    openUrl: (input) => manager.openUrl(input),
+    openMcpApp: (input) => manager.openMcpApp(input),
     closeByToken: (token) => manager.closeByToken(token),
     closeByScope: (scope) => manager.closeByScope(scope),
     has: (token) => manager.has(token),

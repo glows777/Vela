@@ -32,11 +32,34 @@ export type McpAppStageProps = {
   toolResult?: McpAppToolResult
   reloadNonce: number
   theme: VelaThemeSnapshot
+  onHandleChange?: (handle: McpAppHandle | null) => void
   onSendFeedback?: (
     text: string,
     mode?: 'send' | 'draft',
   ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
   onNotice?: (message: string) => void
+}
+
+export function buildMcpAppRequestKey(input: {
+  scope: string
+  server: string
+  tool: string
+  resourceUri: string
+  cwd?: string
+  sessionId?: string
+  title: string
+  reloadNonce: number
+}): string {
+  return [
+    input.scope,
+    input.server,
+    input.tool,
+    input.resourceUri,
+    input.cwd ?? '',
+    input.sessionId ?? '',
+    input.title,
+    String(input.reloadNonce),
+  ].join('\0')
 }
 
 export function McpAppStage({
@@ -51,6 +74,7 @@ export function McpAppStage({
   toolResult,
   reloadNonce,
   theme,
+  onHandleChange,
   onSendFeedback,
   onNotice,
 }: McpAppStageProps) {
@@ -60,23 +84,34 @@ export function McpAppStage({
     handle: McpAppHandle
   } | null>(null)
   const [loadError, setLoadError] = useState<ArtifactLoadError | null>(null)
-  const requestKey = `${scope}\0${server}\0${tool}\0${resourceUri}\0${reloadNonce}`
+  const requestKey = buildMcpAppRequestKey({
+    scope,
+    server,
+    tool,
+    resourceUri,
+    cwd,
+    sessionId,
+    title,
+    reloadNonce,
+  })
   const handle = loaded?.key === requestKey ? loaded.handle : null
 
-  const callbacksRef = useRef({ onSendFeedback, onNotice })
-  callbacksRef.current = { onSendFeedback, onNotice }
+  const callbacksRef = useRef({ onHandleChange, onSendFeedback, onNotice })
+  callbacksRef.current = { onHandleChange, onSendFeedback, onNotice }
 
   useEffect(() => {
     const bridge = vela?.mcpApps
     if (typeof bridge?.fetchUiResource !== 'function') {
       setLoaded(null)
       setLoadError({ key: 'artifacts.error.mcpServiceUnavailable' })
+      callbacksRef.current.onHandleChange?.(null)
       return
     }
 
     let cancelled = false
     let registeredToken: string | null = null
     setLoadError(null)
+    callbacksRef.current.onHandleChange?.(null)
 
     void bridge
       .fetchUiResource({
@@ -98,17 +133,20 @@ export function McpAppStage({
           }
           registeredToken = created.artifact.token
           setLoaded({ key: requestKey, handle: created })
+          callbacksRef.current.onHandleChange?.(created)
         },
         (cause) => {
           if (!cancelled) {
             setLoaded(null)
             setLoadError({ text: errorMessage(cause) })
+            callbacksRef.current.onHandleChange?.(null)
           }
         },
       )
 
     return () => {
       cancelled = true
+      callbacksRef.current.onHandleChange?.(null)
       if (registeredToken && typeof vela?.artifacts?.revoke === 'function') {
         void vela.artifacts.revoke(registeredToken).catch(() => {})
       }

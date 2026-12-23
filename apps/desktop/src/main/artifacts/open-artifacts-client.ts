@@ -202,6 +202,13 @@ export class OpenArtifactsClient implements OpenArtifactsClientBridge {
     )
   }
 
+  /** Returns the active loopback Open Artifacts daemon origin, or null when disconnected. */
+  getActiveDaemonOrigin(): string | null {
+    return !this.disabled && !this.disposed && this.harness?.connected
+      ? daemonOriginOf(this.harness)
+      : null
+  }
+
   async listArtifacts(
     filter?: OpenArtifactsListFilter,
   ): Promise<OpenArtifactsArtifactCard[]> {

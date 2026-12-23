@@ -790,6 +790,9 @@ export function installSlice2RendererBridge({
         openPopoutCalls.push({ token, title })
         return realArtifacts.openPopout!(token, title)
       },
+      openPopoutUrl: (input: unknown) => realArtifacts.openPopoutUrl!(input),
+      openMcpAppPopout: (input: unknown) =>
+        realArtifacts.openMcpAppPopout!(input),
       openInBrowser: (token: string) => {
         openInBrowserCalls.push(token)
         return realArtifacts.openInBrowser!(token)

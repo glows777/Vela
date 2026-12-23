@@ -354,7 +354,12 @@ export function createArtifactRequestHandler(
     const policy =
       entry.mode === 'mcp-app'
         ? { allowNetwork: entry.allowNetwork, mcpAppCsp: entry.mcpAppCsp }
-        : { allowNetwork: entry.allowNetwork }
+        : {
+            allowNetwork: entry.allowNetwork,
+            ...(entry.mode === 'inline' && entry.allowedFrameOrigin
+              ? { allowedFrameOrigin: entry.allowedFrameOrigin }
+              : {}),
+          }
     const relPath = parsed.relPath ?? entry.entryPath
 
     // Serve fixed offline ESM vendor modules from the strict allowlist before
@@ -488,7 +493,11 @@ export function createArtifactRequestHandler(
     }
 
     let bodyBytes: Uint8Array = bytes
-    if (isHtmlMime(mime) && entry.mode !== 'mcp-app') {
+    if (
+      isHtmlMime(mime) &&
+      entry.mode !== 'mcp-app' &&
+      !(entry.mode === 'inline' && entry.skipBridgeInjection)
+    ) {
       const html = Buffer.from(
         bytes.buffer,
         bytes.byteOffset,

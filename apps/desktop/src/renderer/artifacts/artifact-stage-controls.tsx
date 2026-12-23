@@ -10,14 +10,18 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
+  Download,
   Globe,
+  Monitor,
   MoreHorizontal,
   PictureInPicture2,
   RefreshCw,
   Send,
+  Smartphone,
+  Tablet,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n.tsx'
 import { CodeLineSpans } from '../inspector/files-parts.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
@@ -29,6 +33,7 @@ import { ArtifactKindIcon } from './artifact-card.tsx'
 import {
   type ArtifactPickedElement,
   type ArtifactRuntimeError,
+  type ArtifactViewportMode,
   localizeArtifactKindLabel,
   type SessionArtifactItem,
 } from './artifact-types.ts'
@@ -158,29 +163,136 @@ export function ArtifactSwitcherPopover({
   )
 }
 
+export function ArtifactViewportToggle({
+  value,
+  onChange,
+}: {
+  value: ArtifactViewportMode
+  onChange: (next: ArtifactViewportMode) => void
+}) {
+  const { t } = useI18n()
+  const options: ReadonlyArray<{
+    value: ArtifactViewportMode
+    label: string
+    icon: typeof Monitor
+  }> = [
+    { value: 'fill', label: t('artifacts.viewport.fill'), icon: Monitor },
+    { value: 'tablet', label: t('artifacts.viewport.tablet'), icon: Tablet },
+    {
+      value: 'mobile',
+      label: t('artifacts.viewport.mobile'),
+      icon: Smartphone,
+    },
+  ]
+
+  return (
+    <div
+      role="toolbar"
+      aria-label={t('artifacts.viewport.aria')}
+      data-artifact-viewport-toggle="true"
+      className="inline-flex flex-none items-center gap-[2px] rounded-[9px] border border-line bg-surface-subtle p-[2px]"
+    >
+      {options.map((option) => {
+        const active = option.value === value
+        const Icon = option.icon
+        return (
+          <button
+            key={option.value}
+            type="button"
+            data-artifact-viewport={option.value}
+            aria-label={option.label}
+            aria-pressed={active}
+            title={option.label}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              'grid place-items-center size-[22px] p-0 border-0 rounded-[6.5px] cursor-default transition-colors duration-micro ease-standard',
+              active
+                ? 'bg-paper text-ink shadow-tab dark:bg-surface-active'
+                : 'bg-transparent text-muted hover:text-ink',
+            )}
+          >
+            <Icon size={12.5} aria-hidden="true" />
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Responsive viewport backdrop and framed container for HTML/JSX preview iframes. */
+export function ArtifactViewportFrame({
+  interactive,
+  viewport,
+  children,
+}: {
+  interactive: boolean
+  viewport: ArtifactViewportMode
+  children: ReactNode
+}) {
+  const { t } = useI18n()
+  const framed = interactive && (viewport === 'tablet' || viewport === 'mobile')
+
+  return (
+    <div
+      data-artifact-viewport-stage={interactive ? viewport : undefined}
+      className={cn(
+        'flex flex-1 min-h-0 size-full flex-col',
+        framed && 'items-center overflow-auto bg-canvas px-4 py-3',
+      )}
+    >
+      {framed ? (
+        <div
+          data-artifact-viewport-caption="true"
+          className="mb-2 flex-none font-mono text-[11px] font-medium text-subtle tabular-nums select-none"
+        >
+          {viewport === 'tablet'
+            ? t('artifacts.viewport.tabletCaption')
+            : t('artifacts.viewport.mobileCaption')}
+        </div>
+      ) : null}
+      <div
+        data-artifact-viewport-frame={interactive ? viewport : undefined}
+        className={cn(
+          'flex flex-1 min-h-0 w-full flex-col',
+          framed &&
+            'overflow-hidden rounded-paper border border-paper-edge bg-paper shadow-paper',
+          framed && (viewport === 'tablet' ? 'max-w-[768px]' : 'max-w-[390px]'),
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
 export function ArtifactOverflowMenu({
   canPopout,
   canToggleNetwork,
   allowNetwork,
   canCopySource,
+  canSaveAs = false,
   canOpenBrowser,
   copied,
   onPopout,
   onToggleNetwork,
   onReload,
   onCopySource,
+  onSaveAs,
   onOpenInBrowser,
 }: {
   canPopout: boolean
   canToggleNetwork: boolean
   allowNetwork: boolean
   canCopySource: boolean
+  canSaveAs?: boolean
   canOpenBrowser: boolean
   copied: boolean
   onPopout: () => void
   onToggleNetwork: () => void
   onReload: () => void
   onCopySource: () => void
+  onSaveAs?: () => void
   onOpenInBrowser: () => void
 }) {
   const { t } = useI18n()
@@ -295,6 +407,24 @@ export function ArtifactOverflowMenu({
                     ? t('artifacts.actions.copiedSource')
                     : t('artifacts.actions.copySource')}
                 </span>
+              </span>
+            </button>
+          ) : null}
+
+          {canSaveAs && onSaveAs ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-artifact-save-as="true"
+              className={itemClass}
+              onClick={() => {
+                setOpen(false)
+                onSaveAs()
+              }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Download size={13} aria-hidden="true" />
+                <span>{t('artifacts.actions.saveAs')}</span>
               </span>
             </button>
           ) : null}

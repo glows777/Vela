@@ -28,7 +28,7 @@ function utf8ToBase64(text: string): string {
   return btoa(binary)
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -52,7 +52,7 @@ function sanitizeCssFontStack(
   const trimmed = value.trim()
   // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters in embedded CSS font stacks
   if (!trimmed || /[{}<>;\\\x00-\x1f\x7f]/.test(trimmed)) return fallback
-  if (/(?:url|expression)\s*\(/i.test(trimmed)) return fallback
+  if (/(?:url|expression)\s*\(|@import/i.test(trimmed)) return fallback
   const doubleQuotes = (trimmed.match(/"/g) ?? []).length
   const singleQuotes = (trimmed.match(/'/g) ?? []).length
   if (doubleQuotes % 2 !== 0 || singleQuotes % 2 !== 0) return fallback
@@ -125,7 +125,6 @@ export function clampSuggestedFilename(
     .trim()
   return cleaned || fallback
 }
-
 /**
  * Produces a clean filename stem from an artifact title or path for `.svg`/`.png` export.
  */
@@ -303,6 +302,85 @@ export type MermaidPopoutLabels = {
 }
 
 /**
+ * Registers a transient inline HTML artifact, opens it in an isolated pop-out
+ * window (which clones its own owned token), and unconditionally revokes the
+ * transient token inside `finally`.
+ */
+export async function openTransientHtmlPopout(options: {
+  bridge: Pick<ArtifactBridge, 'register' | 'openPopout' | 'revoke'>
+  scope: string
+  messageId: string
+  title: string
+  html: string
+}): Promise<boolean> {
+  const created = await options.bridge.register({
+    scope: options.scope,
+    title: options.title,
+    source: {
+      kind: 'inline',
+      messageId: options.messageId,
+      blockIndex: 0,
+      language: 'html',
+    },
+    content: options.html,
+  })
+  try {
+    return await options.bridge.openPopout(created.token, options.title)
+  } finally {
+    void options.bridge.revoke(created.token).catch(() => {})
+  }
+}
+
+/** Reads sanitized base Paper & Ink CSS values for standalone pop-out HTML documents. */
+export function readPopoutThemeColors(theme: VelaThemeSnapshot) {
+  const t = theme.tokens
+  const isDark = theme.appearance === 'dark'
+  return {
+    isDark,
+    paper: sanitizeCssValue(t['--vela-paper'], isDark ? '#16201e' : '#ffffff'),
+    ink: sanitizeCssValue(t['--vela-ink'], isDark ? '#f2f1eb' : '#122f30'),
+    muted: sanitizeCssValue(t['--vela-muted'], isDark ? '#9eb0aa' : '#4e6260'),
+    teal: sanitizeCssValue(t['--vela-teal'], isDark ? '#8fd0ca' : '#2b6369'),
+    edge: sanitizeCssValue(
+      t['--vela-paper-edge'],
+      isDark ? 'rgba(230,242,236,0.14)' : 'rgba(18,47,48,0.14)',
+    ),
+    line: sanitizeCssValue(
+      t['--vela-line'],
+      isDark ? 'rgba(230,242,236,0.12)' : 'rgba(18,47,48,0.12)',
+    ),
+    selected: sanitizeCssValue(
+      t['--vela-nav-selected'],
+      isDark ? '#1c312b' : '#d6efe0',
+    ),
+    onSelected: sanitizeCssValue(
+      t['--vela-on-nav-selected'],
+      isDark ? '#d7f6e2' : '#0f3331',
+    ),
+    fillQuiet: sanitizeCssValue(
+      t['--vela-fill-quiet'],
+      isDark ? 'rgba(230,242,236,0.08)' : 'rgba(18,47,48,0.06)',
+    ),
+    codeBg: sanitizeCssValue(
+      t['--vela-code-bg'],
+      isDark ? '#0c1312' : '#f4f6f5',
+    ),
+    codeHead: sanitizeCssValue(
+      t['--vela-code-head'],
+      isDark ? '#131d1b' : '#ecf0ed',
+    ),
+    sans: sanitizeCssFontStack(
+      t['--vela-family-sans'],
+      '-apple-system, BlinkMacSystemFont, sans-serif',
+    ),
+    mono: sanitizeCssFontStack(
+      t['--vela-family-mono'],
+      'ui-monospace, monospace',
+    ),
+  }
+}
+
+/**
  * Renders a Mermaid diagram into a CSP-safe interactive HTML document,
  * registers a transient inline token, pops it out into an isolated window
  * (which clones its own owned token), and immediately revokes the transient token.
@@ -323,22 +401,13 @@ export async function openMermaidPopout(options: {
     options.title,
     options.labels,
   )
-  const created = await options.bridge.register({
+  return openTransientHtmlPopout({
+    bridge: options.bridge,
     scope: options.scope,
+    messageId: `mermaid-popout:${options.artifactId.slice(0, 180)}`,
     title: options.title,
-    source: {
-      kind: 'inline',
-      messageId: `mermaid-popout:${options.artifactId.slice(0, 180)}`,
-      blockIndex: 0,
-      language: 'html',
-    },
-    content: html,
+    html,
   })
-  try {
-    return await options.bridge.openPopout(created.token, options.title)
-  } finally {
-    void options.bridge.revoke(created.token).catch(() => {})
-  }
 }
 
 /**
@@ -355,41 +424,18 @@ export function buildMermaidPopoutHtml(
     allowRasterImageDataUrls: false,
   })
   const safeTitle = escapeHtml(title.trim() || 'Diagram')
-  const t = theme.tokens
-  const isDark = theme.appearance === 'dark'
-  const paper = sanitizeCssValue(
-    t['--vela-paper'],
-    isDark ? '#16201e' : '#ffffff',
-  )
-  const ink = sanitizeCssValue(t['--vela-ink'], isDark ? '#f2f1eb' : '#122f30')
-  const muted = sanitizeCssValue(
-    t['--vela-muted'],
-    isDark ? '#9eb0aa' : '#4e6260',
-  )
-  const edge = sanitizeCssValue(
-    t['--vela-paper-edge'],
-    isDark ? 'rgba(230,242,236,0.14)' : 'rgba(18,47,48,0.14)',
-  )
-  const selected = sanitizeCssValue(
-    t['--vela-nav-selected'],
-    isDark ? '#1c312b' : '#d6efe0',
-  )
-  const onSelected = sanitizeCssValue(
-    t['--vela-on-nav-selected'],
-    isDark ? '#d7f6e2' : '#0f3331',
-  )
-  const hoverBg = sanitizeCssValue(
-    t['--vela-fill-quiet'],
-    isDark ? 'rgba(230,242,236,0.08)' : 'rgba(18,47,48,0.06)',
-  )
-  const sans = sanitizeCssFontStack(
-    t['--vela-family-sans'],
-    '-apple-system, BlinkMacSystemFont, sans-serif',
-  )
-  const mono = sanitizeCssFontStack(
-    t['--vela-family-mono'],
-    'ui-monospace, monospace',
-  )
+  const {
+    isDark,
+    paper,
+    ink,
+    muted,
+    edge,
+    selected,
+    onSelected,
+    fillQuiet: hoverBg,
+    sans,
+    mono,
+  } = readPopoutThemeColors(theme)
 
   const fitLabel = escapeHtml(labels?.fit || 'Fit')
   const actualLabel = escapeHtml(labels?.actualSize || '1:1')

@@ -77,6 +77,8 @@ export type ArtifactKind =
 export type ArtifactNetworkPolicy = {
   allowNetwork: boolean
   mcpAppCsp?: McpUiCsp
+  /** Main-process-only exact child `vela-artifact://` origin permitted in read-only MCP App pop-out hosts. */
+  allowedFrameOrigin?: string
 }
 
 export type ArtifactSessionHandle = {
@@ -196,6 +198,21 @@ type ArtifactCopyImageInput =
       token: string
     }
 
+type ArtifactPopoutUrlInput = {
+  scope: string
+  artifactId: string
+  url: string
+  title?: string
+}
+
+type ArtifactMcpAppPopoutInput = {
+  token: string
+  title?: string
+  theme?: 'light' | 'dark'
+  toolArguments?: Record<string, unknown>
+  toolResult?: unknown
+}
+
 export type ArtifactRequest =
   | { method: 'register'; input: ArtifactRegisterInput }
   | { method: 'update'; input: ArtifactUpdateInput }
@@ -204,6 +221,8 @@ export type ArtifactRequest =
   | { method: 'revokeScope'; scope: string }
   | { method: 'list'; scope?: string }
   | { method: 'openPopout'; token: string; title?: string }
+  | { method: 'openPopoutUrl'; input: ArtifactPopoutUrlInput }
+  | { method: 'openMcpAppPopout'; input: ArtifactMcpAppPopoutInput }
   | { method: 'openInBrowser'; token: string }
   | { method: 'readText'; token: string }
   | { method: 'saveFile'; input: ArtifactSaveFileInput }
@@ -220,6 +239,8 @@ export interface ArtifactBridge {
   revokeScope(scope: string): Promise<number>
   list(scope?: string): Promise<ArtifactSessionHandle[]>
   openPopout(token: string, title?: string): Promise<boolean>
+  openPopoutUrl(input: ArtifactPopoutUrlInput): Promise<boolean>
+  openMcpAppPopout(input: ArtifactMcpAppPopoutInput): Promise<boolean>
   openInBrowser(token: string): Promise<boolean>
   readText(token: string): Promise<string>
   saveFile(input: ArtifactSaveFileInput): Promise<ArtifactSaveFileResult>

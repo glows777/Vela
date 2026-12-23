@@ -197,11 +197,21 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   await jsxFrame.locator('#inc-btn').click()
   await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
 
-  // JSX overflow menu supports Pop out + External network + Copy source, but hides Open in browser (never exports raw .tsx/.txt)
+  // JSX responsive viewport switcher preserves live React state across Tablet -> Fill
+  const jsxViewport = panel.locator('[data-artifact-viewport-toggle="true"]')
+  await jsxViewport.locator('[data-artifact-viewport="tablet"]').click()
+  expect(
+    await panel.locator('[data-artifact-viewport-frame="tablet"]').isVisible(),
+  ).toBe(true)
+  await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
+  await jsxViewport.locator('[data-artifact-viewport="fill"]').click()
+
+  // JSX overflow menu supports Pop out + External network + Copy source + Save as…, but hides Open in browser
   await panel.locator('[data-artifact-overflow-trigger="true"]').click()
   expect(
     await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
   ).toBe(1)
+  expect(await page.getByRole('menuitem', { name: 'Save as…' }).count()).toBe(1)
   expect(
     await page
       .getByRole('menuitemcheckbox', { name: /External network/ })
@@ -210,7 +220,8 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   expect(
     await page.getByRole('menuitem', { name: 'Open in browser' }).count(),
   ).toBe(0)
-  await page.keyboard.press('Escape')
+  await page.getByRole('menuitem', { name: 'Save as…' }).click()
+  await panel.getByRole('status').filter({ hasText: '✓ Saved' }).waitFor()
 
   // Live Light/Dark sync on JSX iframe
   await page.evaluate(() => window.__finalApi?.setTheme('dark'))
@@ -297,16 +308,76 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   )
   expect(turnText).toContain('Tighten slide 2 launch gates.')
 
-  // Verify Open in browser works and External network/Pop out are hidden in overflow menu
+  // Verify Open in browser and Pop out window work while External network stays hidden in overflow menu
   await panel.locator('[data-artifact-overflow-trigger="true"]').click()
   expect(
     await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
-  ).toBe(0)
+  ).toBe(1)
   expect(
     await page
       .getByRole('menuitemcheckbox', { name: /External network/ })
       .count(),
   ).toBe(0)
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: {
+              info: () => Promise<{
+                count: number
+                hasPreloadExposed: boolean
+                windows: Array<{ text: string }>
+              }>
+            }
+          }
+        ).__finalPopoutProbe
+        const res = await probe?.info()
+        return Boolean(
+          res &&
+            res.count === 1 &&
+            !res.hasPreloadExposed &&
+            res.windows.some((w) => w.text.includes('Q4 Release Roadmap')),
+        )
+      }),
+    true,
+  )
+  // Re-opening Pop out focuses existing window (deduplicated by scope + artifactId)
+  await panel.locator('[data-artifact-overflow-trigger="true"]').click()
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await Bun.sleep(120)
+  expect(
+    await page.evaluate(async () => {
+      const probe = (
+        window as unknown as {
+          __finalPopoutProbe?: { info: () => Promise<{ count: number }> }
+        }
+      ).__finalPopoutProbe
+      return (await probe?.info())?.count ?? -1
+    }),
+  ).toBe(1)
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        __finalPopoutProbe?: { closeAll: () => Promise<boolean> }
+      }
+    ).__finalPopoutProbe?.closeAll(),
+  )
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: { info: () => Promise<{ count: number }> }
+          }
+        ).__finalPopoutProbe
+        return (await probe?.info())?.count ?? -1
+      }),
+    0,
+  )
+
+  await panel.locator('[data-artifact-overflow-trigger="true"]').click()
   await page.getByRole('menuitem', { name: 'Open in browser' }).click()
   await waitUntil(
     () => page!.evaluate(() => window.__finalLog?.openedLinks.length ?? 0),
@@ -452,7 +523,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   const mcpCard = page
     .locator('[data-artifact-card]')
     .filter({ hasText: 'Inspect Metrics' })
-    .first()
+    .last()
   await mcpCard.waitFor({ timeout: 10_000 })
   await mcpCard.click()
 
@@ -481,7 +552,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   )
   expect(sharedText).toContain('Telemetry check: p95 latency steady at 42 ms.')
 
-  // Inapplicable controls hidden for mcp-app
+  // Inapplicable controls hidden for mcp-app, while read-only Pop out window is enabled
   const projPanel = page.locator('[data-artifacts-panel="true"]')
   expect(
     await projPanel
@@ -491,10 +562,123 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   await projPanel.locator('[data-artifact-overflow-trigger="true"]').click()
   expect(
     await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
-  ).toBe(0)
+  ).toBe(1)
   expect(
     await page.getByRole('menuitem', { name: 'Open in browser' }).count(),
   ).toBe(0)
+
+  // Pop out MCP App into isolated read-only host window: completes ui/initialize + tool-result with zero window.vela
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: {
+              info: () => Promise<{
+                count: number
+                hasPreloadExposed: boolean
+                windows: Array<{ childText: string }>
+              }>
+            }
+          }
+        ).__finalPopoutProbe
+        const res = await probe?.info()
+        return Boolean(
+          res &&
+            res.count === 1 &&
+            !res.hasPreloadExposed &&
+            res.windows.some(
+              (w) =>
+                w.childText.includes('Connected to host') &&
+                w.childText.includes('p95 Latency: 42 ms'),
+            ),
+        )
+      }),
+    true,
+  )
+  // Privileged tools/call inside read-only pop-out is refused cleanly without reaching backend
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        __finalPopoutProbe?: { clickMcpReset: () => Promise<boolean> }
+      }
+    ).__finalPopoutProbe?.clickMcpReset(),
+  )
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: {
+              info: () => Promise<{ windows: Array<{ childText: string }> }>
+            }
+          }
+        ).__finalPopoutProbe
+        const res = await probe?.info()
+        return Boolean(
+          res?.windows.some((w) => w.childText.includes('Read-only pop-out')),
+        )
+      }),
+    true,
+  )
+  // Switching to an earlier revision of the same MCP App resource while the v2 pop-out
+  // is still open preserves Pop out window and refreshes the pop-out to the v1 snapshot.
+  await projPanel.locator('[data-artifact-switcher-trigger="true"]').click()
+  await page
+    .locator('[data-artifact-switcher-item]')
+    .filter({ hasText: 'v1' })
+    .first()
+    .click()
+  await mcpFrame.getByText('p95 Latency: 18 ms').waitFor({ timeout: 10_000 })
+  await projPanel.locator('[data-artifact-overflow-trigger="true"]').click()
+  expect(
+    await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
+  ).toBe(1)
+  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: {
+              info: () => Promise<{
+                count: number
+                hasPreloadExposed: boolean
+                windows: Array<{ childText: string }>
+              }>
+            }
+          }
+        ).__finalPopoutProbe
+        const res = await probe?.info()
+        return Boolean(
+          res &&
+            res.count === 1 &&
+            !res.hasPreloadExposed &&
+            res.windows.some((w) => w.childText.includes('p95 Latency: 18 ms')),
+        )
+      }),
+    true,
+  )
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        __finalPopoutProbe?: { closeAll: () => Promise<boolean> }
+      }
+    ).__finalPopoutProbe?.closeAll(),
+  )
+  await waitUntil(
+    () =>
+      page!.evaluate(async () => {
+        const probe = (
+          window as unknown as {
+            __finalPopoutProbe?: { info: () => Promise<{ count: number }> }
+          }
+        ).__finalPopoutProbe
+        return (await probe?.info())?.count ?? -1
+      }),
+    0,
+  )
 
   // Zero internal plumbing strings in visible UI chrome
   const visibleBody = await page.locator('body').innerText()

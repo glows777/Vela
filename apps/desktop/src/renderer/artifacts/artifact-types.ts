@@ -4,13 +4,19 @@
  */
 
 import type {
+  ArtifactBridge,
   ArtifactInlineLanguage,
   ArtifactKind,
   ArtifactRegisterInput,
+  ArtifactSaveFileResult,
+  ArtifactSessionHandle,
 } from '../../shared/artifacts.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
+import { suggestedExportStem } from './media-export.ts'
+
+export type ArtifactViewportMode = 'fill' | 'tablet' | 'mobile'
 
 type SessionArtifactSource =
   | {
@@ -241,4 +247,106 @@ export function buildArtifactRegisterInput(
     }
   }
   return null
+}
+
+/** True when the artifact kind supports native `Save as…` export from the overflow menu. */
+export function isArtifactExportableKind(kind: ArtifactKind): boolean {
+  return kind !== 'open-artifacts' && kind !== 'mcp-app'
+}
+
+/** Produces a clean default filename with extension for universal `Save as…` export. */
+export function suggestedArtifactSaveName(item: SessionArtifactItem): string {
+  if (item.kind === 'markdown') {
+    return `${suggestedExportStem(item.title, 'document')}.md`
+  }
+  if (item.kind === 'mermaid') {
+    return `${suggestedExportStem(item.title, 'diagram')}.mmd`
+  }
+  if (item.source.kind === 'workspace') {
+    const normalized = item.source.path.replaceAll('\\', '/')
+    const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+    if (base) return base
+  }
+  if (item.source.kind === 'inline') {
+    return `${suggestedExportStem(item.title, 'artifact')}.${item.source.language}`
+  }
+  return suggestedExportStem(item.title, 'artifact')
+}
+
+/** Translates iframe-local picked element bounds into the enclosing `<ArtifactsPanel />` canvas frame. */
+export function offsetPickedElementRect(
+  picked: ArtifactPickedElement,
+  iframeRect: { left: number; top: number },
+  canvasRect: { left: number; top: number },
+): ArtifactPickedElement {
+  const offsetX = Math.round(iframeRect.left - canvasRect.left)
+  const offsetY = Math.round(iframeRect.top - canvasRect.top)
+  return {
+    ...picked,
+    rect: {
+      x: picked.rect.x + offsetX,
+      y: picked.rect.y + offsetY,
+      width: picked.rect.width,
+      height: picked.rect.height,
+    },
+  }
+}
+
+/**
+ * Exports an artifact via native `Save as…` without truncating large workspace files:
+ * - Framed artifacts (`activeHandle`) stream directly from their active token.
+ * - Unframed workspace-backed artifacts (`markdown` / `mermaid`) mint a transient
+ *   workspace token so main-process `workspaceProxy` streams full untruncated bytes
+ *   (up to `ARTIFACT_MAX_BYTES = 8 MiB`) instead of `workspaceInspector.readFile`'s
+ *   512 KiB preview cap, and unconditionally revoke the token in `finally`.
+ * - Inline `markdown` / `mermaid` artifacts save their full in-memory source text.
+ */
+export async function saveArtifactItem(options: {
+  bridge: Pick<ArtifactBridge, 'register' | 'saveFile' | 'revoke'>
+  scope: string
+  item: SessionArtifactItem
+  activeHandle: ArtifactSessionHandle | null
+  resolveSourceText: () => Promise<string>
+}): Promise<ArtifactSaveFileResult> {
+  const { bridge, scope, item, activeHandle, resolveSourceText } = options
+  const suggestedName = suggestedArtifactSaveName(item)
+
+  if (activeHandle) {
+    return bridge.saveFile({
+      token: activeHandle.token,
+      suggestedName,
+    })
+  }
+
+  if (item.source.kind === 'workspace') {
+    const registerInput = buildArtifactRegisterInput(scope, item)
+    if (!registerInput || typeof bridge.register !== 'function') {
+      throw new Error('Workspace artifact export is unavailable')
+    }
+    const created = await bridge.register(registerInput)
+    try {
+      return await bridge.saveFile({
+        token: created.token,
+        suggestedName,
+      })
+    } finally {
+      if (typeof bridge.revoke === 'function') {
+        void bridge.revoke(created.token).catch(() => {})
+      }
+    }
+  }
+
+  if (item.kind === 'markdown' || item.kind === 'mermaid') {
+    const text = await resolveSourceText()
+    return bridge.saveFile({
+      suggestedName,
+      text,
+      mime:
+        item.kind === 'markdown'
+          ? 'text/markdown; charset=utf-8'
+          : 'text/plain; charset=utf-8',
+    })
+  }
+
+  return { saved: false }
 }

@@ -14,16 +14,14 @@ import {
   getArtifactMimeType,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
-import { ReplyText } from '../components/streaming-markdown.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import {
   inspectorTargetKey,
   inspectorStyles as styles,
 } from '../inspector/inspector-styles.ts'
-import { IntelligentUiContext } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
-import { SessionArtifactsContext } from './artifact-context.tsx'
+import { MarkdownArtifactStage } from './markdown-artifact-stage.tsx'
 import { MediaArtifactStage } from './media-artifact-stage.tsx'
 import { MermaidFigure } from './mermaid-figure.tsx'
 import { useLiveVelaThemeSnapshot } from './theme-sync.ts'
@@ -174,18 +172,12 @@ export function FilesRichPreview({
       )
     }
     return (
-      <IntelligentUiContext.Provider value={undefined}>
-        <SessionArtifactsContext.Provider value={undefined}>
-          <div
-            className="flex-1 min-h-0 overflow-y-auto bg-paper px-6 py-5"
-            data-files-rich-preview="markdown"
-          >
-            <div className="mx-auto max-w-[720px]">
-              <ReplyText text={textContent ?? ''} live={false} />
-            </div>
-          </div>
-        </SessionArtifactsContext.Provider>
-      </IntelligentUiContext.Provider>
+      <MarkdownArtifactStage
+        source={textContent ?? ''}
+        title={path}
+        paddingClassName="px-6 py-5"
+        dataAttributes={{ 'data-files-rich-preview': 'markdown' }}
+      />
     )
   }
 

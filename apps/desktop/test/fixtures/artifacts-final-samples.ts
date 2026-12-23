@@ -216,6 +216,7 @@ import { registerArtifactScheme, installArtifactProtocol, shouldAllowFrameNaviga
 import { createArtifactRegistry } from ${JSON.stringify(join(desktop, 'src/main/artifacts/registry.ts'))}
 import { createArtifactWorkspaceProxy } from ${JSON.stringify(join(desktop, 'src/main/artifacts/workspace-proxy.ts'))}
 import { createArtifactPopoutController } from ${JSON.stringify(join(desktop, 'src/main/artifacts/popout.ts'))}
+import { isArtifactPopoutWindow } from ${JSON.stringify(join(desktop, 'src/main/artifacts/popout-model.ts'))}
 import { setupArtifactsIpc } from ${JSON.stringify(join(desktop, 'src/main/artifacts/ipc.ts'))}
 import { setupMcpAppsIpc } from ${JSON.stringify(join(desktop, 'src/main/artifacts/mcp-apps-ipc.ts'))}
 
@@ -232,16 +233,57 @@ app.whenReady().then(() => {
   const proxy = createArtifactWorkspaceProxy(getResolver)
   popout = createArtifactPopoutController({ registry, workspaceProxy: proxy })
   installArtifactProtocol(session.defaultSession, registry, proxy, { mainDir: __dirname })
+  const oaOrigin = new URL(${JSON.stringify(openArtifactsEmbedUrl)}).origin
   setupArtifactsIpc({
     registry,
     getWorkspaceResolver: getResolver,
+    getOpenArtifactsOrigin: () => oaOrigin,
     openPopout: (h, title) => popout!.open(h, title),
+    openPopoutUrl: (input) => popout!.openUrl(input),
+    openMcpAppPopout: (input) => popout!.openMcpApp(input),
     closePopoutByToken: (t) => popout!.closeByToken(t),
     closePopoutByScope: (s) => popout!.closeByScope(s),
     openInBrowser: async () => true,
     readText: (t) => popout!.readText(t),
     saveFile: async (input) => ({ saved: true, path: '/tmp/' + input.suggestedName }),
     copyImage: (input) => popout!.copyImage(input),
+  })
+  ipcMain.handle('final:popout-info', async () => {
+    const popouts = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && isArtifactPopoutWindow(w))
+    let hasPreloadExposed = false
+    const windows: Array<{ title: string; url: string; text: string; childText: string }> = []
+    for (const w of popouts) {
+      if (await w.webContents.executeJavaScript('typeof window.vela !== "undefined"').catch(() => false)) {
+        hasPreloadExposed = true
+      }
+      const text = String(await w.webContents.executeJavaScript('(document.body && document.body.innerText) || ""').catch(() => ''))
+      let childText = ''
+      const childFrame = w.webContents.mainFrame.frames[0]
+      if (childFrame) {
+        if (await childFrame.executeJavaScript('typeof window.vela !== "undefined"').catch(() => false)) {
+          hasPreloadExposed = true
+        }
+        childText = String(await childFrame.executeJavaScript('(document.body && document.body.innerText) || ""').catch(() => ''))
+      }
+      windows.push({ title: w.getTitle(), url: w.webContents.getURL(), text, childText })
+    }
+    return { count: popouts.length, hasPreloadExposed, windows }
+  })
+  ipcMain.handle('final:click-mcp-popout-reset', async () => {
+    const popouts = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && isArtifactPopoutWindow(w))
+    for (const w of popouts) {
+      const childFrame = w.webContents.mainFrame.frames[0]
+      if (!childFrame) continue
+      const clicked = await childFrame.executeJavaScript('var b = document.getElementById("reset-btn"); if (b) { b.click(); true; } else false;').catch(() => false)
+      if (clicked) return true
+    }
+    return false
+  })
+  ipcMain.handle('final:close-popouts', () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed() && isArtifactPopoutWindow(w)) w.close()
+    }
+    return true
   })
   setupMcpAppsIpc({
     registry,
@@ -324,6 +366,8 @@ contextBridge.exposeInMainWorld('__realArtifactsBridge', {
   revokeScope: (scope: string) => askArtifacts({ method: 'revokeScope', scope }),
   list: (scope?: string) => askArtifacts({ method: 'list', scope }),
   openPopout: (token: string, title?: string) => askArtifacts({ method: 'openPopout', token, title }),
+  openPopoutUrl: (input: unknown) => askArtifacts({ method: 'openPopoutUrl', input } as ArtifactRequest),
+  openMcpAppPopout: (input: unknown) => askArtifacts({ method: 'openMcpAppPopout', input } as ArtifactRequest),
   openInBrowser: (token: string) => askArtifacts({ method: 'openInBrowser', token }),
   readText: (token: string) => askArtifacts({ method: 'readText', token }),
   saveFile: (input: unknown) => askArtifacts({ method: 'saveFile', input } as ArtifactRequest),
@@ -337,6 +381,11 @@ contextBridge.exposeInMainWorld('__realMcpAppsBridge', {
 contextBridge.exposeInMainWorld('__oaServerConfig', {
   embedUrl: ${JSON.stringify(openArtifactsEmbedUrl)},
   viewUrl: ${JSON.stringify(openArtifactsViewUrl)},
+})
+contextBridge.exposeInMainWorld('__finalPopoutProbe', {
+  info: () => ipcRenderer.invoke('final:popout-info'),
+  clickMcpReset: () => ipcRenderer.invoke('final:click-mcp-popout-reset'),
+  closeAll: () => ipcRenderer.invoke('final:close-popouts'),
 })
 `
   writeFileSync(preloadEntrySrc, preloadCode, 'utf8')

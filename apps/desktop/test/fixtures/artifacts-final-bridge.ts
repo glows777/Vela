@@ -199,6 +199,39 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
         {
           id: 'call-mcp-1',
           name: 'mcp__analytics__inspect_metrics',
+          input: { window: '1h' },
+          output: 'p95 latency: 18 ms',
+          status: 'done',
+          mcpApp: {
+            server: 'analytics',
+            tool: 'inspect_metrics',
+            resourceUri: 'ui://analytics/dashboard.html',
+            prefersBorder: false,
+            toolResult: {
+              content: [{ type: 'text', text: 'p95 latency: 18 ms' }],
+              structuredContent: { p95Ms: 18 },
+            },
+          },
+        },
+      ],
+    },
+    {
+      id: 'pu2',
+      sessionId: 'sess-proj-final',
+      role: 'user',
+      text: 'Refresh metrics over the 24h window.',
+      createdAt: '2026-12-20T14:01:20.000Z',
+    },
+    {
+      id: 'pa2',
+      sessionId: 'sess-proj-final',
+      role: 'assistant',
+      createdAt: '2026-12-20T14:01:25.000Z',
+      text: 'Updated live service telemetry over 24h.',
+      tools: [
+        {
+          id: 'call-mcp-2',
+          name: 'mcp__analytics__inspect_metrics',
           input: { window: '24h' },
           output: 'p95 latency: 42 ms',
           status: 'done',

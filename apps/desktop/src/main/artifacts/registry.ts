@@ -42,6 +42,10 @@ type InlineArtifactEntry = {
   entryPath: string
   mime: string
   allowNetwork: boolean
+  /** Main-process-only exact child origin for read-only MCP App pop-out hosts. */
+  allowedFrameOrigin?: string
+  /** Main-process-only flag suppressing Vela bridge script injection on internal wrapper shells. */
+  skipBridgeInjection?: boolean
   source: Extract<ArtifactSource, { kind: 'inline' }>
   bytes: Uint8Array
   assets: Map<string, InlineArtifactAsset>
@@ -91,10 +95,25 @@ type McpAppArtifactRegisterInput = {
   csp: McpUiCsp
 }
 
+type McpAppPopoutHostRegisterInput = {
+  scope: string
+  title: string
+  html: string
+  childOrigin: string
+  source: Extract<ArtifactSource, { kind: 'mcp-app' }>
+}
+
 type ArtifactRegistryEntry =
   | InlineArtifactEntry
   | WorkspaceArtifactEntry
   | McpAppArtifactEntry
+
+/** True when a registry entry is an internal main-process-only pop-out host shell. */
+export function isInternalPopoutHostEntry(
+  entry: ArtifactRegistryEntry | undefined,
+): boolean {
+  return Boolean(entry && entry.mode === 'inline' && entry.allowedFrameOrigin)
+}
 
 export type ArtifactRegistryOptions = {
   maxEntries?: number
@@ -107,6 +126,10 @@ export type ArtifactRegistryOptions = {
 export type ArtifactRegistry = {
   register(input: ArtifactRegisterInput): ArtifactSessionHandle
   clone(token: string): ArtifactSessionHandle
+  cloneMcpAppForPopout(token: string): ArtifactSessionHandle
+  registerMcpAppPopoutHost(
+    input: McpAppPopoutHostRegisterInput,
+  ): ArtifactSessionHandle
   registerMcpApp(input: McpAppArtifactRegisterInput): ArtifactSessionHandle
   update(input: ArtifactUpdateInput): ArtifactSessionHandle
   setNetwork(token: string, allowNetwork: boolean): ArtifactSessionHandle
@@ -163,6 +186,17 @@ function encodeInlineUtf8(text: string, label: string): Uint8Array {
     )
   }
   return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
+function cloneMcpUiCsp(csp: McpUiCsp): McpUiCsp {
+  return {
+    ...(csp.connectDomains ? { connectDomains: [...csp.connectDomains] } : {}),
+    ...(csp.resourceDomains
+      ? { resourceDomains: [...csp.resourceDomains] }
+      : {}),
+    ...(csp.frameDomains ? { frameDomains: [...csp.frameDomains] } : {}),
+    ...(csp.baseUriDomains ? { baseUriDomains: [...csp.baseUriDomains] } : {}),
+  }
 }
 
 function buildInlineAssets(rawAssets: Record<string, string> | undefined): {
@@ -250,6 +284,26 @@ export function createArtifactRegistry(
       if (entry.mode === 'inline' || entry.mode === 'mcp-app') {
         deleteEntry(key)
       }
+    }
+  }
+
+  const prepareCloneInlineBudget = (
+    payloadBytes: number,
+    preserveToken: string,
+  ) => {
+    if (
+      payloadBytes > maxTotalInlineBytes ||
+      (maxEntries >= 2 && payloadBytes * 2 > maxTotalInlineBytes)
+    ) {
+      throw new RangeError(
+        `Artifact payload (${payloadBytes} bytes) exceeds registry inline budget`,
+      )
+    }
+    evictForNewEntry(payloadBytes, preserveToken)
+    if (totalInlineBytes + payloadBytes > maxTotalInlineBytes) {
+      throw new RangeError(
+        `Artifact payload (${payloadBytes} bytes) exceeds registry inline budget`,
+      )
     }
   }
 
@@ -352,23 +406,13 @@ export function createArtifactRegistry(
           'MCP App artifacts cannot be cloned into standalone pop-out windows',
         )
       }
+      if (isInternalPopoutHostEntry(existing)) {
+        throw new Error('Internal pop-out host shells cannot be cloned')
+      }
       const ts = now()
       const clonedToken = mintToken()
       if (existing.mode === 'inline') {
-        if (
-          existing.totalBytes > maxTotalInlineBytes ||
-          (maxEntries >= 2 && existing.totalBytes * 2 > maxTotalInlineBytes)
-        ) {
-          throw new RangeError(
-            `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
-          )
-        }
-        evictForNewEntry(existing.totalBytes, existing.token)
-        if (totalInlineBytes + existing.totalBytes > maxTotalInlineBytes) {
-          throw new RangeError(
-            `Artifact payload (${existing.totalBytes} bytes) exceeds registry inline budget`,
-          )
-        }
+        prepareCloneInlineBudget(existing.totalBytes, existing.token)
         const clonedAssets = new Map<
           string,
           { mime: string; bytes: Uint8Array }
@@ -404,6 +448,85 @@ export function createArtifactRegistry(
       return toHandle(copy)
     },
 
+    cloneMcpAppForPopout(token) {
+      if (!isValidArtifactToken(token)) {
+        throw new TypeError('Invalid artifact token')
+      }
+      const existing = entries.get(token)
+      if (!existing) {
+        throw new Error(`Unknown artifact token: ${token}`)
+      }
+      if (existing.mode !== 'mcp-app') {
+        throw new TypeError('Artifact token does not reference an MCP App')
+      }
+      prepareCloneInlineBudget(existing.totalBytes, existing.token)
+      const ts = now()
+      const clonedToken = mintToken()
+      const clonedCsp = cloneMcpUiCsp(existing.mcpAppCsp)
+      const copy: McpAppArtifactEntry = {
+        ...existing,
+        token: clonedToken,
+        mcpAppCsp: clonedCsp,
+        source: { ...existing.source, csp: clonedCsp },
+        bytes: new Uint8Array(existing.bytes),
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      entries.set(clonedToken, copy)
+      totalInlineBytes += copy.totalBytes
+      return toHandle(copy)
+    },
+
+    registerMcpAppPopoutHost(input) {
+      const childOriginMatch = new RegExp(
+        `^${ARTIFACT_SCHEME}://([0-9a-f]{32})$`,
+      ).exec(input.childOrigin)
+      if (!childOriginMatch || !isValidArtifactToken(childOriginMatch[1])) {
+        throw new TypeError(
+          `Disallowed MCP App pop-out child origin: ${input.childOrigin}`,
+        )
+      }
+      const ts = now()
+      const token = mintToken()
+      const bytes = encodeInlineUtf8(input.html, 'MCP App pop-out host HTML')
+      if (bytes.byteLength > maxTotalInlineBytes) {
+        throw new RangeError(
+          `Artifact payload (${bytes.byteLength} bytes) exceeds registry inline budget`,
+        )
+      }
+      evictForNewEntry(bytes.byteLength, childOriginMatch[1])
+      const entry: InlineArtifactEntry = {
+        mode: 'inline',
+        token,
+        scope: input.scope,
+        title: input.title.trim() || 'App',
+        kind: 'html',
+        entryPath: 'index.html',
+        mime: 'text/html; charset=utf-8',
+        allowNetwork: false,
+        allowedFrameOrigin: input.childOrigin,
+        skipBridgeInjection: true,
+        source: {
+          kind: 'inline',
+          messageId:
+            `mcp-popout:${input.source.server}:${input.source.tool}`.slice(
+              0,
+              240,
+            ),
+          blockIndex: 0,
+          language: 'html',
+        },
+        bytes,
+        assets: new Map(),
+        totalBytes: bytes.byteLength,
+        createdAt: ts,
+        updatedAt: ts,
+      }
+      entries.set(token, entry)
+      totalInlineBytes += bytes.byteLength
+      return toHandle(entry)
+    },
+
     registerMcpApp(input) {
       const ts = now()
       const token = mintToken()
@@ -418,20 +541,7 @@ export function createArtifactRegistry(
           `Artifact payload (${bytes.byteLength} bytes) exceeds registry inline budget`,
         )
       }
-      const clonedCsp: McpUiCsp = {
-        ...(input.csp.connectDomains
-          ? { connectDomains: [...input.csp.connectDomains] }
-          : {}),
-        ...(input.csp.resourceDomains
-          ? { resourceDomains: [...input.csp.resourceDomains] }
-          : {}),
-        ...(input.csp.frameDomains
-          ? { frameDomains: [...input.csp.frameDomains] }
-          : {}),
-        ...(input.csp.baseUriDomains
-          ? { baseUriDomains: [...input.csp.baseUriDomains] }
-          : {}),
-      }
+      const clonedCsp = cloneMcpUiCsp(input.csp)
       const allowNetwork = Boolean(
         clonedCsp.connectDomains?.length ||
           clonedCsp.resourceDomains?.length ||
@@ -478,6 +588,9 @@ export function createArtifactRegistry(
         throw new Error(
           'Only inline artifacts can be updated in place; workspace files are read live',
         )
+      }
+      if (isInternalPopoutHostEntry(existing)) {
+        throw new Error('Internal pop-out host shells cannot be updated')
       }
       const nextMime = input.mime ?? existing.mime
       if (!isAllowedArtifactMime(nextMime)) {
@@ -532,6 +645,11 @@ export function createArtifactRegistry(
           'Cannot override network policy on MCP App artifacts; CSP is fixed by validated resource metadata',
         )
       }
+      if (isInternalPopoutHostEntry(existing)) {
+        throw new Error(
+          'Cannot override network policy on internal pop-out host shells',
+        )
+      }
       existing.allowNetwork = allowNetwork
       existing.updatedAt = now()
       entries.delete(token)
@@ -572,6 +690,7 @@ export function createArtifactRegistry(
     list(scope) {
       const result: ArtifactSessionHandle[] = []
       for (const entry of entries.values()) {
+        if (isInternalPopoutHostEntry(entry)) continue
         if (scope === undefined || entry.scope === scope) {
           result.push(toHandle(entry))
         }
