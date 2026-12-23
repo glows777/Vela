@@ -50,6 +50,7 @@ const AGY_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('clear', 'Clear conversation history and start fresh'),
   builtin('model', 'Switch or inspect active model'),
   builtin('plan', 'Switch to or inspect plan mode'),
+  builtin('resume', 'Resume a previous conversation', true),
   builtin('review', 'Review current repository changes'),
   builtin('status', 'Show session status'),
   builtin('skills', 'List available skills'),

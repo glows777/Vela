@@ -11,7 +11,8 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { MAX_FD_ENTRIES, MAX_LSOF_BYTES, scanLsofFieldOutput } from './lsof.ts'
 import { isValidPid } from './parsers/normalize.ts'
@@ -21,6 +22,8 @@ const execFileAsync = promisify(execFile)
 
 const LOCK_FILE_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lock$/i
+const CONVERSATION_DB_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db(?:-wal|-shm)?$/i
 const PROBE_TIMEOUT_MS = 3000
 const PROBE_TIMEOUT_SEC = 3
 const DARWIN_O_SHLOCK = 0x10
@@ -42,6 +45,8 @@ export type DarwinLsofRecord = {
   name?: string
 }
 
+const MAX_REMOTE_DB_PATHS = 128
+
 export type AgyPresenceLock = {
   sessionId: string
   lockPath: string
@@ -53,6 +58,18 @@ export function isPresenceLockPath(filePath: string): boolean {
     basename(dirname(filePath)) === 'presence' &&
     LOCK_FILE_RE.test(basename(filePath))
   )
+}
+
+export function isConversationDbPath(filePath: string): boolean {
+  return (
+    basename(dirname(filePath)) === 'conversations' &&
+    CONVERSATION_DB_RE.test(basename(filePath))
+  )
+}
+
+function conversationDbSessionId(filePath: string): string | null {
+  if (basename(dirname(filePath)) !== 'conversations') return null
+  return CONVERSATION_DB_RE.exec(basename(filePath))?.[1] ?? null
 }
 
 function parseAllDarwinLsofRecords(stdout: string): DarwinLsofRecord[] | null {
@@ -187,13 +204,131 @@ function canonicalLockPath(filePath: string): string | null {
   }
 }
 
+/**
+ * Strict fallback selector used ONLY when an `agy` process holds zero exclusive
+ * `presence/<uuid>.lock` files (e.g. `/resume` into a conversation already open
+ * in another CLI instance). Only binds when the process holds open descriptors
+ * for a single unique `conversations/<uuid>.db` (`.db`, `.db-wal`, `.db-shm`);
+ * fails closed (`null`) whenever multiple conversations remain open so shared
+ * filesystem mtimes from other processes can never hijack the active binding.
+ */
+export function selectFallbackAgyConversationDb(
+  paths: readonly string[],
+): AgyPresenceLock | null {
+  let chosen: AgyPresenceLock | null = null
+  let chosenKey: string | null = null
+  for (const filePath of paths) {
+    const sessionId = conversationDbSessionId(filePath)
+    if (!sessionId) continue
+    const dataDir = dirname(dirname(filePath))
+    const key = `${dataDir}\0${sessionId.toLowerCase()}`
+    if (chosenKey === null) {
+      chosenKey = key
+      chosen = {
+        sessionId,
+        lockPath: `${dirname(filePath)}/${sessionId}.db`,
+        dataDir,
+      }
+    } else if (key !== chosenKey) {
+      return null
+    }
+  }
+  return chosen
+}
+
+function resolveAllowedAgyConversationsDir(
+  homeDir: string,
+  agyDataDir?: string,
+): string | null {
+  const root = agyDataDir?.trim()
+    ? resolve(agyDataDir)
+    : join(homeDir, '.gemini', 'antigravity-cli')
+  try {
+    return realpathSync(join(root, 'conversations'))
+  } catch {
+    return null
+  }
+}
+
+function canonicalConversationDbPath(
+  filePath: string,
+  allowedDbDir: string | null,
+): string | null {
+  if (!allowedDbDir) return null
+  try {
+    const link = lstatSync(filePath)
+    if (link.isSymbolicLink() || !link.isFile() || link.nlink !== 1) return null
+    const canonical = realpathSync(filePath)
+    if (
+      dirname(canonical) !== allowedDbDir ||
+      basename(canonical) !== basename(filePath) ||
+      !isConversationDbPath(canonical)
+    ) {
+      return null
+    }
+    return canonical
+  } catch {
+    return null
+  }
+}
+
+function parseSinglePidDarwinRecords(
+  stdout: string,
+  expectedPid: number,
+): DarwinLsofRecord[] | null {
+  const allRecords = parseAllDarwinLsofRecords(stdout)
+  if (
+    !allRecords ||
+    allRecords.length === 0 ||
+    allRecords.some((record) => record.pid !== expectedPid)
+  ) {
+    return null
+  }
+  return allRecords
+}
+
+function filterDarwinFdRecords(
+  records: readonly DarwinLsofRecord[],
+  predicate: (name: string) => boolean,
+): DarwinLsofRecord[] {
+  return records.filter(
+    (record) =>
+      /^\d+$/.test(record.fd) &&
+      record.name !== undefined &&
+      predicate(record.name),
+  )
+}
+
 async function findLocalDarwinLock(
   pid: number,
+  homeDir: string,
+  agyDataDir?: string,
 ): Promise<AgyPresenceLock | null> {
   const stdout = await runLocalLsof(['-a', '-p', String(pid)])
   if (!stdout) return null
-  const candidates = parseDarwinLsofLocks(stdout, pid)
-  if (!candidates || candidates.length === 0) return null
+  const allRecords = parseSinglePidDarwinRecords(stdout, pid)
+  if (!allRecords) return null
+  const candidates = filterDarwinFdRecords(allRecords, isPresenceLockPath)
+
+  if (candidates.length === 0) {
+    const allowedDbDir = resolveAllowedAgyConversationsDir(homeDir, agyDataDir)
+    const dbPaths: string[] = []
+    for (const record of filterDarwinFdRecords(
+      allRecords,
+      isConversationDbPath,
+    )) {
+      const checked = canonicalConversationDbPath(record.name!, allowedDbDir)
+      if (checked) {
+        dbPaths.push(checked)
+      } else if (
+        allowedDbDir &&
+        dirname(resolve(record.name!)) === allowedDbDir
+      ) {
+        return null
+      }
+    }
+    return selectFallbackAgyConversationDb(dbPaths)
+  }
 
   const verified: string[] = []
   for (const record of candidates) {
@@ -238,7 +373,11 @@ async function findLocalDarwinLock(
   return selectSinglePresenceLock(verified)
 }
 
-function findLocalLinuxLock(pid: number): AgyPresenceLock | null {
+function findLocalLinuxLock(
+  pid: number,
+  homeDir: string,
+  agyDataDir?: string,
+): AgyPresenceLock | null {
   let dir: ReturnType<typeof opendirSync>
   try {
     dir = opendirSync(`/proc/${pid}/fd`)
@@ -246,6 +385,9 @@ function findLocalLinuxLock(pid: number): AgyPresenceLock | null {
     return null
   }
   const verified: string[] = []
+  const dbPaths: string[] = []
+  let dbFallbackAmbiguous = false
+  const allowedDbDir = resolveAllowedAgyConversationsDir(homeDir, agyDataDir)
   try {
     let count = 0
     for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
@@ -258,13 +400,42 @@ function findLocalLinuxLock(pid: number): AgyPresenceLock | null {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
         return null
       }
-      if (
-        target.endsWith(' (deleted)') &&
-        isPresenceLockPath(target.slice(0, -' (deleted)'.length))
-      ) {
-        return null
+      if (target.endsWith(' (deleted)')) {
+        const deletedPath = target.slice(0, -' (deleted)'.length)
+        if (isPresenceLockPath(deletedPath)) return null
+        if (
+          allowedDbDir &&
+          isConversationDbPath(deletedPath) &&
+          dirname(deletedPath) === allowedDbDir
+        ) {
+          dbFallbackAmbiguous = true
+        }
+        continue
       }
-      if (!isPresenceLockPath(target)) continue
+      if (!isPresenceLockPath(target)) {
+        if (isConversationDbPath(target)) {
+          const checked = canonicalConversationDbPath(target, allowedDbDir)
+          if (checked) {
+            try {
+              const held = statSync(fdPath, { bigint: true })
+              const file = statSync(checked, { bigint: true })
+              if (file.dev === held.dev && file.ino === held.ino) {
+                dbPaths.push(checked)
+              } else {
+                dbFallbackAmbiguous = true
+              }
+            } catch {
+              dbFallbackAmbiguous = true
+            }
+          } else if (
+            allowedDbDir &&
+            dirname(resolve(target)) === allowedDbDir
+          ) {
+            dbFallbackAmbiguous = true
+          }
+        }
+        continue
+      }
       try {
         const held = statSync(fdPath, { bigint: true })
         const file = statSync(target, { bigint: true })
@@ -293,7 +464,9 @@ function findLocalLinuxLock(pid: number): AgyPresenceLock | null {
   } finally {
     dir.closeSync()
   }
-  return selectSinglePresenceLock(verified)
+  if (verified.length > 0) return selectSinglePresenceLock(verified)
+  if (dbFallbackAmbiguous) return null
+  return selectFallbackAgyConversationDb(dbPaths)
 }
 
 const REMOTE_AGY_DATA_DIR = '.gemini/antigravity-cli'
@@ -304,19 +477,39 @@ const REMOTE_LINUX_PROBE = [
   'home=os.path.expanduser("~")',
   'if not os.path.isabs(home): sys.exit(8)',
   'allowed=os.path.realpath(os.path.join(home,".gemini","antigravity-cli","presence"))',
+  'allowed_db=os.path.realpath(os.path.join(home,".gemini","antigravity-cli","conversations"))',
   'lock_re=re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.lock$",re.I)',
+  'db_re=re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.db(?:-wal|-shm)?$",re.I)',
   'def is_p(p): return os.path.basename(os.path.dirname(p))=="presence" and bool(lock_re.match(os.path.basename(p)))',
+  'def is_db(p): return os.path.basename(os.path.dirname(p))=="conversations" and bool(db_re.match(os.path.basename(p)))',
   'entries=os.listdir(f"/proc/{pid}/fd")',
   'sys.exit(2) if len(entries)>4096 else None',
-  'out=[]',
+  'out=[]; dbs=[]; db_bad=False',
   'for fd in entries:',
   '  fp=f"/proc/{pid}/fd/{fd}"',
   '  try: tgt=os.readlink(fp)',
   '  except OSError as e:',
   '    if e.errno==errno.ENOENT: continue',
   '    sys.exit(3)',
-  '  if tgt.endswith(" (deleted)") and is_p(tgt[:-10]): sys.exit(4)',
-  '  if not is_p(tgt): continue',
+  '  if tgt.endswith(" (deleted)"):',
+  '    dp=tgt[:-10]',
+  '    if is_p(dp): sys.exit(4)',
+  '    if is_db(dp) and os.path.dirname(dp)==allowed_db: db_bad=True',
+  '    continue',
+  '  if not is_p(tgt):',
+  '    if is_db(tgt):',
+  '      if os.path.islink(tgt):',
+  '        if os.path.dirname(os.path.abspath(tgt))==allowed_db: db_bad=True',
+  '        continue',
+  '      try:',
+  '        hs,fs=os.stat(fp),os.lstat(tgt); real=os.path.realpath(tgt); base=os.path.basename(real)',
+  '        if os.path.dirname(real)==allowed_db:',
+  '          if stat.S_ISREG(fs.st_mode) and fs.st_nlink==1 and fs.st_dev==hs.st_dev and fs.st_ino==hs.st_ino and db_re.match(base):',
+  '            dbs.append(f".gemini/antigravity-cli/conversations/{base}")',
+  '          else: db_bad=True',
+  '      except OSError:',
+  '        if os.path.dirname(os.path.abspath(tgt))==allowed_db: db_bad=True',
+  '    continue',
   '  hs,fs=os.stat(fp),os.stat(tgt)',
   '  if not stat.S_ISREG(fs.st_mode) or fs.st_nlink!=1 or fs.st_dev!=hs.st_dev or fs.st_ino!=hs.st_ino: sys.exit(5)',
   '  info=open(f"/proc/{pid}/fdinfo/{fd}").read()',
@@ -326,7 +519,8 @@ const REMOTE_LINUX_PROBE = [
   '  real=os.path.realpath(tgt)',
   '  if os.path.dirname(real)!=allowed: sys.exit(8)',
   '  out.append(f".gemini/antigravity-cli/presence/{os.path.basename(real)}")',
-  'print("\\n".join(out))',
+  'if out: print("\\n".join(out))',
+  'elif not db_bad: print("\\n".join(dbs))',
 ].join('\n')
 
 const REMOTE_DARWIN_CHECK = [
@@ -348,11 +542,47 @@ const REMOTE_DARWIN_CHECK = [
   'print(f".gemini/antigravity-cli/presence/{os.path.basename(real)}")',
 ].join('\n')
 
-function selectRemotePresenceLock(
-  paths: readonly string[],
+const REMOTE_DARWIN_DB_CHECK = [
+  'import os,re,stat,sys',
+  'home=os.path.expanduser("~")',
+  'if not os.path.isabs(home): sys.exit(6)',
+  'allowed=os.path.realpath(os.path.join(home,".gemini","antigravity-cli","conversations"))',
+  'db_re=re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.db(?:-wal|-shm)?$",re.I)',
+  'for p in sys.argv[1:]:',
+  '  if not os.path.isabs(p): continue',
+  '  parent_real=os.path.realpath(os.path.dirname(p))',
+  '  try:',
+  '    ls=os.lstat(p)',
+  '    if stat.S_ISLNK(ls.st_mode):',
+  '      if parent_real==allowed: sys.exit(2)',
+  '      continue',
+  '    real=os.path.realpath(p)',
+  '    base=os.path.basename(real)',
+  '    if os.path.dirname(real)!=allowed: continue',
+  '    if not stat.S_ISREG(ls.st_mode) or ls.st_nlink!=1 or not db_re.match(base): sys.exit(2)',
+  '    print(f".gemini/antigravity-cli/conversations/{base}")',
+  '  except OSError:',
+  '    if parent_real==allowed: sys.exit(2)',
+].join('\n')
+
+function selectRemotePresenceOrDb(
+  lines: readonly string[],
 ): AgyPresenceLock | null {
-  const lock = selectSinglePresenceLock(paths)
-  return lock?.dataDir === REMOTE_AGY_DATA_DIR ? lock : null
+  const lockPaths: string[] = []
+  const dbPaths: string[] = []
+  for (const raw of lines) {
+    if (isPresenceLockPath(raw)) {
+      lockPaths.push(raw)
+    } else if (isConversationDbPath(raw)) {
+      dbPaths.push(raw)
+    }
+  }
+  if (lockPaths.length > 0) {
+    const lock = selectSinglePresenceLock(lockPaths)
+    return lock?.dataDir === REMOTE_AGY_DATA_DIR ? lock : null
+  }
+  const fallback = selectFallbackAgyConversationDb(dbPaths)
+  return fallback?.dataDir === REMOTE_AGY_DATA_DIR ? fallback : null
 }
 
 async function resolveRemoteOs(
@@ -421,7 +651,7 @@ async function findRemoteLock(
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean)
-    return selectRemotePresenceLock(paths)
+    return selectRemotePresenceOrDb(paths)
   }
 
   if (osName === 'Darwin') {
@@ -433,8 +663,35 @@ async function findRemoteLock(
       })
       .catch(() => null)
     if (lsof?.code !== 0 || lsof.timedOut || lsof.truncated) return null
-    const candidates = parseDarwinLsofLocks(lsof.stdout, pid)
-    if (!candidates || candidates.length === 0) return null
+    const allRecords = parseSinglePidDarwinRecords(lsof.stdout, pid)
+    if (!allRecords) return null
+    const candidates = filterDarwinFdRecords(allRecords, isPresenceLockPath)
+    if (candidates.length === 0) {
+      const dbPaths = [
+        ...new Set(
+          filterDarwinFdRecords(allRecords, isConversationDbPath).map(
+            (record) => record.name!,
+          ),
+        ),
+      ]
+      if (dbPaths.length === 0 || dbPaths.length > MAX_REMOTE_DB_PATHS) {
+        return null
+      }
+      const dbRes = await io
+        .exec({
+          on,
+          argv: ['python3', '-c', REMOTE_DARWIN_DB_CHECK, ...dbPaths],
+          timeout: PROBE_TIMEOUT_SEC,
+        })
+        .catch(() => null)
+      if (dbRes?.code !== 0 || dbRes.timedOut || dbRes.truncated) return null
+      return selectRemotePresenceOrDb(
+        dbRes.stdout
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean),
+      )
+    }
 
     const verified: string[] = []
     for (const record of candidates) {
@@ -487,7 +744,7 @@ async function findRemoteLock(
       if (!canonical || canonical !== before.stdout.trim()) return null
       verified.push(canonical)
     }
-    return selectRemotePresenceLock(verified)
+    return selectRemotePresenceOrDb(verified)
   }
 
   return null
@@ -500,7 +757,8 @@ async function findRemoteLock(
 export async function findAgyPresenceLock(input: {
   pid: number
   on: string | null
-  io: Pick<TranscriptIO, 'exec' | 'isLocal'>
+  io: Pick<TranscriptIO, 'exec' | 'isLocal'> &
+    Partial<Pick<TranscriptIO, 'homeDir' | 'agyDataDir'>>
   platform?: NodeJS.Platform
 }): Promise<AgyPresenceLock | null> {
   if (!isValidPid(input.pid)) return null
@@ -508,9 +766,15 @@ export async function findAgyPresenceLock(input: {
     if (!input.io.isLocal(input.on) && input.on !== null) {
       return await findRemoteLock(input.pid, input.on, input.io)
     }
+    const homeDir = input.io.homeDir ?? homedir()
+    const agyDataDir = input.io.agyDataDir
     const platform = input.platform ?? process.platform
-    if (platform === 'darwin') return await findLocalDarwinLock(input.pid)
-    if (platform === 'linux') return findLocalLinuxLock(input.pid)
+    if (platform === 'darwin') {
+      return await findLocalDarwinLock(input.pid, homeDir, agyDataDir)
+    }
+    if (platform === 'linux') {
+      return findLocalLinuxLock(input.pid, homeDir, agyDataDir)
+    }
     return null
   } catch {
     return null

@@ -1,0 +1,402 @@
+/**
+ * Pure selection, filename matching, and freshness-guard helpers for Codex CLI
+ * (`codex --no-daemon`) open file descriptors.
+ */
+
+import { lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, posix, resolve } from 'node:path'
+import { assertUnderAllowedRoot } from '../../parsers/normalize.ts'
+
+const CODEX_ROLLOUT_RE =
+  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl$/i
+const CODEX_LOCK_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
+const CODEX_FRESHNESS_GRACE_MS = 60_000
+const UUID_V7_RE =
+  /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const CODEX_ROLLOUT_TS_RE =
+  /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
+const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+const GENERIC_SHELL_TITLES = new Set([
+  'codex',
+  'zsh',
+  '-zsh',
+  'bash',
+  '-bash',
+  'sh',
+  '-sh',
+  'fish',
+  '-fish',
+])
+
+export type CodexOpenFd = {
+  path: string
+  writable: boolean
+  /** Optional `max(mtimeMs, ctimeMs)` for writer-lock recency disambiguation across `/resume`. */
+  mtimeMs?: number
+}
+
+export type CodexOpenSession =
+  | {
+      kind: 'rollout'
+      path: string
+      sessionId: string
+      lockVerified: boolean
+    }
+  | { kind: 'lock'; sessionId: string }
+
+export type SelectCodexSessionOptions =
+  | { local: true; homeDir: string }
+  | { local: false; homeDir: string; remoteHome: string }
+
+export function hasUnsafePathChars(filePath: string): boolean {
+  return (
+    !filePath ||
+    filePath.includes('\0') ||
+    filePath.includes('\n') ||
+    filePath.includes('\r') ||
+    filePath.includes('\\') ||
+    filePath.endsWith(' (deleted)') ||
+    filePath.split('/').some((segment) => segment === '..')
+  )
+}
+
+export function normalizeRemoteHome(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (
+    !trimmed ||
+    !posix.isAbsolute(trimmed) ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    trimmed.split('/').some((segment) => segment === '..')
+  ) {
+    return null
+  }
+  const normalized = posix.normalize(trimmed).replace(/\/+$/, '')
+  return normalized && normalized !== '/' ? normalized : null
+}
+
+function matchRolloutPath(
+  filePath: string,
+  options: SelectCodexSessionOptions,
+): { path: string; sessionId: string } | null {
+  if (hasUnsafePathChars(filePath)) return null
+  const name = options.local ? basename(filePath) : posix.basename(filePath)
+  const idMatch = CODEX_ROLLOUT_RE.exec(name)
+  if (!idMatch?.[1]) return null
+
+  if (options.local) {
+    try {
+      const validated = assertUnderAllowedRoot(
+        'codex',
+        filePath,
+        options.homeDir,
+        { verifyLocal: true },
+      )
+      return { path: validated, sessionId: idMatch[1] }
+    } catch {
+      return null
+    }
+  }
+
+  const remoteHome = normalizeRemoteHome(options.remoteHome)
+  if (!remoteHome || !posix.isAbsolute(filePath)) return null
+  const normalizedPath = posix.normalize(filePath)
+  const sessionsPrefix = `${remoteHome}/.codex/sessions/`
+  if (!normalizedPath.startsWith(sessionsPrefix)) return null
+  const rel = `.codex/sessions/${normalizedPath.slice(sessionsPrefix.length)}`
+  try {
+    assertUnderAllowedRoot('codex', rel, options.homeDir, {
+      verifyLocal: false,
+    })
+    return { path: rel, sessionId: idMatch[1] }
+  } catch {
+    return null
+  }
+}
+
+export function matchCodexLockEntry(
+  entry: CodexOpenFd,
+  options: SelectCodexSessionOptions,
+): { sessionId: string; path: string; mtimeMs?: number } | null {
+  const filePath = entry.path
+  if (hasUnsafePathChars(filePath)) return null
+  if (!options.local) {
+    const remoteHome = normalizeRemoteHome(options.remoteHome)
+    if (!remoteHome || !posix.isAbsolute(filePath)) return null
+    const normalizedPath = posix.normalize(filePath)
+    const expectedDir = `${remoteHome}/.codex/thread-writer-locks`
+    if (posix.dirname(normalizedPath) !== expectedDir) return null
+    const sessionId = CODEX_LOCK_RE.exec(posix.basename(normalizedPath))?.[1]
+    if (!sessionId) return null
+    return {
+      sessionId,
+      path: normalizedPath,
+      ...(typeof entry.mtimeMs === 'number' && Number.isFinite(entry.mtimeMs)
+        ? { mtimeMs: entry.mtimeMs }
+        : {}),
+    }
+  }
+  const name = basename(filePath)
+  const match = CODEX_LOCK_RE.exec(name)
+  if (!match?.[1]) return null
+  const lockDir = resolve(options.homeDir, '.codex', 'thread-writer-locks')
+  if (dirname(resolve(filePath)) !== lockDir) return null
+  const stat = lstatSync(filePath, { throwIfNoEntry: false })
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) {
+      return null
+    }
+    try {
+      const canonicalFile = realpathSync(filePath)
+      const canonicalLockDir = realpathSync(lockDir)
+      if (
+        dirname(canonicalFile) !== canonicalLockDir ||
+        basename(canonicalFile) !== name
+      ) {
+        return null
+      }
+    } catch {
+      return null
+    }
+  }
+  const mtimeMs =
+    typeof entry.mtimeMs === 'number' && Number.isFinite(entry.mtimeMs)
+      ? entry.mtimeMs
+      : stat
+        ? Math.max(stat.mtimeMs, stat.ctimeMs)
+        : undefined
+  return {
+    sessionId: match[1],
+    path: resolve(filePath),
+    ...(mtimeMs !== undefined ? { mtimeMs } : {}),
+  }
+}
+
+type LockCandidate = {
+  key: string
+  sessionId: string
+  mtimeMs?: number
+}
+
+function resolveForLock(
+  lock: LockCandidate,
+  rollouts: ReadonlyMap<string, string>,
+): CodexOpenSession | null {
+  const matching = [...rollouts.entries()].filter(
+    ([, sessionId]) => sessionId.toLowerCase() === lock.key,
+  )
+  if (matching.length === 1) {
+    return {
+      kind: 'rollout',
+      path: matching[0]![0],
+      sessionId: lock.sessionId,
+      lockVerified: true,
+    }
+  }
+  if (matching.length === 0) {
+    return { kind: 'lock', sessionId: lock.sessionId }
+  }
+  return null
+}
+
+/**
+ * Select the active writable Codex session from open descriptor entries strictly
+ * contained under `$HOME/.codex/`.
+ *
+ * `codex --no-daemon` retains its initial empty launch writer lock (and prior resumed
+ * locks/rollouts) across in-TUI `/resume` switches while touching `mtime`/`ctime` on the
+ * active thread's `thread-writer-locks/<uuid>.lock` on every activation/switch. When
+ * multiple writer locks are open, select the strictly most recently touched lock (or, on
+ * tie / missing mtime, the unique lock backed by a matching writable rollout).
+ */
+export function selectUniqueCodexSession(
+  entries: readonly CodexOpenFd[],
+  options: SelectCodexSessionOptions,
+): CodexOpenSession | null {
+  const rollouts = new Map<string, string>()
+  const locks = new Map<string, LockCandidate>()
+  for (const entry of entries) {
+    if (!entry.writable) continue
+    const rollout = matchRolloutPath(entry.path, options)
+    if (rollout) {
+      rollouts.set(rollout.path, rollout.sessionId)
+      continue
+    }
+    const lock = matchCodexLockEntry(entry, options)
+    if (lock) {
+      const key = lock.sessionId.toLowerCase()
+      const existing = locks.get(key)
+      if (
+        !existing ||
+        (lock.mtimeMs !== undefined &&
+          (existing.mtimeMs === undefined || lock.mtimeMs > existing.mtimeMs))
+      ) {
+        locks.set(key, {
+          key,
+          sessionId: lock.sessionId,
+          ...(lock.mtimeMs !== undefined ? { mtimeMs: lock.mtimeMs } : {}),
+        })
+      }
+    }
+  }
+
+  if (locks.size === 1) {
+    return resolveForLock(locks.values().next().value!, rollouts)
+  }
+
+  if (locks.size > 1) {
+    const allLocks = [...locks.values()]
+    const withMtimeCount = allLocks.filter(
+      (item) => item.mtimeMs !== undefined,
+    ).length
+    // Fail closed on partial mtime data so an unstat'd lock never causes a stale rollout to win.
+    if (withMtimeCount > 0 && withMtimeCount < allLocks.length) {
+      return null
+    }
+    let candidates = allLocks
+    if (withMtimeCount === allLocks.length) {
+      let maxMtime = -Infinity
+      for (const item of allLocks) {
+        if (item.mtimeMs! > maxMtime) maxMtime = item.mtimeMs!
+      }
+      candidates = allLocks.filter((item) => item.mtimeMs === maxMtime)
+      if (candidates.length === 1) {
+        return resolveForLock(candidates[0]!, rollouts)
+      }
+    }
+    const rolloutBacked = candidates
+      .map((item) => resolveForLock(item, rollouts))
+      .filter(
+        (res): res is Extract<CodexOpenSession, { kind: 'rollout' }> =>
+          res?.kind === 'rollout',
+      )
+    if (rolloutBacked.length === 1) return rolloutBacked[0]!
+    return null
+  }
+
+  if (rollouts.size === 1) {
+    const [path, sessionId] = rollouts.entries().next().value!
+    return { kind: 'rollout', path, sessionId, lockVerified: false }
+  }
+  return null
+}
+
+export function hasAnyCodexCandidate(
+  entries: readonly CodexOpenFd[],
+  options: SelectCodexSessionOptions,
+): boolean {
+  return entries.some(
+    (entry) =>
+      entry.writable &&
+      (matchRolloutPath(entry.path, options) !== null ||
+        matchCodexLockEntry(entry, options) !== null),
+  )
+}
+
+/** Extract the 48-bit UTC Unix millisecond timestamp from an RFC 9562 UUIDv7. */
+export function extractUuidV7TimestampMs(uuid: string): number | null {
+  const match = UUID_V7_RE.exec(uuid.trim())
+  if (!match?.[1] || !match[2]) return null
+  const ms = Number.parseInt(`${match[1]}${match[2]}`, 16)
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : null
+}
+
+function extractLocalRolloutFilenameMs(filePath: string): number | null {
+  const match = CODEX_ROLLOUT_TS_RE.exec(basename(filePath))
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const date = new Date(year, month - 1, day, hour, minute, second)
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  ) {
+    return null
+  }
+  return date.getTime()
+}
+
+/** True when Codex CLI `argv` explicitly requests resuming a session before `--`. */
+export function hasCodexResumeIntent(argv: readonly string[]): boolean {
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--') break
+    if (
+      arg === 'resume' ||
+      arg === '--resume' ||
+      arg.startsWith('--resume=') ||
+      arg === '-r'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * True when Codex has updated the terminal window title to a thread-specific title
+ * (e.g. `<thread title> | <cwd>` after an in-TUI `/resume`), rather than its default
+ * idle title (`codex`, shell names, empty, full/tilde cwd, or bare directory basename).
+ */
+export function hasCodexSessionTitle(
+  title: string | undefined,
+  cwd?: string,
+): boolean {
+  const trimmed = title?.replace(CODEX_TITLE_SPINNER_RE, '').trim()
+  if (!trimmed) return false
+  if (GENERIC_SHELL_TITLES.has(trimmed.toLowerCase())) return false
+  if (trimmed === '~' || trimmed === '/' || trimmed.startsWith('~/')) {
+    return false
+  }
+  const normalizedCwd = cwd?.replace(/\/+$/, '') || cwd || ''
+  if (normalizedCwd) {
+    if (trimmed === normalizedCwd || trimmed === `${normalizedCwd}/`) {
+      return false
+    }
+    const dirName = basename(normalizedCwd).trim()
+    if (dirName && trimmed === dirName) return false
+  }
+  return true
+}
+
+/**
+ * Reject an uncorroborated (`lockVerified: false`) Codex rollout on a fresh GUI launch
+ * when the session predates `createdMs` beyond the 60s skew window and neither `argv`
+ * nor a thread-specific terminal title corroborates an active resumed session.
+ * Never rejects lock-verified rollouts (preserving in-terminal `/resume`).
+ */
+export function isStaleUncorroboratedCodexLaunch(input: {
+  open: Extract<CodexOpenSession, { kind: 'rollout' }>
+  isGuiLaunch: boolean
+  createdMs?: number
+  argv: readonly string[]
+  local: boolean
+  title?: string
+  cwd?: string
+}): boolean {
+  if (input.open.lockVerified || !input.isGuiLaunch) return false
+  if (
+    typeof input.createdMs !== 'number' ||
+    !Number.isFinite(input.createdMs) ||
+    input.createdMs <= 0
+  ) {
+    return false
+  }
+  if (hasCodexResumeIntent(input.argv)) return false
+  if (hasCodexSessionTitle(input.title, input.cwd)) return false
+  const sessionCreatedMs =
+    extractUuidV7TimestampMs(input.open.sessionId) ??
+    (input.local ? extractLocalRolloutFilenameMs(input.open.path) : null)
+  if (sessionCreatedMs === null) return false
+  return sessionCreatedMs < input.createdMs - CODEX_FRESHNESS_GRACE_MS
+}

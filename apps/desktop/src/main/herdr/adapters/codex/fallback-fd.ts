@@ -6,17 +6,40 @@
  */
 
 import { execFile } from 'node:child_process'
-import { lstatSync } from 'node:fs'
 import { readdir, readFile, readlink } from 'node:fs/promises'
-import { basename, dirname, posix, resolve } from 'node:path'
+import { posix } from 'node:path'
 import { promisify } from 'node:util'
 import {
   MAX_FD_ENTRIES,
   MAX_LSOF_BYTES,
   scanLsofFieldOutput,
 } from '../../lsof.ts'
-import { assertUnderAllowedRoot, isValidPid } from '../../parsers/normalize.ts'
+import { isValidPid } from '../../parsers/normalize.ts'
 import type { TranscriptIO } from '../../parsers/types.ts'
+import {
+  type CodexOpenFd,
+  type CodexOpenSession,
+  extractUuidV7TimestampMs,
+  hasAnyCodexCandidate,
+  hasCodexResumeIntent,
+  hasCodexSessionTitle,
+  hasUnsafePathChars,
+  isStaleUncorroboratedCodexLaunch,
+  matchCodexLockEntry,
+  normalizeRemoteHome,
+  type SelectCodexSessionOptions,
+  selectUniqueCodexSession,
+} from './fallback-select.ts'
+
+export {
+  type CodexOpenFd,
+  type CodexOpenSession,
+  extractUuidV7TimestampMs,
+  hasCodexResumeIntent,
+  hasCodexSessionTitle,
+  isStaleUncorroboratedCodexLaunch,
+  selectUniqueCodexSession,
+}
 
 const execFileAsync = promisify(execFile)
 
@@ -33,15 +56,26 @@ const remoteHomeInFlightByIo = new WeakMap<
   Map<string, Promise<string | null>>
 >()
 
-const CODEX_ROLLOUT_RE =
-  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
-const CODEX_LOCK_RE =
-  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
-const CODEX_FRESHNESS_GRACE_MS = 60_000
-const UUID_V7_RE =
-  /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const CODEX_ROLLOUT_TS_RE =
-  /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
+const MAX_REMOTE_LOCK_PATHS = 128
+
+const REMOTE_LOCK_MTIME_SCRIPT = [
+  'import os,stat,sys',
+  'home=os.path.expanduser("~")',
+  'if not os.path.isabs(home): sys.exit(43)',
+  'allowed=os.path.realpath(os.path.join(home,".codex","thread-writer-locks"))',
+  'for p in sys.argv[1:]:',
+  '  if not os.path.isabs(p): sys.exit(43)',
+  '  try:',
+  '    st=os.lstat(p)',
+  '  except OSError:',
+  '    sys.exit(43)',
+  '  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:',
+  '    sys.exit(43)',
+  '  real=os.path.realpath(p)',
+  '  if os.path.dirname(real)!=allowed or os.path.basename(real)!=os.path.basename(p):',
+  '    sys.exit(43)',
+  '  print(f"{max(st.st_mtime_ns, st.st_ctime_ns) / 1e6:.3f}\\t{p}")',
+].join('\n')
 
 const REMOTE_LINUX_PROC_FD_SCRIPT = [
   '[ -d /proc/$$/fd ] || exit 42',
@@ -66,24 +100,6 @@ const REMOTE_LINUX_PROC_FD_SCRIPT = [
   'done',
   'exit 0',
 ].join('\n')
-
-export type CodexOpenFd = {
-  path: string
-  writable: boolean
-}
-
-export type CodexOpenSession =
-  | {
-      kind: 'rollout'
-      path: string
-      sessionId: string
-      lockVerified: boolean
-    }
-  | { kind: 'lock'; sessionId: string }
-
-export type SelectCodexSessionOptions =
-  | { local: true; homeDir: string }
-  | { local: false; homeDir: string; remoteHome: string }
 
 /**
  * Parse Linux `O_ACCMODE` (`O_RDONLY=0`, `O_WRONLY=1`, `O_RDWR=2`) from either
@@ -161,279 +177,6 @@ function parseRemoteLinuxProcOutput(stdout: string): CodexOpenFd[] | null {
     })
   }
   return entries
-}
-
-function hasUnsafePathChars(filePath: string): boolean {
-  return (
-    !filePath ||
-    filePath.includes('\0') ||
-    filePath.includes('\n') ||
-    filePath.includes('\r') ||
-    filePath.includes('\\') ||
-    filePath.endsWith(' (deleted)') ||
-    filePath.split('/').some((segment) => segment === '..')
-  )
-}
-
-function normalizeRemoteHome(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (
-    !trimmed ||
-    !posix.isAbsolute(trimmed) ||
-    trimmed.includes('\0') ||
-    trimmed.includes('\\') ||
-    trimmed.split('/').some((segment) => segment === '..')
-  ) {
-    return null
-  }
-  const normalized = posix.normalize(trimmed).replace(/\/+$/, '')
-  return normalized && normalized !== '/' ? normalized : null
-}
-
-function matchRolloutPath(
-  filePath: string,
-  options: SelectCodexSessionOptions,
-): { path: string; sessionId: string } | null {
-  if (hasUnsafePathChars(filePath)) return null
-  const name = options.local ? basename(filePath) : posix.basename(filePath)
-  const idMatch = CODEX_ROLLOUT_RE.exec(name)
-  if (!idMatch?.[1]) return null
-
-  if (options.local) {
-    try {
-      const validated = assertUnderAllowedRoot(
-        'codex',
-        filePath,
-        options.homeDir,
-        { verifyLocal: true },
-      )
-      return { path: validated, sessionId: idMatch[1] }
-    } catch {
-      return null
-    }
-  }
-
-  const remoteHome = normalizeRemoteHome(options.remoteHome)
-  if (!remoteHome || !posix.isAbsolute(filePath)) return null
-  const normalizedPath = posix.normalize(filePath)
-  const sessionsPrefix = `${remoteHome}/.codex/sessions/`
-  if (!normalizedPath.startsWith(sessionsPrefix)) return null
-  const rel = `.codex/sessions/${normalizedPath.slice(sessionsPrefix.length)}`
-  try {
-    assertUnderAllowedRoot('codex', rel, options.homeDir, {
-      verifyLocal: false,
-    })
-    return { path: rel, sessionId: idMatch[1] }
-  } catch {
-    return null
-  }
-}
-
-function matchLockUuid(
-  filePath: string,
-  options: SelectCodexSessionOptions,
-): string | null {
-  if (hasUnsafePathChars(filePath)) return null
-  if (!options.local) {
-    const remoteHome = normalizeRemoteHome(options.remoteHome)
-    if (!remoteHome || !posix.isAbsolute(filePath)) return null
-    const normalizedPath = posix.normalize(filePath)
-    const expectedDir = `${remoteHome}/.codex/thread-writer-locks`
-    if (posix.dirname(normalizedPath) !== expectedDir) return null
-    return CODEX_LOCK_RE.exec(posix.basename(normalizedPath))?.[1] ?? null
-  }
-  const name = basename(filePath)
-  const match = CODEX_LOCK_RE.exec(name)
-  if (!match?.[1]) return null
-  const lockDir = resolve(options.homeDir, '.codex', 'thread-writer-locks')
-  if (dirname(resolve(filePath)) !== lockDir) return null
-  const stat = lstatSync(filePath, { throwIfNoEntry: false })
-  if (stat && (stat.isSymbolicLink() || !stat.isFile())) return null
-  return match[1]
-}
-
-/**
- * Select a unique writable Codex session from open descriptor entries strictly
- * contained under `$HOME/.codex/`. `thread-writer-locks/<uuid>.lock` is
- * authoritative when present; non-writable descriptors are always ignored.
- */
-export function selectUniqueCodexSession(
-  entries: readonly CodexOpenFd[],
-  options: SelectCodexSessionOptions,
-): CodexOpenSession | null {
-  const rollouts = new Map<string, string>()
-  const locks = new Map<string, string>()
-  for (const entry of entries) {
-    if (!entry.writable) continue
-    const rollout = matchRolloutPath(entry.path, options)
-    if (rollout) {
-      rollouts.set(rollout.path, rollout.sessionId)
-      continue
-    }
-    const lockId = matchLockUuid(entry.path, options)
-    if (lockId) {
-      const key = lockId.toLowerCase()
-      if (!locks.has(key)) locks.set(key, lockId)
-    }
-  }
-
-  if (locks.size > 1) return null
-  if (locks.size === 1) {
-    const [lockKey, lockId] = locks.entries().next().value!
-    const matching = [...rollouts.entries()].filter(
-      ([, sessionId]) => sessionId.toLowerCase() === lockKey,
-    )
-    if (matching.length === 1) {
-      return {
-        kind: 'rollout',
-        path: matching[0]![0],
-        sessionId: lockId,
-        lockVerified: true,
-      }
-    }
-    if (matching.length === 0) {
-      return { kind: 'lock', sessionId: lockId }
-    }
-    return null
-  }
-
-  if (rollouts.size === 1) {
-    const [path, sessionId] = rollouts.entries().next().value!
-    return { kind: 'rollout', path, sessionId, lockVerified: false }
-  }
-  return null
-}
-
-function hasAnyCodexCandidate(
-  entries: readonly CodexOpenFd[],
-  options: SelectCodexSessionOptions,
-): boolean {
-  return entries.some(
-    (entry) =>
-      entry.writable &&
-      (matchRolloutPath(entry.path, options) !== null ||
-        matchLockUuid(entry.path, options) !== null),
-  )
-}
-
-/** Extract the 48-bit UTC Unix millisecond timestamp from an RFC 9562 UUIDv7. */
-export function extractUuidV7TimestampMs(uuid: string): number | null {
-  const match = UUID_V7_RE.exec(uuid.trim())
-  if (!match?.[1] || !match[2]) return null
-  const ms = Number.parseInt(`${match[1]}${match[2]}`, 16)
-  return Number.isSafeInteger(ms) && ms > 0 ? ms : null
-}
-
-function extractLocalRolloutFilenameMs(filePath: string): number | null {
-  const match = CODEX_ROLLOUT_TS_RE.exec(basename(filePath))
-  if (!match) return null
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const hour = Number(match[4])
-  const minute = Number(match[5])
-  const second = Number(match[6])
-  const date = new Date(year, month - 1, day, hour, minute, second)
-  if (
-    Number.isNaN(date.getTime()) ||
-    date.getFullYear() !== year ||
-    date.getMonth() !== month - 1 ||
-    date.getDate() !== day ||
-    date.getHours() !== hour ||
-    date.getMinutes() !== minute ||
-    date.getSeconds() !== second
-  ) {
-    return null
-  }
-  return date.getTime()
-}
-
-/** True when Codex CLI `argv` explicitly requests resuming a session before `--`. */
-export function hasCodexResumeIntent(argv: readonly string[]): boolean {
-  for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i]!
-    if (arg === '--') break
-    if (
-      arg === 'resume' ||
-      arg === '--resume' ||
-      arg.startsWith('--resume=') ||
-      arg === '-r'
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
-const GENERIC_SHELL_TITLES = new Set([
-  'codex',
-  'zsh',
-  '-zsh',
-  'bash',
-  '-bash',
-  'sh',
-  '-sh',
-  'fish',
-  '-fish',
-])
-
-/**
- * True when Codex has updated the terminal window title to a thread-specific title
- * (e.g. `<thread title> | <cwd>` after an in-TUI `/resume`), rather than its default
- * idle title (`codex`, shell names, empty, full/tilde cwd, or bare directory basename).
- */
-export function hasCodexSessionTitle(
-  title: string | undefined,
-  cwd?: string,
-): boolean {
-  const trimmed = title?.replace(CODEX_TITLE_SPINNER_RE, '').trim()
-  if (!trimmed) return false
-  if (GENERIC_SHELL_TITLES.has(trimmed.toLowerCase())) return false
-  if (trimmed === '~' || trimmed === '/' || trimmed.startsWith('~/')) {
-    return false
-  }
-  const normalizedCwd = cwd?.replace(/\/+$/, '') || cwd || ''
-  if (normalizedCwd) {
-    if (trimmed === normalizedCwd || trimmed === `${normalizedCwd}/`) {
-      return false
-    }
-    const dirName = basename(normalizedCwd).trim()
-    if (dirName && trimmed === dirName) return false
-  }
-  return true
-}
-
-/**
- * Reject an uncorroborated (`lockVerified: false`) Codex rollout on a fresh GUI launch
- * when the session predates `createdMs` beyond the 60s skew window and neither `argv`
- * nor a thread-specific terminal title corroborates an active resumed session.
- * Never rejects lock-verified rollouts (preserving in-terminal `/resume`).
- */
-export function isStaleUncorroboratedCodexLaunch(input: {
-  open: Extract<CodexOpenSession, { kind: 'rollout' }>
-  isGuiLaunch: boolean
-  createdMs?: number
-  argv: readonly string[]
-  local: boolean
-  title?: string
-  cwd?: string
-}): boolean {
-  if (input.open.lockVerified || !input.isGuiLaunch) return false
-  if (
-    typeof input.createdMs !== 'number' ||
-    !Number.isFinite(input.createdMs) ||
-    input.createdMs <= 0
-  ) {
-    return false
-  }
-  if (hasCodexResumeIntent(input.argv)) return false
-  if (hasCodexSessionTitle(input.title, input.cwd)) return false
-  const sessionCreatedMs =
-    extractUuidV7TimestampMs(input.open.sessionId) ??
-    (input.local ? extractLocalRolloutFilenameMs(input.open.path) : null)
-  if (sessionCreatedMs === null) return false
-  return sessionCreatedMs < input.createdMs - CODEX_FRESHNESS_GRACE_MS
 }
 
 function parseChildPids(raw: string, parentPid: number): number[] {
@@ -697,6 +440,45 @@ async function runRemoteLinuxProcFds(
   return entries ? { kind: 'ok', entries } : { kind: 'error' }
 }
 
+async function enrichRemoteLockMtimes(
+  entries: readonly CodexOpenFd[],
+  opts: Extract<SelectCodexSessionOptions, { local: false }>,
+  on: string,
+  io: Pick<TranscriptIO, 'exec'>,
+): Promise<readonly CodexOpenFd[] | null> {
+  const lockPaths = new Set<string>()
+  for (const entry of entries) {
+    if (!entry.writable || entry.mtimeMs !== undefined) continue
+    const matched = matchCodexLockEntry(entry, opts)
+    if (matched) lockPaths.add(matched.path)
+  }
+  if (lockPaths.size <= 1) return entries
+  if (lockPaths.size > MAX_REMOTE_LOCK_PATHS) return null
+  const res = await io
+    .exec({
+      on,
+      argv: ['python3', '-c', REMOTE_LOCK_MTIME_SCRIPT, ...lockPaths],
+      timeout: PROBE_TIMEOUT_SEC,
+    })
+    .catch(() => null)
+  // Allow un-enriched fallback ONLY when python3 itself is unavailable.
+  if (!res || res.code === 127) return entries
+  if (res.code !== 0 || res.timedOut || res.truncated) return null
+  const mtimes = new Map<string, number>()
+  for (const line of res.stdout.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab <= 0) continue
+    const ms = Number(line.slice(0, tab))
+    const p = line.slice(tab + 1)
+    if (Number.isFinite(ms) && p) mtimes.set(p, ms)
+  }
+  if (mtimes.size !== lockPaths.size) return null
+  return entries.map((entry) => {
+    const ms = mtimes.get(posix.normalize(entry.path))
+    return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
+  })
+}
+
 async function findRemoteSession(
   pid: number,
   on: string,
@@ -704,23 +486,26 @@ async function findRemoteSession(
 ): Promise<CodexOpenSession | null> {
   const remoteHome = await resolveRemoteHome(on, io)
   if (!remoteHome) return null
-  const opts: SelectCodexSessionOptions = {
+  const opts: Extract<SelectCodexSessionOptions, { local: false }> = {
     local: false,
     homeDir: io.homeDir,
     remoteHome,
+  }
+  const selectRemote = async (entries: readonly CodexOpenFd[]) => {
+    const enriched = await enrichRemoteLockMtimes(entries, opts, on, io)
+    if (!enriched) return null
+    return selectUniqueCodexSession(enriched, opts)
   }
 
   const procRes = await runRemoteLinuxProcFds(on, [pid], io)
   if (procRes.kind === 'ok') {
     if (hasAnyCodexCandidate(procRes.entries, opts)) {
-      return selectUniqueCodexSession(procRes.entries, opts)
+      return selectRemote(procRes.entries)
     }
     const children = await readRemoteChildPids(pid, on, io, true)
     if (children.length === 0) return null
     const childProc = await runRemoteLinuxProcFds(on, children, io)
-    return childProc.kind === 'ok'
-      ? selectUniqueCodexSession(childProc.entries, opts)
-      : null
+    return childProc.kind === 'ok' ? selectRemote(childProc.entries) : null
   }
   if (procRes.kind === 'error') return null
 
@@ -729,14 +514,14 @@ async function findRemoteSession(
   const entries = parseCodexLsofFds(lsof.stdout, new Set([pid]))
   if (entries === null) return null
   if (hasAnyCodexCandidate(entries, opts)) {
-    return selectUniqueCodexSession(entries, opts)
+    return selectRemote(entries)
   }
   const children = await readRemoteChildPids(pid, on, io, false)
   if (children.length === 0) return null
   const childLsof = await runRemoteLsof(on, children.join(','), io, lsof.binary)
   if (!childLsof) return null
   const childEntries = parseCodexLsofFds(childLsof.stdout, new Set(children))
-  return childEntries ? selectUniqueCodexSession(childEntries, opts) : null
+  return childEntries ? selectRemote(childEntries) : null
 }
 
 /**

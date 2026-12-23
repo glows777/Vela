@@ -148,11 +148,23 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
         '/tmp/.codex/sessions/2026/04/rollout-2026-04-22222222-2222-4222-8222-222222222222.jsonl',
       ),
     ).toBe('22222222-2222-4222-8222-222222222222')
+    expect(
+      codex?.idFromPath?.(
+        '/tmp/.codex/sessions/2026/12/rollout-2026-12-23T10-00-00-22222222-2222-4222-8222-222222222222_33333333-3333-4333-8333-333333333333.jsonl',
+      ),
+    ).toBe('22222222-2222-4222-8222-222222222222')
 
     const agy = getHerdrEngineAdapter('antigravity')
     expect(agy?.id).toBe('agy')
     expect(agy?.capabilities.supportsBypassPermissions).toBe(true)
     expect(agy?.capabilities.closesMention).toBe(false)
+    expect(
+      agy?.builtinCommands.find((cmd) => cmd.name === 'resume'),
+    ).toMatchObject({
+      name: 'resume',
+      source: 'builtin',
+      opensTerminal: true,
+    })
     expect(agy?.buildLaunchArgv('Inspect logs')).toEqual([
       'agy',
       '--prompt-interactive=Inspect logs',
