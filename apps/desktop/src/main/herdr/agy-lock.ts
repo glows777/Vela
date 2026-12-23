@@ -550,15 +550,19 @@ const REMOTE_DARWIN_DB_CHECK = [
   'db_re=re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.db(?:-wal|-shm)?$",re.I)',
   'for p in sys.argv[1:]:',
   '  if not os.path.isabs(p): continue',
+  '  parent_real=os.path.realpath(os.path.dirname(p))',
   '  try:',
   '    ls=os.lstat(p)',
+  '    if stat.S_ISLNK(ls.st_mode):',
+  '      if parent_real==allowed: sys.exit(2)',
+  '      continue',
   '    real=os.path.realpath(p)',
   '    base=os.path.basename(real)',
   '    if os.path.dirname(real)!=allowed: continue',
-  '    if stat.S_ISLNK(ls.st_mode) or not stat.S_ISREG(ls.st_mode) or ls.st_nlink!=1 or not db_re.match(base): sys.exit(2)',
+  '    if not stat.S_ISREG(ls.st_mode) or ls.st_nlink!=1 or not db_re.match(base): sys.exit(2)',
   '    print(f".gemini/antigravity-cli/conversations/{base}")',
   '  except OSError:',
-  '    if os.path.dirname(os.path.abspath(p))==allowed: sys.exit(2)',
+  '    if parent_real==allowed: sys.exit(2)',
 ].join('\n')
 
 function selectRemotePresenceOrDb(

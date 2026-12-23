@@ -61,19 +61,19 @@ const MAX_REMOTE_LOCK_PATHS = 128
 const REMOTE_LOCK_MTIME_SCRIPT = [
   'import os,stat,sys',
   'home=os.path.expanduser("~")',
-  'if not os.path.isabs(home): sys.exit(2)',
+  'if not os.path.isabs(home): sys.exit(43)',
   'allowed=os.path.realpath(os.path.join(home,".codex","thread-writer-locks"))',
   'for p in sys.argv[1:]:',
-  '  if not os.path.isabs(p): sys.exit(2)',
+  '  if not os.path.isabs(p): sys.exit(43)',
   '  try:',
   '    st=os.lstat(p)',
   '  except OSError:',
-  '    sys.exit(2)',
+  '    sys.exit(43)',
   '  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:',
-  '    sys.exit(2)',
+  '    sys.exit(43)',
   '  real=os.path.realpath(p)',
   '  if os.path.dirname(real)!=allowed or os.path.basename(real)!=os.path.basename(p):',
-  '    sys.exit(2)',
+  '    sys.exit(43)',
   '  print(f"{max(st.st_mtime_ns, st.st_ctime_ns) / 1e6:.3f}\\t{p}")',
 ].join('\n')
 
@@ -445,16 +445,15 @@ async function enrichRemoteLockMtimes(
   opts: Extract<SelectCodexSessionOptions, { local: false }>,
   on: string,
   io: Pick<TranscriptIO, 'exec'>,
-): Promise<readonly CodexOpenFd[]> {
+): Promise<readonly CodexOpenFd[] | null> {
   const lockPaths = new Set<string>()
   for (const entry of entries) {
     if (!entry.writable || entry.mtimeMs !== undefined) continue
     const matched = matchCodexLockEntry(entry, opts)
     if (matched) lockPaths.add(matched.path)
   }
-  if (lockPaths.size <= 1 || lockPaths.size > MAX_REMOTE_LOCK_PATHS) {
-    return entries
-  }
+  if (lockPaths.size <= 1) return entries
+  if (lockPaths.size > MAX_REMOTE_LOCK_PATHS) return null
   const res = await io
     .exec({
       on,
@@ -462,7 +461,9 @@ async function enrichRemoteLockMtimes(
       timeout: PROBE_TIMEOUT_SEC,
     })
     .catch(() => null)
-  if (res?.code !== 0 || res.timedOut || res.truncated) return entries
+  // Allow un-enriched fallback ONLY when python3 itself is unavailable.
+  if (!res || res.code === 127) return entries
+  if (res.code !== 0 || res.timedOut || res.truncated) return null
   const mtimes = new Map<string, number>()
   for (const line of res.stdout.split('\n')) {
     const tab = line.indexOf('\t')
@@ -471,7 +472,7 @@ async function enrichRemoteLockMtimes(
     const p = line.slice(tab + 1)
     if (Number.isFinite(ms) && p) mtimes.set(p, ms)
   }
-  if (mtimes.size === 0) return entries
+  if (mtimes.size !== lockPaths.size) return null
   return entries.map((entry) => {
     const ms = mtimes.get(posix.normalize(entry.path))
     return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
@@ -490,11 +491,11 @@ async function findRemoteSession(
     homeDir: io.homeDir,
     remoteHome,
   }
-  const selectRemote = async (entries: readonly CodexOpenFd[]) =>
-    selectUniqueCodexSession(
-      await enrichRemoteLockMtimes(entries, opts, on, io),
-      opts,
-    )
+  const selectRemote = async (entries: readonly CodexOpenFd[]) => {
+    const enriched = await enrichRemoteLockMtimes(entries, opts, on, io)
+    if (!enriched) return null
+    return selectUniqueCodexSession(enriched, opts)
+  }
 
   const procRes = await runRemoteLinuxProcFds(on, [pid], io)
   if (procRes.kind === 'ok') {

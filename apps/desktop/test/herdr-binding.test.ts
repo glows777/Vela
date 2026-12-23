@@ -2779,6 +2779,51 @@ describe('strict session binding (2A)', () => {
       lockVerified: true,
     })
 
+    // Remote Codex fails closed when python3 lock-integrity script rejects (exit 43),
+    // while still allowing unique rollout-backed lock fallback if python3 is unavailable (exit 127).
+    const makeRemoteMultiLockIo = (pyCode: number) =>
+      makeIO(home, {
+        onExec(argv) {
+          if (argv[0] === 'printenv' && argv[1] === 'HOME') {
+            return { code: 0, stdout: '/home/bob\n', stderr: '' }
+          }
+          if (argv[0] === 'sh' && argv[1] === '-c') {
+            return {
+              code: 0,
+              stdout: `${[
+                `0100002\t/home/bob/.codex/thread-writer-locks/${launchId}.lock`,
+                `0100002\t/home/bob/.codex/thread-writer-locks/${idB}.lock`,
+                `0100002\t/home/bob/.codex/sessions/2026/12/23/rollout-2026-12-23T10-00-00-${idB}.jsonl`,
+              ].join('\n')}\n`,
+              stderr: '',
+            }
+          }
+          if (argv[0] === 'python3' && argv[1] === '-c') {
+            return { code: pyCode, stdout: '', stderr: '' }
+          }
+          return { code: 1, stdout: '', stderr: '' }
+        },
+      })
+    expect(
+      await findCodexOpenSession({
+        pid: 778,
+        on: 'box-remote-codex-bad',
+        io: makeRemoteMultiLockIo(43),
+      }),
+    ).toBeNull()
+    expect(
+      await findCodexOpenSession({
+        pid: 779,
+        on: 'box-remote-codex-nopy',
+        io: makeRemoteMultiLockIo(127),
+      }),
+    ).toEqual({
+      kind: 'rollout',
+      path: `.codex/sessions/2026/12/23/rollout-2026-12-23T10-00-00-${idB}.jsonl`,
+      sessionId: idB,
+      lockVerified: true,
+    })
+
     // 7. Agy conversations/<uuid>.db fallback pure helpers (strictly single-DB only; fails closed on multi-DB).
     const dbA = `/Users/alice/.gemini/antigravity-cli/conversations/${UUID_A}.db`
     const dbAWal = `${dbA}-wal`
