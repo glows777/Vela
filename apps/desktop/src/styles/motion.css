@@ -577,8 +577,8 @@
   background: linear-gradient(
     to bottom,
     color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 62%, transparent) 32%,
-    color-mix(in oklab, var(--vela-popover-bg) 52%, transparent) 62%,
+    color-mix(in oklab, var(--vela-popover-bg) 66%, transparent) 34%,
+    color-mix(in oklab, var(--vela-popover-bg) 60%, transparent) 64%,
     color-mix(in oklab, var(--vela-popover-bg) 20%, transparent) 76%,
     color-mix(in oklab, var(--vela-popover-bg) 28%, transparent) 90%,
     color-mix(in oklab, var(--vela-popover-bg) 42%, transparent) 100%
@@ -588,9 +588,9 @@
 :root[data-theme="dark"] .vela-scenic-scrim {
   background: linear-gradient(
     to bottom,
-    color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 0%,
-    color-mix(in oklab, var(--vela-popover-bg) 66%, transparent) 34%,
-    color-mix(in oklab, var(--vela-popover-bg) 58%, transparent) 62%,
+    color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 0%,
+    color-mix(in oklab, var(--vela-popover-bg) 75%, transparent) 34%,
+    color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 64%,
     color-mix(in oklab, var(--vela-popover-bg) 24%, transparent) 76%,
     color-mix(in oklab, var(--vela-popover-bg) 32%, transparent) 90%,
     color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 100%
@@ -603,9 +603,9 @@
   :root:not([data-theme]) .vela-scenic-scrim {
     background: linear-gradient(
       to bottom,
-      color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 0%,
-      color-mix(in oklab, var(--vela-popover-bg) 66%, transparent) 34%,
-      color-mix(in oklab, var(--vela-popover-bg) 58%, transparent) 62%,
+      color-mix(in oklab, var(--vela-popover-bg) 78%, transparent) 0%,
+      color-mix(in oklab, var(--vela-popover-bg) 75%, transparent) 34%,
+      color-mix(in oklab, var(--vela-popover-bg) 72%, transparent) 64%,
       color-mix(in oklab, var(--vela-popover-bg) 24%, transparent) 76%,
       color-mix(in oklab, var(--vela-popover-bg) 32%, transparent) 90%,
       color-mix(in oklab, var(--vela-popover-bg) 44%, transparent) 100%

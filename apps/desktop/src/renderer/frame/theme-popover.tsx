@@ -329,9 +329,9 @@ export function ThemePopover({
                             className={styles.actionRow}
                             onClick={() => {
                               closePopover(false)
-                              void Promise.resolve(onCheckUpdates()).catch(
-                                () => {},
-                              )
+                              void Promise.resolve()
+                                .then(() => onCheckUpdates())
+                                .catch(() => {})
                             }}
                           >
                             <span className={styles.actionMain}>
