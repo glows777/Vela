@@ -98,10 +98,15 @@ export function LanguageGlobe({
       }
     }
 
-    delayTimer = window.setTimeout(() => {
-      delayTimer = 0
-      rafId = requestAnimationFrame(step)
-    }, GLOBE_SPIN_DELAY_MS)
+    // Wait one animation frame before starting the 220ms reveal delay so synchronous
+    // locale-switch layout reflows never eat into the globe's post-collapse reveal window.
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
+      delayTimer = window.setTimeout(() => {
+        delayTimer = 0
+        rafId = requestAnimationFrame(step)
+      }, GLOBE_SPIN_DELAY_MS)
+    })
 
     return () => {
       if (delayTimer) window.clearTimeout(delayTimer)

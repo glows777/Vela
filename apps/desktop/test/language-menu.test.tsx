@@ -480,10 +480,12 @@ describe('LanguageReel, TurningText, and ScenicBackdrop live renderer behavior',
         tracker.stop()
         delete w.__globeSpinTracker
         return {
+          commitAt: tracker.commitAt,
           delayMs: tracker.firstMoveAt - tracker.commitAt,
           movedD: tracker.movedD,
         }
       })
+      expect(spinTiming.commitAt).toBeGreaterThan(0)
       expect(spinTiming.movedD).not.toBe(restingMeridianD)
       expect(spinTiming.delayMs).toBeGreaterThanOrEqual(200)
 
