@@ -456,10 +456,19 @@ export function captureRenderedMarkdownHtml(container: HTMLElement): string {
   const clone = container.cloneNode(true) as HTMLElement
   for (const el of Array.from(
     clone.querySelectorAll(
-      'button, [role="toolbar"], [data-markdown-toc-control="true"], [data-markdown-selection-comment="true"], [data-artifact-comment-note="true"], script, iframe',
+      '[role="toolbar"], [data-markdown-toc-control="true"], [data-markdown-selection-comment="true"], [data-artifact-comment-note="true"], script, iframe',
     ),
   )) {
     el.remove()
+  }
+  for (const btn of Array.from(clone.querySelectorAll('button'))) {
+    if (!btn.parentNode) continue
+    const imgs = Array.from(btn.querySelectorAll('img'))
+    if (imgs.length > 0) {
+      btn.replaceWith(...imgs)
+    } else {
+      btn.remove()
+    }
   }
   return sanitizeMarkdownPopoutHtmlFragment(clone.innerHTML)
 }

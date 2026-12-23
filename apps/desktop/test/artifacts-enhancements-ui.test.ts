@@ -634,7 +634,27 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
     'Clarify how pop-out windows isolate preload bridges.',
   )
 
-  // Markdown Pop-out opens isolated window with rendered content + inline Mermaid SVG and zero window.vela
+  // Simulate a button-wrapped loaded image (matching ImagePreview/ImageViewer DOM) inside Markdown
+  // prose to confirm Markdown Pop-out unwraps and preserves the <img> while stripping button chrome.
+  await mdStage.evaluate((root) => {
+    const prose = root.querySelector('.vela-prose')
+    if (!prose) throw new Error('Markdown prose container not found')
+    const wrapper = document.createElement('p')
+    const viewerBtn = document.createElement('button')
+    viewerBtn.type = 'button'
+    const img = document.createElement('img')
+    img.src =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    img.alt = 'Loaded preview thumbnail'
+    viewerBtn.appendChild(img)
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.textContent = 'Copy code'
+    wrapper.append(viewerBtn, copyBtn)
+    prose.appendChild(wrapper)
+  })
+
+  // Markdown Pop-out opens isolated window with rendered content + inline Mermaid SVG + unwrapped image and zero window.vela/buttons
   await panel.locator('[data-artifact-overflow-trigger="true"]').click()
   await page.getByRole('menuitem', { name: 'Pop out window' }).click()
   await waitUntil(
@@ -669,7 +689,13 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
         const details = await (
           window as unknown as {
             __s2PopoutDetails?: () => Promise<
-              Array<{ hasUserScript: boolean; hasSvg: boolean; text: string }>
+              Array<{
+                hasUserScript: boolean
+                hasSvg: boolean
+                hasImg: boolean
+                hasButton: boolean
+                text: string
+              }>
             >
           }
         ).__s2PopoutDetails?.()
@@ -677,6 +703,8 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
           details?.[0] &&
             !details[0].hasUserScript &&
             details[0].hasSvg &&
+            details[0].hasImg &&
+            !details[0].hasButton &&
             details[0].text.includes('Release Readiness Guide') &&
             details[0].text.includes('Rollout Checklist'),
         )

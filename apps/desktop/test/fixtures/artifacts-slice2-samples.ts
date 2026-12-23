@@ -247,16 +247,18 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('s2:popout-details', async () => {
     const popouts = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && isArtifactPopoutWindow(w))
-    const details: Array<{ title: string; url: string; hasUserScript: boolean; hasSvg: boolean; text: string }> = []
+    const details: Array<{ title: string; url: string; hasUserScript: boolean; hasSvg: boolean; hasImg: boolean; hasButton: boolean; text: string }> = []
     for (const w of popouts) {
       const info = await w.webContents
-        .executeJavaScript('({ hasUserScript: document.querySelectorAll("script:not([data-vela-artifact-bridge])").length > 0, hasSvg: document.querySelectorAll("svg").length > 0, text: (document.body && document.body.innerText) || "" })')
-        .catch(() => ({ hasUserScript: true, hasSvg: false, text: '' }))
+        .executeJavaScript('({ hasUserScript: document.querySelectorAll("script:not([data-vela-artifact-bridge])").length > 0, hasSvg: document.querySelectorAll("svg").length > 0, hasImg: Array.from(document.querySelectorAll("img")).some((el) => String(el.getAttribute("src") || "").startsWith("data:image/")), hasButton: document.querySelectorAll("button").length > 0, text: (document.body && document.body.innerText) || "" })')
+        .catch(() => ({ hasUserScript: true, hasSvg: false, hasImg: false, hasButton: true, text: '' }))
       details.push({
         title: w.getTitle(),
         url: w.webContents.getURL(),
         hasUserScript: Boolean(info.hasUserScript),
         hasSvg: Boolean(info.hasSvg),
+        hasImg: Boolean(info.hasImg),
+        hasButton: Boolean(info.hasButton),
         text: String(info.text || ''),
       })
     }
