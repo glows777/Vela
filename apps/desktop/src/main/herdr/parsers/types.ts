@@ -47,6 +47,7 @@ export type BindingTerminal = {
   cwd: string
   argv: string[]
   state?: string
+  title?: string
   created_ms?: number
   pid?: number | null
   foreground?: {
@@ -60,6 +61,7 @@ export type BindingTerminal = {
     app?: string
     state: string
     kind?: string | null
+    title?: string
     msg?: string
   } | null
   turn: number

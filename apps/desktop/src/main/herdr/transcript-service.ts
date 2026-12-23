@@ -38,11 +38,13 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  executeBackgroundRefresh,
   executeLoadEarlier,
   type HerdrTranscriptServiceOptions,
   type InFlightEarlierEntry,
   loadTranscriptForBinding,
   persistAutoSessionLabel,
+  resolveActiveTerminalBinding,
   type TranscriptCacheEntry,
   validateManualBinding,
 } from './transcript-load.ts'
@@ -61,7 +63,6 @@ import {
   suspendWatchedEntries,
   syncRemoteWorkingTimer,
   syncWatchedEntry,
-  terminalBindingSignature,
   toBindingTerminal,
   touchTranscriptCache,
   unboundTranscriptState,
@@ -354,25 +355,12 @@ export class HerdrTranscriptService {
     if (this.disposed) return null
     const terminal = this.findTerminal(address)
     if (!terminal) return null
-    const cached = this.cache.get(address)
-    const reuse =
-      (cached?.binding.kind === 'file' ||
-        cached?.binding.kind === 'vela-rpc') &&
-      cached.bindingSig === terminalBindingSignature(terminal) &&
-      cached.manualKey === manualBindingKeyOf(this.manualBindings.get(address))
-    const binding = reuse
-      ? cached.binding
-      : await resolveSessionBinding({
-          terminal: toBindingTerminal(terminal),
-          io: this.io,
-          manual: this.manualBindings.get(address) ?? null,
-        })
-    return {
+    return resolveActiveTerminalBinding({
       terminal,
-      binding,
-      homeDir: this.io.homeDir,
-      ...(this.io.agyDataDir ? { agyDataDir: this.io.agyDataDir } : {}),
-    }
+      cached: this.cache.get(address),
+      manual: this.manualBindings.get(address),
+      io: this.io,
+    })
   }
 
   async bindTranscript(
@@ -548,35 +536,51 @@ export class HerdrTranscriptService {
     address: string,
     expectedBindingKey: string,
   ): Promise<void> {
-    if (this.disposed || this.backgroundRefreshes.has(address)) return
+    if (this.disposed || this.paused || this.backgroundRefreshes.has(address)) {
+      return
+    }
     this.backgroundRefreshes.add(address)
     try {
-      const terminal = this.findTerminal(address)
-      const cached = this.cache.get(address)
+      const result = await executeBackgroundRefresh({
+        address,
+        expectedBindingKey,
+        terminal: this.findTerminal(address),
+        cached: this.cache.get(address),
+        manual: this.manualBindings.get(address),
+        io: this.io,
+        labelFn: this.client.label?.bind(this.client),
+        persistedSessionLabels: this.persistedSessionLabels,
+        isAborted: () => this.disposed || this.paused,
+        getCurrentBindingKey: () => this.cache.get(address)?.bindingKey,
+        onBindingChanged: (terminal, cached, binding) => {
+          cached.reader?.invalidatePrefetch()
+          this.livePreviewPoller?.clear(address)
+          this.localVelaPreview.clear(address)
+          this.onBindingResolved?.(terminal, binding)
+        },
+        loadForBinding: (terminal, binding) =>
+          this.loadForBinding(terminal, binding),
+      })
       if (
-        !terminal ||
-        !cached ||
-        cached.bindingKey !== expectedBindingKey ||
-        cached.binding.kind === 'unbound' ||
-        cached.binding.kind === 'pending'
+        !result ||
+        this.disposed ||
+        this.cache.get(address)?.bindingKey !== result.bindingKey
       ) {
         return
       }
-      const next = await this.loadForBinding(terminal, cached.binding)
       if (
-        !this.disposed &&
-        this.cache.get(address)?.bindingKey === expectedBindingKey
+        !this.paused &&
+        this.desiredWatched.has(address) &&
+        this.watched.has(address)
       ) {
-        if (
-          !this.paused &&
-          this.desiredWatched.has(address) &&
-          this.watched.has(address)
-        ) {
-          this.ensureWatched(terminal, cached.binding, next, true)
-        }
-        this.emitIfChanged({ ...next, backgroundRefresh: true })
-        this.livePreviewPoller?.sync(address)
+        this.ensureWatched(result.terminal, result.binding, result.state, true)
       }
+      this.emitIfChanged(
+        result.bindingChanged
+          ? result.state
+          : { ...result.state, backgroundRefresh: true },
+      )
+      this.livePreviewPoller?.sync(address)
     } catch {
       // Background refresh failures are surfaced in HerdrTranscriptState.error when loaded.
     } finally {

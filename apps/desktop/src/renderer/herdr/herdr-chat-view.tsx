@@ -318,6 +318,26 @@ export function HerdrChatView({
     setComposerFocusSignal((n) => n + 1)
   }, [autoFocusComposer, isGuiChat, isTerminalMode, terminal.address])
 
+  const prevTerminalModeRef = useRef<{
+    address: string
+    terminalMode: boolean
+  }>({ address: terminal.address, terminalMode: isTerminalMode })
+
+  useEffect(() => {
+    const prev = prevTerminalModeRef.current
+    prevTerminalModeRef.current = {
+      address: terminal.address,
+      terminalMode: isTerminalMode,
+    }
+    if (
+      prev.address === terminal.address &&
+      prev.terminalMode &&
+      !isTerminalMode
+    ) {
+      void autoTranscript.refresh()
+    }
+  }, [terminal.address, isTerminalMode, autoTranscript.refresh])
+
   useEffect(() => {
     return () => {
       activeAddressRef.current = ''

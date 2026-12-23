@@ -340,6 +340,8 @@ export const codexAdapter: HerdrEngineAdapter = {
             createdMs: ctx.terminal.created_ms,
             argv: ctx.argv,
             local: ctx.io.isLocal(ctx.on),
+            title: ctx.terminal.title,
+            cwd: ctx.cwd,
           })
         ) {
           const abs = validateTranscriptPath('codex', open.path, ctx.on, ctx.io)

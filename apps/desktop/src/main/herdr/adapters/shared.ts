@@ -207,7 +207,7 @@ async function remoteListDirEntries(
 }
 
 export async function findUniqueEngineFile(
-  engine: 'pi' | 'codex',
+  engine: 'pi' | 'codex' | 'claude',
   suffix: string,
   maxDepth: number,
   on: string | null,
@@ -216,13 +216,17 @@ export async function findUniqueEngineFile(
 ): Promise<string | null> {
   const depth = subDir ? Math.max(1, maxDepth - 1) : maxDepth
   const isCodex = engine === 'codex'
+  const isClaude = engine === 'claude'
+  const matchesName = (name: string): boolean => {
+    if (isClaude) return name === suffix
+    return (!isCodex || name.startsWith('rollout-')) && name.endsWith(suffix)
+  }
   if (io.isLocal(on)) {
     const root = allowedRootPath(engine, io.homeDir)
     const hits = await walkLocalFiles(
       subDir ? join(root, subDir) : root,
       depth,
-      (name) =>
-        (!isCodex || name.startsWith('rollout-')) && name.endsWith(suffix),
+      matchesName,
     )
     return hits.length === 1
       ? validateTranscriptPath(engine, hits[0]!.path, on, io)
@@ -234,14 +238,12 @@ export async function findUniqueEngineFile(
     : allowedRootRelative(engine)
   if (!isCodex && subDir) {
     const names = await remoteListDirEntries(on, rel, io)
-    const hits = names
-      .filter((name) => name.endsWith(suffix))
-      .map((name) => `${rel}/${name}`)
+    const hits = names.filter(matchesName).map((name) => `${rel}/${name}`)
     return hits.length === 1
       ? validateTranscriptPath(engine, hits[0]!, on, io)
       : null
   }
-  const glob = isCodex ? `rollout-*${suffix}` : `*${suffix}`
+  const glob = isCodex ? `rollout-*${suffix}` : isClaude ? suffix : `*${suffix}`
   const hits = await remoteFindFiles(on, rel, depth, glob, io)
   return hits.length === 1
     ? validateTranscriptPath(engine, hits[0]!, on, io)

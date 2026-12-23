@@ -9,7 +9,10 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import type { LocalVelaCandidatesLister } from './binding.ts'
+import {
+  type LocalVelaCandidatesLister,
+  resolveSessionBinding,
+} from './binding.ts'
 import type { HerdrClient } from './client.ts'
 import {
   assertUnderAllowedRoot,
@@ -31,7 +34,9 @@ import {
   bindingKeyOf,
   emptyBindingState,
   failedBindingState,
+  manualBindingKeyOf,
   parsedToTranscriptState,
+  type ResolvedActiveBinding,
   terminalBindingSignature,
   toBindingTerminal,
 } from './transcript-watch.ts'
@@ -211,7 +216,154 @@ export async function loadTranscriptForBinding(input: {
   return build(loaded.state, { reader: loaded.reader })
 }
 
-/** Best-effort persist `vela.session` once when a GUI-launched `codex`/`agy` terminal binds via FD/lock. */
+/**
+ * Re-checks live runtime proofs during a background cache refresh so in-TUI `/resume`
+ * switches rebind cleanly without downgrading live proof back to a stale `vela.session` label.
+ */
+async function resolveLiveBackgroundBinding(input: {
+  terminal: HerdrTerminal
+  cached: TranscriptCacheEntry
+  manual: ManualBinding | undefined
+  io: TranscriptIO
+}): Promise<{
+  binding: SessionBinding
+  bindingKey: string
+  bindingChanged: boolean
+}> {
+  const { terminal, cached, manual, io } = input
+  const resolved =
+    terminal.state === 'live' && !manual
+      ? await resolveSessionBinding({
+          terminal: toBindingTerminal(terminal),
+          io,
+          manual: null,
+        })
+      : cached.binding
+  const isStaleLabelDowngrade =
+    cached.binding.kind !== 'unbound' &&
+    cached.binding.kind !== 'pending' &&
+    cached.binding.source !== 'label' &&
+    cached.binding.source !== 'manual' &&
+    (resolved.kind === 'file' || resolved.kind === 'vela-rpc') &&
+    resolved.source === 'label' &&
+    terminalBindingSignature(terminal) === cached.bindingSig
+  const binding =
+    (resolved.kind === 'file' || resolved.kind === 'vela-rpc') &&
+    !isStaleLabelDowngrade
+      ? resolved
+      : cached.binding
+  const bindingKey = bindingKeyOf(binding)
+  return {
+    binding,
+    bindingKey,
+    bindingChanged: bindingKey !== cached.bindingKey,
+  }
+}
+
+/**
+ * Runs a single background refresh against a cached transcript entry, re-checking live
+ * runtime proofs for `/resume` rebinds and syncing `vela.session` when changed.
+ */
+export async function executeBackgroundRefresh(input: {
+  address: string
+  expectedBindingKey: string
+  terminal: HerdrTerminal | undefined
+  cached: TranscriptCacheEntry | undefined
+  manual: ManualBinding | undefined
+  io: TranscriptIO
+  labelFn?: HerdrClient['label']
+  persistedSessionLabels: Set<string>
+  isAborted: () => boolean
+  getCurrentBindingKey: () => string | undefined
+  onBindingChanged: (
+    terminal: HerdrTerminal,
+    cached: TranscriptCacheEntry,
+    binding: SessionBinding,
+  ) => void
+  loadForBinding: (
+    terminal: HerdrTerminal,
+    binding: SessionBinding,
+  ) => Promise<HerdrTranscriptState<Message>>
+}): Promise<{
+  terminal: HerdrTerminal
+  binding: SessionBinding
+  bindingKey: string
+  bindingChanged: boolean
+  state: HerdrTranscriptState<Message>
+} | null> {
+  const {
+    expectedBindingKey,
+    terminal,
+    cached,
+    manual,
+    io,
+    labelFn,
+    persistedSessionLabels,
+    isAborted,
+    getCurrentBindingKey,
+    onBindingChanged,
+    loadForBinding,
+  } = input
+  if (
+    !terminal ||
+    !cached ||
+    cached.bindingKey !== expectedBindingKey ||
+    cached.binding.kind === 'unbound' ||
+    cached.binding.kind === 'pending'
+  ) {
+    return null
+  }
+  const { binding, bindingKey, bindingChanged } =
+    await resolveLiveBackgroundBinding({ terminal, cached, manual, io })
+  if (isAborted() || getCurrentBindingKey() !== expectedBindingKey) {
+    return null
+  }
+  if (bindingChanged) {
+    onBindingChanged(terminal, cached, binding)
+  }
+  const state = await loadForBinding(terminal, binding)
+  if (bindingChanged) {
+    persistAutoSessionLabel({
+      terminal,
+      binding,
+      labelFn,
+      persisted: persistedSessionLabels,
+    })
+  }
+  return { terminal, binding, bindingKey, bindingChanged, state }
+}
+
+/** Resolves the currently active binding for a terminal, reusing a fresh cached entry when unchanged. */
+export async function resolveActiveTerminalBinding(input: {
+  terminal: HerdrTerminal
+  cached: TranscriptCacheEntry | undefined
+  manual: ManualBinding | undefined
+  io: TranscriptIO
+}): Promise<ResolvedActiveBinding> {
+  const { terminal, cached, manual, io } = input
+  const reuse =
+    (cached?.binding.kind === 'file' || cached?.binding.kind === 'vela-rpc') &&
+    cached.bindingSig === terminalBindingSignature(terminal) &&
+    cached.manualKey === manualBindingKeyOf(manual)
+  const binding = reuse
+    ? cached.binding
+    : await resolveSessionBinding({
+        terminal: toBindingTerminal(terminal),
+        io,
+        manual: manual ?? null,
+      })
+  return {
+    terminal,
+    binding,
+    homeDir: io.homeDir,
+    ...(io.agyDataDir ? { agyDataDir: io.agyDataDir } : {}),
+  }
+}
+
+/**
+ * Best-effort persist or sync `vela.session` when a GUI-launched `codex`/`agy`/`claude`
+ * terminal binds (or re-binds after an in-TUI `/resume`) via live runtime proof.
+ */
 export function persistAutoSessionLabel(input: {
   terminal: HerdrTerminal
   binding: SessionBinding
@@ -221,19 +373,28 @@ export function persistAutoSessionLabel(input: {
   const { terminal, binding, labelFn, persisted } = input
   if (
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
-    terminal.labels['vela.session'] ||
     binding.kind !== 'file' ||
-    (binding.engine !== 'codex' && binding.engine !== 'agy') ||
-    (binding.source !== 'pid' && binding.source !== 'lock') ||
+    (binding.engine !== 'codex' &&
+      binding.engine !== 'agy' &&
+      binding.engine !== 'claude') ||
+    (binding.source !== 'pid' &&
+      binding.source !== 'lock' &&
+      !(binding.engine === 'codex' && binding.source === 'argv')) ||
     typeof labelFn !== 'function'
   ) {
     return
   }
-  const key = `${terminal.address}:${binding.engine}:${binding.sessionId}`
+  const desired = `${binding.engine}:id:${binding.sessionId}`
+  if (terminal.labels['vela.session'] === desired) return
+  const prefix = `${terminal.address}:`
+  const key = `${prefix}${binding.engine}:${binding.sessionId}`
   if (persisted.has(key)) return
+  for (const existing of [...persisted]) {
+    if (existing.startsWith(prefix)) persisted.delete(existing)
+  }
   persisted.add(key)
   void labelFn(terminal.address, {
-    'vela.session': `${binding.engine}:id:${binding.sessionId}`,
+    'vela.session': desired,
   }).catch(() => {
     persisted.delete(key)
   })

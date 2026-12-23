@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   unwrapHerdrShellArgv,
@@ -109,9 +110,31 @@ async function resolveRef(
   return null
 }
 
+const LIVE_RUNTIME_FIRST_ENGINES = new Set<NormalizedEngine>(['codex', 'agy'])
+
+function hasConcreteLiveBinding(binding: SessionBinding): boolean {
+  return (
+    binding.kind === 'file' ||
+    binding.kind === 'vela-rpc' ||
+    (binding.kind === 'pending' && Boolean(binding.sessionId))
+  )
+}
+
+function localFileExists(filePath: string): boolean {
+  return lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === true
+}
+
 /**
  * Strictly resolve a terminal's bound transcript without guessing by `cwd + mtime`.
- * Priority: manual -> explicit label -> runtime proof (PID/lock/FD) -> argv hint -> pending (GUI launch) -> unbound.
+ * Priority:
+ * - Manual override always wins.
+ * - Live `codex` / `agy` terminals (which have no SessionStart hook to update `vela.session`
+ *   on in-TUI `/resume`) check live runtime proof (OSC 7577 / FD / presence lock) before
+ *   falling back to persisted `vela.session` labels.
+ * - Other engines (and finished terminals) check explicit labels -> live runtime proof ->
+ *   argv hint -> pending (GUI launch) -> unbound; for live `claude`, if a label points to a
+ *   not-yet-created file while `.claude/sessions/<pid>.json` resolves an existing transcript
+ *   for a different session (e.g. in-TUI `/resume` without hook), the live PID file wins.
  */
 export async function resolveSessionBinding(input: {
   terminal: BindingTerminal
@@ -143,6 +166,39 @@ export async function resolveSessionBinding(input: {
     return { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' }
   }
 
+  const adapter = getHerdrEngineAdapter(engine)
+  const argv = unwrapHerdrShellArgv(
+    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
+  )
+  const probePid =
+    terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
+
+  const resolveRuntimeBinding = async (): Promise<SessionBinding> => {
+    if (!adapter) {
+      return { kind: 'unbound', engine, reason: 'unknown_engine' }
+    }
+    return (
+      (await adapter.resolveBinding({
+        terminal,
+        cwd,
+        on,
+        io,
+        isLive,
+        isGuiLaunch,
+        argv,
+        probePid,
+      })) ?? { kind: 'unbound', engine, reason: 'no_session_proof' }
+    )
+  }
+
+  let runtimeBinding: SessionBinding | null = null
+  if (isLive && LIVE_RUNTIME_FIRST_ENGINES.has(engine) && adapter) {
+    runtimeBinding = await resolveRuntimeBinding()
+    if (hasConcreteLiveBinding(runtimeBinding)) {
+      return runtimeBinding
+    }
+  }
+
   const labelChecks: [string | undefined, NormalizedEngine, boolean][] = [
     [terminal.labels['vela.session'], engine, false],
     ...(engine === 'pi' || terminal.labels['pi.session_file']
@@ -152,6 +208,7 @@ export async function resolveSessionBinding(input: {
         ] as [string | undefined, NormalizedEngine, boolean][])
       : []),
   ]
+  let labelBound: SessionBinding | null = null
   let pendingFromLabel: PendingSessionBinding | null = null
   for (const [raw, fallback, fileOnly] of labelChecks) {
     const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
@@ -162,33 +219,35 @@ export async function resolveSessionBinding(input: {
       pendingFromLabel ??= bound
       continue
     }
-    if (bound) return bound
+    if (bound) {
+      labelBound = bound
+      break
+    }
   }
 
+  if (
+    isLive &&
+    engine === 'claude' &&
+    labelBound?.kind === 'file' &&
+    io.isLocal(on) &&
+    !localFileExists(labelBound.path) &&
+    adapter
+  ) {
+    runtimeBinding = await resolveRuntimeBinding()
+    if (
+      runtimeBinding.kind === 'file' &&
+      runtimeBinding.source === 'pid' &&
+      runtimeBinding.sessionId !== labelBound.sessionId &&
+      localFileExists(runtimeBinding.path)
+    ) {
+      return runtimeBinding
+    }
+  }
+
+  if (labelBound) return labelBound
   if (pendingFromLabel) return pendingFromLabel
 
-  const adapter = getHerdrEngineAdapter(engine)
-  if (!adapter) {
-    return { kind: 'unbound', engine, reason: 'unknown_engine' }
-  }
-
-  const argv = unwrapHerdrShellArgv(
-    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
-  )
-  const probePid =
-    terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
-  return (
-    (await adapter.resolveBinding({
-      terminal,
-      cwd,
-      on,
-      io,
-      isLive,
-      isGuiLaunch,
-      argv,
-      probePid,
-    })) ?? { kind: 'unbound', engine, reason: 'no_session_proof' }
-  )
+  return runtimeBinding ?? resolveRuntimeBinding()
 }
 
 /** List up to `limit` recent candidate transcript sessions for the `Bind transcript` picker. */

@@ -3,6 +3,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import path, { isAbsolute, join } from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { parseClaudeTranscript } from '../../parsers/claude.ts'
@@ -34,6 +35,7 @@ import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   extractArgvFlagValue,
   extractTitleFromJsonlHead,
+  findUniqueEngineFile,
   isValidUuidStem,
   jsonlStem,
   listEngineFileCandidates,
@@ -186,8 +188,57 @@ export const claudeAdapter: HerdrEngineAdapter = {
 
   async resolveById(sessionId, cwd, source, on, io) {
     if (!isValidSessionId(sessionId)) return null
-    const rel = `${allowedRootRelative('claude')}/${encodeClaudeCwd(cwd)}/${sessionId}.jsonl`
+    const encodedCwd = encodeClaudeCwd(cwd)
+    const fileName = `${sessionId}.jsonl`
+    const rel = `${allowedRootRelative('claude')}/${encodedCwd}/${fileName}`
     const abs = validateTranscriptPath('claude', rel, on, io)
+    if (io.isLocal(on)) {
+      if (abs) {
+        const stat = lstatSync(abs, { throwIfNoEntry: false })
+        if (stat?.isFile()) {
+          return makeFileBinding('claude', sessionId, abs, source, on, io)
+        }
+      }
+      const crossProject = await findUniqueEngineFile(
+        'claude',
+        fileName,
+        2,
+        on,
+        io,
+      )
+      if (crossProject) {
+        return makeFileBinding(
+          'claude',
+          sessionId,
+          crossProject,
+          source,
+          on,
+          io,
+        )
+      }
+    } else if (on !== null) {
+      const exactRemote = await findUniqueEngineFile(
+        'claude',
+        fileName,
+        2,
+        on,
+        io,
+        encodedCwd,
+      )
+      if (exactRemote) {
+        return makeFileBinding('claude', sessionId, exactRemote, source, on, io)
+      }
+      const crossRemote = await findUniqueEngineFile(
+        'claude',
+        fileName,
+        2,
+        on,
+        io,
+      )
+      if (crossRemote) {
+        return makeFileBinding('claude', sessionId, crossRemote, source, on, io)
+      }
+    }
     return abs
       ? makeFileBinding('claude', sessionId, abs, source, on, io)
       : null
