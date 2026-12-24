@@ -33,6 +33,7 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { composerDraft } from './composer-drafts.ts'
+import { ComposerRestoreNotice } from './composer-restore-notice.tsx'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
 import { ImageViewer } from './image-preview.tsx'
@@ -443,6 +444,12 @@ export function Composer({
           onSelect={selectSlashItem}
         />
         {headerSlot}
+        {draft.missingAttachments.length > 0 ? (
+          <ComposerRestoreNotice
+            names={draft.missingAttachments}
+            onDismiss={draft.dismissMissingAttachments}
+          />
+        ) : null}
         {replyQuote ? (
           <section
             className={styles.replyChip}

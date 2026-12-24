@@ -114,6 +114,13 @@ test('one native reply preserves each source jump and fork target', async () => 
   await verifyNativeReplyTargets(page, initialSettings, openRenderer)
 }, 20000)
 
+test('normal restart restores draft text and shows a dismissible notice for dropped attachments', async () => {
+  const { verifyComposerDraftRestore } = await import(
+    './composer-draft-restore-renderer.ts'
+  )
+  await verifyComposerDraftRestore(page, initialSettings, openRenderer)
+}, 40000)
+
 test('idle animations, scroll anchoring, branch indexing, streaming tables, and merged search anchors stay healthy', async () => {
   const { verifyPerfRegressions } = await import(
     './perf-regressions-renderer.ts'

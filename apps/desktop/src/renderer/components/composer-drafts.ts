@@ -3,6 +3,7 @@ import { restoreDraft } from '../../shared/draft.ts'
 import { errorMessage } from '../errors.ts'
 import {
   isPersistableDraftKey,
+  loadPersistedDraftAttachments,
   loadPersistedDrafts,
   savePersistedDrafts,
 } from '../frame/ui-persistence.ts'
@@ -19,6 +20,7 @@ export type ReplyQuote = {
 /** Only settled files can be saved in the encrypted restart snapshot. */
 export const drafts = loadPersistedDrafts()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
+const missingAttachmentNames = loadPersistedDraftAttachments()
 const composers = new Map<string, ComposerDraft>()
 let nextOrder = 0
 let persistTimer: ReturnType<typeof setTimeout> | undefined
@@ -26,12 +28,30 @@ let pendingFocusSessionId: string | undefined
 
 const PERSIST_DEBOUNCE_MS = 120
 
+function persistedAttachmentNames() {
+  const names = new Map<string, string[]>(missingAttachmentNames)
+  for (const [key, files] of attachmentDrafts) {
+    if (files.length > 0)
+      names.set(
+        key,
+        files.map((file) => file.name),
+      )
+  }
+  return names
+}
+
 function flushPersistedDrafts() {
   if (persistTimer !== undefined) {
     clearTimeout(persistTimer)
     persistTimer = undefined
   }
-  savePersistedDrafts(drafts)
+  savePersistedDrafts(drafts, persistedAttachmentNames())
+}
+
+function clearPersistedMissingAttachments(key: string) {
+  if (!missingAttachmentNames.delete(key)) return false
+  schedulePersist(key, true)
+  return true
 }
 
 function schedulePersist(key: string, immediate: boolean) {
@@ -96,10 +116,19 @@ class ComposerDraft {
   files: DraftFile[]
   replyQuote: ReplyQuote | null = null
   constructor(private key: string) {
-    this.files = attachmentDrafts.get(key)?.map(readyFile) ?? []
+    const restored = attachmentDrafts.get(key)
+    if (restored?.length) clearPersistedMissingAttachments(key)
+    this.files = restored?.map(readyFile) ?? []
   }
   get text() {
     return drafts.get(this.key) ?? ''
+  }
+  get missingAttachments(): readonly string[] {
+    return missingAttachmentNames.get(this.key) ?? []
+  }
+  dismissMissingAttachments = () => {
+    if (this.disposed || !clearPersistedMissingAttachments(this.key)) return
+    this.publish()
   }
   // A confirmed batch already has an order while its attachments are still reading.
   private get pending() {
@@ -115,7 +144,7 @@ class ComposerDraft {
     }
   }
   snapshot = () => this.revision
-  private publish() {
+  publish = () => {
     this.revision++
     for (const listener of this.listeners) listener()
   }
@@ -133,8 +162,13 @@ class ComposerDraft {
   }
   private changed() {
     const ready = this.files.flatMap((file) => file.ready ?? [])
-    if (ready.length) attachmentDrafts.set(this.key, ready)
-    else attachmentDrafts.delete(this.key)
+    if (ready.length) {
+      attachmentDrafts.set(this.key, ready)
+      // Only a confirmed ready attachment clears the dropped-attachment notice;
+      // a canceled picker or failed/oversized file never counts as re-attaching.
+      missingAttachmentNames.delete(this.key)
+    } else attachmentDrafts.delete(this.key)
+    schedulePersist(this.key, true)
     this.publish()
   }
   add(files: DraftFile[]) {
@@ -239,6 +273,9 @@ class ComposerDraft {
     if (this.replyQuote && !target.replyQuote) {
       target.replyQuote = this.replyQuote
     }
+    const missing = missingAttachmentNames.get(this.key)
+    if (missing?.length) missingAttachmentNames.set(key, missing)
+    missingAttachmentNames.delete(this.key)
     target.files.push(...this.files)
     target.changed()
   }
@@ -271,6 +308,7 @@ class ComposerDraft {
     // Reserve before any await, including a slash command that may fall through to a prompt.
     this.rejected = false
     this.recovered = []
+    missingAttachmentNames.delete(this.key)
     const attachQuote =
       clear && this.replyQuote && !body.startsWith('/') ? this.replyQuote : null
     const batch: Submission = {
@@ -353,6 +391,7 @@ class ComposerDraft {
     this.waiting = undefined
     this.files = []
     this.replyQuote = null
+    missingAttachmentNames.delete(this.key)
     this.publish()
   }
 }
@@ -380,8 +419,15 @@ export function hasComposerDraft(key: string) {
   return Boolean(
     drafts.get(key)?.trim() ||
       attachmentDrafts.get(key)?.length ||
+      missingAttachmentNames.get(key)?.length ||
       composers.get(key)?.transient,
   )
+}
+
+/** Clears dropped-attachment metadata once an update snapshot restored the attachments. */
+export function clearRestoredAttachmentNotice(key: string) {
+  if (missingAttachmentNames.delete(key)) schedulePersist(key, true)
+  composers.get(key)?.publish()
 }
 
 export function seedComposerDraft(key: string, text: string) {
@@ -391,6 +437,7 @@ export function seedComposerDraft(key: string, text: string) {
 export function discardComposerDraft(key: string) {
   drafts.delete(key)
   attachmentDrafts.delete(key)
+  missingAttachmentNames.delete(key)
   composers.get(key)?.dispose()
   composers.delete(key)
   schedulePersist(key, true)
@@ -401,24 +448,34 @@ export function transferComposerDraft(fromKey: string, toKey: string) {
   if (fromKey === toKey) return
   const from = composers.get(fromKey)
   if (from) {
-    if (!from.text && from.files.length === 0 && !from.replyQuote) return
+    if (
+      !from.text &&
+      from.files.length === 0 &&
+      !from.replyQuote &&
+      from.missingAttachments.length === 0
+    )
+      return
     from.moveInputTo(toKey)
     drafts.delete(fromKey)
     from.files = []
     from.replyQuote = null
     attachmentDrafts.delete(fromKey)
+    missingAttachmentNames.delete(fromKey)
     from.write('')
     schedulePersist(toKey, true)
     return
   }
   const text = drafts.get(fromKey)
   const files = attachmentDrafts.get(fromKey)
-  if (!text && !files?.length) return
+  const missing = missingAttachmentNames.get(fromKey)
+  if (!text && !files?.length && !missing?.length) return
   const target = composerDraft(toKey)
   if (text) target.write(target.text ? restoreDraft(target.text, text) : text)
   if (files?.length) target.add(files.map(readyFile))
+  if (missing?.length) missingAttachmentNames.set(toKey, missing)
   drafts.delete(fromKey)
   attachmentDrafts.delete(fromKey)
+  missingAttachmentNames.delete(fromKey)
   schedulePersist(fromKey, true)
   schedulePersist(toKey, true)
 }
@@ -429,7 +486,10 @@ export function prunePersistedDrafts(
   projectIds: ReadonlySet<string>,
 ) {
   let removed = false
-  for (const key of Array.from(drafts.keys())) {
+  for (const key of new Set([
+    ...drafts.keys(),
+    ...missingAttachmentNames.keys(),
+  ])) {
     if (composers.get(key)?.transient) continue
     let stale = false
     if (key.startsWith('session:')) {
@@ -441,6 +501,8 @@ export function prunePersistedDrafts(
     }
     if (!stale) continue
     drafts.delete(key)
+    attachmentDrafts.delete(key)
+    missingAttachmentNames.delete(key)
     removed = true
   }
   if (removed) flushPersistedDrafts()

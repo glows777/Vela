@@ -111,6 +111,10 @@
   "chat.composer.replyingTo": "正在回复 {author}",
   "chat.composer.replyingToWithTime": "正在回复 {author} · {time}",
   "chat.composer.resending": "正在重发…",
+  "chat.composer.restoreNotice.attachments": {
+    "other": "重启后有 {count} 个附件未恢复：{names}。请重新添加后再发送。"
+  },
+  "chat.composer.restoreNotice.dismiss": "关闭附件恢复提示",
   "chat.composer.retryAttachment": "重试读取 {name}",
   "chat.composer.runningPlaceholder": "任务运行中，输入内容可随时插话引导。",
   "chat.composer.sendingWhenReady": "就绪后发送…",
