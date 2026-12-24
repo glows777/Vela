@@ -337,6 +337,7 @@ export function selectDaemonThread(
   threads: readonly DaemonThread[],
   hint: CodexTerminalHint,
   local: boolean,
+  metadataIncomplete = false,
 ): CodexOpenSession | null {
   if (!hint.title || !hasCodexSessionTitle(hint.title, hint.cwd)) return null
   const title = normalizeTitle(
@@ -359,7 +360,20 @@ export function selectDaemonThread(
     )
   }
   if (matches.length !== 1) return null
-  const { path, sessionId } = matches[0]!
+  const chosen = matches[0]!
+  // If another live lock lacked readable title metadata (e.g. SQLite busy on a lock-only
+  // duplicate-title sibling, or the terminal's own persisted lock has an unknown title),
+  // require persisted-session corroboration before switching away.
+  const hasUnknownSibling = threads.some(
+    (thread) =>
+      thread.sessionId !== chosen.sessionId &&
+      !thread.title &&
+      (metadataIncomplete || thread.sessionId === hint.persistedSessionId),
+  )
+  if (hasUnknownSibling && chosen.sessionId !== hint.persistedSessionId) {
+    return null
+  }
+  const { path, sessionId } = chosen
   return path
     ? { kind: 'rollout', sessionId, path, lockVerified: true }
     : { kind: 'lock', sessionId }

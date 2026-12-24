@@ -18,6 +18,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Terminal } from '@xterm/headless'
 import { clientEnv } from '../../../test/support/loopback.ts'
 import * as fd from '../src/main/herdr/adapters/codex/fallback-fd.ts'
+import { selectDaemonThread } from '../src/main/herdr/adapters/codex/fallback-select.ts'
 import { codexAdapter } from '../src/main/herdr/adapters/codex/index.ts'
 import type {
   TranscriptExecResult,
@@ -930,3 +931,52 @@ test('daemon metadata sends at most 1024 title characters over remote exec', asy
   for (const { stdout } of metadata)
     expect(stdout.length).toBeLessThan(8 * 1024)
 }, 20_000)
+
+test('unreadable lock-only duplicate sibling under busy SQLite fails closed instead of cross-binding', async () => {
+  expect(
+    selectDaemonThread(
+      [
+        { sessionId: 'X' },
+        {
+          sessionId: 'Y',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/y.jsonl',
+        },
+      ],
+      { title: 'Fix tests | work', cwd: '/w', persistedSessionId: 'X' },
+      true,
+      true,
+    ),
+  ).toBeNull()
+  expect(
+    selectDaemonThread(
+      [
+        { sessionId: 'X' },
+        {
+          sessionId: 'Y',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/y.jsonl',
+        },
+      ],
+      { title: 'Fix tests | work', cwd: '/w', persistedSessionId: 'Y' },
+      true,
+      true,
+    )?.sessionId,
+  ).toBe('Y')
+  // An untouched empty launch lock (SQLite complete, not persisted) still allows /resume.
+  expect(
+    selectDaemonThread(
+      [
+        { sessionId: 'EMPTY_LAUNCH' },
+        {
+          sessionId: 'Y',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/y.jsonl',
+        },
+      ],
+      { title: 'Fix tests | work', cwd: '/w' },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('Y')
+})

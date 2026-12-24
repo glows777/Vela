@@ -195,12 +195,12 @@ function titleField(value: unknown) {
   return stringField(value)?.slice(0, TITLE_CHARS)
 }
 
-function readThreadState(path: string, rows: Map<string, Metadata>) {
+function readThreadState(path: string, rows: Map<string, Metadata>): boolean {
   const file = lstatSync(path, { throwIfNoEntry: false })
-  if (!file?.isFile() || file.nlink !== 1) return
+  if (!file?.isFile() || file.nlink !== 1) return true
   let db: DatabaseSync | undefined
   try {
-    if (realpathSync(path) !== path) return
+    if (realpathSync(path) !== path) return false
     db = new DatabaseSync(path, { readOnly: true })
     const query = db.prepare(
       `SELECT SUBSTR(title, 1, ${TITLE_CHARS}) AS title,cwd,rollout_path FROM threads WHERE id = ?`,
@@ -211,8 +211,11 @@ function readThreadState(path: string, rows: Map<string, Metadata>) {
       row.cwd = stringField(data?.cwd)
       row.rollout = stringField(data?.rollout_path)
     }
+    return true
   } catch {
-    // A busy database or inaccessible WAL still leaves the index and open rollouts.
+    // A busy database or inaccessible WAL still leaves the index and open rollouts,
+    // but an unreadable lock-only sibling could share this terminal's title.
+    return false
   } finally {
     db?.close()
   }
@@ -224,7 +227,7 @@ function localMetadata(root: string, locks: Lock[]) {
   const state = readdirSync(root)
     .filter((name) => /^state_\d+\.sqlite$/.test(name))
     .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
-  if (state) readThreadState(join(root, state), rows)
+  const stateComplete = state ? readThreadState(join(root, state), rows) : true
   const index = readLocalBoundedNoFollow(
     join(root, 'session_index.jsonl'),
     INDEX_BYTES,
@@ -235,21 +238,25 @@ function localMetadata(root: string, locks: Lock[]) {
     const title = titleField(record.thread_name)
     if (row && title) row.title = title
   }
-  return rows
+  return { rows, stateComplete }
 }
 
 function localThreads(
   locks: Lock[],
   opts: Extract<SelectCodexSessionOptions, { local: true }>,
-): DaemonThread[] {
-  const rows = localMetadata(localCodexRoot(opts.homeDir), locks)
+): { threads: DaemonThread[]; metadataIncomplete: boolean } {
+  const { rows, stateComplete } = localMetadata(
+    localCodexRoot(opts.homeDir),
+    locks,
+  )
   const threads: DaemonThread[] = []
   for (const { id, lock, rollout } of locks) {
     // The lock can close after the descriptor snapshot.
     if (!lstatSync(lock, { throwIfNoEntry: false })) continue
     const row = rows.get(id)!
     const file = matchRolloutPath(rollout ?? row.rollout ?? '', opts)
-    if ((rollout || row.rollout) && file?.sessionId !== id) return []
+    if ((rollout || row.rollout) && file?.sessionId !== id)
+      return { threads: [], metadataIncomplete: !stateComplete }
     if (
       file &&
       !rollout &&
@@ -274,7 +281,7 @@ function localThreads(
       path: file?.path,
     })
   }
-  return threads
+  return { threads, metadataIncomplete: !stateComplete }
 }
 
 // One bounded round trip. Never send rollout contents or whole prompts back to Desktop.
@@ -297,6 +304,7 @@ def lines(path, limit, tail=False):
             except ValueError:
                 continue
 states = [p for p in os.listdir(root) if re.fullmatch(r'state_[0-9]+[.]sqlite', p)]
+state_complete = True
 if states:
     path = os.path.join(root, max(states, key=lambda p: int(p[6:-7])))
     try:
@@ -309,7 +317,7 @@ if states:
                     row["title"], row["cwd"], rollout = data
                     row.setdefault("rollout", rollout)
     except (sqlite3.Error, FileNotFoundError):
-        pass  # The session index and open rollout heads are independent of SQLite.
+        state_complete = False  # The session index and open rollout heads are independent of SQLite.
 for entry in lines(os.path.join(root, 'session_index.jsonl'), ${INDEX_BYTES}, True):
     row = rows.get(entry.get("id"))
     if row and title(entry.get("thread_name")):
@@ -336,24 +344,28 @@ for key, row in rows.items():
                 row["title"] = title(payload.get("message"))
             if row.get("title") and row.get("cwd"):
                 break
-print(json.dumps(list(rows.values())))
+print(json.dumps({"complete": state_complete, "rows": list(rows.values())}))
 `
 
 async function remoteThreads(
   locks: Lock[],
   opts: RemoteProbe,
-): Promise<DaemonThread[]> {
+): Promise<{ threads: DaemonThread[]; metadataIncomplete: boolean }> {
   const raw = await python(opts, REMOTE_THREADS, JSON.stringify(locks))
-  if (!raw) return []
-  const result: unknown = JSON.parse(raw)
-  if (!Array.isArray(result) || result.length !== locks.length) return []
+  if (!raw) return { threads: [], metadataIncomplete: true }
+  const parsed = asRecord(JSON.parse(raw))
+  const result = parsed?.rows
+  const metadataIncomplete = parsed?.complete !== true
+  if (!Array.isArray(result) || result.length !== locks.length)
+    return { threads: [], metadataIncomplete }
   const threads: DaemonThread[] = []
   for (const [i, lock] of locks.entries()) {
     if (result[i] === null) continue
     const row = asRecord(result[i])
-    if (!row || row.id !== lock.id) return []
+    if (!row || row.id !== lock.id) return { threads: [], metadataIncomplete }
     const file = matchRolloutPath(stringField(row.rollout) ?? '', opts)
-    if (row.rollout && file?.sessionId !== lock.id) return []
+    if (row.rollout && file?.sessionId !== lock.id)
+      return { threads: [], metadataIncomplete }
     threads.push({
       sessionId: lock.id,
       path: file?.path,
@@ -361,7 +373,7 @@ async function remoteThreads(
       cwd: stringField(row.cwd),
     })
   }
-  return threads
+  return { threads, metadataIncomplete }
 }
 
 export async function findDaemonSession(
@@ -371,8 +383,8 @@ export async function findDaemonSession(
 ): Promise<CodexOpenSession | null> {
   const locks = collectLocks(entries, opts)
   if (!locks.length) return null
-  const threads = opts.local
+  const { threads, metadataIncomplete } = opts.local
     ? localThreads(locks, opts)
     : await remoteThreads(locks, opts)
-  return selectDaemonThread(threads, hint, opts.local)
+  return selectDaemonThread(threads, hint, opts.local, metadataIncomplete)
 }
