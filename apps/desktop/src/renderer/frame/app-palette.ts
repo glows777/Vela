@@ -226,7 +226,8 @@ export function buildAppPaletteItems({
                 terminal.engine ?? '',
                 terminal.machine ?? (locale === 'en' ? 'local' : 'local 本地'),
                 cwd,
-                terminal.state !== 'live' && hasResumableHerdrSession(terminal)
+                terminal.state !== 'live' &&
+                (hasResumableHerdrSession(terminal) || engineTag === 'codex')
                   ? bi(
                       tEn('nav.palette.cmd.resumeAgentKeywords'),
                       tEn('nav.palette.cmd.resumeAgentKeywords'),

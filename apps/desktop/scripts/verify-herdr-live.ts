@@ -28,6 +28,7 @@ type Result = {
   binding?: unknown
   freshGui?: string
   sharedDaemon?: Record<string, unknown>
+  finishedResume?: Record<string, unknown>
   ptySamples?: unknown
   unboundFrames?: number
   terminal?: unknown
@@ -116,7 +117,7 @@ export async function providers(
         (path === '/codex/responses' || path === '/pi/responses')
       ) {
         const body = await request.text()
-        const marker = body.match(/shared-probe-\d/)?.[0]
+        const marker = body.match(/(?:shared|finished)-probe-\d/)?.[0]
         return responses(transcript ?? answer(marker ?? path.split('/')[1]!))
       }
       return new Response('Expected a local Responses POST', { status: 404 })
@@ -853,6 +854,7 @@ async function herdr(run: LiveRun) {
   const codex = results.codex
   codex.freshGui = codex.status
   const shared: Record<string, unknown> = { status: 'NOT RUN' }
+  const finished: Record<string, unknown> = { status: 'NOT RUN' }
   if (codex.status !== 'BLOCKED') {
     codex.sharedDaemon = shared
     try {
@@ -883,6 +885,28 @@ async function herdr(run: LiveRun) {
         ].join('\n'),
       )
     }
+    codex.finishedResume = finished
+    try {
+      await finishedCodexResume(page, run, hc, list, finished)
+      finished.status = 'PASS'
+    } catch (error) {
+      console.error(error)
+      codex.status = 'FAIL'
+      Object.assign(finished, { status: 'FAIL', reason: String(error) })
+      await page.screenshot({
+        path: join(evidence, 'finished-resume-failed.png'),
+        scale: 'css',
+      })
+      await Bun.write(
+        join(evidence, 'finished-resume.txt'),
+        [
+          await page.locator('body').ariaSnapshot(),
+          ...list().map(
+            (t) => `${JSON.stringify(t)}\n${hc('read', t.address)}`,
+          ),
+        ].join('\n'),
+      )
+    }
   }
   if (engines.some((e) => results[e].status === 'FAIL'))
     throw Error('Herdr journey failed. Inspect engine evidence.')
@@ -897,3 +921,242 @@ async function herdr(run: LiveRun) {
 }
 
 if (import.meta.main) await managedScript('verify-herdr-live')(herdr)
+
+// Unlabeled normal-exit Codex sessions must resume directly from Ctrl+K / ⌘K
+// (both unwatched and watched-before-exit) and expose Resume session on the
+// finished bar without manual Bind transcript, while finished shells stay read-only (#1186).
+async function finishedCodexResume(
+  page: Page,
+  run: LiveRun,
+  hc: (...args: string[]) => string,
+  list: () => { address: string; state: string; argv: string[] }[],
+  result: Record<string, unknown>,
+) {
+  const shortcut = process.platform === 'darwin' ? 'Meta+k' : 'Control+k'
+  async function until<T>(
+    what: string,
+    probe: () => T | undefined | false,
+    timeoutMs = 25000,
+  ): Promise<T> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const val = probe()
+      if (val) return val
+      assert(Date.now() < deadline, `Timed out waiting for ${what}`)
+      await Bun.sleep(150)
+    }
+  }
+  async function selectInPalette(query: string, optionText = 'Finished') {
+    await page.keyboard.press(shortcut)
+    const palette = page.locator('.vela-palette-content')
+    await palette.waitFor({ timeout: 10000 })
+    await palette.locator('input[role="combobox"]').fill(query)
+    const option = palette
+      .locator('[role="option"]')
+      .filter({ hasText: optionText })
+      .first()
+    await option.waitFor({ timeout: 10000 })
+    await option.click()
+    await palette.waitFor({ state: 'detached', timeout: 10000 })
+  }
+
+  // 1. Unwatched Codex terminal exits normally via /quit with no vela.session label -> Ctrl+K resumes & deduplicates.
+  const { address: mike } = JSON.parse(
+    hc(
+      'run',
+      '--bg',
+      '--no-parent',
+      '--name',
+      'codex-mike',
+      '--',
+      'codex',
+      '--no-alt-screen',
+      'finished-probe-1',
+    ),
+  ) as { address: string }
+  await until(`finished-probe-1 reply in ${mike}`, () =>
+    hc('read', mike).includes(tail('finished-probe-1')),
+  )
+  hc('send', mike, '/quit')
+  const mikeFinished = await until(`${mike} finished`, () => {
+    const info = JSON.parse(hc('get', mike)) as {
+      state: string
+      labels?: Record<string, string>
+    }
+    return info.state === 'finished' ? info : undefined
+  })
+  assert.equal(
+    mikeFinished.labels?.['vela.session'],
+    undefined,
+    `Expected unwatched ${mike} to have no vela.session label`,
+  )
+  assert(
+    hc('read', '--lines', '0', mike).includes('codex resume '),
+    `Expected ${mike} finished screen to print codex resume <id>`,
+  )
+
+  const liveBeforeMike = new Set(
+    list()
+      .filter((t) => t.state === 'live')
+      .map((t) => t.address),
+  )
+  await selectInPalette('codex-mike')
+  const mikeResumed = await until(
+    'live resumed terminal for codex-mike',
+    () =>
+      list().find((t) => t.state === 'live' && !liveBeforeMike.has(t.address))
+        ?.address,
+  )
+  await page
+    .locator(`[data-herdr-terminal="${mikeResumed}"] [data-role="assistant"]`)
+    .filter({ hasText: tail('finished-probe-1') })
+    .waitFor({ timeout: 20000 })
+  assert.equal(
+    await page.locator(`[data-herdr-finished-bar="${mike}"]`).count(),
+    0,
+    'Ctrl+K opened read-only finished page instead of resuming codex-mike',
+  )
+  assert(
+    !(await page.evaluate(() =>
+      document.body.innerText.includes('could not be bound automatically'),
+    )),
+    'Unexpected unbound banner after Ctrl+K resume of codex-mike',
+  )
+  await page.screenshot({
+    path: join(run.evidence, 'finished-mike-resumed.png'),
+    scale: 'css',
+  })
+
+  // Selecting the finished codex-mike row again in Ctrl+K must reuse the live tab.
+  const liveCountAfterMike = list().filter((t) => t.state === 'live').length
+  await selectInPalette('codex-mike')
+  await page
+    .locator(`[data-herdr-terminal="${mikeResumed}"] [data-role="assistant"]`)
+    .filter({ hasText: tail('finished-probe-1') })
+    .waitFor({ timeout: 10000 })
+  assert.equal(
+    list().filter((t) => t.state === 'live').length,
+    liveCountAfterMike,
+    'Second Ctrl+K on codex-mike spawned a duplicate live terminal',
+  )
+
+  // 2. Watched live Codex terminal exits via /quit -> finished page shows conversation + Resume session button.
+  const { address: oscar } = JSON.parse(
+    hc(
+      'run',
+      '--bg',
+      '--no-parent',
+      '--name',
+      'codex-oscar',
+      '--',
+      'codex',
+      '--no-alt-screen',
+      'finished-probe-2',
+    ),
+  ) as { address: string }
+  await until(`finished-probe-2 reply in ${oscar}`, () =>
+    hc('read', oscar).includes(tail('finished-probe-2')),
+  )
+  await page.locator(`button[data-agent-status][title$="(${oscar})"]`).click()
+  await page
+    .locator(`[data-herdr-terminal="${oscar}"] [data-role="assistant"]`)
+    .filter({ hasText: tail('finished-probe-2') })
+    .waitFor({ timeout: 20000 })
+  hc('send', oscar, '/quit')
+  await until(`${oscar} finished`, () => {
+    const info = JSON.parse(hc('get', oscar)) as { state: string }
+    return info.state === 'finished'
+  })
+  const oscarBar = page.locator(`[data-herdr-finished-bar="${oscar}"]`)
+  await oscarBar.waitFor({ timeout: 15000 })
+  const oscarResumeBtn = oscarBar.getByRole('button', {
+    name: 'Resume session',
+    exact: true,
+  })
+  await oscarResumeBtn.waitFor({ timeout: 10000 })
+  await page
+    .locator(`[data-herdr-terminal="${oscar}"] [data-role="assistant"]`)
+    .filter({ hasText: tail('finished-probe-2') })
+    .waitFor({ timeout: 10000 })
+  assert(
+    !(await page.evaluate(() =>
+      document.body.innerText.includes('could not be bound automatically'),
+    )),
+    'Unexpected unbound banner on finished watched codex-oscar page',
+  )
+  await page.screenshot({
+    path: join(run.evidence, 'finished-oscar-bar.png'),
+    scale: 'css',
+  })
+
+  const liveBeforeOscar = new Set(
+    list()
+      .filter((t) => t.state === 'live')
+      .map((t) => t.address),
+  )
+  await oscarResumeBtn.click()
+  const oscarResumed = await until(
+    'live resumed terminal for codex-oscar',
+    () =>
+      list().find((t) => t.state === 'live' && !liveBeforeOscar.has(t.address))
+        ?.address,
+  )
+  await page
+    .locator(`[data-herdr-terminal="${oscarResumed}"] [data-role="assistant"]`)
+    .filter({ hasText: tail('finished-probe-2') })
+    .waitFor({ timeout: 20000 })
+  await page.screenshot({
+    path: join(run.evidence, 'finished-oscar-resumed.png'),
+    scale: 'css',
+  })
+
+  // 3. Finished shell opens read-only finished page from Ctrl+K with no Resume session button and no new spawn.
+  const { address: lima } = JSON.parse(
+    hc(
+      'run',
+      '--bg',
+      '--no-parent',
+      '--name',
+      'shell-lima',
+      '--',
+      'sh',
+      '-c',
+      'printf "SHELL_LIMA_DONE\\n"',
+    ),
+  ) as { address: string }
+  await until(`${lima} finished`, () => {
+    const info = JSON.parse(hc('get', lima)) as { state: string }
+    return info.state === 'finished'
+  })
+  const liveBeforeLima = list()
+    .filter((t) => t.state === 'live')
+    .map((t) => t.address)
+    .sort()
+  await selectInPalette('shell-lima')
+  const limaBar = page.locator(`[data-herdr-finished-bar="${lima}"]`)
+  await limaBar.waitFor({ timeout: 10000 })
+  assert.equal(
+    await limaBar
+      .getByRole('button', { name: 'Resume session', exact: true })
+      .count(),
+    0,
+    'Finished shell unexpectedly rendered Resume session',
+  )
+  assert.deepEqual(
+    list()
+      .filter((t) => t.state === 'live')
+      .map((t) => t.address)
+      .sort(),
+    liveBeforeLima,
+    'Selecting finished shell in Ctrl+K unexpectedly spawned a new terminal',
+  )
+  await page.screenshot({
+    path: join(run.evidence, 'finished-shell-lima.png'),
+    scale: 'css',
+  })
+  Object.assign(result, {
+    mike: { finished: mike, resumed: mikeResumed },
+    oscar: { finished: oscar, resumed: oscarResumed },
+    lima: { finished: lima, readOnly: true },
+  })
+}

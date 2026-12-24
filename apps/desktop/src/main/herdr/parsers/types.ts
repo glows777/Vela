@@ -35,6 +35,8 @@ export interface TranscriptIO {
     cwd?: string
     timeout?: number
   }): Promise<TranscriptExecResult>
+  /** Optional plain-text visible screen reader (`terminal.read` `lines: 0`) for finished-terminal session hints. */
+  readScreen?(terminal: string): Promise<string | null>
   readonly homeDir: string
   isLocal(on: string | null): boolean
   /** Optional local override mirroring ANTIGRAVITY_APP_DATA_DIR. */

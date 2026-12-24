@@ -216,7 +216,9 @@ export function stateSignature(state: HerdrTranscriptState<Message>): string {
 }
 
 export function createClientIO(
-  client: Pick<HerdrClient, 'fileRead' | 'machineExec'>,
+  client: Pick<HerdrClient, 'fileRead' | 'machineExec'> & {
+    readScreen?: HerdrClient['readScreen']
+  },
   homeDir: string,
   agyDataDir?: string,
 ): TranscriptIO {
@@ -224,6 +226,18 @@ export function createClientIO(
     homeDir,
     ...(agyDataDir ? { agyDataDir } : {}),
     isLocal: (on) => on === null,
+    ...(client.readScreen
+      ? {
+          async readScreen(terminal: string) {
+            try {
+              const res = await client.readScreen!(terminal)
+              return res.text
+            } catch {
+              return null
+            }
+          },
+        }
+      : {}),
     async readLines({ on, path, offset, limit }) {
       return client.fileRead({
         ...(on !== null ? { on } : {}),
