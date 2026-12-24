@@ -267,707 +267,722 @@ async function fillWidth(panel: Locator, frame: FrameLocator) {
   return width
 }
 
-test('#1171 real Electron: JSX preserves live React state at exact viewport widths in the default drawer', async () => {
-  const unusedEmbed = 'http://127.0.0.1/a/unused'
-  await buildFinalElectronHarness(
-    desktop,
-    scratch,
-    localWorkspace,
-    unusedEmbed,
-    unusedEmbed,
-  )
-  // A 1px border is fractional in CSS pixels at 150% display scaling.
-  const page = await launchDesktop(1.5)
-  await page.addInitScript(installFinalRendererBridge, {
-    baseSettings: initialSettings,
-    localCwd: localWorkspace,
-    jsxSource: SAMPLE_JSX_ARTIFACT,
-  })
-  await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
-  const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
-  const panel = page.locator('[data-artifacts-panel="true"]')
-  await sidebar.getByRole('button', { name: /Artifact Studio/ }).click()
-  await page
-    .locator('[data-artifact-card]')
-    .filter({ hasText: 'Release Counter' })
-    .first()
-    .click()
-  const expand = panel.getByRole('button', { name: 'Expand drawer' })
-  await expand.waitFor()
-  const jsxFrame = panel.frameLocator('iframe[title="Release Counter"]')
-  const counter = jsxFrame.locator('#inc-btn')
-  await counter.waitFor()
-  const jsxFill = await fillWidth(panel, jsxFrame)
-  // Wait for the parent drawer's slide-in before clicking inside the child frame.
-  await expand.hover()
-  await counter.click()
-  await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
-  const tablet = panel.locator('[data-artifact-viewport="tablet"]')
-  await tablet.click()
-  expect(await checkViewport(panel, jsxFrame, 'tablet')).toBeGreaterThan(
-    jsxFill,
-  )
-  await panel.locator('[data-artifact-viewport="mobile"]').click()
-  await checkViewport(panel, jsxFrame, 'mobile')
-  expect(await counter.innerText()).toBe('Checks passed: 2')
-
-  await expand.click()
-  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
-  await checkViewport(panel, jsxFrame, 'mobile')
-  expect(await counter.innerText()).toBe('Checks passed: 2')
-  await tablet.click()
-  await checkViewport(panel, jsxFrame, 'tablet')
-  await panel.locator('[data-artifact-viewport="fill"]').click()
-  expect(await counter.innerText()).toBe('Checks passed: 2')
-}, 60_000)
-
-test('Issues #1166 and #1171 real Electron E2E: HTML viewport sizing and comment anchors, universal Save As, Markdown TOC/selection comment/pop-out', async () => {
-  seedMarkdownFiles()
-  await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
-  const page = await launchDesktop()
-  await page.addInitScript(installSlice2RendererBridge, {
-    baseSettings: initialSettings,
-    localCwd: localWorkspace,
-    htmlContent: INTERACTIVE_HTML,
-    mdContent: RICH_MARKDOWN_DOC,
-    svgContent: SAMPLE_SVG,
-  })
-
-  // Extend the Release Dashboard session with Markdown artifacts (multi-heading + single-heading),
-  // an Image artifact, and configurable Save As cancel simulation.
-  await page.addInitScript(
-    ({ localCwd, richMd, shortMd }) => {
-      const w = window as unknown as {
-        __cancelNextSave?: boolean
-        vela: {
-          herdr: {
-            getTranscript: (address: string) => Promise<{
-              messages: Array<{
-                id: string
-                tools?: Array<{
-                  id: string
-                  name: string
-                  input: Record<string, unknown>
-                  status: string
-                }>
-              }>
-            }>
-          }
-          workspaceInspector: {
-            readFile: (
-              target: unknown,
-              relPath: string,
-            ) => Promise<{
-              path: string
-              content: string
-              size: number
-              binary: boolean
-              truncated: boolean
-              lineCount: number
-            }>
-          }
-          artifacts: {
-            saveFile: (
-              input: unknown,
-            ) => Promise<{ saved: boolean; path?: string }>
-          }
-        }
-      }
-
-      const origTranscript = w.vela.herdr.getTranscript
-      w.vela.herdr.getTranscript = async (address: string) => {
-        const res = await origTranscript(address)
-        if (address === 't-artifacts') {
-          res.messages = res.messages.map((msg) =>
-            msg.id === 'a1'
-              ? {
-                  ...msg,
-                  tools: [
-                    ...(msg.tools ?? []),
-                    {
-                      id: 'tool-md-rich',
-                      name: 'Write',
-                      input: {
-                        file_path: `${localCwd}/brain/conv-1/architecture.md`,
-                        content: richMd,
-                      },
-                      status: 'done',
-                    },
-                    {
-                      id: 'tool-md-short',
-                      name: 'Write',
-                      input: {
-                        file_path: `${localCwd}/brain/conv-1/short.md`,
-                        content: shortMd,
-                      },
-                      status: 'done',
-                    },
-                    {
-                      id: 'tool-mmd-ws',
-                      name: 'Write',
-                      input: {
-                        file_path: `${localCwd}/docs/workspace-flow.mmd`,
-                      },
-                      status: 'done',
-                    },
-                    {
-                      id: 'tool-img',
-                      name: 'Write',
-                      input: { file_path: `${localCwd}/assets/preview.png` },
-                      status: 'done',
-                    },
-                  ],
-                }
-              : msg,
-          )
-        }
-        return res
-      }
-
-      const origReadFile = w.vela.workspaceInspector.readFile
-      w.vela.workspaceInspector.readFile = async (target, relPath) => {
-        if (
-          relPath === 'docs/architecture.md' ||
-          relPath === 'brain/conv-1/architecture.md'
-        ) {
-          return {
-            path: relPath,
-            content: richMd,
-            size: richMd.length,
-            binary: false,
-            truncated: false,
-            lineCount: richMd.split('\n').length,
-          }
-        }
-        if (
-          relPath === 'docs/short.md' ||
-          relPath === 'brain/conv-1/short.md'
-        ) {
-          return {
-            path: relPath,
-            content: shortMd,
-            size: shortMd.length,
-            binary: false,
-            truncated: false,
-            lineCount: shortMd.split('\n').length,
-          }
-        }
-        if (relPath === 'docs/workspace-flow.mmd') {
-          const mmd =
-            'flowchart LR\n  W[Workspace File] --> S[Full Untruncated Save]\n'
-          return {
-            path: relPath,
-            content: mmd,
-            size: mmd.length,
-            binary: false,
-            truncated: false,
-            lineCount: 2,
-          }
-        }
-        return origReadFile(target, relPath)
-      }
-
-      const origSaveFile = w.vela.artifacts.saveFile
-      w.vela.artifacts.saveFile = async (input) => {
-        if (w.__cancelNextSave) {
-          w.__cancelNextSave = false
-          await origSaveFile(input)
-          return { saved: false }
-        }
-        return origSaveFile(input)
-      }
-    },
-    {
+test.serial(
+  '#1171 real Electron: JSX preserves live React state at exact viewport widths in the default drawer',
+  async () => {
+    const unusedEmbed = 'http://127.0.0.1/a/unused'
+    await buildFinalElectronHarness(
+      desktop,
+      scratch,
+      localWorkspace,
+      unusedEmbed,
+      unusedEmbed,
+    )
+    // A 1px border is fractional in CSS pixels at 150% display scaling.
+    const page = await launchDesktop(1.5)
+    await page.addInitScript(installFinalRendererBridge, {
+      baseSettings: initialSettings,
       localCwd: localWorkspace,
-      richMd: RICH_MARKDOWN_DOC,
-      shortMd: SINGLE_HEADING_MD,
-    },
-  )
-
-  const pageErrors: string[] = []
-  page.on('pageerror', (err) => pageErrors.push(err.stack ?? err.message))
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') pageErrors.push(`console.error: ${msg.text()}`)
-  })
-
-  await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
-  const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
-  await sidebar.waitFor({ timeout: 12_000 })
-  const panel = page.locator('[data-artifacts-panel="true"]')
-
-  // Reproduce #1171 in the default Projects inspector before expanding any drawer.
-  await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()
-  await page
-    .locator('[data-artifact-card]')
-    .filter({ hasText: 'Launch Readiness Board' })
-    .first()
-    .click()
-  const htmlFrame = panel.frameLocator('iframe[title="Launch Readiness Board"]')
-  const metric = htmlFrame.locator('#metric-checks .val')
-  await metric.waitFor()
-  const projectFill = await fillWidth(panel, htmlFrame)
-  const tablet = panel.locator('[data-artifact-viewport="tablet"]')
-  const mobile = panel.locator('[data-artifact-viewport="mobile"]')
-  await tablet.click()
-  expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
-    projectFill,
-  )
-  await mobile.click()
-  await checkViewport(panel, htmlFrame, 'mobile')
-
-  await sidebar.getByRole('button', { name: /Release Dashboard/ }).click()
-  await page
-    .locator('[data-artifact-card]')
-    .filter({ hasText: 'Launch Readiness Board' })
-    .first()
-    .click()
-  const expand = panel.getByRole('button', { name: 'Expand drawer' })
-  await expand.waitFor()
-  await metric.waitFor()
-  const htmlFill = await fillWidth(panel, htmlFrame)
-  await metric.evaluate((el) => {
-    el.textContent = '19 / 19 (live)'
-  })
-  await tablet.click()
-  expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
-    htmlFill,
-  )
-  expect(await metric.innerText()).toBe('19 / 19 (live)')
-  await panel.locator('[data-artifact-comment-toggle="true"]').click()
-  await waitUntil(
-    () => htmlFrame.locator('html').evaluate((el) => el.style.cursor),
-    'crosshair',
-  )
-  await checkCommentAnchor(panel, htmlFrame)
-
-  // An open note keeps its draft and follows the element when the drawer expands.
-  const note = await openElementComment(panel, htmlFrame)
-  const draft = 'Keep this draft while the drawer expands'
-  await note.locator('textarea').fill(draft)
-  const before = await note.boundingBox()
-  if (!before) throw new Error('Expected a visible element comment')
-  await expand.click()
-  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
-  await checkViewport(panel, htmlFrame, 'tablet')
-  expect(await note.locator('textarea').inputValue()).toBe(draft)
-  await waitUntil(
-    async () => (await noteAnchorError(htmlFrame, note)) < 2,
-    true,
-  )
-  const after = await note.boundingBox()
-  if (!after) throw new Error('Expected a visible element comment')
-  expect(Math.abs(after.x - before.x)).toBeGreaterThan(8)
-  await note.locator('textarea').press('Escape')
-  await note.waitFor({ state: 'hidden' })
-  await panel.getByRole('button', { name: 'Restore split view' }).click()
-  await expand.waitFor()
-  await checkViewport(panel, htmlFrame, 'tablet')
-
-  await mobile.click()
-  await checkViewport(panel, htmlFrame, 'mobile')
-  expect(await metric.innerText()).toBe('19 / 19 (live)')
-  await checkCommentAnchor(panel, htmlFrame)
-
-  await expand.click()
-  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
-  expect(await metric.innerText()).toBe('19 / 19 (live)')
-  await checkViewport(panel, htmlFrame, 'mobile')
-  await checkCommentAnchor(panel, htmlFrame)
-  await tablet.click()
-  await checkViewport(panel, htmlFrame, 'tablet')
-  await checkCommentAnchor(panel, htmlFrame)
-  await panel.getByRole('button', { name: 'Restore split view' }).click()
-  await checkViewport(panel, htmlFrame, 'tablet')
-
-  // Narrow the default split view enough to require scaling Mobile as well.
-  await mobile.click()
-  const resizer = page.locator('[data-drawer-tab="artifacts"] > hr')
-  await resizer.press('ArrowRight')
-  await resizer.press('ArrowRight')
-  await checkViewport(panel, htmlFrame, 'mobile')
-  expect(
-    await htmlFrame.owner().evaluate((el) => el.getBoundingClientRect().width),
-  ).toBeLessThan(390)
-  await checkCommentAnchor(panel, htmlFrame)
-  await resizer.press('Home')
-  await checkViewport(panel, htmlFrame, 'mobile')
-  await panel.locator('[data-artifact-viewport="fill"]').click()
-  expect(await fillWidth(panel, htmlFrame)).toBe(htmlFill)
-  expect(await metric.innerText()).toBe('19 / 19 (live)')
-
-  // 2. Universal `Save as…` in Overflow menu across HTML, Markdown, Mermaid, SVG, Image, PDF (+ silent on cancel)
-  const triggerSaveAs = async () => {
-    await panel.locator('[data-artifact-overflow-trigger="true"]').click()
-    await page.locator('[data-artifact-save-as="true"]').click()
-  }
-
-  const selectArtifact = async (label: string) => {
-    await panel.locator('[data-artifact-switcher-trigger="true"]').click()
+      jsxSource: SAMPLE_JSX_ARTIFACT,
+    })
+    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    const panel = page.locator('[data-artifacts-panel="true"]')
+    await sidebar.getByRole('button', { name: /Artifact Studio/ }).click()
     await page
-      .locator('[data-artifact-switcher-item]')
-      .filter({ hasText: label })
+      .locator('[data-artifact-card]')
+      .filter({ hasText: 'Release Counter' })
       .first()
       .click()
-  }
+    const expand = panel.getByRole('button', { name: 'Expand drawer' })
+    await expand.waitFor()
+    const jsxFrame = panel.frameLocator('iframe[title="Release Counter"]')
+    const counter = jsxFrame.locator('#inc-btn')
+    await counter.waitFor()
+    const jsxFill = await fillWidth(panel, jsxFrame)
+    // Wait for the parent drawer's slide-in before clicking inside the child frame.
+    await expand.hover()
+    await counter.click()
+    await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
+    const tablet = panel.locator('[data-artifact-viewport="tablet"]')
+    await tablet.click()
+    expect(await checkViewport(panel, jsxFrame, 'tablet')).toBeGreaterThan(
+      jsxFill,
+    )
+    await panel.locator('[data-artifact-viewport="mobile"]').click()
+    await checkViewport(panel, jsxFrame, 'mobile')
+    expect(await counter.innerText()).toBe('Checks passed: 2')
 
-  // HTML Save as… shows `✓ Saved`
-  await triggerSaveAs()
-  await panel.getByRole('status').filter({ hasText: '✓ Saved' }).waitFor()
+    await expand.click()
+    await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+    await checkViewport(panel, jsxFrame, 'mobile')
+    expect(await counter.innerText()).toBe('Checks passed: 2')
+    await tablet.click()
+    await checkViewport(panel, jsxFrame, 'tablet')
+    await panel.locator('[data-artifact-viewport="fill"]').click()
+    expect(await counter.innerText()).toBe('Checks passed: 2')
+  },
+  60_000,
+)
 
-  // A different interactive artifact must open in Fill even if the previous one was framed.
-  await tablet.click()
-  await selectArtifact('board.html')
-  const workspaceFrame = panel.frameLocator('iframe[title="board.html"]')
-  await workspaceFrame.locator('#metric-checks').waitFor()
-  expect(await fillWidth(panel, workspaceFrame)).toBe(htmlFill)
-
-  // Simulated cancel stays silent (no `✓ Saved` status badge)
-  await selectArtifact('isolation.svg')
-  await panel
-    .locator('[data-artifact-media-preview="svg"]')
-    .waitFor({ timeout: 10_000 })
-  // Non-interactive previews hide the switcher.
-  expect(
-    await panel.locator('[data-artifact-viewport-toggle="true"]').count(),
-  ).toBe(0)
-  await page.evaluate(() => {
-    ;(window as unknown as { __cancelNextSave?: boolean }).__cancelNextSave =
-      true
-  })
-  await triggerSaveAs()
-  await waitUntil(
-    () =>
-      page.evaluate(
-        () =>
-          ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
-            .__s2Log?.saveFileCalls.length ?? 0) === 2,
-      ),
-    true,
-  )
-  await Bun.sleep(100)
-  expect(
-    await panel.getByRole('status').filter({ hasText: '✓ Saved' }).count(),
-  ).toBe(0)
-
-  // Image, PDF, Mermaid, Markdown Save as…
-  await selectArtifact('preview.png')
-  await panel
-    .locator('[data-artifact-media-preview="image"]')
-    .waitFor({ timeout: 10_000 })
-  await triggerSaveAs()
-
-  await selectArtifact('summary.pdf')
-  await panel.locator('[data-artifact-iframe="true"]').waitFor()
-  await triggerSaveAs()
-
-  await selectArtifact('Artifact Render Flow')
-  await panel.locator('[data-mermaid-stage="true"]').waitFor()
-  await triggerSaveAs()
-
-  await selectArtifact('workspace-flow.mmd')
-  await panel.locator('[data-mermaid-stage="true"]').waitFor()
-  await triggerSaveAs()
-
-  await selectArtifact('architecture.md')
-  await panel.locator('[data-artifact-markdown-preview="true"]').waitFor()
-  await triggerSaveAs()
-
-  await waitUntil(
-    () =>
-      page.evaluate(
-        () =>
-          ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
-            .__s2Log?.saveFileCalls.length ?? 0) === 7,
-      ),
-    true,
-  )
-
-  // Verify transient workspace tokens registered for unframed Save As are revoked cleanly (0 leaks)
-  await waitUntil(
-    () =>
-      page.evaluate(async () => {
-        const list = await (
-          window as unknown as {
-            vela: { artifacts: { list: () => Promise<unknown[]> } }
-          }
-        ).vela.artifacts.list()
-        return list.length
-      }),
-    0,
-  )
-
-  const saveSummary = await page.evaluate(() => {
-    const calls = (
-      window as unknown as {
-        __s2Log: {
-          saveFileCalls: Array<{
-            token?: string
-            suggestedName?: string
-            text?: string
-            mime?: string
-          }>
-        }
-      }
-    ).__s2Log.saveFileCalls
-    return calls.map((c) => ({
-      hasToken: Boolean(c.token),
-      suggestedName: c.suggestedName,
-      mime: c.mime,
-      hasText: Boolean(c.text && c.text.length > 0),
-    }))
-  })
-  expect(saveSummary).toEqual([
-    {
-      hasToken: true,
-      suggestedName: 'launch-readiness-board.html',
-      mime: undefined,
-      hasText: false,
-    },
-    {
-      hasToken: true,
-      suggestedName: 'isolation.svg',
-      mime: undefined,
-      hasText: false,
-    },
-    {
-      hasToken: true,
-      suggestedName: 'preview.png',
-      mime: undefined,
-      hasText: false,
-    },
-    {
-      hasToken: true,
-      suggestedName: 'summary.pdf',
-      mime: undefined,
-      hasText: false,
-    },
-    {
-      hasToken: false,
-      suggestedName: 'artifact-render-flow.mmd',
-      mime: 'text/plain; charset=utf-8',
-      hasText: true,
-    },
-    {
-      hasToken: true,
-      suggestedName: 'workspace-flow.mmd',
-      mime: undefined,
-      hasText: false,
-    },
-    {
-      hasToken: true,
-      suggestedName: 'architecture.md',
-      mime: undefined,
-      hasText: false,
-    },
-  ])
-
-  // 3. MarkdownArtifactStage: Collapsible TOC (`Outline`), active scroll jump, selection Comment -> chat, and Markdown Pop-out
-  const mdStage = panel.locator('[data-artifact-markdown-preview="true"]')
-  // Wait for inline Mermaid inside Markdown to render before popping out
-  await mdStage
-    .locator('svg[data-mermaid-version]')
-    .waitFor({ timeout: 10_000 })
-
-  const tocTrigger = mdStage.locator('[data-markdown-toc-trigger="true"]')
-  await tocTrigger.waitFor()
-  await tocTrigger.click()
-  const tocPopover = mdStage.locator('[data-markdown-toc-popover="true"]')
-  await tocPopover.waitFor()
-  expect(await tocPopover.locator('[data-markdown-toc-item]').count()).toBe(4)
-
-  // Click "Rollout Checklist" heading -> scrolls container down
-  await tocPopover
-    .locator('[data-markdown-toc-item]')
-    .filter({ hasText: 'Rollout Checklist' })
-    .click()
-  await waitUntil(
-    () =>
-      mdStage
-        .locator('[data-markdown-scroll="true"]')
-        .evaluate((el) => el.scrollTop > 100),
-    true,
-  )
-
-  // Text selection inside Markdown preview surfaces floating Comment pill -> Escape dismisses -> reselect & submit sends feedback
-  const selectSecurityText = async () => {
-    await mdStage.evaluate((root) => {
-      const headings = Array.from(root.querySelectorAll('h3'))
-      const secHeading = headings.find((h) =>
-        h.textContent?.includes('Security Boundaries'),
-      )
-      const para = secHeading?.nextElementSibling
-      if (!para?.firstChild) {
-        throw new Error('Could not locate paragraph under Security Boundaries')
-      }
-      para.scrollIntoView({ block: 'center' })
-      const range = document.createRange()
-      range.selectNodeContents(para.firstChild)
-      const sel = window.getSelection()
-      sel?.removeAllRanges()
-      sel?.addRange(range)
-      document.dispatchEvent(new Event('selectionchange'))
+test.serial(
+  'Issues #1166 and #1171 real Electron E2E: HTML viewport sizing and comment anchors, universal Save As, Markdown TOC/selection comment/pop-out',
+  async () => {
+    seedMarkdownFiles()
+    await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
+    const page = await launchDesktop()
+    await page.addInitScript(installSlice2RendererBridge, {
+      baseSettings: initialSettings,
+      localCwd: localWorkspace,
+      htmlContent: INTERACTIVE_HTML,
+      mdContent: RICH_MARKDOWN_DOC,
+      svgContent: SAMPLE_SVG,
     })
-  }
 
-  await selectSecurityText()
-  const selectionPill = mdStage.locator(
-    '[data-markdown-selection-comment="true"]',
-  )
-  await selectionPill.waitFor()
-  await page.keyboard.press('Escape')
-  await selectionPill.waitFor({ state: 'hidden' })
-
-  await selectSecurityText()
-  await selectionPill.waitFor()
-  await selectionPill.click()
-  const mdCommentNote = mdStage.locator('[data-artifact-comment-note="true"]')
-  await mdCommentNote.waitFor()
-  await mdCommentNote
-    .locator('textarea')
-    .fill('Clarify how pop-out windows isolate preload bridges.')
-  await mdCommentNote.locator('[data-artifact-comment-send="true"]').click()
-  await waitUntil(
-    () =>
-      page.evaluate(
-        () =>
-          ((
-            window as unknown as {
-              __s2Log?: { herdrSends: Array<{ text: string }> }
+    // Extend the Release Dashboard session with Markdown artifacts (multi-heading + single-heading),
+    // an Image artifact, and configurable Save As cancel simulation.
+    await page.addInitScript(
+      ({ localCwd, richMd, shortMd }) => {
+        const w = window as unknown as {
+          __cancelNextSave?: boolean
+          vela: {
+            herdr: {
+              getTranscript: (address: string) => Promise<{
+                messages: Array<{
+                  id: string
+                  tools?: Array<{
+                    id: string
+                    name: string
+                    input: Record<string, unknown>
+                    status: string
+                  }>
+                }>
+              }>
             }
-          ).__s2Log?.herdrSends.length ?? 0) === 1,
-      ),
-    true,
-  )
-  const sentMarkdownFeedback = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          __s2Log?: { herdrSends: Array<{ text: string }> }
+            workspaceInspector: {
+              readFile: (
+                target: unknown,
+                relPath: string,
+              ) => Promise<{
+                path: string
+                content: string
+                size: number
+                binary: boolean
+                truncated: boolean
+                lineCount: number
+              }>
+            }
+            artifacts: {
+              saveFile: (
+                input: unknown,
+              ) => Promise<{ saved: boolean; path?: string }>
+            }
+          }
         }
-      ).__s2Log?.herdrSends[0]?.text ?? '',
-  )
-  expect(sentMarkdownFeedback).toContain('h3: Security Boundaries')
-  expect(sentMarkdownFeedback).toContain(
-    'Selection comments attach heading context',
-  )
-  expect(sentMarkdownFeedback).toContain(
-    'Clarify how pop-out windows isolate preload bridges.',
-  )
 
-  // Simulate a button-wrapped loaded image (matching ImagePreview/ImageViewer DOM) inside Markdown
-  // prose to confirm Markdown Pop-out unwraps and preserves the <img> while stripping button chrome.
-  await mdStage.evaluate((root) => {
-    const prose = root.querySelector('.vela-prose')
-    if (!prose) throw new Error('Markdown prose container not found')
-    const wrapper = document.createElement('p')
-    const viewerBtn = document.createElement('button')
-    viewerBtn.type = 'button'
-    const img = document.createElement('img')
-    img.src =
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-    img.alt = 'Loaded preview thumbnail'
-    viewerBtn.appendChild(img)
-    const copyBtn = document.createElement('button')
-    copyBtn.type = 'button'
-    copyBtn.textContent = 'Copy code'
-    wrapper.append(viewerBtn, copyBtn)
-    prose.appendChild(wrapper)
-  })
+        const origTranscript = w.vela.herdr.getTranscript
+        w.vela.herdr.getTranscript = async (address: string) => {
+          const res = await origTranscript(address)
+          if (address === 't-artifacts') {
+            res.messages = res.messages.map((msg) =>
+              msg.id === 'a1'
+                ? {
+                    ...msg,
+                    tools: [
+                      ...(msg.tools ?? []),
+                      {
+                        id: 'tool-md-rich',
+                        name: 'Write',
+                        input: {
+                          file_path: `${localCwd}/brain/conv-1/architecture.md`,
+                          content: richMd,
+                        },
+                        status: 'done',
+                      },
+                      {
+                        id: 'tool-md-short',
+                        name: 'Write',
+                        input: {
+                          file_path: `${localCwd}/brain/conv-1/short.md`,
+                          content: shortMd,
+                        },
+                        status: 'done',
+                      },
+                      {
+                        id: 'tool-mmd-ws',
+                        name: 'Write',
+                        input: {
+                          file_path: `${localCwd}/docs/workspace-flow.mmd`,
+                        },
+                        status: 'done',
+                      },
+                      {
+                        id: 'tool-img',
+                        name: 'Write',
+                        input: { file_path: `${localCwd}/assets/preview.png` },
+                        status: 'done',
+                      },
+                    ],
+                  }
+                : msg,
+            )
+          }
+          return res
+        }
 
-  // Markdown Pop-out opens isolated window with rendered content + inline Mermaid SVG + unwrapped image and zero window.vela/buttons
-  await panel.locator('[data-artifact-overflow-trigger="true"]').click()
-  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
-  await waitUntil(
-    () =>
-      page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __s2Api?: { getPopoutCount: () => Promise<number> }
+        const origReadFile = w.vela.workspaceInspector.readFile
+        w.vela.workspaceInspector.readFile = async (target, relPath) => {
+          if (
+            relPath === 'docs/architecture.md' ||
+            relPath === 'brain/conv-1/architecture.md'
+          ) {
+            return {
+              path: relPath,
+              content: richMd,
+              size: richMd.length,
+              binary: false,
+              truncated: false,
+              lineCount: richMd.split('\n').length,
             }
-          ).__s2Api?.getPopoutCount() ?? 0,
-      ),
-    1,
-  )
-  expect(
-    await page.evaluate(() =>
-      (
+          }
+          if (
+            relPath === 'docs/short.md' ||
+            relPath === 'brain/conv-1/short.md'
+          ) {
+            return {
+              path: relPath,
+              content: shortMd,
+              size: shortMd.length,
+              binary: false,
+              truncated: false,
+              lineCount: shortMd.split('\n').length,
+            }
+          }
+          if (relPath === 'docs/workspace-flow.mmd') {
+            const mmd =
+              'flowchart LR\n  W[Workspace File] --> S[Full Untruncated Save]\n'
+            return {
+              path: relPath,
+              content: mmd,
+              size: mmd.length,
+              binary: false,
+              truncated: false,
+              lineCount: 2,
+            }
+          }
+          return origReadFile(target, relPath)
+        }
+
+        const origSaveFile = w.vela.artifacts.saveFile
+        w.vela.artifacts.saveFile = async (input) => {
+          if (w.__cancelNextSave) {
+            w.__cancelNextSave = false
+            await origSaveFile(input)
+            return { saved: false }
+          }
+          return origSaveFile(input)
+        }
+      },
+      {
+        localCwd: localWorkspace,
+        richMd: RICH_MARKDOWN_DOC,
+        shortMd: SINGLE_HEADING_MD,
+      },
+    )
+
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.stack ?? err.message))
+    page.on('console', (msg) => {
+      if (msg.type() === 'error')
+        pageErrors.push(`console.error: ${msg.text()}`)
+    })
+
+    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await sidebar.waitFor({ timeout: 12_000 })
+    const panel = page.locator('[data-artifacts-panel="true"]')
+
+    // Reproduce #1171 in the default Projects inspector before expanding any drawer.
+    await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()
+    await page
+      .locator('[data-artifact-card]')
+      .filter({ hasText: 'Launch Readiness Board' })
+      .first()
+      .click()
+    const htmlFrame = panel.frameLocator(
+      'iframe[title="Launch Readiness Board"]',
+    )
+    const metric = htmlFrame.locator('#metric-checks .val')
+    await metric.waitFor()
+    const projectFill = await fillWidth(panel, htmlFrame)
+    const tablet = panel.locator('[data-artifact-viewport="tablet"]')
+    const mobile = panel.locator('[data-artifact-viewport="mobile"]')
+    await tablet.click()
+    expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
+      projectFill,
+    )
+    await mobile.click()
+    await checkViewport(panel, htmlFrame, 'mobile')
+
+    await sidebar.getByRole('button', { name: /Release Dashboard/ }).click()
+    await page
+      .locator('[data-artifact-card]')
+      .filter({ hasText: 'Launch Readiness Board' })
+      .first()
+      .click()
+    const expand = panel.getByRole('button', { name: 'Expand drawer' })
+    await expand.waitFor()
+    await metric.waitFor()
+    const htmlFill = await fillWidth(panel, htmlFrame)
+    await metric.evaluate((el) => {
+      el.textContent = '19 / 19 (live)'
+    })
+    await tablet.click()
+    expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
+      htmlFill,
+    )
+    expect(await metric.innerText()).toBe('19 / 19 (live)')
+    await panel.locator('[data-artifact-comment-toggle="true"]').click()
+    await waitUntil(
+      () => htmlFrame.locator('html').evaluate((el) => el.style.cursor),
+      'crosshair',
+    )
+    await checkCommentAnchor(panel, htmlFrame)
+
+    // An open note keeps its draft and follows the element when the drawer expands.
+    const note = await openElementComment(panel, htmlFrame)
+    const draft = 'Keep this draft while the drawer expands'
+    await note.locator('textarea').fill(draft)
+    const before = await note.boundingBox()
+    if (!before) throw new Error('Expected a visible element comment')
+    await expand.click()
+    await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+    await checkViewport(panel, htmlFrame, 'tablet')
+    expect(await note.locator('textarea').inputValue()).toBe(draft)
+    await waitUntil(
+      async () => (await noteAnchorError(htmlFrame, note)) < 2,
+      true,
+    )
+    const after = await note.boundingBox()
+    if (!after) throw new Error('Expected a visible element comment')
+    expect(Math.abs(after.x - before.x)).toBeGreaterThan(8)
+    await note.locator('textarea').press('Escape')
+    await note.waitFor({ state: 'hidden' })
+    await panel.getByRole('button', { name: 'Restore split view' }).click()
+    await expand.waitFor()
+    await checkViewport(panel, htmlFrame, 'tablet')
+
+    await mobile.click()
+    await checkViewport(panel, htmlFrame, 'mobile')
+    expect(await metric.innerText()).toBe('19 / 19 (live)')
+    await checkCommentAnchor(panel, htmlFrame)
+
+    await expand.click()
+    await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+    expect(await metric.innerText()).toBe('19 / 19 (live)')
+    await checkViewport(panel, htmlFrame, 'mobile')
+    await checkCommentAnchor(panel, htmlFrame)
+    await tablet.click()
+    await checkViewport(panel, htmlFrame, 'tablet')
+    await checkCommentAnchor(panel, htmlFrame)
+    await panel.getByRole('button', { name: 'Restore split view' }).click()
+    await checkViewport(panel, htmlFrame, 'tablet')
+
+    // Narrow the default split view enough to require scaling Mobile as well.
+    await mobile.click()
+    const resizer = page.locator('[data-drawer-tab="artifacts"] > hr')
+    await resizer.press('ArrowRight')
+    await resizer.press('ArrowRight')
+    await checkViewport(panel, htmlFrame, 'mobile')
+    expect(
+      await htmlFrame
+        .owner()
+        .evaluate((el) => el.getBoundingClientRect().width),
+    ).toBeLessThan(390)
+    await checkCommentAnchor(panel, htmlFrame)
+    await resizer.press('Home')
+    await checkViewport(panel, htmlFrame, 'mobile')
+    await panel.locator('[data-artifact-viewport="fill"]').click()
+    expect(await fillWidth(panel, htmlFrame)).toBe(htmlFill)
+    expect(await metric.innerText()).toBe('19 / 19 (live)')
+
+    // 2. Universal `Save as…` in Overflow menu across HTML, Markdown, Mermaid, SVG, Image, PDF (+ silent on cancel)
+    const triggerSaveAs = async () => {
+      await panel.locator('[data-artifact-overflow-trigger="true"]').click()
+      await page.locator('[data-artifact-save-as="true"]').click()
+    }
+
+    const selectArtifact = async (label: string) => {
+      await panel.locator('[data-artifact-switcher-trigger="true"]').click()
+      await page
+        .locator('[data-artifact-switcher-item]')
+        .filter({ hasText: label })
+        .first()
+        .click()
+    }
+
+    // HTML Save as… shows `✓ Saved`
+    await triggerSaveAs()
+    await panel.getByRole('status').filter({ hasText: '✓ Saved' }).waitFor()
+
+    // A different interactive artifact must open in Fill even if the previous one was framed.
+    await tablet.click()
+    await selectArtifact('board.html')
+    const workspaceFrame = panel.frameLocator('iframe[title="board.html"]')
+    await workspaceFrame.locator('#metric-checks').waitFor()
+    expect(await fillWidth(panel, workspaceFrame)).toBe(htmlFill)
+
+    // Simulated cancel stays silent (no `✓ Saved` status badge)
+    await selectArtifact('isolation.svg')
+    await panel
+      .locator('[data-artifact-media-preview="svg"]')
+      .waitFor({ timeout: 10_000 })
+    // Non-interactive previews hide the switcher.
+    expect(
+      await panel.locator('[data-artifact-viewport-toggle="true"]').count(),
+    ).toBe(0)
+    await page.evaluate(() => {
+      ;(window as unknown as { __cancelNextSave?: boolean }).__cancelNextSave =
+        true
+    })
+    await triggerSaveAs()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
+              .__s2Log?.saveFileCalls.length ?? 0) === 2,
+        ),
+      true,
+    )
+    await Bun.sleep(100)
+    expect(
+      await panel.getByRole('status').filter({ hasText: '✓ Saved' }).count(),
+    ).toBe(0)
+
+    // Image, PDF, Mermaid, Markdown Save as…
+    await selectArtifact('preview.png')
+    await panel
+      .locator('[data-artifact-media-preview="image"]')
+      .waitFor({ timeout: 10_000 })
+    await triggerSaveAs()
+
+    await selectArtifact('summary.pdf')
+    await panel.locator('[data-artifact-iframe="true"]').waitFor()
+    await triggerSaveAs()
+
+    await selectArtifact('Artifact Render Flow')
+    await panel.locator('[data-mermaid-stage="true"]').waitFor()
+    await triggerSaveAs()
+
+    await selectArtifact('workspace-flow.mmd')
+    await panel.locator('[data-mermaid-stage="true"]').waitFor()
+    await triggerSaveAs()
+
+    await selectArtifact('architecture.md')
+    await panel.locator('[data-artifact-markdown-preview="true"]').waitFor()
+    await triggerSaveAs()
+
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
+              .__s2Log?.saveFileCalls.length ?? 0) === 7,
+        ),
+      true,
+    )
+
+    // Verify transient workspace tokens registered for unframed Save As are revoked cleanly (0 leaks)
+    await waitUntil(
+      () =>
+        page.evaluate(async () => {
+          const list = await (
+            window as unknown as {
+              vela: { artifacts: { list: () => Promise<unknown[]> } }
+            }
+          ).vela.artifacts.list()
+          return list.length
+        }),
+      0,
+    )
+
+    const saveSummary = await page.evaluate(() => {
+      const calls = (
         window as unknown as {
-          __s2Api?: {
-            getPopoutSecurityCheck: () => Promise<{
-              count: number
-              hasPreloadExposed: boolean
+          __s2Log: {
+            saveFileCalls: Array<{
+              token?: string
+              suggestedName?: string
+              text?: string
+              mime?: string
             }>
           }
         }
-      ).__s2Api?.getPopoutSecurityCheck(),
-    ),
-  ).toEqual({ count: 1, hasPreloadExposed: false })
-  await waitUntil(
-    () =>
-      page.evaluate(async () => {
-        const details = await (
-          window as unknown as {
-            __s2PopoutDetails?: () => Promise<
-              Array<{
-                hasUserScript: boolean
-                hasSvg: boolean
-                hasImg: boolean
-                hasButton: boolean
-                text: string
-              }>
-            >
-          }
-        ).__s2PopoutDetails?.()
-        return Boolean(
-          details?.[0] &&
-            !details[0].hasUserScript &&
-            details[0].hasSvg &&
-            details[0].hasImg &&
-            !details[0].hasButton &&
-            details[0].text.includes('Release Readiness Guide') &&
-            details[0].text.includes('Rollout Checklist'),
+      ).__s2Log.saveFileCalls
+      return calls.map((c) => ({
+        hasToken: Boolean(c.token),
+        suggestedName: c.suggestedName,
+        mime: c.mime,
+        hasText: Boolean(c.text && c.text.length > 0),
+      }))
+    })
+    expect(saveSummary).toEqual([
+      {
+        hasToken: true,
+        suggestedName: 'launch-readiness-board.html',
+        mime: undefined,
+        hasText: false,
+      },
+      {
+        hasToken: true,
+        suggestedName: 'isolation.svg',
+        mime: undefined,
+        hasText: false,
+      },
+      {
+        hasToken: true,
+        suggestedName: 'preview.png',
+        mime: undefined,
+        hasText: false,
+      },
+      {
+        hasToken: true,
+        suggestedName: 'summary.pdf',
+        mime: undefined,
+        hasText: false,
+      },
+      {
+        hasToken: false,
+        suggestedName: 'artifact-render-flow.mmd',
+        mime: 'text/plain; charset=utf-8',
+        hasText: true,
+      },
+      {
+        hasToken: true,
+        suggestedName: 'workspace-flow.mmd',
+        mime: undefined,
+        hasText: false,
+      },
+      {
+        hasToken: true,
+        suggestedName: 'architecture.md',
+        mime: undefined,
+        hasText: false,
+      },
+    ])
+
+    // 3. MarkdownArtifactStage: Collapsible TOC (`Outline`), active scroll jump, selection Comment -> chat, and Markdown Pop-out
+    const mdStage = panel.locator('[data-artifact-markdown-preview="true"]')
+    // Wait for inline Mermaid inside Markdown to render before popping out
+    await mdStage
+      .locator('svg[data-mermaid-version]')
+      .waitFor({ timeout: 10_000 })
+
+    const tocTrigger = mdStage.locator('[data-markdown-toc-trigger="true"]')
+    await tocTrigger.waitFor()
+    await tocTrigger.click()
+    const tocPopover = mdStage.locator('[data-markdown-toc-popover="true"]')
+    await tocPopover.waitFor()
+    expect(await tocPopover.locator('[data-markdown-toc-item]').count()).toBe(4)
+
+    // Click "Rollout Checklist" heading -> scrolls container down
+    await tocPopover
+      .locator('[data-markdown-toc-item]')
+      .filter({ hasText: 'Rollout Checklist' })
+      .click()
+    await waitUntil(
+      () =>
+        mdStage
+          .locator('[data-markdown-scroll="true"]')
+          .evaluate((el) => el.scrollTop > 100),
+      true,
+    )
+
+    // Text selection inside Markdown preview surfaces floating Comment pill -> Escape dismisses -> reselect & submit sends feedback
+    const selectSecurityText = async () => {
+      await mdStage.evaluate((root) => {
+        const headings = Array.from(root.querySelectorAll('h3'))
+        const secHeading = headings.find((h) =>
+          h.textContent?.includes('Security Boundaries'),
         )
-      }),
-    true,
-  )
+        const para = secHeading?.nextElementSibling
+        if (!para?.firstChild) {
+          throw new Error(
+            'Could not locate paragraph under Security Boundaries',
+          )
+        }
+        para.scrollIntoView({ block: 'center' })
+        const range = document.createRange()
+        range.selectNodeContents(para.firstChild)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+    }
 
-  // Single-heading Markdown (< 2 headings) cleanly hides the Outline trigger
-  await selectArtifact('short.md')
-  await mdStage.getByRole('heading', { name: 'Short Memo' }).waitFor()
-  expect(
-    await mdStage.locator('[data-markdown-toc-trigger="true"]').count(),
-  ).toBe(0)
+    await selectSecurityText()
+    const selectionPill = mdStage.locator(
+      '[data-markdown-selection-comment="true"]',
+    )
+    await selectionPill.waitFor()
+    await page.keyboard.press('Escape')
+    await selectionPill.waitFor({ state: 'hidden' })
 
-  // 4. Shared MarkdownArtifactStage in FilesPanel shows TOC (`Outline`) without selection Comment pill
-  await page.locator('[data-inspector-trigger="files"]').click()
-  await page.getByRole('button', { name: 'docs', exact: true }).click()
-  await page
-    .getByRole('button', { name: 'architecture.md', exact: true })
-    .click()
-  const filesMd = page.locator('[data-files-rich-preview="markdown"]')
-  await filesMd.waitFor()
-  await filesMd.locator('[data-markdown-toc-trigger="true"]').click()
-  expect(
-    await filesMd
-      .locator('[data-markdown-toc-popover="true"] [data-markdown-toc-item]')
-      .count(),
-  ).toBe(4)
+    await selectSecurityText()
+    await selectionPill.waitFor()
+    await selectionPill.click()
+    const mdCommentNote = mdStage.locator('[data-artifact-comment-note="true"]')
+    await mdCommentNote.waitFor()
+    await mdCommentNote
+      .locator('textarea')
+      .fill('Clarify how pop-out windows isolate preload bridges.')
+    await mdCommentNote.locator('[data-artifact-comment-send="true"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            ((
+              window as unknown as {
+                __s2Log?: { herdrSends: Array<{ text: string }> }
+              }
+            ).__s2Log?.herdrSends.length ?? 0) === 1,
+        ),
+      true,
+    )
+    const sentMarkdownFeedback = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __s2Log?: { herdrSends: Array<{ text: string }> }
+          }
+        ).__s2Log?.herdrSends[0]?.text ?? '',
+    )
+    expect(sentMarkdownFeedback).toContain('h3: Security Boundaries')
+    expect(sentMarkdownFeedback).toContain(
+      'Selection comments attach heading context',
+    )
+    expect(sentMarkdownFeedback).toContain(
+      'Clarify how pop-out windows isolate preload bridges.',
+    )
 
-  // Switching chats cleans up the Markdown pop-out window cleanly
-  await sidebar.getByRole('button', { name: /Plain Chat/ }).click()
-  await waitUntil(
-    () =>
-      page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __s2Api?: { getPopoutCount: () => Promise<number> }
+    // Simulate a button-wrapped loaded image (matching ImagePreview/ImageViewer DOM) inside Markdown
+    // prose to confirm Markdown Pop-out unwraps and preserves the <img> while stripping button chrome.
+    await mdStage.evaluate((root) => {
+      const prose = root.querySelector('.vela-prose')
+      if (!prose) throw new Error('Markdown prose container not found')
+      const wrapper = document.createElement('p')
+      const viewerBtn = document.createElement('button')
+      viewerBtn.type = 'button'
+      const img = document.createElement('img')
+      img.src =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      img.alt = 'Loaded preview thumbnail'
+      viewerBtn.appendChild(img)
+      const copyBtn = document.createElement('button')
+      copyBtn.type = 'button'
+      copyBtn.textContent = 'Copy code'
+      wrapper.append(viewerBtn, copyBtn)
+      prose.appendChild(wrapper)
+    })
+
+    // Markdown Pop-out opens isolated window with rendered content + inline Mermaid SVG + unwrapped image and zero window.vela/buttons
+    await panel.locator('[data-artifact-overflow-trigger="true"]').click()
+    await page.getByRole('menuitem', { name: 'Pop out window' }).click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __s2Api?: { getPopoutCount: () => Promise<number> }
+              }
+            ).__s2Api?.getPopoutCount() ?? 0,
+        ),
+      1,
+    )
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            __s2Api?: {
+              getPopoutSecurityCheck: () => Promise<{
+                count: number
+                hasPreloadExposed: boolean
+              }>
             }
-          ).__s2Api?.getPopoutCount() ?? 0,
+          }
+        ).__s2Api?.getPopoutSecurityCheck(),
       ),
-    0,
-  )
+    ).toEqual({ count: 1, hasPreloadExposed: false })
+    await waitUntil(
+      () =>
+        page.evaluate(async () => {
+          const details = await (
+            window as unknown as {
+              __s2PopoutDetails?: () => Promise<
+                Array<{
+                  hasUserScript: boolean
+                  hasSvg: boolean
+                  hasImg: boolean
+                  hasButton: boolean
+                  text: string
+                }>
+              >
+            }
+          ).__s2PopoutDetails?.()
+          return Boolean(
+            details?.[0] &&
+              !details[0].hasUserScript &&
+              details[0].hasSvg &&
+              details[0].hasImg &&
+              !details[0].hasButton &&
+              details[0].text.includes('Release Readiness Guide') &&
+              details[0].text.includes('Rollout Checklist'),
+          )
+        }),
+      true,
+    )
 
-  expect(pageErrors).toEqual([])
-}, 60_000)
+    // Single-heading Markdown (< 2 headings) cleanly hides the Outline trigger
+    await selectArtifact('short.md')
+    await mdStage.getByRole('heading', { name: 'Short Memo' }).waitFor()
+    expect(
+      await mdStage.locator('[data-markdown-toc-trigger="true"]').count(),
+    ).toBe(0)
+
+    // 4. Shared MarkdownArtifactStage in FilesPanel shows TOC (`Outline`) without selection Comment pill
+    await page.locator('[data-inspector-trigger="files"]').click()
+    await page.getByRole('button', { name: 'docs', exact: true }).click()
+    await page
+      .getByRole('button', { name: 'architecture.md', exact: true })
+      .click()
+    const filesMd = page.locator('[data-files-rich-preview="markdown"]')
+    await filesMd.waitFor()
+    await filesMd.locator('[data-markdown-toc-trigger="true"]').click()
+    expect(
+      await filesMd
+        .locator('[data-markdown-toc-popover="true"] [data-markdown-toc-item]')
+        .count(),
+    ).toBe(4)
+
+    // Switching chats cleans up the Markdown pop-out window cleanly
+    await sidebar.getByRole('button', { name: /Plain Chat/ }).click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __s2Api?: { getPopoutCount: () => Promise<number> }
+              }
+            ).__s2Api?.getPopoutCount() ?? 0,
+        ),
+      0,
+    )
+
+    expect(pageErrors).toEqual([])
+  },
+  60_000,
+)

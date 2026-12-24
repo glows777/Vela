@@ -189,7 +189,8 @@ export function ArtifactsPanel({
       setProjectedPick(rawPicked)
       return
     }
-    const project = () =>
+    const project = () => {
+      if (!iframeEl.isConnected || !canvasEl.isConnected) return
       setProjectedPick(
         offsetPickedElementRect(
           rawPicked,
@@ -198,6 +199,7 @@ export function ArtifactsPanel({
           { width: iframeEl.offsetWidth, height: iframeEl.offsetHeight },
         ),
       )
+    }
     project()
     // `ArtifactViewportFrame` observed its area first, so its scale is applied
     // before this observer reads the iframe bounds in the same frame.
@@ -276,6 +278,7 @@ export function ArtifactsPanel({
         if (handleRef.current?.token !== token) return
         setRegistered({ id: activeId, handle: updated })
         setRuntimeError(null)
+        setRawPicked(null)
         setReloadNonce((n) => n + 1)
       },
       (cause) => showTransientNotice(errorMessage(cause)),
