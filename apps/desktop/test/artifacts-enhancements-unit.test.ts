@@ -845,7 +845,7 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
     ).toEqual({ left: 536, top: 36 })
   })
 
-  test('suggestedArtifactSaveName and offsetPickedElementRect handle every artifact kind and viewport offset', () => {
+  test('suggestedArtifactSaveName handles every artifact kind', () => {
     const makeItem = (
       kind: SessionArtifactItem['kind'],
       title: string,
@@ -917,21 +917,50 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
     expect(isArtifactExportableKind('pdf')).toBe(true)
     expect(isArtifactExportableKind('open-artifacts')).toBe(false)
     expect(isArtifactExportableKind('mcp-app')).toBe(false)
+  })
 
-    // Translates iframe-local picked rect into centered Mobile viewport coordinates
-    expect(
-      offsetPickedElementRect(
-        {
-          selector: 'button#cta',
-          textExcerpt: 'Ship now',
-          rect: { x: 24, y: 40, width: 120, height: 32 },
-        },
-        { left: 320, top: 88 },
-        { left: 100, top: 52 },
-      ),
-    ).toEqual({
+  test('#1171 translates picked bounds from both centered and scaled iframes into canvas coordinates', () => {
+    const picked = {
       selector: 'button#cta',
       textExcerpt: 'Ship now',
+      rect: { x: 24, y: 40, width: 120, height: 32 },
+    }
+    const canvas = { left: 100, top: 52 }
+    expect(
+      offsetPickedElementRect(
+        picked,
+        { left: 320, top: 88, width: 390, height: 640 },
+        canvas,
+        { width: 390, height: 640 },
+      ),
+    ).toEqual({
+      ...picked,
+      rect: { x: 244, y: 76, width: 120, height: 32 },
+    })
+
+    // Distinct ratios catch using the horizontal scale for both axes.
+    expect(
+      offsetPickedElementRect(
+        picked,
+        { left: 116.5, top: 88.25, width: 384, height: 600 },
+        canvas,
+        { width: 768, height: 800 },
+      ),
+    ).toEqual({
+      ...picked,
+      rect: { x: 28.5, y: 66.25, width: 60, height: 24 },
+    })
+
+    // A collapsed iframe falls back to unscaled offsets instead of NaN.
+    expect(
+      offsetPickedElementRect(
+        picked,
+        { left: 320, top: 88, width: 0, height: 0 },
+        canvas,
+        { width: 0, height: 0 },
+      ),
+    ).toEqual({
+      ...picked,
       rect: { x: 244, y: 76, width: 120, height: 32 },
     })
   })

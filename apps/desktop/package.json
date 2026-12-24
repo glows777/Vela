@@ -24,6 +24,8 @@
     "check:static": "bun scripts/check-static.ts",
     "package": "bun run sdk:build && electron-forge package",
     "verify": "bun ../../scripts/test.ts verify",
+    "verify:herdr": "bun --no-env-file scripts/verify-herdr-live.ts",
+    "verify:surfaces": "bun --no-env-file scripts/verify-surfaces-live.ts",
     "verify:quit": "bun ../../scripts/test.ts quit",
     "sdk:build": "bun ../../scripts/build.ts --if-needed"
   },
