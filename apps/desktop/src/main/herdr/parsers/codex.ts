@@ -103,7 +103,7 @@ function stripMemoryCitations(text: string): string {
   return text.replace(MEMORY_CITATION_RE, '').trimEnd()
 }
 
-function codexCallFailed(output: string): boolean {
+export function codexCallFailed(output: string): boolean {
   const head = output.slice(0, 2000)
   if (/^Script completed\b/m.test(head)) return false
   if (
