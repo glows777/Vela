@@ -19,6 +19,8 @@ struct VelaUiTableView: View {
     let palette: VelaUiPalette
     let textSize: ChatTextSize
 
+    @Environment(\.velaUiStreamingReveal) private var streamingReveal
+
     @State private var searchQuery = ""
     @State private var sortColumnKey: String?
     @State private var sortAscending = true
@@ -164,32 +166,38 @@ struct VelaUiTableView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 12)
                     } else {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                            HStack(spacing: 12) {
-                                ForEach(cols) { col in
-                                    let cellText = row[col.key]?.displayString ?? "—"
-                                    Text(cellText)
-                                        .font(
-                                            col.mono
-                                                ? .system(size: max(11, textSize.pointSize - 2), design: .monospaced)
-                                                : .system(size: max(11.5, textSize.pointSize - 1.5))
-                                        )
-                                        .monospacedDigit()
-                                        .foregroundStyle(palette.colors.ink)
-                                        .lineLimit(2)
-                                        .frame(
-                                            minWidth: 88,
-                                            alignment: Alignment(horizontal: col.align, vertical: .center)
-                                        )
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                                VStack(alignment: .leading, spacing: 0) {
+                                    HStack(spacing: 12) {
+                                        ForEach(cols) { col in
+                                            let cellText = row[col.key]?.displayString ?? "—"
+                                            Text(cellText)
+                                                .font(
+                                                    col.mono
+                                                        ? .system(size: max(11, textSize.pointSize - 2), design: .monospaced)
+                                                        : .system(size: max(11.5, textSize.pointSize - 1.5))
+                                                )
+                                                .monospacedDigit()
+                                                .foregroundStyle(palette.colors.ink)
+                                                .lineLimit(2)
+                                                .frame(
+                                                    minWidth: 88,
+                                                    alignment: Alignment(horizontal: col.align, vertical: .center)
+                                                )
+                                        }
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
 
-                            if rowIdx < rows.count - 1 {
-                                Rectangle().fill(palette.colors.hairline).frame(height: 0.5)
+                                    if rowIdx < rows.count - 1 {
+                                        Rectangle().fill(palette.colors.hairline).frame(height: 0.5)
+                                    }
+                                }
+                                .transition(VelaUiMotion.revealTransition(enabled: streamingReveal))
                             }
                         }
+                        .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: rows.count)
                     }
                 }
             }

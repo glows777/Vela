@@ -159,6 +159,7 @@ struct VelaUiStepsView: View {
     let onDispatch: VelaUiDispatch
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.velaUiStreamingReveal) private var streamingReveal
 
     private var activeIndex: Int {
         node.props["activeIndex"]?.intValue ?? node.props["active"]?.intValue ?? 0
@@ -252,8 +253,10 @@ struct VelaUiStepsView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(onSelectHandler == nil)
+                .transition(VelaUiMotion.revealTransition(enabled: streamingReveal))
             }
         }
+        .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: stepItems.map(\.id))
     }
 }
 

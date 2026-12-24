@@ -418,6 +418,11 @@ public struct VelaUiRenderResult: Codable, Sendable, Equatable {
     }
 }
 
+public enum VelaUiCompileMode: String, Codable, Sendable, Equatable, CaseIterable {
+    case fenced
+    case mdx
+}
+
 public enum VelaUiCompileStatus: String, Codable, Sendable, Equatable {
     case pending
     case ok

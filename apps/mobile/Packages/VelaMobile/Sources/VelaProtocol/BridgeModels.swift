@@ -147,24 +147,38 @@ public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
 
 /// Locked `scope: "ui"` RPC requests matching `apps/desktop/src/bridge/intelligent-ui.ts`.
 public enum UIScopeRequest: Encodable, Sendable, Equatable {
-    case compile(source: String, streaming: Bool = false, includeRuntime: Bool = false)
+    case compile(
+        source: String,
+        streaming: Bool = false,
+        includeRuntime: Bool = false,
+        mode: VelaUiCompileMode = .fenced,
+        ptySoftWrap: Bool = false
+    )
 
     enum CodingKeys: String, CodingKey {
         case method
         case source
         case streaming
         case includeRuntime
+        case mode
+        case ptySoftWrap
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .compile(let source, let streaming, let includeRuntime):
+        case .compile(let source, let streaming, let includeRuntime, let mode, let ptySoftWrap):
             try container.encode("compile", forKey: .method)
             try container.encode(source, forKey: .source)
             try container.encode(streaming, forKey: .streaming)
             if includeRuntime {
                 try container.encode(true, forKey: .includeRuntime)
+            }
+            if mode != .fenced {
+                try container.encode(mode, forKey: .mode)
+            }
+            if ptySoftWrap {
+                try container.encode(true, forKey: .ptySoftWrap)
             }
         }
     }

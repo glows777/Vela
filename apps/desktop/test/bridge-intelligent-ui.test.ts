@@ -326,13 +326,158 @@ describe('Mobile Bridge ui.compile RPC and bounded SHA-256 LRU cache', () => {
       expect(oversized.data.error.code).toBe('compile_error')
     }
 
-    // 7. Invalid RPC payloads return invalid_request.
+    // 7. Full-message MDX mode + ptySoftWrap compile over WebSocket with independent cache keys.
+    const mdxSource = [
+      `For **{qps} QPS**, SQLite WAL costs **\${sqCost}/mo**.`,
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      'const sqCost = Math.round(qps * 0.012 + 8)',
+      '</vela-js>',
+      '',
+      '<Choice options={[{ id: "wal", label: "SQLite WAL", description: "Single-node SSD simplicity\n  worldwide" }]} />',
+    ].join('\n')
+
+    const mdxWrapped = await client.request({
+      method: 'compile',
+      source: mdxSource,
+      streaming: false,
+      mode: 'mdx',
+      ptySoftWrap: true,
+    })
+    expect(mdxWrapped.ok).toBe(true)
+    if (!mdxWrapped.ok) return
+    expect(mdxWrapped.data.status).toBe('ok')
+    expect(mdxWrapped.data.cached).toBe(false)
+    if (mdxWrapped.data.status === 'ok') {
+      expect(mdxWrapped.data.code).toContain('__velaSafe')
+      expect(mdxWrapped.data.code).toContain('__velaText')
+      expect(mdxWrapped.data.code).toContain(
+        'Single-node SSD simplicity worldwide',
+      )
+    }
+
+    // Identical MDX + ptySoftWrap request hits cache.
+    const mdxWrappedHit = await client.request({
+      method: 'compile',
+      source: mdxSource,
+      streaming: false,
+      mode: 'mdx',
+      ptySoftWrap: true,
+    })
+    expect(mdxWrappedHit.ok).toBe(true)
+    if (!mdxWrappedHit.ok) return
+    expect(mdxWrappedHit.data.status).toBe('ok')
+    expect(mdxWrappedHit.data.cached).toBe(true)
+
+    // Same source with ptySoftWrap=false must NOT collide with ptySoftWrap=true cache entry
+    // and leaves the raw newline un-normalized.
+    const mdxUnwrapped = await client.request({
+      method: 'compile',
+      source: mdxSource,
+      streaming: false,
+      mode: 'mdx',
+      ptySoftWrap: false,
+    })
+    expect(mdxUnwrapped.ok).toBe(true)
+    if (!mdxUnwrapped.ok) return
+    expect(mdxUnwrapped.data.cached).toBe(false)
+    if (mdxUnwrapped.data.status === 'ok') {
+      expect(mdxUnwrapped.data.code).not.toContain(
+        'Single-node SSD simplicity worldwide',
+      )
+      expect(mdxUnwrapped.data.code).toContain(
+        'Single-node SSD simplicity\n  worldwide',
+      )
+    }
+
+    // Same source with mode='fenced' uses its own independent cache entry.
+    const fencedSameSource = await client.request({
+      method: 'compile',
+      source: '<Text>ok</Text>',
+      streaming: false,
+      mode: 'fenced',
+    })
+    const mdxSameSource = await client.request({
+      method: 'compile',
+      source: '<Text>ok</Text>',
+      streaming: false,
+      mode: 'mdx',
+    })
+    expect(fencedSameSource.ok && mdxSameSource.ok).toBe(true)
+    if (fencedSameSource.ok && mdxSameSource.ok) {
+      expect(fencedSameSource.data.cached).toBe(false)
+      expect(mdxSameSource.data.cached).toBe(false)
+      expect(fencedSameSource.data.status).toBe('ok')
+      expect(mdxSameSource.data.status).toBe('ok')
+      if (
+        fencedSameSource.data.status === 'ok' &&
+        mdxSameSource.data.status === 'ok'
+      ) {
+        expect(fencedSameSource.data.code).not.toContain('__mdxRoot')
+        expect(mdxSameSource.data.code).toContain('__mdxRoot')
+      }
+    }
+
+    // Streaming MDX tolerates unclosed <vela-js> + partial array prop; settled rejects unclosed <vela-js>.
+    const partialMdx = [
+      'Estimated **{qps} QPS**.',
+      '',
+      '<Choice options={[{ id: "wal", label: "WAL" }, { id: "red',
+    ].join('\n')
+    const partialMdxStream = await client.request({
+      method: 'compile',
+      source: partialMdx,
+      streaming: true,
+      mode: 'mdx',
+    })
+    expect(partialMdxStream.ok).toBe(true)
+    if (!partialMdxStream.ok) return
+    expect(partialMdxStream.data.status).toBe('ok')
+    expect(partialMdxStream.data.autoClosedCount).toBeGreaterThan(0)
+
+    const unclosedJsMdx = await client.request({
+      method: 'compile',
+      source: 'Summary\n\n<vela-js>\nconst qps = 100',
+      streaming: false,
+      mode: 'mdx',
+    })
+    expect(unclosedJsMdx.ok).toBe(true)
+    if (!unclosedJsMdx.ok) return
+    expect(unclosedJsMdx.data.status).toBe('error')
+    if (unclosedJsMdx.data.status === 'error') {
+      expect(unclosedJsMdx.data.error.code).toBe('compile_error')
+    }
+
+    // MDX mode blocks static security escapes in <vela-js> and inline {expr}.
+    for (const badMdx of [
+      '<vela-js>\nimport fs from "node:fs"\n</vela-js>\n<Divider />',
+      'Leak: **{({}).constructor}**\n<Divider />',
+    ]) {
+      const blockedMdx = await client.request({
+        method: 'compile',
+        source: badMdx,
+        streaming: false,
+        mode: 'mdx',
+      })
+      expect(blockedMdx.ok).toBe(true)
+      if (!blockedMdx.ok) return
+      expect(blockedMdx.data.status).toBe('error')
+      if (blockedMdx.data.status === 'error') {
+        expect(blockedMdx.data.error.code).toBe('security_error')
+      }
+    }
+
+    // 8. Invalid RPC payloads return invalid_request.
     for (const badPayload of [
       { method: 'unknown' },
       { method: 'compile' },
       { method: 'compile', source: 123 },
       { method: 'compile', source: '<Text>ok</Text>', streaming: 'yes' },
       { method: 'compile', source: '<Text>ok</Text>', includeRuntime: 1 },
+      { method: 'compile', source: '<Text>ok</Text>', mode: 'html' },
+      { method: 'compile', source: '<Text>ok</Text>', mode: 42 },
+      { method: 'compile', source: '<Text>ok</Text>', ptySoftWrap: 'true' },
     ]) {
       const res = await client.request(badPayload)
       expect(res.ok).toBe(false)

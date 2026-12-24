@@ -12,6 +12,7 @@ struct VelaUiNodeView: View {
     let onDispatch: VelaUiDispatch
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.velaUiStreamingReveal) private var streamingReveal
 
     var body: some View {
         switch node.nodeType {
@@ -85,10 +86,12 @@ struct VelaUiNodeView: View {
         case "end", "trailing": .trailing
         default: .leading
         }
+        let entries = identifiableChildren(node.children)
         return VStack(alignment: align, spacing: spacing) {
-            renderChildren(node.children)
+            renderChildEntries(entries)
         }
         .frame(maxWidth: .infinity, alignment: Alignment(horizontal: align, vertical: .top))
+        .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: entries.map(\.id))
     }
 
     @ViewBuilder
@@ -102,42 +105,47 @@ struct VelaUiNodeView: View {
         case "baseline": .firstTextBaseline
         default: .center
         }
+        let entries = identifiableChildren(node.children)
+        let childIds = entries.map(\.id)
 
         if wrap {
             VelaUiFlowLayout(spacing: spacing, lineSpacing: spacing) {
-                renderChildren(node.children)
+                renderChildEntries(entries)
             }
             .frame(
                 maxWidth: .infinity,
                 alignment: justify == "end" ? .trailing : (justify == "center" ? .center : .leading)
             )
+            .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: childIds)
         } else {
             HStack(alignment: align, spacing: spacing) {
                 if justify == "end" || justify == "center" {
                     Spacer(minLength: 0)
                 }
-                if justify == "between" && node.children.count > 1 {
-                    let entries = identifiableChildren(node.children)
+                if justify == "between" && entries.count > 1 {
                     let lastId = entries.last?.id
                     ForEach(entries) { entry in
                         renderChild(entry.child)
+                            .transition(VelaUiMotion.revealTransition(enabled: streamingReveal))
                         if entry.id != lastId {
                             Spacer(minLength: spacing)
                         }
                     }
                 } else {
-                    renderChildren(node.children)
+                    renderChildEntries(entries)
                 }
                 if justify == "center" {
                     Spacer(minLength: 0)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: childIds)
         }
     }
 
     private var gridView: some View {
-        let requestedCols = max(1, min(4, node.props["cols"]?.intValue ?? 2))
+        let rawCols = node.props["cols"]?.intValue ?? node.props["columns"]?.intValue ?? 2
+        let requestedCols = max(1, min(4, rawCols))
         let spacing = velaUiSpacing(for: node.props["gap"]?.stringValue, default: .sm)
         let hasWideChildren = node.childNodes.contains { child in
             switch child.nodeType {
@@ -155,10 +163,12 @@ struct VelaUiNodeView: View {
             return min(requestedCols, 2)
         }()
         let gridCols = Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: effectiveCols)
+        let entries = identifiableChildren(node.children)
 
         return LazyVGrid(columns: gridCols, alignment: .leading, spacing: spacing) {
-            renderChildren(node.children)
+            renderChildEntries(entries)
         }
+        .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: entries.map(\.id))
     }
 
     // MARK: - Information Primitives
@@ -172,6 +182,7 @@ struct VelaUiNodeView: View {
         }
         let title = node.props["title"]?.stringValue
         let subtitle = node.props["subtitle"]?.stringValue
+        let entries = identifiableChildren(node.children)
 
         return VStack(alignment: .leading, spacing: 10) {
             if title != nil || subtitle != nil {
@@ -188,7 +199,7 @@ struct VelaUiNodeView: View {
                     }
                 }
             }
-            renderChildren(node.children)
+            renderChildEntries(entries)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(paddingVal)
@@ -200,6 +211,7 @@ struct VelaUiNodeView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(palette.borderColor(for: tone), lineWidth: 0.75)
         )
+        .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: entries.map(\.id))
     }
 
     private var headingView: some View {
@@ -381,9 +393,10 @@ struct VelaUiNodeView: View {
     }
 
     @ViewBuilder
-    private func renderChildren(_ children: [VelaUiChild]) -> some View {
-        ForEach(identifiableChildren(children)) { entry in
+    private func renderChildEntries(_ entries: [IdentifiableUiChild]) -> some View {
+        ForEach(entries) { entry in
             renderChild(entry.child)
+                .transition(VelaUiMotion.revealTransition(enabled: streamingReveal))
         }
     }
 

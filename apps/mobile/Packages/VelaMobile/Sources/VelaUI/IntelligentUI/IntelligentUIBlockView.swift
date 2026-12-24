@@ -26,9 +26,11 @@ final class IntelligentUIBlockController {
     func sync(
         source: String,
         isClosed: Bool,
+        mode: VelaUiCompileMode = .fenced,
+        ptySoftWrap: Bool = false,
         session: BridgeSessionModel
     ) async {
-        let syncKey = "\(isClosed ? 1 : 0)::\(source)"
+        let syncKey = "\(mode.rawValue)::\(ptySoftWrap ? 1 : 0)::\(isClosed ? 1 : 0)::\(source)"
         if syncKey == lastSyncedKey, (status == .ready && sandbox != nil) || status == .error {
             return
         }
@@ -58,7 +60,12 @@ final class IntelligentUIBlockController {
 
         let compiled: VelaUiCompileResult
         do {
-            compiled = try await session.compileIntelligentUi(source: source, streaming: !isClosed)
+            compiled = try await session.compileIntelligentUi(
+                source: source,
+                streaming: !isClosed,
+                mode: mode,
+                ptySoftWrap: ptySoftWrap
+            )
         } catch is CancellationError {
             return
         } catch {
@@ -204,7 +211,7 @@ final class IntelligentUIBlockController {
 }
 
 /// Inline native iOS 26 Intelligent UI block (Style A Frameless default, `UI | Code` toggle,
-/// fluid `.snappy(duration: 0.24, extraBounce: 0)` reveal strictly gated to live streaming
+/// fluid `.snappy(duration: 0.22, extraBounce: 0)` reveal strictly gated to live streaming
 /// and disabled to `0ms` on history / Reduce Motion, zero internal jargon).
 struct IntelligentUIBlockView: View {
     private enum ViewMode: String {
@@ -216,6 +223,8 @@ struct IntelligentUIBlockView: View {
     let source: String
     let isClosed: Bool
     let isLiveStreaming: Bool
+    let mode: VelaUiCompileMode
+    let ptySoftWrap: Bool
     let session: BridgeSessionModel
     let textSize: ChatTextSize
     let onSendToAgent: ((String) -> Void)?
@@ -232,6 +241,8 @@ struct IntelligentUIBlockView: View {
         source: String,
         isClosed: Bool,
         isLiveStreaming: Bool,
+        mode: VelaUiCompileMode = .fenced,
+        ptySoftWrap: Bool = false,
         session: BridgeSessionModel,
         textSize: ChatTextSize,
         onSendToAgent: ((String) -> Void)?
@@ -240,6 +251,8 @@ struct IntelligentUIBlockView: View {
         self.source = source
         self.isClosed = isClosed
         self.isLiveStreaming = isLiveStreaming
+        self.mode = mode
+        self.ptySoftWrap = ptySoftWrap
         self.session = session
         self.textSize = textSize
         self.onSendToAgent = onSendToAgent
@@ -251,14 +264,12 @@ struct IntelligentUIBlockView: View {
     }
 
     private var syncTaskId: String {
-        "\(blockId)::\(isClosed ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)::\(source)"
+        "\(blockId)::\(mode.rawValue)::\(ptySoftWrap ? 1 : 0)::\(isClosed ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)::\(source)"
     }
 
     var body: some View {
         let palette = VelaUiPalette.forScheme(colorScheme)
-        let revealAnimation: Animation? = shouldAnimateReveal
-            ? .snappy(duration: 0.24, extraBounce: 0)
-            : nil
+        let revealAnimation = VelaUiMotion.revealAnimation(enabled: shouldAnimateReveal)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -282,22 +293,25 @@ struct IntelligentUIBlockView: View {
                             )
                         }
                     )
-                    .transition(
-                        shouldAnimateReveal
-                            ? .opacity.combined(with: .move(edge: .bottom))
-                            : .identity
-                    )
+                    .transition(VelaUiMotion.revealTransition(enabled: shouldAnimateReveal))
                 } else if controller.status == .error, let err = controller.error {
                     errorFallbackCard(err, palette: palette)
                 } else {
                     preparingRow(palette: palette)
                 }
             }
+            .environment(\.velaUiStreamingReveal, shouldAnimateReveal)
             .animation(revealAnimation, value: "\(viewMode.rawValue)::\(controller.status.rawValue)::\(controller.tree?.root?.key ?? "")")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: syncTaskId) {
-            await controller.sync(source: source, isClosed: isClosed, session: session)
+            await controller.sync(
+                source: source,
+                isClosed: isClosed,
+                mode: mode,
+                ptySoftWrap: ptySoftWrap,
+                session: session
+            )
         }
         .onDisappear {
             controller.dispose()
@@ -422,7 +436,7 @@ struct IntelligentUIBlockView: View {
     private func codeView(palette: VelaUiPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(verbatim: "vela-ui")
+                Text(verbatim: mode == .mdx ? "vela-mdx" : "vela-ui")
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(palette.colors.inkSecondary)
                 Spacer()

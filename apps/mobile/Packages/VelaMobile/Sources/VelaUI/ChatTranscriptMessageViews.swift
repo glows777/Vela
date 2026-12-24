@@ -132,12 +132,15 @@ struct ChatAssistantTurnView: View {
                     ChatStepGroupCard(group: group, textSize: textSize)
                 case .markdown(_, let text):
                     VelaMarkdownView(markdown: text, textSize: textSize)
-                case .intelligentUi(let id, let source, let isClosed):
+                case .intelligentUi(let id, let source, let isClosed, let mode):
+                    let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
                     IntelligentUIBlockView(
                         blockId: id,
                         source: source,
-                        isClosed: isClosed,
-                        isLiveStreaming: isLiveTurn || !isClosed,
+                        isClosed: effectiveClosed,
+                        isLiveStreaming: isLiveTurn || !effectiveClosed,
+                        mode: mode,
+                        ptySoftWrap: false,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
@@ -355,12 +358,14 @@ struct ChatLivePreviewView: View {
                                 .allowsHitTesting(false)
                             }
                         }
-                case .intelligentUi(let source, let isClosed):
+                case .intelligentUi(let source, let isClosed, let mode):
                     IntelligentUIBlockView(
                         blockId: entry.id,
                         source: source,
-                        isClosed: isClosed,
+                        isClosed: mode == .mdx ? false : isClosed,
                         isLiveStreaming: true,
+                        mode: mode,
+                        ptySoftWrap: preview.source == .pty,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
@@ -386,9 +391,10 @@ struct ChatLivePreviewView: View {
             case .markdown:
                 defer { mdIdx += 1 }
                 return IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: part)
-            case .intelligentUi:
+            case .intelligentUi(_, _, let mode):
                 defer { iuiIdx += 1 }
-                return IndexedLivePart(id: "live:\(preview.terminal):iui:\(iuiIdx)", part: part)
+                let kind = mode == .mdx ? "mdx" : "iui"
+                return IndexedLivePart(id: "live:\(preview.terminal):\(kind):\(iuiIdx)", part: part)
             }
         }
     }

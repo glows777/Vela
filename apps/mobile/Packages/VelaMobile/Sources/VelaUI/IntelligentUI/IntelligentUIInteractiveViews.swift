@@ -19,17 +19,24 @@ struct VelaUiTabsView: View {
     let onDispatch: VelaUiDispatch
 
     private var items: [ParsedTabItem] {
-        guard let list = node.props["items"]?.arrayValue else { return [] }
-        return list.enumerated().map { idx, item in
-            if let str = item.stringValue {
-                return ParsedTabItem(id: str, label: str, disabled: false)
+        guard let list = (node.props["items"] ?? node.props["options"])?.arrayValue else { return [] }
+        var seen = Set<String>()
+        var out: [ParsedTabItem] = []
+        out.reserveCapacity(list.count)
+        for (idx, item) in list.enumerated() {
+            if let str = item.displayString {
+                guard !str.isEmpty, seen.insert(str).inserted else { continue }
+                out.append(ParsedTabItem(id: str, label: str, disabled: false))
+                continue
             }
             let obj = item.objectValue ?? [:]
             let id = obj["id"]?.displayString ?? obj["value"]?.displayString ?? "\(idx)"
+            guard seen.insert(id).inserted else { continue }
             let label = obj["label"]?.displayString ?? id
             let disabled = obj["disabled"]?.boolValue ?? false
-            return ParsedTabItem(id: id, label: label, disabled: disabled)
+            out.append(ParsedTabItem(id: id, label: label, disabled: disabled))
         }
+        return out
     }
 
     private var selectedId: String {
@@ -464,6 +471,8 @@ struct VelaUiChoiceView: View {
     let textSize: ChatTextSize
     let onDispatch: VelaUiDispatch
 
+    @Environment(\.velaUiStreamingReveal) private var streamingReveal
+
     private var title: String? { node.props["title"]?.stringValue }
     private var isMultiple: Bool { node.props["multiple"]?.boolValue ?? false }
     private var onChangeHandler: String? { node.props["onChange"]?.handlerId }
@@ -480,33 +489,44 @@ struct VelaUiChoiceView: View {
 
     private var options: [ParsedChoiceOption] {
         guard let list = node.props["options"]?.arrayValue else { return [] }
-        return list.enumerated().map { idx, item in
-            if let str = item.stringValue {
-                return ParsedChoiceOption(
-                    id: str,
-                    label: str,
-                    description: nil,
-                    badge: nil,
-                    badgeTone: nil,
-                    disabled: false
+        var seen = Set<String>()
+        var out: [ParsedChoiceOption] = []
+        out.reserveCapacity(list.count)
+        for (idx, item) in list.enumerated() {
+            if let str = item.displayString {
+                guard !str.isEmpty, seen.insert(str).inserted else { continue }
+                out.append(
+                    ParsedChoiceOption(
+                        id: str,
+                        label: str,
+                        description: nil,
+                        badge: nil,
+                        badgeTone: nil,
+                        disabled: false
+                    )
                 )
+                continue
             }
             let obj = item.objectValue ?? [:]
             let id = obj["id"]?.displayString ?? obj["value"]?.displayString ?? "\(idx)"
+            guard seen.insert(id).inserted else { continue }
             let label = obj["label"]?.displayString ?? id
             let desc = obj["description"]?.stringValue ?? obj["desc"]?.stringValue
             let badge = obj["badge"]?.stringValue
             let badgeTone = velaUiTone(obj["badgeTone"]?.stringValue) ?? .positive
             let disabled = obj["disabled"]?.boolValue ?? false
-            return ParsedChoiceOption(
-                id: id,
-                label: label,
-                description: desc,
-                badge: badge,
-                badgeTone: badgeTone,
-                disabled: disabled
+            out.append(
+                ParsedChoiceOption(
+                    id: id,
+                    label: label,
+                    description: desc,
+                    badge: badge,
+                    badgeTone: badgeTone,
+                    disabled: disabled
+                )
             )
         }
+        return out
     }
 
     var body: some View {
@@ -584,8 +604,10 @@ struct VelaUiChoiceView: View {
                     .buttonStyle(.plain)
                     .disabled(opt.disabled || onChangeHandler == nil)
                     .opacity(opt.disabled ? 0.45 : 1)
+                    .transition(VelaUiMotion.revealTransition(enabled: streamingReveal))
                 }
             }
+            .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: opts.map(\.id))
         }
         .padding(13)
         .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
