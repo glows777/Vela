@@ -323,3 +323,112 @@ export function extractTailObjectKeyStrings(
   }
   return out
 }
+
+function sliceBalancedJsonObject(
+  text: string,
+  braceStart: number,
+): string | undefined {
+  if (braceStart < 0 || text[braceStart] !== '{') return undefined
+  let depth = 1
+  let i = braceStart + 1
+  while (i < text.length && depth > 0) {
+    const c = text[i]
+    if (c === '"') {
+      const sEnd = skipJsonString(text, i)
+      if (sEnd < 0) return undefined
+      i = sEnd + 1
+      continue
+    }
+    if (c === '{' || c === '[') depth += 1
+    else if (c === '}' || c === ']') depth -= 1
+    i += 1
+  }
+  return depth === 0 ? text.slice(braceStart, i) : undefined
+}
+
+/** Parses the first balanced `{...}` object starting in `slice` when valid and `<= maxChars`. */
+function parseSmallJsonObject(
+  slice: string | undefined,
+  maxChars = 8_192,
+): Record<string, unknown> | undefined {
+  if (!slice) return undefined
+  const braceStart = slice.indexOf('{')
+  const balanced = sliceBalancedJsonObject(slice, braceStart)
+  if (!balanced || balanced.length > maxChars) return undefined
+  try {
+    const parsed: unknown = JSON.parse(balanced)
+    return parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Extracts and parses the last complete `"<key>": {...}` object in `tail` when `<= maxChars`. */
+function extractTailJsonObject(
+  tail: string,
+  key: string,
+  maxChars = 4_096,
+): Record<string, unknown> | undefined {
+  const re = new RegExp(`(?:^|[,{\\s])"${key}"\\s*:\\s*\\{`, 'g')
+  let lastBrace = -1
+  for (let match = re.exec(tail); match; match = re.exec(tail)) {
+    lastBrace = match.index + match[0].length - 1
+  }
+  if (lastBrace < 0) return undefined
+  return parseSmallJsonObject(tail.slice(lastBrace), maxChars)
+}
+
+const AGY_USAGE_INT_KEYS = [
+  'input_tokens',
+  'cache_read_tokens',
+  'output_tokens',
+  'thinking_tokens',
+  'reasoning_tokens',
+  'cache_creation_input_tokens',
+  'cached_tokens',
+  'total_tokens',
+  'context_window',
+] as const
+
+/** Extracts `model`, optional `provider`, and `usage` from a message head slice or tail. */
+export function extractAssistantUsageMeta(
+  msg: DepthOneFields | null,
+  tail: string,
+  includeProvider = false,
+): Record<string, unknown> {
+  const model = msg?.strings.get('model') ?? matchTailString(tail, 'model')
+  const provider = includeProvider
+    ? (msg?.strings.get('provider') ?? matchTailString(tail, 'provider'))
+    : undefined
+  const usage =
+    parseSmallJsonObject(msg?.objectSlices.get('usage')) ??
+    extractTailJsonObject(tail, 'usage')
+  return {
+    ...(model ? { model } : {}),
+    ...(provider ? { provider } : {}),
+    ...(usage ? { usage } : {}),
+  }
+}
+
+/** Extracts top-level Agy numeric token counters and `usage`/`token_usage` objects from head or tail. */
+export function extractAgyUsageFields(
+  top: DepthOneFields,
+  tail: string,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of AGY_USAGE_INT_KEYS) {
+    const val = top.ints.get(key) ?? matchTailInt(tail, key)
+    if (val !== undefined) out[key] = val
+  }
+  for (const objKey of ['usage', 'token_usage'] as const) {
+    const obj =
+      parseSmallJsonObject(top.objectSlices.get(objKey)) ??
+      extractTailJsonObject(tail, objKey)
+    if (obj) out[objKey] = obj
+  }
+  return out
+}

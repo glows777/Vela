@@ -1371,4 +1371,104 @@ describe('PR #1181 review regression suite', () => {
       expect(tailed).toBe(loaded)
     })
   })
+
+  test('round-9 Codex P2: hard-cap salvage preserves model, provider, and usage across Pi, Claude, and Agy (head & tail)', () => {
+    // 1. Pi assistant 9 MiB write toolCall — head & tail metadata placements.
+    const piHeadMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"message","id":"p_h","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4","usage":{"input":10000,"cacheRead":2445,"contextWindow":200000},"content":[{"type":"toolCall","id":"pt_h","name":"write","arguments":{"content":"${'W'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from('"}}]}}', 'utf8'),
+      'pi',
+    )
+    const piTailMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"message","id":"p_t","message":{"role":"assistant","content":[{"type":"toolCall","id":"pt_t","name":"write","arguments":{"content":"${'W'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from(
+        '"}}],"provider":"anthropic","model":"claude-sonnet-4","usage":{"input":10000,"cacheRead":2445,"contextWindow":200000}}}',
+        'utf8',
+      ),
+      'pi',
+    )
+    for (const [line, callId] of [
+      [piHeadMeta, 'pt_h'],
+      [piTailMeta, 'pt_t'],
+    ] as const) {
+      const parsed = parsePiTranscript([{ lineNumber: 1, text: line }], 'pi-m')
+      expect(parsed.model).toBe('anthropic/claude-sonnet-4')
+      expect(parsed.contextUsage?.usedTokens).toBe(12_445)
+      expect(parsed.messages[0]?.tools?.[0]?.id).toBe(callId)
+      expect(parsed.messages[0]?.tools?.[0]?.name).toBe('write')
+    }
+
+    // 2. Claude assistant 9 MiB Write tool_use — head & tail metadata placements.
+    const claudeHeadMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"assistant","uuid":"c_h","parentUuid":null,"effort":"high","permissionMode":"default","message":{"id":"m_ch","role":"assistant","model":"claude-opus-4","usage":{"input_tokens":8000,"cache_read_input_tokens":4445},"content":[{"type":"tool_use","id":"ct_h","name":"Write","input":{"content":"${'C'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from('"}}]}}', 'utf8'),
+      'claude',
+    )
+    const claudeTailMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"assistant","uuid":"c_t","parentUuid":null,"message":{"id":"m_ct","role":"assistant","content":[{"type":"tool_use","id":"ct_t","name":"Write","input":{"content":"${'C'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from(
+        '"}}],"model":"claude-opus-4","usage":{"input_tokens":8000,"cache_read_input_tokens":4445}},"effort":"high","permissionMode":"default"}',
+        'utf8',
+      ),
+      'claude',
+    )
+    for (const [line, callId] of [
+      [claudeHeadMeta, 'ct_h'],
+      [claudeTailMeta, 'ct_t'],
+    ] as const) {
+      const parsed = parseClaudeTranscript(
+        [{ lineNumber: 1, text: line }],
+        'cl-m',
+      )
+      expect(parsed.model).toBe('claude-opus-4')
+      expect(parsed.effort).toBe('high')
+      expect(parsed.permissionMode).toBe('default')
+      expect(parsed.contextUsage?.usedTokens).toBe(12_445)
+      expect(parsed.messages[0]?.tools?.[0]?.id).toBe(callId)
+      expect(parsed.messages[0]?.tools?.[0]?.name).toBe('Write')
+    }
+
+    // 3. Agy 9 MiB PLANNER_RESPONSE — head & tail token counters + model.
+    const agyHeadMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"PLANNER_RESPONSE","status":"DONE","step_index":3,"model":"gemini-3-pro","input_tokens":10000,"cache_read_tokens":2445,"tool_calls":[{"id":"at_h","name":"write_file","args":{"content":"${'A'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from('"}}]}', 'utf8'),
+      'agy',
+    )
+    const agyTailMeta = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"PLANNER_RESPONSE","status":"DONE","step_index":4,"tool_calls":[{"id":"at_t","name":"write_file","args":{"content":"${'A'.repeat(200)}`,
+        'utf8',
+      ),
+      Buffer.from(
+        '"}}],"model":"gemini-3-pro","input_tokens":10000,"cache_read_tokens":2445}',
+        'utf8',
+      ),
+      'agy',
+    )
+    for (const [line, callId] of [
+      [agyHeadMeta, 'at_h'],
+      [agyTailMeta, 'at_t'],
+    ] as const) {
+      const parsed = parseAgyTranscript([{ lineNumber: 1, text: line }], 'ag-m')
+      expect(parsed.model).toBe('gemini-3-pro')
+      expect(parsed.contextUsage?.usedTokens).toBe(12_445)
+      expect(parsed.messages[0]?.tools?.[0]?.id).toBe(callId)
+      expect(parsed.messages[0]?.tools?.[0]?.name).toBe('write_file')
+    }
+  })
 })

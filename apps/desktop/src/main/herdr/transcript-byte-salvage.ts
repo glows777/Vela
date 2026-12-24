@@ -9,6 +9,8 @@ import { asRecord, truncateUtf16 } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
 import {
   decodeJsonFragment,
+  extractAgyUsageFields,
+  extractAssistantUsageMeta,
   extractContentToolCalls,
   extractContentToolResults,
   extractTailObjectKeyStrings,
@@ -478,7 +480,14 @@ function salvageClaude(head: string, tail: string): string {
   const top = scanDepthOneObject(head)
   const tailStrings = extractTailObjectKeyStrings(
     tail,
-    new Set(['type', 'uuid', 'parentUuid', 'timestamp']),
+    new Set([
+      'type',
+      'uuid',
+      'parentUuid',
+      'timestamp',
+      'effort',
+      'permissionMode',
+    ]),
   )
   const rawHeadType = top.strings.get('type')
   const rawTailType = tailStrings.get('type')
@@ -544,6 +553,9 @@ function salvageClaude(head: string, tail: string): string {
       : toolCalls.length > 0 || msgRole === 'assistant'
         ? 'assistant'
         : 'user')
+  const effort = top.strings.get('effort') ?? tailStrings.get('effort')
+  const permissionMode =
+    top.strings.get('permissionMode') ?? tailStrings.get('permissionMode')
   const baseFields = {
     type: resolvedType,
     ...(uuid ? { uuid } : {}),
@@ -553,6 +565,8 @@ function salvageClaude(head: string, tail: string): string {
         ? { parentUuid: null }
         : {}),
     ...(timestamp ? { timestamp } : {}),
+    ...(effort ? { effort } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
   }
   if (
     toolResults.length === 0 &&
@@ -562,6 +576,8 @@ function salvageClaude(head: string, tail: string): string {
   ) {
     return JSON.stringify(baseFields)
   }
+  const msgMeta =
+    resolvedType === 'assistant' ? extractAssistantUsageMeta(msg, tail) : {}
   const content =
     toolResults.length > 0
       ? toolResults.map((res) => ({
@@ -583,6 +599,7 @@ function salvageClaude(head: string, tail: string): string {
     ...baseFields,
     message: {
       ...(msgId ? { id: msgId } : {}),
+      ...msgMeta,
       role: resolvedType === 'user' ? 'user' : 'assistant',
       content,
     },
@@ -628,12 +645,14 @@ function salvagePi(head: string, tail: string): string {
     msg?.strings.get('toolCallId') ?? msg?.strings.get('tool_use_id')
   const isError = msg?.bools.get('isError') ?? matchTailBool(tail, 'isError')
   if (role === 'toolResult' || toolCallId) {
+    const toolName = msg?.strings.get('toolName')
     return JSON.stringify({
       type: 'message',
       ...chainFields,
       message: {
         role: 'toolResult',
         ...(toolCallId ? { toolCallId } : {}),
+        ...(toolName ? { toolName } : {}),
         ...(isError ? { isError: true } : {}),
         content: [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }],
       },
@@ -649,11 +668,15 @@ function salvagePi(head: string, tail: string): string {
     type === 'message' ||
     toolCalls.length > 0
   ) {
+    const outRole = role === 'user' ? 'user' : 'assistant'
+    const msgMeta =
+      outRole === 'assistant' ? extractAssistantUsageMeta(msg, tail, true) : {}
     return JSON.stringify({
       type: 'message',
       ...chainFields,
       message: {
-        role: role === 'user' ? 'user' : 'assistant',
+        role: outRole,
+        ...msgMeta,
         content: [
           { type: 'text', text: LARGE_OUTPUT_PLACEHOLDER },
           ...toolCalls.map((call) => ({
@@ -684,6 +707,8 @@ function salvageAgy(head: string, tail: string): string {
     top.strings.get('tool_call_id') ?? matchTailString(tail, 'tool_call_id')
   const createdAt =
     top.strings.get('created_at') ?? matchTailString(tail, 'created_at')
+  const model = top.strings.get('model') ?? matchTailString(tail, 'model')
+  const usageFields = extractAgyUsageFields(top, tail)
   const toolCalls =
     agyType === 'PLANNER_RESPONSE'
       ? extractContentToolCalls(top.arraySlices.get('tool_calls') ?? '', null)
@@ -691,6 +716,8 @@ function salvageAgy(head: string, tail: string): string {
   return JSON.stringify({
     type: agyType,
     status,
+    ...usageFields,
+    ...(model ? { model } : {}),
     ...(stepIndex !== undefined ? { step_index: stepIndex } : {}),
     ...(toolCallId ? { tool_call_id: toolCallId } : {}),
     ...(createdAt ? { created_at: createdAt } : {}),
