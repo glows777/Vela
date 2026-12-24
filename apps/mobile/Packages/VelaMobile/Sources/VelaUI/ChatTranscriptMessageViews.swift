@@ -99,10 +99,12 @@ struct ChatUserTurnView: View {
 /// `Thought + Commands` step blocks, rich `Textual` Markdown, and output image chips.
 struct ChatAssistantTurnView: View {
     let display: CanonicalTurn
+    let terminalAddress: String
     let engine: String?
     let textSize: ChatTextSize
     let highlighted: Bool
     let isLiveTurn: Bool
+    let isLatestAssistantTurn: Bool
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
 
@@ -132,12 +134,20 @@ struct ChatAssistantTurnView: View {
                     ChatStepGroupCard(group: group, textSize: textSize)
                 case .markdown(_, let text):
                     VelaMarkdownView(markdown: text, textSize: textSize)
-                case .intelligentUi(let id, let source, let isClosed):
+                case .intelligentUi(let id, let source, let isClosed, let mode):
+                    let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
+                    let handoffRole: IntelligentUISandboxHandoffRole =
+                        (isLatestAssistantTurn && id.hasSuffix(":iui:0"))
+                        ? .committedTurn(terminal: terminalAddress, mode: mode)
+                        : .none
                     IntelligentUIBlockView(
                         blockId: id,
                         source: source,
-                        isClosed: isClosed,
-                        isLiveStreaming: isLiveTurn || !isClosed,
+                        isClosed: effectiveClosed,
+                        isLiveStreaming: isLiveTurn || !effectiveClosed,
+                        mode: mode,
+                        ptySoftWrap: false,
+                        handoffRole: handoffRole,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
@@ -355,12 +365,19 @@ struct ChatLivePreviewView: View {
                                 .allowsHitTesting(false)
                             }
                         }
-                case .intelligentUi(let source, let isClosed):
+                case .intelligentUi(let source, let isClosed, let mode):
+                    let handoffRole: IntelligentUISandboxHandoffRole =
+                        entry.id.hasSuffix(":0")
+                        ? .livePreview(terminal: preview.terminal, mode: mode)
+                        : .none
                     IntelligentUIBlockView(
                         blockId: entry.id,
                         source: source,
-                        isClosed: isClosed,
+                        isClosed: mode == .mdx ? false : isClosed,
                         isLiveStreaming: true,
+                        mode: mode,
+                        ptySoftWrap: preview.source == .pty,
+                        handoffRole: handoffRole,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
@@ -386,9 +403,10 @@ struct ChatLivePreviewView: View {
             case .markdown:
                 defer { mdIdx += 1 }
                 return IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: part)
-            case .intelligentUi:
+            case .intelligentUi(_, _, let mode):
                 defer { iuiIdx += 1 }
-                return IndexedLivePart(id: "live:\(preview.terminal):iui:\(iuiIdx)", part: part)
+                let kind = mode == .mdx ? "mdx" : "iui"
+                return IndexedLivePart(id: "live:\(preview.terminal):\(kind):\(iuiIdx)", part: part)
             }
         }
     }

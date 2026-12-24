@@ -54,6 +54,7 @@ public final class BridgeSessionModel {
     private var transcriptWatchGeneration: [String: UInt64] = [:]
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
     public internal(set) var cachedIntelligentUiRuntime: String?
+    public let intelligentUiHandoff = IntelligentUISandboxHandoff()
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -196,6 +197,7 @@ public final class BridgeSessionModel {
         self.snapshot = nil
         self.recentlyCreatedTerminals.removeAll()
         self.cachedIntelligentUiRuntime = nil
+        self.intelligentUiHandoff.disposeAll()
         self.connectionStatus = .connecting
         self.lastHealth = health
         self.lastWireError = nil
@@ -273,6 +275,7 @@ public final class BridgeSessionModel {
         snapshot = nil
         recentlyCreatedTerminals.removeAll()
         cachedIntelligentUiRuntime = nil
+        intelligentUiHandoff.disposeAll()
         lastHealth = nil
         lastWireError = nil
         pendingTerminalAddress = nil

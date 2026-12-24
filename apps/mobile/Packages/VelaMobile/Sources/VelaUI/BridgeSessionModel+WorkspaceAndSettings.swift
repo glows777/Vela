@@ -242,13 +242,17 @@ extension BridgeSessionModel {
 
     public func compileIntelligentUi(
         source: String,
-        streaming: Bool = false
+        streaming: Bool = false,
+        mode: VelaUiCompileMode = .fenced,
+        ptySoftWrap: Bool = false
     ) async throws -> VelaUiCompileResult {
         let includeRuntime = cachedIntelligentUiRuntime == nil
         let result = try await client.compileIntelligentUi(
             source: source,
             streaming: streaming,
-            includeRuntime: includeRuntime
+            includeRuntime: includeRuntime,
+            mode: mode,
+            ptySoftWrap: ptySoftWrap
         )
         if let runtime = result.runtimeSource, !runtime.isEmpty {
             cachedIntelligentUiRuntime = runtime

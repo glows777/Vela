@@ -384,11 +384,14 @@ public actor BridgeClient {
         )
     }
 
-    /// Compiles a `vela-ui` JSX/TS source block on the Host Bridge (`scope: "ui"`, `method: "compile"`).
+    /// Compiles a `vela-ui` JSX/TS source block (or full-message MDX when `mode == .mdx`)
+    /// on the Host Bridge (`scope: "ui"`, `method: "compile"`).
     public func compileIntelligentUi(
         source: String,
         streaming: Bool = false,
         includeRuntime: Bool = false,
+        mode: VelaUiCompileMode = .fenced,
+        ptySoftWrap: Bool = false,
         timeoutSeconds: Double? = nil
     ) async throws -> VelaUiCompileResult {
         try await sendRequest(
@@ -396,7 +399,9 @@ public actor BridgeClient {
             payload: UIScopeRequest.compile(
                 source: source,
                 streaming: streaming,
-                includeRuntime: includeRuntime
+                includeRuntime: includeRuntime,
+                mode: mode,
+                ptySoftWrap: ptySoftWrap
             ),
             as: VelaUiCompileResult.self,
             timeoutSeconds: timeoutSeconds

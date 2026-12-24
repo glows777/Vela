@@ -115,6 +115,12 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         }
     }
 
+    /// Rebinds the timer callback when sandbox ownership transfers from a live preview
+    /// controller to a committed turn controller.
+    public func setTimerUpdateHandler(_ handler: TimerUpdateHandler?) {
+        core.setTimerUpdateHandler(handler)
+    }
+
     /// Explicitly disposes the VM context, effect cleanups, and all active timers.
     public func dispose() async {
         abortedFlag.withLock { $0 = true }
@@ -152,17 +158,20 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             let settled = OSAllocatedUnfairLock(initialState: false)
             let timer = DispatchSource.makeTimerSource(queue: Self.watchdogQueue)
-            // Watchdog grace sits slightly above the cooperative JS tick budget so cooperative
-            // `__velaTick()` interrupts and unwinds the VM thread cleanly first.
-            timer.schedule(deadline: .now() + .milliseconds(timeoutMs + 80))
-            timer.setEventHandler {
+            let claimResult: @Sendable () -> Bool = {
                 let won = settled.withLock { already -> Bool in
                     if already { return false }
                     already = true
                     return true
                 }
                 timer.cancel()
-                guard won else { return }
+                return won
+            }
+            // Watchdog grace sits slightly above the cooperative JS tick budget so cooperative
+            // `__velaTick()` interrupts and unwinds the VM thread cleanly first.
+            timer.schedule(deadline: .now() + .milliseconds(timeoutMs + 80))
+            timer.setEventHandler {
+                guard claimResult() else { return }
                 abortedFlag.withLock { $0 = true }
                 deadlineState.withLock { $0.exceeded = true }
                 continuation.resume(
@@ -182,13 +191,7 @@ public final class IntelligentUISandbox: @unchecked Sendable {
             queue.async {
                 if abortedFlag.withLock({ $0 }) {
                     coreRef.disposeOnQueue(runGuestCleanup: false)
-                    let won = settled.withLock { already -> Bool in
-                        if already { return false }
-                        already = true
-                        return true
-                    }
-                    timer.cancel()
-                    if won {
+                    if claimResult() {
                         continuation.resume(
                             returning: VelaUiRenderResult(
                                 instanceId: instanceId,
@@ -203,22 +206,9 @@ public final class IntelligentUISandbox: @unchecked Sendable {
                     }
                     return
                 }
-
                 let result = work(coreRef)
-
-                if abortedFlag.withLock({ $0 }) {
-                    coreRef.disposeOnQueue(runGuestCleanup: false)
-                }
-
-                let won = settled.withLock { already -> Bool in
-                    if already { return false }
-                    already = true
-                    return true
-                }
-                timer.cancel()
-                if won {
-                    continuation.resume(returning: result)
-                }
+                if abortedFlag.withLock({ $0 }) { coreRef.disposeOnQueue(runGuestCleanup: false) }
+                if claimResult() { continuation.resume(returning: result) }
             }
         }
     }
@@ -237,7 +227,7 @@ private final class SandboxCore: @unchecked Sendable {
     private let queue: DispatchQueue
     private let abortedFlag: OSAllocatedUnfairLock<Bool>
     private let deadlineState: OSAllocatedUnfairLock<ExecutionDeadline>
-    private let onTimerUpdate: IntelligentUISandbox.TimerUpdateHandler?
+    private let onTimerUpdateLock: OSAllocatedUnfairLock<IntelligentUISandbox.TimerUpdateHandler?>
 
     private var initialRuntimeSource: String?
     private var vm: JSVirtualMachine?
@@ -264,7 +254,16 @@ private final class SandboxCore: @unchecked Sendable {
         self.queue = queue
         self.abortedFlag = abortedFlag
         self.deadlineState = deadlineState
-        self.onTimerUpdate = onTimerUpdate
+        self.onTimerUpdateLock = OSAllocatedUnfairLock(initialState: onTimerUpdate)
+    }
+
+    func setTimerUpdateHandler(_ handler: IntelligentUISandbox.TimerUpdateHandler?) {
+        onTimerUpdateLock.withLock { $0 = handler }
+    }
+
+    private func emitTimerUpdate(_ result: VelaUiRenderResult) {
+        let handler = onTimerUpdateLock.withLock { $0 }
+        handler?(result)
     }
 
     func renderOnQueue(
@@ -614,15 +613,15 @@ private final class SandboxCore: @unchecked Sendable {
         let evalMs = elapsedMs(since: started)
 
         if checkBudgetExceeded() {
-            onTimerUpdate?(abortOnTimeout(evalMs: evalMs))
+            emitTimerUpdate(abortOnTimeout(evalMs: evalMs))
             return
         }
         if let exceptionMsg = consumeException(from: context) {
             let err = classifyJsError(exceptionMsg)
             if err.code == .timeout {
-                onTimerUpdate?(abortOnTimeout(evalMs: evalMs))
+                emitTimerUpdate(abortOnTimeout(evalMs: evalMs))
             } else {
-                onTimerUpdate?(
+                emitTimerUpdate(
                     VelaUiRenderResult(instanceId: instanceId, status: .error, tree: nil, error: err, evalMs: evalMs)
                 )
             }
@@ -636,7 +635,7 @@ private final class SandboxCore: @unchecked Sendable {
             if envelope.changed == true, let rawTree = envelope.tree {
                 let validated = try validateVelaUiTree(rawTree)
                 lastGoodTree = validated
-                onTimerUpdate?(
+                emitTimerUpdate(
                     VelaUiRenderResult(
                         instanceId: instanceId,
                         status: .ready,
@@ -647,7 +646,7 @@ private final class SandboxCore: @unchecked Sendable {
                 )
             }
         } catch let validationError as VelaUiValidationError {
-            onTimerUpdate?(
+            emitTimerUpdate(
                 VelaUiRenderResult(
                     instanceId: instanceId,
                     status: .error,
@@ -657,7 +656,7 @@ private final class SandboxCore: @unchecked Sendable {
                 )
             )
         } catch {
-            onTimerUpdate?(
+            emitTimerUpdate(
                 errorResult(.securityError, "SecurityError: \(error.localizedDescription)", evalMs: evalMs)
             )
         }

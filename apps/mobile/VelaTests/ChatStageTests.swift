@@ -412,6 +412,18 @@ final class ChatStageTests: XCTestCase {
         XCTAssertEqual(second.status, .ok)
         XCTAssertEqual(runtimeIncludeFlags.withLock { $0 }, [true, false])
 
+        // Full-message MDX compile forwards mode="mdx" and ptySoftWrap=true over Bridge WS.
+        let mdxRes = try await session.compileIntelligentUi(
+            source: "For **{qps}**\n<vela-js>\nconst qps = 1\n</vela-js>",
+            streaming: true,
+            mode: .mdx,
+            ptySoftWrap: true
+        )
+        XCTAssertEqual(mdxRes.status, .ok)
+        XCTAssertEqual(server.lastPayloadString(for: "compile", key: "mode"), "mdx")
+        XCTAssertEqual(server.lastPayloadBool(for: "compile", key: "ptySoftWrap"), true)
+        XCTAssertEqual(server.lastPayloadBool(for: "compile", key: "streaming"), true)
+
         // Direct sendToAgent transmits immediately without touching user's composer draft or attachments.
         let controller = ChatStageController()
         let term = makeTerminal(address: "t-claude")
@@ -525,6 +537,10 @@ final class Slice5LoopbackServer: @unchecked Sendable {
 
     func lastPayloadString(for method: String, key: String) -> String? {
         state.withLock { $0.lastPayloads[method]?[key] as? String }
+    }
+
+    func lastPayloadBool(for method: String, key: String) -> Bool? {
+        state.withLock { $0.lastPayloads[method]?[key] as? Bool }
     }
 
     func callCount(for method: String) -> Int {

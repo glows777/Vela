@@ -126,6 +126,34 @@ func velaUiTone(_ raw: String?) -> VelaUiTone? {
 
 typealias VelaUiDispatch = (String, [VelaUiPropValue]) -> Void
 
+// MARK: - Streaming Reveal Motion (Strictly 0ms on History & Reduce Motion)
+
+private struct VelaUiStreamingRevealKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var velaUiStreamingReveal: Bool {
+        get { self[VelaUiStreamingRevealKey.self] }
+        set { self[VelaUiStreamingRevealKey.self] = newValue }
+    }
+}
+
+enum VelaUiMotion {
+    static func revealAnimation(enabled: Bool) -> Animation? {
+        enabled ? .snappy(duration: 0.22, extraBounce: 0) : nil
+    }
+
+    static func revealTransition(enabled: Bool) -> AnyTransition {
+        enabled
+            ? .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: 4)),
+                removal: .identity
+            )
+            : .identity
+    }
+}
+
 // MARK: - Wrapping Horizontal Flow Layout for `<Row wrap>`
 
 struct VelaUiFlowLayout: Layout {

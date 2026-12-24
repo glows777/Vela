@@ -245,11 +245,12 @@ public func validateVelaUiActions(
 
 public enum VelaUiMarkdownPart: Sendable, Equatable {
     case markdown(String)
-    case intelligentUi(source: String, isClosed: Bool)
+    case intelligentUi(source: String, isClosed: Bool, mode: VelaUiCompileMode = .fenced)
 }
 
-/// Splits assistant Markdown into interleaved `.markdown` and `.intelligentUi` segments,
-/// respecting outer non-`vela-ui` fenced code blocks and unclosed streaming fences.
+/// Splits assistant Markdown into either a single full-message `.mdx` interactive view
+/// (when `hasVelaMdxSignal(text)` matches) or interleaved `.markdown` and historical
+/// `.fenced` `vela-ui` blocks, respecting outer non-`vela-ui` fences and streaming blocks.
 public enum VelaUiFenceSplitter {
     private struct ActiveFence {
         let marker: Character
@@ -263,8 +264,12 @@ public enum VelaUiFenceSplitter {
     }
 
     public static func split(_ text: String) -> [VelaUiMarkdownPart] {
+        guard !text.isEmpty else { return [] }
+        if hasVelaMdxSignal(text) {
+            return [.intelligentUi(source: text, isClosed: true, mode: .mdx)]
+        }
         guard text.contains("```") || text.contains("~~~") else {
-            return text.isEmpty ? [] : [.markdown(text)]
+            return [.markdown(text)]
         }
 
         let lines = splitPreservingLineEndings(text)
@@ -287,7 +292,7 @@ public enum VelaUiFenceSplitter {
             if let fence = activeFence {
                 if isClosingFence(slice.content, marker: fence.marker, minCount: fence.count) {
                     if fence.isVelaUi {
-                        parts.append(.intelligentUi(source: trimTrailingSingleNewline(uiBuffer), isClosed: true))
+                        parts.append(.intelligentUi(source: trimTrailingSingleNewline(uiBuffer), isClosed: true, mode: .fenced))
                         uiBuffer = ""
                     } else {
                         markdownBuffer.append(contentsOf: slice.content)
@@ -322,7 +327,7 @@ public enum VelaUiFenceSplitter {
         }
 
         if let fence = activeFence, fence.isVelaUi {
-            parts.append(.intelligentUi(source: trimTrailingSingleNewline(uiBuffer), isClosed: false))
+            parts.append(.intelligentUi(source: trimTrailingSingleNewline(uiBuffer), isClosed: false, mode: .fenced))
         } else {
             flushMarkdown()
         }

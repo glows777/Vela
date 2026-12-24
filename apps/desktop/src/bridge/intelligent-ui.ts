@@ -14,6 +14,7 @@ import { compileIntelligentUi } from '../shared/intelligent-ui/compiler.ts'
 import { VELA_UI_RUNTIME_SOURCE } from '../shared/intelligent-ui/runtime-source.ts'
 import {
   VELA_UI_LIMITS,
+  type VelaUiCompileMode,
   type VelaUiCompileResult,
 } from '../shared/intelligent-ui/types.ts'
 import { BridgeRpcError } from './protocol.ts'
@@ -39,6 +40,8 @@ type ValidatedCompileInput = {
   readonly source: string
   readonly streaming: boolean
   readonly includeRuntime: boolean
+  readonly mode: VelaUiCompileMode
+  readonly ptySoftWrap: boolean
 }
 
 function validateCompilePayload(payload: unknown): ValidatedCompileInput {
@@ -78,10 +81,31 @@ function validateCompilePayload(payload: unknown): ValidatedCompileInput {
       'ui.compile includeRuntime must be a boolean',
     )
   }
+  if (
+    payload.mode !== undefined &&
+    payload.mode !== 'fenced' &&
+    payload.mode !== 'mdx'
+  ) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      "ui.compile mode must be 'fenced' or 'mdx'",
+    )
+  }
+  if (
+    payload.ptySoftWrap !== undefined &&
+    typeof payload.ptySoftWrap !== 'boolean'
+  ) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      'ui.compile ptySoftWrap must be a boolean',
+    )
+  }
   return {
     source: payload.source,
     streaming: payload.streaming ?? false,
     includeRuntime: payload.includeRuntime ?? false,
+    mode: payload.mode ?? 'fenced',
+    ptySoftWrap: payload.ptySoftWrap ?? false,
   }
 }
 
@@ -119,7 +143,7 @@ export function createBridgeUiCompiler(
 
   return {
     dispatch(payload: unknown): BridgeUiCompileResponse {
-      const { source, streaming, includeRuntime } =
+      const { source, streaming, includeRuntime, mode, ptySoftWrap } =
         validateCompilePayload(payload)
       const runtimeExtra = includeRuntime
         ? { runtimeSource: VELA_UI_RUNTIME_SOURCE }
@@ -127,7 +151,11 @@ export function createBridgeUiCompiler(
 
       // Reject oversized inputs directly without hashing or occupying cache slots.
       if (Buffer.byteLength(source, 'utf8') > VELA_UI_LIMITS.maxSourceBytes) {
-        const result = compileIntelligentUi(source, { streaming })
+        const result = compileIntelligentUi(source, {
+          streaming,
+          mode,
+          ptySoftWrap,
+        })
         return {
           ...result,
           cached: false,
@@ -137,7 +165,7 @@ export function createBridgeUiCompiler(
       }
 
       const hash = sha256Hex(source)
-      const cacheKey = `${streaming ? '1' : '0'}:${hash}`
+      const cacheKey = `${mode}:${streaming ? '1' : '0'}:${ptySoftWrap ? '1' : '0'}:${hash}`
       const cachedResult = readCached(cacheKey)
       if (cachedResult) {
         return {
@@ -148,7 +176,11 @@ export function createBridgeUiCompiler(
         }
       }
 
-      const compiled = compileIntelligentUi(source, { streaming })
+      const compiled = compileIntelligentUi(source, {
+        streaming,
+        mode,
+        ptySoftWrap,
+      })
       writeCached(cacheKey, compiled)
       return {
         ...compiled,

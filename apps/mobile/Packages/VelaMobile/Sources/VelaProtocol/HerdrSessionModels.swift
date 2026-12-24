@@ -48,14 +48,14 @@ extension CanonicalTurn: Identifiable {}
 public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
     case steps(id: String, group: CanonicalTurnStepGroup)
     case markdown(id: String, text: String)
-    case intelligentUi(id: String, source: String, isClosed: Bool)
+    case intelligentUi(id: String, source: String, isClosed: Bool, mode: VelaUiCompileMode = .fenced)
     case image(id: String, image: OutputImage)
 
     public var id: String {
         switch self {
         case .steps(let id, _),
              .markdown(let id, _),
-             .intelligentUi(let id, _, _),
+             .intelligentUi(let id, _, _, _),
              .image(let id, _):
             id
         }
@@ -63,8 +63,8 @@ public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
 }
 
 public extension CanonicalTurn {
-    /// Expands host-projected `.markdown` segments into interleaved `.markdown` and `.intelligentUi`
-    /// render segments with stable per-turn IDs (`\(id):iui:\(index)`) across streaming settle.
+    /// Expands host-projected `.markdown` segments into full-message MDX or interleaved
+    /// `.markdown` and `.intelligentUi` render segments with stable per-turn IDs (`\(id):iui:\(index)`).
     var renderSegments: [CanonicalTurnRenderSegment] {
         var result: [CanonicalTurnRenderSegment] = []
         var mdIndex = 0
@@ -81,8 +81,15 @@ public extension CanonicalTurn {
                     case .markdown(let md):
                         result.append(.markdown(id: "\(id):md:\(mdIndex)", text: md))
                         mdIndex += 1
-                    case .intelligentUi(let source, let isClosed):
-                        result.append(.intelligentUi(id: "\(id):iui:\(iuiIndex)", source: source, isClosed: isClosed))
+                    case .intelligentUi(let source, let isClosed, let mode):
+                        result.append(
+                            .intelligentUi(
+                                id: "\(id):iui:\(iuiIndex)",
+                                source: source,
+                                isClosed: isClosed,
+                                mode: mode
+                            )
+                        )
                         iuiIndex += 1
                     }
                 }
