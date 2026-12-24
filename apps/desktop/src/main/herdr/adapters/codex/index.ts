@@ -6,6 +6,8 @@ import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import {
   extractCodexOsc7577ResumeId,
   extractCodexResumeIdFromArgv,
+  parseHerdrSessionLabel,
+  toStaticResumeTarget,
 } from '../../../../shared/herdr-resume.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
 import {
@@ -165,6 +167,14 @@ function extractCodexTitleFromHead(headText: string): string | undefined {
   })
 }
 
+function extractPersistedCodexSessionId(
+  raw: string | undefined,
+): string | undefined {
+  if (!raw) return undefined
+  const target = toStaticResumeTarget(parseHerdrSessionLabel(raw, 'codex'))
+  return target?.engine === 'codex' ? target.sessionId : undefined
+}
+
 export const codexAdapter: HerdrEngineAdapter = {
   id: 'codex',
   capabilities: ADAPTER_CAPABILITIES.codex,
@@ -207,13 +217,17 @@ export const codexAdapter: HerdrEngineAdapter = {
   },
 
   async resolveBinding(ctx) {
+    const persistedSessionId = extractPersistedCodexSessionId(
+      ctx.terminal.labels['vela.session'],
+    )
     const resolveFromOpenFd = async () => {
       if (!isValidPid(ctx.probePid)) return null
       const open = await findCodexOpenSession({
         pid: ctx.probePid,
         title: ctx.terminal.title,
         cwd: ctx.cwd,
-        persistedSessionId: ctx.terminal.labels['vela.session']?.trim(),
+        argv: ctx.argv,
+        persistedSessionId,
         on: ctx.on,
         io: ctx.io,
       })
@@ -255,9 +269,7 @@ export const codexAdapter: HerdrEngineAdapter = {
       return null
     }
 
-    const hasPersistedLabel = Boolean(
-      ctx.terminal.labels['vela.session']?.trim(),
-    )
+    const hasPersistedLabel = Boolean(persistedSessionId)
     if (ctx.isLive && hasPersistedLabel) {
       const fdBound = await resolveFromOpenFd()
       if (fdBound) return fdBound

@@ -83,8 +83,9 @@ const REMOTE_LOCK_MTIME_SCRIPT = [
 ].join('\n')
 
 const REMOTE_LINUX_PROC_CHECK = '[ -d /proc/$$/fd ] || exit 42'
-// Exit 44 when the probed terminal has exited, so it never falls through to the daemon.
-const REMOTE_LINUX_ALIVE_CHECK = '[ -d "/proc/$1/fd" ] || exit 44'
+// Exit 44 when the probed terminal has exited or belongs to another UID, so it never falls through to the daemon.
+const REMOTE_LINUX_ALIVE_CHECK =
+  '[ -d "/proc/$1/fd" ] && [ -r "/proc/$1/fd" ] || exit 44'
 const REMOTE_LINUX_PROC_FD_BODY = [
   "nl='\n'",
   'for p in "$@"; do',
@@ -209,7 +210,23 @@ async function defaultLocalExec(
       encoding: 'utf8',
     })
     return stdout
-  } catch {
+  } catch (err) {
+    const e = err as {
+      code?: unknown
+      killed?: boolean
+      signal?: unknown
+      stdout?: unknown
+    }
+    // lsof exits 1 when one of several -p PIDs exited mid-probe while still printing live PIDs' FDs.
+    if (
+      file.endsWith('/lsof') &&
+      e.code === 1 &&
+      !e.killed &&
+      !e.signal &&
+      typeof e.stdout === 'string'
+    ) {
+      return e.stdout
+    }
     return null
   }
 }
@@ -236,10 +253,9 @@ export async function readLinuxProcFds(
   let names: string[]
   try {
     names = await readdir(`${procRoot}/${pid}/fd`)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-    // Another user's process: alive, with no readable descriptors.
-    return []
+  } catch {
+    // Exited (ENOENT/ESRCH) or recycled to another UID (EACCES/EPERM): never fall through.
+    return null
   }
   if (names.length > MAX_FD_ENTRIES) return []
   const entries: CodexOpenFd[] = []
@@ -288,12 +304,23 @@ type PidProbe = {
   children(): Promise<number[] | null>
 }
 
+function hasCodexNoDaemonFlag(argv?: readonly string[]): boolean {
+  if (!argv) return false
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--') break
+    if (arg === '--no-daemon') return true
+  }
+  return false
+}
+
 async function probeSession(
   input: CodexProbeInput,
   opts: ProbeLocation,
   probe: PidProbe,
 ): Promise<CodexOpenSession | null> {
   const { pid } = input
+  const noDaemon = hasCodexNoDaemonFlag(input.argv)
   const direct = async (fds: CodexOpenFd[]) => {
     const entries = !opts.local
       ? await enrichRemoteLockMtimes(fds, opts, opts.on, opts.io)
@@ -302,12 +329,23 @@ async function probeSession(
   }
   const { own } = probe
   if (hasAnyCodexCandidate(own, opts)) {
-    // The caller may have already followed the TUI to its server PID.
-    const server = await readAppServerPid(opts)
-    if (server.kind === 'pid' && server.pid === pid) {
-      return findDaemonSession(own, opts, input)
+    if (!noDaemon) {
+      // The caller may have already followed the TUI to its server PID.
+      const server = await readAppServerPid(opts)
+      if (server.kind === 'pid' && server.pid === pid) {
+        return findDaemonSession(own, opts, input)
+      }
     }
     return direct(own)
+  }
+
+  if (noDaemon) {
+    const children = await probe.children()
+    if (!children?.length) return null
+    const entries = await probe.readFds(children)
+    return entries && hasAnyCodexCandidate(entries, opts)
+      ? direct(entries)
+      : null
   }
 
   // Never pool the managed server's descriptors with a wrapper's private children.
@@ -357,7 +395,9 @@ async function localProbe(input: CodexProbeInput): Promise<PidProbe | null> {
   return {
     own,
     async readFds(pids) {
-      return parseCodexLsofFds((await lsof(pids)) ?? '', new Set(pids))
+      const out = await lsof(pids)
+      if (out === null) return null
+      return parseCodexLsofFds(out, new Set(pids))
     },
     async children() {
       const output = await exec('/usr/bin/pgrep', ['-P', String(pid)])
@@ -467,7 +507,12 @@ async function runRemoteLsof(
         timeout: PROBE_TIMEOUT_SEC,
       })
       .catch(() => null)
-    if (res?.code === 0 && !res.timedOut && !res.truncated) {
+    if (
+      res &&
+      !res.timedOut &&
+      !res.truncated &&
+      (res.code === 0 || (preferredBinary !== undefined && res.code === 1))
+    ) {
       return { binary, stdout: res.stdout }
     }
   }
@@ -567,7 +612,7 @@ async function remoteProbe(
     }
   }
   const lsof = await runRemoteLsof(on, String(pid), io)
-  if (!lsof) return null
+  if (!lsof?.stdout.split('\n').includes(`p${pid}`)) return null
   const entries = parseCodexLsofFds(lsof.stdout, new Set([pid]))
   if (!entries) return null
   return {
@@ -581,6 +626,7 @@ async function remoteProbe(
 }
 
 type CodexProbeInput = CodexTerminalHint & {
+  argv?: readonly string[]
   procRoot?: string
   pid: number
   on: string | null

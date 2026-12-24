@@ -104,7 +104,7 @@ function mockResponses() {
     port: 0,
     async fetch(req) {
       if (!req.url.endsWith('/responses')) return Response.json({ data: [] })
-      const marker = (await req.text()).match(/MARKER_[A-Z]+/)?.[0]
+      const marker = (await req.text()).match(/MARKER_[A-Z0-9_]+/)?.[0]
       const delta = `REPLY_${marker}`
       const id = crypto.randomUUID()
       const response = {
@@ -227,7 +227,7 @@ function launch(
     ready: (name = marker) =>
       wait(
         (title, screen) =>
-          title.includes(name) &&
+          title.includes(name.slice(0, 24)) &&
           screen.includes(`REPLY_${name}`) &&
           screen.includes('Worked for'),
       ),
@@ -317,7 +317,9 @@ wire_api="responses"
 trust_level="trusted"
 `,
       )
-      const alpha = launch(binary!, dir, 'MARKER_ALPHA')
+      const longAlpha =
+        'MARKER_ALPHA_WITH_LONG_SHARED_DAEMON_THREAD_TITLE_OVER_48_CHARS'
+      const alpha = launch(binary!, dir, longAlpha)
       panes.push(alpha)
       await alpha.ready()
       const pid = daemonPid(dir.pidFile)
@@ -578,18 +580,53 @@ test('duplicate titles on the shared daemon bind only to the persisted session',
   ).toEqual(unique)
 })
 
-test('the Codex adapter passes the persisted vela.session label to the shared-daemon probe', async () => {
+test('the Codex adapter parses typed vela.session labels for the shared-daemon probe and ignores foreign engines', async () => {
   const sessionId = crypto.randomUUID()
   const spy = spyOn(fd, 'findCodexOpenSession').mockResolvedValue(null)
   try {
     const argv = ['codex']
+    for (const rawLabel of [
+      `codex:id:${sessionId}`,
+      `codex:file:/h/.codex/sessions/2026/12/24/rollout-2026-12-24T10-00-00-${sessionId}.jsonl`,
+      ` ${sessionId} `,
+    ]) {
+      spy.mockClear()
+      await codexAdapter.resolveBinding({
+        terminal: {
+          address: '1',
+          machine: null,
+          cwd: '/w',
+          argv,
+          labels: { 'vela.session': rawLabel },
+          title: 'hello | w',
+          created_ms: 1,
+          turn: 1,
+          pid: 4242,
+        },
+        cwd: '/w',
+        io: localIO('/h'),
+        on: null,
+        probePid: 4242,
+        argv,
+        isLive: true,
+        isGuiLaunch: false,
+      })
+      expect(spy.mock.calls[0]?.[0]).toMatchObject({
+        pid: 4242,
+        title: 'hello | w',
+        argv,
+        persistedSessionId: sessionId,
+      })
+    }
+
+    spy.mockClear()
     await codexAdapter.resolveBinding({
       terminal: {
         address: '1',
         machine: null,
         cwd: '/w',
         argv,
-        labels: { 'vela.session': ` ${sessionId} ` },
+        labels: { 'vela.session': `claude:id:${sessionId}` },
         title: 'hello | w',
         created_ms: 1,
         turn: 1,
@@ -606,7 +643,7 @@ test('the Codex adapter passes the persisted vela.session label to the shared-da
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       pid: 4242,
       title: 'hello | w',
-      persistedSessionId: sessionId,
+      persistedSessionId: undefined,
     })
   } finally {
     spy.mockRestore()
@@ -1091,4 +1128,191 @@ test('unreadable lock-only duplicate sibling under busy SQLite fails closed inst
       false,
     ),
   ).toBeNull()
+
+  // 48-grapheme (<45 graphemes>...) truncated titles and [ ! ] Action Required prefixes match cleanly.
+  const longA =
+    'Investigate why shared daemon transcript binding fails on Linux variant A'
+  const longB =
+    'Investigate why shared daemon transcript binding fails on Linux variant B'
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'LONG_A',
+          title: longA,
+          path: '/h/.codex/sessions/a.jsonl',
+        },
+      ],
+      {
+        title:
+          '⠋ Investigate why shared daemon transcript bind... | my-very-long-project-...',
+        cwd: '/w/my-very-long-project-directory-name',
+      },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('LONG_A')
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'LONG_A',
+          title: longA,
+          path: '/h/.codex/sessions/a.jsonl',
+        },
+      ],
+      {
+        title:
+          '● [ ! ] Action Required | Investigate why shared daemon transcript bind... | work',
+        cwd: '/w',
+      },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('LONG_A')
+  // Two >48-char threads sharing the same 45-grapheme prefix fail closed unless persistedSessionId tie-breaks.
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'LONG_A',
+          title: longA,
+          path: '/h/.codex/sessions/a.jsonl',
+        },
+        {
+          sessionId: 'LONG_B',
+          title: longB,
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+      ],
+      {
+        title: 'Investigate why shared daemon transcript bind... | work',
+        cwd: '/w',
+      },
+      true,
+      false,
+    ),
+  ).toBeNull()
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'LONG_A',
+          title: longA,
+          path: '/h/.codex/sessions/a.jsonl',
+        },
+        {
+          sessionId: 'LONG_B',
+          title: longB,
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+      ],
+      {
+        title: 'Investigate why shared daemon transcript bind... | work',
+        cwd: '/w',
+        persistedSessionId: 'long_b',
+      },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('LONG_B')
+
+  // Untitled idle terminals in git subdirectories or >24-grapheme directories never claim a sibling thread.
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'VELA',
+          title: 'Vela',
+          path: '/h/.codex/sessions/v.jsonl',
+        },
+      ],
+      { title: 'Vela', cwd: '/Users/alice/Vela/apps/desktop' },
+      false,
+      false,
+    ),
+  ).toBeNull()
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'TRUNC',
+          title: 'my-very-long-project-...',
+          path: '/h/.codex/sessions/t.jsonl',
+        },
+      ],
+      {
+        title: '⠋ my-very-long-project-...',
+        cwd: '/Users/alice/my-very-long-project-directory-name',
+      },
+      false,
+      false,
+    ),
+  ).toBeNull()
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'VELA',
+          title: 'Vela',
+          path: '/h/.codex/sessions/v.jsonl',
+        },
+      ],
+      { title: 'Vela | Vela', cwd: '/Users/alice/Vela/apps/desktop' },
+      false,
+      false,
+    )?.sessionId,
+  ).toBe('VELA')
 }, 20_000)
+
+test('fail-closed probe boundaries: unreadable /proc/fd, --no-daemon argv, and Darwin lsof child timeout', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const hotel = f.thread('Hotel', 0)
+  f.children(700, 709, '701 ')
+
+  // Explicit --no-daemon never falls through to the shared app-server.pid.
+  expect(
+    await findCodexOpenSession({
+      pid: 800,
+      title: 'Hotel | work',
+      cwd: dir.cwd,
+      argv: ['codex', '--no-daemon'],
+      platform: 'linux',
+      procRoot: f.procRoot,
+      on: null,
+      io: localIO(dir.home),
+    }),
+  ).toBeNull()
+
+  // Unreadable /proc/<pid>/fd (PID recycled to another UID) fails closed locally and remotely.
+  const foreignFd = join(f.procRoot, '800', 'fd')
+  chmodSync(foreignFd, 0)
+  try {
+    const { lookup } = remoteProbe(dir, f)
+    expect(await f.find(800, 'Hotel | work')).toBeNull()
+    expect(await lookup(800, 'Hotel | work')).toBeNull()
+  } finally {
+    chmodSync(foreignFd, 0o755)
+  }
+
+  // Darwin lsof error (null) on private children fails closed instead of falling through to serverPid 900.
+  const darwinChildTimeout = await findCodexOpenSession({
+    pid: 805,
+    title: 'Hotel | work',
+    cwd: dir.cwd,
+    platform: 'darwin',
+    on: null,
+    io: localIO(dir.home),
+    async runLocalExec(file, args) {
+      if (file === '/usr/bin/pgrep') return '701 702\n'
+      const target = args[args.indexOf('-p') + 1]
+      if (target === '805') return 'p805\nf0\nau\nn/dev/ttys001\n'
+      if (target === '701,702') return null
+      if (target === '900')
+        return `p900\nf10\nau\nn${f.lockPath(hotel)}\nf11\nau\nn${hotel.path}\n`
+      return null
+    },
+  })
+  expect(darwinChildTimeout).toBeNull()
+})
