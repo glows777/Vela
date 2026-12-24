@@ -348,6 +348,7 @@ async function skipOversizePosixBackward(input: {
       scanEnd = s
     }
     if (foundNl < 0) {
+      if (scanEnd > 0) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
       return {
         fileSize,
         identity: POSIX_IDENTITY,

@@ -1732,4 +1732,54 @@ describe('PR #1181 review regression suite', () => {
       expect(tail4).toBe(tail3)
     })
   }, 15_000)
+
+  test('round-12 Codex P2: POSIX tail_open throws instead of returning empty history when 64 MiB scan exhausts before BOF', async () => {
+    const fileSize65m = 65 * 1024 * 1024
+    const fill4m = Buffer.alloc(4 * 1024 * 1024, 0x41)
+    const makeMockReader = (fakeSize: number, sessionId: string) =>
+      createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId,
+          path: '.codex/sessions/2026/no-nl.jsonl',
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO('/tmp/unused-home', {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            if (argv[0] === 'python3') {
+              return { code: 127, stdout: '', stderr: 'python3: not found' }
+            }
+            const mode = argv[6]
+            const cursor = Number.parseInt(argv[7]!, 10)
+            const maxBytes = Number.parseInt(argv[8]!, 10)
+            const end =
+              mode === 'tail_open'
+                ? fakeSize
+                : Math.min(fakeSize, cursor + maxBytes)
+            const start =
+              mode === 'tail_open' ? Math.max(0, end - maxBytes) : cursor
+            const len = Math.max(0, end - start)
+            const body =
+              len > 0 ? fill4m.subarray(0, len).toString('base64') : ''
+            return {
+              code: 0,
+              stdout: `VELA_BYTE_WIN:${fakeSize}:${start}:${end}:\n${body}`,
+              stderr: '',
+            }
+          },
+        }),
+      })
+
+    await expect(
+      makeMockReader(fileSize65m, 'exhaust-65m').open(),
+    ).rejects.toThrow(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
+    // A genuinely newline-less file that reaches BOF (scanEnd === 0) still returns empty.
+    const emptyRes = await makeMockReader(1024, 'no-nl-small').open()
+    expect(emptyRes.messages).toEqual([])
+  })
 })
