@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -979,4 +980,42 @@ test('unreadable lock-only duplicate sibling under busy SQLite fails closed inst
       false,
     )?.sessionId,
   ).toBe('Y')
-})
+
+  using dir = scratch()
+  const f = fixture(dir)
+  const lockOnly = f.indexedThread()
+  rmSync(join(dir.root, 'session_index.jsonl'))
+  const duplicate = f.thread('Original', 0)
+  const statePath = join(dir.root, 'state_5.sqlite')
+  const { lookup } = remoteProbe(dir, f)
+
+  // Hard-linked state DB (nlink > 1) marks metadata incomplete locally and remotely.
+  const backupPath = join(dir.home, 'backup.sqlite')
+  linkSync(statePath, backupPath)
+  expect(await f.find(800, 'Original | work')).toBeNull()
+  expect(
+    await f.find(800, 'Original | work', { persistedSessionId: 'stale' }),
+  ).toBeNull()
+  expect(await lookup(800, 'Original | work')).toBeNull()
+  rmSync(backupPath)
+
+  // Exclusive SQLite lock (SQLITE_BUSY) also fails closed end-to-end unless persisted matches.
+  const busyDb = new DatabaseSync(statePath)
+  try {
+    busyDb.exec('BEGIN EXCLUSIVE')
+    expect(await f.find(800, 'Original | work')).toBeNull()
+    expect(
+      await f.find(800, 'Original | work', {
+        persistedSessionId: lockOnly.sessionId,
+      }),
+    ).toBeNull()
+    expect(
+      await f.find(800, 'Original | work', {
+        persistedSessionId: duplicate.sessionId,
+      }),
+    ).toEqual(duplicate)
+    expect(await lookup(800, 'Original | work')).toBeNull()
+  } finally {
+    busyDb.close()
+  }
+}, 20_000)

@@ -197,7 +197,7 @@ function titleField(value: unknown) {
 
 function readThreadState(path: string, rows: Map<string, Metadata>): boolean {
   const file = lstatSync(path, { throwIfNoEntry: false })
-  if (!file?.isFile() || file.nlink !== 1) return true
+  if (!file?.isFile() || file.nlink !== 1) return false
   let db: DatabaseSync | undefined
   try {
     if (realpathSync(path) !== path) return false
