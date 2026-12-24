@@ -5,6 +5,29 @@
  * Mobile Bridge, and unit tests share identical streaming behavior.
  */
 
+import {
+  type AttrArrayTracker,
+  advanceAttrArrayChar,
+  canStartJsxAfterToken,
+  createAttrArrayTracker,
+  isWhitespace,
+  JSX_TAG_CHAR_RE,
+  JSX_TAG_START_RE,
+  normalizePtySoftWrappedStrings,
+  onAttrArrayQuoteClose,
+  onAttrArrayQuoteOpen,
+  readCodeToken,
+  resetAttrArrayTracker,
+} from './jsx-lex.ts'
+
+export type AutoCloseOptions = {
+  /**
+   * Tolerate PTY-inserted hard line wraps inside double/single-quoted string
+   * props (e.g. `claude` / `codex` `source: 'pty'` streams).
+   */
+  readonly ptySoftWrap?: boolean
+}
+
 export type AutoCloseResult =
   | {
       readonly status: 'pending'
@@ -53,52 +76,9 @@ type OpenTagState = {
   inAttrExpr: boolean
   attrExprDepth: number
   readonly attrTemplateDepths: number[]
+  readonly attrArray: AttrArrayTracker
   attrQuote: '"' | "'" | null
   readonly isClosing: boolean
-}
-
-const IDENT_START_RE = /[A-Za-z_$]/
-const IDENT_CHAR_RE = /[A-Za-z0-9_$-]/
-const JSX_TAG_START_RE = /[A-Z]/
-const JSX_TAG_CHAR_RE = /[A-Za-z0-9_.]/
-const JSX_PREFIX_KEYWORDS = new Set([
-  'return',
-  'case',
-  'throw',
-  'yield',
-  'await',
-  'default',
-  'else',
-  'do',
-  'in',
-  'of',
-  'typeof',
-  'void',
-])
-
-function isWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
-}
-
-function canStartJsxAfterToken(prevToken: string): boolean {
-  if (prevToken === '') return true
-  if (JSX_PREFIX_KEYWORDS.has(prevToken)) return true
-  const last = prevToken[prevToken.length - 1] ?? ''
-  return (
-    last === '(' ||
-    last === '[' ||
-    last === '{' ||
-    last === ',' ||
-    last === ':' ||
-    last === '?' ||
-    last === '=' ||
-    last === '&' ||
-    last === '|' ||
-    last === '!' ||
-    last === ';' ||
-    prevToken === '=>' ||
-    prevToken === '??'
-  )
 }
 
 function topFrame(stack: readonly StackFrame[]): StackFrame | undefined {
@@ -169,16 +149,23 @@ function createOpenTag(tagStart: number, isClosing = false): OpenTagState {
     inAttrExpr: false,
     attrExprDepth: 0,
     attrTemplateDepths: [],
+    attrArray: createAttrArrayTracker(),
     attrQuote: null,
     isClosing,
   }
 }
 
 /**
- * Balances incomplete JSX tags, expressions, strings, and outer delimiters so
- * streaming `vela-ui` chunks can compile incrementally without flashing errors.
+ * Balances incomplete JSX tags, expressions, array literal props, strings, and
+ * outer delimiters so streaming chunks compile incrementally without flashing errors.
  */
-export function autoCloseStreamingJsx(source: string): AutoCloseResult {
+export function autoCloseStreamingJsx(
+  rawSource: string,
+  options: AutoCloseOptions = {},
+): AutoCloseResult {
+  const source = options.ptySoftWrap
+    ? normalizePtySoftWrappedStrings(rawSource)
+    : rawSource
   const len = source.length
   const stack: StackFrame[] = []
   let mode: 'code' | 'jsx-children' | 'jsx-tag' = 'code'
@@ -231,9 +218,17 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         continue
       }
       if (ch === quote) {
+        const closedQuote = quote
         quote = null
         prevCodeToken = 'LITERAL'
-        if (mode === 'code') {
+        if (mode === 'jsx-tag' && tag?.inAttrExpr) {
+          onAttrArrayQuoteClose(
+            tag.attrArray,
+            tag.attrExprDepth,
+            closedQuote,
+            i,
+          )
+        } else if (mode === 'code') {
           const top = topFrame(stack)
           if (
             top?.kind === 'brace' &&
@@ -290,12 +285,8 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         continue
       }
 
-      // Opening tag attribute expression (`min={...}`).
+      // Opening tag attribute expression (`min={...}` or `options={[...]}`).
       if (tag.inAttrExpr) {
-        if (ch === '"' || ch === "'" || ch === '`') {
-          quote = ch
-          continue
-        }
         if (ch === '/' && next === '/') {
           comment = 'line'
           i++
@@ -304,6 +295,14 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         if (ch === '/' && next === '*') {
           comment = 'block'
           i++
+          continue
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          onAttrArrayQuoteOpen(tag.attrArray, tag.attrExprDepth, ch)
+          quote = ch
+          continue
+        }
+        if (advanceAttrArrayChar(tag.attrArray, ch, i, tag.attrExprDepth)) {
           continue
         }
         if (ch === '{') {
@@ -326,6 +325,7 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
             tag.awaitingAttrValue = false
             tag.attrCount++
             tag.lastSafeAttrEnd = i + 1
+            resetAttrArrayTracker(tag.attrArray)
           }
         }
         continue
@@ -407,12 +407,14 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
         if (ch === '{') {
           tag.inAttrExpr = true
           tag.attrExprDepth = 1
+          resetAttrArrayTracker(tag.attrArray)
           continue
         }
       } else if (ch === '{') {
         // Spread attribute `{...props}`
         tag.inAttrExpr = true
         tag.attrExprDepth = 1
+        resetAttrArrayTracker(tag.attrArray, 'invalid')
         continue
       }
       continue
@@ -536,21 +538,9 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
       continue
     }
 
-    if (IDENT_START_RE.test(ch)) {
-      let end = i + 1
-      while (end < len && IDENT_CHAR_RE.test(source[end]!)) end++
-      prevCodeToken = source.slice(i, end)
-      i = end - 1
-      continue
-    }
-
-    if ((ch === '=' && next === '>') || (ch === '?' && next === '?')) {
-      prevCodeToken = ch + next
-      i++
-      continue
-    }
-
-    prevCodeToken = ch
+    const { token, end } = readCodeToken(source, i)
+    prevCodeToken = token
+    i = end
   }
 
   // Still streaming setup statements before any JSX element has opened.
@@ -563,7 +553,32 @@ export function autoCloseStreamingJsx(source: string): AutoCloseResult {
 
   // Step 1: Resolve any incomplete JSX opening/closing tag at EOF.
   if (mode === 'jsx-tag' && tag) {
-    if (!tag.isClosing && tag.nameDone && tag.attrCount > 0) {
+    if (
+      !tag.isClosing &&
+      tag.nameDone &&
+      tag.inAttrExpr &&
+      tag.attrArray.state === 'open' &&
+      tag.attrArray.lastCompleteItemEnd > tag.attrArray.start
+    ) {
+      // Incrementally close partial array literal props (`options={[item1, item2` -> `options={[item1, item2]} />`).
+      patched = `${patched.slice(0, tag.attrArray.lastCompleteItemEnd)}]} />`
+      autoClosedCount += 3
+      markCompletedJsxOnAncestorExpr(stack)
+      comment = null
+      quote = null
+    } else if (
+      !tag.isClosing &&
+      tag.nameDone &&
+      tag.inAttrExpr &&
+      tag.attrArray.state === 'closed' &&
+      tag.attrArray.closeEnd > tag.attrArray.start
+    ) {
+      patched = `${patched.slice(0, tag.attrArray.closeEnd)}} />`
+      autoClosedCount += 2
+      markCompletedJsxOnAncestorExpr(stack)
+      comment = null
+      quote = null
+    } else if (!tag.isClosing && tag.nameDone && tag.attrCount > 0) {
       // Preserve completed attributes and strip trailing partial attribute (e.g. `<Slider min={1} ma` -> `<Slider min={1} />`).
       patched = `${patched.slice(0, tag.lastSafeAttrEnd)} />`
       autoClosedCount++

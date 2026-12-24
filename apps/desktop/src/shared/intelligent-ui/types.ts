@@ -232,6 +232,9 @@ export type VelaUiAction =
 
 export type VelaUiRenderStatus = 'pending' | 'ready' | 'error' | 'disabled'
 
+/** Compiler input mode: historical fenced `vela-ui` JSX or full-message MDX. */
+export type VelaUiCompileMode = 'fenced' | 'mdx'
+
 /** Result of rendering or dispatching an event for a single Intelligent UI instance. */
 export type VelaUiRenderResult = {
   readonly instanceId: string
