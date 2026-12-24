@@ -149,6 +149,30 @@
       transform: translateY(8px);
     }
   }
+
+  /* Nested streaming reveal for newly mounted primitives, card children, list items, and table rows. */
+  [data-vela-ui-streaming="true"]
+  :is(
+    [data-vela-ui="Card"] > :not(header),
+    [data-vela-ui="Grid"] > *,
+    [data-vela-ui="Row"] > *,
+    [data-vela-ui="Stack"] > [data-vela-ui],
+    [data-vela-ui="Choice"] label,
+    [data-vela-ui="Tabs"] > [role="tab"],
+    [data-vela-ui="Steps"] > li,
+    [data-vela-ui="Table"] tbody > tr,
+    [data-vela-ui="Markdown"] li,
+    [data-vela-ui="Markdown"] tbody > tr
+  ) {
+    transition:
+      opacity 200ms var(--vela-ease-out),
+      transform 200ms var(--vela-ease-out);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
 }
 
 /* Intelligent UI chart bar/line/reference smooth updates (220ms ease-out). */

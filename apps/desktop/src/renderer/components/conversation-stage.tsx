@@ -94,6 +94,7 @@ export type HerdrConversationSource = ConversationStageBase & {
     thinkingSessionId: string
     livePhase?: HerdrLivePreviewPhase
     liveSource?: HerdrLivePreviewSource
+    liveEngine?: string
     hasRawLivePreview: boolean
     optimisticIds?: ReadonlySet<string>
     optimisticCount: number
@@ -348,6 +349,7 @@ function StreamingPacer({
     if (!revealStore) return null
     const {
       livePhase,
+      liveSource,
       assistantLabel,
       trailing,
       liveRunId,
@@ -358,6 +360,7 @@ function StreamingPacer({
       <HerdrLivePreviewLeaf
         store={revealStore}
         phase={livePhase}
+        source={liveSource}
         assistantLabel={assistantLabel}
         showHeader={!trailing.openAssistantTurn}
         runId={liveRunId}
@@ -403,6 +406,7 @@ function HerdrConversationBody({
     livePreviewThinking: source.liveTurn?.thinking ?? null,
     livePreviewPhase: source.herdr.livePhase,
     livePreviewSource: source.herdr.liveSource,
+    livePreviewEngine: source.herdr.liveEngine,
     following: effectiveFollowing,
     containerRef: listWrapRef,
   })

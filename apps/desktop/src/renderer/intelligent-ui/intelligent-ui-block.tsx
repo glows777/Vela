@@ -20,6 +20,7 @@ import {
 } from 'react'
 import type {
   VelaUiAction,
+  VelaUiCompileMode,
   VelaUiError,
   VelaUiRenderInput,
   VelaUiRenderResult,
@@ -106,6 +107,8 @@ function stateFromResult(
 export type IntelligentUiBlockProps = {
   source: string
   streaming: boolean
+  mode?: VelaUiCompileMode
+  ptySoftWrap?: boolean
   blockScope?: CodeBlockScope
   offset?: number
   dataSource?: unknown
@@ -116,6 +119,8 @@ export type IntelligentUiBlockProps = {
 export function IntelligentUiBlock({
   source,
   streaming,
+  mode = 'fenced',
+  ptySoftWrap = false,
   blockScope,
   offset,
   dataSource,
@@ -160,6 +165,8 @@ export function IntelligentUiBlock({
     scope: sessionScope,
     source,
     streaming,
+    mode,
+    ptySoftWrap,
   })
   const opSeqRef = useRef(0)
   const appliedSeqRef = useRef(0)
@@ -184,6 +191,8 @@ export function IntelligentUiBlock({
       scope: sessionScope,
       source,
       streaming,
+      mode,
+      ptySoftWrap,
     }
     registerHerdrPreviewHandoff(
       sessionScope,
@@ -192,7 +201,16 @@ export function IntelligentUiBlock({
       instanceId,
       source,
     )
-  }, [instanceId, sessionScope, blockScope, offset, source, streaming])
+  }, [
+    instanceId,
+    sessionScope,
+    blockScope,
+    offset,
+    source,
+    streaming,
+    mode,
+    ptySoftWrap,
+  ])
 
   const flashFeedback = useCallback((label: string) => {
     if (!mountedRef.current) return
@@ -303,7 +321,9 @@ export function IntelligentUiBlock({
       last.instanceId === next.instanceId &&
       last.scope === next.scope &&
       last.source === next.source &&
-      last.streaming === next.streaming
+      last.streaming === next.streaming &&
+      last.mode === next.mode &&
+      last.ptySoftWrap === next.ptySoftWrap
     ) {
       pendingRenderRef.current = null
       return
@@ -430,13 +450,24 @@ export function IntelligentUiBlock({
       scope: sessionScope,
       source,
       streaming,
+      mode,
+      ptySoftWrap,
     }
     if (!streaming && coalesceTimerRef.current) {
       clearTimeout(coalesceTimerRef.current)
       coalesceTimerRef.current = undefined
     }
     flushRender()
-  }, [bridge, instanceId, sessionScope, source, streaming, flushRender])
+  }, [
+    bridge,
+    instanceId,
+    sessionScope,
+    source,
+    streaming,
+    mode,
+    ptySoftWrap,
+    flushRender,
+  ])
 
   const handleDispatch = useCallback(
     (handlerId: string, args: readonly unknown[]) => {
@@ -493,6 +524,7 @@ export function IntelligentUiBlock({
       status={view.status}
       error={view.error}
       source={source}
+      mode={mode}
       instanceId={instanceId}
       live={streaming}
       feedback={feedback}

@@ -274,6 +274,8 @@ export type VelaUiRenderInput = {
   readonly scope: string
   readonly source: string
   readonly streaming: boolean
+  readonly mode?: VelaUiCompileMode
+  readonly ptySoftWrap?: boolean
 }
 
 export type VelaUiDispatchInput = {

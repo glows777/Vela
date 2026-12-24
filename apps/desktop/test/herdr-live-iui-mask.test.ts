@@ -517,4 +517,254 @@ describe('HerdrLivePreviewLeaf masked vela-ui rendering', () => {
     expect(settled.previewMaskedIntelligentUi).toBe(false)
     expect(settled.previewText).toBeNull()
   })
+
+  test('passes through structured streams and claude/codex full-message MDX while shielding agy PTY stripped-MDX raw JS', () => {
+    // 1. Claude & Codex full-message MDX with `<vela-js>` + primitives streams live (NOT masked).
+    const claudeMdx = [
+      'For {qps} QPS at {readPct}% reads, SQLite WAL beats Redis on p99.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      'const [readPct, setReadPct] = useState(90)',
+      '</vela-js>',
+      '',
+      '<Slider label="Target QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(claudeMdx, {
+        engine: 'claude',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: claudeMdx, maskedIntelligentUi: false })
+    expect(
+      maskScrapedIntelligentUiPreview(claudeMdx, {
+        engine: 'codex',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: claudeMdx, maskedIntelligentUi: false })
+
+    // Unclosed tail `<vela-js>` mid-stream on claude/codex PTY also passes straight into MDX scanner.
+    const claudeUnclosedJs = [
+      'Model your workload below:',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(claudeUnclosedJs, {
+        engine: 'claude',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: claudeUnclosedJs, maskedIntelligentUi: false })
+
+    // Pure-primitive MDX without `<vela-js>` passes straight through.
+    const primitiveOnlyMdx = [
+      'Here is the current summary:',
+      '',
+      '<Card title="Latency">',
+      '  <Metric label="P99" value="1.4 ms" tone="positive" />',
+      '</Card>',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(primitiveOnlyMdx, {
+        engine: 'codex',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: primitiveOnlyMdx, maskedIntelligentUi: false })
+
+    // Structured streams (`vela` / `pi`) always bypass PTY heuristic masking.
+    const structuredRaw = [
+      'const [qps, setQps] = useState(1000)',
+      'return (<Stack><Slider value={qps} /></Stack>)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(structuredRaw, {
+        engine: 'pi',
+        source: 'structured',
+      }),
+    ).toEqual({ prose: structuredRaw, maskedIntelligentUi: false })
+
+    // 2. Verified Agy 1.6.3 safeguard (`engine === "agy" && source === "pty"`):
+    //    Agy strips `<vela-js>`, `</vela-js>`, and `<Slider />` leaving naked JS lines.
+    const agyStrippedMdx = [
+      'For {qps} QPS at {readPct}% reads, SQLite WAL stays well under budget.',
+      '',
+      'const RATE = 0.02',
+      'const [qps, setQps] = useState(1000)',
+      'const [readPct, setReadPct] = useState(90)',
+      'const cost = Math.round(qps * RATE)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyStrippedMdx, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({
+      prose:
+        'For {qps} QPS at {readPct}% reads, SQLite WAL stays well under budget.',
+      maskedIntelligentUi: true,
+    })
+
+    // PTY-wrapped `const [x, setX] =\n  useState(4)` on agy PTY is also caught cleanly.
+    const agyWrappedHook = [
+      'Adjust replicas below:',
+      '',
+      '  const [replicaCount, setReplicaCount] =',
+      '    useState(4)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyWrappedHook, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: 'Adjust replicas below:', maskedIntelligentUi: true })
+
+    // False-positive guards on agy PTY: fenced tsx, import tutorials, HTML tags, and non-vela-ui lang headers pass through.
+    const agyFencedTsx = [
+      'Sample hook:',
+      '',
+      '```tsx',
+      'const [x, setX] = useState(1)',
+      '```',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyFencedTsx, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: agyFencedTsx, maskedIntelligentUi: false })
+
+    const agyTsxHeader = [
+      'Sample hook:',
+      '',
+      '  tsx',
+      '  const [x, setX] = useState(1)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyTsxHeader, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: agyTsxHeader, maskedIntelligentUi: false })
+
+    const agyHtmlSnippet = [
+      'Sample component:',
+      '',
+      'const [x, setX] = useState(1)',
+      'return <div>{x}</div>',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyHtmlSnippet, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: agyHtmlSnippet, maskedIntelligentUi: false })
+
+    // Inline backtick `<vela-js>` mention in prose must NOT disable the agy raw-JS shield.
+    const agyInlineBacktick = [
+      'Avoid putting heavy loops inside `<vela-js>` blocks.',
+      '',
+      'const [qps, setQps] = useState(1000)',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyInlineBacktick, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({
+      prose: 'Avoid putting heavy loops inside `<vela-js>` blocks.',
+      maskedIntelligentUi: true,
+    })
+
+    // 3. Agy commit reconciliation: stripped PTY preview clears cleanly once transcript.jsonl commits full MDX!
+    const committedAgyMdx = [
+      'For **{qps} QPS** at **{readPct}% reads**, SQLite WAL stays well under budget.',
+      '',
+      '<vela-js>',
+      'const RATE = 0.02',
+      'const [qps, setQps] = useState(1000)',
+      'const [readPct, setReadPct] = useState(90)',
+      'const cost = Math.round(qps * RATE)',
+      '</vela-js>',
+      '',
+      '<Slider label="Target QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+    ].join('\n')
+
+    expect(
+      reconcileLivePreview(agyStrippedMdx, committedAgyMdx, 'pty', 'agy'),
+    ).toBeNull()
+    expect(
+      reconcileLivePreview(
+        agyStrippedMdx,
+        'Earlier unrelated turn.',
+        'pty',
+        'agy',
+      ),
+    ).toBe(agyStrippedMdx)
+
+    // JS-only Agy MDX (zero leading prose, two <vela-js> blocks split by a stripped <Slider />).
+    const agyJsOnlyPreview = [
+      'const [qps, setQps] = useState(1000)',
+      'const [pick, setPick] = useState("wal")',
+    ].join('\n')
+    const committedAgyJsOnly = [
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      '</vela-js>',
+      '<Slider label="QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+      '<vela-js>',
+      'const [pick, setPick] = useState("wal")',
+      '</vela-js>',
+      '<Choice options={["SQLite WAL", "Redis"]} value={pick} onChange={setPick} />',
+    ].join('\n')
+    expect(
+      reconcileLivePreview(agyJsOnlyPreview, committedAgyJsOnly, 'pty', 'agy'),
+    ).toBeNull()
+
+    // Full HerdrStreamingRevealState transition on agy: zero raw JS flashes mid-stream, clean clear on commit.
+    const reveal = new HerdrStreamingRevealState()
+    reveal.sync({
+      sessionKey: 'herdr:agy-mdx',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: null,
+      livePreviewSource: 'pty',
+      livePreviewEngine: 'agy',
+      following: true,
+      reducedMotion: false,
+      nowMs: 0,
+    })
+    const during = reveal.sync({
+      sessionKey: 'herdr:agy-mdx',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: agyStrippedMdx,
+      livePreviewPhase: 'streaming',
+      livePreviewSource: 'pty',
+      livePreviewEngine: 'agy',
+      following: true,
+      reducedMotion: false,
+      nowMs: 50,
+    })
+    expect(during.previewMaskedIntelligentUi).toBe(true)
+    for (let f = 0; f < 40; f++) {
+      const { output } = reveal.step(16)
+      expect(output.previewText ?? '').not.toContain('useState')
+      expect(output.previewText ?? '').not.toContain('const RATE')
+    }
+    const afterCommit = reveal.sync({
+      sessionKey: 'herdr:agy-mdx',
+      committedMessageId: 'agy-msg-1',
+      committedText: committedAgyMdx,
+      livePreviewText: agyStrippedMdx,
+      livePreviewPhase: 'settling',
+      livePreviewSource: 'pty',
+      livePreviewEngine: 'agy',
+      following: true,
+      reducedMotion: false,
+      nowMs: 800,
+    })
+    expect(afterCommit.previewMaskedIntelligentUi).toBe(false)
+    expect(afterCommit.previewText).toBeNull()
+  })
 })

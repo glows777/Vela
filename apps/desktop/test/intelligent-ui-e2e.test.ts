@@ -39,6 +39,7 @@ interface E2eState {
   markdown?: string
   historicalMarkdown?: string
   handoffStage?: 'preview' | 'committed'
+  ptySoftWrap?: boolean
   live?: boolean
   allowLiveMotion?: boolean
   sessionId?: string
@@ -678,10 +679,16 @@ function HerdrHandoffHarness({
   stage,
   markdown,
   historicalMarkdown,
+  ptySoftWrap = false,
+  committedMessageId = 'committed-msg-2',
+  runId = 'herdr:local/claude-handoff:turn:2',
 }: {
   stage: 'preview' | 'committed'
   markdown: string
   historicalMarkdown: string
+  ptySoftWrap?: boolean
+  committedMessageId?: string
+  runId?: string
 }) {
   const address = 'local/claude-handoff'
   const boundSessionUuid = '11111111-2222-3333-4444-555555555555'
@@ -715,8 +722,9 @@ function HerdrHandoffHarness({
             text={markdown}
             live
             inLiveTurn
+            ptySoftWrap={ptySoftWrap}
             sessionId={address}
-            runId="herdr:local/claude-handoff:turn:2"
+            runId={runId}
             blockKey="herdr-live-preview"
           />
         </div>
@@ -727,7 +735,7 @@ function HerdrHandoffHarness({
             live={false}
             inLiveTurn={false}
             sessionId={boundSessionUuid}
-            messageId="committed-msg-2"
+            messageId={committedMessageId}
             blockKey='["",0]'
           />
         </div>
@@ -809,6 +817,9 @@ window.__iuiE2eRender = (state) => {
               stage={state.handoffStage ?? 'preview'}
               markdown={state.markdown ?? ''}
               historicalMarkdown={state.historicalMarkdown ?? ''}
+              ptySoftWrap={Boolean(state.ptySoftWrap)}
+              committedMessageId={state.messageId}
+              runId={state.runId}
             />
           </div>
         </LiveMotionContext.Provider>,
@@ -1772,6 +1783,210 @@ window.__iuiE2eUnmount = () => {
       expect(png.readUInt32BE(16)).toBeGreaterThanOrEqual(1280)
       expect(png.readUInt32BE(20)).toBeGreaterThanOrEqual(800)
     }
+
+    expect(pageErrors).toEqual([])
+  })
+
+  test('8. full-message streaming MDX renders progressively, preserves slider state across PTY -> committed handoff, and supports Code/Mermaid + UI|Code toggle', async () => {
+    if (!page) throw new Error('Electron page not ready')
+
+    // 8a. Live streaming MDX chunk-by-chunk with nested streaming reveal attribute & live slider drag.
+    const mdxChunk1 = [
+      'For **{qps} QPS**, SQLite WAL stays well under **$20/mo**.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      'const sqCost = Math.round(qps * 0.015)',
+      '</vela-js>',
+      '',
+      '<Slider label="Target QPS" value={qps} min={100} max={5000} step={100} unit=" qps" onChange={setQps} />',
+    ].join('\n')
+
+    const mdxFull = [
+      mdxChunk1,
+      '',
+      `Estimated monthly cost: **\${sqCost}/mo**.`,
+      '',
+      '<vela-js>',
+      'const [engine, setEngine] = useState("SQLite WAL")',
+      '</vela-js>',
+      '',
+      '<Choice title="Recommended Store" value={engine} onChange={setEngine} options={["SQLite WAL", "Redis"]} />',
+      '',
+      '```ts',
+      'export const maxQps = 5000',
+      '```',
+      '',
+      '```mermaid',
+      'graph LR; App-->SQLite',
+      '```',
+    ].join('\n')
+
+    await page.evaluate((markdown) => {
+      window.__iuiE2eRender?.({
+        mode: 'markdown',
+        markdown,
+        live: true,
+        allowLiveMotion: true,
+        sessionId: 'mdx-live-sess',
+        runId: 'run-mdx-1',
+        blockKey: '["",0]',
+        resetLogs: true,
+      })
+    }, mdxChunk1)
+
+    const liveSlider = page.locator(
+      '[data-vela-ui="Slider"] input[type="range"]',
+    )
+    await liveSlider.waitFor()
+    expect(
+      await page
+        .locator('[data-vela-ui-surface="true"]')
+        .getAttribute('data-vela-ui-mode'),
+    ).toBe('mdx')
+    expect(
+      await page
+        .locator('[data-vela-ui-tree="true"]')
+        .getAttribute('data-vela-ui-streaming'),
+    ).toBe('true')
+    expect(await page.locator('body').textContent()).toContain('For 1000 QPS')
+
+    // Drag slider mid-stream to 3200 — reactive Markdown updates live!
+    await liveSlider.fill('3200')
+    await page.waitForFunction(() =>
+      document.body.textContent?.includes('For 3200 QPS'),
+    )
+
+    // Settle full message (LiveStreamTurn -> MessageView handoff) with Choice shorthand, TS highlight, and Mermaid.
+    await page.evaluate((markdown) => {
+      window.__iuiE2eRender?.({
+        mode: 'markdown',
+        markdown,
+        live: false,
+        allowLiveMotion: true,
+        sessionId: 'mdx-live-sess',
+        runId: 'run-mdx-1',
+        messageId: 'mdx-msg-1',
+        blockKey: '["",0]',
+      })
+    }, mdxFull)
+
+    await page.locator('[data-vela-ui="Choice"]').waitFor()
+    await page
+      .locator('code[data-language="ts"] [data-token="kw"]')
+      .first()
+      .waitFor()
+    await page
+      .locator('[data-mermaid-figure="true"] svg[data-mermaid-version]')
+      .waitFor()
+
+    // Slider stayed locked at 3200 (zero snap-back) and dollar interpolation rendered `$48/mo`!
+    expect(await liveSlider.inputValue()).toBe('3200')
+    expect(await page.locator('body').textContent()).toContain('$48/mo')
+    // History/settled turn removes data-vela-ui-streaming (0ms history gate).
+    expect(
+      await page
+        .locator('[data-vela-ui-tree="true"]')
+        .getAttribute('data-vela-ui-streaming'),
+    ).toBeNull()
+
+    // Toggle UI | Code to inspect full MDX source and toggle back.
+    await page
+      .getByRole('button', { name: 'Code', exact: true })
+      .first()
+      .click()
+    await page.locator('code[data-language="mdx"]').waitFor()
+    expect(
+      await page.locator('code[data-language="mdx"]').textContent(),
+    ).toContain('<vela-js>')
+    await page.getByRole('button', { name: 'UI', exact: true }).first().click()
+    await page.locator('[data-vela-ui="Choice"]').waitFor()
+
+    // 8b. Herdr PTY MDX preview (stripped bold/heading + soft-wrapped prop) -> committed MessageView handoff!
+    const ptyMdxPreview = [
+      'Workload Sizing',
+      '',
+      'For {qps} QPS at peak, keep WAL enabled.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(800)',
+      '</vela-js>',
+      '',
+      '<Slider label="Peak\n  QPS" value={qps} min={100} max={4000} step={100} onChange={setQps} />',
+    ].join('\n')
+
+    const committedMdx = [
+      '## Workload Sizing',
+      '',
+      'For **{qps} QPS** at peak, keep WAL enabled.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(800)',
+      '</vela-js>',
+      '',
+      '<Slider label="Peak QPS" value={qps} min={100} max={4000} step={100} onChange={setQps} />',
+      '<Badge tone="positive">Settled</Badge>',
+    ].join('\n')
+
+    await page.evaluate(
+      ({ previewMd, histMd }) => {
+        window.__iuiE2eRender?.({
+          mode: 'herdr-handoff',
+          handoffStage: 'preview',
+          ptySoftWrap: true,
+          runId: 'herdr:local/claude-handoff:turn:9',
+          markdown: previewMd,
+          historicalMarkdown: histMd,
+          resetLogs: true,
+        })
+      },
+      {
+        previewMd: ptyMdxPreview,
+        histMd: 'Earlier unrelated history message.',
+      },
+    )
+
+    const ptySlider = page.locator(
+      '[data-herdr-live-preview="true"] [data-vela-ui="Slider"] input[type="range"]',
+    )
+    await ptySlider.waitFor()
+    expect(
+      await page.locator('[data-herdr-live-preview="true"]').textContent(),
+    ).toContain('Peak QPS')
+    await ptySlider.fill('2600')
+    await page.waitForFunction(() =>
+      document
+        .querySelector('[data-herdr-live-preview="true"]')
+        ?.textContent?.includes('For 2600 QPS'),
+    )
+
+    await page.evaluate(
+      ({ finalMd, histMd }) => {
+        window.__iuiE2eRender?.({
+          mode: 'herdr-handoff',
+          handoffStage: 'committed',
+          messageId: 'committed-mdx-9',
+          markdown: finalMd,
+          historicalMarkdown: histMd,
+        })
+      },
+      {
+        finalMd: committedMdx,
+        histMd: 'Earlier unrelated history message.',
+      },
+    )
+
+    const committedMdxSlider = page.locator(
+      '[data-herdr-committed="true"] [data-vela-ui="Slider"] input[type="range"]',
+    )
+    await committedMdxSlider.waitFor()
+    await page
+      .locator('[data-herdr-committed="true"] [data-vela-ui="Badge"]')
+      .waitFor()
+    expect(await committedMdxSlider.inputValue()).toBe('2600')
+    expect(
+      await page.locator('[data-herdr-committed="true"]').textContent(),
+    ).toContain('For 2600 QPS')
 
     expect(pageErrors).toEqual([])
   })

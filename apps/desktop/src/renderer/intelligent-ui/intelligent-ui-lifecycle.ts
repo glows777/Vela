@@ -3,6 +3,7 @@
  * by `IntelligentUiBlock` and `IntelligentUiContext` without circular imports.
  */
 
+import { markdownAlnumForms } from '../../shared/herdr-live-match.ts'
 import type {
   IntelligentUiBridge,
   VelaUiError,
@@ -30,6 +31,7 @@ type HerdrPreviewEntry = {
   readonly instanceId: string
   readonly slotKey: string
   sourceHead: string
+  alnumHead: string
 }
 
 const activeMounts = new Map<string, number>()
@@ -66,7 +68,12 @@ function normalizeSourceHead(source: string | undefined): string {
   return source.replace(/\s+/g, '').slice(0, SOURCE_HEAD_LEN)
 }
 
-function sourceHeadsMatch(previewHead: string, committedHead: string): boolean {
+function normalizeAlnumHead(source: string | undefined): string {
+  if (!source) return ''
+  return markdownAlnumForms(source).stripped.slice(0, SOURCE_HEAD_LEN)
+}
+
+function headsMatch(previewHead: string, committedHead: string): boolean {
   if (
     previewHead.length < MIN_SOURCE_HEAD_MATCH_LEN ||
     committedHead.length < MIN_SOURCE_HEAD_MATCH_LEN
@@ -85,8 +92,8 @@ function recordHerdrPreviewHandoff(
   instanceId: string,
   source: string | undefined,
 ): void {
-  if (!scope.startsWith('herdr:')) return
   const sourceHead = normalizeSourceHead(source)
+  const alnumHead = normalizeAlnumHead(source)
   let list = herdrPreviewByScope.get(scope)
   if (!list) {
     list = []
@@ -97,9 +104,12 @@ function recordHerdrPreviewHandoff(
     if (sourceHead.length >= existing.sourceHead.length) {
       existing.sourceHead = sourceHead
     }
+    if (alnumHead.length >= existing.alnumHead.length) {
+      existing.alnumHead = alnumHead
+    }
     return
   }
-  list.push({ instanceId, slotKey, sourceHead })
+  list.push({ instanceId, slotKey, sourceHead, alnumHead })
   if (list.length > MAX_HERDR_PREVIEW_PER_SCOPE) list.shift()
 }
 
@@ -107,12 +117,14 @@ function consumeHerdrPreviewHandoff(
   scope: string,
   source: string | undefined,
 ): string | undefined {
-  if (!scope.startsWith('herdr:')) return undefined
   const list = herdrPreviewByScope.get(scope)
   if (!list?.length) return undefined
   const committedHead = normalizeSourceHead(source)
-  const idx = list.findIndex((entry) =>
-    sourceHeadsMatch(entry.sourceHead, committedHead),
+  const committedAlnum = normalizeAlnumHead(source)
+  const idx = list.findIndex(
+    (entry) =>
+      headsMatch(entry.sourceHead, committedHead) ||
+      headsMatch(entry.alnumHead, committedAlnum),
   )
   if (idx < 0) return undefined
   const [matched] = list.splice(idx, 1)
