@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Improved
+
+- Clicking a finished Herdr agent in `⌘K` Command Palette now directly resumes its underlying CLI session (`codex`, `claude`, `agy`, `pi`, or `vela`) into a live tab using existing permission/telemetry/space launch settings (reusing an already-live tab bound to the same `(machine, engine, sessionId)` and falling back silently to the read-only finished view when no session ID is resolvable), and `HerdrFinishedBar` now exposes a **Resume session** button for resumable finished sessions. [#1180](https://github.com/glows777/Vela/issues/1180)
+- `Bind transcript` now resolves real session titles via `extractSessionTitleForBinding` (including Codex `session_index.jsonl`, Antigravity `.pbtxt`, Claude tail `customTitle`, and Pi tail `session_info.name`) and shows compact `shortId · folder` metadata with the full session ID and path in the tooltip instead of bare 36-character UUID rows. [#1180](https://github.com/glows777/Vela/issues/1180)
+
 ### Fixed
 
 - Fixed opening Herdr transcripts larger than `herdr-core`'s 64 MiB whole-file `file.read` limit failing with `is over 64 MB`: local files over 64 MiB now bypass `file.read` via bounded `O_NOFOLLOW` (`nlink === 1`) backward/forward byte-window paging (2 MiB soft budget, guaranteed >= 1 line per step, monotonic byte-offset keys, EOF fingerprint truncation detection, and 1-page prefetch), remote files hitting `is over 64 MB` transparently fall back to argv-only bounded `io.exec` byte-window reads (`python3` with POSIX `sh` + `base64` fallback), oversized single lines (2–8 MiB compacted, > 8 MiB head/tail salvaged) preserve role/branch links/tool call pairing with `[Large tool output omitted — view full output in Terminal]` instead of dropping turns or stalling, and raw `is over 64 MB` / reader errors are masked behind a concise user-facing fallback. [#1179](https://github.com/glows777/Vela/issues/1179)

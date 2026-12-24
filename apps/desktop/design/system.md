@@ -1,92 +1,46 @@
-Vela is an AI coworker for your group chat, and the website presents it as **a run of printed manga plates**: white paper, evergreen ink and mint, with one vermilion signal. Every illustration is printed by one halftone press, the group chat is drawn as manga scenes, and the page reads in plain sentences that say exactly what exists.
+# Vela Brand & Cross-Surface Design System
 
-This is Vela's one design system, for the website, the app and anything else that carries the brand (decks, posts, docs pages). It has two layers. **The foundations are shared**: content, colour, themes, type, wordmark, portrait and iconography below, and one set of tokens. **Each surface adds its own rules**: the website's are the sections marked *Website* below, built from vela-website; the app's are in the **App** section, with its components in the groups named *App*.
+Vela is a local-first AI coworker workbench built around two pillars — **Projects** (persistent Local and Lark workspaces sharing `AGENTS.md`, Memory, Routines, and execution boundaries, portable to any chat platform via `ChannelAdapter`) and a **Multi-Machine Herdr Client** (a structured GUI for local and remote SSH `claude`, `codex`, `pi`, `agy`, and `vela` sessions) — backed by the `@glows777/vela` CLI and SDK.
 
-## Content fundamentals
+This document defines the shared brand foundations across **Vela Desktop** (`apps/desktop`), **Vela for iOS** (`apps/mobile`), and the **website** (`glows777/vela-website`, `velab.si`). Each surface builds on these foundations with its own rules; inside Vela Desktop, [`app.md`](app.md) is the canonical specification and wins wherever the two differ.
 
-- **Say what Vela is first, in the README's words**: "An AI coworker for your group chat." The product is *Vela*; the author says *I* only in the closing origin note. Never "we".
-- **Short declaratives that end in a full stop**, headings included: "It works in your group chat.", "Bigger job? It opens a topic.", "Three ways in.", "What it is made of." Buttons and links have no full stop: "See it in a group", "Get started ↗", "Watch the film".
-- **Sentence case** for headings and copy. **Uppercase with wide tracking** (`label`) only for small labels: `PLATE 02 / IN THE GROUP`, `01 / 03`, `SCROLL`.
-- **Honest scope.** Say what is built and what is still being drawn ("Early: no sandbox."). The group-chat scenes say they are drawn ("Drawn scenes of how the Lark channel works today."). The recorded run says it is a recording and that its text is translated.
-- **Name the platform Lark**, never Feishu or 飞书, in every language (zh: "Lark 群").
-- **No emoji.** Decorative Japanese (第一話, 起, 話, 試作, つづく, ヴェラ) stays Japanese on every locale and is `aria-hidden`. Page copy is translated (English is the source; 中文 and 日本語 fall back to it key by key).
+## Voice, Scope & Terminology
 
-## Colour
+- **Honest scope.** State only what is built and verified, including explicit boundaries: local execution runs directly on the host with no OS sandbox, Docker environments isolate configured session tools while extensions and the daemon stay on the host (`docs/security.md`), and iOS uses free personal signing. The product is **Vela**; the author writes *I* only in the closing origin note and never *we*.
+- **Platform naming.** Always name the built-in chat platform **Lark** (never Feishu or 飞书 in any locale; Simplified Chinese uses `Lark 群`).
+- **No emoji.** Interface chrome, headings, and documentation avoid emoji.
+- **Cross-locale terminology (Glossary 4A).** Brand and platform names (`Vela`, `Vela Desktop`, `Herdr`, `Lark`, `Tailscale`), coding engines (`Claude Code`, `Codex`, `pi`, `agy`), slash commands (`/ui`, `/btw`), keyboard shortcuts, and most core developer nouns (`Projects`, `Agents`, `Artifacts`, `Worktree`, `Git`, `Diff`, `SSH`, `MCP`, `Skills`, `CLI`, `SDK`, `API`, `URL`, `Token`) stay verbatim across locales by default, while action labels and surrounding chrome use idiomatic local copy (for example, the Commit submit action localizes to `提交` in `zh-Hans`). Desktop and iOS ship `en` and `zh-Hans`; the website ships locale routes `en`, `zh` (`<html lang="zh-Hans">`), and `ja`.
 
-- The ground is `white`; paper surfaces (the chat window, narration boxes, finale pieces) are `paper`. Text is `ink`, secondary text `muted`.
-- **The page ground changes with the section.** While the ways-in section or the finale holds the middle of the screen, the whole page fades to `inverse` with `on-inverse` text, `on-evergreen-muted` secondary copy and `terminal-border` rules, on `ease-in-out` over .7s. Components read the ground through `--ground`, `--fg`, `--fg-soft` and `--rule-c`, never through a theme check.
-- `mint` is the signature tint: the hero's halftone disc, the round icon inside every pill, Vela's chat bubbles, done progress steps, the settei hover sweep, and the way-in commands (as text, only on `inverse`). Never set small `mint` text on white.
-- `accent` (vermilion) is the single signal, for graphics and focus: focus rings, the terminal's red light, the settei kanji, the finale label. **Vermilion text uses `accent-ink`**: 第一話 in the kicker, the kanji in a plate label, a pending part's status pill. The seal takes `note-accent`.
-- `teal` is only the giant hero VELA and its outline; `wordmark-offset` is its offset copy.
-- **Fills that stay dark** use `inverse` with `on-inverse`: the run terminal and the ink ground. Text on a fill uses its pair: `on-button`, `on-mint`, `on-accent`. Never put `white` or `ink` on a fill: they swap in Dark.
-- **The film is the one other look.** It plays in a screening room over the page on its own dark ground (`film-ground`, `film-text`, `film-dim`, `film-line`) in every theme, and never sits inside a section.
-- **Contrast.** Text pairs meet 4.5:1 in all three themes (High contrast 7:1). `accent` is 3:1 graphics only. Every control's edge is `border-strong` (at least 3:1 in every theme); `line` is only for decorative hairlines. One known gap, kept exact here: the `note-accent` seal is about 2.4:1 on the Dark ground; it is decoration.
+## Colour & Multi-Surface Themes
 
-## Themes
+Every surface leads with an achromatic **Mono** palette so content, code, and status signals stand out without visual noise. On Desktop, curated presets and custom accents swap values across one shared `--vela-*` token set so layout components rarely branch on preset (targeted dark/appearance adjustments still exist where needed, such as `dark:` utilities or iOS `SwiftTerm` color-scheme palettes).
 
-Three themes share one set of names, so components never branch on theme.
+- **Mono (default across Desktop, iOS, and `velab.si`).**
+  - **Desktop (`DEFAULT_THEME_PRESET = 'mono'`):** Three-step light surface ladder (`#f0f0f2` floating sidebar → `#f7f7f8` canvas → `#ffffff` elevated paper/cards, `#e5e5ea` selection, `#141416` ink) and dark ladder (`#0a0a0c` sidebar → `#111113` canvas → `#18181b` paper/cards, `#27272b` selection, `#f5f5f7` ink), paired with restrained low-saturation syntax tokens (`--vela-syn-*`) while keeping UI chrome monochrome.
+  - **iOS 26 (`VelaMonoColors`):** Pure Mono only — Light (`#f2f2f7` canvas / `#ffffff` surface / `#0a0a0c` ink) and OLED Dark (`#000000` canvas / `#1c1c1e` surface / `#f5f5f7` ink), plus System following. No multi-color presets or OKLCH pickers, keeping native iOS 26 Liquid Glass refraction clean.
+  - **Website (`velab.si`):** Light (`#f6f6f7` ground / `#ffffff` paper / `#141416` ink), Dark (`#0c0c0e` ground / `#18181b` paper / `#f5f5f7` ink), and High contrast (`#ffffff` ground / `#000000` ink), following `prefers-color-scheme` and `prefers-contrast: more` by default.
+- **Desktop multi-theme extension (`app.md` §5).** Desktop also ships **Vela** (Refined Paper & Ink, compiled from [`tokens.json`](tokens.json) into `src/styles/tokens.generated.css` and exposed with zero inline overrides when no custom accent is active), three additional curated Light/Dark presets (**Linen**, **Pacific**, **Dusk**), an OKLCH custom accent engine (`src/shared/theme-engine.ts`), and **High contrast** (which bypasses preset and custom overrides). Runtime presets and custom colours override only the 65 managed tokens in `src/shared/theme-palettes.ts`.
+- **Invariant semantic signals (never overridden by Desktop presets or custom accents).**
+  - **Vermilion** (`--vela-accent`, `--vela-accent-ink`, `--vela-need-*`; iOS `blocked`): signals items that need attention (**Needs you**, `blocked`, `error`, and `>= 80%` Context Ring emphasis), diff deletions, High-Contrast focus outlines, and active docs navigation on the website. For a pending approval in Desktop, consolidate to at most two same-screen focal points (`app.md` §4).
+  - **Emerald / Green** (`--vela-done`, `--vela-live`, `--vela-live-dot`; iOS `live`): signals live activity, online indicators, completed steps, and diff additions.
+- **Contrast targets.** Desktop OKLCH derivation (`ensureFgContrast` in `theme-engine.ts`) enforces WCAG AA (`>= 4.5:1`) on primary/muted text, selections, buttons, links, and syntax keywords/types, while allowing lighter quiet metadata (`--vela-subtle >= 3.6:1`) and syntax comments (`>= 3.8:1`) per `app.md` §5; the website (`tests/theme.test.mjs`) enforces `>= 4.5:1` for tested text pairs and `>= 3:1` for tested non-text pairs across Light, Dark, and High contrast. Desktop High contrast elevates primary text/controls toward `7:1` (while minor secondary tokens such as High-Contrast syntax comments sit slightly under `7:1`). Text on solid inverse, button, or accent fills uses paired `on-*` tokens (`on-button`, `on-accent`, `on-inverse`) so fills stay legible across theme flips.
 
-- **Light** is the site as it ships.
-- **Dark is the Light page at night**: paper and ink swap (the page becomes evergreen `#0f2c2a`, words a warm cream `#f2eedf`), the primary pill becomes warm paper with evergreen text, `mint` keeps its strength with evergreen text on it, and `accent` keeps its one job.
-- **High contrast** is an added theme: every text pair at least 7:1, borders at least 3:1, `accent` darkened to text strength.
-- **Choosing a theme.** With no stored choice the page follows the system (more contrast selects High contrast, even over a dark scheme). The **Theme switch** stores a choice under `vela:theme`, applied before first paint as `data-theme` on `<html>`. The browser `theme-color` follows the theme's `white`.
-- **Desktop extension.** Inside Vela Desktop, `Vela` (Paper & Ink) remains the default theme and `High contrast` remains locked at 7:1; users can additionally choose among four curated Light/Dark palettes (`Mono`, `Linen`, `Pacific`, `Dusk`) or derive a WCAG AA custom theme color in OKLCH while semantic signal colours stay invariant (see [`app.md`](app.md) §5).
+## Typography
 
-## Type
+- **Primary UI & Code (`Geist` + `Geist Mono`).** Both Desktop (`400–700` sans, `400–600` mono) and the website (`100–900` variable fonts) bundle local `Geist` and `Geist Mono` (SIL OFL 1.1) and fall back to native OS CJK stacks (`PingFang SC` / `Hiragino Sans GB` / `Microsoft YaHei` / `Noto Sans SC` for Simplified Chinese; `Hiragino Sans` / `Hiragino Kaku Gothic ProN` / `Yu Gothic` / `Noto Sans JP`, plus `Meiryo` on the website, for Japanese).
+- **CJK isolation rule.** Desktop scopes CJK sans rules to `:root:lang(zh), [lang|="zh" i]` and `:root:lang(ja), [lang|="ja" i]` (`apps/desktop/src/styles/base.css`), and the website scopes them to `:root:lang(zh-Hans) body` and `:root:lang(ja) body` (`site.css`), so monospace inheritance on `@xterm/xterm` cells and `font-mono` syntax-highlighted tokens is not overridden by proportional CJK fonts.
+- **Website editorial headings.** `velab.si` pairs `Geist` UI chrome with a classic editorial serif stack for display headlines; italic emphasis applies only to English (`:root:lang(en)`), never synthetic oblique italics on Chinese or Japanese.
+- **iOS typography & text scaling.** Uses native San Francisco (`SF Pro` / `SF Mono`) with `BarlowCondensed-ExtraBold` for the `VELA` wordmark. Chat text offers four steps (`12pt` / `14pt` / `16pt` / `18pt`, matching Desktop's `12px`–`18px` chat scale); embedded `SwiftTerm` scales in parallel at `11pt` / `12.5pt` / `14pt` / `16pt` (Desktop terminal sizing can also inherit external terminal profiles).
+- **Wordmark & numeric discipline.** `Barlow Condensed 800` is used for the uppercase `VELA` wordmark (and the website's 404 numeral). Use `tabular-nums` for counters, timings, diff stats, and status badges.
 
-- **Display**: Barlow Condensed 800 (`display`) for every headline: `section-title`, `beat-title`, `part-name`, `desk-title`, `shot-line`, the giant `hero-type` VELA and the `mark`. Tight leading (.84-.88) and -0.02em tracking.
-- **Text**: Arial (`sans`). The one exception among headlines is `hero-title`, bold Arial at -0.04em. Reading copy is `lede` (15-18px, line-height 1.55) in `--fg-soft`; chats use `chat`.
-- **Mono** (`mono`) for the way-in `command`s, the run `terminal` and `code` samples.
-- **Chinese and Japanese**: Arial stays first so Latin matches, then a native face (`sans-zh`, `sans-ja`), set on the root by `lang`. Display headlines in zh and ja take line-height 1.14 and no tracking, and beat titles step down to clamp(40px, 4.4vw, 84px); ja adds `word-break: auto-phrase`. Always check zh and ja, not only en.
-- **Japanese decoration**: Shippori Mincho B1 800 (`mincho`) for seals, plate-label kanji, the vertical ヴェラ and つづく. The font file is a glyph subset: set only characters the site already uses (`ja-glyphs.txt` in the source repository) or let the stack fall back.
-- Sizes are fluid on the site. Each type style records its desktop maximum and its usage note gives the site's clamp().
+## Marks, Portraits & Iconography
 
-## Wordmark and portrait
+- **Wordmark and portrait.** Vela's primary brand marks are the uppercase **`VELA`** wordmark (`Barlow Condensed 800`) and the Vela character portrait (`vela-icon-180.png`, plus `vela-rest.webp`, `vela-yawn.webp`, `vela-recall.webp`, `vela-hello.webp` rendered as single-ink halftone prints on `Home`, `Routines`, `Memory`, `Settings → About`, and the website Colophon). Desktop conversation turns carry no user/assistant avatars.
+- **Icons.** Desktop uses Lucide for UI chrome; iOS uses SF Symbols; the website uses minimal inline stroke SVGs (`currentColor`). Coding engine badges share vector marks for `claude`, `codex`, `pi`, and `antigravity`; for Vela itself, Desktop and the website use the circular portrait PNG (`vela-icon-180.png`), while iOS `EngineIcon.swift` uses a minimal geometric sail vector badge.
 
-Vela has two marks: the word **VELA** and the character portrait. There is no abstract symbol: no sail, monogram or emblem stands in for either. (The app's wordmark sizes are in **App**.)
+## Surface Rules & Craft
 
-- **Wordmark.** The word **VELA** in Barlow Condensed: in the masthead and footer as `mark` (24px, 0.08em, `ink`), and behind the hero as the giant `hero-type` VELA, `teal` letters spread edge to edge over a `wordmark-offset` copy shifted 0.9vw down and right, with a `teal` outline trace in front of the portrait.
-- **Portrait.** The character is the icon: the app icons in **Icons** are her portrait.
-- **Terminal.** The CLI startup banner uses bold **Vela** in the terminal font, followed by the version and session id. Keyboard shortcuts align with the name on the next line.
-
-## Website: layout and shape
-
-- The page gutter is `gutter` (clamp(18px, 3.2vw, 56px)). Sections are full width with generous vertical padding (about 100-200px).
-- **Two shapes, kept apart.** *Manga panels are square* (`radius-none`) with thick `ink` frames (2.5px): the shot frame, narration boxes, beat panels and their numbers. *Things you touch or read as UI are round*: pills (`radius-pill`) for every button, chip and menu trigger; `radius-window` for the chat window and terminal; `radius-card` for the progress card and menus; `radius-chip` for code blocks and popovers; `radius-round` for faces, rings and round icons.
-- **Panels are cut by paper, not by shadows.** A beat headline sits over its panel's bottom edge and is cut out of it by a `white` outline (four stacked drop-shadows of 0.05em). The chat window gets a screentone shade (`ink` dots on a 7px grid) offset 14px, not a blur. Soft shadows are rare: `paper-shadow` for open menus and the popover, `terminal-shadow` for the terminal.
-- **Never overlay decoration on text the reader must read.** Nothing is printed over chat text; captions only overlap the art they belong to.
-- **Breakpoints**: one reading column at 820px and below (`bp-phone`); beats then stack with the headline first.
-
-## Website: halftone and imagery
-
-- Every illustration is a **plate**: an element holding a plain `<img>` that one fixed WebGL canvas reprints as halftone dots (6-7px cells). Dots grow in when a plate prints, one picture's dots turn into the next when the shot changes scene, and pointer and scroll speed push the dot field. Without WebGL the `<img>` stays visible. DOM blocks (the chat window, the terminal) print in with a CSS dot mask on a 12px grid.
-- Artwork is original Japanese-anime art of Vela (teal hair, calm, slightly playful), cel-shaded. Use the images in **Artwork** only where the story puts them; crop uniformly, never stretch a face.
-- Printer's marks frame the hero: registration crosses, crop corners, a plate label (`起 PLATE 01 / AGENT`) and a scroll cue.
-
-## Website: motion
-
-Motion is an enhancement: without the motion layer, or under `prefers-reduced-motion`, every section shows its finished layout.
-
-- **One language.** Anything that arrives decelerates (`expo.out`, `ease-out` in CSS); anything that changes in place eases both ways (`power2.inOut`, `ease-in-out`); anything that follows the hand (pointer, scroll speed, dragged finale pieces) moves on springs or physics.
-- **Scrolling is never held.** Lenis smooths the scroll; only the once-per-tab intro (a press count while the art loads) pauses it. The hero-to-desk shot is a CSS sticky stage that plays on its own clock once it is on screen; scrolling on pulls it forward and scrolling back rewinds it.
-- Headlines rise line by line out of masks; text rolls on hover (`data-roll`: the label slides up and a copy slides in); seals stamp in; the settei part sweeps `mint` in from the bottom on hover.
-- The film opens in the top layer with the intro's curtain reversed (`ease-shutter`).
-
-## Website: states
-
-- **Focus:** a 3px solid `accent` outline at a 4px offset (inset on the terminal output).
-- **Hover:** labels roll; pill icons nudge; a settei part fills `mint` with `on-mint` text and its kanji stamps in; menu items take `menu-hover`; a quiet link's `mint` underline becomes `accent`.
-
-## Iconography
-
-**Website:** there is no icon library. The few icons are inline SVGs stroked in `currentColor` (1.4-1.8px): the pill arrows (down `M10 4v12M5 11l5 5 5-5` for an in-page link, diagonal `M6 14L14 6M7 6h7v7` for an external one), the film's play triangle (filled), the language chevron, the theme glyph (a split ring with three hatches), the clock in a routine chip and the sound-toggle bell. Icons inside pills sit in a `mint` disc with `on-mint` strokes. Terminal glyphs are typographic (`›`, `·`), and the recording note's glyph is an italic Georgia "i" in a ring.
-
-**App:** every icon is from Lucide; see **Icons in the app** in the App section.
-
-## Not synced
-
-- The App section and the `.app` block at the end of `components/bundle.css` are the app's own and are not synced from the site. On a site sync, replace only the part of bundle.css above the `===== App =====` marker.
-
-- `favicon.ico`: `.ico` is not a type this system can store; the PNG icons in **Icons** are the same portrait.
-- The halftone press, the shot, Lenis, the sound layer and the finale's physics are scripts; the components here are **static renditions** whose styles are the site's own stylesheet (`components/bundle.css`), without the motion layer.
-- Synced from vela-website `claude/project-thread-dnwet5@fba8844` (PR #30, the 3:1 control edge, on top of `main@042bff3`) on 2026-11-05.
+- **Desktop (`apps/desktop/design/app.md`).** Native macOS-feeling workbench: solid floating `A1` sidebar card, flush `52px` titlebar, single surface grammar across modals and drawers, quiet metadata separated from clickable controls, connected rails for multi-step flows (Commits, Branch Tree, Todo, Mobile setup), compact footer Quick Menu (`ThemePopover`), inline `vela-ui` Intelligent UI views and inline `mermaid` diagrams (with optional panel open) paired with card-to-drawer `Artifacts` (`vela-artifact://`, Open Artifacts, MCP Apps), restrained motion (most transitions `90–280ms`, `LanguageReel` morph `540ms`, strict `0ms` history/switch guardrails), and first-class `en` / `zh-Hans` localization (`app.md` §6).
+- **iOS 26 (`apps/mobile/`).** Pure Mono + native iOS 26 Liquid Glass (`TabView` with `Inbox` / `Agents` / `Settings` + dedicated `Tab(role: .search)`), 3D Metal Paper Press onboarding, native `Textual` Markdown and `SwiftTerm` terminal, and `.xcstrings` localization (`en` / `zh-Hans`).
+- **Website (`glows777/vela-website`).** Editorial Mono aesthetic (`Daylight Computer` × `Stripe Press` restraint): a single responsive `688px`-tall Desktop showcase (adapting height on narrow screens), `Projects` channel folios, `Herdr` 5-engine strip + 3-node topology + 4-cell capability grid, and Open Core & Colophon ledger. Uses **native browser scrolling** (no Lenis, no `300svh` scroll-jacking, no 3D tilt, no auto-opening overlays, no legacy manga plates or film screening room); the header pairs branding, four section/docs links, and Download with `ThemeSwitcher` and `LanguageSwitcher` (`en` / `zh` / `ja`).
+- **Reduced motion.** Every surface honours `prefers-reduced-motion: reduce`: Desktop disables entrance/ambient animations and switches to static marks, the website disables primary showcase/indicator animations and main interactive card/step transitions, and iOS reduces onboarding/root transitions to brief fades.

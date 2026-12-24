@@ -139,6 +139,7 @@ export type HerdrEngineAdapter = {
   readonly builtinCommands: readonly HerdrSlashCommand[]
   readonly prefixDiscoveredSkills?: boolean
   buildLaunchArgv(firstMessage: string): string[]
+  buildResumeArgv?(ref: { sessionId: string; path?: string }): string[]
   prepareLaunch?(input: AdapterLaunchPrepInput): AdapterLaunchPrepResult
   buildCommandScanSpecs(homeDir: string, cwd: string): AdapterCommandScanSpec[]
   resolveBinding(ctx: AdapterBindingContext): Promise<SessionBinding | null>

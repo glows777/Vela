@@ -2,11 +2,11 @@
  * Vertical engine adapter for OpenAI Codex CLI (`codex`).
  */
 
+import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import {
-  type HerdrSlashCommand,
-  normalizeHerdrEngine,
-  unwrapHerdrShellArgv,
-} from '../../../../shared/herdr.ts'
+  extractCodexOsc7577ResumeId,
+  extractCodexResumeIdFromArgv,
+} from '../../../../shared/herdr-resume.ts'
 import { parseCodexTranscript } from '../../parsers/codex.ts'
 import {
   asRecord,
@@ -31,7 +31,6 @@ import {
 } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
-  extractArgvFlagValue,
   extractTitleFromJsonlHead,
   findUniqueEngineFile,
   jsonlStem,
@@ -45,95 +44,14 @@ import {
   findCodexOpenSession,
   isStaleUncorroboratedCodexLaunch,
 } from './fallback-fd.ts'
-import { buildCodexLaunchArgv, prepareCodexLaunch } from './launch.ts'
+import {
+  buildCodexLaunchArgv,
+  buildCodexResumeArgv,
+  prepareCodexLaunch,
+} from './launch.ts'
 
 const CODEX_UUID_RE =
   /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i
-// biome-ignore lint/suspicious/noControlCharactersInRegex: match OSC 7577 terminal.keep resume-command frames
-const OSC_7577_RE = /\x1b\]7577;([^\x07\x1b]*)(?:\x07|\x1b\\|$)/g
-const OSC_7577_META_SUFFIX_RE = /(?::(?:pid|time|mac)=[^:\s]*)+$/
-
-function splitCommandTokens(command: string): string[] {
-  const tokens: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  let escaped = false
-  let hasToken = false
-
-  for (const ch of command.trim()) {
-    if (escaped) {
-      current += ch
-      escaped = false
-      hasToken = true
-      continue
-    }
-    if (ch === '\\' && quote !== "'") {
-      escaped = true
-      hasToken = true
-      continue
-    }
-    if (quote) {
-      if (ch === quote) quote = null
-      else current += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      hasToken = true
-      continue
-    }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(current)
-        current = ''
-        hasToken = false
-      }
-      continue
-    }
-    current += ch
-    hasToken = true
-  }
-  if (hasToken) tokens.push(current)
-  return tokens
-}
-
-const WRAPPER_SHELLS = new Set([
-  'sh',
-  'zsh',
-  'bash',
-  'dash',
-  'ksh',
-  'ash',
-  'fish',
-])
-const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
-
-function parseCodexResumeTokens(argv: readonly string[]): string | null {
-  let unwrapped = unwrapHerdrShellArgv(argv)
-  if (
-    unwrapped.length === 3 &&
-    SHELL_C_FLAG_RE.test(unwrapped[1] ?? '') &&
-    WRAPPER_SHELLS.has(normalizeHerdrEngine(unwrapped[0]) ?? '')
-  ) {
-    const inner = splitCommandTokens(unwrapped[2] ?? '')
-    unwrapped = inner[0] === 'exec' ? inner.slice(1) : inner
-  }
-  if (unwrapped.length < 2) return null
-  if (normalizeHerdrEngine(unwrapped[0]) !== 'codex') return null
-  const val = extractArgvFlagValue(unwrapped, ['--resume', '-r'])
-  if (val && isValidSessionId(val)) return val
-  for (let i = 1; i < unwrapped.length; i++) {
-    const arg = unwrapped[i]!
-    if (arg === '--') break
-    if (arg === 'resume') {
-      const next = unwrapped[i + 1]
-      return next && !next.startsWith('-') && isValidSessionId(next)
-        ? next
-        : null
-    }
-  }
-  return null
-}
 
 /**
  * Parses a `herdr-core` `OSC 7577` / `terminal.keep` resume-command payload
@@ -141,27 +59,7 @@ function parseCodexResumeTokens(argv: readonly string[]): string | null {
  * Returns `null` for `clear`, non-Codex commands, `--last`, or arguments after `--`.
  */
 export function parseCodexOsc7577ResumeCommand(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  let payload = trimmed
-  if (trimmed.includes('\x1b]7577;')) {
-    let lastPayload: string | null = null
-    OSC_7577_RE.lastIndex = 0
-    for (
-      let match = OSC_7577_RE.exec(trimmed);
-      match;
-      match = OSC_7577_RE.exec(trimmed)
-    ) {
-      lastPayload = match[1]?.trim() ?? ''
-    }
-    if (!lastPayload) return null
-    payload = lastPayload
-  }
-  payload = payload.replace(OSC_7577_META_SUFFIX_RE, '').trim()
-  if (!payload || payload === 'clear') return null
-  if (payload.startsWith('cmd=')) payload = payload.slice(4).trim()
-  const tokens = splitCommandTokens(payload)
-  return parseCodexResumeTokens(tokens)
+  return extractCodexOsc7577ResumeId(raw)
 }
 
 function extractCodexKeepResumeSessionId(
@@ -186,7 +84,10 @@ function extractCodexKeepResumeSessionId(
     const parsed = parseCodexOsc7577ResumeCommand(src)
     if (parsed) return parsed
   }
-  return parseCodexResumeTokens(argv) ?? parseCodexResumeTokens(terminal.argv)
+  return (
+    extractCodexResumeIdFromArgv(argv) ??
+    extractCodexResumeIdFromArgv(terminal.argv)
+  )
 }
 
 function builtin(
@@ -270,6 +171,7 @@ export const codexAdapter: HerdrEngineAdapter = {
   builtinCommands: CODEX_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildCodexLaunchArgv,
+  buildResumeArgv: buildCodexResumeArgv,
   prepareLaunch: prepareCodexLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
@@ -290,7 +192,7 @@ export const codexAdapter: HerdrEngineAdapter = {
   idFromPath: codexIdFromPath,
 
   argvHint(argv: readonly string[]) {
-    const sessionId = parseCodexResumeTokens(argv)
+    const sessionId = extractCodexResumeIdFromArgv(argv)
     return sessionId ? { sessionId } : null
   },
 

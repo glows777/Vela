@@ -320,9 +320,24 @@ export const HerdrTranscriptCandidateSchema = z
     sessionId: z.string(),
     path: z.string(),
     title: z.string().optional(),
+    cwd: z.string().optional(),
     updatedAtMs: z.number().optional(),
   })
   .meta({ id: 'HerdrTranscriptCandidate' })
+
+export const HerdrResumeTerminalResultSchema = z
+  .discriminatedUnion('resumed', [
+    z.object({
+      resumed: z.literal(true),
+      terminal: HerdrTerminalSchema,
+      reused: z.boolean(),
+    }),
+    z.object({
+      resumed: z.literal(false),
+      reason: z.enum(['not_found', 'no_session', 'unsupported_engine']),
+    }),
+  ])
+  .meta({ id: 'HerdrResumeTerminalResult' })
 
 const HerdrContextUsageSchema = z
   .object({

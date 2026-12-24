@@ -1287,6 +1287,46 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum HerdrResumeTerminalResult: Codable, Sendable, Equatable {
+        case `true`(terminal: HerdrTerminal, reused: Bool)
+        case `false`(reason: String)
+
+        enum CodingKeys: String, CodingKey {
+            case resumed
+            case terminal
+            case reused
+            case reason
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let resumed = try container.decode(Bool.self, forKey: .resumed)
+            if resumed {
+                self = .`true`(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    reused: try container.decode(Bool.self, forKey: .reused)
+                )
+            } else {
+                self = .`false`(
+                    reason: try container.decode(String.self, forKey: .reason)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let terminal, let reused):
+                try container.encode(true, forKey: .resumed)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(reused, forKey: .reused)
+            case .`false`(let reason):
+                try container.encode(false, forKey: .resumed)
+                try container.encode(reason, forKey: .reason)
+            }
+        }
+    }
+
     struct HerdrRunInput: Codable, Sendable, Equatable {
         public var argv: [String]?
         public var line: String?
@@ -2358,6 +2398,7 @@ public extension GeneratedProtocol {
         public var sessionId: String
         public var path: String
         public var title: String?
+        public var cwd: String?
         public var updatedAtMs: Double?
 
         public init(
@@ -2365,12 +2406,14 @@ public extension GeneratedProtocol {
             sessionId: String,
             path: String,
             title: String? = nil,
+            cwd: String? = nil,
             updatedAtMs: Double? = nil
         ) {
             self.engine = engine
             self.sessionId = sessionId
             self.path = path
             self.title = title
+            self.cwd = cwd
             self.updatedAtMs = updatedAtMs
         }
     }

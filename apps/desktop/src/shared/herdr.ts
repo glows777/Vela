@@ -395,8 +395,16 @@ export type HerdrTranscriptCandidate = {
   sessionId: string
   path: string
   title?: string
+  cwd?: string
   updatedAtMs?: number
 }
+
+export type HerdrResumeTerminalResult =
+  | { resumed: true; terminal: HerdrTerminal; reused: boolean }
+  | {
+      resumed: false
+      reason: 'not_found' | 'no_session' | 'unsupported_engine'
+    }
 
 export type HerdrContextUsage = {
   usedTokens: number
@@ -452,6 +460,7 @@ export type HerdrRequest =
   | { method: 'reconnect' }
   | { method: 'run'; input: HerdrRunInput }
   | { method: 'launchAgent'; intent: HerdrLaunchAgentIntent }
+  | { method: 'resumeTerminal'; terminal: string }
   | { method: 'get'; terminal: string }
   | { method: 'kill'; terminal: string }
   | { method: 'rm'; terminal: string }
@@ -528,6 +537,7 @@ export interface HerdrBridge<TMessage = unknown> {
   reconnect(): Promise<void>
   run(input: HerdrRunInput): Promise<HerdrTerminal>
   launchAgent?(intent: HerdrLaunchAgentIntent): Promise<HerdrTerminal>
+  resumeTerminal?(terminal: string): Promise<HerdrResumeTerminalResult>
   get(terminal: string): Promise<HerdrTerminal>
   kill(terminal: string): Promise<HerdrTerminal>
   rm(terminal: string): Promise<void>

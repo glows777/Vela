@@ -11,6 +11,36 @@ import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
 
 const BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
 
+function shortSessionId(sessionId: string): string {
+  return sessionId.length > 10 ? sessionId.slice(0, 8) : sessionId
+}
+
+function folderBasename(cwd?: string): string {
+  if (!cwd) return ''
+  const norm = cwd.trim().replaceAll('\\', '/')
+  if (!norm) return ''
+  const stripped = norm.length > 1 ? norm.replace(/\/+$/, '') : norm
+  const idx = stripped.lastIndexOf('/')
+  return idx >= 0 ? stripped.slice(idx + 1) : stripped
+}
+
+export function formatBindCandidateDisplay(item: HerdrTranscriptCandidate): {
+  primary: string
+  meta: string
+  tooltip: string
+} {
+  const shortId = shortSessionId(item.sessionId)
+  const folder = folderBasename(item.cwd)
+  const title = item.title?.trim() ?? ''
+  return {
+    primary: title || shortId,
+    meta: title ? [shortId, folder].filter(Boolean).join(' · ') : folder,
+    tooltip: [title || undefined, item.sessionId, item.cwd, item.path]
+      .filter(Boolean)
+      .join('\n'),
+  }
+}
+
 function formatCandidateTime(t: TranslateFn, updatedAtMs?: number): string {
   if (!updatedAtMs || !Number.isFinite(updatedAtMs)) return ''
   const diffSec = Math.max(0, Math.floor((Date.now() - updatedAtMs) / 1000))
@@ -140,28 +170,32 @@ export function HerdrBindBanner({
               {t('herdr.bind.noSessions', { engine })}
             </div>
           ) : (
-            candidates.map((item) => (
-              <button
-                key={`${item.sessionId}:${item.path}`}
-                type="button"
-                className="flex flex-col gap-0.5 w-full text-left px-2.5 py-2 rounded-[var(--vela-radius-sm)] hover:bg-menu-hover"
-                onClick={() => void handleSelect(item)}
-              >
-                <div className="flex items-center justify-between gap-2 text-[12px] text-ink font-medium">
-                  <span className="truncate">
-                    {item.title || item.sessionId}
-                  </span>
-                  {item.updatedAtMs ? (
-                    <span className="flex-none font-mono text-[10.5px] text-subtle">
-                      {formatCandidateTime(t, item.updatedAtMs)}
+            candidates.map((item) => {
+              const display = formatBindCandidateDisplay(item)
+              return (
+                <button
+                  key={`${item.sessionId}:${item.path}`}
+                  type="button"
+                  title={display.tooltip}
+                  className="flex flex-col gap-0.5 w-full text-left px-2.5 py-2 rounded-[var(--vela-radius-sm)] hover:bg-menu-hover"
+                  onClick={() => void handleSelect(item)}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[12px] text-ink font-medium">
+                    <span className="truncate">{display.primary}</span>
+                    {item.updatedAtMs ? (
+                      <span className="flex-none font-mono text-[10.5px] text-subtle">
+                        {formatCandidateTime(t, item.updatedAtMs)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {display.meta ? (
+                    <span className="font-mono text-[10.5px] text-muted truncate">
+                      {display.meta}
                     </span>
                   ) : null}
-                </div>
-                <span className="font-mono text-[10.5px] text-muted truncate">
-                  {item.sessionId}
-                </span>
-              </button>
-            ))
+                </button>
+              )
+            })
           )}
         </div>
       ) : null}

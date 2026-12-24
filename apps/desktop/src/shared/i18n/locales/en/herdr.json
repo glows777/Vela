@@ -69,6 +69,8 @@
   "herdr.finished.loadingScreen": "Loading final terminal output…",
   "herdr.finished.newAgentHere": "New agent here",
   "herdr.finished.noOutput": "No terminal output recorded.",
+  "herdr.finished.resumeFailed": "Could not resume this session. Try starting a new agent here.",
+  "herdr.finished.resumeSession": "Resume session",
   "herdr.finished.stoppedSignal": "Stopped · signal {signal}",
   "herdr.finished.withReason": "Finished · {reason}",
   "herdr.hcReport.from": "From {from}",
