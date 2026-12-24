@@ -63,6 +63,14 @@ export function buildPiLaunchArgv(firstMessage: string): string[] {
   return trimmed ? ['pi', '--', trimmed] : ['pi']
 }
 
+export function buildPiResumeArgv(ref: {
+  sessionId: string
+  path?: string
+}): string[] {
+  const target = ref.path?.trim() || ref.sessionId
+  return ['pi', '--session', target]
+}
+
 export function preparePiLaunch(
   input: EngineLaunchPrepInput,
 ): EngineLaunchPrepResult {

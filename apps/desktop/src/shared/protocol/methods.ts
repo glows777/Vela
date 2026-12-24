@@ -43,6 +43,7 @@ export const HERDR_METHODS = [
   'reconnect',
   'run',
   'launchAgent',
+  'resumeTerminal',
   'get',
   'kill',
   'rm',

@@ -137,6 +137,7 @@ export type SessionCandidate = {
   sessionId: string
   path: string
   title?: string
+  cwd?: string
   updatedAtMs?: number
 }
 

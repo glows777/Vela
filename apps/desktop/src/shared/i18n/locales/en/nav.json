@@ -134,6 +134,7 @@
   "nav.palette.cmd.projectInstructionsKeywords": "agents.md instructions prompt rules",
   "nav.palette.cmd.projectSettings": "Project Settings · {project}",
   "nav.palette.cmd.projectSettingsKeywords": "project settings model instructions memory routines",
+  "nav.palette.cmd.resumeAgentKeywords": "resume continue finished session",
   "nav.palette.cmd.settingsAbout": "Settings: About",
   "nav.palette.cmd.settingsAboutKeywords": "about version license copyright diagnostics",
   "nav.palette.cmd.settingsArtifacts": "Settings: Artifacts",

@@ -59,6 +59,7 @@ import {
   suspendWatchedEntries,
   syncRemoteWorkingTimer,
   syncWatchedEntry,
+  terminalBindingSignature,
   toBindingTerminal,
   touchTranscriptCache,
   unboundTranscriptState,
@@ -104,10 +105,10 @@ export class HerdrTranscriptService {
   private readonly persistedSessionLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
   private readonly listeners = new Set<
-    (state: HerdrTranscriptState<Message>) => void
+    (s: HerdrTranscriptState<Message>) => void
   >()
   private readonly livePreviewListeners = new Set<
-    (preview: HerdrLivePreview) => void
+    (p: HerdrLivePreview) => void
   >()
   private readonly livePreviewPoller?: HerdrLivePreviewPoller
   private readonly localVelaPreview: LocalVelaLivePreviewBridge
@@ -170,20 +171,14 @@ export class HerdrTranscriptService {
     })
   }
 
-  onUpdate(
-    listener: (state: HerdrTranscriptState<Message>) => void,
-  ): () => void {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+  onUpdate(fn: (s: HerdrTranscriptState<Message>) => void): () => void {
+    this.listeners.add(fn)
+    return () => void this.listeners.delete(fn)
   }
 
-  onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void {
-    this.livePreviewListeners.add(listener)
-    return () => {
-      this.livePreviewListeners.delete(listener)
-    }
+  onLivePreview(fn: (p: HerdrLivePreview) => void): () => void {
+    this.livePreviewListeners.add(fn)
+    return () => void this.livePreviewListeners.delete(fn)
   }
 
   async getTranscript(
@@ -342,6 +337,14 @@ export class HerdrTranscriptService {
     return listCandidates(toBindingTerminal(terminal), this.io, undefined, {
       listLocalVelaCandidates: this.listLocalVelaCandidates,
     })
+  }
+
+  getCachedBinding(address: string): SessionBinding | null {
+    const t = this.findTerminal(address)
+    const c = this.cache.get(address)
+    return t && c && c.bindingSig === terminalBindingSignature(t)
+      ? c.binding
+      : null
   }
 
   async resolveActiveBinding(
@@ -505,19 +508,16 @@ export class HerdrTranscriptService {
     this.unwatchAll()
     this.watchGen.clear()
     invalidateCachedPrefetches(this.cache.values())
-    const collections: Array<{ clear(): void }> = [
-      this.cache,
-      this.manualBindings,
-      this.backgroundRefreshes,
-      this.inFlightLoads,
-      this.inFlightVelaEarlier,
-      this.inFlightRefreshes,
-      this.queuedRefreshes,
-      this.persistedSessionLabels,
-      this.lastEmittedSig,
-      this.listeners,
-    ]
-    for (const c of collections) c.clear()
+    this.cache.clear()
+    this.manualBindings.clear()
+    this.backgroundRefreshes.clear()
+    this.inFlightLoads.clear()
+    this.inFlightVelaEarlier.clear()
+    this.inFlightRefreshes.clear()
+    this.queuedRefreshes.clear()
+    this.persistedSessionLabels.clear()
+    this.lastEmittedSig.clear()
+    this.listeners.clear()
   }
 
   private bumpWatchGen(address: string): number {
@@ -597,7 +597,7 @@ export class HerdrTranscriptService {
   private findTerminal(address: string): HerdrTerminal | undefined {
     return this.client
       .getSnapshot()
-      .terminals.find((item) => item.address === address)
+      .terminals.find((t) => t.address === address)
   }
 
   private async loadForBinding(

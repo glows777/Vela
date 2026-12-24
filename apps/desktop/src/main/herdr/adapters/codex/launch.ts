@@ -25,6 +25,10 @@ export function buildCodexLaunchArgv(firstMessage: string): string[] {
   return trimmed ? ['codex', '--', trimmed] : ['codex']
 }
 
+export function buildCodexResumeArgv(ref: { sessionId: string }): string[] {
+  return ['codex', 'resume', ref.sessionId]
+}
+
 export function prepareCodexLaunch(
   input: EngineLaunchPrepInput,
 ): EngineLaunchPrepResult {

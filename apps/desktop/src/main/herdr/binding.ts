@@ -3,6 +3,7 @@ import {
   HERDR_GUI_LAUNCH_LABEL,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import { parseHerdrSessionLabel } from '../../shared/herdr-resume.ts'
 import { buildAgyFileBinding } from './adapters/agy/index.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import {
@@ -13,10 +14,8 @@ import {
 import type { LocalVelaCandidatesLister } from './adapters/types.ts'
 import {
   detectTerminalEngine,
-  isTranscriptEngine,
   isValidSessionId,
   isValidVelaSessionId,
-  normalizeEngine,
 } from './parsers/normalize.ts'
 import type {
   BindingTerminal,
@@ -43,30 +42,7 @@ function parseLabelValue(
   fallback: NormalizedEngine,
   fileOnly = false,
 ): LabelRef | null {
-  const value = raw.trim()
-  if (!value) return null
-  const typed = /^([a-zA-Z0-9_-]+):(id|file):(.+)$/.exec(value)
-  if (typed) {
-    const engine = normalizeEngine(typed[1])
-    if (engine !== 'vela' && !isTranscriptEngine(engine)) return null
-    const target = typed[3]!.trim()
-    if (!target || (typed[2] === 'file' && engine === 'vela')) return null
-    return typed[2] === 'id'
-      ? { engine, sessionId: target }
-      : { engine, path: target }
-  }
-  const colon = /^([a-zA-Z0-9_-]+):([^:/]+)$/.exec(value)
-  if (colon) {
-    const engine = normalizeEngine(colon[1])
-    if (engine === 'vela' || isTranscriptEngine(engine)) {
-      return { engine, sessionId: colon[2]!.trim() }
-    }
-  }
-  if (fallback !== 'vela' && !isTranscriptEngine(fallback)) return null
-  if (fileOnly || (fallback !== 'vela' && value.endsWith('.jsonl'))) {
-    return fallback === 'vela' ? null : { engine: fallback, path: value }
-  }
-  return { engine: fallback, sessionId: value }
+  return parseHerdrSessionLabel(raw, fallback, fileOnly)
 }
 
 async function resolveRef(
