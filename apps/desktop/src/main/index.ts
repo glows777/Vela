@@ -58,6 +58,10 @@ import {
   type IntelligentUiIpcController,
   setupIntelligentUiIpc,
 } from './intelligent-ui/ipc.ts'
+import {
+  createIntelligentUiPool,
+  type IntelligentUiPool,
+} from './intelligent-ui/pool.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
   type MobileBridgeIpcController,
@@ -126,6 +130,7 @@ let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
 let artifactsIpcController: ArtifactsIpcController | undefined
 let intelligentUiController: IntelligentUiIpcController | undefined
+let hudPreviewPool: IntelligentUiPool | undefined
 let openArtifactsController: OpenArtifactsIpcController | undefined
 let mcpAppsIpcController: McpAppsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
@@ -171,22 +176,27 @@ const syncHerdrVisibility = () => {
 const trace = (message: string) => {
   if (process.env.VELA_DESKTOP_TRACE === '1') console.log(message)
 }
+const disposeDesktopSubsystems = async () => {
+  notificationHud?.dispose()
+  await mcpAppsIpcController?.dispose()
+  await openArtifactsController?.dispose()
+  await intelligentUiController?.dispose()
+  await hudPreviewPool?.dispose()
+  artifactsIpcController?.dispose()
+  artifactPopoutController?.dispose()
+  artifactProtocolController?.dispose()
+  artifactRegistry?.dispose()
+  await mobileBridgeController?.dispose()
+  workspaceInspectorController?.dispose()
+  herdrController?.dispose()
+}
+
 const shutdown = createShutdownController({
   // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
   beforeQuit: async () => {
     const ok = hostController ? await hostController.beforeQuit() : true
     if (ok) {
-      notificationHud?.dispose()
-      await mcpAppsIpcController?.dispose()
-      await openArtifactsController?.dispose()
-      await intelligentUiController?.dispose()
-      artifactsIpcController?.dispose()
-      artifactPopoutController?.dispose()
-      artifactProtocolController?.dispose()
-      artifactRegistry?.dispose()
-      await mobileBridgeController?.dispose()
-      workspaceInspectorController?.dispose()
-      herdrController?.dispose()
+      await disposeDesktopSubsystems()
     }
     return ok
   },
@@ -449,9 +459,8 @@ async function startDesktop() {
   let hostError = false
   await hydrateDesktopProcessPath()
   syncMainLocaleFromPreferences()
-  const renderMdxPreview = createPoolMdxPreviewRenderer(
-    () => intelligentUiController?.pool,
-  )
+  hudPreviewPool = createIntelligentUiPool({ mainDir, maxInstances: 2 })
+  const renderMdxPreview = createPoolMdxPreviewRenderer(() => hudPreviewPool)
   notificationHud = createNotificationHudController({
     mainDir,
     getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
@@ -535,17 +544,7 @@ async function startDesktop() {
     hostReady: !hostError,
     agentDir: hostController?.agentDir,
     async quit() {
-      notificationHud?.dispose()
-      await mcpAppsIpcController?.dispose()
-      await openArtifactsController?.dispose()
-      await intelligentUiController?.dispose()
-      artifactsIpcController?.dispose()
-      artifactPopoutController?.dispose()
-      artifactProtocolController?.dispose()
-      artifactRegistry?.dispose()
-      await mobileBridgeController?.dispose()
-      workspaceInspectorController?.dispose()
-      herdrController?.dispose()
+      await disposeDesktopSubsystems()
       await hostController?.dispose()
       switching = true
       setImmediate(() => app.quit())

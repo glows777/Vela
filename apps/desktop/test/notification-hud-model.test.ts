@@ -598,6 +598,76 @@ describe('notification-hud-model', () => {
       await new Promise((r) => setTimeout(r, 30))
       expect(delivered[1]).toBe('Plain follow-up summary.')
       controller.dispose()
+
+      // Earlier pre-tool prose is evicted when a pure-JSX MDX final message commits (even when MDX eval is disabled/off).
+      const disabledDelivered: string[] = []
+      const disabledController = createNotificationLifecycleController({
+        onNavigateSession: () => {},
+        present: (input) => {
+          disabledDelivered.push(input.body)
+          return undefined
+        },
+        env: {},
+      })
+      disabledController.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-2',
+        message: {
+          role: 'assistant',
+          content: 'Let me check the cluster metrics.',
+        },
+      } as never)
+      disabledController.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-2',
+        message: { role: 'assistant', content: pureJsxMdx },
+      } as never)
+      disabledController.notifyRuntimeEvent({
+        event: {
+          type: 'run_finished',
+          sessionId: 's-mdx',
+          runId: 'r-2',
+          status: 'completed',
+        } as never,
+        session: session as never,
+        windowFocused: false,
+      })
+      expect(disabledDelivered).toEqual(['Finished and ready to review.'])
+      disabledController.dispose()
+
+      // Separate `hudPreviewPool` (`maxInstances: 2`) never LRU-evicts active user UI instances in the main 24-instance pool.
+      const userPool = createIntelligentUiPool({ maxInstances: 2 })
+      const hudPool = createIntelligentUiPool({ maxInstances: 2 })
+      const isolatedRenderMdx = createPoolMdxPreviewRenderer(() => hudPool)
+      const evictedIds: string[] = []
+      userPool.subscribe((ev) => {
+        if (ev.type === 'disposed') evictedIds.push(ev.instanceId)
+      })
+      try {
+        await userPool.render({
+          instanceId: 'user-1',
+          scope: 'chat',
+          source: '<Text>Card 1</Text>',
+          streaming: false,
+          mode: 'mdx',
+        })
+        await userPool.render({
+          instanceId: 'user-2',
+          scope: 'chat',
+          source: '<Text>Card 2</Text>',
+          streaming: false,
+          mode: 'mdx',
+        })
+        expect(
+          await formatEvaluatedNotificationPreview(codexMdx, isolatedRenderMdx),
+        ).toContain('At 1000 QPS')
+        expect(evictedIds).toEqual([])
+      } finally {
+        await userPool.dispose()
+        await hudPool.dispose()
+      }
     } finally {
       await pool.dispose()
     }

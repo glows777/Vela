@@ -366,18 +366,27 @@ export function observeRuntimeAssistantPreview(
     return
   }
   const raw = extractMessageText(event.message.content)
+  if (!raw.trim()) return
   const preview = formatNotificationPreview(raw)
-  if (
-    rawMdxCache &&
-    raw.length <= VELA_UI_LIMITS.maxSourceBytes &&
-    hasVelaMdxSignal(raw)
-  ) {
-    setBoundedPreviewCache(rawMdxCache, event.sessionId, raw)
-  } else if (preview) {
-    rawMdxCache?.delete(event.sessionId)
+  if (hasVelaMdxSignal(raw)) {
+    if (rawMdxCache && raw.length <= VELA_UI_LIMITS.maxSourceBytes) {
+      setBoundedPreviewCache(rawMdxCache, event.sessionId, raw)
+    } else {
+      rawMdxCache?.delete(event.sessionId)
+    }
+    if (preview) {
+      setBoundedPreviewCache(cache, event.sessionId, preview)
+    } else {
+      cache.delete(event.sessionId)
+    }
+    return
   }
-  if (!preview) return
-  setBoundedPreviewCache(cache, event.sessionId, preview)
+  rawMdxCache?.delete(event.sessionId)
+  if (preview) {
+    setBoundedPreviewCache(cache, event.sessionId, preview)
+  } else {
+    cache.delete(event.sessionId)
+  }
 }
 
 /** Resolves an async preview callback with a strict timeout and leak-free timer cleanup. */

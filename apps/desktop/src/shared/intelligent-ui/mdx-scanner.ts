@@ -546,15 +546,8 @@ export function maskStreamingPreMdxText(source: string): string {
       break
     }
     const lineScan = scanLineForInlineJs(source, p, cur.lineEnd)
-    if (cur.nextLineStart >= len && lineScan.pendingTailPos >= 0) {
+    if (lineScan.nextLineStart >= len && lineScan.pendingTailPos >= 0) {
       effectiveEnd = lineScan.pendingTailPos
-      break
-    }
-    if (
-      lineScan.nextLineStart >= len &&
-      lineScan.nextLineStart > cur.nextLineStart
-    ) {
-      // Unclosed multiline inline code span reaches EOF — do not trim tags inside it.
       break
     }
     pos = lineScan.nextLineStart
@@ -566,6 +559,7 @@ export function maskStreamingPreMdxText(source: string): string {
   const { parts, hasExpr, heldTail } = parseMarkdownParts(prefix, true, {
     skipSlashPrefixed: true,
     healOnlyWhenModified: true,
+    healFences: false,
   })
   if (!hasExpr && !heldTail) return prefix
   return parts.map((part) => (part.kind === 'text' ? part.value : '…')).join('')

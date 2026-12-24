@@ -391,6 +391,41 @@ describe('ReplyText streaming fence-opener holdback', () => {
       'At … QPS (…% reads), cost is …/month.',
     )
 
+    // Right-flanking bold healing across `{expr}`, trailing space, and trailing single `*` never flashes raw `*`.
+    const boldExprStream = 'At **{qps} QPS**'
+    for (
+      let end = boldExprStream.indexOf('{') + 1;
+      end <= boldExprStream.length;
+      end++
+    ) {
+      const html = renderReply(boldExprStream.slice(0, end), true)
+      expect(visibleText(html)).not.toContain('*')
+    }
+
+    // Earlier `{expr}` prose never defeats `#1188` fence-header holdback before header newline arrives.
+    for (const fenceTail of [
+      '`',
+      '``',
+      '```',
+      '```vela-u',
+      '```vela-ui',
+      '```html',
+    ]) {
+      const html = renderReply(`At **{qps} QPS**:\n\n${fenceTail}`, true)
+      expect(html).not.toContain('<pre')
+      expect(visibleText(html)).not.toContain('`')
+      expect(visibleText(html)).toBe('At … QPS:')
+    }
+
+    // Closed multiline inline code span on the final line still holds back a trailing `<vela-j` prefix,
+    // while an unclosed multiline inline code span keeps `<Stack` inside code literal.
+    expect(maskStreamingPreMdxText('Use `line1\nline2` <vela-j')).toBe(
+      'Use `line1\nline2` ',
+    )
+    expect(maskStreamingPreMdxText('Use `line1\n<Stack')).toBe(
+      'Use `line1\n<Stack',
+    )
+
     // Negative controls: plain Markdown generics, routes, JSON, units, code spans/fences, and settled replies stay untouched.
     const plainSamples = [
       'Call GET /users/{id} returning Array<Stack> and {"ok": true} within {500ms} for {hello world}.',

@@ -476,6 +476,15 @@ struct IntelligentUITests {
             Issue.record("Expected untouched settled .markdown segment")
         }
 
+        // Right-flanking bold healing across `{expr}`, trailing space, and trailing single `*`,
+        // no artificial fence auto-closing, and closed multiline code span before `<vela-j`.
+        #expect(maskStreamingPreMdxText("At **{qps}") == "At **…**")
+        #expect(maskStreamingPreMdxText("At **{qps} ") == "At **…** ")
+        #expect(maskStreamingPreMdxText("At **{qps} QPS*") == "At **… QPS**")
+        #expect(maskStreamingPreMdxText("At **{qps} QPS**:\n\n```vela-u") == "At **… QPS**:\n\n```vela-u")
+        #expect(maskStreamingPreMdxText("Use `line1\nline2` <vela-j") == "Use `line1\nline2` ")
+        #expect(maskStreamingPreMdxText("Use `line1\n<Stack") == "Use `line1\n<Stack")
+
         // Negative controls: generics, route templates, JSON, units, prose braces, code spans, and code fences stay byte-exact.
         let plainControls = [
             "Call GET /users/{id} returning Array<Stack> and {\"ok\": true} within {500ms} for {hello world}.",
