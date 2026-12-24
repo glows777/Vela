@@ -39,6 +39,11 @@ import {
   type MarkdownRoot,
 } from './markdown-media-blocks.tsx'
 import { styles } from './message-styles.ts'
+import {
+  FENCE_CLOSE_RE,
+  FENCE_OPEN_RE,
+  holdbackIncompleteFenceTail,
+} from './streaming-fence-holdback.ts'
 
 type MarkdownElement = Extract<MarkdownChild, { type: 'element' }>
 
@@ -46,8 +51,6 @@ type InkSlice = { start: number; end: number; delayMs: number; addedAt: number }
 type MarkdownSegment = { text: string; offset: number }
 
 const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:/m
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
-const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 const INDENTED_RE = /^(?: {2,}|\t)/
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
 const FOOTNOTE_DEF_RE = /^ {0,3}\[\^/
@@ -508,9 +511,15 @@ export const ReplyText = memo(function ReplyText({
     }
     return { stableBlocks: [] as MarkdownSegment[], tail: { text, offset: 0 } }
   }, [isMdx, text, live, starts])
+  const tailText = live
+    ? holdbackIncompleteFenceTail(split.tail.text)
+    : split.tail.text
+  const visibleLen = split.tail.offset + tailText.length
 
+  // Rehydrate decision uses the full text length so holding a short tail at the
+  // 160-char boundary never drops the 0ms direct paint for an already long message.
   const paintedLenRef = useRef(
-    text.length > REHYDRATE_SKIP_LEN ? text.length : 0,
+    text.length > REHYDRATE_SKIP_LEN ? visibleLen : 0,
   )
   const lastTailOffsetRef = useRef(split.tail.offset)
   const slicesRef = useRef<readonly InkSlice[]>(EMPTY_SLICES)
@@ -528,23 +537,23 @@ export const ReplyText = memo(function ReplyText({
     lastReducedRef.current = reduced
     if (isMdx || !live || reduced) {
       slicesRef.current = EMPTY_SLICES
-      paintedLenRef.current = text.length
+      paintedLenRef.current = visibleLen
       lastTailOffsetRef.current = split.tail.offset
     } else {
       const now = performance.now()
       let nextSlices = slicesRef.current
       if (
-        text.length < paintedLenRef.current ||
+        visibleLen < paintedLenRef.current ||
         split.tail.offset !== lastTailOffsetRef.current
       ) {
         nextSlices = EMPTY_SLICES
-        if (text.length < paintedLenRef.current) paintedLenRef.current = 0
+        if (visibleLen < paintedLenRef.current) paintedLenRef.current = 0
         lastTailOffsetRef.current = split.tail.offset
       }
-      if (text.length > paintedLenRef.current) {
+      if (visibleLen > paintedLenRef.current) {
         const deltaStart =
           Math.max(split.tail.offset, paintedLenRef.current) - split.tail.offset
-        const deltaText = split.tail.text.slice(deltaStart)
+        const deltaText = tailText.slice(deltaStart)
         const segments = segmentInkDelta(deltaText, deltaStart)
         if (segments.length > MAX_BURST_SEGMENTS) {
           nextSlices = EMPTY_SLICES
@@ -564,7 +573,7 @@ export const ReplyText = memo(function ReplyText({
           }))
           nextSlices = [...baseList, ...added]
         }
-        paintedLenRef.current = text.length
+        paintedLenRef.current = visibleLen
       }
       slicesRef.current = nextSlices
     }
@@ -619,7 +628,7 @@ export const ReplyText = memo(function ReplyText({
       {[...split.stableBlocks, split.tail].map((block) => (
         <MarkdownBlock
           key={block.offset}
-          text={block.text}
+          text={block === split.tail ? tailText : block.text}
           index={index}
           starts={starts}
           baseOffset={block.offset}
