@@ -1137,4 +1137,179 @@ describe('PR #1181 review regression suite', () => {
     expect(codexRec.payload.encrypted_content).toBeUndefined()
     expect(codexRec.payload.images).toBeUndefined()
   })
+
+  test('round-7 Codex P2: rejects truncated POSIX/Python exec responses and short base64 bodies, and matches codexCallFailed success precedence', async () => {
+    // 1a. POSIX exec returning exitCode 0 + truncated: true retries smaller untruncated window without losing skipped records.
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/trunc.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const body = `${Array.from({ length: 40 }, (_, i) => codexUser(`msg-${i}-${'x'.repeat(20_000)}`)).join('\n')}\n`
+      writeFileSync(abs, body, 'utf8')
+      const requestedMaxBytes: number[] = []
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'trunc-retry',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            if (argv[0] === 'python3') {
+              return { code: 127, stdout: '', stderr: 'python3: not found' }
+            }
+            const maxBytes = Number.parseInt(argv[8]!, 10)
+            requestedMaxBytes.push(maxBytes)
+            const real = runRealCommand(homeDir, argv)
+            if (maxBytes > 512 * 1024) {
+              // Simulate truncated stdout on larger window with exitCode 0.
+              return {
+                code: 0,
+                stdout: real.stdout.slice(0, 128),
+                stderr: '',
+                truncated: true,
+              }
+            }
+            return real
+          },
+        }),
+        byteWindowTargetBytes: 2 * 1024 * 1024,
+      })
+      const opened = await reader.open()
+      expect(requestedMaxBytes).toEqual([
+        2 * 1024 * 1024,
+        1024 * 1024,
+        512 * 1024,
+      ])
+      expect(opened.messages.some((m) => m.text.startsWith('msg-39-'))).toBe(
+        true,
+      )
+      expect(opened.hasEarlier).toBe(true)
+
+      // 1b. Unmarked short base64 body (buf.length !== sliceEnd - sliceStart) fails cleanly instead of committing partial data.
+      const shortReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'short-body',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            if (argv[0] === 'python3') {
+              return { code: 127, stdout: '', stderr: 'python3: not found' }
+            }
+            const real = runRealCommand(homeDir, argv)
+            const nl = real.stdout.indexOf('\n')
+            return {
+              code: 0,
+              stdout: `${real.stdout.slice(0, nl + 1)}${Buffer.from('{"a":1}\n').toString('base64')}`,
+              stderr: '',
+            }
+          },
+        }),
+      })
+      await expect(shortReader.open()).rejects.toThrow(
+        LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+      )
+
+      // 1c. Python exec returning truncated: true fails cleanly.
+      const pyTruncReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'py-trunc',
+          path: rel,
+          source: 'label',
+        },
+        on: 'box',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec() {
+            return { code: 0, stdout: '{}', stderr: '', truncated: true }
+          },
+        }),
+      })
+      await expect(pyTruncReader.open()).rejects.toThrow(
+        LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+      )
+    })
+
+    // 2. Codex Script completed takes precedence over later Script failed inside logs.
+    const okCall = JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call',
+        call_id: 'c_ok',
+        name: 'sh',
+        input: '',
+      },
+    })
+    const okOutput = JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call_output',
+        call_id: 'c_ok',
+        output: `Script completed\nlog: Script failed previously\n${'O'.repeat(3 * 1024 * 1024)}`,
+      },
+    })
+    for (const outLine of [
+      compactOversizedLine(okOutput, 'codex'),
+      salvageTruncatedOversizedLine(
+        Buffer.from(okOutput.slice(0, 4000), 'utf8'),
+        Buffer.from(okOutput.slice(-256), 'utf8'),
+        'codex',
+      ),
+    ]) {
+      const parsed = parseCodexTranscript(
+        [
+          { lineNumber: 1, text: okCall },
+          { lineNumber: 2, text: outLine },
+        ],
+        'cx-ok',
+      )
+      expect(parsed.messages[0]?.tools?.[0]?.status).toBe('done')
+    }
+
+    const failOutput = JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'custom_tool_call_output',
+        call_id: 'c_ok',
+        output: `Script failed\nExit code: 1\n${'F'.repeat(3 * 1024 * 1024)}`,
+      },
+    })
+    for (const outLine of [
+      compactOversizedLine(failOutput, 'codex'),
+      salvageTruncatedOversizedLine(
+        Buffer.from(failOutput.slice(0, 4000), 'utf8'),
+        Buffer.from(failOutput.slice(-256), 'utf8'),
+        'codex',
+      ),
+    ]) {
+      const parsed = parseCodexTranscript(
+        [
+          { lineNumber: 1, text: okCall },
+          { lineNumber: 2, text: outLine },
+        ],
+        'cx-fail',
+      )
+      expect(parsed.messages[0]?.tools?.[0]?.status).toBe('error')
+    }
+  })
 })

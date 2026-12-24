@@ -30,6 +30,7 @@ import {
 } from './transcript-byte-scripts.ts'
 
 const REMOTE_EXEC_TIMEOUT_SEC = 30
+const MIN_POSIX_WINDOW_BYTES = 512 * 1024
 const OVERSIZE_PROBE_MAX_STEPS = 64
 const OVERSIZE_HEAD_BYTES = 64 * 1024
 const OVERSIZE_TAIL_BYTES = 4 * 1024
@@ -37,6 +38,12 @@ const PYTHON_MISSING_RE =
   /\bpython3\b.*(?:not found|no such file or directory)|\benoent\b/i
 
 const POSIX_IDENTITY: ByteWindowIdentity = { dev: 'posix', ino: 'posix' }
+
+class TruncatedExecError extends Error {
+  constructor() {
+    super(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
+  }
+}
 
 function isPythonUnavailable(code: number | null, stderr: string): boolean {
   return code === 127 || PYTHON_MISSING_RE.test(stderr)
@@ -121,12 +128,18 @@ function parsePosixHeader(stdout: string): {
   )
   if (!match) return null
   const bodyB64 = nlIdx >= 0 ? stdout.slice(nlIdx + 1).trim() : ''
+  const fileSize = Number.parseInt(match[1]!, 10)
+  const sliceStart = Number.parseInt(match[2]!, 10)
+  const sliceEnd = Number.parseInt(match[3]!, 10)
+  if (sliceEnd < sliceStart) return null
+  const buf = bodyB64 ? Buffer.from(bodyB64, 'base64') : Buffer.alloc(0)
+  if (buf.length !== sliceEnd - sliceStart) return null
   return {
-    fileSize: Number.parseInt(match[1]!, 10),
-    sliceStart: Number.parseInt(match[2]!, 10),
-    sliceEnd: Number.parseInt(match[3]!, 10),
+    fileSize,
+    sliceStart,
+    sliceEnd,
     fpB64: match[4] ?? '',
-    buf: bodyB64 ? Buffer.from(bodyB64, 'base64') : Buffer.alloc(0),
+    buf,
   }
 }
 
@@ -249,6 +262,7 @@ async function execPosixScript(
     timeout: REMOTE_EXEC_TIMEOUT_SEC,
   })
   if (res.code === 11) throw new Error('ENOENT: Transcript file not found')
+  if (res.truncated === true) throw new TruncatedExecError()
   if (res.code !== 0) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
   return res.stdout
 }
@@ -448,16 +462,32 @@ async function readRemotePosixFallback(input: {
   targetBytes: number
 }): Promise<ByteWindowPage | ByteWindowTailResult> {
   const rootRel = allowedRootRelative(input.engine)
-  for (const maxBytes of [input.targetBytes, REMOTE_MAX_WINDOW_BYTES]) {
-    const stdout = await execPosixScript(
-      input.io,
-      input.on,
-      rootRel,
-      input.path,
-      input.mode,
-      input.cursor,
-      maxBytes,
-    )
+  let maxBytes = input.targetBytes
+  let capped = false
+  let widened = false
+  while (true) {
+    let stdout: string
+    try {
+      stdout = await execPosixScript(
+        input.io,
+        input.on,
+        rootRel,
+        input.path,
+        input.mode,
+        input.cursor,
+        maxBytes,
+      )
+    } catch (err) {
+      if (err instanceof TruncatedExecError) {
+        capped = true
+        if (maxBytes <= MIN_POSIX_WINDOW_BYTES) {
+          throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
+        }
+        maxBytes = Math.max(MIN_POSIX_WINDOW_BYTES, Math.floor(maxBytes / 2))
+        continue
+      }
+      throw err
+    }
     const parsed = parsePosixWindowStdout({
       stdout,
       mode: input.mode,
@@ -467,6 +497,13 @@ async function readRemotePosixFallback(input: {
       targetBytes: input.targetBytes,
     })
     if (parsed !== 'retry_wider') return parsed
+    if (!capped && !widened && maxBytes < REMOTE_MAX_WINDOW_BYTES) {
+      widened = true
+      maxBytes = REMOTE_MAX_WINDOW_BYTES
+      continue
+    }
+    if (capped) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
+    break
   }
   if (input.mode === 'after') {
     return skipOversizePosixForward({
@@ -552,6 +589,9 @@ export async function readRemoteByteWindow(input: {
 
   if (!pyRes || pyRes.code === 11) {
     throw new Error('ENOENT: Transcript file not found')
+  }
+  if (pyRes.truncated === true) {
+    throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
   }
   if (pyRes.code !== 0) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
 

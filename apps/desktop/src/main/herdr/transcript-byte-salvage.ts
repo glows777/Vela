@@ -4,6 +4,7 @@
  * memory/parsing while preserving branch links and tool call/result pairing.
  */
 
+import { codexCallFailed } from './parsers/codex.ts'
 import { asRecord, truncateUtf16 } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
 import {
@@ -22,7 +23,7 @@ export const LARGE_OUTPUT_PLACEHOLDER =
 const LARGE_ATTACHMENT_PLACEHOLDER = '[Large attachment omitted]'
 const MAX_COMPACT_TEXT_CHARS = 64 * 1024
 const MAX_COMPACT_FIELD_CHARS = 64 * 1024
-const MAX_ERROR_PREFIX_CHARS = 512
+const MAX_ERROR_PREFIX_CHARS = 2_000
 
 const CODEX_FAILURE_HEAD_RE =
   /^(?:Script failed\b|Process exited with code [1-9]\d*|Exit code: [1-9]\d*|.*apply_patch verification failed)/m
@@ -59,6 +60,7 @@ function extractCodexFailurePrefix(value: unknown, isRawJson = false): string {
     }
   }
   const head = sample.slice(0, MAX_ERROR_PREFIX_CHARS)
+  if (!codexCallFailed(head)) return ''
   const lineMatch = CODEX_FAILURE_HEAD_RE.exec(head)
   if (lineMatch) return `${lineMatch[0]}\n`
   const jsonMatch = CODEX_JSON_EXIT_RE.exec(head)
@@ -422,8 +424,8 @@ function salvageCodex(head: string, tail: string): string {
     const outputIdx = payloadSlice.indexOf('"output"')
     const outputSlice = outputIdx >= 0 ? payloadSlice.slice(outputIdx) : ''
     const outputMatch =
-      /"output"\s*:\s*"((?:[^"\\]|\\.){0,1024})/.exec(outputSlice) ??
-      /"text"\s*:\s*"((?:[^"\\]|\\.){0,1024})/.exec(outputSlice)
+      /"output"\s*:\s*"((?:[^"\\]|\\.){0,4000})/.exec(outputSlice) ??
+      /"text"\s*:\s*"((?:[^"\\]|\\.){0,4000})/.exec(outputSlice)
     const prefix = extractCodexFailurePrefix(outputMatch?.[1] ?? '', true)
     return JSON.stringify({
       type: 'response_item',
