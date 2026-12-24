@@ -85,6 +85,20 @@ function decodeRemoteLines(
   return lines
 }
 
+function decodeCompleteLine(
+  buf: Buffer,
+  engine: TranscriptEngine,
+  targetBytes: number,
+): string {
+  const slice =
+    buf.length > 0 && buf[buf.length - 1] === 0x0d
+      ? buf.subarray(0, buf.length - 1)
+      : buf
+  if (slice.length === 0) return ''
+  const text = slice.toString('utf8')
+  return slice.length > targetBytes ? compactOversizedLine(text, engine) : text
+}
+
 interface PosixLineEntry {
   line: IndexedLine
   startRel: number
@@ -103,21 +117,17 @@ function collectBufferLines(
   while (pos < buf.length) {
     const nl = buf.indexOf(0x0a, pos)
     if (nl < 0) break
-    let slice = buf.subarray(pos, nl)
-    if (slice.length > 0 && slice[slice.length - 1] === 0x0d) {
-      slice = slice.subarray(0, slice.length - 1)
-    }
-    if (slice.length > 0) {
-      const text = slice.toString('utf8')
-      const finalText =
-        slice.length > targetBytes ? compactOversizedLine(text, engine) : text
-      if (finalText) {
-        entries.push({
-          line: { lineNumber: baseByte + pos + 1, text: finalText },
-          startRel: pos,
-          endRel: nl + 1,
-        })
-      }
+    const finalText = decodeCompleteLine(
+      buf.subarray(pos, nl),
+      engine,
+      targetBytes,
+    )
+    if (finalText) {
+      entries.push({
+        line: { lineNumber: baseByte + pos + 1, text: finalText },
+        startRel: pos,
+        endRel: nl + 1,
+      })
     }
     pos = nl + 1
   }
@@ -325,8 +335,19 @@ async function skipOversizePosixBackward(input: {
   mode: 'tail_open' | 'before'
   cursor: number
   chunkBytes: number
+  targetBytes: number
 }): Promise<ByteWindowPage> {
-  const { io, on, rootRel, engine, path, mode, cursor, chunkBytes } = input
+  const {
+    io,
+    on,
+    rootRel,
+    engine,
+    path,
+    mode,
+    cursor,
+    chunkBytes,
+    targetBytes,
+  } = input
   const step = Math.max(1, chunkBytes)
   const maxSteps = Math.ceil(MAX_OVERSIZE_SKIP_BYTES / step)
   let fileSize = cursor
@@ -362,9 +383,14 @@ async function skipOversizePosixBackward(input: {
   }
 
   let scanEnd = Math.max(0, windowEndByte - 1)
+  const lineBodyEnd = scanEnd
   let lineStart = 0
   let tailBuf: Buffer = Buffer.alloc(0)
   let headBuf: Buffer = Buffer.alloc(0)
+  let exactLine: Buffer | null = null
+  const collectedRev: Buffer[] = []
+  let collectedBytes = 0
+  let canCollect = true
   let foundBoundary = scanEnd === 0
   for (let i = 0; i < maxSteps && scanEnd > 0; i++) {
     const s = Math.max(0, scanEnd - step)
@@ -378,32 +404,54 @@ async function skipOversizePosixBackward(input: {
     if (nl >= 0 || s === 0) {
       lineStart = nl >= 0 ? s + nl + 1 : 0
       const headStart = nl >= 0 ? nl + 1 : 0
-      headBuf = chunk.buf.subarray(
-        headStart,
-        Math.min(chunk.buf.length, headStart + OVERSIZE_HEAD_BYTES),
-      )
-      const lineBodyEnd = windowEndByte - 1
+      const lineBodyLen = lineBodyEnd - lineStart
       if (
-        headBuf.length < OVERSIZE_HEAD_BYTES &&
-        lineStart + headBuf.length < lineBodyEnd
+        lineBodyLen <= REMOTE_MAX_SINGLE_LINE_BYTES &&
+        (i === 0 || canCollect)
       ) {
-        const headChunk = await readPosixChunk(
-          io,
-          on,
-          rootRel,
-          path,
-          lineStart,
-          Math.min(OVERSIZE_HEAD_BYTES, lineBodyEnd - lineStart),
+        const headSlice = chunk.buf.subarray(headStart)
+        exactLine =
+          i === 0
+            ? headSlice
+            : Buffer.concat([headSlice, ...collectedRev.reverse()])
+      } else {
+        headBuf = chunk.buf.subarray(
+          headStart,
+          Math.min(chunk.buf.length, headStart + OVERSIZE_HEAD_BYTES),
         )
-        headBuf = headChunk.buf
+        if (
+          headBuf.length < OVERSIZE_HEAD_BYTES &&
+          lineStart + headBuf.length < lineBodyEnd
+        ) {
+          const headChunk = await readPosixChunk(
+            io,
+            on,
+            rootRel,
+            path,
+            lineStart,
+            Math.min(OVERSIZE_HEAD_BYTES, lineBodyEnd - lineStart),
+          )
+          headBuf = headChunk.buf
+        }
       }
       foundBoundary = true
       break
     }
+    if (canCollect) {
+      if (collectedBytes + chunk.buf.length <= REMOTE_MAX_SINGLE_LINE_BYTES) {
+        collectedRev.push(chunk.buf)
+        collectedBytes += chunk.buf.length
+      } else {
+        canCollect = false
+        collectedRev.length = 0
+      }
+    }
     scanEnd = s
   }
   if (!foundBoundary) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
-  const salvaged = salvageTruncatedOversizedLine(headBuf, tailBuf, engine)
+  const lineText = exactLine
+    ? decodeCompleteLine(exactLine, engine, Math.min(targetBytes, step))
+    : salvageTruncatedOversizedLine(headBuf, tailBuf, engine)
   const fpBuf =
     tailBuf.length > 0
       ? Buffer.concat([tailBuf, Buffer.from('\n')]).subarray(
@@ -416,7 +464,7 @@ async function skipOversizePosixBackward(input: {
     windowStartByte: lineStart,
     windowEndByte,
     fingerprint: fpBuf.toString('hex'),
-    lines: salvaged ? [{ lineNumber: lineStart + 1, text: salvaged }] : [],
+    lines: lineText ? [{ lineNumber: lineStart + 1, text: lineText }] : [],
   }
 }
 
@@ -428,13 +476,18 @@ async function skipOversizePosixForward(input: {
   path: string
   cursor: number
   chunkBytes: number
+  targetBytes: number
 }): Promise<ByteWindowTailResult> {
-  const { io, on, rootRel, engine, path, cursor, chunkBytes } = input
+  const { io, on, rootRel, engine, path, cursor, chunkBytes, targetBytes } =
+    input
   const step = Math.max(1, chunkBytes)
   const maxSteps = Math.ceil(MAX_OVERSIZE_SKIP_BYTES / step)
   let scanStart = cursor
   let headBuf: Buffer = Buffer.alloc(0)
   let tailBuf: Buffer = Buffer.alloc(0)
+  const collected: Buffer[] = []
+  let collectedBytes = 0
+  let canCollect = true
   let fileSize = cursor
   for (let i = 0; i < maxSteps; i++) {
     const chunk = await readPosixChunk(io, on, rootRel, path, scanStart, step)
@@ -447,6 +500,7 @@ async function skipOversizePosixForward(input: {
     const nl = chunk.buf.indexOf(0x0a)
     if (nl >= 0) {
       const windowEndByte = scanStart + nl + 1
+      const lineBodyLen = windowEndByte - 1 - cursor
       if (nl < OVERSIZE_TAIL_BYTES && windowEndByte - 1 > 0) {
         const tailLen = Math.min(windowEndByte - 1, OVERSIZE_TAIL_BYTES)
         const tailChunk = await readPosixChunk(
@@ -461,7 +515,16 @@ async function skipOversizePosixForward(input: {
       } else {
         tailBuf = chunk.buf.subarray(Math.max(0, nl - OVERSIZE_TAIL_BYTES), nl)
       }
-      const salvaged = salvageTruncatedOversizedLine(headBuf, tailBuf, engine)
+      const lineText =
+        lineBodyLen <= REMOTE_MAX_SINGLE_LINE_BYTES && (i === 0 || canCollect)
+          ? decodeCompleteLine(
+              i === 0
+                ? chunk.buf.subarray(0, nl)
+                : Buffer.concat([...collected, chunk.buf.subarray(0, nl)]),
+              engine,
+              Math.min(targetBytes, step),
+            )
+          : salvageTruncatedOversizedLine(headBuf, tailBuf, engine)
       const fpBuf = Buffer.concat([tailBuf, Buffer.from('\n')]).subarray(
         -TAIL_FINGERPRINT_BYTES,
       )
@@ -473,11 +536,20 @@ async function skipOversizePosixForward(input: {
           windowStartByte: cursor,
           windowEndByte,
           fingerprint: fpBuf.toString('hex'),
-          lines: salvaged ? [{ lineNumber: cursor + 1, text: salvaged }] : [],
+          lines: lineText ? [{ lineNumber: cursor + 1, text: lineText }] : [],
         },
       }
     }
     if (chunk.sliceEnd >= fileSize) return { kind: 'unchanged', fileSize }
+    if (canCollect) {
+      if (collectedBytes + chunk.buf.length <= REMOTE_MAX_SINGLE_LINE_BYTES) {
+        collected.push(chunk.buf)
+        collectedBytes += chunk.buf.length
+      } else {
+        canCollect = false
+        collected.length = 0
+      }
+    }
     scanStart = chunk.sliceEnd
   }
   throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
@@ -587,6 +659,7 @@ async function readRemotePosixFallback(input: {
         path: input.path,
         cursor: input.cursor,
         chunkBytes,
+        targetBytes: input.targetBytes,
       }),
     )
   }
@@ -600,6 +673,7 @@ async function readRemotePosixFallback(input: {
       mode: input.mode,
       cursor: input.cursor,
       chunkBytes,
+      targetBytes: input.targetBytes,
     }),
   )
 }

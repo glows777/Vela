@@ -1782,4 +1782,86 @@ describe('PR #1181 review regression suite', () => {
     const emptyRes = await makeMockReader(1024, 'no-nl-small').open()
     expect(emptyRes.messages).toEqual([])
   })
+
+  test('round-13 Codex P2: POSIX skipOversizePosixBackward decodes short completed records verbatim instead of salvaging', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-short-before-suffix.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const unfinishedSuffix = `{"type":"event_msg","payload":{"type":"user_message","message":"${'S'.repeat(5 * 1024 * 1024)}`
+      writeFileSync(
+        abs,
+        `${codexUser('Keep my short prompt verbatim')}\n${unfinishedSuffix}`,
+        'utf8',
+      )
+
+      const makePosixReader = (sessionId: string) =>
+        createTranscriptTailReader({
+          binding: {
+            kind: 'file',
+            engine: 'codex',
+            sessionId,
+            path: rel,
+            source: 'label',
+          },
+          on: 'minimal',
+          io: makeIO(homeDir, {
+            async readLines() {
+              throw new Error('file is over 64 MB')
+            },
+            async exec({ argv }) {
+              return argv[0] === 'python3'
+                ? { code: 127, stdout: '', stderr: 'python3: not found' }
+                : await runRealCommand(homeDir, argv)
+            },
+          }),
+        })
+
+      const shortRes = await makePosixReader('r13-short').open()
+      expect(shortRes.messages.map((m) => m.text)).toEqual([
+        'Keep my short prompt verbatim',
+      ])
+      expect(
+        shortRes.messages.some((m) =>
+          m.text.includes(LARGE_OUTPUT_PLACEHOLDER),
+        ),
+      ).toBe(false)
+
+      // A genuinely > 2 MiB completed record followed by a 5 MiB unfinished suffix still salvages.
+      const giantCall = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:01Z',
+        payload: {
+          type: 'custom_tool_call',
+          call_id: 'c_r13_big',
+          name: 'sh',
+          input: 'run',
+        },
+      })
+      const giantOut = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:02Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'c_r13_big',
+          output: `Script failed\n${'B'.repeat(2.2 * 1024 * 1024)}`,
+        },
+      })
+      writeFileSync(
+        abs,
+        `${giantCall}\n${giantOut}\n${unfinishedSuffix}`,
+        'utf8',
+      )
+      const bigReader = makePosixReader('r13-big')
+      let bigRes = await bigReader.open()
+      if (bigRes.hasEarlier) bigRes = await bigReader.loadEarlier()
+      const bigTool = bigRes.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'c_r13_big')
+      expect(bigTool?.status).toBe('error')
+      expect(bigTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+    })
+  }, 15_000)
 })
