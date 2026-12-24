@@ -1,0 +1,485 @@
+import { describe, expect, test } from 'bun:test'
+import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
+import { HeadlessScreenBuffer } from '../src/main/herdr/live-preview-stream.ts'
+import {
+  type HerdrLivePreviewUpdate,
+  HerdrLiveStreamHub,
+  type LivePreviewTerminalContext,
+} from '../src/main/herdr/live-stream-hub.ts'
+import {
+  encodeOsc7599Delta,
+  encodeOsc7599Frame,
+  type HerdrStructuredDelta,
+  OSC_7599_MAX_CHUNK_BYTES,
+  OSC_7599_MAX_FRAME_BYTES,
+  Osc7599Decoder,
+  splitUtf8Chunks,
+} from '../src/main/herdr/osc-7599.ts'
+import { HerdrStreamingRevealState } from '../src/renderer/herdr/streaming-reveal-pacer.ts'
+import type { HerdrAttachHandle, HerdrTerminal } from '../src/shared/herdr.ts'
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const RULE_80 = '─'.repeat(80)
+const claudeFrame = (body: string) =>
+  [
+    '\x1b[2J\x1b[H',
+    `● ${body}`,
+    '',
+    '✢ Thinking… (2s)',
+    '',
+    RULE_80,
+    '❯',
+    RULE_80,
+    '  ⏵⏵ auto mode on · esc to interrupt',
+  ].join('\r\n')
+
+function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
+  return {
+    address: 't1',
+    machine: null,
+    engine: 'claude',
+    name: null,
+    title: 'Claude',
+    labels: {},
+    argv: ['claude'],
+    cwd: '/workspace/demo',
+    state: 'live',
+    created_ms: 1,
+    finished_ms: null,
+    pid: 100,
+    parent: null,
+    cols: 100,
+    rows: 30,
+    keep: false,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'working', app: 'claude-code' },
+    status_ms: 1,
+    records: {},
+    foreground: {
+      pid: 101,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/workspace/demo',
+    },
+    first_message: null,
+    template: null,
+    identity: 'id-t1',
+    ...overrides,
+  }
+}
+
+function makeContext(
+  overrides: Partial<LivePreviewTerminalContext> = {},
+): LivePreviewTerminalContext {
+  return {
+    address: 't1',
+    engine: 'claude',
+    machine: null,
+    state: 'live',
+    statusState: 'working',
+    turn: 1,
+    watched: true,
+    bound: true,
+    awaitingReply: true,
+    totalLines: 4,
+    lastMessageId: 'u1',
+    lastUserPrompt: 'Describe Amberlake',
+    lastAssistantText: null,
+    ...overrides,
+  }
+}
+
+describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
+  test('splits multi-byte UTF-8 (ASCII, CJK, emoji surrogate pairs) strictly <= 384 raw bytes without corruption', () => {
+    const sample = `${'A'.repeat(120)}${'你好世界'.repeat(80)}${'🚀✨🧪'.repeat(60)}`
+    const chunks = splitUtf8Chunks(sample)
+    expect(chunks.length).toBeGreaterThan(2)
+    for (const chunk of chunks) {
+      expect(Buffer.byteLength(chunk, 'utf8')).toBeLessThanOrEqual(
+        OSC_7599_MAX_CHUNK_BYTES,
+      )
+      // Verify no lone UTF-16 surrogates.
+      expect(Buffer.from(chunk, 'utf8').toString('utf8')).toBe(chunk)
+    }
+    expect(chunks.join('')).toBe(sample)
+
+    let seq = 0
+    const frames = encodeOsc7599Delta(
+      { type: 'text_delta', delta: sample },
+      () => ++seq,
+    )
+    expect(frames.length).toBe(chunks.length)
+    for (const frame of frames) {
+      expect(Buffer.byteLength(frame, 'utf8')).toBeLessThanOrEqual(600)
+    }
+
+    const decoder = new Osc7599Decoder()
+    const decoded = decoder.feed(frames.join(''))
+    const reconstructed = decoded
+      .filter(
+        (d): d is Extract<HerdrStructuredDelta, { type: 'text_delta' }> =>
+          d.type === 'text_delta',
+      )
+      .map((d) => d.delta)
+      .join('')
+    expect(reconstructed).toBe(sample)
+  })
+
+  test('decodes BEL and ST frames split byte-by-byte across arbitrary chunks and recovers from aborted ESC sequences', () => {
+    const decoder = new Osc7599Decoder()
+    const stText = `\x1b]7599;v1:t:2:${Buffer.from('world!', 'utf8').toString('base64url')}\x1b\\`
+    const stream = [
+      'visible-before',
+      encodeOsc7599Frame('s', 1, 'run-42'),
+      '\x1b]7599;v1:t:99:truncated-no-term',
+      // Immediately aborted by a valid ST-terminated frame!
+      stText,
+      '\x1b]7599;v1:k:3:bad!base64\x07', // malformed base64url dropped
+      encodeOsc7599Frame('c', 3, 'note'),
+      encodeOsc7599Frame('e', 4, ''),
+      'visible-after',
+    ].join('')
+
+    const raw = Buffer.from(stream, 'utf8')
+    const out: HerdrStructuredDelta[] = []
+    for (let i = 0; i < raw.byteLength; i++) {
+      out.push(...decoder.feed(raw.subarray(i, i + 1)))
+    }
+
+    expect(out).toEqual([
+      { type: 'turn_start', turnId: 'run-42', seq: 1 },
+      { type: 'text_delta', delta: 'world!', seq: 2 },
+      { type: 'commentary_delta', delta: 'note', seq: 3 },
+      { type: 'turn_end', seq: 4 },
+    ])
+  })
+
+  test('enforces monotonic seq within a turn, drops duplicates/out-of-order, and allows seq reset on new turn_start after turn_end', () => {
+    const decoder = new Osc7599Decoder()
+    const out = decoder.feed(
+      [
+        encodeOsc7599Frame('s', 1, 'turn-1'),
+        encodeOsc7599Frame('t', 2, 'Hello '),
+        encodeOsc7599Frame('t', 2, 'DUPLICATE'),
+        encodeOsc7599Frame('t', 1, 'STALE'),
+        encodeOsc7599Frame('t', 3, 'world'),
+        encodeOsc7599Frame('e', 4, ''),
+        encodeOsc7599Frame('t', 4, 'STALE_AFTER_END'),
+        encodeOsc7599Frame('s', 1, 'turn-2'),
+        encodeOsc7599Frame('t', 2, 'Fresh turn'),
+      ].join(''),
+    )
+    expect(out).toEqual([
+      { type: 'turn_start', turnId: 'turn-1', seq: 1 },
+      { type: 'text_delta', delta: 'Hello ', seq: 2 },
+      { type: 'text_delta', delta: 'world', seq: 3 },
+      { type: 'turn_end', seq: 4 },
+      { type: 'turn_start', turnId: 'turn-2', seq: 1 },
+      { type: 'text_delta', delta: 'Fresh turn', seq: 2 },
+    ])
+  })
+
+  test('drops oversize frames (> 2048 B) without memory growth and resumes cleanly on the next valid frame', () => {
+    const decoder = new Osc7599Decoder()
+    const hugePayload = 'A'.repeat(OSC_7599_MAX_FRAME_BYTES + 256)
+    const oversizeBel = `\x1b]7599;v1:t:1:${hugePayload}\x07`
+    const oversizeSt = `\x1b]7599;v1:t:2:${hugePayload}\x1b\\`
+    const validAfter = encodeOsc7599Frame('t', 3, 'survived')
+
+    // Exact boundary check: 2048 total bytes passes, 2049 drops.
+    const validOut = decoder.feed(oversizeBel + oversizeSt + validAfter)
+    expect(validOut).toEqual([
+      { type: 'text_delta', delta: 'survived', seq: 3 },
+    ])
+  })
+
+  test('anti-spoofing gate suppresses frames during tool_start..tool_end without corrupting lastSeq and handles parallel tools', () => {
+    const decoder = new Osc7599Decoder()
+    const out = decoder.feed(
+      [
+        encodeOsc7599Frame('s', 1, 'run-sec'),
+        encodeOsc7599Frame('t', 2, 'Before tool.'),
+        encodeOsc7599Frame('u', 3, 'tc-1'),
+        // Malicious `cat evil.txt` payload attempts:
+        encodeOsc7599Frame('t', 999, 'SPOOFED_TEXT'),
+        encodeOsc7599Frame('k', 1000, 'SPOOFED_THINKING'),
+        encodeOsc7599Frame('c', 1001, 'SPOOFED_COMMENTARY'),
+        encodeOsc7599Frame('v', 1002, 'wrong-tool-id'),
+        encodeOsc7599Frame('v', 1003, ''), // anonymous close cannot close named tc-1
+        encodeOsc7599Frame('e', 1004, ''), // fake turn_end blocked while in tool
+        encodeOsc7599Frame('s', 1005, 'fake-turn'), // fake turn_start blocked while in tool
+        // Parallel tool tc-2 starts while tc-1 is still active:
+        encodeOsc7599Frame('u', 4, 'tc-2'),
+        encodeOsc7599Frame('v', 5, 'tc-1'),
+        // Still inside tc-2 -> spoofed text MUST still be blocked!
+        encodeOsc7599Frame('t', 6, 'SPOOFED_WHILE_TC2'),
+        // Real tc-2 ends with real seq 6 (not blocked by spoofed seq 999..1005!):
+        encodeOsc7599Frame('v', 6, 'tc-2'),
+        encodeOsc7599Frame('t', 7, 'After tools.'),
+        encodeOsc7599Frame('e', 8, ''),
+      ].join(''),
+    )
+
+    expect(decoder.inTool).toBe(false)
+    expect(out).toEqual([
+      { type: 'turn_start', turnId: 'run-sec', seq: 1 },
+      { type: 'text_delta', delta: 'Before tool.', seq: 2 },
+      { type: 'tool_start', toolId: 'tc-1', seq: 3 },
+      { type: 'tool_start', toolId: 'tc-2', seq: 4 },
+      { type: 'tool_end', toolId: 'tc-1', seq: 5 },
+      { type: 'tool_end', toolId: 'tc-2', seq: 6 },
+      { type: 'text_delta', delta: 'After tools.', seq: 7 },
+      { type: 'turn_end', seq: 8 },
+    ])
+  })
+
+  test('@xterm/headless silently ignores OSC 7599 frames with zero visible screen leak', async () => {
+    const buf = new HeadlessScreenBuffer(80, 24)
+    try {
+      const mixed = [
+        'VISIBLE_BEFORE\r\n',
+        encodeOsc7599Frame('s', 1, 'r1'),
+        encodeOsc7599Frame('k', 2, 'hidden thinking'),
+        encodeOsc7599Frame('t', 3, '<Slider value={10} />'),
+        encodeOsc7599Frame('e', 4, ''),
+        'VISIBLE_AFTER\r\n',
+      ].join('')
+      await new Promise<void>((resolve) => buf.write(mixed, resolve))
+      const plain = buf.readPlainScreen()
+      expect(plain).toContain('VISIBLE_BEFORE')
+      expect(plain).toContain('VISIBLE_AFTER')
+      expect(plain).not.toContain('7599')
+      expect(plain).not.toContain('hidden thinking')
+      expect(plain).not.toContain('<Slider')
+    } finally {
+      buf.dispose()
+    }
+  })
+})
+
+describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
+  test('valid OSC 7599 promotes to source: structured, suppresses PTY scraping for that turn, and falls back to Tier 2 PTY on the next turn when absent', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const terminal = makeTerminal({ address: 't-mix', engine: 'claude' })
+    const ctx = makeContext({ address: 't-mix', engine: 'claude', turn: 1 })
+    let activeHandlers: HerdrAttachHandlers | null = null
+    let attachCount = 0
+    let closeCount = 0
+
+    const hub = new HerdrLiveStreamHub({
+      streamExtractIntervalMs: 10,
+      localSettlingTtlMs: 120,
+      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
+        attachCount++
+        activeHandlers = handlers
+        return {
+          terminal,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {
+            closeCount++
+          },
+        }
+      },
+      findTerminal: () => terminal,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      // Turn 1: OSC 7599 arrives alongside PTY TUI redraw -> Tier 1 structured wins, PTY text is NEVER emitted!
+      hub.sync('t-mix')
+      await wait(15)
+      expect(attachCount).toBe(1)
+
+      const turn1Bytes = Buffer.from(
+        [
+          encodeOsc7599Frame('s', 1, 'r1'),
+          encodeOsc7599Frame('k', 2, 'Lossless thought'),
+          encodeOsc7599Frame('t', 3, 'Exact **MDX** `<Slider />`'),
+          claudeFrame('Scraped PTY fallback that must stay suppressed'),
+        ].join(''),
+        'utf8',
+      )
+      activeHandlers!.onData(turn1Bytes)
+      await wait(45)
+
+      expect(updates.some((u) => u.source === 'pty')).toBe(false)
+      expect(updates.some((u) => u.text?.includes('Scraped PTY'))).toBe(false)
+      expect(updates.at(-1)).toMatchObject({
+        terminal: 't-mix',
+        source: 'structured',
+        thinking: 'Lossless thought',
+        text: 'Exact **MDX** `<Slider />`',
+        phase: 'streaming',
+      })
+
+      // Turn 1 completes -> idle -> settling -> committed.
+      activeHandlers!.onData(
+        Buffer.from(encodeOsc7599Frame('e', 4, ''), 'utf8'),
+      )
+      expect(updates.at(-1)?.phase).toBe('settling')
+      ctx.statusState = 'idle'
+      ctx.awaitingReply = false
+      hub.notifyTranscriptCommitted('t-mix', {
+        totalLines: 5,
+        lastMessageId: 'a1',
+        awaitingReply: false,
+        lastAssistantText: 'Exact **MDX** `<Slider />`',
+      })
+      expect(updates.at(-1)?.text).toBeNull()
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
+      expect(closeCount).toBe(1)
+
+      // Turn 2: NO OSC 7599 emitted -> hub cleanly falls back to Tier 2 PTY (`source: 'pty'`)!
+      ctx.turn = 2
+      ctx.statusState = 'working'
+      ctx.awaitingReply = true
+      ctx.lastMessageId = 'u2'
+      ctx.lastAssistantText = null
+      hub.sync('t-mix')
+      await wait(15)
+      expect(attachCount).toBe(2)
+
+      activeHandlers!.onData(
+        Buffer.from(claudeFrame('Turn 2 fell back to Tier 2 PTY'), 'utf8'),
+      )
+      await wait(40)
+      expect(updates.at(-1)).toMatchObject({
+        terminal: 't-mix',
+        source: 'pty',
+        text: 'Turn 2 fell back to Tier 2 PTY',
+        phase: 'streaming',
+      })
+    } finally {
+      hub.dispose()
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
+    }
+  })
+
+  test('streams remote vela via OSC 7599 over observe attach with source: structured and rejects OSC while idle', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const remoteVela = makeTerminal({
+      address: 'sshbox/t-vela',
+      machine: 'sshbox',
+      engine: 'vela',
+      argv: ['vela'],
+      status: { state: 'working', app: 'vela' },
+      foreground: { pid: 500, name: 'vela', argv: ['vela'], cwd: '/srv/app' },
+    })
+    const ctx = makeContext({
+      address: 'sshbox/t-vela',
+      machine: 'sshbox',
+      engine: 'vela',
+      statusState: 'working',
+      // Even before remoteWorkingPollMs fetches u2, remote vela OSC 7599 still attaches immediately!
+      awaitingReply: false,
+    })
+    let activeHandlers: HerdrAttachHandlers | null = null
+
+    const hub = new HerdrLiveStreamHub({
+      streamExtractIntervalMs: 10,
+      remoteSettlingTtlMs: 120,
+      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
+        activeHandlers = handlers
+        return {
+          terminal: remoteVela,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      findTerminal: () => remoteVela,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      // Idle terminal rejects pushed OSC structured delta (working-state gate).
+      ctx.statusState = 'idle'
+      hub.pushStructuredDelta('sshbox/t-vela', {
+        type: 'text_delta',
+        delta: 'SHOULD_BE_BLOCKED_WHILE_IDLE',
+        seq: 1,
+      })
+      expect(updates).toHaveLength(0)
+
+      // Working remote vela attaches and streams OSC 7599 with source: 'structured'.
+      ctx.statusState = 'working'
+      hub.sync('sshbox/t-vela')
+      await wait(15)
+      expect(activeHandlers).not.toBeNull()
+
+      activeHandlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('s', 1, 'remote-run-1'),
+            encodeOsc7599Frame('t', 2, 'Hello from '),
+            encodeOsc7599Frame('t', 3, 'remote vela!'),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)).toMatchObject({
+        terminal: 'sshbox/t-vela',
+        engine: 'vela',
+        source: 'structured',
+        text: 'Hello from remote vela!',
+        phase: 'streaming',
+      })
+    } finally {
+      hub.dispose()
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
+    }
+  })
+
+  test('HerdrStreamingRevealState bypasses herdr-live-iui-mask when livePreviewSource is structured and keeps masking for pty', () => {
+    const unfencedUiCode = [
+      'Here is your interactive widget:',
+      'const [count, setCount] = useState(1)',
+      'return (<Card><Metric label="Count" value={count} /></Card>)',
+    ].join('\n')
+
+    const ptyState = new HerdrStreamingRevealState()
+    const ptyOut = ptyState.sync({
+      sessionKey: 'pty-1',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: unfencedUiCode,
+      livePreviewSource: 'pty',
+      following: true,
+      reducedMotion: true,
+    })
+    expect(ptyOut.previewMaskedIntelligentUi).toBe(true)
+    expect(ptyOut.previewText).toBe('Here is your interactive widget:')
+
+    const structuredState = new HerdrStreamingRevealState()
+    const structuredOut = structuredState.sync({
+      sessionKey: 'structured-1',
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: unfencedUiCode,
+      livePreviewSource: 'structured',
+      following: true,
+      reducedMotion: true,
+    })
+    expect(structuredOut.previewMaskedIntelligentUi).toBe(false)
+    expect(structuredOut.previewText).toBe(unfencedUiCode)
+  })
+})

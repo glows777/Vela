@@ -158,6 +158,7 @@ export class InteractiveMode {
       host: this.eventHost(),
       editor: this.editor,
       programStatus: this.programStatus,
+      writeTerminal: (data) => this.tui.terminal.write(data),
       bashListeners: this.bashOutputListeners,
       session: () => this.session,
       resetDialogs: () => {

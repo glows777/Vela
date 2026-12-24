@@ -17,7 +17,7 @@ import type { HerdrClient } from './client.ts'
 import {
   extractLastTurnPrompts,
   isTranscriptAwaitingReply,
-} from './live-preview-poller.ts'
+} from './live-preview-context.ts'
 import {
   assertUnderAllowedRoot,
   detectTerminalEngine,

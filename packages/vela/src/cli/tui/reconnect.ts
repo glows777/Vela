@@ -8,6 +8,7 @@ import {
   handleRuntimeEventForTui,
   type InteractiveEventHost,
 } from './event-bridge.ts'
+import { VelaOsc7599Emitter } from './osc-7599.ts'
 import type { TerminalProgramStatus } from './program-status.ts'
 
 export function handleConnectionInput(
@@ -31,6 +32,7 @@ export function connectInteractiveView(options: {
   host: InteractiveEventHost
   editor: VelaEditor
   programStatus: TerminalProgramStatus
+  writeTerminal?: (data: string) => void
   bashListeners: Map<string, (chunk: string) => void>
   session(): CliSessionClient | undefined
   resetDialogs(): void
@@ -38,11 +40,15 @@ export function connectInteractiveView(options: {
   refreshView(): void
 }): TuiConnection {
   const { host, editor, programStatus } = options
+  const osc7599 = options.writeTerminal
+    ? new VelaOsc7599Emitter(options.writeTerminal)
+    : undefined
   const connection = new TuiConnection(options.runtime, {
     open: options.open,
     session: options.session,
     event: (event, recoverAssistant, replay) => {
       programStatus.handleEvent(event)
+      if (!replay) osc7599?.handleEvent(event)
       handleRuntimeEventForTui(
         host,
         event,
@@ -51,14 +57,17 @@ export function connectInteractiveView(options: {
         replay,
       )
     },
-    delta: (delta) =>
+    delta: (delta) => {
+      osc7599?.handleDelta(delta)
       handleRuntimeDeltaForTui(
         host,
         delta,
         delta.sessionId,
         options.bashListeners,
-      ),
+      )
+    },
     offline: () => {
+      osc7599?.reset()
       options.resetDialogs()
       options.session()?.markDisconnected()
       host.statusLine.stop()
@@ -66,6 +75,7 @@ export function connectInteractiveView(options: {
       editor.pauseSubmission(true)
     },
     restored: () => {
+      osc7599?.reset()
       editor.pauseSubmission(false)
       const session = options.session()
       if (!session) return

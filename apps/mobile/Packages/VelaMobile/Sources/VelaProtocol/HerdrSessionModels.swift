@@ -8,6 +8,7 @@ public typealias HerdrContextUsage = GeneratedProtocol.HerdrContextUsage
 public typealias HerdrSlashCommandSource = GeneratedProtocol.HerdrSlashCommandSource
 public typealias HerdrSlashCommand = GeneratedProtocol.HerdrSlashCommand
 public typealias HerdrLivePreviewPhase = GeneratedProtocol.HerdrLivePreviewPhase
+public typealias HerdrLivePreviewSource = GeneratedProtocol.HerdrLivePreviewSource
 public typealias HerdrLivePreview = GeneratedProtocol.HerdrLivePreview
 public typealias HerdrGeneratedTranscriptState = GeneratedProtocol.HerdrTranscriptState
 public typealias CanonicalStepItem = GeneratedProtocol.CanonicalStepItem

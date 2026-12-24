@@ -9,7 +9,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { HerdrLivePreviewPhase } from '../../shared/herdr.ts'
+import type {
+  HerdrLivePreviewPhase,
+  HerdrLivePreviewSource,
+} from '../../shared/herdr.ts'
 import type {
   CanonicalLiveTurn,
   CanonicalTurn,
@@ -90,6 +93,7 @@ export type HerdrConversationSource = ConversationStageBase & {
     liveSessionId: string
     thinkingSessionId: string
     livePhase?: HerdrLivePreviewPhase
+    liveSource?: HerdrLivePreviewSource
     hasRawLivePreview: boolean
     optimisticIds?: ReadonlySet<string>
     optimisticCount: number
@@ -398,6 +402,7 @@ function HerdrConversationBody({
     livePreviewText: source.liveTurn?.text ?? null,
     livePreviewThinking: source.liveTurn?.thinking ?? null,
     livePreviewPhase: source.herdr.livePhase,
+    livePreviewSource: source.herdr.liveSource,
     following: effectiveFollowing,
     containerRef: listWrapRef,
   })

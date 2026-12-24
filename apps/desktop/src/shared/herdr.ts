@@ -423,13 +423,17 @@ export type HerdrSlashCommand = {
 
 export type HerdrLivePreviewPhase = 'streaming' | 'settling'
 
+export type HerdrLivePreviewSource = 'structured' | 'pty'
+
 export type HerdrLivePreview = {
   terminal: string
   engine: string
-  /** Live PTY screen preview text (<= 16 KiB UTF-8), or `null` when cleared. */
+  /** Live preview text (<= 64 KiB UTF-8), or `null` when cleared. */
   text: string | null
-  /** Optional live PTY streaming reasoning text (<= 16 KiB UTF-8), e.g. `pi` italic thinking block. */
+  /** Optional live streaming reasoning text (<= 64 KiB UTF-8). */
   thinking?: string | null
+  /** Provenance: lossless structured deltas (`daemon-rpc` / `OSC 7599`) vs Tier 2 PTY scraping. */
+  source?: HerdrLivePreviewSource
   phase: HerdrLivePreviewPhase
   baseTotalLines: number
   baseLastMessageId: string | null
