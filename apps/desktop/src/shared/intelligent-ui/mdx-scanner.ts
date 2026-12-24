@@ -5,6 +5,7 @@
  * renderer, worker, and Mobile Bridge share identical full-message MDX parsing.
  */
 
+import { holdbackIncompleteFenceTail } from '../streaming-fence-holdback.ts'
 import { findJsxBlockEnd, scanJsBalanced } from './jsx-lex.ts'
 import {
   type ActiveFence,
@@ -380,9 +381,14 @@ export function scanVelaMdx(
     rangeEnd: number,
     isTail: boolean,
   ) => {
-    if (rangeEnd <= rangeStart) return
+    const effectiveEnd =
+      isTail && streaming && rangeEnd > rangeStart
+        ? rangeStart +
+          holdbackIncompleteFenceTail(source.slice(rangeStart, rangeEnd)).length
+        : rangeEnd
+    if (effectiveEnd <= rangeStart) return
     const blocks = splitMarkdownBlocks(
-      source.slice(rangeStart, rangeEnd),
+      source.slice(rangeStart, effectiveEnd),
       rangeStart,
     )
     for (let b = 0; b < blocks.length; b++) {

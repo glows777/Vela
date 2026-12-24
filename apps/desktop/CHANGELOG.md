@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Extended live streaming fence-tail holdback to fenced blocks inside blockquotes (`> ` / `> > `) and nested list items (list content indentation, including ordered and nested lists) while keeping top-level 4+ space indented code blocks untouched, and applied the same tail holdback to streaming full-message MDX prose (`extractMdxFallbackMarkdown` and compiled `Markdown` nodes) so trailing fenced blocks in MDX replies never flash raw delimiter prefixes. [#1208](https://github.com/glows777/Vela/issues/1208)
+
 ## [0.14.26] - 2026-12-24
 
 ### Added
