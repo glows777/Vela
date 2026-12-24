@@ -65,7 +65,7 @@ export type StyledScreenReader = {
 
 /**
  * Creates a bounded observe-only `terminal.attach({ observe: true, history: 0 })` reader
- * for `HerdrLivePreviewPoller` (`pi`), racing `attach()` against timeout/abort, closing
+ * for `HerdrLiveStreamHub` (`pi`), racing `attach()` against timeout/abort, closing
  * late-resolving handles, and failing closed on 256 KiB cap truncation before sync boundary.
  */
 export function createStyledScreenReader(input: {

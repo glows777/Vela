@@ -17,7 +17,7 @@ import type { HerdrClient } from './client.ts'
 import {
   extractLastTurnPrompts,
   isTranscriptAwaitingReply,
-} from './live-preview-poller.ts'
+} from './live-preview-context.ts'
 import {
   assertUnderAllowedRoot,
   detectTerminalEngine,
@@ -30,6 +30,7 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import { sanitizeTranscriptError } from './transcript-byte-io.ts'
 import {
   createTranscriptTailReader,
   type TranscriptTailReader,
@@ -132,7 +133,7 @@ async function loadFileTranscriptState(input: {
         input.address,
         input.binding,
         input.cachedState,
-        error,
+        sanitizeTranscriptError(error),
       ),
       reader,
     }
@@ -442,9 +443,11 @@ export function buildCommittedTranscriptMeta(
   state: HerdrTranscriptState<Message>,
 ) {
   const { lastAssistantText } = extractLastTurnPrompts(state.messages)
+  const lastMsg = state.messages.at(-1)
   return {
     totalLines: state.totalLines,
-    lastMessageId: state.messages.at(-1)?.id ?? null,
+    lastMessageId: lastMsg?.id ?? null,
+    lastMessageRole: lastMsg?.role ?? null,
     awaitingReply: isTranscriptAwaitingReply(state),
     lastAssistantText,
   }
@@ -520,7 +523,7 @@ export async function executeLoadEarlier(input: {
       failed = true
       state = {
         ...cached.state,
-        error: error instanceof Error ? error.message : String(error),
+        error: sanitizeTranscriptError(error),
       }
     }
     const current = getCurrent()

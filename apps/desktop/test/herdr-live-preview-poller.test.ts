@@ -12,10 +12,10 @@ import { join } from 'node:path'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import { createStyledScreenReader } from '../src/main/herdr/live-preview-pi.ts'
 import {
-  HerdrLivePreviewPoller,
   type HerdrLivePreviewUpdate,
+  HerdrLiveStreamHub,
   type LivePreviewTerminalContext,
-} from '../src/main/herdr/live-preview-poller.ts'
+} from '../src/main/herdr/live-stream-hub.ts'
 import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type {
@@ -61,14 +61,14 @@ function makeContext(
   }
 }
 
-describe('HerdrLivePreviewPoller', () => {
+describe('HerdrLiveStreamHub', () => {
   test('polls only watched working supported terminals and emits incremental previews', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
     let screenText = claudeLive('First chunk')
     let reads = 0
     const ctx = makeContext()
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 15,
       localSettlingTtlMs: 60,
       readScreen: async () => {
@@ -108,7 +108,7 @@ describe('HerdrLivePreviewPoller', () => {
       makeContext({ address: 'finished', state: 'finished' }),
     ]
     const map = new Map(cases.map((c) => [c.address, c]))
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 10,
       readScreen: async () => {
         reads++
@@ -138,7 +138,7 @@ describe('HerdrLivePreviewPoller', () => {
       | null = null
     const ctx = makeContext({ address: 'ssh/t1', machine: 'ssh' })
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 10,
       remoteSettlingTtlMs: 80,
       readScreen: () => {
@@ -184,7 +184,7 @@ describe('HerdrLivePreviewPoller', () => {
     let refreshNudges = 0
     const ctx = makeContext()
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 12,
       localSettlingTtlMs: 80,
       readScreen: async () => ({
@@ -251,7 +251,7 @@ describe('HerdrLivePreviewPoller', () => {
     let reads = 0
     const ctx = makeContext()
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 12,
       nullHoldMs: 25,
       localSettlingTtlMs: 200,
@@ -303,7 +303,7 @@ describe('HerdrLivePreviewPoller', () => {
     const ctx = makeContext({
       lastAssistantText: 'Already committed prose right here.',
     })
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 10,
       readScreen: async () => ({
         text: claudeLive('Already committed prose'),
@@ -327,7 +327,7 @@ describe('HerdrLivePreviewPoller', () => {
     const updates: HerdrLivePreviewUpdate[] = []
     let attempt = 0
     const ctx = makeContext()
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 10,
       maxBackoffMs: 40,
       readScreen: async () => {
@@ -358,7 +358,7 @@ describe('HerdrLivePreviewPoller', () => {
     let calls = 0
     const ctx = makeContext({ address: 'ssh/rearm', machine: 'ssh', turn: 1 })
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 12,
       blockedSettlingTtlMs: 300,
       readScreen: () => {
@@ -423,7 +423,7 @@ afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
 })
 
-describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
+describe('HerdrTranscriptService + HerdrLiveStreamHub integration', () => {
   test('streams Layer 1 preview while working, holds settling on idle, commits JSONL first, then clears preview', async () => {
     const home = mkdtempSync(join(tmpdir(), 'vela-live-preview-svc-'))
     tempDirs.push(home)
@@ -976,7 +976,7 @@ describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
     })
     if (partialTick) clearInterval(partialTick)
 
-    // Unexpected attach() RPC rejection re-throws so HerdrLivePreviewPoller backoff engages.
+    // Unexpected attach() RPC rejection re-throws so HerdrLiveStreamHub backoff engages.
     const failingReader = createStyledScreenReader({
       attach: async () => {
         throw new Error('ssh attach broken')
@@ -1013,7 +1013,7 @@ describe('HerdrTranscriptService + HerdrLivePreviewPoller integration', () => {
       lastUserPrompt: 'Run tests',
     })
     let styledReads = 0
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 12,
       styledPollIntervalMs: 15,
       readScreen: async () => {

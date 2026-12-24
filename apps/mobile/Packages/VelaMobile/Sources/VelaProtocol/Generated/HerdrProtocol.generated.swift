@@ -678,6 +678,7 @@ public extension GeneratedProtocol {
         public var engine: String
         public var text: String?
         public var thinking: String?
+        public var source: HerdrLivePreviewSource?
         public var phase: HerdrLivePreviewPhase
         public var baseTotalLines: Int
         public var baseLastMessageId: String?
@@ -689,6 +690,7 @@ public extension GeneratedProtocol {
             engine: String,
             text: String? = nil,
             thinking: String? = nil,
+            source: HerdrLivePreviewSource? = nil,
             phase: HerdrLivePreviewPhase,
             baseTotalLines: Int,
             baseLastMessageId: String? = nil,
@@ -699,6 +701,7 @@ public extension GeneratedProtocol {
             self.engine = engine
             self.text = text
             self.thinking = thinking
+            self.source = source
             self.phase = phase
             self.baseTotalLines = baseTotalLines
             self.baseLastMessageId = baseLastMessageId
@@ -711,6 +714,7 @@ public extension GeneratedProtocol {
             case engine
             case text
             case thinking
+            case source
             case phase
             case baseTotalLines
             case baseLastMessageId
@@ -724,6 +728,7 @@ public extension GeneratedProtocol {
             try container.encode(engine, forKey: .engine)
             try container.encode(text, forKey: .text)
             try container.encodeIfPresent(thinking, forKey: .thinking)
+            try container.encodeIfPresent(source, forKey: .source)
             try container.encode(phase, forKey: .phase)
             try container.encode(baseTotalLines, forKey: .baseTotalLines)
             try container.encode(baseLastMessageId, forKey: .baseLastMessageId)
@@ -735,6 +740,11 @@ public extension GeneratedProtocol {
     enum HerdrLivePreviewPhase: String, Codable, Sendable, Equatable {
         case streaming
         case settling
+    }
+
+    enum HerdrLivePreviewSource: String, Codable, Sendable, Equatable {
+        case structured
+        case pty
     }
 
     struct HerdrMachine: Codable, Sendable, Equatable {

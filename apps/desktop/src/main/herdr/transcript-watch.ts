@@ -701,7 +701,6 @@ export function reconcileWatchedSnapshot(input: {
   snapshot: HerdrSnapshot
   watched: Map<string, WatchEntry>
   onMissing: (address: string) => void
-  onSyncLocalVela: (address: string, terminal: HerdrTerminal) => void
   onBindingOrTurnChanged: (address: string) => void
   onSteady: (address: string) => void
 }): void {
@@ -719,7 +718,6 @@ export function reconcileWatchedSnapshot(input: {
       sig !== entry.lastBindingSig || terminal.turn !== entry.lastTurn
     entry.lastBindingSig = sig
     entry.lastTurn = terminal.turn
-    input.onSyncLocalVela(address, terminal)
     if (changed) input.onBindingOrTurnChanged(address)
     else input.onSteady(address)
   }

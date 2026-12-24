@@ -314,6 +314,41 @@ struct WireModelsTests {
         let preview = try JSONDecoder().decode(HerdrLivePreview.self, from: Data(previewJSON.utf8))
         #expect(preview.phase == .streaming)
         #expect(preview.thinking == "Checking CREDIT flow")
+        #expect(preview.source == nil)
+
+        let structuredPreviewJSON = #"""
+        {
+          "terminal": "remote/t5",
+          "engine": "vela",
+          "text": "Structured delta",
+          "source": "structured",
+          "phase": "streaming",
+          "baseTotalLines": 10,
+          "baseLastMessageId": "m-10",
+          "turn": 2,
+          "updatedAt": 1766200501000
+        }
+        """#
+        let structuredPreview = try JSONDecoder().decode(HerdrLivePreview.self, from: Data(structuredPreviewJSON.utf8))
+        #expect(structuredPreview.source == .structured)
+        #expect(structuredPreview.text == "Structured delta")
+
+        let ptyPreviewJSON = #"""
+        {
+          "terminal": "t6",
+          "engine": "claude",
+          "text": "PTY scrape",
+          "source": "pty",
+          "phase": "settling",
+          "baseTotalLines": 11,
+          "baseLastMessageId": null,
+          "turn": 3,
+          "updatedAt": 1766200502000
+        }
+        """#
+        let ptyPreview = try JSONDecoder().decode(HerdrLivePreview.self, from: Data(ptyPreviewJSON.utf8))
+        #expect(ptyPreview.source == .pty)
+        #expect(ptyPreview.phase == .settling)
 
         let approvalJSON = #"""
         {

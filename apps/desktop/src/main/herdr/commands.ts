@@ -500,6 +500,9 @@ async function openTerminalAttach(
       ack: (bytes) => {
         if (bytes > 0) transport.sendCredit(channel, bytes)
       },
+      flush: () => {
+        coalescer.flush()
+      },
       close: () => {
         coalescer.clear()
         return transport.closeStream(channel)
