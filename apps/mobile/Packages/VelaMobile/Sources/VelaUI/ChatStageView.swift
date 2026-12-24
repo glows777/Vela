@@ -152,6 +152,7 @@ public struct ChatStageView: View {
                                 }
                             }
 
+                            let lastAssistantTurnId = turns.last(where: { $0.message.role == .assistant })?.id
                             ForEach(turns) { turn in
                                 let isMatch = turn.id == currentHighlightedTurnID
                                 Group {
@@ -170,6 +171,7 @@ public struct ChatStageView: View {
                                             textSize: session.chatTextSize,
                                             highlighted: isMatch,
                                             isLiveTurn: isLiveTurn,
+                                            isLatestAssistantTurn: turn.id == lastAssistantTurnId,
                                             session: session,
                                             onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                                         )

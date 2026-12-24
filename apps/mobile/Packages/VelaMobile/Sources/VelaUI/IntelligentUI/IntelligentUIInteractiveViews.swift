@@ -1,42 +1,145 @@
+import Foundation
+import VelaProtocol
+
+// MARK: - Cross-Platform Interactive Prop Parsers (Matching Desktop `primitives-interactive.tsx`)
+
+public struct VelaUiParsedTabItem: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let disabled: Bool
+
+    public init(id: String, label: String, disabled: Bool = false) {
+        self.id = id
+        self.label = label
+        self.disabled = disabled
+    }
+}
+
+public struct VelaUiParsedChoiceOption: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let description: String?
+    public let badge: String?
+    public let badgeTone: VelaUiTone?
+    public let disabled: Bool
+
+    public init(
+        id: String,
+        label: String,
+        description: String? = nil,
+        badge: String? = nil,
+        badgeTone: VelaUiTone? = nil,
+        disabled: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.badge = badge
+        self.badgeTone = badgeTone
+        self.disabled = disabled
+    }
+}
+
+public enum VelaUiInteractiveParsers {
+    /// Accepts string or finite number values only; rejects `.bool`, `.null`, and containers
+    /// so conditional expressions like `showRedis && { id: "redis" }` never turn into `"false"`.
+    private static func nonBoolScalarString(_ value: VelaUiPropValue?) -> String? {
+        guard let value else { return nil }
+        switch value {
+        case .string(let str):
+            return str.isEmpty ? nil : str
+        case .number(let num):
+            return num.isFinite ? value.displayString : nil
+        case .null, .bool, .handler, .array, .object:
+            return nil
+        }
+    }
+
+    public static func parseTabs(from props: [String: VelaUiPropValue]) -> [VelaUiParsedTabItem] {
+        guard let list = (props["items"] ?? props["options"])?.arrayValue else { return [] }
+        var seen = Set<String>()
+        var out: [VelaUiParsedTabItem] = []
+        out.reserveCapacity(list.count)
+        for item in list {
+            if let shorthand = nonBoolScalarString(item) {
+                guard seen.insert(shorthand).inserted else { continue }
+                out.append(VelaUiParsedTabItem(id: shorthand, label: shorthand, disabled: false))
+                continue
+            }
+            guard let obj = item.objectValue,
+                let id = nonBoolScalarString(obj["id"]) ?? nonBoolScalarString(obj["value"]),
+                seen.insert(id).inserted
+            else {
+                continue
+            }
+            let label = nonBoolScalarString(obj["label"]) ?? id
+            let disabled = obj["disabled"]?.boolValue ?? false
+            out.append(VelaUiParsedTabItem(id: id, label: label, disabled: disabled))
+        }
+        return out
+    }
+
+    public static func parseChoices(from props: [String: VelaUiPropValue]) -> [VelaUiParsedChoiceOption] {
+        guard let list = props["options"]?.arrayValue else { return [] }
+        var seen = Set<String>()
+        var out: [VelaUiParsedChoiceOption] = []
+        out.reserveCapacity(list.count)
+        for item in list {
+            if let shorthand = nonBoolScalarString(item) {
+                guard seen.insert(shorthand).inserted else { continue }
+                out.append(
+                    VelaUiParsedChoiceOption(
+                        id: shorthand,
+                        label: shorthand,
+                        description: nil,
+                        badge: nil,
+                        badgeTone: nil,
+                        disabled: false
+                    )
+                )
+                continue
+            }
+            guard let obj = item.objectValue,
+                let id = nonBoolScalarString(obj["id"]) ?? nonBoolScalarString(obj["value"]),
+                seen.insert(id).inserted
+            else {
+                continue
+            }
+            let label = nonBoolScalarString(obj["label"]) ?? id
+            let desc = obj["description"]?.stringValue ?? obj["desc"]?.stringValue
+            let badge = obj["badge"]?.stringValue
+            let badgeTone = obj["badgeTone"]?.stringValue.flatMap(VelaUiTone.init(rawValue:)) ?? .positive
+            let disabled = obj["disabled"]?.boolValue ?? false
+            out.append(
+                VelaUiParsedChoiceOption(
+                    id: id,
+                    label: label,
+                    description: desc,
+                    badge: badge,
+                    badgeTone: badgeTone,
+                    disabled: disabled
+                )
+            )
+        }
+        return out
+    }
+}
+
 #if os(iOS)
 import SwiftUI
 import UIKit
-import VelaProtocol
 
 // MARK: - Interactive Native SwiftUI Primitives (`Tabs`, `Slider`, `Toggle`, `Input`, `Select`, `Choice`)
 
 private let maxPendingEchoes = 32
-
-private struct ParsedTabItem: Identifiable {
-    let id: String
-    let label: String
-    let disabled: Bool
-}
 
 struct VelaUiTabsView: View {
     let node: VelaUiNode
     let palette: VelaUiPalette
     let onDispatch: VelaUiDispatch
 
-    private var items: [ParsedTabItem] {
-        guard let list = (node.props["items"] ?? node.props["options"])?.arrayValue else { return [] }
-        var seen = Set<String>()
-        var out: [ParsedTabItem] = []
-        out.reserveCapacity(list.count)
-        for (idx, item) in list.enumerated() {
-            if let str = item.displayString {
-                guard !str.isEmpty, seen.insert(str).inserted else { continue }
-                out.append(ParsedTabItem(id: str, label: str, disabled: false))
-                continue
-            }
-            let obj = item.objectValue ?? [:]
-            let id = obj["id"]?.displayString ?? obj["value"]?.displayString ?? "\(idx)"
-            guard seen.insert(id).inserted else { continue }
-            let label = obj["label"]?.displayString ?? id
-            let disabled = obj["disabled"]?.boolValue ?? false
-            out.append(ParsedTabItem(id: id, label: label, disabled: disabled))
-        }
-        return out
+    private var items: [VelaUiParsedTabItem] {
+        VelaUiInteractiveParsers.parseTabs(from: node.props)
     }
 
     private var selectedId: String {
@@ -456,15 +559,6 @@ struct VelaUiSelectView: View {
     }
 }
 
-private struct ParsedChoiceOption: Identifiable {
-    let id: String
-    let label: String
-    let description: String?
-    let badge: String?
-    let badgeTone: VelaUiTone?
-    let disabled: Bool
-}
-
 struct VelaUiChoiceView: View {
     let node: VelaUiNode
     let palette: VelaUiPalette
@@ -487,46 +581,8 @@ struct VelaUiChoiceView: View {
         return []
     }
 
-    private var options: [ParsedChoiceOption] {
-        guard let list = node.props["options"]?.arrayValue else { return [] }
-        var seen = Set<String>()
-        var out: [ParsedChoiceOption] = []
-        out.reserveCapacity(list.count)
-        for (idx, item) in list.enumerated() {
-            if let str = item.displayString {
-                guard !str.isEmpty, seen.insert(str).inserted else { continue }
-                out.append(
-                    ParsedChoiceOption(
-                        id: str,
-                        label: str,
-                        description: nil,
-                        badge: nil,
-                        badgeTone: nil,
-                        disabled: false
-                    )
-                )
-                continue
-            }
-            let obj = item.objectValue ?? [:]
-            let id = obj["id"]?.displayString ?? obj["value"]?.displayString ?? "\(idx)"
-            guard seen.insert(id).inserted else { continue }
-            let label = obj["label"]?.displayString ?? id
-            let desc = obj["description"]?.stringValue ?? obj["desc"]?.stringValue
-            let badge = obj["badge"]?.stringValue
-            let badgeTone = velaUiTone(obj["badgeTone"]?.stringValue) ?? .positive
-            let disabled = obj["disabled"]?.boolValue ?? false
-            out.append(
-                ParsedChoiceOption(
-                    id: id,
-                    label: label,
-                    description: desc,
-                    badge: badge,
-                    badgeTone: badgeTone,
-                    disabled: disabled
-                )
-            )
-        }
-        return out
+    private var options: [VelaUiParsedChoiceOption] {
+        VelaUiInteractiveParsers.parseChoices(from: node.props)
     }
 
     var body: some View {

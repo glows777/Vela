@@ -103,6 +103,7 @@ struct ChatAssistantTurnView: View {
     let textSize: ChatTextSize
     let highlighted: Bool
     let isLiveTurn: Bool
+    let isLatestAssistantTurn: Bool
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
 
@@ -134,6 +135,10 @@ struct ChatAssistantTurnView: View {
                     VelaMarkdownView(markdown: text, textSize: textSize)
                 case .intelligentUi(let id, let source, let isClosed, let mode):
                     let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
+                    let handoffRole: IntelligentUISandboxHandoffRole =
+                        (isLatestAssistantTurn && id.hasSuffix(":iui:0"))
+                        ? .committedTurn(terminal: display.message.sessionId, mode: mode)
+                        : .none
                     IntelligentUIBlockView(
                         blockId: id,
                         source: source,
@@ -141,6 +146,7 @@ struct ChatAssistantTurnView: View {
                         isLiveStreaming: isLiveTurn || !effectiveClosed,
                         mode: mode,
                         ptySoftWrap: false,
+                        handoffRole: handoffRole,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
@@ -359,6 +365,10 @@ struct ChatLivePreviewView: View {
                             }
                         }
                 case .intelligentUi(let source, let isClosed, let mode):
+                    let handoffRole: IntelligentUISandboxHandoffRole =
+                        entry.id.hasSuffix(":0")
+                        ? .livePreview(terminal: preview.terminal, mode: mode)
+                        : .none
                     IntelligentUIBlockView(
                         blockId: entry.id,
                         source: source,
@@ -366,6 +376,7 @@ struct ChatLivePreviewView: View {
                         isLiveStreaming: true,
                         mode: mode,
                         ptySoftWrap: preview.source == .pty,
+                        handoffRole: handoffRole,
                         session: session,
                         textSize: textSize,
                         onSendToAgent: onSendToAgent

@@ -3,212 +3,7 @@ import SwiftUI
 import UIKit
 import VelaProtocol
 
-// MARK: - Block Controller & Style A Frameless SwiftUI Surface (`UI | Code` + Fluid Reveal)
-
-@MainActor
-@Observable
-final class IntelligentUIBlockController {
-    private(set) var status: VelaUiRenderStatus = .pending
-    private(set) var tree: VelaUiTree?
-    private(set) var stale = false
-    private(set) var error: VelaUiError?
-
-    private let blockId: String
-    private var sandbox: IntelligentUISandbox?
-    private var lastSyncedKey: String?
-    private var renderGeneration: UInt64 = 0
-    private var stateEpoch: UInt64 = 0
-
-    init(blockId: String) {
-        self.blockId = blockId
-    }
-
-    func sync(
-        source: String,
-        isClosed: Bool,
-        mode: VelaUiCompileMode = .fenced,
-        ptySoftWrap: Bool = false,
-        session: BridgeSessionModel
-    ) async {
-        let syncKey = "\(mode.rawValue)::\(ptySoftWrap ? 1 : 0)::\(isClosed ? 1 : 0)::\(source)"
-        if syncKey == lastSyncedKey, (status == .ready && sandbox != nil) || status == .error {
-            return
-        }
-        renderGeneration &+= 1
-        let generation = renderGeneration
-
-        // Coalesce rapid live tokens gently once an initial frame is mounted without delaying final settle.
-        if !isClosed, tree != nil {
-            do {
-                try await Task.sleep(for: .milliseconds(45))
-            } catch {
-                return
-            }
-            guard generation == renderGeneration else { return }
-        }
-
-        guard session.connectionStatus.isConnected else {
-            if tree == nil, isClosed {
-                status = .error
-                error = VelaUiError(
-                    code: .runtimeError,
-                    message: VelaL10n.tr("Connect to your Host Bridge to render interactive views.")
-                )
-            }
-            return
-        }
-
-        let compiled: VelaUiCompileResult
-        do {
-            compiled = try await session.compileIntelligentUi(
-                source: source,
-                streaming: !isClosed,
-                mode: mode,
-                ptySoftWrap: ptySoftWrap
-            )
-        } catch is CancellationError {
-            return
-        } catch {
-            guard generation == renderGeneration else { return }
-            if !isClosed, tree != nil {
-                stale = true
-                return
-            }
-            status = .error
-            self.error = VelaUiError(code: .runtimeError, message: error.localizedDescription)
-            return
-        }
-
-        guard generation == renderGeneration else { return }
-
-        switch compiled.status {
-        case .pending:
-            if tree != nil {
-                stale = true
-            } else {
-                status = .pending
-                error = nil
-            }
-            lastSyncedKey = syncKey
-            return
-
-        case .error:
-            let compileErr = compiled.error ?? VelaUiError(
-                code: .compileError,
-                message: VelaL10n.tr("Unable to compile interactive view.")
-            )
-            if !isClosed, compileErr.code != .securityError {
-                if tree != nil {
-                    stale = true
-                } else {
-                    status = .pending
-                }
-                return
-            }
-            status = .error
-            tree = nil
-            stale = false
-            error = compileErr
-            lastSyncedKey = syncKey
-            return
-
-        case .ok:
-            guard let code = compiled.code else {
-                status = .error
-                error = VelaUiError(code: .compileError, message: VelaL10n.tr("Compiler returned empty output."))
-                return
-            }
-            let runtimeSource = compiled.runtimeSource ?? session.cachedIntelligentUiRuntime
-            let activeSandbox = ensureSandbox(runtimeSource: runtimeSource)
-            stateEpoch &+= 1
-            let expectedEpoch = stateEpoch
-            let result = await activeSandbox.render(
-                compiledCode: code,
-                runtimeSource: runtimeSource,
-                streaming: !isClosed
-            )
-            guard generation == renderGeneration else { return }
-            if expectedEpoch == stateEpoch {
-                applyRenderResult(result)
-            }
-            lastSyncedKey = syncKey
-        }
-    }
-
-    func dispatch(
-        handlerId: String,
-        args: [VelaUiPropValue],
-        onSendToAgent: ((String) -> Void)?
-    ) {
-        guard let sandbox else { return }
-        stateEpoch &+= 1
-        let expectedEpoch = stateEpoch
-        Task { @MainActor [weak self] in
-            let result = await sandbox.dispatch(handlerId: handlerId, args: args)
-            guard let self else { return }
-            if expectedEpoch == self.stateEpoch {
-                self.applyRenderResult(result)
-            }
-            if let actions = result.actions {
-                for action in actions {
-                    switch action.actionType {
-                    case .sendToAgent:
-                        onSendToAgent?(action.text)
-                    case .copyText:
-                        UIPasteboard.general.string = action.text
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    case nil:
-                        break
-                    }
-                }
-            }
-        }
-    }
-
-    func dispose() {
-        renderGeneration &+= 1
-        stateEpoch &+= 1
-        lastSyncedKey = nil
-        sandbox?.disposeInBackground()
-        sandbox = nil
-    }
-
-    private func ensureSandbox(runtimeSource: String?) -> IntelligentUISandbox {
-        if let sandbox {
-            return sandbox
-        }
-        let created = IntelligentUISandbox(
-            instanceId: blockId,
-            runtimeSource: runtimeSource,
-            onTimerUpdate: { [weak self] result in
-                Task { @MainActor [weak self] in
-                    self?.applyRenderResult(result)
-                }
-            }
-        )
-        self.sandbox = created
-        return created
-    }
-
-    private func applyRenderResult(_ result: VelaUiRenderResult) {
-        status = result.status
-        stale = result.stale ?? false
-        if result.status == .ready, let renderedTree = result.tree {
-            tree = renderedTree
-            error = nil
-        } else if result.status == .error {
-            tree = nil
-            error = result.error
-            if let code = result.error?.code,
-                code == .timeout || code == .memoryLimit || code == .instanceNotFound
-            {
-                sandbox?.disposeInBackground()
-                sandbox = nil
-                lastSyncedKey = nil
-            }
-        }
-    }
-}
+// MARK: - Style A Frameless SwiftUI Surface (`UI | Code` + Fluid Streaming Reveal)
 
 /// Inline native iOS 26 Intelligent UI block (Style A Frameless default, `UI | Code` toggle,
 /// fluid `.snappy(duration: 0.22, extraBounce: 0)` reveal strictly gated to live streaming
@@ -225,6 +20,7 @@ struct IntelligentUIBlockView: View {
     let isLiveStreaming: Bool
     let mode: VelaUiCompileMode
     let ptySoftWrap: Bool
+    let handoffRole: IntelligentUISandboxHandoffRole
     let session: BridgeSessionModel
     let textSize: ChatTextSize
     let onSendToAgent: ((String) -> Void)?
@@ -243,6 +39,7 @@ struct IntelligentUIBlockView: View {
         isLiveStreaming: Bool,
         mode: VelaUiCompileMode = .fenced,
         ptySoftWrap: Bool = false,
+        handoffRole: IntelligentUISandboxHandoffRole = .none,
         session: BridgeSessionModel,
         textSize: ChatTextSize,
         onSendToAgent: ((String) -> Void)?
@@ -253,6 +50,7 @@ struct IntelligentUIBlockView: View {
         self.isLiveStreaming = isLiveStreaming
         self.mode = mode
         self.ptySoftWrap = ptySoftWrap
+        self.handoffRole = handoffRole
         self.session = session
         self.textSize = textSize
         self.onSendToAgent = onSendToAgent
@@ -263,8 +61,14 @@ struct IntelligentUIBlockView: View {
         isLiveStreaming && !reduceMotion
     }
 
-    private var syncTaskId: String {
-        "\(blockId)::\(mode.rawValue)::\(ptySoftWrap ? 1 : 0)::\(isClosed ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)::\(source)"
+    private var syncRequest: IntelligentUIBlockSyncRequest {
+        IntelligentUIBlockSyncRequest(
+            source: source,
+            isClosed: isClosed,
+            mode: mode,
+            ptySoftWrap: ptySoftWrap,
+            isConnected: session.connectionStatus.isConnected
+        )
     }
 
     var body: some View {
@@ -286,11 +90,9 @@ struct IntelligentUIBlockView: View {
                         palette: palette,
                         textSize: textSize,
                         onDispatch: { handlerId, args in
-                            controller.dispatch(
-                                handlerId: handlerId,
-                                args: args,
-                                onSendToAgent: onSendToAgent
-                            )
+                            controller.dispatch(handlerId: handlerId, args: args) { actions in
+                                handleActions(actions)
+                            }
                         }
                     )
                     .transition(VelaUiMotion.revealTransition(enabled: shouldAnimateReveal))
@@ -304,19 +106,47 @@ struct IntelligentUIBlockView: View {
             .animation(revealAnimation, value: "\(viewMode.rawValue)::\(controller.status.rawValue)::\(controller.tree?.root?.key ?? "")")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: syncTaskId) {
-            await controller.sync(
-                source: source,
-                isClosed: isClosed,
-                mode: mode,
-                ptySoftWrap: ptySoftWrap,
-                session: session
-            )
+        .onChange(of: syncRequest, initial: true) { _, next in
+            enqueueSync(next)
+        }
+        .onAppear {
+            enqueueSync(syncRequest)
         }
         .onDisappear {
             controller.dispose()
         }
         .accessibilityIdentifier("intelligentUiBlock_\(blockId)")
+    }
+
+    private func enqueueSync(_ request: IntelligentUIBlockSyncRequest) {
+        controller.enqueue(
+            request,
+            handoff: session.intelligentUiHandoff,
+            handoffRole: handoffRole,
+            compile: { req in
+                try await session.compileIntelligentUi(
+                    source: req.source,
+                    streaming: !req.isClosed,
+                    mode: req.mode,
+                    ptySoftWrap: req.ptySoftWrap
+                )
+            },
+            cachedRuntime: { session.cachedIntelligentUiRuntime }
+        )
+    }
+
+    private func handleActions(_ actions: [VelaUiAction]) {
+        for action in actions {
+            switch action.actionType {
+            case .sendToAgent:
+                onSendToAgent?(action.text)
+            case .copyText:
+                UIPasteboard.general.string = action.text
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            case nil:
+                break
+            }
+        }
     }
 
     private func modeSwitchPill(palette: VelaUiPalette) -> some View {

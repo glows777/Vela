@@ -901,6 +901,223 @@ struct IntelligentUITests {
         await capBox.dispose()
     }
 
+    // MARK: - Leading-Edge Streaming Throttle, Interactive Parsers & Preview-to-Commit Handoff
+
+    @Test("IntelligentUIBlockController leading-edge coalescing renders intermediate frames under rapid 15ms tokens with 20ms compile RTT and flushes immediately on settle")
+    @MainActor
+    func blockControllerLeadingEdgeStreamingCoalescing() async throws {
+        let runtime = try Self.loadCanonicalRuntimeSource()
+        let controller = IntelligentUIBlockController(blockId: "test-coalesce", streamCoalesceMs: 45)
+        defer { controller.dispose() }
+
+        var compiledTokens: [String] = []
+        var renderedFrames: [String] = []
+        var observedClosedFrame = false
+
+        let compileHandler: IntelligentUIBlockController.CompileHandler = { req in
+            compiledTokens.append(req.source)
+            // Simulate 20ms Bridge RTT (> 15ms token cadence): must NOT be cancelled mid-flight!
+            try await Task.sleep(for: .milliseconds(20))
+            let escaped = req.source.replacingOccurrences(of: "\"", with: "\\\"")
+            return VelaUiCompileResult(
+                status: .ok,
+                code: """
+                function __VelaMdx() {
+                  return __h(Stack, { gap: "md", __mdxRoot: true },
+                    __h(Markdown, { key: "mdx_0" }, "\(escaped)")
+                  );
+                }
+                return __VelaMdx;
+                """,
+                autoClosedCount: 0,
+                compileMs: 1.0,
+                runtimeSource: runtime
+            )
+        }
+
+        // Feed 12 rapid streaming tokens spaced 15ms apart (total 180ms, well below 45ms debounce).
+        for step in 1...12 {
+            controller.enqueue(
+                IntelligentUIBlockSyncRequest(
+                    source: "token-\(step)",
+                    isClosed: false,
+                    mode: .mdx,
+                    ptySoftWrap: false,
+                    isConnected: true
+                ),
+                compile: compileHandler,
+                cachedRuntime: { runtime }
+            )
+            try await Task.sleep(for: .milliseconds(15))
+            if let text = controller.tree?.root?.childNodes.first?.textContent,
+                renderedFrames.last != text
+            {
+                renderedFrames.append(text)
+            }
+        }
+
+        // Must have rendered Frame 1 ("token-1") plus multiple intermediate frames BEFORE settle!
+        #expect(compiledTokens.first == "token-1")
+        #expect(renderedFrames.count >= 3, "Expected >= 3 intermediate streaming frames, got \(renderedFrames)")
+        #expect(renderedFrames.first == "token-1")
+
+        // Final settled frame (`isClosed: true`) bypasses remaining throttle delay and completes cleanly.
+        let settleStart = CFAbsoluteTimeGetCurrent()
+        controller.enqueue(
+            IntelligentUIBlockSyncRequest(
+                source: "token-final",
+                isClosed: true,
+                mode: .mdx,
+                ptySoftWrap: false,
+                isConnected: true
+            ),
+            compile: compileHandler,
+            cachedRuntime: { runtime }
+        )
+
+        let deadline = Date().addingTimeInterval(1.0)
+        while Date() < deadline {
+            if controller.tree?.root?.childNodes.first?.textContent == "token-final" {
+                observedClosedFrame = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let settleMs = (CFAbsoluteTimeGetCurrent() - settleStart) * 1000.0
+        #expect(observedClosedFrame == true)
+        #expect(settleMs < 250)
+    }
+
+    @Test("VelaUiInteractiveParsers skips bool/null/empty-object entries and deduplicates IDs matching Desktop")
+    func interactiveParsersSkipPhantomEntries() {
+        let rawList: [VelaUiPropValue] = [
+            .string("SQLite WAL"),
+            .string("SQLite WAL"), // duplicate string
+            .string(""), // empty string
+            .bool(false), // e.g. `showRedis && { id: "redis", label: "Redis" }`
+            .bool(true),
+            .null,
+            .object([:]), // empty object
+            .object(["label": .string("Missing ID")]),
+            .object(["id": .bool(false), "label": .string("Bool ID")]),
+            .number(42),
+            .number(.nan),
+            .object([
+                "id": .string("redis"),
+                "label": .string("Redis Cluster"),
+                "description": .string("Sub-ms cache"),
+                "badge": .string("Fast"),
+            ]),
+            .object([
+                "id": .string("redis"),
+                "label": .string("Duplicate Redis"),
+            ]),
+            .object([
+                "value": .string("hybrid"),
+                "label": .string("Hybrid"),
+                "disabled": .bool(true),
+            ]),
+        ]
+
+        // Tabs reads `options` fallback as well as `items`, never producing "false"/"true"/"0".
+        let tabs = VelaUiInteractiveParsers.parseTabs(from: ["options": .array(rawList)])
+        #expect(tabs == [
+            VelaUiParsedTabItem(id: "SQLite WAL", label: "SQLite WAL", disabled: false),
+            VelaUiParsedTabItem(id: "42", label: "42", disabled: false),
+            VelaUiParsedTabItem(id: "redis", label: "Redis Cluster", disabled: false),
+            VelaUiParsedTabItem(id: "hybrid", label: "Hybrid", disabled: true),
+        ])
+
+        // Choice skips bool/null/empty objects identically.
+        let choices = VelaUiInteractiveParsers.parseChoices(from: ["options": .array(rawList)])
+        #expect(choices == [
+            VelaUiParsedChoiceOption(id: "SQLite WAL", label: "SQLite WAL"),
+            VelaUiParsedChoiceOption(id: "42", label: "42"),
+            VelaUiParsedChoiceOption(
+                id: "redis",
+                label: "Redis Cluster",
+                description: "Sub-ms cache",
+                badge: "Fast",
+                badgeTone: .positive,
+                disabled: false
+            ),
+            VelaUiParsedChoiceOption(
+                id: "hybrid",
+                label: "Hybrid",
+                description: nil,
+                badge: nil,
+                badgeTone: .positive,
+                disabled: true
+            ),
+        ])
+    }
+
+    @Test("IntelligentUISandboxHandoff preserves mid-stream slider state across livePreview -> committedTurn commit")
+    @MainActor
+    func previewToCommitSandboxHandoffZeroSnapBack() async throws {
+        let runtime = try Self.loadCanonicalRuntimeSource()
+        let handoff = IntelligentUISandboxHandoff(ttlMilliseconds: 5_000)
+        defer { handoff.disposeAll() }
+
+        let mdxCode = #"""
+        function __VelaMdx() {
+          const [qps, setQps] = useState(1000);
+          return __h(Stack, { gap: "md", __mdxRoot: true },
+            __h(Markdown, { key: "mdx_0" }, __velaText("QPS: ", () => qps)),
+            __h(Slider, { label: "QPS", value: qps, min: 100, max: 20000, onChange: setQps })
+          );
+        }
+        return __VelaMdx;
+        """#
+
+        let compileHandler: IntelligentUIBlockController.CompileHandler = { _ in
+            VelaUiCompileResult(status: .ok, code: mdxCode, runtimeSource: runtime)
+        }
+
+        // 1. Live preview mounts and user drags slider to 8500.
+        let previewController = IntelligentUIBlockController(blockId: "live:t1:mdx:0", streamCoalesceMs: 0)
+        previewController.enqueue(
+            IntelligentUIBlockSyncRequest(source: "stream", isClosed: false, mode: .mdx),
+            handoff: handoff,
+            handoffRole: .livePreview(terminal: "t1", mode: .mdx),
+            compile: compileHandler,
+            cachedRuntime: { runtime }
+        )
+        let deadline1 = Date().addingTimeInterval(1.0)
+        while previewController.tree == nil && Date() < deadline1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let sliderHandler = try #require(previewController.tree?.root?.childNodes[1].props["onChange"]?.handlerId)
+        previewController.dispatch(handlerId: sliderHandler, args: [.number(8500)])
+        let deadline2 = Date().addingTimeInterval(1.0)
+        while previewController.tree?.root?.childNodes[0].textContent != "QPS: 8500" && Date() < deadline2 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(previewController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+
+        // 2. Preview disappears before committed turn mounts (parks sandbox instead of disposing).
+        previewController.dispose()
+
+        // 3. Committed turn mounts, claims sandbox immediately with 0ms flash and 0 slider snap-back!
+        let committedController = IntelligentUIBlockController(blockId: "m1:iui:0", streamCoalesceMs: 0)
+        defer { committedController.dispose() }
+        committedController.enqueue(
+            IntelligentUIBlockSyncRequest(source: "settled", isClosed: true, mode: .mdx),
+            handoff: handoff,
+            handoffRole: .committedTurn(terminal: "t1", mode: .mdx),
+            compile: compileHandler,
+            cachedRuntime: { runtime }
+        )
+        // Immediately adopts live tree (8500) before settled compile finishes!
+        #expect(committedController.status == .ready)
+        #expect(committedController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+
+        // After settled compile hot-swaps onto the handed-off sandbox, slider stays at 8500!
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(committedController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+        #expect(committedController.tree?.root?.childNodes[1].props["value"]?.doubleValue == 8500)
+    }
+
     // MARK: - Diff Engine & Zero Internal Jargon Presentation
 
     @Test("Computes word/line diffs accurately and strips internal jargon from user-facing error summaries")
