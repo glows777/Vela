@@ -4,26 +4,26 @@ import Foundation
 // Byte-exact Swift port of `hasVelaMdxSignal` from
 // `apps/desktop/src/shared/intelligent-ui/{mdx-scanner,mdx-expr}.ts`.
 
-private struct ActiveMdxFence {
+struct ActiveMdxFence {
     let char: UInt8
     let len: Int
 }
 
-private let mdxJsOpenTagBytes: [UInt8] = Array("vela-js".utf8)
+let mdxJsOpenTagBytes: [UInt8] = Array("vela-js".utf8)
 
-private let mdxTopLevelAllowlistedTags: Set<String> = Set(
+let mdxTopLevelAllowlistedTags: Set<String> = Set(
     VelaUiNodeType.allCases
         .filter { !$0.isSvgElement || $0 == .svg }
         .map(\.rawValue)
 )
 
 @inline(__always)
-private func isMdxHws(_ byte: UInt8) -> Bool {
+func isMdxHws(_ byte: UInt8) -> Bool {
     byte == 0x20 || byte == 0x09 // ' ' | '\t'
 }
 
 @inline(__always)
-private func isMdxIdentChar(_ byte: UInt8) -> Bool {
+func isMdxIdentChar(_ byte: UInt8) -> Bool {
     (byte >= 0x41 && byte <= 0x5A) // A-Z
         || (byte >= 0x61 && byte <= 0x7A) // a-z
         || (byte >= 0x30 && byte <= 0x39) // 0-9
@@ -68,7 +68,7 @@ private func isJsWhitespaceOnly(_ bytes: [UInt8], from start: Int, to end: Int) 
     return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-private func matchMdxFenceLine(
+func matchMdxFenceLine(
     _ bytes: [UInt8],
     lineStart: Int,
     activeFence: ActiveMdxFence?
@@ -114,7 +114,7 @@ private func matchMdxFenceLine(
     return ActiveMdxFence(char: ch, len: count)
 }
 
-private func skipMdxInlineCodeSpan(_ bytes: [UInt8], from pos: Int) -> Int {
+func skipMdxInlineCodeSpan(_ bytes: [UInt8], from pos: Int) -> Int {
     let len = bytes.count
     var ticks = 0
     while pos + ticks < len && bytes[pos + ticks] == 0x60 {
@@ -176,7 +176,7 @@ private func matchMdxAllowlistedTag(_ bytes: [UInt8], at pos: Int) -> Bool {
     return next == 0x2F && end + 1 < len && bytes[end + 1] == 0x3E // "/>"
 }
 
-private func indexOfNewline(_ bytes: [UInt8], from start: Int) -> Int {
+func indexOfNewline(_ bytes: [UInt8], from start: Int) -> Int {
     var i = start
     let len = bytes.count
     while i < len {
@@ -186,13 +186,14 @@ private func indexOfNewline(_ bytes: [UInt8], from start: Int) -> Int {
     return len
 }
 
-private func scanMdxLineForInlineJs(
+func scanMdxLineForInlineJs(
     _ bytes: [UInt8],
     from: Int,
     initialLineEnd: Int
-) -> (jsFound: Bool, nextLineStart: Int) {
+) -> (jsFound: Bool, pendingTailPos: Int, nextLineStart: Int) {
     let len = bytes.count
     var curLineEnd = initialLineEnd
+    var pendingTailPos = -1
     var i = from
     while i < curLineEnd {
         let ch = bytes[i]
@@ -203,15 +204,45 @@ private func scanMdxLineForInlineJs(
             }
             continue
         }
-        if ch == 0x3C
-            && (i == 0 || !isMdxIdentChar(bytes[i - 1]))
-            && matchMdxJsBlockOpen(bytes, at: i) >= 0
-        {
-            return (true, curLineEnd < len ? curLineEnd + 1 : len)
+        if ch == 0x3C && (i == 0 || !isMdxIdentChar(bytes[i - 1])) {
+            if matchMdxJsBlockOpen(bytes, at: i) >= 0 {
+                return (true, -1, curLineEnd < len ? curLineEnd + 1 : len)
+            }
+            if pendingTailPos < 0 && curLineEnd >= len {
+                let tailStart = i + 1
+                var noBreakOrClose = true
+                for idx in tailStart..<len {
+                    let b = bytes[idx]
+                    if b == 0x3E || b == 0x0A || b == 0x0D {
+                        noBreakOrClose = false
+                        break
+                    }
+                }
+                if noBreakOrClose {
+                    if tailStart == len {
+                        pendingTailPos = i
+                    } else if bytes[tailStart] >= 0x61 && bytes[tailStart] <= 0x7A {
+                        var lowerDash = true
+                        for idx in (tailStart + 1)..<len {
+                            let b = bytes[idx]
+                            if !(b >= 0x61 && b <= 0x7A) && b != 0x2D {
+                                lowerDash = false
+                                break
+                            }
+                        }
+                        if lowerDash {
+                            let tail = String(decoding: bytes[tailStart..<len], as: UTF8.self)
+                            if "vela-js".hasPrefix(tail) {
+                                pendingTailPos = i
+                            }
+                        }
+                    }
+                }
+            }
         }
         i += 1
     }
-    return (false, curLineEnd < len ? curLineEnd + 1 : len)
+    return (false, pendingTailPos, curLineEnd < len ? curLineEnd + 1 : len)
 }
 
 /// Zero-overhead fast gate deciding whether an assistant message uses full-message

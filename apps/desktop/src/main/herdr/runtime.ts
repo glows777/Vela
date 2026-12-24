@@ -14,7 +14,8 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import { extractLatestAssistantPreview } from '../notification-hud-model.ts'
+import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
+import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
 import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
@@ -74,6 +75,7 @@ type HerdrRuntimeExtras = {
   velaAgentDir?: string
   userDataDir?: string
   resizeAttachmentImage?: (bytes: Buffer, maxEdge: number) => string | undefined
+  renderMdxPreview?: MdxPreviewRenderer
   notifications?: HerdrRuntimeNotificationOptions
   transcriptOptions?: HerdrRuntimeTranscriptOptions
 }
@@ -233,7 +235,10 @@ export function createHerdrRuntime(
         false,
         true,
       )
-      return extractLatestAssistantPreview(state.messages)
+      return extractLatestAssistantPreviewAsync(
+        state.messages,
+        extras?.renderMdxPreview,
+      )
     }
     if (alertState === 'blocked') {
       const approval = await getHerdrApproval(client, terminal.address)

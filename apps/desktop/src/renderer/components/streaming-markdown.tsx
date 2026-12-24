@@ -18,7 +18,11 @@ import {
   encodeAssistantImageSentinel,
   parseAssistantImageMarkdownTarget,
 } from '../../shared/assistant-images.ts'
-import { hasVelaMdxSignal } from '../../shared/intelligent-ui/mdx-scanner.ts'
+import {
+  extractMdxFallbackMarkdown,
+  hasVelaMdxSignal,
+  maskStreamingPreMdxText,
+} from '../../shared/intelligent-ui/mdx-scanner.ts'
 import { useI18n } from '../i18n.tsx'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
@@ -47,8 +51,119 @@ import {
 
 type MarkdownElement = Extract<MarkdownChild, { type: 'element' }>
 
-type InkSlice = { start: number; end: number; delayMs: number; addedAt: number }
+type InkSlice = {
+  start: number
+  end: number
+  delayMs: number
+  addedAt: number
+}
 type MarkdownSegment = { text: string; offset: number }
+
+export type StreamingInkState = {
+  paintedLen: number
+  lastTailOffset: number
+  slices: readonly InkSlice[]
+  lastText: string | null
+  lastLive: boolean
+  lastReduced: boolean
+}
+
+export function createStreamingInkState(
+  textLength: number,
+  visibleLen: number,
+  tailOffset: number,
+  live: boolean,
+  reduced: boolean,
+): StreamingInkState {
+  // Rehydrate decision uses the full text length so holding a short tail at the
+  // 160-char boundary never drops the 0ms direct paint for an already long message.
+  return {
+    paintedLen: textLength > REHYDRATE_SKIP_LEN ? visibleLen : 0,
+    lastTailOffset: tailOffset,
+    slices: EMPTY_SLICES,
+    lastText: null,
+    lastLive: live,
+    lastReduced: reduced,
+  }
+}
+
+export function advanceStreamingInkState(
+  state: StreamingInkState,
+  input: {
+    text: string
+    tailText: string
+    tailOffset: number
+    visibleLen: number
+    isMdx: boolean
+    live: boolean
+    reduced: boolean
+    now?: number
+  },
+): void {
+  const { text, tailText, tailOffset, visibleLen, isMdx, live, reduced } = input
+  if (
+    text === state.lastText &&
+    live === state.lastLive &&
+    reduced === state.lastReduced
+  ) {
+    return
+  }
+  const prevText = state.lastText
+  const textShrank = prevText !== null && text.length < prevText.length
+  state.lastText = text
+  state.lastLive = live
+  state.lastReduced = reduced
+
+  if (isMdx || !live || reduced) {
+    state.slices = EMPTY_SLICES
+    state.paintedLen = visibleLen
+    state.lastTailOffset = tailOffset
+    return
+  }
+
+  const now = input.now ?? performance.now()
+  let nextSlices = state.slices
+  if (textShrank || tailOffset !== state.lastTailOffset) {
+    nextSlices = EMPTY_SLICES
+    if (textShrank) state.paintedLen = 0
+    state.lastTailOffset = tailOffset
+  } else if (visibleLen < state.paintedLen) {
+    // Holdback contraction (e.g. 1-3 space indented fence `"  "` -> `"  \`"` or
+    // pre-MDX `{expr` / `<Tag` holdback): clamp painted cursor and active slices
+    // instead of resetting `paintedLen` to 0 and re-animating settled prose.
+    state.paintedLen = visibleLen
+    const maxLocal = tailText.length
+    nextSlices = nextSlices
+      .filter((s) => s.start < maxLocal)
+      .map((s) => (s.end > maxLocal ? { ...s, end: maxLocal } : s))
+  }
+
+  if (visibleLen > state.paintedLen) {
+    const deltaStart = Math.max(tailOffset, state.paintedLen) - tailOffset
+    const deltaText = tailText.slice(deltaStart)
+    const segments = segmentInkDelta(deltaText, deltaStart)
+    if (segments.length > MAX_BURST_SEGMENTS) {
+      nextSlices = EMPTY_SLICES
+    } else if (segments.length >= 1) {
+      const baseList =
+        nextSlices.length > MAX_ACTIVE_SLICES
+          ? nextSlices.filter((s) => now - s.addedAt < SETTLED_SLICE_TTL_MS)
+          : nextSlices
+      const added: InkSlice[] = segments.map((seg, i) => ({
+        start: seg.start,
+        end: seg.end,
+        delayMs:
+          segments.length === 1
+            ? 0
+            : Math.min(i * STAGGER_STEP_MS, STAGGER_CAP_MS),
+        addedAt: now,
+      }))
+      nextSlices = [...baseList, ...added]
+    }
+    state.paintedLen = visibleLen
+  }
+  state.slices = nextSlices
+}
 
 const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:/m
 const INDENTED_RE = /^(?: {2,}|\t)/
@@ -502,82 +617,47 @@ export const ReplyText = memo(function ReplyText({
 }) {
   const reduced = (useReducedMotion() ?? false) || typeof window === 'undefined'
   const isMdx = allowMdx && hasVelaMdxSignal(text)
+  const streamText =
+    allowMdx && live && !isMdx ? maskStreamingPreMdxText(text) : text
   const wasSplitRef = useRef(false)
   const split = useMemo(() => {
     if (!isMdx && (live || wasSplitRef.current) && !starts) {
-      const next = splitStableMarkdownPrefix(text)
+      const next = splitStableMarkdownPrefix(streamText)
       if (next.stableBlocks.length > 0) wasSplitRef.current = true
       return next
     }
-    return { stableBlocks: [] as MarkdownSegment[], tail: { text, offset: 0 } }
-  }, [isMdx, text, live, starts])
+    return {
+      stableBlocks: [] as MarkdownSegment[],
+      tail: { text: streamText, offset: 0 },
+    }
+  }, [isMdx, streamText, live, starts])
   const tailText = live
     ? holdbackIncompleteFenceTail(split.tail.text)
     : split.tail.text
   const visibleLen = split.tail.offset + tailText.length
 
-  // Rehydrate decision uses the full text length so holding a short tail at the
-  // 160-char boundary never drops the 0ms direct paint for an already long message.
-  const paintedLenRef = useRef(
-    text.length > REHYDRATE_SKIP_LEN ? visibleLen : 0,
-  )
-  const lastTailOffsetRef = useRef(split.tail.offset)
-  const slicesRef = useRef<readonly InkSlice[]>(EMPTY_SLICES)
-  const lastTextRef = useRef<string | null>(null)
-  const lastLiveRef = useRef(live)
-  const lastReducedRef = useRef(reduced)
-
-  if (
-    text !== lastTextRef.current ||
-    live !== lastLiveRef.current ||
-    reduced !== lastReducedRef.current
-  ) {
-    lastTextRef.current = text
-    lastLiveRef.current = live
-    lastReducedRef.current = reduced
-    if (isMdx || !live || reduced) {
-      slicesRef.current = EMPTY_SLICES
-      paintedLenRef.current = visibleLen
-      lastTailOffsetRef.current = split.tail.offset
-    } else {
-      const now = performance.now()
-      let nextSlices = slicesRef.current
-      if (
-        visibleLen < paintedLenRef.current ||
-        split.tail.offset !== lastTailOffsetRef.current
-      ) {
-        nextSlices = EMPTY_SLICES
-        if (visibleLen < paintedLenRef.current) paintedLenRef.current = 0
-        lastTailOffsetRef.current = split.tail.offset
-      }
-      if (visibleLen > paintedLenRef.current) {
-        const deltaStart =
-          Math.max(split.tail.offset, paintedLenRef.current) - split.tail.offset
-        const deltaText = tailText.slice(deltaStart)
-        const segments = segmentInkDelta(deltaText, deltaStart)
-        if (segments.length > MAX_BURST_SEGMENTS) {
-          nextSlices = EMPTY_SLICES
-        } else if (segments.length >= 1) {
-          const baseList =
-            nextSlices.length > MAX_ACTIVE_SLICES
-              ? nextSlices.filter((s) => now - s.addedAt < SETTLED_SLICE_TTL_MS)
-              : nextSlices
-          const added: InkSlice[] = segments.map((seg, i) => ({
-            start: seg.start,
-            end: seg.end,
-            delayMs:
-              segments.length === 1
-                ? 0
-                : Math.min(i * STAGGER_STEP_MS, STAGGER_CAP_MS),
-            addedAt: now,
-          }))
-          nextSlices = [...baseList, ...added]
-        }
-        paintedLenRef.current = visibleLen
-      }
-      slicesRef.current = nextSlices
-    }
+  const inkRef = useRef<StreamingInkState | null>(null)
+  let inkState = inkRef.current
+  if (inkState === null) {
+    inkState = createStreamingInkState(
+      text.length,
+      visibleLen,
+      split.tail.offset,
+      live,
+      reduced,
+    )
+    inkRef.current = inkState
   }
+  advanceStreamingInkState(inkState, {
+    text,
+    tailText,
+    tailOffset: split.tail.offset,
+    visibleLen,
+    isMdx,
+    live,
+    reduced,
+  })
+  const tailSlices = inkState.slices
 
   const scope = useMemo(
     () =>
@@ -592,7 +672,7 @@ export const ReplyText = memo(function ReplyText({
   if (isMdx) {
     const plainFallback = (
       <MarkdownBlock
-        text={text}
+        text={extractMdxFallbackMarkdown(text, live)}
         index={index}
         starts={starts}
         baseOffset={0}
@@ -632,7 +712,7 @@ export const ReplyText = memo(function ReplyText({
           index={index}
           starts={starts}
           baseOffset={block.offset}
-          slices={block === split.tail ? slicesRef.current : EMPTY_SLICES}
+          slices={block === split.tail ? tailSlices : EMPTY_SLICES}
           scope={scope}
         />
       ))}

@@ -263,12 +263,16 @@ public enum VelaUiFenceSplitter {
         let lineBreak: Substring
     }
 
-    public static func split(_ text: String) -> [VelaUiMarkdownPart] {
+    public static func split(_ text: String, isStreaming: Bool = false) -> [VelaUiMarkdownPart] {
         guard !text.isEmpty else { return [] }
         if hasVelaMdxSignal(text) {
             return [.intelligentUi(source: text, isClosed: true, mode: .mdx)]
         }
         guard text.contains("```") || text.contains("~~~") else {
+            if isStreaming {
+                let masked = maskStreamingPreMdxText(text)
+                return masked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [.markdown(masked)]
+            }
             return [.markdown(text)]
         }
 
@@ -333,6 +337,10 @@ public enum VelaUiFenceSplitter {
         }
 
         if !sawAnyUiBlock {
+            if isStreaming {
+                let masked = maskStreamingPreMdxText(text)
+                return masked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [.markdown(masked)]
+            }
             return text.isEmpty ? [] : [.markdown(text)]
         }
         return parts

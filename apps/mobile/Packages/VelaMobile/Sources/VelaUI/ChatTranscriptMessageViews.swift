@@ -128,7 +128,7 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(display.renderSegments) { segment in
+            ForEach(display.renderSegments(isStreaming: isLiveTurn)) { segment in
                 switch segment {
                 case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
@@ -395,7 +395,7 @@ struct ChatLivePreviewView: View {
     }
 
     private func indexedLiveParts(from prose: String) -> [IndexedLivePart] {
-        let raw = VelaUiFenceSplitter.split(prose)
+        let raw = VelaUiFenceSplitter.split(prose, isStreaming: true)
         var mdIdx = 0
         var iuiIdx = 0
         return raw.map { part in

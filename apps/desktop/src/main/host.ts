@@ -22,6 +22,7 @@ import {
   resolveLocale,
   type SupportedLocale,
 } from '../shared/i18n/index.ts'
+import type { MdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
 import * as maintenance from './desktop-maintenance.ts'
@@ -64,6 +65,7 @@ export async function startHost(options?: {
   onVelaSessionChanged?: (sessionId: string) => void
   onVelaStreamDelta?: (delta: StreamDeltaEvent) => void
   presentAlert?: DesktopAlertPresenter
+  renderMdxPreview?: MdxPreviewRenderer
   onPreferencesChanged?: (saved: DesktopPreferences) => void
   onLocaleChanged?: (resolvedLocale: SupportedLocale) => void
   getHerdrLocalRoots?: () => readonly string[]
@@ -104,6 +106,7 @@ export async function startHost(options?: {
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: revealAndNavigate,
     present: options?.presentAlert,
+    renderMdxPreview: options?.renderMdxPreview,
     getStyle: () => notificationStyle,
     getLocale: () => activeResolvedLocale,
     getRuntime: () => (conn.disconnected ? undefined : conn.runtime()),

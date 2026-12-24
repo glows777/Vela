@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { RuntimeEvent } from '@glows777/vela'
+import { createIntelligentUiPool } from '../src/main/intelligent-ui/pool.ts'
 import {
   buildNotificationHudHtml,
   loadHudIcons,
@@ -10,7 +11,9 @@ import {
 import {
   computeHudBounds,
   extractLatestAssistantPreview,
+  extractLatestAssistantPreviewAsync,
   filterMainWindows,
+  formatEvaluatedNotificationPreview,
   formatNotificationPreview,
   HUD_DURATION_ATTENTION_MS,
   HUD_DURATION_DONE_MS,
@@ -28,8 +31,10 @@ import {
   resolveWithTimeout,
   stripHudTitlePrefix,
 } from '../src/main/notification-hud-model.ts'
+import { createNotificationLifecycleController } from '../src/main/notifications-model.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import type { Message } from '../src/shared/bridge.ts'
+import { createPoolMdxPreviewRenderer } from '../src/shared/intelligent-ui/mdx-preview.ts'
 import { THEME_PRESETS } from '../src/shared/theme-palettes.ts'
 
 const tempDirs: string[] = []
@@ -464,5 +469,207 @@ describe('notification-hud-model', () => {
     expect(filterMainWindows([mainLive, mainDestroyed, hudOverlay])).toEqual([
       mainLive,
     ])
+  })
+
+  test('formatEvaluatedNotificationPreview evaluates initial MDX state in QuickJS and disposes ephemeral instances (leaks=0)', async () => {
+    const pool = createIntelligentUiPool()
+    const renderMdx = createPoolMdxPreviewRenderer(() => pool)
+    try {
+      const codexMdx = [
+        'At **{qps} QPS** (**{readPct}% reads**), the monthly run-rate is **{`$${cost.toFixed(2)}`}/month** — dominated by **{topDriver}**.',
+        '',
+        '<vela-js>',
+        'const [qps, setQps] = useState(1000)',
+        'const [readPct, setReadPct] = useState(90)',
+        'const cost = qps * 0.02',
+        'const topDriver = "CPU ($16.00)"',
+        '</vela-js>',
+        '',
+        '<Card title="Breakdown">',
+        '  <Slider label="QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+        '</Card>',
+      ].join('\n')
+
+      const evaluated = await formatEvaluatedNotificationPreview(
+        codexMdx,
+        renderMdx,
+      )
+      expect(evaluated).toBe(
+        'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
+      )
+
+      // Pure JSX primitive MDX reply with zero Markdown blocks extracts Card + Metric display copy.
+      const pureJsxMdx = [
+        '<vela-js>',
+        'const [monthly] = useState("$20.00/mo")',
+        '</vela-js>',
+        '<Card title="Deploy Estimate">',
+        '  <Metric label="Run-rate" value={monthly} />',
+        '  <Button label="Apply" onClick={() => {}} />',
+        '</Card>',
+      ].join('\n')
+      expect(
+        await formatEvaluatedNotificationPreview(pureJsxMdx, renderMdx),
+      ).toBe('Deploy Estimate · Run-rate: $20.00/mo')
+
+      // Runtime error in MDX falls back cleanly to synchronous scanVelaMdx (`…`).
+      const brokenMdx = [
+        'At **{missingVar} QPS** today.',
+        '',
+        '<vela-js>',
+        'throw new Error("boom")',
+        '</vela-js>',
+      ].join('\n')
+      expect(
+        await formatEvaluatedNotificationPreview(brokenMdx, renderMdx),
+      ).toBe('At … QPS today.')
+
+      // Herdr async transcript extractor evaluates latest assistant MDX message.
+      expect(
+        await extractLatestAssistantPreviewAsync(
+          [
+            { role: 'user', text: 'Estimate 1000 QPS' },
+            { role: 'assistant', text: codexMdx },
+          ],
+          renderMdx,
+        ),
+      ).toContain(
+        'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month',
+      )
+
+      // Projects lifecycle controller evaluates committed MDX on `run_finished` and clears stale MDX if a plain reply follows.
+      const delivered: string[] = []
+      const controller = createNotificationLifecycleController({
+        onNavigateSession: () => {},
+        present: (input) => {
+          delivered.push(input.body)
+          return undefined
+        },
+        renderMdxPreview: renderMdx,
+        env: {},
+      })
+      const session = {
+        sessionId: 's-mdx',
+        channel: 'local' as const,
+        projectId: 'p-1',
+        task: 'Capacity check',
+        status: 'idle' as const,
+        updatedAt: '2026-12-24T12:00:00Z',
+        archived: false,
+      }
+      controller.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-1',
+        message: { role: 'assistant', content: codexMdx },
+      } as never)
+      controller.notifyRuntimeEvent({
+        event: {
+          type: 'run_finished',
+          sessionId: 's-mdx',
+          runId: 'r-1',
+          status: 'completed',
+        } as never,
+        session: session as never,
+        windowFocused: false,
+      })
+      await new Promise((r) => setTimeout(r, 120))
+      expect(delivered).toEqual([
+        'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
+      ])
+
+      // Subsequent plain-text assistant commit in the same run replaces rawMdxPreviews cleanly.
+      controller.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-1',
+        message: { role: 'assistant', content: 'Plain follow-up summary.' },
+      } as never)
+      controller.notifyRuntimeEvent({
+        event: {
+          type: 'run_finished',
+          sessionId: 's-mdx',
+          runId: 'r-1',
+          status: 'completed',
+        } as never,
+        session: session as never,
+        windowFocused: false,
+      })
+      await new Promise((r) => setTimeout(r, 30))
+      expect(delivered[1]).toBe('Plain follow-up summary.')
+      controller.dispose()
+
+      // Earlier pre-tool prose is evicted when a pure-JSX MDX final message commits (even when MDX eval is disabled/off).
+      const disabledDelivered: string[] = []
+      const disabledController = createNotificationLifecycleController({
+        onNavigateSession: () => {},
+        present: (input) => {
+          disabledDelivered.push(input.body)
+          return undefined
+        },
+        env: {},
+      })
+      disabledController.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-2',
+        message: {
+          role: 'assistant',
+          content: 'Let me check the cluster metrics.',
+        },
+      } as never)
+      disabledController.observeEvent({
+        type: 'message_committed',
+        sessionId: 's-mdx',
+        runId: 'r-2',
+        message: { role: 'assistant', content: pureJsxMdx },
+      } as never)
+      disabledController.notifyRuntimeEvent({
+        event: {
+          type: 'run_finished',
+          sessionId: 's-mdx',
+          runId: 'r-2',
+          status: 'completed',
+        } as never,
+        session: session as never,
+        windowFocused: false,
+      })
+      expect(disabledDelivered).toEqual(['Finished and ready to review.'])
+      disabledController.dispose()
+
+      // Separate `hudPreviewPool` (`maxInstances: 2`) never LRU-evicts active user UI instances in the main 24-instance pool.
+      const userPool = createIntelligentUiPool({ maxInstances: 2 })
+      const hudPool = createIntelligentUiPool({ maxInstances: 2 })
+      const isolatedRenderMdx = createPoolMdxPreviewRenderer(() => hudPool)
+      const evictedIds: string[] = []
+      userPool.subscribe((ev) => {
+        if (ev.type === 'disposed') evictedIds.push(ev.instanceId)
+      })
+      try {
+        await userPool.render({
+          instanceId: 'user-1',
+          scope: 'chat',
+          source: '<Text>Card 1</Text>',
+          streaming: false,
+          mode: 'mdx',
+        })
+        await userPool.render({
+          instanceId: 'user-2',
+          scope: 'chat',
+          source: '<Text>Card 2</Text>',
+          streaming: false,
+          mode: 'mdx',
+        })
+        expect(
+          await formatEvaluatedNotificationPreview(codexMdx, isolatedRenderMdx),
+        ).toContain('At 1000 QPS')
+        expect(evictedIds).toEqual([])
+      } finally {
+        await userPool.dispose()
+        await hudPool.dispose()
+      }
+    } finally {
+      await pool.dispose()
+    }
   })
 })

@@ -25,6 +25,7 @@ import {
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
+import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
 import {
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
@@ -81,6 +82,7 @@ export function setupHerdrIpc(
     isNotificationsDisabled?: () => boolean
     getLocale?: () => SupportedLocale
     presentAlert?: DesktopAlertPresenter
+    renderMdxPreview?: MdxPreviewRenderer
   },
 ): HerdrIpcController {
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
@@ -112,6 +114,7 @@ export function setupHerdrIpc(
     deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
     velaAgentDir: extras?.velaAgentDir,
     userDataDir: extras?.userDataDir,
+    renderMdxPreview: extras?.renderMdxPreview,
     resizeAttachmentImage: (bytes, maxEdge) => {
       const image = nativeImage.createFromBuffer(bytes)
       if (image.isEmpty()) return undefined

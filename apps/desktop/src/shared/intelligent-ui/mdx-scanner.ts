@@ -113,9 +113,15 @@ function matchAllowlistedTag(source: string, pos: number): string | null {
 function isPendingTagPrefixAtTail(source: string, pos: number): boolean {
   if (source[pos] !== '<') return false
   const tail = source.slice(pos + 1)
-  if (tail.includes('>') || tail.includes('\n')) return false
+  if (tail.includes('>') || tail.includes('\n') || tail.includes('\r')) {
+    return false
+  }
   if (tail.length === 0) return true
   if (tail.startsWith('/')) return JS_CLOSE_TAG.startsWith(`<${tail}`)
+  if (tail.endsWith('/')) {
+    const stem = tail.slice(0, -1)
+    return TOP_LEVEL_MDX_TAGS.has(stem)
+  }
   if (!/^[A-Za-z][A-Za-z0-9-]*$/.test(tail)) return false
   return ALL_SIGNAL_NAMES.some((name) => name.startsWith(tail))
 }
@@ -129,9 +135,14 @@ function scanLineForInlineJs(
   source: string,
   from: number,
   initialLineEnd: number,
-): { readonly jsPos: number; readonly nextLineStart: number } {
+): {
+  readonly jsPos: number
+  readonly pendingTailPos: number
+  readonly nextLineStart: number
+} {
   const len = source.length
   let curLineEnd = initialLineEnd
+  let pendingTailPos = -1
   let i = from
   while (i < curLineEnd) {
     const ch = source[i]!
@@ -143,21 +154,80 @@ function scanLineForInlineJs(
       }
       continue
     }
-    if (
-      ch === '<' &&
-      (i === 0 || !isIdentChar(source[i - 1]!)) &&
-      matchJsBlockOpen(source, i) >= 0
-    ) {
-      return {
-        jsPos: i,
-        nextLineStart: curLineEnd < len ? curLineEnd + 1 : len,
+    if (ch === '<' && (i === 0 || !isIdentChar(source[i - 1]!))) {
+      if (matchJsBlockOpen(source, i) >= 0) {
+        return {
+          jsPos: i,
+          pendingTailPos: -1,
+          nextLineStart: curLineEnd < len ? curLineEnd + 1 : len,
+        }
+      }
+      if (pendingTailPos < 0 && curLineEnd >= len) {
+        const tail = source.slice(i + 1)
+        if (
+          !tail.includes('>') &&
+          !tail.includes('\n') &&
+          !tail.includes('\r') &&
+          (tail.length === 0 ||
+            (/^[a-z][a-z-]*$/.test(tail) && JS_OPEN_TAG.startsWith(tail)))
+        ) {
+          pendingTailPos = i
+        }
       }
     }
     i++
   }
   return {
     jsPos: -1,
+    pendingTailPos,
     nextLineStart: curLineEnd < len ? curLineEnd + 1 : len,
+  }
+}
+
+type UnfencedLineCursor = {
+  readonly lineEnd: number
+  readonly nextLineStart: number
+  readonly trimmedStart: number
+  readonly fenceState: ActiveFence | null
+  readonly skipped: boolean
+}
+
+function readUnfencedLine(
+  source: string,
+  pos: number,
+  activeFence: ActiveFence | null,
+): UnfencedLineCursor {
+  const len = source.length
+  const nl = source.indexOf('\n', pos)
+  const lineEnd = nl < 0 ? len : nl
+  const nextLineStart = nl < 0 ? len : nl + 1
+  const fence = matchFenceLine(source, pos, activeFence)
+  if (fence) {
+    return {
+      lineEnd,
+      nextLineStart,
+      trimmedStart: pos,
+      fenceState: activeFence ? null : { char: fence.char, len: fence.len },
+      skipped: true,
+    }
+  }
+  if (activeFence) {
+    return {
+      lineEnd,
+      nextLineStart,
+      trimmedStart: pos,
+      fenceState: activeFence,
+      skipped: true,
+    }
+  }
+  let p = pos
+  while (p < lineEnd && isHws(source[p]!)) p++
+  return {
+    lineEnd,
+    nextLineStart,
+    trimmedStart: p,
+    fenceState: null,
+    skipped: false,
   }
 }
 
@@ -207,30 +277,20 @@ export function hasVelaMdxSignal(source: string): boolean {
   let lineStart = 0
 
   while (lineStart < len) {
-    let lineEnd = source.indexOf('\n', lineStart)
-    if (lineEnd < 0) lineEnd = len
-
-    const fence = matchFenceLine(source, lineStart, activeFence)
-    if (fence) {
-      activeFence = activeFence ? null : { char: fence.char, len: fence.len }
-      lineStart = lineEnd + 1
+    const cur = readUnfencedLine(source, lineStart, activeFence)
+    activeFence = cur.fenceState
+    if (cur.skipped) {
+      lineStart = cur.nextLineStart
       continue
     }
-
-    if (!activeFence) {
-      let p = lineStart
-      while (p < lineEnd && isHws(source[p]!)) p++
-      if (p < lineEnd && source[p] === '<') {
-        if (matchJsBlockOpen(source, p) >= 0) return true
-        if (matchAllowlistedTag(source, p) !== null) return true
-      }
-      const lineScan = scanLineForInlineJs(source, p, lineEnd)
-      if (lineScan.jsPos >= 0) return true
-      lineStart = lineScan.nextLineStart
-      continue
+    const p = cur.trimmedStart
+    if (p < cur.lineEnd && source[p] === '<') {
+      if (matchJsBlockOpen(source, p) >= 0) return true
+      if (matchAllowlistedTag(source, p) !== null) return true
     }
-
-    lineStart = lineEnd + 1
+    const lineScan = scanLineForInlineJs(source, p, cur.lineEnd)
+    if (lineScan.jsPos >= 0) return true
+    lineStart = lineScan.nextLineStart
   }
 
   return false
@@ -372,23 +432,15 @@ export function scanVelaMdx(
   }
 
   while (pos < len) {
-    let lineEnd = source.indexOf('\n', pos)
-    const nextLineStart = lineEnd < 0 ? len : lineEnd + 1
-    if (lineEnd < 0) lineEnd = len
-
-    const fence = matchFenceLine(source, pos, activeFence)
-    if (fence) {
-      activeFence = activeFence ? null : { char: fence.char, len: fence.len }
-      pos = nextLineStart
+    const cur = readUnfencedLine(source, pos, activeFence)
+    activeFence = cur.fenceState
+    if (cur.skipped) {
+      pos = cur.nextLineStart
       continue
     }
-    if (activeFence) {
-      pos = nextLineStart
-      continue
-    }
-
-    let p = pos
-    while (p < lineEnd && isHws(source[p]!)) p++
+    const p = cur.trimmedStart
+    const lineEnd = cur.lineEnd
+    const nextLineStart = cur.nextLineStart
 
     if (p < lineEnd && matchJsBlockOpen(source, p) >= 0) {
       pos = consumeJsBlock(p, pos)
@@ -436,4 +488,79 @@ export function scanVelaMdx(
 
   emitMarkdownRange(mdStart, len, streaming)
   return { segments, hasMdxSignal, hasUnclosedTailJs }
+}
+
+/**
+ * Extracts prose-only Markdown from an MDX message (masking `{expr}` as `…` and
+ * stripping `<vela-js>` / JSX blocks) for synchronous notification previews and
+ * no-bridge / `VELA_INTELLIGENT_UI=off` fallbacks.
+ */
+export function extractMdxFallbackMarkdown(
+  source: string,
+  streaming = true,
+): string {
+  const { segments } = scanVelaMdx(source, { streaming })
+  const chunks: string[] = []
+  for (const seg of segments) {
+    if (seg.kind === 'static-markdown') {
+      chunks.push(seg.markdown)
+    } else if (seg.kind === 'reactive-markdown') {
+      const rendered = seg.parts
+        .map((part) => (part.kind === 'text' ? part.value : '…'))
+        .join('')
+      if (rendered.trim()) chunks.push(rendered)
+    }
+  }
+  return chunks.join('\n\n')
+}
+
+/**
+ * Masks pre-signal live streaming text (`live === true && !hasVelaMdxSignal(source)`)
+ * so opening MDX prose before the first complete `<vela-js>` or allowlisted primitive
+ * tag never flashes raw `{expr}` template braces, partial `{...` expressions, or
+ * incomplete `<vela-js` / `<Stack` tag prefixes, while keeping fenced code blocks,
+ * inline backtick spans, TypeScript generics (`Array<T>`), JSON (`{"ok": true}`),
+ * and route templates (`GET /users/{id}`) byte-for-byte intact.
+ */
+export function maskStreamingPreMdxText(source: string): string {
+  if (!source.includes('{') && !source.includes('<')) return source
+  const len = source.length
+  let activeFence: ActiveFence | null = null
+  let effectiveEnd = len
+  let pos = 0
+
+  while (pos < len) {
+    const cur = readUnfencedLine(source, pos, activeFence)
+    activeFence = cur.fenceState
+    if (cur.skipped) {
+      pos = cur.nextLineStart
+      continue
+    }
+    const p = cur.trimmedStart
+    if (
+      cur.nextLineStart >= len &&
+      p < cur.lineEnd &&
+      isPendingTagPrefixAtTail(source, p)
+    ) {
+      effectiveEnd = pos
+      break
+    }
+    const lineScan = scanLineForInlineJs(source, p, cur.lineEnd)
+    if (lineScan.nextLineStart >= len && lineScan.pendingTailPos >= 0) {
+      effectiveEnd = lineScan.pendingTailPos
+      break
+    }
+    pos = lineScan.nextLineStart
+  }
+
+  const prefix = effectiveEnd < len ? source.slice(0, effectiveEnd) : source
+  if (!prefix.includes('{')) return prefix
+
+  const { parts, hasExpr, heldTail } = parseMarkdownParts(prefix, true, {
+    skipSlashPrefixed: true,
+    healOnlyWhenModified: true,
+    healFences: false,
+  })
+  if (!hasExpr && !heldTail) return prefix
+  return parts.map((part) => (part.kind === 'text' ? part.value : '…')).join('')
 }

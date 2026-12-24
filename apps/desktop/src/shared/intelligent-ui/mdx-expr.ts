@@ -391,14 +391,25 @@ function isValidInlineExpression(raw: string): boolean {
   )
 }
 
-function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
+function appendTailSuffix(parts: MdxTextPart[], suffix: string): void {
+  const last = parts[parts.length - 1]
+  if (last?.kind === 'text') {
+    parts[parts.length - 1] = { kind: 'text', value: `${last.value}${suffix}` }
+  } else {
+    parts.push({ kind: 'text', value: suffix })
+  }
+}
+
+function healStreamingMarkdownTail(
+  parts: MdxTextPart[],
+  healFences = true,
+): void {
   if (parts.length === 0) return
-  const last = parts[parts.length - 1]!
-  if (last.kind !== 'text' || last.value.length === 0) return
 
   const fullText = parts
     .map((p) => (p.kind === 'text' ? p.value : 'x'))
     .join('')
+  if (fullText.length === 0) return
 
   let activeFence: ActiveFence | null = null
   let lineStart = 0
@@ -412,16 +423,18 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
     lineStart = lineEnd + 1
   }
   if (activeFence) {
-    const close = activeFence.char.repeat(activeFence.len)
-    const healed = last.value.endsWith('\n')
-      ? `${last.value}${close}`
-      : `${last.value}\n${close}`
-    parts[parts.length - 1] = { kind: 'text', value: healed }
+    if (healFences) {
+      const close = activeFence.char.repeat(activeFence.len)
+      appendTailSuffix(parts, fullText.endsWith('\n') ? close : `\n${close}`)
+    }
     return
   }
 
   const lastNl = fullText.lastIndexOf('\n')
   const tailLine = fullText.slice(lastNl + 1)
+  if (!healFences && /^ {0,3}(?:`{1,2}|~{1,2})\r?$/.test(tailLine)) {
+    return
+  }
   let openTicks = 0
   for (let i = 0; i < tailLine.length; i++) {
     if (tailLine[i] === '`') {
@@ -433,10 +446,7 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
     }
   }
   if (openTicks > 0) {
-    parts[parts.length - 1] = {
-      kind: 'text',
-      value: `${last.value}${'`'.repeat(openTicks)}`,
-    }
+    appendTailSuffix(parts, '`'.repeat(openTicks))
     return
   }
 
@@ -459,14 +469,39 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
   }
   if (boldCount % 2 === 1) {
     const afterBold = tailLine.slice(lastBoldEnd)
-    if (afterBold.trim().length === 0 && last.value.endsWith('**')) {
-      const trimmed = last.value.slice(0, -2)
-      if (trimmed.length === 0) parts.pop()
-      else parts[parts.length - 1] = { kind: 'text', value: trimmed }
-    } else {
-      parts[parts.length - 1] = { kind: 'text', value: `${last.value}**` }
+    const last = parts[parts.length - 1]!
+    if (afterBold.trim().length === 0) {
+      if (last.kind === 'text' && last.value.endsWith('**')) {
+        const trimmed = last.value.slice(0, -2)
+        if (trimmed.length === 0) parts.pop()
+        else parts[parts.length - 1] = { kind: 'text', value: trimmed }
+      }
+      return
+    }
+    if (last.kind !== 'text') {
+      parts.push({ kind: 'text', value: '**' })
+      return
+    }
+    const wsMatch = /[ \t]+$/.exec(last.value)
+    const trailingWs = wsMatch ? wsMatch[0] : ''
+    const core = trailingWs
+      ? last.value.slice(0, -trailingWs.length)
+      : last.value
+    const closeStars = core.endsWith('*') && !core.endsWith('\\*') ? '*' : '**'
+    parts[parts.length - 1] = {
+      kind: 'text',
+      value: `${core}${closeStars}${trailingWs}`,
     }
   }
+}
+
+export type ParseMarkdownPartsOptions = {
+  /** Treat `/path/{id}` route placeholders (immediately preceded by `/`) as literal text. */
+  readonly skipSlashPrefixed?: boolean
+  /** Only heal unclosed `**` / backticks when an expression or holdback actually modified this block. */
+  readonly healOnlyWhenModified?: boolean
+  /** Whether tail healing should auto-close open CommonMark code fences (default `true`). */
+  readonly healFences?: boolean
 }
 
 /**
@@ -476,9 +511,17 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
 export function parseMarkdownParts(
   markdown: string,
   isStreamingTail: boolean,
-): { readonly parts: readonly MdxTextPart[]; readonly hasExpr: boolean } {
+  options?: ParseMarkdownPartsOptions,
+): {
+  readonly parts: readonly MdxTextPart[]
+  readonly hasExpr: boolean
+  readonly heldTail: boolean
+} {
+  const skipSlashPrefixed = options?.skipSlashPrefixed === true
+  const healOnlyWhenModified = options?.healOnlyWhenModified === true
   const parts: MdxTextPart[] = []
   let hasExpr = false
+  let heldTail = false
   let textStart = 0
   let activeFence: ActiveFence | null = null
   let lineStart = 0
@@ -527,6 +570,10 @@ export function parseMarkdownParts(
           continue
         }
         if (ch === '{') {
+          if (skipSlashPrefixed && i > 0 && markdown[i - 1] === '/') {
+            i++
+            continue
+          }
           const closeIdx = scanJsBalanced(markdown, i + 1, {
             initialBraceDepth: 1,
           })
@@ -537,6 +584,7 @@ export function parseMarkdownParts(
               !/\r?\n[ \t]*\r?\n/.test(markdown.slice(i))
             ) {
               pushText(markdown.slice(textStart, i))
+              heldTail = true
               textStart = len
               nextLineStart = len
               break
@@ -564,9 +612,13 @@ export function parseMarkdownParts(
 
   if (textStart < len) pushText(markdown.slice(textStart, len))
 
-  if (isStreamingTail && parts.length > 0) {
-    healStreamingMarkdownTail(parts)
+  if (
+    isStreamingTail &&
+    parts.length > 0 &&
+    (!healOnlyWhenModified || hasExpr || heldTail)
+  ) {
+    healStreamingMarkdownTail(parts, options?.healFences !== false)
   }
 
-  return { parts, hasExpr }
+  return { parts, hasExpr, heldTail }
 }

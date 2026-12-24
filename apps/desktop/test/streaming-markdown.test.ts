@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
+import { holdbackIncompleteFenceTail } from '../src/renderer/components/streaming-fence-holdback.ts'
+import {
+  advanceStreamingInkState,
+  createStreamingInkState,
+  ReplyText,
+} from '../src/renderer/components/streaming-markdown.tsx'
+import { maskStreamingPreMdxText } from '../src/shared/intelligent-ui/mdx-scanner.ts'
 
 function renderReply(text: string, live: boolean): string {
   return renderToStaticMarkup(createElement(ReplyText, { text, live }))
@@ -274,5 +280,163 @@ describe('ReplyText streaming fence-opener holdback', () => {
       expect(visibleText(settled)).not.toContain('`')
       expect(settled.match(/<pre/g) ?? []).toHaveLength(4)
     }
+  })
+
+  test('indented fence and pre-MDX holdback contractions clamp paintedLen instead of resetting ink slices to 0', () => {
+    const state = createStreamingInkState(0, 0, 0, true, false)
+    const step = (text: string, now: number) => {
+      const masked = maskStreamingPreMdxText(text)
+      const tailText = holdbackIncompleteFenceTail(masked)
+      advanceStreamingInkState(state, {
+        text,
+        tailText,
+        tailOffset: 0,
+        visibleLen: tailText.length,
+        isMdx: false,
+        live: true,
+        reduced: false,
+        now,
+      })
+      return tailText
+    }
+
+    // 1. Initial list prose paints once.
+    step('- First bullet', 10)
+    expect(state.paintedLen).toBe(14)
+    const initialBulletSlices = [...state.slices]
+    expect(initialBulletSlices.length).toBeGreaterThan(0)
+
+    // 2. Next list item + 2 leading spaces paint before any backtick arrives.
+    step('- First bullet\n- Run tests:\n  ', 20)
+    expect(state.paintedLen).toBe(30)
+
+    // 3. First backtick arrives on the indented line: holdback trims `"  \`"`, so visibleLen
+    // shrinks 30 -> 28 while `text.length` grew 30 -> 31. `paintedLen` MUST clamp to 28 (not 0),
+    // and the settled `"- First bullet"` slices MUST NOT be wiped or re-emitted.
+    const held = step('- First bullet\n- Run tests:\n  `', 30)
+    expect(held).toBe('- First bullet\n- Run tests:\n')
+    expect(state.paintedLen).toBe(28)
+    expect(state.slices.slice(0, initialBulletSlices.length)).toEqual(
+      initialBulletSlices,
+    )
+
+    // 4. Inline code completes on the indented line: only `"  \`foo\`"` is sliced as fresh delta.
+    step('- First bullet\n- Run tests:\n  `foo`', 40)
+    expect(state.paintedLen).toBe(35)
+    expect(state.slices.slice(0, initialBulletSlices.length)).toEqual(
+      initialBulletSlices,
+    )
+    const newest = state.slices[state.slices.length - 1]!
+    expect(newest.start).toBeGreaterThanOrEqual(28)
+    expect(newest.addedAt).toBe(40)
+
+    // 5. Genuine stream reset (`text.length` shrinks) still resets `paintedLen` and slices fresh.
+    step('Fresh reply', 50)
+    expect(state.paintedLen).toBe('Fresh reply'.length)
+    expect(state.slices.every((s) => s.addedAt === 50)).toBe(true)
+  })
+
+  test('1-char live streaming masks pre-signal MDX {expr} and partial <vela-js / <Stack prefixes without touching plain Markdown', () => {
+    const codexForwardRefMdx = [
+      'At **{qps} QPS** (**{readPct}% reads**), the monthly run-rate is **{`$${cost.toFixed(2)}`}/month**.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      'const [readPct, setReadPct] = useState(90)',
+      'const cost = 20',
+      '</vela-js>',
+      '',
+      '<Text>{qps}</Text>',
+    ].join('\n')
+
+    const proseThenStack = [
+      'Capacity overview ready.',
+      '',
+      '<Stack gap="md">',
+      '  <Divider/>',
+      '  <Text>ok</Text>',
+      '</Stack>',
+    ].join('\n')
+
+    for (const sample of [codexForwardRefMdx, proseThenStack]) {
+      const leaks: string[] = []
+      for (let end = 1; end <= sample.length; end++) {
+        const prefix = sample.slice(0, end)
+        const html = renderReply(prefix, true)
+        const visible = visibleText(html)
+        for (const forbidden of [
+          '{qps',
+          '{readPct',
+          'cost.toFixed',
+          '<vela-j',
+          '<Stack',
+          '<Divider',
+        ]) {
+          if (visible.includes(forbidden)) {
+            leaks.push(
+              `leaked ${forbidden} at ${end}: ${JSON.stringify(visible)}`,
+            )
+          }
+        }
+      }
+      expect(leaks).toEqual([])
+    }
+
+    // Forward-reference prose before `<vela-js>` renders clean `…` placeholders while live.
+    const preSignalHtml = renderReply(
+      'At **{qps} QPS** (**{readPct}% reads**), cost is **{`$${cost.toFixed(2)}`}/month**.\n\n<vela-j',
+      true,
+    )
+    expect(visibleText(preSignalHtml)).toBe(
+      'At … QPS (…% reads), cost is …/month.',
+    )
+
+    // Right-flanking bold healing across `{expr}`, trailing space, and trailing single `*` never flashes raw `*`.
+    const boldExprStream = 'At **{qps} QPS**'
+    for (
+      let end = boldExprStream.indexOf('{') + 1;
+      end <= boldExprStream.length;
+      end++
+    ) {
+      const html = renderReply(boldExprStream.slice(0, end), true)
+      expect(visibleText(html)).not.toContain('*')
+    }
+
+    // Earlier `{expr}` prose never defeats `#1188` fence-header holdback before header newline arrives.
+    for (const fenceTail of [
+      '`',
+      '``',
+      '```',
+      '```vela-u',
+      '```vela-ui',
+      '```html',
+    ]) {
+      const html = renderReply(`At **{qps} QPS**:\n\n${fenceTail}`, true)
+      expect(html).not.toContain('<pre')
+      expect(visibleText(html)).not.toContain('`')
+      expect(visibleText(html)).toBe('At … QPS:')
+    }
+
+    // Closed multiline inline code span on the final line still holds back a trailing `<vela-j` prefix,
+    // while an unclosed multiline inline code span keeps `<Stack` inside code literal.
+    expect(maskStreamingPreMdxText('Use `line1\nline2` <vela-j')).toBe(
+      'Use `line1\nline2` ',
+    )
+    expect(maskStreamingPreMdxText('Use `line1\n<Stack')).toBe(
+      'Use `line1\n<Stack',
+    )
+
+    // Negative controls: plain Markdown generics, routes, JSON, units, code spans/fences, and settled replies stay untouched.
+    const plainSamples = [
+      'Call GET /users/{id} returning Array<Stack> and {"ok": true} within {500ms} for {hello world}.',
+      'Inline `{qps}` and `<vela-js` stay literal.',
+      '```ts\nconst raw = {qps}\nconst tag = "<Stack"\n```',
+    ]
+    for (const plain of plainSamples) {
+      expect(maskStreamingPreMdxText(plain)).toBe(plain)
+    }
+    expect(
+      visibleText(renderReply('Plain settled {variable} prose.', false)),
+    ).toBe('Plain settled {variable} prose.')
   })
 })
