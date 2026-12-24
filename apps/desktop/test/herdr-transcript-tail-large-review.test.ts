@@ -1071,4 +1071,70 @@ describe('PR #1181 review regression suite', () => {
       'claude-after-sys',
     ])
   })
+
+  test('round-6 Codex P2: copySmallFields preserves Agy top-level usage tokens and sheds huge Codex sibling blobs', () => {
+    const rawAgy = JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      step_index: 20,
+      model: 'gemini-3-pro',
+      created_at: '2026-12-24T00:00:01Z',
+      input_tokens: 100_000,
+      cache_read_tokens: 234_461,
+      output_tokens: 1_200,
+      content: 'Applying edit.',
+      tool_calls: [
+        {
+          id: 'agy_u1',
+          name: 'write_file',
+          args: { path: '/tmp/u.txt', content: 'A'.repeat(3 * 1024 * 1024) },
+        },
+      ],
+    })
+    const expectedAgy = parseAgyTranscript(
+      [{ lineNumber: 1, text: rawAgy }],
+      'agy-u',
+    )
+    const compactedAgy = compactOversizedLine(rawAgy, 'agy')
+    const actualAgy = parseAgyTranscript(
+      [{ lineNumber: 1, text: compactedAgy }],
+      'agy-u',
+    )
+    expect(expectedAgy.contextUsage?.usedTokens).toBe(334_461)
+    expect(actualAgy.contextUsage?.usedTokens).toBe(334_461)
+    expect(actualAgy.messages[0]?.tools?.[0]?.id).toBe('agy_u1')
+    expect(actualAgy.messages[0]?.tools?.[0]?.name).toBe('write_file')
+
+    // Codex response_item with 3 MiB encrypted_content and images sibling blobs sheds them < 100 KiB.
+    const rawCodex = JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-24T00:00:05Z',
+      payload: {
+        type: 'message',
+        role: 'assistant',
+        phase: 'final_answer',
+        encrypted_content: 'X'.repeat(3 * 1024 * 1024),
+        images: [{ url: `data:image/png;base64,${'I'.repeat(500_000)}` }],
+        content: [{ type: 'output_text', text: 'codex-kept' }],
+      },
+    })
+    const compactedCodex = compactOversizedLine(rawCodex, 'codex')
+    expect(compactedCodex.length).toBeLessThan(100 * 1024)
+    const codexRec = JSON.parse(compactedCodex) as {
+      type: string
+      timestamp: string
+      payload: {
+        role: string
+        phase: string
+        encrypted_content?: string
+        images?: unknown
+      }
+    }
+    expect(codexRec.type).toBe('response_item')
+    expect(codexRec.timestamp).toBe('2026-12-24T00:00:05Z')
+    expect(codexRec.payload.role).toBe('assistant')
+    expect(codexRec.payload.phase).toBe('final_answer')
+    expect(codexRec.payload.encrypted_content).toBeUndefined()
+    expect(codexRec.payload.images).toBeUndefined()
+  })
 })

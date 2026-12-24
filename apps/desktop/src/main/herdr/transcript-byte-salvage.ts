@@ -156,12 +156,60 @@ function compactContentArray(
   return out
 }
 
+const MAX_SMALL_STRING_CHARS = 8_192
+const MAX_SMALL_OBJECT_CHARS = 16_384
+const MAX_PASSTHROUGH_CHARS = 64_000
+const EMPTY_SKIP = new Set<string>()
+const CODEX_TOP_SKIP = new Set(['payload'])
+const CODEX_PAYLOAD_SKIP = new Set(['message', 'content', 'text', 'summary'])
+const CODEX_CALL_SKIP = new Set(['arguments', 'input'])
+const CODEX_OUTPUT_SKIP = new Set(['output'])
+const CLAUDE_TOP_SKIP = new Set(['message'])
+const CLAUDE_MSG_SKIP = new Set(['content'])
+const PI_TOP_SKIP = new Set(['summary', 'message'])
+const PI_MSG_SKIP = new Set(['content'])
+const AGY_TOP_SKIP = new Set(['content', 'thinking', 'tool_calls'])
+
+/**
+ * Copies scalar metadata (numbers, booleans, null) unconditionally and small
+ * strings/objects under a cumulative budget so compaction never drops usage
+ * counters or unknown metadata while shedding oversized blobs.
+ */
+function copySmallFields(
+  src: Record<string, unknown>,
+  skipKeys: ReadonlySet<string>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  let budget = MAX_PASSTHROUGH_CHARS
+  for (const key of Object.keys(src)) {
+    if (skipKeys.has(key)) continue
+    const val = src[key]
+    if (val === null || typeof val === 'number' || typeof val === 'boolean') {
+      out[key] = val
+      continue
+    }
+    if (typeof val === 'string') {
+      if (val.length <= MAX_SMALL_STRING_CHARS && val.length <= budget) {
+        out[key] = val
+        budget -= val.length
+      }
+      continue
+    }
+    if (typeof val === 'object') {
+      const size = estimateJsonSize(val)
+      if (size <= MAX_SMALL_OBJECT_CHARS && size <= budget) {
+        out[key] = val
+        budget -= size
+      }
+    }
+  }
+  return out
+}
+
 function compactCodexRecord(rec: Record<string, unknown>): string {
   const payload = asRecord(rec.payload)
-  const out: Record<string, unknown> = {}
-  if (typeof rec.type === 'string') out.type = rec.type
-  if (rec.timestamp !== undefined) out.timestamp = rec.timestamp
-  if (!payload) return JSON.stringify(rec)
+  if (!payload) return JSON.stringify(copySmallFields(rec, EMPTY_SKIP))
+  const out = copySmallFields(rec, CODEX_TOP_SKIP)
 
   const itemType = typeof payload.type === 'string' ? payload.type : ''
   if (
@@ -170,13 +218,9 @@ function compactCodexRecord(rec: Record<string, unknown>): string {
       itemType === 'function_call_output')
   ) {
     const prefix = extractCodexFailurePrefix(payload.output)
-    out.payload = {
-      type: itemType,
-      ...(typeof payload.call_id === 'string'
-        ? { call_id: payload.call_id }
-        : {}),
-      output: `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`,
-    }
+    const nextPayload = copySmallFields(payload, CODEX_OUTPUT_SKIP)
+    nextPayload.output = `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`
+    out.payload = nextPayload
     return JSON.stringify(out)
   }
 
@@ -185,55 +229,43 @@ function compactCodexRecord(rec: Record<string, unknown>): string {
     (itemType === 'custom_tool_call' || itemType === 'function_call')
   ) {
     const argKey = itemType === 'function_call' ? 'arguments' : 'input'
-    const nextPayload: Record<string, unknown> = { ...payload }
-    if (estimateJsonSize(payload[argKey]) > MAX_COMPACT_FIELD_CHARS) {
-      nextPayload[argKey] = LARGE_OUTPUT_PLACEHOLDER
+    const nextPayload = copySmallFields(payload, CODEX_CALL_SKIP)
+    if (Object.hasOwn(payload, argKey)) {
+      nextPayload[argKey] =
+        estimateJsonSize(payload[argKey]) > MAX_COMPACT_FIELD_CHARS
+          ? LARGE_OUTPUT_PLACEHOLDER
+          : payload[argKey]
     }
     out.payload = nextPayload
     return JSON.stringify(out)
   }
 
-  const nextPayload: Record<string, unknown> = { ...payload }
-  if (typeof nextPayload.message === 'string') {
-    nextPayload.message = compactTextValue(nextPayload.message)
-  } else if (Array.isArray(nextPayload.message)) {
-    nextPayload.message = compactContentArray(nextPayload.message, 'codex')
+  const nextPayload = copySmallFields(payload, CODEX_PAYLOAD_SKIP)
+  if (typeof payload.message === 'string') {
+    nextPayload.message = compactTextValue(payload.message)
+  } else if (Array.isArray(payload.message)) {
+    nextPayload.message = compactContentArray(payload.message, 'codex')
   }
-  if (typeof nextPayload.content === 'string') {
-    nextPayload.content = compactTextValue(nextPayload.content)
-  } else if (Array.isArray(nextPayload.content)) {
-    nextPayload.content = compactContentArray(nextPayload.content, 'codex')
+  if (typeof payload.content === 'string') {
+    nextPayload.content = compactTextValue(payload.content)
+  } else if (Array.isArray(payload.content)) {
+    nextPayload.content = compactContentArray(payload.content, 'codex')
   }
-  if (typeof nextPayload.text === 'string') {
-    nextPayload.text = compactTextValue(nextPayload.text)
+  if (typeof payload.text === 'string') {
+    nextPayload.text = compactTextValue(payload.text)
   }
-  if (Array.isArray(nextPayload.summary)) {
-    nextPayload.summary = compactContentArray(nextPayload.summary, 'codex')
+  if (Array.isArray(payload.summary)) {
+    nextPayload.summary = compactContentArray(payload.summary, 'codex')
   }
   out.payload = nextPayload
   return JSON.stringify(out)
 }
 
 function compactClaudeRecord(rec: Record<string, unknown>): string {
-  const out: Record<string, unknown> = {}
-  for (const key of [
-    'type',
-    'uuid',
-    'parentUuid',
-    'isSidechain',
-    'isMeta',
-    'timestamp',
-    'effort',
-    'permissionMode',
-  ] as const) {
-    if (Object.hasOwn(rec, key)) out[key] = rec[key]
-  }
+  const out = copySmallFields(rec, CLAUDE_TOP_SKIP)
   const msg = asRecord(rec.message)
   if (!msg) return JSON.stringify(out)
-  const nextMsg: Record<string, unknown> = {}
-  for (const key of ['id', 'role', 'model', 'usage'] as const) {
-    if (Object.hasOwn(msg, key)) nextMsg[key] = msg[key]
-  }
+  const nextMsg = copySmallFields(msg, CLAUDE_MSG_SKIP)
   if (typeof msg.content === 'string') {
     nextMsg.content = compactTextValue(msg.content)
   } else if (Array.isArray(msg.content)) {
@@ -244,22 +276,13 @@ function compactClaudeRecord(rec: Record<string, unknown>): string {
 }
 
 function compactPiRecord(rec: Record<string, unknown>): string {
-  const out: Record<string, unknown> = {}
-  for (const key of [
-    'type',
-    'id',
-    'parentId',
-    'timestamp',
-    'firstKeptEntryId',
-  ] as const) {
-    if (Object.hasOwn(rec, key)) out[key] = rec[key]
-  }
+  const out = copySmallFields(rec, PI_TOP_SKIP)
   if (typeof rec.summary === 'string') {
     out.summary = compactTextValue(rec.summary)
   }
   const msg = asRecord(rec.message)
   if (!msg) return JSON.stringify(out)
-  const nextMsg: Record<string, unknown> = { ...msg }
+  const nextMsg = copySmallFields(msg, PI_MSG_SKIP)
   if (msg.role === 'toolResult') {
     nextMsg.content = [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }]
   } else if (typeof msg.content === 'string') {
@@ -287,21 +310,7 @@ function compactAgyContent(type: unknown, content: string): string {
 }
 
 function compactAgyRecord(rec: Record<string, unknown>): string {
-  const out: Record<string, unknown> = {}
-  for (const key of [
-    'type',
-    'step_index',
-    'status',
-    'model',
-    'created_at',
-    'tool_call_id',
-    'truncated_fields',
-    'usage',
-    'token_usage',
-    'metadata',
-  ] as const) {
-    if (Object.hasOwn(rec, key)) out[key] = rec[key]
-  }
+  const out = copySmallFields(rec, AGY_TOP_SKIP)
   if (typeof rec.content === 'string') {
     out.content = compactAgyContent(rec.type, rec.content)
   }
