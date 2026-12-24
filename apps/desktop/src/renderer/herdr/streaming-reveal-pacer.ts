@@ -80,6 +80,12 @@ export function reconcileLivePreview(
     return null
   }
   if (source !== 'structured') {
+    if (lastAssistantText && hasVelaMdxSignal(lastAssistantText)) {
+      const agyShape = stripMdxTagsForAgyMatch(lastAssistantText)
+      if (previewMatchesCommittedMessage(previewText, agyShape)) {
+        return null
+      }
+    }
     const masked = maskScrapedIntelligentUiPreview(previewText, {
       engine,
       source,
@@ -92,15 +98,13 @@ export function reconcileLivePreview(
       ) {
         return null
       }
-      if (lastAssistantText && hasVelaMdxSignal(lastAssistantText)) {
-        const agyShape = stripMdxTagsForAgyMatch(lastAssistantText)
-        if (
-          previewMatchesCommittedMessage(previewText, agyShape) ||
-          (masked.prose.trim().length >= 12 &&
-            previewMatchesCommittedMessage(masked.prose, lastAssistantText))
-        ) {
-          return null
-        }
+      if (
+        lastAssistantText &&
+        hasVelaMdxSignal(lastAssistantText) &&
+        masked.prose.trim().length >= 12 &&
+        previewMatchesCommittedMessage(masked.prose, lastAssistantText)
+      ) {
+        return null
       }
     }
   }

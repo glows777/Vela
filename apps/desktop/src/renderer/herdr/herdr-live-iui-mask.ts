@@ -318,6 +318,13 @@ function hasUnfencedVelaJsTag(text: string): boolean {
         let close = i + tickLen
         let found = -1
         while (close < len) {
+          if (
+            text[close] === '\n' &&
+            (text[close + 1] === '\n' ||
+              (text[close + 1] === '\r' && text[close + 2] === '\n'))
+          ) {
+            break
+          }
           if (text[close] === '`') {
             let run = 1
             while (close + run < len && text[close + run] === '`') run++

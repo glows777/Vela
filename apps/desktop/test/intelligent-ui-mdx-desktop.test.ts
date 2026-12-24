@@ -303,6 +303,58 @@ describe('MDX instanceId handoff across HerdrLivePreviewTurn -> MessageView and 
       committedSource,
     )
     expect(committedId).toBe(liveId)
+
+    // Codex PTY printing bare URLs verbatim beside link labels in the first 64 chars also preserves liveId.
+    const codexScope = 'herdr:local/codex-mdx-urls'
+    const codexPreviewSource = [
+      'See our docs https://example.com/guide before tuning QPS.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      '</vela-js>',
+      '<Slider label="QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+    ].join('\n')
+    const codexCommittedSource = [
+      'See [our docs](https://example.com/guide) before tuning QPS.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      '</vela-js>',
+      '<Slider label="QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+    ].join('\n')
+    const codexPreviewScope = {
+      sessionId: 'local/codex-mdx-urls',
+      runId: 'herdr:local/codex-mdx-urls:turn:1',
+      live: true,
+      blockKey: 'herdr-live-preview',
+    }
+    const codexLiveId = resolveIntelligentUiInstanceId(
+      codexPreviewScope,
+      0,
+      codexScope,
+      ':rc1:',
+      codexPreviewSource,
+    )
+    registerHerdrPreviewHandoff(
+      codexScope,
+      codexPreviewScope,
+      0,
+      codexLiveId,
+      codexPreviewSource,
+    )
+    const codexCommittedId = resolveIntelligentUiInstanceId(
+      {
+        sessionId: 'bound-codex-uuid-1',
+        messageId: 'codex-committed-1',
+        live: false,
+        blockKey: '["",0]',
+      },
+      0,
+      codexScope,
+      ':rc2:',
+      codexCommittedSource,
+    )
+    expect(codexCommittedId).toBe(codexLiveId)
   })
 
   test('preserves instanceId across LiveStreamTurn -> MessageView with offset 0', () => {

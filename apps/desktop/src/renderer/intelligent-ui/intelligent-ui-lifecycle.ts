@@ -32,6 +32,7 @@ type HerdrPreviewEntry = {
   readonly slotKey: string
   sourceHead: string
   alnumHead: string
+  alnumWithUrlsHead: string
 }
 
 const activeMounts = new Map<string, number>()
@@ -68,9 +69,16 @@ function normalizeSourceHead(source: string | undefined): string {
   return source.replace(/\s+/g, '').slice(0, SOURCE_HEAD_LEN)
 }
 
-function normalizeAlnumHead(source: string | undefined): string {
-  if (!source) return ''
-  return markdownAlnumForms(source).stripped.slice(0, SOURCE_HEAD_LEN)
+function normalizeAlnumHeads(source: string | undefined): {
+  readonly stripped: string
+  readonly withUrls: string
+} {
+  if (!source) return { stripped: '', withUrls: '' }
+  const forms = markdownAlnumForms(source)
+  return {
+    stripped: forms.stripped.slice(0, SOURCE_HEAD_LEN),
+    withUrls: forms.withUrls.slice(0, SOURCE_HEAD_LEN),
+  }
 }
 
 function headsMatch(previewHead: string, committedHead: string): boolean {
@@ -93,7 +101,7 @@ function recordHerdrPreviewHandoff(
   source: string | undefined,
 ): void {
   const sourceHead = normalizeSourceHead(source)
-  const alnumHead = normalizeAlnumHead(source)
+  const alnum = normalizeAlnumHeads(source)
   let list = herdrPreviewByScope.get(scope)
   if (!list) {
     list = []
@@ -104,12 +112,21 @@ function recordHerdrPreviewHandoff(
     if (sourceHead.length >= existing.sourceHead.length) {
       existing.sourceHead = sourceHead
     }
-    if (alnumHead.length >= existing.alnumHead.length) {
-      existing.alnumHead = alnumHead
+    if (alnum.stripped.length >= existing.alnumHead.length) {
+      existing.alnumHead = alnum.stripped
+    }
+    if (alnum.withUrls.length >= existing.alnumWithUrlsHead.length) {
+      existing.alnumWithUrlsHead = alnum.withUrls
     }
     return
   }
-  list.push({ instanceId, slotKey, sourceHead, alnumHead })
+  list.push({
+    instanceId,
+    slotKey,
+    sourceHead,
+    alnumHead: alnum.stripped,
+    alnumWithUrlsHead: alnum.withUrls,
+  })
   if (list.length > MAX_HERDR_PREVIEW_PER_SCOPE) list.shift()
 }
 
@@ -120,11 +137,13 @@ function consumeHerdrPreviewHandoff(
   const list = herdrPreviewByScope.get(scope)
   if (!list?.length) return undefined
   const committedHead = normalizeSourceHead(source)
-  const committedAlnum = normalizeAlnumHead(source)
+  const committedAlnum = normalizeAlnumHeads(source)
   const idx = list.findIndex(
     (entry) =>
       headsMatch(entry.sourceHead, committedHead) ||
-      headsMatch(entry.alnumHead, committedAlnum),
+      headsMatch(entry.alnumHead, committedAlnum.stripped) ||
+      headsMatch(entry.alnumWithUrlsHead, committedAlnum.withUrls) ||
+      headsMatch(entry.alnumHead, committedAlnum.withUrls),
   )
   if (idx < 0) return undefined
   const [matched] = list.splice(idx, 1)

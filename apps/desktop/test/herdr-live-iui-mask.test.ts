@@ -676,7 +676,61 @@ describe('HerdrLivePreviewLeaf masked vela-ui rendering', () => {
       maskedIntelligentUi: true,
     })
 
+    // Unclosed lone backtick in an earlier paragraph must NOT swallow a later `<vela-js>` tag.
+    const strayBacktickBeforeMdx = [
+      'Here is a stray ` backtick in earlier prose.',
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      '</vela-js>',
+      '',
+      '<Slider label="QPS" value={qps} min={100} max={5000} onChange={setQps} />',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(strayBacktickBeforeMdx, {
+        engine: 'claude',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: strayBacktickBeforeMdx, maskedIntelligentUi: false })
+
     // 3. Agy commit reconciliation: stripped PTY preview clears cleanly once transcript.jsonl commits full MDX!
+    // 3a. Declarative / non-hook Agy MDX (leading prose + stripped `<Choice />` + trailing prose, maskedIntelligentUi === false).
+    const agyDeclarativePreview = [
+      'Choose a cache backend for this service:',
+      '',
+      'Both options stay under 5 ms p99.',
+    ].join('\n')
+    const committedAgyDeclarativeMdx = [
+      'Choose a cache backend for this service:',
+      '',
+      '<Choice title="Backend" options={["SQLite WAL", "Redis"]} />',
+      '',
+      'Both options stay under 5 ms p99.',
+    ].join('\n')
+    expect(
+      maskScrapedIntelligentUiPreview(agyDeclarativePreview, {
+        engine: 'agy',
+        source: 'pty',
+      }),
+    ).toEqual({ prose: agyDeclarativePreview, maskedIntelligentUi: false })
+    expect(
+      reconcileLivePreview(
+        agyDeclarativePreview,
+        committedAgyDeclarativeMdx,
+        'pty',
+        'agy',
+      ),
+    ).toBeNull()
+    expect(
+      reconcileLivePreview(
+        agyDeclarativePreview,
+        'Different committed declarative MDX:\n\n<Card title="Other" />\n\nUnrelated tail.',
+        'pty',
+        'agy',
+      ),
+    ).toBe(agyDeclarativePreview)
+
+    // 3b. Stateful Agy MDX (leading prose + stripped `<vela-js>` + stripped `<Slider />`).
     const committedAgyMdx = [
       'For **{qps} QPS** at **{readPct}% reads**, SQLite WAL stays well under budget.',
       '',
