@@ -1178,13 +1178,16 @@ describe('strict session binding (2A)', () => {
         if (argv[0] === 'printenv' && argv[1] === 'HOME') {
           return { code: 0, stdout: '/home/bob\n', stderr: '' }
         }
-        if (argv[0] === 'cat' && argv[1] === '/proc/710/task/710/children') {
+        if (argv[0] === 'python3' && argv[1] === '-I') {
+          return { code: 0, stdout: '', stderr: '' } // No daemon PID file.
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === '710') {
           return { code: 0, stdout: '711 712\n', stderr: '' }
         }
         if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === '_') {
           const adapted = argv[2]!
             .replace('/proc/$$/fd', `${fakeRemoteProc}/self/fd`)
-            .replaceAll('/proc/$p', `${fakeRemoteProc}/$p`)
+            .replaceAll('/proc/$', `${fakeRemoteProc}/$`)
           const run = spawnSync('/bin/sh', ['-c', adapted, ...argv.slice(3)], {
             encoding: 'utf8',
           })
@@ -1247,7 +1250,10 @@ describe('strict session binding (2A)', () => {
             stderr: '',
           }
         }
-        if (argv[0] === 'cat' && argv[1] === '/proc/710/task/710/children') {
+        if (argv[0] === 'python3' && argv[1] === '-I') {
+          return { code: 0, stdout: '', stderr: '' } // No daemon PID file.
+        }
+        if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === '710') {
           return { code: 0, stdout: '711\n', stderr: '' }
         }
         if (argv[0] === 'sh' && argv[1] === '-c' && argv[4] === '711') {
@@ -1290,6 +1296,9 @@ describe('strict session binding (2A)', () => {
             stdout: 'p702\nf0\nau\nn/dev/ttys001\n',
             stderr: '',
           }
+        }
+        if (argv[0] === 'python3' && argv[1] === '-I') {
+          return { code: 0, stdout: '', stderr: '' } // No daemon PID file.
         }
         if (argv[0] === 'pgrep' && argv.includes('702')) {
           return { code: 0, stdout: '705\n', stderr: '' }

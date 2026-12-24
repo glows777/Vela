@@ -1,6 +1,6 @@
 /**
  * Pure selection, filename matching, and freshness-guard helpers for Codex CLI
- * (`codex --no-daemon`) open file descriptors.
+ * open file descriptors.
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
@@ -16,7 +16,15 @@ const UUID_V7_RE =
   /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const CODEX_ROLLOUT_TS_RE =
   /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
-const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳●\s]+/
+const CODEX_SINGLE_SPINNER_PREFIX_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳●]\s*/
+const CODEX_ACTION_REQUIRED_PREFIX_RE =
+  /^(?:●\s*)?\[\s*[!.]\s*\]\s*Action Required\s*\|\s*/i
+const CODEX_THREAD_TITLE_MAX_GRAPHEMES = 48
+const CODEX_PROJECT_TITLE_MAX_GRAPHEMES = 24
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, {
+  granularity: 'grapheme',
+})
 const GENERIC_SHELL_TITLES = new Set([
   'codex',
   'zsh',
@@ -63,20 +71,14 @@ export function hasUnsafePathChars(filePath: string): boolean {
 
 export function normalizeRemoteHome(raw: string): string | null {
   const trimmed = raw.trim()
-  if (
-    !trimmed ||
-    !posix.isAbsolute(trimmed) ||
-    trimmed.includes('\0') ||
-    trimmed.includes('\\') ||
-    trimmed.split('/').some((segment) => segment === '..')
-  ) {
+  if (!trimmed || !posix.isAbsolute(trimmed) || hasUnsafePathChars(trimmed)) {
     return null
   }
   const normalized = posix.normalize(trimmed).replace(/\/+$/, '')
   return normalized && normalized !== '/' ? normalized : null
 }
 
-function matchRolloutPath(
+export function matchRolloutPath(
   filePath: string,
   options: SelectCodexSessionOptions,
 ): { path: string; sessionId: string } | null {
@@ -302,6 +304,124 @@ export function extractUuidV7TimestampMs(uuid: string): number | null {
   return Number.isSafeInteger(ms) && ms > 0 ? ms : null
 }
 
+export type CodexTerminalHint = {
+  title?: string
+  cwd?: string
+  /** The terminal's persisted `vela.session` label, used only to choose among duplicate titles. */
+  persistedSessionId?: string
+}
+
+export type DaemonThread = {
+  sessionId: string
+  path?: string
+  title?: string
+  cwd?: string
+}
+
+function normalizeCwd(path: string, local: boolean) {
+  if (local) {
+    try {
+      return realpathSync(path)
+    } catch {
+      // A resumed thread can refer to a checkout that no longer exists.
+    }
+  }
+  return posix.normalize(path).replace(/\/$/, '') || '/'
+}
+
+function normalizeTitle(title: string) {
+  return title.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Project a sanitized Codex title part through `truncate_terminal_title_part(label, max)`:
+ * strings exceeding `maxGraphemes` are truncated to `<first maxGraphemes - 3 graphemes>...`.
+ */
+function truncateCodexTitlePart(value: string, maxGraphemes: number): string {
+  if (value.length <= maxGraphemes) return value
+  const graphemes: string[] = []
+  for (const seg of GRAPHEME_SEGMENTER.segment(value)) {
+    graphemes.push(seg.segment)
+    if (graphemes.length > maxGraphemes) {
+      return `${graphemes.slice(0, maxGraphemes - 3).join('')}...`
+    }
+  }
+  return value
+}
+
+/**
+ * Match a shared daemon's open threads to one terminal by its thread title.
+ *
+ * Lock recency cannot attribute a thread to a terminal: the daemon's most recent
+ * activation can belong to any sibling. An untitled terminal therefore never binds
+ * (the TUI titles itself once a thread is active), and duplicate titles bind only to
+ * the terminal's persisted session.
+ */
+export function selectDaemonThread(
+  threads: readonly DaemonThread[],
+  hint: CodexTerminalHint,
+  local: boolean,
+  metadataIncomplete = false,
+): CodexOpenSession | null {
+  if (!hint.title || !hasCodexSessionTitle(hint.title, hint.cwd)) return null
+  const rawTitle = normalizeTitle(hint.title).replace(/ \| [^|]+$/, '')
+  const actionStripped = normalizeTitle(
+    rawTitle.replace(CODEX_ACTION_REQUIRED_PREFIX_RE, ''),
+  )
+  const spinnerStripped = normalizeTitle(
+    rawTitle.replace(CODEX_SINGLE_SPINNER_PREFIX_RE, ''),
+  )
+  const candidates = new Set(
+    [rawTitle, actionStripped, spinnerStripped].filter((s) => s.length > 0),
+  )
+  let matches = threads.filter((thread) => {
+    if (!thread.title) return false
+    const norm = normalizeTitle(thread.title)
+    if (!norm) return false
+    return (
+      candidates.has(norm) ||
+      candidates.has(
+        truncateCodexTitlePart(norm, CODEX_THREAD_TITLE_MAX_GRAPHEMES),
+      )
+    )
+  })
+  // /resume can switch to a thread created in another directory.
+  const cwd = hint.cwd && normalizeCwd(hint.cwd, local)
+  if (matches.length > 1 && cwd) {
+    const preferred = matches.filter(
+      (thread) => thread.cwd && normalizeCwd(thread.cwd, local) === cwd,
+    )
+    if (preferred.length) matches = preferred
+  }
+  const persistedKey = hint.persistedSessionId?.toLowerCase()
+  if (matches.length > 1) {
+    matches = persistedKey
+      ? matches.filter(
+          (thread) => thread.sessionId.toLowerCase() === persistedKey,
+        )
+      : []
+  }
+  if (matches.length !== 1) return null
+  const chosen = matches[0]!
+  const chosenKey = chosen.sessionId.toLowerCase()
+  // If another live lock lacked readable title metadata (e.g. SQLite busy on a lock-only
+  // duplicate-title sibling, or the terminal's own persisted lock has an unknown title),
+  // require persisted-session corroboration before switching away.
+  const hasUnknownSibling = threads.some(
+    (thread) =>
+      thread.sessionId.toLowerCase() !== chosenKey &&
+      !thread.title &&
+      (metadataIncomplete || thread.sessionId.toLowerCase() === persistedKey),
+  )
+  if (hasUnknownSibling && chosenKey !== persistedKey) {
+    return null
+  }
+  const { path, sessionId } = chosen
+  return path
+    ? { kind: 'rollout', sessionId, path, lockVerified: true }
+    : { kind: 'lock', sessionId }
+}
+
 function extractLocalRolloutFilenameMs(filePath: string): number | null {
   const match = CODEX_ROLLOUT_TS_RE.exec(basename(filePath))
   if (!match) return null
@@ -352,7 +472,10 @@ export function hasCodexSessionTitle(
   title: string | undefined,
   cwd?: string,
 ): boolean {
-  const trimmed = title?.replace(CODEX_TITLE_SPINNER_RE, '').trim()
+  const trimmed = title
+    ?.replace(CODEX_ACTION_REQUIRED_PREFIX_RE, '')
+    .replace(CODEX_TITLE_SPINNER_RE, '')
+    .trim()
   if (!trimmed) return false
   if (GENERIC_SHELL_TITLES.has(trimmed.toLowerCase())) return false
   if (trimmed === '~' || trimmed === '/' || trimmed.startsWith('~/')) {
@@ -363,8 +486,31 @@ export function hasCodexSessionTitle(
     if (trimmed === normalizedCwd || trimmed === `${normalizedCwd}/`) {
       return false
     }
-    const dirName = basename(normalizedCwd).trim()
-    if (dirName && trimmed === dirName) return false
+    // An untitled Codex session omits thread-name and emits only project-name
+    // (the git repo root or cwd basename, truncated to 24 graphemes with "...").
+    // Titled sessions emit "<thread-name> | <project-name>".
+    if (!trimmed.includes(' | ')) {
+      const candidatePaths = [normalizedCwd]
+      try {
+        const real = realpathSync(normalizedCwd)
+        if (real !== normalizedCwd) candidatePaths.push(real)
+      } catch {
+        // Remote or vanished path: check lexical cwd segments.
+      }
+      for (const candidatePath of candidatePaths) {
+        for (const seg of candidatePath.split('/')) {
+          const part = normalizeTitle(seg)
+          if (!part) continue
+          if (
+            trimmed === part ||
+            trimmed ===
+              truncateCodexTitlePart(part, CODEX_PROJECT_TITLE_MAX_GRAPHEMES)
+          ) {
+            return false
+          }
+        }
+      }
+    }
   }
   return true
 }
