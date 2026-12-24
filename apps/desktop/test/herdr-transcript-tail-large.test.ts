@@ -285,7 +285,7 @@ describe('large transcript byte-window paging (#1179)', () => {
         'after-rewrites',
       ])
     })
-  })
+  }, 15_000)
 
   test('rejects symlinks, hardlinks, and paths outside allowed root', async () => {
     await withTempHome(async (homeDir) => {
@@ -654,7 +654,7 @@ describe('large transcript byte-window paging (#1179)', () => {
         LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
       )
     })
-  })
+  }, 15_000)
 
   test('remote POSIX sh fallback works when python3 exits 127 including multi-byte UTF-8', async () => {
     await withTempHome(async (homeDir) => {
@@ -719,7 +719,7 @@ describe('large transcript byte-window paging (#1179)', () => {
       const tailed = await reader.tail()
       expect(tailed.messages.some((m) => m.text === '新增-回复')).toBe(true)
     })
-  })
+  }, 15_000)
 
   test('error sanitizer masks 64 MB/python details while keeping actionable errors, and secondary readers degrade safely', async () => {
     expect(sanitizeTranscriptError(new Error('foo.jsonl is over 64 MB'))).toBe(

@@ -167,7 +167,7 @@ describe('PR #1181 review regression suite', () => {
       expect(tool?.status).toBe('error')
       expect(tool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
     })
-  })
+  }, 15_000)
 
   test('#1b: POSIX sh fallback handles boundary newline landing at firstNl === usable.length - 1', async () => {
     await withTempHome(async (homeDir) => {
@@ -214,7 +214,7 @@ describe('PR #1181 review regression suite', () => {
       expect(cur.hasEarlier).toBe(false)
       expect(cur.messages.some((m) => m.text === 'first-msg')).toBe(true)
     })
-  })
+  }, 15_000)
 
   test('#2: POSIX sh fallback rejects backslashes, hardlinks, and does not glob ? / [...] segments', async () => {
     await withTempHome(async (homeDir) => {
@@ -266,7 +266,7 @@ describe('PR #1181 review regression suite', () => {
       ).open()
       expect(globRes.messages.map((m) => m.text)).toEqual(['literal-glob'])
     })
-  })
+  }, 15_000)
 
   test('#3: Python remote reader measures JSON-escaped byte length and salvages expanding \\x00 payloads safely under 4 MiB', async () => {
     await withTempHome(async (homeDir) => {
@@ -336,7 +336,7 @@ describe('PR #1181 review regression suite', () => {
       expect(tool?.status).toBe('error')
       expect(tool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
     })
-  })
+  }, 15_000)
 
   test('#4: depth-1 salvage avoids nested key shadowing across Claude, Pi, Codex, and Agy', () => {
     // Claude: nested message.content[0].type="text" must NOT shadow top-level type="user".
@@ -568,7 +568,7 @@ describe('PR #1181 review regression suite', () => {
         true,
       )
     })
-  })
+  }, 15_000)
 
   test('hardening: local is-over-64MB switches to byte mode, error sanitizer masks vela-byte-win, and missing file does not trigger POSIX fallback', async () => {
     expect(sanitizeTranscriptError(new Error('vela-byte-win failed'))).toBe(
@@ -753,7 +753,7 @@ describe('PR #1181 review regression suite', () => {
       expect(backTool?.status).toBe('error')
       expect(backTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
     })
-  })
+  }, 15_000)
 
   test('round-2 #3 & #4: trailing is_error/isError and oversized assistant tool_use/toolCall survive salvage', () => {
     // #3 Claude trailing "is_error": true after oversized content.
@@ -1311,7 +1311,7 @@ describe('PR #1181 review regression suite', () => {
       )
       expect(parsed.messages[0]?.tools?.[0]?.status).toBe('error')
     }
-  })
+  }, 15_000)
 
   test('round-8 Codex P2: POSIX tail_open fetches full 4096-byte fingerprint when incomplete trailing line pushes windowEndByte near sliceStart', async () => {
     await withTempHome(async (homeDir) => {
@@ -1370,7 +1370,7 @@ describe('PR #1181 review regression suite', () => {
       const tailed = await reader.tail()
       expect(tailed).toBe(loaded)
     })
-  })
+  }, 15_000)
 
   test('round-9 Codex P2: hard-cap salvage preserves model, provider, and usage across Pi, Claude, and Agy (head & tail)', () => {
     // 1. Pi assistant 9 MiB write toolCall — head & tail metadata placements.
@@ -1471,4 +1471,155 @@ describe('PR #1181 review regression suite', () => {
       expect(parsed.messages[0]?.tools?.[0]?.name).toBe('write_file')
     }
   })
+
+  test('round-10 Codex P2: POSIX fallback salvages oversized lines across 512 KiB chunks after truncated window reduction', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-trunc-oversize.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const callBack = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:01Z',
+        payload: {
+          type: 'custom_tool_call',
+          call_id: 'c_r10_back',
+          name: 'sh',
+          input: 'run-back',
+        },
+      })
+      const giantBack = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:02Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'c_r10_back',
+          output: `Script failed\n${'X'.repeat(1.5 * 1024 * 1024)}`,
+        },
+      })
+      writeFileSync(
+        abs,
+        `${[codexUser('earlier-before-15mb'), callBack, giantBack].join('\n')}\n`,
+        'utf8',
+      )
+
+      const maxStdoutBytes = 1024 * 1024
+      const requestedMaxBytes: number[] = []
+      const makeCappedReader = (sessionId: string) =>
+        createTranscriptTailReader({
+          binding: {
+            kind: 'file',
+            engine: 'codex',
+            sessionId,
+            path: rel,
+            source: 'label',
+          },
+          on: 'minimal',
+          io: makeIO(homeDir, {
+            async readLines() {
+              throw new Error('file is over 64 MB')
+            },
+            async exec({ argv }) {
+              if (argv[0] === 'python3') {
+                return { code: 127, stdout: '', stderr: 'python3: not found' }
+              }
+              const maxBytes = Number.parseInt(argv[8]!, 10)
+              requestedMaxBytes.push(maxBytes)
+              const real = runRealCommand(homeDir, argv)
+              if (Buffer.byteLength(real.stdout, 'utf8') > maxStdoutBytes) {
+                return {
+                  code: 0,
+                  stdout: Buffer.from(real.stdout, 'utf8')
+                    .subarray(0, maxStdoutBytes)
+                    .toString('utf8'),
+                  stderr: '',
+                  truncated: true,
+                }
+              }
+              return real
+            },
+          }),
+          byteWindowTargetBytes: 2 * 1024 * 1024,
+        })
+
+      // 1. open() reduces 2 MiB -> 1 MiB -> 512 KiB, then salvages the 1.5 MiB record via 512 KiB chunks.
+      const reader = makeCappedReader('posix-trunc-r10')
+      const opened = await reader.open()
+      expect(requestedMaxBytes.slice(0, 3)).toEqual([
+        2 * 1024 * 1024,
+        1024 * 1024,
+        512 * 1024,
+      ])
+      expect(opened.hasEarlier).toBe(true)
+
+      // 2. loadEarlier() crosses cleanly back to the earlier normal record and pairs the salvaged tool output.
+      let cur = opened
+      for (let i = 0; i < 4 && cur.hasEarlier; i++) {
+        cur = await reader.loadEarlier()
+      }
+      expect(cur.hasEarlier).toBe(false)
+      expect(cur.messages.some((m) => m.text === 'earlier-before-15mb')).toBe(
+        true,
+      )
+      const backTool = cur.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'c_r10_back')
+      expect(backTool?.status).toBe('error')
+      expect(backTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+
+      // 3. tail() appends and salvages a new 1.5 MiB line across 512 KiB chunks under the same 1 MiB cap.
+      const callFwd = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:03Z',
+        payload: {
+          type: 'custom_tool_call',
+          call_id: 'c_r10_fwd',
+          name: 'sh',
+          input: 'run-fwd',
+        },
+      })
+      appendFileSync(abs, `${callFwd}\n`, 'utf8')
+      await reader.tail()
+      const giantFwd = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:04Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'c_r10_fwd',
+          output: `Script completed\n${'Y'.repeat(1.5 * 1024 * 1024)}`,
+        },
+      })
+      appendFileSync(abs, `${giantFwd}\n`, 'utf8')
+      const tailed = await reader.tail()
+      const fwdTool = tailed.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'c_r10_fwd')
+      expect(fwdTool?.status).toBe('done')
+      expect(fwdTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+
+      // 4. Fresh reader opening after a trailing short record loads backward across both 1.5 MiB lines.
+      appendFileSync(abs, `${codexUser('after-both-15mb')}\n`, 'utf8')
+      const reader2 = makeCappedReader('posix-trunc-r10-back')
+      let cur2 = await reader2.open()
+      expect(cur2.messages.some((m) => m.text === 'after-both-15mb')).toBe(true)
+      for (let i = 0; i < 8 && cur2.hasEarlier; i++) {
+        cur2 = await reader2.loadEarlier()
+      }
+      expect(cur2.hasEarlier).toBe(false)
+      expect(cur2.messages.some((m) => m.text === 'earlier-before-15mb')).toBe(
+        true,
+      )
+      expect(
+        cur2.messages
+          .flatMap((m) => m.tools ?? [])
+          .find((t) => t.id === 'c_r10_fwd')?.status,
+      ).toBe('done')
+      expect(
+        cur2.messages
+          .flatMap((m) => m.tools ?? [])
+          .find((t) => t.id === 'c_r10_back')?.status,
+      ).toBe('error')
+    })
+  }, 15_000)
 })

@@ -31,7 +31,7 @@ import {
 
 const REMOTE_EXEC_TIMEOUT_SEC = 30
 const MIN_POSIX_WINDOW_BYTES = 512 * 1024
-const OVERSIZE_PROBE_MAX_STEPS = 64
+const MAX_OVERSIZE_SKIP_BYTES = 64 * 1024 * 1024
 const OVERSIZE_HEAD_BYTES = 64 * 1024
 const OVERSIZE_TAIL_BYTES = 4 * 1024
 const PYTHON_MISSING_RE =
@@ -297,9 +297,11 @@ async function skipOversizePosixBackward(input: {
   path: string
   mode: 'tail_open' | 'before'
   cursor: number
+  chunkBytes: number
 }): Promise<ByteWindowPage> {
-  const { io, on, rootRel, engine, path, mode, cursor } = input
-  const step = REMOTE_MAX_SINGLE_LINE_BYTES
+  const { io, on, rootRel, engine, path, mode, cursor, chunkBytes } = input
+  const step = Math.max(1, chunkBytes)
+  const maxSteps = Math.ceil(MAX_OVERSIZE_SKIP_BYTES / step)
   let fileSize = cursor
   let windowEndByte = cursor
 
@@ -308,7 +310,7 @@ async function skipOversizePosixBackward(input: {
     fileSize = meta.fileSize
     let scanEnd = fileSize
     let foundNl = -1
-    for (let i = 0; i < OVERSIZE_PROBE_MAX_STEPS && scanEnd > 0; i++) {
+    for (let i = 0; i < maxSteps && scanEnd > 0; i++) {
       const s = Math.max(0, scanEnd - step)
       const chunk = await readPosixChunk(io, on, rootRel, path, s, scanEnd - s)
       const nl = chunk.buf.lastIndexOf(0x0a)
@@ -336,7 +338,7 @@ async function skipOversizePosixBackward(input: {
   let tailBuf: Buffer = Buffer.alloc(0)
   let headBuf: Buffer = Buffer.alloc(0)
   let foundBoundary = scanEnd === 0
-  for (let i = 0; i < OVERSIZE_PROBE_MAX_STEPS && scanEnd > 0; i++) {
+  for (let i = 0; i < maxSteps && scanEnd > 0; i++) {
     const s = Math.max(0, scanEnd - step)
     const chunk = await readPosixChunk(io, on, rootRel, path, s, scanEnd - s)
     fileSize = chunk.fileSize
@@ -397,14 +399,16 @@ async function skipOversizePosixForward(input: {
   engine: TranscriptEngine
   path: string
   cursor: number
+  chunkBytes: number
 }): Promise<ByteWindowTailResult> {
-  const { io, on, rootRel, engine, path, cursor } = input
-  const step = REMOTE_MAX_SINGLE_LINE_BYTES
+  const { io, on, rootRel, engine, path, cursor, chunkBytes } = input
+  const step = Math.max(1, chunkBytes)
+  const maxSteps = Math.ceil(MAX_OVERSIZE_SKIP_BYTES / step)
   let scanStart = cursor
   let headBuf: Buffer = Buffer.alloc(0)
   let tailBuf: Buffer = Buffer.alloc(0)
   let fileSize = cursor
-  for (let i = 0; i < OVERSIZE_PROBE_MAX_STEPS; i++) {
+  for (let i = 0; i < maxSteps; i++) {
     const chunk = await readPosixChunk(io, on, rootRel, path, scanStart, step)
     fileSize = chunk.fileSize
     if (i === 0)
@@ -538,9 +542,11 @@ async function readRemotePosixFallback(input: {
       maxBytes = REMOTE_MAX_WINDOW_BYTES
       continue
     }
-    if (capped) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
     break
   }
+  const chunkBytes = capped
+    ? Math.min(REMOTE_MAX_SINGLE_LINE_BYTES, maxBytes)
+    : REMOTE_MAX_SINGLE_LINE_BYTES
   if (input.mode === 'after') {
     return withFullFp(
       await skipOversizePosixForward({
@@ -550,6 +556,7 @@ async function readRemotePosixFallback(input: {
         engine: input.engine,
         path: input.path,
         cursor: input.cursor,
+        chunkBytes,
       }),
     )
   }
@@ -562,6 +569,7 @@ async function readRemotePosixFallback(input: {
       path: input.path,
       mode: input.mode,
       cursor: input.cursor,
+      chunkBytes,
     }),
   )
 }
