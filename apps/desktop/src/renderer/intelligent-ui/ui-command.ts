@@ -10,6 +10,13 @@
  */
 
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import {
+  formatUiTurnPrompt,
+  hasUiTurnContract,
+  stripUiTurnContract,
+} from '../../shared/intelligent-ui/ui-turn-contract.ts'
+
+export { formatUiTurnPrompt, hasUiTurnContract, stripUiTurnContract }
 
 export const UI_SLASH_COMMAND = {
   name: 'ui',
@@ -53,25 +60,6 @@ export function parseUiSlashCommand(text: string): ParsedUiSlashCommand | null {
   return {
     request: (match[1] ?? '').trim(),
   }
-}
-
-const UI_TURN_FALLBACK_CONTRACT = [
-  '[For this turn only: use the `intelligent-ui` skill if available; otherwise reply using full-message streaming Vela MDX directly in Markdown (NO outer ```vela-ui or ```mdx code fence).',
-  'Start with concise Markdown prose on line 1, place small `<vela-js>...</vela-js>` state/computed blocks right before the controls that use them (shared scope across blocks), weave live `{expr}` directly into Markdown prose, and drop in capitalized Vela JSX primitives.',
-  'CRITICAL: never use backtick template literals inside JSX props (compute formatted strings inside `<vela-js>` or use `\'...\' + x`), keep JSX lines <= 75 columns, and pass concise natural-language strings to `sendToAgent("...")`.',
-  'Pre-injected globals (no `import`): `useState`/`useMemo`/`useRef`/`useEffect`, `setTimeout`/`setInterval`, user-click `sendToAgent(text)`/`copyText(text)`, and capitalized primitives ONLY (`Stack`, `Row`, `Grid`, `Divider`, `Card`, `Heading`, `Text`, `Markdown`, `Metric`, `Badge`, `Table`, `Chart`, `Diff`, `Steps`, `Tabs`, `Slider`, `Toggle`, `Input`, `Select`, `Choice`, `Button`, plus `Svg`/`G`/`Rect`/`Circle`/`Line`/`Path`/`SvgText` with semantic tones `neutral|muted|accent|positive|warning|danger` and SVG colors `none|ink|muted|subtle|surface|paper|hairline|accent|done|positive|warning|danger|chart1..chart4`).',
-  'Never use `import`, `fetch`, lowercase HTML/SVG tags, `style`, `className`, `href`, or raw hex/rgb colors.]',
-].join(' ')
-
-/**
- * Formats a compact per-turn user message pointing to the shared `intelligent-ui`
- * skill (when installed) with a self-contained inline fallback contract so fresh
- * Desktop installs work immediately without auto-installing skills or modifying
- * cached system prompts / tool schemas.
- */
-export function formatUiTurnPrompt(request: string): string {
-  const clean = request.trim()
-  return `${clean}\n\n${UI_TURN_FALLBACK_CONTRACT}`
 }
 
 /**

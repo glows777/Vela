@@ -124,6 +124,9 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     expect(VELA_DESKTOP_HOST_CONTEXT).toContain('<vela-js>')
     expect(VELA_DESKTOP_HOST_CONTEXT).toContain('no outer vela-ui fence')
     expect(VELA_DESKTOP_HOST_CONTEXT).toContain(
+      'before any Markdown prose using {expr}',
+    )
+    expect(VELA_DESKTOP_HOST_CONTEXT).toContain(
       'never put backticks inside JSX props',
     )
   })

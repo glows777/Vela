@@ -38,6 +38,7 @@ import {
   UI_SLASH_COMMAND,
 } from '../src/renderer/intelligent-ui/ui-command.ts'
 import { compileIntelligentUi } from '../src/shared/intelligent-ui/compiler.ts'
+import { parseMarkdownParts } from '../src/shared/intelligent-ui/mdx-expr.ts'
 import {
   hasVelaMdxSignal,
   scanVelaMdx,
@@ -162,6 +163,9 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       expect(expanded.expandedText).toContain('intelligent-ui')
       expect(expanded.expandedText).toContain('full-message streaming Vela MDX')
       expect(expanded.expandedText).toContain('<vela-js>')
+      expect(expanded.expandedText).toContain(
+        'BEFORE any Markdown prose that uses `{expr}`',
+      )
       expect(expanded.expandedText).toContain('never use backtick')
       expect(expanded.expandedText).toContain('<= 75 columns')
       // Self-contained fallback contract works on fresh installs without installed SKILL.md
@@ -383,6 +387,16 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
       const source = blocks[i]!
       expect(hasVelaMdxSignal(source)).toBe(true)
 
+      // #1202 / #1205 ordering contract: every verified example MUST emit `<vela-js>`
+      // before any `{expr}` Markdown prose so streaming MDX activates with zero raw `{expr}` flash.
+      const firstJsTag = source.indexOf('<vela-js>')
+      expect(firstJsTag).toBeGreaterThan(0)
+      const beforeFirstJs = source.slice(0, firstJsTag)
+      expect(beforeFirstJs.trim().length).toBeGreaterThan(10)
+      expect(hasVelaMdxSignal(beforeFirstJs)).toBe(false)
+      expect(parseMarkdownParts(beforeFirstJs, false).hasExpr).toBe(false)
+      expect(parseMarkdownParts(beforeFirstJs, true).hasExpr).toBe(false)
+
       // PTY hygiene: zero backticks inside JSX blocks and every JSX line <= 75 cols.
       const scanned = scanVelaMdx(source, { streaming: false })
       const jsxSegments = scanned.segments.filter((s) => s.kind === 'jsx-block')
@@ -433,9 +447,19 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
         expect(dispatched.actions![0]!.text.length).toBeGreaterThan(10)
       }
 
-      // Example 1 exercises live top-level Markdown {expr} + just-in-time <vela-js> end-to-end.
+      // Example 1 exercises static opener before <vela-js> + live top-level Markdown {expr} end-to-end.
       if (i === 0) {
-        const prose = findNode(tree.root, (n) => n.type === 'Markdown')
+        const intro = findNode(
+          tree.root,
+          (n) =>
+            n.type === 'Markdown' &&
+            n.children.join('').includes('Compare replica sizing'),
+        )
+        expect(intro).not.toBeNull()
+        const prose = findNode(
+          tree.root,
+          (n) => n.type === 'Markdown' && n.children.join('').includes('rps'),
+        )
         expect(prose?.children.join('')).toContain(
           'At **400 rps**, the *balanced* tier needs **3 pods** (**$144/mo**)',
         )
@@ -451,7 +475,7 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
           expect(moved.status).toBe('ready')
           const live = findNode(
             moved.tree?.root ?? null,
-            (n) => n.type === 'Markdown',
+            (n) => n.type === 'Markdown' && n.children.join('').includes('rps'),
           )
           expect(live?.children.join('')).toContain(
             'At **900 rps**, the *balanced* tier needs **5 pods** (**$240/mo**)',
@@ -459,6 +483,14 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
         }
       }
     }
+
+    // Strict fast gate: plain technical Markdown without `<vela-js>` or allowlisted JSX never triggers MDX.
+    expect(
+      hasVelaMdxSignal('GET /users/{id} returns Array<T> and {"ok": true}'),
+    ).toBe(false)
+    expect(hasVelaMdxSignal('At **{qps} QPS** without a vela-js tag')).toBe(
+      false,
+    )
   })
 
   test('SKILL.md Example 1 streams progressively in 10-char chunks with line-1 Markdown < 5%, interactive slider, and zero snap-back', async () => {
@@ -480,6 +512,10 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
       const prefix = example1.slice(0, end)
       const isFinal = end >= example1.length
       const ratio = end / example1.length
+      // While still in plain-Markdown mode before the first `<vela-js>`, zero `{expr}` may appear.
+      if (!hasVelaMdxSignal(prefix)) {
+        expect(parseMarkdownParts(prefix, true).hasExpr).toBe(false)
+      }
       const res = await pool.render({
         instanceId: 'skill-ex1-stream',
         scope: 'test:skill-stream',
@@ -536,7 +572,7 @@ describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', (
     expect(observedTypesBefore75.has('Markdown')).toBe(true)
     expect(observedTypesBefore75.has('Tabs')).toBe(true)
     expect(observedTypesBefore75.has('Slider')).toBe(true)
-    expect(prevFreshChildCount).toBe(6)
+    expect(prevFreshChildCount).toBe(7)
   })
 
   test('cold-start QuickJS-NG worker renders a realistic 50+ node diagram under 30ms while still interrupting infinite loops', async () => {

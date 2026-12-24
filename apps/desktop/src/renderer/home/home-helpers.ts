@@ -1,5 +1,6 @@
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { SupportedLocale, TranslateFn } from '../../shared/i18n/index.ts'
+import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { countWord, sessionProjectId } from '../format.ts'
 import { herdrTerminalTone } from '../herdr/herdr-sidebar-model.ts'
 import {
@@ -144,6 +145,7 @@ export function buildHomeHerdrLaunch({
   cwd?: string
 }) {
   const trimmedFirst = text.trim()
+  const displayFirst = stripUiTurnContract(trimmedFirst)
   const trimmedCwd = cwd?.trim() ?? ''
   const engineLabel = herdrEngineDisplayName(agent)
   return {
@@ -158,7 +160,7 @@ export function buildHomeHerdrLaunch({
     title: (trimmedCwd ? pathBasename(trimmedCwd) : '') || engineLabel,
     cwd: trimmedCwd,
     machine: null,
-    ...(trimmedFirst ? { firstMessage: trimmedFirst } : {}),
+    ...(displayFirst ? { firstMessage: displayFirst } : {}),
     isShell: agent === 'zsh',
   }
 }

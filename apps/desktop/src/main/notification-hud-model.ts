@@ -16,6 +16,10 @@ import {
   DEFAULT_LOCALE,
   type SupportedLocale,
 } from '../shared/i18n/index.ts'
+import {
+  hasVelaMdxSignal,
+  scanVelaMdx,
+} from '../shared/intelligent-ui/mdx-scanner.ts'
 import type {
   NotificationHudCardPayload,
   NotificationHudEngine,
@@ -191,17 +195,42 @@ export function defaultHudStateLabel(
   return t('main.hud.state.blocked')
 }
 
-/** Strips markdown formatting and HTML tags into a compact single-block plain-text preview. */
+function extractMdxPreviewText(text: string): string | null {
+  const hasSignal =
+    hasVelaMdxSignal(text) ||
+    (text.endsWith('<vela-js') && hasVelaMdxSignal(`${text}>`))
+  if (!hasSignal) return null
+  const { segments } = scanVelaMdx(text, { streaming: true })
+  const chunks: string[] = []
+  for (const seg of segments) {
+    if (seg.kind === 'static-markdown') {
+      chunks.push(seg.markdown)
+    } else if (seg.kind === 'reactive-markdown') {
+      const rendered = seg.parts
+        .map((part) => (part.kind === 'text' ? part.value : '…'))
+        .join('')
+      if (rendered.trim()) chunks.push(rendered)
+    }
+  }
+  return chunks.join('\n\n')
+}
+
+/** Strips markdown formatting, MDX runtime/JSX source, and HTML tags into a compact single-block plain-text preview. */
 export function formatNotificationPreview(raw: string, maxChars = 320): string {
   if (!raw || typeof raw !== 'string') return ''
-  const cap = Math.max(256, maxChars * 16)
+  const cap = Math.max(4096, maxChars * 16)
   const bounded = raw.length > cap ? raw.slice(0, cap) : raw
   let text = bounded.replace(/\r\n?/g, '\n')
+  const mdxProse = extractMdxPreviewText(text)
+  if (mdxProse !== null) text = mdxProse
   // Strip fenced code delimiters while keeping brief code snippets legible.
   text = text.replace(/^[ \t]*```[^\n]*$/gm, ' ')
   text = text.replace(/^[ \t]*~~~[^\n]*$/gm, ' ')
-  // Remove HTML tags (e.g. <details>, <summary>, <br>, <img>).
-  text = text.replace(/<[^>]+>/g, ' ')
+  // Remove HTML tags (e.g. <details>, <summary>, <br>, <img>) without mangling TypeScript generics like Array<T>.
+  text = text.replace(
+    /<\/[A-Za-z][A-Za-z0-9-]*\s*>|(?<![\w$])<[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?\/?>/g,
+    ' ',
+  )
   // Convert markdown images ![alt](url) -> alt, links [label](url) -> label.
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')

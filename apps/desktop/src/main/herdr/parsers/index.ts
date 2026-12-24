@@ -1,3 +1,7 @@
+import {
+  hasUiTurnContract,
+  stripUiTurnContract,
+} from '../../../shared/intelligent-ui/ui-turn-contract.ts'
 import { getHerdrEngineAdapter } from '../adapters/registry.ts'
 import type {
   EngineParseResult,
@@ -24,5 +28,18 @@ export function parseTranscript(
   if (!parser) {
     throw new Error(`Unsupported transcript engine: ${engine}`)
   }
-  return parser(lines, sessionId)
+  const result = parser(lines, sessionId)
+  if (
+    !result.messages.some((m) => m.role === 'user' && hasUiTurnContract(m.text))
+  ) {
+    return result
+  }
+  return {
+    ...result,
+    messages: result.messages.map((m) =>
+      m.role === 'user' && hasUiTurnContract(m.text)
+        ? { ...m, text: stripUiTurnContract(m.text) }
+        : m,
+    ),
+  }
 }

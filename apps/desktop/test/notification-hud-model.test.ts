@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { RuntimeEvent } from '@glows777/vela'
 import {
   buildNotificationHudHtml,
@@ -155,6 +155,103 @@ describe('notification-hud-model', () => {
     const bounded = formatNotificationPreview(huge, 40)
     expect(Array.from(bounded)).toHaveLength(40)
     expect(bounded.endsWith('…')).toBe(true)
+  })
+
+  test('#1202: formatNotificationPreview strips full-message MDX js/jsx/expressions while preserving plain Markdown and historical fenced vela-ui', () => {
+    // 1. Finished full-message MDX (Codex #1202 sample with hooks, template expressions, arrow handlers, JSX).
+    const codexMdx = [
+      '### SQLite WAL vs Redis Interactive Estimator',
+      '',
+      `At **{qps} QPS** ({readPct}% reads), the monthly run-rate is **{\`$\${cost.toFixed(2)}\`}/month** (delta **{delta>=0?"+":"-"}\${Math.abs(delta)}** vs Redis).`,
+      '',
+      '<vela-js>',
+      'const [qps, setQps] = useState(1000)',
+      'const [readPct, setReadPct] = useState(90)',
+      'const cost = qps * 0.02',
+      'const delta = cost - 15',
+      `const msg = \`Apply \${qps} QPS\``,
+      '</vela-js>',
+      '',
+      '<Slider label="Peak QPS" value={qps} min={100} max={5000} onChange={(v) => setQps(v)} />',
+      '<Button variant="primary" onClick={() => sendToAgent(msg)}>Apply sizing</Button>',
+      '',
+      'Use SQLite WAL for single-node durability.',
+    ].join('\n')
+
+    const mdxPreview = formatNotificationPreview(codexMdx)
+    expect(mdxPreview).toContain('SQLite WAL vs Redis Interactive Estimator')
+    expect(mdxPreview).toContain('Use SQLite WAL for single-node durability.')
+    expect(mdxPreview).not.toContain('useState')
+    expect(mdxPreview).not.toContain('const [qps')
+    expect(mdxPreview).not.toContain('{qps}')
+    expect(mdxPreview).not.toContain('{readPct}')
+    expect(mdxPreview).not.toContain('cost.toFixed')
+    expect(mdxPreview).not.toContain('<vela-js')
+    expect(mdxPreview).not.toContain('Slider')
+    expect(mdxPreview).not.toContain('sendToAgent')
+    expect(mdxPreview).not.toContain('{')
+    expect(mdxPreview).not.toContain('}')
+
+    // 2. Both verified SKILL.md MDX examples produce clean natural prose previews.
+    const skillRaw = readFileSync(
+      resolve(
+        import.meta.dir,
+        '../../../examples/skills/intelligent-ui/SKILL.md',
+      ),
+      'utf8',
+    )
+    const skillExamples = [
+      ...skillRaw.matchAll(/```mdx\r?\n([\s\S]*?)```/g),
+    ].map((m) => m[1]!)
+    expect(skillExamples).toHaveLength(2)
+    for (const example of skillExamples) {
+      const preview = formatNotificationPreview(example)
+      expect(preview.length).toBeGreaterThan(20)
+      expect(preview).not.toContain('useState')
+      expect(preview).not.toContain('<vela-js')
+      expect(preview).not.toContain('{rps}')
+      expect(preview).not.toContain('{pick}')
+      expect(preview).not.toContain('sendToAgent')
+    }
+
+    // 3. Unclosed / malformed <vela-js> blocks never leak hook code; pure UI-only MDX returns empty for fallback.
+    expect(
+      formatNotificationPreview(
+        'Estimate ready.\n\n<vela-js>\nconst [qps, setQps] = useState(1000)',
+      ),
+    ).toBe('Estimate ready.')
+    expect(
+      formatNotificationPreview(
+        'Estimate ready.\n\n<vela-js\nconst [qps, setQps] = useState(1000)',
+      ),
+    ).toBe('Estimate ready.')
+    expect(formatNotificationPreview('Estimate ready.\n\n<vela-js')).toBe(
+      'Estimate ready.',
+    )
+    expect(
+      formatNotificationPreview(
+        '<vela-js>\nconst [n, setN] = useState(1)\n</vela-js>\n<Slider value={n} onChange={setN} />',
+      ),
+    ).toBe('')
+
+    // 4. Plain technical Markdown keeps TypeScript generics (`Array<T>`), route templates (`GET /users/{id}`), and JSON.
+    const plain =
+      'Call `GET /users/{id}` returning `Array<T>` with payload {"ok": true}.'
+    expect(formatNotificationPreview(plain)).toBe(
+      'Call GET /users/{id} returning Array<T> with payload {"ok": true}.',
+    )
+
+    // 5. Historical fenced ```vela-ui previews remain unchanged (not routed through MDX stripping).
+    const fenced = [
+      'Interactive counter:',
+      '```vela-ui',
+      'const [count, setCount] = useState(1)',
+      'return <Slider label="Count" value={count} onChange={setCount} />',
+      '```',
+    ].join('\n')
+    expect(formatNotificationPreview(fenced)).toBe(
+      'Interactive counter: const [count, setCount] = useState(1) return',
+    )
   })
 
   test('extractLatestAssistantPreview reads text/blocks and stops at the most recent user message', () => {

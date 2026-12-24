@@ -12,6 +12,7 @@ import {
   unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
 import { stripHerdrAttachmentsForTitle } from '../../../shared/herdr-attachments.ts'
+import { stripUiTurnContract } from '../../../shared/intelligent-ui/ui-turn-contract.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../safe-fs.ts'
 import type {
   BindingTerminal,
@@ -454,7 +455,7 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
 
 /** Normalizes a raw extracted title: strips Herdr upload paths, control chars & markdown noise, collapses spaces, caps at 80 chars. */
 export function normalizeSessionTitle(raw: string): string | undefined {
-  const cleaned = stripHerdrAttachmentsForTitle(raw)
+  const cleaned = stripHerdrAttachmentsForTitle(stripUiTurnContract(raw))
   let text = cleaned.replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim()
   if (!text) return undefined
   text = text

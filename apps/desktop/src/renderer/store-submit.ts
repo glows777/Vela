@@ -7,6 +7,7 @@ import type {
   SubmitReceipt,
 } from '../shared/bridge.ts'
 import { createTranslator } from '../shared/i18n/index.ts'
+import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
 import { errorMessage } from './errors.ts'
 import { getLocaleState } from './i18n.tsx'
@@ -19,11 +20,15 @@ import {
 } from './store-state.ts'
 import { vela } from './vela.ts'
 
-const topicTitle = (text: string) =>
-  text
-    .split('\n')
-    .find((line) => line.trim() !== '')
-    ?.trim() ?? text.trim()
+const topicTitle = (text: string) => {
+  const clean = stripUiTurnContract(text)
+  return (
+    clean
+      .split('\n')
+      .find((line) => line.trim() !== '')
+      ?.trim() ?? clean.trim()
+  )
+}
 
 const larkNotice = (result: SubmitReceipt, placeKind: 'group' | 'topic') => {
   const t = createTranslator(getLocaleState().locale)
@@ -202,7 +207,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
         id: optimisticId,
         sessionId: targetSessionId,
         role: 'user',
-        text: input.text,
+        text: stripUiTurnContract(input.text),
         ...draftImages(input.attachments),
         createdAt: new Date().toISOString(),
       }

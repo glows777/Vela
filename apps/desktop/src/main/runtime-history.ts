@@ -6,6 +6,7 @@ import type {
   ReplyBlock,
   Request,
 } from '../shared/bridge.ts'
+import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import { assistantBlocks, outputBlocks } from './output-image-parts.ts'
 import { fetchLocalTailMessages } from './runtime-history-tail.ts'
 import {
@@ -104,15 +105,19 @@ export function visibleUserMessageText(
   text: string,
   details?: unknown,
 ): string {
-  if (!needsVisibleUserText(text)) return text
-  if (typeof details === 'object' && details !== null) {
+  let visible = text
+  if (
+    needsVisibleUserText(text) &&
+    typeof details === 'object' &&
+    details !== null
+  ) {
     const dreamHumanText = (details as { dreamHumanText?: unknown })
       .dreamHumanText
     if (typeof dreamHumanText === 'string' && dreamHumanText.trim()) {
-      return dreamHumanText
+      visible = dreamHumanText
     }
   }
-  return text
+  return stripUiTurnContract(visible)
 }
 
 export function needsCommitMetadata(
@@ -383,7 +388,7 @@ export class DesktopClientIdTracker {
     clientMessageId: string,
   ): () => void {
     const queue = this.bySteerText.get(sessionId) ?? []
-    const entry = { text, clientMessageId }
+    const entry = { text: stripUiTurnContract(text), clientMessageId }
     queue.push(entry)
     this.bySteerText.set(sessionId, queue)
     return () => {
