@@ -30,6 +30,7 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import { sanitizeTranscriptError } from './transcript-byte-io.ts'
 import {
   createTranscriptTailReader,
   type TranscriptTailReader,
@@ -132,7 +133,7 @@ async function loadFileTranscriptState(input: {
         input.address,
         input.binding,
         input.cachedState,
-        error,
+        sanitizeTranscriptError(error),
       ),
       reader,
     }
@@ -520,7 +521,7 @@ export async function executeLoadEarlier(input: {
       failed = true
       state = {
         ...cached.state,
-        error: error instanceof Error ? error.message : String(error),
+        error: sanitizeTranscriptError(error),
       }
     }
     const current = getCurrent()

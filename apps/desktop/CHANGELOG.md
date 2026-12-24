@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed opening Herdr transcripts larger than `herdr-core`'s 64 MiB whole-file `file.read` limit failing with `is over 64 MB`: local files over 64 MiB now bypass `file.read` via bounded `O_NOFOLLOW` (`nlink === 1`) backward/forward byte-window paging (2 MiB soft budget, guaranteed >= 1 line per step, monotonic byte-offset keys, EOF fingerprint truncation detection, and 1-page prefetch), remote files hitting `is over 64 MB` transparently fall back to argv-only bounded `io.exec` byte-window reads (`python3` with POSIX `sh` + `base64` fallback), oversized single lines (2–8 MiB compacted, > 8 MiB head/tail salvaged) preserve role/branch links/tool call pairing with `[Large tool output omitted — view full output in Terminal]` instead of dropping turns or stalling, and raw `is over 64 MB` / reader errors are masked behind a concise user-facing fallback. [#1179](https://github.com/glows777/Vela/issues/1179)
+
 ## [0.14.25] - 2026-12-24
 
 ### Fixed

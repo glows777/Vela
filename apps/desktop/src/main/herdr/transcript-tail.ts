@@ -10,102 +10,26 @@ import type {
   IndexedLine,
   ParsedTranscript,
   TranscriptIO,
-  TranscriptReadResult,
 } from './parsers/types.ts'
+import {
+  isOver64MbError,
+  LARGE_TRANSCRIPT_THRESHOLD_BYTES,
+} from './transcript-byte-io.ts'
+import {
+  type ByteEarlierPage,
+  createByteWindowTailController,
+} from './transcript-byte-tail.ts'
+import {
+  hydrateAgyLines,
+  openLineTranscript,
+  readLineEarlierRange,
+  splitCompleteLines,
+  tailLineTranscript,
+} from './transcript-line-io.ts'
 
-export { isMissingTranscriptError }
+export { isMissingTranscriptError, splitCompleteLines }
 
 export const DEFAULT_TAIL_PAGE_SIZE = 200
-const OPEN_PROBE_LIMIT = 100
-const MAX_HYDRATE_PER_READ = 50
-const MAX_EARLIER_ROUNDS = 4
-const OFFSET_OUT_OF_RANGE_RE = /offset\s+\d+:\s+the file has\s+(\d+)\s+lines/i
-
-function parseOffsetOutOfRange(error: unknown): number | null {
-  const message = error instanceof Error ? error.message : String(error)
-  const match = OFFSET_OUT_OF_RANGE_RE.exec(message)
-  if (!match?.[1]) return null
-  const count = Number.parseInt(match[1], 10)
-  return Number.isSafeInteger(count) && count >= 0 ? count : null
-}
-
-export type SplitLinesResult = {
-  lines: IndexedLine[]
-  /** Next 1-based line offset to read on an incremental tail. */
-  nextOffset: number
-}
-
-/**
- * Split a `file.read` response into complete `IndexedLine` rows.
- * Ignores an incomplete trailing line lacking `\n` when at EOF so in-flight writes
- * are re-read on the next incremental tail instead of corrupting parsing.
- */
-export function splitCompleteLines(
-  res: TranscriptReadResult,
-  requestedOffset: number,
-): SplitLinesResult {
-  if (!res.text || res.last < res.first) {
-    return { lines: [], nextOffset: requestedOffset }
-  }
-  const endsWithNewline = res.text.endsWith('\n')
-  const parts = (endsWithNewline ? res.text.slice(0, -1) : res.text).split('\n')
-  const trailingIncomplete = !endsWithNewline && res.last >= res.lines
-  const truncatedMidFile = !endsWithNewline && res.last < res.lines
-  if (trailingIncomplete || truncatedMidFile) {
-    parts.pop()
-  }
-  const lines = parts.map((raw, index) => ({
-    lineNumber: res.first + index,
-    text: raw.endsWith('\r') ? raw.slice(0, -1) : raw,
-  }))
-  const nextOffset = trailingIncomplete
-    ? res.first + lines.length
-    : Math.max(requestedOffset, res.last + 1)
-  return { lines, nextOffset }
-}
-
-async function hydrateAgyLines(input: {
-  binding: FileSessionBinding
-  on: string | null
-  io: TranscriptIO
-  lineNumbers: readonly number[]
-  storeLine: (lineNumber: number, text: string) => boolean
-  hydrated: Set<number>
-}): Promise<boolean> {
-  const { binding, on, io, lineNumbers, storeLine, hydrated } = input
-  if (binding.engine !== 'agy' || !binding.fullPath) return false
-  assertUnderAllowedRoot('agy', binding.fullPath, io.homeDir, {
-    agyDataDir: io.isLocal(on) ? io.agyDataDir : undefined,
-    verifyLocal: io.isLocal(on),
-  })
-  const needed = lineNumbers
-    .filter((num) => !hydrated.has(num))
-    .slice(0, MAX_HYDRATE_PER_READ)
-  if (needed.length === 0) return false
-
-  let updated = false
-  await Promise.all(
-    needed.map(async (lineNumber) => {
-      const res = await io
-        .readLines({
-          on,
-          path: binding.fullPath!,
-          offset: lineNumber,
-          limit: 1,
-        })
-        .catch(() => null)
-      if (!res || res.last < lineNumber || !res.text) return
-      const fullLine = res.text.replace(/\r?\n$/, '')
-      if (fullLine) {
-        hydrated.add(lineNumber)
-        if (storeLine(lineNumber, fullLine)) {
-          updated = true
-        }
-      }
-    }),
-  )
-  return updated
-}
 
 export interface TranscriptTailReader {
   /** Probe total line count and load the trailing page (default 200 lines). */
@@ -122,13 +46,20 @@ export interface TranscriptTailReader {
   shouldPrefetchEarlier(): boolean
 }
 
-type PrefetchedPage = {
-  forFirstLine: number
-  targetStart: number
-  complete: boolean
-  lines: IndexedLine[]
-  totalLines: number
-}
+type PrefetchedPage =
+  | {
+      kind: 'line'
+      forFirstLine: number
+      targetStart: number
+      complete: boolean
+      lines: IndexedLine[]
+      totalLines: number
+    }
+  | {
+      kind: 'byte'
+      forFirstLine: number
+      page: ByteEarlierPage
+    }
 
 type EarlierReadOutcome =
   | { kind: 'page'; page: PrefetchedPage }
@@ -136,21 +67,36 @@ type EarlierReadOutcome =
   | { kind: 'cancelled' }
 
 /**
- * Bounded, incremental JSONL tail reader backed by `TranscriptIO.readLines`.
- * Retains fetched lines in memory by 1-based line number so `pi`/`claude` branch
- * links and tool call/result pairs stay coherent across `tail()` and `loadEarlier()`.
+ * Bounded, incremental JSONL tail reader backed by `TranscriptIO.readLines` for
+ * files `<= 64 MiB`, transparently switching to bounded byte-window paging
+ * (`O_NOFOLLOW` local `readSync` or remote `python3`/POSIX `io.exec`) when a
+ * file exceeds 64 MiB or `herdr-core` reports `is over 64 MB`.
  */
 export function createTranscriptTailReader(input: {
   binding: FileSessionBinding
   on: string | null
   io: TranscriptIO
   pageSize?: number
+  largeThresholdBytes?: number
+  byteWindowTargetBytes?: number
+  maxSingleLineReadBytes?: number
 }): TranscriptTailReader {
   const { binding, on, io } = input
   const pageSize = Math.max(1, input.pageSize ?? DEFAULT_TAIL_PAGE_SIZE)
+  const largeThresholdBytes =
+    input.largeThresholdBytes ?? LARGE_TRANSCRIPT_THRESHOLD_BYTES
+  const byteTail = createByteWindowTailController({
+    binding,
+    on,
+    io,
+    pageSize,
+    targetBytes: input.byteWindowTargetBytes,
+    maxSingleLineReadBytes: input.maxSingleLineReadBytes,
+  })
   const lineStore = new Map<number, IndexedLine>()
   const hydrated = new Set<number>()
   const hydratedRawLines = new Map<number, string>()
+  let mode: 'line' | 'byte' = 'line'
   let sortedLines: IndexedLine[] | null = null
   let lastSortedLineNumber = 0
   let lastSnapshot: ParsedTranscript | null = null
@@ -212,67 +158,69 @@ export function createTranscriptTailReader(input: {
     invalidatePrefetch()
   }
 
+  const setBounds = (bounds: {
+    firstLine: number
+    totalLines: number
+    nextOffset: number
+  }): void => {
+    firstLine = bounds.firstLine
+    totalLines = bounds.totalLines
+    nextOffset = bounds.nextOffset
+  }
+
   const readEarlierPage = async (
     forFirstLine: number,
     shouldContinue?: () => boolean,
   ): Promise<EarlierReadOutcome> => {
-    const targetStart = Math.max(1, forFirstLine - pageSize)
-    const targetEnd = forFirstLine - 1
-    const expectedMinLines = totalLines
-    let cursor = targetStart
-    let observedTotalLines = totalLines
-    const lines: IndexedLine[] = []
-
-    // Loop briefly when the 8 MiB file.read cap splits the requested earlier range.
-    for (
-      let round = 0;
-      round < MAX_EARLIER_ROUNDS && cursor <= targetEnd;
-      round++
-    ) {
-      if (shouldContinue && !shouldContinue()) return { kind: 'cancelled' }
-      const res = await io.readLines({
-        on,
-        path: binding.path,
-        offset: cursor,
-        limit: targetEnd - cursor + 1,
-      })
-      if (shouldContinue && !shouldContinue()) return { kind: 'cancelled' }
-      if (res.lines < targetEnd || res.lines < expectedMinLines) {
-        return { kind: 'shrunk' }
+    if (mode === 'byte') {
+      const outcome = await byteTail.readEarlierPage(
+        Math.max(0, forFirstLine - 1),
+        shouldContinue,
+      )
+      if (outcome.kind === 'cancelled') return { kind: 'cancelled' }
+      return {
+        kind: 'page',
+        page: { kind: 'byte', forFirstLine, page: outcome.page },
       }
-      observedTotalLines = Math.max(observedTotalLines, res.lines)
-      if (res.last < res.first) break
-      const split = splitCompleteLines(res, cursor)
-      for (const line of split.lines) {
-        if (line.lineNumber <= targetEnd) {
-          lines.push(line)
-        }
-      }
-      const next = res.last + 1
-      if (next <= cursor) break
-      cursor = next
     }
-
+    const outcome = await readLineEarlierRange({
+      binding,
+      on,
+      io,
+      forFirstLine,
+      pageSize,
+      expectedTotalLines: totalLines,
+      shouldContinue,
+    })
+    if (outcome.kind !== 'page') return outcome
     return {
       kind: 'page',
       page: {
+        kind: 'line',
         forFirstLine,
-        targetStart,
-        complete: cursor > targetEnd,
-        lines,
-        totalLines: observedTotalLines,
+        targetStart: outcome.targetStart,
+        complete: outcome.complete,
+        lines: outcome.lines,
+        totalLines: outcome.totalLines,
       },
     }
   }
 
   const applyEarlierPage = (page: PrefetchedPage): void => {
+    if (page.kind === 'byte') {
+      for (const line of page.page.lines) {
+        storeLine(line.lineNumber, line.text)
+      }
+      setBounds(byteTail.applyEarlierPage(page.page))
+      lastSnapshot = null
+      failedPrefetchForFirstLine = null
+      return
+    }
     totalLines = Math.max(totalLines, page.totalLines)
     for (const line of page.lines) {
       storeLine(line.lineNumber, line.text)
     }
-    if (page.complete) {
-      firstLine = page.targetStart
-    }
+    if (page.complete) firstLine = page.targetStart
     lastSnapshot = null
     failedPrefetchForFirstLine = null
   }
@@ -302,7 +250,9 @@ export function createTranscriptTailReader(input: {
       binding.sessionId,
     )
     let result = firstPass
-    if (firstPass.truncatedContentLines?.length) {
+    // Byte-window mode uses byte offsets as `lineNumber`, so never pass them as
+    // line indices into Agy `transcript_full.jsonl`.
+    if (mode === 'line' && firstPass.truncatedContentLines?.length) {
       const changed = await hydrateAgyLines({
         binding,
         on,
@@ -326,6 +276,7 @@ export function createTranscriptTailReader(input: {
       }
     }
     hasPendingAgyHydration =
+      mode === 'line' &&
       binding.engine === 'agy' &&
       Boolean(binding.fullPath) &&
       Boolean(result.truncatedContentLines?.some((num) => !hydrated.has(num)))
@@ -348,136 +299,88 @@ export function createTranscriptTailReader(input: {
     return snapshot
   }
 
+  const emptySnapshot = (): ParsedTranscript => {
+    const empty: ParsedTranscript = {
+      messages: [],
+      hasEarlier: false,
+      firstLine: 1,
+      totalLines: 0,
+      nextOffset: 1,
+    }
+    lastSnapshot = empty
+    return empty
+  }
+
+  const runByteOpen = async (myResetGen: number): Promise<ParsedTranscript> => {
+    mode = 'byte'
+    clearLineStore()
+    byteTail.reset()
+    let loaded: Awaited<ReturnType<typeof byteTail.open>>
+    try {
+      loaded = await byteTail.open()
+    } catch (error) {
+      if (resetGen !== myResetGen) {
+        return openInFlight ? openInFlight : buildSnapshot()
+      }
+      if (isMissingTranscriptError(error)) {
+        opened = false
+        setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+        return emptySnapshot()
+      }
+      throw error
+    }
+    if (resetGen !== myResetGen) {
+      return openInFlight ? openInFlight : buildSnapshot()
+    }
+    opened = true
+    for (const line of loaded.lines) {
+      storeLine(line.lineNumber, line.text)
+    }
+    setBounds(loaded.bounds)
+    return loaded.bounds.totalLines === 0 ? emptySnapshot() : buildSnapshot()
+  }
+
   return {
     async open(): Promise<ParsedTranscript> {
       assertPathAllowed()
       resetPagingState()
       const myResetGen = resetGen
       clearLineStore()
-      firstLine = 1
-      totalLines = 0
-      nextOffset = 1
+      byteTail.reset()
+      mode = 'line'
+      setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
       opened = false
 
       const run = (async (): Promise<ParsedTranscript> => {
-        const probeLimit = Math.max(
-          1,
-          Math.min(Math.floor(pageSize / 2), OPEN_PROBE_LIMIT),
-        )
-        let probe: TranscriptReadResult
-        try {
-          probe = await io.readLines({
-            on,
-            path: binding.path,
-            offset: 1,
-            limit: probeLimit,
-          })
-        } catch (error) {
-          if (resetGen !== myResetGen) {
-            return openInFlight ? openInFlight : buildSnapshot()
-          }
-          if (
-            parseOffsetOutOfRange(error) === 0 ||
-            isMissingTranscriptError(error)
-          ) {
-            opened = !isMissingTranscriptError(error)
-            firstLine = 1
-            totalLines = 0
-            nextOffset = 1
-            const empty: ParsedTranscript = {
-              messages: [],
-              hasEarlier: false,
-              firstLine: 1,
-              totalLines: 0,
-              nextOffset: 1,
-            }
-            lastSnapshot = empty
-            return empty
-          }
-          throw error
+        if (byteTail.checkLocalExceedsThreshold(largeThresholdBytes)) {
+          return runByteOpen(myResetGen)
         }
-        if (resetGen !== myResetGen) {
+        const outcome = await openLineTranscript({
+          binding,
+          on,
+          io,
+          pageSize,
+          isCancelled: () => resetGen !== myResetGen,
+        })
+        if (outcome.kind === 'cancelled') {
           return openInFlight ? openInFlight : buildSnapshot()
+        }
+        if (outcome.kind === 'switch_byte') return runByteOpen(myResetGen)
+        if (outcome.kind === 'reopen') return this.open()
+        if (outcome.kind === 'missing') {
+          opened = outcome.opened
+          setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+          return emptySnapshot()
         }
         opened = true
-        totalLines = probe.lines
-        if (totalLines === 0) {
-          firstLine = 1
-          nextOffset = 1
-          const empty: ParsedTranscript = {
-            messages: [],
-            hasEarlier: false,
-            firstLine: 1,
-            totalLines: 0,
-            nextOffset: 1,
-          }
-          lastSnapshot = empty
-          return empty
-        }
-
-        const start = Math.max(1, totalLines - pageSize + 1)
-        if (start === 1 && probe.last >= totalLines) {
-          const split = splitCompleteLines(probe, 1)
-          for (const line of split.lines) {
-            storeLine(line.lineNumber, line.text)
-          }
-          firstLine = 1
-          nextOffset = split.nextOffset
-          return buildSnapshot()
-        }
-
-        const probeSplit =
-          start <= probe.last ? splitCompleteLines(probe, 1) : null
-        const canReuseProbe =
-          probeSplit !== null &&
-          probeSplit.lines.length > 0 &&
-          start < probeSplit.nextOffset &&
-          probeSplit.nextOffset <= totalLines
-        const secondOffset = canReuseProbe ? probeSplit.nextOffset : start
-        const secondLimit = canReuseProbe
-          ? Math.max(1, start + pageSize - secondOffset)
-          : pageSize
-
-        let res: TranscriptReadResult
-        try {
-          res = await io.readLines({
-            on,
-            path: binding.path,
-            offset: secondOffset,
-            limit: secondLimit,
-          })
-        } catch (error) {
-          if (resetGen !== myResetGen) {
-            return openInFlight ? openInFlight : buildSnapshot()
-          }
-          if (canReuseProbe && parseOffsetOutOfRange(error) !== null) {
-            return this.open()
-          }
-          throw error
-        }
-        if (resetGen !== myResetGen) {
-          return openInFlight ? openInFlight : buildSnapshot()
-        }
-        if (
-          canReuseProbe &&
-          (res.lines < secondOffset || res.lines < totalLines)
-        ) {
-          return this.open()
-        }
-        totalLines = res.lines
-        if (canReuseProbe) {
-          for (const line of probeSplit.lines) {
-            if (line.lineNumber >= start) {
-              storeLine(line.lineNumber, line.text)
-            }
-          }
-        }
-        const split = splitCompleteLines(res, secondOffset)
-        for (const line of split.lines) {
+        for (const line of outcome.lines) {
           storeLine(line.lineNumber, line.text)
         }
-        firstLine = start
-        nextOffset = split.nextOffset
+        setBounds({
+          firstLine: outcome.firstLine,
+          totalLines: outcome.totalLines,
+          nextOffset: outcome.nextOffset,
+        })
         return buildSnapshot()
       })()
 
@@ -485,9 +388,7 @@ export function createTranscriptTailReader(input: {
       try {
         return await run
       } finally {
-        if (openInFlight === run) {
-          openInFlight = null
-        }
+        if (openInFlight === run) openInFlight = null
       }
     },
 
@@ -495,127 +396,80 @@ export function createTranscriptTailReader(input: {
       if (openInFlight) return openInFlight
       if (!opened) return this.open()
       assertPathAllowed()
-
-      // Real herdr-core rejects `file.read` when `offset > totalLines`. Read from
-      // `nextOffset - 1` (overlap of 1 line) so EOF refreshes succeed cleanly and
-      // file truncation/rewrites are detected in the same RPC.
-      const myResetGen = resetGen
-      const readOffset = Math.max(1, nextOffset - 1)
-      const readLimit = pageSize + (readOffset < nextOffset ? 1 : 0)
-      let res: TranscriptReadResult
-      try {
-        res = await io.readLines({
-          on,
-          path: binding.path,
-          offset: readOffset,
-          limit: readLimit,
-        })
-      } catch (error) {
-        if (resetGen !== myResetGen) {
-          return openInFlight ? openInFlight : buildSnapshot()
-        }
-        const reportedLines = parseOffsetOutOfRange(error)
-        if (reportedLines === 0 || isMissingTranscriptError(error)) {
-          resetPagingState()
-          clearLineStore()
-          if (isMissingTranscriptError(error)) opened = false
-          firstLine = 1
-          totalLines = 0
-          nextOffset = 1
-          return buildSnapshot()
-        }
-        if (reportedLines !== null) {
-          return this.open()
-        }
-        throw error
-      }
-      if (resetGen !== myResetGen) {
-        return openInFlight ? openInFlight : buildSnapshot()
-      }
-
-      if (res.lines === 0) {
-        resetPagingState()
-        clearLineStore()
-        firstLine = 1
-        totalLines = 0
-        nextOffset = 1
-        return buildSnapshot()
-      }
-      if (res.lines < readOffset) {
+      if (
+        mode === 'line' &&
+        byteTail.checkLocalExceedsThreshold(largeThresholdBytes)
+      ) {
         return this.open()
       }
 
-      const overlapExpected =
-        readOffset < nextOffset
-          ? (hydratedRawLines.get(readOffset) ??
-            lineStore.get(readOffset)?.text)
-          : undefined
-
-      if (
-        readOffset < nextOffset &&
-        res.last === readOffset &&
-        res.lines >= nextOffset
-      ) {
-        if (overlapExpected !== undefined) {
-          if (res.text.endsWith('\n')) {
-            const raw = res.text.slice(0, -1)
-            const overlapText = raw.endsWith('\r') ? raw.slice(0, -1) : raw
-            if (overlapText !== overlapExpected) return this.open()
-          } else if (!overlapExpected.startsWith(res.text)) {
-            return this.open()
+      const myResetGen = resetGen
+      if (mode === 'byte') {
+        let outcome: Awaited<ReturnType<typeof byteTail.tail>>
+        try {
+          outcome = await byteTail.tail()
+        } catch (error) {
+          if (resetGen !== myResetGen) {
+            return openInFlight ? openInFlight : buildSnapshot()
           }
+          if (isMissingTranscriptError(error)) {
+            resetPagingState()
+            clearLineStore()
+            byteTail.reset()
+            opened = false
+            setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+            return buildSnapshot()
+          }
+          throw error
         }
-        // Overlap line alone filled the file.read byte cap while newer lines exist;
-        // read directly from nextOffset (guaranteed <= res.lines).
-        res = await io.readLines({
-          on,
-          path: binding.path,
-          offset: nextOffset,
-          limit: pageSize,
-        })
         if (resetGen !== myResetGen) {
           return openInFlight ? openInFlight : buildSnapshot()
         }
-        totalLines = res.lines
-        const split = splitCompleteLines(res, nextOffset)
-        for (const line of split.lines) {
-          storeLine(line.lineNumber, line.text)
+        if (outcome.kind === 'reset') return this.open()
+        setBounds(outcome.bounds)
+        if (outcome.kind === 'unchanged' && lastSnapshot !== null) {
+          return lastSnapshot
         }
-        nextOffset = split.nextOffset
+        if (outcome.kind === 'append') {
+          for (const line of outcome.lines) {
+            storeLine(line.lineNumber, line.text)
+          }
+        }
         lastSnapshot = null
         return buildSnapshot()
       }
 
+      const outcome = await tailLineTranscript({
+        binding,
+        on,
+        io,
+        pageSize,
+        nextOffset,
+        getExpectedOverlap: (lineNumber) =>
+          hydratedRawLines.get(lineNumber) ?? lineStore.get(lineNumber)?.text,
+        isCancelled: () => resetGen !== myResetGen,
+      })
+      if (outcome.kind === 'cancelled') {
+        return openInFlight ? openInFlight : buildSnapshot()
+      }
+      if (outcome.kind === 'reopen') return this.open()
+      if (outcome.kind === 'empty') {
+        resetPagingState()
+        clearLineStore()
+        if (outcome.opened === false) opened = false
+        setBounds({ firstLine: 1, totalLines: 0, nextOffset: 1 })
+        return buildSnapshot()
+      }
       const prevTotalLines = totalLines
       const prevNextOffset = nextOffset
-      const split = splitCompleteLines(res, readOffset)
-      if (overlapExpected !== undefined) {
-        const firstParsed = split.lines[0]
-        if (firstParsed && firstParsed.lineNumber === readOffset) {
-          if (firstParsed.text !== overlapExpected) {
-            return this.open()
-          }
-        } else if (
-          split.lines.length === 0 &&
-          res.first === readOffset &&
-          res.last >= readOffset &&
-          !res.text.endsWith('\n') &&
-          !overlapExpected.startsWith(res.text)
-        ) {
-          return this.open()
-        }
-      }
-
-      totalLines = res.lines
+      totalLines = outcome.totalLines
       let changed = false
-      for (const line of split.lines) {
-        if (line.lineNumber < nextOffset) continue
-        if (storeLine(line.lineNumber, line.text)) {
-          changed = true
-        }
+      for (const line of outcome.lines) {
+        if (storeLine(line.lineNumber, line.text)) changed = true
       }
-      nextOffset = Math.max(nextOffset, split.nextOffset)
+      nextOffset = outcome.nextOffset
       if (
+        !outcome.overlapOnlySplit &&
         !changed &&
         totalLines === prevTotalLines &&
         nextOffset === prevNextOffset &&
@@ -644,7 +498,11 @@ export function createTranscriptTailReader(input: {
         const targetFirstLine = firstLine
 
         let page: PrefetchedPage | null = null
-        if (prefetched && prefetched.forFirstLine === targetFirstLine) {
+        if (
+          prefetched &&
+          prefetched.kind === mode &&
+          prefetched.forFirstLine === targetFirstLine
+        ) {
           page = prefetched
           prefetched = null
         } else if (
@@ -654,6 +512,7 @@ export function createTranscriptTailReader(input: {
           const pending = await prefetchInFlight.promise
           if (
             pending &&
+            pending.kind === mode &&
             resetGen === myResetGen &&
             firstLine === targetFirstLine
           ) {
@@ -668,19 +527,23 @@ export function createTranscriptTailReader(input: {
 
         if (!page) {
           invalidatePrefetch()
-          const fetched = await readEarlierPage(
-            targetFirstLine,
-            () => resetGen === myResetGen && firstLine === targetFirstLine,
-          )
+          let fetched: EarlierReadOutcome
+          try {
+            fetched = await readEarlierPage(
+              targetFirstLine,
+              () => resetGen === myResetGen && firstLine === targetFirstLine,
+            )
+          } catch (error) {
+            if (mode === 'line' && !io.isLocal(on) && isOver64MbError(error)) {
+              return this.open()
+            }
+            throw error
+          }
           if (resetGen !== myResetGen) {
             return openInFlight ? openInFlight : buildSnapshot()
           }
-          if (fetched.kind === 'shrunk') {
-            return this.open()
-          }
-          if (fetched.kind !== 'page') {
-            return buildSnapshot()
-          }
+          if (fetched.kind === 'shrunk') return this.open()
+          if (fetched.kind !== 'page') return buildSnapshot()
           page = fetched.page
         }
 
@@ -692,16 +555,20 @@ export function createTranscriptTailReader(input: {
       try {
         return await run
       } finally {
-        if (loadEarlierInFlight === run) {
-          loadEarlierInFlight = null
-        }
+        if (loadEarlierInFlight === run) loadEarlierInFlight = null
       }
     },
 
     async prefetchEarlier(): Promise<void> {
       if (openInFlight || !opened || firstLine <= 1 || totalLines === 0) return
       if (failedPrefetchForFirstLine === firstLine) return
-      if (prefetched && prefetched.forFirstLine === firstLine) return
+      if (
+        prefetched &&
+        prefetched.kind === mode &&
+        prefetched.forFirstLine === firstLine
+      ) {
+        return
+      }
       if (prefetchInFlight && prefetchInFlight.forFirstLine === firstLine) {
         await prefetchInFlight.promise
         return
@@ -772,7 +639,11 @@ export function createTranscriptTailReader(input: {
         firstLine > 1 &&
         totalLines > 0 &&
         failedPrefetchForFirstLine !== firstLine &&
-        !(prefetched !== null && prefetched.forFirstLine === firstLine) &&
+        !(
+          prefetched !== null &&
+          prefetched.kind === mode &&
+          prefetched.forFirstLine === firstLine
+        ) &&
         !(
           prefetchInFlight !== null &&
           prefetchInFlight.forFirstLine === firstLine
