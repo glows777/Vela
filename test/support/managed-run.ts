@@ -277,6 +277,62 @@ async function settleLaunch(paths: ReturnType<typeof resolveDaemonPaths>) {
   }
 }
 
+const CODEX_DAEMON_PID_FILES = [
+  'daemon-updater.pid',
+  'daemon.pid',
+  'app-server.pid',
+] as const
+const CODEX_DAEMON_LOCK_FILES = ['daemon-updater.lock', 'daemon.lock'] as const
+
+// Codex CLI stores its own managed app-server records under `<CODEX_HOME>/app-server-daemon/`
+// using `daemon.pid` and an empty flock `daemon.lock` (with no Vela `daemon.owner`).
+// Preserve the run when any recorded Codex PID is still alive; retire dead records cleanly.
+function verifyCodexAppServerDir(dir: string): boolean {
+  if (
+    basename(dir) !== 'app-server-daemon' ||
+    stat(join(dir, 'daemon.owner'))
+  ) {
+    return false
+  }
+  for (const name of CODEX_DAEMON_LOCK_FILES) {
+    const file = stat(join(dir, name))
+    if (file && (!file.isFile() || file.nlink !== 1)) {
+      throw Error(`Invalid Codex daemon lock ${join(dir, name)}`)
+    }
+  }
+  for (const name of CODEX_DAEMON_PID_FILES) {
+    const path = join(dir, name)
+    const file = stat(path)
+    if (!file) continue
+    if (!file.isFile() || file.nlink !== 1 || realpathSync(path) !== path) {
+      throw Error(`Invalid Codex daemon record ${path}`)
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf8'))
+    } catch {
+      throw Error(`Unreadable Codex daemon record ${path}`)
+    }
+    const rawPid =
+      typeof parsed === 'number'
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? (parsed as { pid?: unknown }).pid
+          : undefined
+    if (
+      typeof rawPid !== 'number' ||
+      !Number.isSafeInteger(rawPid) ||
+      rawPid <= 1
+    ) {
+      throw Error(`Invalid Codex daemon PID in ${path}`)
+    }
+    if (isPidAlive(rawPid)) {
+      throw Error(`Active Codex daemon ${rawPid} at ${dir}`)
+    }
+  }
+  return true
+}
+
 // Legacy suites create agents inside TMPDIR, including packaged installations
 // which deliberately run without VELA_TEST_ROOT. Require a matching on-disk
 // owner, PID record and live handshake inside the same private tree.
@@ -291,10 +347,13 @@ async function releaseLegacy(root: string, worker?: number) {
   })) {
     if (!path.startsWith(`${join(root, 'cases')}/`)) agents.add(dirname(path))
   }
+  let velaAgents = 0
   const results = await Promise.allSettled(
     [...agents].map(async (agentDir) => {
       if (realpathSync(agentDir) !== agentDir)
         throw Error(`Linked agent ${agentDir}`)
+      if (verifyCodexAppServerDir(agentDir)) return
+      velaAgents++
       const paths = resolveDaemonPaths(agentDir)
       await settleLaunch(paths)
       const ownerPath = join(agentDir, 'daemon.owner')
@@ -370,7 +429,7 @@ async function releaseLegacy(root: string, worker?: number) {
   const errors = results.filter((result) => result.status === 'rejected')
   if (errors.length)
     throw Error(errors.map((error) => String(error.reason)).join('\n'))
-  return agents.size
+  return velaAgents
 }
 
 function releaseDesktop(tmp: string, runId: string) {

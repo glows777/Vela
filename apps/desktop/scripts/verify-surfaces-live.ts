@@ -211,9 +211,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
     )
     defer(dev.close)
     signal.throwIfAborted()
-    defer(() =>
-      stopDaemon({ agentDir: env.VELA_DIR, hostEnv: env, timeoutMs: 5000 }),
-    )
     const app = await _electron.launch({
       executablePath: dev.electronPath,
       cwd: root,
@@ -222,14 +219,56 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       timeout: 45000,
     })
     const electron = app.process()
+    const electronExited =
+      electron.exitCode !== null || electron.signalCode !== null
+        ? Promise.resolve({
+            code: electron.exitCode,
+            signal: electron.signalCode,
+          })
+        : new Promise<{
+            code: number | null
+            signal: NodeJS.Signals | null
+          }>((done) => {
+            electron.once('exit', (code, signal) => done({ code, signal }))
+          })
+    let playwrightClose: Promise<void> | undefined
     let closing: Promise<void> | undefined
+    // On Linux, Playwright launches Electron with extra stdio pipes that a
+    // detached vela daemon inherits, so app.close() cannot observe stdio close
+    // until stopDaemon runs after Electron itself exits cleanly.
     closeWindow = () =>
-      (closing ??= withTimeout(app.close(), 8000, 'Electron close'))
+      (closing ??= (async () => {
+        playwrightClose = app.close()
+        playwrightClose.catch(() => {})
+        const outcome = await withTimeout(
+          Promise.race([
+            playwrightClose.then(() => 'closed' as const),
+            electronExited,
+          ]),
+          8000,
+          'Electron close',
+        )
+        if (outcome !== 'closed') {
+          assert(
+            outcome.code === 0 && outcome.signal === null,
+            `Electron exited with ${outcome.signal ?? outcome.code}`,
+          )
+        }
+        if (electron.pid) await waitForExit(electron.pid, 5000)
+      })())
+    defer(async () => {
+      if (!playwrightClose) return
+      await withTimeout(playwrightClose, 5000, 'Playwright Electron cleanup')
+    })
+    defer(() =>
+      stopDaemon({ agentDir: env.VELA_DIR, hostEnv: env, timeoutMs: 5000 }),
+    )
     defer(async () => {
       try {
         await closeWindow!()
       } catch (error) {
         electron.kill('SIGKILL')
+        if (electron.pid) await waitForExit(electron.pid, 3000).catch(() => {})
         throw error
       }
     })
