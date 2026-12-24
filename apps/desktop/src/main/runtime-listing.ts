@@ -18,6 +18,7 @@ import type {
   HerdrTranscriptCandidate,
 } from '../shared/herdr.ts'
 import type { HerdrModelChoice } from '../shared/herdr-model.ts'
+import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
 import {
   isValidVelaSessionId,
@@ -256,7 +257,9 @@ export async function listLocalVelaCandidates(
   return summaries
     .filter((item) => !item.archived && eligibleIds.has(item.id))
     .map((item) => {
-      const single = (item.name?.trim() || item.firstMessage?.trim() || '')
+      const single = stripUiTurnContract(
+        item.name?.trim() || item.firstMessage?.trim() || '',
+      )
         .replace(/\s+/g, ' ')
         .trim()
       const title =
@@ -457,7 +460,9 @@ export async function buildDesktopSession(
     const firstPage = await rt.sessions
       .messages({ sessionId: record.id, limit: 1 })
       .catch(() => undefined)
-    fallbackTask = firstPage?.messages[0]?.text.trim() || undefined
+    fallbackTask =
+      stripUiTurnContract(firstPage?.messages[0]?.text ?? '').trim() ||
+      undefined
   }
   const waitingApproval =
     record.state === 'waiting_human'

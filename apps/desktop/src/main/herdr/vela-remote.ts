@@ -10,6 +10,7 @@ import type {
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
+import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { type BridgedMessage, toDesktopMessage } from '../runtime-history.ts'
 import { compareMessagesChronological } from '../runtime-session-history.ts'
 import { foldToolResults } from '../runtime-stream.ts'
@@ -172,7 +173,7 @@ function nonEmptyString(value: unknown): string | undefined {
 
 function summarizeCandidateTitle(raw: string | undefined): string | undefined {
   if (!raw) return undefined
-  const single = raw.replace(/\s+/g, ' ').trim()
+  const single = stripUiTurnContract(raw).replace(/\s+/g, ' ').trim()
   if (!single) return undefined
   return single.length <= MAX_CANDIDATE_TITLE_CHARS
     ? single

@@ -189,7 +189,9 @@ export const MessageView = memo(function MessageView({
   }
   const time = formatClock(message.createdAt, locale)
   const visibleText =
-    message.role === 'user' ? stripUiTurnContract(message.text) : message.text
+    message.role === 'user' || message.postedByApp
+      ? stripUiTurnContract(message.text)
+      : message.text
   const copyText =
     !group && visibleText.trim() ? visibleText.replace(/\n$/, '') : undefined
   const hasRetry = !group && retryPrompt !== undefined && Boolean(onRetry)
@@ -314,7 +316,7 @@ export const MessageView = memo(function MessageView({
         <div className={styles.appPost}>
           <p className={styles.bubble}>
             <UserImages message={message} />
-            {message.text}
+            {visibleText}
           </p>
           <p className={styles.appCaption}>
             {time

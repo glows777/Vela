@@ -11,6 +11,7 @@ import {
   toIndexedLines,
 } from '../src/main/herdr/parsers/index.ts'
 import { normalizeSessionTitle } from '../src/main/herdr/parsers/normalize.ts'
+import { desktopMessageSearch } from '../src/main/message-search.ts'
 import { submitDesktopMessage } from '../src/main/runtime-bridge.ts'
 import {
   DesktopClientIdTracker,
@@ -18,7 +19,11 @@ import {
   toDesktopMessage,
   visibleUserMessageText,
 } from '../src/main/runtime-history.ts'
-import { firstTitles } from '../src/main/runtime-listing.ts'
+import {
+  buildDesktopSession,
+  firstTitles,
+  listLocalVelaCandidates,
+} from '../src/main/runtime-listing.ts'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import { executeDesktopSlashCommand } from '../src/renderer/components/use-slash-executor.ts'
 import { buildHomeHerdrLaunch } from '../src/renderer/home/home-helpers.ts'
@@ -60,6 +65,14 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
         `${'x'.repeat(150)} [For this turn only: use the \`int`,
       ),
     ).toBe('x'.repeat(150))
+    expect(
+      stripUiTurnContract(
+        `${request}\n\n[For this turn only: use the \`intel…`,
+      ),
+    ).toBe(request)
+    expect(
+      stripUiTurnContract(`${request} [For this turn only: use the \`intel...`),
+    ).toBe(request)
     expect(
       stripUiTurnContract('hello [For this turn only: keep answers short]'),
     ).toBe('hello [For this turn only: keep answers short]')
@@ -115,11 +128,15 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
 
     // Real Vela runtime + submitDesktopMessage (both Project thread & standalone session).
     const vela = await createTestVela({
-      responses: [fauxText('Project reply.'), fauxText('Standalone reply.')],
+      responses: [
+        fauxText('Project reply.'),
+        fauxText('Standalone reply.'),
+        fauxText('Unnamed candidate reply.'),
+      ],
     })
     const project = await vela.runtime.projects.create({
       name: 'Estimator Project',
-      cwd: vela.dir,
+      cwd: vela.cwd,
       hubSessionId: false,
     })
     const thread = await vela.runtime.sessions.create({
@@ -162,7 +179,7 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
         channel: 'local',
         message: {
           projectId: null,
-          cwd: vela.dir,
+          cwd: vela.cwd,
           text: expanded,
           clientMessageId: 'cid-solo-1',
         },
@@ -179,7 +196,120 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
     ])
     expect(fallbackTitles.get(standaloneRec!.id)).toBe(request)
 
-    // MessageView defense-in-depth, visibleUserMessageText, and mid-turn steer matching.
+    // Real desktopMessageSearch excerpt() slices mid-prefix with trailing `…` — must not leak contract.
+    const searchHits = (await desktopMessageSearch(
+      vela.runtime,
+      { method: 'searchMessages', input: { query: 'capacity' } },
+      [],
+    )) as Array<{ snippet: string; sessionTitle?: string | null }>
+    expect(searchHits.length).toBeGreaterThan(0)
+    for (const hit of searchHits) {
+      expect(hit.snippet).toContain('capacity')
+      expect(hit.snippet).not.toContain('For this turn only')
+      expect(hit.sessionTitle ?? '').not.toContain('For this turn only')
+    }
+
+    // Unnamed standalone Vela candidate (`listLocalVelaCandidates` item.firstMessage) strips contract.
+    const unnamedCli = await vela.runtime.sessions.create({
+      projectId: null,
+      kind: 'work',
+      location: { environment: 'local', cwd: vela.cwd },
+    })
+    await vela.runtime.prompt(unnamedCli.id, {
+      autoTitle: false,
+      text: expanded,
+      source: 'user',
+    })
+    await vela.runtime.waitForIdle(unnamedCli.id)
+    const candidates = await listLocalVelaCandidates(vela.runtime, vela.cwd, 10)
+    const unnamedCandidate = candidates.find(
+      (c) => c.sessionId === unnamedCli.id,
+    )
+    expect(unnamedCandidate?.title).toBe(request)
+    expect(unnamedCandidate?.title).not.toContain('For this turn only')
+
+    // Persisted Lark `Vela app` bubble + unnamed Lark topic fallbackTask both strip contract.
+    const larkProj = await vela.runtime.projects.create({
+      name: 'Lark UI Project',
+      hubSessionId: true,
+    })
+    const larkTopic = await vela.runtime.sessions.create({
+      projectId: larkProj.id,
+      kind: 'topic',
+    })
+    await vela.runtime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_ui_grp',
+      kind: 'group',
+      projectId: larkProj.id,
+      sessionId: larkProj.hubSessionId,
+      enabled: true,
+    })
+    await vela.runtime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_ui_grp',
+      threadId: 'omt_ui_topic',
+      kind: 'group',
+      projectId: larkProj.id,
+      sessionId: larkTopic.id,
+      enabled: true,
+    })
+    const larkMockRuntime = {
+      ...vela.runtime,
+      sessions: {
+        ...vela.runtime.sessions,
+        messages: async () => ({
+          messages: [
+            {
+              id: 'm-lark-app-1',
+              seq: 1,
+              sessionId: larkTopic.id,
+              runId: null,
+              kind: 'message',
+              role: 'user' as const,
+              text: expanded,
+              content: [{ type: 'text', text: expanded }],
+              senderName: 'Vela app',
+              createdAt: '2026-12-24T12:00:00.000Z',
+            },
+          ],
+        }),
+      },
+    } as typeof vela.runtime
+    const larkHistory = await fetchDesktopMessages(
+      larkMockRuntime,
+      { sessionId: larkTopic.id, limit: 10 },
+      tracker,
+    )
+    expect(larkHistory.messages[0]?.postedByApp).toBe(true)
+    expect(larkHistory.messages[0]?.text).toBe(`Vela app: ${request}`)
+    expect(larkHistory.messages[0]?.text).not.toContain('For this turn only')
+
+    const larkBuilt = await buildDesktopSession(
+      larkTopic,
+      undefined,
+      larkMockRuntime,
+    )
+    expect(larkBuilt?.session.task).toBe(request)
+    expect(larkBuilt?.session.task).not.toContain('For this turn only')
+
+    // MessageView defense-in-depth (local user + Lark postedByApp), visibleUserMessageText, and steer matching.
+    const larkAppHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        group: true,
+        message: {
+          id: 'm-lark-raw',
+          sessionId: larkTopic.id,
+          role: 'assistant',
+          postedByApp: true,
+          text: `Vela app: ${expanded}`,
+          createdAt: '2026-12-24T12:00:00.000Z',
+        },
+        hideActions: true,
+      }),
+    )
+    expect(larkAppHtml).toContain(`Vela app: ${request}`)
+    expect(larkAppHtml).not.toContain('For this turn only')
     expect(visibleUserMessageText(expanded)).toBe(request)
     expect(
       toDesktopMessage({

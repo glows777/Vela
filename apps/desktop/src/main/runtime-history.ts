@@ -625,7 +625,7 @@ export async function fetchDesktopMessages(
           id: row.id,
           sessionId: row.sessionId,
           role: 'assistant' as const,
-          text: `${row.senderName}: ${row.text}`,
+          text: `${row.senderName}: ${stripUiTurnContract(row.text)}`,
           createdAt: row.createdAt,
           senderName: 'Vela',
           postedByApp: true,

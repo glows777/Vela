@@ -53,10 +53,10 @@ export function stripUiTurnContract(text: string): string {
   let cleaned = text.includes(UI_TURN_CONTRACT_PREFIX)
     ? text.replace(UI_TURN_CONTRACT_BLOCK_RE, '')
     : text
-  // Handle bounded previews (e.g. 180-char SQLite activity slices) truncated mid-prefix.
+  // Handle bounded previews (e.g. 180-char SQLite activity slices or 78-char search excerpts with trailing `…`) truncated mid-prefix.
   const sentinelIdx = cleaned.lastIndexOf(UI_TURN_CONTRACT_SENTINEL)
   if (sentinelIdx >= 0) {
-    const tail = cleaned.slice(sentinelIdx)
+    const tail = cleaned.slice(sentinelIdx).replace(/(?:…|\.{3})$/, '')
     if (
       tail.length < UI_TURN_CONTRACT_PREFIX.length &&
       UI_TURN_CONTRACT_PREFIX.startsWith(tail)
