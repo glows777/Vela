@@ -26,6 +26,9 @@ export type HubEntry = {
   text: string | null
   thinking: string | null
   phase: HerdrLivePreviewPhase | null
+  published: boolean
+  textTruncated: boolean
+  thinkingTruncated: boolean
   baseTotalLines: number
   baseLastMessageId: string | null
   turn: number
@@ -42,6 +45,101 @@ export type HubEntry = {
   pollTimer?: ReturnType<typeof setTimeout>
   settlingTimer?: ReturnType<typeof setTimeout>
   nullGraceTimer?: ReturnType<typeof setTimeout>
+}
+
+export type StructuredDeltaPushOptions = {
+  engine?: string
+  sessionId?: string
+  runId?: string
+  baseTotalLines?: number
+  baseLastMessageId?: string | null
+  turn?: number
+  localVelaDirect?: boolean
+  bypassWorkingGate?: boolean
+  dedupSeq?: boolean
+}
+
+const DEFAULT_LOCAL_SETTLING_TTL_MS = 1200
+const DEFAULT_REMOTE_SETTLING_TTL_MS = 2500
+const DEFAULT_BLOCKED_SETTLING_TTL_MS = 800
+
+export function computeSettlingTtl(
+  ctx: LivePreviewTerminalContext | null,
+  entry: HubEntry,
+  opts: {
+    localSettlingTtlMs?: number
+    remoteSettlingTtlMs?: number
+    blockedSettlingTtlMs?: number
+  },
+): number {
+  if (ctx?.statusState === 'blocked') {
+    return Math.max(
+      0,
+      opts.blockedSettlingTtlMs ?? DEFAULT_BLOCKED_SETTLING_TTL_MS,
+    )
+  }
+  if (entry.localVelaDirect) {
+    return Math.max(0, opts.localSettlingTtlMs ?? DEFAULT_LOCAL_SETTLING_TTL_MS)
+  }
+  return Math.max(
+    0,
+    ctx && ctx.machine !== null
+      ? (opts.remoteSettlingTtlMs ?? DEFAULT_REMOTE_SETTLING_TTL_MS)
+      : (opts.localSettlingTtlMs ?? DEFAULT_LOCAL_SETTLING_TTL_MS),
+  )
+}
+
+export function acquireStructuredHubEntry(
+  entries: Map<string, HubEntry>,
+  address: string,
+  delta: HerdrStructuredDelta,
+  existing: HubEntry | undefined,
+  ctx: LivePreviewTerminalContext | null,
+  meta?: StructuredDeltaPushOptions,
+): HubEntry {
+  const desiredRunId =
+    meta?.runId ?? (delta.type === 'turn_start' ? (delta.turnId ?? null) : null)
+  const shouldResetDirect = Boolean(
+    existing &&
+      meta?.localVelaDirect &&
+      ((meta.sessionId && existing.structuredSessionId !== meta.sessionId) ||
+        (meta.runId && existing.structuredRunId !== meta.runId)),
+  )
+
+  if (!existing || shouldResetDirect) {
+    if (existing) clearAllEntryTimers(existing)
+    const created = makeFreshHubEntry({
+      address,
+      engine: meta?.engine ?? ctx?.engine ?? 'vela',
+      source: 'structured',
+      gen: (existing?.gen ?? 0) + 1,
+      baseTotalLines: meta?.baseTotalLines ?? ctx?.totalLines ?? 0,
+      baseLastMessageId: meta?.baseLastMessageId ?? ctx?.lastMessageId ?? null,
+      turn: meta?.turn ?? ctx?.turn ?? 0,
+      structuredActive: true,
+      localVelaDirect: Boolean(meta?.localVelaDirect),
+      sessionId: meta?.sessionId ?? null,
+      runId: desiredRunId,
+    })
+    entries.set(address, created)
+    return created
+  }
+
+  if (!existing.structuredActive) {
+    promoteEntryToStructured(
+      existing,
+      {
+        sessionId: meta?.sessionId,
+        runId: desiredRunId,
+        baseTotalLines: meta?.baseTotalLines,
+        baseLastMessageId: meta?.baseLastMessageId,
+        turn: meta?.turn,
+        localVelaDirect: meta?.localVelaDirect,
+      },
+      ctx,
+    )
+  }
+  return existing
 }
 
 export function makeFreshHubEntry(input: {
@@ -65,6 +163,9 @@ export function makeFreshHubEntry(input: {
     text: null,
     thinking: null,
     phase: null,
+    published: false,
+    textTruncated: false,
+    thinkingTruncated: false,
     baseTotalLines: input.baseTotalLines,
     baseLastMessageId: input.baseLastMessageId,
     turn: input.turn,
@@ -97,6 +198,8 @@ export function resetHubEntryForTurn(
     structuredRunId: null,
     structuredLastSeq: -1,
     structuredResetOnNextDelta: false,
+    textTruncated: false,
+    thinkingTruncated: false,
     ptySnapshot: null,
     ptyErrors: 0,
     ptyNulls: 0,
@@ -107,7 +210,7 @@ export function resetHubEntryForTurn(
   })
 }
 
-export function promoteEntryToStructured(
+function promoteEntryToStructured(
   entry: HubEntry,
   meta: {
     sessionId?: string
@@ -128,6 +231,8 @@ export function promoteEntryToStructured(
   entry.structuredRunId = meta.runId ?? entry.structuredRunId
   entry.structuredLastSeq = -1
   entry.structuredResetOnNextDelta = false
+  entry.textTruncated = false
+  entry.thinkingTruncated = false
   entry.ptySnapshot = null
   entry.ptyNulls = 0
   entry.ptyFirstNullAt = null
@@ -160,28 +265,37 @@ export function evaluateTranscriptCommit(
   state: {
     totalLines: number
     lastMessageId: string | null
+    lastMessageRole?: string | null
     awaitingReply: boolean
     lastAssistantText?: string | null
   },
 ): 'clear' | 'keep' | 'noop' {
-  if (!hasHubEntryContent(entry)) return 'noop'
+  if (!hasHubEntryContent(entry) && !entry.published) return 'noop'
   const matched =
     Boolean(entry.text) &&
     previewMatchesCommittedMessage(entry.text!, state.lastAssistantText)
+  const advanced =
+    (state.lastMessageId !== null &&
+      state.lastMessageId !== entry.baseLastMessageId) ||
+    state.totalLines > entry.baseTotalLines
   if (entry.source === 'structured') {
-    if (entry.phase === 'streaming' && state.awaitingReply && !matched) {
+    if (entry.phase === 'streaming') {
+      if (state.awaitingReply && !matched) {
+        entry.baseLastMessageId = state.lastMessageId
+        entry.baseTotalLines = state.totalLines
+        return 'keep'
+      }
+      // Require transcript advancement (or exact match) so a stale read of a prior turn never clears active streaming.
+      return matched || advanced ? 'clear' : 'keep'
+    }
+    if (matched) return 'clear'
+    // While settling, never clear on a user-only commit arriving before the assistant reply.
+    if (state.awaitingReply && state.lastMessageRole === 'user') {
       entry.baseLastMessageId = state.lastMessageId
       entry.baseTotalLines = state.totalLines
-      return 'keep'
+      return 'noop'
     }
-    const committed =
-      !state.awaitingReply ||
-      matched ||
-      (entry.phase === 'settling' &&
-        ((state.lastMessageId !== null &&
-          state.lastMessageId !== entry.baseLastMessageId) ||
-          state.totalLines > entry.baseTotalLines))
-    return committed ? 'clear' : 'noop'
+    return advanced ? 'clear' : 'noop'
   }
   const committed =
     !state.awaitingReply ||
@@ -220,6 +334,7 @@ export function buildLivePreviewUpdate(
 
 export type StructuredDeltaOutcome =
   | { action: 'none' }
+  | { action: 'clear' }
   | { action: 'emit'; text: string; thinking: string | null }
   | { action: 'settle' }
 
@@ -237,6 +352,8 @@ export function applyStructuredDeltaToEntry(
     if (!entry.structuredResetOnNextDelta) return
     entry.text = ''
     entry.thinking = null
+    entry.textTruncated = false
+    entry.thinkingTruncated = false
     entry.baseTotalLines =
       meta?.baseTotalLines ?? ctx?.totalLines ?? entry.baseTotalLines
     entry.baseLastMessageId =
@@ -245,34 +362,38 @@ export function applyStructuredDeltaToEntry(
   }
 
   switch (delta.type) {
-    case 'turn_start':
+    case 'turn_start': {
       clearEntrySettlingTimer(entry)
-      if (
-        delta.turnId &&
-        entry.structuredRunId &&
-        delta.turnId !== entry.structuredRunId
-      ) {
+      const isNewTurn = !delta.turnId || delta.turnId !== entry.structuredRunId
+      let shouldClear = false
+      if (isNewTurn) {
+        shouldClear = entry.published
         entry.text = null
         entry.thinking = null
         entry.phase = null
+        entry.textTruncated = false
+        entry.thinkingTruncated = false
         entry.structuredResetOnNextDelta = false
       }
-      if (delta.turnId) entry.structuredRunId = delta.turnId
+      entry.structuredRunId = delta.turnId ?? null
       if (ctx) {
         entry.baseTotalLines = ctx.totalLines
         entry.baseLastMessageId = ctx.lastMessageId
         entry.turn = ctx.turn
       }
-      return { action: 'none' }
+      return shouldClear ? { action: 'clear' } : { action: 'none' }
+    }
 
     case 'thinking_delta': {
       if (!delta.delta) return { action: 'none' }
       clearEntrySettlingTimer(entry)
       resetIfNeeded()
-      const nextThinking = truncatePreviewUtf8(
-        (entry.thinking ?? '') + delta.delta,
-        maxBytes,
-      )
+      if (entry.thinkingTruncated && entry.phase === 'streaming') {
+        return { action: 'none' }
+      }
+      const combined = (entry.thinking ?? '') + delta.delta
+      const nextThinking = truncatePreviewUtf8(combined, maxBytes)
+      if (nextThinking.length < combined.length) entry.thinkingTruncated = true
       if (nextThinking !== entry.thinking || entry.phase !== 'streaming') {
         entry.thinking = nextThinking
         entry.text = entry.text ?? ''
@@ -287,10 +408,12 @@ export function applyStructuredDeltaToEntry(
       if (!delta.delta) return { action: 'none' }
       clearEntrySettlingTimer(entry)
       resetIfNeeded()
-      const nextText = truncatePreviewUtf8(
-        (entry.text ?? '') + delta.delta,
-        maxBytes,
-      )
+      if (entry.textTruncated && entry.phase === 'streaming') {
+        return { action: 'none' }
+      }
+      const combined = (entry.text ?? '') + delta.delta
+      const nextText = truncatePreviewUtf8(combined, maxBytes)
+      if (nextText.length < combined.length) entry.textTruncated = true
       if (nextText !== entry.text || entry.phase !== 'streaming') {
         entry.text = nextText
         entry.phase = 'streaming'
@@ -308,6 +431,7 @@ export function applyStructuredDeltaToEntry(
       return { action: 'settle' }
 
     case 'turn_end':
+      entry.structuredResetOnNextDelta = true
       return { action: 'settle' }
 
     case 'tool_end':

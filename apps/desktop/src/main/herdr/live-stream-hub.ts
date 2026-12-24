@@ -31,19 +31,21 @@ import {
   type LivePreviewStreamFrame,
 } from './live-preview-stream.ts'
 import {
+  acquireStructuredHubEntry,
   applyPtyScreenSnapshot,
   applyStructuredDeltaToEntry,
   buildLivePreviewUpdate,
   clearAllEntryTimers,
   clearEntryPollAndNullTimers,
   clearEntrySettlingTimer,
+  computeSettlingTtl,
   evaluateTranscriptCommit,
   type HubEntry,
   hasHubEntryContent,
   makeFreshHubEntry,
   type PtyHubHost,
-  promoteEntryToStructured,
   resetHubEntryForTurn,
+  type StructuredDeltaPushOptions,
   schedulePtyPoll,
 } from './live-stream-state.ts'
 import type { HerdrStructuredDelta } from './osc-7599.ts'
@@ -56,21 +58,6 @@ export type {
 export type HerdrLivePreviewUpdate = HerdrLivePreview
 
 const DEFAULT_NULL_HOLD_MS = 900
-const DEFAULT_LOCAL_SETTLING_TTL_MS = 1200
-const DEFAULT_REMOTE_SETTLING_TTL_MS = 2500
-const DEFAULT_BLOCKED_SETTLING_TTL_MS = 800
-
-export type StructuredDeltaPushOptions = {
-  engine?: string
-  sessionId?: string
-  runId?: string
-  baseTotalLines?: number
-  baseLastMessageId?: string | null
-  turn?: number
-  localVelaDirect?: boolean
-  bypassWorkingGate?: boolean
-  dedupSeq?: boolean
-}
 
 export type HerdrLiveStreamHubOptions = {
   readScreen?: (address: string) => Promise<{ text: string; complete: boolean }>
@@ -101,9 +88,13 @@ export type HerdrLiveStreamHubOptions = {
 export class HerdrLiveStreamHub {
   private readonly entries = new Map<string, HubEntry>()
   private readonly inFlightAddresses = new Set<string>()
-  private readonly streamFallbackAddresses = new Set<string>()
+  private readonly streamFallbackMeta = new Map<
+    string,
+    { turn: number; engine: string | null }
+  >()
   private readonly stream?: HerdrLivePreviewStream
   private readonly ptyHost: PtyHubHost
+  private drainingAddress: string | null = null
   private paused = false
   private disposed = false
 
@@ -154,7 +145,15 @@ export class HerdrLiveStreamHub {
           this.pushStructuredDelta(address, delta),
         onFallback: (address) => {
           if (this.disposed || this.paused) return
-          this.streamFallbackAddresses.add(address)
+          const ctx = this.opts.getContext(address)
+          this.streamFallbackMeta.set(address, {
+            turn: ctx?.turn ?? -1,
+            engine: ctx?.engine ?? null,
+          })
+          const entry = this.entries.get(address)
+          if (entry && !entry.localVelaDirect) {
+            entry.structuredActive = false
+          }
           this.sync(address)
         },
         extractIntervalMs: opts.streamExtractIntervalMs,
@@ -195,21 +194,36 @@ export class HerdrLiveStreamHub {
     const existing = this.entries.get(address)
     if (!meta?.bypassWorkingGate) {
       if (!ctx?.watched || ctx.state !== 'live') return
+      const isDraining = this.drainingAddress === address && Boolean(existing)
       if (
         ctx.statusState !== 'working' &&
+        !isDraining &&
         !(existing?.structuredActive && delta.type === 'turn_end')
       ) {
         return
       }
     }
 
-    const entry = this.acquireStructuredEntry(
+    const wasPublishedPty = Boolean(
+      existing && !existing.structuredActive && existing.published,
+    )
+    const entry = acquireStructuredHubEntry(
+      this.entries,
       address,
       delta,
       existing,
       ctx,
       meta,
     )
+    if (
+      wasPublishedPty &&
+      (delta.type === 'turn_start' ||
+        delta.type === 'tool_start' ||
+        delta.type === 'tool_end' ||
+        delta.type === 'turn_end')
+    ) {
+      this.emitClear(address, entry)
+    }
     if (meta?.dedupSeq && typeof delta.seq === 'number') {
       if (delta.seq <= entry.structuredLastSeq) return
       entry.structuredLastSeq = delta.seq
@@ -222,7 +236,9 @@ export class HerdrLiveStreamHub {
       meta,
       this.ptyHost.maxBytes,
     )
-    if (outcome.action === 'emit') {
+    if (outcome.action === 'clear') {
+      this.emitClear(address, entry)
+    } else if (outcome.action === 'emit') {
       this.emitUpdate(
         address,
         entry,
@@ -234,6 +250,7 @@ export class HerdrLiveStreamHub {
       if (hasHubEntryContent(entry)) {
         this.enterSettling(address, entry, ctx, true)
       } else {
+        if (entry.published) this.emitClear(address, entry)
         this.opts.onSettlingRefresh?.(address)
       }
     }
@@ -287,25 +304,49 @@ export class HerdrLiveStreamHub {
     if (this.disposed || this.paused) return
     const ctx = this.opts.getContext(address)
     if (!ctx?.watched || ctx.state !== 'live') {
+      this.streamFallbackMeta.delete(address)
       this.clear(address)
       return
     }
 
+    // Clear any stream fallback mark on turn/engine change or after leaving `working`
+    // so remote `vela` and mixed engines retry attach on subsequent turns.
+    const fb = this.streamFallbackMeta.get(address)
+    if (
+      fb &&
+      (ctx.statusState !== 'working' ||
+        fb.turn !== ctx.turn ||
+        fb.engine !== ctx.engine)
+    ) {
+      this.streamFallbackMeta.delete(address)
+    }
+
     const existing = this.entries.get(address)
     if (existing?.localVelaDirect) {
-      if (ctx.statusState !== 'working' && hasHubEntryContent(existing)) {
-        this.enterSettling(address, existing, ctx, true)
+      const stillLocalVela =
+        normalizeHerdrEngine(ctx.engine) === 'vela' && ctx.machine === null
+      if (
+        !stillLocalVela ||
+        (ctx.statusState !== 'working' &&
+          !hasHubEntryContent(existing) &&
+          !existing.published)
+      ) {
+        this.clear(address)
+      } else {
+        if (ctx.statusState !== 'working' && hasHubEntryContent(existing)) {
+          this.enterSettling(address, existing, ctx, true)
+        }
+        return
       }
-      return
     }
 
     if (this.canTrack(ctx)) {
       const entry = this.getOrCreate(ctx)
       const normEngine = normalizeHerdrEngine(ctx.engine)!
       if (entry.turn !== ctx.turn || entry.engine !== ctx.engine) {
-        const had = hasHubEntryContent(entry)
+        const had = entry.published || hasHubEntryContent(entry)
         this.stream?.close(address)
-        this.streamFallbackAddresses.delete(address)
+        this.streamFallbackMeta.delete(address)
         resetHubEntryForTurn(entry, ctx, normEngine)
         if (had) this.emitClear(address, entry)
       } else if (entry.settlingTimer && !entry.structuredActive) {
@@ -355,12 +396,10 @@ export class HerdrLiveStreamHub {
       return
     }
 
+    // Drain any buffered trailing OSC 7599 frames from the local coalescer before closing the observer.
+    this.drainAndCloseStream(address)
     const entry = this.entries.get(address)
-    if (!entry) {
-      this.stream?.close(address)
-      return
-    }
-    this.stream?.close(address)
+    if (!entry) return
     clearEntryPollAndNullTimers(entry)
     entry.gen++
     const done =
@@ -385,11 +424,28 @@ export class HerdrLiveStreamHub {
     this.enterSettling(address, entry, ctx, true)
   }
 
+  /** Preserves an active streaming structured turn on mid-turn steering while clearing idle/PTY previews. */
+  notifySent(address: string): void {
+    if (this.disposed || this.paused) return
+    const entry = this.entries.get(address)
+    if (entry?.structuredActive) {
+      if (entry.phase === 'streaming') return
+      const ctx = this.opts.getContext(address)
+      if (!entry.localVelaDirect && ctx && this.canTrack(ctx)) {
+        this.clearPreviewContent(address, entry)
+        return
+      }
+    }
+    this.clear(address)
+    this.sync(address)
+  }
+
   notifyTranscriptCommitted(
     address: string,
     state: {
       totalLines: number
       lastMessageId: string | null
+      lastMessageRole?: string | null
       awaitingReply: boolean
       lastAssistantText?: string | null
     },
@@ -399,13 +455,28 @@ export class HerdrLiveStreamHub {
     if (entry) {
       const verdict = evaluateTranscriptCommit(entry, state)
       if (verdict === 'keep') return
-      if (verdict === 'clear') this.clear(address)
+      if (verdict === 'clear') {
+        const ctx = this.opts.getContext(address)
+        if (
+          !isLocalVela &&
+          entry.structuredActive &&
+          ctx &&
+          this.canTrack(ctx)
+        ) {
+          // Mid-turn commit while still working: clear displayed preview without closing the observer/decoder.
+          this.clearPreviewContent(address, entry)
+          entry.baseTotalLines = state.totalLines
+          entry.baseLastMessageId = state.lastMessageId
+          return
+        }
+        this.clear(address)
+      }
     }
     if (!this.disposed && !this.paused && !isLocalVela) this.sync(address)
   }
 
   unwatch(address: string): void {
-    this.streamFallbackAddresses.delete(address)
+    this.streamFallbackMeta.delete(address)
     this.clear(address)
   }
 
@@ -416,7 +487,10 @@ export class HerdrLiveStreamHub {
     entry.gen++
     clearAllEntryTimers(entry)
     this.entries.delete(address)
-    if (!this.disposed && entry.phase !== null && hasHubEntryContent(entry)) {
+    if (
+      !this.disposed &&
+      (entry.published || (entry.phase !== null && hasHubEntryContent(entry)))
+    ) {
       this.emitClear(address, entry)
     }
   }
@@ -438,7 +512,7 @@ export class HerdrLiveStreamHub {
       clearAllEntryTimers(entry)
     }
     this.entries.clear()
-    this.streamFallbackAddresses.clear()
+    this.streamFallbackMeta.clear()
   }
 
   private get pollMs(): number {
@@ -459,24 +533,7 @@ export class HerdrLiveStreamHub {
     ctx: LivePreviewTerminalContext | null,
     entry: HubEntry,
   ): number {
-    if (ctx?.statusState === 'blocked') {
-      return Math.max(
-        0,
-        this.opts.blockedSettlingTtlMs ?? DEFAULT_BLOCKED_SETTLING_TTL_MS,
-      )
-    }
-    if (entry.localVelaDirect) {
-      return Math.max(
-        0,
-        this.opts.localSettlingTtlMs ?? DEFAULT_LOCAL_SETTLING_TTL_MS,
-      )
-    }
-    return Math.max(
-      0,
-      ctx && ctx.machine !== null
-        ? (this.opts.remoteSettlingTtlMs ?? DEFAULT_REMOTE_SETTLING_TTL_MS)
-        : (this.opts.localSettlingTtlMs ?? DEFAULT_LOCAL_SETTLING_TTL_MS),
-    )
+    return computeSettlingTtl(ctx, entry, this.opts)
   }
 
   private canUseStream(
@@ -484,7 +541,7 @@ export class HerdrLiveStreamHub {
     normEngine: string,
     machine: string | null,
   ): boolean {
-    if (!this.stream || this.streamFallbackAddresses.has(address)) return false
+    if (!this.stream || this.streamFallbackMeta.has(address)) return false
     if (normEngine === 'vela') return machine !== null
     return supportsLivePreviewEngine(normEngine)
   }
@@ -517,60 +574,6 @@ export class HerdrLiveStreamHub {
       this.canUseStream(ctx.address, norm, ctx.machine) ||
       this.canPollFallback(norm)
     )
-  }
-
-  private acquireStructuredEntry(
-    address: string,
-    delta: HerdrStructuredDelta,
-    existing: HubEntry | undefined,
-    ctx: LivePreviewTerminalContext | null,
-    meta?: StructuredDeltaPushOptions,
-  ): HubEntry {
-    const desiredRunId =
-      meta?.runId ??
-      (delta.type === 'turn_start' ? (delta.turnId ?? null) : null)
-    const shouldResetDirect = Boolean(
-      existing &&
-        meta?.localVelaDirect &&
-        ((meta.sessionId && existing.structuredSessionId !== meta.sessionId) ||
-          (meta.runId && existing.structuredRunId !== meta.runId)),
-    )
-
-    if (!existing || shouldResetDirect) {
-      if (existing) clearAllEntryTimers(existing)
-      const created = makeFreshHubEntry({
-        address,
-        engine: meta?.engine ?? ctx?.engine ?? 'vela',
-        source: 'structured',
-        gen: (existing?.gen ?? 0) + 1,
-        baseTotalLines: meta?.baseTotalLines ?? ctx?.totalLines ?? 0,
-        baseLastMessageId:
-          meta?.baseLastMessageId ?? ctx?.lastMessageId ?? null,
-        turn: meta?.turn ?? ctx?.turn ?? 0,
-        structuredActive: true,
-        localVelaDirect: Boolean(meta?.localVelaDirect),
-        sessionId: meta?.sessionId ?? null,
-        runId: desiredRunId,
-      })
-      this.entries.set(address, created)
-      return created
-    }
-
-    if (!existing.structuredActive) {
-      promoteEntryToStructured(
-        existing,
-        {
-          sessionId: meta?.sessionId,
-          runId: desiredRunId,
-          baseTotalLines: meta?.baseTotalLines,
-          baseLastMessageId: meta?.baseLastMessageId,
-          turn: meta?.turn,
-          localVelaDirect: meta?.localVelaDirect,
-        },
-        ctx,
-      )
-    }
-    return existing
   }
 
   private getOrCreate(ctx: LivePreviewTerminalContext): HubEntry {
@@ -622,11 +625,44 @@ export class HerdrLiveStreamHub {
     if (!entry.settlingTimer) {
       entry.settlingTimer = setTimeout(() => {
         entry.settlingTimer = undefined
-        if (this.entries.get(address) === entry) {
-          this.clear(address)
+        if (this.entries.get(address) !== entry) return
+        const latestCtx = this.opts.getContext(address)
+        if (
+          !entry.localVelaDirect &&
+          entry.structuredActive &&
+          latestCtx &&
+          this.canTrack(latestCtx)
+        ) {
+          this.clearPreviewContent(address, entry)
+          return
         }
+        this.clear(address)
       }, ttl)
       entry.settlingTimer.unref?.()
+    }
+  }
+
+  private drainAndCloseStream(address: string): void {
+    if (!this.stream) return
+    this.drainingAddress = address
+    try {
+      this.stream.close(address, { drain: true })
+    } finally {
+      this.drainingAddress = null
+    }
+  }
+
+  private clearPreviewContent(address: string, entry: HubEntry): void {
+    clearEntrySettlingTimer(entry)
+    const hadPublished = entry.published || hasHubEntryContent(entry)
+    entry.text = null
+    entry.thinking = null
+    entry.phase = null
+    entry.textTruncated = false
+    entry.thinkingTruncated = false
+    entry.structuredResetOnNextDelta = false
+    if (!this.disposed && hadPublished) {
+      this.emitClear(address, entry)
     }
   }
 
@@ -665,6 +701,7 @@ export class HerdrLiveStreamHub {
     entry.text = null
     entry.thinking = null
     entry.phase = null
+    entry.published = false
     this.opts.onPreview(this.makeUpdate(address, entry, null, null, 'settling'))
   }
 
@@ -675,6 +712,7 @@ export class HerdrLiveStreamHub {
     thinking: string | null,
     phase: HerdrLivePreviewPhase,
   ): void {
+    entry.published = text !== null || thinking !== null
     this.opts.onPreview(this.makeUpdate(address, entry, text, thinking, phase))
   }
 

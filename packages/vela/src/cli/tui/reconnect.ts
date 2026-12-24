@@ -47,8 +47,16 @@ export function connectInteractiveView(options: {
     open: options.open,
     session: options.session,
     event: (event, recoverAssistant, replay) => {
-      programStatus.handleEvent(event)
-      if (!replay) osc7599?.handleEvent(event)
+      const isTerminalBoundary =
+        event.type === 'run_finished' || event.type === 'session_reset'
+      if (isTerminalBoundary) {
+        // Emit OSC 7599 `e` before OSC 7501 `done`/`idle` so observers decode final frames before closing.
+        if (!replay) osc7599?.handleEvent(event)
+        programStatus.handleEvent(event)
+      } else {
+        programStatus.handleEvent(event)
+        if (!replay) osc7599?.handleEvent(event)
+      }
       handleRuntimeEventForTui(
         host,
         event,

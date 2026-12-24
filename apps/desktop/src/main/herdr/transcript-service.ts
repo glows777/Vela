@@ -384,8 +384,7 @@ export class HerdrTranscriptService {
     if (this.disposed || this.paused) return
     const entry = this.watched.get(address)
     if (!entry) return
-    this.liveStreamHub.clear(address)
-    this.liveStreamHub.sync(address)
+    this.liveStreamHub.notifySent(address)
     scheduleSendNudgeTimers({
       entry,
       delaysMs: this.sendNudgeDelaysMs,

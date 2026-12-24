@@ -360,6 +360,8 @@ export interface HerdrAttachHandle {
   resize(cols: number, rows: number): void
   focus(focused: boolean): void
   ack(bytes: number): void
+  /** Synchronously drains any output buffered in the local coalescer before closing. */
+  flush?(): void
   close(): Promise<void>
 }
 

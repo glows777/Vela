@@ -442,9 +442,11 @@ export function buildCommittedTranscriptMeta(
   state: HerdrTranscriptState<Message>,
 ) {
   const { lastAssistantText } = extractLastTurnPrompts(state.messages)
+  const lastMsg = state.messages.at(-1)
   return {
     totalLines: state.totalLines,
-    lastMessageId: state.messages.at(-1)?.id ?? null,
+    lastMessageId: lastMsg?.id ?? null,
+    lastMessageRole: lastMsg?.role ?? null,
     awaitingReply: isTranscriptAwaitingReply(state),
     lastAssistantText,
   }

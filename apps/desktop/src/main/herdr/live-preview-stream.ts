@@ -13,6 +13,30 @@ import type { HerdrAttachHandle, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 import { type HerdrStructuredDelta, Osc7599Decoder } from './osc-7599.ts'
 
+/** Coalesces consecutive text/thinking/commentary deltas within one chunk while preserving control boundaries. */
+function coalesceStructuredDeltas(
+  deltas: readonly HerdrStructuredDelta[],
+): HerdrStructuredDelta[] {
+  if (deltas.length <= 1) return [...deltas]
+  const out: HerdrStructuredDelta[] = []
+  for (const delta of deltas) {
+    const prev = out.at(-1)
+    if (
+      prev &&
+      prev.type === delta.type &&
+      (delta.type === 'text_delta' ||
+        delta.type === 'thinking_delta' ||
+        delta.type === 'commentary_delta')
+    ) {
+      ;(prev as { delta: string; seq?: number }).delta += delta.delta
+      prev.seq = delta.seq
+    } else {
+      out.push({ ...delta })
+    }
+  }
+  return out
+}
+
 const MIN_COLS = 20
 const MAX_COLS = 300
 const MIN_ROWS = 8
@@ -359,17 +383,13 @@ export class HerdrLivePreviewStream {
     return true
   }
 
-  /** Resets in-band `OSC 7599` state for `address` so the next turn falls back to Tier 2 PTY if absent. */
-  resetStructuredTurn(address: string): void {
+  close(address: string, options?: { drain?: boolean }): void {
     const entry = this.entries.get(address)
     if (!entry) return
-    entry.structuredActive = false
-    entry.decoder.reset()
-  }
-
-  close(address: string): void {
-    const entry = this.entries.get(address)
-    if (!entry) return
+    if (options?.drain && entry.handle && !entry.remoteClosed) {
+      entry.handle.flush?.()
+      if (this.entries.get(address) !== entry) return
+    }
     this.entries.delete(address)
     this.teardownEntry(entry)
   }
@@ -454,15 +474,15 @@ export class HerdrLivePreviewStream {
           entry.receivedData = true
           entry.consecutiveFailures = 0
           if (this.opts.onStructuredDelta) {
-            const deltas = entry.decoder.feed(data)
-            if (deltas.length > 0) {
+            const rawDeltas = entry.decoder.feed(data)
+            if (rawDeltas.length > 0) {
               if (!entry.structuredActive) {
                 entry.structuredActive = true
                 this.clearExtractTimer(entry)
                 entry.dirty = false
                 entry.syncDeferredSince = null
               }
-              for (const delta of deltas) {
+              for (const delta of coalesceStructuredDeltas(rawDeltas)) {
                 if (!this.isCurrent(entry, gen)) return
                 this.opts.onStructuredDelta(entry.address, delta)
               }

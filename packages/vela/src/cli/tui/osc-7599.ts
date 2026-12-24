@@ -71,9 +71,11 @@ function formatOsc7599Frame(op: Osc7599Op, seq: number, payload = ''): string {
  */
 export class VelaOsc7599Emitter {
   private seq = 0
+  private toolSeq = 0
   private activeSessionId?: string
   private activeRunId?: string
-  private readonly openTools = new Set<string>()
+  private readonly openTools = new Map<string, string>()
+  private readonly anonymousTools: string[] = []
 
   constructor(
     private readonly write: (data: string) => void,
@@ -99,17 +101,31 @@ export class VelaOsc7599Emitter {
         this.emit('s', event.runId)
         break
       case 'tool_started': {
-        const id = sanitizeControlId(event.toolCallId)
-        if (!id || !this.openTools.has(id)) {
-          if (id) this.openTools.add(id)
-          this.emit('u', id)
+        const rawId = event.toolCallId
+        if (rawId) {
+          if (this.openTools.has(rawId)) break
+          const wireId = `t${++this.toolSeq}`
+          this.openTools.set(rawId, wireId)
+          this.emit('u', wireId)
+        } else {
+          const wireId = `t${++this.toolSeq}`
+          this.anonymousTools.push(wireId)
+          this.emit('u', wireId)
         }
         break
       }
       case 'tool_finished': {
-        const id = sanitizeControlId(event.toolCallId)
-        this.openTools.delete(id)
-        this.emit('v', id)
+        const rawId = event.toolCallId
+        if (rawId) {
+          const wireId = this.openTools.get(rawId)
+          if (!wireId) break
+          this.openTools.delete(rawId)
+          this.emit('v', wireId)
+        } else {
+          const wireId = this.anonymousTools.pop()
+          if (!wireId) break
+          this.emit('v', wireId)
+        }
         break
       }
       case 'run_finished':
@@ -150,11 +166,14 @@ export class VelaOsc7599Emitter {
   }
 
   private closeOpenTools(): void {
-    if (this.openTools.size === 0) return
-    for (const id of this.openTools) {
-      this.emit('v', id)
+    if (this.openTools.size === 0 && this.anonymousTools.length === 0) return
+    for (const wireId of this.openTools.values()) {
+      this.emit('v', wireId)
     }
     this.openTools.clear()
+    while (this.anonymousTools.length > 0) {
+      this.emit('v', this.anonymousTools.pop()!)
+    }
   }
 
   private emitText(op: 'k' | 't' | 'c', text: string): void {

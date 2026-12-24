@@ -209,11 +209,12 @@ describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
         encodeOsc7599Frame('t', 999, 'SPOOFED_TEXT'),
         encodeOsc7599Frame('k', 1000, 'SPOOFED_THINKING'),
         encodeOsc7599Frame('c', 1001, 'SPOOFED_COMMENTARY'),
+        encodeOsc7599Frame('u', 1002, 'spoofed-arbitrary-seq-tool'),
         encodeOsc7599Frame('v', 1002, 'wrong-tool-id'),
         encodeOsc7599Frame('v', 1003, ''), // anonymous close cannot close named tc-1
         encodeOsc7599Frame('e', 1004, ''), // fake turn_end blocked while in tool
         encodeOsc7599Frame('s', 1005, 'fake-turn'), // fake turn_start blocked while in tool
-        // Parallel tool tc-2 starts while tc-1 is still active:
+        // Parallel tool tc-2 starts with consecutive seq 4 while tc-1 is still active:
         encodeOsc7599Frame('u', 4, 'tc-2'),
         encodeOsc7599Frame('v', 5, 'tc-1'),
         // Still inside tc-2 -> spoofed text MUST still be blocked!
@@ -222,6 +223,10 @@ describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
         encodeOsc7599Frame('v', 6, 'tc-2'),
         encodeOsc7599Frame('t', 7, 'After tools.'),
         encodeOsc7599Frame('e', 8, ''),
+        // Post-turn_end frames with higher seq MUST be dropped until a fresh `s`:
+        encodeOsc7599Frame('t', 9, 'POST_END_IGNORED'),
+        encodeOsc7599Frame('u', 10, 'post-end-tool'),
+        encodeOsc7599Frame('v', 11, 'unmatched-tool-end'),
       ].join(''),
     )
 
@@ -235,6 +240,13 @@ describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
       { type: 'tool_end', toolId: 'tc-2', seq: 6 },
       { type: 'text_delta', delta: 'After tools.', seq: 7 },
       { type: 'turn_end', seq: 8 },
+    ])
+
+    // Unmatched `v` on a fresh decoder is dropped (never promotes structured mode), and U+FEFF at chunk start is preserved.
+    const fresh = new Osc7599Decoder()
+    expect(fresh.feed(encodeOsc7599Frame('v', 1, 'stray'))).toEqual([])
+    expect(fresh.feed(encodeOsc7599Frame('t', 2, '\uFEFFbom-ok'))).toEqual([
+      { type: 'text_delta', delta: '\uFEFFbom-ok', seq: 2 },
     ])
   })
 
@@ -481,5 +493,331 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     })
     expect(structuredOut.previewMaskedIntelligentUi).toBe(false)
     expect(structuredOut.previewText).toBe(unfencedUiCode)
+  })
+
+  test('keeps observe attach and Osc7599Decoder anti-spoofing alive across mid-turn tool commits, settling TTL expiry, and notifySent steering', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const remoteVela = makeTerminal({
+      address: 'sshbox/t-mid',
+      machine: 'sshbox',
+      engine: 'vela',
+      argv: ['vela'],
+      status: { state: 'working', app: 'vela' },
+    })
+    const ctx = makeContext({
+      address: 'sshbox/t-mid',
+      machine: 'sshbox',
+      engine: 'vela',
+      statusState: 'working',
+      totalLines: 2,
+      lastMessageId: 'u1',
+    })
+    let attachCount = 0
+    let closeCount = 0
+    let handlers: HerdrAttachHandlers | null = null
+
+    const hub = new HerdrLiveStreamHub({
+      remoteSettlingTtlMs: 35,
+      attach: async (_opts, h): Promise<HerdrAttachHandle> => {
+        attachCount++
+        handlers = h
+        return {
+          terminal: remoteVela,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {
+            closeCount++
+          },
+        }
+      },
+      findTerminal: () => remoteVela,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      hub.sync('sshbox/t-mid')
+      await wait(15)
+      expect(attachCount).toBe(1)
+
+      // Pre-tool prose + tool_start enters settling.
+      handlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('s', 1, 'r1'),
+            encodeOsc7599Frame('t', 2, 'Step 1 prose'),
+            encodeOsc7599Frame('u', 3, 't1'),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)).toMatchObject({
+        text: 'Step 1 prose',
+        phase: 'settling',
+      })
+
+      // Mid-turn pre-tool commit clears displayed preview WITHOUT closing attach or resetting decoder!
+      hub.notifyTranscriptCommitted('sshbox/t-mid', {
+        totalLines: 3,
+        lastMessageId: 'a1-tool',
+        lastMessageRole: 'assistant',
+        awaitingReply: true,
+        lastAssistantText: null,
+      })
+      expect(updates.at(-1)?.text).toBeNull()
+      expect(attachCount).toBe(1)
+      expect(closeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(1)
+
+      // While tool t1 is STILL open, spoofed OSC 7599 from tool stdout MUST stay blocked!
+      handlers!.onData(
+        Buffer.from(encodeOsc7599Frame('t', 999, 'SPOOFED_DURING_T1'), 'utf8'),
+      )
+      expect(updates.some((u) => u.text?.includes('SPOOFED'))).toBe(false)
+
+      // Tool t1 finishes, Step 2 streams on the SAME attach handle!
+      handlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('v', 4, 't1'),
+            encodeOsc7599Frame('t', 5, 'Step 2 prefix '),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)?.text).toBe('Step 2 prefix ')
+
+      // Mid-turn steering via notifySent must NOT wipe accumulated Step 2 prefix or close attach!
+      hub.notifySent('sshbox/t-mid')
+      expect(closeCount).toBe(0)
+      handlers!.onData(
+        Buffer.from(encodeOsc7599Frame('t', 6, 'continues intact.'), 'utf8'),
+      )
+      expect(updates.at(-1)?.text).toBe('Step 2 prefix continues intact.')
+
+      // Long-running second tool (> settlingTtlMs 35ms) expires settling preview WITHOUT tearing down attach!
+      handlers!.onData(Buffer.from(encodeOsc7599Frame('u', 7, 't2'), 'utf8'))
+      await wait(60)
+      expect(updates.at(-1)?.text).toBeNull()
+      expect(closeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(1)
+
+      handlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('v', 8, 't2'),
+            encodeOsc7599Frame('t', 9, 'Step 3 after long tool'),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)?.text).toBe('Step 3 after long tool')
+      expect(attachCount).toBe(1)
+    } finally {
+      hub.dispose()
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
+    }
+  })
+
+  test('drains buffered trailing OSC 7599 frames on working -> done, guards stale/user-only commits, clears promoted PTY, and resets fallback/empty localVelaDirect', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const terminal = makeTerminal({
+      address: 'sshbox/t-edge',
+      machine: 'sshbox',
+      engine: 'claude',
+      status: { state: 'working', app: 'claude-code' },
+    })
+    const ctx = makeContext({
+      address: 'sshbox/t-edge',
+      machine: 'sshbox',
+      engine: 'claude',
+      statusState: 'working',
+      totalLines: 2,
+      lastMessageId: 'a1',
+      awaitingReply: true,
+    })
+
+    let bufferedChunk: Buffer | null = null
+    let activeHandlers: HerdrAttachHandlers | null = null
+    let attachAttempts = 0
+    let failAttach = false
+
+    const hub = new HerdrLiveStreamHub({
+      streamExtractIntervalMs: 10,
+      streamReconnectBaseMs: 5,
+      remoteSettlingTtlMs: 200,
+      maxBytes: 10,
+      attach: async (_opts, h): Promise<HerdrAttachHandle> => {
+        attachAttempts++
+        if (failAttach) throw new Error('ssh blip')
+        activeHandlers = h
+        return {
+          terminal,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          flush: () => {
+            if (bufferedChunk) {
+              const chunk = bufferedChunk
+              bufferedChunk = null
+              h.onData(chunk)
+            }
+          },
+          close: async () => {
+            bufferedChunk = null
+          },
+        }
+      },
+      findTerminal: () => terminal,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    try {
+      // 1. PTY preview published, then promoted by control-only turn_start -> emits clear (no stale PTY!).
+      hub.sync('sshbox/t-edge')
+      await wait(15)
+      activeHandlers!.onData(Buffer.from(claudeFrame('PTY text'), 'utf8'))
+      await wait(35)
+      expect(updates.at(-1)).toMatchObject({ source: 'pty', text: 'PTY text' })
+
+      activeHandlers!.onData(
+        Buffer.from(encodeOsc7599Frame('s', 1, 't-turn'), 'utf8'),
+      )
+      expect(updates.at(-1)?.text).toBeNull()
+
+      // 2. Truncation latch (maxBytes = 10): 3x3B CJK = 9B + 3B CJK truncated -> subsequent 1B ASCII MUST NOT sneak past!
+      activeHandlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('t', 2, '你好世'), // 9 UTF-8 bytes
+            encodeOsc7599Frame('t', 3, '界'), // exceeds 10 B -> truncated & latched
+            encodeOsc7599Frame('t', 4, '!'), // 1 B ASCII must NOT append after dropped '界'
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)?.text).toBe('你好世')
+
+      // 3. Stale Turn 1 read (same baseTotalLines=2, baseLastMessageId='a1', awaitingReply=false) MUST NOT clear Turn 2!
+      hub.notifyTranscriptCommitted('sshbox/t-edge', {
+        totalLines: 2,
+        lastMessageId: 'a1',
+        lastMessageRole: 'assistant',
+        awaitingReply: false,
+        lastAssistantText: 'Turn 1 answer',
+      })
+      expect(updates.at(-1)?.text).toBe('你好世')
+
+      // 4. Buffered trailing frame in coalescer is drained when working -> done arrives!
+      activeHandlers!.onData(
+        Buffer.from(encodeOsc7599Frame('s', 1, 't-turn-2'), 'utf8'),
+      )
+      bufferedChunk = Buffer.from(
+        [
+          encodeOsc7599Frame('t', 2, 'Final!'),
+          encodeOsc7599Frame('e', 3, ''),
+        ].join(''),
+        'utf8',
+      )
+      ctx.statusState = 'done'
+      hub.sync('sshbox/t-edge')
+      expect(updates.at(-1)).toMatchObject({
+        source: 'structured',
+        text: 'Final!',
+        phase: 'settling',
+      })
+
+      // 5. User-only commit while settling MUST NOT clear settling preview before assistant reply arrives!
+      hub.notifyTranscriptCommitted('sshbox/t-edge', {
+        totalLines: 3,
+        lastMessageId: 'u2',
+        lastMessageRole: 'user',
+        awaitingReply: true,
+        lastAssistantText: null,
+      })
+      expect(updates.at(-1)).toMatchObject({
+        text: 'Final!',
+        phase: 'settling',
+      })
+
+      // 6. Remote vela stream fallback resets cleanly on the next turn (not permanently blacklisted!).
+      ctx.engine = 'vela'
+      ctx.turn = 2
+      ctx.statusState = 'working'
+      failAttach = true
+      const attemptsBefore = attachAttempts
+      hub.sync('sshbox/t-edge')
+      await wait(90)
+      expect(attachAttempts - attemptsBefore).toBe(3)
+
+      // Next turn clears fallback blacklist and attaches cleanly!
+      failAttach = false
+      ctx.turn = 3
+      const attemptsBeforeT3 = attachAttempts
+      hub.sync('sshbox/t-edge')
+      await wait(25)
+      expect(attachAttempts).toBe(attemptsBeforeT3 + 1)
+
+      // 7. Empty localVelaDirect entry (prose-less toolcall_end) clears on rebind instead of blocking sync()!
+      const localCtx = makeContext({
+        address: 't-local',
+        machine: null,
+        engine: 'vela',
+        statusState: 'working',
+      })
+      const localHub = new HerdrLiveStreamHub({
+        getContext: (a) => (a === 't-local' ? localCtx : null),
+        readScreen: async () => ({
+          text: claudeFrame('Rebound Claude'),
+          complete: true,
+        }),
+        pollIntervalMs: 12,
+        onPreview: (u) => updates.push(u),
+      })
+      try {
+        localHub.handleVelaDaemonDelta(
+          {
+            type: 'toolcall_end',
+            sessionId: 's-v',
+            runId: 'r-v',
+            contentIndex: 0,
+            toolCall: { toolCallId: 'tc0', toolName: 'bash', input: {} },
+            seq: 1,
+          },
+          [
+            {
+              address: 't-local',
+              sessionId: 's-v',
+              totalLines: 1,
+              lastMessageId: 'u1',
+              turn: 1,
+            },
+          ],
+        )
+        // Rebind terminal from local vela to claude -> localVelaDirect must clear and track claude!
+        localCtx.engine = 'claude'
+        localHub.sync('t-local')
+        await wait(35)
+        expect(updates.at(-1)).toMatchObject({
+          terminal: 't-local',
+          engine: 'claude',
+          source: 'pty',
+          text: 'Rebound Claude',
+        })
+      } finally {
+        localHub.dispose()
+      }
+    } finally {
+      hub.dispose()
+    }
   })
 })

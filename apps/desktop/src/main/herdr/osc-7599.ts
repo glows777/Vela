@@ -43,7 +43,7 @@ const SEQ_RE = /^(?:0|[1-9]\d{0,15})$/
 const BASE64URL_RE = /^[A-Za-z0-9_-]*$/
 const ASCII_ID_RE = /^[!-~]*$/
 const INVALID_ID_CHAR_RE = /[^!-~]/g
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 enum ParserState {
   Idle = 0,
@@ -365,8 +365,10 @@ export class Osc7599Decoder {
         return { type: 'tool_end', seq }
       }
       if (op === 'u') {
+        // Tightly bound nested tool starts to the immediate next sequence number
+        // so spoofed arbitrary-seq `u` payloads cannot poison `lastSeq` or `activeToolIds`.
         if (
-          seq <= this.lastSeq ||
+          seq !== this.lastSeq + 1 ||
           this.activeToolIds.size + this.anonymousToolDepth >= MAX_ACTIVE_TOOLS
         ) {
           return null
@@ -395,28 +397,25 @@ export class Osc7599Decoder {
         : { type: 'turn_start', seq }
     }
 
+    // After `turn_end`, reject all non-`turn_start` frames until a fresh `turn_start` (`s`).
+    if (this.turnEnded) return null
+    // Drop unmatched `tool_end` when no tool is open so stray `v` never promotes structured mode.
+    if (op === 'v') return null
     if (seq <= this.lastSeq) return null
     this.lastSeq = seq
 
     if (op === 'u') {
-      this.turnEnded = false
       if (payload) this.activeToolIds.add(payload)
       else this.anonymousToolDepth++
       return payload
         ? { type: 'tool_start', toolId: payload, seq }
         : { type: 'tool_start', seq }
     }
-    if (op === 'v') {
-      return payload
-        ? { type: 'tool_end', toolId: payload, seq }
-        : { type: 'tool_end', seq }
-    }
     if (op === 'e') {
       this.turnEnded = true
       return { type: 'turn_end', seq }
     }
 
-    this.turnEnded = false
     if (op === 'k') return { type: 'thinking_delta', delta: decodedText, seq }
     if (op === 'c') {
       return { type: 'commentary_delta', delta: decodedText, seq }

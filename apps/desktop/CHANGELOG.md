@@ -4,6 +4,7 @@
 
 ### Improved
 
+- Unified Herdr main-process live streaming across all five engines into `HerdrLiveStreamHub` with explicit `HerdrLivePreview.source` (`structured` / `pty`, synced to `VelaProtocol` Swift) and in-band `OSC 7599` structured streaming over `herdr-core` observe attachments, bringing lossless real-time streaming to remote `vela` CLI sessions alongside local `vela daemon` streaming while bypassing heuristic PTY masking on structured previews. [#1190](https://github.com/glows777/Vela/issues/1190)
 - Clicking a finished Herdr agent in `⌘K` Command Palette now directly resumes its underlying CLI session (`codex`, `claude`, `agy`, `pi`, or `vela`) into a live tab using existing permission/telemetry/space launch settings (reusing an already-live tab bound to the same `(machine, engine, sessionId)` and falling back silently to the read-only finished view when no session ID is resolvable), and `HerdrFinishedBar` now exposes a **Resume session** button for resumable finished sessions. [#1180](https://github.com/glows777/Vela/issues/1180)
 - `Bind transcript` now resolves real session titles via `extractSessionTitleForBinding` (including Codex `session_index.jsonl`, Antigravity `.pbtxt`, Claude tail `customTitle`, and Pi tail `session_info.name`) and shows compact `shortId · folder` metadata with the full session ID and path in the tooltip instead of bare 36-character UUID rows. [#1180](https://github.com/glows777/Vela/issues/1180)
 
