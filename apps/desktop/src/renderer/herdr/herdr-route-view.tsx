@@ -43,6 +43,7 @@ type HerdrRouteViewProps = {
   fallbackClassName: string
   headerBar: ReactNode
   onSelectTerminal: (address: string) => void
+  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onToggleSidebar: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onAgentRemoved?: () => void
@@ -59,6 +60,7 @@ export function HerdrRouteView({
   fallbackClassName,
   headerBar,
   onSelectTerminal,
+  onResumeTerminal,
   onToggleSidebar,
   onNewAgent,
   onAgentRemoved,
@@ -119,6 +121,7 @@ export function HerdrRouteView({
         snapshot={herdrSnapshot}
         herdrAppAvailable={herdrSnapshot.herdrAppAvailable}
         onSelectTerminal={onSelectTerminal}
+        onResumeTerminal={onResumeTerminal}
         onNewAgent={onNewAgent}
         sidebarCollapsed={sidebarCollapsed}
         isMac={isMac}

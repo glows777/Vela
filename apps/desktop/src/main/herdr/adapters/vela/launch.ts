@@ -26,6 +26,10 @@ export function buildVelaLaunchArgv(firstMessage: string): string[] {
     : ['vela', trimmed]
 }
 
+export function buildVelaResumeArgv(ref: { sessionId: string }): string[] {
+  return ['vela', '--session', ref.sessionId]
+}
+
 export function prepareVelaLaunch(
   input: EngineLaunchPrepInput,
 ): EngineLaunchPrepResult {

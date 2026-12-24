@@ -26,7 +26,11 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
-import { buildAgyLaunchArgv, prepareAgyLaunch } from './launch.ts'
+import {
+  buildAgyLaunchArgv,
+  buildAgyResumeArgv,
+  prepareAgyLaunch,
+} from './launch.ts'
 
 const AGY_LOG_SUFFIX = '.system_generated/logs/transcript.jsonl'
 const AGY_PATH_RE =
@@ -110,6 +114,7 @@ export const agyAdapter: HerdrEngineAdapter = {
   builtinCommands: AGY_BUILTIN_COMMANDS,
 
   buildLaunchArgv: buildAgyLaunchArgv,
+  buildResumeArgv: buildAgyResumeArgv,
   prepareLaunch: prepareAgyLaunch,
 
   buildCommandScanSpecs(homeDir: string) {

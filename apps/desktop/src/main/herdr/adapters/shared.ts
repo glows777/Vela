@@ -6,12 +6,16 @@
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, join, posix } from 'node:path'
+
+export { extractArgvFlagValue } from '../../../shared/herdr-resume.ts'
+
+import type { HerdrSlashCommand } from '../../../shared/herdr.ts'
 import {
   allowedRootPath,
   allowedRootRelative,
+  asRecord,
   assertUnderAllowedRoot,
   isValidSessionId,
-  readLocalFileNoFollow,
   toHomeRelative,
 } from '../parsers/normalize.ts'
 import type {
@@ -21,9 +25,14 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from '../parsers/types.ts'
+import { readLocalBoundedNoFollow } from '../safe-fs.ts'
+import { extractSessionTitleForBinding } from '../session-title-extract.ts'
 
 const FIND_TIMEOUT_SEC = 5
 const MAX_TITLE_CHARS = 120
+const MAX_CWD_CHARS = 512
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control chars in cwd metadata
+const CWD_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
 
 export const boundTranscriptPath = (
   abs: string,
@@ -106,27 +115,6 @@ export function hasFlagBeforeDoubleDash(
     if (eq > 0 && flags.has(arg.slice(0, eq))) return true
   }
   return false
-}
-
-export function extractArgvFlagValue(
-  argv: readonly string[],
-  flags: readonly string[],
-): string | null {
-  for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i]!
-    if (arg === '--') break
-    for (const flag of flags) {
-      if (arg === flag) {
-        const next = argv[i + 1]
-        return next && !next.startsWith('-') ? next : null
-      }
-      if (flag.startsWith('--') && arg.startsWith(`${flag}=`)) {
-        const value = arg.slice(flag.length + 1)
-        return value && !value.startsWith('-') ? value : null
-      }
-    }
-  }
-  return null
 }
 
 async function walkLocalFiles(
@@ -298,6 +286,56 @@ export function extractTitleFromJsonlHead(
   return undefined
 }
 
+function sanitizeCandidateCwd(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (
+    !trimmed ||
+    trimmed.length > MAX_CWD_CHARS ||
+    !trimmed.startsWith('/') ||
+    CWD_CONTROL_CHARS_RE.test(trimmed)
+  ) {
+    return undefined
+  }
+  return trimmed
+}
+
+function extractCwdFromJsonlHead(
+  engine: TranscriptEngine,
+  headText: string,
+): string | undefined {
+  if (engine === 'agy') return undefined
+  for (const line of headText.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const rec = asRecord(parsed)
+    if (!rec) continue
+    if (engine === 'codex') {
+      if (rec.type === 'session_meta') {
+        const cwd = sanitizeCandidateCwd(asRecord(rec.payload)?.cwd)
+        if (cwd) return cwd
+      }
+      continue
+    }
+    if (engine === 'pi') {
+      if (rec.type === 'session') {
+        const cwd = sanitizeCandidateCwd(rec.cwd)
+        if (cwd) return cwd
+      }
+      continue
+    }
+    const cwd = sanitizeCandidateCwd(rec.cwd)
+    if (cwd) return cwd
+  }
+  return undefined
+}
+
 export async function listEngineFileCandidates(input: {
   engine: TranscriptEngine
   depth: number
@@ -352,22 +390,38 @@ export async function listEngineFileCandidates(input: {
 
   return Promise.all(
     raw.slice(0, Math.min(limit, 50)).map(async (item) => {
+      const binding: FileSessionBinding = {
+        kind: 'file',
+        engine,
+        sessionId: item.sessionId,
+        path: item.path,
+        source: 'manual',
+      }
+      const extractedTitle = await extractSessionTitleForBinding({
+        binding,
+        on,
+        io,
+      }).catch(() => undefined)
       let head: string | null = null
-      if (io.isLocal(on)) {
-        head = readLocalFileNoFollow(item.path, 16 * 1024)
+      if (!extractedTitle || engine !== 'agy') {
+        if (io.isLocal(on)) {
+          head = readLocalBoundedNoFollow(item.path, 16 * 1024)
+        } else {
+          const res = await io
+            .readLines({ on, path: item.path, offset: 1, limit: 6 })
+            .catch(() => null)
+          head = res && res.last >= res.first ? res.text : null
+        }
       }
-      if (!head) {
-        const res = await io
-          .readLines({ on, path: item.path, offset: 1, limit: 6 })
-          .catch(() => null)
-        head = res && res.last >= res.first ? res.text : null
-      }
-      const title = head ? extractTitleFromHead(head) : undefined
+      const title =
+        extractedTitle ?? (head ? extractTitleFromHead(head) : undefined)
+      const cwd = head ? extractCwdFromJsonlHead(engine, head) : undefined
       return {
         engine,
         sessionId: item.sessionId,
         path: item.path,
         ...(title ? { title } : {}),
+        ...(cwd ? { cwd } : {}),
         ...(item.updatedAtMs !== undefined
           ? { updatedAtMs: item.updatedAtMs }
           : {}),
@@ -379,6 +433,19 @@ export async function listEngineFileCandidates(input: {
 export function jsonlStem(filePath: string): string | null {
   const name = basename(filePath)
   return name.endsWith('.jsonl') ? name.slice(0, -6) : null
+}
+
+export function builtinCommand(
+  name: string,
+  description: string,
+  opensTerminal = false,
+): HerdrSlashCommand {
+  return {
+    name,
+    description,
+    source: 'builtin',
+    ...(opensTerminal ? { opensTerminal: true } : {}),
+  }
 }
 
 export function isValidUuidStem(stem: string | null): string | null {

@@ -130,6 +130,7 @@
   "nav.palette.cmd.projectInstructionsKeywords": "项目 指令 规则 提示词",
   "nav.palette.cmd.projectSettings": "项目设置 · {project}",
   "nav.palette.cmd.projectSettingsKeywords": "项目 设置 模型 指令 记忆 定时唤醒",
+  "nav.palette.cmd.resumeAgentKeywords": "恢复 继续 已结束 会话",
   "nav.palette.cmd.settingsAbout": "设置：关于",
   "nav.palette.cmd.settingsAboutKeywords": "关于 版本 许可证 版权 诊断",
   "nav.palette.cmd.settingsArtifacts": "设置：Artifacts",

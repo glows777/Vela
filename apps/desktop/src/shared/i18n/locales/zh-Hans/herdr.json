@@ -69,6 +69,8 @@
   "herdr.finished.loadingScreen": "正在加载终端最终输出…",
   "herdr.finished.newAgentHere": "在此新建 Agent",
   "herdr.finished.noOutput": "未记录到终端输出。",
+  "herdr.finished.resumeFailed": "无法恢复此会话，请尝试在此新建 Agent。",
+  "herdr.finished.resumeSession": "恢复此会话",
   "herdr.finished.stoppedSignal": "已停止 · 信号 {signal}",
   "herdr.finished.withReason": "已完成 · {reason}",
   "herdr.hcReport.from": "来自 {from}",

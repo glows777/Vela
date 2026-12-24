@@ -8,22 +8,17 @@ import { isValidVelaSessionId } from '../../parsers/normalize.ts'
 import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
-import { extractArgvFlagValue, makePendingBinding } from '../shared.ts'
+import {
+  builtinCommand as builtin,
+  extractArgvFlagValue,
+  makePendingBinding,
+} from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
-import { buildVelaLaunchArgv, prepareVelaLaunch } from './launch.ts'
-
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
+import {
+  buildVelaLaunchArgv,
+  buildVelaResumeArgv,
+  prepareVelaLaunch,
+} from './launch.ts'
 
 const VELA_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Manually compact the session context (optional focus)'),
@@ -77,6 +72,7 @@ export const velaAdapter: HerdrEngineAdapter = {
   prefixDiscoveredSkills: true,
 
   buildLaunchArgv: buildVelaLaunchArgv,
+  buildResumeArgv: buildVelaResumeArgv,
   prepareLaunch: prepareVelaLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
