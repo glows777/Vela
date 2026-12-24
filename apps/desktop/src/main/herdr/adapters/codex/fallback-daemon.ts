@@ -8,7 +8,7 @@ import {
   readLocalFileNoFollow,
 } from '../../parsers/normalize.ts'
 import type { TranscriptIO } from '../../parsers/types.ts'
-import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
+import { isStrictlyInside, readLocalBoundedNoFollow } from '../../safe-fs.ts'
 import {
   type CodexOpenFd,
   type CodexOpenSession,
@@ -35,10 +35,19 @@ const PID_LIMIT = 4096
 const MAX_LOCKS = 128
 const INDEX_BYTES = 512 * 1024
 const HEAD_BYTES = 64 * 1024
+// Thread titles can be whole prompts; matching needs a prefix, not megabytes over io.exec.
+const TITLE_CHARS = 1024
 
+// A symlinked .codex or sessions directory must not redirect reads outside canonical $HOME/.codex.
 const REMOTE_FILES = `
 import json, os, stat, sys
-root = os.path.join(os.path.realpath(sys.argv[1]), '.codex')
+home = os.path.realpath(sys.argv[1])
+root = os.path.join(home, '.codex')
+canonical_root = os.path.realpath(root)
+sessions = os.path.join(root, 'sessions')
+if not canonical_root.startswith(home + '/') or (
+        os.path.lexists(sessions) and not os.path.realpath(sessions).startswith(canonical_root + '/')):
+    sys.exit(43)
 def regular(p):
     s = os.lstat(p)
     if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or os.path.realpath(p) != p:
@@ -77,6 +86,21 @@ async function python(remote: RemoteProbe, script: string, ...args: string[]) {
   return res?.code === 0 ? res.stdout : null
 }
 
+/** Canonical `$HOME/.codex`, rejecting a root or sessions directory that resolves elsewhere. */
+function localCodexRoot(home: string): string {
+  const canonicalHome = realpathSync(home)
+  const root = realpathSync(join(home, '.codex'))
+  if (!isStrictlyInside(canonicalHome, root))
+    throw new Error(`Codex root resolves outside ${canonicalHome}: ${root}`)
+  const sessions = join(home, '.codex', 'sessions')
+  if (
+    lstatSync(sessions, { throwIfNoEntry: false }) &&
+    !isStrictlyInside(root, realpathSync(sessions))
+  )
+    throw new Error(`Codex sessions resolve outside ${root}: ${sessions}`)
+  return root
+}
+
 function localPidFile(home: string): string | null {
   const dir = join(realpathSync(home), '.codex', 'app-server-daemon')
   for (const name of PID_FILES) {
@@ -94,19 +118,29 @@ function localPidFile(home: string): string | null {
   return null
 }
 
+export type AppServerPid =
+  | { kind: 'none' }
+  | { kind: 'pid'; pid: number }
+  /** The probe could not run (e.g. remote python3 missing), so no PID can be excluded. */
+  | { kind: 'unknown' }
+
 /** Codex 0.180 also ships builds using daemon.pid alongside a separate daemon-updater.pid. */
-export async function readAppServerPid(opts: ProbeLocation) {
+export async function readAppServerPid(
+  opts: ProbeLocation,
+): Promise<AppServerPid> {
   const raw = opts.local
     ? localPidFile(opts.homeDir)
     : await python(opts, REMOTE_PID, ...PID_FILES)
-  if (!raw) return null
+  if (raw === null) return { kind: opts.local ? 'none' : 'unknown' }
+  // The remote probe prints nothing only after finding no PID file.
+  if (!raw) return { kind: 'none' }
   // Invalid records must not demote the managed child to a private wrapper child.
   if (Buffer.byteLength(raw) > PID_LIMIT)
     throw new Error('Oversized Codex daemon PID file')
   const pid = asRecord(JSON.parse(raw))?.pid
   if (!isValidPid(pid) || pid > 0x7fffffff)
     throw new Error('Invalid Codex daemon PID')
-  return pid
+  return { kind: 'pid', pid }
 }
 
 type Lock = { id: string; lock: string; rollout?: string }
@@ -157,6 +191,10 @@ function stringField(value: unknown) {
   return typeof value === 'string' && value.length ? value : undefined
 }
 
+function titleField(value: unknown) {
+  return stringField(value)?.slice(0, TITLE_CHARS)
+}
+
 function readThreadState(path: string, rows: Map<string, Metadata>) {
   const file = lstatSync(path, { throwIfNoEntry: false })
   if (!file?.isFile() || file.nlink !== 1) return
@@ -165,11 +203,11 @@ function readThreadState(path: string, rows: Map<string, Metadata>) {
     if (realpathSync(path) !== path) return
     db = new DatabaseSync(path, { readOnly: true })
     const query = db.prepare(
-      'SELECT title,cwd,rollout_path FROM threads WHERE id = ?',
+      `SELECT SUBSTR(title, 1, ${TITLE_CHARS}) AS title,cwd,rollout_path FROM threads WHERE id = ?`,
     )
     for (const [id, row] of rows) {
       const data = query.get(id)
-      row.title = stringField(data?.title)
+      row.title = titleField(data?.title)
       row.cwd = stringField(data?.cwd)
       row.rollout = stringField(data?.rollout_path)
     }
@@ -180,8 +218,7 @@ function readThreadState(path: string, rows: Map<string, Metadata>) {
   }
 }
 
-function localMetadata(home: string, locks: Lock[]) {
-  const root = join(home, '.codex')
+function localMetadata(root: string, locks: Lock[]) {
   const rows = new Map<string, Metadata>(locks.map(({ id }) => [id, {}]))
   // Query only live lock IDs. A lock need not have an open JSONL descriptor after /resume.
   const state = readdirSync(root)
@@ -195,8 +232,8 @@ function localMetadata(home: string, locks: Lock[]) {
   )
   for (const record of records(index)) {
     const row = rows.get(String(record.id))
-    if (row && stringField(record.thread_name))
-      row.title = String(record.thread_name)
+    const title = titleField(record.thread_name)
+    if (row && title) row.title = title
   }
   return rows
 }
@@ -205,12 +242,11 @@ function localThreads(
   locks: Lock[],
   opts: Extract<SelectCodexSessionOptions, { local: true }>,
 ): DaemonThread[] {
-  const rows = localMetadata(opts.homeDir, locks)
+  const rows = localMetadata(localCodexRoot(opts.homeDir), locks)
   const threads: DaemonThread[] = []
   for (const { id, lock, rollout } of locks) {
-    const stat = lstatSync(lock, { throwIfNoEntry: false })
-    if (!stat) continue
-    const mtimeMs = Math.max(stat.mtimeMs, stat.ctimeMs)
+    // The lock can close after the descriptor snapshot.
+    if (!lstatSync(lock, { throwIfNoEntry: false })) continue
     const row = rows.get(id)!
     const file = matchRolloutPath(rollout ?? row.rollout ?? '', opts)
     if ((rollout || row.rollout) && file?.sessionId !== id) return []
@@ -227,13 +263,12 @@ function localThreads(
         const payload = asRecord(rec.payload)
         if (rec.type === 'session_meta') row.cwd ??= stringField(payload?.cwd)
         if (rec.type === 'event_msg' && payload?.type === 'user_message')
-          row.title ??= stringField(payload.message)
+          row.title ??= titleField(payload.message)
         if (row.title && row.cwd) break
       }
     }
     threads.push({
       sessionId: id,
-      mtimeMs,
       title: row.title,
       cwd: row.cwd,
       path: file?.path,
@@ -242,7 +277,7 @@ function localThreads(
   return threads
 }
 
-// One bounded round trip, including lock mtimes. Never send rollout contents back to Desktop.
+// One bounded round trip. Never send rollout contents or whole prompts back to Desktop.
 const REMOTE_THREADS =
   REMOTE_FILES +
   `
@@ -250,6 +285,8 @@ import re, sqlite3
 from contextlib import closing
 from pathlib import Path
 rows = {r["id"]: r for r in json.loads(sys.argv[2])}
+def title(value):
+    return value[:${TITLE_CHARS}] if isinstance(value, str) else None
 def lines(path, limit, tail=False):
     if os.path.exists(path):
         for line in read(path, limit, tail).splitlines():
@@ -267,7 +304,7 @@ if states:
         uri = Path(path).as_uri() + '?mode=ro'
         with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as db:
             for key, row in rows.items():
-                data = db.execute("SELECT title,cwd,rollout_path FROM threads WHERE id = ?", (key,)).fetchone()
+                data = db.execute("SELECT SUBSTR(title, 1, ${TITLE_CHARS}),cwd,rollout_path FROM threads WHERE id = ?", (key,)).fetchone()
                 if data:
                     row["title"], row["cwd"], rollout = data
                     row.setdefault("rollout", rollout)
@@ -275,15 +312,14 @@ if states:
         pass  # The session index and open rollout heads are independent of SQLite.
 for entry in lines(os.path.join(root, 'session_index.jsonl'), ${INDEX_BYTES}, True):
     row = rows.get(entry.get("id"))
-    if row and entry.get("thread_name"):
-        row["title"] = entry["thread_name"]
+    if row and title(entry.get("thread_name")):
+        row["title"] = title(entry["thread_name"])
 for key, row in rows.items():
     try:
-        st = regular(row.pop("lock"))
+        regular(row.pop("lock"))
     except FileNotFoundError:
         rows[key] = None  # Preserve the position of each surviving lock.
         continue
-    row["mtimeMs"] = max(st.st_mtime_ns, st.st_ctime_ns) / 1e6
     path = row.get("rollout")
     if not path:
         continue
@@ -297,7 +333,7 @@ for key, row in rows.items():
             if rec.get("type") == "session_meta" and not row.get("cwd"):
                 row["cwd"] = payload.get("cwd")
             if rec.get("type") == "event_msg" and payload.get("type") == "user_message" and not row.get("title"):
-                row["title"] = payload.get("message")
+                row["title"] = title(payload.get("message"))
             if row.get("title") and row.get("cwd"):
                 break
 print(json.dumps(list(rows.values())))
@@ -315,14 +351,13 @@ async function remoteThreads(
   for (const [i, lock] of locks.entries()) {
     if (result[i] === null) continue
     const row = asRecord(result[i])
-    if (!row || row.id !== lock.id || !Number.isFinite(row.mtimeMs)) return []
+    if (!row || row.id !== lock.id) return []
     const file = matchRolloutPath(stringField(row.rollout) ?? '', opts)
     if (row.rollout && file?.sessionId !== lock.id) return []
     threads.push({
       sessionId: lock.id,
-      mtimeMs: Number(row.mtimeMs),
       path: file?.path,
-      title: stringField(row.title),
+      title: titleField(row.title),
       cwd: stringField(row.cwd),
     })
   }

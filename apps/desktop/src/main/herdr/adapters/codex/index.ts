@@ -311,7 +311,7 @@ export const codexAdapter: HerdrEngineAdapter = {
         pid: ctx.probePid,
         title: ctx.terminal.title,
         cwd: ctx.cwd,
-        createdMs: ctx.terminal.created_ms,
+        persistedSessionId: ctx.terminal.labels['vela.session']?.trim(),
         on: ctx.on,
         io: ctx.io,
       })

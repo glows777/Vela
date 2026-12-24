@@ -299,12 +299,12 @@ export function extractUuidV7TimestampMs(uuid: string): number | null {
 export type CodexTerminalHint = {
   title?: string
   cwd?: string
-  createdMs?: number
+  /** The terminal's persisted `vela.session` label, used only to choose among duplicate titles. */
+  persistedSessionId?: string
 }
 
 export type DaemonThread = {
   sessionId: string
-  mtimeMs: number
   path?: string
   title?: string
   cwd?: string
@@ -325,43 +325,40 @@ function normalizeTitle(title: string) {
   return title.replace(/\s+/g, ' ').trim()
 }
 
-/** A shared daemon's most recent activation can belong to a different terminal. */
+/**
+ * Match a shared daemon's open threads to one terminal by its thread title.
+ *
+ * Lock recency cannot attribute a thread to a terminal: the daemon's most recent
+ * activation can belong to any sibling. An untitled terminal therefore never binds
+ * (the TUI titles itself once a thread is active), and duplicate titles bind only to
+ * the terminal's persisted session.
+ */
 export function selectDaemonThread(
   threads: readonly DaemonThread[],
   hint: CodexTerminalHint,
   local: boolean,
 ): CodexOpenSession | null {
+  if (!hint.title || !hasCodexSessionTitle(hint.title, hint.cwd)) return null
+  const title = normalizeTitle(
+    hint.title.replace(CODEX_TITLE_SPINNER_RE, ''),
+  ).replace(/ \| [^|]+$/, '')
+  let matches = threads.filter(
+    (thread) => thread.title && normalizeTitle(thread.title) === title,
+  )
+  // /resume can switch to a thread created in another directory.
   const cwd = hint.cwd && normalizeCwd(hint.cwd, local)
-  const sameCwd = (thread: DaemonThread) =>
-    thread.cwd && normalizeCwd(thread.cwd, local) === cwd
-  let matches: DaemonThread[]
-  if (hint.title && hasCodexSessionTitle(hint.title, hint.cwd)) {
-    const title = normalizeTitle(
-      hint.title.replace(CODEX_TITLE_SPINNER_RE, ''),
-    ).replace(/ \| [^|]+$/, '')
-    matches = threads.filter(
-      (thread) => thread.title && normalizeTitle(thread.title) === title,
+  if (matches.length > 1 && cwd) {
+    const preferred = matches.filter(
+      (thread) => thread.cwd && normalizeCwd(thread.cwd, local) === cwd,
     )
-    // /resume can switch to a thread created in another directory.
-    if (matches.length > 1 && cwd) {
-      const preferred = matches.filter(sameCwd)
-      if (preferred.length) matches = preferred
-    }
-    if (matches.length > 1) {
-      matches.sort((a, b) => b.mtimeMs - a.mtimeMs)
-      if (matches[0]!.mtimeMs === matches[1]!.mtimeMs) return null
-    }
-  } else {
-    if (!cwd) return null
-    matches = threads.filter(
-      (thread) =>
-        sameCwd(thread) &&
-        (hint.createdMs === undefined ||
-          thread.mtimeMs >= hint.createdMs - 5000),
-    )
-    if (matches.length !== 1) return null
+    if (preferred.length) matches = preferred
   }
-  if (!matches.length) return null
+  if (matches.length > 1) {
+    matches = matches.filter(
+      (thread) => thread.sessionId === hint.persistedSessionId,
+    )
+  }
+  if (matches.length !== 1) return null
   const { path, sessionId } = matches[0]!
   return path
     ? { kind: 'rollout', sessionId, path, lockVerified: true }

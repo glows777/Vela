@@ -1,11 +1,13 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -15,9 +17,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Terminal } from '@xterm/headless'
 import { clientEnv } from '../../../test/support/loopback.ts'
-import { findCodexOpenSession } from '../src/main/herdr/adapters/codex/fallback-fd.ts'
+import * as fd from '../src/main/herdr/adapters/codex/fallback-fd.ts'
 import { codexAdapter } from '../src/main/herdr/adapters/codex/index.ts'
-import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
+import type {
+  TranscriptExecResult,
+  TranscriptIO,
+} from '../src/main/herdr/parsers/types.ts'
+
+const { findCodexOpenSession } = fd
 
 function scratch() {
   const home = realpathSync(mkdtempSync('/tmp/vela-1178-'))
@@ -389,6 +396,7 @@ function fixture(dir: ReturnType<typeof scratch>) {
   function children(parent: number, tid: number, value: string) {
     const task = join(procRoot, String(parent), 'task', String(tid))
     mkdirSync(task, { recursive: true })
+    mkdirSync(join(procRoot, String(parent), 'fd'), { recursive: true })
     writeFileSync(join(task, 'children'), value)
   }
   children(700, 700, '')
@@ -430,13 +438,12 @@ function fixture(dir: ReturnType<typeof scratch>) {
   function find(
     pid: number,
     title: string,
-    hint: { cwd?: string; createdMs?: number } = {},
+    hint: { cwd?: string; persistedSessionId?: string } = {},
   ) {
     return findCodexOpenSession({
       pid,
       title,
       cwd,
-      createdMs: now,
       ...hint,
       platform: 'linux',
       procRoot,
@@ -495,7 +502,6 @@ test('daemon child and socket-only terminal follow their own title across /resum
   const f = fixture(dir)
   const alpha = f.thread('Say MARKER_ALPHA', 80_000)
   f.thread('Say MARKER_GOLF', 70_000)
-  f.thread('Say MARKER_HOTEL', 50_000)
   const hotel = f.thread('Say MARKER_HOTEL', 10_000)
   f.thread('Say MARKER_INDIA', 30_000)
   f.thread('Say MARKER_HOTEL', 0, `${dir.home}/elsewhere`)
@@ -515,10 +521,6 @@ test('daemon child and socket-only terminal follow their own title across /resum
     }),
   ).toBeNull()
   expect(await f.find(800, 'Say MARKER_OTHER | work')).toBeNull()
-  const tie = f.thread('Say MARKER_HOTEL', 0)
-  const stamp = new Date(f.now)
-  for (const t of [hotel, tie]) utimesSync(f.lockPath(t), stamp, stamp)
-  expect(await f.find(800, 'Say MARKER_HOTEL | work')).toBeNull()
 })
 
 test('a renamed lock-only thread resolves through SQLite and the index, ignoring unlocked rollouts', async () => {
@@ -530,17 +532,83 @@ test('a renamed lock-only thread resolves through SQLite and the index, ignoring
   expect(await f.find(800, 'Renamed | work')).toEqual(current)
 })
 
-test('idle terminal requires a unique recent same-cwd daemon lock', async () => {
+test('an untitled terminal never claims a sibling thread on the shared daemon', async () => {
   using dir = scratch()
   const f = fixture(dir)
-  f.thread('Old session', 60_000)
+  // A sibling in the same cwd was touched 3s before this terminal launched.
+  const sibling = f.thread('Sibling session', 3000)
+  for (const title of ['codex', '⠋ codex', 'work', dir.cwd, 'zsh'])
+    expect(await f.find(800, title)).toBeNull()
+  expect(
+    await f.find(800, 'codex', { persistedSessionId: sibling.sessionId }),
+  ).toBeNull()
+  expect(await f.find(800, 'Sibling session | work')).toEqual(sibling)
+  // /new leaves this terminal's untitled lock open while the sibling reactivates.
+  const fresh = f.thread('', 0)
+  utimesSync(f.lockPath(sibling), new Date(f.now), new Date(f.now))
   expect(await f.find(800, 'codex')).toBeNull()
-  f.thread('Elsewhere', 0, join(dir.home, 'elsewhere'))
-  expect(await f.find(800, 'work')).toBeNull()
-  const fresh = f.thread('Fresh session', 3000)
-  expect(await f.find(800, '⠋ codex')).toEqual(fresh)
-  f.thread('Ambiguous', 0)
-  expect(await f.find(800, 'codex')).toBeNull()
+  expect(fresh.sessionId).not.toBe(sibling.sessionId)
+})
+
+test('duplicate titles on the shared daemon bind only to the persisted session', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  f.children(801, 801, '')
+  const a = f.thread('hello', 60_000)
+  const b = f.thread('hello', 0)
+  // Without persisted ownership, B's recent activation must not capture terminal A.
+  expect(await f.find(800, 'hello | work')).toBeNull()
+  expect(await f.find(801, 'hello | work')).toBeNull()
+  expect(
+    await f.find(800, 'hello | work', { persistedSessionId: a.sessionId }),
+  ).toEqual(a)
+  expect(
+    await f.find(801, '⠋ hello | work', { persistedSessionId: b.sessionId }),
+  ).toEqual(b)
+  const other = crypto.randomUUID()
+  expect(
+    await f.find(800, 'hello | work', { persistedSessionId: other }),
+  ).toBeNull()
+  // A persisted label never overrides a unique title match.
+  const unique = f.thread('unique', 0)
+  expect(
+    await f.find(800, 'unique | work', { persistedSessionId: a.sessionId }),
+  ).toEqual(unique)
+})
+
+test('the Codex adapter passes the persisted vela.session label to the shared-daemon probe', async () => {
+  const sessionId = crypto.randomUUID()
+  const spy = spyOn(fd, 'findCodexOpenSession').mockResolvedValue(null)
+  try {
+    const argv = ['codex']
+    await codexAdapter.resolveBinding({
+      terminal: {
+        address: '1',
+        machine: null,
+        cwd: '/w',
+        argv,
+        labels: { 'vela.session': ` ${sessionId} ` },
+        title: 'hello | w',
+        created_ms: 1,
+        turn: 1,
+        pid: 4242,
+      },
+      cwd: '/w',
+      io: localIO('/h'),
+      on: null,
+      probePid: 4242,
+      argv,
+      isLive: true,
+      isGuiLaunch: false,
+    })
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      pid: 4242,
+      title: 'hello | w',
+      persistedSessionId: sessionId,
+    })
+  } finally {
+    spy.mockRestore()
+  }
 })
 
 test('daemon discovery rejects malformed, oversized and symlinked PID files', async () => {
@@ -572,10 +640,14 @@ function remoteProbe(
   f: ReturnType<typeof fixture>,
 ) {
   const commands: string[] = []
+  const outputs: { argv: string[]; stdout: string }[] = []
+  let override: ((argv: string[]) => TranscriptExecResult | null) | undefined
   const io: TranscriptIO = {
     ...localIO('/local/home'),
     async exec({ argv }) {
       commands.push(argv.join(' '))
+      const forced = override?.(argv)
+      if (forced) return forced
       if (argv[0] === 'pgrep') return { code: 1, stdout: '', stderr: '' }
       const args = argv.map((arg) =>
         arg
@@ -586,36 +658,42 @@ function remoteProbe(
         env: { PATH: process.env.PATH, HOME: dir.home },
         cwd: dir.home,
       })
-      return {
-        code: run.exitCode,
-        stdout: run.stdout.toString(),
-        stderr: run.stderr.toString(),
-      }
+      const stdout = run.stdout.toString()
+      outputs.push({ argv, stdout })
+      return { code: run.exitCode, stdout, stderr: run.stderr.toString() }
     },
   }
-  const lookup = (pid: number, title: string, createdMs = f.now) =>
+  const lookup = (pid: number, title: string, persistedSessionId?: string) =>
     findCodexOpenSession({
       pid,
       title,
       cwd: dir.cwd,
       on: 'remote',
       io,
-      createdMs,
+      persistedSessionId,
     })
+  const remote = (thread: { path: string }) => ({
+    ...thread,
+    path: thread.path.slice(dir.home.length + 1),
+  })
   async function expectBoth(
     title: string,
-    thread: ReturnType<typeof f.thread>,
-    createdMs = f.now,
+    thread: ReturnType<typeof f.thread> | null,
+    pid = 800,
   ) {
-    const local = await f.find(800, title, { createdMs })
-    const remote = await lookup(800, title, createdMs)
-    expect(local).toEqual(thread)
-    expect(remote).toEqual({
-      ...thread,
-      path: thread.path.slice(dir.home.length + 1),
-    })
+    expect(await f.find(pid, title)).toEqual(thread)
+    expect(await lookup(pid, title)).toEqual(thread && remote(thread))
   }
-  return { commands, lookup, expectBoth }
+  return {
+    commands,
+    outputs,
+    lookup,
+    remote,
+    expectBoth,
+    setOverride(fn: typeof override) {
+      override = fn
+    },
+  }
 }
 
 test('remote Linux executes the all-thread probe and disambiguates the shared daemon', async () => {
@@ -668,24 +746,16 @@ test('multiline prompts match the collapsed and spinner-prefixed terminal title'
   )
 })
 
-test('local cwd aliases agree for idle terminals and break ties between duplicate titles', async () => {
+test('local cwd aliases break ties between duplicate titles', async () => {
   using dir = scratch()
   const f = fixture(dir)
   const alias = join(dir.home, 'alias')
   symlinkSync(dir.cwd, alias)
   const local = f.thread('Shared', 1000, alias)
   f.thread('Shared', 0, dir.home)
-  expect(await f.find(800, 'work')).toEqual(local)
+  expect(await f.find(800, 'work')).toBeNull()
   expect(await f.find(800, 'Shared | work')).toEqual(local)
 })
-
-test('local and remote daemon probes use ctime when mtime predates activation', async () => {
-  using dir = scratch()
-  const f = fixture(dir)
-  const createdMs = Date.now()
-  const fresh = f.thread('Activated', 240_000)
-  await remoteProbe(dir, f).expectBoth('codex', fresh, createdMs)
-}, 20_000)
 
 test('a lock vanished after the FD snapshot does not hide surviving local or remote threads', async () => {
   using dir = scratch()
@@ -717,4 +787,146 @@ test('busy SQLite falls back to index names and rollout metadata locally and rem
   } finally {
     db.close()
   }
+}, 20_000)
+
+test('a sessions directory symlinked outside canonical .codex is never read locally or remotely', async () => {
+  using dir = scratch()
+  using outside = scratch()
+  const f = fixture(dir)
+  // Only the rollout head names this lock-only thread.
+  const thread = f.thread('Outside head', 0)
+  const sessions = join(dir.root, 'sessions')
+  renameSync(sessions, join(outside.home, 'sessions'))
+  symlinkSync(join(outside.home, 'sessions'), sessions)
+  const { lookup } = remoteProbe(dir, f)
+  expect(await f.find(800, 'Outside head | work')).toBeNull()
+  expect(await lookup(800, 'Outside head | work')).toBeNull()
+  // The same layout inside canonical .codex still binds.
+  rmSync(sessions)
+  renameSync(join(outside.home, 'sessions'), sessions)
+  expect(await f.find(800, 'Outside head | work')).toEqual(thread)
+}, 20_000)
+
+test('an unknown remote daemon PID fails closed instead of treating daemon children as private', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  // Terminal 700's direct child is the managed daemon 900; Hotel belongs to a sibling terminal.
+  const alpha = f.thread('Alpha', 30_000)
+  f.thread('Hotel', 0)
+  const probe = remoteProbe(dir, f)
+  expect(await probe.lookup(700, 'Alpha | work')).toEqual(probe.remote(alpha))
+  for (const code of [127, 1]) {
+    probe.setOverride((argv) =>
+      argv[0] === 'python3' && argv[1] === '-I'
+        ? { code, stdout: '', stderr: '' }
+        : null,
+    )
+    // Treated as a private child, the daemon's most recent lock (Hotel) would win.
+    expect(await probe.lookup(700, 'Alpha | work')).toBeNull()
+  }
+  // A confirmed absent PID file keeps a private --no-daemon child working.
+  probe.setOverride(undefined)
+  rmSync(f.pidFile)
+  const direct = f.thread('Direct', 0, dir.cwd, 701)
+  f.children(700, 709, '701 ')
+  expect(await probe.lookup(700, 'codex')).toEqual(probe.remote(direct))
+}, 20_000)
+
+test('an exited or out-of-range terminal PID never falls through to the shared daemon', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const hotel = f.thread('Hotel', 0)
+  const { lookup, remote } = remoteProbe(dir, f)
+  expect(await f.find(800, 'Hotel | work')).toEqual(hotel)
+  expect(await lookup(800, 'Hotel | work')).toEqual(remote(hotel))
+  // PID 805 has no /proc entry: it exited.
+  expect(await f.find(805, 'Hotel | work')).toBeNull()
+  expect(await lookup(805, 'Hotel | work')).toBeNull()
+  for (const pid of [0x80000000, 2 ** 40])
+    expect(await f.find(pid, 'Hotel | work')).toBeNull()
+
+  const darwin = (pid: number, live: boolean) =>
+    findCodexOpenSession({
+      pid,
+      title: 'Hotel | work',
+      cwd: dir.cwd,
+      platform: 'darwin',
+      on: null,
+      io: localIO(dir.home),
+      async runLocalExec(file, args) {
+        const target = args[args.indexOf('-p') + 1]
+        if (file === '/usr/bin/pgrep') return null
+        if (target === '900')
+          return `p900\nf10\nau\nn${f.lockPath(hotel)}\nf11\nau\nn${hotel.path}\n`
+        // lsof exits nonzero with no process record for a missing PID.
+        return live && target === String(pid)
+          ? `p${pid}\nf0\nau\nn/dev/ttys001\n`
+          : null
+      },
+    })
+  expect(await darwin(805, true)).toEqual(hotel)
+  expect(await darwin(805, false)).toBeNull()
+}, 20_000)
+
+test('remote child listing survives a task exiting mid-glob', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const direct = f.thread('Direct', 0, dir.cwd, 701)
+  f.children(700, 711, '701 ')
+  f.children(700, 712, '')
+  // An unreadable list stands in for a thread that exited between glob and read.
+  const vanished = join(f.procRoot, '700/task/712/children')
+  chmodSync(vanished, 0)
+  try {
+    const { lookup, remote, commands } = remoteProbe(dir, f)
+    expect(await f.find(700, 'codex')).toEqual(direct)
+    expect(await lookup(700, 'codex')).toEqual(remote(direct))
+    expect(commands.some((c) => c.startsWith('pgrep'))).toBe(false)
+  } finally {
+    chmodSync(vanished, 0o644)
+  }
+}, 20_000)
+
+test('child scans fail closed beyond 256 tasks locally and remotely', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const direct = f.thread('Direct', 0, dir.cwd, 701)
+  f.children(700, 711, '701 ')
+  // The fixture already has tasks 700 and 709.
+  for (let tid = 1000; tid < 1253; tid++) f.children(700, tid, '')
+  const { expectBoth } = remoteProbe(dir, f)
+  await expectBoth('codex', direct, 700)
+  f.children(700, 1253, '')
+  await expectBoth('codex', null, 700)
+}, 20_000)
+
+test('daemon metadata sends at most 1024 title characters over remote exec', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const indexed = f.indexedThread()
+  const long = `${'y'.repeat(1024)}${'z'.repeat(200_000)}`
+  writeFileSync(
+    join(dir.root, 'session_index.jsonl'),
+    JSON.stringify({ id: indexed.sessionId, thread_name: long }),
+  )
+  const db = new DatabaseSync(join(dir.root, 'state_5.sqlite'))
+  try {
+    db.prepare('UPDATE threads SET title = ? WHERE id = ?').run(
+      'q'.repeat(300_000),
+      indexed.sessionId,
+    )
+  } finally {
+    db.close()
+  }
+  // A head-only title also arrives whole within the 64 KiB rollout head.
+  const head = f.thread(`h${'x'.repeat(50_000)}`, 0)
+  const probe = remoteProbe(dir, f)
+  await probe.expectBoth(`${'y'.repeat(1024)} | work`, indexed)
+  await probe.expectBoth(`h${'x'.repeat(1023)} | work`, head)
+  const metadata = probe.outputs.filter(
+    (o) => o.argv[0] === 'python3' && o.argv.length > 5,
+  )
+  expect(metadata.length).toBeGreaterThan(0)
+  for (const { stdout } of metadata)
+    expect(stdout.length).toBeLessThan(8 * 1024)
 }, 20_000)
