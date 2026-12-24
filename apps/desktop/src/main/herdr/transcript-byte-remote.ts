@@ -85,14 +85,20 @@ function decodeRemoteLines(
   return lines
 }
 
+interface PosixLineEntry {
+  line: IndexedLine
+  startRel: number
+  endRel: number
+}
+
 function collectBufferLines(
   buf: Buffer,
   baseByte: number,
   startOffset: number,
   engine: TranscriptEngine,
   targetBytes: number,
-): { lines: IndexedLine[]; endOffset: number } {
-  const lines: IndexedLine[] = []
+): { entries: PosixLineEntry[]; endOffset: number } {
+  const entries: PosixLineEntry[] = []
   let pos = startOffset
   while (pos < buf.length) {
     const nl = buf.indexOf(0x0a, pos)
@@ -106,12 +112,16 @@ function collectBufferLines(
       const finalText =
         slice.length > targetBytes ? compactOversizedLine(text, engine) : text
       if (finalText) {
-        lines.push({ lineNumber: baseByte + pos + 1, text: finalText })
+        entries.push({
+          line: { lineNumber: baseByte + pos + 1, text: finalText },
+          startRel: pos,
+          endRel: nl + 1,
+        })
       }
     }
     pos = nl + 1
   }
-  return { lines, endOffset: pos }
+  return { entries, endOffset: pos }
 }
 
 function parsePosixHeader(stdout: string): {
@@ -147,12 +157,21 @@ function parsePosixWindowStdout(input: {
   stdout: string
   mode: 'tail_open' | 'before' | 'after'
   cursor: number
+  pageSize: number
   expectedFingerprint?: string
   engine: TranscriptEngine
   targetBytes: number
 }): ByteWindowTailResult | ByteWindowPage | 'retry_wider' {
-  const { stdout, mode, cursor, expectedFingerprint, engine, targetBytes } =
-    input
+  const {
+    stdout,
+    mode,
+    cursor,
+    pageSize,
+    expectedFingerprint,
+    engine,
+    targetBytes,
+  } = input
+  const limit = Math.max(1, pageSize)
   if (stdout.startsWith('VELA_BYTE_RESET')) return { kind: 'reset' }
   const parsed = parsePosixHeader(stdout)
   if (!parsed) throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
@@ -163,7 +182,7 @@ function parsePosixWindowStdout(input: {
       return { kind: 'reset' }
     }
     if (fileSize === cursor) return { kind: 'unchanged', fileSize }
-    const { lines, endOffset } = collectBufferLines(
+    const { entries, endOffset } = collectBufferLines(
       buf,
       sliceStart,
       0,
@@ -174,14 +193,17 @@ function parsePosixWindowStdout(input: {
       if (buf.length > 0 && sliceEnd < fileSize) return 'retry_wider'
       return { kind: 'unchanged', fileSize }
     }
-    const windowEndByte = sliceStart + endOffset
-    const fpSliceStart = Math.max(0, endOffset - TAIL_FINGERPRINT_BYTES)
+    const kept = entries.length > limit ? entries.slice(0, limit) : entries
+    const keptEndRel =
+      entries.length > limit ? kept[kept.length - 1]!.endRel : endOffset
+    const windowEndByte = sliceStart + keptEndRel
+    const fpSliceStart = Math.max(0, keptEndRel - TAIL_FINGERPRINT_BYTES)
     const fpBuf =
-      windowEndByte - cursor >= TAIL_FINGERPRINT_BYTES
-        ? buf.subarray(fpSliceStart, endOffset)
+      keptEndRel >= TAIL_FINGERPRINT_BYTES
+        ? buf.subarray(fpSliceStart, keptEndRel)
         : Buffer.concat([
             Buffer.from(fpB64, 'base64'),
-            buf.subarray(0, endOffset),
+            buf.subarray(0, keptEndRel),
           ]).subarray(-TAIL_FINGERPRINT_BYTES)
     return {
       kind: 'append',
@@ -191,7 +213,7 @@ function parsePosixWindowStdout(input: {
         windowStartByte: sliceStart,
         windowEndByte,
         fingerprint: fpBuf.toString('hex'),
-        lines,
+        lines: kept.map((entry) => entry.line),
       },
     }
   }
@@ -219,21 +241,26 @@ function parsePosixWindowStdout(input: {
     if (firstNl < 0 || firstNl + 1 >= usable.length) return 'retry_wider'
     firstOffset = firstNl + 1
   }
-  const { lines } = collectBufferLines(
+  const { entries } = collectBufferLines(
     usable,
     sliceStart,
     firstOffset,
     engine,
     targetBytes,
   )
+  const kept = entries.length > limit ? entries.slice(-limit) : entries
+  const windowStartByte =
+    entries.length > limit
+      ? sliceStart + kept[0]!.startRel
+      : sliceStart + firstOffset
   const fpStart = Math.max(0, usable.length - TAIL_FINGERPRINT_BYTES)
   return {
     fileSize,
     identity: POSIX_IDENTITY,
-    windowStartByte: sliceStart + firstOffset,
+    windowStartByte,
     windowEndByte,
     fingerprint: usable.subarray(fpStart).toString('hex'),
-    lines,
+    lines: kept.map((entry) => entry.line),
   }
 }
 
@@ -489,6 +516,7 @@ async function readRemotePosixFallback(input: {
   path: string
   mode: 'tail_open' | 'before' | 'after'
   cursor: number
+  pageSize: number
   expectedFingerprint?: string
   targetBytes: number
 }): Promise<ByteWindowPage | ByteWindowTailResult> {
@@ -532,6 +560,7 @@ async function readRemotePosixFallback(input: {
       stdout,
       mode: input.mode,
       cursor: input.cursor,
+      pageSize: input.pageSize,
       expectedFingerprint: input.expectedFingerprint,
       engine: input.engine,
       targetBytes: input.targetBytes,
@@ -630,6 +659,7 @@ export async function readRemoteByteWindow(input: {
       path: input.path,
       mode: input.mode,
       cursor: input.cursor,
+      pageSize: input.pageSize,
       expectedFingerprint: input.expectedFingerprint,
       targetBytes,
     })

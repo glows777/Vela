@@ -1634,4 +1634,102 @@ describe('PR #1181 review regression suite', () => {
       ).toBe('error')
     })
   }, 15_000)
+
+  test('round-11 Codex P2: POSIX fallback honors pageSize on open, loadEarlier, and incremental tail', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-pagesize.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const initial = Array.from({ length: 20 }, (_, i) =>
+        codexUser(
+          `msg-${i}`,
+          `2026-12-24T00:00:${String(i).padStart(2, '0')}Z`,
+        ),
+      )
+      writeFileSync(abs, `${initial.join('\n')}\n`, 'utf8')
+
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'posix-ps',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        pageSize: 2,
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            return argv[0] === 'python3'
+              ? { code: 127, stdout: '', stderr: 'python3: not found' }
+              : await runRealCommand(homeDir, argv)
+          },
+        }),
+      })
+
+      // 1. open() returns only the trailing 2 records with hasEarlier: true.
+      const opened = await reader.open()
+      expect(opened.messages.map((m) => m.text)).toEqual(['msg-18', 'msg-19'])
+      expect(opened.hasEarlier).toBe(true)
+
+      // 2. loadEarlier() prepends only the previous 2 records.
+      const earlier = await reader.loadEarlier()
+      expect(earlier.messages.map((m) => m.text)).toEqual([
+        'msg-16',
+        'msg-17',
+        'msg-18',
+        'msg-19',
+      ])
+      expect(earlier.hasEarlier).toBe(true)
+
+      // 3. Appending 5 records advances tail() by 2 records per poll with stable fingerprint until caught up.
+      const appended = Array.from({ length: 5 }, (_, i) =>
+        codexUser(
+          `msg-${20 + i}`,
+          `2026-12-24T00:01:${String(i).padStart(2, '0')}Z`,
+        ),
+      )
+      appendFileSync(abs, `${appended.join('\n')}\n`, 'utf8')
+
+      const tail1 = await reader.tail()
+      expect(tail1.messages.map((m) => m.text)).toEqual([
+        'msg-16',
+        'msg-17',
+        'msg-18',
+        'msg-19',
+        'msg-20',
+        'msg-21',
+      ])
+      const tail2 = await reader.tail()
+      expect(tail2.messages.map((m) => m.text)).toEqual([
+        'msg-16',
+        'msg-17',
+        'msg-18',
+        'msg-19',
+        'msg-20',
+        'msg-21',
+        'msg-22',
+        'msg-23',
+      ])
+      const tail3 = await reader.tail()
+      expect(tail3.messages.map((m) => m.text)).toEqual([
+        'msg-16',
+        'msg-17',
+        'msg-18',
+        'msg-19',
+        'msg-20',
+        'msg-21',
+        'msg-22',
+        'msg-23',
+        'msg-24',
+      ])
+      const tail4 = await reader.tail()
+      expect(tail4).toBe(tail3)
+    })
+  }, 15_000)
 })
