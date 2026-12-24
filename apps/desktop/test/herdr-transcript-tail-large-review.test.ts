@@ -1,0 +1,632 @@
+import { describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseAgyTranscript } from '../src/main/herdr/parsers/agy.ts'
+import { parseClaudeTranscript } from '../src/main/herdr/parsers/claude.ts'
+import { parseCodexTranscript } from '../src/main/herdr/parsers/codex.ts'
+import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
+import type {
+  TranscriptExecResult,
+  TranscriptIO,
+} from '../src/main/herdr/parsers/types.ts'
+import {
+  LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+  REMOTE_MAX_WINDOW_BYTES,
+  sanitizeTranscriptError,
+} from '../src/main/herdr/transcript-byte-io.ts'
+import {
+  compactOversizedLine,
+  LARGE_OUTPUT_PLACEHOLDER,
+  salvageTruncatedOversizedLine,
+} from '../src/main/herdr/transcript-byte-salvage.ts'
+import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
+
+function withTempHome(fn: (homeDir: string) => Promise<void> | void) {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-large-tx-rev-'))
+  try {
+    const out = fn(dir)
+    if (out && typeof (out as Promise<void>).then === 'function') {
+      return (out as Promise<void>).finally(() => {
+        rmSync(dir, { recursive: true, force: true })
+      })
+    }
+    rmSync(dir, { recursive: true, force: true })
+    return out
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+function runRealCommand(homeDir: string, argv: string[]): TranscriptExecResult {
+  const res = spawnSync(argv[0]!, argv.slice(1), {
+    env: { ...process.env, HOME: homeDir },
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  return {
+    code: res.status ?? (res.error ? 127 : null),
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? (res.error ? res.error.message : ''),
+  }
+}
+
+function makeIO(
+  homeDir: string,
+  overrides?: Partial<TranscriptIO>,
+): TranscriptIO {
+  return {
+    homeDir,
+    isLocal: (on) => on === null,
+    async readLines() {
+      throw new Error('Unexpected readLines call')
+    },
+    async readLocalFile() {
+      return null
+    },
+    async exec() {
+      throw new Error('Unexpected exec call')
+    },
+    ...overrides,
+  }
+}
+
+function codexUser(text: string, ts = '2026-12-24T00:00:00Z'): string {
+  return JSON.stringify({
+    type: 'event_msg',
+    timestamp: ts,
+    payload: { type: 'user_message', message: text },
+  })
+}
+
+describe('PR #1181 review regression suite', () => {
+  test('#1: POSIX sh fallback advances past lines > targetBytes and > 4 MiB without stalling or looping', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-huge.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const giantLine = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:02Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'call_huge_posix',
+          output: `Script failed\n${'Q'.repeat(4.5 * 1024 * 1024)}`,
+        },
+      })
+      writeFileSync(
+        abs,
+        `${[
+          codexUser('before-giant-line', '2026-12-24T00:00:00Z'),
+          JSON.stringify({
+            type: 'response_item',
+            timestamp: '2026-12-24T00:00:01Z',
+            payload: {
+              type: 'custom_tool_call',
+              call_id: 'call_huge_posix',
+              name: 'shell',
+              input: 'cat huge',
+            },
+          }),
+          giantLine,
+          codexUser('after-giant-line', '2026-12-24T00:00:03Z'),
+        ].join('\n')}\n`,
+        'utf8',
+      )
+
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'posix-huge',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            if (argv[0] === 'python3') {
+              return { code: 127, stdout: '', stderr: 'python3: not found' }
+            }
+            return runRealCommand(homeDir, argv)
+          },
+        }),
+        byteWindowTargetBytes: 1200,
+      })
+
+      let cur = await reader.open()
+      expect(cur.messages.some((m) => m.text === 'after-giant-line')).toBe(true)
+      let prevFirst = cur.firstLine
+      for (let i = 0; i < 6 && cur.hasEarlier; i++) {
+        cur = await reader.loadEarlier()
+        expect(cur.firstLine).toBeLessThan(prevFirst)
+        prevFirst = cur.firstLine
+      }
+      expect(cur.hasEarlier).toBe(false)
+      expect(cur.messages.some((m) => m.text === 'before-giant-line')).toBe(
+        true,
+      )
+      const tool = cur.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'call_huge_posix')
+      expect(tool?.status).toBe('error')
+      expect(tool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+    })
+  })
+
+  test('#1b: POSIX sh fallback handles boundary newline landing at firstNl === usable.length - 1', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-boundary.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const line1 = `${codexUser('first-msg')}\n`
+      const line2 = `${codexUser(`mid-${'a'.repeat(1150)}`)}\n`
+      const line3 = `${codexUser('last-msg')}\n`
+      writeFileSync(abs, line1 + line2 + line3, 'utf8')
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'posix-bnd',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            if (argv[0] === 'python3') {
+              return { code: 127, stdout: '', stderr: 'python3: not found' }
+            }
+            return runRealCommand(homeDir, argv)
+          },
+        }),
+        byteWindowTargetBytes: line2.length,
+      })
+
+      let cur = await reader.open()
+      let steps = 0
+      while (cur.hasEarlier && steps < 5) {
+        const before = cur.firstLine
+        cur = await reader.loadEarlier()
+        expect(cur.firstLine).toBeLessThan(before)
+        steps += 1
+      }
+      expect(cur.hasEarlier).toBe(false)
+      expect(cur.messages.some((m) => m.text === 'first-msg')).toBe(true)
+    })
+  })
+
+  test('#2: POSIX sh fallback rejects backslashes, hardlinks, and does not glob ? / [...] segments', async () => {
+    await withTempHome(async (homeDir) => {
+      const dir = join(homeDir, '.codex', 'sessions', '2026')
+      mkdirSync(dir, { recursive: true })
+      const outside = join(homeDir, 'secret.jsonl')
+      writeFileSync(outside, `${codexUser('secret')}\n`, 'utf8')
+      const hardPath = join(dir, 'hard.jsonl')
+      linkSync(outside, hardPath)
+      const globPath = join(dir, 'a[1]?.jsonl')
+      writeFileSync(globPath, `${codexUser('literal-glob')}\n`, 'utf8')
+      const decoy = join(dir, 'a1x.jsonl')
+      writeFileSync(decoy, `${codexUser('decoy')}\n`, 'utf8')
+
+      const makePosixReader = (path: string) =>
+        createTranscriptTailReader({
+          binding: {
+            kind: 'file',
+            engine: 'codex',
+            sessionId: 'sec',
+            path,
+            source: 'label',
+          },
+          on: 'minimal',
+          io: makeIO(homeDir, {
+            async readLines() {
+              throw new Error('file is over 64 MB')
+            },
+            async exec({ argv }) {
+              if (argv[0] === 'python3') {
+                return { code: 127, stdout: '', stderr: 'python3: not found' }
+              }
+              return runRealCommand(homeDir, argv)
+            },
+          }),
+        })
+
+      // Hardlink rejected with clean non-raw message.
+      await expect(
+        makePosixReader('.codex/sessions/2026/hard.jsonl').open(),
+      ).rejects.toThrow(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
+      // Backslash rejected.
+      await expect(
+        makePosixReader('.codex/sessions/2026/foo\\bar.jsonl').open(),
+      ).rejects.toThrow()
+      // Literal glob chars resolve exact file, not decoy.
+      const globRes = await makePosixReader(
+        '.codex/sessions/2026/a[1]?.jsonl',
+      ).open()
+      expect(globRes.messages.map((m) => m.text)).toEqual(['literal-glob'])
+    })
+  })
+
+  test('#3: Python remote reader measures JSON-escaped byte length and salvages expanding \\x00 payloads safely under 4 MiB', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/nul-expand.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      // ~1.0 MiB raw NULs expands ~6x in JSON (\u0000), exceeding 4 MiB max_json_bytes!
+      const expanding = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:01Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'call_nul',
+          output: `Script failed\n${'\x00'.repeat(1024 * 1024)}`,
+        },
+      })
+      expect(Buffer.byteLength(expanding, 'utf8')).toBeGreaterThan(
+        REMOTE_MAX_WINDOW_BYTES,
+      )
+      writeFileSync(
+        abs,
+        `${JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-24T00:00:00Z',
+          payload: {
+            type: 'custom_tool_call',
+            call_id: 'call_nul',
+            name: 'shell',
+            input: 'bin',
+          },
+        })}\n${expanding}\n`,
+        'utf8',
+      )
+
+      const stdouts: number[] = []
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'nul-exp',
+          path: rel,
+          source: 'label',
+        },
+        on: 'box',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            const res = runRealCommand(homeDir, argv)
+            stdouts.push(Buffer.byteLength(res.stdout, 'utf8'))
+            return res
+          },
+        }),
+      })
+      let opened = await reader.open()
+      expect(stdouts.every((n) => n < REMOTE_MAX_WINDOW_BYTES)).toBe(true)
+      while (opened.hasEarlier) {
+        opened = await reader.loadEarlier()
+      }
+      expect(stdouts.every((n) => n < REMOTE_MAX_WINDOW_BYTES)).toBe(true)
+      const tool = opened.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'call_nul')
+      expect(tool?.status).toBe('error')
+      expect(tool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+    })
+  })
+
+  test('#4: depth-1 salvage avoids nested key shadowing across Claude, Pi, Codex, and Agy', () => {
+    // Claude: nested message.content[0].type="text" must NOT shadow top-level type="user".
+    const claudeHead = Buffer.from(
+      '{"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_s","is_error":true,"content":"' +
+        'X'.repeat(500),
+      'utf8',
+    )
+    const claudeTail = Buffer.from(
+      '"}]},"type":"user","uuid":"u_s","parentUuid":"a_prev","timestamp":"2026-12-24T00:00:02Z"}',
+      'utf8',
+    )
+    const claudeLine = salvageTruncatedOversizedLine(
+      claudeHead,
+      claudeTail,
+      'claude',
+    )
+    const claudeRec = JSON.parse(claudeLine) as Record<string, unknown>
+    expect(claudeRec.type).toBe('user')
+    expect(claudeRec.uuid).toBe('u_s')
+    expect(claudeRec.parentUuid).toBe('a_prev')
+    const claudeParsed = parseClaudeTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'assistant',
+            uuid: 'a_prev',
+            parentUuid: null,
+            message: {
+              id: 'm1',
+              role: 'assistant',
+              content: [
+                { type: 'tool_use', id: 'tu_s', name: 'Read', input: {} },
+              ],
+            },
+          }),
+        },
+        { lineNumber: 2, text: claudeLine },
+      ],
+      's',
+    )
+    expect(claudeParsed.messages[0]?.tools?.[0]?.status).toBe('error')
+
+    // Pi: nested message.content[0].id="nested-id" must NOT shadow top-level id.
+    const piHead = Buffer.from(
+      `{"message":{"role":"toolResult","toolCallId":"pt_s","isError":true,"content":[{"id":"nested-id","type":"text","text":"${'Y'.repeat(500)}`,
+      'utf8',
+    )
+    const piNoTopId = JSON.parse(
+      salvageTruncatedOversizedLine(
+        piHead,
+        Buffer.from('"}]},"type":"message"}', 'utf8'),
+        'pi',
+      ),
+    ) as Record<string, unknown>
+    expect(piNoTopId.id).toBeUndefined()
+    const piTail = Buffer.from(
+      '"}]},"type":"message","id":"p_res","parentId":"p_prev"}',
+      'utf8',
+    )
+    const piLine = salvageTruncatedOversizedLine(piHead, piTail, 'pi')
+    const piRec = JSON.parse(piLine) as Record<string, unknown>
+    expect(piRec.id).toBe('p_res')
+    expect(piRec.parentId).toBe('p_prev')
+    const piParsed = parsePiTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'message',
+            id: 'p_prev',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'toolCall', id: 'pt_s', name: 'bash', arguments: {} },
+              ],
+            },
+          }),
+        },
+        { lineNumber: 2, text: piLine },
+      ],
+      's',
+    )
+    expect(piParsed.messages[0]?.tools?.[0]?.status).toBe('error')
+
+    // Codex: escaped JSON exit_code & nested "type":"text" must NOT shadow payload.type, and event_msg stays event_msg.
+    const codexOutHead = Buffer.from(
+      '{"type":"response_item","timestamp":"2026-12-24T00:00:02Z","payload":{"type":"custom_tool_call_output","call_id":"c_esc","output":"{\\"exit_code\\": 2, \\"type\\": \\"text\\", \\"body\\": \\"' +
+        'Z'.repeat(500),
+      'utf8',
+    )
+    const codexOutLine = salvageTruncatedOversizedLine(
+      codexOutHead,
+      Buffer.from('"}', 'utf8'),
+      'codex',
+    )
+    const codexParsed = parseCodexTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'custom_tool_call',
+              call_id: 'c_esc',
+              name: 'sh',
+              input: '',
+            },
+          }),
+        },
+        { lineNumber: 2, text: codexOutLine },
+      ],
+      's',
+    )
+    expect(codexParsed.messages[0]?.tools?.[0]?.status).toBe('error')
+
+    const codexEventLine = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"event_msg","timestamp":"2026-12-24T00:00:03Z","payload":{"type":"user_message","message":"${'M'.repeat(400)}`,
+        'utf8',
+      ),
+      Buffer.from('"}', 'utf8'),
+      'codex',
+    )
+    expect(JSON.parse(codexEventLine).type).toBe('event_msg')
+    expect(JSON.parse(codexEventLine).payload.type).toBe('user_message')
+
+    // Agy: preserves non-DONE status and preserves </USER_REQUEST> envelope on compaction.
+    const agySalvaged = salvageTruncatedOversizedLine(
+      Buffer.from(
+        '{"type":"GENERIC","status":"ERROR","step_index":5,"tool_call_id":"ag1","content":"' +
+          'A'.repeat(400),
+        'utf8',
+      ),
+      Buffer.from('"}', 'utf8'),
+      'agy',
+    )
+    expect(JSON.parse(agySalvaged).status).toBe('ERROR')
+    const agyUserRaw = JSON.stringify({
+      type: 'USER_INPUT',
+      status: 'DONE',
+      step_index: 1,
+      content: `<USER_REQUEST>\n${'U'.repeat(90_000)}\n</USER_REQUEST>`,
+    })
+    const agyCompacted = compactOversizedLine(agyUserRaw, 'agy')
+    expect(JSON.parse(agyCompacted).content).toContain('</USER_REQUEST>')
+    const agyParsed = parseAgyTranscript(
+      [{ lineNumber: 1, text: agyCompacted }],
+      'a',
+    )
+    expect(agyParsed.messages[0]?.text).not.toContain('<USER_REQUEST>')
+  })
+
+  test('#5: loadEarlier detects inode replacement and shrinkage on local and remote Python readers', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/replace.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const original = `${[
+        codexUser(`old-0-${'a'.repeat(400)}`),
+        codexUser(`old-1-${'b'.repeat(400)}`),
+        codexUser(`old-2-${'c'.repeat(400)}`),
+      ].join('\n')}\n`
+      const replaced = `${[
+        codexUser(`new-0-${'x'.repeat(400)}`),
+        codexUser(`new-1-${'y'.repeat(400)}`),
+        codexUser(`new-2-${'z'.repeat(400)}`),
+      ].join('\n')}\n`
+      writeFileSync(abs, original, 'utf8')
+
+      // Local inode replacement test.
+      const localReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'rep-loc',
+          path: abs,
+          source: 'manual',
+        },
+        on: null,
+        io: makeIO(homeDir),
+        pageSize: 1,
+        largeThresholdBytes: 1,
+        byteWindowTargetBytes: 200,
+      })
+      const lOpen = await localReader.open()
+      expect(lOpen.messages[0]?.text.startsWith('old-2-')).toBe(true)
+      const tmp = join(homeDir, '.codex', 'sessions', '2026', 'tmp.jsonl')
+      writeFileSync(tmp, replaced, 'utf8')
+      renameSync(tmp, abs)
+      const lAfter = await localReader.loadEarlier()
+      expect(lAfter.messages.some((m) => m.text.startsWith('old-'))).toBe(false)
+      expect(lAfter.messages.some((m) => m.text.startsWith('new-2-'))).toBe(
+        true,
+      )
+
+      // Remote Python inode replacement test.
+      const remoteReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'rep-rem',
+          path: rel,
+          source: 'label',
+        },
+        on: 'box',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            return runRealCommand(homeDir, argv)
+          },
+        }),
+        pageSize: 1,
+        byteWindowTargetBytes: 200,
+      })
+      const rOpen = await remoteReader.open()
+      expect(rOpen.messages[0]?.text.startsWith('new-2-')).toBe(true)
+      const tmp2 = join(homeDir, '.codex', 'sessions', '2026', 'tmp2.jsonl')
+      writeFileSync(tmp2, original, 'utf8')
+      renameSync(tmp2, abs)
+      const rAfter = await remoteReader.loadEarlier()
+      expect(rAfter.messages.some((m) => m.text.startsWith('new-'))).toBe(false)
+      expect(rAfter.messages.some((m) => m.text.startsWith('old-2-'))).toBe(
+        true,
+      )
+    })
+  })
+
+  test('hardening: local is-over-64MB switches to byte mode, error sanitizer masks vela-byte-win, and missing file does not trigger POSIX fallback', async () => {
+    expect(sanitizeTranscriptError(new Error('vela-byte-win failed'))).toBe(
+      LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+    )
+    expect(sanitizeTranscriptError(new Error('vela_byte_win failed'))).toBe(
+      LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
+    )
+
+    await withTempHome(async (homeDir) => {
+      const dir = join(homeDir, '.codex', 'sessions', '2026')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, 'local-64m.jsonl')
+      writeFileSync(file, `${codexUser('local-fallback-ok')}\n`, 'utf8')
+      const localReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'loc64',
+          path: file,
+          source: 'manual',
+        },
+        on: null,
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('local file is over 64 MB')
+          },
+        }),
+      })
+      const res = await localReader.open()
+      expect(res.messages.map((m) => m.text)).toEqual(['local-fallback-ok'])
+
+      const calls: string[] = []
+      const missingRemote = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'miss',
+          path: '.codex/sessions/2026/missing.jsonl',
+          source: 'label',
+        },
+        on: 'box',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            calls.push(argv[0]!)
+            return {
+              code: 11,
+              stdout: '',
+              stderr: 'No such file or directory',
+            }
+          },
+        }),
+      })
+      const missRes = await missingRemote.open()
+      expect(missRes.messages).toEqual([])
+      expect(calls).toEqual(['python3'])
+    })
+  })
+})

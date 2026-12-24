@@ -141,8 +141,7 @@ export async function openLineTranscript(input: {
     })
   } catch (error) {
     if (isCancelled()) return { kind: 'cancelled' }
-    if (!io.isLocal(on) && isOver64MbError(error))
-      return { kind: 'switch_byte' }
+    if (isOver64MbError(error)) return { kind: 'switch_byte' }
     if (parseOffsetOutOfRange(error) === 0 || isMissingTranscriptError(error)) {
       return { kind: 'missing', opened: !isMissingTranscriptError(error) }
     }
@@ -184,8 +183,7 @@ export async function openLineTranscript(input: {
     })
   } catch (error) {
     if (isCancelled()) return { kind: 'cancelled' }
-    if (!io.isLocal(on) && isOver64MbError(error))
-      return { kind: 'switch_byte' }
+    if (isOver64MbError(error)) return { kind: 'switch_byte' }
     if (canReuseProbe && parseOffsetOutOfRange(error) !== null) {
       return { kind: 'reopen' }
     }
@@ -257,7 +255,7 @@ export async function tailLineTranscript(input: {
     })
   } catch (error) {
     if (isCancelled()) return { kind: 'cancelled' }
-    if (!io.isLocal(on) && isOver64MbError(error)) return { kind: 'reopen' }
+    if (isOver64MbError(error)) return { kind: 'reopen' }
     const reportedLines = parseOffsetOutOfRange(error)
     if (reportedLines === 0 || isMissingTranscriptError(error)) {
       return {

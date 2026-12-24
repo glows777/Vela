@@ -38,6 +38,7 @@ export type ByteEarlierPage = {
 
 type ByteEarlierOutcome =
   | { kind: 'page'; page: ByteEarlierPage }
+  | { kind: 'shrunk' }
   | { kind: 'cancelled' }
 
 type ByteTailOutcome =
@@ -126,13 +127,14 @@ export function createByteWindowTailController(input: {
       const safePath = assertPath()
       let page: ByteWindowPage | null
       if (io.isLocal(on)) {
-        page = readLocalBackwardPage(
+        const localRes = readLocalBackwardPage(
           safePath,
           binding.engine,
           undefined,
           pageSize,
           { targetBytes, maxSingleLineReadBytes },
         )
+        page = localRes === 'shrunk' ? null : localRes
       } else {
         const res = await readRemoteByteWindow({
           io,
@@ -195,13 +197,19 @@ export function createByteWindowTailController(input: {
       if (shouldContinue && !shouldContinue()) return { kind: 'cancelled' }
       let page: ByteWindowPage | null
       if (io.isLocal(on)) {
-        page = readLocalBackwardPage(
+        const localRes = readLocalBackwardPage(
           safePath,
           binding.engine,
           forStartByte,
           pageSize,
-          { targetBytes, maxSingleLineReadBytes },
+          {
+            targetBytes,
+            maxSingleLineReadBytes,
+            ...(identity ? { expectedIdentity: identity } : {}),
+          },
         )
+        if (localRes === 'shrunk') return { kind: 'shrunk' }
+        page = localRes
       } else {
         const res = await readRemoteByteWindow({
           io,
@@ -211,21 +219,28 @@ export function createByteWindowTailController(input: {
           mode: 'before',
           cursor: forStartByte,
           pageSize,
+          ...(identity ? { expectedIdentity: identity } : {}),
           targetBytes,
         })
-        page = 'kind' in res ? null : res
+        if ('kind' in res) {
+          return res.kind === 'reset'
+            ? { kind: 'shrunk' }
+            : {
+                kind: 'page',
+                page: { forStartByte, nextStartByte: 0, fileSize, lines: [] },
+              }
+        }
+        page = res
       }
       if (shouldContinue && !shouldContinue()) return { kind: 'cancelled' }
-      if (!page) {
-        return {
-          kind: 'page',
-          page: {
-            forStartByte,
-            nextStartByte: 0,
-            fileSize,
-            lines: [],
-          },
-        }
+      if (!page) return { kind: 'shrunk' }
+      if (
+        page.fileSize < forStartByte ||
+        (identity &&
+          (page.identity.dev !== identity.dev ||
+            page.identity.ino !== identity.ino))
+      ) {
+        return { kind: 'shrunk' }
       }
       return {
         kind: 'page',

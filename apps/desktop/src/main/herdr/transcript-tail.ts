@@ -177,7 +177,7 @@ export function createTranscriptTailReader(input: {
         Math.max(0, forFirstLine - 1),
         shouldContinue,
       )
-      if (outcome.kind === 'cancelled') return { kind: 'cancelled' }
+      if (outcome.kind !== 'page') return outcome
       return {
         kind: 'page',
         page: { kind: 'byte', forFirstLine, page: outcome.page },
@@ -534,7 +534,7 @@ export function createTranscriptTailReader(input: {
               () => resetGen === myResetGen && firstLine === targetFirstLine,
             )
           } catch (error) {
-            if (mode === 'line' && !io.isLocal(on) && isOver64MbError(error)) {
+            if (mode === 'line' && isOver64MbError(error)) {
               return this.open()
             }
             throw error

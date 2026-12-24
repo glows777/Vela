@@ -17,11 +17,73 @@ const MAX_ERROR_PREFIX_CHARS = 512
 const CODEX_FAILURE_HEAD_RE =
   /^(?:Script failed\b|Process exited with code [1-9]\d*|Exit code: [1-9]\d*|.*apply_patch verification failed)/m
 const CODEX_JSON_EXIT_RE = /"exit_code":\s*([1-9]\d*)/
+const CLAUDE_ENTRY_TYPES = new Set([
+  'user',
+  'assistant',
+  'system',
+  'progress',
+  'summary',
+])
+const CODEX_TOP_TYPES = new Set([
+  'response_item',
+  'event_msg',
+  'turn_context',
+  'session_meta',
+])
+const CODEX_EVENT_MSG_TYPES = new Set(['user_message', 'agent_message'])
 
-function extractCodexFailurePrefix(value: unknown): string {
+function decodeJsonFragment(raw: string): string {
+  if (!raw.includes('\\')) return raw
+  let out = ''
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!
+    if (ch !== '\\' || i + 1 >= raw.length) {
+      out += ch
+      continue
+    }
+    const next = raw[++i]!
+    switch (next) {
+      case 'n':
+        out += '\n'
+        break
+      case 'r':
+        out += '\r'
+        break
+      case 't':
+        out += '\t'
+        break
+      case '"':
+        out += '"'
+        break
+      case '\\':
+        out += '\\'
+        break
+      case '/':
+        out += '/'
+        break
+      case 'u': {
+        const hex = raw.slice(i + 1, i + 5)
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(Number.parseInt(hex, 16))
+          i += 4
+        } else {
+          out += `\\u`
+        }
+        break
+      }
+      default:
+        out += next
+        break
+    }
+  }
+  return out
+}
+
+function extractCodexFailurePrefix(value: unknown, isRawJson = false): string {
   let sample = ''
   if (typeof value === 'string') {
-    sample = value.slice(0, MAX_ERROR_PREFIX_CHARS)
+    const raw = value.slice(0, MAX_ERROR_PREFIX_CHARS * 2)
+    sample = isRawJson ? decodeJsonFragment(raw) : raw
   } else if (Array.isArray(value)) {
     for (const item of value) {
       const rec = asRecord(item)
@@ -244,6 +306,21 @@ function compactPiRecord(rec: Record<string, unknown>): string {
   return JSON.stringify(out)
 }
 
+function compactAgyContent(type: unknown, content: string): string {
+  if (content.length <= MAX_COMPACT_TEXT_CHARS) return content
+  if (type === 'GENERIC') return LARGE_OUTPUT_PLACEHOLDER
+  const compacted = compactTextValue(content)
+  if (
+    type === 'USER_INPUT' &&
+    content.trimStart().startsWith('<USER_REQUEST>') &&
+    content.includes('</USER_REQUEST>') &&
+    !compacted.includes('</USER_REQUEST>')
+  ) {
+    return `${compacted}\n</USER_REQUEST>`
+  }
+  return compacted
+}
+
 function compactAgyRecord(rec: Record<string, unknown>): string {
   const out: Record<string, unknown> = {}
   for (const key of [
@@ -261,10 +338,7 @@ function compactAgyRecord(rec: Record<string, unknown>): string {
     if (Object.hasOwn(rec, key)) out[key] = rec[key]
   }
   if (typeof rec.content === 'string') {
-    out.content =
-      rec.type === 'GENERIC' && rec.content.length > MAX_COMPACT_TEXT_CHARS
-        ? LARGE_OUTPUT_PLACEHOLDER
-        : compactTextValue(rec.content)
+    out.content = compactAgyContent(rec.type, rec.content)
   }
   if (typeof rec.thinking === 'string') {
     out.thinking = compactTextValue(rec.thinking)
@@ -315,54 +389,370 @@ export function compactOversizedLine(
   }
 }
 
-function matchJsonString(text: string, key: string): string | undefined {
-  const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)
-  const match = re.exec(text)
+type DepthOneFields = {
+  strings: Map<string, string>
+  bools: Map<string, boolean>
+  ints: Map<string, number>
+  nulls: Set<string>
+  objectSlices: Map<string, string>
+}
+
+function skipJsonString(text: string, quoteIdx: number): number {
+  let i = quoteIdx + 1
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '"') return i
+    i += 1
+  }
+  return -1
+}
+
+function skipWhitespace(text: string, start: number): number {
+  let i = start
+  while (i < text.length && /\s/.test(text[i]!)) i += 1
+  return i
+}
+
+/**
+ * Lightweight depth-1 JSON object scanner for truncated line prefixes.
+ * Never allows nested keys (e.g. `message.content[0].type` or `.id`) to shadow
+ * top-level fields.
+ */
+function scanDepthOneObject(text: string): DepthOneFields {
+  const fields: DepthOneFields = {
+    strings: new Map(),
+    bools: new Map(),
+    ints: new Map(),
+    nulls: new Set(),
+    objectSlices: new Map(),
+  }
+  const start = text.indexOf('{')
+  if (start < 0) return fields
+  let i = start + 1
+  while (i < text.length) {
+    i = skipWhitespace(text, i)
+    if (i >= text.length || text[i] === '}') break
+    if (text[i] === ',') {
+      i += 1
+      continue
+    }
+    if (text[i] !== '"') break
+    const keyEnd = skipJsonString(text, i)
+    if (keyEnd < 0) break
+    let key: string
+    try {
+      key = JSON.parse(text.slice(i, keyEnd + 1)) as string
+    } catch {
+      break
+    }
+    i = skipWhitespace(text, keyEnd + 1)
+    if (text[i] !== ':') break
+    i = skipWhitespace(text, i + 1)
+    const ch = text[i]
+    if (ch === '"') {
+      const valEnd = skipJsonString(text, i)
+      if (valEnd < 0) break
+      try {
+        const val = JSON.parse(text.slice(i, valEnd + 1))
+        if (typeof val === 'string') fields.strings.set(key, val)
+      } catch {
+        fields.strings.set(key, decodeJsonFragment(text.slice(i + 1, valEnd)))
+      }
+      i = valEnd + 1
+    } else if (ch === '{' || ch === '[') {
+      if (ch === '{') fields.objectSlices.set(key, text.slice(i))
+      let depth = 1
+      i += 1
+      while (i < text.length && depth > 0) {
+        const c = text[i]
+        if (c === '"') {
+          const sEnd = skipJsonString(text, i)
+          if (sEnd < 0) return fields
+          i = sEnd + 1
+          continue
+        }
+        if (c === '{' || c === '[') depth += 1
+        else if (c === '}' || c === ']') depth -= 1
+        i += 1
+      }
+    } else {
+      const atomMatch =
+        /^(true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(
+          text.slice(i),
+        )
+      if (!atomMatch) break
+      const atom = atomMatch[1]!
+      if (atom === 'true' || atom === 'false') {
+        fields.bools.set(key, atom === 'true')
+      } else if (atom === 'null') {
+        fields.nulls.add(key)
+      } else if (/^-?\d+$/.test(atom)) {
+        const num = Number.parseInt(atom, 10)
+        if (Number.isSafeInteger(num)) fields.ints.set(key, num)
+      }
+      i += atom.length
+    }
+  }
+  return fields
+}
+
+function matchTailString(tail: string, key: string): string | undefined {
+  const re = new RegExp(`(?:^|[,{\\s])"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)
+  const match = re.exec(tail)
   if (!match?.[1]) return undefined
   try {
     const decoded: unknown = JSON.parse(`"${match[1]}"`)
     return typeof decoded === 'string' ? decoded : undefined
   } catch {
-    return match[1]
+    return decodeJsonFragment(match[1])
   }
 }
 
-function matchJsonBool(text: string, key: string): boolean | undefined {
-  const re = new RegExp(`"${key}"\\s*:\\s*(true|false)\\b`)
-  const match = re.exec(text)
-  if (!match?.[1]) return undefined
-  return match[1] === 'true'
+function matchTailBool(tail: string, key: string): boolean | undefined {
+  const re = new RegExp(`(?:^|[,{\\s])"${key}"\\s*:\\s*(true|false)\\b`)
+  const match = re.exec(tail)
+  return match?.[1] ? match[1] === 'true' : undefined
 }
 
-function matchJsonInt(text: string, key: string): number | undefined {
-  const re = new RegExp(`"${key}"\\s*:\\s*(-?\\d+)\\b`)
-  const match = re.exec(text)
+function matchTailInt(tail: string, key: string): number | undefined {
+  const re = new RegExp(`(?:^|[,{\\s])"${key}"\\s*:\\s*(-?\\d+)\\b`)
+  const match = re.exec(tail)
   if (!match?.[1]) return undefined
   const num = Number.parseInt(match[1], 10)
   return Number.isSafeInteger(num) ? num : undefined
 }
 
-function firstJsonString(
-  head: string,
+function extractTailObjectKeyStrings(
   tail: string,
-  key: string,
-): string | undefined {
-  return matchJsonString(head, key) ?? matchJsonString(tail, key)
+  allowedKeys: ReadonlySet<string>,
+): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const key of allowedKeys) {
+    const val = matchTailString(tail, key)
+    if (val !== undefined) out.set(key, val)
+  }
+  return out
 }
 
-function firstJsonBool(
-  head: string,
-  tail: string,
-  key: string,
-): boolean | undefined {
-  return matchJsonBool(head, key) ?? matchJsonBool(tail, key)
+function salvageCodex(head: string, tail: string): string {
+  const top = scanDepthOneObject(head)
+  const payloadSlice = top.objectSlices.get('payload') ?? ''
+  const payload = payloadSlice ? scanDepthOneObject(payloadSlice) : null
+  const rawTopType = top.strings.get('type') ?? matchTailString(tail, 'type')
+  const topType =
+    rawTopType && CODEX_TOP_TYPES.has(rawTopType) ? rawTopType : 'response_item'
+  const timestamp =
+    top.strings.get('timestamp') ?? matchTailString(tail, 'timestamp')
+  const itemType = payload?.strings.get('type')
+  const callId =
+    payload?.strings.get('call_id') ?? matchTailString(tail, 'call_id')
+
+  if (
+    topType === 'event_msg' &&
+    itemType &&
+    CODEX_EVENT_MSG_TYPES.has(itemType)
+  ) {
+    return JSON.stringify({
+      type: 'event_msg',
+      ...(timestamp ? { timestamp } : {}),
+      payload: { type: itemType, message: LARGE_OUTPUT_PLACEHOLDER },
+    })
+  }
+
+  if (
+    itemType === 'custom_tool_call_output' ||
+    itemType === 'function_call_output'
+  ) {
+    const outputIdx = payloadSlice.indexOf('"output"')
+    const outputSlice = outputIdx >= 0 ? payloadSlice.slice(outputIdx) : ''
+    const outputMatch =
+      /"output"\s*:\s*"((?:[^"\\]|\\.){0,1024})/.exec(outputSlice) ??
+      /"text"\s*:\s*"((?:[^"\\]|\\.){0,1024})/.exec(outputSlice)
+    const prefix = extractCodexFailurePrefix(outputMatch?.[1] ?? '', true)
+    return JSON.stringify({
+      type: 'response_item',
+      ...(timestamp ? { timestamp } : {}),
+      payload: {
+        type: itemType,
+        ...(callId ? { call_id: callId } : {}),
+        output: `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`,
+      },
+    })
+  }
+
+  if (itemType === 'custom_tool_call' || itemType === 'function_call') {
+    const name = payload?.strings.get('name') ?? 'tool'
+    return JSON.stringify({
+      type: 'response_item',
+      ...(timestamp ? { timestamp } : {}),
+      payload: {
+        type: itemType,
+        name,
+        ...(callId ? { call_id: callId } : {}),
+        ...(itemType === 'function_call'
+          ? { arguments: LARGE_OUTPUT_PLACEHOLDER }
+          : { input: LARGE_OUTPUT_PLACEHOLDER }),
+      },
+    })
+  }
+
+  const role = payload?.strings.get('role')
+  if (role === 'user' || role === 'assistant') {
+    return JSON.stringify({
+      type: topType === 'event_msg' ? 'response_item' : topType,
+      ...(timestamp ? { timestamp } : {}),
+      payload: {
+        type: 'message',
+        role,
+        content: [
+          {
+            type: role === 'user' ? 'input_text' : 'output_text',
+            text: LARGE_OUTPUT_PLACEHOLDER,
+          },
+        ],
+      },
+    })
+  }
+  return ''
+}
+
+function salvageClaude(head: string, tail: string): string {
+  const top = scanDepthOneObject(head)
+  const tailStrings = extractTailObjectKeyStrings(
+    tail,
+    new Set(['type', 'uuid', 'parentUuid', 'timestamp']),
+  )
+  const rawHeadType = top.strings.get('type')
+  const rawTailType = tailStrings.get('type')
+  const type =
+    (rawHeadType && CLAUDE_ENTRY_TYPES.has(rawHeadType)
+      ? rawHeadType
+      : undefined) ??
+    (rawTailType && CLAUDE_ENTRY_TYPES.has(rawTailType)
+      ? rawTailType
+      : undefined)
+  const isSidechain =
+    top.bools.get('isSidechain') ?? matchTailBool(tail, 'isSidechain')
+  if (isSidechain === true) return ''
+
+  const uuid = top.strings.get('uuid') ?? tailStrings.get('uuid')
+  const parentUuid =
+    top.strings.get('parentUuid') ?? tailStrings.get('parentUuid')
+  const hasParentNull =
+    top.nulls.has('parentUuid') || /"parentUuid"\s*:\s*null\b/.test(tail)
+  const timestamp = top.strings.get('timestamp') ?? tailStrings.get('timestamp')
+  const msgSlice = top.objectSlices.get('message') ?? ''
+  const toolResultMatch = /"type"\s*:\s*"tool_result"/.test(msgSlice)
+  const toolUseId = toolResultMatch
+    ? matchTailString(msgSlice, 'tool_use_id')
+    : undefined
+  const isError = toolResultMatch
+    ? matchTailBool(msgSlice, 'is_error')
+    : undefined
+
+  if (!type && !uuid && !toolUseId) return ''
+  const resolvedType = type ?? (toolUseId ? 'user' : 'assistant')
+  const content = toolUseId
+    ? [
+        {
+          type: 'tool_result',
+          tool_use_id: toolUseId,
+          ...(isError ? { is_error: true } : {}),
+          content: LARGE_OUTPUT_PLACEHOLDER,
+        },
+      ]
+    : [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }]
+  return JSON.stringify({
+    type: resolvedType,
+    ...(uuid ? { uuid } : {}),
+    ...(parentUuid
+      ? { parentUuid }
+      : hasParentNull
+        ? { parentUuid: null }
+        : {}),
+    ...(timestamp ? { timestamp } : {}),
+    message: {
+      role: resolvedType === 'user' ? 'user' : 'assistant',
+      content,
+    },
+  })
+}
+
+function salvagePi(head: string, tail: string): string {
+  const top = scanDepthOneObject(head)
+  const msgSlice = top.objectSlices.get('message') ?? ''
+  const msg = msgSlice ? scanDepthOneObject(msgSlice) : null
+  const tailStrings = extractTailObjectKeyStrings(
+    tail,
+    new Set(['type', 'id', 'parentId', 'timestamp']),
+  )
+  const type = top.strings.get('type') ?? tailStrings.get('type') ?? 'message'
+  const id = top.strings.get('id') ?? tailStrings.get('id')
+  const parentId = top.strings.get('parentId') ?? tailStrings.get('parentId')
+  const timestamp = top.strings.get('timestamp') ?? tailStrings.get('timestamp')
+  const role = msg?.strings.get('role')
+  const toolCallId =
+    msg?.strings.get('toolCallId') ?? msg?.strings.get('tool_use_id')
+  const isError = msg?.bools.get('isError')
+  if (role === 'toolResult' || toolCallId) {
+    return JSON.stringify({
+      type: 'message',
+      ...(id ? { id } : {}),
+      ...(parentId ? { parentId } : {}),
+      ...(timestamp ? { timestamp } : {}),
+      message: {
+        role: 'toolResult',
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(isError ? { isError: true } : {}),
+        content: [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }],
+      },
+    })
+  }
+  if (role === 'user' || role === 'assistant' || type === 'message') {
+    return JSON.stringify({
+      type: 'message',
+      ...(id ? { id } : {}),
+      ...(parentId ? { parentId } : {}),
+      ...(timestamp ? { timestamp } : {}),
+      message: {
+        role: role === 'user' ? 'user' : 'assistant',
+        content: [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }],
+      },
+    })
+  }
+  return ''
+}
+
+function salvageAgy(head: string, tail: string): string {
+  const top = scanDepthOneObject(head)
+  const agyType =
+    top.strings.get('type') ?? matchTailString(tail, 'type') ?? 'GENERIC'
+  const status =
+    top.strings.get('status') ?? matchTailString(tail, 'status') ?? 'DONE'
+  const stepIndex =
+    top.ints.get('step_index') ?? matchTailInt(tail, 'step_index')
+  const toolCallId =
+    top.strings.get('tool_call_id') ?? matchTailString(tail, 'tool_call_id')
+  const createdAt =
+    top.strings.get('created_at') ?? matchTailString(tail, 'created_at')
+  return JSON.stringify({
+    type: agyType,
+    status,
+    ...(stepIndex !== undefined ? { step_index: stepIndex } : {}),
+    ...(toolCallId ? { tool_call_id: toolCallId } : {}),
+    ...(createdAt ? { created_at: createdAt } : {}),
+    content: LARGE_OUTPUT_PLACEHOLDER,
+  })
 }
 
 /**
  * Salvages a minimal valid JSONL record from only the bounded head & tail of a
  * line that exceeds the hard single-line read cap (8 MiB locally, 2 MiB remote).
- * Preserves branch links (`parentUuid`/`parentId`), tool pairing (`call_id`/
- * `tool_use_id`/`toolCallId`), and `step_index` without reading the full line.
+ * Uses a depth-1 scanner so nested keys never shadow top-level metadata.
  */
 export function salvageTruncatedOversizedLine(
   headBuf: Buffer,
@@ -371,160 +761,14 @@ export function salvageTruncatedOversizedLine(
 ): string {
   const head = headBuf.toString('utf8')
   const tail = tailBuf.toString('utf8')
-  const timestamp = firstJsonString(head, tail, 'timestamp')
-
-  if (engine === 'codex') {
-    const payloadIdx = head.indexOf('"payload"')
-    const payloadHead = payloadIdx >= 0 ? head.slice(payloadIdx) : head
-    const topType = firstJsonString(head, tail, 'type') ?? 'response_item'
-    const itemType =
-      matchJsonString(payloadHead, 'type') ?? matchJsonString(tail, 'type')
-    const callId =
-      matchJsonString(payloadHead, 'call_id') ??
-      matchJsonString(tail, 'call_id')
-    if (
-      itemType === 'custom_tool_call_output' ||
-      itemType === 'function_call_output'
-    ) {
-      const outputIdx = payloadHead.indexOf('"output"')
-      const outputSlice = outputIdx >= 0 ? payloadHead.slice(outputIdx) : ''
-      const outputMatch =
-        /"output"\s*:\s*"((?:[^"\\]|\\.){0,512})/.exec(outputSlice) ??
-        /"text"\s*:\s*"((?:[^"\\]|\\.){0,512})/.exec(outputSlice)
-      const prefix = extractCodexFailurePrefix(outputMatch?.[1] ?? '')
-      return JSON.stringify({
-        type: 'response_item',
-        ...(timestamp ? { timestamp } : {}),
-        payload: {
-          type: itemType,
-          ...(callId ? { call_id: callId } : {}),
-          output: `${prefix}${LARGE_OUTPUT_PLACEHOLDER}`,
-        },
-      })
-    }
-    if (itemType === 'custom_tool_call' || itemType === 'function_call') {
-      const name =
-        matchJsonString(payloadHead, 'name') ??
-        matchJsonString(tail, 'name') ??
-        'tool'
-      return JSON.stringify({
-        type: 'response_item',
-        ...(timestamp ? { timestamp } : {}),
-        payload: {
-          type: itemType,
-          name,
-          ...(callId ? { call_id: callId } : {}),
-          ...(itemType === 'function_call'
-            ? { arguments: LARGE_OUTPUT_PLACEHOLDER }
-            : { input: LARGE_OUTPUT_PLACEHOLDER }),
-        },
-      })
-    }
-    const role =
-      matchJsonString(payloadHead, 'role') ?? matchJsonString(tail, 'role')
-    if (role === 'user' || role === 'assistant') {
-      return JSON.stringify({
-        type: topType === 'event_msg' ? 'response_item' : topType,
-        ...(timestamp ? { timestamp } : {}),
-        payload: {
-          type: 'message',
-          role,
-          content: [
-            {
-              type: role === 'user' ? 'input_text' : 'output_text',
-              text: LARGE_OUTPUT_PLACEHOLDER,
-            },
-          ],
-        },
-      })
-    }
-    return ''
+  switch (engine) {
+    case 'codex':
+      return salvageCodex(head, tail)
+    case 'claude':
+      return salvageClaude(head, tail)
+    case 'pi':
+      return salvagePi(head, tail)
+    case 'agy':
+      return salvageAgy(head, tail)
   }
-
-  if (engine === 'claude') {
-    const type = firstJsonString(head, tail, 'type')
-    const uuid = firstJsonString(head, tail, 'uuid')
-    const parentUuid = firstJsonString(head, tail, 'parentUuid')
-    const hasParent =
-      head.includes('"parentUuid"') || tail.includes('"parentUuid"')
-    const isSidechain = firstJsonBool(head, tail, 'isSidechain')
-    const toolUseId = firstJsonString(head, tail, 'tool_use_id')
-    const isError = firstJsonBool(head, tail, 'is_error')
-    if (isSidechain === true) return ''
-    if (!type && !uuid && !toolUseId) return ''
-    const resolvedType = type ?? (toolUseId ? 'user' : 'assistant')
-    const content = toolUseId
-      ? [
-          {
-            type: 'tool_result',
-            tool_use_id: toolUseId,
-            ...(isError ? { is_error: true } : {}),
-            content: LARGE_OUTPUT_PLACEHOLDER,
-          },
-        ]
-      : [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }]
-    return JSON.stringify({
-      type: resolvedType,
-      ...(uuid ? { uuid } : {}),
-      ...(parentUuid ? { parentUuid } : hasParent ? { parentUuid: null } : {}),
-      ...(timestamp ? { timestamp } : {}),
-      message: {
-        role: resolvedType === 'user' ? 'user' : 'assistant',
-        content,
-      },
-    })
-  }
-
-  if (engine === 'pi') {
-    const type = firstJsonString(head, tail, 'type') ?? 'message'
-    const id = firstJsonString(head, tail, 'id')
-    const parentId = firstJsonString(head, tail, 'parentId')
-    const role = firstJsonString(head, tail, 'role')
-    const toolCallId =
-      firstJsonString(head, tail, 'toolCallId') ??
-      firstJsonString(head, tail, 'tool_use_id')
-    const isError = firstJsonBool(head, tail, 'isError')
-    if (role === 'toolResult' || toolCallId) {
-      return JSON.stringify({
-        type: 'message',
-        ...(id ? { id } : {}),
-        ...(parentId ? { parentId } : {}),
-        ...(timestamp ? { timestamp } : {}),
-        message: {
-          role: 'toolResult',
-          ...(toolCallId ? { toolCallId } : {}),
-          ...(isError ? { isError: true } : {}),
-          content: [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }],
-        },
-      })
-    }
-    if (role === 'user' || role === 'assistant' || type === 'message') {
-      return JSON.stringify({
-        type: 'message',
-        ...(id ? { id } : {}),
-        ...(parentId ? { parentId } : {}),
-        ...(timestamp ? { timestamp } : {}),
-        message: {
-          role: role === 'user' ? 'user' : 'assistant',
-          content: [{ type: 'text', text: LARGE_OUTPUT_PLACEHOLDER }],
-        },
-      })
-    }
-    return ''
-  }
-
-  // agy
-  const agyType = firstJsonString(head, tail, 'type') ?? 'GENERIC'
-  const stepIndex =
-    matchJsonInt(head, 'step_index') ?? matchJsonInt(tail, 'step_index')
-  const toolCallId = firstJsonString(head, tail, 'tool_call_id')
-  const createdAt = firstJsonString(head, tail, 'created_at')
-  return JSON.stringify({
-    type: agyType,
-    status: 'DONE',
-    ...(stepIndex !== undefined ? { step_index: stepIndex } : {}),
-    ...(toolCallId ? { tool_call_id: toolCallId } : {}),
-    ...(createdAt ? { created_at: createdAt } : {}),
-    content: LARGE_OUTPUT_PLACEHOLDER,
-  })
 }

@@ -30,7 +30,7 @@ const OVERSIZE_TAIL_BYTES = 4 * 1024
 
 const OVER_64MB_RE = /\bis over 64\s*MB\b/i
 const RAW_REMOTE_READER_ERR_RE =
-  /\b(?:python3|traceback \(most recent call last\)|vela_byte_win|os\.lstat|os\.open)\b/i
+  /\b(?:python3|traceback \(most recent call last\)|vela[-_]byte[-_]win|os\.lstat|os\.open)\b/i
 
 export const LARGE_TRANSCRIPT_UNREADABLE_MESSAGE =
   'Unable to load this large transcript right now. Open Terminal to view it.'
@@ -38,6 +38,7 @@ export const LARGE_TRANSCRIPT_UNREADABLE_MESSAGE =
 type ByteWindowOptions = {
   targetBytes?: number
   maxSingleLineReadBytes?: number
+  expectedIdentity?: ByteWindowIdentity
 }
 
 export type ByteWindowIdentity = {
@@ -216,15 +217,25 @@ export function readLocalBackwardPage(
   endByte: number | undefined,
   pageSize: number,
   options?: ByteWindowOptions,
-): ByteWindowPage | null {
+): ByteWindowPage | 'shrunk' | null {
   const targetBytes = options?.targetBytes ?? BYTE_WINDOW_TARGET_BYTES
   const maxSingleLineReadBytes =
     options?.maxSingleLineReadBytes ?? MAX_SINGLE_LINE_READ_BYTES
+  const expectedIdentity = options?.expectedIdentity
   return withLocalRegularFd(safePath, (fd, stat) => {
     const fileSize = stat.size
     const identity: ByteWindowIdentity = {
       dev: String(stat.dev),
       ino: String(stat.ino),
+    }
+    if (
+      endByte !== undefined &&
+      (fileSize < endByte ||
+        (expectedIdentity &&
+          (identity.dev !== expectedIdentity.dev ||
+            identity.ino !== expectedIdentity.ino)))
+    ) {
+      return 'shrunk' as const
     }
     const chunkBuf = Buffer.allocUnsafe(BYTE_WINDOW_CHUNK_BYTES)
     const windowEndByte =
@@ -235,7 +246,7 @@ export function readLocalBackwardPage(
               const lastNl = findLastNewlineBefore(fd, fileSize, chunkBuf)
               return lastNl >= 0 ? lastNl + 1 : 0
             })()
-        : Math.min(endByte, fileSize)
+        : endByte
 
     if (windowEndByte <= 0) {
       return {
