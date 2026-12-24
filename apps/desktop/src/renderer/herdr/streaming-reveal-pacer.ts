@@ -6,7 +6,10 @@
  * Zero DOM, `node:*`, `electron`, or `bun:*` imports.
  */
 
-import type { HerdrLivePreviewPhase } from '../../shared/herdr.ts'
+import type {
+  HerdrLivePreviewPhase,
+  HerdrLivePreviewSource,
+} from '../../shared/herdr.ts'
 import {
   computeMarkdownPrefixHandoff,
   previewMatchesCommittedMessage,
@@ -54,12 +57,16 @@ export type PacerTargetOptions = {
 export function reconcileLivePreview(
   previewText: string | null,
   lastAssistantText: string | null | undefined,
+  source?: HerdrLivePreviewSource,
 ): string | null {
   if (!previewText) return null
   if (previewMatchesCommittedMessage(previewText, lastAssistantText)) {
     return null
   }
-  if (maskScrapedIntelligentUiPreview(previewText).maskedIntelligentUi) {
+  if (
+    source !== 'structured' &&
+    maskScrapedIntelligentUiPreview(previewText).maskedIntelligentUi
+  ) {
     const withoutHeader = stripScrapedVelaUiHeader(previewText)
     if (
       withoutHeader &&
@@ -337,6 +344,7 @@ export type RevealSyncInput = {
   livePreviewText: string | null
   livePreviewThinking?: string | null
   livePreviewPhase?: HerdrLivePreviewPhase
+  livePreviewSource?: HerdrLivePreviewSource
   following: boolean
   reducedMotion?: boolean
   selecting?: boolean
@@ -418,6 +426,7 @@ export class HerdrStreamingRevealState {
       livePreviewText,
       livePreviewThinking = null,
       livePreviewPhase = 'streaming',
+      livePreviewSource,
       following,
       reducedMotion = false,
       selecting = false,
@@ -431,10 +440,19 @@ export class HerdrStreamingRevealState {
     this.forceSnap = reducedMotion || !following || selecting || hidden
     const isStreamingPhase = livePreviewPhase !== 'settling'
 
-    const activePreview = reconcileLivePreview(livePreviewText, committedText)
-    const maskedPreview = activePreview
-      ? maskScrapedIntelligentUiPreview(activePreview)
-      : null
+    const activePreview = reconcileLivePreview(
+      livePreviewText,
+      committedText,
+      livePreviewSource,
+    )
+    let maskedPreview: { prose: string; maskedIntelligentUi: boolean } | null =
+      null
+    if (activePreview) {
+      maskedPreview =
+        livePreviewSource === 'structured'
+          ? { prose: activePreview, maskedIntelligentUi: false }
+          : maskScrapedIntelligentUiPreview(activePreview)
+    }
     let previewProse: string | null = maskedPreview?.prose || null
     let previewMasked = maskedPreview?.maskedIntelligentUi ?? false
 

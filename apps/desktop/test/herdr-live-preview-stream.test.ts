@@ -1,16 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import type { StreamDeltaEvent } from '@glows777/vela'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
-import {
-  HerdrLivePreviewPoller,
-  type HerdrLivePreviewUpdate,
-  type LivePreviewTerminalContext,
-} from '../src/main/herdr/live-preview-poller.ts'
 import { extractHerdrLivePreview } from '../src/main/herdr/live-preview-screen.ts'
 import {
   HeadlessScreenBuffer,
   HerdrLivePreviewStream,
 } from '../src/main/herdr/live-preview-stream.ts'
+import {
+  type HerdrLivePreviewUpdate,
+  HerdrLiveStreamHub,
+  type LivePreviewTerminalContext,
+} from '../src/main/herdr/live-stream-hub.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
@@ -22,6 +22,19 @@ import type {
 } from '../src/shared/herdr.ts'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitUntil(
+  check: () => boolean,
+  label: string,
+  timeoutMs = 1000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await wait(5)
+  }
+  if (!check()) throw new Error(`Timed out waiting for: ${label}`)
+}
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
@@ -197,7 +210,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     let totalAcked = 0
     let activeHandlers: HerdrAttachHandlers | null = null
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       streamExtractIntervalMs: 12,
       localSettlingTtlMs: 80,
       readScreen: async () => {
@@ -240,8 +253,12 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
       activeHandlers!.onData(chunk1)
       // True backpressure: ack fires only after @xterm/headless parses the chunk, never synchronously.
       expect(totalAcked).toBe(0)
-      await wait(30)
+      await waitUntil(
+        () => updates.at(-1)?.text === 'First persistent chunk',
+        'first persistent chunk preview',
+      )
       expect(updates.at(-1)?.text).toBe('First persistent chunk')
+      expect(updates.at(-1)?.source).toBe('pty')
       expect(totalAcked).toBe(chunk1.byteLength)
 
       // Resize and push second chunk on the SAME persistent attach handle.
@@ -251,7 +268,10 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
         'utf8',
       )
       activeHandlers!.onData(chunk2)
-      await wait(30)
+      await waitUntil(
+        () => updates.at(-1)?.text === 'First persistent chunk grows smoothly',
+        'second persistent chunk preview',
+      )
       expect(updates.at(-1)?.text).toBe('First persistent chunk grows smoothly')
       expect(attachCount).toBe(1)
       expect(readScreenCount).toBe(0)
@@ -311,7 +331,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     const updates: HerdrLivePreviewUpdate[] = []
     let attachAttempts = 0
     let readScreenCalls = 0
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 15,
       streamReconnectBaseMs: 10,
       attach: async () => {
@@ -346,7 +366,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     const ctx = makeContext()
     let screen = claudeFrame('Streamed sentence so far')
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 15,
       nullHoldMs: 90,
       readScreen: async () => ({ text: screen, complete: true }),
@@ -389,7 +409,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     let attachAttempts = 0
     let readScreenCalls = 0
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       pollIntervalMs: 15,
       streamReconnectBaseMs: 10,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
@@ -439,7 +459,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     let activeHandlers: HerdrAttachHandlers | null = null
     let attachCount = 0
 
-    const poller = new HerdrLivePreviewPoller({
+    const poller = new HerdrLiveStreamHub({
       streamExtractIntervalMs: 10,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         attachCount++
@@ -541,7 +561,8 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       },
     ]
     let readScreenCalls = 0
-    let attachCalls = 0
+    const attachedTerminals: string[] = []
+    let remoteHandlers: HerdrAttachHandlers | null = null
 
     const service = new HerdrTranscriptService({
       livePreviewSettlingTtlMs: 300,
@@ -587,9 +608,22 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
           readScreenCalls++
           return { text: '', complete: true, how: 'screen', why: null }
         },
-        attach: async () => {
-          attachCalls++
-          throw new Error('vela local must not attach PTY')
+        attach: async (opts, handlers) => {
+          attachedTerminals.push(opts.terminal)
+          if (opts.terminal === 't-vela') {
+            throw new Error('vela local must not attach PTY')
+          }
+          remoteHandlers = handlers
+          return {
+            terminal: remoteVelaTerminal,
+            automaticInput: false,
+            resizeNotifications: true,
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
         },
       },
     })
@@ -655,12 +689,15 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       expect(previews.at(-1)).toMatchObject({
         terminal: 't-vela',
         engine: 'vela',
+        source: 'structured',
         thinking: 'Checking git status first.',
         text: 'Let me check status.',
         phase: 'streaming',
       })
       expect(readScreenCalls).toBe(0)
-      expect(attachCalls).toBe(0)
+      // Local vela uses direct daemon-rpc (0 PTY attach), while remote vela opens observe attach for OSC 7599.
+      expect(attachedTerminals).toEqual(['sshbox/t-vela'])
+      expect(remoteHandlers).not.toBeNull()
 
       // 2. toolcall_end transitions step 1 to settling and resets accumulator for step 2 on same runId.
       sendDelta({

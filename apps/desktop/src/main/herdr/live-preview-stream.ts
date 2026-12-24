@@ -11,6 +11,31 @@
 import { Terminal } from '@xterm/headless'
 import type { HerdrAttachHandle, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import { type HerdrStructuredDelta, Osc7599Decoder } from './osc-7599.ts'
+
+/** Coalesces consecutive text/thinking/commentary deltas within one chunk while preserving control boundaries. */
+function coalesceStructuredDeltas(
+  deltas: readonly HerdrStructuredDelta[],
+): HerdrStructuredDelta[] {
+  if (deltas.length <= 1) return [...deltas]
+  const out: HerdrStructuredDelta[] = []
+  for (const delta of deltas) {
+    const prev = out.at(-1)
+    if (
+      prev &&
+      prev.type === delta.type &&
+      (delta.type === 'text_delta' ||
+        delta.type === 'thinking_delta' ||
+        delta.type === 'commentary_delta')
+    ) {
+      ;(prev as { delta: string; seq?: number }).delta += delta.delta
+      prev.seq = delta.seq
+    } else {
+      out.push({ ...delta })
+    }
+  }
+  return out
+}
 
 const MIN_COLS = 20
 const MAX_COLS = 300
@@ -256,6 +281,7 @@ export type HerdrLivePreviewStreamOptions = {
   findTerminal: (address: string) => HerdrTerminal | undefined
   isStopped: () => boolean
   onFrame: (address: string, frame: LivePreviewStreamFrame) => void
+  onStructuredDelta?: (address: string, delta: HerdrStructuredDelta) => void
   onFallback?: (address: string, error?: unknown) => void
   extractIntervalMs?: number
   syncHoldMaxMs?: number
@@ -269,6 +295,9 @@ type StreamEntry = {
   address: string
   engine: string
   styled: boolean
+  structuredOnly: boolean
+  structuredActive: boolean
+  decoder: Osc7599Decoder
   gen: number
   buffer: HeadlessScreenBuffer
   handle: HerdrAttachHandle | null
@@ -301,16 +330,24 @@ export class HerdrLivePreviewStream {
     return this.entries.has(address)
   }
 
-  ensureAttached(address: string, engine: string): boolean {
+  ensureAttached(
+    address: string,
+    engine: string,
+    options?: { structuredOnly?: boolean },
+  ): boolean {
     if (this.disposed || this.opts.isStopped()) return false
     const terminal = this.opts.findTerminal(address)
     if (terminal?.state !== 'live') {
       this.close(address)
       return false
     }
+    const structuredOnly = Boolean(options?.structuredOnly)
     const existing = this.entries.get(address)
     if (existing) {
-      if (existing.engine === engine) {
+      if (
+        existing.engine === engine &&
+        existing.structuredOnly === structuredOnly
+      ) {
         if (
           !existing.handle &&
           !existing.attaching &&
@@ -327,6 +364,9 @@ export class HerdrLivePreviewStream {
       address,
       engine,
       styled: engine === 'pi' || engine === 'agy',
+      structuredOnly,
+      structuredActive: false,
+      decoder: new Osc7599Decoder(),
       gen: 0,
       buffer: new HeadlessScreenBuffer(terminal.cols, terminal.rows),
       handle: null,
@@ -343,9 +383,13 @@ export class HerdrLivePreviewStream {
     return true
   }
 
-  close(address: string): void {
+  close(address: string, options?: { drain?: boolean }): void {
     const entry = this.entries.get(address)
     if (!entry) return
+    if (options?.drain && entry.handle && !entry.remoteClosed) {
+      entry.handle.flush?.()
+      if (this.entries.get(address) !== entry) return
+    }
     this.entries.delete(address)
     this.teardownEntry(entry)
   }
@@ -429,6 +473,22 @@ export class HerdrLivePreviewStream {
           if (!this.isCurrent(entry, gen)) return
           entry.receivedData = true
           entry.consecutiveFailures = 0
+          if (this.opts.onStructuredDelta) {
+            const rawDeltas = entry.decoder.feed(data)
+            if (rawDeltas.length > 0) {
+              if (!entry.structuredActive) {
+                entry.structuredActive = true
+                this.clearExtractTimer(entry)
+                entry.dirty = false
+                entry.syncDeferredSince = null
+              }
+              for (const delta of coalesceStructuredDeltas(rawDeltas)) {
+                if (!this.isCurrent(entry, gen)) return
+                this.opts.onStructuredDelta(entry.address, delta)
+              }
+              if (!this.isCurrent(entry, gen)) return
+            }
+          }
           const bytes = data.byteLength
           entry.buffer.write(data, () => {
             if (!this.isCurrent(entry, gen) || entry.remoteClosed) return
@@ -437,19 +497,25 @@ export class HerdrLivePreviewStream {
             } else {
               entry.unackedBytes += bytes
             }
-            this.markDirty(entry, gen)
+            if (!entry.structuredActive && !entry.structuredOnly) {
+              this.markDirty(entry, gen)
+            }
           })
         },
         onResize: (cols, rows) => {
           if (!this.isCurrent(entry, gen)) return
           entry.buffer.resize(cols, rows)
-          this.markDirty(entry, gen)
+          if (!entry.structuredActive && !entry.structuredOnly) {
+            this.markDirty(entry, gen)
+          }
         },
         onMode: (_mode, cols, rows) => {
           if (!this.isCurrent(entry, gen)) return
           if (cols && rows) {
             entry.buffer.resize(cols, rows)
-            this.markDirty(entry, gen)
+            if (!entry.structuredActive && !entry.structuredOnly) {
+              this.markDirty(entry, gen)
+            }
           }
         },
         onClose: () => {
@@ -460,14 +526,20 @@ export class HerdrLivePreviewStream {
           entry.handle = null
           if (handle) void handle.close().catch(() => {})
           if (entry.receivedData) {
-            entry.buffer.flush(() => {
-              if (this.isCurrent(entry, gen)) {
-                this.clearExtractTimer(entry)
-                entry.dirty = false
-                entry.syncDeferredSince = null
-                this.emitFrame(entry)
-              }
-            })
+            if (!entry.structuredActive && !entry.structuredOnly) {
+              entry.buffer.flush(() => {
+                if (
+                  this.isCurrent(entry, gen) &&
+                  !entry.structuredActive &&
+                  !entry.structuredOnly
+                ) {
+                  this.clearExtractTimer(entry)
+                  entry.dirty = false
+                  entry.syncDeferredSince = null
+                  this.emitFrame(entry)
+                }
+              })
+            }
           } else {
             entry.consecutiveFailures++
             if (entry.consecutiveFailures >= this.maxConsecutiveFailures) {
@@ -528,8 +600,9 @@ export class HerdrLivePreviewStream {
         this.close(entry.address)
         return
       }
-      // Reset buffer so stale cells never leak across reconnects.
+      // Reset buffer and OSC decoder so stale cells or partial frames never leak across reconnects.
       entry.buffer.reset(terminal.cols, terminal.rows)
+      entry.decoder.reset()
       this.openAttach(entry, terminal)
     }, delay)
     entry.reconnectTimer.unref?.()

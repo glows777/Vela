@@ -364,12 +364,17 @@ const HerdrLivePreviewPhaseSchema = z
   .enum(['streaming', 'settling'])
   .meta({ id: 'HerdrLivePreviewPhase' })
 
+const HerdrLivePreviewSourceSchema = z
+  .enum(['structured', 'pty'])
+  .meta({ id: 'HerdrLivePreviewSource' })
+
 export const HerdrLivePreviewSchema = z
   .object({
     terminal: z.string(),
     engine: z.string(),
     text: z.string().nullable(),
     thinking: z.string().nullable().optional(),
+    source: HerdrLivePreviewSourceSchema.optional(),
     phase: HerdrLivePreviewPhaseSchema,
     baseTotalLines: z.number().int(),
     baseLastMessageId: z.string().nullable(),

@@ -330,6 +330,7 @@ export function useHerdrConversationSource({
       liveSessionId: terminal.address,
       thinkingSessionId,
       livePhase: livePreview?.phase,
+      liveSource: livePreview?.source,
       hasRawLivePreview,
       optimisticIds,
       optimisticCount: optimisticMessages?.length ?? 0,
