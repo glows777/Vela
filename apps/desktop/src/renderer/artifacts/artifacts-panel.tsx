@@ -115,6 +115,7 @@ export function ArtifactsPanel({
   const [commentMode, setCommentMode] = useState(false)
   // Iframe-local pick; the note position is projected from it on every layout change.
   const [rawPicked, setRawPicked] = useState<ArtifactPickedElement | null>(null)
+  const [pickKey, setPickKey] = useState(0)
   const [projectedPick, setProjectedPick] =
     useState<ArtifactPickedElement | null>(null)
   const [runtimeError, setRuntimeError] = useState<ArtifactRuntimeError | null>(
@@ -209,6 +210,18 @@ export function ArtifactsPanel({
     return () => observer.disconnect()
   }, [rawPicked])
 
+  const handleNewPick = useCallback((picked: ArtifactPickedElement) => {
+    setRawPicked(picked)
+    setPickKey((n) => n + 1)
+  }, [])
+
+  const handlePickRectUpdate = useCallback(
+    (rect: ArtifactPickedElement['rect']) => {
+      setRawPicked((prev) => (prev ? { ...prev, rect } : null))
+    },
+    [],
+  )
+
   const { handleIframeLoad } = useArtifactIframeBridge({
     iframeRef,
     handle,
@@ -217,7 +230,8 @@ export function ArtifactsPanel({
     commentMode,
     theme,
     onRuntimeError: setRuntimeError,
-    onPickElement: setRawPicked,
+    onPickElement: handleNewPick,
+    onPickRectUpdate: handlePickRectUpdate,
   })
 
   const showTransientNotice = useCallback((message: string) => {
@@ -747,7 +761,7 @@ export function ArtifactsPanel({
 
         {rawPicked && projectedPick && commentMode ? (
           <ArtifactCommentNote
-            key={`${rawPicked.selector}:${rawPicked.rect.x}:${rawPicked.rect.y}`}
+            key={pickKey}
             picked={projectedPick}
             containerSize={canvasSize}
             onCancel={() => setRawPicked(null)}

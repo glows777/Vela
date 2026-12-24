@@ -155,6 +155,12 @@ export type ArtifactBridgeEvent =
       textExcerpt: string
       rect: { x: number; y: number; width: number; height: number }
     }
+  | {
+      source: typeof ARTIFACT_BRIDGE_SOURCE
+      token: string
+      type: 'pick-rect'
+      rect: { x: number; y: number; width: number; height: number }
+    }
 
 export type ArtifactHostCommand =
   | {

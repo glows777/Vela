@@ -25,6 +25,7 @@ export function useArtifactIframeBridge(options: {
   theme: VelaThemeSnapshot
   onRuntimeError: (error: ArtifactRuntimeError) => void
   onPickElement: (picked: ArtifactPickedElement) => void
+  onPickRectUpdate?: (rect: ArtifactPickedElement['rect']) => void
 }): { handleIframeLoad: () => void } {
   const {
     iframeRef,
@@ -35,12 +36,17 @@ export function useArtifactIframeBridge(options: {
     theme,
     onRuntimeError,
     onPickElement,
+    onPickRectUpdate,
   } = options
 
   const handleRef = useRef<ArtifactSessionHandle | null>(handle)
   handleRef.current = handle
-  const callbacksRef = useRef({ onRuntimeError, onPickElement })
-  callbacksRef.current = { onRuntimeError, onPickElement }
+  const callbacksRef = useRef({
+    onRuntimeError,
+    onPickElement,
+    onPickRectUpdate,
+  })
+  callbacksRef.current = { onRuntimeError, onPickElement, onPickRectUpdate }
 
   const postToIframe = useCallback(
     (command: ArtifactHostCommand) => {
@@ -116,6 +122,17 @@ export function useArtifactIframeBridge(options: {
             width: data.rect.width,
             height: data.rect.height,
           },
+        })
+      } else if (
+        data.type === 'pick-rect' &&
+        data.rect &&
+        typeof data.rect.x === 'number'
+      ) {
+        callbacksRef.current.onPickRectUpdate?.({
+          x: data.rect.x,
+          y: data.rect.y,
+          width: data.rect.width,
+          height: data.rect.height,
         })
       }
     }
