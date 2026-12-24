@@ -211,9 +211,9 @@ export function HerdrFinishedBar({
         setError(t('herdr.finished.resumeFailed'))
         setResuming(false)
       }
-    } catch {
+    } catch (cause) {
       if (latestAddressRef.current === targetAddress) {
-        setError(t('herdr.finished.resumeFailed'))
+        setError(errorMessage(cause) || t('herdr.finished.resumeFailed'))
         setResuming(false)
       }
     }

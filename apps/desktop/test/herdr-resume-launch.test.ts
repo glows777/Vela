@@ -577,6 +577,32 @@ describe('resumeHerdrTerminal deduplication, launch, and security guards', () =>
       }),
     ).toEqual({ resumed: true, terminal: liveArgv, reused: true })
 
+    // Stale Codex OSC 7577 record on a terminal now running another CLI must be ignored.
+    const liveSwitched = makeTerminal('t-live-claude', {
+      engine: 'claude',
+      state: 'live',
+      argv: ['claude'],
+      foreground: {
+        pid: 42,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/repo',
+      },
+      labels: { 'vela.session': `claude:id:${UUID_CLAUDE}` },
+      records: {
+        '7577': { state: 'idle', msg: `codex resume ${UUID_ALT}` },
+      },
+    })
+    const switchedClient = makeFakeClient(makeSnapshot([finNew, liveSwitched]))
+    const resSwitched = await resumeHerdrTerminal(
+      switchedClient.client,
+      't-fin-new',
+      { launchOptions: { home: makeTempHome(), env: {} } },
+    )
+    expect(resSwitched.resumed).toBe(true)
+    if (resSwitched.resumed) expect(resSwitched.reused).toBe(false)
+    expect(switchedClient.runCalls).toHaveLength(1)
+
     // HerdrTranscriptService.getCachedBinding rejects stale cache once terminal labels/title change.
     const home = makeTempHome()
     const codexDir = join(home, '.codex', 'sessions', '2026', '12', '24')

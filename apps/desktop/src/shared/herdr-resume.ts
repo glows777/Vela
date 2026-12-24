@@ -287,6 +287,7 @@ function extractIdFromPiPath(filePath: string): string | null {
 export function extractCodexOsc7577RefFromTerminal(
   terminal: SessionTerminalLike,
 ): StaticResumeTarget | null {
+  if (detectCandidateEngine(terminal) !== 'codex') return null
   for (const raw of [
     terminal.labels['herdr.resume'],
     terminal.labels['hc.resume'],
