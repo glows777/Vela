@@ -12,6 +12,7 @@ import {
 } from '../../shared/i18n/index.ts'
 import { THEME_PRESET_LIST } from '../../shared/theme-palettes.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
+import { errorMessage } from '../errors.ts'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
 import {
   herdrDisplayTitle,
@@ -28,16 +29,18 @@ import type { CommandPaletteItem } from './command-palette-model.ts'
 
 export async function resumeHerdrAgentFromPalette(
   address: string,
-  openAgent: (address: string) => void,
+  openAgent: (address: string, options?: { notice?: string }) => void,
   openResumedAgent?: (terminal: HerdrTerminal, reused: boolean) => void,
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const bridge = getHerdrBridge()
   if (!bridge?.resumeTerminal) {
-    openAgent(address)
+    if (isCurrent()) openAgent(address)
     return
   }
   try {
     const result = await bridge.resumeTerminal(address)
+    if (!isCurrent()) return
     if (result.resumed) {
       if (openResumedAgent) {
         openResumedAgent(result.terminal, result.reused)
@@ -46,10 +49,11 @@ export async function resumeHerdrAgentFromPalette(
       }
       return
     }
-  } catch {
-    // Silently fall back to read-only finished view without leaking raw errors.
+    openAgent(address)
+  } catch (cause) {
+    if (!isCurrent()) return
+    openAgent(address, { notice: errorMessage(cause) })
   }
-  openAgent(address)
 }
 
 const MAX_FINISHED_AGENTS_IN_PALETTE = 20

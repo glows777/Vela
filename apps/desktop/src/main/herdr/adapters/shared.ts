@@ -16,7 +16,6 @@ import {
   asRecord,
   assertUnderAllowedRoot,
   isValidSessionId,
-  readLocalFileNoFollow,
   toHomeRelative,
 } from '../parsers/normalize.ts'
 import type {
@@ -26,6 +25,7 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from '../parsers/types.ts'
+import { readLocalBoundedNoFollow } from '../safe-fs.ts'
 import { extractSessionTitleForBinding } from '../session-title-extract.ts'
 
 const FIND_TIMEOUT_SEC = 5
@@ -405,9 +405,8 @@ export async function listEngineFileCandidates(input: {
       let head: string | null = null
       if (!extractedTitle || engine !== 'agy') {
         if (io.isLocal(on)) {
-          head = readLocalFileNoFollow(item.path, 16 * 1024)
-        }
-        if (!head) {
+          head = readLocalBoundedNoFollow(item.path, 16 * 1024)
+        } else {
           const res = await io
             .readLines({ on, path: item.path, offset: 1, limit: 6 })
             .catch(() => null)

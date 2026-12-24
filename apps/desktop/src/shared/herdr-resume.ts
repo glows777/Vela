@@ -14,8 +14,15 @@ export type StaticSessionRef = {
   path?: string
 }
 
+export type StaticResumeTarget = {
+  engine: ResumableEngineId
+  sessionId: string
+  path?: string
+}
+
 type SessionTerminalLike = {
   engine?: string | null
+  state?: string
   argv: readonly string[]
   labels: Readonly<Record<string, string>>
   foreground?: { name: string; argv: readonly string[] } | null
@@ -240,14 +247,74 @@ function detectCandidateEngine(
   return null
 }
 
-function extractIdFromPiPath(filePath: string): string | null {
+const CODEX_PATH_UUID_RE =
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl$/i
+const AGY_PATH_RE =
+  /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
+
+function extractIdFromEnginePath(
+  engine: Exclude<ResumableEngineId, 'vela'>,
+  filePath: string,
+): string | null {
   const norm = filePath.replaceAll('\\', '/')
+  if (engine === 'agy') {
+    const id = AGY_PATH_RE.exec(norm)?.[1]
+    return id && isValidRefId('agy', id) ? id : null
+  }
   const base = norm.slice(norm.lastIndexOf('/') + 1)
   if (!base.endsWith('.jsonl')) return null
+  if (engine === 'codex') {
+    const uuid = CODEX_PATH_UUID_RE.exec(base)?.[1]
+    if (uuid) return uuid
+    const stem = base.slice(0, -6)
+    if (!stem.startsWith('rollout-')) return null
+    const tail = stem.slice(stem.lastIndexOf('-') + 1)
+    return isValidRefId('codex', tail) ? tail : null
+  }
   const stem = base.slice(0, -6)
+  if (engine === 'claude') {
+    return UUID_RE.test(stem) ? stem : null
+  }
   const idx = stem.lastIndexOf('_')
   const id = idx >= 0 ? stem.slice(idx + 1) : stem
   return UUID_RE.test(id) ? id : null
+}
+
+function extractIdFromPiPath(filePath: string): string | null {
+  return extractIdFromEnginePath('pi', filePath)
+}
+
+export function extractCodexOsc7577RefFromTerminal(
+  terminal: SessionTerminalLike,
+): StaticResumeTarget | null {
+  for (const raw of [
+    terminal.labels['herdr.resume'],
+    terminal.labels['hc.resume'],
+    terminal.labels['vela.keep_resume'],
+    terminal.records?.['7577']?.msg,
+  ]) {
+    if (!raw) continue
+    const id = extractCodexOsc7577ResumeId(raw)
+    if (id) return { engine: 'codex', sessionId: id }
+  }
+  return null
+}
+
+export function toStaticResumeTarget(
+  ref: StaticSessionRef | null | undefined,
+): StaticResumeTarget | null {
+  if (!ref) return null
+  const rawId =
+    ref.sessionId ??
+    (ref.path && ref.engine !== 'vela'
+      ? extractIdFromEnginePath(ref.engine, ref.path)
+      : null)
+  if (!rawId || !isValidRefId(ref.engine, rawId)) return null
+  return {
+    engine: ref.engine,
+    sessionId: rawId,
+    ...(ref.path ? { path: ref.path } : {}),
+  }
 }
 
 function extractArgvSessionRef(
@@ -310,11 +377,26 @@ function extractArgvSessionRef(
 /**
  * Synchronously extracts an explicit resumable session reference from a
  * terminal's labels, OSC 7577 keep-resume records, or unwrapped argv.
+ * For live terminals, live Codex OSC 7577 records and explicit `codex resume`
+ * argv take precedence over potentially stale persisted `vela.session` labels.
  */
 export function extractStaticSessionRef(
   terminal: SessionTerminalLike,
 ): StaticSessionRef | null {
   const engine = detectCandidateEngine(terminal)
+  const isLive = terminal.state === 'live'
+  const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
+  if (isLive && oscRef) return oscRef
+
+  const fgRef = terminal.foreground?.argv.length
+    ? extractArgvSessionRef(terminal.foreground.argv, engine)
+    : null
+  const argvRef = extractArgvSessionRef(terminal.argv, engine)
+  if (isLive && engine === 'codex') {
+    if (fgRef?.engine === 'codex') return fgRef
+    if (argvRef?.engine === 'codex') return argvRef
+  }
+
   const labelChecks: Array<[string | undefined, string | null, boolean]> = [
     [terminal.labels['vela.session'], engine, false],
     ...(engine === 'pi' || terminal.labels['pi.session_file']
@@ -330,29 +412,13 @@ export function extractStaticSessionRef(
     if (parsed) return parsed
   }
 
-  for (const raw of [
-    terminal.labels['herdr.resume'],
-    terminal.labels['hc.resume'],
-    terminal.labels['vela.keep_resume'],
-    terminal.records?.['7577']?.msg,
-  ]) {
-    if (!raw) continue
-    const id = extractCodexOsc7577ResumeId(raw)
-    if (id) return { engine: 'codex', sessionId: id }
-  }
-
-  const fgRef = terminal.foreground?.argv.length
-    ? extractArgvSessionRef(terminal.foreground.argv, engine)
-    : null
-  if (fgRef) return fgRef
-  return extractArgvSessionRef(terminal.argv, engine)
+  if (oscRef) return oscRef
+  return fgRef ?? argvRef
 }
 
-/** True when a terminal carries an explicit resumable session reference for one of the 5 CLIs. */
+/** True when a terminal carries a validated resumable session ID for one of the 5 CLIs. */
 export function hasResumableHerdrSession(
   terminal: SessionTerminalLike,
 ): boolean {
-  const ref = extractStaticSessionRef(terminal)
-  if (!ref) return false
-  return Boolean(ref.sessionId || ref.path)
+  return toStaticResumeTarget(extractStaticSessionRef(terminal)) !== null
 }

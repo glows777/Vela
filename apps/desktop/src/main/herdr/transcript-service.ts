@@ -59,6 +59,7 @@ import {
   suspendWatchedEntries,
   syncRemoteWorkingTimer,
   syncWatchedEntry,
+  terminalBindingSignature,
   toBindingTerminal,
   touchTranscriptCache,
   unboundTranscriptState,
@@ -104,10 +105,10 @@ export class HerdrTranscriptService {
   private readonly persistedSessionLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
   private readonly listeners = new Set<
-    (state: HerdrTranscriptState<Message>) => void
+    (s: HerdrTranscriptState<Message>) => void
   >()
   private readonly livePreviewListeners = new Set<
-    (preview: HerdrLivePreview) => void
+    (p: HerdrLivePreview) => void
   >()
   private readonly livePreviewPoller?: HerdrLivePreviewPoller
   private readonly localVelaPreview: LocalVelaLivePreviewBridge
@@ -170,16 +171,14 @@ export class HerdrTranscriptService {
     })
   }
 
-  onUpdate(
-    listener: (state: HerdrTranscriptState<Message>) => void,
-  ): () => void {
-    this.listeners.add(listener)
-    return () => void this.listeners.delete(listener)
+  onUpdate(fn: (s: HerdrTranscriptState<Message>) => void): () => void {
+    this.listeners.add(fn)
+    return () => void this.listeners.delete(fn)
   }
 
-  onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void {
-    this.livePreviewListeners.add(listener)
-    return () => void this.livePreviewListeners.delete(listener)
+  onLivePreview(fn: (p: HerdrLivePreview) => void): () => void {
+    this.livePreviewListeners.add(fn)
+    return () => void this.livePreviewListeners.delete(fn)
   }
 
   async getTranscript(
@@ -341,7 +340,11 @@ export class HerdrTranscriptService {
   }
 
   getCachedBinding(address: string): SessionBinding | null {
-    return this.cache.get(address)?.binding ?? null
+    const t = this.findTerminal(address)
+    const c = this.cache.get(address)
+    return t && c && c.bindingSig === terminalBindingSignature(t)
+      ? c.binding
+      : null
   }
 
   async resolveActiveBinding(

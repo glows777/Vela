@@ -19,8 +19,10 @@ import {
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
 import {
+  extractCodexOsc7577RefFromTerminal,
   extractStaticSessionRef,
   type ResumableEngineId,
+  toStaticResumeTarget,
 } from '../../shared/herdr-resume.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
@@ -28,6 +30,7 @@ import {
   assertUnderAllowedRoot,
   isValidSessionId,
   isValidVelaSessionId,
+  UUID_RE,
 } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
@@ -35,6 +38,27 @@ import type { HerdrTranscriptService } from './transcript-service.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in space IDs
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+
+const inFlightByClient = new WeakMap<
+  ResumeTerminalClient,
+  Map<string, Promise<HerdrResumeTerminalResult>>
+>()
+
+function normalizeSessionIdForMatch(
+  engine: ResumableEngineId,
+  sessionId: string,
+): string {
+  return engine !== 'vela' && UUID_RE.test(sessionId)
+    ? sessionId.toLowerCase()
+    : sessionId
+}
+
+function resumeDedupKey(
+  machine: string | null,
+  ref: ResolvedResumeRef,
+): string {
+  return `${machine ?? ''}:${ref.engine}:${normalizeSessionIdForMatch(ref.engine, ref.sessionId)}`
+}
 
 type ResolvedResumeRef = {
   engine: ResumableEngineId
@@ -94,19 +118,9 @@ function bindingToResumeRef(
 function staticRefToResumeRef(
   terminal: HerdrTerminal,
 ): ResolvedResumeRef | null {
-  const staticRef = extractStaticSessionRef(terminal)
-  if (!staticRef) return null
-  let sessionId = staticRef.sessionId
-  if (!sessionId && staticRef.path && staticRef.engine !== 'vela') {
-    const adapter = getHerdrEngineAdapter(staticRef.engine)
-    sessionId = adapter?.idFromPath?.(staticRef.path) ?? undefined
-  }
-  if (!isValidResumeSessionId(staticRef.engine, sessionId)) return null
-  return {
-    engine: staticRef.engine,
-    sessionId,
-    ...(staticRef.path ? { path: staticRef.path } : {}),
-  }
+  const target = toStaticResumeTarget(extractStaticSessionRef(terminal))
+  if (!target) return null
+  return isValidResumeSessionId(target.engine, target.sessionId) ? target : null
 }
 
 function validateSafeLocalPiPath(
@@ -179,14 +193,17 @@ function findExistingLiveTerminal(
   ref: ResolvedResumeRef,
   getCachedBinding?: (address: string) => SessionBinding | null,
 ): HerdrTerminal | null {
+  const targetId = normalizeSessionIdForMatch(ref.engine, ref.sessionId)
   for (const candidate of snapshot.terminals) {
     if (candidate.state !== 'live' || candidate.machine !== machine) continue
+    // Live Codex OSC 7577 records override stale persisted labels and pre-/resume caches.
+    const oscRef = extractCodexOsc7577RefFromTerminal(candidate)
     const cachedRef = bindingToResumeRef(getCachedBinding?.(candidate.address))
-    const liveRef = cachedRef ?? staticRefToResumeRef(candidate)
+    const liveRef = oscRef ?? cachedRef ?? staticRefToResumeRef(candidate)
     if (
       liveRef &&
       liveRef.engine === ref.engine &&
-      liveRef.sessionId === ref.sessionId
+      normalizeSessionIdForMatch(liveRef.engine, liveRef.sessionId) === targetId
     ) {
       return candidate
     }
@@ -196,7 +213,8 @@ function findExistingLiveTerminal(
 
 /**
  * Resumes a finished Herdr terminal's bound CLI session in a new live tab,
- * or reuses an already-live terminal bound to the same `(machine, engine, sessionId)`.
+ * coalesces concurrent resume requests for the same `(machine, engine, sessionId)`,
+ * or reuses an already-live terminal bound to that session.
  */
 export async function resumeHerdrTerminal(
   client: ResumeTerminalClient,
@@ -231,60 +249,80 @@ export async function resumeHerdrTerminal(
     return { resumed: false, reason: 'unsupported_engine' }
   }
 
-  // Re-read snapshot after awaiting resolveActiveBinding so dedup sees fresh state.
-  const latestSnapshot = client.getSnapshot()
-  const existingLive = findExistingLiveTerminal(
-    latestSnapshot,
-    terminal.machine,
-    ref,
-    options.transcriptService?.getCachedBinding?.bind(
-      options.transcriptService,
-    ),
-  )
-  if (existingLive) {
-    return { resumed: true, terminal: existingLive, reused: true }
+  const key = resumeDedupKey(terminal.machine, ref)
+  let clientInFlight = inFlightByClient.get(client)
+  const existingFlight = clientInFlight?.get(key)
+  if (existingFlight) return existingFlight
+
+  const task = (async (): Promise<HerdrResumeTerminalResult> => {
+    // Re-read snapshot after awaiting resolveActiveBinding so dedup sees fresh state.
+    const latestSnapshot = client.getSnapshot()
+    const existingLive = findExistingLiveTerminal(
+      latestSnapshot,
+      terminal.machine,
+      ref,
+      options.transcriptService?.getCachedBinding?.bind(
+        options.transcriptService,
+      ),
+    )
+    if (existingLive) {
+      return { resumed: true, terminal: existingLive, reused: true }
+    }
+
+    const homeDir = options.launchOptions?.home ?? homedir()
+    const isLocal = terminal.machine === null
+    const safePath =
+      ref.engine === 'pi' && isLocal
+        ? validateSafeLocalPiPath(ref.path, homeDir)
+        : undefined
+    const argv = adapter.buildResumeArgv!({
+      sessionId: ref.sessionId,
+      ...(safePath ? { path: safePath } : {}),
+    })
+
+    const cwd = (terminal.foreground?.cwd || terminal.cwd).trim() || undefined
+    const spaceId = resolveExplicitSpaceIdForTerminal(terminal, latestSnapshot)
+    const customTitle = terminal.labels[HERDR_TITLE_LABEL]?.trim()
+    const labels: Record<string, string> = {
+      'vela.session': `${ref.engine}:id:${ref.sessionId}`,
+      ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
+    }
+    const settings = options.getSettings?.()
+    const bypassPermissions =
+      settings?.bypassPermissionsByDefault ??
+      DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+    const injectHostContext =
+      settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
+
+    const spawned = await launchHerdrTerminal(
+      client,
+      {
+        argv,
+        keep: true,
+        labels,
+        ...(terminal.machine ? { on: terminal.machine } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(spaceId ? { spaceId } : {}),
+        ...(adapter.capabilities.supportsBypassPermissions
+          ? { bypassPermissions }
+          : {}),
+        injectHostContext,
+      },
+      options.launchOptions,
+    )
+    return { resumed: true, terminal: spawned, reused: false }
+  })()
+
+  if (!clientInFlight) {
+    clientInFlight = new Map()
+    inFlightByClient.set(client, clientInFlight)
   }
-
-  const homeDir = options.launchOptions?.home ?? homedir()
-  const isLocal = terminal.machine === null
-  const safePath =
-    ref.engine === 'pi' && isLocal
-      ? validateSafeLocalPiPath(ref.path, homeDir)
-      : undefined
-  const argv = adapter.buildResumeArgv({
-    sessionId: ref.sessionId,
-    ...(safePath ? { path: safePath } : {}),
-  })
-
-  const cwd = (terminal.foreground?.cwd || terminal.cwd).trim() || undefined
-  const spaceId = resolveExplicitSpaceIdForTerminal(terminal, latestSnapshot)
-  const customTitle = terminal.labels[HERDR_TITLE_LABEL]?.trim()
-  const labels: Record<string, string> = {
-    'vela.session': `${ref.engine}:id:${ref.sessionId}`,
-    ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
+  clientInFlight.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (clientInFlight.get(key) === task) {
+      clientInFlight.delete(key)
+    }
   }
-  const settings = options.getSettings?.()
-  const bypassPermissions =
-    settings?.bypassPermissionsByDefault ??
-    DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
-  const injectHostContext =
-    settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
-
-  const spawned = await launchHerdrTerminal(
-    client,
-    {
-      argv,
-      keep: true,
-      labels,
-      ...(terminal.machine ? { on: terminal.machine } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(spaceId ? { spaceId } : {}),
-      ...(adapter.capabilities.supportsBypassPermissions
-        ? { bypassPermissions }
-        : {}),
-      injectHostContext,
-    },
-    options.launchOptions,
-  )
-  return { resumed: true, terminal: spawned, reused: false }
 }

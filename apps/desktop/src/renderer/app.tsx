@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ThemeAppearance } from '../shared/bridge.ts'
 import type { LocalePreference } from '../shared/i18n/index.ts'
 import { styles } from './app-styles.ts'
@@ -25,6 +25,7 @@ import {
 import * as projectPanelModel from './frame/project-panel.ts'
 import { Sidebar, useSidebarWidth } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
+import { sameView } from './frame/view-history.ts'
 import {
   HerdrRouteView,
   pendingHerdrLaunchForAddress,
@@ -80,11 +81,10 @@ const isMac = navigator.platform.startsWith('Mac')
 const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 const EMPTY_HERDR_TERMINALS: readonly import('../shared/herdr.ts').HerdrTerminal[] =
   []
-const openAgentInHerdr = (address: string) => {
+const openAgentInHerdr = (a: string) =>
   void getHerdrBridge()
-    ?.openInHerdr(address)
+    ?.openInHerdr(a)
     .catch(() => {})
-}
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
@@ -233,20 +233,13 @@ export function App({ resume }: { resume?: Resume }) {
   }, [snapshot.ready, view.name, project, navigate])
 
   useEffect(() => {
-    if (
-      !herdrReady ||
-      view.name !== 'agent' ||
-      activeAgent ||
-      activePendingLaunch
-    ) {
-      return
-    }
+    if (!herdrReady || view.name !== 'agent') return
+    if (activeAgent || activePendingLaunch) return
     if (
       herdrConnection?.connection === 'disconnected' &&
       !herdrConnection.error
-    ) {
+    )
       return
-    }
     navigate({ name: 'home' })
   }, [
     herdrReady,
@@ -258,12 +251,17 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const openAgent = useCallback(
-    (address: string) => {
-      herdrLaunch.clearLaunchHintFor(address)
+    (address: string, options?: { notice?: string }) => {
+      if (options?.notice) herdrLaunch.setLaunchNotice(address, options.notice)
+      else herdrLaunch.clearLaunchHintFor(address)
       navigate({ name: 'agent', address })
     },
-    [navigate, herdrLaunch.clearLaunchHintFor],
+    [navigate, herdrLaunch.clearLaunchHintFor, herdrLaunch.setLaunchNotice],
   )
+  const navGenRef = useRef({ view, gen: 0 })
+  if (!sameView(navGenRef.current.view, view)) {
+    navGenRef.current = { view, gen: navGenRef.current.gen + 1 }
+  }
 
   const openNewAgent = useCallback((prefill?: NewAgentPrefill) => {
     setAgentPrefill(prefill)
@@ -329,26 +327,18 @@ export function App({ resume }: { resume?: Resume }) {
 
   const newContextualSession = useCallback(() => {
     if (project?.channel === 'local') {
-      newProjectThread(project.id, (sessionId) =>
-        persistProjectPanel({ open: true, sessionId }),
+      newProjectThread(project.id, (id) =>
+        persistProjectPanel({ open: true, sessionId: id }),
       )
-      return
-    }
-    if (getHerdrSnapshot().connection === 'connected') {
-      openNewAgent()
-      return
-    }
-    newSession()
+    } else if (getHerdrSnapshot().connection === 'connected') openNewAgent()
+    else newSession()
   }, [project, newProjectThread, persistProjectPanel, openNewAgent, newSession])
 
   const openSession = useCallback(
-    (projectId: string | null, sessionId: string) => {
-      if (!projectId) {
-        navigate({ name: 'home' })
-        return
-      }
-      openProjectPage(projectId, sessionId)
-    },
+    (projectId: string | null, sessionId: string) =>
+      projectId
+        ? openProjectPage(projectId, sessionId)
+        : navigate({ name: 'home' }),
     [navigate, openProjectPage],
   )
 
@@ -548,12 +538,15 @@ export function App({ resume }: { resume?: Resume }) {
         openProjectPage,
         openSession,
         openAgent,
-        resumeAgent: (address) =>
+        resumeAgent: (address) => {
+          const gen = navGenRef.current.gen
           void resumeHerdrAgentFromPalette(
             address,
             openAgent,
             herdrLaunch.openResumedAgent,
-          ),
+            () => navGenRef.current.gen === gen,
+          )
+        },
         openNewAgent: () => openNewAgent(),
         openAgentInHerdr,
         jumpNextAttentionAgent,

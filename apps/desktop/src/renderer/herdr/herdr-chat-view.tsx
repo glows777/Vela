@@ -163,13 +163,10 @@ export function HerdrChatView({
   const isAgent = classifyHerdrTerminal(terminal) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal)
   const isWorking = isLive && terminal.status?.state === 'working'
-  const autoTranscript = useHerdrTranscript(
-    terminal,
-    tier1Content === undefined,
-  )
+  const autoTranscript = useHerdrTranscript(terminal, !tier1Content)
   const boundTranscript =
-    autoTranscript.state && autoTranscript.state.binding.kind !== 'unbound'
-      ? autoTranscript.state
+    autoTranscript.state?.binding.kind !== 'unbound'
+      ? (autoTranscript.state ?? null)
       : null
   const isFreshGuiLaunch =
     terminal.turn === 0 &&
@@ -264,12 +261,17 @@ export function HerdrChatView({
     null,
   )
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
+  const [trackedNotice, setTrackedNotice] = useState(initialNotice)
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    setTrackedNotice(initialNotice)
     setNotice(initialNotice)
     setPendingSendCount(0)
     setRenameOpen(false)
+  } else if (trackedNotice !== initialNotice) {
+    setTrackedNotice(initialNotice)
+    if (initialNotice) setNotice(initialNotice)
   }
 
   const showColdLoading = useDelayedFlag(
@@ -308,26 +310,19 @@ export function HerdrChatView({
   )
 
   useEffect(() => {
-    if (
-      !autoFocusComposer ||
-      !isGuiChat ||
-      isTerminalMode ||
-      autoFocusedAddressRef.current === terminal.address
-    ) {
-      return
-    }
+    if (!autoFocusComposer || !isGuiChat || isTerminalMode) return
+    if (autoFocusedAddressRef.current === terminal.address) return
     autoFocusedAddressRef.current = terminal.address
     setComposerFocusSignal((n) => n + 1)
   }, [autoFocusComposer, isGuiChat, isTerminalMode, terminal.address])
 
-  const prevTerminalModeRef = useRef<{
-    address: string
-    terminalMode: boolean
-  }>({ address: terminal.address, terminalMode: isTerminalMode })
-
+  const prevModeRef = useRef({
+    address: terminal.address,
+    terminalMode: isTerminalMode,
+  })
   useEffect(() => {
-    const prev = prevTerminalModeRef.current
-    prevTerminalModeRef.current = {
+    const prev = prevModeRef.current
+    prevModeRef.current = {
       address: terminal.address,
       terminalMode: isTerminalMode,
     }
@@ -483,19 +478,17 @@ export function HerdrChatView({
       !resolvedApproval &&
       sideChat.cards.length === 0,
   )
-  const isStartingLaunch = Boolean(
+  const isStartingLaunch =
     isEmptyLaunch &&
-      effectiveTranscript?.binding.kind === 'pending' &&
-      isWorking,
-  )
+    effectiveTranscript?.binding.kind === 'pending' &&
+    isWorking
   const handlePickStarter = useCallback(
-    (prompt: string) => {
+    (prompt: string) =>
       void handleSend(
         prompt,
         undefined,
         () => activeAddressRef.current === terminal.address,
-      )
-    },
+      ),
     [terminal.address, handleSend],
   )
 

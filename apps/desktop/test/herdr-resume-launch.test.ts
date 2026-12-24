@@ -29,6 +29,7 @@ import {
   type ResumeTerminalClient,
   resumeHerdrTerminal,
 } from '../src/main/herdr/resume-terminal.ts'
+import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import {
   buildAppPaletteItems,
   resumeHerdrAgentFromPalette,
@@ -45,6 +46,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import { hasResumableHerdrSession } from '../src/shared/herdr-resume.ts'
 
 const UUID_CODEX = '11111111-2222-4333-8444-555555555551'
 const UUID_CLAUDE = '22222222-3333-4444-8555-666666666662'
@@ -447,6 +449,213 @@ describe('resumeHerdrTerminal deduplication, launch, and security guards', () =>
     })
     expect(shellClient.runCalls).toEqual([])
   })
+
+  test('coalesces concurrent in-flight resume requests and matches UUIDs case-insensitively', async () => {
+    const finA = makeTerminal('t-fin-a', {
+      engine: 'codex',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX.toUpperCase()}` },
+    })
+    const finB = makeTerminal('t-fin-b', {
+      engine: 'codex',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX.toLowerCase()}` },
+    })
+    let releaseRun!: () => void
+    const runGate = new Promise<void>((r) => {
+      releaseRun = r
+    })
+    let runCount = 0
+    const snapshot = makeSnapshot([finA, finB])
+    const client: ResumeTerminalClient = {
+      getSnapshot: () => snapshot,
+      get: async (addr) =>
+        snapshot.terminals.find((t) => t.address === addr) ??
+        makeTerminal(addr),
+      label: async (addr, labels) => makeTerminal(addr, { labels }),
+      run: async (input) => {
+        runCount += 1
+        await runGate
+        return makeTerminal('t-coalesced', {
+          state: 'live',
+          argv: input.argv ?? [],
+          cwd: input.cwd ?? '',
+          labels: input.labels ?? {},
+        })
+      },
+    }
+
+    const p1 = resumeHerdrTerminal(client, 't-fin-a', {
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    const p2 = resumeHerdrTerminal(client, 't-fin-b', {
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    await Promise.resolve()
+    releaseRun()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(runCount).toBe(1)
+    expect(r1).toEqual(r2)
+
+    // Case-insensitive UUID dedup against an already-live terminal.
+    const liveUpper = makeTerminal('t-live-upper', {
+      engine: 'codex',
+      state: 'live',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX.toUpperCase()}` },
+    })
+    const dedupClient = makeFakeClient(makeSnapshot([finB, liveUpper]))
+    const resDedup = await resumeHerdrTerminal(dedupClient.client, 't-fin-b', {
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resDedup).toEqual({
+      resumed: true,
+      terminal: liveUpper,
+      reused: true,
+    })
+    expect(dedupClient.runCalls).toEqual([])
+  })
+
+  test('prioritizes live Codex OSC 7577 and resume argv over stale vela.session and rejects stale cached bindings', async () => {
+    const finOld = makeTerminal('t-fin-old', {
+      engine: 'codex',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
+    })
+    const finNew = makeTerminal('t-fin-new', {
+      engine: 'codex',
+      labels: { 'vela.session': `codex:id:${UUID_ALT}` },
+    })
+    // Live Codex terminal started with UUID_CODEX, then ran `/resume UUID_ALT` in TUI (OSC 7577 updated).
+    const liveOsc = makeTerminal('t-live-osc', {
+      engine: 'codex',
+      state: 'live',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
+      records: {
+        '7577': { state: 'idle', msg: `codex resume ${UUID_ALT}` },
+      },
+    })
+    const oscClient = makeFakeClient(makeSnapshot([finOld, finNew, liveOsc]))
+    const staleCache: Record<string, SessionBinding> = {
+      't-live-osc': {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: UUID_CODEX,
+        path: '/tmp/old.jsonl',
+        source: 'pid',
+      },
+    }
+    const tsMock = {
+      resolveActiveBinding: async () => null,
+      getCachedBinding: (addr: string) => staleCache[addr] ?? null,
+    }
+    // Must NOT falsely match finOld as liveOsc!
+    const resOld = await resumeHerdrTerminal(oscClient.client, 't-fin-old', {
+      transcriptService: tsMock,
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resOld.resumed).toBe(true)
+    if (resOld.resumed) expect(resOld.reused).toBe(false)
+    // MUST match finNew to liveOsc!
+    const resNew = await resumeHerdrTerminal(oscClient.client, 't-fin-new', {
+      transcriptService: tsMock,
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resNew).toEqual({
+      resumed: true,
+      terminal: liveOsc,
+      reused: true,
+    })
+
+    // Live Codex explicit resume argv also beats stale vela.session.
+    const liveArgv = makeTerminal('t-live-argv', {
+      engine: 'codex',
+      state: 'live',
+      argv: ['codex', 'resume', UUID_ALT],
+      labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
+    })
+    const argvClient = makeFakeClient(makeSnapshot([finOld, finNew, liveArgv]))
+    expect(
+      await resumeHerdrTerminal(argvClient.client, 't-fin-new', {
+        launchOptions: { home: makeTempHome(), env: {} },
+      }),
+    ).toEqual({ resumed: true, terminal: liveArgv, reused: true })
+
+    // HerdrTranscriptService.getCachedBinding rejects stale cache once terminal labels/title change.
+    const home = makeTempHome()
+    const codexDir = join(home, '.codex', 'sessions', '2026', '12', '24')
+    mkdirSync(codexDir, { recursive: true })
+    writeFileSync(
+      join(codexDir, `rollout-2026-12-24T00-00-00-${UUID_CODEX}.jsonl`),
+      `${JSON.stringify({ type: 'session_meta', payload: { cwd: '/repo' } })}\n`,
+    )
+    let liveTerm = makeTerminal('t-svc', {
+      engine: 'codex',
+      state: 'live',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
+    })
+    const svc = new HerdrTranscriptService({
+      homeDir: home,
+      io: makeLocalIO(home),
+      client: {
+        getSnapshot: () => makeSnapshot([liveTerm]),
+        subscribe: () => () => {},
+        fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+        machineExec: async () => ({
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 1,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 0,
+        }),
+      },
+    })
+    try {
+      await svc.getTranscript('t-svc', false, true)
+      expect(svc.getCachedBinding('t-svc')).toMatchObject({
+        kind: 'file',
+        sessionId: UUID_CODEX,
+      })
+      liveTerm = {
+        ...liveTerm,
+        labels: { 'vela.session': `codex:id:${UUID_ALT}` },
+      }
+      expect(svc.getCachedBinding('t-svc')).toBeNull()
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  test('hasResumableHerdrSession rejects invalid file: labels without valid session IDs', () => {
+    expect(
+      hasResumableHerdrSession(
+        makeTerminal('t-bad-file', {
+          engine: 'codex',
+          labels: { 'vela.session': 'codex:file:/etc/passwd' },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      hasResumableHerdrSession(
+        makeTerminal('t-bad-pi', {
+          engine: 'pi',
+          labels: { 'pi.session_file': '/tmp/not-a-uuid.txt' },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      hasResumableHerdrSession(
+        makeTerminal('t-good-pi', {
+          engine: 'pi',
+          labels: {
+            'pi.session_file': `/home/u/.pi/agent/sessions/--r--/2026-01-01_${UUID_PI}.jsonl`,
+          },
+        }),
+      ),
+    ).toBe(true)
+  })
 })
 
 describe('listCandidates real session titles via extractSessionTitleForBinding', () => {
@@ -611,6 +820,47 @@ describe('listCandidates real session titles via extractSessionTitleForBinding',
       cwd: '/Users/dev/web',
     })
   })
+
+  test('reads local transcript > 16 KiB head directly for cwd without falling back to io.readLines', async () => {
+    const home = makeTempHome()
+    let readLinesCalls = 0
+    const io: TranscriptIO = {
+      ...makeLocalIO(home),
+      async readLines() {
+        readLinesCalls += 1
+        return { text: '', first: 1, last: 0, lines: 0 }
+      },
+    }
+    const codexDir = join(home, '.codex', 'sessions', '2026', '12', '24')
+    mkdirSync(codexDir, { recursive: true })
+    writeFileSync(
+      join(home, '.codex', 'session_index.jsonl'),
+      `${JSON.stringify({ id: UUID_CODEX, thread_name: 'Large local rollout' })}\n`,
+    )
+    writeFileSync(
+      join(codexDir, `rollout-2026-12-24T00-00-00-${UUID_CODEX}.jsonl`),
+      `${JSON.stringify({ type: 'session_meta', payload: { cwd: '/Users/dev/BigRepo' } })}\n${'x'.repeat(24 * 1024)}\n`,
+    )
+    const items = await listCandidates(
+      makeTerminal('t-codex-big', {
+        engine: 'codex',
+        argv: ['codex'],
+        foreground: {
+          pid: 1,
+          name: 'codex',
+          argv: ['codex'],
+          cwd: '/Users/dev/BigRepo',
+        },
+      }),
+      io,
+    )
+    expect(items[0]).toMatchObject({
+      sessionId: UUID_CODEX,
+      title: 'Large local rollout',
+      cwd: '/Users/dev/BigRepo',
+    })
+    expect(readLinesCalls).toBe(0)
+  })
 })
 
 describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBanner compact rows', () => {
@@ -665,8 +915,12 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     expect(opened).toEqual(['t-live'])
     expect(resumed).toEqual(['t-fin'])
 
-    const navEvents: string[] = []
+    const navEvents: Array<{ addr: string; notice?: string }> = []
     const resumedTerms: Array<{ addr: string; reused: boolean }> = []
+    let releaseSlow!: () => void
+    const slowGate = new Promise<void>((r) => {
+      releaseSlow = r
+    })
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: {
@@ -680,7 +934,16 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
                   reused: false,
                 }
               }
-              if (addr === 't-err') throw new Error('boom')
+              if (addr === 't-slow') {
+                await slowGate
+                return {
+                  resumed: true,
+                  terminal: makeTerminal('t-stale', { state: 'live' }),
+                  reused: false,
+                }
+              }
+              if (addr === 't-err')
+                throw new Error('Timed out waiting for Herdr.app')
               return { resumed: false, reason: 'no_session' }
             },
           },
@@ -689,13 +952,47 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     })
     await resumeHerdrAgentFromPalette(
       't-ok',
-      (a) => navEvents.push(a),
+      (a, opts) =>
+        navEvents.push({
+          addr: a,
+          ...(opts?.notice ? { notice: opts.notice } : {}),
+        }),
       (term, reused) => resumedTerms.push({ addr: term.address, reused }),
     )
-    await resumeHerdrAgentFromPalette('t-none', (a) => navEvents.push(a))
-    await resumeHerdrAgentFromPalette('t-err', (a) => navEvents.push(a))
+    await resumeHerdrAgentFromPalette('t-none', (a, opts) =>
+      navEvents.push({
+        addr: a,
+        ...(opts?.notice ? { notice: opts.notice } : {}),
+      }),
+    )
+    await resumeHerdrAgentFromPalette('t-err', (a, opts) =>
+      navEvents.push({
+        addr: a,
+        ...(opts?.notice ? { notice: opts.notice } : {}),
+      }),
+    )
     expect(resumedTerms).toEqual([{ addr: 't-new', reused: false }])
-    expect(navEvents).toEqual(['t-none', 't-err'])
+    expect(navEvents).toEqual([
+      { addr: 't-none' },
+      { addr: 't-err', notice: 'Timed out waiting for Herdr.app' },
+    ])
+
+    // Mid-flight navigation change cancels palette navigation hijack.
+    let current = true
+    const slowPromise = resumeHerdrAgentFromPalette(
+      't-slow',
+      (a) => navEvents.push({ addr: a }),
+      (term, reused) => resumedTerms.push({ addr: term.address, reused }),
+      () => current,
+    )
+    current = false
+    releaseSlow()
+    await slowPromise
+    expect(resumedTerms).toEqual([{ addr: 't-new', reused: false }])
+    expect(navEvents).toEqual([
+      { addr: 't-none' },
+      { addr: 't-err', notice: 'Timed out waiting for Herdr.app' },
+    ])
   })
 
   test('HerdrFinishedBar shows Resume session only when resumable and HerdrBindBanner formats compact metadata', () => {

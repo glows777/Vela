@@ -178,6 +178,12 @@ export function HerdrFinishedBar({
   const latestAddressRef = useRef(terminal.address)
   latestAddressRef.current = terminal.address
 
+  useEffect(() => {
+    return () => {
+      latestAddressRef.current = ''
+    }
+  }, [])
+
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
     setRemoving(false)
