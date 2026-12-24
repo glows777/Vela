@@ -372,7 +372,7 @@ export class HerdrLiveStreamHub {
         }
         if (
           this.stream!.ensureAttached(address, normEngine, {
-            structuredOnly: normEngine === 'vela',
+            structuredOnly: normEngine === 'vela' || !ctx.awaitingReply,
           })
         ) {
           return
@@ -382,6 +382,7 @@ export class HerdrLiveStreamHub {
       if (
         !entry.structuredActive &&
         normEngine !== 'vela' &&
+        ctx.awaitingReply &&
         this.canPollFallback(normEngine) &&
         !this.inFlightAddresses.has(address) &&
         !entry.pollTimer
@@ -567,8 +568,11 @@ export class HerdrLiveStreamHub {
     if (norm === 'vela') {
       return this.canUseStream(ctx.address, norm, ctx.machine)
     }
-    if (!ctx.awaitingReply || !supportsLivePreviewEngine(ctx.engine)) {
+    if (!supportsLivePreviewEngine(ctx.engine)) {
       return false
+    }
+    if (!ctx.awaitingReply) {
+      return norm === 'pi' && this.canUseStream(ctx.address, norm, ctx.machine)
     }
     return (
       this.canUseStream(ctx.address, norm, ctx.machine) ||
@@ -681,6 +685,7 @@ export class HerdrLiveStreamHub {
     if (
       !ctx ||
       !this.canTrack(ctx) ||
+      !ctx.awaitingReply ||
       entry.turn !== ctx.turn ||
       entry.engine !== ctx.engine
     ) {

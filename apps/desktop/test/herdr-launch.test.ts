@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +15,7 @@ import { pathToFileURL } from 'node:url'
 import { CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON } from '../src/main/herdr/adapters/claude/telemetry-hook.ts'
 import {
   ensurePiTelemetryExtensionFile,
+  ensureRemotePiTelemetryExtensionFile,
   PI_TELEMETRY_EXTENSION_SOURCE,
 } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { HerdrClient } from '../src/main/herdr/client.ts'
@@ -1488,9 +1491,16 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
       'session_start',
       'agent_start',
       'turn_start',
+      'message_start',
+      'message_update',
+      'message_end',
+      'tool_execution_start',
+      'tool_execution_end',
+      'turn_end',
       'ui_prompt_start',
       'ui_prompt_end',
       'agent_end',
+      'session_shutdown',
       'model_select',
       'thinking_level_select',
     ])
@@ -1554,5 +1564,193 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
     )
     expect(runCalls).toHaveLength(1)
     expect(runCalls[0]!.argv).toEqual(['zsh', '-c', 'htop'])
+  })
+
+  test('materializes and mounts remote pi -e telemetry extension over machineExec and fails open to Tier 2 PTY on errors or unsafe paths', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'vela-remote-pi-ext-'))
+    activeDirs.push(tempRoot)
+    const fakeRemoteHome = join(tempRoot, 'remote-home')
+    mkdirSync(fakeRemoteHome, { recursive: true })
+    const fixedId = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+
+    // 1. Run the real POSIX materialization script against an isolated fake remote HOME.
+    let execCalls = 0
+    const realShExec: NonNullable<HerdrLaunchClient['machineExec']> = async (
+      opts,
+    ) => {
+      execCalls++
+      const res = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+        env: { PATH: process.env.PATH, HOME: fakeRemoteHome },
+        input: typeof opts.input === 'string' ? opts.input : '',
+        encoding: 'utf8',
+      })
+      const stdout = res.stdout ?? ''
+      const stderr = res.stderr ?? ''
+      return {
+        stdout,
+        stderr,
+        stdoutBytes: Buffer.from(stdout, 'utf8'),
+        stderrBytes: Buffer.from(stderr, 'utf8'),
+        stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
+        stderrBase64: Buffer.from(stderr, 'utf8').toString('base64'),
+        code: res.status,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 5,
+      }
+    }
+
+    const { client, runCalls } = makeFakeLaunchClient({
+      herdrAppAvailable: false,
+    })
+    const remoteClient: HerdrLaunchClient = {
+      ...client,
+      machineExec: realShExec,
+    }
+    await launchHerdrTerminal(
+      remoteClient,
+      { argv: ['pi', '--', 'Stream remote'], on: 'buildbox', keep: true },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    const expectedRemotePath = join(
+      fakeRemoteHome,
+      '.vela',
+      'herdr',
+      'vela-pi-telemetry.mjs',
+    )
+    expect(execCalls).toBe(1)
+    expect(existsSync(expectedRemotePath)).toBe(true)
+    expect(readFileSync(expectedRemotePath, 'utf8')).toBe(
+      PI_TELEMETRY_EXTENSION_SOURCE,
+    )
+    expect(runCalls[0]!.argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '-e',
+      expectedRemotePath,
+      '--',
+      'Stream remote',
+    ])
+
+    // 2. Skip machineExec when argv already mounts vela-pi-telemetry.mjs.
+    await launchHerdrTerminal(
+      remoteClient,
+      {
+        argv: ['pi', '-e', '/opt/custom/vela-pi-telemetry.mjs', '--', 'Again'],
+        on: 'buildbox',
+        keep: true,
+      },
+      { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+    )
+    expect(execCalls).toBe(1)
+
+    // 3. Symlink at remote target fails closed in the shell script -> launch fails open without -e.
+    const symlinkHome = join(tempRoot, 'symlink-home')
+    const symlinkDir = join(symlinkHome, '.vela', 'herdr')
+    mkdirSync(symlinkDir, { recursive: true })
+    const outsideTarget = join(tempRoot, 'outside.txt')
+    writeFileSync(outsideTarget, 'untouched', 'utf8')
+    symlinkSync(outsideTarget, join(symlinkDir, 'vela-pi-telemetry.mjs'))
+    const symlinkRes = await ensureRemotePiTelemetryExtensionFile(
+      async (opts) => {
+        const res = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+          env: { PATH: process.env.PATH, HOME: symlinkHome },
+          input: typeof opts.input === 'string' ? opts.input : '',
+          encoding: 'utf8',
+        })
+        return {
+          stdout: res.stdout ?? '',
+          stderr: res.stderr ?? '',
+          stdoutBytes: Buffer.from(res.stdout ?? '', 'utf8'),
+          stderrBytes: Buffer.from(res.stderr ?? '', 'utf8'),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: res.status,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 2,
+        }
+      },
+      'buildbox',
+    )
+    expect(symlinkRes).toBeNull()
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('untouched')
+
+    // 4. Non-zero exit, timeout, throw, or suspicious path all fail open without -e.
+    const badExecCases: NonNullable<HerdrLaunchClient['machineExec']>[] = [
+      async () => {
+        throw new Error('ssh disconnected')
+      },
+      async () => ({
+        stdout: '/home/dev/.vela/herdr/vela-pi-telemetry.mjs\n',
+        stderr: '',
+        stdoutBytes: new Uint8Array(),
+        stderrBytes: new Uint8Array(),
+        stdoutBase64: '',
+        stderrBase64: '',
+        code: 1,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 5,
+      }),
+      async () => ({
+        stdout: '/home/dev/.vela/herdr/vela-pi-telemetry.mjs\n',
+        stderr: '',
+        stdoutBytes: new Uint8Array(),
+        stderrBytes: new Uint8Array(),
+        stdoutBase64: '',
+        stderrBase64: '',
+        code: 0,
+        signal: null,
+        truncated: false,
+        timed_out: true,
+        ms: 5000,
+      }),
+      async () => ({
+        stdout: '/home/dev/../etc/vela-pi-telemetry.mjs\n',
+        stderr: '',
+        stdoutBytes: new Uint8Array(),
+        stderrBytes: new Uint8Array(),
+        stdoutBase64: '',
+        stderrBase64: '',
+        code: 0,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 5,
+      }),
+      async () => ({
+        stdout: '/home/dev/.vela/herdr/other.mjs\n',
+        stderr: '',
+        stdoutBytes: new Uint8Array(),
+        stderrBytes: new Uint8Array(),
+        stdoutBase64: '',
+        stderrBase64: '',
+        code: 0,
+        signal: null,
+        truncated: false,
+        timed_out: false,
+        ms: 5,
+      }),
+    ]
+    for (const badExec of badExecCases) {
+      const fake = makeFakeLaunchClient({ herdrAppAvailable: false })
+      await launchHerdrTerminal(
+        { ...fake.client, machineExec: badExec },
+        { argv: ['pi', '--', 'Fallback PTY'], on: 'buildbox', keep: true },
+        { home: TEST_HOME, env: TEST_ENV, idGenerator: () => fixedId },
+      )
+      expect(fake.runCalls[0]!.argv).toEqual([
+        'pi',
+        '--session-id',
+        fixedId,
+        '--',
+        'Fallback PTY',
+      ])
+    }
   })
 })

@@ -344,16 +344,26 @@ export class HerdrLivePreviewStream {
     const structuredOnly = Boolean(options?.structuredOnly)
     const existing = this.entries.get(address)
     if (existing) {
-      if (
-        existing.engine === engine &&
-        existing.structuredOnly === structuredOnly
-      ) {
+      if (existing.engine === engine) {
+        const wasStructuredOnly = existing.structuredOnly
+        existing.structuredOnly = structuredOnly
         if (
           !existing.handle &&
           !existing.attaching &&
           !existing.reconnectTimer
         ) {
           this.openAttach(existing, terminal)
+        } else if (
+          wasStructuredOnly &&
+          !structuredOnly &&
+          !existing.structuredActive &&
+          existing.receivedData
+        ) {
+          this.markDirty(existing, existing.gen)
+        } else if (!wasStructuredOnly && structuredOnly) {
+          this.clearExtractTimer(existing)
+          existing.dirty = false
+          existing.syncDeferredSince = null
         }
         return true
       }
