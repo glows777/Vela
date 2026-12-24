@@ -36,15 +36,12 @@ const STATEMENT_START_KEYWORDS = new Set([
   'debugger',
 ])
 
-const PREFIX_EXPR_KEYWORDS = new Set([
-  'typeof',
-  'void',
-  'delete',
-  'new',
-  'await',
-])
+const PREFIX_EXPR_KEYWORDS = new Set(['typeof', 'void', 'delete', 'new'])
 
 const BINARY_EXPR_KEYWORDS = new Set(['in', 'instanceof', 'as'])
+
+const JS_NUMBER_RE =
+  /^(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?|0[oO][0-7](?:_?[0-7])*n?|0[bB][01](?:_?[01])*n?|(?:0|[1-9](?:_?[0-9])*)(?:n|\.(?:[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)?)/
 
 export function isIdentChar(ch: string): boolean {
   return /[A-Za-z0-9_$]/.test(ch)
@@ -110,24 +107,28 @@ export function skipInlineCodeSpan(source: string, pos: number): number {
 
 type ExprTokKind = 'val' | 'prefix' | 'op' | 'open' | 'close' | 'dot'
 
+type DelimFrame = {
+  readonly kind: 'root' | '(' | '[' | '{' | 'tpl'
+  ternary: number
+  readonly isCall?: boolean
+}
+
 /**
  * Validates that the inner text of `{...}` in Markdown is a single JS
  * expression rather than literal JSON (`{"ok": true}`), statements (`{a; b}`),
- * set notation (`{1, 2, 3}`), or plain prose (`{hello world}`).
+ * set notation (`{1, 2, 3}`), units (`{500ms}`), or plain prose (`{hello world}`).
  */
 function isValidInlineExpression(raw: string): boolean {
   const trimmed = raw.trim()
   if (trimmed.length === 0 || /\r?\n[ \t]*\r?\n/.test(trimmed)) return false
 
-  let paren = 0
-  let bracket = 0
-  let brace = 0
-  let ternary = 0
-  const parenIsCall: boolean[] = []
-  const templateBraceDepths: number[] = []
+  const delimStack: DelimFrame[] = [{ kind: 'root', ternary: 0 }]
   let prevKind: ExprTokKind | null = null
   let tokenCount = 0
   const len = trimmed.length
+
+  const topDelim = () => delimStack[delimStack.length - 1]!
+  const inBraceScope = () => delimStack.some((f) => f.kind === '{')
 
   const skipTemplateLiteral = (idx: number): number => {
     let i = idx + 1
@@ -138,8 +139,7 @@ function isValidInlineExpression(raw: string): boolean {
         continue
       }
       if (c === '$' && i + 1 < len && trimmed[i + 1] === '{') {
-        templateBraceDepths.push(brace)
-        brace++
+        delimStack.push({ kind: 'tpl', ternary: 0 })
         return i + 1
       }
       if (c === '`') return i
@@ -164,7 +164,7 @@ function isValidInlineExpression(raw: string): boolean {
       continue
     }
 
-    const atTop = paren === 0 && bracket === 0 && brace === 0
+    const atTop = delimStack.length === 1
 
     if (ch === '"' || ch === "'") {
       if (prevKind === 'val' || prevKind === 'close' || prevKind === 'dot') {
@@ -193,19 +193,11 @@ function isValidInlineExpression(raw: string): boolean {
       if (prevKind === 'val' || prevKind === 'close' || prevKind === 'dot') {
         return false
       }
-      let end = i + 1
-      let sawDot = false
-      while (end < len) {
-        const c = trimmed[end]!
-        if (c === '.') {
-          if (sawDot) break
-          sawDot = true
-          end++
-        } else if (/[0-9a-zA-Z_]/.test(c)) {
-          end++
-        } else {
-          break
-        }
+      const match = JS_NUMBER_RE.exec(trimmed.slice(i))
+      if (!match) return false
+      const end = i + match[0].length
+      if (end < len && (isIdentChar(trimmed[end]!) || trimmed[end] === '.')) {
+        return false
       }
       i = end - 1
       prevKind = 'val'
@@ -223,7 +215,7 @@ function isValidInlineExpression(raw: string): boolean {
         prevKind = 'val'
       } else if (
         PREFIX_EXPR_KEYWORDS.has(word) ||
-        (brace > 0 && STATEMENT_START_KEYWORDS.has(word))
+        (inBraceScope() && STATEMENT_START_KEYWORDS.has(word))
       ) {
         if (prevKind === 'val' || prevKind === 'close') return false
         prevKind = 'prefix'
@@ -242,39 +234,42 @@ function isValidInlineExpression(raw: string): boolean {
       if (prevKind === 'dot') return false
       if (
         ch === '{' &&
-        brace === 0 &&
+        !inBraceScope() &&
         (prevKind === 'val' || prevKind === 'close')
       ) {
         return false
       }
-      if (ch === '(') {
-        parenIsCall.push(prevKind === 'val' || prevKind === 'close')
-        paren++
-      } else if (ch === '[') bracket++
-      else brace++
+      delimStack.push({
+        kind: ch,
+        ternary: 0,
+        ...(ch === '('
+          ? { isCall: prevKind === 'val' || prevKind === 'close' }
+          : {}),
+      })
       prevKind = 'open'
       tokenCount++
       continue
     }
 
     if (ch === ')' || ch === ']' || ch === '}') {
+      const frame = topDelim()
+      if (frame.ternary !== 0) return false
       if (ch === ')') {
-        const wasCall = parenIsCall.pop() === true
-        if (prevKind === 'open' && !wasCall) {
+        if (frame.kind !== '(') return false
+        if (prevKind === 'open' && !frame.isCall) {
           // Empty `()` is only valid as arrow params `() => ...`.
           let look = i + 1
           while (look < len && /\s/.test(trimmed[look]!)) look++
           if (trimmed.slice(look, look + 2) !== '=>') return false
         }
-        paren--
-      } else if (ch === ']') bracket--
-      else {
-        brace--
-        if (
-          templateBraceDepths.length > 0 &&
-          templateBraceDepths[templateBraceDepths.length - 1] === brace
-        ) {
-          templateBraceDepths.pop()
+        delimStack.pop()
+      } else if (ch === ']') {
+        if (frame.kind !== '[') return false
+        delimStack.pop()
+      } else {
+        if (frame.kind !== '{' && frame.kind !== 'tpl') return false
+        delimStack.pop()
+        if (frame.kind === 'tpl') {
           const end = skipTemplateLiteral(i)
           if (end < 0) return false
           i = end
@@ -283,7 +278,6 @@ function isValidInlineExpression(raw: string): boolean {
           continue
         }
       }
-      if (paren < 0 || bracket < 0 || brace < 0) return false
       prevKind = 'close'
       tokenCount++
       continue
@@ -301,16 +295,18 @@ function isValidInlineExpression(raw: string): boolean {
 
     if (ch === '?' && next !== '?') {
       if (prevKind !== 'val' && prevKind !== 'close') return false
-      if (atTop) ternary++
+      topDelim().ternary++
       prevKind = 'op'
       tokenCount++
       continue
     }
     if (ch === ':') {
       if (prevKind !== 'val' && prevKind !== 'close') return false
-      if (atTop) {
-        if (ternary <= 0) return false
-        ternary--
+      const frame = topDelim()
+      if (frame.ternary > 0) {
+        frame.ternary--
+      } else if (frame.kind !== '{') {
+        return false
       }
       prevKind = 'op'
       tokenCount++
@@ -346,7 +342,7 @@ function isValidInlineExpression(raw: string): boolean {
       two === '<<' ||
       two === '>>'
     ) {
-      if (two !== '=>' && (prevKind === null || prevKind === 'op')) return false
+      if (prevKind !== 'val' && prevKind !== 'close') return false
       i++
       prevKind = 'op'
       tokenCount++
@@ -388,11 +384,8 @@ function isValidInlineExpression(raw: string): boolean {
   }
 
   return (
-    paren === 0 &&
-    bracket === 0 &&
-    brace === 0 &&
-    ternary === 0 &&
-    templateBraceDepths.length === 0 &&
+    delimStack.length === 1 &&
+    delimStack[0]!.ternary === 0 &&
     tokenCount > 0 &&
     (prevKind === 'val' || prevKind === 'close')
   )
@@ -503,7 +496,7 @@ export function parseMarkdownParts(
 
   while (lineStart < len) {
     let lineEnd = markdown.indexOf('\n', lineStart)
-    const nextLineStart = lineEnd < 0 ? len : lineEnd + 1
+    let nextLineStart = lineEnd < 0 ? len : lineEnd + 1
     if (lineEnd < 0) lineEnd = len
 
     const fence = matchFenceLine(markdown, lineStart, activeFence)
@@ -514,11 +507,19 @@ export function parseMarkdownParts(
     }
 
     if (!activeFence) {
+      const syncLineBounds = (pos: number) => {
+        if (pos <= lineEnd) return
+        const nl = markdown.indexOf('\n', pos)
+        lineEnd = nl < 0 ? len : nl
+        nextLineStart = nl < 0 ? len : nl + 1
+      }
+
       let i = lineStart
       while (i < lineEnd) {
         const ch = markdown[i]!
         if (ch === '`') {
           i = skipInlineCodeSpan(markdown, i)
+          syncLineBounds(i)
           continue
         }
         if (ch === '\\' && i + 1 < lineEnd && markdown[i + 1] === '{') {
@@ -537,7 +538,7 @@ export function parseMarkdownParts(
             ) {
               pushText(markdown.slice(textStart, i))
               textStart = len
-              lineStart = len
+              nextLineStart = len
               break
             }
             i++
@@ -549,21 +550,13 @@ export function parseMarkdownParts(
             parts.push({ kind: 'expr', code: inner.trim() })
             hasExpr = true
             textStart = closeIdx + 1
-            i = closeIdx + 1
-            if (i > lineEnd) {
-              const nextNl = markdown.indexOf('\n', i)
-              lineStart = nextNl < 0 ? len : nextNl + 1
-              break
-            }
-            continue
           }
           i = closeIdx + 1
+          syncLineBounds(i)
           continue
         }
         i++
       }
-      if (lineStart >= len) break
-      if (i > lineEnd) continue
     }
 
     lineStart = nextLineStart

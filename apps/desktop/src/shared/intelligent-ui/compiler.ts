@@ -475,13 +475,35 @@ function extractSucraseLoc(
 function buildReactiveMarkdownExpr(
   key: string,
   parts: readonly MdxTextPart[],
-): string {
-  const args = parts.map((part) =>
-    part.kind === 'text'
-      ? JSON.stringify(part.value)
-      : `() => (${part.code}\n)`,
-  )
-  return `__velaSafe(() => __h(Markdown, { key: ${JSON.stringify(key)} }, __velaText(${args.join(', ')})), null)`
+): { readonly expr: string; readonly securityError?: VelaUiError } {
+  const args: string[] = []
+  for (const part of parts) {
+    if (part.kind === 'text') {
+      args.push(JSON.stringify(part.value))
+      continue
+    }
+    const secErr = findSecurityViolation(part.code)
+    if (secErr) return { expr: '', securityError: secErr }
+    // Defense-in-depth: if an inline prose brace still fails Sucrase syntax
+    // transpilation, degrade only that brace to literal text rather than
+    // failing the entire MDX message.
+    try {
+      transform(`const __velaExpr = (${part.code}\n);`, {
+        transforms: ['typescript', 'jsx'],
+        jsxRuntime: 'classic',
+        jsxPragma: '__h',
+        jsxFragmentPragma: '__Frag',
+        production: true,
+        filePath: 'vela-expr.tsx',
+      })
+      args.push(`() => (${part.code}\n)`)
+    } catch {
+      args.push(JSON.stringify(`{${part.code}}`))
+    }
+  }
+  return {
+    expr: `__velaSafe(() => __h(Markdown, { key: ${JSON.stringify(key)} }, __velaText(${args.join(', ')})), null)`,
+  }
 }
 
 function assembleMdxComponentSource(
@@ -641,7 +663,16 @@ function compileMdxMode(
 
     if (seg.kind === 'reactive-markdown') {
       const key = `mdx_${i}`
-      visualExprs.push(buildReactiveMarkdownExpr(key, seg.parts))
+      const built = buildReactiveMarkdownExpr(key, seg.parts)
+      if (built.securityError) {
+        return {
+          status: 'error',
+          error: built.securityError,
+          autoClosedCount,
+          compileMs: elapsed(),
+        }
+      }
+      visualExprs.push(built.expr)
       continue
     }
 

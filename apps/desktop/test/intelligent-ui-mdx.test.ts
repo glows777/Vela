@@ -327,6 +327,7 @@ describe('hasVelaMdxSignal zero-overhead fast gate', () => {
       '```vela-ui\nconst [n, setN] = useState(4)\nreturn <Slider label="N" value={n} onChange={setN} />\n```',
       '{"type": "Card", "options": [{"id": "wal", "label": "SQLite"}], "count": 3}',
       '### Table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |',
+      'Use `multiline inline code\n<vela-js>\nconst x = 1\n</vela-js>\n<Slider label="x" />` safely.',
     ]
     for (const sample of negatives) {
       expect(hasVelaMdxSignal(sample)).toBe(false)
@@ -358,7 +359,7 @@ describe('zero-throw allowlist MDX scanner & auto-closer v2', () => {
       '',
       `Price: **\${sqCost}/mo** and **{\`$\${cost.toFixed(2)}\`}/month** with \`{qps}\` in code.`,
       '',
-      'Literal braces stay intact: {"ok": true}, {a; b}, {1, 2, 3}, {hello world}, {()}, {1.2.3}, {}.',
+      'Literal braces stay intact: {"ok": true}, {a; b}, {1, 2, 3}, {hello world}, {()}, {1.2.3}, {500ms}, {0xZZ}, {await fetchData}, {a => => b}, {(a: number)}, {[a: b]}, {}.',
       '',
       '```ts',
       'const x = {qps}; // <Slider /> inside fence is ignored',
@@ -409,6 +410,12 @@ describe('zero-throw allowlist MDX scanner & auto-closer v2', () => {
       expect(literalBraces.markdown).toContain('{hello world}')
       expect(literalBraces.markdown).toContain('{()}')
       expect(literalBraces.markdown).toContain('{1.2.3}')
+      expect(literalBraces.markdown).toContain('{500ms}')
+      expect(literalBraces.markdown).toContain('{0xZZ}')
+      expect(literalBraces.markdown).toContain('{await fetchData}')
+      expect(literalBraces.markdown).toContain('{a => => b}')
+      expect(literalBraces.markdown).toContain('{(a: number)}')
+      expect(literalBraces.markdown).toContain('{[a: b]}')
     }
 
     const jsBlock = res.segments[4]!
@@ -441,6 +448,52 @@ describe('zero-throw allowlist MDX scanner & auto-closer v2', () => {
     const heldTag = scanVelaMdx('Summary line.\n\n<vela-', { streaming: true })
     expect(heldTag.segments).toHaveLength(1)
     expect(heldTag.segments[0]?.kind).toBe('static-markdown')
+  })
+
+  test('terminates cleanly on multiline inline backticks, multiline literal braces, and multiline valid {expr} followed by trailing expressions', async () => {
+    const host = createTrackedHost({ evalTimeoutMs: 250 })
+    const doc = [
+      'Line 1 has `multiline',
+      '<vela-js>',
+      'inline code` and {qps} QPS.',
+      '',
+      'Line 1 has {foo',
+      'Line 2 has bar} and stays literal with {qps}.',
+      '',
+      'Total is {1 +',
+      '2} USD and {qps} reads.',
+      '',
+      'Prose braces: {500ms}, {0xZZ}, {await fetchData}, {a => => b}, {(a: number)}, {[a: b]}.',
+      '',
+      '<vela-js>',
+      'const qps = 420',
+      '</vela-js>',
+    ].join('\n')
+
+    expect(hasVelaMdxSignal(doc)).toBe(true)
+    const scanned = scanVelaMdx(doc, { streaming: false })
+    expect(scanned.segments.filter((s) => s.kind === 'js-block')).toHaveLength(
+      1,
+    )
+
+    const compiled = compileIntelligentUi(doc, {
+      mode: 'mdx',
+      streaming: false,
+    })
+    expect(compiled.status).toBe('ok')
+    if (compiled.status === 'ok') {
+      const res = await host.render('multiline-1', 'edge', compiled.code)
+      expect(res.status).toBe('ready')
+      const md = allMarkdownText(res.tree)
+      expect(md).toContain('inline code` and 420 QPS.')
+      expect(md).toContain(
+        'Line 1 has {foo\nLine 2 has bar} and stays literal with 420.',
+      )
+      expect(md).toContain('Total is 3 USD and 420 reads.')
+      expect(md).toContain(
+        'Prose braces: {500ms}, {0xZZ}, {await fetchData}, {a => => b}, {(a: number)}, {[a: b]}.',
+      )
+    }
   })
 
   test('auto-closer v2 incrementally closes partial array literal props and tolerates ptySoftWrap newlines', () => {
@@ -478,7 +531,9 @@ describe('zero-throw allowlist MDX scanner & auto-closer v2', () => {
 
 describe('real QuickJS-NG sandbox 10-char streaming playback across 5 engines', () => {
   test('streams Claude sample 10 chars at a time: <5% first Markdown (forward ref), <25% first control, preserved $, item-by-item Choice, and ptySoftWrap', async () => {
-    const host = createTrackedHost()
+    // Isolate bulk 200+ frame streaming loops from parallel-test CPU contention;
+    // the strict 30 ms CPU interrupt deadline is verified directly in the security suite below.
+    const host = createTrackedHost({ evalTimeoutMs: 250 })
     const total = CLAUDE_SAMPLE.length
     let firstMarkdownPct: number | null = null
     let firstControlPct: number | null = null
@@ -556,7 +611,7 @@ describe('real QuickJS-NG sandbox 10-char streaming playback across 5 engines', 
   })
 
   test('streams Codex 4-block sample 10 chars at a time: <5% Markdown, <25% control, Chart/Table/Choice item-by-item growth, and ZERO slider snap-back when 4th <vela-js> adds useState at ~85%', async () => {
-    const host = createTrackedHost()
+    const host = createTrackedHost({ evalTimeoutMs: 250 })
     const total = CODEX_SAMPLE.length
     let firstMarkdownPct: number | null = null
     let firstControlPct: number | null = null
@@ -665,7 +720,7 @@ describe('real QuickJS-NG sandbox 10-char streaming playback across 5 engines', 
   })
 
   test('streams Pi, Agy, and Vela realistic samples 10 chars at a time and supports safe sendToAgent(obj)', async () => {
-    const host = createTrackedHost()
+    const host = createTrackedHost({ evalTimeoutMs: 250 })
     const samples = [
       { id: 'pi-1', source: PI_SAMPLE },
       { id: 'agy-1', source: AGY_SAMPLE },
@@ -767,7 +822,7 @@ describe('MDX security sandbox, __velaSafe boundaries, and sendToAgent caps', ()
   })
 
   test('__velaSafe isolates ordinary ReferenceError/TypeError but NEVER swallows timeout, OOM, or SecurityError', async () => {
-    const host = createTrackedHost({ evalTimeoutMs: 60 })
+    const host = createTrackedHost()
 
     // 1. Ordinary ReferenceError in block 2 never kills block 1 or block 3.
     const partialErr = compileIntelligentUi(

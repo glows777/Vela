@@ -120,16 +120,27 @@ function isPendingTagPrefixAtTail(source: string, pos: number): boolean {
   return ALL_SIGNAL_NAMES.some((name) => name.startsWith(tail))
 }
 
-function findInlineJsOpenOnLine(
+/**
+ * Scans from `from` through the end of the line (extending `curLineEnd` across
+ * newlines whenever an inline backtick code span spans multiple lines so
+ * subsequent lines inside the backtick span are never misparsed as MDX).
+ */
+function scanLineForInlineJs(
   source: string,
   from: number,
-  lineEnd: number,
-): number {
+  initialLineEnd: number,
+): { readonly jsPos: number; readonly nextLineStart: number } {
+  const len = source.length
+  let curLineEnd = initialLineEnd
   let i = from
-  while (i < lineEnd) {
+  while (i < curLineEnd) {
     const ch = source[i]!
     if (ch === '`') {
       i = skipInlineCodeSpan(source, i)
+      if (i > curLineEnd) {
+        const nl = source.indexOf('\n', i)
+        curLineEnd = nl < 0 ? len : nl
+      }
       continue
     }
     if (
@@ -137,11 +148,17 @@ function findInlineJsOpenOnLine(
       (i === 0 || !isIdentChar(source[i - 1]!)) &&
       matchJsBlockOpen(source, i) >= 0
     ) {
-      return i
+      return {
+        jsPos: i,
+        nextLineStart: curLineEnd < len ? curLineEnd + 1 : len,
+      }
     }
     i++
   }
-  return -1
+  return {
+    jsPos: -1,
+    nextLineStart: curLineEnd < len ? curLineEnd + 1 : len,
+  }
 }
 
 function advanceAfterBlock(source: string, pos: number): number {
@@ -207,7 +224,10 @@ export function hasVelaMdxSignal(source: string): boolean {
         if (matchJsBlockOpen(source, p) >= 0) return true
         if (matchAllowlistedTag(source, p) !== null) return true
       }
-      if (findInlineJsOpenOnLine(source, p, lineEnd) >= 0) return true
+      const lineScan = scanLineForInlineJs(source, p, lineEnd)
+      if (lineScan.jsPos >= 0) return true
+      lineStart = lineScan.nextLineStart
+      continue
     }
 
     lineStart = lineEnd + 1
@@ -404,14 +424,14 @@ export function scanVelaMdx(
       break
     }
 
-    const inlineJsPos = findInlineJsOpenOnLine(source, p, lineEnd)
-    if (inlineJsPos >= 0) {
-      pos = consumeJsBlock(inlineJsPos, inlineJsPos)
+    const lineScan = scanLineForInlineJs(source, p, lineEnd)
+    if (lineScan.jsPos >= 0) {
+      pos = consumeJsBlock(lineScan.jsPos, lineScan.jsPos)
       mdStart = pos
       continue
     }
 
-    pos = nextLineStart
+    pos = lineScan.nextLineStart
   }
 
   emitMarkdownRange(mdStart, len, streaming)
