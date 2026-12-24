@@ -9,6 +9,7 @@ import type { TranscriptEngine } from './parsers/types.ts'
 import {
   decodeJsonFragment,
   extractContentToolCalls,
+  extractContentToolResults,
   extractTailObjectKeyStrings,
   matchTailBool,
   matchTailInt,
@@ -491,47 +492,64 @@ function salvageClaude(head: string, tail: string): string {
   const msg = msgSlice ? scanDepthOneObject(msgSlice) : null
   const msgId = msg?.strings.get('id')
   const msgRole = msg?.strings.get('role')
-  const toolResultMatch =
-    msgRole !== 'assistant' && /"type"\s*:\s*"tool_result"/.test(msgSlice)
-  const toolUseId = toolResultMatch
+  const contentSlice = msg?.arraySlices.get('content') ?? ''
+  const extractedResults =
+    msgRole !== 'assistant'
+      ? extractContentToolResults(contentSlice, tail, LARGE_OUTPUT_PLACEHOLDER)
+      : []
+  const fallbackToolResultMatch =
+    extractedResults.length === 0 &&
+    msgRole !== 'assistant' &&
+    /"type"\s*:\s*"tool_result"/.test(msgSlice)
+  const fallbackToolUseId = fallbackToolResultMatch
     ? matchTailString(msgSlice, 'tool_use_id')
     : undefined
-  const isError = toolResultMatch
-    ? (matchTailBool(msgSlice, 'is_error') ?? matchTailBool(tail, 'is_error'))
-    : undefined
-  const toolCalls = toolUseId
-    ? []
-    : extractContentToolCalls(
-        msg?.arraySlices.get('content') ?? '',
-        CLAUDE_TOOL_CALL_TYPES,
-      )
+  const toolResults =
+    extractedResults.length > 0
+      ? extractedResults
+      : fallbackToolUseId
+        ? [
+            {
+              toolUseId: fallbackToolUseId,
+              ...((matchTailBool(msgSlice, 'is_error') ??
+              matchTailBool(tail, 'is_error'))
+                ? { isError: true }
+                : {}),
+              content: LARGE_OUTPUT_PLACEHOLDER,
+            },
+          ]
+        : []
+  const toolCalls =
+    toolResults.length > 0
+      ? []
+      : extractContentToolCalls(contentSlice, CLAUDE_TOOL_CALL_TYPES)
 
-  if (!type && !uuid && !toolUseId && toolCalls.length === 0) return ''
+  if (!type && !uuid && toolResults.length === 0 && toolCalls.length === 0)
+    return ''
   const resolvedType =
     type ??
-    (toolUseId
+    (toolResults.length > 0
       ? 'user'
       : toolCalls.length > 0 || msgRole === 'assistant'
         ? 'assistant'
         : 'user')
-  const content = toolUseId
-    ? [
-        {
+  const content =
+    toolResults.length > 0
+      ? toolResults.map((res) => ({
           type: 'tool_result',
-          tool_use_id: toolUseId,
-          ...(isError ? { is_error: true } : {}),
-          content: LARGE_OUTPUT_PLACEHOLDER,
-        },
-      ]
-    : [
-        { type: 'text', text: LARGE_OUTPUT_PLACEHOLDER },
-        ...toolCalls.map((call) => ({
-          type: 'tool_use',
-          ...(call.id ? { id: call.id } : {}),
-          name: call.name,
-          input: { summary: LARGE_OUTPUT_PLACEHOLDER },
-        })),
-      ]
+          tool_use_id: res.toolUseId,
+          ...(res.isError ? { is_error: true } : {}),
+          content: res.content,
+        }))
+      : [
+          { type: 'text', text: LARGE_OUTPUT_PLACEHOLDER },
+          ...toolCalls.map((call) => ({
+            type: 'tool_use',
+            ...(call.id ? { id: call.id } : {}),
+            name: call.name,
+            input: { summary: LARGE_OUTPUT_PLACEHOLDER },
+          })),
+        ]
   return JSON.stringify({
     type: resolvedType,
     ...(uuid ? { uuid } : {}),

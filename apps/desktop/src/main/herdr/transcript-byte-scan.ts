@@ -164,18 +164,12 @@ export function scanDepthOneObject(text: string): DepthOneFields {
   return fields
 }
 
-/**
- * Extracts minimal tool-call metadata (`id`, `name`) from a possibly truncated
- * `message.content` array slice so parsers still register `pendingTools` and
- * attach the subsequent tool result.
- */
-export function extractContentToolCalls(
+function forEachArrayObjectSlice(
   contentSlice: string,
-  matchTypes: ReadonlySet<string> | null,
-): Array<{ id?: string; name: string }> {
+  visit: (elemSlice: string, complete: boolean) => void,
+): void {
   const start = contentSlice.indexOf('[')
-  if (start < 0) return []
-  const calls: Array<{ id?: string; name: string }> = []
+  if (start < 0) return
   let i = start + 1
   while (i < contentSlice.length) {
     i = skipWhitespace(contentSlice, i)
@@ -185,7 +179,44 @@ export function extractContentToolCalls(
       continue
     }
     if (contentSlice[i] !== '{') break
-    const elem = scanDepthOneObject(contentSlice.slice(i))
+    const elemStart = i
+    let depth = 1
+    i += 1
+    while (i < contentSlice.length && depth > 0) {
+      const c = contentSlice[i]
+      if (c === '"') {
+        const sEnd = skipJsonString(contentSlice, i)
+        if (sEnd < 0) {
+          visit(contentSlice.slice(elemStart), false)
+          return
+        }
+        i = sEnd + 1
+        continue
+      }
+      if (c === '{' || c === '[') depth += 1
+      else if (c === '}' || c === ']') depth -= 1
+      i += 1
+    }
+    if (depth > 0) {
+      visit(contentSlice.slice(elemStart), false)
+      return
+    }
+    visit(contentSlice.slice(elemStart, i), true)
+  }
+}
+
+/**
+ * Extracts minimal tool-call metadata (`id`, `name`) from a possibly truncated
+ * `message.content` array slice so parsers still register `pendingTools` and
+ * attach the subsequent tool result.
+ */
+export function extractContentToolCalls(
+  contentSlice: string,
+  matchTypes: ReadonlySet<string> | null,
+): Array<{ id?: string; name: string }> {
+  const calls: Array<{ id?: string; name: string }> = []
+  forEachArrayObjectSlice(contentSlice, (elemSlice) => {
+    const elem = scanDepthOneObject(elemSlice)
     const elemType = elem.strings.get('type')
     const elemName = elem.strings.get('name')
     if (
@@ -195,22 +226,64 @@ export function extractContentToolCalls(
       const elemId = elem.strings.get('id')
       calls.push({ ...(elemId ? { id: elemId } : {}), name: elemName })
     }
-    let depth = 1
-    i += 1
-    while (i < contentSlice.length && depth > 0) {
-      const c = contentSlice[i]
-      if (c === '"') {
-        const sEnd = skipJsonString(contentSlice, i)
-        if (sEnd < 0) return calls
-        i = sEnd + 1
-        continue
-      }
-      if (c === '{' || c === '[') depth += 1
-      else if (c === '}' || c === ']') depth -= 1
-      i += 1
-    }
-  }
+  })
   return calls
+}
+
+export type SalvagedToolResult = {
+  toolUseId: string
+  isError?: boolean
+  content: unknown
+}
+
+/**
+ * Extracts all `tool_result` blocks from a possibly truncated Claude
+ * `message.content` array slice. Reads `is_error` from `tail` strictly for the
+ * truncated trailing element so completed sibling blocks keep their own status
+ * and short content.
+ */
+export function extractContentToolResults(
+  contentSlice: string,
+  tail: string,
+  placeholder: string,
+): SalvagedToolResult[] {
+  const results: SalvagedToolResult[] = []
+  forEachArrayObjectSlice(contentSlice, (elemSlice, complete) => {
+    const elem = scanDepthOneObject(elemSlice)
+    if (elem.strings.get('type') !== 'tool_result') return
+    const toolUseId = elem.strings.get('tool_use_id')
+    if (!toolUseId) return
+    if (complete) {
+      let content: unknown = placeholder
+      try {
+        const parsed = JSON.parse(elemSlice) as Record<string, unknown>
+        const rawContent = parsed?.content
+        if (
+          rawContent !== undefined &&
+          JSON.stringify(rawContent).length <= 16_384
+        ) {
+          content = rawContent
+        }
+      } catch {
+        // Keep placeholder when element JSON cannot be parsed cleanly.
+      }
+      const isError = elem.bools.get('is_error')
+      results.push({
+        toolUseId,
+        ...(isError === true ? { isError: true } : {}),
+        content,
+      })
+      return
+    }
+    const isError =
+      elem.bools.get('is_error') ?? matchTailBool(tail, 'is_error')
+    results.push({
+      toolUseId,
+      ...(isError === true ? { isError: true } : {}),
+      content: placeholder,
+    })
+  })
+  return results
 }
 
 export function matchTailString(tail: string, key: string): string | undefined {

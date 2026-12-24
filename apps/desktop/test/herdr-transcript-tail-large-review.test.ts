@@ -886,4 +886,45 @@ describe('PR #1181 review regression suite', () => {
     expect(parsedSalvage.messages[0]?.tools?.[0]?.status).toBe('done')
     expect(parsedSalvage.messages[0]?.tools?.[0]?.output).toBe('Wrote 3 MiB.')
   })
+
+  test('round-4 Codex P2: batched Claude user record preserves all tool_result statuses and short sibling output', () => {
+    const assistant = JSON.stringify({
+      type: 'assistant',
+      uuid: 'a_batch',
+      parentUuid: null,
+      message: {
+        id: 'msg_batch',
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'tu_1', name: 'Read', input: { p: 'ok' } },
+          { type: 'tool_use', id: 'tu_2', name: 'Bash', input: { c: 'boom' } },
+        ],
+      },
+    })
+    const batchHead = Buffer.from(
+      `{"type":"user","uuid":"u_batch","parentUuid":"a_batch","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"short ok"},{"type":"tool_result","tool_use_id":"tu_2","content":"${'E'.repeat(200)}`,
+      'utf8',
+    )
+    const batchTail = Buffer.from('","is_error": true}]}}', 'utf8')
+    const salvaged = salvageTruncatedOversizedLine(
+      batchHead,
+      batchTail,
+      'claude',
+    )
+    const parsed = parseClaudeTranscript(
+      [
+        { lineNumber: 1, text: assistant },
+        { lineNumber: 2, text: salvaged },
+      ],
+      'claude-batch',
+    )
+    const tools = parsed.messages[0]?.tools ?? []
+    expect(tools).toHaveLength(2)
+    expect(tools[0]?.id).toBe('tu_1')
+    expect(tools[0]?.status).toBe('done')
+    expect(tools[0]?.output).toBe('short ok')
+    expect(tools[1]?.id).toBe('tu_2')
+    expect(tools[1]?.status).toBe('error')
+    expect(tools[1]?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+  })
 })
