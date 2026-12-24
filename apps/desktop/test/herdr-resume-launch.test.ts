@@ -1284,7 +1284,9 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
 
-    // 1. Pure parser: standalone bottom-to-top exit banner, narrow wrap, ANSI CSI, and negative controls.
+    // 1. Pure parser: both --no-daemon ("To continue this session, run:") and default
+    // managed-daemon ("To reconnect, run:") exit banners, narrow wrap, colon-SGR/OSC,
+    // uppercase normalization, bottommost precedence, and negative controls.
     const olderId = '01a2a701-fe2b-7350-851a-b46ff9d447b6'
     const finalId = '01a2a705-ac46-77f1-86ac-a345a15dae8c'
     expect(
@@ -1293,7 +1295,7 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           `› Why did codex resume ${olderId} fail earlier?`,
           `  codex resume ${olderId}`,
           'To continue this session, run:',
-          `  \x1b[36mcodex resume ${finalId}\x1b[0m`,
+          `  \x1b[38:2:120:200:255mcodex resume ${finalId.toUpperCase()}\x1b[0m`,
           'Or run codex resume --all and select Say MARKER_OSCAR.',
         ].join('\n'),
       ),
@@ -1301,6 +1303,22 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     expect(
       extractCodexScreenResumeSessionId(
         `To continue this session, run:\n  codex resume 01a2a705-ac46-77f1-86ac-\na345a15dae8c\nOr run codex resume --all`,
+      ),
+    ).toBe(finalId)
+    expect(
+      extractCodexScreenResumeSessionId(
+        `Disconnected. No turn is running.\nTo reconnect, run:\ncodex resume 01a2a705-ac46-77f1-86ac-a345a15d\nae8c`,
+      ),
+    ).toBe(finalId)
+    expect(
+      extractCodexScreenResumeSessionId(
+        [
+          'To continue this session, run:',
+          `  codex resume ${olderId}`,
+          'Disconnected. No turn is running.',
+          'To reconnect, run:',
+          `codex resume ${finalId}`,
+        ].join('\n'),
       ),
     ).toBe(finalId)
     expect(
@@ -1611,6 +1629,97 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
         })
         expect(resT12).toMatchObject({ resumed: true, reused: false })
         serviceAuto.dispose()
+
+        // Remote SSH finished Codex (`rohan/t10`) reads `rohan/t10` screen and resumes with `on: 'rohan'`.
+        const remoteTerminal = makeTerminal('rohan/t10', {
+          machine: 'rohan',
+          state: 'finished',
+          engine: 'codex',
+          cwd: '/home/remote/work',
+          argv: ['codex', '--no-alt-screen'],
+          labels: {},
+          title: '',
+          pid: null,
+        })
+        const remoteSpawned: unknown[] = []
+        const remoteScreenReads: string[] = []
+        const remotePath = `.codex/sessions/2026/12/24/rollout-2026-12-24T10-05-00-${finalId}.jsonl`
+        const remoteClient = {
+          getSnapshot: (): HerdrSnapshot => ({
+            connection: 'connected',
+            socketPath: '/tmp/hc.sock',
+            herdrAppAvailable: false,
+            machines: [],
+            terminals: [remoteTerminal],
+            templates: [],
+            docs: {},
+          }),
+          subscribe: () => () => {},
+          async fileRead() {
+            const text = `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Remote OSCAR' } })}\n`
+            return { text, first: 1, last: 1, lines: 1 }
+          },
+          async machineExec(opts: { on: string; argv: string[] }) {
+            if (
+              opts.on === 'rohan' &&
+              opts.argv[0] === 'find' &&
+              opts.argv.includes(`rollout-*-${finalId}.jsonl`)
+            ) {
+              return { code: 0, stdout: `${remotePath}\n`, stderr: '' }
+            }
+            return { code: 0, stdout: '', stderr: '' }
+          },
+          async readScreen(term: string) {
+            remoteScreenReads.push(term)
+            return {
+              text: `Disconnected. No turn is running.\nTo reconnect, run:\ncodex resume ${finalId}\n`,
+              complete: true,
+              how: 'screen',
+              why: null,
+            }
+          },
+          async run(opts: unknown) {
+            remoteSpawned.push(opts)
+            return { address: 'rohan/t11' }
+          },
+          async get(addr: string) {
+            return makeTerminal(addr, {
+              machine: 'rohan',
+              state: 'live',
+              engine: 'codex',
+              cwd: '/home/remote/work',
+            })
+          },
+          async label() {},
+        }
+        const remoteService = new HerdrTranscriptService({
+          client: remoteClient,
+          homeDir: home,
+        })
+        try {
+          const remoteState = await remoteService.getTranscript('rohan/t10')
+          expect(remoteScreenReads).toEqual(['rohan/t10'])
+          expect(remoteState.binding).toMatchObject({
+            kind: 'file',
+            engine: 'codex',
+            sessionId: finalId,
+          })
+          const remoteResumed = await resumeHerdrTerminal(
+            remoteClient,
+            'rohan/t10',
+            {
+              transcriptService: remoteService,
+              launchOptions: { home },
+            },
+          )
+          expect(remoteResumed).toMatchObject({ resumed: true, reused: false })
+          expect(remoteSpawned[0]).toMatchObject({
+            on: 'rohan',
+            argv: expect.arrayContaining(['codex', 'resume', finalId]),
+          })
+        } finally {
+          remoteService.dispose()
+        }
       } finally {
         service.dispose()
       }
