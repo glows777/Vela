@@ -99,6 +99,7 @@ struct ChatUserTurnView: View {
 /// `Thought + Commands` step blocks, rich `Textual` Markdown, and output image chips.
 struct ChatAssistantTurnView: View {
     let display: CanonicalTurn
+    let terminalAddress: String
     let engine: String?
     let textSize: ChatTextSize
     let highlighted: Bool
@@ -137,7 +138,7 @@ struct ChatAssistantTurnView: View {
                     let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
                     let handoffRole: IntelligentUISandboxHandoffRole =
                         (isLatestAssistantTurn && id.hasSuffix(":iui:0"))
-                        ? .committedTurn(terminal: display.message.sessionId, mode: mode)
+                        ? .committedTurn(terminal: terminalAddress, mode: mode)
                         : .none
                     IntelligentUIBlockView(
                         blockId: id,

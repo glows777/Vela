@@ -41,10 +41,47 @@ public enum IntelligentUISandboxHandoffRole: Sendable, Equatable {
 /// survives turn settlement with zero snap-back and bounded TTL disposal when unclaimed.
 @MainActor
 public final class IntelligentUISandboxHandoff {
+    private struct SourceHead: Equatable {
+        let raw: String
+        let alnum: String
+
+        static let maxLength = 64
+        static let minPrefixMatchLength = 12
+
+        init(_ source: String) {
+            self.raw = String(source.unicodeScalars.filter { !$0.properties.isWhitespace }.prefix(Self.maxLength))
+            self.alnum = String(
+                source.lowercased().unicodeScalars
+                    .filter { CharacterSet.alphanumerics.contains($0) }
+                    .prefix(Self.maxLength)
+            )
+        }
+
+        func matches(_ other: SourceHead) -> Bool {
+            if !raw.isEmpty && raw == other.raw {
+                return true
+            }
+            if raw.count >= Self.minPrefixMatchLength,
+                other.raw.count >= Self.minPrefixMatchLength,
+                other.raw.hasPrefix(raw) || raw.hasPrefix(other.raw)
+            {
+                return true
+            }
+            if alnum.count >= Self.minPrefixMatchLength,
+                other.alnum.count >= Self.minPrefixMatchLength,
+                other.alnum.hasPrefix(alnum) || alnum.hasPrefix(other.alnum)
+            {
+                return true
+            }
+            return false
+        }
+    }
+
     private final class Entry {
         let mode: VelaUiCompileMode
         let ownerId: ObjectIdentifier
         let sandbox: IntelligentUISandbox
+        var sourceHead: SourceHead
         var tree: VelaUiTree?
         var claimed = false
         var parked = false
@@ -54,11 +91,13 @@ public final class IntelligentUISandboxHandoff {
             mode: VelaUiCompileMode,
             ownerId: ObjectIdentifier,
             sandbox: IntelligentUISandbox,
+            sourceHead: SourceHead,
             tree: VelaUiTree?
         ) {
             self.mode = mode
             self.ownerId = ownerId
             self.sandbox = sandbox
+            self.sourceHead = sourceHead
             self.tree = tree
         }
     }
@@ -75,10 +114,15 @@ public final class IntelligentUISandboxHandoff {
         mode: VelaUiCompileMode,
         ownerId: ObjectIdentifier,
         sandbox: IntelligentUISandbox,
+        source: String,
         tree: VelaUiTree?
     ) {
+        let head = SourceHead(source)
         if let existing = entries[terminal] {
             if existing.ownerId == ownerId, existing.sandbox === sandbox {
+                if head.raw.count >= existing.sourceHead.raw.count {
+                    existing.sourceHead = head
+                }
                 existing.tree = tree
                 return
             }
@@ -87,7 +131,21 @@ public final class IntelligentUISandboxHandoff {
                 existing.sandbox.disposeInBackground()
             }
         }
-        entries[terminal] = Entry(mode: mode, ownerId: ownerId, sandbox: sandbox, tree: tree)
+        entries[terminal] = Entry(
+            mode: mode,
+            ownerId: ownerId,
+            sandbox: sandbox,
+            sourceHead: head,
+            tree: tree
+        )
+    }
+
+    func updateLiveSource(terminal: String, ownerId: ObjectIdentifier, source: String) {
+        guard let entry = entries[terminal], entry.ownerId == ownerId else { return }
+        let head = SourceHead(source)
+        if head.raw.count >= entry.sourceHead.raw.count {
+            entry.sourceHead = head
+        }
     }
 
     func updateLiveTree(terminal: String, ownerId: ObjectIdentifier, tree: VelaUiTree?) {
@@ -130,8 +188,16 @@ public final class IntelligentUISandboxHandoff {
         }
     }
 
-    func claim(terminal: String, mode: VelaUiCompileMode) -> (sandbox: IntelligentUISandbox, tree: VelaUiTree?)? {
-        guard let entry = entries[terminal], !entry.claimed, entry.mode == mode else {
+    func claim(
+        terminal: String,
+        mode: VelaUiCompileMode,
+        source: String
+    ) -> (sandbox: IntelligentUISandbox, tree: VelaUiTree?)? {
+        guard let entry = entries[terminal],
+            !entry.claimed,
+            entry.mode == mode,
+            entry.sourceHead.matches(SourceHead(source))
+        else {
             return nil
         }
         entry.claimed = true
@@ -189,6 +255,7 @@ public final class IntelligentUIBlockController {
     private var activeRuntimeProvider: RuntimeProvider?
     private var activeHandoff: IntelligentUISandboxHandoff?
     private var activeHandoffRole: IntelligentUISandboxHandoffRole = .none
+    private var activeSource: String = ""
 
     public init(blockId: String, streamCoalesceMs: Int = IntelligentUIBlockController.defaultStreamCoalesceMs) {
         self.blockId = blockId
@@ -211,10 +278,15 @@ public final class IntelligentUIBlockController {
         activeRuntimeProvider = cachedRuntime
         activeHandoff = handoff
         activeHandoffRole = handoffRole
+        activeSource = request.source
+
+        if case .livePreview(let terminal, _) = handoffRole {
+            handoff?.updateLiveSource(terminal: terminal, ownerId: ObjectIdentifier(self), source: request.source)
+        }
 
         if sandbox == nil,
             case .committedTurn(let terminal, let mode) = handoffRole,
-            let claimed = handoff?.claim(terminal: terminal, mode: mode)
+            let claimed = handoff?.claim(terminal: terminal, mode: mode, source: request.source)
         {
             claimed.sandbox.setTimerUpdateHandler { [weak self] result in
                 Task { @MainActor [weak self] in
@@ -464,6 +536,7 @@ public final class IntelligentUIBlockController {
                 mode: mode,
                 ownerId: ObjectIdentifier(self),
                 sandbox: created,
+                source: activeSource,
                 tree: tree
             )
         }

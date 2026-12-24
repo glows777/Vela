@@ -167,6 +167,7 @@ public struct ChatStageView: View {
                                         let isLiveTurn = isWorking && turn.id == turns.last?.id
                                         ChatAssistantTurnView(
                                             display: turn,
+                                            terminalAddress: terminal.address,
                                             engine: engine,
                                             textSize: session.chatTextSize,
                                             highlighted: isMatch,

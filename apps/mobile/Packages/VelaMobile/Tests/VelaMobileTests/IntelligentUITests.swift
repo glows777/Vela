@@ -1052,14 +1052,28 @@ struct IntelligentUITests {
         ])
     }
 
-    @Test("IntelligentUISandboxHandoff preserves mid-stream slider state across livePreview -> committedTurn commit")
+    @Test("IntelligentUISandboxHandoff matches PTY-stripped heads, blocks cross-turn hijacking, and preserves slider state")
     @MainActor
     func previewToCommitSandboxHandoffZeroSnapBack() async throws {
         let runtime = try Self.loadCanonicalRuntimeSource()
         let handoff = IntelligentUISandboxHandoff(ttlMilliseconds: 5_000)
         defer { handoff.disposeAll() }
 
-        let mdxCode = #"""
+        let terminalAddress = "local/claude-1"
+        let turn1Source = "First turn about database migrations and schema evolution\n<Divider />"
+        let turn2PreviewSource = "SQLite WAL vs Redis Interactive Estimator for 1000 QPS\n<vela-js>\nconst [qps, setQps] = useState(1000)\n</vela-js>\n<Slider value={qps} />"
+        let turn2CommittedSource = "### **SQLite WAL** vs Redis Interactive Estimator for 1000 QPS\n<vela-js>\nconst [qps, setQps] = useState(1000)\n</vela-js>\n<Slider value={qps} />"
+
+        let turn1Code = #"""
+        function __VelaMdx() {
+          return __h(Stack, { gap: "md", __mdxRoot: true },
+            __h(Markdown, { key: "mdx_0" }, "Turn 1 body")
+          );
+        }
+        return __VelaMdx;
+        """#
+
+        let turn2Code = #"""
         function __VelaMdx() {
           const [qps, setQps] = useState(1000);
           return __h(Stack, { gap: "md", __mdxRoot: true },
@@ -1070,16 +1084,17 @@ struct IntelligentUITests {
         return __VelaMdx;
         """#
 
-        let compileHandler: IntelligentUIBlockController.CompileHandler = { _ in
-            VelaUiCompileResult(status: .ok, code: mdxCode, runtimeSource: runtime)
+        let compileHandler: IntelligentUIBlockController.CompileHandler = { req in
+            let code = req.source == turn1Source ? turn1Code : turn2Code
+            return VelaUiCompileResult(status: .ok, code: code, runtimeSource: runtime)
         }
 
-        // 1. Live preview mounts and user drags slider to 8500.
-        let previewController = IntelligentUIBlockController(blockId: "live:t1:mdx:0", streamCoalesceMs: 0)
+        // 1. Turn 2 live preview mounts on Herdr terminal address and user drags slider to 8500.
+        let previewController = IntelligentUIBlockController(blockId: "live:\(terminalAddress):mdx:0", streamCoalesceMs: 0)
         previewController.enqueue(
-            IntelligentUIBlockSyncRequest(source: "stream", isClosed: false, mode: .mdx),
+            IntelligentUIBlockSyncRequest(source: turn2PreviewSource, isClosed: false, mode: .mdx),
             handoff: handoff,
-            handoffRole: .livePreview(terminal: "t1", mode: .mdx),
+            handoffRole: .livePreview(terminal: terminalAddress, mode: .mdx),
             compile: compileHandler,
             cachedRuntime: { runtime }
         )
@@ -1095,27 +1110,44 @@ struct IntelligentUITests {
         }
         #expect(previewController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
 
-        // 2. Preview disappears before committed turn mounts (parks sandbox instead of disposing).
-        previewController.dispose()
-
-        // 3. Committed turn mounts, claims sandbox immediately with 0ms flash and 0 slider snap-back!
-        let committedController = IntelligentUIBlockController(blockId: "m1:iui:0", streamCoalesceMs: 0)
-        defer { committedController.dispose() }
-        committedController.enqueue(
-            IntelligentUIBlockSyncRequest(source: "settled", isClosed: true, mode: .mdx),
+        // 2. While Turn 2 is actively streaming, older Turn 1 recycles in LazyVStack:
+        // mismatched source head MUST NOT hijack Turn 2's active live sandbox or tree!
+        let recycledTurn1 = IntelligentUIBlockController(blockId: "m1:iui:0", streamCoalesceMs: 0)
+        defer { recycledTurn1.dispose() }
+        recycledTurn1.enqueue(
+            IntelligentUIBlockSyncRequest(source: turn1Source, isClosed: true, mode: .mdx),
             handoff: handoff,
-            handoffRole: .committedTurn(terminal: "t1", mode: .mdx),
+            handoffRole: .committedTurn(terminal: terminalAddress, mode: .mdx),
             compile: compileHandler,
             cachedRuntime: { runtime }
         )
-        // Immediately adopts live tree (8500) before settled compile finishes!
-        #expect(committedController.status == .ready)
-        #expect(committedController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+        #expect(recycledTurn1.tree == nil) // did NOT steal Turn 2's live tree!
+        let deadlineTurn1 = Date().addingTimeInterval(1.0)
+        while recycledTurn1.tree == nil && Date() < deadlineTurn1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(recycledTurn1.tree?.root?.childNodes[0].textContent == "Turn 1 body")
+
+        // 3. Turn 2 preview disappears and committed Turn 2 mounts with Markdown formatting restored:
+        // alnum source-head matches, claiming Turn 2's sandbox with 0ms flash and 0 slider snap-back!
+        previewController.dispose()
+
+        let committedTurn2 = IntelligentUIBlockController(blockId: "m2:iui:0", streamCoalesceMs: 0)
+        defer { committedTurn2.dispose() }
+        committedTurn2.enqueue(
+            IntelligentUIBlockSyncRequest(source: turn2CommittedSource, isClosed: true, mode: .mdx),
+            handoff: handoff,
+            handoffRole: .committedTurn(terminal: terminalAddress, mode: .mdx),
+            compile: compileHandler,
+            cachedRuntime: { runtime }
+        )
+        #expect(committedTurn2.status == .ready)
+        #expect(committedTurn2.tree?.root?.childNodes[0].textContent == "QPS: 8500")
 
         // After settled compile hot-swaps onto the handed-off sandbox, slider stays at 8500!
         try await Task.sleep(for: .milliseconds(40))
-        #expect(committedController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
-        #expect(committedController.tree?.root?.childNodes[1].props["value"]?.doubleValue == 8500)
+        #expect(committedTurn2.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+        #expect(committedTurn2.tree?.root?.childNodes[1].props["value"]?.doubleValue == 8500)
     }
 
     // MARK: - Diff Engine & Zero Internal Jargon Presentation

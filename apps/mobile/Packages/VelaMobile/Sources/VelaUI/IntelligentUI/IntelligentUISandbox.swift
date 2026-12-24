@@ -158,17 +158,20 @@ public final class IntelligentUISandbox: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             let settled = OSAllocatedUnfairLock(initialState: false)
             let timer = DispatchSource.makeTimerSource(queue: Self.watchdogQueue)
-            // Watchdog grace sits slightly above the cooperative JS tick budget so cooperative
-            // `__velaTick()` interrupts and unwinds the VM thread cleanly first.
-            timer.schedule(deadline: .now() + .milliseconds(timeoutMs + 80))
-            timer.setEventHandler {
+            let claimResult: @Sendable () -> Bool = {
                 let won = settled.withLock { already -> Bool in
                     if already { return false }
                     already = true
                     return true
                 }
                 timer.cancel()
-                guard won else { return }
+                return won
+            }
+            // Watchdog grace sits slightly above the cooperative JS tick budget so cooperative
+            // `__velaTick()` interrupts and unwinds the VM thread cleanly first.
+            timer.schedule(deadline: .now() + .milliseconds(timeoutMs + 80))
+            timer.setEventHandler {
+                guard claimResult() else { return }
                 abortedFlag.withLock { $0 = true }
                 deadlineState.withLock { $0.exceeded = true }
                 continuation.resume(
@@ -188,13 +191,7 @@ public final class IntelligentUISandbox: @unchecked Sendable {
             queue.async {
                 if abortedFlag.withLock({ $0 }) {
                     coreRef.disposeOnQueue(runGuestCleanup: false)
-                    let won = settled.withLock { already -> Bool in
-                        if already { return false }
-                        already = true
-                        return true
-                    }
-                    timer.cancel()
-                    if won {
+                    if claimResult() {
                         continuation.resume(
                             returning: VelaUiRenderResult(
                                 instanceId: instanceId,
@@ -209,22 +206,9 @@ public final class IntelligentUISandbox: @unchecked Sendable {
                     }
                     return
                 }
-
                 let result = work(coreRef)
-
-                if abortedFlag.withLock({ $0 }) {
-                    coreRef.disposeOnQueue(runGuestCleanup: false)
-                }
-
-                let won = settled.withLock { already -> Bool in
-                    if already { return false }
-                    already = true
-                    return true
-                }
-                timer.cancel()
-                if won {
-                    continuation.resume(returning: result)
-                }
+                if abortedFlag.withLock({ $0 }) { coreRef.disposeOnQueue(runGuestCleanup: false) }
+                if claimResult() { continuation.resume(returning: result) }
             }
         }
     }
