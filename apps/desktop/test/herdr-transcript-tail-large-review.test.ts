@@ -927,4 +927,148 @@ describe('PR #1181 review regression suite', () => {
     expect(tools[1]?.status).toBe('error')
     expect(tools[1]?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
   })
+
+  test('round-5 Codex P2: preserves Pi compaction, branch_summary, custom, and Claude system chain links on oversize salvage/compaction', () => {
+    const piMsg1 = JSON.stringify({
+      type: 'message',
+      id: 'p_m1',
+      timestamp: '2026-12-24T00:00:01Z',
+      message: { role: 'user', content: 'pi-before-compaction' },
+    })
+    const piMsg2 = JSON.stringify({
+      type: 'message',
+      id: 'p_m2',
+      parentId: 'p_cmp',
+      timestamp: '2026-12-24T00:00:03Z',
+      message: { role: 'user', content: 'pi-after-compaction' },
+    })
+    const piCompactRaw = JSON.stringify({
+      type: 'compaction',
+      details: { huge: 'D'.repeat(200_000) },
+      summary: 'S'.repeat(3 * 1024 * 1024),
+      id: 'p_cmp',
+      parentId: 'p_m1',
+      firstKeptEntryId: 'p_m1',
+      timestamp: '2026-12-24T00:00:02Z',
+    })
+    const piSalvagedCmp = salvageTruncatedOversizedLine(
+      Buffer.from(piCompactRaw.slice(0, 65_536), 'utf8'),
+      Buffer.from(piCompactRaw.slice(-4_096), 'utf8'),
+      'pi',
+    )
+    const piCompactHeadFirstRaw = JSON.stringify({
+      type: 'compaction',
+      id: 'p_cmp',
+      parentId: 'p_m1',
+      firstKeptEntryId: 'p_m1',
+      timestamp: '2026-12-24T00:00:02Z',
+      summary: 'S'.repeat(3 * 1024 * 1024),
+      details: { huge: 'D'.repeat(200_000) },
+    })
+    const piSalvagedCmpHead = salvageTruncatedOversizedLine(
+      Buffer.from(piCompactHeadFirstRaw.slice(0, 65_536), 'utf8'),
+      Buffer.from(piCompactHeadFirstRaw.slice(-4_096), 'utf8'),
+      'pi',
+    )
+    const piCompactOut = compactOversizedLine(piCompactRaw, 'pi')
+    for (const cmpLine of [piSalvagedCmp, piSalvagedCmpHead, piCompactOut]) {
+      const parsed = parsePiTranscript(
+        [
+          { lineNumber: 1, text: piMsg1 },
+          { lineNumber: 2, text: cmpLine },
+          { lineNumber: 3, text: piMsg2 },
+        ],
+        'pi-cmp-s',
+      )
+      expect(parsed.messages.map((m) => m.role)).toEqual([
+        'user',
+        'system',
+        'user',
+      ])
+      expect(parsed.messages[0]?.text).toBe('pi-before-compaction')
+      expect(parsed.messages[1]?.text).toContain(LARGE_OUTPUT_PLACEHOLDER)
+      expect(parsed.messages[2]?.text).toBe('pi-after-compaction')
+      expect(JSON.parse(cmpLine).firstKeptEntryId).toBe('p_m1')
+    }
+
+    // Pi branch_summary and custom entries keep id/parentId without emitting bogus messages.
+    const branchSumLine = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"branch_summary","summary":"${'B'.repeat(400)}`,
+        'utf8',
+      ),
+      Buffer.from(
+        '","id":"p_bs","parentId":"p_m1","timestamp":"2026-12-24T00:00:02Z"}',
+        'utf8',
+      ),
+      'pi',
+    )
+    const customLine = salvageTruncatedOversizedLine(
+      Buffer.from(`{"type":"custom","data":"${'C'.repeat(400)}`, 'utf8'),
+      Buffer.from('","id":"p_cu","parentId":"p_bs"}', 'utf8'),
+      'pi',
+    )
+    const piAfterChain = JSON.stringify({
+      type: 'message',
+      id: 'p_end',
+      parentId: 'p_cu',
+      message: { role: 'user', content: 'pi-chain-tail' },
+    })
+    const piChainParsed = parsePiTranscript(
+      [
+        { lineNumber: 1, text: piMsg1 },
+        { lineNumber: 2, text: branchSumLine },
+        { lineNumber: 3, text: customLine },
+        { lineNumber: 4, text: piAfterChain },
+      ],
+      'pi-chain-s',
+    )
+    expect(piChainParsed.messages.map((m) => m.text)).toEqual([
+      'pi-before-compaction',
+      'pi-chain-tail',
+    ])
+
+    // Claude oversized system entry preserves uuid/parentUuid without fabricating a message.
+    const claudeSys = salvageTruncatedOversizedLine(
+      Buffer.from(
+        `{"type":"system","uuid":"c_sys","parentUuid":"c_u1","data":"${'Z'.repeat(400)}`,
+        'utf8',
+      ),
+      Buffer.from('"}', 'utf8'),
+      'claude',
+    )
+    expect(JSON.parse(claudeSys).message).toBeUndefined()
+    const claudeParsed = parseClaudeTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'user',
+            uuid: 'c_u1',
+            parentUuid: null,
+            message: { role: 'user', content: 'claude-before-sys' },
+          }),
+        },
+        { lineNumber: 2, text: claudeSys },
+        {
+          lineNumber: 3,
+          text: JSON.stringify({
+            type: 'assistant',
+            uuid: 'c_a2',
+            parentUuid: 'c_sys',
+            message: {
+              id: 'm_c2',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'claude-after-sys' }],
+            },
+          }),
+        },
+      ],
+      'claude-sys-s',
+    )
+    expect(claudeParsed.messages.map((m) => m.text)).toEqual([
+      'claude-before-sys',
+      'claude-after-sys',
+    ])
+  })
 })

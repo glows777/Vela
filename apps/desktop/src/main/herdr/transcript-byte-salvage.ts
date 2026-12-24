@@ -533,6 +533,24 @@ function salvageClaude(head: string, tail: string): string {
       : toolCalls.length > 0 || msgRole === 'assistant'
         ? 'assistant'
         : 'user')
+  const baseFields = {
+    type: resolvedType,
+    ...(uuid ? { uuid } : {}),
+    ...(parentUuid
+      ? { parentUuid }
+      : hasParentNull
+        ? { parentUuid: null }
+        : {}),
+    ...(timestamp ? { timestamp } : {}),
+  }
+  if (
+    toolResults.length === 0 &&
+    toolCalls.length === 0 &&
+    resolvedType !== 'user' &&
+    resolvedType !== 'assistant'
+  ) {
+    return JSON.stringify(baseFields)
+  }
   const content =
     toolResults.length > 0
       ? toolResults.map((res) => ({
@@ -551,14 +569,7 @@ function salvageClaude(head: string, tail: string): string {
           })),
         ]
   return JSON.stringify({
-    type: resolvedType,
-    ...(uuid ? { uuid } : {}),
-    ...(parentUuid
-      ? { parentUuid }
-      : hasParentNull
-        ? { parentUuid: null }
-        : {}),
-    ...(timestamp ? { timestamp } : {}),
+    ...baseFields,
     message: {
       ...(msgId ? { id: msgId } : {}),
       role: resolvedType === 'user' ? 'user' : 'assistant',
@@ -573,12 +584,34 @@ function salvagePi(head: string, tail: string): string {
   const msg = msgSlice ? scanDepthOneObject(msgSlice) : null
   const tailStrings = extractTailObjectKeyStrings(
     tail,
-    new Set(['type', 'id', 'parentId', 'timestamp']),
+    new Set(['type', 'id', 'parentId', 'firstKeptEntryId', 'timestamp']),
   )
   const type = top.strings.get('type') ?? tailStrings.get('type') ?? 'message'
   const id = top.strings.get('id') ?? tailStrings.get('id')
   const parentId = top.strings.get('parentId') ?? tailStrings.get('parentId')
+  const firstKeptEntryId =
+    top.strings.get('firstKeptEntryId') ?? tailStrings.get('firstKeptEntryId')
   const timestamp = top.strings.get('timestamp') ?? tailStrings.get('timestamp')
+  const chainFields = {
+    ...(id ? { id } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(timestamp ? { timestamp } : {}),
+  }
+  if (type === 'compaction') {
+    return JSON.stringify({
+      type: 'compaction',
+      ...chainFields,
+      ...(firstKeptEntryId ? { firstKeptEntryId } : {}),
+      summary: LARGE_OUTPUT_PLACEHOLDER,
+    })
+  }
+  if (type === 'branch_summary') {
+    return JSON.stringify({
+      type: 'branch_summary',
+      ...chainFields,
+      summary: LARGE_OUTPUT_PLACEHOLDER,
+    })
+  }
   const role = msg?.strings.get('role')
   const toolCallId =
     msg?.strings.get('toolCallId') ?? msg?.strings.get('tool_use_id')
@@ -586,9 +619,7 @@ function salvagePi(head: string, tail: string): string {
   if (role === 'toolResult' || toolCallId) {
     return JSON.stringify({
       type: 'message',
-      ...(id ? { id } : {}),
-      ...(parentId ? { parentId } : {}),
-      ...(timestamp ? { timestamp } : {}),
+      ...chainFields,
       message: {
         role: 'toolResult',
         ...(toolCallId ? { toolCallId } : {}),
@@ -609,9 +640,7 @@ function salvagePi(head: string, tail: string): string {
   ) {
     return JSON.stringify({
       type: 'message',
-      ...(id ? { id } : {}),
-      ...(parentId ? { parentId } : {}),
-      ...(timestamp ? { timestamp } : {}),
+      ...chainFields,
       message: {
         role: role === 'user' ? 'user' : 'assistant',
         content: [
@@ -625,6 +654,9 @@ function salvagePi(head: string, tail: string): string {
         ],
       },
     })
+  }
+  if (id) {
+    return JSON.stringify({ type, ...chainFields })
   }
   return ''
 }
