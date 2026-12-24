@@ -7,6 +7,10 @@
 - Clicking a finished Herdr agent in `⌘K` Command Palette now directly resumes its underlying CLI session (`codex`, `claude`, `agy`, `pi`, or `vela`) into a live tab using existing permission/telemetry/space launch settings (reusing an already-live tab bound to the same `(machine, engine, sessionId)` and falling back silently to the read-only finished view when no session ID is resolvable), and `HerdrFinishedBar` now exposes a **Resume session** button for resumable finished sessions. [#1180](https://github.com/glows777/Vela/issues/1180)
 - `Bind transcript` now resolves real session titles via `extractSessionTitleForBinding` (including Codex `session_index.jsonl`, Antigravity `.pbtxt`, Claude tail `customTitle`, and Pi tail `session_info.name`) and shows compact `shortId · folder` metadata with the full session ID and path in the tooltip instead of bare 36-character UUID rows. [#1180](https://github.com/glows777/Vela/issues/1180)
 
+### Fixed
+
+- Fixed Desktop Artifacts **Tablet (`768 px`)** and **Mobile (`390 px`)** viewport presets shrinking below `768 px` / `Fill` in the default unexpanded drawer: framed HTML and JSX/TSX previews now lay out at exact `768 px` and `390 px` CSS widths and proportionally fit-scale to narrow panels via `ResizeObserver` without reloading the iframe, while open **Comment** notes refresh picked element bounds across iframe height/scale changes and preserve typed drafts across drawer resize and **Expand drawer**. [#1171](https://github.com/glows777/Vela/issues/1171)
+
 ## [0.14.25] - 2026-12-24
 
 ### Fixed

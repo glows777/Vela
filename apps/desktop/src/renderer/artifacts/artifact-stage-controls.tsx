@@ -21,7 +21,13 @@ import {
   Tablet,
   X,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useI18n } from '../i18n.tsx'
 import { CodeLineSpans } from '../inspector/files-parts.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
@@ -232,13 +238,39 @@ export function ArtifactViewportFrame({
 }) {
   const { t } = useI18n()
   const framed = interactive && (viewport === 'tablet' || viewport === 'mobile')
+  const viewportWidth = framed ? (viewport === 'tablet' ? 768 : 390) : undefined
+  const areaRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    const frame = frameRef.current
+    if (!viewportWidth || !area || !frame) return
+
+    // Measure the space below the caption, independent of the unscaled frame.
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      if (!width) return
+      // Chromium snaps the uniform border to device pixels at fractional display scales.
+      const borders = 2 * parseFloat(getComputedStyle(frame).borderLeftWidth)
+      const scale = Math.min(1, width / (viewportWidth + borders))
+      frame.style.height = `${Math.max(0, height / scale - borders)}px`
+      frame.style.transform = `scale(${scale})`
+    })
+    observer.observe(area)
+    return () => {
+      observer.disconnect()
+      frame.style.height = ''
+      frame.style.transform = ''
+    }
+  }, [viewportWidth])
 
   return (
     <div
       data-artifact-viewport-stage={interactive ? viewport : undefined}
       className={cn(
         'flex flex-1 min-h-0 size-full flex-col',
-        framed && 'items-center overflow-auto bg-canvas px-4 py-3',
+        framed && 'items-center overflow-clip bg-canvas px-4 py-3',
       )}
     >
       {framed ? (
@@ -251,16 +283,20 @@ export function ArtifactViewportFrame({
             : t('artifacts.viewport.mobileCaption')}
         </div>
       ) : null}
-      <div
-        data-artifact-viewport-frame={interactive ? viewport : undefined}
-        className={cn(
-          'flex flex-1 min-h-0 w-full flex-col',
-          framed &&
-            'overflow-hidden rounded-paper border border-paper-edge bg-paper shadow-paper',
-          framed && (viewport === 'tablet' ? 'max-w-[768px]' : 'max-w-[390px]'),
-        )}
-      >
-        {children}
+      <div ref={areaRef} className="flex flex-1 min-h-0 w-full flex-col">
+        <div
+          ref={frameRef}
+          data-artifact-viewport-frame={interactive ? viewport : undefined}
+          style={{ width: viewportWidth }}
+          className={cn(
+            'flex min-h-0 flex-col',
+            framed
+              ? 'mx-auto box-content flex-none origin-top-left overflow-hidden rounded-paper border border-paper-edge bg-paper shadow-paper'
+              : 'w-full flex-1',
+          )}
+        >
+          {children}
+        </div>
       </div>
     </div>
   )

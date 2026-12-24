@@ -9,7 +9,14 @@
  */
 
 import { Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
@@ -106,7 +113,11 @@ export function ArtifactsPanel({
   const [mode, setMode] = useState<'preview' | 'code'>('preview')
   const [viewport, setViewport] = useState<ArtifactViewportMode>('fill')
   const [commentMode, setCommentMode] = useState(false)
-  const [picked, setPicked] = useState<ArtifactPickedElement | null>(null)
+  // Iframe-local pick; the note position is projected from it on every layout change.
+  const [rawPicked, setRawPicked] = useState<ArtifactPickedElement | null>(null)
+  const [pickKey, setPickKey] = useState(0)
+  const [projectedPick, setProjectedPick] =
+    useState<ArtifactPickedElement | null>(null)
   const [runtimeError, setRuntimeError] = useState<ArtifactRuntimeError | null>(
     null,
   )
@@ -143,7 +154,7 @@ export function ArtifactsPanel({
     setMode('preview')
     setViewport('fill')
     setCommentMode(false)
-    setPicked(null)
+    setRawPicked(null)
     setRuntimeError(null)
     setReloadNonce(0)
     setActionNotice(null)
@@ -170,21 +181,46 @@ export function ArtifactsPanel({
     }
   }, [])
 
-  const handlePickElement = useCallback((rawPicked: ArtifactPickedElement) => {
+  // Re-project before paint whenever the canvas or the (scaled) iframe resizes,
+  // so an open note follows its element through separator drags and Expand.
+  useLayoutEffect(() => {
     const iframeEl = iframeRef.current
     const canvasEl = canvasRef.current
-    if (!iframeEl || !canvasEl) {
-      setPicked(rawPicked)
+    if (!rawPicked || !iframeEl || !canvasEl) {
+      setProjectedPick(rawPicked)
       return
     }
-    setPicked(
-      offsetPickedElementRect(
-        rawPicked,
-        iframeEl.getBoundingClientRect(),
-        canvasEl.getBoundingClientRect(),
-      ),
-    )
+    const project = () => {
+      if (!iframeEl.isConnected || !canvasEl.isConnected) return
+      setProjectedPick(
+        offsetPickedElementRect(
+          rawPicked,
+          iframeEl.getBoundingClientRect(),
+          canvasEl.getBoundingClientRect(),
+          { width: iframeEl.offsetWidth, height: iframeEl.offsetHeight },
+        ),
+      )
+    }
+    project()
+    // `ArtifactViewportFrame` observed its area first, so its scale is applied
+    // before this observer reads the iframe bounds in the same frame.
+    const observer = new ResizeObserver(project)
+    observer.observe(canvasEl)
+    observer.observe(iframeEl)
+    return () => observer.disconnect()
+  }, [rawPicked])
+
+  const handleNewPick = useCallback((picked: ArtifactPickedElement) => {
+    setRawPicked(picked)
+    setPickKey((n) => n + 1)
   }, [])
+
+  const handlePickRectUpdate = useCallback(
+    (rect: ArtifactPickedElement['rect']) => {
+      setRawPicked((prev) => (prev ? { ...prev, rect } : null))
+    },
+    [],
+  )
 
   const { handleIframeLoad } = useArtifactIframeBridge({
     iframeRef,
@@ -194,7 +230,8 @@ export function ArtifactsPanel({
     commentMode,
     theme,
     onRuntimeError: setRuntimeError,
-    onPickElement: handlePickElement,
+    onPickElement: handleNewPick,
+    onPickRectUpdate: handlePickRectUpdate,
   })
 
   const showTransientNotice = useCallback((message: string) => {
@@ -255,6 +292,7 @@ export function ArtifactsPanel({
         if (handleRef.current?.token !== token) return
         setRegistered({ id: activeId, handle: updated })
         setRuntimeError(null)
+        setRawPicked(null)
         setReloadNonce((n) => n + 1)
       },
       (cause) => showTransientNotice(errorMessage(cause)),
@@ -377,22 +415,22 @@ export function ArtifactsPanel({
 
   const handleReload = useCallback(() => {
     setRuntimeError(null)
-    setPicked(null)
+    setRawPicked(null)
     setLoadError(null)
     setReloadNonce((n) => n + 1)
   }, [setLoadError])
 
   const handleSubmitComment = useCallback(
     (comment: string) => {
-      if (!active || !picked || !onSendFeedback) return
+      if (!active || !rawPicked || !onSendFeedback) return
       const payload = formatArtifactCommentMessage({
         artifactTitle: active.title,
         artifactPath: artifactFeedbackPath(active),
-        selector: picked.selector,
-        textExcerpt: picked.textExcerpt,
+        selector: rawPicked.selector,
+        textExcerpt: rawPicked.textExcerpt,
         comment,
       })
-      setPicked(null)
+      setRawPicked(null)
       setCommentMode(false)
       void Promise.resolve(onSendFeedback(payload, 'send')).then(
         (outcome) =>
@@ -404,7 +442,7 @@ export function ArtifactsPanel({
         (cause) => showTransientNotice(errorMessage(cause)),
       )
     },
-    [active, onSendFeedback, picked, showTransientNotice, t],
+    [active, onSendFeedback, rawPicked, showTransientNotice, t],
   )
 
   const handleFixInChat = useCallback(() => {
@@ -504,7 +542,7 @@ export function ArtifactsPanel({
                 setMode(next)
                 if (next === 'code') {
                   setCommentMode(false)
-                  setPicked(null)
+                  setRawPicked(null)
                 }
               }}
               className="[&>label]:h-[22px] [&>label]:px-2"
@@ -520,7 +558,7 @@ export function ArtifactsPanel({
               value={viewport}
               onChange={(next) => {
                 setViewport(next)
-                setPicked(null)
+                setRawPicked(null)
               }}
             />
           ) : null}
@@ -543,7 +581,7 @@ export function ArtifactsPanel({
               onClick={() => {
                 setCommentMode((prev) => {
                   const next = !prev
-                  if (!next) setPicked(null)
+                  if (!next) setRawPicked(null)
                   return next
                 })
               }}
@@ -721,12 +759,12 @@ export function ArtifactsPanel({
           </div>
         )}
 
-        {picked && commentMode ? (
+        {rawPicked && projectedPick && commentMode ? (
           <ArtifactCommentNote
-            key={`${picked.selector}:${picked.rect.x}:${picked.rect.y}`}
-            picked={picked}
+            key={pickKey}
+            picked={projectedPick}
             containerSize={canvasSize}
-            onCancel={() => setPicked(null)}
+            onCancel={() => setRawPicked(null)}
             onSubmit={handleSubmitComment}
           />
         ) : null}
