@@ -9,7 +9,6 @@ import type { TerminalProfileSnapshot } from '../../shared/terminal-profile.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState } from '../i18n.tsx'
 
-const OVERFLOW_THRESHOLD_PX = 4
 const WRAP_BOTTOM_THRESHOLD_PX = 8
 const OVERLAY_SCROLLBAR_GUARD_PX = 14
 const TERMINAL_PROFILE_WAIT_MS = 250
@@ -66,44 +65,16 @@ export function formatTerminalLinkError(
   })
 }
 
-export type TerminalOverflowInfo = {
-  cols: number
-  rows: number
-  horizontal: boolean
-  vertical: boolean
-}
-
-export function sameTerminalOverflow(
-  a: TerminalOverflowInfo | null,
-  b: TerminalOverflowInfo | null,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return (
-    a.cols === b.cols &&
-    a.rows === b.rows &&
-    a.horizontal === b.horizontal &&
-    a.vertical === b.vertical
-  )
-}
-
-export function measureTerminalViewportOverflow(
-  wrap: Pick<
-    HTMLElement,
-    'clientWidth' | 'clientHeight' | 'scrollWidth' | 'scrollHeight'
-  > | null,
-  term: Pick<Terminal, 'cols' | 'rows'> | null,
-  ptySize: { cols: number; rows: number } | null,
-): TerminalOverflowInfo | null {
-  if (!wrap || !term || wrap.clientWidth <= 0 || wrap.clientHeight <= 0) {
-    return null
-  }
-  const horizontal = wrap.scrollWidth > wrap.clientWidth + OVERFLOW_THRESHOLD_PX
-  const vertical = wrap.scrollHeight > wrap.clientHeight + OVERFLOW_THRESHOLD_PX
-  if (!horizontal && !vertical) return null
-  const cols = ptySize?.cols ?? term.cols
-  const rows = ptySize?.rows ?? term.rows
-  return cols > 0 && rows > 0 ? { cols, rows, horizontal, vertical } : null
+/** Returns the inner horizontal width of the terminal scroll wrapper excluding padding. */
+export function readTerminalViewportInnerWidth(
+  wrap: HTMLElement | null,
+): number {
+  if (!wrap || wrap.clientWidth <= 0) return 0
+  if (typeof window === 'undefined') return wrap.clientWidth
+  const style = window.getComputedStyle(wrap)
+  const padLeft = Number.parseFloat(style.paddingLeft) || 0
+  const padRight = Number.parseFloat(style.paddingRight) || 0
+  return Math.max(0, wrap.clientWidth - padLeft - padRight)
 }
 
 export type TerminalScrollSnapshot = {
@@ -147,7 +118,7 @@ export function restoreTerminalScrollOnShow(options: {
   focusTerminal: () => void
   fitInteractive: () => void
   scheduleWrapBottomScroll: () => void
-  scheduleMeasureOverflow: () => void
+  scheduleSyncLayout: () => void
 }): void {
   const {
     term,
@@ -160,7 +131,7 @@ export function restoreTerminalScrollOnShow(options: {
     focusTerminal,
     fitInteractive,
     scheduleWrapBottomScroll,
-    scheduleMeasureOverflow,
+    scheduleSyncLayout,
   } = options
 
   if (term) {
@@ -194,7 +165,7 @@ export function restoreTerminalScrollOnShow(options: {
     } else if (stickWrapToBottom.current) {
       scheduleWrapBottomScroll()
     }
-    scheduleMeasureOverflow()
+    scheduleSyncLayout()
   }
 
   if (autoFocus) {

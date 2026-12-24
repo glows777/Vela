@@ -800,13 +800,24 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     mkdirSync(outsideDir, { recursive: true })
 
     savePreferences(
-      { defaultTerminal: 'kaku', terminalAppearance: 'vela' },
+      {
+        defaultTerminal: 'kaku',
+        terminalAppearance: 'vela',
+        terminalFontSize: 13,
+        terminalWidthMode: 'wrap',
+      },
       userDataDir,
     )
     expect(loadPreferences(userDataDir)).toMatchObject({
       defaultTerminal: 'kaku',
       terminalAppearance: 'vela',
+      terminalFontSize: 13,
+      terminalWidthMode: 'wrap',
     })
+
+    // Out-of-range font size patch preserves the existing valid setting.
+    savePreferences({ terminalFontSize: 99 }, userDataDir)
+    expect(loadPreferences(userDataDir).terminalFontSize).toBe(13)
 
     const runtimeSettings: RuntimeSettingsState = {
       folder: agentDir,
@@ -833,14 +844,23 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     )
     expect(merged.defaultTerminal).toBe('kaku')
     expect(merged.terminalAppearance).toBe('vela')
+    expect(merged.terminalFontSize).toBe(13)
+    expect(merged.terminalWidthMode).toBe('wrap')
 
-    // Resetting to defaults omits optional keys on disk and exposes `'auto'` / `'system'` in SettingsState.
+    // Resetting to defaults omits optional keys on disk and exposes defaults in SettingsState.
     savePreferences(
-      { defaultTerminal: 'auto', terminalAppearance: 'system' },
+      {
+        defaultTerminal: 'auto',
+        terminalAppearance: 'system',
+        terminalFontSize: null,
+        terminalWidthMode: 'shrink',
+      },
       userDataDir,
     )
     expect(loadPreferences(userDataDir).defaultTerminal).toBeUndefined()
     expect(loadPreferences(userDataDir).terminalAppearance).toBeUndefined()
+    expect(loadPreferences(userDataDir).terminalFontSize).toBeUndefined()
+    expect(loadPreferences(userDataDir).terminalWidthMode).toBeUndefined()
     const mergedDefault = applyDesktopPreferences(
       runtimeSettings,
       userDataDir,
@@ -849,6 +869,8 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     )
     expect(mergedDefault.defaultTerminal).toBe('auto')
     expect(mergedDefault.terminalAppearance).toBe('system')
+    expect(mergedDefault.terminalFontSize).toBeUndefined()
+    expect(mergedDefault.terminalWidthMode).toBe('shrink')
 
     // `getTerminalProfile` is always handled locally (both online and offline).
     const stubSnapshot: TerminalProfileSnapshot = {

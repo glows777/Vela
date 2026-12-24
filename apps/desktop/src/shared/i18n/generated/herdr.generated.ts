@@ -82,17 +82,22 @@ export type SimpleMessageKey =
   | "herdr.startup.cardAria" | "herdr.startup.dismiss" | "herdr.startup.escapeHint"
   | "herdr.startup.headline.opening" | "herdr.startup.headline.sending"
   | "herdr.startup.openTerminal" | "herdr.startup.showSidebar" | "herdr.startup.step.opening"
-  | "herdr.startup.step.sending" | "herdr.terminal.connecting" | "herdr.terminal.disconnected"
-  | "herdr.terminal.dismissLinkErrorAria" | "herdr.terminal.fitWidth" | "herdr.terminal.paneAria"
-  | "herdr.terminal.reconnect" | "herdr.terminalFind.ariaLabel" | "herdr.terminalFind.closeAria"
-  | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria" | "herdr.terminalFind.nextTitle"
-  | "herdr.terminalFind.placeholder" | "herdr.terminalFind.previousAria"
-  | "herdr.terminalFind.previousTitle" | "herdr.terminalTabs.confirmCloseTitle"
-  | "herdr.terminalTabs.dismiss" | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria"
-  | "herdr.topbar.bgTasksAria" | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle"
-  | "herdr.topbar.modeChat" | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions"
-  | "herdr.topbar.openInHerdr" | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal"
-  | "herdr.topbar.tabPanesAria" | "herdr.topbar.viewModeAria"
+  | "herdr.startup.step.sending" | "herdr.terminal.connecting" | "herdr.terminal.controlsAria"
+  | "herdr.terminal.decreaseFontAria" | "herdr.terminal.decreaseFontTitle"
+  | "herdr.terminal.disconnected" | "herdr.terminal.dismissLinkErrorAria"
+  | "herdr.terminal.increaseFontAria" | "herdr.terminal.increaseFontTitle"
+  | "herdr.terminal.paneAria" | "herdr.terminal.reconnect" | "herdr.terminal.widthMode.original"
+  | "herdr.terminal.widthMode.shrink" | "herdr.terminal.widthMode.wrap"
+  | "herdr.terminal.widthModeMenuAria" | "herdr.terminalFind.ariaLabel"
+  | "herdr.terminalFind.closeAria" | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria"
+  | "herdr.terminalFind.nextTitle" | "herdr.terminalFind.placeholder"
+  | "herdr.terminalFind.previousAria" | "herdr.terminalFind.previousTitle"
+  | "herdr.terminalTabs.confirmCloseTitle" | "herdr.terminalTabs.dismiss"
+  | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria" | "herdr.topbar.bgTasksAria"
+  | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle" | "herdr.topbar.modeChat"
+  | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions" | "herdr.topbar.openInHerdr"
+  | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal" | "herdr.topbar.tabPanesAria"
+  | "herdr.topbar.viewModeAria"
 
 export interface ParameterizedMessageParams {
   readonly "herdr.attachment.copiedPathAria": { readonly name: string | number }
@@ -170,8 +175,13 @@ export interface ParameterizedMessageParams {
   readonly "herdr.startup.step.starting": { readonly engine: string | number }
   readonly "herdr.terminal.couldNotOpenLink": { readonly error: string | number; readonly url: string | number }
   readonly "herdr.terminal.disconnectedReason": { readonly reason: string | number }
-  readonly "herdr.terminal.fitWidthAria": { readonly cols: string | number }
-  readonly "herdr.terminal.fitWidthTitle": { readonly cols: string | number; readonly rows: string | number }
+  readonly "herdr.terminal.fontSizeAutoTitle": { readonly size: string | number }
+  readonly "herdr.terminal.fontSizeShrunkTitle": { readonly cols: string | number; readonly effective: string | number; readonly size: string | number }
+  readonly "herdr.terminal.fontSizeValue": { readonly size: string | number }
+  readonly "herdr.terminal.resetFontShrunkTitle": { readonly autoSize: string | number; readonly cols: string | number; readonly effective: string | number; readonly size: string | number }
+  readonly "herdr.terminal.resetFontTitle": { readonly autoSize: string | number; readonly size: string | number }
+  readonly "herdr.terminal.widthModeAria": { readonly mode: string | number }
+  readonly "herdr.terminal.widthModeYieldedTitle": { readonly cols: string | number; readonly mode: string | number; readonly rows: string | number }
   readonly "herdr.terminalTabs.closeAria": { readonly title: string | number }
   readonly "herdr.terminalTabs.confirmCloseDesc": { readonly address: string | number; readonly title: string | number }
   readonly "herdr.terminalTabs.newTitle": { readonly space: string | number }

@@ -46,23 +46,28 @@ import {
   resolveTerminalFontWeights,
 } from '../src/renderer/herdr/terminal-theme.ts'
 import {
+  computeShrinkToFitFontSize,
+  formatTerminalFontSize,
+} from '../src/renderer/herdr/terminal-typography.ts'
+import {
   captureTerminalScrollSnapshot,
   computeTerminalWrapCursorRevealScrollTop,
   computeTerminalWrapFollowScrollTop,
   isPointerOnViewportScrollbar,
   isViewportWrapAtBottom,
   isViewportWrapFollowing,
-  measureTerminalViewportOverflow,
   raceWithTimeout,
   restoreTerminalScrollOnShow,
-  sameTerminalOverflow,
   waitForTerminalAttachReady,
 } from '../src/renderer/herdr/terminal-viewport-helpers.ts'
-import type {
-  InheritedTerminalProfile,
-  TerminalOptionAsMeta,
-  TerminalPalette,
-  TerminalProfileSnapshot,
+import {
+  type InheritedTerminalProfile,
+  isTerminalWidthMode,
+  MIN_TERMINAL_SHRINK_FONT_SIZE,
+  normalizeTerminalFontSize,
+  type TerminalOptionAsMeta,
+  type TerminalPalette,
+  type TerminalProfileSnapshot,
 } from '../src/shared/terminal-profile.ts'
 import { contrastRatioRgb, parseHexRgb } from '../src/shared/theme-engine.ts'
 
@@ -410,6 +415,38 @@ describe('terminal-theme', () => {
         compact: false,
       }),
     ).toBe(13)
+    expect(
+      resolveTerminalFontSizePx({
+        explicitFontSize: 13,
+        inheritedFontSize: 16,
+        chatTextPx: 18,
+        compact: false,
+      }),
+    ).toBe(13)
+    expect(
+      resolveTerminalFontSizePx({
+        explicitFontSize: 13,
+        inheritedFontSize: 16,
+        chatTextPx: 14,
+        compact: true,
+      }),
+    ).toBe(12)
+    expect(normalizeTerminalFontSize(13.4)).toBe(13)
+    expect(normalizeTerminalFontSize(9)).toBeUndefined()
+    expect(normalizeTerminalFontSize(29)).toBeUndefined()
+    expect(normalizeTerminalFontSize(Number.NaN)).toBeUndefined()
+    expect(isTerminalWidthMode('shrink')).toBe(true)
+    expect(isTerminalWidthMode('original')).toBe(true)
+    expect(isTerminalWidthMode('wrap')).toBe(true)
+    expect(isTerminalWidthMode('fit')).toBe(false)
+
+    const explicitResolved = resolveTerminalAppearance({
+      snapshot: makeSnapshot(makeKakuProfile({ fontSize: 16 }), 'system'),
+      terminalFontSize: 13,
+      themeMode: 'light',
+    })
+    expect(explicitResolved.fontSize).toBe(13)
+    expect(explicitResolved.autoFontSize).toBe(16)
 
     expect(clampTerminalScrollback(undefined)).toBe(DEFAULT_TERMINAL_SCROLLBACK)
     expect(clampTerminalScrollback(-10)).toBe(DEFAULT_TERMINAL_SCROLLBACK)
@@ -1101,56 +1138,54 @@ describe('terminal-viewport-helpers', () => {
     ).toBe(false)
   })
 
-  test('measureTerminalViewportOverflow detects horizontal, vertical-only (120x40), and fitting (60x24) panes', () => {
-    const wideAndTall = measureTerminalViewportOverflow(
-      {
-        clientWidth: 1000,
-        clientHeight: 600,
-        scrollWidth: 1800,
-        scrollHeight: 1350,
-      },
-      { cols: 188, rows: 51 },
-      { cols: 188, rows: 51 },
-    )
-    expect(wideAndTall).toEqual({
+  test('computeShrinkToFitFontSize fits wide PTYs without zooming up, handles 1x/2x dpr snapping, and clamps to readable floor', () => {
+    // Wide 188-col PTY at 16px in a 1434px Retina pane shrinks to fit cleanly without horizontal overflow.
+    const retina188 = computeShrinkToFitFontSize({
+      availableWidthPx: 1434,
       cols: 188,
-      rows: 51,
-      horizontal: true,
-      vertical: true,
+      baseFontSize: 16,
+      advanceRatio: 0.6,
+      devicePixelRatio: 2,
     })
+    expect(retina188).toBe(12.5)
+    expect((Math.ceil(retina188 * 0.6 * 2) / 2) * 188).toBeLessThanOrEqual(1432)
 
-    const tallOnly = measureTerminalViewportOverflow(
-      {
-        clientWidth: 1200,
-        clientHeight: 600,
-        scrollWidth: 1152,
-        scrollHeight: 1060,
-      },
-      { cols: 120, rows: 40 },
-      { cols: 120, rows: 40 },
-    )
-    expect(tallOnly).toEqual({
-      cols: 120,
-      rows: 40,
-      horizontal: false,
-      vertical: true,
+    // Non-Retina (1x) snapping guarantees cellWidth * cols <= availableWidth - 2.
+    const nonRetina188 = computeShrinkToFitFontSize({
+      availableWidthPx: 1434,
+      cols: 188,
+      baseFontSize: 16,
+      advanceRatio: 0.6,
+      devicePixelRatio: 1,
     })
+    expect(nonRetina188).toBe(11.5)
+    expect(Math.ceil(nonRetina188 * 0.6) * 188).toBeLessThanOrEqual(1432)
 
+    // Narrow 120-col PTY already fits inside 1434px -> stays 1:1 at baseFontSize (never zooms up).
     expect(
-      measureTerminalViewportOverflow(
-        {
-          clientWidth: 1200,
-          clientHeight: 700,
-          scrollWidth: 576,
-          scrollHeight: 636,
-        },
-        { cols: 60, rows: 24 },
-        { cols: 60, rows: 24 },
-      ),
-    ).toBeNull()
+      computeShrinkToFitFontSize({
+        availableWidthPx: 1434,
+        cols: 120,
+        baseFontSize: 16,
+        advanceRatio: 0.6,
+        devicePixelRatio: 2,
+      }),
+    ).toBe(16)
 
-    expect(sameTerminalOverflow(wideAndTall, { ...wideAndTall! })).toBe(true)
-    expect(sameTerminalOverflow(wideAndTall, tallOnly)).toBe(false)
+    // Impossibly narrow pane clamps at MIN_TERMINAL_SHRINK_FONT_SIZE instead of becoming microscopic.
+    expect(
+      computeShrinkToFitFontSize({
+        availableWidthPx: 400,
+        cols: 188,
+        baseFontSize: 16,
+        advanceRatio: 0.6,
+        devicePixelRatio: 2,
+      }),
+    ).toBe(MIN_TERMINAL_SHRINK_FONT_SIZE)
+
+    expect(formatTerminalFontSize(13)).toBe('13')
+    expect(formatTerminalFontSize(12.5)).toBe('12.5')
+    expect(formatTerminalFontSize(12.25)).toBe('12.25')
   })
 
   test('isPointerOnViewportScrollbar detects both classic and macOS overlay vertical/horizontal scrollbars', () => {
@@ -1227,9 +1262,9 @@ describe('terminal-viewport-helpers', () => {
       focusTerminal: () => calls.push('focusTerminal'),
       fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleMeasureOverflow: () => calls.push('measure'),
+      scheduleSyncLayout: () => calls.push('sync'),
     })
-    expect(calls).toEqual(['refresh:0-29', 'scrollToLine:32', 'measure'])
+    expect(calls).toEqual(['refresh:0-29', 'scrollToLine:32', 'sync'])
     expect(stick.current).toBe(false)
     expect(prog.current).toBe(140)
     expect(wrap).toEqual({ scrollTop: 140, scrollLeft: 64 })
@@ -1247,7 +1282,7 @@ describe('terminal-viewport-helpers', () => {
       focusTerminal: () => calls.push('focusTerminal'),
       fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleMeasureOverflow: () => calls.push('measure'),
+      scheduleSyncLayout: () => calls.push('sync'),
     })
     expect(prog.current).toBeNull()
 
@@ -1264,12 +1299,12 @@ describe('terminal-viewport-helpers', () => {
       focusTerminal: () => calls.push('focusTerminal'),
       fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleMeasureOverflow: () => calls.push('measure'),
+      scheduleSyncLayout: () => calls.push('sync'),
     })
     expect(calls).toEqual([
       'refresh:0-29',
       'scrollToLine:32',
-      'measure',
+      'sync',
       'focusTerminal',
     ])
 
@@ -1286,7 +1321,7 @@ describe('terminal-viewport-helpers', () => {
       focusTerminal: () => calls.push('focusTerminal'),
       fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleMeasureOverflow: () => calls.push('measure'),
+      scheduleSyncLayout: () => calls.push('sync'),
     })
     expect(calls).toEqual([
       'refresh:0-29',
@@ -1313,13 +1348,13 @@ describe('terminal-viewport-helpers', () => {
       focusTerminal: () => calls.push('focusTerminal'),
       fitInteractive: () => calls.push('fitInteractive'),
       scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleMeasureOverflow: () => calls.push('measure'),
+      scheduleSyncLayout: () => calls.push('sync'),
     })
     expect(calls).toEqual([
       'refresh:0-29',
       'scrollToBottom',
       'wrapBottom',
-      'measure',
+      'sync',
     ])
     expect(stick.current).toBe(true)
   })

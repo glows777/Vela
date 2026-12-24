@@ -107,10 +107,24 @@ export const terminalStyles = {
   statusText: 'font-mono text-[10.5px] text-terminal-tool truncate',
   reconnectBtn:
     'px-2.5 py-0.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-transparent text-on-inverse text-[11px] font-medium hover:opacity-85',
-  fitPill:
-    'absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 h-[24px] px-2.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash select-none cursor-default hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring transition-opacity duration-micro ease-standard',
+  controlsWrap: 'absolute top-2.5 right-2.5 z-20',
+  controlsPill:
+    'inline-flex items-center h-[26px] px-1 gap-0.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash backdrop-blur-[12px] select-none transition-opacity duration-micro ease-standard',
+  controlsBtn:
+    'grid flex-none place-items-center size-[20px] p-0 border-0 rounded-full bg-transparent text-inherit cursor-default transition-opacity duration-micro ease-standard hover:opacity-100 opacity-80 disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+  controlsSizeBtn:
+    'inline-flex items-center justify-center min-w-[40px] h-[20px] px-1 border-0 rounded-[var(--vela-radius-pill)] bg-transparent font-mono text-[11px] font-medium tabular-nums leading-none whitespace-nowrap cursor-default transition-opacity duration-micro ease-standard hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+  controlsDivider: 'w-px h-3.5 mx-0.5 flex-none opacity-65',
+  controlsMenuBtn:
+    'relative grid flex-none place-items-center size-[20px] p-0 border-0 rounded-full bg-transparent text-inherit cursor-default transition-opacity duration-micro ease-standard hover:opacity-100 opacity-85 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+  controlsMenu:
+    'absolute top-[calc(100%+6px)] right-0 z-20 min-w-[172px] p-[5px] rounded-[12px] border border-line bg-popover text-ink shadow-popover backdrop-blur-[24px] backdrop-saturate-[1.6] select-none',
+  controlsMenuItem:
+    'flex w-full items-center justify-between gap-2 min-h-[28px] px-2.5 py-1 border-0 rounded-[7px] bg-transparent text-left text-[length:var(--vela-text-sm)] font-normal text-ink whitespace-nowrap cursor-default transition-colors duration-[90ms] ease-vela-out hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none',
+  controlsMenuItemMain: 'inline-flex items-center gap-2 min-w-0',
+  controlsMenuDot: 'size-1.5 flex-none rounded-full bg-ink',
   findBar:
-    'absolute top-2 right-2 z-20 flex items-center gap-1 max-w-[min(320px,calc(100%-16px))] py-1 pr-[6px] pl-[10px] border rounded-inner shadow-popover backdrop-blur-[16px]',
+    'absolute top-2 right-2 z-30 flex items-center gap-1 max-w-[min(320px,calc(100%-16px))] py-1 pr-[6px] pl-[10px] border rounded-inner shadow-popover backdrop-blur-[16px]',
   findInput:
     'flex-[1_1_140px] min-w-[80px] h-6 p-0 border-0 bg-transparent font-mono text-[12px] outline-none placeholder:opacity-55',
   findCount:

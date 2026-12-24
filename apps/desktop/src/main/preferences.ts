@@ -11,13 +11,17 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
+  DEFAULT_TERMINAL_WIDTH_MODE,
   type DesktopPreferences,
   isChatTextSize,
   isNotificationStyle,
   isTerminalAppearanceMode,
   isTerminalAppId,
+  isTerminalWidthMode,
+  normalizeTerminalFontSize,
   type TerminalAppearanceMode,
   type TerminalAppId,
+  type TerminalWidthMode,
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
@@ -244,6 +248,8 @@ function readPreferences(filePath: string): {
     defaultDriver?: unknown
     defaultTerminal?: unknown
     terminalAppearance?: unknown
+    terminalFontSize?: unknown
+    terminalWidthMode?: unknown
     stopDaemonOnQuit?: unknown
     theme?: unknown
     themePreset?: unknown
@@ -273,6 +279,12 @@ function readPreferences(filePath: string): {
     isTerminalAppearanceMode(parsed.terminalAppearance) &&
     parsed.terminalAppearance !== 'system'
       ? parsed.terminalAppearance
+      : undefined
+  const terminalFontSize = normalizeTerminalFontSize(parsed.terminalFontSize)
+  const terminalWidthMode: TerminalWidthMode | undefined =
+    isTerminalWidthMode(parsed.terminalWidthMode) &&
+    parsed.terminalWidthMode !== DEFAULT_TERMINAL_WIDTH_MODE
+      ? parsed.terminalWidthMode
       : undefined
   const themePreset =
     isThemePreset(parsed.themePreset) &&
@@ -304,6 +316,8 @@ function readPreferences(filePath: string): {
       ...(defaultDriver ? { defaultDriver } : {}),
       ...(defaultTerminal ? { defaultTerminal } : {}),
       ...(terminalAppearance ? { terminalAppearance } : {}),
+      ...(terminalFontSize !== undefined ? { terminalFontSize } : {}),
+      ...(terminalWidthMode ? { terminalWidthMode } : {}),
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
@@ -389,6 +403,20 @@ export function savePreferences(
         ? patch.terminalAppearance
         : undefined
       : current.terminalAppearance
+  const terminalFontSize: number | undefined =
+    patch.terminalFontSize === null
+      ? undefined
+      : patch.terminalFontSize !== undefined
+        ? (normalizeTerminalFontSize(patch.terminalFontSize) ??
+          normalizeTerminalFontSize(current.terminalFontSize))
+        : normalizeTerminalFontSize(current.terminalFontSize)
+  const terminalWidthMode: TerminalWidthMode | undefined =
+    patch.terminalWidthMode !== undefined &&
+    isTerminalWidthMode(patch.terminalWidthMode)
+      ? patch.terminalWidthMode === DEFAULT_TERMINAL_WIDTH_MODE
+        ? undefined
+        : patch.terminalWidthMode
+      : current.terminalWidthMode
   const themePreset =
     patch.themePreset !== undefined
       ? isThemePreset(patch.themePreset) &&
@@ -427,6 +455,8 @@ export function savePreferences(
     ...(defaultDriver ? { defaultDriver } : {}),
     ...(defaultTerminal ? { defaultTerminal } : {}),
     ...(terminalAppearance ? { terminalAppearance } : {}),
+    ...(terminalFontSize !== undefined ? { terminalFontSize } : {}),
+    ...(terminalWidthMode ? { terminalWidthMode } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit

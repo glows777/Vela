@@ -8,12 +8,14 @@
 
 import type { Terminal } from '@xterm/xterm'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import type {
-  KnownTerminalAppId,
-  TerminalAppearanceMode,
-  TerminalAppId,
-  TerminalOptionAsMeta,
-  TerminalProfileSnapshot,
+import {
+  DEFAULT_TERMINAL_WIDTH_MODE,
+  type KnownTerminalAppId,
+  type TerminalAppearanceMode,
+  type TerminalAppId,
+  type TerminalOptionAsMeta,
+  type TerminalProfileSnapshot,
+  type TerminalWidthMode,
 } from '../../shared/terminal-profile.ts'
 import { useStoreSelector } from '../store-snapshot.ts'
 import {
@@ -51,12 +53,14 @@ function surfacesEqual(
 function readCurrentTerminalAppearance(
   snapshot: TerminalProfileSnapshot | null,
   appearanceMode: TerminalAppearanceMode | undefined,
+  terminalFontSize: number | undefined,
   compact: boolean,
 ): ResolvedTerminalAppearance {
   const themeMode = readDocumentThemeMode()
   return resolveTerminalAppearance({
     snapshot,
     appearanceMode,
+    terminalFontSize,
     themeMode,
     prefersDark: readSystemPrefersDark(),
     compact,
@@ -69,16 +73,21 @@ export function useTerminalAppearance({
   termRef,
   fittedRef,
   visibleRef,
+  resolveEffectiveFontSize,
   fitInteractive,
-  scheduleMeasureOverflow,
+  scheduleSyncLayout,
   refreshDecorations,
 }: {
   compact: boolean
   termRef: RefObject<Terminal | null>
   fittedRef: RefObject<boolean>
   visibleRef: RefObject<boolean>
+  resolveEffectiveFontSize?: (
+    next: ResolvedTerminalAppearance,
+    options?: { forceRemeasure?: boolean },
+  ) => number
   fitInteractive: () => void
-  scheduleMeasureOverflow: () => void
+  scheduleSyncLayout: () => void
   refreshDecorations: (decorations: TerminalSearchDecorations) => void
 }) {
   const configuredTerminalApp = useStoreSelector(
@@ -86,6 +95,12 @@ export function useTerminalAppearance({
   )
   const configuredAppearanceMode = useStoreSelector(
     (s) => s.settings?.terminalAppearance,
+  )
+  const configuredFontSize = useStoreSelector(
+    (s) => s.settings?.terminalFontSize,
+  )
+  const configuredWidthMode: TerminalWidthMode = useStoreSelector(
+    (s) => s.settings?.terminalWidthMode ?? DEFAULT_TERMINAL_WIDTH_MODE,
   )
   const { snapshot: profileSnapshot } = useTerminalProfile(
     configuredTerminalApp,
@@ -103,18 +118,23 @@ export function useTerminalAppearance({
   const appearanceModeRef = useRef<TerminalAppearanceMode | undefined>(
     configuredAppearanceMode,
   )
+  const configuredFontSizeRef = useRef<number | undefined>(configuredFontSize)
+  const resolveEffectiveFontSizeRef = useRef(resolveEffectiveFontSize)
+  resolveEffectiveFontSizeRef.current = resolveEffectiveFontSize
   const optionAsMetaRef = useRef<TerminalOptionAsMeta>(
     profileSnapshot?.profile?.optionAsMeta ?? 'none',
   )
   profileSnapshotRef.current = profileSnapshot
   configuredTerminalAppRef.current = configuredTerminalApp
   appearanceModeRef.current = configuredAppearanceMode
+  configuredFontSizeRef.current = configuredFontSize
 
   const initialAppearanceRef = useRef<ResolvedTerminalAppearance | null>(null)
   if (initialAppearanceRef.current === null) {
     initialAppearanceRef.current = readCurrentTerminalAppearance(
       profileSnapshot,
       configuredAppearanceMode,
+      configuredFontSize,
       compact,
     )
   }
@@ -124,6 +144,12 @@ export function useTerminalAppearance({
   )
   const [fontLigatures, setFontLigatures] = useState<boolean>(
     () => initialAppearanceRef.current!.fontLigatures,
+  )
+  const [baseFontSize, setBaseFontSize] = useState<number>(
+    () => initialAppearanceRef.current!.fontSize,
+  )
+  const [autoFontSize, setAutoFontSize] = useState<number>(
+    () => initialAppearanceRef.current!.autoFontSize,
   )
   const surfaceRef = useRef(surface)
   surfaceRef.current = surface
@@ -154,6 +180,7 @@ export function useTerminalAppearance({
       readCurrentTerminalAppearance(
         profileSnapshotRef.current,
         appearanceModeRef.current,
+        configuredFontSizeRef.current,
         compactRef.current,
       ),
     [],
@@ -178,6 +205,7 @@ export function useTerminalAppearance({
       const next = readCurrentTerminalAppearance(
         activeSnapshot,
         appearanceModeRef.current,
+        configuredFontSizeRef.current,
         compactRef.current,
       )
       optionAsMetaRef.current = next.optionAsMeta
@@ -188,6 +216,10 @@ export function useTerminalAppearance({
       )
       setFontLigatures((prev) =>
         prev === next.fontLigatures ? prev : next.fontLigatures,
+      )
+      setBaseFontSize((prev) => (prev === next.fontSize ? prev : next.fontSize))
+      setAutoFontSize((prev) =>
+        prev === next.autoFontSize ? prev : next.autoFontSize,
       )
 
       const term = termRef.current
@@ -203,10 +235,16 @@ export function useTerminalAppearance({
         appliedBundledFontAppRef.current = activeSnapshot.profile.sourceAppId
       }
 
+      const targetFontSize = resolveEffectiveFontSizeRef.current
+        ? resolveEffectiveFontSizeRef.current(next, {
+            forceRemeasure: Boolean(options?.forceFontRemeasure),
+          })
+        : next.fontSize
+
       const fontFamilyChanged = term.options.fontFamily !== next.fontFamily
       const metricsChanged =
         fontFamilyChanged ||
-        term.options.fontSize !== next.fontSize ||
+        term.options.fontSize !== targetFontSize ||
         term.options.lineHeight !== next.lineHeight ||
         Boolean(options?.forceFontRemeasure)
       const weightsChanged =
@@ -233,14 +271,14 @@ export function useTerminalAppearance({
         } else if (fontFamilyChanged) {
           term.options.fontFamily = next.fontFamily
         }
-        term.options.fontSize = next.fontSize
+        term.options.fontSize = targetFontSize
         term.options.lineHeight = next.lineHeight
         if (!options?.skipLayout && visibleRef.current) {
           if (fittedRef.current) {
             fitInteractive()
           } else {
             term.refresh(0, Math.max(0, term.rows - 1))
-            scheduleMeasureOverflow()
+            scheduleSyncLayout()
           }
         }
       } else if (weightsChanged && !options?.skipLayout && visibleRef.current) {
@@ -255,7 +293,7 @@ export function useTerminalAppearance({
       fittedRef,
       fitInteractive,
       refreshDecorations,
-      scheduleMeasureOverflow,
+      scheduleSyncLayout,
       termRef,
       visibleRef,
     ],
@@ -265,9 +303,16 @@ export function useTerminalAppearance({
   useEffect(() => {
     void profileSnapshot
     void configuredAppearanceMode
+    void configuredFontSize
     void compact
     applyAppearance()
-  }, [profileSnapshot, configuredAppearanceMode, compact, applyAppearance])
+  }, [
+    profileSnapshot,
+    configuredAppearanceMode,
+    configuredFontSize,
+    compact,
+    applyAppearance,
+  ])
 
   // Load app-bundled fonts live when switching into `'system'` appearance or switching default terminal.
   useEffect(() => {
@@ -330,6 +375,10 @@ export function useTerminalAppearance({
     surface,
     surfaceRef,
     fontLigatures,
+    baseFontSize,
+    autoFontSize,
+    hasCustomFontSize: configuredFontSize !== undefined,
+    widthMode: configuredWidthMode,
     optionAsMetaRef,
     readAppearance,
     getProfileSnapshot,

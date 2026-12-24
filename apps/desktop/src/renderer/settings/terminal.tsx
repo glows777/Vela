@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type {
-  SettingsState,
-  TerminalAppearanceMode,
-  TerminalAppId,
+import {
+  DEFAULT_TERMINAL_WIDTH_MODE,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  type SettingsState,
+  type TerminalAppearanceMode,
+  type TerminalAppId,
+  type TerminalWidthMode,
 } from '../../shared/bridge.ts'
 import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
+import { resolveTerminalFontSizePx } from '../herdr/terminal-typography.ts'
 import { useI18n } from '../i18n.tsx'
 import { errorMessage } from '../store.ts'
 import {
@@ -18,21 +23,48 @@ import { vela } from '../vela.ts'
 import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
 
-type TerminalPreferencePatch = Partial<
-  Pick<SettingsState, 'defaultTerminal' | 'terminalAppearance'>
->
+type TerminalPreferencePatch = Partial<{
+  defaultTerminal: TerminalAppId
+  terminalAppearance: TerminalAppearanceMode
+  terminalFontSize: number | null
+  terminalWidthMode: TerminalWidthMode
+}>
+
+const FONT_SIZE_PRESETS = Array.from(
+  { length: MAX_TERMINAL_FONT_SIZE - MIN_TERMINAL_FONT_SIZE + 1 },
+  (_, index) => MIN_TERMINAL_FONT_SIZE + index,
+)
+
+const CHAT_TEXT_PX_BY_SIZE = {
+  small: 12,
+  default: 14,
+  large: 16,
+  xl: 18,
+} as const
 
 export function Terminal({
   settings,
   onUpdate,
 }: {
-  settings?: Pick<SettingsState, 'defaultTerminal' | 'terminalAppearance'>
+  settings?: Pick<
+    SettingsState,
+    | 'defaultTerminal'
+    | 'terminalAppearance'
+    | 'terminalFontSize'
+    | 'terminalWidthMode'
+    | 'chatTextSize'
+  >
   onUpdate?: (patch: TerminalPreferencePatch) => void
 }) {
   const { t } = useI18n()
   const configuredApp: TerminalAppId = settings?.defaultTerminal ?? 'auto'
   const appearanceMode: TerminalAppearanceMode =
     settings?.terminalAppearance ?? 'system'
+  const configuredFontSize = settings?.terminalFontSize
+  const widthMode: TerminalWidthMode =
+    settings?.terminalWidthMode ?? DEFAULT_TERMINAL_WIDTH_MODE
+  const chatTextPx =
+    CHAT_TEXT_PX_BY_SIZE[settings?.chatTextSize ?? 'default'] ?? 14
   const {
     snapshot: profileSnapshot,
     error: profileError,
@@ -96,6 +128,47 @@ export function Terminal({
     [resolvedAppName, t],
   )
 
+  const autoFontSize = resolveTerminalFontSizePx({
+    inheritedFontSize:
+      appearanceMode === 'system'
+        ? profileSnapshot?.profile?.fontSize
+        : undefined,
+    chatTextPx,
+    compact: false,
+  })
+
+  const fontSizeOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      {
+        value: 'auto',
+        label: t('settings.terminal.fontSizeAuto', { size: autoFontSize }),
+      },
+      ...FONT_SIZE_PRESETS.map((size) => ({
+        value: String(size),
+        label: t('settings.terminal.fontSizePx', { size }),
+      })),
+    ],
+    [autoFontSize, t],
+  )
+
+  const widthModeOptions = useMemo<SelectOption<TerminalWidthMode>[]>(
+    () => [
+      {
+        value: 'shrink',
+        label: t('settings.terminal.widthMode.shrink'),
+      },
+      {
+        value: 'original',
+        label: t('settings.terminal.widthMode.original'),
+      },
+      {
+        value: 'wrap',
+        label: t('settings.terminal.widthMode.wrap'),
+      },
+    ],
+    [t],
+  )
+
   const summaryText = profileSnapshot
     ? formatTerminalProfileSummary(profileSnapshot, appearanceMode)
     : undefined
@@ -157,6 +230,61 @@ export function Terminal({
                 className={styles.rowControl}
                 onChange={(terminalAppearance) =>
                   onUpdate({ terminalAppearance })
+                }
+              />
+            </div>
+            <div className={styles.cardRow}>
+              <div className={styles.cardMain}>
+                <label
+                  className={styles.cardTitle}
+                  htmlFor="general-terminal-font-size"
+                >
+                  {t('settings.terminal.fontSize')}
+                </label>
+                <span className={styles.cardSub}>
+                  {t('settings.terminal.fontSizeSub')}
+                </span>
+              </div>
+              <Select
+                id="general-terminal-font-size"
+                label={t('settings.terminal.fontSize')}
+                value={
+                  configuredFontSize !== undefined
+                    ? String(configuredFontSize)
+                    : 'auto'
+                }
+                options={fontSizeOptions}
+                hideDot
+                className={styles.rowControl}
+                onChange={(nextValue) =>
+                  onUpdate({
+                    terminalFontSize:
+                      nextValue === 'auto' ? null : Number(nextValue),
+                  })
+                }
+              />
+            </div>
+            <div className={styles.cardRow}>
+              <div className={styles.cardMain}>
+                <label
+                  className={styles.cardTitle}
+                  htmlFor="general-terminal-width-mode"
+                >
+                  {t('settings.terminal.widthMode')}
+                </label>
+                <span className={styles.cardSub}>
+                  {t('settings.terminal.widthModeSub')}
+                </span>
+              </div>
+              <Select
+                id="general-terminal-width-mode"
+                label={t('settings.terminal.widthMode')}
+                value={widthMode}
+                options={widthModeOptions}
+                hideDot
+                className={styles.rowControl}
+                onChange={(terminalWidthMode) =>
+                  onUpdate({ terminalWidthMode })
                 }
               />
             </div>

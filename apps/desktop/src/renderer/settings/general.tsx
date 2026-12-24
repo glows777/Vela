@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type {
   ChatTextSize,
+  DesktopPreferences,
   NotificationStyle,
   SettingsState,
 } from '../../shared/bridge.ts'
@@ -34,7 +35,7 @@ export function General({ settings }: { settings: SettingsState }) {
   const updatePref = (
     patch: Partial<
       Pick<
-        SettingsState,
+        DesktopPreferences,
         | 'locale'
         | 'theme'
         | 'themePreset'
@@ -43,6 +44,8 @@ export function General({ settings }: { settings: SettingsState }) {
         | 'chatTextSize'
         | 'defaultTerminal'
         | 'terminalAppearance'
+        | 'terminalFontSize'
+        | 'terminalWidthMode'
         | 'stopDaemonOnQuit'
         | 'notificationsMuted'
         | 'notificationStyle'
