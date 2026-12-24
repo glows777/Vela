@@ -35,9 +35,10 @@ export type SimpleMessageKey =
   | "chat.composer.attachmentsAria" | "chat.composer.attachTitle" | "chat.composer.cancelReply"
   | "chat.composer.chooseFiles" | "chat.composer.dismissCommandOutput" | "chat.composer.dropOverlay"
   | "chat.composer.engineAndModel" | "chat.composer.notSent" | "chat.composer.readFailed"
-  | "chat.composer.reading" | "chat.composer.resending" | "chat.composer.runningPlaceholder"
-  | "chat.composer.sendingWhenReady" | "chat.composer.slashAria" | "chat.composer.slashTitle"
-  | "chat.composer.steer" | "chat.composer.steerAria" | "chat.conversation.jumpToBottom"
+  | "chat.composer.reading" | "chat.composer.resending" | "chat.composer.restoreNotice.dismiss"
+  | "chat.composer.runningPlaceholder" | "chat.composer.sendingWhenReady"
+  | "chat.composer.slashAria" | "chat.composer.slashTitle" | "chat.composer.steer"
+  | "chat.composer.steerAria" | "chat.conversation.jumpToBottom"
   | "chat.conversation.loadingEarlier" | "chat.conversation.projectChatAria"
   | "chat.conversation.retryEarlier" | "chat.conversation.sessionMessagesAria"
   | "chat.conversation.showEarlier" | "chat.enginePicker.clearFilter"
@@ -130,6 +131,7 @@ export interface ParameterizedMessageParams {
   readonly "chat.composer.removeAttachment": { readonly name: string | number }
   readonly "chat.composer.replyingTo": { readonly author: string | number }
   readonly "chat.composer.replyingToWithTime": { readonly author: string | number; readonly time: string | number }
+  readonly "chat.composer.restoreNotice.attachments": { readonly count: number; readonly names: string | number }
   readonly "chat.composer.retryAttachment": { readonly name: string | number }
   readonly "chat.enginePicker.missingModel": { readonly engine: string | number; readonly model: string | number }
   readonly "chat.enginePicker.noModelsMatch": { readonly query: string | number }

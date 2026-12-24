@@ -111,6 +111,11 @@
   "chat.composer.replyingTo": "Replying to {author}",
   "chat.composer.replyingToWithTime": "Replying to {author} · {time}",
   "chat.composer.resending": "Resending…",
+  "chat.composer.restoreNotice.attachments": {
+    "one": "An attachment was not restored after restart: {names}. Re-attach it before sending.",
+    "other": "{count} attachments were not restored after restart: {names}. Re-attach them before sending."
+  },
+  "chat.composer.restoreNotice.dismiss": "Dismiss attachment notice",
   "chat.composer.retryAttachment": "Retry {name}",
   "chat.composer.runningPlaceholder": "Steer the running task.",
   "chat.composer.sendingWhenReady": "Sending when ready…",

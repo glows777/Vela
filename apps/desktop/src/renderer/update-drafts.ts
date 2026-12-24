@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { approvalDrafts } from './components/approval-drafts.ts'
 import {
   attachmentDrafts,
+  clearRestoredAttachmentNotice,
   drafts,
   hasTransientDrafts,
 } from './components/composer-drafts.ts'
@@ -28,7 +29,10 @@ export function saveDrafts(resume: Resume) {
 export function restoreDrafts(json: string): Resume {
   const saved = JSON.parse(json)
   for (const [key, value] of saved.drafts) drafts.set(key, value)
-  for (const [key, value] of saved.attachments) attachmentDrafts.set(key, value)
+  for (const [key, value] of saved.attachments) {
+    attachmentDrafts.set(key, value)
+    clearRestoredAttachmentNotice(key)
+  }
   for (const [key, value] of saved.approvals) approvalDrafts.set(key, value)
   for (const [key, value] of saved.edits) branchEdits.set(key, value)
   return { view: saved.view, panel: saved.panel, homePick: saved.homePick }

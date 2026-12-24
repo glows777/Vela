@@ -16,6 +16,10 @@ const SIDEBAR_MIN_MAIN_WIDTH = 520
 const MAX_PERSISTED_DRAFTS = 50
 const MAX_DRAFT_CHARS = 32_768
 const MAX_DRAFTS_TOTAL_CHARS = 200_000
+const PERSISTED_DRAFTS_VERSION = 2
+const MAX_DRAFT_ATTACHMENT_NAMES = 20
+const MAX_ATTACHMENT_NAME_CHARS = 120
+const MAX_DRAFT_ATTACHMENT_TOTAL_CHARS = 20_000
 
 const PERSISTABLE_DRAFT_PREFIXES = [
   'home:',
@@ -154,40 +158,103 @@ export function isPersistableDraftKey(key: string): boolean {
   return PERSISTABLE_DRAFT_PREFIXES.some((prefix) => key.startsWith(prefix))
 }
 
-export function loadPersistedDrafts(): Map<string, string> {
-  const result = new Map<string, string>()
-  const storage = getStorage()
-  if (!storage) return result
+type PersistedDraftStore = {
+  drafts: Map<string, string>
+  attachments: Map<string, string[]>
+}
+
+function sanitizeAttachmentName(raw: string): string | undefined {
+  const base = raw.trim().split(/[\\/]/).pop()?.trim()
+  if (!base) return undefined
+  const cleaned = Array.from(base, (char) => {
+    const code = char.codePointAt(0) ?? 0
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? ' ' : char
+  }).join('')
+  const name = cleaned.slice(0, MAX_ATTACHMENT_NAME_CHARS).trim()
+  return name || undefined
+}
+
+function readPersistedDraftStore(
+  storage: Storage,
+): PersistedDraftStore | undefined {
   let raw: string | null
   try {
     raw = storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)
   } catch {
-    return result
+    return undefined
   }
-  if (!raw) return result
+  if (!raw) return undefined
   try {
     const parsed: unknown = JSON.parse(raw)
     if (!isPlainRecord(parsed)) {
       safeRemove(storage, COMPOSER_DRAFTS_STORAGE_KEY)
-      return result
+      return undefined
     }
+    let draftRecord: Record<string, unknown> = parsed
+    let attachmentRecord: Record<string, unknown> = {}
+    if ('version' in parsed) {
+      if (
+        parsed.version !== PERSISTED_DRAFTS_VERSION ||
+        !isPlainRecord(parsed.drafts) ||
+        (parsed.attachments !== undefined && !isPlainRecord(parsed.attachments))
+      ) {
+        safeRemove(storage, COMPOSER_DRAFTS_STORAGE_KEY)
+        return undefined
+      }
+      draftRecord = parsed.drafts
+      attachmentRecord = parsed.attachments ?? {}
+    }
+    const drafts = new Map<string, string>()
     let total = 0
-    for (const [key, value] of Object.entries(parsed)) {
-      if (result.size >= MAX_PERSISTED_DRAFTS) break
+    for (const [key, value] of Object.entries(draftRecord)) {
+      if (drafts.size >= MAX_PERSISTED_DRAFTS) break
       if (!isPersistableDraftKey(key) || typeof value !== 'string') continue
       if (!value.trim() || value.length > MAX_DRAFT_CHARS) continue
       if (total + value.length > MAX_DRAFTS_TOTAL_CHARS) continue
-      result.set(key, value)
+      drafts.set(key, value)
       total += value.length
     }
-    return result
+    const attachments = new Map<string, string[]>()
+    let attachmentTotal = 0
+    for (const [key, value] of Object.entries(attachmentRecord)) {
+      if (attachments.size >= MAX_PERSISTED_DRAFTS) break
+      if (!isPersistableDraftKey(key) || !Array.isArray(value)) continue
+      const names: string[] = []
+      for (const item of value) {
+        if (names.length >= MAX_DRAFT_ATTACHMENT_NAMES) break
+        if (typeof item !== 'string') continue
+        const name = sanitizeAttachmentName(item)
+        if (!name) continue
+        if (attachmentTotal + name.length > MAX_DRAFT_ATTACHMENT_TOTAL_CHARS)
+          break
+        names.push(name)
+        attachmentTotal += name.length
+      }
+      if (names.length > 0) attachments.set(key, names)
+    }
+    return { drafts, attachments }
   } catch {
     safeRemove(storage, COMPOSER_DRAFTS_STORAGE_KEY)
-    return result
+    return undefined
   }
 }
 
-export function savePersistedDrafts(drafts: ReadonlyMap<string, string>): void {
+export function loadPersistedDrafts(): Map<string, string> {
+  const storage = getStorage()
+  if (!storage) return new Map()
+  return readPersistedDraftStore(storage)?.drafts ?? new Map()
+}
+
+export function loadPersistedDraftAttachments(): Map<string, string[]> {
+  const storage = getStorage()
+  if (!storage) return new Map()
+  return readPersistedDraftStore(storage)?.attachments ?? new Map()
+}
+
+export function savePersistedDrafts(
+  drafts: ReadonlyMap<string, string>,
+  attachments: ReadonlyMap<string, readonly string[]> = new Map(),
+): void {
   const storage = getStorage()
   if (!storage) return
   const entries: [string, string][] = []
@@ -201,16 +268,39 @@ export function savePersistedDrafts(drafts: ReadonlyMap<string, string>): void {
     entries.push([key, value])
     total += value.length
   }
+  const attachmentEntries: [string, string[]][] = []
+  let attachmentTotal = 0
+  for (const [key, values] of Array.from(attachments.entries()).reverse()) {
+    if (attachmentEntries.length >= MAX_PERSISTED_DRAFTS) break
+    if (!isPersistableDraftKey(key)) continue
+    const names: string[] = []
+    for (const value of values) {
+      if (names.length >= MAX_DRAFT_ATTACHMENT_NAMES) break
+      const name = sanitizeAttachmentName(value)
+      if (!name) continue
+      if (attachmentTotal + name.length > MAX_DRAFT_ATTACHMENT_TOTAL_CHARS)
+        break
+      names.push(name)
+      attachmentTotal += name.length
+    }
+    if (names.length > 0) attachmentEntries.push([key, names])
+  }
   try {
-    if (entries.length === 0) {
+    if (entries.length === 0 && attachmentEntries.length === 0) {
       storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY)
       return
     }
     entries.reverse()
-    storage.setItem(
-      COMPOSER_DRAFTS_STORAGE_KEY,
-      JSON.stringify(Object.fromEntries(entries)),
-    )
+    attachmentEntries.reverse()
+    const payload =
+      attachmentEntries.length > 0
+        ? {
+            version: PERSISTED_DRAFTS_VERSION,
+            drafts: Object.fromEntries(entries),
+            attachments: Object.fromEntries(attachmentEntries),
+          }
+        : Object.fromEntries(entries)
+    storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload))
   } catch {
     // Ignore storage quota or security errors safely.
   }
