@@ -1,0 +1,612 @@
+import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Terminal } from '@xterm/headless'
+import { clientEnv } from '../../../test/support/loopback.ts'
+import { findCodexOpenSession } from '../src/main/herdr/adapters/codex/fallback-fd.ts'
+import { codexAdapter } from '../src/main/herdr/adapters/codex/index.ts'
+import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
+
+function scratch() {
+  const home = realpathSync(mkdtempSync('/tmp/vela-1178-'))
+  const cwd = join(home, 'work')
+  const root = join(home, '.codex')
+  mkdirSync(join(home, 'tmp'))
+  mkdirSync(cwd)
+  mkdirSync(root)
+  return {
+    home,
+    cwd,
+    root,
+    get pidFile() {
+      const file = join(root, 'app-server-daemon/app-server.pid')
+      return existsSync(file)
+        ? file
+        : join(root, 'app-server-daemon/daemon.pid')
+    },
+    [Symbol.dispose]() {
+      rmSync(home, { recursive: true })
+      expect(existsSync(home)).toBe(false)
+    },
+  }
+}
+
+function localIO(homeDir: string): TranscriptIO {
+  return {
+    homeDir,
+    isLocal: (on) => on === null,
+    async readLocalFile() {
+      throw new Error('Unexpected file read')
+    },
+    async readLines() {
+      throw new Error('Unexpected readLines')
+    },
+    async exec() {
+      throw new Error('Unexpected remote exec')
+    },
+  }
+}
+
+function bind(
+  io: TranscriptIO,
+  cwd: string,
+  pid: number,
+  title: string,
+  created: number,
+) {
+  const argv = ['codex', '--no-alt-screen']
+  return codexAdapter.resolveBinding({
+    terminal: {
+      address: String(pid),
+      machine: null,
+      cwd,
+      argv,
+      labels: {},
+      title,
+      created_ms: created,
+      turn: 1,
+      pid,
+    },
+    cwd,
+    io,
+    on: null,
+    probePid: pid,
+    argv,
+    isLive: true,
+    isGuiLaunch: false,
+  })
+}
+
+function mockResponses() {
+  return Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      if (!req.url.endsWith('/responses')) return Response.json({ data: [] })
+      const marker = (await req.text()).match(/MARKER_[A-Z]+/)?.[0]
+      const delta = `REPLY_${marker}`
+      const id = crypto.randomUUID()
+      const response = {
+        id,
+        object: 'response',
+        status: 'in_progress',
+        output: [],
+      }
+      const item = {
+        id: `msg_${id}`,
+        type: 'message',
+        role: 'assistant',
+        status: 'in_progress',
+        content: [],
+      }
+      const done = {
+        ...item,
+        status: 'completed',
+        content: [{ type: 'output_text', text: delta, annotations: [] }],
+      }
+      const events = [
+        { type: 'response.created', response },
+        { type: 'response.output_item.added', item, output_index: 0 },
+        {
+          type: 'response.output_text.delta',
+          delta,
+          item_id: item.id,
+          output_index: 0,
+          content_index: 0,
+        },
+        { type: 'response.output_item.done', item: done, output_index: 0 },
+        {
+          type: 'response.completed',
+          response: { ...response, status: 'completed', output: [done] },
+        },
+      ]
+      const stream = events
+        .map(
+          (e, sequence_number) =>
+            'event: ' +
+            e.type +
+            '\ndata: ' +
+            JSON.stringify({ ...e, sequence_number }) +
+            '\n\n',
+        )
+        .join('')
+      return new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    },
+  })
+}
+
+async function until(
+  check: () => boolean,
+  describe: () => string,
+  ms = 12_000,
+) {
+  const deadline = Date.now() + ms
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error(describe())
+    await Bun.sleep(50)
+  }
+}
+
+function launch(
+  binary: string,
+  dir: ReturnType<typeof scratch>,
+  marker: string,
+) {
+  const size = { cols: 110, rows: 36 }
+  const screen = new Terminal({ ...size, allowProposedApi: true })
+  let title = ''
+  screen.onTitleChange((value) => {
+    title = value
+  })
+  const created = Date.now()
+  const child = Bun.spawn([binary, '--no-alt-screen', `Say ${marker}`], {
+    cwd: dir.cwd,
+    env: {
+      ...clientEnv(join(dir.home, 'tmp')),
+      HOME: dir.home,
+      CODEX_HOME: dir.root,
+      TERM: 'xterm-256color',
+      LANG: 'en_US.UTF-8',
+    },
+    terminal: {
+      ...size,
+      data(_pty, data) {
+        screen.write(data)
+      },
+    },
+  })
+  const pty = child.terminal!
+  screen.onData((data) => pty.write(data))
+  const text = () => {
+    const view = screen.buffer.active
+    return Array.from({ length: size.rows }, (_, i) =>
+      view.getLine(view.baseY + i)?.translateToString(true),
+    ).join('\n')
+  }
+  const wait = (check: (title: string, screen: string) => boolean) =>
+    until(
+      () => check(title, text()),
+      () =>
+        JSON.stringify({ marker, title, exit: child.exitCode, text: text() }),
+      45_000,
+    )
+  return {
+    async send(value: string) {
+      pty.write(value)
+      await until(
+        () => text().includes(value),
+        () => text(),
+        3000,
+      )
+      pty.write('\r')
+    },
+    wait,
+    ready: (name = marker) =>
+      wait(
+        (title, screen) =>
+          title.includes(name) &&
+          screen.includes(`REPLY_${name}`) &&
+          screen.includes('Worked for'),
+      ),
+    async resolve(name = marker) {
+      expect(child.exitCode).toBeNull()
+      const result = await bind(
+        localIO(dir.home),
+        dir.cwd,
+        child.pid,
+        title,
+        created,
+      )
+      if (result?.kind !== 'file')
+        throw new Error(
+          `Missing live binding for ${name}: ${JSON.stringify(result)}`,
+        )
+      expect(result.path).toContain(result.sessionId)
+      const transcript = readFileSync(result.path, 'utf8')
+      expect(transcript.includes(`Say ${name}`)).toBe(true)
+      expect(transcript.includes(`REPLY_${name}`)).toBe(true)
+      return result
+    },
+    async close() {
+      if (child.exitCode === null) child.kill('SIGKILL')
+      await child.exited
+      pty.close()
+      screen.dispose()
+    },
+  }
+}
+
+function scratchProcesses(root: string) {
+  const ps = Bun.spawnSync(['ps', '-axww', '-o', 'pid=,command='])
+  if (ps.exitCode !== 0) throw new Error(ps.stderr.toString())
+  const rows = ps.stdout
+    .toString()
+    .trim()
+    .split('\n')
+    .map((l) => l.trim().split(/\s+/))
+  return rows
+    .filter((row) => row[1]?.startsWith(`${root}/`))
+    .map((row) => ({
+      pid: Number(row[0]),
+      managed: row.includes('--managed-daemon'),
+    }))
+}
+
+function daemonPid(file: string): number {
+  const { pid } = JSON.parse(readFileSync(file, 'utf8'))
+  if (!Number.isSafeInteger(pid) || pid <= 1)
+    throw new Error('Invalid scratch daemon pid')
+  return pid
+}
+
+function signalDaemon(pid: number, signal: 0 | 'SIGKILL') {
+  try {
+    process.kill(pid, signal)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw err
+  }
+}
+
+const binary = Bun.which('codex')
+
+test.skipIf(!binary)(
+  'installed Codex PTYs bind independent rollouts on one managed daemon',
+  async () => {
+    using dir = scratch()
+    const server = mockResponses()
+    const panes: ReturnType<typeof launch>[] = []
+    try {
+      writeFileSync(
+        join(dir.root, 'config.toml'),
+        `model_provider="mock"
+model="gpt-5.4"
+check_for_update_on_startup=false
+disable_paste_burst=true
+[analytics]
+enabled=false
+[model_providers.mock]
+name="mock"
+base_url="http://127.0.0.1:${server.port}/v1"
+wire_api="responses"
+[projects."${dir.cwd}"]
+trust_level="trusted"
+`,
+      )
+      const alpha = launch(binary!, dir, 'MARKER_ALPHA')
+      panes.push(alpha)
+      await alpha.ready()
+      const pid = daemonPid(dir.pidFile)
+      const hotel = launch(binary!, dir, 'MARKER_HOTEL')
+      panes.push(hotel)
+      await hotel.ready()
+      expect(daemonPid(dir.pidFile)).toBe(pid)
+      expect(
+        scratchProcesses(dir.root)
+          .filter((p) => p.managed)
+          .map((p) => p.pid),
+      ).toEqual([pid])
+      const original = await Promise.all(panes.map((p) => p.resolve()))
+      expect(original[0]!.sessionId).not.toBe(original[1]!.sessionId)
+
+      await hotel.send('/new')
+      await hotel.wait((title) => !title.includes('MARKER_HOTEL'))
+      await hotel.send('Say MARKER_INDIA')
+      await hotel.ready('MARKER_INDIA')
+      const india = await hotel.resolve('MARKER_INDIA')
+      expect(india.sessionId).not.toBe(original[1]!.sessionId)
+      await hotel.send('/resume')
+      await hotel.wait(
+        (_, screen) =>
+          screen.includes('MARKER_HOTEL') &&
+          screen.toLowerCase().includes('resume'),
+      )
+      await hotel.send('MARKER_HOTEL')
+      await hotel.wait(
+        (title, screen) =>
+          title.includes('MARKER_HOTEL') &&
+          screen.includes('REPLY_MARKER_HOTEL'),
+      )
+      expect(await Promise.all(panes.map((p) => p.resolve()))).toEqual(original)
+    } finally {
+      await server.stop(true)
+      try {
+        await Promise.all(panes.map((p) => p.close()))
+      } finally {
+        const pids = scratchProcesses(dir.root).map((p) => p.pid)
+        for (const pid of pids) signalDaemon(pid, 'SIGKILL')
+        await until(
+          () => pids.every((pid) => !signalDaemon(pid, 0)),
+          () => 'Leaked daemon or updater',
+          3000,
+        )
+        expect(scratchProcesses(dir.root)).toEqual([])
+        // Codex places the sockets and their locks outside HOME, keyed by the original absolute path.
+        for (const name of [
+          'app-server-daemon/daemon-updater.sock',
+          'app-server-control/app-server-control.sock',
+        ]) {
+          const key = createHash('sha256')
+            .update(join(dir.root, name))
+            .digest('hex')
+          const socket = join('/tmp', `codex-daemon-${process.getuid!()}`, key)
+          for (const file of [socket, `${socket}.lock`])
+            if (existsSync(file)) rmSync(file)
+        }
+      }
+    }
+  },
+  150_000,
+)
+
+function fixture(dir: ReturnType<typeof scratch>) {
+  const { root, home, cwd } = dir
+  const procRoot = join(home, 'proc')
+  const locks = join(root, 'thread-writer-locks')
+  const sessions = join(root, 'sessions/2026/12/24')
+  const daemon = join(root, 'app-server-daemon')
+  const pidFile = join(daemon, 'app-server.pid')
+  for (const folder of [daemon, locks, sessions, join(procRoot, 'self/fd')])
+    mkdirSync(folder, { recursive: true })
+  writeFileSync(pidFile, JSON.stringify({ pid: 900 }))
+  function children(parent: number, tid: number, value: string) {
+    const task = join(procRoot, String(parent), 'task', String(tid))
+    mkdirSync(task, { recursive: true })
+    writeFileSync(join(task, 'children'), value)
+  }
+  children(700, 700, '')
+  children(700, 709, '900 ')
+  children(800, 800, '')
+  let fd = 10
+  function descriptor(path: string, pid = 900) {
+    const folder = join(procRoot, String(pid))
+    for (const sub of ['fd', 'fdinfo'])
+      mkdirSync(join(folder, sub), { recursive: true })
+    const n = String(fd++)
+    symlinkSync(path, join(folder, 'fd', n))
+    writeFileSync(join(folder, 'fdinfo', n), 'flags:\t0100002\n')
+  }
+
+  function thread(name: string, age: number, folder = cwd, pid = 900) {
+    const sessionId = crypto.randomUUID()
+    const path = join(
+      sessions,
+      `rollout-2026-12-24T10-00-00-${sessionId}.jsonl`,
+    )
+    const lock = join(locks, `${sessionId}.lock`)
+    const meta = {
+      type: 'session_meta',
+      payload: { id: sessionId, cwd: folder },
+    }
+    const message = {
+      type: 'event_msg',
+      payload: { type: 'user_message', message: name },
+    }
+    writeFileSync(path, `${JSON.stringify(meta)}\n${JSON.stringify(message)}\n`)
+    writeFileSync(lock, '')
+    const touched = new Date(Date.now() - age)
+    utimesSync(lock, touched, touched)
+    descriptor(lock, pid)
+    descriptor(path, pid)
+    return { kind: 'rollout', sessionId, path, lockVerified: true } as const
+  }
+  function find(pid: number, title: string, createdMs = Date.now()) {
+    return findCodexOpenSession({
+      pid,
+      title,
+      cwd,
+      createdMs,
+      platform: 'linux',
+      procRoot,
+      on: null,
+      io: localIO(home),
+    })
+  }
+  function indexedThread() {
+    const current = thread('Original', 30_000, cwd, 901)
+    descriptor(join(locks, `${current.sessionId}.lock`))
+    const closed = thread('Closed', 0, cwd, 901)
+    descriptor(closed.path)
+    const db = new DatabaseSync(join(root, 'state_5.sqlite'))
+    try {
+      db.exec(
+        'CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, rollout_path TEXT)',
+      )
+      const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)')
+      insert.run(current.sessionId, 'Original', cwd, current.path)
+      insert.run(closed.sessionId, 'Closed', cwd, closed.path)
+    } finally {
+      db.close()
+    }
+    writeFileSync(
+      join(root, 'session_index.jsonl'),
+      JSON.stringify({ id: current.sessionId, thread_name: 'Renamed' }),
+    )
+    return current
+  }
+  return { pidFile, procRoot, children, indexedThread, thread, find }
+}
+
+test('Linux finds a direct child spawned by a non-main Tokio thread', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  f.children(700, 709, '701 701 ')
+  f.children(700, 710, '702 ')
+  const direct = f.thread('Direct', 0, dir.cwd, 701)
+  expect(await f.find(700, 'codex')).toEqual(direct)
+})
+
+test('daemon child and socket-only terminal follow their own title across /resume', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const alpha = f.thread('Say MARKER_ALPHA', 80_000)
+  f.thread('Say MARKER_GOLF', 70_000)
+  f.thread('Say MARKER_HOTEL', 50_000)
+  const hotel = f.thread('Say MARKER_HOTEL', 10_000)
+  f.thread('Say MARKER_INDIA', 30_000)
+  f.thread('Say MARKER_HOTEL', 0, `${dir.home}/elsewhere`)
+  const results = await Promise.all([
+    f.find(700, '⠋ Say MARKER_ALPHA | work'),
+    f.find(800, 'Say MARKER_HOTEL | work'),
+    f.find(900, 'Say MARKER_ALPHA | work'),
+  ])
+  expect(results).toEqual([alpha, hotel, alpha])
+  expect(
+    await findCodexOpenSession({
+      pid: 900,
+      platform: 'linux',
+      procRoot: f.procRoot,
+      on: null,
+      io: localIO(dir.home),
+    }),
+  ).toBeNull()
+  expect(await f.find(800, 'Say MARKER_OTHER | work')).toBeNull()
+  const tie = f.thread('Say MARKER_HOTEL', 0)
+  const stamp = new Date()
+  for (const { sessionId } of [hotel, tie]) {
+    utimesSync(
+      join(dir.root, 'thread-writer-locks', `${sessionId}.lock`),
+      stamp,
+      stamp,
+    )
+  }
+  expect(await f.find(800, 'Say MARKER_HOTEL | work')).toBeNull()
+})
+
+test('a renamed lock-only thread resolves through SQLite and the index, ignoring unlocked rollouts', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const current = f.indexedThread()
+  expect(await f.find(800, 'Closed | work')).toBeNull()
+  expect(await f.find(800, 'Original | work')).toBeNull()
+  expect(await f.find(800, 'Renamed | work')).toEqual(current)
+})
+
+test('idle terminal requires a unique recent same-cwd daemon lock', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  f.thread('Old session', 60_000)
+  expect(await f.find(800, 'codex')).toBeNull()
+  f.thread('Elsewhere', 0, join(dir.home, 'elsewhere'))
+  expect(await f.find(800, 'work')).toBeNull()
+  const fresh = f.thread('Fresh session', 3000)
+  expect(await f.find(800, '⠋ codex')).toEqual(fresh)
+  f.thread('Ambiguous', 0)
+  expect(await f.find(800, 'codex')).toBeNull()
+})
+
+test('daemon discovery rejects malformed, oversized and symlinked PID files', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const expected = f.thread('Title', 0)
+  for (const raw of [
+    '{"pid":"900"}',
+    '{"pid":900.1}',
+    `{"pid":900}${' '.repeat(8192)}`,
+    '900',
+  ]) {
+    writeFileSync(f.pidFile, raw)
+    expect(await f.find(800, 'Title | work')).toBeNull()
+    expect(await f.find(700, 'Title | work')).toBeNull()
+  }
+  const other = join(dir.home, 'other')
+  writeFileSync(other, '{"pid":900}')
+  rmSync(f.pidFile)
+  symlinkSync(other, f.pidFile)
+  expect(await f.find(800, 'Title | work')).toBeNull()
+  rmSync(f.pidFile)
+  writeFileSync(f.pidFile, '{"pid":900}')
+  expect(await f.find(800, 'Title | work')).toEqual(expected)
+})
+
+test('remote Linux executes the all-thread probe and disambiguates the shared daemon', async () => {
+  using dir = scratch()
+  const f = fixture(dir)
+  const alpha = f.thread('Alpha', 30_000)
+  const hotel = f.thread('Hotel', 0)
+  const commands: string[] = []
+  const io: TranscriptIO = {
+    ...localIO('/local/home'),
+    async exec({ argv }) {
+      commands.push(argv.join(' '))
+      if (argv[0] === 'pgrep') return { code: 1, stdout: '', stderr: '' }
+      const args = argv.map((arg) =>
+        arg
+          .replaceAll('/proc/$$/fd', '/proc/self/fd')
+          .replaceAll('/proc/', `${f.procRoot}/`),
+      )
+      const run = Bun.spawnSync(args, {
+        env: { PATH: process.env.PATH, HOME: dir.home },
+        cwd: dir.home,
+      })
+      return {
+        code: run.exitCode,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    },
+  }
+  const lookup = (pid: number, title: string) =>
+    findCodexOpenSession({
+      pid,
+      title,
+      cwd: dir.cwd,
+      on: 'remote',
+      io,
+      createdMs: Date.now(),
+    })
+  expect(await lookup(700, 'Alpha | work')).toEqual({
+    ...alpha,
+    path: alpha.path.slice(dir.home.length + 1),
+  })
+  expect(commands.some((c) => c.includes('/task/*/children'))).toBe(true)
+  expect(commands.some((c) => c.startsWith('pgrep'))).toBe(false)
+  expect(await lookup(800, 'Hotel | work')).toEqual({
+    ...hotel,
+    path: hotel.path.slice(dir.home.length + 1),
+  })
+  expect(commands.some((c) => c.startsWith('pgrep -P 800'))).toBe(true)
+  const renamed = f.indexedThread()
+  expect(await lookup(800, 'Renamed | work')).toEqual({
+    ...renamed,
+    path: renamed.path.slice(dir.home.length + 1),
+  })
+  expect(await lookup(800, 'Closed | work')).toBeNull()
+  writeFileSync(f.pidFile, `{"pid":900}${' '.repeat(5000)}`)
+  expect(await lookup(800, 'Hotel | work')).toBeNull()
+}, 20_000)

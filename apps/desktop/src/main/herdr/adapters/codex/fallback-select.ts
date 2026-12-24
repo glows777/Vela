@@ -1,6 +1,6 @@
 /**
  * Pure selection, filename matching, and freshness-guard helpers for Codex CLI
- * (`codex --no-daemon`) open file descriptors.
+ * open file descriptors.
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
@@ -63,20 +63,14 @@ export function hasUnsafePathChars(filePath: string): boolean {
 
 export function normalizeRemoteHome(raw: string): string | null {
   const trimmed = raw.trim()
-  if (
-    !trimmed ||
-    !posix.isAbsolute(trimmed) ||
-    trimmed.includes('\0') ||
-    trimmed.includes('\\') ||
-    trimmed.split('/').some((segment) => segment === '..')
-  ) {
+  if (!trimmed || !posix.isAbsolute(trimmed) || hasUnsafePathChars(trimmed)) {
     return null
   }
   const normalized = posix.normalize(trimmed).replace(/\/+$/, '')
   return normalized && normalized !== '/' ? normalized : null
 }
 
-function matchRolloutPath(
+export function matchRolloutPath(
   filePath: string,
   options: SelectCodexSessionOptions,
 ): { path: string; sessionId: string } | null {
@@ -300,6 +294,54 @@ export function extractUuidV7TimestampMs(uuid: string): number | null {
   if (!match?.[1] || !match[2]) return null
   const ms = Number.parseInt(`${match[1]}${match[2]}`, 16)
   return Number.isSafeInteger(ms) && ms > 0 ? ms : null
+}
+
+export type CodexTerminalHint = {
+  title?: string
+  cwd?: string
+  createdMs?: number
+}
+
+export type DaemonThread = {
+  sessionId: string
+  mtimeMs: number
+  path?: string
+  title?: string
+  cwd?: string
+}
+
+/** A shared daemon's most recent activation can belong to a different terminal. */
+export function selectDaemonThread(
+  threads: readonly DaemonThread[],
+  hint: CodexTerminalHint,
+): CodexOpenSession | null {
+  const normalizeDir = (path: string) =>
+    posix.normalize(path).replace(/\/$/, '') || '/'
+  const cwd = hint.cwd && normalizeDir(hint.cwd)
+  const titled = hasCodexSessionTitle(hint.title, cwd)
+  const title = hint.title
+    ?.replace(CODEX_TITLE_SPINNER_RE, '')
+    .trim()
+    .replace(/ \| [^|]+$/, '')
+    .trim()
+  const matches = threads.filter((thread) => {
+    if (thread.cwd && normalizeDir(thread.cwd) !== cwd) return false
+    if (titled) return thread.title?.trim() === title
+    return (
+      Boolean(cwd && thread.cwd) &&
+      (hint.createdMs === undefined || thread.mtimeMs >= hint.createdMs - 5000)
+    )
+  })
+  if (!matches.length) return null
+  if (matches.length > 1) {
+    if (!titled) return null
+    matches.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    if (matches[0]!.mtimeMs === matches[1]!.mtimeMs) return null
+  }
+  const { path, sessionId } = matches[0]!
+  return path
+    ? { kind: 'rollout', sessionId, path, lockVerified: true }
+    : { kind: 'lock', sessionId }
 }
 
 function extractLocalRolloutFilenameMs(filePath: string): number | null {

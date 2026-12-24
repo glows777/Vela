@@ -1,9 +1,4 @@
-/**
- * Strict PID -> open file descriptor session discovery for `codex --no-daemon`.
- * Never guesses by `cwd + mtime`; only returns a binding when a process (or its
- * direct child under a wrapper) holds exactly one allowlisted rollout JSONL or
- * `thread-writer-locks/<uuid>.lock` file strictly under `$HOME/.codex/`.
- */
+/** Inspect writable Codex descriptors, keeping private processes separate from a shared app-server. */
 
 import { execFile } from 'node:child_process'
 import { readdir, readFile, readlink } from 'node:fs/promises'
@@ -17,8 +12,15 @@ import {
 import { isValidPid } from '../../parsers/normalize.ts'
 import type { TranscriptIO } from '../../parsers/types.ts'
 import {
+  findDaemonSession,
+  type ProbeLocation,
+  type RemoteProbe,
+  readAppServerPid,
+} from './fallback-daemon.ts'
+import {
   type CodexOpenFd,
   type CodexOpenSession,
+  type CodexTerminalHint,
   extractUuidV7TimestampMs,
   hasAnyCodexCandidate,
   hasCodexResumeIntent,
@@ -240,70 +242,95 @@ export async function readLinuxProcFds(
   return entries
 }
 
-async function readLinuxDirectChildren(pid: number): Promise<number[]> {
-  try {
-    const raw = await readFile(`/proc/${pid}/task/${pid}/children`, 'utf8')
-    return parseChildPids(raw, pid)
-  } catch {
-    return []
-  }
+async function readLinuxDirectChildren(
+  pid: number,
+  procRoot = '/proc',
+): Promise<number[]> {
+  // Linux attributes a child to the spawning task, often a Tokio worker.
+  const tasks = `${procRoot}/${pid}/task`
+  const tids = await readdir(tasks).catch(() => [])
+  const lists = await Promise.all(
+    tids
+      .filter((tid) => /^\d+$/.test(tid))
+      .map(
+        (tid) => readFile(`${tasks}/${tid}/children`, 'utf8').catch(() => ''), // The thread may have exited.
+      ),
+  )
+  return parseChildPids(lists.join(' '), pid)
 }
 
-async function findLocalDarwinSession(
-  pid: number,
-  homeDir: string,
-  runExec: (file: string, args: string[]) => Promise<string | null>,
+type PidProbe = {
+  own?: CodexOpenFd[]
+  readFds(pids: number[]): Promise<CodexOpenFd[] | null>
+  children(): Promise<number[]>
+}
+
+async function probeSession(
+  input: CodexProbeInput,
+  opts: ProbeLocation,
+  probe: PidProbe,
 ): Promise<CodexOpenSession | null> {
-  const opts: SelectCodexSessionOptions = { local: true, homeDir }
-  const stdout = await runExec('/usr/sbin/lsof', [
-    '-nPbw',
-    '-a',
-    '-p',
-    String(pid),
-    '-Ffan',
+  const { pid } = input
+  const direct = async (fds: CodexOpenFd[]) => {
+    const entries = !opts.local
+      ? await enrichRemoteLockMtimes(fds, opts, opts.on, opts.io)
+      : fds
+    return entries && selectUniqueCodexSession(entries, opts)
+  }
+  const own = probe.own ?? (await probe.readFds([pid]))
+  if (!own) return null
+  if (hasAnyCodexCandidate(own, opts)) {
+    // The caller may have already followed the TUI to its server PID.
+    if ((await readAppServerPid(opts)) === pid) {
+      return findDaemonSession(own, opts, input)
+    }
+    return direct(own)
+  }
+
+  // Never pool the managed server's descriptors with a wrapper's private children.
+  const [children, server] = await Promise.all([
+    probe.children(),
+    readAppServerPid(opts),
   ])
-  if (stdout !== null) {
-    const entries = parseCodexLsofFds(stdout, new Set([pid]))
-    if (entries === null) return null
-    if (hasAnyCodexCandidate(entries, opts)) {
-      return selectUniqueCodexSession(entries, opts)
+  const privatePids = children.filter((child) => child !== server)
+  if (privatePids.length) {
+    const entries = await probe.readFds(privatePids)
+    if (!entries) return null
+    if (hasAnyCodexCandidate(entries, opts)) return direct(entries)
+  }
+  if (!server || server === pid) return null
+  const shared = await probe.readFds([server])
+  return shared && findDaemonSession(shared, opts, input)
+}
+
+function localProbe(input: CodexProbeInput): PidProbe | null {
+  const { pid, platform = process.platform, procRoot } = input
+  if (platform === 'linux') {
+    const read =
+      input.readLocalProcFds ?? ((p: number) => readLinuxProcFds(p, procRoot))
+    return {
+      readFds: async (pids) => (await Promise.all(pids.map(read))).flat(),
+      children: () => readLinuxDirectChildren(pid, procRoot),
     }
   }
-
-  // Wrapper binaries (e.g. Node/npm shim) spawn the native Codex binary as a direct child.
-  const childStdout = await runExec('/usr/bin/pgrep', ['-P', String(pid)])
-  if (!childStdout) return null
-  const children = parseChildPids(childStdout, pid)
-  if (children.length === 0) return null
-
-  const childLsof = await runExec('/usr/sbin/lsof', [
-    '-nPbw',
-    '-a',
-    '-p',
-    children.join(','),
-    '-Ffan',
-  ])
-  if (!childLsof) return null
-  const childEntries = parseCodexLsofFds(childLsof, new Set(children))
-  return childEntries ? selectUniqueCodexSession(childEntries, opts) : null
-}
-
-async function findLocalLinuxSession(
-  pid: number,
-  homeDir: string,
-  readProcFds: (targetPid: number) => Promise<CodexOpenFd[]>,
-): Promise<CodexOpenSession | null> {
-  const opts: SelectCodexSessionOptions = { local: true, homeDir }
-  const ownFds = await readProcFds(pid)
-  if (hasAnyCodexCandidate(ownFds, opts)) {
-    return selectUniqueCodexSession(ownFds, opts)
+  if (platform !== 'darwin') return null
+  const exec = input.runLocalExec ?? defaultLocalExec
+  return {
+    async readFds(pids) {
+      const output = await exec('/usr/sbin/lsof', [
+        '-nPbw',
+        '-a',
+        '-p',
+        pids.join(','),
+        '-Ffan',
+      ])
+      return parseCodexLsofFds(output ?? '', new Set(pids))
+    },
+    async children() {
+      const output = await exec('/usr/bin/pgrep', ['-P', String(pid)])
+      return parseChildPids(output ?? '', pid)
+    },
   }
-  const children = await readLinuxDirectChildren(pid)
-  if (children.length === 0) return null
-  const childFds = (
-    await Promise.all(children.map((child) => readProcFds(child)))
-  ).flat()
-  return selectUniqueCodexSession(childFds, opts)
 }
 
 async function resolveRemoteHome(
@@ -365,21 +392,25 @@ async function readRemoteChildPids(
   preferProc: boolean,
 ): Promise<number[]> {
   if (preferProc) {
-    const procChildren = await io
-      .exec({
-        on,
-        argv: ['cat', `/proc/${pid}/task/${pid}/children`],
-        timeout: PROBE_TIMEOUT_SEC,
-      })
-      .catch(() => null)
-    if (
-      procChildren?.code === 0 &&
-      !procChildren.timedOut &&
-      !procChildren.truncated
-    ) {
-      const parsed = parseChildPids(procChildren.stdout, pid)
-      if (parsed.length > 0) return parsed
+    const read = async (argv: string[]) => {
+      const res = await io
+        .exec({ on, argv, timeout: PROBE_TIMEOUT_SEC })
+        .catch(() => null)
+      return res?.code === 0 && !res.timedOut && !res.truncated
+        ? res.stdout
+        : null
     }
+    // Each procfs list is space-terminated. A vanished task can make cat exit nonzero.
+    const all = await read([
+      'sh',
+      '-c',
+      'cat /proc/"$0"/task/*/children',
+      String(pid),
+    ])
+    const raw =
+      all ?? (await read(['cat', `/proc/${pid}/task/${pid}/children`]))
+    const children = parseChildPids(raw ?? '', pid)
+    if (children.length) return children
   }
   const pgrepRes = await io
     .exec({
@@ -479,85 +510,67 @@ async function enrichRemoteLockMtimes(
   })
 }
 
-async function findRemoteSession(
+async function remoteProbe(
   pid: number,
-  on: string,
-  io: Pick<TranscriptIO, 'exec' | 'homeDir'>,
-): Promise<CodexOpenSession | null> {
-  const remoteHome = await resolveRemoteHome(on, io)
-  if (!remoteHome) return null
-  const opts: Extract<SelectCodexSessionOptions, { local: false }> = {
-    local: false,
-    homeDir: io.homeDir,
-    remoteHome,
-  }
-  const selectRemote = async (entries: readonly CodexOpenFd[]) => {
-    const enriched = await enrichRemoteLockMtimes(entries, opts, on, io)
-    if (!enriched) return null
-    return selectUniqueCodexSession(enriched, opts)
-  }
-
-  const procRes = await runRemoteLinuxProcFds(on, [pid], io)
-  if (procRes.kind === 'ok') {
-    if (hasAnyCodexCandidate(procRes.entries, opts)) {
-      return selectRemote(procRes.entries)
+  { on, io }: RemoteProbe,
+): Promise<PidProbe | null> {
+  const own = await runRemoteLinuxProcFds(on, [pid], io)
+  if (own.kind === 'error') return null
+  if (own.kind === 'ok') {
+    return {
+      own: own.entries,
+      async readFds(pids) {
+        const result = await runRemoteLinuxProcFds(on, pids, io)
+        return result.kind === 'ok' ? result.entries : null
+      },
+      children: () => readRemoteChildPids(pid, on, io, true),
     }
-    const children = await readRemoteChildPids(pid, on, io, true)
-    if (children.length === 0) return null
-    const childProc = await runRemoteLinuxProcFds(on, children, io)
-    return childProc.kind === 'ok' ? selectRemote(childProc.entries) : null
   }
-  if (procRes.kind === 'error') return null
-
   const lsof = await runRemoteLsof(on, String(pid), io)
   if (!lsof) return null
   const entries = parseCodexLsofFds(lsof.stdout, new Set([pid]))
-  if (entries === null) return null
-  if (hasAnyCodexCandidate(entries, opts)) {
-    return selectRemote(entries)
+  if (!entries) return null
+  return {
+    own: entries,
+    async readFds(pids) {
+      const result = await runRemoteLsof(on, pids.join(','), io, lsof.binary)
+      return result && parseCodexLsofFds(result.stdout, new Set(pids))
+    },
+    children: () => readRemoteChildPids(pid, on, io, false),
   }
-  const children = await readRemoteChildPids(pid, on, io, false)
-  if (children.length === 0) return null
-  const childLsof = await runRemoteLsof(on, children.join(','), io, lsof.binary)
-  if (!childLsof) return null
-  const childEntries = parseCodexLsofFds(childLsof.stdout, new Set(children))
-  return childEntries ? selectRemote(childEntries) : null
 }
 
-/**
- * Inspect open file descriptors of `pid` (local or remote) to strictly bind a
- * `codex --no-daemon` process to its active rollout file or lock UUID.
- */
-export async function findCodexOpenSession(input: {
+type CodexProbeInput = CodexTerminalHint & {
+  procRoot?: string
   pid: number
   on: string | null
   io: Pick<TranscriptIO, 'exec' | 'isLocal' | 'homeDir'>
   platform?: NodeJS.Platform
   runLocalExec?: (file: string, args: string[]) => Promise<string | null>
   readLocalProcFds?: (pid: number) => Promise<CodexOpenFd[]>
-}): Promise<CodexOpenSession | null> {
-  if (!isValidPid(input.pid)) return null
+}
+
+/** Inspect a live terminal or its wrapper before looking up a shared app-server. */
+export async function findCodexOpenSession(
+  input: CodexProbeInput,
+): Promise<CodexOpenSession | null> {
+  const { pid, on, io } = input
+  if (!isValidPid(pid)) return null
   try {
-    if (!input.io.isLocal(input.on) && input.on !== null) {
-      return await findRemoteSession(input.pid, input.on, input.io)
+    const homeDir = io.homeDir
+    if (on !== null && !io.isLocal(on)) {
+      const remoteHome = await resolveRemoteHome(on, io)
+      if (!remoteHome) return null
+      const remote: RemoteProbe = { local: false, homeDir, remoteHome, on, io }
+      const probe = await remoteProbe(pid, remote)
+      if (!probe) return null
+      return await probeSession(input, remote, probe)
     }
-    const platform = input.platform ?? process.platform
-    if (platform === 'darwin') {
-      return await findLocalDarwinSession(
-        input.pid,
-        input.io.homeDir,
-        input.runLocalExec ?? defaultLocalExec,
-      )
-    }
-    if (platform === 'linux') {
-      return await findLocalLinuxSession(
-        input.pid,
-        input.io.homeDir,
-        input.readLocalProcFds ?? ((targetPid) => readLinuxProcFds(targetPid)),
-      )
-    }
-    return null
+    const probe = localProbe(input)
+    if (!probe) return null
+    return await probeSession(input, { local: true, homeDir }, probe)
   } catch {
+    // A failed probe cannot establish which transcript belongs to this terminal.
     return null
   }
 }

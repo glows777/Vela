@@ -309,6 +309,9 @@ export const codexAdapter: HerdrEngineAdapter = {
       if (!isValidPid(ctx.probePid)) return null
       const open = await findCodexOpenSession({
         pid: ctx.probePid,
+        title: ctx.terminal.title,
+        cwd: ctx.cwd,
+        createdMs: ctx.terminal.created_ms,
         on: ctx.on,
         io: ctx.io,
       })

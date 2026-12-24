@@ -1,0 +1,329 @@
+/** Corroborate a shared Codex app-server's writable locks with terminal-specific metadata. */
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { join, posix } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  asRecord,
+  isValidPid,
+  readLocalFileNoFollow,
+} from '../../parsers/normalize.ts'
+import type { TranscriptIO } from '../../parsers/types.ts'
+import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
+import {
+  type CodexOpenFd,
+  type CodexOpenSession,
+  type CodexTerminalHint,
+  type DaemonThread,
+  matchCodexLockEntry,
+  matchRolloutPath,
+  type SelectCodexSessionOptions,
+  selectDaemonThread,
+} from './fallback-select.ts'
+
+export type RemoteProbe = Extract<
+  SelectCodexSessionOptions,
+  { local: false }
+> & {
+  on: string
+  io: Pick<TranscriptIO, 'exec'>
+}
+export type ProbeLocation =
+  | Extract<SelectCodexSessionOptions, { local: true }>
+  | RemoteProbe
+const PID_FILES = ['app-server.pid', 'daemon.pid']
+const PID_LIMIT = 4096
+const MAX_LOCKS = 128
+const INDEX_BYTES = 512 * 1024
+const HEAD_BYTES = 64 * 1024
+
+const REMOTE_FILES = `
+import json, os, stat, sys
+root = os.path.join(os.path.realpath(sys.argv[1]), '.codex')
+def regular(p):
+    s = os.lstat(p)
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or os.path.realpath(p) != p:
+        sys.exit(43)
+    return s
+def read(p, limit, tail=False):
+    s = regular(p)
+    with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        if tail:
+            f.seek(max(0, s.st_size - limit))
+        return f.read(limit).decode("utf-8", "replace")
+`
+
+const REMOTE_PID =
+  REMOTE_FILES +
+  `
+for name in sys.argv[2:]:
+    path = os.path.join(root, 'app-server-daemon', name)
+    if os.path.lexists(path):
+        if not 0 < regular(path).st_size <= ${PID_LIMIT}:
+            sys.exit(43)
+        sys.stdout.write(read(path, ${PID_LIMIT + 1}))
+        break
+`
+
+async function python(remote: RemoteProbe, script: string, ...args: string[]) {
+  const res = await remote.io
+    .exec({
+      on: remote.on,
+      argv: ['python3', '-I', '-c', script, remote.remoteHome, ...args],
+      timeout: 3,
+    })
+    .catch(() => null)
+  if (res?.code === 43 || res?.timedOut || res?.truncated)
+    throw new Error('Unsafe or incomplete Codex daemon probe')
+  return res?.code === 0 ? res.stdout : null
+}
+
+function localPidFile(home: string): string | null {
+  const dir = join(realpathSync(home), '.codex', 'app-server-daemon')
+  for (const name of PID_FILES) {
+    const path = join(dir, name)
+    const file = lstatSync(path, { throwIfNoEntry: false })
+    if (!file) continue
+    if (!file.isFile() || file.nlink !== 1 || realpathSync(path) !== path) {
+      throw new Error(`Unsafe Codex daemon PID file: ${path}`)
+    }
+    const raw = readLocalFileNoFollow(path, PID_LIMIT)
+    if (!raw)
+      throw new Error(`Unreadable or oversized Codex daemon PID file: ${path}`)
+    return raw
+  }
+  return null
+}
+
+/** Codex 0.180 also ships builds using daemon.pid alongside a separate daemon-updater.pid. */
+export async function readAppServerPid(opts: ProbeLocation) {
+  const raw = opts.local
+    ? localPidFile(opts.homeDir)
+    : await python(opts, REMOTE_PID, ...PID_FILES)
+  if (!raw) return null
+  // Invalid records must not demote the managed child to a private wrapper child.
+  if (Buffer.byteLength(raw) > PID_LIMIT)
+    throw new Error('Oversized Codex daemon PID file')
+  const pid = asRecord(JSON.parse(raw))?.pid
+  if (!isValidPid(pid) || pid > 0x7fffffff)
+    throw new Error('Invalid Codex daemon PID')
+  return pid
+}
+
+type Lock = { id: string; lock: string; rollout?: string }
+type Metadata = { title?: string; cwd?: string; rollout?: string }
+
+function collectLocks(
+  entries: readonly CodexOpenFd[],
+  opts: SelectCodexSessionOptions,
+) {
+  const locks = new Map<string, Lock>()
+  const rollouts = new Map<string, string>()
+  for (const fd of entries) {
+    if (!fd.writable) continue
+    const lock = matchCodexLockEntry(fd, opts)
+    if (lock) {
+      locks.set(lock.sessionId, { id: lock.sessionId, lock: lock.path })
+      continue
+    }
+    const file = matchRolloutPath(fd.path, opts)
+    if (file) {
+      const path = opts.local
+        ? file.path
+        : posix.join(opts.remoteHome, file.path)
+      if (rollouts.has(file.sessionId) && rollouts.get(file.sessionId) !== path)
+        return []
+      rollouts.set(file.sessionId, path)
+    }
+  }
+  if (locks.size > MAX_LOCKS) return []
+  for (const lock of locks.values()) lock.rollout = rollouts.get(lock.id)
+  return [...locks.values()]
+}
+
+function* records(text: string | null) {
+  if (!text) return
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    try {
+      const record = asRecord(JSON.parse(line))
+      if (record) yield record
+    } catch {
+      // A bounded head or tail can end in a partial record.
+    }
+  }
+}
+
+function stringField(value: unknown) {
+  return typeof value === 'string' && value.length ? value : undefined
+}
+
+function localMetadata(home: string, locks: Lock[]) {
+  const root = join(home, '.codex')
+  const rows = new Map<string, Metadata>(locks.map(({ id }) => [id, {}]))
+  // Query only live lock IDs. A lock need not have an open JSONL descriptor after /resume.
+  const state = readdirSync(root)
+    .filter((name) => /^state_\d+\.sqlite$/.test(name))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
+  if (state) {
+    const path = join(root, state)
+    const file = lstatSync(path)
+    if (file.isFile() && file.nlink === 1 && realpathSync(path) === path) {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        const query = db.prepare(
+          'SELECT title,cwd,rollout_path FROM threads WHERE id = ?',
+        )
+        for (const [id, row] of rows) {
+          const data = query.get(id)
+          row.title = stringField(data?.title)
+          row.cwd = stringField(data?.cwd)
+          row.rollout = stringField(data?.rollout_path)
+        }
+      } finally {
+        db.close()
+      }
+    }
+  }
+  const index = readLocalBoundedNoFollow(
+    join(root, 'session_index.jsonl'),
+    INDEX_BYTES,
+    { fromTail: true },
+  )
+  for (const record of records(index)) {
+    const row = rows.get(String(record.id))
+    if (row && stringField(record.thread_name))
+      row.title = String(record.thread_name)
+  }
+  return rows
+}
+
+function localThreads(
+  locks: Lock[],
+  opts: Extract<SelectCodexSessionOptions, { local: true }>,
+): DaemonThread[] {
+  const rows = localMetadata(opts.homeDir, locks)
+  const threads: DaemonThread[] = []
+  for (const { id, lock, rollout } of locks) {
+    const { mtimeMs } = lstatSync(lock)
+    const row = rows.get(id)!
+    const file = matchRolloutPath(rollout ?? row.rollout ?? '', opts)
+    if ((rollout || row.rollout) && file?.sessionId !== id) return []
+    if (
+      file &&
+      !rollout &&
+      !lstatSync(file.path, { throwIfNoEntry: false })?.isFile()
+    )
+      continue
+    if (file && (!row.title || !row.cwd)) {
+      for (const rec of records(
+        readLocalBoundedNoFollow(file.path, HEAD_BYTES),
+      )) {
+        const payload = asRecord(rec.payload)
+        if (rec.type === 'session_meta') row.cwd ??= stringField(payload?.cwd)
+        if (rec.type === 'event_msg' && payload?.type === 'user_message')
+          row.title ??= stringField(payload.message)
+        if (row.title && row.cwd) break
+      }
+    }
+    threads.push({
+      sessionId: id,
+      mtimeMs,
+      title: row.title,
+      cwd: row.cwd,
+      path: file?.path,
+    })
+  }
+  return threads
+}
+
+// One bounded round trip, including lock mtimes. Never send rollout contents back to Desktop.
+const REMOTE_THREADS =
+  REMOTE_FILES +
+  `
+import re, sqlite3
+from pathlib import Path
+rows = {r["id"]: r for r in json.loads(sys.argv[2])}
+def lines(path, limit, tail=False):
+    if os.path.exists(path):
+        for line in read(path, limit, tail).splitlines():
+            try:
+                record = json.loads(line)
+                if isinstance(record, dict):
+                    yield record
+            except ValueError:
+                continue
+states = [p for p in os.listdir(root) if re.fullmatch(r'state_[0-9]+[.]sqlite', p)]
+if states:
+    path = os.path.join(root, max(states, key=lambda p: int(p[6:-7])))
+    regular(path)
+    db = sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True, timeout=0)
+    try:
+        for key, row in rows.items():
+            data = db.execute("SELECT title,cwd,rollout_path FROM threads WHERE id = ?", (key,)).fetchone()
+            if data:
+                row["title"], row["cwd"], path = data
+                row.setdefault("rollout", path)
+    finally:
+        db.close()
+for entry in lines(os.path.join(root, 'session_index.jsonl'), ${INDEX_BYTES}, True):
+    row = rows.get(entry.get("id"))
+    if row and entry.get("thread_name"):
+        row["title"] = entry["thread_name"]
+for key, row in rows.items():
+    row["mtimeMs"] = regular(row.pop("lock")).st_mtime_ns / 1e6
+    path = row.get("rollout")
+    if not path:
+        continue
+    if not path.startswith(root + "/sessions/") or not re.fullmatch(
+        r"rollout-.*-" + re.escape(key) + r"(_[0-9a-fA-F-]{36})?[.]jsonl", os.path.basename(path)):
+        sys.exit(43)
+    regular(path)
+    if not row.get("title") or not row.get("cwd"):
+        for rec in lines(path, ${HEAD_BYTES}):
+            payload = rec.get("payload") or {}
+            if rec.get("type") == "session_meta" and not row.get("cwd"):
+                row["cwd"] = payload.get("cwd")
+            if rec.get("type") == "event_msg" and payload.get("type") == "user_message" and not row.get("title"):
+                row["title"] = payload.get("message")
+            if row.get("title") and row.get("cwd"):
+                break
+print(json.dumps(list(rows.values())))
+`
+
+async function remoteThreads(
+  locks: Lock[],
+  opts: RemoteProbe,
+): Promise<DaemonThread[]> {
+  const raw = await python(opts, REMOTE_THREADS, JSON.stringify(locks))
+  if (!raw) return []
+  const result: unknown = JSON.parse(raw)
+  if (!Array.isArray(result) || result.length !== locks.length) return []
+  const threads: DaemonThread[] = []
+  for (const [i, lock] of locks.entries()) {
+    const row = asRecord(result[i])
+    if (!row || row.id !== lock.id || !Number.isFinite(row.mtimeMs)) return []
+    const file = matchRolloutPath(stringField(row.rollout) ?? '', opts)
+    if (row.rollout && file?.sessionId !== lock.id) return []
+    threads.push({
+      sessionId: lock.id,
+      mtimeMs: Number(row.mtimeMs),
+      path: file?.path,
+      title: stringField(row.title),
+      cwd: stringField(row.cwd),
+    })
+  }
+  return threads
+}
+
+export async function findDaemonSession(
+  entries: readonly CodexOpenFd[],
+  opts: ProbeLocation,
+  hint: CodexTerminalHint,
+): Promise<CodexOpenSession | null> {
+  const locks = collectLocks(entries, opts)
+  if (!locks.length) return null
+  const threads = opts.local
+    ? localThreads(locks, opts)
+    : await remoteThreads(locks, opts)
+  return selectDaemonThread(threads, hint)
+}
