@@ -75,16 +75,19 @@ export function useTerminalAppearance({
   visibleRef,
   resolveEffectiveFontSize,
   fitInteractive,
-  scheduleMeasureOverflow,
+  scheduleSyncLayout,
   refreshDecorations,
 }: {
   compact: boolean
   termRef: RefObject<Terminal | null>
   fittedRef: RefObject<boolean>
   visibleRef: RefObject<boolean>
-  resolveEffectiveFontSize?: (next: ResolvedTerminalAppearance) => number
+  resolveEffectiveFontSize?: (
+    next: ResolvedTerminalAppearance,
+    options?: { forceRemeasure?: boolean },
+  ) => number
   fitInteractive: () => void
-  scheduleMeasureOverflow: () => void
+  scheduleSyncLayout: () => void
   refreshDecorations: (decorations: TerminalSearchDecorations) => void
 }) {
   const configuredTerminalApp = useStoreSelector(
@@ -233,7 +236,9 @@ export function useTerminalAppearance({
       }
 
       const targetFontSize = resolveEffectiveFontSizeRef.current
-        ? resolveEffectiveFontSizeRef.current(next)
+        ? resolveEffectiveFontSizeRef.current(next, {
+            forceRemeasure: Boolean(options?.forceFontRemeasure),
+          })
         : next.fontSize
 
       const fontFamilyChanged = term.options.fontFamily !== next.fontFamily
@@ -273,7 +278,7 @@ export function useTerminalAppearance({
             fitInteractive()
           } else {
             term.refresh(0, Math.max(0, term.rows - 1))
-            scheduleMeasureOverflow()
+            scheduleSyncLayout()
           }
         }
       } else if (weightsChanged && !options?.skipLayout && visibleRef.current) {
@@ -288,7 +293,7 @@ export function useTerminalAppearance({
       fittedRef,
       fitInteractive,
       refreshDecorations,
-      scheduleMeasureOverflow,
+      scheduleSyncLayout,
       termRef,
       visibleRef,
     ],

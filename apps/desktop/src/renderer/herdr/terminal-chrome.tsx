@@ -177,6 +177,7 @@ export function TerminalPaneChrome({
   }
 
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     const activeIndex =
       document.activeElement instanceof HTMLButtonElement
         ? itemRefs.current.indexOf(document.activeElement)

@@ -107,7 +107,7 @@ export const terminalStyles = {
   statusText: 'font-mono text-[10.5px] text-terminal-tool truncate',
   reconnectBtn:
     'px-2.5 py-0.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-transparent text-on-inverse text-[11px] font-medium hover:opacity-85',
-  controlsWrap: 'absolute top-2.5 right-2.5 z-10',
+  controlsWrap: 'absolute top-2.5 right-2.5 z-20',
   controlsPill:
     'inline-flex items-center h-[26px] px-1 gap-0.5 border border-terminal-border rounded-[var(--vela-radius-pill)] bg-inverse-raised text-terminal-tool text-[11px] font-medium leading-none shadow-bash backdrop-blur-[12px] select-none transition-opacity duration-micro ease-standard',
   controlsBtn:
@@ -124,7 +124,7 @@ export const terminalStyles = {
   controlsMenuItemMain: 'inline-flex items-center gap-2 min-w-0',
   controlsMenuDot: 'size-1.5 flex-none rounded-full bg-ink',
   findBar:
-    'absolute top-2 right-2 z-20 flex items-center gap-1 max-w-[min(320px,calc(100%-16px))] py-1 pr-[6px] pl-[10px] border rounded-inner shadow-popover backdrop-blur-[16px]',
+    'absolute top-2 right-2 z-30 flex items-center gap-1 max-w-[min(320px,calc(100%-16px))] py-1 pr-[6px] pl-[10px] border rounded-inner shadow-popover backdrop-blur-[16px]',
   findInput:
     'flex-[1_1_140px] min-w-[80px] h-6 p-0 border-0 bg-transparent font-mono text-[12px] outline-none placeholder:opacity-55',
   findCount:

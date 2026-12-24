@@ -183,6 +183,7 @@ export function TerminalPane({
     setRenderedFontSize,
     cancelWrapBottomScroll,
     cancelShrinkRaf,
+    resetLayoutState,
     scheduleWrapBottomScroll,
     resolveEffectiveFontSize,
     fitInteractive,
@@ -216,7 +217,7 @@ export function TerminalPane({
     visibleRef,
     resolveEffectiveFontSize,
     fitInteractive,
-    scheduleMeasureOverflow: scheduleSyncLayout,
+    scheduleSyncLayout,
     refreshDecorations,
   })
   const {
@@ -233,15 +234,19 @@ export function TerminalPane({
     loadProfile,
     applyAppearance,
   } = appearance
+  // Compact approval panes never hijack/resize the live PTY; `'wrap'` degrades safely to `'shrink'`.
+  const effectiveWidthMode: TerminalWidthMode =
+    compact && widthMode === 'wrap' ? 'shrink' : widthMode
   surfaceRef.current = surface
   readAppearanceRef.current = readAppearance
-  widthModeRef.current = widthMode
+  widthModeRef.current = effectiveWidthMode
 
   const persistPref = useCallback(
-    (patch: Parameters<typeof savePreferences>[0]) => {
-      void savePreferences(patch).catch((cause) =>
-        setLinkError(errorMessage(cause)),
-      )
+    (patch: Parameters<typeof savePreferences>[0], onError?: () => void) => {
+      void savePreferences(patch).catch((cause) => {
+        onError?.()
+        setLinkError(errorMessage(cause))
+      })
     },
     [],
   )
@@ -267,22 +272,35 @@ export function TerminalPane({
   const handleSelectWidthMode = useCallback(
     (nextMode: TerminalWidthMode) => {
       setLinkError('')
-      widthModeRef.current = nextMode
-      if (nextMode === 'wrap') {
+      const appliedMode: TerminalWidthMode =
+        compact && nextMode === 'wrap' ? 'shrink' : nextMode
+      widthModeRef.current = appliedMode
+      if (appliedMode === 'wrap') {
         fitToPane({ focus: true })
       } else {
         leaveWrapMode()
       }
       if (nextMode !== widthMode) {
-        persistPref({ terminalWidthMode: nextMode })
+        persistPref({ terminalWidthMode: nextMode }, () => {
+          widthModeRef.current = effectiveWidthMode
+          applyWidthModePreference(effectiveWidthMode)
+        })
       }
     },
-    [fitToPane, leaveWrapMode, persistPref, widthMode],
+    [
+      applyWidthModePreference,
+      compact,
+      effectiveWidthMode,
+      fitToPane,
+      leaveWrapMode,
+      persistPref,
+      widthMode,
+    ],
   )
 
   useEffect(() => {
-    applyWidthModePreference(widthMode)
-  }, [applyWidthModePreference, widthMode])
+    applyWidthModePreference(effectiveWidthMode)
+  }, [applyWidthModePreference, effectiveWidthMode])
 
   // Mount and configure the xterm instance once per container lifecycle.
   useEffect(() => {
@@ -521,6 +539,7 @@ export function TerminalPane({
     getEffectiveAppearanceMode,
     loadProfile,
     applyAppearance,
+    resetLayoutState,
     requestWrapFit: fitToPane,
     syncShrinkLayout: applyShrinkLayoutNow,
     scheduleWrapBottomScroll,
@@ -573,6 +592,12 @@ export function TerminalPane({
       fitToPane({ focus: autoFocusRef.current })
       return
     }
+    if (widthModeRef.current !== 'wrap' && fittedRef.current) {
+      savedScrollRef.current = null
+      leaveWrapMode()
+      if (autoFocusRef.current) focusTerminal()
+      return
+    }
 
     const saved = savedScrollRef.current
     savedScrollRef.current = null
@@ -600,6 +625,7 @@ export function TerminalPane({
     fitInteractive,
     fitToPane,
     focusTerminal,
+    leaveWrapMode,
     scheduleSyncLayout,
     scheduleWrapBottomScroll,
     visible,
@@ -676,7 +702,7 @@ export function TerminalPane({
             : undefined
         }
         data-terminal-fitted={fitted ? 'true' : 'false'}
-        data-terminal-width-mode={widthMode}
+        data-terminal-width-mode={effectiveWidthMode}
         data-terminal-font-size={String(baseFontSize)}
         data-terminal-rendered-font-size={formatTerminalFontSize(
           renderedFontSize,

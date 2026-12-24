@@ -1200,6 +1200,28 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
     const incBtn = termStage.locator('[data-terminal-font-increase="true"]')
     await controls.waitFor()
 
+    // Controls overlay paints strictly above xterm v6 visible scrollbar (`z-index: 11`).
+    const controlsZ = await controls.evaluate((el) =>
+      Number.parseInt(getComputedStyle(el).zIndex, 10),
+    )
+    expect(controlsZ).toBeGreaterThanOrEqual(20)
+
+    // Smoothly widening the viewport in <= 18px increments must NOT trap Shrink to fit at the narrow size.
+    const originalViewport = page.viewportSize()!
+    const narrowedFontSize = Number(
+      await wrap.getAttribute('data-terminal-rendered-font-size'),
+    )
+    for (let width = originalViewport.width + 12; width <= 1680; width += 12) {
+      await page.setViewportSize({ width, height: originalViewport.height })
+      await settleFrames(page)
+    }
+    const reWidenedFontSize = Number(
+      await wrap.getAttribute('data-terminal-rendered-font-size'),
+    )
+    expect(reWidenedFontSize).toBeGreaterThan(narrowedFontSize)
+    await page.setViewportSize(originalViewport)
+    await settleFrames(page)
+
     // Default `shrink` mode keeps 0 RESIZE while shrinking rendered font size below 16px to avoid clipping.
     const shrinkMetrics = await wrap.evaluate((el) => ({
       fitted: el.getAttribute('data-terminal-fitted'),
@@ -1438,7 +1460,8 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
       ),
     ).toBe(resizeCountAfterYield)
 
-    // Selecting `Wrap to window` again re-engages fit immediately; then switching to `Shrink to fit` releases with RESIZE(0, 0).
+    // Selecting `Wrap to window` again re-engages fit immediately; then hide to Chat and switch
+    // to `Shrink to fit` via Settings while hidden -> must still release RESIZE(0, 0) and exit fitted on return!
     await widthTrigger.click()
     await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
@@ -1447,16 +1470,14 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
       'false',
     )
 
-    await widthTrigger.click()
-    await termStage.locator('[data-terminal-width-option="shrink"]').click()
-    await settleFrames(page)
-    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('false')
-    expect(await wrap.getAttribute('data-terminal-width-mode')).toBe('shrink')
-    expect(
-      await page.evaluate(
-        () => window.__terminalSwitchScrollTest?.resizeCalls.at(-1) ?? null,
-      ),
-    ).toEqual({ terminal: 't-tall', cols: 0, rows: 0 })
+    await page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Chat', { exact: true })
+      .click()
+    await termStage.waitFor({ state: 'hidden' })
+    const resizeCountBeforeSettings = await page.evaluate(
+      () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+    )
 
     // Settings -> General -> Terminal exposes independent Terminal font size and Terminal width controls.
     await sidebar.getByRole('button', { name: 'Settings' }).click()
@@ -1469,7 +1490,7 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
     await fontSelect.waitFor()
     await widthSelect.waitFor()
     expect((await fontSelect.textContent())?.trim()).toBe('Auto (16 px)')
-    expect((await widthSelect.textContent())?.trim()).toBe('Shrink to fit')
+    expect((await widthSelect.textContent())?.trim()).toBe('Wrap to window')
     await fontSelect.click()
     await page.getByRole('option', { name: '13 px', exact: true }).click()
     await widthSelect.click()
@@ -1480,15 +1501,26 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
     expect((await fontSelect.textContent())?.trim()).toBe('13 px')
     expect((await widthSelect.textContent())?.trim()).toBe('Original width')
 
-    // Returning to the terminal reflects Settings changes live (`13 px`, `original`).
+    // Returning to the terminal reflects Settings changes (`13 px`, `original`, `fitted = false`)
+    // with 0 spurious RESIZE calls.
     await sidebar.getByRole('button', { name: /Tall Herdr Agent/ }).click()
+    await page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByText('Terminal', { exact: true })
+      .click()
     await termStage.waitFor()
     await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('false')
     expect(await wrap.getAttribute('data-terminal-width-mode')).toBe('original')
     expect(await wrap.getAttribute('data-terminal-font-size')).toBe('13')
     expect(await wrap.getAttribute('data-terminal-rendered-font-size')).toBe(
       '13',
     )
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
+      ),
+    ).toBe(resizeCountBeforeSettings)
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)

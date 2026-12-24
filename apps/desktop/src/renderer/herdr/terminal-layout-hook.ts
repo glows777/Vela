@@ -86,6 +86,7 @@ export function useTerminalLayout({
     cols: number
     baseFontSize: number
     fontFamily: string
+    fontWeight: number
     availableWidth: number
     appliedFontSize: number
     nudgeSteps: number
@@ -154,6 +155,12 @@ export function useTerminalLayout({
     visibleRef,
   ])
 
+  const resetLayoutState = useCallback(() => {
+    lastShrinkRef.current = null
+    cancelWrapBottomScroll()
+    cancelShrinkRaf()
+  }, [cancelShrinkRaf, cancelWrapBottomScroll])
+
   const shouldUseShrink = useCallback(
     () =>
       !fittedRef.current &&
@@ -162,7 +169,13 @@ export function useTerminalLayout({
   )
 
   const resolveEffectiveFontSize = useCallback(
-    (next: ResolvedTerminalAppearance): number => {
+    (
+      next: ResolvedTerminalAppearance,
+      options?: { forceRemeasure?: boolean },
+    ): number => {
+      if (options?.forceRemeasure) {
+        lastShrinkRef.current = null
+      }
       if (!shouldUseShrink()) {
         lastShrinkRef.current = null
         setRenderedFontSize((prev) =>
@@ -192,33 +205,39 @@ export function useTerminalLayout({
         devicePixelRatio:
           typeof window !== 'undefined' ? window.devicePixelRatio : 1,
       })
-      // Avoid classic-scrollbar hide/show oscillation when width changes by <= scrollbar width.
+      // Avoid classic-scrollbar hide/show oscillation when width increases by <= scrollbar width,
+      // while keeping the anchor fixed at `prev.availableWidth` so smooth widening unlocks once past the band.
       const prev = lastShrinkRef.current
-      if (
-        prev &&
+      const sameFontSpec =
+        prev !== null &&
         prev.cols === cols &&
         prev.baseFontSize === next.fontSize &&
         prev.fontFamily === next.fontFamily &&
+        prev.fontWeight === next.fontWeight
+      let anchorWidth = availableWidth
+      const heldByHysteresis =
+        sameFontSpec &&
         computed > prev.appliedFontSize &&
         availableWidth - prev.availableWidth > 0 &&
         availableWidth - prev.availableWidth <= SHRINK_HYSTERESIS_PX &&
         wrap.scrollHeight <= wrap.clientHeight + 24
-      ) {
+      if (heldByHysteresis) {
         computed = prev.appliedFontSize
+        anchorWidth = prev.availableWidth
       }
       const sameKey =
-        prev &&
-        prev.cols === cols &&
-        prev.baseFontSize === next.fontSize &&
-        prev.fontFamily === next.fontFamily &&
-        Math.abs(prev.availableWidth - availableWidth) <= 1
+        sameFontSpec && Math.abs(prev.availableWidth - availableWidth) <= 1
+      if (sameKey && prev.nudgeSteps > 0) {
+        computed = Math.min(computed, prev.appliedFontSize)
+      }
       lastShrinkRef.current = {
         cols,
         baseFontSize: next.fontSize,
         fontFamily: next.fontFamily,
-        availableWidth,
+        fontWeight: next.fontWeight,
+        availableWidth: anchorWidth,
         appliedFontSize: computed,
-        nudgeSteps: sameKey ? prev.nudgeSteps : 0,
+        nudgeSteps: sameKey || heldByHysteresis ? prev.nudgeSteps : 0,
       }
       setRenderedFontSize((prevSize) =>
         prevSize === computed ? prevSize : computed,
@@ -279,6 +298,59 @@ export function useTerminalLayout({
     visibleRef,
   ])
 
+  const scheduleShrinkNudgeCheck = useCallback(() => {
+    cancelShrinkRaf()
+    shrinkRafRef.current = requestAnimationFrame(() => {
+      shrinkRafRef.current = null
+      const curWrap = viewportWrapRef.current
+      const curTerm = termRef.current
+      const last = lastShrinkRef.current
+      if (
+        !curWrap ||
+        !curTerm ||
+        !visibleRef.current ||
+        fittedRef.current ||
+        !shouldUseShrink() ||
+        !last
+      ) {
+        return
+      }
+      if (
+        curWrap.scrollWidth > curWrap.clientWidth + 2 &&
+        last.appliedFontSize > MIN_TERMINAL_SHRINK_FONT_SIZE &&
+        last.nudgeSteps < MAX_SHRINK_NUDGE_STEPS
+      ) {
+        const nudged = Math.max(
+          MIN_TERMINAL_SHRINK_FONT_SIZE,
+          Math.round((last.appliedFontSize - 0.25) * 4) / 4,
+        )
+        last.appliedFontSize = nudged
+        last.nudgeSteps += 1
+        curTerm.options.fontSize = nudged
+        curTerm.refresh(0, Math.max(0, curTerm.rows - 1))
+        setRenderedFontSize(nudged)
+        if (curWrap.scrollWidth <= curWrap.clientWidth + 2) {
+          curWrap.scrollLeft = 0
+        } else if (
+          nudged > MIN_TERMINAL_SHRINK_FONT_SIZE &&
+          last.nudgeSteps < MAX_SHRINK_NUDGE_STEPS
+        ) {
+          scheduleShrinkNudgeCheck()
+        }
+        if (stickWrapToBottomRef.current) scheduleWrapBottomScroll()
+      }
+    })
+  }, [
+    cancelShrinkRaf,
+    fittedRef,
+    scheduleWrapBottomScroll,
+    shouldUseShrink,
+    stickWrapToBottomRef,
+    termRef,
+    viewportWrapRef,
+    visibleRef,
+  ])
+
   const applyShrinkLayoutNow = useCallback(() => {
     const term = termRef.current
     if (!term || fittedRef.current || !visibleRef.current) return
@@ -294,51 +366,14 @@ export function useTerminalLayout({
         wrap.scrollLeft = 0
       }
       // Bounded post-render safety check if font rounding caused 1-2px overflow.
-      cancelShrinkRaf()
-      shrinkRafRef.current = requestAnimationFrame(() => {
-        shrinkRafRef.current = null
-        const curWrap = viewportWrapRef.current
-        const curTerm = termRef.current
-        const last = lastShrinkRef.current
-        if (
-          !curWrap ||
-          !curTerm ||
-          !visibleRef.current ||
-          fittedRef.current ||
-          !shouldUseShrink() ||
-          !last
-        ) {
-          return
-        }
-        if (
-          curWrap.scrollWidth > curWrap.clientWidth + 2 &&
-          last.appliedFontSize > MIN_TERMINAL_SHRINK_FONT_SIZE &&
-          last.nudgeSteps < MAX_SHRINK_NUDGE_STEPS
-        ) {
-          const nudged = Math.max(
-            MIN_TERMINAL_SHRINK_FONT_SIZE,
-            Math.round((last.appliedFontSize - 0.25) * 4) / 4,
-          )
-          last.appliedFontSize = nudged
-          last.nudgeSteps += 1
-          curTerm.options.fontSize = nudged
-          curTerm.refresh(0, Math.max(0, curTerm.rows - 1))
-          setRenderedFontSize(nudged)
-          if (curWrap.scrollWidth <= curWrap.clientWidth + 2) {
-            curWrap.scrollLeft = 0
-          }
-          if (stickWrapToBottomRef.current) scheduleWrapBottomScroll()
-        }
-      })
+      scheduleShrinkNudgeCheck()
     }
   }, [
-    cancelShrinkRaf,
     fittedRef,
     readAppearanceRef,
     resolveEffectiveFontSize,
-    scheduleWrapBottomScroll,
+    scheduleShrinkNudgeCheck,
     shouldUseShrink,
-    stickWrapToBottomRef,
     termRef,
     viewportWrapRef,
     visibleRef,
@@ -505,12 +540,16 @@ export function useTerminalLayout({
     visible,
   ])
 
-  // Apply live width-mode changes from Settings or sibling panes.
+  // Apply live width-mode changes from Settings or sibling panes (including hidden fitted panes yielding Wrap).
   const applyWidthModePreference = useCallback(
     (nextMode: TerminalWidthMode) => {
-      if (statusRef.current !== 'attached' || !visibleRef.current) return
+      if (statusRef.current !== 'attached') return
       if (nextMode === 'wrap') {
-        if (!yieldedExternalRef.current && !fittedRef.current) {
+        if (
+          visibleRef.current &&
+          !yieldedExternalRef.current &&
+          !fittedRef.current
+        ) {
           fitToPane({ focus: false })
         }
         return
@@ -542,6 +581,7 @@ export function useTerminalLayout({
     setRenderedFontSize,
     cancelWrapBottomScroll,
     cancelShrinkRaf,
+    resetLayoutState,
     scheduleWrapBottomScroll,
     resolveEffectiveFontSize,
     fitInteractive,

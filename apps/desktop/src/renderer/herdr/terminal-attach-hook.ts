@@ -62,6 +62,7 @@ export function useTerminalAttach({
   getEffectiveAppearanceMode,
   loadProfile,
   applyAppearance,
+  resetLayoutState,
   requestWrapFit,
   syncShrinkLayout,
   scheduleWrapBottomScroll,
@@ -105,6 +106,7 @@ export function useTerminalAttach({
     },
   ) => void
   requestWrapFit: (options?: { focus?: boolean }) => void
+  resetLayoutState: () => void
   syncShrinkLayout: () => void
   scheduleWrapBottomScroll: () => void
 }) {
@@ -144,6 +146,7 @@ export function useTerminalAttach({
     setFitted(false)
     yieldedExternalRef.current = false
     setYieldedExternal(false)
+    resetLayoutState()
     pendingFitRef.current = null
     pendingLocalResizesRef.current.length = 0
     ptySizeRef.current = null
@@ -402,6 +405,7 @@ export function useTerminalAttach({
     ptySizeRef,
     reconnectSeq,
     requestWrapFit,
+    resetLayoutState,
     savedScrollRef,
     scheduleWrapBottomScroll,
     setFitted,

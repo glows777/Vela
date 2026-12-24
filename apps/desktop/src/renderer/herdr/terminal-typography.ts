@@ -382,6 +382,5 @@ export function computeShrinkToFitFontSize(options: {
 
 /** Formats an integer or fractional px size cleanly for tooltips (e.g. `13` or `12.5`). */
 export function formatTerminalFontSize(size: number): string {
-  const rounded = Math.round(size * 100) / 100
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
+  return String(Math.round(size * 100) / 100)
 }
