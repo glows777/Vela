@@ -49,7 +49,10 @@
     "desktop:preview": "bun run --cwd apps/desktop preview",
     "desktop:check": "bun run --cwd apps/desktop check",
     "desktop:package": "bun run --cwd apps/desktop package",
-    "desktop:verify": "bun run --cwd apps/desktop verify"
+    "desktop:verify": "bun run --cwd apps/desktop verify",
+    "desktop:verify:herdr": "bun run --cwd apps/desktop verify:herdr",
+    "desktop:verify:surfaces": "bun run --cwd apps/desktop verify:surfaces",
+    "mobile:verify:sim": "bash apps/mobile/scripts/verify-simulator.sh"
   },
   "devDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.341",
