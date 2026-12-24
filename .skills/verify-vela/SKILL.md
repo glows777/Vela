@@ -15,7 +15,7 @@ Start with the user action and the observable result. Record the checkout SHA, O
 - Keep scratch HOME, VELA_DIR, sockets and projects private. Use a fresh external evidence directory under `/tmp` per run. Inspect `summary.json` and full-window Light/Dark screenshots for the new Desktop suites. Keep logs and screenshots outside scratch.
 - Measure the default window and unexpanded drawer before any resize or Expand action. Use `boundingBox()`, the iframe's own `window.innerWidth` and `getComputedStyle`. A caption or visibility check alone proves no geometry.
 - Sample active frames. Require zero raw `vela-ui` fence flashes, zero unintended terminal re-scroll and no PTY resize on view switches. Check the final state and interact with the result.
-- On every exit, close test-owned terminals, daemons, listeners, windows and simulator devices, then remove scratch. Require `leaks=0` and a clean supervisor exit for PASS. Never stop a shared service.
+- On every exit, close test-owned terminals, daemons, listeners, windows and simulator devices, confirm the Electron main process has actually exited and owned Vela/Codex daemon records are gone, then remove scratch. Require `leaks=0`, a clean supervisor exit, and an unblocked immediate second run for PASS (dead daemon records must never poison the next managed run; only genuinely live leftover processes preserve scratch). Never stop a shared service.
 
 ## 1. CLI, TUI, SDK and offline Lark
 
@@ -52,15 +52,14 @@ Inspect `result.json`, project creation, replies, restart persistence and fake-L
 Run `bun run desktop:verify:herdr` (`apps/desktop/scripts/verify-herdr-live.ts`).
 Inspect automatic Chat binding, the actual reply and Terminal at the prompt and in scrollback. Compare the before/after screenshots and the PTY size sampled on every frame across `Chat ↔ Terminal`. Codex and pi use loopback Responses SSE. Vela CLI uses a local scenario. The runner leaves Claude and agy BLOCKED for separate authenticated runs.
 Codex runs twice: GUI-launched `codex --no-daemon`, then two `hc`-launched `codex --no-alt-screen` terminals on one managed daemon (`engines.codex.sharedDaemon`). The second terminal runs `/new` and then an in-TUI `/resume`. Each Chat must stay on its own terminal's current thread.
-The default gate fails on #1178, where shared-daemon terminals cross-bind or stay unbound. Use `--allow-known-1178` only to collect diagnostics on the affected base. DIAGNOSTIC is never PASS.
 Read each engine result even on exit zero. PARTIAL leaves blocked engines open. macOS does not cover Linux `/proc` daemon discovery. Run binding changes on each affected OS.
 
 ## 4. Desktop Artifacts, Intelligent UI and i18n
 
 Run `bun run desktop:verify:surfaces` (`apps/desktop/scripts/verify-surfaces-live.ts`).
 Inspect HTML and JSX in Fill, Mobile (about 390 px) and Tablet (768 ± 2 px). Verify mid-stream widget mount, click the counter, and compare code and live xterm fonts across `en → zh-Hans → en`.
-The default gate fails on #1171 (narrow-panel Tablet layout width) and #1188 (1–2 trailing opening backticks flashing before fenced blocks). Use `--allow-known-1171` and `--allow-known-1188` only to collect diagnostics on an unpatched base. DIAGNOSTIC is never PASS.
-Both new Desktop runners accept `VELA_DESKTOP_EVIDENCE` and print their default `/tmp/vela-*-live-<timestamp>` path.
+The default gate fails on #1188 (1–2 trailing opening backticks flashing before fenced blocks). Use `--allow-known-1188` only to collect diagnostics on an unpatched base. DIAGNOSTIC is never PASS.
+Both new Desktop runners accept `VELA_DESKTOP_EVIDENCE` and print their default `/tmp/vela-*-live-<timestamp>` path. When verifying Desktop live harness or daemon changes, run Sections 3 and 4 sequentially back-to-back without clearing `/tmp` between runs (`desktop:verify:surfaces` → `desktop:verify:herdr` → repeat) and verify `cleanupErrors: []`, `leaks: 0`, scratch removal, and an unblocked immediate second start.
 
 ## 5. Mobile iOS 26 Simulator and Bridge
 

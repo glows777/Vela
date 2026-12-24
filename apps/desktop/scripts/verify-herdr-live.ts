@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Page } from 'playwright'
@@ -223,6 +229,7 @@ async function ownedCodexPid(file: string, home: string) {
 }
 
 async function stopCodex(home: string) {
+  const canonicalHome = realpathSync(home)
   // Sorting stops the updater before the managed daemon so it cannot restart it.
   const files = [
     ...new Bun.Glob('**/{daemon-updater,daemon,app-server}.pid').scanSync({
@@ -233,17 +240,25 @@ async function stopCodex(home: string) {
   ].sort()
   const errors = []
   for (const file of files) {
+    let pid: number | undefined
     try {
-      const pid = await ownedCodexPid(file, home)
+      pid = await ownedCodexPid(file, home)
       if (pid) {
         process.kill(pid, 'SIGTERM')
         // The managed daemon drains clients before it exits.
         await waitForExit(pid, 20000)
       }
     } catch (error) {
+      if (pid && alive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL')
+          await waitForExit(pid, 3000)
+        } catch {}
+      }
       errors.push(String(error))
     }
   }
+  const sockLinks: string[] = []
   // Codex links its daemon sockets from a shared per-user directory.
   for (const link of new Bun.Glob('**/*.sock').scanSync({
     cwd: home,
@@ -252,10 +267,38 @@ async function stopCodex(home: string) {
     onlyFiles: false,
   })) {
     if (!lstatSync(link).isSymbolicLink()) continue
+    sockLinks.push(link)
     const target = resolve(dirname(link), readlinkSync(link))
     if (existsSync(target)) errors.push(`Codex left socket ${target}`)
   }
   if (errors.length) throw Error(errors.join('\n'))
+
+  // Remove verified dead Codex daemon records so preserved scratch never mimics
+  // an unresolved Vela daemon launch on the next managed run (#1191).
+  for (const record of new Bun.Glob(
+    '**/{daemon-updater,daemon,app-server}.{pid,lock}',
+  ).scanSync({
+    cwd: home,
+    absolute: true,
+    dot: true,
+    onlyFiles: false,
+    followSymlinks: false,
+  })) {
+    const info = lstatSync(record, { throwIfNoEntry: false })
+    if (
+      info?.isFile() &&
+      info.nlink === 1 &&
+      realpathSync(record).startsWith(`${canonicalHome}/`)
+    ) {
+      rmSync(record, { force: true })
+    }
+  }
+  for (const link of sockLinks) {
+    const dirReal = realpathSync(dirname(link))
+    if (dirReal === canonicalHome || dirReal.startsWith(`${canonicalHome}/`)) {
+      rmSync(link, { force: true })
+    }
+  }
 }
 
 async function watchSize(

@@ -249,3 +249,138 @@ test('a failed test stop fails the run even after verified recovery of a long-pa
   for (const path of [...record.tempDirs, record.socketPath])
     expect(existsSync(path)).toBe(false)
 }, 30000)
+
+test('dead Codex app-server-daemon records do not block run cleanup or recoverRuns, while a live Codex PID preserves scratch (#1191)', async () => {
+  const spawnExitedPid = () => {
+    const child = Bun.spawnSync([process.execPath, '-e', 'process.exit(0)'])
+    expect(child.exitCode).toBe(0)
+    expect(child.pid).toBeGreaterThan(1)
+    return child.pid
+  }
+  const deadDaemonPid = spawnExitedPid()
+  const deadUpdaterPid = spawnExitedPid()
+
+  // 1. Dead PIDs + empty flock daemon.lock inside <CODEX_HOME>/app-server-daemon reclaim cleanly.
+  const deadRun = createRun()
+  try {
+    for (const codexHomeName of ['.codex', 'codex-home']) {
+      const codexDaemonDir = join(
+        deadRun.root,
+        'tmp',
+        'live-herdr',
+        codexHomeName,
+        'app-server-daemon',
+      )
+      mkdirSync(codexDaemonDir, { recursive: true })
+      writeFileSync(join(codexDaemonDir, 'daemon.lock'), '')
+      writeFileSync(join(codexDaemonDir, 'daemon-updater.lock'), '')
+      writeFileSync(
+        join(codexDaemonDir, 'daemon.pid'),
+        JSON.stringify({ pid: deadDaemonPid }),
+      )
+      writeFileSync(
+        join(codexDaemonDir, 'daemon-updater.pid'),
+        JSON.stringify({ pid: deadUpdaterPid }),
+      )
+    }
+    const reports: string[] = []
+    const leaks = await finishRun(deadRun, (line) => reports.push(line))
+    // Leftover tmp/live-herdr counts as 1 tmp leftover on the failing run,
+    // but releaseLegacy must NOT fail with Unresolved daemon launch, and root is removed.
+    expect(leaks).toBe(1)
+    expect(reports.some((line) => line.includes('reclaimed":false'))).toBe(
+      false,
+    )
+    expect(existsSync(deadRun.root)).toBe(false)
+  } finally {
+    rmSync(deadRun.root, { recursive: true, force: true })
+  }
+
+  // 2. Next-run supervisor recovery (`recoverRuns`) reclaims an abandoned run with dead Codex records
+  // inside a fixture-private TMPDIR registry (safe under both `-t` filtered runs and `--parallel=4`).
+  const regTmp = mkdtempSync(join(tmpdir(), 'codex-reg-'))
+  const regEnv = { ...process.env, TMPDIR: regTmp }
+  let crashedRoot = ''
+  try {
+    const crashedOwner = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+          import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { createRun } from './test/support/managed-run.ts';
+          import { recoverRuns, registerRun } from './test/support/run-registry.ts';
+          await recoverRuns();
+          const run = createRun();
+          try {
+            registerRun(run);
+            const dir = join(run.root, 'tmp', 'live-herdr', 'home', '.codex', 'app-server-daemon');
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, 'daemon.lock'), '');
+            writeFileSync(join(dir, 'daemon.pid'), JSON.stringify({ pid: ${deadDaemonPid} }));
+            writeFileSync(join(dir, 'daemon-updater.pid'), JSON.stringify({ pid: ${deadUpdaterPid} }));
+            process.stdout.write(run.root);
+          } catch (err) {
+            rmSync(run.root, { recursive: true, force: true });
+            throw err;
+          }
+        `,
+      ],
+      { cwd: root, env: regEnv },
+    )
+    expect(crashedOwner.exitCode).toBe(0)
+    crashedRoot = crashedOwner.stdout.toString().trim()
+    expect(crashedRoot.length).toBeGreaterThan(0)
+    expect(existsSync(crashedRoot)).toBe(true)
+
+    const nextSupervisor = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+          import { recoverRuns } from './test/support/run-registry.ts';
+          await recoverRuns();
+        `,
+      ],
+      { cwd: root, env: regEnv },
+    )
+    expect(nextSupervisor.exitCode).toBe(0)
+    expect(existsSync(crashedRoot)).toBe(false)
+  } finally {
+    if (crashedRoot) rmSync(crashedRoot, { recursive: true, force: true })
+    rmSync(regTmp, { recursive: true, force: true })
+  }
+
+  // 3. A genuinely live PID inside .codex/app-server-daemon/daemon.pid preserves the run root.
+  const liveRun = createRun()
+  try {
+    const codexDaemonDir = join(
+      liveRun.root,
+      'tmp',
+      'live-herdr',
+      'home',
+      '.codex',
+      'app-server-daemon',
+    )
+    mkdirSync(codexDaemonDir, { recursive: true })
+    writeFileSync(join(codexDaemonDir, 'daemon.lock'), '')
+    writeFileSync(
+      join(codexDaemonDir, 'daemon.pid'),
+      JSON.stringify({ pid: process.pid }),
+    )
+    const reports: string[] = []
+    const leaks = await finishRun(liveRun, (line) => reports.push(line))
+    expect(leaks).toBe(2)
+    expect(
+      reports.some(
+        (line) =>
+          line.includes('"reclaimed":false') &&
+          line.includes(`Active Codex daemon ${process.pid}`),
+      ),
+    ).toBe(true)
+    expect(existsSync(liveRun.root)).toBe(true)
+  } finally {
+    rmSync(liveRun.root, { recursive: true, force: true })
+  }
+})
