@@ -9,6 +9,7 @@ import {
   type ComposerAttachment,
   type Connection,
   type DatabaseStorageInfo,
+  DEFAULT_TERMINAL_WIDTH_MODE,
   type DesktopPreferences,
   type ExternalAppTarget,
   isKnownTerminalAppId,
@@ -291,6 +292,10 @@ export function applyDesktopPreferences(
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
     defaultTerminal: prefs.defaultTerminal ?? 'auto',
     terminalAppearance: prefs.terminalAppearance ?? 'system',
+    ...(typeof prefs.terminalFontSize === 'number'
+      ? { terminalFontSize: prefs.terminalFontSize }
+      : {}),
+    terminalWidthMode: prefs.terminalWidthMode ?? DEFAULT_TERMINAL_WIDTH_MODE,
     notificationsMuted: prefs.notificationsMuted === true,
     notificationStyle: prefs.notificationStyle ?? 'hud',
     stopDaemonOnQuit: prefs.stopDaemonOnQuit,

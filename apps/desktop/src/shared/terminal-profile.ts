@@ -49,6 +49,35 @@ export function isTerminalAppearanceMode(
   )
 }
 
+const TERMINAL_WIDTH_MODES = ['shrink', 'original', 'wrap'] as const
+
+export type TerminalWidthMode = (typeof TERMINAL_WIDTH_MODES)[number]
+
+export const DEFAULT_TERMINAL_WIDTH_MODE: TerminalWidthMode = 'shrink'
+
+export function isTerminalWidthMode(
+  value: unknown,
+): value is TerminalWidthMode {
+  return (
+    typeof value === 'string' &&
+    (TERMINAL_WIDTH_MODES as readonly string[]).includes(value)
+  )
+}
+
+export const MIN_TERMINAL_FONT_SIZE = 10
+export const MAX_TERMINAL_FONT_SIZE = 28
+export const MIN_TERMINAL_SHRINK_FONT_SIZE = 8
+
+/** Normalizes an explicit terminal font size (`10..28` integer), or returns `undefined` when unset/invalid. */
+export function normalizeTerminalFontSize(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const rounded = Math.round(value)
+  if (rounded < MIN_TERMINAL_FONT_SIZE || rounded > MAX_TERMINAL_FONT_SIZE) {
+    return undefined
+  }
+  return rounded
+}
+
 export type TerminalOptionAsMeta = 'none' | 'left' | 'right' | 'both'
 
 export type TerminalCursorStyle = 'block' | 'bar' | 'underline'

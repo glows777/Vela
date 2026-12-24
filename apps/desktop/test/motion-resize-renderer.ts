@@ -574,7 +574,17 @@ export async function verifyMotionAndResize(
 
       const bridge: Partial<DesktopBridge> = {
         settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
+        savePreferences: async (patch) => {
+          const { terminalFontSize, ...rest } = patch
+          Object.assign(settings, rest)
+          if (terminalFontSize === null) {
+            delete (settings as Record<string, unknown>).terminalFontSize
+          } else if (typeof terminalFontSize === 'number') {
+            ;(settings as Record<string, unknown>).terminalFontSize =
+              terminalFontSize
+          }
+          return { ...settings, homeDir: '/fixture/home' }
+        },
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async (channel) => ({
           channel,
@@ -1122,15 +1132,16 @@ export async function verifyMotionAndResize(
     expect(await changesDrawer.isVisible()).toBe(true)
     expect(await page.locator('form.vela-composer-anchor').count()).toBe(0)
 
-    // Unfocused 140-col PTY supports smooth horizontal scroll instead of clipping,
-    // and surfaces a compact top-right `Fit width` pill!
-    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
-    await fitPill.waitFor()
-    expect(await fitPill.textContent()).toContain('Fit width')
-    expect(await fitPill.getAttribute('data-terminal-overflow-cols')).toBe(
-      '140',
+    // Unfocused 140-col PTY surfaces the compact floating controls pill (`Shrink to fit` default);
+    // switching to `Original width` supports smooth horizontal scroll with 0 RESIZE.
+    const controls = termStage.locator('[data-terminal-controls="true"]')
+    const widthTrigger = termStage.locator(
+      '[data-terminal-width-trigger="true"]',
     )
-    expect(await fitPill.getAttribute('title')).toContain('140 columns')
+    await controls.waitFor()
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="original"]').click()
+    await settleFrames(page)
 
     const unfocusedScroll = await termStage
       .getByRole('application', { name: 'Terminal' })
@@ -1154,12 +1165,12 @@ export async function verifyMotionAndResize(
       unfocusedScroll.clientWidth,
     )
     expect(unfocusedScroll.after).toBeGreaterThan(0)
-    expect(await fitPill.isVisible()).toBe(true)
+    expect(await controls.isVisible()).toBe(true)
 
-    // Clicking terminal focuses without resizing PTY or hiding Fit width pill.
+    // Clicking terminal focuses without resizing PTY or hiding controls.
     await termStage.getByRole('application', { name: 'Terminal' }).click()
     await settleFrames(page)
-    expect(await fitPill.isVisible()).toBe(true)
+    expect(await controls.isVisible()).toBe(true)
     const focusedNotFitted = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
@@ -1176,10 +1187,10 @@ export async function verifyMotionAndResize(
       resizes: 0,
     })
 
-    // Explicitly clicking Fit width resets scrollLeft to 0, fits columns, sends RESIZE, and hides the pill.
-    await fitPill.click()
+    // Explicitly selecting `Wrap to window` resets scrollLeft to 0, fits columns, and sends RESIZE.
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
-    expect(await fitPill.count()).toBe(0)
     const fittedCheck = await termStage
       .getByRole('application', { name: 'Terminal' })
       .evaluate((el) => ({
@@ -1202,8 +1213,7 @@ export async function verifyMotionAndResize(
 
     // Re-entering Terminal mode via [ Chat | Terminal ] keeps the live attach stream alive
     // without re-attaching; if another viewer resizes to 140 cols while hidden, Vela yields
-    // (`fitted = false`, `RESIZE(0, 0)`), reflects the remote width (`Fit width`), and clicking
-    // the pill re-fits and hides the pill.
+    // (`fitted = false`, `RESIZE(0, 0)`), and selecting `Wrap to window` re-fits immediately.
     const t1AttachesBeforeKeepAlive = await page.evaluate(
       () =>
         window.__motionResizeTest?.attachCalls.filter(
@@ -1227,16 +1237,21 @@ export async function verifyMotionAndResize(
           ).length ?? 0,
       ),
     ).toBe(t1AttachesBeforeKeepAlive)
-    await fitPill.waitFor()
+    expect(await widthTrigger.getAttribute('data-terminal-width-yielded')).toBe(
+      'true',
+    )
     const resizeCountBeforePill = await page.evaluate(
       () =>
         window.__motionResizeTest?.resizeCalls.filter(
           (c) => c.terminal === 't1',
         ).length ?? 0,
     )
-    await fitPill.click()
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
-    expect(await fitPill.count()).toBe(0)
+    expect(await widthTrigger.getAttribute('data-terminal-width-yielded')).toBe(
+      'false',
+    )
     expect(
       await termStage
         .getByRole('application', { name: 'Terminal' })
@@ -1262,7 +1277,7 @@ export async function verifyMotionAndResize(
     )
     expect(expandedResize!.cols).toBeGreaterThan(splitResize!.cols)
 
-    // Vertical-only overflow (60x40) keeps the Fit width pill available; once both width and height fit (60x20), the pill disappears.
+    // External resize while hidden yields (`fitted = false`) and preserves Shrink to fit readability.
     await viewModeGroup.getByText('Chat', { exact: true }).click()
     await termStage.waitFor({ state: 'hidden' })
     await page.evaluate(() =>
@@ -1277,8 +1292,7 @@ export async function verifyMotionAndResize(
         .getByRole('application', { name: 'Terminal' })
         .getAttribute('data-terminal-fitted'),
     ).toBe('false')
-    await fitPill.waitFor()
-    expect(await fitPill.getAttribute('data-terminal-overflow-rows')).toBe('40')
+    expect(await controls.isVisible()).toBe(true)
 
     await page.evaluate(() =>
       window.__motionResizeTest?.emitTerminalPatch('t1', {
@@ -1287,7 +1301,7 @@ export async function verifyMotionAndResize(
       }),
     )
     await settleFrames(page)
-    expect(await fitPill.count()).toBe(0)
+    expect(await controls.isVisible()).toBe(true)
     await page.evaluate(() =>
       window.__motionResizeTest?.emitTerminalPatch('t1', {
         cols: 140,

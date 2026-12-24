@@ -164,10 +164,13 @@ export type SimpleMessageKey =
   | "settings.sections.models" | "settings.terminal.addPathHint" | "settings.terminal.appearance"
   | "settings.terminal.appearanceMatchVela" | "settings.terminal.appearanceSub"
   | "settings.terminal.bundledCommand" | "settings.terminal.cliGroup"
-  | "settings.terminal.defaultApp" | "settings.terminal.defaultAppSub" | "settings.terminal.group"
+  | "settings.terminal.defaultApp" | "settings.terminal.defaultAppSub"
+  | "settings.terminal.fontSize" | "settings.terminal.fontSizeSub" | "settings.terminal.group"
   | "settings.terminal.installLauncher" | "settings.terminal.launcher"
-  | "settings.terminal.removeLauncher" | "settings.updates.autoCheck"
-  | "settings.updates.autoCheckSub" | "settings.updates.cancelUpdate"
+  | "settings.terminal.removeLauncher" | "settings.terminal.widthMode"
+  | "settings.terminal.widthMode.original" | "settings.terminal.widthMode.shrink"
+  | "settings.terminal.widthMode.wrap" | "settings.terminal.widthModeSub"
+  | "settings.updates.autoCheck" | "settings.updates.autoCheckSub" | "settings.updates.cancelUpdate"
   | "settings.updates.checkForUpdates" | "settings.updates.checking"
   | "settings.updates.dialogTitle" | "settings.updates.group" | "settings.updates.installWhenIdle"
   | "settings.updates.noticeProgress" | "settings.updates.releaseNotes"
@@ -244,6 +247,8 @@ export interface ParameterizedMessageParams {
   readonly "settings.models.unavailableFallbackReason": { readonly engine: string | number; readonly reason: string | number }
   readonly "settings.terminal.appearanceMatchDefault": { readonly app: string | number }
   readonly "settings.terminal.autoOption": { readonly app: string | number }
+  readonly "settings.terminal.fontSizeAuto": { readonly size: string | number }
+  readonly "settings.terminal.fontSizePx": { readonly size: string | number }
   readonly "settings.terminal.pathFound": { readonly active: string | number; readonly checkCmd: string | number }
   readonly "settings.terminal.pathMissing": { readonly checkCmd: string | number }
   readonly "settings.updates.dialogDesc": { readonly core: string | number; readonly service: string | number; readonly version: string | number }

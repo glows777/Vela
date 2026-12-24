@@ -82,6 +82,8 @@ export type ResolvedTerminalAppearance = {
   theme: ITheme
   fontFamily: string
   fontSize: number
+  /** Automatic font size resolved without any explicit `terminalFontSize` override. */
+  autoFontSize: number
   fontWeight: number
   fontWeightBold: number
   fontLigatures: boolean
@@ -473,6 +475,7 @@ function isValidCursorStyle(value: unknown): value is TerminalCursorStyle {
 export function resolveTerminalAppearance(options: {
   snapshot?: TerminalProfileSnapshot | null
   appearanceMode?: TerminalAppearanceMode
+  terminalFontSize?: number
   themeMode: ResolvedThemeMode
   prefersDark?: boolean
   compact?: boolean
@@ -573,6 +576,11 @@ export function resolveTerminalAppearance(options: {
   }
 
   const weights = resolveTerminalFontWeights(activeProfile, surface.isLight)
+  const autoFontSize = resolveTerminalFontSizePx({
+    inheritedFontSize: activeProfile?.fontSize,
+    chatTextPx: resolvedTokens.chatTextPx,
+    compact,
+  })
 
   return {
     theme,
@@ -582,10 +590,12 @@ export function resolveTerminalAppearance(options: {
       velaMonoFont: resolvedTokens.monoFont,
     }),
     fontSize: resolveTerminalFontSizePx({
+      explicitFontSize: options.terminalFontSize,
       inheritedFontSize: activeProfile?.fontSize,
       chatTextPx: resolvedTokens.chatTextPx,
       compact,
     }),
+    autoFontSize,
     fontWeight: weights.fontWeight,
     fontWeightBold: weights.fontWeightBold,
     fontLigatures:

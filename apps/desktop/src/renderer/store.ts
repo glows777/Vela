@@ -1,12 +1,13 @@
-import type {
-  DesktopPreferences,
-  Event,
-  Message,
-  ModelSetup,
-  Project,
-  ProjectUpdatePatch,
-  Session,
-  SettingsState,
+import {
+  type DesktopPreferences,
+  type Event,
+  type Message,
+  type ModelSetup,
+  normalizeTerminalFontSize,
+  type Project,
+  type ProjectUpdatePatch,
+  type Session,
+  type SettingsState,
 } from '../shared/bridge.ts'
 import { createTranslator } from '../shared/i18n/index.ts'
 import { discardComposerDraft } from './components/composer-drafts.ts'
@@ -361,7 +362,14 @@ export async function savePreferences(
   if (touchesTerminalPrefs) beginTerminalPrefSave()
   const prev = snapshot.settings
   if (prev) {
-    const optimistic: SettingsState = { ...prev, ...input }
+    const { terminalFontSize: patchFontSize, ...restInput } = input
+    const optimistic: SettingsState = { ...prev, ...restInput }
+    if (patchFontSize === null) {
+      delete optimistic.terminalFontSize
+    } else if (patchFontSize !== undefined) {
+      const normalized = normalizeTerminalFontSize(patchFontSize)
+      if (normalized !== undefined) optimistic.terminalFontSize = normalized
+    }
     if (input.locale !== undefined) {
       if (input.locale === 'system') delete optimistic.resolvedLocale
       else optimistic.resolvedLocale = input.locale

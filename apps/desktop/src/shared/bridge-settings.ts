@@ -7,6 +7,7 @@ import type { AppInfo, WorkspacePreference } from './owner-bridge.ts'
 import type {
   TerminalAppearanceMode,
   TerminalAppId,
+  TerminalWidthMode,
 } from './terminal-profile.ts'
 import type { ThemeAppearance } from './theme-engine.ts'
 
@@ -49,6 +50,10 @@ export type DesktopPreferences = ThemeAppearance & {
   defaultDriver?: EngineId
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
+  /** Explicit terminal font size in px (`10..28`); `null` resets to Auto (inherited / Vela scale). */
+  terminalFontSize?: number | null
+  /** How embedded terminals handle PTY widths wider than the pane (default `'shrink'`). */
+  terminalWidthMode?: TerminalWidthMode
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
   zoomLevel?: number
@@ -80,6 +85,8 @@ export type SettingsState = ThemeAppearance & {
   defaultDriver?: EngineId
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
+  terminalFontSize?: number
+  terminalWidthMode?: TerminalWidthMode
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
   thinkingLevel?: ThinkingLevel | 'max'

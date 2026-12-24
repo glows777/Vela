@@ -11,7 +11,13 @@
  *   matching WezTerm/Kaku's `ceil(natural_cell_height * line_height)` directly without double-inflation.
  */
 
-import type { InheritedTerminalProfile } from '../../shared/terminal-profile.ts'
+import {
+  type InheritedTerminalProfile,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_SHRINK_FONT_SIZE,
+  normalizeTerminalFontSize,
+} from '../../shared/terminal-profile.ts'
 
 export const MIN_TERMINAL_SCROLLBACK = 1_000
 export const MAX_TERMINAL_SCROLLBACK = 50_000
@@ -238,12 +244,21 @@ export function resolveTerminalFontWeights(
   }
 }
 
-/** Resolves xterm font size from inherited size (scaled by `--vela-chat-text-size` delta) or Vela default. */
+/** Resolves xterm font size from explicit override, inherited size (scaled by `--vela-chat-text-size` delta), or Vela default. */
 export function resolveTerminalFontSizePx(options: {
+  explicitFontSize?: number
   inheritedFontSize?: number
   chatTextPx: number
   compact: boolean
 }): number {
+  const compactOffset = options.compact ? -1 : 0
+  const explicit = normalizeTerminalFontSize(options.explicitFontSize)
+  if (explicit !== undefined) {
+    return Math.max(
+      MIN_TERMINAL_FONT_SIZE,
+      Math.min(MAX_TERMINAL_FONT_SIZE, explicit + compactOffset),
+    )
+  }
   const baseChatPx =
     Number.isFinite(options.chatTextPx) && options.chatTextPx > 0
       ? Math.round(options.chatTextPx)
@@ -254,15 +269,119 @@ export function resolveTerminalFontSizePx(options: {
     options.inheritedFontSize > 0
   ) {
     const delta = baseChatPx - 14
-    const compactOffset = options.compact ? -1 : 0
     return Math.max(
-      10,
+      MIN_TERMINAL_FONT_SIZE,
       Math.min(
-        28,
+        MAX_TERMINAL_FONT_SIZE,
         Math.round(options.inheritedFontSize + delta + compactOffset),
       ),
     )
   }
   const offset = options.compact ? 2 : 1
-  return Math.max(10, baseChatPx - offset)
+  return Math.max(MIN_TERMINAL_FONT_SIZE, baseChatPx - offset)
+}
+
+const DEFAULT_MONO_ADVANCE_RATIO = 0.6
+const SHRINK_STEP_DENOM = 4
+const SHRINK_SAFETY_PX = 2
+
+let measureCanvasCtx: CanvasRenderingContext2D | null | undefined
+
+/**
+ * Measures the continuous advance-width-to-fontSize ratio of the active monospace stack
+ * via an offscreen 2D canvas. Independent of xterm's current rendered `fontSize`, giving
+ * shrink-to-fit a single-step fixed point with zero feedback oscillation.
+ */
+export function measureMonoAdvanceRatio(options: {
+  fontFamily: string
+  fontWeight: number
+  sampleFontSize?: number
+}): number {
+  if (typeof document === 'undefined') return DEFAULT_MONO_ADVANCE_RATIO
+  if (measureCanvasCtx === undefined) {
+    try {
+      measureCanvasCtx = document.createElement('canvas').getContext('2d')
+    } catch {
+      measureCanvasCtx = null
+    }
+  }
+  if (!measureCanvasCtx) return DEFAULT_MONO_ADVANCE_RATIO
+  const sampleSize =
+    options.sampleFontSize && options.sampleFontSize > 0
+      ? options.sampleFontSize
+      : 16
+  try {
+    measureCanvasCtx.font = `${options.fontWeight} ${sampleSize}px ${options.fontFamily}`
+    const sample = 'MMMMMMMMMM'
+    const width = measureCanvasCtx.measureText(sample).width / sample.length
+    if (Number.isFinite(width) && width > 0) {
+      const ratio = width / sampleSize
+      if (ratio >= 0.35 && ratio <= 1.2) return ratio
+    }
+  } catch {
+    // Fall back to standard monospace advance ratio.
+  }
+  return DEFAULT_MONO_ADVANCE_RATIO
+}
+
+/**
+ * Computes the largest xterm `fontSize` (`<= baseFontSize`, `>= minFontSize`, quantized
+ * to `0.25 px`) whose device-pixel-snapped cell width fits `cols` columns inside
+ * `availableWidthPx` without horizontal clipping or overflow. Never zooms above `baseFontSize`.
+ */
+export function computeShrinkToFitFontSize(options: {
+  availableWidthPx: number
+  cols: number
+  baseFontSize: number
+  advanceRatio: number
+  devicePixelRatio?: number
+  minFontSize?: number
+}): number {
+  const base = options.baseFontSize
+  const minSize = options.minFontSize ?? MIN_TERMINAL_SHRINK_FONT_SIZE
+  if (
+    !Number.isFinite(options.availableWidthPx) ||
+    options.availableWidthPx <= 0 ||
+    !Number.isFinite(options.cols) ||
+    options.cols <= 0 ||
+    !Number.isFinite(base) ||
+    base <= 0
+  ) {
+    return base
+  }
+  const ratio =
+    Number.isFinite(options.advanceRatio) && options.advanceRatio > 0
+      ? options.advanceRatio
+      : DEFAULT_MONO_ADVANCE_RATIO
+  const dpr =
+    typeof options.devicePixelRatio === 'number' &&
+    Number.isFinite(options.devicePixelRatio) &&
+    options.devicePixelRatio > 0
+      ? options.devicePixelRatio
+      : 1
+  const usableWidth = Math.max(0, options.availableWidthPx - SHRINK_SAFETY_PX)
+  const baseCellW = Math.ceil(base * ratio * dpr) / dpr
+  if (baseCellW * options.cols <= usableWidth) {
+    return base
+  }
+  const floorSize = Math.min(base, minSize)
+  const maxCellW = Math.floor((usableWidth / options.cols) * dpr) / dpr
+  if (maxCellW <= 0) return floorSize
+  let candidate =
+    Math.floor((maxCellW / ratio) * SHRINK_STEP_DENOM) / SHRINK_STEP_DENOM
+  while (
+    candidate > floorSize &&
+    Math.ceil(candidate * ratio * dpr) / dpr > maxCellW
+  ) {
+    candidate =
+      Math.round((candidate - 1 / SHRINK_STEP_DENOM) * SHRINK_STEP_DENOM) /
+      SHRINK_STEP_DENOM
+  }
+  return Math.max(floorSize, Math.min(base, candidate))
+}
+
+/** Formats an integer or fractional px size cleanly for tooltips (e.g. `13` or `12.5`). */
+export function formatTerminalFontSize(size: number): string {
+  const rounded = Math.round(size * 100) / 100
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded)
 }

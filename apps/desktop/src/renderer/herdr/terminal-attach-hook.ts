@@ -13,6 +13,7 @@ import type { HerdrAttachHandle } from '../../shared/herdr.ts'
 import type {
   TerminalAppearanceMode,
   TerminalProfileSnapshot,
+  TerminalWidthMode,
 } from '../../shared/terminal-profile.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
@@ -24,7 +25,6 @@ import {
   formatCloseReason,
   PENDING_LOCAL_RESIZE_TTL_MS,
   type PendingLocalResize,
-  type TerminalOverflowInfo,
   type TerminalScrollSnapshot,
   waitForTerminalAttachReady,
 } from './terminal-viewport-helpers.ts'
@@ -43,6 +43,8 @@ export function useTerminalAttach({
   visibleRef,
   focusedRef,
   fittedRef,
+  widthModeRef,
+  yieldedExternalRef,
   pendingFitRef,
   pendingLocalResizesRef,
   statusRef,
@@ -53,13 +55,15 @@ export function useTerminalAttach({
   fontsLoadedBeforeAttachRef,
   setFocused,
   setFitted,
-  setOverflow,
+  setYieldedExternal,
+  setPtySize,
   setLinkError,
   getProfileSnapshot,
   getEffectiveAppearanceMode,
   loadProfile,
   applyAppearance,
-  scheduleMeasureOverflow,
+  requestWrapFit,
+  syncShrinkLayout,
   scheduleWrapBottomScroll,
 }: {
   address: string
@@ -69,6 +73,8 @@ export function useTerminalAttach({
   visibleRef: RefObject<boolean>
   focusedRef: RefObject<boolean>
   fittedRef: RefObject<boolean>
+  widthModeRef: RefObject<TerminalWidthMode>
+  yieldedExternalRef: RefObject<boolean>
   pendingFitRef: RefObject<{
     followBottom: boolean
     preserveViewportY: number | null
@@ -82,7 +88,8 @@ export function useTerminalAttach({
   fontsLoadedBeforeAttachRef: RefObject<boolean>
   setFocused: (focused: boolean) => void
   setFitted: (fitted: boolean) => void
-  setOverflow: (overflow: TerminalOverflowInfo | null) => void
+  setYieldedExternal: (yielded: boolean) => void
+  setPtySize: (size: { cols: number; rows: number } | null) => void
   setLinkError: (error: string) => void
   getProfileSnapshot: () => TerminalProfileSnapshot | null
   getEffectiveAppearanceMode: (
@@ -97,7 +104,8 @@ export function useTerminalAttach({
       bundledFontsApplied?: boolean
     },
   ) => void
-  scheduleMeasureOverflow: () => void
+  requestWrapFit: (options?: { focus?: boolean }) => void
+  syncShrinkLayout: () => void
   scheduleWrapBottomScroll: () => void
 }) {
   const disconnectedInBackgroundRef = useRef(false)
@@ -110,9 +118,8 @@ export function useTerminalAttach({
     (next: TerminalAttachStatus) => {
       statusRef.current = next
       setStatus(next)
-      if (next !== 'attached') setOverflow(null)
     },
-    [setOverflow, statusRef],
+    [statusRef],
   )
 
   const triggerReconnect = useCallback(() => {
@@ -135,9 +142,12 @@ export function useTerminalAttach({
     setFocused(initialFocus)
     fittedRef.current = false
     setFitted(false)
+    yieldedExternalRef.current = false
+    setYieldedExternal(false)
     pendingFitRef.current = null
     pendingLocalResizesRef.current.length = 0
     ptySizeRef.current = null
+    setPtySize(null)
     stickWrapToBottomRef.current = true
     programmaticWrapScrollTopRef.current = null
     savedScrollRef.current = null
@@ -210,7 +220,9 @@ export function useTerminalAttach({
                   pending.splice(0, pendingIdx + 1)
                 }
                 if (!isLocalEcho || pending.length === 0) {
-                  ptySizeRef.current = { cols: event.cols, rows: event.rows }
+                  const nextSize = { cols: event.cols, rows: event.rows }
+                  ptySizeRef.current = nextSize
+                  setPtySize(nextSize)
                 }
                 const externalTakeover =
                   fittedRef.current &&
@@ -223,6 +235,8 @@ export function useTerminalAttach({
                     term.buffer.active.viewportY >= term.buffer.active.baseY
                   fittedRef.current = false
                   setFitted(false)
+                  yieldedExternalRef.current = true
+                  setYieldedExternal(true)
                   activeHandle?.resize(0, 0)
                 }
                 if (!fittedRef.current) {
@@ -232,7 +246,7 @@ export function useTerminalAttach({
                     // Ignore out-of-range resize from remote during teardown.
                   }
                   if (visibleRef.current) {
-                    scheduleMeasureOverflow()
+                    syncShrinkLayout()
                     if (stickWrapToBottomRef.current) {
                       scheduleWrapBottomScroll()
                     }
@@ -263,7 +277,9 @@ export function useTerminalAttach({
             const remoteCols = handle.terminal.cols
             const remoteRows = handle.terminal.rows
             if (remoteCols > 0 && remoteRows > 0) {
-              ptySizeRef.current = { cols: remoteCols, rows: remoteRows }
+              const nextSize = { cols: remoteCols, rows: remoteRows }
+              ptySizeRef.current = nextSize
+              setPtySize(nextSize)
               if (
                 !fittedRef.current &&
                 (remoteCols !== term.cols || remoteRows !== term.rows)
@@ -291,10 +307,17 @@ export function useTerminalAttach({
                 handle.focus(false)
               }
             }
-            if (visibleRef.current && !fittedRef.current) {
-              scheduleMeasureOverflow()
-              if (stickWrapToBottomRef.current) {
-                scheduleWrapBottomScroll()
+            if (visibleRef.current) {
+              if (
+                widthModeRef.current === 'wrap' &&
+                !yieldedExternalRef.current
+              ) {
+                requestWrapFit({ focus: false })
+              } else if (!fittedRef.current) {
+                syncShrinkLayout()
+                if (stickWrapToBottomRef.current) {
+                  scheduleWrapBottomScroll()
+                }
               }
             }
           },
@@ -378,16 +401,21 @@ export function useTerminalAttach({
     programmaticWrapScrollTopRef,
     ptySizeRef,
     reconnectSeq,
+    requestWrapFit,
     savedScrollRef,
-    scheduleMeasureOverflow,
     scheduleWrapBottomScroll,
     setFitted,
     setFocused,
     setLinkError,
+    setPtySize,
+    setYieldedExternal,
     stickWrapToBottomRef,
+    syncShrinkLayout,
     termRef,
     updateStatus,
     visibleRef,
+    widthModeRef,
+    yieldedExternalRef,
   ])
 
   // Auto-reattach once when returning to visible after a background disconnect.

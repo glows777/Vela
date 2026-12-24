@@ -632,11 +632,18 @@ async function installSwitchScrollHarness(
         defaultBypassPermissions: false,
         mutedTerminals: [] as string[],
       }
-      const currentSettings = {
+      let currentSettings: typeof baseSettings & {
+        theme: 'light'
+        defaultTerminal: 'auto'
+        terminalAppearance: 'system'
+        terminalFontSize?: number
+        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
+      } = {
         ...baseSettings,
         theme: 'light' as const,
         defaultTerminal: 'auto' as const,
         terminalAppearance: 'system' as const,
+        terminalWidthMode: 'shrink' as const,
       }
 
       const bridge: Partial<DesktopBridge> = {
@@ -644,11 +651,19 @@ async function installSwitchScrollHarness(
           ...currentSettings,
           homeDir: '/fixture/home',
         }),
-        savePreferences: async (patch) => ({
-          ...currentSettings,
-          ...patch,
-          homeDir: '/fixture/home',
-        }),
+        savePreferences: async (patch) => {
+          const { terminalFontSize, ...rest } = patch
+          currentSettings = { ...currentSettings, ...rest }
+          if (terminalFontSize === null) {
+            delete currentSettings.terminalFontSize
+          } else if (typeof terminalFontSize === 'number') {
+            currentSettings.terminalFontSize = terminalFontSize
+          }
+          return {
+            ...currentSettings,
+            homeDir: '/fixture/home',
+          }
+        },
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => [],
         sessions: async () => [],
@@ -1148,7 +1163,7 @@ test('cold-mount via ⌘J waits for delayed 16px terminal profile, attaches with
   }
 }, 60_000)
 
-test('188x51 terminal preserves remote size across click/focus/typing with 0 RESIZE, resizes strictly once via Fit width, and yields back with RESIZE(0,0) on external takeover', async () => {
+test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/reset font size and Original width, resizes strictly once via Wrap to window, and yields cleanly on external takeover', async () => {
   const tallOutput = `${Array.from({ length: 50 }, (_, i) => `ROW_${String(i + 1).padStart(2, '0')} ${'x'.repeat(140)}`).join('\r\n')}\r\nPROMPT_ROW_51 > `
   const script = await installSwitchScrollHarness(page, {
     terminals: [makeHerdrAgentTerminal('t-tall', 'Tall Herdr Agent', 188, 51)],
@@ -1176,11 +1191,23 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     await settleFrames(page)
 
     const wrap = termStage.getByRole('application', { name: 'Terminal' })
-    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
-    await fitPill.waitFor()
+    const controls = termStage.locator('[data-terminal-controls="true"]')
+    const widthTrigger = termStage.locator(
+      '[data-terminal-width-trigger="true"]',
+    )
+    const sizeBtn = termStage.locator('[data-terminal-font-size="true"]')
+    const decBtn = termStage.locator('[data-terminal-font-decrease="true"]')
+    const incBtn = termStage.locator('[data-terminal-font-increase="true"]')
+    await controls.waitFor()
 
-    const initialMetrics = await wrap.evaluate((el) => ({
+    // Default `shrink` mode keeps 0 RESIZE while shrinking rendered font size below 16px to avoid clipping.
+    const shrinkMetrics = await wrap.evaluate((el) => ({
       fitted: el.getAttribute('data-terminal-fitted'),
+      widthMode: el.getAttribute('data-terminal-width-mode'),
+      baseFontSize: Number(el.getAttribute('data-terminal-font-size')),
+      renderedFontSize: Number(
+        el.getAttribute('data-terminal-rendered-font-size'),
+      ),
       focused: el.getAttribute('data-terminal-focused'),
       overflowX: getComputedStyle(el).overflowX,
       overflowY: getComputedStyle(el).overflowY,
@@ -1189,10 +1216,43 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
       scrollHeight: el.scrollHeight,
       resizeCalls: [...(window.__terminalSwitchScrollTest?.resizeCalls ?? [])],
     }))
+    expect(shrinkMetrics.fitted).toBe('false')
+    expect(shrinkMetrics.widthMode).toBe('shrink')
+    expect(shrinkMetrics.baseFontSize).toBe(16)
+    expect(shrinkMetrics.renderedFontSize).toBeLessThan(16)
+    expect(shrinkMetrics.focused).toBe('false')
+    expect(shrinkMetrics.overflowX).toBe('auto')
+    expect(shrinkMetrics.overflowY).toBe('auto')
+    expect(shrinkMetrics.resizeCalls).toEqual([])
+    expect((await sizeBtn.textContent())?.trim()).toBe('16 px')
+
+    // Switch to `Original width`: restores 1:1 16px font size with horizontal/vertical overflow and 0 RESIZE.
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="original"]').click()
+    await settleFrames(page)
+
+    const initialMetrics = await wrap.evaluate((el) => ({
+      fitted: el.getAttribute('data-terminal-fitted'),
+      widthMode: el.getAttribute('data-terminal-width-mode'),
+      renderedFontSize: Number(
+        el.getAttribute('data-terminal-rendered-font-size'),
+      ),
+      focused: el.getAttribute('data-terminal-focused'),
+      overflowX: getComputedStyle(el).overflowX,
+      overflowY: getComputedStyle(el).overflowY,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      resizeCalls: [...(window.__terminalSwitchScrollTest?.resizeCalls ?? [])],
+    }))
     expect(initialMetrics.fitted).toBe('false')
-    expect(initialMetrics.focused).toBe('false')
-    expect(initialMetrics.overflowX).toBe('auto')
-    expect(initialMetrics.overflowY).toBe('auto')
+    expect(initialMetrics.widthMode).toBe('original')
+    expect(initialMetrics.renderedFontSize).toBe(16)
+    expect(initialMetrics.scrollWidth).toBeGreaterThan(
+      initialMetrics.clientWidth + 40,
+    )
     expect(initialMetrics.scrollHeight).toBeGreaterThan(
       initialMetrics.clientHeight + 40,
     )
@@ -1202,6 +1262,38 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
         initialMetrics.scrollTop,
     ).toBeLessThanOrEqual(8)
     expect(initialMetrics.resizeCalls).toEqual([])
+
+    // Adjust font size via pill − / + / click-to-reset live without dropping PTY or emitting RESIZE.
+    const attachesBeforeFont = await page.evaluate(
+      () => window.__terminalSwitchScrollTest?.attachCalls.length ?? 0,
+    )
+    await decBtn.click()
+    await decBtn.click()
+    await settleFrames(page)
+    expect((await sizeBtn.textContent())?.trim()).toBe('14 px')
+    expect(await sizeBtn.getAttribute('data-terminal-font-custom')).toBe('true')
+    expect(await wrap.getAttribute('data-terminal-rendered-font-size')).toBe(
+      '14',
+    )
+    await incBtn.click()
+    await settleFrames(page)
+    expect((await sizeBtn.textContent())?.trim()).toBe('15 px')
+    await sizeBtn.click()
+    await settleFrames(page)
+    expect((await sizeBtn.textContent())?.trim()).toBe('16 px')
+    expect(await sizeBtn.getAttribute('data-terminal-font-custom')).toBe(
+      'false',
+    )
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.attachCalls.length ?? 0,
+      ),
+    ).toBe(attachesBeforeFont)
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls ?? [],
+      ),
+    ).toEqual([])
 
     // Manual scroll up is respected even when new PTY output arrives.
     await wrap.evaluate((el) => {
@@ -1232,10 +1324,10 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     ).toEqual([])
 
     // Clicking the center of the terminal focuses without yanking scroll or emitting RESIZE,
-    // keeps the Fit width pill visible while focused, and typing re-pins to bottom with 0 RESIZE.
+    // keeps controls visible while focused, and typing re-pins to bottom with 0 RESIZE.
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
     await settleFrames(page)
-    expect(await fitPill.isVisible()).toBe(true)
+    expect(await controls.isVisible()).toBe(true)
     const afterClick = await wrap.evaluate((el) => ({
       fitted: el.getAttribute('data-terminal-fitted'),
       focused: el.getAttribute('data-terminal-focused'),
@@ -1264,12 +1356,13 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
       resizeCount: 0,
     })
 
-    // Explicitly clicking Fit width enters fitted mode, resets wrap scroll offsets, hides pill, and sends strictly 1 RESIZE.
-    await fitPill.click()
+    // Explicitly selecting `Wrap to window` enters fitted mode, resets wrap scroll offsets, and sends strictly 1 RESIZE.
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
-    expect(await fitPill.count()).toBe(0)
     const fittedMetrics = await wrap.evaluate((el) => ({
       fitted: el.getAttribute('data-terminal-fitted'),
+      widthMode: el.getAttribute('data-terminal-width-mode'),
       focused: el.getAttribute('data-terminal-focused'),
       scrollTop: el.scrollTop,
       scrollLeft: el.scrollLeft,
@@ -1278,14 +1371,15 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     }))
     expect(fittedMetrics).toMatchObject({
       fitted: 'true',
+      widthMode: 'wrap',
       focused: 'true',
       scrollTop: 0,
       scrollLeft: 0,
       resizeCount: 1,
     })
 
-    // Echoing Vela's own Fit width resize back over the stream must be classified as a local echo
-    // (staying fitted, emitting 0 extra RESIZE, and keeping the Fit width pill hidden).
+    // Echoing Vela's own Wrap resize back over the stream must be classified as a local echo
+    // (staying fitted, emitting 0 extra RESIZE).
     await page.evaluate(
       ({ cols, rows }) => {
         window.__terminalSwitchScrollTest?.pushResize('t-tall', cols, rows)
@@ -1297,7 +1391,6 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     )
     await settleFrames(page)
     expect(await wrap.getAttribute('data-terminal-fitted')).toBe('true')
-    expect(await fitPill.count()).toBe(0)
     expect(
       await page.evaluate(
         () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
@@ -1305,7 +1398,7 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     ).toBe(1)
 
     // If another viewer (e.g. Herdr.app) resizes back to 188x51 while Vela is unfocused,
-    // Vela yields fitted mode, emits RESIZE(0, 0) to clear its viewer size, and shows Fit width again.
+    // Vela yields fitted mode, emits RESIZE(0, 0), marks yielded state, and shrinks cleanly.
     await page.evaluate(() => {
       ;(document.activeElement as HTMLElement | null)?.blur()
     })
@@ -1313,16 +1406,24 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
     await page.evaluate(() => {
       window.__terminalSwitchScrollTest?.pushResize('t-tall', 188, 51)
     })
-    await fitPill.waitFor()
     await settleFrames(page)
     const afterTakeover = await wrap.evaluate((el) => ({
       fitted: el.getAttribute('data-terminal-fitted'),
+      renderedFontSize: Number(
+        el.getAttribute('data-terminal-rendered-font-size'),
+      ),
       lastResize: window.__terminalSwitchScrollTest?.resizeCalls.at(-1) ?? null,
     }))
-    expect(afterTakeover).toEqual({
-      fitted: 'false',
-      lastResize: { terminal: 't-tall', cols: 0, rows: 0 },
+    expect(afterTakeover.fitted).toBe('false')
+    expect(afterTakeover.renderedFontSize).toBeLessThan(16)
+    expect(afterTakeover.lastResize).toEqual({
+      terminal: 't-tall',
+      cols: 0,
+      rows: 0,
     })
+    expect(await widthTrigger.getAttribute('data-terminal-width-yielded')).toBe(
+      'true',
+    )
 
     // Re-focusing and typing after external takeover must emit 0 new RESIZE.
     const resizeCountAfterYield = await page.evaluate(
@@ -1336,6 +1437,58 @@ test('188x51 terminal preserves remote size across click/focus/typing with 0 RES
         () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
       ),
     ).toBe(resizeCountAfterYield)
+
+    // Selecting `Wrap to window` again re-engages fit immediately; then switching to `Shrink to fit` releases with RESIZE(0, 0).
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
+    await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('true')
+    expect(await widthTrigger.getAttribute('data-terminal-width-yielded')).toBe(
+      'false',
+    )
+
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="shrink"]').click()
+    await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-fitted')).toBe('false')
+    expect(await wrap.getAttribute('data-terminal-width-mode')).toBe('shrink')
+    expect(
+      await page.evaluate(
+        () => window.__terminalSwitchScrollTest?.resizeCalls.at(-1) ?? null,
+      ),
+    ).toEqual({ terminal: 't-tall', cols: 0, rows: 0 })
+
+    // Settings -> General -> Terminal exposes independent Terminal font size and Terminal width controls.
+    await sidebar.getByRole('button', { name: 'Settings' }).click()
+    const fontSelect = page.getByRole('combobox', {
+      name: 'Terminal font size',
+    })
+    const widthSelect = page.getByRole('combobox', {
+      name: 'Terminal width',
+    })
+    await fontSelect.waitFor()
+    await widthSelect.waitFor()
+    expect((await fontSelect.textContent())?.trim()).toBe('Auto (16 px)')
+    expect((await widthSelect.textContent())?.trim()).toBe('Shrink to fit')
+    await fontSelect.click()
+    await page.getByRole('option', { name: '13 px', exact: true }).click()
+    await widthSelect.click()
+    await page
+      .getByRole('option', { name: 'Original width', exact: true })
+      .click()
+    await settleFrames(page)
+    expect((await fontSelect.textContent())?.trim()).toBe('13 px')
+    expect((await widthSelect.textContent())?.trim()).toBe('Original width')
+
+    // Returning to the terminal reflects Settings changes live (`13 px`, `original`).
+    await sidebar.getByRole('button', { name: /Tall Herdr Agent/ }).click()
+    await termStage.waitFor()
+    await settleFrames(page)
+    expect(await wrap.getAttribute('data-terminal-width-mode')).toBe('original')
+    expect(await wrap.getAttribute('data-terminal-font-size')).toBe('13')
+    expect(await wrap.getAttribute('data-terminal-rendered-font-size')).toBe(
+      '13',
+    )
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
@@ -1411,7 +1564,7 @@ test('fresh 120x40 shell keeps Row 1 prompt visible on attach and typing without
   }
 }, 60_000)
 
-test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on click and Chat -> ⌘J, and strictly 1 RESIZE on explicit Fit width', async () => {
+test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on click and Chat -> ⌘J, and strictly 1 RESIZE on explicit Wrap to window', async () => {
   const tallOutput = `${Array.from({ length: 50 }, (_, i) => `CLASSIC_${String(i + 1).padStart(2, '0')} ${'y'.repeat(140)}`).join('\r\n')}\r\nCLASSIC_PROMPT_51 > `
   const script = await installSwitchScrollHarness(page, {
     terminals: [
@@ -1456,8 +1609,16 @@ test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on clic
     await settleFrames(page)
 
     const wrap = termStage.getByRole('application', { name: 'Terminal' })
-    const fitPill = termStage.locator('[data-terminal-fit-pill="true"]')
-    await fitPill.waitFor()
+    const widthTrigger = termStage.locator(
+      '[data-terminal-width-trigger="true"]',
+    )
+    await widthTrigger.waitFor()
+
+    // Switch to Original width so both horizontal and vertical classic scrollbar gutters are active.
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="original"]').click()
+    await settleFrames(page)
+
     const gutterMetrics = await wrap.evaluate((el) => {
       const rect = el.getBoundingClientRect()
       return {
@@ -1488,8 +1649,9 @@ test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on clic
       ),
     ).toBe(0)
 
-    // Clicking Fit width waits for committed overflow-hidden before fitting -> strictly 1 RESIZE (not 2).
-    await fitPill.click()
+    // Selecting Wrap to window waits for committed overflow-hidden before fitting -> strictly 1 RESIZE (not 2).
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
 
     const afterFit = await wrap.evaluate((el) => ({
@@ -1508,8 +1670,13 @@ test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on clic
       resizeCount: 1,
     })
 
+    // Return to Original width before opening second terminal to test passive Chat -> ⌘J with classic scrollbars.
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="original"]').click()
+    await settleFrames(page)
+
     // Unfitted 188x51 with classic scrollbars -> hide to Chat -> ⌘J/Ctrl+J focuses with 0 RESIZE,
-    // and clicking Fit width afterwards emits strictly 1 RESIZE.
+    // and selecting Wrap to window afterwards emits strictly 1 RESIZE.
     await sidebar.getByRole('button', { name: /Classic CmdJ Agent/ }).click()
     await page.getByText('Ready on t-classic-cmdj', { exact: true }).waitFor()
     await viewModeGroup.getByText('Terminal', { exact: true }).click()
@@ -1550,8 +1717,8 @@ test('classic always-visible scrollbars on 188x51 terminal emit 0 RESIZE on clic
       resizeCount: 0,
     })
 
-    await fitPill.waitFor()
-    await fitPill.click()
+    await widthTrigger.click()
+    await termStage.locator('[data-terminal-width-option="wrap"]').click()
     await settleFrames(page)
     const afterCmdJFit = await termStage
       .getByRole('application', { name: 'Terminal' })
@@ -1727,11 +1894,19 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
         defaultBypassPermissions: false,
         mutedTerminals: [] as string[],
       }
-      const currentSettings = {
+      let currentSettings: typeof baseSettings & {
+        theme: 'light'
+        defaultTerminal: 'auto'
+        terminalAppearance: 'system'
+        terminalFontSize?: number
+        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
+      } = {
         ...baseSettings,
         theme: 'light' as const,
         defaultTerminal: 'auto' as const,
         terminalAppearance: 'system' as const,
+        // Use 1:1 Original width so this test verifies exact 16px JetBrains Mono cell height metrics.
+        terminalWidthMode: 'original' as const,
       }
 
       const bridge: Partial<DesktopBridge> = {
@@ -1739,11 +1914,19 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
           ...currentSettings,
           homeDir: '/fixture/home',
         }),
-        savePreferences: async (patch) => ({
-          ...currentSettings,
-          ...patch,
-          homeDir: '/fixture/home',
-        }),
+        savePreferences: async (patch) => {
+          const { terminalFontSize, ...rest } = patch
+          currentSettings = { ...currentSettings, ...rest }
+          if (terminalFontSize === null) {
+            delete currentSettings.terminalFontSize
+          } else if (typeof terminalFontSize === 'number') {
+            currentSettings.terminalFontSize = terminalFontSize
+          }
+          return {
+            ...currentSettings,
+            homeDir: '/fixture/home',
+          }
+        },
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => [],
         sessions: async () => [],
@@ -2215,11 +2398,19 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
         defaultBypassPermissions: false,
         mutedTerminals: [] as string[],
       }
-      const currentSettings = {
+      let currentSettings: typeof baseSettings & {
+        theme: 'light'
+        defaultTerminal: 'auto'
+        terminalAppearance: 'system'
+        terminalFontSize?: number
+        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
+      } = {
         ...baseSettings,
         theme: 'light' as const,
         defaultTerminal: 'auto' as const,
         terminalAppearance: 'system' as const,
+        // Use 1:1 Original width so late JetBrains Mono cell height re-measure is directly observable at 16px.
+        terminalWidthMode: 'original' as const,
       }
 
       const bridge: Partial<DesktopBridge> = {
@@ -2227,11 +2418,19 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
           ...currentSettings,
           homeDir: '/fixture/home',
         }),
-        savePreferences: async (patch) => ({
-          ...currentSettings,
-          ...patch,
-          homeDir: '/fixture/home',
-        }),
+        savePreferences: async (patch) => {
+          const { terminalFontSize, ...rest } = patch
+          currentSettings = { ...currentSettings, ...rest }
+          if (terminalFontSize === null) {
+            delete currentSettings.terminalFontSize
+          } else if (typeof terminalFontSize === 'number') {
+            currentSettings.terminalFontSize = terminalFontSize
+          }
+          return {
+            ...currentSettings,
+            homeDir: '/fixture/home',
+          }
+        },
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => [],
         sessions: async () => [],
