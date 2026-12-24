@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import {
   appendFileSync,
   linkSync,
@@ -48,16 +47,29 @@ function withTempHome(fn: (homeDir: string) => Promise<void> | void) {
   }
 }
 
-function runRealCommand(homeDir: string, argv: string[]): TranscriptExecResult {
-  const res = spawnSync(argv[0]!, argv.slice(1), {
-    env: { ...process.env, HOME: homeDir },
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  })
-  return {
-    code: res.status ?? (res.error ? 127 : null),
-    stdout: res.stdout ?? '',
-    stderr: res.stderr ?? (res.error ? res.error.message : ''),
+async function runRealCommand(
+  homeDir: string,
+  argv: string[],
+): Promise<TranscriptExecResult> {
+  try {
+    const proc = Bun.spawn(argv, {
+      env: { ...process.env, HOME: homeDir },
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    return { code, stdout, stderr }
+  } catch (err) {
+    return {
+      code: 127,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+    }
   }
 }
 
@@ -143,7 +155,7 @@ describe('PR #1181 review regression suite', () => {
             if (argv[0] === 'python3') {
               return { code: 127, stdout: '', stderr: 'python3: not found' }
             }
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
         byteWindowTargetBytes: 1200,
@@ -197,7 +209,7 @@ describe('PR #1181 review regression suite', () => {
             if (argv[0] === 'python3') {
               return { code: 127, stdout: '', stderr: 'python3: not found' }
             }
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
         byteWindowTargetBytes: line2.length,
@@ -247,7 +259,7 @@ describe('PR #1181 review regression suite', () => {
               if (argv[0] === 'python3') {
                 return { code: 127, stdout: '', stderr: 'python3: not found' }
               }
-              return runRealCommand(homeDir, argv)
+              return await runRealCommand(homeDir, argv)
             },
           }),
         })
@@ -318,7 +330,7 @@ describe('PR #1181 review regression suite', () => {
             throw new Error('file is over 64 MB')
           },
           async exec({ argv }) {
-            const res = runRealCommand(homeDir, argv)
+            const res = await runRealCommand(homeDir, argv)
             stdouts.push(Buffer.byteLength(res.stdout, 'utf8'))
             return res
           },
@@ -551,7 +563,7 @@ describe('PR #1181 review regression suite', () => {
             throw new Error('file is over 64 MB')
           },
           async exec({ argv }) {
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
         pageSize: 1,
@@ -666,7 +678,7 @@ describe('PR #1181 review regression suite', () => {
             async exec({ argv }) {
               return argv[0] === 'python3'
                 ? { code: 127, stdout: '', stderr: 'python3: not found' }
-                : runRealCommand(homeDir, argv)
+                : await runRealCommand(homeDir, argv)
             },
           }),
         })
@@ -740,7 +752,7 @@ describe('PR #1181 review regression suite', () => {
           async exec({ argv }) {
             return argv[0] === 'python3'
               ? { code: 127, stdout: '', stderr: 'python3: not found' }
-              : runRealCommand(homeDir, argv)
+              : await runRealCommand(homeDir, argv)
           },
         }),
       })
@@ -1168,7 +1180,7 @@ describe('PR #1181 review regression suite', () => {
             }
             const maxBytes = Number.parseInt(argv[8]!, 10)
             requestedMaxBytes.push(maxBytes)
-            const real = runRealCommand(homeDir, argv)
+            const real = await runRealCommand(homeDir, argv)
             if (maxBytes > 512 * 1024) {
               // Simulate truncated stdout on larger window with exitCode 0.
               return {
@@ -1212,7 +1224,7 @@ describe('PR #1181 review regression suite', () => {
             if (argv[0] === 'python3') {
               return { code: 127, stdout: '', stderr: 'python3: not found' }
             }
-            const real = runRealCommand(homeDir, argv)
+            const real = await runRealCommand(homeDir, argv)
             const nl = real.stdout.indexOf('\n')
             return {
               code: 0,
@@ -1349,7 +1361,7 @@ describe('PR #1181 review regression suite', () => {
           async exec({ argv }) {
             return argv[0] === 'python3'
               ? { code: 127, stdout: '', stderr: 'python3: not found' }
-              : runRealCommand(homeDir, argv)
+              : await runRealCommand(homeDir, argv)
           },
         }),
         byteWindowTargetBytes: 2 * 1024 * 1024,
@@ -1526,7 +1538,7 @@ describe('PR #1181 review regression suite', () => {
               }
               const maxBytes = Number.parseInt(argv[8]!, 10)
               requestedMaxBytes.push(maxBytes)
-              const real = runRealCommand(homeDir, argv)
+              const real = await runRealCommand(homeDir, argv)
               if (Buffer.byteLength(real.stdout, 'utf8') > maxStdoutBytes) {
                 return {
                   code: 0,

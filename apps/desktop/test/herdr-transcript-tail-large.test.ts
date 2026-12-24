@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import {
   appendFileSync,
   linkSync,
@@ -93,16 +92,29 @@ function makeCodexToolOutput(
   })
 }
 
-function runRealCommand(homeDir: string, argv: string[]): TranscriptExecResult {
-  const res = spawnSync(argv[0]!, argv.slice(1), {
-    env: { ...process.env, HOME: homeDir },
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  })
-  return {
-    code: res.status ?? (res.error ? 127 : null),
-    stdout: res.stdout ?? '',
-    stderr: res.stderr ?? (res.error ? res.error.message : ''),
+async function runRealCommand(
+  homeDir: string,
+  argv: string[],
+): Promise<TranscriptExecResult> {
+  try {
+    const proc = Bun.spawn(argv, {
+      env: { ...process.env, HOME: homeDir },
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    return { code, stdout, stderr }
+  } catch (err) {
+    return {
+      code: 127,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+    }
   }
 }
 
@@ -593,7 +605,7 @@ describe('large transcript byte-window paging (#1179)', () => {
           },
           async exec({ argv }) {
             execArgvs.push(argv)
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
         pageSize: 2,
@@ -646,7 +658,7 @@ describe('large transcript byte-window paging (#1179)', () => {
             throw new Error('file is over 64 MB')
           },
           async exec({ argv }) {
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
       })
@@ -690,7 +702,7 @@ describe('large transcript byte-window paging (#1179)', () => {
               return { code: 127, stdout: '', stderr: 'python3: not found' }
             }
             sawSh = true
-            return runRealCommand(homeDir, argv)
+            return await runRealCommand(homeDir, argv)
           },
         }),
         byteWindowTargetBytes: 1200,
