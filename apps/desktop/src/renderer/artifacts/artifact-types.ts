@@ -280,8 +280,11 @@ export function offsetPickedElementRect(
   canvasRect: { left: number; top: number },
   iframeLayout: { width: number; height: number },
 ): ArtifactPickedElement {
-  const scaleX = iframeRect.width / iframeLayout.width
-  const scaleY = iframeRect.height / iframeLayout.height
+  // A collapsed iframe has no layout box to scale from.
+  const scaleX =
+    iframeLayout.width > 0 ? iframeRect.width / iframeLayout.width : 1
+  const scaleY =
+    iframeLayout.height > 0 ? iframeRect.height / iframeLayout.height : 1
   return {
     ...picked,
     rect: {

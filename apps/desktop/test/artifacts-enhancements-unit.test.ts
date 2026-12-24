@@ -950,6 +950,19 @@ describe('Issue #1166: Markdown pop-out sanitization, selection pill clamping, S
       ...picked,
       rect: { x: 28.5, y: 66.25, width: 60, height: 24 },
     })
+
+    // A collapsed iframe falls back to unscaled offsets instead of NaN.
+    expect(
+      offsetPickedElementRect(
+        picked,
+        { left: 320, top: 88, width: 0, height: 0 },
+        canvas,
+        { width: 0, height: 0 },
+      ),
+    ).toEqual({
+      ...picked,
+      rect: { x: 244, y: 76, width: 120, height: 32 },
+    })
   })
 
   test('saveArtifactItem streams workspace markdown/mermaid via transient workspace token (no 512 KiB truncation) and always revokes token', async () => {

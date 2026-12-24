@@ -202,22 +202,38 @@ async function checkViewport(
   return width
 }
 
-async function checkCommentAnchor(panel: Locator, frame: FrameLocator) {
-  // Playwright's cross-process locator click misses scaled iframe targets.
-  // Click their visible center in the host and compare the note with the visible edges.
-  await frame.owner().hover({ trial: true })
+async function visibleCommentTarget(frame: FrameLocator) {
   const iframe = await frame.owner().boundingBox()
   if (!iframe) throw new Error('Expected a visible artifact iframe')
-  const target = frame.locator('#metric-checks .val')
-  const rect = await target.evaluate((el) => {
+  const rect = await frame.locator('#metric-checks .val').evaluate((el) => {
     const { x, y, width, height } = el.getBoundingClientRect()
     return { x, y, width, height, viewport: window.innerWidth }
   })
   const scale = iframe.width / rect.viewport
-  const left = iframe.x + rect.x * scale
-  const top = iframe.y + rect.y * scale
-  const width = rect.width * scale
-  const height = rect.height * scale
+  return {
+    left: iframe.x + rect.x * scale,
+    top: iframe.y + rect.y * scale,
+    width: rect.width * scale,
+    height: rect.height * scale,
+  }
+}
+
+async function noteAnchorError(frame: FrameLocator, note: Locator) {
+  const target = await visibleCommentTarget(frame)
+  const box = await note.boundingBox()
+  if (!box) throw new Error('Expected a visible element comment')
+  return Math.max(
+    Math.abs(box.x - (target.left + Math.min(40, target.width))),
+    Math.abs(box.y - (target.top + target.height + 10)),
+  )
+}
+
+async function openElementComment(panel: Locator, frame: FrameLocator) {
+  // Playwright's cross-process locator click misses scaled iframe targets.
+  // Click their visible center in the host and compare the note with the visible edges.
+  await frame.owner().hover({ trial: true })
+  const target = frame.locator('#metric-checks .val')
+  const { left, top, width, height } = await visibleCommentTarget(frame)
   const mouse = panel.page().mouse
   const x = left + width / 2
   const y = top + height / 2
@@ -230,10 +246,12 @@ async function checkCommentAnchor(panel: Locator, frame: FrameLocator) {
   const note = panel.locator('[data-artifact-comment-note="true"]')
   await note.waitFor()
   expect(await note.innerText()).toContain('19 / 19 (live)')
-  const box = await note.boundingBox()
-  if (!box) throw new Error('Expected a visible element comment')
-  expect(Math.abs(box.x - (left + Math.min(40, width)))).toBeLessThan(2)
-  expect(Math.abs(box.y - (top + height + 10))).toBeLessThan(2)
+  expect(await noteAnchorError(frame, note)).toBeLessThan(2)
+  return note
+}
+
+async function checkCommentAnchor(panel: Locator, frame: FrameLocator) {
+  const note = await openElementComment(panel, frame)
   await note.locator('textarea').press('Escape')
   await note.waitFor({ state: 'hidden' })
 }
@@ -521,6 +539,30 @@ test('Issues #1166 and #1171 real Electron E2E: HTML viewport sizing and comment
     'crosshair',
   )
   await checkCommentAnchor(panel, htmlFrame)
+
+  // An open note keeps its draft and follows the element when the drawer expands.
+  const note = await openElementComment(panel, htmlFrame)
+  const draft = 'Keep this draft while the drawer expands'
+  await note.locator('textarea').fill(draft)
+  const before = await note.boundingBox()
+  if (!before) throw new Error('Expected a visible element comment')
+  await expand.click()
+  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+  await checkViewport(panel, htmlFrame, 'tablet')
+  expect(await note.locator('textarea').inputValue()).toBe(draft)
+  await waitUntil(
+    async () => (await noteAnchorError(htmlFrame, note)) < 2,
+    true,
+  )
+  const after = await note.boundingBox()
+  if (!after) throw new Error('Expected a visible element comment')
+  expect(Math.abs(after.x - before.x)).toBeGreaterThan(8)
+  await note.locator('textarea').press('Escape')
+  await note.waitFor({ state: 'hidden' })
+  await panel.getByRole('button', { name: 'Restore split view' }).click()
+  await expand.waitFor()
+  await checkViewport(panel, htmlFrame, 'tablet')
+
   await mobile.click()
   await checkViewport(panel, htmlFrame, 'mobile')
   expect(await metric.innerText()).toBe('19 / 19 (live)')
