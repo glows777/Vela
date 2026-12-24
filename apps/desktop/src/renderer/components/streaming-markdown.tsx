@@ -637,16 +637,18 @@ export const ReplyText = memo(function ReplyText({
   const visibleLen = split.tail.offset + tailText.length
 
   const inkRef = useRef<StreamingInkState | null>(null)
-  if (inkRef.current === null) {
-    inkRef.current = createStreamingInkState(
+  let inkState = inkRef.current
+  if (inkState === null) {
+    inkState = createStreamingInkState(
       text.length,
       visibleLen,
       split.tail.offset,
       live,
       reduced,
     )
+    inkRef.current = inkState
   }
-  advanceStreamingInkState(inkRef.current, {
+  advanceStreamingInkState(inkState, {
     text,
     tailText,
     tailOffset: split.tail.offset,
@@ -655,6 +657,7 @@ export const ReplyText = memo(function ReplyText({
     live,
     reduced,
   })
+  const tailSlices = inkState.slices
 
   const scope = useMemo(
     () =>
@@ -709,7 +712,7 @@ export const ReplyText = memo(function ReplyText({
           index={index}
           starts={starts}
           baseOffset={block.offset}
-          slices={block === split.tail ? inkRef.current.slices : EMPTY_SLICES}
+          slices={block === split.tail ? tailSlices : EMPTY_SLICES}
           scope={scope}
         />
       ))}
