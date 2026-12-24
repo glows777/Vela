@@ -53,13 +53,17 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
   const _MapSizeGet = _ObjectGetOwnPropertyDescriptor(Map.prototype, "size").get;
   const _RegExpTest = RegExp.prototype.test;
   const _FnApply = Function.prototype.apply;
+  const _String = String;
   const _StringCharCodeAt = String.prototype.charCodeAt;
   const _StringFromCharCode = String.fromCharCode;
+  const _StringIndexOf = String.prototype.indexOf;
   const _NumberIsFinite = Number.isFinite;
   const _NumberToString = Number.prototype.toString;
   const _MathMax = Math.max;
   const _MathFloor = Math.floor;
   const _Error = Error;
+  const _ReferenceErrorProto = ReferenceError.prototype;
+  const _TypeErrorProto = TypeError.prototype;
   const _EVENT_PROP_RE = /^on[A-Z]/;
 
   const ALLOWED_TYPES = new Set(${ALLOWED_TYPES_JSON});
@@ -108,35 +112,48 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
     return out + '"';
   }
 
-  function safeStringify(val) {
+  function safeStringify(val, depth, seen, maxDepth, strictAction) {
     if (val === null || val === undefined) return "null";
     const t = typeof val;
     if (t === "boolean") return val ? "true" : "false";
     if (t === "number") return _NumberIsFinite(val) ? "" + val : "null";
     if (t === "string") return escapeJsonString(val);
-    if (_ArrayIsArray(val)) {
-      let out = "[";
-      for (let i = 0; i < val.length; i++) {
-        if (i > 0) out += ",";
-        out += safeStringify(val[i]);
+    if (t !== "object") return "null";
+    const d = depth || 0;
+    if (maxDepth !== undefined && d > maxDepth) return "null";
+    if (seen) {
+      for (let i = 0; i < seen.length; i++) {
+        if (seen[i] === val) {
+          throw new _Error("TypeError: sendToAgent payload contains a circular reference");
+        }
       }
-      return out + "]";
+      _ArrayPush.call(seen, val);
     }
-    if (t === "object") {
+    try {
+      if (_ArrayIsArray(val)) {
+        let out = "[";
+        for (let i = 0; i < val.length; i++) {
+          if (i > 0) out += ",";
+          out += safeStringify(val[i], d + 1, seen, maxDepth, strictAction);
+        }
+        return out + "]";
+      }
       const keys = _ObjectKeys(val);
       let out = "{";
       let first = true;
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
+        if (strictAction && (k === "__proto__" || k === "constructor" || k === "prototype")) continue;
         const v = val[k];
-        if (v === undefined) continue;
+        if (v === undefined || (strictAction && (typeof v === "function" || typeof v === "symbol"))) continue;
         if (!first) out += ",";
         first = false;
-        out += escapeJsonString(k) + ":" + safeStringify(v);
+        out += escapeJsonString(k) + ":" + safeStringify(v, d + 1, seen, maxDepth, strictAction);
       }
       return out + "}";
+    } finally {
+      if (seen) seen.length--;
     }
-    return "null";
   }
 
   // Lock down dynamic code execution inside the guest VM (defense in depth).
@@ -144,7 +161,7 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
     throw new _Error("SecurityError: Dynamic function construction is disabled");
   };
   _ObjectDefineProperty(globalThis, "eval", {
-    value: undefined,
+    value: blockedFn,
     writable: false,
     configurable: false
   });
@@ -344,8 +361,21 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
     }
   }
 
-  function sendToAgent(text) {
-    assertActionAllowed("sendToAgent", text);
+  function sendToAgent(input) {
+    if (!inUserEvent) {
+      throw new _Error("SecurityError: sendToAgent requires explicit user interaction");
+    }
+    let text;
+    if (typeof input === "string") {
+      text = input;
+    } else if (input !== null && typeof input === "object") {
+      text = safeStringify(input, 0, [], 8, true);
+    } else {
+      throw new _Error("TypeError: sendToAgent expects a string or plain object");
+    }
+    if (utf8ByteLength(text) > MAX_ACTION_TEXT_BYTES) {
+      throw new _Error("RangeError: sendToAgent exceeds " + MAX_ACTION_TEXT_BYTES + " bytes");
+    }
     const action = _ObjectCreate(null);
     action.type = "sendToAgent";
     action.text = text;
@@ -379,6 +409,59 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
     if (_MapDelete.call(timers, numId)) {
       __hostClearTimer(numId);
     }
+  }
+
+  function isCatchableRenderFault(err) {
+    if (!err || typeof err !== "object") return false;
+    let isRefOrType = false;
+    let proto = _ObjectGetPrototypeOf(err);
+    for (let hops = 0; proto && hops < 4; hops++) {
+      if (proto === _ReferenceErrorProto || proto === _TypeErrorProto) {
+        isRefOrType = true;
+        break;
+      }
+      proto = _ObjectGetPrototypeOf(proto);
+    }
+    if (!isRefOrType) return false;
+    const desc = _ObjectGetOwnPropertyDescriptor(err, "message");
+    const msg = desc && typeof desc.value === "string" ? desc.value : "";
+    if (
+      _StringIndexOf.call(msg, "SecurityError:") >= 0 ||
+      _StringIndexOf.call(msg, "__VELA_NODE_LIMIT__:") >= 0 ||
+      _StringIndexOf.call(msg, "__VELA_DEPTH_LIMIT__:") >= 0 ||
+      _StringIndexOf.call(msg, "interrupted") >= 0 ||
+      _StringIndexOf.call(msg, "out of memory") >= 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function __velaSafe(fn, fallback) {
+    try {
+      return fn();
+    } catch (err) {
+      if (isCatchableRenderFault(err)) {
+        return fallback;
+      }
+      throw err;
+    }
+  }
+
+  function __velaText() {
+    let out = "";
+    for (let i = 0; i < arguments.length; i++) {
+      const part = arguments[i];
+      if (typeof part === "function") {
+        out += __velaSafe(function() {
+          const val = part();
+          return val === null || val === undefined || typeof val === "boolean" ? "" : _String(val);
+        }, "\\u2026");
+      } else if (part !== null && part !== undefined) {
+        out += _String(part);
+      }
+    }
+    return out;
   }
 
   function __h(type, props) {
@@ -599,6 +682,8 @@ export const VELA_UI_RUNTIME_SOURCE = `(function(__hostScheduleTimer, __hostClea
 
   expose("__h", __h);
   expose("__Frag", FRAG);
+  expose("__velaSafe", __velaSafe);
+  expose("__velaText", __velaText);
   expose("useState", useState);
   expose("useRef", useRef);
   expose("useMemo", useMemo);

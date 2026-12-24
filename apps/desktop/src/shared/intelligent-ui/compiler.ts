@@ -13,14 +13,19 @@
 
 import { transform } from 'sucrase'
 import { autoCloseStreamingJsx } from './auto-close.ts'
+import { normalizePtySoftWrappedStrings } from './jsx-lex.ts'
+import { type MdxTextPart, scanVelaMdx } from './mdx-scanner.ts'
 import {
   VELA_UI_LIMITS,
+  type VelaUiCompileMode,
   type VelaUiCompileResult,
   type VelaUiError,
 } from './types.ts'
 
 export type CompileIntelligentUiOptions = {
   readonly streaming?: boolean
+  readonly mode?: VelaUiCompileMode
+  readonly ptySoftWrap?: boolean
 }
 
 const FENCE_OPEN_RE = /^\s*```(?:vela-ui|jsx|tsx)?\s*\r?\n/i
@@ -467,60 +472,43 @@ function extractSucraseLoc(
   }
 }
 
-/**
- * Compiles `vela-ui` JSX/TS source into an ES2023 function-factory body suitable
- * for both Desktop QuickJS-NG and iOS 26 JavaScriptCore sandboxes.
- */
-export function compileIntelligentUi(
-  rawSource: string,
-  options: CompileIntelligentUiOptions = {},
+function buildReactiveMarkdownExpr(
+  key: string,
+  parts: readonly MdxTextPart[],
+): string {
+  const args = parts.map((part) =>
+    part.kind === 'text'
+      ? JSON.stringify(part.value)
+      : `() => (${part.code}\n)`,
+  )
+  return `__velaSafe(() => __h(Markdown, { key: ${JSON.stringify(key)} }, __velaText(${args.join(', ')})), null)`
+}
+
+function assembleMdxComponentSource(
+  hoistedJsBlocks: readonly string[],
+  visualExprs: readonly string[],
+): string {
+  const jsSection =
+    hoistedJsBlocks.length > 0 ? `${hoistedJsBlocks.join('\n;\n')}\n;\n` : ''
+  const childrenSection = visualExprs.join(',\n    ')
+  return [
+    'function __VelaMdx() {',
+    jsSection,
+    '  return __h(Stack, { gap: "md", __mdxRoot: true },',
+    `    ${childrenSection}`,
+    '  );',
+    '}',
+    'return __VelaMdx;',
+    '',
+  ].join('\n')
+}
+
+function transpileAndCheck(
+  wrapped: string,
+  lineOffset: number,
+  autoClosedCount: number,
+  elapsed: () => number,
 ): VelaUiCompileResult {
-  const started = performance.now()
-  const elapsed = () => Math.round((performance.now() - started) * 100) / 100
-  const streaming = options.streaming === true
-
-  const byteLen = new TextEncoder().encode(rawSource).byteLength
-  if (byteLen > VELA_UI_LIMITS.maxSourceBytes) {
-    return {
-      status: 'error',
-      error: {
-        code: 'compile_error',
-        message: `Source exceeds maximum size of ${VELA_UI_LIMITS.maxSourceBytes} bytes.`,
-      },
-      autoClosedCount: 0,
-      compileMs: elapsed(),
-    }
-  }
-
-  const cleaned = stripOuterFence(rawSource)
-  if (cleaned.trim().length === 0) {
-    return streaming
-      ? { status: 'pending', autoClosedCount: 0, compileMs: elapsed() }
-      : {
-          status: 'error',
-          error: {
-            code: 'compile_error',
-            message: 'Intelligent UI block is empty.',
-          },
-          autoClosedCount: 0,
-          compileMs: elapsed(),
-        }
-  }
-
-  let effectiveSource = cleaned
-  let autoClosedCount = 0
-
-  if (streaming) {
-    const auto = autoCloseStreamingJsx(cleaned)
-    if (auto.status === 'pending') {
-      return { status: 'pending', autoClosedCount: 0, compileMs: elapsed() }
-    }
-    effectiveSource = auto.source
-    autoClosedCount = auto.autoClosedCount
-  }
-
-  const { wrapped, lineOffset } = normalizeEntrySource(effectiveSource)
-
   let transpiledCode: string
   try {
     const result = transform(wrapped, {
@@ -571,4 +559,199 @@ export function compileIntelligentUi(
     autoClosedCount,
     compileMs: elapsed(),
   }
+}
+
+function emptySourceResult(
+  streaming: boolean,
+  elapsed: () => number,
+): VelaUiCompileResult {
+  return streaming
+    ? { status: 'pending', autoClosedCount: 0, compileMs: elapsed() }
+    : {
+        status: 'error',
+        error: {
+          code: 'compile_error',
+          message: 'Intelligent UI block is empty.',
+        },
+        autoClosedCount: 0,
+        compileMs: elapsed(),
+      }
+}
+
+function compileMdxMode(
+  rawSource: string,
+  streaming: boolean,
+  ptySoftWrap: boolean,
+  elapsed: () => number,
+): VelaUiCompileResult {
+  if (rawSource.trim().length === 0) {
+    return emptySourceResult(streaming, elapsed)
+  }
+
+  const scanned = scanVelaMdx(rawSource, { streaming })
+  if (!streaming && scanned.hasUnclosedTailJs) {
+    return {
+      status: 'error',
+      error: {
+        code: 'compile_error',
+        message: 'Unclosed <vela-js> block.',
+      },
+      autoClosedCount: 0,
+      compileMs: elapsed(),
+    }
+  }
+
+  const hoistedJsBlocks: string[] = []
+  const visualExprs: string[] = []
+  let autoClosedCount = 0
+  let tailIsUnclosedJsx = false
+
+  for (let i = 0; i < scanned.segments.length; i++) {
+    const seg = scanned.segments[i]!
+    if (seg.kind === 'js-block') {
+      if (!seg.closed) continue
+      const normalizedJs = ptySoftWrap
+        ? normalizePtySoftWrappedStrings(seg.code)
+        : seg.code
+      if (normalizedJs.trim().length > 0) {
+        // Pre-transpile security check catches unused `import ...` statements
+        // before Sucrase's TypeScript transform elides unused imports.
+        const jsViolation = findSecurityViolation(normalizedJs)
+        if (jsViolation) {
+          return {
+            status: 'error',
+            error: jsViolation,
+            autoClosedCount,
+            compileMs: elapsed(),
+          }
+        }
+        hoistedJsBlocks.push(normalizedJs)
+      }
+      continue
+    }
+
+    if (seg.kind === 'static-markdown') {
+      if (seg.markdown.trim().length === 0) continue
+      const key = `mdx_${i}`
+      visualExprs.push(
+        `__velaSafe(() => __h(Markdown, { key: ${JSON.stringify(key)} }, ${JSON.stringify(seg.markdown)}), null)`,
+      )
+      continue
+    }
+
+    if (seg.kind === 'reactive-markdown') {
+      const key = `mdx_${i}`
+      visualExprs.push(buildReactiveMarkdownExpr(key, seg.parts))
+      continue
+    }
+
+    // `jsx-block`
+    let jsxSource = seg.code
+    if (streaming && !seg.closed) {
+      const auto = autoCloseStreamingJsx(seg.code, { ptySoftWrap })
+      if (auto.status === 'pending' || auto.source.trim().length === 0) {
+        continue
+      }
+      jsxSource = auto.source
+      autoClosedCount += auto.autoClosedCount
+      if (i === scanned.segments.length - 1) tailIsUnclosedJsx = true
+    } else if (ptySoftWrap) {
+      jsxSource = normalizePtySoftWrappedStrings(seg.code)
+    }
+
+    if (jsxSource.trim().length === 0) continue
+    visualExprs.push(`__velaSafe(() => (\n${jsxSource}\n), null)`)
+  }
+
+  if (visualExprs.length === 0) {
+    return streaming
+      ? { status: 'pending', autoClosedCount, compileMs: elapsed() }
+      : {
+          status: 'error',
+          error: {
+            code: 'compile_error',
+            message:
+              'Intelligent UI MDX message produced no renderable content.',
+          },
+          autoClosedCount,
+          compileMs: elapsed(),
+        }
+  }
+
+  const wrapped = assembleMdxComponentSource(hoistedJsBlocks, visualExprs)
+  const firstAttempt = transpileAndCheck(wrapped, 1, autoClosedCount, elapsed)
+
+  // During streaming, if an unclosed trailing JSX block still fails syntax
+  // transpilation (never security_error), drop only that incomplete tail block
+  // so all already-received Markdown and controls stay live.
+  if (
+    streaming &&
+    tailIsUnclosedJsx &&
+    firstAttempt.status === 'error' &&
+    firstAttempt.error.code === 'compile_error' &&
+    visualExprs.length > 1
+  ) {
+    const trimmedWrapped = assembleMdxComponentSource(
+      hoistedJsBlocks,
+      visualExprs.slice(0, -1),
+    )
+    return transpileAndCheck(trimmedWrapped, 1, autoClosedCount, elapsed)
+  }
+
+  return firstAttempt
+}
+
+/**
+ * Compiles `vela-ui` JSX/TS source (or full-message MDX when `mode: 'mdx'`)
+ * into an ES2023 function-factory body suitable for both Desktop QuickJS-NG
+ * and iOS 26 JavaScriptCore sandboxes.
+ */
+export function compileIntelligentUi(
+  rawSource: string,
+  options: CompileIntelligentUiOptions = {},
+): VelaUiCompileResult {
+  const started = performance.now()
+  const elapsed = () => Math.round((performance.now() - started) * 100) / 100
+  const streaming = options.streaming === true
+  const mode = options.mode ?? 'fenced'
+  const ptySoftWrap = options.ptySoftWrap === true
+
+  const byteLen = new TextEncoder().encode(rawSource).byteLength
+  if (byteLen > VELA_UI_LIMITS.maxSourceBytes) {
+    return {
+      status: 'error',
+      error: {
+        code: 'compile_error',
+        message: `Source exceeds maximum size of ${VELA_UI_LIMITS.maxSourceBytes} bytes.`,
+      },
+      autoClosedCount: 0,
+      compileMs: elapsed(),
+    }
+  }
+
+  if (mode === 'mdx') {
+    return compileMdxMode(rawSource, streaming, ptySoftWrap, elapsed)
+  }
+
+  const cleaned = stripOuterFence(rawSource)
+  if (cleaned.trim().length === 0) {
+    return emptySourceResult(streaming, elapsed)
+  }
+
+  let effectiveSource = cleaned
+  let autoClosedCount = 0
+
+  if (streaming) {
+    const auto = autoCloseStreamingJsx(cleaned, { ptySoftWrap })
+    if (auto.status === 'pending') {
+      return { status: 'pending', autoClosedCount: 0, compileMs: elapsed() }
+    }
+    effectiveSource = auto.source
+    autoClosedCount = auto.autoClosedCount
+  } else if (ptySoftWrap) {
+    effectiveSource = normalizePtySoftWrappedStrings(cleaned)
+  }
+
+  const { wrapped, lineOffset } = normalizeEntrySource(effectiveSource)
+  return transpileAndCheck(wrapped, lineOffset, autoClosedCount, elapsed)
 }
