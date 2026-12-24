@@ -273,21 +273,25 @@ export function suggestedArtifactSaveName(item: SessionArtifactItem): string {
   return suggestedExportStem(item.title, 'artifact')
 }
 
-/** Translates iframe-local picked element bounds into the enclosing `<ArtifactsPanel />` canvas frame. */
+/** Map iframe layout pixels to the rendered canvas, keeping subpixels until note placement. */
 export function offsetPickedElementRect(
   picked: ArtifactPickedElement,
-  iframeRect: { left: number; top: number },
+  iframeRect: { left: number; top: number; width: number; height: number },
   canvasRect: { left: number; top: number },
+  iframeLayout: { width: number; height: number },
 ): ArtifactPickedElement {
-  const offsetX = Math.round(iframeRect.left - canvasRect.left)
-  const offsetY = Math.round(iframeRect.top - canvasRect.top)
+  // A collapsed iframe has no layout box to scale from.
+  const scaleX =
+    iframeLayout.width > 0 ? iframeRect.width / iframeLayout.width : 1
+  const scaleY =
+    iframeLayout.height > 0 ? iframeRect.height / iframeLayout.height : 1
   return {
     ...picked,
     rect: {
-      x: picked.rect.x + offsetX,
-      y: picked.rect.y + offsetY,
-      width: picked.rect.width,
-      height: picked.rect.height,
+      x: iframeRect.left - canvasRect.left + picked.rect.x * scaleX,
+      y: iframeRect.top - canvasRect.top + picked.rect.y * scaleY,
+      width: picked.rect.width * scaleX,
+      height: picked.rect.height * scaleY,
     },
   }
 }

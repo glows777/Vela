@@ -10,6 +10,7 @@
 ### Fixed
 
 - Fixed Linux and multi-terminal Codex Herdr transcript binding when running `codex` with its shared `app-server --managed-daemon` (including across `/new` and `/resume`): scans direct child PIDs across all `/proc/<pid>/task/*/children` threads (up to `256` tasks) locally and remotely, discovers the shared daemon via canonical `$HOME/.codex/app-server-daemon/{app-server.pid,daemon.pid}` when a second terminal holds no private locks or children, separates private wrapper children from the shared daemon PID, and disambiguates active writer locks per terminal by thread title (preserving user-authored leading bullet characters, tying breaks by `cwd` and `vela.session`, and failing closed for untitled terminals or incomplete/busy SQLite lock-only siblings). [#1178](https://github.com/glows777/Vela/issues/1178)
+- Fixed Desktop Artifacts **Tablet (`768 px`)** and **Mobile (`390 px`)** viewport presets shrinking below `768 px` / `Fill` in the default unexpanded drawer: framed HTML and JSX/TSX previews now lay out at exact `768 px` and `390 px` CSS widths and proportionally fit-scale to narrow panels via `ResizeObserver` without reloading the iframe, while open **Comment** notes refresh picked element bounds across iframe height/scale changes and preserve typed drafts across drawer resize and **Expand drawer**. [#1171](https://github.com/glows777/Vela/issues/1171)
 
 ## [0.14.25] - 2026-12-24
 
