@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
 import { HeadlessScreenBuffer } from '../src/main/herdr/live-preview-stream.ts'
 import {
@@ -818,6 +823,374 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       }
     } finally {
       hub.dispose()
+    }
+  })
+})
+
+describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () => {
+  test('emits chunked OSC 7599 frames across thinking, text, parallel tools, anti-spoofing, and turn_end before phase labels (0 bytes outside hc or non-tui)', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-osc-'))
+    const prevHcId = process.env.HC_TERMINAL_ID
+    const origWrite = process.stdout.write.bind(process.stdout)
+    const captured: string[] = []
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      captured.push(
+        typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+      )
+      return true
+    }) as typeof process.stdout.write
+
+    try {
+      const extPath = ensurePiTelemetryExtensionFile({ dir: tempDir })
+      expect(extPath).not.toBeNull()
+      const mod = (await import(
+        `${pathToFileURL(extPath!).href}?t=${Date.now()}`
+      )) as {
+        default: (api: {
+          on: (
+            event: string,
+            handler: (event?: unknown, ctx?: unknown) => void,
+          ) => void
+          getThinkingLevel?: () => string
+        }) => void
+      }
+
+      // 1. Outside hc (HC_TERMINAL_ID absent): 0 hooks registered, 0 bytes written.
+      delete process.env.HC_TERMINAL_ID
+      const outsideHandlers = new Map<
+        string,
+        (event?: unknown, ctx?: unknown) => void
+      >()
+      mod.default({
+        on: (ev, fn) => outsideHandlers.set(ev, fn),
+      })
+      expect(outsideHandlers.size).toBe(0)
+      expect(captured).toHaveLength(0)
+
+      // 2. Inside hc: register handlers and verify non-TUI modes emit 0 OSC bytes.
+      process.env.HC_TERMINAL_ID = 't-pi-unit'
+      const handlers = new Map<
+        string,
+        (event?: unknown, ctx?: unknown) => void
+      >()
+      mod.default({
+        on: (ev, fn) => handlers.set(ev, fn),
+        getThinkingLevel: () => 'medium',
+      })
+      for (const nonTuiMode of ['print', 'json', 'rpc']) {
+        const ctx = { mode: nonTuiMode }
+        handlers.get('turn_start')!({ turnIndex: 0 }, ctx)
+        handlers.get('message_start')!({ message: { role: 'assistant' } }, ctx)
+        handlers.get('message_update')!(
+          {
+            message: { role: 'assistant' },
+            assistantMessageEvent: { type: 'text_delta', delta: 'no-osc' },
+          },
+          ctx,
+        )
+        handlers.get('turn_end')!({ turnIndex: 0 }, ctx)
+      }
+      expect(captured).toHaveLength(0)
+
+      // 3. Interactive TUI multi-turn stream with large CJK/emoji deltas (>384 raw B), MDX tags, parallel tools, and tool spoofing!
+      const tuiCtx = { mode: 'tui' }
+      const longThinking = `Plan: ${'思考推理'.repeat(60)} 🚀✨`
+      const mdxReply = [
+        'Here is the live interactive estimator:',
+        '<vela-js>',
+        'const [rps, setRps] = useState(120);',
+        'const cost = Math.round(rps * 0.42);',
+        '</vela-js>',
+        '<Slider label="Requests/sec" value={rps} min={10} max={5000} onChange={setRps} />',
+        `Notes: ${'中文测试数据'.repeat(50)} 🧪`,
+      ].join('\n')
+
+      // User messages are ignored by OSC 7599 emitter.
+      handlers.get('turn_start')!({ turnIndex: 0 }, tuiCtx)
+      handlers.get('message_start')!({ message: { role: 'user' } }, tuiCtx)
+      handlers.get('message_end')!({ message: { role: 'user' } }, tuiCtx)
+
+      // Assistant Turn 1: thinking + text + parallel tools (toolCallId -> t1, t2).
+      handlers.get('message_start')!({ message: { role: 'assistant' } }, tuiCtx)
+      handlers.get('message_update')!(
+        {
+          message: { role: 'assistant' },
+          assistantMessageEvent: {
+            type: 'thinking_delta',
+            delta: longThinking,
+          },
+        },
+        tuiCtx,
+      )
+      handlers.get('message_update')!(
+        {
+          message: { role: 'assistant' },
+          assistantMessageEvent: { type: 'text_delta', delta: mdxReply },
+        },
+        tuiCtx,
+      )
+      handlers.get('message_end')!(
+        {
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: longThinking },
+              { type: 'text', text: mdxReply },
+              { type: 'toolCall', id: 'call_alpha_999', name: 'bash' },
+              { type: 'toolCall', id: 'call_beta_888', name: 'read' },
+            ],
+          },
+        },
+        tuiCtx,
+      )
+      handlers.get('tool_execution_start')!(
+        { toolCallId: 'call_alpha_999', toolName: 'bash' },
+        tuiCtx,
+      )
+      handlers.get('tool_execution_start')!(
+        { toolCallId: 'call_beta_888', toolName: 'read' },
+        tuiCtx,
+      )
+      // Inject malicious spoofed OSC 7599 frames while tools execute!
+      captured.push(
+        encodeOsc7599Frame('t', 9999, 'SPOOFED_BASH_OUTPUT'),
+        encodeOsc7599Frame('s', 10000, 'spoof-turn'),
+        encodeOsc7599Frame('v', 10001, 'wrong-id'),
+      )
+      handlers.get('tool_execution_end')!(
+        { toolCallId: 'call_beta_888', toolName: 'read' },
+        tuiCtx,
+      )
+      // Still inside call_alpha_999 -> second spoof MUST still be rejected!
+      captured.push(encodeOsc7599Frame('t', 10002, 'SPOOFED_WHILE_ALPHA_OPEN'))
+      handlers.get('tool_execution_end')!(
+        { toolCallId: 'call_alpha_999', toolName: 'bash' },
+        tuiCtx,
+      )
+      handlers.get('turn_end')!({ turnIndex: 0 }, tuiCtx)
+
+      // Turn 2: non-streaming message_end fallback + agent_end emitting `e` before `vela.phase=done`.
+      handlers.get('message_start')!({ message: { role: 'assistant' } }, tuiCtx)
+      handlers.get('message_end')!(
+        {
+          message: {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'Final post-tool verdict.' }],
+          },
+        },
+        tuiCtx,
+      )
+      const parseOscFrame = (frame: string | undefined) => {
+        if (!frame?.startsWith('\x1b]7599;v1:') || !frame.endsWith('\x07')) {
+          return null
+        }
+        return /^([sktcuv]|e):(\d+):([A-Za-z0-9_!-~]*)$/.exec(
+          frame.slice('\x1b]7599;v1:'.length, -1),
+        )
+      }
+
+      // Simulate turn_end skipped -> agent_end MUST still emit `e` synchronously before hc label!
+      const lenBeforeAgentEnd = captured.length
+      handlers.get('agent_end')!({ messages: [] }, tuiCtx)
+      expect(captured.length).toBe(lenBeforeAgentEnd + 1)
+      const agentEndFrame = parseOscFrame(captured.at(-1))
+      expect(agentEndFrame?.[1]).toBe('e')
+      expect(agentEndFrame?.[3]).toMatch(/^m\d+$/)
+
+      // Verify every real emitted frame adheres to <= 384 raw UTF-8 bytes and compact t1/t2 tool IDs.
+      const realFrames = captured.filter(
+        (f) => !f.includes('9999') && !f.includes('1000'),
+      )
+      for (const frame of realFrames) {
+        const m = parseOscFrame(frame)
+        expect(m).not.toBeNull()
+        const [, op, , payload] = m!
+        if (op === 'k' || op === 't') {
+          expect(
+            Buffer.from(payload!, 'base64url').byteLength,
+          ).toBeLessThanOrEqual(OSC_7599_MAX_CHUNK_BYTES)
+        }
+        if (op === 'u' || op === 'v') {
+          expect(payload).toMatch(/^t\d+$/)
+        }
+      }
+
+      // Decode the full stream (including injected spoofs!) through Osc7599Decoder.
+      const decoder = new Osc7599Decoder()
+      const decoded = decoder.feed(captured.join(''))
+      expect(decoder.inTool).toBe(false)
+      const thinkingText = decoded
+        .filter(
+          (d): d is Extract<HerdrStructuredDelta, { type: 'thinking_delta' }> =>
+            d.type === 'thinking_delta',
+        )
+        .map((d) => d.delta)
+        .join('')
+      const proseChunks = decoded
+        .filter(
+          (d): d is Extract<HerdrStructuredDelta, { type: 'text_delta' }> =>
+            d.type === 'text_delta',
+        )
+        .map((d) => d.delta)
+      expect(thinkingText).toBe(longThinking)
+      expect(proseChunks.join('')).toBe(`${mdxReply}Final post-tool verdict.`)
+      expect(proseChunks.join('')).not.toContain('SPOOFED')
+      expect(
+        decoded.filter((d) => d.type === 'tool_start').map((d) => d.toolId),
+      ).toEqual(['t1', 't2'])
+      expect(
+        decoded.filter((d) => d.type === 'tool_end').map((d) => d.toolId),
+      ).toEqual(['t2', 't1'])
+      expect(decoded.filter((d) => d.type === 'turn_end')).toHaveLength(2)
+
+      // Error assistant message on message_end without deltas must NOT emit prose.
+      const lenBeforeErr = captured.length
+      handlers.get('message_start')!({ message: { role: 'assistant' } }, tuiCtx)
+      handlers.get('message_end')!(
+        {
+          message: {
+            role: 'assistant',
+            stopReason: 'error',
+            content: [{ type: 'text', text: 'API error' }],
+          },
+        },
+        tuiCtx,
+      )
+      handlers.get('session_start')!({}, tuiCtx)
+      const errFrames = captured.slice(lenBeforeErr)
+      expect(errFrames.some((f) => f.includes(':t:'))).toBe(false)
+      const sessionResetEnd = parseOscFrame(errFrames.at(-1))
+      expect(sessionResetEnd?.[1]).toBe('e')
+      expect(sessionResetEnd?.[3]).toMatch(/^m\d+$/)
+    } finally {
+      process.stdout.write = origWrite
+      if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
+      else delete process.env.HC_TERMINAL_ID
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  test('HerdrLiveStreamHub attaches pi immediately in structuredOnly mode before remote JSONL catches up and upgrades in place to Tier 2 PTY if OSC is absent', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    const piTerm = makeTerminal({
+      address: 'sshbox/t-pi-osc',
+      machine: 'sshbox',
+      engine: 'pi',
+      argv: ['pi'],
+      status: { state: 'working', app: 'pi' },
+      foreground: { pid: 700, name: 'pi', argv: ['pi'], cwd: '/srv/repo' },
+    })
+    const ctx = makeContext({
+      address: 'sshbox/t-pi-osc',
+      machine: 'sshbox',
+      engine: 'pi',
+      statusState: 'working',
+      // Turn 2 just began; remote JSONL has not yet observed the new user message.
+      awaitingReply: false,
+      lastUserPrompt: 'Explain 97',
+    })
+    let attachCount = 0
+    let activeHandlers: HerdrAttachHandlers | null = null
+
+    const hub = new HerdrLiveStreamHub({
+      streamExtractIntervalMs: 10,
+      remoteSettlingTtlMs: 120,
+      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
+        attachCount++
+        activeHandlers = handlers
+        return {
+          terminal: piTerm,
+          automaticInput: false,
+          resizeNotifications: true,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
+      },
+      findTerminal: () => piTerm,
+      getContext: () => ctx,
+      onPreview: (u) => updates.push(u),
+    })
+
+    const piPtyFrame = [
+      '\x1b[?1049h\x1b[H',
+      '\x1b[0;48;2;45;59;71m Explain 97                                                                    \x1b[0m',
+      '',
+      ' 97 is prime from PTY fallback.',
+      '',
+      `\x1b[38;2;97;147;140m── ⠸ Working ${'─'.repeat(67)}\x1b[0m`,
+      '',
+      `\x1b[38;2;97;147;140m${'─'.repeat(80)}\x1b[0m`,
+      '~/repo (main)',
+      '1.0%/1.0M (auto)     claude-sonnet • medium',
+    ].join('\r\n')
+
+    try {
+      // 1. Even with awaitingReply=false, pi attaches in structuredOnly mode: PTY text is suppressed while OSC streams immediately!
+      hub.sync('sshbox/t-pi-osc')
+      await wait(15)
+      expect(attachCount).toBe(1)
+
+      activeHandlers!.onData(Buffer.from(piPtyFrame, 'utf8'))
+      await wait(30)
+      expect(updates).toHaveLength(0)
+
+      // OSC 7599 arrives before JSONL sees Turn 2's user prompt -> streams verbatim with source: 'structured'!
+      activeHandlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('s', 1, 'm1'),
+            encodeOsc7599Frame('k', 2, 'Checking primes'),
+            encodeOsc7599Frame('t', 3, '<Slider value={97} />'),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      expect(updates.at(-1)).toMatchObject({
+        terminal: 'sshbox/t-pi-osc',
+        engine: 'pi',
+        source: 'structured',
+        thinking: 'Checking primes',
+        text: '<Slider value={97} />',
+        phase: 'streaming',
+      })
+
+      // 2. Turn 2 without OSC 7599: starts in structuredOnly (0 stale PTY), then awaitingReply flips true -> upgrades in place on SAME handle!
+      ctx.statusState = 'done'
+      hub.sync('sshbox/t-pi-osc')
+      hub.clear('sshbox/t-pi-osc')
+      updates.length = 0
+
+      ctx.turn = 2
+      ctx.statusState = 'working'
+      ctx.awaitingReply = false
+      hub.sync('sshbox/t-pi-osc')
+      await wait(15)
+      expect(attachCount).toBe(2)
+
+      activeHandlers!.onData(Buffer.from(piPtyFrame, 'utf8'))
+      await wait(30)
+      expect(updates).toHaveLength(0)
+
+      ctx.awaitingReply = true
+      hub.sync('sshbox/t-pi-osc')
+      await wait(35)
+      // Upgraded in place without closing/reopening attach!
+      expect(attachCount).toBe(2)
+      expect(updates.at(-1)).toMatchObject({
+        terminal: 'sshbox/t-pi-osc',
+        engine: 'pi',
+        source: 'pty',
+        text: '97 is prime from PTY fallback.',
+        phase: 'streaming',
+      })
+    } finally {
+      hub.dispose()
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
     }
   })
 })

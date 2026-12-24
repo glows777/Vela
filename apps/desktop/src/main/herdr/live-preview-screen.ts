@@ -74,6 +74,8 @@ const CODEX_PANEL_RE =
 const CODEX_TURN_FOOTER_RE =
   /^[ \t]*Worked for <?\d+(?:ms|s|m|h)(?: \d+(?:ms|s|m|h))*(?: • (?:[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? at )?(?:(?:1[0-2]|[1-9]):[0-5]\d [AP]M|(?:[01]\d|2[0-3]):[0-5]\d))?[ \t]*\r?$/
 const CODEX_SPLIT_PANE_RE = /│\s*[•›❯»]\s/u
+const CODEX_LIMIT_BANNER_RE =
+  /^\s*⚠\uFE0F?\s+(?:[\w-]+\s+)?limit:\s+\S.*(?:\bleft\b|·\s*\/status)\s*$/iu
 const CODEX_MODAL_HINT_RE =
   /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc\s+to\s+(?:cancel|close|exit|go back|skip)\b|\benter\s+to\s+(?:confirm|select|submit|accept)\b|\bspace\s+to\s+toggle\b|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b)/i
 
@@ -286,6 +288,14 @@ function hasCodexSplitPaneOrModal(
   return false
 }
 
+function trimTrailingCodexLimitBanners(body: string[]): void {
+  while (body.length > 0) {
+    const end = aboveNonEmpty(body, body.length)
+    if (end < 0 || !CODEX_LIMIT_BANNER_RE.test(body[end]!)) break
+    body.length = end
+  }
+}
+
 function extractCodexSnapshot(
   screen: string,
   prev: LivePreviewSnapshot | null | undefined,
@@ -312,6 +322,7 @@ function extractCodexSnapshot(
   }
 
   const body = rows.slice(0, ruled ? composer - 1 : composer)
+  trimTrailingCodexLimitBanners(body)
   const queue = lastIdx(body, (r) => CODEX_QUEUE_RE.test(r))
   if (
     queue >= 0 &&
@@ -319,6 +330,7 @@ function extractCodexSnapshot(
     body.slice(queue + 1).every((r) => !r || r.startsWith('  '))
   ) {
     body.length = queue
+    trimTrailingCodexLimitBanners(body)
   }
 
   const parts = codexScreenParts(body.join('\n'))

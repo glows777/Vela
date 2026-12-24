@@ -426,6 +426,46 @@ describe('Codex live PTY screen preview', () => {
       })?.text,
     ).toBe('Current answer')
 
+    // Strip right-aligned Codex rate-limit banner rows above the composer (real codex 0.180.0 layout).
+    const withWeeklyLimit = codexScreen(
+      '• Streaming MDX prose',
+      '  <Slider value={rps} />',
+      '',
+      '',
+      '',
+      '                                                                ⚠ weekly limit: 7% left · /status',
+    )
+    expect(
+      extractHerdrLivePreview('codex', withWeeklyLimit, null, {
+        lastUserPrompt: CODEX_PROMPT,
+      })?.text,
+    ).toBe('Streaming MDX prose\n<Slider value={rps} />')
+
+    const with5hLimitAndQueue = codexScreen(
+      '• Current answer',
+      '',
+      '• Queued follow-up inputs',
+      '  ↳ draft entry',
+      '',
+      '                                                            ⚠ 5h limit: 12% left · /status',
+    )
+    expect(
+      extractHerdrLivePreview('codex', with5hLimitAndQueue, null, {
+        lastUserPrompt: CODEX_PROMPT,
+      })?.text,
+    ).toBe('Current answer')
+
+    // Prompt + weekly-limit banner alone (no assistant prose yet) must fail closed.
+    const bannerOnly = codexScreen(
+      '',
+      '                                                                ⚠ weekly limit: 7% left · /status',
+    )
+    expect(
+      extractHerdrLivePreview('codex', bannerOnly, null, {
+        lastUserPrompt: CODEX_PROMPT,
+      }),
+    ).toBeNull()
+
     const queued = codexScreen(
       '• Current answer',
       '',

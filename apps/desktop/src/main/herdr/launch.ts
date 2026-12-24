@@ -21,6 +21,8 @@ import {
   HERDR_SPACE_LABEL,
   HERDR_TAB_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrExecOptions,
+  type HerdrExecResult,
   type HerdrRunInput,
   type HerdrSnapshot,
   type HerdrSpace,
@@ -34,6 +36,8 @@ import {
   qualifyHerdrSpaceId,
   stripHerdrMachinePrefix,
 } from '../../shared/herdr-space.ts'
+import { hasPiTelemetryExtensionArg } from './adapters/pi/launch.ts'
+import { ensureRemotePiTelemetryExtensionFile } from './adapters/pi/telemetry-extension.ts'
 import { isRecord, prepareRunParams } from './model.ts'
 import {
   type FindHerdrAppOptions,
@@ -80,6 +84,7 @@ export type HerdrLaunchClient = {
     terminal: string,
     labels: Record<string, string>,
   ): Promise<HerdrTerminal>
+  machineExec?: (opts: HerdrExecOptions) => Promise<HerdrExecResult>
 }
 
 export type ResolvedTargetHerdrSpace = {
@@ -455,11 +460,29 @@ export async function launchHerdrTerminal(
   const effectiveInput = isTemplate
     ? { ...input, bypassPermissions: false, injectHostContext: false }
     : input
+  let piTelemetryExtensionPath = options.piTelemetryExtensionPath
+  const launchEngine =
+    !isTemplate && effectiveInput.argv?.length
+      ? normalizeHerdrEngine(effectiveInput.argv[0])
+      : null
+  if (
+    machine &&
+    launchEngine === 'pi' &&
+    !piTelemetryExtensionPath?.trim() &&
+    client.machineExec &&
+    !hasPiTelemetryExtensionArg(effectiveInput.argv ?? [])
+  ) {
+    piTelemetryExtensionPath =
+      (await ensureRemotePiTelemetryExtensionFile(
+        (execOpts) => client.machineExec!(execOpts),
+        machine,
+      )) ?? undefined
+  }
   const prepared = prepareRunParams(effectiveInput, {
     idGenerator: options.idGenerator,
     home: options.home,
     env: options.env,
-    piTelemetryExtensionPath: options.piTelemetryExtensionPath,
+    piTelemetryExtensionPath,
     telemetry: !isTemplate,
   })
   const preparedArgv = Array.isArray(prepared.argv)

@@ -58,6 +58,11 @@ function hasPiExtensionPath(argv: readonly string[], extPath: string): boolean {
   return false
 }
 
+/** Returns true when `argv` already mounts `vela-pi-telemetry.mjs` via `-e` / `--extension`. */
+export function hasPiTelemetryExtensionArg(argv: readonly string[]): boolean {
+  return hasPiExtensionPath(argv, '')
+}
+
 export function buildPiLaunchArgv(firstMessage: string): string[] {
   const trimmed = firstMessage.trim()
   return trimmed ? ['pi', '--', trimmed] : ['pi']

@@ -74,6 +74,7 @@ export type ResumeTerminalClient = {
   run: Parameters<typeof launchHerdrTerminal>[0]['run']
   get: Parameters<typeof launchHerdrTerminal>[0]['get']
   label: Parameters<typeof launchHerdrTerminal>[0]['label']
+  machineExec?: Parameters<typeof launchHerdrTerminal>[0]['machineExec']
 }
 
 export type ResumeTerminalOptions = {
