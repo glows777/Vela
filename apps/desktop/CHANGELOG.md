@@ -7,6 +7,10 @@
 - Clicking a finished Herdr agent in `⌘K` Command Palette now directly resumes its underlying CLI session (`codex`, `claude`, `agy`, `pi`, or `vela`) into a live tab using existing permission/telemetry/space launch settings (reusing an already-live tab bound to the same `(machine, engine, sessionId)` and falling back silently to the read-only finished view when no session ID is resolvable), and `HerdrFinishedBar` now exposes a **Resume session** button for resumable finished sessions. [#1180](https://github.com/glows777/Vela/issues/1180)
 - `Bind transcript` now resolves real session titles via `extractSessionTitleForBinding` (including Codex `session_index.jsonl`, Antigravity `.pbtxt`, Claude tail `customTitle`, and Pi tail `session_info.name`) and shows compact `shortId · folder` metadata with the full session ID and path in the tooltip instead of bare 36-character UUID rows. [#1180](https://github.com/glows777/Vela/issues/1180)
 
+### Fixed
+
+- Fixed Linux and multi-terminal Codex Herdr transcript binding when running `codex` with its shared `app-server --managed-daemon` (including across `/new` and `/resume`): scans direct child PIDs across all `/proc/<pid>/task/*/children` threads (up to `256` tasks) locally and remotely, discovers the shared daemon via canonical `$HOME/.codex/app-server-daemon/{app-server.pid,daemon.pid}` when a second terminal holds no private locks or children, separates private wrapper children from the shared daemon PID, and disambiguates active writer locks per terminal by thread title (preserving user-authored leading bullet characters, tying breaks by `cwd` and `vela.session`, and failing closed for untitled terminals or incomplete/busy SQLite lock-only siblings). [#1178](https://github.com/glows777/Vela/issues/1178)
+
 ## [0.14.25] - 2026-12-24
 
 ### Fixed

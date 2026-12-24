@@ -17,6 +17,7 @@ const UUID_V7_RE =
 const CODEX_ROLLOUT_TS_RE =
   /^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-/
 const CODEX_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
+const CODEX_SINGLE_SPINNER_PREFIX_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳]\s*/
 const GENERIC_SHELL_TITLES = new Set([
   'codex',
   'zsh',
@@ -340,12 +341,17 @@ export function selectDaemonThread(
   metadataIncomplete = false,
 ): CodexOpenSession | null {
   if (!hint.title || !hasCodexSessionTitle(hint.title, hint.cwd)) return null
-  const title = normalizeTitle(
-    hint.title.replace(CODEX_TITLE_SPINNER_RE, ''),
-  ).replace(/ \| [^|]+$/, '')
-  let matches = threads.filter(
-    (thread) => thread.title && normalizeTitle(thread.title) === title,
+  const rawTitle = normalizeTitle(hint.title).replace(/ \| [^|]+$/, '')
+  const strippedTitle = normalizeTitle(
+    rawTitle.replace(CODEX_SINGLE_SPINNER_PREFIX_RE, ''),
   )
+  let matches = threads.filter((thread) => {
+    if (!thread.title) return false
+    const norm = normalizeTitle(thread.title)
+    return (
+      norm === rawTitle || (strippedTitle.length > 0 && norm === strippedTitle)
+    )
+  })
   // /resume can switch to a thread created in another directory.
   const cwd = hint.cwd && normalizeCwd(hint.cwd, local)
   if (matches.length > 1 && cwd) {

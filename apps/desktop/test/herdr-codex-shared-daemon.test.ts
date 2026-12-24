@@ -1018,4 +1018,77 @@ test('unreadable lock-only duplicate sibling under busy SQLite fails closed inst
   } finally {
     busyDb.close()
   }
+
+  // User-authored bullet prefixes (e.g. '• Fix tests') survive spinner removal.
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'BULLET',
+          title: '• Fix tests',
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+      ],
+      { title: '• Fix tests | work', cwd: '/w' },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('BULLET')
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'BULLET',
+          title: '• Fix tests',
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+        {
+          sessionId: 'PLAIN',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/p.jsonl',
+        },
+      ],
+      { title: '⠋ • Fix tests | work', cwd: '/w' },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('BULLET')
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'BULLET',
+          title: '• Fix tests',
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+        {
+          sessionId: 'PLAIN',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/p.jsonl',
+        },
+      ],
+      { title: '• Fix tests | work', cwd: '/w', persistedSessionId: 'BULLET' },
+      true,
+      false,
+    )?.sessionId,
+  ).toBe('BULLET')
+  expect(
+    selectDaemonThread(
+      [
+        {
+          sessionId: 'BULLET',
+          title: '• Fix tests',
+          path: '/h/.codex/sessions/b.jsonl',
+        },
+        {
+          sessionId: 'PLAIN',
+          title: 'Fix tests',
+          path: '/h/.codex/sessions/p.jsonl',
+        },
+      ],
+      { title: '• Fix tests | work', cwd: '/w' },
+      true,
+      false,
+    ),
+  ).toBeNull()
 }, 20_000)
