@@ -1,11 +1,23 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
+import {
+  _electron,
+  type ElectronApplication,
+  type FrameLocator,
+  type Locator,
+  type Page,
+} from 'playwright'
+import { DEFAULT_WINDOW_BOUNDS } from '../src/main/window-bounds.ts'
+import { installFinalRendererBridge } from './fixtures/artifacts-final-bridge.ts'
+import {
+  buildFinalElectronHarness,
+  SAMPLE_JSX_ARTIFACT,
+} from './fixtures/artifacts-final-samples.ts'
 import { installSlice2RendererBridge } from './fixtures/artifacts-slice2-bridge.ts'
 import {
   buildSlice2ElectronHarness,
@@ -63,11 +75,15 @@ const SINGLE_HEADING_MD = [
 let scratch = ''
 let localWorkspace = ''
 let app: ElectronApplication | undefined
-let page: Page | undefined
+const desktop = resolve(import.meta.dir, '..')
 
-beforeAll(async () => {
+beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-1166-ui-'))
   localWorkspace = seedLocalArtifactWorkspace(scratch)
+  await ensureTestRendererBundle(desktop, scratch)
+}, 60_000)
+
+function seedMarkdownFiles() {
   mkdirSync(join(localWorkspace, 'brain/conv-1'), { recursive: true })
   writeFileSync(
     join(localWorkspace, 'docs/architecture.md'),
@@ -94,10 +110,9 @@ beforeAll(async () => {
     'flowchart LR\n  W[Workspace File] --> S[Full Untruncated Save]\n',
     'utf8',
   )
-  const desktop = resolve(import.meta.dir, '..')
-  await ensureTestRendererBundle(desktop, scratch)
-  await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
+}
 
+async function launchDesktop(deviceScaleFactor = 2): Promise<Page> {
   app = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron'),
     env: {
@@ -109,20 +124,22 @@ beforeAll(async () => {
     },
     args: [
       ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${deviceScaleFactor}`,
       `--user-data-dir=${join(scratch, 'profile')}`,
       join(scratch, 'electron.cjs'),
     ],
   })
-  page = await app.firstWindow()
-  await page.setViewportSize({ width: 1440, height: 900 })
+  const page = await app.firstWindow()
+  await page.setViewportSize(DEFAULT_WINDOW_BOUNDS)
   page.setDefaultTimeout(process.env.CI ? 15_000 : 10_000)
-}, 60_000)
+  return page
+}
 
-afterAll(async () => {
+afterEach(async () => {
   try {
     await app?.close()
   } finally {
+    app = undefined
     if (scratch) await rm(scratch, { recursive: true, force: true })
   }
 }, 15_000)
@@ -143,9 +160,153 @@ async function waitUntil<T>(
   return last
 }
 
-test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection comment/pop-out, and HTML viewport switcher + anchored comment offset', async () => {
-  if (!page) throw new Error('Electron page not ready')
+async function checkViewport(
+  panel: Locator,
+  frame: FrameLocator,
+  preset: 'tablet' | 'mobile',
+) {
+  const target = preset === 'tablet' ? 768 : 390
+  expect(
+    await panel.locator('[data-artifact-viewport-caption]').innerText(),
+  ).toContain(`${target} px`)
+  const width = await waitUntil(
+    () => frame.locator('html').evaluate(() => window.innerWidth),
+    target,
+  )
+  const outer = panel.locator(`[data-artifact-viewport-frame="${preset}"]`)
+  await waitUntil(
+    () =>
+      outer.evaluate((el, target) => {
+        const stage = el.closest<HTMLElement>('[data-artifact-viewport-stage]')!
+        const rect = stage.getBoundingClientRect()
+        const style = getComputedStyle(stage)
+        const available =
+          rect.width -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight)
+        const box = el.getBoundingClientRect()
+        const iframe = el.querySelector('iframe')!.getBoundingClientRect()
+        const scale = Math.min(1, available / (target + 2))
+        return (
+          Math.abs(iframe.width - target * scale) < 1 &&
+          Math.abs(iframe.height - (box.height - 2 * scale)) < 1 &&
+          Math.abs(box.width - Math.min(available, target + 2)) < 1 &&
+          Math.abs(box.left + box.right - rect.left - rect.right) < 1 &&
+          Math.abs(
+            box.bottom - (rect.bottom - parseFloat(style.paddingBottom)),
+          ) < 1
+        )
+      }, target),
+    true,
+  )
+  return width
+}
 
+async function checkCommentAnchor(panel: Locator, frame: FrameLocator) {
+  // Playwright's cross-process locator click misses scaled iframe targets.
+  // Click their visible center in the host and compare the note with the visible edges.
+  await frame.owner().hover({ trial: true })
+  const iframe = await frame.owner().boundingBox()
+  if (!iframe) throw new Error('Expected a visible artifact iframe')
+  const target = frame.locator('#metric-checks .val')
+  const rect = await target.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return { x, y, width, height, viewport: window.innerWidth }
+  })
+  const scale = iframe.width / rect.viewport
+  const left = iframe.x + rect.x * scale
+  const top = iframe.y + rect.y * scale
+  const width = rect.width * scale
+  const height = rect.height * scale
+  const mouse = panel.page().mouse
+  const x = left + width / 2
+  const y = top + height / 2
+  // Chromium can still be hit-testing the previous frame immediately after a resize.
+  await waitUntil(async () => {
+    await mouse.move(x, y)
+    return target.evaluate((el) => el.matches(':hover'))
+  }, true)
+  await mouse.click(x, y)
+  const note = panel.locator('[data-artifact-comment-note="true"]')
+  await note.waitFor()
+  expect(await note.innerText()).toContain('19 / 19 (live)')
+  const box = await note.boundingBox()
+  if (!box) throw new Error('Expected a visible element comment')
+  expect(Math.abs(box.x - (left + Math.min(40, width)))).toBeLessThan(2)
+  expect(Math.abs(box.y - (top + height + 10))).toBeLessThan(2)
+  await note.locator('textarea').press('Escape')
+  await note.waitFor({ state: 'hidden' })
+}
+
+async function fillWidth(panel: Locator, frame: FrameLocator) {
+  expect(
+    await panel
+      .locator('[data-artifact-viewport="fill"]')
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
+  const width = await frame.locator('html').evaluate(() => window.innerWidth)
+  expect(width).toBeLessThan(768)
+  return width
+}
+
+test('#1171 real Electron: JSX preserves live React state at exact viewport widths in the default drawer', async () => {
+  const unusedEmbed = 'http://127.0.0.1/a/unused'
+  await buildFinalElectronHarness(
+    desktop,
+    scratch,
+    localWorkspace,
+    unusedEmbed,
+    unusedEmbed,
+  )
+  // A 1px border is fractional in CSS pixels at 150% display scaling.
+  const page = await launchDesktop(1.5)
+  await page.addInitScript(installFinalRendererBridge, {
+    baseSettings: initialSettings,
+    localCwd: localWorkspace,
+    jsxSource: SAMPLE_JSX_ARTIFACT,
+  })
+  await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+  const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+  const panel = page.locator('[data-artifacts-panel="true"]')
+  await sidebar.getByRole('button', { name: /Artifact Studio/ }).click()
+  await page
+    .locator('[data-artifact-card]')
+    .filter({ hasText: 'Release Counter' })
+    .first()
+    .click()
+  const expand = panel.getByRole('button', { name: 'Expand drawer' })
+  await expand.waitFor()
+  const jsxFrame = panel.frameLocator('iframe[title="Release Counter"]')
+  const counter = jsxFrame.locator('#inc-btn')
+  await counter.waitFor()
+  const jsxFill = await fillWidth(panel, jsxFrame)
+  // Wait for the parent drawer's slide-in before clicking inside the child frame.
+  await expand.hover()
+  await counter.click()
+  await jsxFrame.getByRole('button', { name: 'Checks passed: 2' }).waitFor()
+  const tablet = panel.locator('[data-artifact-viewport="tablet"]')
+  await tablet.click()
+  expect(await checkViewport(panel, jsxFrame, 'tablet')).toBeGreaterThan(
+    jsxFill,
+  )
+  await panel.locator('[data-artifact-viewport="mobile"]').click()
+  await checkViewport(panel, jsxFrame, 'mobile')
+  expect(await counter.innerText()).toBe('Checks passed: 2')
+
+  await expand.click()
+  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+  await checkViewport(panel, jsxFrame, 'mobile')
+  expect(await counter.innerText()).toBe('Checks passed: 2')
+  await tablet.click()
+  await checkViewport(panel, jsxFrame, 'tablet')
+  await panel.locator('[data-artifact-viewport="fill"]').click()
+  expect(await counter.innerText()).toBe('Checks passed: 2')
+}, 60_000)
+
+test('Issues #1166 and #1171 real Electron E2E: HTML viewport sizing and comment anchors, universal Save As, Markdown TOC/selection comment/pop-out', async () => {
+  seedMarkdownFiles()
+  await buildSlice2ElectronHarness(desktop, scratch, localWorkspace)
+  const page = await launchDesktop()
   await page.addInitScript(installSlice2RendererBridge, {
     baseSettings: initialSettings,
     localCwd: localWorkspace,
@@ -314,80 +475,90 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
   const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
   await sidebar.waitFor({ timeout: 12_000 })
-  await sidebar.getByRole('button', { name: /Release Dashboard/ }).click()
+  const panel = page.locator('[data-artifacts-panel="true"]')
 
-  // Open Artifacts panel on the HTML artifact
-  const htmlCard = page
+  // Reproduce #1171 in the default Projects inspector before expanding any drawer.
+  await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()
+  await page
     .locator('[data-artifact-card]')
     .filter({ hasText: 'Launch Readiness Board' })
     .first()
-  await htmlCard.waitFor({ timeout: 10_000 })
-  await htmlCard.click()
+    .click()
+  const htmlFrame = panel.frameLocator('iframe[title="Launch Readiness Board"]')
+  const metric = htmlFrame.locator('#metric-checks .val')
+  await metric.waitFor()
+  const projectFill = await fillWidth(panel, htmlFrame)
+  const tablet = panel.locator('[data-artifact-viewport="tablet"]')
+  const mobile = panel.locator('[data-artifact-viewport="mobile"]')
+  await tablet.click()
+  expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
+    projectFill,
+  )
+  await mobile.click()
+  await checkViewport(panel, htmlFrame, 'mobile')
 
-  const panel = page.locator('[data-artifacts-panel="true"]')
-  await panel.waitFor()
-  const htmlFrame = page.frameLocator('[data-artifact-iframe="true"]')
-  await htmlFrame
-    .getByRole('heading', { name: 'Launch Readiness Board' })
-    .waitFor({ timeout: 10_000 })
-
-  // 1. HTML Responsive Viewport Switcher (Fill / Tablet 768px / Mobile 390px) + state preservation + anchored Comment offset
-  await panel.getByRole('button', { name: 'Expand drawer' }).click()
-  const viewportToggle = panel.locator('[data-artifact-viewport-toggle="true"]')
-  await viewportToggle.waitFor()
-  expect(
-    await viewportToggle
-      .locator('[data-artifact-viewport="fill"]')
-      .getAttribute('aria-pressed'),
-  ).toBe('true')
-
-  // Mutate live DOM inside iframe to confirm viewport switches never reload the iframe
-  await htmlFrame.locator('#metric-checks .val').evaluate((el) => {
+  await sidebar.getByRole('button', { name: /Release Dashboard/ }).click()
+  await page
+    .locator('[data-artifact-card]')
+    .filter({ hasText: 'Launch Readiness Board' })
+    .first()
+    .click()
+  const expand = panel.getByRole('button', { name: 'Expand drawer' })
+  await expand.waitFor()
+  await metric.waitFor()
+  const htmlFill = await fillWidth(panel, htmlFrame)
+  await metric.evaluate((el) => {
     el.textContent = '19 / 19 (live)'
   })
-
-  await viewportToggle.locator('[data-artifact-viewport="tablet"]').click()
-  expect(
-    await panel.locator('[data-artifact-viewport-frame="tablet"]').isVisible(),
-  ).toBe(true)
-  expect(
-    await panel.locator('[data-artifact-viewport-caption="true"]').innerText(),
-  ).toContain('768 px')
-  expect(await htmlFrame.locator('#metric-checks .val').innerText()).toBe(
-    '19 / 19 (live)',
+  await tablet.click()
+  expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
+    htmlFill,
   )
-
-  await viewportToggle.locator('[data-artifact-viewport="mobile"]').click()
-  const mobileFrame = panel.locator('[data-artifact-viewport-frame="mobile"]')
-  await mobileFrame.waitFor()
-  const mobileBox = await mobileFrame.boundingBox()
-  const canvasBox = await panel
-    .locator('[data-artifacts-canvas="true"]')
-    .boundingBox()
-  expect(mobileBox).not.toBeNull()
-  expect(canvasBox).not.toBeNull()
-  expect(mobileBox!.width).toBeLessThanOrEqual(392)
-  expect(mobileBox!.x - canvasBox!.x).toBeGreaterThan(100)
-
-  // Pick element inside centered Mobile 390px iframe -> warm Comment note anchors inside centered iframe bounds
+  expect(await metric.innerText()).toBe('19 / 19 (live)')
   await panel.locator('[data-artifact-comment-toggle="true"]').click()
-  await htmlFrame.locator('#metric-checks').click()
-  const commentNote = panel.locator('[data-artifact-comment-note="true"]')
-  await commentNote.waitFor()
-  const noteBox = await commentNote.boundingBox()
-  expect(noteBox).not.toBeNull()
-  expect(noteBox!.x).toBeGreaterThanOrEqual(mobileBox!.x - 20)
-  await page.keyboard.press('Escape')
-  await commentNote.waitFor({ state: 'hidden' })
+  await waitUntil(
+    () => htmlFrame.locator('html').evaluate((el) => el.style.cursor),
+    'crosshair',
+  )
+  await checkCommentAnchor(panel, htmlFrame)
+  await mobile.click()
+  await checkViewport(panel, htmlFrame, 'mobile')
+  expect(await metric.innerText()).toBe('19 / 19 (live)')
+  await checkCommentAnchor(panel, htmlFrame)
 
-  // Restore split view before continuing
+  await expand.click()
+  await panel.getByRole('button', { name: 'Restore split view' }).waitFor()
+  expect(await metric.innerText()).toBe('19 / 19 (live)')
+  await checkViewport(panel, htmlFrame, 'mobile')
+  await checkCommentAnchor(panel, htmlFrame)
+  await tablet.click()
+  await checkViewport(panel, htmlFrame, 'tablet')
+  await checkCommentAnchor(panel, htmlFrame)
   await panel.getByRole('button', { name: 'Restore split view' }).click()
+  await checkViewport(panel, htmlFrame, 'tablet')
+
+  // Narrow the default split view enough to require scaling Mobile as well.
+  await mobile.click()
+  const resizer = page.locator('[data-drawer-tab="artifacts"] > hr')
+  await resizer.press('ArrowRight')
+  await resizer.press('ArrowRight')
+  await checkViewport(panel, htmlFrame, 'mobile')
+  expect(
+    await htmlFrame.owner().evaluate((el) => el.getBoundingClientRect().width),
+  ).toBeLessThan(390)
+  await checkCommentAnchor(panel, htmlFrame)
+  await resizer.press('Home')
+  await checkViewport(panel, htmlFrame, 'mobile')
+  await panel.locator('[data-artifact-viewport="fill"]').click()
+  expect(await fillWidth(panel, htmlFrame)).toBe(htmlFill)
+  expect(await metric.innerText()).toBe('19 / 19 (live)')
 
   // 2. Universal `Save as…` in Overflow menu across HTML, Markdown, Mermaid, SVG, Image, PDF (+ silent on cancel)
   const triggerSaveAs = async () => {
     await panel.locator('[data-artifact-overflow-trigger="true"]').click()
     await page.locator('[data-artifact-save-as="true"]').click()
   }
+
   const selectArtifact = async (label: string) => {
     await panel.locator('[data-artifact-switcher-trigger="true"]').click()
     await page
@@ -401,12 +572,19 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await triggerSaveAs()
   await panel.getByRole('status').filter({ hasText: '✓ Saved' }).waitFor()
 
+  // A different interactive artifact must open in Fill even if the previous one was framed.
+  await tablet.click()
+  await selectArtifact('board.html')
+  const workspaceFrame = panel.frameLocator('iframe[title="board.html"]')
+  await workspaceFrame.locator('#metric-checks').waitFor()
+  expect(await fillWidth(panel, workspaceFrame)).toBe(htmlFill)
+
   // Simulated cancel stays silent (no `✓ Saved` status badge)
   await selectArtifact('isolation.svg')
   await panel
     .locator('[data-artifact-media-preview="svg"]')
     .waitFor({ timeout: 10_000 })
-  // Viewport resets to fill when switching artifacts
+  // Non-interactive previews hide the switcher.
   expect(
     await panel.locator('[data-artifact-viewport-toggle="true"]').count(),
   ).toBe(0)
@@ -417,7 +595,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await triggerSaveAs()
   await waitUntil(
     () =>
-      page!.evaluate(
+      page.evaluate(
         () =>
           ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
             .__s2Log?.saveFileCalls.length ?? 0) === 2,
@@ -454,7 +632,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
 
   await waitUntil(
     () =>
-      page!.evaluate(
+      page.evaluate(
         () =>
           ((window as unknown as { __s2Log?: { saveFileCalls: unknown[] } })
             .__s2Log?.saveFileCalls.length ?? 0) === 7,
@@ -465,7 +643,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   // Verify transient workspace tokens registered for unframed Save As are revoked cleanly (0 leaks)
   await waitUntil(
     () =>
-      page!.evaluate(async () => {
+      page.evaluate(async () => {
         const list = await (
           window as unknown as {
             vela: { artifacts: { list: () => Promise<unknown[]> } }
@@ -608,7 +786,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await mdCommentNote.locator('[data-artifact-comment-send="true"]').click()
   await waitUntil(
     () =>
-      page!.evaluate(
+      page.evaluate(
         () =>
           ((
             window as unknown as {
@@ -659,7 +837,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await page.getByRole('menuitem', { name: 'Pop out window' }).click()
   await waitUntil(
     () =>
-      page!.evaluate(
+      page.evaluate(
         () =>
           (
             window as unknown as {
@@ -685,7 +863,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   ).toEqual({ count: 1, hasPreloadExposed: false })
   await waitUntil(
     () =>
-      page!.evaluate(async () => {
+      page.evaluate(async () => {
         const details = await (
           window as unknown as {
             __s2PopoutDetails?: () => Promise<
@@ -738,7 +916,7 @@ test('Issue #1166 real Electron E2E: universal Save As, Markdown TOC/selection c
   await sidebar.getByRole('button', { name: /Plain Chat/ }).click()
   await waitUntil(
     () =>
-      page!.evaluate(
+      page.evaluate(
         () =>
           (
             window as unknown as {

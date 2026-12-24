@@ -182,6 +182,7 @@ export function ArtifactsPanel({
         rawPicked,
         iframeEl.getBoundingClientRect(),
         canvasEl.getBoundingClientRect(),
+        { width: iframeEl.offsetWidth, height: iframeEl.offsetHeight },
       ),
     )
   }, [])
