@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
+  appendFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -628,5 +629,190 @@ describe('PR #1181 review regression suite', () => {
       expect(missRes.messages).toEqual([])
       expect(calls).toEqual(['python3'])
     })
+  })
+
+  test('round-2 #1 & #2: POSIX oversize forward tail stays stable across 4096-byte boundary and backward keeps full head', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-r2.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const seed = `${codexUser('seed-msg')}\n${JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:01Z',
+        payload: {
+          type: 'custom_tool_call',
+          call_id: 'c_r2_back',
+          name: 'sh',
+          input: '',
+        },
+      })}\n`
+      writeFileSync(abs, seed, 'utf8')
+      const makeReader = () =>
+        createTranscriptTailReader({
+          binding: {
+            kind: 'file',
+            engine: 'codex',
+            sessionId: 'r2',
+            path: rel,
+            source: 'label',
+          },
+          on: 'minimal',
+          io: makeIO(homeDir, {
+            async readLines() {
+              throw new Error('file is over 64 MB')
+            },
+            async exec({ argv }) {
+              return argv[0] === 'python3'
+                ? { code: 127, stdout: '', stderr: 'python3: not found' }
+                : runRealCommand(homeDir, argv)
+            },
+          }),
+        })
+      const fwdReader = makeReader()
+      await fwdReader.open()
+      // Exact 4 MiB + 100 bytes puts '\n' inside first 4095 bytes of chunk i >= 1.
+      const pad4m = 'F'.repeat(4 * 1024 * 1024 + 100)
+      appendFileSync(
+        abs,
+        `${JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-24T00:00:02Z',
+          payload: {
+            type: 'custom_tool_call_output',
+            call_id: 'c_r2_back',
+            output: `Script failed\n${pad4m}`,
+          },
+        })}\n`,
+        'utf8',
+      )
+      const tail1 = await fwdReader.tail()
+      const t1 = tail1.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'c_r2_back')
+      expect(t1?.status).toBe('error')
+      const tail2 = await fwdReader.tail()
+      // Must NOT reset (same snapshot reference & bounds, no false fingerprint mismatch).
+      expect(tail2).toBe(tail1)
+
+      // Backward chunk boundary: preceding '\n' falls inside final 64 KiB of chunk i >= 1.
+      const backRel = '.codex/sessions/2026/posix-r2-back.jsonl'
+      const backAbs = join(homeDir, backRel)
+      const hugeBack = JSON.stringify({
+        type: 'response_item',
+        timestamp: '2026-12-24T00:00:02Z',
+        payload: {
+          type: 'custom_tool_call_output',
+          call_id: 'c_back_bnd',
+          output: `Script failed\n${'B'.repeat(2 * 1024 * 1024 + 1024)}`,
+        },
+      })
+      const suffix = `${codexUser('tail-marker')}\n`
+      const padMid = `${codexUser(`m-${'M'.repeat(2 * 1024 * 1024 - suffix.length - 200)}`)}\n`
+      writeFileSync(
+        backAbs,
+        `${JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-24T00:00:01Z',
+          payload: {
+            type: 'custom_tool_call',
+            call_id: 'c_back_bnd',
+            name: 'sh',
+            input: '',
+          },
+        })}\n${hugeBack}\n${padMid}${suffix}`,
+        'utf8',
+      )
+      const backReader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'r2b',
+          path: backRel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            return argv[0] === 'python3'
+              ? { code: 127, stdout: '', stderr: 'python3: not found' }
+              : runRealCommand(homeDir, argv)
+          },
+        }),
+      })
+      let cur = await backReader.open()
+      for (let i = 0; i < 6 && cur.hasEarlier; i++)
+        cur = await backReader.loadEarlier()
+      const backTool = cur.messages
+        .flatMap((m) => m.tools ?? [])
+        .find((t) => t.id === 'c_back_bnd')
+      expect(backTool?.status).toBe('error')
+      expect(backTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+    })
+  })
+
+  test('round-2 #3 & #4: trailing is_error/isError and oversized assistant tool_use/toolCall survive salvage', () => {
+    // #3 Claude trailing "is_error": true after oversized content.
+    const cResHead = Buffer.from(
+      `{"type":"user","uuid":"u_e","parentUuid":"a_e","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_e","content":"${'C'.repeat(200)}`,
+      'utf8',
+    )
+    const cResTail = Buffer.from('","is_error":true}]}}', 'utf8')
+    const cResLine = salvageTruncatedOversizedLine(cResHead, cResTail, 'claude')
+    // #4 Claude 9 MiB assistant Write tool_use followed by its tool_result.
+    const cCallHead = Buffer.from(
+      `{"type":"assistant","uuid":"a_e","parentUuid":null,"message":{"id":"msg_e","role":"assistant","content":[{"type":"tool_use","id":"tu_e","name":"Write","input":{"content":"${'W'.repeat(200)}`,
+      'utf8',
+    )
+    const cCallLine = salvageTruncatedOversizedLine(
+      cCallHead,
+      Buffer.from('"}}]}}', 'utf8'),
+      'claude',
+    )
+    const claudeParsed = parseClaudeTranscript(
+      [
+        { lineNumber: 1, text: cCallLine },
+        { lineNumber: 2, text: cResLine },
+      ],
+      's',
+    )
+    const cTool = claudeParsed.messages[0]?.tools?.[0]
+    expect(cTool?.id).toBe('tu_e')
+    expect(cTool?.name).toBe('Write')
+    expect(cTool?.status).toBe('error')
+    expect(cTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+
+    // #3 Pi trailing "isError": true + #4 Pi oversized assistant toolCall.
+    const pCallHead = Buffer.from(
+      `{"type":"message","id":"p_a","message":{"role":"assistant","content":[{"type":"toolCall","id":"pt_e","name":"write","arguments":{"content":"${'P'.repeat(200)}`,
+      'utf8',
+    )
+    const pCallLine = salvageTruncatedOversizedLine(
+      pCallHead,
+      Buffer.from('"}}]}}', 'utf8'),
+      'pi',
+    )
+    const pResHead = Buffer.from(
+      `{"type":"message","id":"p_r","parentId":"p_a","message":{"role":"toolResult","toolCallId":"pt_e","content":[{"type":"text","text":"${'R'.repeat(200)}`,
+      'utf8',
+    )
+    const pResTail = Buffer.from('"}],"isError": true}}', 'utf8')
+    const pResLine = salvageTruncatedOversizedLine(pResHead, pResTail, 'pi')
+    const piParsed = parsePiTranscript(
+      [
+        { lineNumber: 1, text: pCallLine },
+        { lineNumber: 2, text: pResLine },
+      ],
+      's',
+    )
+    const pTool = piParsed.messages[0]?.tools?.[0]
+    expect(pTool?.id).toBe('pt_e')
+    expect(pTool?.name).toBe('write')
+    expect(pTool?.status).toBe('error')
+    expect(pTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
   })
 })
