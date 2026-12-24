@@ -66,6 +66,10 @@ public extension CanonicalTurn {
     /// Expands host-projected `.markdown` segments into full-message MDX or interleaved
     /// `.markdown` and `.intelligentUi` render segments with stable per-turn IDs (`\(id):iui:\(index)`).
     var renderSegments: [CanonicalTurnRenderSegment] {
+        renderSegments(isStreaming: false)
+    }
+
+    func renderSegments(isStreaming: Bool) -> [CanonicalTurnRenderSegment] {
         var result: [CanonicalTurnRenderSegment] = []
         var mdIndex = 0
         var iuiIndex = 0
@@ -76,7 +80,7 @@ public extension CanonicalTurn {
             case .image(let segId, let image):
                 result.append(.image(id: segId, image: image))
             case .markdown(_, let text):
-                for part in VelaUiFenceSplitter.split(text) {
+                for part in VelaUiFenceSplitter.split(text, isStreaming: isStreaming) {
                     switch part {
                     case .markdown(let md):
                         result.append(.markdown(id: "\(id):md:\(mdIndex)", text: md))

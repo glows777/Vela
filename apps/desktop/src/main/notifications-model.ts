@@ -5,12 +5,14 @@ import {
   DEFAULT_LOCALE,
   type SupportedLocale,
 } from '../shared/i18n/index.ts'
+import type { MdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import type {
   NotificationHudEngine,
   NotificationHudState,
 } from '../shared/notification-hud.ts'
 import {
-  extractLatestAssistantPreview,
+  extractLatestAssistantPreviewAsync,
+  formatEvaluatedNotificationPreview,
   formatNotificationPreview,
   HUD_PREVIEW_TIMEOUT_MS,
   observeRuntimeAssistantPreview,
@@ -193,14 +195,24 @@ function readSessionAssistantPreview(
   runtime: VelaRuntime | undefined,
   sessionId: string,
   cache: ReadonlyMap<string, string>,
+  rawMdxCache: ReadonlyMap<string, string>,
+  renderMdx?: MdxPreviewRenderer,
 ): Promise<string | undefined> | string | undefined {
+  const rawMdx = rawMdxCache.get(sessionId)
+  if (rawMdx && renderMdx) {
+    return formatEvaluatedNotificationPreview(rawMdx, renderMdx).then(
+      (evaluated) => evaluated || cache.get(sessionId),
+    )
+  }
   const cached = cache.get(sessionId)
   if (cached) return cached
-  if (!runtime) return undefined
+  if (!runtime) {
+    return rawMdx ? formatNotificationPreview(rawMdx) : undefined
+  }
   return runtime.sessions
     .messages({ sessionId, recent: true, limit: 6 })
     .then((page) =>
-      extractLatestAssistantPreview(
+      extractLatestAssistantPreviewAsync(
         page.messages
           .filter((row) => !row.customType && row.display !== false)
           .map((row) => ({
@@ -212,9 +224,10 @@ function readSessionAssistantPreview(
                 : 'system',
             text: row.text || extractMessageText(row.content),
           })),
+        renderMdx,
       ),
     )
-    .catch(() => undefined)
+    .catch(() => cache.get(sessionId))
 }
 
 export type NotificationLifecycleOptions = {
@@ -225,6 +238,7 @@ export type NotificationLifecycleOptions = {
   getRuntime?: () => VelaRuntime | undefined
   isWindowFocused?: () => boolean
   isMuted?: () => boolean
+  renderMdxPreview?: MdxPreviewRenderer
   resolvePreview?: (
     session: Session,
     event: RuntimeEvent,
@@ -239,6 +253,7 @@ export function createNotificationLifecycleController(
 ): DesktopNotificationController {
   const activeCleanups = new Set<() => void>()
   const assistantPreviews = new Map<string, string>()
+  const rawMdxPreviews = new Map<string, string>()
   let activeSessionIds = new Set<string>()
   let disposed = false
 
@@ -283,13 +298,15 @@ export function createNotificationLifecycleController(
       )
     },
     observeEvent(event) {
-      observeRuntimeAssistantPreview(assistantPreviews, event)
+      observeRuntimeAssistantPreview(assistantPreviews, event, rawMdxPreviews)
     },
     evictSession(sessionId) {
       assistantPreviews.delete(sessionId)
+      rawMdxPreviews.delete(sessionId)
     },
     clearPreviews() {
       assistantPreviews.clear()
+      rawMdxPreviews.clear()
     },
     notifyRuntimeEvent({ event, session, windowFocused, replayed }) {
       if (disposed) return
@@ -308,12 +325,14 @@ export function createNotificationLifecycleController(
 
       const previewResolver =
         options.resolvePreview ??
-        (options.getRuntime
+        (options.getRuntime || options.renderMdxPreview
           ? (target: Session) =>
               readSessionAssistantPreview(
                 options.getRuntime?.(),
                 target.sessionId,
                 assistantPreviews,
+                rawMdxPreviews,
+                options.renderMdxPreview,
               )
           : undefined)
       const needsPreview =
@@ -338,13 +357,16 @@ export function createNotificationLifecycleController(
         return
       }
 
+      const syncFallback =
+        assistantPreviews.get(session.sessionId) ||
+        formatNotificationPreview(rawMdxPreviews.get(session.sessionId) ?? '')
       const timeoutMs = options.previewTimeoutMs ?? HUD_PREVIEW_TIMEOUT_MS
       void resolveWithTimeout(() => previewResult, timeoutMs).then(
         (resolved) => {
           if (disposed) return
           const focusedNow = options.isWindowFocused?.() ?? windowFocused
           if (focusedNow && activeSessionIds.has(session.sessionId)) return
-          const cleaned = formatNotificationPreview(resolved ?? '')
+          const cleaned = formatNotificationPreview(resolved ?? syncFallback)
           deliver(cleaned ? { ...basePayload, body: cleaned } : basePayload)
         },
       )
@@ -353,6 +375,7 @@ export function createNotificationLifecycleController(
       if (disposed) return
       disposed = true
       assistantPreviews.clear()
+      rawMdxPreviews.clear()
       for (const close of activeCleanups) {
         try {
           close()

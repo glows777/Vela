@@ -17,6 +17,7 @@ import {
 } from 'electron'
 import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
 import { createTranslator, resolveLocale } from '../shared/i18n/index.ts'
+import { createPoolMdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import {
   type AppIdentityController,
   configureAppIdentity,
@@ -448,6 +449,9 @@ async function startDesktop() {
   let hostError = false
   await hydrateDesktopProcessPath()
   syncMainLocaleFromPreferences()
+  const renderMdxPreview = createPoolMdxPreviewRenderer(
+    () => intelligentUiController?.pool,
+  )
   notificationHud = createNotificationHudController({
     mainDir,
     getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
@@ -463,6 +467,7 @@ async function startDesktop() {
       onVelaStreamDelta: (delta) =>
         herdrController?.notifyVelaStreamDelta(delta),
       presentAlert: notificationHud.presentAlert,
+      renderMdxPreview,
       onLocaleChanged: (resolvedLocale) => {
         appIdentity?.setLocale(resolvedLocale)
         notificationHud?.updateLocale(resolvedLocale)
@@ -572,6 +577,7 @@ async function startDesktop() {
       loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
     getLocale: getMainLocale,
     presentAlert: notificationHud.presentAlert,
+    renderMdxPreview,
   })
   const getWorkspaceResolver = () => ({
     getHerdrClient: () => herdrController?.client,

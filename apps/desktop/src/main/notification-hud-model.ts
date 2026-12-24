@@ -17,9 +17,14 @@ import {
   type SupportedLocale,
 } from '../shared/i18n/index.ts'
 import {
+  extractEvaluatedVelaUiText,
+  type MdxPreviewRenderer,
+} from '../shared/intelligent-ui/mdx-preview.ts'
+import {
+  extractMdxFallbackMarkdown,
   hasVelaMdxSignal,
-  scanVelaMdx,
 } from '../shared/intelligent-ui/mdx-scanner.ts'
+import { VELA_UI_LIMITS } from '../shared/intelligent-ui/types.ts'
 import type {
   NotificationHudCardPayload,
   NotificationHudEngine,
@@ -70,6 +75,7 @@ export const MAX_HUD_CARDS = 3
 export const HUD_DURATION_DONE_MS = 8_000
 export const HUD_DURATION_ATTENTION_MS = 15_000
 export const HUD_PREVIEW_TIMEOUT_MS = 500
+const HUD_MDX_EVAL_TIMEOUT_MS = 320
 
 export const HUD_CARD_WIDTH = 384
 export const HUD_WINDOW_PAD_X = 12
@@ -199,20 +205,7 @@ function extractMdxPreviewText(text: string): string | null {
   const hasSignal =
     hasVelaMdxSignal(text) ||
     (text.endsWith('<vela-js') && hasVelaMdxSignal(`${text}>`))
-  if (!hasSignal) return null
-  const { segments } = scanVelaMdx(text, { streaming: true })
-  const chunks: string[] = []
-  for (const seg of segments) {
-    if (seg.kind === 'static-markdown') {
-      chunks.push(seg.markdown)
-    } else if (seg.kind === 'reactive-markdown') {
-      const rendered = seg.parts
-        .map((part) => (part.kind === 'text' ? part.value : '…'))
-        .join('')
-      if (rendered.trim()) chunks.push(rendered)
-    }
-  }
-  return chunks.join('\n\n')
+  return hasSignal ? extractMdxFallbackMarkdown(text, true) : null
 }
 
 /** Strips markdown formatting, MDX runtime/JSX source, and HTML tags into a compact single-block plain-text preview. */
@@ -258,6 +251,56 @@ export function formatNotificationPreview(raw: string, maxChars = 320): string {
 }
 
 /**
+ * Formats an assistant notification preview, optionally evaluating full-message
+ * Vela MDX initial state via QuickJS so forward-referenced `{expr}` values show
+ * real computed figures instead of `…`, falling back cleanly on timeout/error.
+ */
+export async function formatEvaluatedNotificationPreview(
+  raw: string,
+  renderMdx?: MdxPreviewRenderer,
+  maxChars = 320,
+  evalTimeoutMs = HUD_MDX_EVAL_TIMEOUT_MS,
+): Promise<string> {
+  if (!raw || typeof raw !== 'string') return ''
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  if (
+    renderMdx &&
+    normalized.length <= VELA_UI_LIMITS.maxSourceBytes &&
+    hasVelaMdxSignal(normalized)
+  ) {
+    const tree = await resolveWithTimeout(
+      () => Promise.resolve(renderMdx(normalized)).then((t) => t ?? undefined),
+      evalTimeoutMs,
+    )
+    const evaluated = extractEvaluatedVelaUiText(tree)
+    if (evaluated.trim()) {
+      return formatNotificationPreview(evaluated, maxChars)
+    }
+  }
+  return formatNotificationPreview(normalized, maxChars)
+}
+
+function collectAssistantPreviewCandidates(
+  messages: readonly Pick<Message, 'role' | 'text' | 'blocks'>[],
+): string[] {
+  const candidates: string[] = []
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!
+    if (msg.role === 'user') break
+    if (msg.role !== 'assistant') continue
+    if (msg.text) candidates.push(msg.text)
+    if (msg.blocks?.length) {
+      const joined = msg.blocks
+        .filter((block) => block.type === 'text')
+        .map((block) => ('text' in block ? block.text : ''))
+        .join('\n')
+      if (joined) candidates.push(joined)
+    }
+  }
+  return candidates
+}
+
+/**
  * Extracts the latest assistant plain-text preview from chronological messages.
  * Stops walking backward at the most recent user message so an earlier turn's
  * reply is never recycled when the newest turn had only tool output.
@@ -265,31 +308,53 @@ export function formatNotificationPreview(raw: string, maxChars = 320): string {
 export function extractLatestAssistantPreview(
   messages: readonly Pick<Message, 'role' | 'text' | 'blocks'>[],
 ): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i]!
-    if (msg.role === 'user') return undefined
-    if (msg.role !== 'assistant') continue
-    const fromText = formatNotificationPreview(msg.text)
-    if (fromText) return fromText
-    if (msg.blocks?.length) {
-      const joined = msg.blocks
-        .filter((block) => block.type === 'text')
-        .map((block) => ('text' in block ? block.text : ''))
-        .join('\n')
-      const fromBlocks = formatNotificationPreview(joined)
-      if (fromBlocks) return fromBlocks
-    }
+  for (const candidate of collectAssistantPreviewCandidates(messages)) {
+    const formatted = formatNotificationPreview(candidate)
+    if (formatted) return formatted
   }
   return undefined
 }
 
-/** Tracks the latest assistant plain-text preview per Vela session from durable runtime events. */
+/** Async counterpart to `extractLatestAssistantPreview` evaluating initial MDX state when `renderMdx` is provided. */
+export async function extractLatestAssistantPreviewAsync(
+  messages: readonly Pick<Message, 'role' | 'text' | 'blocks'>[],
+  renderMdx?: MdxPreviewRenderer,
+  maxChars = 320,
+): Promise<string | undefined> {
+  if (!renderMdx) return extractLatestAssistantPreview(messages)
+  for (const candidate of collectAssistantPreviewCandidates(messages)) {
+    const formatted = await formatEvaluatedNotificationPreview(
+      candidate,
+      renderMdx,
+      maxChars,
+    )
+    if (formatted) return formatted
+  }
+  return undefined
+}
+
+function setBoundedPreviewCache(
+  cache: Map<string, string>,
+  sessionId: string,
+  value: string,
+): void {
+  cache.delete(sessionId)
+  if (cache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(sessionId, value)
+}
+
+/** Tracks the latest assistant plain-text (and optional raw MDX) preview per Vela session from durable runtime events. */
 export function observeRuntimeAssistantPreview(
   cache: Map<string, string>,
   event: RuntimeEvent,
+  rawMdxCache?: Map<string, string>,
 ): void {
   if (event.type === 'run_started' || event.type === 'session_reset') {
     cache.delete(event.sessionId)
+    rawMdxCache?.delete(event.sessionId)
     return
   }
   if (
@@ -300,16 +365,19 @@ export function observeRuntimeAssistantPreview(
   ) {
     return
   }
-  const preview = formatNotificationPreview(
-    extractMessageText(event.message.content),
-  )
-  if (!preview) return
-  cache.delete(event.sessionId)
-  if (cache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
+  const raw = extractMessageText(event.message.content)
+  const preview = formatNotificationPreview(raw)
+  if (
+    rawMdxCache &&
+    raw.length <= VELA_UI_LIMITS.maxSourceBytes &&
+    hasVelaMdxSignal(raw)
+  ) {
+    setBoundedPreviewCache(rawMdxCache, event.sessionId, raw)
+  } else if (preview) {
+    rawMdxCache?.delete(event.sessionId)
   }
-  cache.set(event.sessionId, preview)
+  if (!preview) return
+  setBoundedPreviewCache(cache, event.sessionId, preview)
 }
 
 /** Resolves an async preview callback with a strict timeout and leak-free timer cleanup. */

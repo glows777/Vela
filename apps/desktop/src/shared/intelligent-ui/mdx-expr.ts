@@ -469,6 +469,13 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
   }
 }
 
+export type ParseMarkdownPartsOptions = {
+  /** Treat `/path/{id}` route placeholders (immediately preceded by `/`) as literal text. */
+  readonly skipSlashPrefixed?: boolean
+  /** Only heal unclosed `**` / backticks when an expression or holdback actually modified this block. */
+  readonly healOnlyWhenModified?: boolean
+}
+
 /**
  * Splits a Markdown block into alternating static text and validated `{expr}`
  * chunks, skipping fenced code blocks and inline backtick code spans.
@@ -476,9 +483,17 @@ function healStreamingMarkdownTail(parts: MdxTextPart[]): void {
 export function parseMarkdownParts(
   markdown: string,
   isStreamingTail: boolean,
-): { readonly parts: readonly MdxTextPart[]; readonly hasExpr: boolean } {
+  options?: ParseMarkdownPartsOptions,
+): {
+  readonly parts: readonly MdxTextPart[]
+  readonly hasExpr: boolean
+  readonly heldTail: boolean
+} {
+  const skipSlashPrefixed = options?.skipSlashPrefixed === true
+  const healOnlyWhenModified = options?.healOnlyWhenModified === true
   const parts: MdxTextPart[] = []
   let hasExpr = false
+  let heldTail = false
   let textStart = 0
   let activeFence: ActiveFence | null = null
   let lineStart = 0
@@ -527,6 +542,10 @@ export function parseMarkdownParts(
           continue
         }
         if (ch === '{') {
+          if (skipSlashPrefixed && i > 0 && markdown[i - 1] === '/') {
+            i++
+            continue
+          }
           const closeIdx = scanJsBalanced(markdown, i + 1, {
             initialBraceDepth: 1,
           })
@@ -537,6 +556,7 @@ export function parseMarkdownParts(
               !/\r?\n[ \t]*\r?\n/.test(markdown.slice(i))
             ) {
               pushText(markdown.slice(textStart, i))
+              heldTail = true
               textStart = len
               nextLineStart = len
               break
@@ -564,9 +584,13 @@ export function parseMarkdownParts(
 
   if (textStart < len) pushText(markdown.slice(textStart, len))
 
-  if (isStreamingTail && parts.length > 0) {
+  if (
+    isStreamingTail &&
+    parts.length > 0 &&
+    (!healOnlyWhenModified || hasExpr || heldTail)
+  ) {
     healStreamingMarkdownTail(parts)
   }
 
-  return { parts, hasExpr }
+  return { parts, hasExpr, heldTail }
 }

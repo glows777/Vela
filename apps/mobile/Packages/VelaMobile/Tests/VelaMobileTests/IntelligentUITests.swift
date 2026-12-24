@@ -386,6 +386,108 @@ struct IntelligentUITests {
         }
     }
 
+    @Test("Pre-signal streaming MDX mask hides raw {expr} and partial <vela-js / <Stack prefixes while preserving plain Markdown")
+    func preSignalStreamingMdxMask() {
+        let codexForwardRefMdx = """
+        At **{qps} QPS** (**{readPct}% reads**), the monthly run-rate is **{`$${cost.toFixed(2)}`}/month**.
+
+        <vela-js>
+        const [qps, setQps] = useState(1000)
+        const [readPct, setReadPct] = useState(90)
+        const cost = 20
+        </vela-js>
+
+        <Slider label="QPS" value={qps} min={100} max={20000} onChange={setQps} />
+        """
+
+        let proseThenStack = """
+        Capacity overview ready.
+
+        <Stack gap="md">
+          <Divider/>
+          <Text>ok</Text>
+        </Stack>
+        """
+
+        let inlineJsSample = "Intro prose <vela-js>\nconst x = 1\n</vela-js>\n<Text>{x}</Text>"
+
+        for sample in [codexForwardRefMdx, proseThenStack, inlineJsSample] {
+            var sawPreSignalEllipsis = false
+            var sawMdxUpgrade = false
+
+            for count in 1...sample.count {
+                let endIdx = sample.index(sample.startIndex, offsetBy: count)
+                let prefix = String(sample[..<endIdx])
+                let parts = VelaUiFenceSplitter.split(prefix, isStreaming: true)
+
+                for part in parts {
+                    switch part {
+                    case .markdown(let md):
+                        for forbidden in ["{qps", "{readPct", "cost.toFixed", "<vela-j", "<Stack", "<Divider"] {
+                            #expect(
+                                !md.contains(forbidden),
+                                "Leaked \(forbidden) in pre-signal streaming markdown: \(md)"
+                            )
+                        }
+                        if md.contains("…") {
+                            sawPreSignalEllipsis = true
+                        }
+                    case .intelligentUi(_, _, let mode):
+                        #expect(mode == .mdx)
+                        sawMdxUpgrade = true
+                    }
+                }
+            }
+
+            #expect(sawMdxUpgrade == true)
+            if sample == codexForwardRefMdx {
+                #expect(sawPreSignalEllipsis == true)
+            }
+        }
+
+        // CanonicalTurn.renderSegments(isStreaming: true) applies the same pre-signal mask while settled turns stay untouched.
+        let preSignalPrefix = "At **{qps} QPS** (**{readPct}% reads**)\n\n<vela-j"
+        let liveMsg = ChatMessage(
+            id: "m-live",
+            sessionId: "s1",
+            role: .assistant,
+            text: preSignalPrefix,
+            createdAt: "2026-12-24T10:00:00Z"
+        )
+        let liveTurn = CanonicalTurn(
+            id: liveMsg.id,
+            message: liveMsg,
+            mergedMessageIds: [liveMsg.id],
+            segments: [.markdown(id: "m-live:md:0", text: preSignalPrefix)]
+        )
+        let streamingSegs = liveTurn.renderSegments(isStreaming: true)
+        #expect(streamingSegs.count == 1)
+        if case .markdown(_, let maskedMd) = streamingSegs[0] {
+            #expect(maskedMd == "At **… QPS** (**…% reads**)\n\n")
+        } else {
+            Issue.record("Expected masked .markdown segment while pre-signal streaming")
+        }
+
+        // Settled plain Markdown (`isStreaming: false`) preserves literal `{qps}` and `<vela-j`.
+        let settledSegs = liveTurn.renderSegments
+        if case .markdown(_, let settledMd) = settledSegs[0] {
+            #expect(settledMd == preSignalPrefix)
+        } else {
+            Issue.record("Expected untouched settled .markdown segment")
+        }
+
+        // Negative controls: generics, route templates, JSON, units, prose braces, code spans, and code fences stay byte-exact.
+        let plainControls = [
+            "Call GET /users/{id} returning Array<Stack> and {\"ok\": true} within {500ms} for {hello world}.",
+            "Inline `{qps}` and `<vela-js` stay literal.",
+            "```ts\nconst raw = {qps}\nconst tag = \"<Stack\"\n```",
+        ]
+        for plain in plainControls {
+            #expect(maskStreamingPreMdxText(plain) == plain)
+            #expect(VelaUiFenceSplitter.split(plain, isStreaming: true) == [.markdown(plain)])
+        }
+    }
+
     // MARK: - Adversarial Tree & Action Validator Tests
 
     @Test("Rejects forbidden props, unknown node types, >400 nodes, >16 depth, non-gesture actions, and >4 KiB payloads")

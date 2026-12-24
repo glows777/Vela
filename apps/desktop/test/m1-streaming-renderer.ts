@@ -588,6 +588,58 @@ export async function verifyM1Streaming(
     })
     await liveTurn.waitFor({ state: 'detached' })
 
+    // #1188 + #1202: indented-fence holdback contraction preserves settled `.vela-ink-chunk` DOM nodes,
+    // and pre-signal MDX `{expr}` / `<vela-js` masks raw braces/tags before `<vela-js>` completes.
+    await emitStream({
+      type: 'run_started',
+      sessionId: 's-code',
+      runId: 'run-ink-holdback',
+    })
+    await emitStream({
+      type: 'text_delta',
+      sessionId: 's-code',
+      runId: 'run-ink-holdback',
+      contentIndex: 0,
+      delta: '- First bullet item\n- Run tests:\n  ',
+    })
+    const firstBulletChunk = liveTurn.locator('.vela-ink-chunk').first()
+    await firstBulletChunk.waitFor()
+    await firstBulletChunk.evaluate((el) => {
+      ;(el as HTMLElement).dataset.keepIdentity = '1'
+    })
+    await emitStream({
+      type: 'text_delta',
+      sessionId: 's-code',
+      runId: 'run-ink-holdback',
+      contentIndex: 0,
+      delta: '`',
+    })
+    await settle()
+    expect(await liveTurn.innerText()).not.toContain('`')
+    expect(
+      await liveTurn.locator('.vela-ink-chunk[data-keep-identity="1"]').count(),
+    ).toBe(1)
+    await emitStream({
+      type: 'text_delta',
+      sessionId: 's-code',
+      runId: 'run-ink-holdback',
+      contentIndex: 0,
+      delta: '``ts\n  const ok = 1\n  ```\n\nAt **{qps} QPS**\n<vela-j',
+    })
+    await liveTurn.locator('strong', { hasText: '… QPS' }).waitFor()
+    const holdbackVisible = await liveTurn.innerText()
+    expect(holdbackVisible).not.toContain('{qps}')
+    expect(holdbackVisible).not.toContain('<vela-j')
+    expect(
+      await liveTurn.locator('.vela-ink-chunk[data-keep-identity="1"]').count(),
+    ).toBe(1)
+    await emitStream({
+      type: 'run_finished',
+      sessionId: 's-code',
+      runId: 'run-ink-holdback',
+    })
+    await liveTurn.waitFor({ state: 'detached' })
+
     // #932: 2 separate fenced code blocks keep Wrap and scrollLeft across live -> commit (blocks: undefined).
     const longLine1 = `const firstBlock = "${'a'.repeat(240)}"`
     const longLine2 = `const secondBlock = "${'b'.repeat(240)}"`
