@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
 import { formatClock, formatFullTime } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
@@ -187,15 +188,27 @@ export const MessageView = memo(function MessageView({
     }
   }
   const time = formatClock(message.createdAt, locale)
+  const visibleText =
+    message.role === 'user' || message.postedByApp
+      ? stripUiTurnContract(message.text)
+      : message.text
   const copyText =
-    !group && message.text.trim() ? message.text.replace(/\n$/, '') : undefined
+    !group && visibleText.trim() ? visibleText.replace(/\n$/, '') : undefined
   const hasRetry = !group && retryPrompt !== undefined && Boolean(onRetry)
   const resolvedActions =
     group || hideActions
       ? undefined
       : resolveActionHandlers(partActions, messageActions, {
           copyMarkdown: copyText,
-          onReply: onReply && copyText ? () => onReply(message) : undefined,
+          onReply:
+            onReply && copyText
+              ? () =>
+                  onReply(
+                    visibleText === message.text
+                      ? message
+                      : { ...message, text: visibleText },
+                  )
+              : undefined,
           onRetry: hasRetry
             ? () => onRetry?.(retryPrompt!, message.id)
             : undefined,
@@ -264,7 +277,7 @@ export const MessageView = memo(function MessageView({
         </div>
         <p className={styles.personBubble}>
           <UserImages message={message} />
-          {message.text}
+          {visibleText}
         </p>
       </div>
     ) : (
@@ -279,7 +292,7 @@ export const MessageView = memo(function MessageView({
       >
         <p className={styles.bubble}>
           <UserImages message={message} />
-          {message.text}
+          {visibleText}
         </p>
         {showUserBar ? (
           <MessageActionBar
@@ -303,7 +316,7 @@ export const MessageView = memo(function MessageView({
         <div className={styles.appPost}>
           <p className={styles.bubble}>
             <UserImages message={message} />
-            {message.text}
+            {visibleText}
           </p>
           <p className={styles.appCaption}>
             {time

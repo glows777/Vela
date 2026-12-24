@@ -9,6 +9,7 @@ import type {
   SettingsState,
 } from '../shared/bridge.ts'
 import { usesNativeReceipts } from '../shared/engine.ts'
+import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import type { SessionProgress } from './session/progress.ts'
 import { rememberTextStarts } from './session/reply-blocks.ts'
 import {
@@ -559,7 +560,7 @@ function formatOptimisticUserText(
   text: string,
   attachments?: readonly ComposerAttachment[],
 ): string {
-  const trimmed = text.trim()
+  const trimmed = stripUiTurnContract(text).trim()
   const names = attachments
     ?.filter((file) => !file.isImage || !file.dataBase64)
     .map((att) => att.name)

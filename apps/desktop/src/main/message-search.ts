@@ -5,6 +5,7 @@ import type {
   MessageToolCall,
   Request,
 } from '../shared/bridge.ts'
+import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import type {
   DesktopMessageHit,
   WorkspaceActivityInput,
@@ -89,7 +90,7 @@ export async function desktopMessageSearch(
         sessionId,
         messageId,
         projectId: allowed.get(sessionId) ?? null,
-        snippet,
+        snippet: stripUiTurnContract(snippet),
         sessionTitle: titles.get(sessionId) ?? sessionTitle,
         archived,
       }),
@@ -222,5 +223,5 @@ export async function workspaceActivity(
       createdAt,
       preview: snippet,
     })),
-  ]
+  ].map((row) => ({ ...row, preview: stripUiTurnContract(row.preview) }))
 }

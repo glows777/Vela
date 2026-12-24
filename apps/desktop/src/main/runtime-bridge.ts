@@ -17,6 +17,7 @@ import type {
   Session,
 } from '../shared/bridge.ts'
 import { usesNativeReceipts } from '../shared/engine.ts'
+import { hasUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
 import type { CheckoutPreview } from '../shared/worktree.ts'
 import { toLocalProject } from './local-project.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
@@ -585,7 +586,7 @@ export async function submitDesktopMessage(
     }
 
     const res = await runtime.prompt(session.id, {
-      autoTitle: !resolvedProjectId,
+      autoTitle: !resolvedProjectId && !hasUiTurnContract(text),
       ...(msg.expectedLeafId !== undefined && {
         expectedLeafId: msg.expectedLeafId,
       }),

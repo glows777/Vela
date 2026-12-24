@@ -9,9 +9,9 @@ Author interactive UIs directly inside your Markdown reply with **NO outer ```` 
 
 ## Authoring Contract & PTY Safety Rules
 
-- **Prose on line 1, no outer fence**: Start with concise Markdown (conclusion, headings, lists, GFM tables, or standard code/mermaid fences). Output directly without local builds or shell checks.
-- **Just-in-time `<vela-js>` blocks**: Place 1+ tiny `<vela-js>...</vela-js>` blocks (2–8 lines each) right before the controls that need them. All blocks share one scope and `useState` state (never redeclare variables across blocks).
-- **Live `{expr}` in Markdown**: Embed reactive expressions in prose, headings, lists, and tables (e.g. `At **{rps} rps**, cost is **${monthly}/mo**`). Inline code (`` `{rps}` ``) and fenced code blocks stay literal.
+- **Static prose on line 1, then `<vela-js>` before `{expr}`**: Lead with a concise static Markdown heading or intro sentence (never put `{expr}` before your first `<vela-js>`), then emit the initial `<vela-js>` block BEFORE any Markdown prose using `{expr}` so streaming UI mode activates with zero raw `{expr}` flash. Output directly without local builds or shell checks.
+- **Just-in-time `<vela-js>` blocks**: Keep the initial `<vela-js>...</vela-js>` state block compact (2–8 lines) right after your static opener, and add follow-up `<vela-js>` blocks right before later controls that need derived data. All blocks share one scope and `useState` state (never redeclare variables across blocks).
+- **Live `{expr}` in Markdown**: After your initial `<vela-js>` block, embed reactive expressions in prose, headings, lists, and tables (e.g. `At **{rps} rps**, cost is **${monthly}/mo**`). Inline code (`` `{rps}` ``) and fenced code blocks stay literal.
 - **CRITICAL — NEVER use backticks inside JSX props**: `claude` and `codex` interactive TUIs strip inline backticks inside JSX attributes. Never write `` value={`$${cost}`} `` or `` onClick={() => sendToAgent(`Apply ${tier}`)} ``. Compute template strings inside `<vela-js>` as derived `const`s, or use `'...' + x` in JSX props.
 - **CRITICAL — Keep JSX lines `<= 75` columns**: Wrap long JSX attributes onto indented lines so external CLI PTY terminals never hard-wrap mid-prop.
 - **Pre-injected globals (never write `import`)**: `useState`, `useMemo`, `useRef`, `useEffect`; timers `setTimeout`/`clearTimeout`/`setInterval`/`clearInterval` (max 4, min 100ms); user-gesture actions (ONLY inside event handlers like `onClick`, never render/`useEffect`/timers; `<= 4 KiB`): `sendToAgent(text)` (pass a concise natural-language string, never raw objects), `copyText(text)`; ES2023 built-ins (`Math`, `Date`, `JSON`, `Intl.NumberFormat`, `Array`, `Object`, `Map`, `Set`, `RegExp`).
@@ -40,7 +40,7 @@ Shared enums: `tone = "neutral" | "muted" | "accent" | "positive" | "warning" | 
 ### 1. Capacity Estimator
 
 ```mdx
-At **{rps} rps**, the *{tier}* tier needs **{pods} pods** (**${monthly}/mo**) and {p95 <= 60 ? 'meets' : '**misses**'} the 60 ms p95 SLO.
+Compare replica sizing and estimated p95 latency across load tiers below.
 
 <vela-js>
 const [rps, setRps] = useState(400)
@@ -51,6 +51,8 @@ const p95At = (load) => Math.round(28 + (load / (pods * 180)) * 42)
 const p95 = p95At(rps)
 const monthly = pods * 48
 </vela-js>
+
+At **{rps} rps**, the *{tier}* tier needs **{pods} pods** (**${monthly}/mo**) and {p95 <= 60 ? 'meets' : '**misses**'} the 60 ms p95 SLO.
 
 <Tabs
   value={tier} onChange={setTier}
@@ -94,7 +96,7 @@ const applyMsg = `Apply ${tier} profile: ${pods} pods for ${rps} rps (~$${monthl
 ### 2. Decision Picker
 
 ```mdx
-Selected caching strategy: **{pick}**. Review the diff before applying.
+Compare SQLite WAL against shared Redis and review the generated config diff below.
 
 <vela-js>
 const [pick, setPick] = useState('wal')
@@ -103,6 +105,8 @@ const afterCfg = pick === 'wal'
   : "cache: { driver: 'redis', ttlMs: 300000 }"
 const confirmMsg = `Proceed with ${pick} caching strategy.`
 </vela-js>
+
+Selected caching strategy: **{pick}**. Review the diff before applying.
 
 <Choice
   title="Caching strategy" value={pick} onChange={setPick}
