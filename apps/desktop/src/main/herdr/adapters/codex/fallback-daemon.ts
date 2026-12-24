@@ -157,6 +157,29 @@ function stringField(value: unknown) {
   return typeof value === 'string' && value.length ? value : undefined
 }
 
+function readThreadState(path: string, rows: Map<string, Metadata>) {
+  const file = lstatSync(path, { throwIfNoEntry: false })
+  if (!file?.isFile() || file.nlink !== 1) return
+  let db: DatabaseSync | undefined
+  try {
+    if (realpathSync(path) !== path) return
+    db = new DatabaseSync(path, { readOnly: true })
+    const query = db.prepare(
+      'SELECT title,cwd,rollout_path FROM threads WHERE id = ?',
+    )
+    for (const [id, row] of rows) {
+      const data = query.get(id)
+      row.title = stringField(data?.title)
+      row.cwd = stringField(data?.cwd)
+      row.rollout = stringField(data?.rollout_path)
+    }
+  } catch {
+    // A busy database or inaccessible WAL still leaves the index and open rollouts.
+  } finally {
+    db?.close()
+  }
+}
+
 function localMetadata(home: string, locks: Lock[]) {
   const root = join(home, '.codex')
   const rows = new Map<string, Metadata>(locks.map(({ id }) => [id, {}]))
@@ -164,26 +187,7 @@ function localMetadata(home: string, locks: Lock[]) {
   const state = readdirSync(root)
     .filter((name) => /^state_\d+\.sqlite$/.test(name))
     .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
-  if (state) {
-    const path = join(root, state)
-    const file = lstatSync(path)
-    if (file.isFile() && file.nlink === 1 && realpathSync(path) === path) {
-      const db = new DatabaseSync(path, { readOnly: true })
-      try {
-        const query = db.prepare(
-          'SELECT title,cwd,rollout_path FROM threads WHERE id = ?',
-        )
-        for (const [id, row] of rows) {
-          const data = query.get(id)
-          row.title = stringField(data?.title)
-          row.cwd = stringField(data?.cwd)
-          row.rollout = stringField(data?.rollout_path)
-        }
-      } finally {
-        db.close()
-      }
-    }
-  }
+  if (state) readThreadState(join(root, state), rows)
   const index = readLocalBoundedNoFollow(
     join(root, 'session_index.jsonl'),
     INDEX_BYTES,
@@ -204,7 +208,9 @@ function localThreads(
   const rows = localMetadata(opts.homeDir, locks)
   const threads: DaemonThread[] = []
   for (const { id, lock, rollout } of locks) {
-    const { mtimeMs } = lstatSync(lock)
+    const stat = lstatSync(lock, { throwIfNoEntry: false })
+    if (!stat) continue
+    const mtimeMs = Math.max(stat.mtimeMs, stat.ctimeMs)
     const row = rows.get(id)!
     const file = matchRolloutPath(rollout ?? row.rollout ?? '', opts)
     if ((rollout || row.rollout) && file?.sessionId !== id) return []
@@ -241,6 +247,7 @@ const REMOTE_THREADS =
   REMOTE_FILES +
   `
 import re, sqlite3
+from contextlib import closing
 from pathlib import Path
 rows = {r["id"]: r for r in json.loads(sys.argv[2])}
 def lines(path, limit, tail=False):
@@ -255,22 +262,28 @@ def lines(path, limit, tail=False):
 states = [p for p in os.listdir(root) if re.fullmatch(r'state_[0-9]+[.]sqlite', p)]
 if states:
     path = os.path.join(root, max(states, key=lambda p: int(p[6:-7])))
-    regular(path)
-    db = sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True, timeout=0)
     try:
-        for key, row in rows.items():
-            data = db.execute("SELECT title,cwd,rollout_path FROM threads WHERE id = ?", (key,)).fetchone()
-            if data:
-                row["title"], row["cwd"], path = data
-                row.setdefault("rollout", path)
-    finally:
-        db.close()
+        regular(path)
+        uri = Path(path).as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as db:
+            for key, row in rows.items():
+                data = db.execute("SELECT title,cwd,rollout_path FROM threads WHERE id = ?", (key,)).fetchone()
+                if data:
+                    row["title"], row["cwd"], rollout = data
+                    row.setdefault("rollout", rollout)
+    except (sqlite3.Error, FileNotFoundError):
+        pass  # The session index and open rollout heads are independent of SQLite.
 for entry in lines(os.path.join(root, 'session_index.jsonl'), ${INDEX_BYTES}, True):
     row = rows.get(entry.get("id"))
     if row and entry.get("thread_name"):
         row["title"] = entry["thread_name"]
 for key, row in rows.items():
-    row["mtimeMs"] = regular(row.pop("lock")).st_mtime_ns / 1e6
+    try:
+        st = regular(row.pop("lock"))
+    except FileNotFoundError:
+        rows[key] = None  # Preserve the position of each surviving lock.
+        continue
+    row["mtimeMs"] = max(st.st_mtime_ns, st.st_ctime_ns) / 1e6
     path = row.get("rollout")
     if not path:
         continue
@@ -300,6 +313,7 @@ async function remoteThreads(
   if (!Array.isArray(result) || result.length !== locks.length) return []
   const threads: DaemonThread[] = []
   for (const [i, lock] of locks.entries()) {
+    if (result[i] === null) continue
     const row = asRecord(result[i])
     if (!row || row.id !== lock.id || !Number.isFinite(row.mtimeMs)) return []
     const file = matchRolloutPath(stringField(row.rollout) ?? '', opts)
@@ -325,5 +339,5 @@ export async function findDaemonSession(
   const threads = opts.local
     ? localThreads(locks, opts)
     : await remoteThreads(locks, opts)
-  return selectDaemonThread(threads, hint)
+  return selectDaemonThread(threads, hint, opts.local)
 }

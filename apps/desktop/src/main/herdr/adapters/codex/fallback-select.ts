@@ -310,34 +310,58 @@ export type DaemonThread = {
   cwd?: string
 }
 
+function normalizeCwd(path: string, local: boolean) {
+  if (local) {
+    try {
+      return realpathSync(path)
+    } catch {
+      // A resumed thread can refer to a checkout that no longer exists.
+    }
+  }
+  return posix.normalize(path).replace(/\/$/, '') || '/'
+}
+
+function normalizeTitle(title: string) {
+  return title.replace(/\s+/g, ' ').trim()
+}
+
 /** A shared daemon's most recent activation can belong to a different terminal. */
 export function selectDaemonThread(
   threads: readonly DaemonThread[],
   hint: CodexTerminalHint,
+  local: boolean,
 ): CodexOpenSession | null {
-  const normalizeDir = (path: string) =>
-    posix.normalize(path).replace(/\/$/, '') || '/'
-  const cwd = hint.cwd && normalizeDir(hint.cwd)
-  const titled = hasCodexSessionTitle(hint.title, cwd)
-  const title = hint.title
-    ?.replace(CODEX_TITLE_SPINNER_RE, '')
-    .trim()
-    .replace(/ \| [^|]+$/, '')
-    .trim()
-  const matches = threads.filter((thread) => {
-    if (thread.cwd && normalizeDir(thread.cwd) !== cwd) return false
-    if (titled) return thread.title?.trim() === title
-    return (
-      Boolean(cwd && thread.cwd) &&
-      (hint.createdMs === undefined || thread.mtimeMs >= hint.createdMs - 5000)
+  const cwd = hint.cwd && normalizeCwd(hint.cwd, local)
+  const sameCwd = (thread: DaemonThread) =>
+    thread.cwd && normalizeCwd(thread.cwd, local) === cwd
+  let matches: DaemonThread[]
+  if (hint.title && hasCodexSessionTitle(hint.title, hint.cwd)) {
+    const title = normalizeTitle(
+      hint.title.replace(CODEX_TITLE_SPINNER_RE, ''),
+    ).replace(/ \| [^|]+$/, '')
+    matches = threads.filter(
+      (thread) => thread.title && normalizeTitle(thread.title) === title,
     )
-  })
-  if (!matches.length) return null
-  if (matches.length > 1) {
-    if (!titled) return null
-    matches.sort((a, b) => b.mtimeMs - a.mtimeMs)
-    if (matches[0]!.mtimeMs === matches[1]!.mtimeMs) return null
+    // /resume can switch to a thread created in another directory.
+    if (matches.length > 1 && cwd) {
+      const preferred = matches.filter(sameCwd)
+      if (preferred.length) matches = preferred
+    }
+    if (matches.length > 1) {
+      matches.sort((a, b) => b.mtimeMs - a.mtimeMs)
+      if (matches[0]!.mtimeMs === matches[1]!.mtimeMs) return null
+    }
+  } else {
+    if (!cwd) return null
+    matches = threads.filter(
+      (thread) =>
+        sameCwd(thread) &&
+        (hint.createdMs === undefined ||
+          thread.mtimeMs >= hint.createdMs - 5000),
+    )
+    if (matches.length !== 1) return null
   }
+  if (!matches.length) return null
   const { path, sessionId } = matches[0]!
   return path
     ? { kind: 'rollout', sessionId, path, lockVerified: true }
