@@ -17,6 +17,7 @@ import {
   type HerdrResumeTerminalResult,
   type HerdrSnapshot,
   type HerdrTerminal,
+  normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
   extractCodexOsc7577RefFromTerminal,
@@ -28,6 +29,7 @@ import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import {
   assertUnderAllowedRoot,
+  detectTerminalEngine,
   isValidSessionId,
   isValidVelaSessionId,
   UUID_RE,
@@ -35,6 +37,7 @@ import {
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
+import { toBindingTerminal } from './transcript-watch.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0 controls in space IDs
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
@@ -187,19 +190,64 @@ function resolveExplicitSpaceIdForTerminal(
   return undefined
 }
 
-function findExistingLiveTerminal(
+const LIVE_RUNTIME_DEDUP_ENGINES = new Set<ResumableEngineId>(['agy', 'codex'])
+
+function candidateEngineOf(candidate: HerdrTerminal): string | null {
+  const detected = detectTerminalEngine(toBindingTerminal(candidate))
+  return detected !== 'unknown'
+    ? detected
+    : normalizeHerdrEngine(candidate.engine)
+}
+
+async function resolveLiveCandidateRef(
+  candidate: HerdrTerminal,
+  targetEngine: ResumableEngineId,
+  transcriptService?: ResumeTerminalOptions['transcriptService'],
+): Promise<ResolvedResumeRef | null> {
+  // Live Codex OSC 7577 records override stale persisted labels and pre-/resume caches.
+  const oscRef = extractCodexOsc7577RefFromTerminal(candidate)
+  if (oscRef) return oscRef
+
+  const cachedRef = bindingToResumeRef(
+    transcriptService?.getCachedBinding?.(candidate.address),
+  )
+  if (cachedRef) return cachedRef
+
+  // Unwatched live agy/codex terminals have no SessionStart hook to update vela.session
+  // after an in-TUI /resume, so resolve their live runtime proof before checking labels.
+  if (LIVE_RUNTIME_DEDUP_ENGINES.has(targetEngine) && transcriptService) {
+    try {
+      const resolved = await transcriptService.resolveActiveBinding(
+        candidate.address,
+      )
+      if (resolved !== null) {
+        return bindingToResumeRef(resolved.binding)
+      }
+    } catch {
+      // Skip this candidate on runtime probe failure rather than crashing dedup
+      // or falsely reusing a potentially stale persisted vela.session label.
+      return null
+    }
+  }
+
+  return staticRefToResumeRef(candidate)
+}
+
+async function findExistingLiveTerminal(
   snapshot: HerdrSnapshot,
   machine: string | null,
   ref: ResolvedResumeRef,
-  getCachedBinding?: (address: string) => SessionBinding | null,
-): HerdrTerminal | null {
+  transcriptService?: ResumeTerminalOptions['transcriptService'],
+): Promise<HerdrTerminal | null> {
   const targetId = normalizeSessionIdForMatch(ref.engine, ref.sessionId)
   for (const candidate of snapshot.terminals) {
     if (candidate.state !== 'live' || candidate.machine !== machine) continue
-    // Live Codex OSC 7577 records override stale persisted labels and pre-/resume caches.
-    const oscRef = extractCodexOsc7577RefFromTerminal(candidate)
-    const cachedRef = bindingToResumeRef(getCachedBinding?.(candidate.address))
-    const liveRef = oscRef ?? cachedRef ?? staticRefToResumeRef(candidate)
+    if (candidateEngineOf(candidate) !== ref.engine) continue
+    const liveRef = await resolveLiveCandidateRef(
+      candidate,
+      ref.engine,
+      transcriptService,
+    )
     if (
       liveRef &&
       liveRef.engine === ref.engine &&
@@ -265,13 +313,11 @@ export async function resumeHerdrTerminal(
   const task = (async (): Promise<HerdrResumeTerminalResult> => {
     // Re-read snapshot after awaiting resolveActiveBinding so dedup sees fresh state.
     const latestSnapshot = client.getSnapshot()
-    const existingLive = findExistingLiveTerminal(
+    const existingLive = await findExistingLiveTerminal(
       latestSnapshot,
       terminal.machine,
       ref,
-      options.transcriptService?.getCachedBinding?.bind(
-        options.transcriptService,
-      ),
+      options.transcriptService,
     )
     if (existingLive) {
       return { resumed: true, terminal: existingLive, reused: true }

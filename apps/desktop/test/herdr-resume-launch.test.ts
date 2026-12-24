@@ -739,6 +739,107 @@ describe('resumeHerdrTerminal deduplication, launch, and security guards', () =>
     }
   })
 
+  test('resolves unwatched live agy runtime bindings before deduplicating against stale vela.session', async () => {
+    const finA = makeTerminal('t-fin-agy-a', {
+      engine: 'agy',
+      argv: ['agy'],
+      labels: { 'vela.session': `agy:id:${UUID_AGY}` },
+    })
+    const finB = makeTerminal('t-fin-agy-b', {
+      engine: 'agy',
+      argv: ['agy'],
+      labels: { 'vela.session': `agy:id:${UUID_ALT}` },
+    })
+    // Unwatched live agy started in UUID_AGY, then ran `/resume UUID_ALT` in TUI.
+    const liveAgy = makeTerminal('t-live-agy', {
+      engine: 'agy',
+      state: 'live',
+      argv: ['agy'],
+      labels: { 'vela.session': `agy:id:${UUID_AGY}` },
+    })
+    const liveShell = makeTerminal('t-live-shell', {
+      engine: 'zsh',
+      state: 'live',
+      argv: ['/bin/zsh', '-li'],
+      labels: {},
+    })
+    const probedAddresses: string[] = []
+    const makeTs = (liveSessionId: string) => ({
+      resolveActiveBinding: async (address: string) => {
+        if (address === 't-live-agy') {
+          probedAddresses.push(address)
+          return {
+            terminal: liveAgy,
+            binding: {
+              kind: 'file' as const,
+              engine: 'agy' as const,
+              sessionId: liveSessionId,
+              path: `/tmp/${liveSessionId}.jsonl`,
+              source: 'lock' as const,
+            },
+            homeDir: makeTempHome(),
+          }
+        }
+        return null
+      },
+      getCachedBinding: () => null,
+    })
+
+    // Live agy is actually running B (UUID_ALT) despite stale label A (UUID_AGY):
+    // resuming A spawns fresh (does NOT reuse liveAgy), resuming B reuses liveAgy.
+    const clientA = makeFakeClient(
+      makeSnapshot([finA, finB, liveAgy, liveShell]),
+    )
+    const resA = await resumeHerdrTerminal(clientA.client, 't-fin-agy-a', {
+      transcriptService: makeTs(UUID_ALT),
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resA.resumed).toBe(true)
+    if (resA.resumed) expect(resA.reused).toBe(false)
+    expect(clientA.runCalls).toHaveLength(1)
+    expect(clientA.runCalls[0]!.argv).toContain(UUID_AGY)
+    expect(probedAddresses).toEqual(['t-live-agy'])
+
+    const clientB = makeFakeClient(
+      makeSnapshot([finA, finB, liveAgy, liveShell]),
+    )
+    const resB = await resumeHerdrTerminal(clientB.client, 't-fin-agy-b', {
+      transcriptService: makeTs(UUID_ALT),
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resB).toEqual({ resumed: true, terminal: liveAgy, reused: true })
+    expect(clientB.runCalls).toEqual([])
+
+    // Unwatched live agy whose runtime binding resolves to A: resuming A reuses it.
+    const clientMatch = makeFakeClient(makeSnapshot([finA, liveAgy, liveShell]))
+    const resMatch = await resumeHerdrTerminal(
+      clientMatch.client,
+      't-fin-agy-a',
+      {
+        transcriptService: makeTs(UUID_AGY),
+        launchOptions: { home: makeTempHome(), env: {} },
+      },
+    )
+    expect(resMatch).toEqual({ resumed: true, terminal: liveAgy, reused: true })
+    expect(clientMatch.runCalls).toEqual([])
+
+    // Runtime probe error on candidate is caught cleanly without crashing or reusing stale label.
+    const clientErr = makeFakeClient(makeSnapshot([finA, liveAgy, liveShell]))
+    const resErr = await resumeHerdrTerminal(clientErr.client, 't-fin-agy-a', {
+      transcriptService: {
+        resolveActiveBinding: async (address: string) => {
+          if (address === 't-live-agy') throw new Error('lsof failed')
+          return null
+        },
+        getCachedBinding: () => null,
+      },
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(resErr.resumed).toBe(true)
+    if (resErr.resumed) expect(resErr.reused).toBe(false)
+    expect(clientErr.runCalls).toHaveLength(1)
+  })
+
   test('hasResumableHerdrSession rejects invalid file: labels without valid session IDs', () => {
     expect(
       hasResumableHerdrSession(
