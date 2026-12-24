@@ -8,7 +8,13 @@
  * (through the same host-validated path as chat links).
  */
 
-import { type ComponentPropsWithoutRef, memo, useState } from 'react'
+import {
+  type ComponentPropsWithoutRef,
+  createContext,
+  memo,
+  useContext,
+  useState,
+} from 'react'
 import Markdown, {
   type Components,
   type ExtraProps,
@@ -19,6 +25,12 @@ import type {
   VelaUiChild,
   VelaUiTone,
 } from '../../shared/intelligent-ui/types.ts'
+import { MermaidFigure } from '../artifacts/mermaid-figure.tsx'
+import { normalizeCodeLanguage } from '../components/code-highlight.ts'
+import {
+  extractCodeChild,
+  StandardCodeBlock,
+} from '../components/standard-code-block.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
@@ -77,6 +89,44 @@ function MarkdownLink({
   )
 }
 
+const MdxMarkdownStreamingContext = createContext(false)
+
+/**
+ * MDX `<Markdown>` fenced code renderer: allows standard syntax-highlighted code
+ * blocks and read-only `<MermaidFigure>` diagrams while strictly blocking recursive
+ * `vela-ui` execution and dangerous HTML/artifact rendering.
+ */
+function MdxMarkdownPre({
+  children,
+}: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+  const streaming = useContext(MdxMarkdownStreamingContext)
+  const { className, source } = extractCodeChild(children)
+  const language = normalizeCodeLanguage(className)
+  const rawLangToken =
+    className
+      ?.match(/language-([^\s]+)/i)?.[1]
+      ?.trim()
+      .toLowerCase() ?? ''
+  const isMermaid =
+    language === 'mermaid' ||
+    rawLangToken === 'mermaid' ||
+    rawLangToken === 'mmd'
+
+  if (isMermaid && source !== undefined) {
+    return <MermaidFigure source={source} streaming={streaming} />
+  }
+
+  return (
+    <StandardCodeBlock
+      className={className}
+      language={language}
+      source={source}
+    >
+      {children}
+    </StandardCodeBlock>
+  )
+}
+
 const MARKDOWN_COMPONENTS: Components = {
   a: MarkdownLink,
   // Images never load: render their alt text only (zero network, zero pixels).
@@ -95,16 +145,31 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
 }
 
+const MDX_MARKDOWN_COMPONENTS: Components = {
+  a: MarkdownLink,
+  img: ({ alt }) => <span data-vela-md-image="blocked">{alt}</span>,
+  pre: MdxMarkdownPre,
+  table: ({ children }) => (
+    <div className="vela-table">
+      <table>{children}</table>
+    </div>
+  ),
+}
+
 const MarkdownProse = memo(function MarkdownProse({
   text,
   tone,
   size,
+  mdxMode,
+  streaming,
 }: {
   text: string
   tone: VelaUiTone
   size: 'sm' | 'md'
+  mdxMode: boolean
+  streaming: boolean
 }) {
-  return (
+  const rendered = (
     <div
       data-vela-ui="Markdown"
       data-tone={tone}
@@ -119,20 +184,32 @@ const MarkdownProse = memo(function MarkdownProse({
         skipHtml
         remarkPlugins={REMARK_PLUGINS}
         urlTransform={urlTransform}
-        components={MARKDOWN_COMPONENTS}
+        components={mdxMode ? MDX_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
       >
         {text}
       </Markdown>
     </div>
+  )
+
+  return mdxMode ? (
+    <MdxMarkdownStreamingContext.Provider value={streaming}>
+      {rendered}
+    </MdxMarkdownStreamingContext.Provider>
+  ) : (
+    rendered
   )
 })
 
 export function VelaMarkdown({
   props,
   nodeChildren,
+  mdxMode = false,
+  streaming = false,
 }: {
   props: VelaUiProps
   nodeChildren: readonly VelaUiChild[]
+  mdxMode?: boolean
+  streaming?: boolean
 }) {
   const joined = nodeChildren
     .filter((child): child is string => typeof child === 'string')
@@ -145,6 +222,8 @@ export function VelaMarkdown({
       text={text}
       tone={readTone(props.tone, 'neutral')}
       size={size}
+      mdxMode={mdxMode}
+      streaming={streaming}
     />
   )
 }

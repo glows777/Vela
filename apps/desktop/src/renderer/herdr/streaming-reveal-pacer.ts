@@ -16,6 +16,10 @@ import {
   safeRevealBoundary,
 } from '../../shared/herdr-live-match.ts'
 import {
+  hasVelaMdxSignal,
+  scanVelaMdx,
+} from '../../shared/intelligent-ui/mdx-scanner.ts'
+import {
   maskScrapedIntelligentUiPreview,
   stripScrapedVelaUiHeader,
 } from './herdr-live-iui-mask.ts'
@@ -53,26 +57,55 @@ export type PacerTargetOptions = {
   nowMs?: number
 }
 
+function stripMdxTagsForAgyMatch(committed: string): string {
+  const { segments } = scanVelaMdx(committed, { streaming: false })
+  const parts: string[] = []
+  for (const seg of segments) {
+    if (seg.kind === 'static-markdown') parts.push(seg.markdown)
+    else if (seg.kind === 'reactive-markdown') parts.push(seg.raw)
+    else if (seg.kind === 'js-block') parts.push(seg.code)
+  }
+  return parts.join('\n')
+}
+
 /** Returns `null` once committed assistant text already covers `previewText`, preventing duplicates. */
 export function reconcileLivePreview(
   previewText: string | null,
   lastAssistantText: string | null | undefined,
   source?: HerdrLivePreviewSource,
+  engine?: string | null,
 ): string | null {
   if (!previewText) return null
   if (previewMatchesCommittedMessage(previewText, lastAssistantText)) {
     return null
   }
-  if (
-    source !== 'structured' &&
-    maskScrapedIntelligentUiPreview(previewText).maskedIntelligentUi
-  ) {
-    const withoutHeader = stripScrapedVelaUiHeader(previewText)
-    if (
-      withoutHeader &&
-      previewMatchesCommittedMessage(withoutHeader, lastAssistantText)
-    ) {
-      return null
+  if (source !== 'structured') {
+    if (lastAssistantText && hasVelaMdxSignal(lastAssistantText)) {
+      const agyShape = stripMdxTagsForAgyMatch(lastAssistantText)
+      if (previewMatchesCommittedMessage(previewText, agyShape)) {
+        return null
+      }
+    }
+    const masked = maskScrapedIntelligentUiPreview(previewText, {
+      engine,
+      source,
+    })
+    if (masked.maskedIntelligentUi) {
+      const withoutHeader = stripScrapedVelaUiHeader(previewText)
+      if (
+        withoutHeader &&
+        previewMatchesCommittedMessage(withoutHeader, lastAssistantText)
+      ) {
+        return null
+      }
+      if (
+        lastAssistantText &&
+        hasVelaMdxSignal(lastAssistantText) &&
+        masked.prose.trim().length >= 12 &&
+        previewMatchesCommittedMessage(masked.prose, lastAssistantText)
+      ) {
+        return null
+      }
     }
   }
   return previewText
@@ -345,6 +378,7 @@ export type RevealSyncInput = {
   livePreviewThinking?: string | null
   livePreviewPhase?: HerdrLivePreviewPhase
   livePreviewSource?: HerdrLivePreviewSource
+  livePreviewEngine?: string | null
   following: boolean
   reducedMotion?: boolean
   selecting?: boolean
@@ -427,6 +461,7 @@ export class HerdrStreamingRevealState {
       livePreviewThinking = null,
       livePreviewPhase = 'streaming',
       livePreviewSource,
+      livePreviewEngine,
       following,
       reducedMotion = false,
       selecting = false,
@@ -444,6 +479,7 @@ export class HerdrStreamingRevealState {
       livePreviewText,
       committedText,
       livePreviewSource,
+      livePreviewEngine,
     )
     let maskedPreview: { prose: string; maskedIntelligentUi: boolean } | null =
       null
@@ -451,7 +487,10 @@ export class HerdrStreamingRevealState {
       maskedPreview =
         livePreviewSource === 'structured'
           ? { prose: activePreview, maskedIntelligentUi: false }
-          : maskScrapedIntelligentUiPreview(activePreview)
+          : maskScrapedIntelligentUiPreview(activePreview, {
+              engine: livePreviewEngine,
+              source: livePreviewSource,
+            })
     }
     let previewProse: string | null = maskedPreview?.prose || null
     let previewMasked = maskedPreview?.maskedIntelligentUi ?? false

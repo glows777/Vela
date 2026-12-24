@@ -9,13 +9,16 @@
 
 import { type ReactNode, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { scanVelaMdx } from '../../shared/intelligent-ui/mdx-scanner.ts'
 import {
   VELA_UI_LIMITS,
   type VelaUiChild,
+  type VelaUiCompileMode,
   type VelaUiError,
   type VelaUiNode,
   type VelaUiTree,
 } from '../../shared/intelligent-ui/types.ts'
+import { useLiveMotionScope } from '../components/live-motion-context.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
@@ -52,6 +55,8 @@ function renderNode(
   node: VelaUiNode,
   onDispatch: VelaUiDispatch,
   depth: number,
+  mdxMode: boolean,
+  live: boolean,
 ): ReactNode {
   if (depth > MAX_RENDER_DEPTH) return null
 
@@ -60,7 +65,7 @@ function renderNode(
     return node.children.map((child: VelaUiChild) =>
       typeof child === 'string'
         ? child
-        : renderNode(child, onDispatch, depth + 1),
+        : renderNode(child, onDispatch, depth + 1, mdxMode, live),
     )
   }
 
@@ -112,6 +117,8 @@ function renderNode(
           key={node.key}
           props={node.props}
           nodeChildren={node.children}
+          mdxMode={mdxMode}
+          streaming={live}
         />
       )
     case 'Metric':
@@ -192,6 +199,8 @@ export interface VelaUiTreeRendererProps {
   instanceId?: string
   /** True while the owning assistant message is actively streaming. */
   live?: boolean
+  /** Compiler input mode (`mdx` enables standard syntax-highlighted code blocks & read-only Mermaid). */
+  mode?: VelaUiCompileMode
   /** Invoked when the user triggers a primitive event handler (`VelaUiHandlerRef`). */
   onDispatch: VelaUiDispatch
 }
@@ -206,10 +215,15 @@ export function VelaUiTreeRenderer({
   tree,
   instanceId = 'iui',
   live = false,
+  mode,
   onDispatch,
 }: VelaUiTreeRendererProps) {
+  const liveMotion = useLiveMotionScope()
   const root = tree?.root
   if (!root) return null
+
+  const mdxMode = mode === 'mdx' || root.props.__mdxRoot === true
+  const streamingMotion = live && liveMotion.allowLiveMotion
 
   if (root.type === 'Stack') {
     let textOrdinal = 0
@@ -222,7 +236,12 @@ export function VelaUiTreeRenderer({
     })
 
     return (
-      <div key={instanceId} data-vela-ui-tree="true" className="min-w-0">
+      <div
+        key={instanceId}
+        data-vela-ui-tree="true"
+        data-vela-ui-streaming={streamingMotion ? 'true' : undefined}
+        className="min-w-0"
+      >
         <VelaStack key={root.key} props={root.props}>
           {slots.map((slot) =>
             slot.kind === 'text' ? (
@@ -241,7 +260,7 @@ export function VelaUiTreeRenderer({
                 slotKey={`${instanceId}:${slot.key}`}
                 live={live}
               >
-                {renderNode(slot.node, onDispatch, 1)}
+                {renderNode(slot.node, onDispatch, 1, mdxMode, live)}
               </FluidSlot>
             ),
           )}
@@ -251,13 +270,18 @@ export function VelaUiTreeRenderer({
   }
 
   return (
-    <div key={instanceId} data-vela-ui-tree="true" className="min-w-0">
+    <div
+      key={instanceId}
+      data-vela-ui-tree="true"
+      data-vela-ui-streaming={streamingMotion ? 'true' : undefined}
+      className="min-w-0"
+    >
       <FluidSlot
         key={`${instanceId}:${root.key}`}
         slotKey={`${instanceId}:${root.key}`}
         live={live}
       >
-        {renderNode(root, onDispatch, 0)}
+        {renderNode(root, onDispatch, 0, mdxMode, live)}
       </FluidSlot>
     </div>
   )
@@ -409,11 +433,45 @@ const TERMINAL_LIVE_ERROR_CODES = new Set<VelaUiError['code']>([
   'worker_crashed',
 ])
 
+function hasRenderableTreeContent(tree: VelaUiTree | null): boolean {
+  const root = tree?.root
+  if (!root) return false
+  if (root.type === 'Stack' && root.props.__mdxRoot === true) {
+    return root.children.length > 0
+  }
+  return true
+}
+
+/**
+ * Extracts only the leading Markdown prose before the first `<vela-js>` or JSX
+ * block so switching from plain Markdown to MDX never blinks the opening paragraph
+ * while the sandbox compiles its first frame (never leaking raw `<vela-js>` code).
+ */
+function extractPendingMdxProse(source: string | undefined): string {
+  if (!source) return ''
+  const { segments } = scanVelaMdx(source, { streaming: true })
+  const parts: string[] = []
+  for (const seg of segments) {
+    if (seg.kind === 'static-markdown') {
+      parts.push(seg.markdown)
+    } else if (seg.kind === 'reactive-markdown') {
+      const rendered = seg.parts
+        .map((p) => (p.kind === 'text' ? p.value : '…'))
+        .join('')
+      if (rendered.trim()) parts.push(rendered)
+    } else {
+      break
+    }
+  }
+  return parts.join('\n\n')
+}
+
 export interface VelaUiSurfaceProps {
   tree: VelaUiTree | null
   status: 'pending' | 'ready' | 'error' | 'disabled'
   error?: VelaUiError
   source?: string
+  mode?: VelaUiCompileMode
   instanceId?: string
   live?: boolean
   /** `'frameless'` (Style A, default) blends naturally into chat prose. */
@@ -435,6 +493,7 @@ export function VelaUiSurface({
   status,
   error,
   source,
+  mode = 'fenced',
   instanceId,
   live = false,
   shell = 'frameless',
@@ -447,16 +506,19 @@ export function VelaUiSurface({
   const [viewMode, setViewMode] = useState<'ui' | 'code'>('ui')
   const canInspectCode = typeof source === 'string' && source.length > 0
   const showCode = viewMode === 'code' && canInspectCode
+  const hasContent = hasRenderableTreeContent(tree)
   const showTerminalError =
     status === 'error' &&
     (!live ||
-      (!tree?.root &&
+      (!hasContent &&
         error !== undefined &&
         TERMINAL_LIVE_ERROR_CODES.has(error.code)))
+  const codeLang = mode === 'mdx' ? 'mdx' : 'vela-ui'
 
   return (
     <div
       data-vela-ui-surface="true"
+      data-vela-ui-mode={mode}
       data-shell={shell}
       data-view={showCode ? 'code' : 'ui'}
       data-source={dataSource}
@@ -518,10 +580,10 @@ export function VelaUiSurface({
       {showCode ? (
         <div className="overflow-hidden rounded-paper border border-hairline bg-code">
           <div className="border-b border-hairline bg-code-head px-3 py-1.5 font-mono text-[11px] text-muted select-none">
-            vela-ui
+            {codeLang}
           </div>
           <pre className="m-0 overflow-x-auto px-3.5 py-3 font-mono text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.55] whitespace-pre text-ink select-text cursor-text">
-            <code data-language="vela-ui">{source}</code>
+            <code data-language={codeLang}>{source}</code>
           </pre>
         </div>
       ) : (
@@ -548,13 +610,29 @@ export function VelaUiSurface({
               }
               onFixInChat={onFixInChat}
             />
-          ) : !tree?.root && (status === 'pending' || live) ? (
-            <VelaUiPreparing />
+          ) : !hasContent && (status === 'pending' || live) ? (
+            (() => {
+              const pendingProse =
+                mode === 'mdx' ? extractPendingMdxProse(source) : ''
+              if (!pendingProse) return <VelaUiPreparing />
+              return (
+                <div className="flex min-w-0 flex-col gap-[var(--vela-space-3)]">
+                  <VelaMarkdown
+                    props={{}}
+                    nodeChildren={[pendingProse]}
+                    mdxMode
+                    streaming={live}
+                  />
+                  <VelaUiPreparing />
+                </div>
+              )
+            })()
           ) : (
             <VelaUiTreeRenderer
               tree={tree}
               instanceId={instanceId}
               live={live}
+              mode={mode}
               onDispatch={onDispatch}
             />
           )}

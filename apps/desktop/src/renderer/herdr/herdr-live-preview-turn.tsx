@@ -7,6 +7,7 @@ import { ArrowUpRight } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type {
   HerdrLivePreviewPhase,
+  HerdrLivePreviewSource,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
@@ -137,6 +138,7 @@ function HerdrLivePreviewTurn({
   maskedIntelligentUi = false,
   thinking,
   phase = 'streaming',
+  source,
   assistantLabel,
   showHeader,
   runId,
@@ -147,6 +149,7 @@ function HerdrLivePreviewTurn({
   maskedIntelligentUi?: boolean
   thinking?: string | null
   phase?: HerdrLivePreviewPhase
+  source?: HerdrLivePreviewSource
   assistantLabel: string
   showHeader: boolean
   runId: string
@@ -191,6 +194,7 @@ function HerdrLivePreviewTurn({
           text={text}
           live
           inLiveTurn
+          ptySoftWrap={source === 'pty'}
           sessionId={sessionId}
           runId={runId}
           blockKey="herdr-live-preview"
@@ -260,6 +264,7 @@ export const HerdrTranscriptMessageItem = memo(
 export function HerdrLivePreviewLeaf({
   store,
   phase,
+  source,
   assistantLabel,
   showHeader,
   runId,
@@ -268,6 +273,7 @@ export function HerdrLivePreviewLeaf({
 }: {
   store: HerdrRevealStore
   phase?: HerdrLivePreviewPhase
+  source?: HerdrLivePreviewSource
   assistantLabel: string
   showHeader: boolean
   runId: string
@@ -288,6 +294,7 @@ export function HerdrLivePreviewLeaf({
       maskedIntelligentUi={reveal.previewMaskedIntelligentUi}
       thinking={reveal.previewThinking}
       phase={phase}
+      source={source}
       assistantLabel={assistantLabel}
       showHeader={showHeader}
       runId={runId}

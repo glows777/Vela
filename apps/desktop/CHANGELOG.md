@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Wired full-message streaming Intelligent UI MDX into Vela Desktop (`ReplyText` / `MessageView` / `LiveStreamTurn` / `HerdrLivePreviewTurn`) behind a 0ms `hasVelaMdxSignal` fast gate (leaving plain Markdown and historical ```` ```vela-ui ```` fenced blocks 100% unchanged), with `mode`/`ptySoftWrap` plumbing through `IntelligentUiPool`, stable `instanceId` handoff across `HerdrLivePreviewTurn -> MessageView` and `LiveStreamTurn -> MessageView` (preserving mid-stream slider/input state on commit even across PTY Markdown formatting differences), Style A frameless prose flow with hover `UI | Code` MDX source inspection, nested streaming reveal animations (`opacity: 0 → 1`, `translateY(4px → 0)`, `200ms --vela-ease-out`, strictly gated by `LiveMotionContext` and `prefers-reduced-motion`), `Choice`/`Tabs` string-array shorthand polish, standard syntax-highlighted code blocks and read-only `<MermaidFigure>` inside MDX `Markdown` nodes (blocking recursive `vela-ui` and raw HTML), lifted whole-block masking for structured streams and `claude`/`codex` MDX previews, and a verified `agy` PTY safeguard masking stripped-MDX naked JS lines until `transcript.jsonl` commits. [#1192](https://github.com/glows777/Vela/issues/1192)
+
 ### Improved
 
 - Upgraded `pi` Herdr live streaming (local and remote SSH) to lossless in-band `OSC 7599` structured deltas (`source: 'structured'`) via the auto-materialized `vela-pi-telemetry.mjs` extension (covering `message_start`, `thinking_delta`/`text_delta`, `tool_execution_start`/`tool_execution_end` anti-spoofing gates, `message_end`, and `turn_end` before `vela.phase=done`/`idle` label updates, with atomic fail-open remote `-e` materialization over `machine.exec`), and stripped Codex's right-aligned `⚠ weekly limit:` banner row from Tier 2 live PTY previews. [#1190](https://github.com/glows777/Vela/issues/1190)

@@ -494,7 +494,7 @@ export function MarkdownArtifactStage({
               ref={setProseElement}
               className="mx-auto max-w-[720px] select-text"
             >
-              <ReplyText text={source} live={false} />
+              <ReplyText text={source} live={false} allowMdx={false} />
             </div>
           </div>
         </SessionArtifactsContext.Provider>

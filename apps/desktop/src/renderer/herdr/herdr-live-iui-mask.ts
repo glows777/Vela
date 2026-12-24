@@ -1,8 +1,12 @@
 /**
- * Pure fail-closed detector that masks fence-stripped `vela-ui` code blocks in
- * external CLI Herdr PTY live previews (`agy`, `claude`, `codex`, `pi`) so raw
- * JSX/JS never flashes in Layer 1 before `transcript.jsonl` commits with the
- * real ```` ```vela-ui ```` fence.
+ * Pure fail-closed detector that masks:
+ * 1. Legacy fence-stripped `vela-ui` code blocks in external CLI Herdr PTY live
+ *    previews (`agy`, `claude`, `codex`, `pi`) before `transcript.jsonl` commits.
+ * 2. Verified `agy 1.6.3` PTY stripped-MDX naked JS lines (`engine === 'agy' && source === 'pty'`),
+ *    where Antigravity's TUI strips `<vela-js>` / `<Slider />` tags and leaks raw JS lines.
+ *
+ * Passes through `source === 'structured'` (`vela` / `pi`) AND `claude`/`codex` full-message
+ * MDX (`<vela-js>` / allowlisted primitives) untouched so MDX streams live.
  *
  * Zero imports to guarantee an acyclic dependency graph.
  */
@@ -10,6 +14,11 @@
 export type MaskedIntelligentUiPreview = {
   readonly prose: string
   readonly maskedIntelligentUi: boolean
+}
+
+export type MaskIntelligentUiOptions = {
+  readonly engine?: string | null
+  readonly source?: 'structured' | 'pty'
 }
 
 const FENCED_VELA_UI_RE =
@@ -35,6 +44,11 @@ const ANCHOR_USESTATE_RE =
   /^[ \t]*(?:const|let)\s+\[\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\]\s*=\s*useState\s*(?:<[^>\n]+>)?\s*\(/
 const ANCHOR_HOOK_RE =
   /^[ \t]*(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*(?:useMemo|useRef)\s*(?:<[^>\n]+>)?\s*\(/
+const ANCHOR_USEEFFECT_RE = /^[ \t]*useEffect\s*\(/
+const ANCHOR_HOOK_CONTINUATION_RE =
+  /^[ \t]*(?:useState|useMemo|useRef)\s*(?:<[^>\n]+>)?\s*\(/
+const ANCHOR_VELA_ACTION_LINE_RE =
+  /^[ \t]*(?:(?:const|let|var)\s+[^=\n]+=\s*.*)?(?:sendToAgent|copyText)\s*\(/
 const ANCHOR_EXPORT_RE = /^[ \t]*export\s+default\s+(?:function\b|\()/
 const ANCHOR_RETURN_RE =
   /^[ \t]*return\s*(?:\(\s*$|\(?\s*<(?:Stack|Row|Grid|Divider|Card|Heading|Text|Metric|Badge|Table|Chart|Diff|Steps|Tabs|Slider|Toggle|Input|Select|Choice|Markdown|Button|Svg)(?=[\s/>]|$))/
@@ -250,15 +264,176 @@ function hasVelaUiBodySignal(
   return false
 }
 
+function isIdentChar(ch: string): boolean {
+  return /[A-Za-z0-9_$]/.test(ch)
+}
+
 /**
- * Masks fence-stripped `vela-ui` code in Layer 1 PTY live previews while leaving
- * real fenced ```` ```vela-ui ```` streams, normal fenced code blocks, React/HTML
+ * Returns true when `text` contains an unfenced, non-inline-code `<vela-js`
+ * opening tag — confirming full-message MDX (`claude` / `codex`) rather than
+ * a fence-stripped legacy ```` ```vela-ui ```` block.
+ */
+function hasUnfencedVelaJsTag(text: string): boolean {
+  if (!text.includes('<vela-js')) return false
+  const len = text.length
+  let openFence: { char: '`' | '~'; len: number } | null = null
+  let pos = 0
+
+  while (pos < len) {
+    let lineEnd = text.indexOf('\n', pos)
+    if (lineEnd < 0) lineEnd = len
+    const line = text.slice(pos, lineEnd)
+    const fence = FENCE_DELIM_RE.exec(line)
+    if (fence) {
+      const ticks = fence[1]!
+      const rest = fence[2]!
+      if (openFence === null) {
+        if (ticks[0] !== '`' || !rest.includes('`')) {
+          openFence = { char: ticks[0] as '`' | '~', len: ticks.length }
+          pos = lineEnd + 1
+          continue
+        }
+      } else if (
+        ticks[0] === openFence.char &&
+        ticks.length >= openFence.len &&
+        rest.trim() === ''
+      ) {
+        openFence = null
+        pos = lineEnd + 1
+        continue
+      }
+    }
+    if (openFence) {
+      pos = lineEnd + 1
+      continue
+    }
+
+    let i = pos
+    let curEnd = lineEnd
+    while (i < curEnd) {
+      const ch = text[i]!
+      if (ch === '`') {
+        let tickLen = 1
+        while (i + tickLen < len && text[i + tickLen] === '`') tickLen++
+        let close = i + tickLen
+        let found = -1
+        while (close < len) {
+          if (
+            text[close] === '\n' &&
+            (text[close + 1] === '\n' ||
+              (text[close + 1] === '\r' && text[close + 2] === '\n'))
+          ) {
+            break
+          }
+          if (text[close] === '`') {
+            let run = 1
+            while (close + run < len && text[close + run] === '`') run++
+            if (run === tickLen) {
+              found = close + run
+              break
+            }
+            close += run
+            continue
+          }
+          close++
+        }
+        i = found >= 0 ? found : i + tickLen
+        if (i > curEnd) {
+          const nl = text.indexOf('\n', i)
+          curEnd = nl < 0 ? len : nl
+        }
+        continue
+      }
+      if (
+        ch === '<' &&
+        (i === 0 || !isIdentChar(text[i - 1]!)) &&
+        text.startsWith('<vela-js', i)
+      ) {
+        const after = i + '<vela-js'.length
+        if (after >= len) return true
+        const boundary = text[after]!
+        if (
+          boundary === '>' ||
+          boundary === ' ' ||
+          boundary === '\t' ||
+          boundary === '\r' ||
+          boundary === '\n'
+        ) {
+          return true
+        }
+      }
+      i++
+    }
+    pos = curEnd < len ? curEnd + 1 : len
+  }
+
+  return false
+}
+
+function isAgyPty(options: MaskIntelligentUiOptions | undefined): boolean {
+  if (options?.source !== 'pty') return false
+  const raw = options.engine?.trim().toLowerCase()
+  return raw === 'agy' || raw === 'antigravity'
+}
+
+function isAgyStrippedMdxJsAnchor(
+  lines: readonly string[],
+  inFence: readonly boolean[],
+  idx: number,
+): boolean {
+  const line = lines[idx]!
+  if (
+    ANCHOR_USESTATE_RE.test(line) ||
+    ANCHOR_HOOK_RE.test(line) ||
+    ANCHOR_USEEFFECT_RE.test(line) ||
+    ANCHOR_VELA_ACTION_LINE_RE.test(line)
+  ) {
+    return true
+  }
+  if (ANCHOR_HOOK_CONTINUATION_RE.test(line) && idx > 0 && !inFence[idx - 1]) {
+    const prev = lines[idx - 1]!.trim()
+    return /=\s*$/.test(prev) && PREAMBLE_DECL_START_RE.test(prev)
+  }
+  return false
+}
+
+function maskFromAnchor(
+  lines: readonly string[],
+  inFence: readonly boolean[],
+  matchAnchor: (index: number) => boolean,
+): MaskedIntelligentUiPreview | null {
+  for (let i = 0; i < lines.length; i++) {
+    if (inFence[i] || !matchAnchor(i)) continue
+    const codeStart = walkBackPreambleStart(lines, inFence, i)
+    if (hasNonVelaUiLanguageHeaderAbove(lines, inFence, codeStart)) {
+      i = Math.max(i, skipDelimitedBlockEnd(lines, inFence, codeStart))
+      continue
+    }
+    if (hasDisqualifierInTail(lines, inFence, codeStart)) continue
+    return {
+      prose: lines.slice(0, codeStart).join('\n').trimEnd(),
+      maskedIntelligentUi: true,
+    }
+  }
+  return null
+}
+
+/**
+ * Masks fence-stripped legacy `vela-ui` code (and `agy` PTY stripped-MDX naked JS
+ * lines) in Layer 1 PTY live previews while leaving structured streams, full-message
+ * MDX (`<vela-js>` / allowlisted primitives), real fenced blocks, React/HTML
  * tutorials, and plain prose untouched.
  */
 export function maskScrapedIntelligentUiPreview(
   text: string,
+  options?: MaskIntelligentUiOptions,
 ): MaskedIntelligentUiPreview {
-  if (!text || FENCED_VELA_UI_RE.test(text)) {
+  if (
+    !text ||
+    options?.source === 'structured' ||
+    FENCED_VELA_UI_RE.test(text) ||
+    hasUnfencedVelaJsTag(text)
+  ) {
     return { prose: text, maskedIntelligentUi: false }
   }
 
@@ -301,21 +476,22 @@ export function maskScrapedIntelligentUiPreview(
     }
   }
 
-  // Rule (b): Unfenced `vela-ui` entry lines accompanied by capitalized Vela primitives or actions.
-  for (let i = 0; i < lines.length; i++) {
-    if (inFence[i]) continue
-    if (!isAnchorCodeLine(lines[i]!)) continue
-    if (!hasVelaUiBodySignal(lines, inFence, i)) continue
-    const codeStart = walkBackPreambleStart(lines, inFence, i)
-    if (hasNonVelaUiLanguageHeaderAbove(lines, inFence, codeStart)) {
-      i = Math.max(i, skipDelimitedBlockEnd(lines, inFence, codeStart))
-      continue
-    }
-    if (hasDisqualifierInTail(lines, inFence, codeStart)) continue
-    return {
-      prose: lines.slice(0, codeStart).join('\n').trimEnd(),
-      maskedIntelligentUi: true,
-    }
+  // Rule (b): Unfenced legacy `vela-ui` entry lines accompanied by capitalized Vela primitives or actions.
+  const legacyMatch = maskFromAnchor(
+    lines,
+    inFence,
+    (i) =>
+      isAnchorCodeLine(lines[i]!) && hasVelaUiBodySignal(lines, inFence, i),
+  )
+  if (legacyMatch) return legacyMatch
+
+  // Rule (c): Verified Agy 1.6.3 PTY safeguard — Antigravity's TUI strips `<vela-js>`,
+  // `</vela-js>`, and allowlisted primitive tags, leaving naked hook/action JS lines.
+  if (isAgyPty(options)) {
+    const agyMatch = maskFromAnchor(lines, inFence, (i) =>
+      isAgyStrippedMdxJsAnchor(lines, inFence, i),
+    )
+    if (agyMatch) return agyMatch
   }
 
   return { prose: text, maskedIntelligentUi: false }

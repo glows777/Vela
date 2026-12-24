@@ -18,7 +18,9 @@ import {
   encodeAssistantImageSentinel,
   parseAssistantImageMarkdownTarget,
 } from '../../shared/assistant-images.ts'
+import { hasVelaMdxSignal } from '../../shared/intelligent-ui/mdx-scanner.ts'
 import { useI18n } from '../i18n.tsx'
+import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
 import {
@@ -480,6 +482,8 @@ export const ReplyText = memo(function ReplyText({
   runId,
   messageId,
   blockKey,
+  ptySoftWrap = false,
+  allowMdx = true,
 }: {
   text: string
   live: boolean
@@ -490,17 +494,20 @@ export const ReplyText = memo(function ReplyText({
   runId?: string
   messageId?: string
   blockKey?: string
+  ptySoftWrap?: boolean
+  allowMdx?: boolean
 }) {
   const reduced = (useReducedMotion() ?? false) || typeof window === 'undefined'
+  const isMdx = allowMdx && hasVelaMdxSignal(text)
   const wasSplitRef = useRef(false)
   const split = useMemo(() => {
-    if ((live || wasSplitRef.current) && !starts) {
+    if (!isMdx && (live || wasSplitRef.current) && !starts) {
       const next = splitStableMarkdownPrefix(text)
       if (next.stableBlocks.length > 0) wasSplitRef.current = true
       return next
     }
     return { stableBlocks: [] as MarkdownSegment[], tail: { text, offset: 0 } }
-  }, [text, live, starts])
+  }, [isMdx, text, live, starts])
 
   const paintedLenRef = useRef(
     text.length > REHYDRATE_SKIP_LEN ? text.length : 0,
@@ -519,7 +526,7 @@ export const ReplyText = memo(function ReplyText({
     lastTextRef.current = text
     lastLiveRef.current = live
     lastReducedRef.current = reduced
-    if (!live || reduced) {
+    if (isMdx || !live || reduced) {
       slicesRef.current = EMPTY_SLICES
       paintedLenRef.current = text.length
       lastTailOffsetRef.current = split.tail.offset
@@ -572,6 +579,36 @@ export const ReplyText = memo(function ReplyText({
           : undefined,
     [sessionId, runId, messageId, inLiveTurn, blockKey],
   )
+
+  if (isMdx) {
+    const plainFallback = (
+      <MarkdownBlock
+        text={text}
+        index={index}
+        starts={starts}
+        baseOffset={0}
+        slices={EMPTY_SLICES}
+        scope={scope}
+      />
+    )
+    return (
+      <div
+        className={styles.text}
+        data-reading-text
+        data-typing={live || undefined}
+      >
+        <IntelligentUiBlock
+          source={text}
+          mode="mdx"
+          ptySoftWrap={ptySoftWrap}
+          streaming={live}
+          blockScope={scope}
+          offset={0}
+          fallback={plainFallback}
+        />
+      </div>
+    )
+  }
 
   return (
     <div

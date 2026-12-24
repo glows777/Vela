@@ -118,7 +118,7 @@ export function VelaTabs({
   const seenTabIds = new Set<string>()
   for (const item of rawItems) {
     if (typeof item === 'string') {
-      if (seenTabIds.has(item)) continue
+      if (!item.trim() || seenTabIds.has(item)) continue
       seenTabIds.add(item)
       items.push({ id: item, label: item, disabled: false })
       continue
@@ -541,9 +541,9 @@ export function VelaChoice({
 
   const options: NormalizedChoice[] = []
   const seenChoiceIds = new Set<string>()
-  for (const item of readArray(props.options)) {
+  for (const item of readArray(props.options ?? props.items)) {
     if (typeof item === 'string') {
-      if (seenChoiceIds.has(item)) continue
+      if (!item.trim() || seenChoiceIds.has(item)) continue
       seenChoiceIds.add(item)
       options.push({
         id: item,
@@ -573,8 +573,18 @@ export function VelaChoice({
       : undefined
   const controlledSingle = !multiple ? readString(props.value) : undefined
 
-  const [localSingle, setLocalSingle] = useState(controlledSingle ?? '')
-  const [localMulti, setLocalMulti] = useState<string[]>(controlledMulti ?? [])
+  const defaultMulti =
+    multiple && Array.isArray(props.defaultValue)
+      ? props.defaultValue.filter((v): v is string => typeof v === 'string')
+      : undefined
+  const defaultSingle = !multiple ? readString(props.defaultValue) : undefined
+
+  const [localSingle, setLocalSingle] = useState(
+    controlledSingle ?? defaultSingle ?? '',
+  )
+  const [localMulti, setLocalMulti] = useState<string[]>(
+    controlledMulti ?? defaultMulti ?? [],
+  )
 
   const selectedSet = new Set<string>(
     multiple

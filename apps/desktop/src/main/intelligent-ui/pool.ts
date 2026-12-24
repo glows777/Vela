@@ -14,6 +14,7 @@ import { compileIntelligentUi } from '../../shared/intelligent-ui/compiler.ts'
 import {
   type IntelligentUiRequest,
   VELA_UI_LIMITS,
+  type VelaUiCompileMode,
   type VelaUiDispatchInput,
   type VelaUiEvent,
   type VelaUiRenderInput,
@@ -121,11 +122,31 @@ export function dispatchIntelligentUiRequest(
           'Invalid Intelligent UI streaming flag: expected boolean',
         )
       }
+      let mode: VelaUiCompileMode | undefined
+      if (input.mode !== undefined) {
+        if (input.mode !== 'fenced' && input.mode !== 'mdx') {
+          throw new Error(
+            'Invalid Intelligent UI compile mode: expected "fenced" or "mdx"',
+          )
+        }
+        mode = input.mode
+      }
+      let ptySoftWrap: boolean | undefined
+      if (input.ptySoftWrap !== undefined) {
+        if (typeof input.ptySoftWrap !== 'boolean') {
+          throw new Error(
+            'Invalid Intelligent UI ptySoftWrap flag: expected boolean',
+          )
+        }
+        ptySoftWrap = input.ptySoftWrap
+      }
       return pool.render({
         instanceId,
         scope,
         source: input.source,
         streaming: input.streaming,
+        ...(mode !== undefined ? { mode } : {}),
+        ...(ptySoftWrap !== undefined ? { ptySoftWrap } : {}),
       })
     }
     case 'dispatch': {
@@ -443,6 +464,8 @@ export function createIntelligentUiPool(
       const existing = latched.get(input.instanceId)
       const compiled = compileIntelligentUi(input.source, {
         streaming: input.streaming,
+        mode: input.mode,
+        ptySoftWrap: input.ptySoftWrap,
       })
 
       if (compiled.status === 'pending') {
