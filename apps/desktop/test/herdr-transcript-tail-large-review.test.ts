@@ -1312,4 +1312,63 @@ describe('PR #1181 review regression suite', () => {
       expect(parsed.messages[0]?.tools?.[0]?.status).toBe('error')
     }
   })
+
+  test('round-8 Codex P2: POSIX tail_open fetches full 4096-byte fingerprint when incomplete trailing line pushes windowEndByte near sliceStart', async () => {
+    await withTempHome(async (homeDir) => {
+      const rel = '.codex/sessions/2026/posix-short-fp.jsonl'
+      const abs = join(homeDir, rel)
+      mkdirSync(join(homeDir, '.codex', 'sessions', '2026'), {
+        recursive: true,
+      })
+      const earlier = Array.from({ length: 12 }, (_, i) =>
+        codexUser(`earlier-${i}-${'e'.repeat(600)}`),
+      ).join('\n')
+      const recent1 = codexUser('recent-one')
+      const recent2 = codexUser('recent-two')
+      // ~2 MiB incomplete trailing line (no '\n') leaves usable.length < 4096 inside the 2 MiB tail window.
+      const incomplete = `{"type":"event_msg","payload":{"type":"user_message","message":"${'I'.repeat(2 * 1024 * 1024 - 300)}`
+      writeFileSync(
+        abs,
+        `${earlier}\n${recent1}\n${recent2}\n${incomplete}`,
+        'utf8',
+      )
+
+      const reader = createTranscriptTailReader({
+        binding: {
+          kind: 'file',
+          engine: 'codex',
+          sessionId: 'posix-short-fp',
+          path: rel,
+          source: 'label',
+        },
+        on: 'minimal',
+        io: makeIO(homeDir, {
+          async readLines() {
+            throw new Error('file is over 64 MB')
+          },
+          async exec({ argv }) {
+            return argv[0] === 'python3'
+              ? { code: 127, stdout: '', stderr: 'python3: not found' }
+              : runRealCommand(homeDir, argv)
+          },
+        }),
+        byteWindowTargetBytes: 2 * 1024 * 1024,
+      })
+
+      const opened = await reader.open()
+      expect(opened.messages.map((m) => m.text)).toEqual([
+        'recent-one',
+        'recent-two',
+      ])
+      expect(opened.hasEarlier).toBe(true)
+
+      const loaded = await reader.loadEarlier()
+      expect(
+        loaded.messages.some((m) => m.text.startsWith('earlier-11-')),
+      ).toBe(true)
+      // Unchanged tail() must NOT detect a false fingerprint mismatch or drop earlier history.
+      const tailed = await reader.tail()
+      expect(tailed).toBe(loaded)
+    })
+  })
 })

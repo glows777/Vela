@@ -451,6 +451,33 @@ async function skipOversizePosixForward(input: {
   throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
 }
 
+async function ensureCompletePosixFingerprint(
+  io: TranscriptIO,
+  on: string,
+  rootRel: string,
+  path: string,
+  mode: 'tail_open' | 'before' | 'after',
+  res: ByteWindowPage | ByteWindowTailResult,
+): Promise<ByteWindowPage | ByteWindowTailResult> {
+  if (mode === 'before') return res
+  const page = 'kind' in res ? (res.kind === 'append' ? res.page : null) : res
+  if (!page) return res
+  const expectedLen = Math.min(TAIL_FINGERPRINT_BYTES, page.windowEndByte)
+  if (expectedLen <= 0 || page.fingerprint.length === expectedLen * 2) {
+    return res
+  }
+  const fpChunk = await readPosixChunk(
+    io,
+    on,
+    rootRel,
+    path,
+    page.windowEndByte - expectedLen,
+    expectedLen,
+  )
+  const nextPage = { ...page, fingerprint: fpChunk.buf.toString('hex') }
+  return 'kind' in res ? { kind: 'append', page: nextPage } : nextPage
+}
+
 async function readRemotePosixFallback(input: {
   io: TranscriptIO
   on: string
@@ -462,6 +489,15 @@ async function readRemotePosixFallback(input: {
   targetBytes: number
 }): Promise<ByteWindowPage | ByteWindowTailResult> {
   const rootRel = allowedRootRelative(input.engine)
+  const withFullFp = (res: ByteWindowPage | ByteWindowTailResult) =>
+    ensureCompletePosixFingerprint(
+      input.io,
+      input.on,
+      rootRel,
+      input.path,
+      input.mode,
+      res,
+    )
   let maxBytes = input.targetBytes
   let capped = false
   let widened = false
@@ -496,7 +532,7 @@ async function readRemotePosixFallback(input: {
       engine: input.engine,
       targetBytes: input.targetBytes,
     })
-    if (parsed !== 'retry_wider') return parsed
+    if (parsed !== 'retry_wider') return withFullFp(parsed)
     if (!capped && !widened && maxBytes < REMOTE_MAX_WINDOW_BYTES) {
       widened = true
       maxBytes = REMOTE_MAX_WINDOW_BYTES
@@ -506,24 +542,28 @@ async function readRemotePosixFallback(input: {
     break
   }
   if (input.mode === 'after') {
-    return skipOversizePosixForward({
+    return withFullFp(
+      await skipOversizePosixForward({
+        io: input.io,
+        on: input.on,
+        rootRel,
+        engine: input.engine,
+        path: input.path,
+        cursor: input.cursor,
+      }),
+    )
+  }
+  return withFullFp(
+    await skipOversizePosixBackward({
       io: input.io,
       on: input.on,
       rootRel,
       engine: input.engine,
       path: input.path,
+      mode: input.mode,
       cursor: input.cursor,
-    })
-  }
-  return skipOversizePosixBackward({
-    io: input.io,
-    on: input.on,
-    rootRel,
-    engine: input.engine,
-    path: input.path,
-    mode: input.mode,
-    cursor: input.cursor,
-  })
+    }),
+  )
 }
 
 /**
