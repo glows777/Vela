@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.5] - 2026-12-24
+
 ### Added
 
 - Unify Herdr main-process live streaming across local and remote engines behind `HerdrLiveStreamHub`, add the in-band `OSC 7599` structured delta protocol over `herdr-core` `terminal.attach(observe: true)` streams with `HerdrLivePreview.source` (`structured` / `pty`, synced to `VelaProtocol` Swift), and emit chunked (`<= 384` B UTF-8) `OSC 7599` frames from interactive `vela` CLI sessions when `HC_TERMINAL_ID` is set. [#1190](https://github.com/glows777/Vela/issues/1190)
