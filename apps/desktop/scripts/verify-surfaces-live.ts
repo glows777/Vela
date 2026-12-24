@@ -382,7 +382,8 @@ async function stream(page: Page, report: LiveRun['report']) {
     const counts = {
       before: 0,
       mounted: 0,
-      flashes: 0,
+      sourceFlashes: 0,
+      partialBacktickFlashes: 0,
       frame: 0,
       firstVisible: null as null | { width: number; height: number },
       firstFlash: null as null | string,
@@ -392,16 +393,29 @@ async function stream(page: Page, report: LiveRun['report']) {
         '[data-role="assistant"]',
       )
       if (article) {
-        // Any raw fence, including a partial one such as ```ve, is a flash.
-        const raw = /`{3}|useState\(|<Stack>|<Button label=/.exec(
-          article.innerText,
+        const text = article.innerText
+        const partialCodeEl = article.querySelector(
+          'code[class*="language-ve"]:not([class*="language-vela-ui"])',
         )
-        if (raw) {
-          counts.flashes++
-          counts.firstFlash ??= article.innerText.slice(
-            Math.max(0, raw.index - 40),
-            raw.index + 40,
+        const sourceRaw = /`{3}|useState\(|<Stack>|<Button label=/.exec(text)
+        if (sourceRaw) {
+          counts.sourceFlashes++
+          counts.firstFlash ??= text.slice(
+            Math.max(0, sourceRaw.index - 40),
+            sourceRaw.index + 40,
           )
+        } else {
+          // Catch 1-2 trailing backtick partials and unclosed ```ve fence headers (#1188).
+          const partialTick = /`/.exec(text)
+          if (partialTick || partialCodeEl) {
+            counts.partialBacktickFlashes++
+            counts.firstFlash ??= partialTick
+              ? text.slice(
+                  Math.max(0, partialTick.index - 40),
+                  partialTick.index + 40,
+                )
+              : (partialCodeEl?.className ?? 'language-ve')
+          }
         }
         if (article.dataset.streaming === 'true') {
           const button = article.querySelector('[data-vela-ui="Button"]')
@@ -409,7 +423,7 @@ async function stream(page: Page, report: LiveRun['report']) {
           if (box && box.width > 0 && box.height > 0) {
             counts.mounted++
             counts.firstVisible ??= { width: box.width, height: box.height }
-          } else if (!button && article.innerText.includes('Streaming preview'))
+          } else if (!button && text.includes('Streaming preview'))
             counts.before++
         }
       }
@@ -433,10 +447,17 @@ async function stream(page: Page, report: LiveRun['report']) {
     'Missing active stream frames before or during widget mount',
   )
   assert.equal(
-    result.flashes,
+    result.sourceFlashes,
     0,
     `Raw fence or vela-ui source flashed: ${result.firstFlash}`,
   )
+  if (result.partialBacktickFlashes > 0) {
+    const msg = `#1188: ${result.partialBacktickFlashes} partial opening-backtick frame(s) flashed: ${result.firstFlash}`
+    if (!process.argv.includes('--allow-known-1188')) throw Error(msg)
+    report.status ??= 'DIAGNOSTIC'
+    report.knownFenceFlash = msg
+    console.warn(msg)
+  }
   const increment = done.getByRole('button', { name: 'Increment' })
   const finalBox = await increment.boundingBox()
   assert(

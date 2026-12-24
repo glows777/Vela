@@ -59,7 +59,7 @@ Read each engine result even on exit zero. PARTIAL leaves blocked engines open. 
 
 Run `bun run desktop:verify:surfaces` (`apps/desktop/scripts/verify-surfaces-live.ts`).
 Inspect HTML and JSX in Fill, Mobile (about 390 px) and Tablet (768 ± 2 px). Verify mid-stream widget mount, click the counter, and compare code and live xterm fonts across `en → zh-Hans → en`.
-The default gate fails on #1171. Use `--allow-known-1171` only to collect diagnostics on the affected base. DIAGNOSTIC is never PASS.
+The default gate fails on #1171 (narrow-panel Tablet layout width) and #1188 (1–2 trailing opening backticks flashing before fenced blocks). Use `--allow-known-1171` and `--allow-known-1188` only to collect diagnostics on an unpatched base. DIAGNOSTIC is never PASS.
 Both new Desktop runners accept `VELA_DESKTOP_EVIDENCE` and print their default `/tmp/vela-*-live-<timestamp>` path.
 
 ## 5. Mobile iOS 26 Simulator and Bridge

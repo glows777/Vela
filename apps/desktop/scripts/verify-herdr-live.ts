@@ -331,11 +331,18 @@ async function withPtySamples<T>(
     done = true
     return value
   } finally {
-    const observed = await sizes.evaluate((stop) => stop())
-    record(observed)
-    if (done) {
-      assert(observed.samples > 2, 'No continuous PTY samples')
-      assert.deepEqual(observed.changes, [], 'PTY changed while switching')
+    const observed = await sizes
+      .evaluate((stop) => stop())
+      .catch((error) => {
+        if (done) throw error
+        return null
+      })
+    if (observed) {
+      record(observed)
+      if (done) {
+        assert(observed.samples > 2, 'No continuous PTY samples')
+        assert.deepEqual(observed.changes, [], 'PTY changed while switching')
+      }
     }
   }
 }
