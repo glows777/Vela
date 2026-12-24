@@ -814,5 +814,76 @@ describe('PR #1181 review regression suite', () => {
     expect(pTool?.name).toBe('write')
     expect(pTool?.status).toBe('error')
     expect(pTool?.output).toContain(LARGE_OUTPUT_PLACEHOLDER)
+
+    // Claude missing top-level type consults message.role === 'assistant'.
+    const cRoleOnly = JSON.parse(
+      salvageTruncatedOversizedLine(
+        Buffer.from(
+          '{"uuid":"u_role","message":{"role":"assistant","content":"hi',
+          'utf8',
+        ),
+        Buffer.from('"}}', 'utf8'),
+        'claude',
+      ),
+    ) as Record<string, unknown>
+    expect(cRoleOnly.type).toBe('assistant')
+  })
+
+  test('round-3 Codex P2: Agy PLANNER_RESPONSE compacts/salvages oversized tool_calls while retaining id/name pairing with GENERIC', () => {
+    const rawPlanner = JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      step_index: 10,
+      model: 'gemini-2.5-pro',
+      created_at: '2026-12-24T00:00:01Z',
+      content: 'Writing the file.',
+      tool_calls: [
+        {
+          id: 'agy_call_1',
+          name: 'write_file',
+          args: { path: '/tmp/big.txt', content: 'A'.repeat(3 * 1024 * 1024) },
+        },
+      ],
+    })
+    const generic = JSON.stringify({
+      type: 'GENERIC',
+      status: 'DONE',
+      step_index: 11,
+      tool_call_id: 'agy_call_1',
+      created_at: '2026-12-24T00:00:02Z',
+      content: 'Wrote 3 MiB.',
+    })
+    const compacted = compactOversizedLine(rawPlanner, 'agy')
+    const parsedCompact = parseAgyTranscript(
+      [
+        { lineNumber: 1, text: compacted },
+        { lineNumber: 2, text: generic },
+      ],
+      'agy-s',
+    )
+    expect(parsedCompact.messages).toHaveLength(1)
+    expect(parsedCompact.messages[0]?.tools?.[0]?.id).toBe('agy_call_1')
+    expect(parsedCompact.messages[0]?.tools?.[0]?.name).toBe('write_file')
+    expect(parsedCompact.messages[0]?.tools?.[0]?.status).toBe('done')
+    expect(parsedCompact.messages[0]?.tools?.[0]?.output).toBe('Wrote 3 MiB.')
+
+    // Hard-cap salvage (> 4 MiB) also preserves PLANNER_RESPONSE.tool_calls id/name.
+    const salvaged = salvageTruncatedOversizedLine(
+      Buffer.from(rawPlanner.slice(0, 65_536), 'utf8'),
+      Buffer.from(rawPlanner.slice(-4_096), 'utf8'),
+      'agy',
+    )
+    const parsedSalvage = parseAgyTranscript(
+      [
+        { lineNumber: 1, text: salvaged },
+        { lineNumber: 2, text: generic },
+      ],
+      'agy-s',
+    )
+    expect(parsedSalvage.messages).toHaveLength(1)
+    expect(parsedSalvage.messages[0]?.tools?.[0]?.id).toBe('agy_call_1')
+    expect(parsedSalvage.messages[0]?.tools?.[0]?.name).toBe('write_file')
+    expect(parsedSalvage.messages[0]?.tools?.[0]?.status).toBe('done')
+    expect(parsedSalvage.messages[0]?.tools?.[0]?.output).toBe('Wrote 3 MiB.')
   })
 })

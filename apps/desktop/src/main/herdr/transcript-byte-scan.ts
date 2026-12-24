@@ -171,7 +171,7 @@ export function scanDepthOneObject(text: string): DepthOneFields {
  */
 export function extractContentToolCalls(
   contentSlice: string,
-  matchTypes: ReadonlySet<string>,
+  matchTypes: ReadonlySet<string> | null,
 ): Array<{ id?: string; name: string }> {
   const start = contentSlice.indexOf('[')
   if (start < 0) return []
@@ -188,7 +188,10 @@ export function extractContentToolCalls(
     const elem = scanDepthOneObject(contentSlice.slice(i))
     const elemType = elem.strings.get('type')
     const elemName = elem.strings.get('name')
-    if (elemType && matchTypes.has(elemType) && elemName) {
+    if (
+      elemName &&
+      (matchTypes === null || (elemType && matchTypes.has(elemType)))
+    ) {
       const elemId = elem.strings.get('id')
       calls.push({ ...(elemId ? { id: elemId } : {}), name: elemName })
     }

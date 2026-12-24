@@ -310,10 +310,37 @@ function compactAgyRecord(rec: Record<string, unknown>): string {
   if (Array.isArray(rec.tool_calls)) {
     out.tool_calls =
       estimateJsonSize(rec.tool_calls) > MAX_COMPACT_FIELD_CHARS
-        ? []
+        ? compactAgyToolCalls(rec.tool_calls)
         : rec.tool_calls
   }
   return JSON.stringify(out)
+}
+
+function compactAgyToolCalls(calls: unknown[]): unknown[] {
+  const out: unknown[] = []
+  for (const item of calls) {
+    const call = asRecord(item)
+    if (!call || typeof call.name !== 'string' || !call.name) continue
+    if (estimateJsonSize(call) <= MAX_COMPACT_FIELD_CHARS) {
+      out.push(call)
+      continue
+    }
+    const next: Record<string, unknown> = { name: call.name }
+    if (typeof call.id === 'string' && call.id) next.id = call.id
+    const argKey = Object.hasOwn(call, 'args')
+      ? 'args'
+      : Object.hasOwn(call, 'arguments')
+        ? 'arguments'
+        : null
+    if (argKey) {
+      next[argKey] =
+        estimateJsonSize(call[argKey]) > MAX_COMPACT_FIELD_CHARS
+          ? { summary: LARGE_OUTPUT_PLACEHOLDER }
+          : call[argKey]
+    }
+    out.push(next)
+  }
+  return out
 }
 
 /**
@@ -481,7 +508,12 @@ function salvageClaude(head: string, tail: string): string {
 
   if (!type && !uuid && !toolUseId && toolCalls.length === 0) return ''
   const resolvedType =
-    type ?? (toolUseId ? 'user' : toolCalls.length > 0 ? 'assistant' : 'user')
+    type ??
+    (toolUseId
+      ? 'user'
+      : toolCalls.length > 0 || msgRole === 'assistant'
+        ? 'assistant'
+        : 'user')
   const content = toolUseId
     ? [
         {
@@ -591,12 +623,25 @@ function salvageAgy(head: string, tail: string): string {
     top.strings.get('tool_call_id') ?? matchTailString(tail, 'tool_call_id')
   const createdAt =
     top.strings.get('created_at') ?? matchTailString(tail, 'created_at')
+  const toolCalls =
+    agyType === 'PLANNER_RESPONSE'
+      ? extractContentToolCalls(top.arraySlices.get('tool_calls') ?? '', null)
+      : []
   return JSON.stringify({
     type: agyType,
     status,
     ...(stepIndex !== undefined ? { step_index: stepIndex } : {}),
     ...(toolCallId ? { tool_call_id: toolCallId } : {}),
     ...(createdAt ? { created_at: createdAt } : {}),
+    ...(toolCalls.length > 0
+      ? {
+          tool_calls: toolCalls.map((call) => ({
+            ...(call.id ? { id: call.id } : {}),
+            name: call.name,
+            args: { summary: LARGE_OUTPUT_PLACEHOLDER },
+          })),
+        }
+      : {}),
     content: LARGE_OUTPUT_PLACEHOLDER,
   })
 }
