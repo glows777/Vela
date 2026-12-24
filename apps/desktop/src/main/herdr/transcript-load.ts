@@ -344,6 +344,27 @@ export async function executeBackgroundRefresh(input: {
   }
 }
 
+function preserveFinishedCachedBinding(
+  terminal: HerdrTerminal,
+  resolved: SessionBinding,
+  cached: TranscriptCacheEntry | undefined,
+  manual: ManualBinding | undefined,
+): SessionBinding {
+  if (
+    terminal.state !== 'live' &&
+    !manual &&
+    resolved.kind === 'unbound' &&
+    resolved.reason === 'no_session_proof' &&
+    cached &&
+    cached.manualKey === null &&
+    (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc') &&
+    cached.binding.engine === resolved.engine
+  ) {
+    return cached.binding
+  }
+  return resolved
+}
+
 /** Resolves the session binding for a full transcript load or refresh, reusing cache when permitted. */
 export async function resolveBindingForLoad(input: {
   terminal: HerdrTerminal
@@ -360,11 +381,16 @@ export async function resolveBindingForLoad(input: {
     isReusableTranscriptCache(terminal, cached, manual)
   const binding = reused
     ? cached!.binding
-    : await resolveSessionBinding({
-        terminal: toBindingTerminal(terminal),
-        io,
-        manual: manual ?? null,
-      })
+    : preserveFinishedCachedBinding(
+        terminal,
+        await resolveSessionBinding({
+          terminal: toBindingTerminal(terminal),
+          io,
+          manual: manual ?? null,
+        }),
+        cached,
+        manual,
+      )
   return { binding, reused }
 }
 
@@ -382,11 +408,16 @@ export async function resolveActiveTerminalBinding(input: {
     cached.manualKey === manualBindingKeyOf(manual)
   const binding = reuse
     ? cached.binding
-    : await resolveSessionBinding({
-        terminal: toBindingTerminal(terminal),
-        io,
-        manual: manual ?? null,
-      })
+    : preserveFinishedCachedBinding(
+        terminal,
+        await resolveSessionBinding({
+          terminal: toBindingTerminal(terminal),
+          io,
+          manual: manual ?? null,
+        }),
+        cached,
+        manual,
+      )
   return {
     terminal,
     binding,

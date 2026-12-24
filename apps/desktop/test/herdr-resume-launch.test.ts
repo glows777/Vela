@@ -1269,4 +1269,561 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     expect(untitled.meta).toBe('')
     expect(untitled.tooltip).toContain(UUID_AGY)
   })
+
+  test('Issue #1186: finished unlabeled Codex terminal binds and resumes from screen hint or watched cache', async () => {
+    const { extractCodexScreenResumeSessionId } = await import(
+      '../src/main/herdr/adapters/codex/index.ts'
+    )
+    const { HerdrTranscriptService } = await import(
+      '../src/main/herdr/transcript-service.ts'
+    )
+    const { execFileSync } = await import('node:child_process')
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import(
+      'node:fs'
+    )
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    // 1. Pure parser: standalone bottom-to-top exit banner, narrow wrap, ANSI CSI, and negative controls.
+    const olderId = '01a2a701-fe2b-7350-851a-b46ff9d447b6'
+    const finalId = '01a2a705-ac46-77f1-86ac-a345a15dae8c'
+    expect(
+      extractCodexScreenResumeSessionId(
+        [
+          `› Why did codex resume ${olderId} fail earlier?`,
+          `  codex resume ${olderId}`,
+          'To continue this session, run:',
+          `  \x1b[36mcodex resume ${finalId}\x1b[0m`,
+          'Or run codex resume --all and select Say MARKER_OSCAR.',
+        ].join('\n'),
+      ),
+    ).toBe(finalId)
+    expect(
+      extractCodexScreenResumeSessionId(
+        `To continue this session, run:\n  codex resume 01a2a705-ac46-77f1-86ac-\na345a15dae8c\nOr run codex resume --all`,
+      ),
+    ).toBe(finalId)
+    expect(
+      extractCodexScreenResumeSessionId(
+        `› Ask about codex resume ${olderId} inline without exiting`,
+      ),
+    ).toBeNull()
+
+    // 2. Unwatched finished Codex (t10), watched-then-SIGKILL'd Codex (t12), nonexistent UUID, and finished shell.
+    const home = mkdtempSync(join(tmpdir(), 'vela-1186-unit-'))
+    try {
+      const sessionsDir = join(home, '.codex', 'sessions', '2026', '12', '24')
+      mkdirSync(sessionsDir, { recursive: true })
+      const mikeRollout = join(
+        sessionsDir,
+        `rollout-2026-12-24T10-00-00-${olderId}.jsonl`,
+      )
+      const oscarRollout = join(
+        sessionsDir,
+        `rollout-2026-12-24T10-05-00-${finalId}.jsonl`,
+      )
+      writeFileSync(
+        mikeRollout,
+        `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Say MARKER_MIKE' } })}\n`,
+      )
+      writeFileSync(
+        oscarRollout,
+        `${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Say MARKER_OSCAR' } })}\n`,
+      )
+      const lockDir = join(home, '.codex', 'thread-writer-locks')
+      mkdirSync(lockDir, { recursive: true })
+      const oscarLock = join(lockDir, `${finalId}.lock`)
+      writeFileSync(oscarLock, '')
+
+      let t12State: 'live' | 'finished' = 'live'
+      const getTerminals = (): HerdrTerminal[] => [
+        makeTerminal('t10', {
+          state: 'finished',
+          engine: 'codex',
+          argv: ['codex', '--no-alt-screen'],
+          labels: {},
+          title: '',
+          pid: null,
+        }),
+        makeTerminal('t12', {
+          state: t12State,
+          engine: 'codex',
+          argv: ['codex', '--no-daemon', '--no-alt-screen'],
+          labels: t12State === 'live' ? {} : { 'herdr.seen': '1' },
+          title: t12State === 'live' ? 'Say MARKER_OSCAR | work' : '',
+          pid: t12State === 'live' ? process.pid : null,
+        }),
+        makeTerminal('t-bogus', {
+          state: 'finished',
+          engine: 'codex',
+          argv: ['codex'],
+          labels: {},
+          title: '',
+          pid: null,
+        }),
+        makeTerminal('t-shell', {
+          state: 'finished',
+          engine: 'zsh',
+          argv: ['/bin/zsh', '-li'],
+          labels: {},
+          title: '',
+          pid: null,
+        }),
+      ]
+      const spawned: unknown[] = []
+      const client = {
+        getSnapshot: (): HerdrSnapshot => ({
+          connection: 'connected',
+          socketPath: '/tmp/hc.sock',
+          herdrAppAvailable: false,
+          machines: [],
+          terminals: getTerminals(),
+          templates: [],
+          docs: {},
+        }),
+        subscribe: () => () => {},
+        async fileRead(opts: { path: string }) {
+          const text = await Bun.file(opts.path).text()
+          const lines = text.split('\n').length
+          return { text, first: 1, last: lines, lines }
+        },
+        async machineExec() {
+          return { code: 1, stdout: '', stderr: '' }
+        },
+        async readScreen(terminal: string) {
+          if (terminal === 't10') {
+            return {
+              text: `To continue this session, run:\n  codex resume ${olderId}\n`,
+              complete: true,
+              how: 'screen',
+              why: null,
+            }
+          }
+          if (terminal === 't-bogus') {
+            return {
+              text: '  codex resume 99999999-9999-7999-8999-999999999999\n',
+              complete: true,
+              how: 'screen',
+              why: null,
+            }
+          }
+          return { text: '', complete: true, how: 'screen', why: null }
+        },
+        async run(opts: { argv: string[]; labels?: Record<string, string> }) {
+          spawned.push(opts)
+          return { address: `t-resumed-${spawned.length}` }
+        },
+        async get(addr: string) {
+          return makeTerminal(addr, { state: 'live', engine: 'codex' })
+        },
+        async label() {},
+      }
+      const service = new HerdrTranscriptService({ client, homeDir: home })
+      try {
+        // Palette includes resume keywords for finished unlabeled Codex agents.
+        const paletteItems = buildAppPaletteItems({
+          locale: 'en',
+          projects: [],
+          sessions: {},
+          herdrSnapshot: client.getSnapshot(),
+          hasSessionsRail: false,
+          panelOpen: false,
+          sidebarCollapsed: false,
+          canInspect: false,
+          inspectorOpen: false,
+          mod: 'Ctrl+',
+          shiftMod: 'Ctrl+Shift+',
+          openProjectPage: () => {},
+          openSession: () => {},
+          openAgent: () => {},
+          resumeAgent: () => {},
+          newSession: () => {},
+          openNewProject: () => {},
+          goHome: () => {},
+          goRoutines: () => {},
+          goMemory: () => {},
+          toggleSidebar: () => {},
+          togglePanel: () => {},
+          toggleInspector: () => {},
+          openProjectSettings: () => {},
+          openGeneralSettings: () => {},
+          openSettingsSection: () => {},
+          setTheme: () => {},
+        })
+        expect(
+          paletteItems.find((item) => item.id === 'agent:t10')?.keywords,
+        ).toContain('resume')
+
+        // Unwatched t10 binds from screen hint -> finished page has Resume session AND Ctrl+K resumes it.
+        const t10Transcript = await service.getTranscript('t10')
+        expect(t10Transcript.binding).toMatchObject({
+          kind: 'file',
+          engine: 'codex',
+          sessionId: olderId,
+        })
+        const t10Bar = renderToStaticMarkup(
+          createElement(HerdrFinishedBar, {
+            terminal: getTerminals()[0]!,
+            canResume: t10Transcript.binding.kind === 'file',
+            onResumeTerminal: () => {},
+          }),
+        )
+        expect(t10Bar).toContain('Resume session')
+        const resT10 = await resumeHerdrTerminal(client, 't10', {
+          transcriptService: service,
+          launchOptions: { home },
+        })
+        expect(resT10).toMatchObject({ resumed: true, reused: false })
+        expect(spawned[0]).toMatchObject({
+          argv: expect.arrayContaining(['codex', 'resume', olderId]),
+          labels: expect.objectContaining({
+            'vela.session': `codex:id:${olderId}`,
+          }),
+        })
+
+        // Nonexistent UUID on screen fails closed; finished shell does not resume.
+        expect((await service.getTranscript('t-bogus')).binding.kind).toBe(
+          'unbound',
+        )
+        expect(
+          await resumeHerdrTerminal(client, 't-bogus', {
+            transcriptService: service,
+            launchOptions: { home },
+          }),
+        ).toEqual({ resumed: false, reason: 'no_session' })
+        expect(
+          await resumeHerdrTerminal(client, 't-shell', {
+            transcriptService: service,
+            launchOptions: { home },
+          }),
+        ).toEqual({ resumed: false, reason: 'no_session' })
+
+        // Watched live t12 bound automatically retains its cached binding if SIGKILL'd with empty screen.
+        const { resolveActiveTerminalBinding, resolveBindingForLoad } =
+          await import('../src/main/herdr/transcript-load.ts')
+        const emptyScreenService = new HerdrTranscriptService({
+          client: {
+            ...client,
+            async readScreen() {
+              return { text: '', complete: true, how: 'screen', why: null }
+            },
+          },
+          homeDir: home,
+        })
+        t12State = 'finished'
+        const cachedAuto = {
+          bindingKey: `file:codex:${finalId}:${oscarRollout}:pid`,
+          bindingSig: 'live-sig',
+          manualKey: null,
+          binding: {
+            kind: 'file' as const,
+            engine: 'codex' as const,
+            sessionId: finalId,
+            path: oscarRollout,
+            source: 'pid' as const,
+          },
+          state: {
+            terminal: 't12',
+            binding: {
+              kind: 'file' as const,
+              engine: 'codex' as const,
+              sessionId: finalId,
+              source: 'pid' as const,
+            },
+            messages: [],
+            hasEarlier: false,
+            totalLines: 1,
+          },
+        }
+        const finishedT12 = getTerminals()[1]!
+        const emptyIo = {
+          homeDir: home,
+          isLocal: () => true,
+          async readLines() {
+            return { text: '', first: 0, last: 0, lines: 0 }
+          },
+          async readLocalFile() {
+            return null
+          },
+          async exec() {
+            return { code: 1, stdout: '', stderr: '' }
+          },
+          async readScreen() {
+            return ''
+          },
+        }
+        expect(
+          (
+            await resolveBindingForLoad({
+              terminal: finishedT12,
+              cached: cachedAuto,
+              manual: undefined,
+              watchMode: 'refresh',
+              forceRebind: true,
+              io: emptyIo,
+            })
+          ).binding,
+        ).toMatchObject({
+          kind: 'file',
+          engine: 'codex',
+          sessionId: finalId,
+        })
+        expect(
+          (
+            await resolveActiveTerminalBinding({
+              terminal: finishedT12,
+              cached: cachedAuto,
+              manual: undefined,
+              io: emptyIo,
+            })
+          ).binding,
+        ).toMatchObject({
+          kind: 'file',
+          engine: 'codex',
+          sessionId: finalId,
+        })
+        emptyScreenService.dispose()
+
+        // Normal exit on t12 also binds fresh from screen hint via HerdrTranscriptService.
+        const serviceAuto = new HerdrTranscriptService({
+          client: {
+            ...client,
+            async readScreen() {
+              return {
+                text: `  codex resume ${finalId}\n`,
+                complete: true,
+                how: 'screen',
+                why: null,
+              }
+            },
+          },
+          homeDir: home,
+        })
+        const t12After = await serviceAuto.getTranscript('t12')
+        expect(t12After.binding).toMatchObject({
+          kind: 'file',
+          engine: 'codex',
+          sessionId: finalId,
+        })
+        const resT12 = await resumeHerdrTerminal(client, 't12', {
+          transcriptService: serviceAuto,
+          launchOptions: { home },
+        })
+        expect(resT12).toMatchObject({ resumed: true, reused: false })
+        serviceAuto.dispose()
+      } finally {
+        service.dispose()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+
+    // 3. Real installed codex + isolated hc normal /quit unlabeled journey (#1186 live binary proof).
+    const codexBin = Bun.which('codex')
+    const hcBin = Bun.which('hc')
+    if (codexBin && hcBin) {
+      const root = mkdtempSync(join(tmpdir(), 'vela-1186-live-'))
+      const cwd = join(root, 'work')
+      const codexHome = join(root, '.codex')
+      const sock = join(root, 'hc.sock')
+      mkdirSync(cwd, { recursive: true })
+      mkdirSync(codexHome, { recursive: true })
+      mkdirSync(join(root, 'tmp'), { recursive: true })
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch() {
+          const item = {
+            type: 'message',
+            id: 'msg_1186',
+            role: 'assistant',
+            phase: 'final_answer',
+            status: 'completed',
+            content: [
+              { type: 'output_text', text: 'REPLY_MIKE_1186', annotations: [] },
+            ],
+          }
+          const response = {
+            id: crypto.randomUUID(),
+            object: 'response',
+            created_at: Math.floor(Date.now() / 1000),
+            model: 'gpt-5.4',
+            status: 'completed',
+            output: [item],
+            usage: { input_tokens: 16, output_tokens: 16, total_tokens: 32 },
+          }
+          const events = [
+            {
+              type: 'response.created',
+              response: { ...response, status: 'in_progress', output: [] },
+            },
+            {
+              type: 'response.output_item.added',
+              output_index: 0,
+              item: { ...item, status: 'in_progress', content: [] },
+            },
+            {
+              type: 'response.output_text.delta',
+              output_index: 0,
+              content_index: 0,
+              item_id: item.id,
+              delta: 'REPLY_MIKE_1186',
+            },
+            { type: 'response.output_item.done', output_index: 0, item },
+            { type: 'response.completed', response },
+          ]
+          const sse = events
+            .map(
+              (ev, sequence_number) =>
+                `event: ${ev.type}\ndata: ${JSON.stringify({ ...ev, sequence_number })}\n\n`,
+            )
+            .join('')
+          return new Response(sse, {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        },
+      })
+      writeFileSync(
+        join(codexHome, 'config.toml'),
+        `model_provider="mock"\nmodel="gpt-5.4"\ncheck_for_update_on_startup=false\n[features]\nplugins=false\n[analytics]\nenabled=false\n[model_providers.mock]\nname="mock"\nbase_url="http://127.0.0.1:${server.port}/v1"\nwire_api="responses"\n[projects."${cwd}"]\ntrust_level="trusted"\n`,
+      )
+      const hcEnv = {
+        ...process.env,
+        HOME: root,
+        CODEX_HOME: codexHome,
+        HC_SOCKET: sock,
+        TMPDIR: join(root, 'tmp'),
+        XDG_CONFIG_HOME: join(root, 'cfg'),
+        XDG_STATE_HOME: join(root, 'state'),
+        XDG_DATA_HOME: join(root, 'data'),
+        XDG_RUNTIME_DIR: join(root, 'run'),
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+        HTTP_PROXY: '',
+        HTTPS_PROXY: '',
+        ALL_PROXY: '',
+        http_proxy: '',
+        https_proxy: '',
+        all_proxy: '',
+      }
+      const hc = (...args: string[]) =>
+        execFileSync(hcBin, args, { cwd, env: hcEnv, encoding: 'utf8' })
+      try {
+        hc('server', 'start')
+        const { address } = JSON.parse(
+          hc(
+            'run',
+            '--bg',
+            '--no-parent',
+            '--',
+            codexBin,
+            '--no-daemon',
+            '--no-alt-screen',
+            'Say MARKER_MIKE_1186',
+          ),
+        )
+        const replyDeadline = Date.now() + 20_000
+        while (
+          Date.now() < replyDeadline &&
+          !hc('read', '--lines', '0', address).includes('REPLY_MIKE_1186')
+        ) {
+          await Bun.sleep(150)
+        }
+        expect(hc('read', '--lines', '0', address)).toContain('REPLY_MIKE_1186')
+        await Bun.sleep(250)
+        hc('send', address, '/quit')
+        let finishedInfo: HerdrTerminal | undefined
+        const exitDeadline = Date.now() + 10_000
+        while (Date.now() < exitDeadline) {
+          const raw = JSON.parse(hc('get', address))
+          if (raw.state === 'finished') {
+            finishedInfo = makeTerminal(address, {
+              state: 'finished',
+              engine: 'codex',
+              cwd,
+              argv: raw.argv,
+              labels: raw.labels ?? {},
+              title: raw.title ?? '',
+              pid: null,
+              exit_code: raw.exit_code,
+            })
+            break
+          }
+          await Bun.sleep(150)
+        }
+        expect(finishedInfo).toBeDefined()
+        expect(finishedInfo!.labels['vela.session']).toBeUndefined()
+
+        const spawnedLive: {
+          argv: string[]
+          labels?: Record<string, string>
+        }[] = []
+        const liveClient = {
+          getSnapshot: (): HerdrSnapshot => ({
+            connection: 'connected',
+            socketPath: sock,
+            herdrAppAvailable: false,
+            machines: [],
+            terminals: [finishedInfo!],
+            templates: [],
+            docs: {},
+          }),
+          subscribe: () => () => {},
+          async fileRead(opts: { path: string }) {
+            const text = await Bun.file(opts.path).text()
+            const lines = text.split('\n').length
+            return { text, first: 1, last: lines, lines }
+          },
+          async machineExec() {
+            return { code: 1, stdout: '', stderr: '' }
+          },
+          async readScreen(term: string) {
+            return {
+              text: hc('read', '--lines', '0', term),
+              complete: true,
+              how: 'screen',
+              why: null,
+            }
+          },
+          async run(opts: { argv: string[]; labels?: Record<string, string> }) {
+            spawnedLive.push(opts)
+            return { address: 't-live-resumed' }
+          },
+          async get(addr: string) {
+            return makeTerminal(addr, { state: 'live', engine: 'codex', cwd })
+          },
+          async label() {},
+        }
+        const liveService = new HerdrTranscriptService({
+          client: liveClient,
+          homeDir: root,
+        })
+        try {
+          const state = await liveService.getTranscript(address)
+          expect(state.binding.kind).toBe('file')
+          expect(
+            state.messages.some((m) => m.text.includes('REPLY_MIKE_1186')),
+          ).toBe(true)
+          const resumed = await resumeHerdrTerminal(liveClient, address, {
+            transcriptService: liveService,
+            launchOptions: { home: root },
+          })
+          expect(resumed).toMatchObject({ resumed: true, reused: false })
+          expect(spawnedLive[0]?.argv).toContain('resume')
+        } finally {
+          liveService.dispose()
+        }
+      } finally {
+        try {
+          for (const t of JSON.parse(hc('ls', '--all')).terminals) {
+            if (t.state === 'live') hc('kill', t.address)
+            hc('rm', t.address)
+          }
+          hc('server', 'stop')
+        } catch {}
+        await server.stop(true)
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+  }, 35_000)
 })

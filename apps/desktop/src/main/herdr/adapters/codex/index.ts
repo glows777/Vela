@@ -54,6 +54,42 @@ import {
 
 const CODEX_UUID_RE =
   /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i
+const EXACT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CODEX_SCREEN_RESUME_LINE_RE =
+  /^\s*codex(?:\.exe)?\s+resume\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$/i
+const CODEX_SCREEN_CONTINUE_WRAP_RE =
+  /To\s+continue\s+this\s+session,\s*run:\s*codex(?:\.exe)?\s+resume\s+([0-9a-f\s-]{36,64})/gi
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI sequences from screen snapshots
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
+
+/**
+ * Extracts the session UUID from Codex CLI's normal-exit reconnect banner
+ * (`To continue this session, run:\n  codex resume <uuid>`), preferring the
+ * bottommost explicit continue banner (including narrow-pane wrapped lines) and
+ * falling back to standalone `codex resume <uuid>` command lines from bottom to top.
+ */
+export function extractCodexScreenResumeSessionId(raw: string): string | null {
+  if (!raw) return null
+  const clean = raw.replace(ANSI_CSI_RE, '')
+  let bannerId: string | null = null
+  CODEX_SCREEN_CONTINUE_WRAP_RE.lastIndex = 0
+  for (
+    let match = CODEX_SCREEN_CONTINUE_WRAP_RE.exec(clean);
+    match;
+    match = CODEX_SCREEN_CONTINUE_WRAP_RE.exec(clean)
+  ) {
+    const compact = match[1]!.replace(/\s+/g, '').slice(0, 36)
+    if (EXACT_UUID_RE.test(compact)) bannerId = compact
+  }
+  if (bannerId) return bannerId
+  const lines = clean.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const match = CODEX_SCREEN_RESUME_LINE_RE.exec(lines[i]!)
+    if (match?.[1]) return match[1]
+  }
+  return null
+}
 
 /**
  * Parses a `herdr-core` `OSC 7577` / `terminal.keep` resume-command payload
@@ -295,6 +331,23 @@ export const codexAdapter: HerdrEngineAdapter = {
     if (!ctx.isLive || !hasPersistedLabel) {
       const fdBound = await resolveFromOpenFd()
       if (fdBound) return fdBound
+    }
+
+    if (!ctx.isLive && ctx.io.readScreen) {
+      const screen = await ctx.io.readScreen(ctx.terminal.address)
+      const screenSessionId = screen
+        ? extractCodexScreenResumeSessionId(screen)
+        : null
+      if (screenSessionId) {
+        const bound = await codexAdapter.resolveById?.(
+          screenSessionId,
+          ctx.cwd,
+          'argv',
+          ctx.on,
+          ctx.io,
+        )
+        if (bound) return bound
+      }
     }
 
     if (ctx.isGuiLaunch && ctx.isLive) {
