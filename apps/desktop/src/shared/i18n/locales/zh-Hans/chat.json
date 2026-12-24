@@ -277,7 +277,7 @@
   "chat.slash.desc.status": "查看会话概览",
   "chat.slash.desc.thinking": "选择思考强度（/thinking high 可直接切换）",
   "chat.slash.desc.tree": "打开分支树检查器",
-  "chat.slash.desc.ui": "生成内嵌交互式 vela-ui 视图",
+  "chat.slash.desc.ui": "生成内联交互式 Intelligent UI 视图",
   "chat.slash.desc.usage": "查看 Token 用量与费用",
   "chat.slash.exec.approveDecision.approved": "已批准该请求。",
   "chat.slash.exec.approveDecision.cancelled": "已取消该请求。",

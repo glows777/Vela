@@ -277,7 +277,7 @@
   "chat.slash.desc.status": "Session overview",
   "chat.slash.desc.thinking": "Select thinking level (/thinking high switches directly)",
   "chat.slash.desc.tree": "Open the Branch Tree inspector",
-  "chat.slash.desc.ui": "Ask for an interactive inline vela-ui view",
+  "chat.slash.desc.ui": "Ask for an interactive inline Intelligent UI view",
   "chat.slash.desc.usage": "Token usage and cost",
   "chat.slash.exec.approveDecision.approved": "Approval approved.",
   "chat.slash.exec.approveDecision.cancelled": "Approval cancelled.",

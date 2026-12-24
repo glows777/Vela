@@ -34,7 +34,7 @@ import { VELA_DESKTOP_HOST_CONTEXT } from '../../host-context.ts'
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.0.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.1.0'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'

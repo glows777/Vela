@@ -39,6 +39,10 @@ import {
 } from '../src/renderer/intelligent-ui/ui-command.ts'
 import { compileIntelligentUi } from '../src/shared/intelligent-ui/compiler.ts'
 import {
+  hasVelaMdxSignal,
+  scanVelaMdx,
+} from '../src/shared/intelligent-ui/mdx-scanner.ts'
+import {
   isVelaUiHandlerRef,
   VELA_UI_ALL_TYPES,
   type VelaUiNode,
@@ -156,7 +160,10 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       expect(expanded.expandedText).toContain('compare sqlite vs postgres')
       expect(expanded.expandedText).toContain('For this turn only')
       expect(expanded.expandedText).toContain('intelligent-ui')
-      expect(expanded.expandedText).toContain('```vela-ui')
+      expect(expanded.expandedText).toContain('full-message streaming Vela MDX')
+      expect(expanded.expandedText).toContain('<vela-js>')
+      expect(expanded.expandedText).toContain('never use backtick')
+      expect(expanded.expandedText).toContain('<= 75 columns')
       // Self-contained fallback contract works on fresh installs without installed SKILL.md
       expect(expanded.expandedText).toContain('useState')
       expect(expanded.expandedText).toContain('sendToAgent(text)')
@@ -350,11 +357,11 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
   })
 })
 
-describe('Canonical intelligent-ui SKILL.md contract & verified examples', () => {
-  test('meets <= 150 line budget, loads cleanly via Vela SkillLoader, and compiles + runs every example in QuickJS-NG', async () => {
+describe('Canonical intelligent-ui SKILL.md contract & verified MDX examples', () => {
+  test('meets <= 130 line budget, loads cleanly via Vela SkillLoader, enforces PTY rules, and compiles + runs every MDX example in QuickJS-NG', async () => {
     const raw = readFileSync(SKILL_PATH, 'utf8')
     const lineCount = raw.trimEnd().split('\n').length
-    expect(lineCount).toBeLessThanOrEqual(150)
+    expect(lineCount).toBeLessThanOrEqual(130)
 
     const loader = new SkillLoader([SKILL_DIR])
     const skills = loader.load()
@@ -364,7 +371,9 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
     expect(skills[0]!.description.length).toBeGreaterThan(20)
     expect(skills[0]!.disableModelInvocation).toBe(false)
 
-    const blocks = [...raw.matchAll(/```vela-ui\r?\n([\s\S]*?)```/g)].map(
+    // Never teach new ```vela-ui example blocks; all verified examples are full-message MDX.
+    expect([...raw.matchAll(/```vela-ui\r?\n/g)]).toHaveLength(0)
+    const blocks = [...raw.matchAll(/```mdx\r?\n([\s\S]*?)```/g)].map(
       (m) => m[1]!,
     )
     expect(blocks.length).toBe(2)
@@ -372,13 +381,30 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
     const pool = createTrackedPool()
     for (let i = 0; i < blocks.length; i++) {
       const source = blocks[i]!
-      const compiled = compileIntelligentUi(source, { streaming: false })
+      expect(hasVelaMdxSignal(source)).toBe(true)
+
+      // PTY hygiene: zero backticks inside JSX blocks and every JSX line <= 75 cols.
+      const scanned = scanVelaMdx(source, { streaming: false })
+      const jsxSegments = scanned.segments.filter((s) => s.kind === 'jsx-block')
+      expect(jsxSegments.length).toBeGreaterThan(0)
+      for (const seg of jsxSegments) {
+        expect(seg.code).not.toContain('`')
+        for (const line of seg.code.split('\n')) {
+          expect(line.length).toBeLessThanOrEqual(75)
+        }
+      }
+
+      const compiled = compileIntelligentUi(source, {
+        mode: 'mdx',
+        streaming: false,
+      })
       expect(compiled.status).toBe('ok')
 
       const rendered = await pool.render({
         instanceId: `skill-example-${i}`,
         scope: 'test:skill',
         source,
+        mode: 'mdx',
         streaming: false,
       })
       expect(rendered.status).toBe('ready')
@@ -407,11 +433,11 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
         expect(dispatched.actions![0]!.text.length).toBeGreaterThan(10)
       }
 
-      // Example 1 exercises reactive <Markdown> prose + top-down inline derived state end-to-end.
+      // Example 1 exercises live top-level Markdown {expr} + just-in-time <vela-js> end-to-end.
       if (i === 0) {
         const prose = findNode(tree.root, (n) => n.type === 'Markdown')
         expect(prose?.children.join('')).toContain(
-          'At **400 rps** the *balanced* tier needs **3 pods** (`$144/mo`)',
+          'At **400 rps**, the *balanced* tier needs **3 pods** (**$144/mo**)',
         )
         const slider = findNode(tree.root, (n) => n.type === 'Slider')
         const onChange = slider?.props.onChange
@@ -428,58 +454,88 @@ describe('Canonical intelligent-ui SKILL.md contract & verified examples', () =>
             (n) => n.type === 'Markdown',
           )
           expect(live?.children.join('')).toContain(
-            'At **900 rps** the *balanced* tier needs **5 pods** (`$240/mo`)',
+            'At **900 rps**, the *balanced* tier needs **5 pods** (**$240/mo**)',
           )
         }
       }
     }
   })
 
-  test('SKILL.md Example 1 streams progressively in QuickJS-NG with multiple controls rendered before 75% of source arrives', async () => {
+  test('SKILL.md Example 1 streams progressively in 10-char chunks with line-1 Markdown < 5%, interactive slider, and zero snap-back', async () => {
     const raw = readFileSync(SKILL_PATH, 'utf8')
-    const blocks = [...raw.matchAll(/```vela-ui\r?\n([\s\S]*?)```/g)].map(
+    const blocks = [...raw.matchAll(/```mdx\r?\n([\s\S]*?)```/g)].map(
       (m) => m[1]!,
     )
     expect(blocks.length).toBe(2)
     const example1 = blocks[0]!
-    const lines = example1.split('\n')
 
     const pool = createTrackedPool()
-    const observedCountsBefore75: number[] = []
+    let firstMarkdownPct: number | null = null
+    let draggedSlider = false
     const observedTypesBefore75 = new Set<string>()
     let prevFreshChildCount = 0
 
-    for (let lineIdx = 1; lineIdx <= lines.length; lineIdx++) {
-      const prefix = lines.slice(0, lineIdx).join('\n')
-      const ratio = prefix.length / example1.length
+    for (let pos = 10; pos <= example1.length + 9; pos += 10) {
+      const end = Math.min(pos, example1.length)
+      const prefix = example1.slice(0, end)
+      const isFinal = end >= example1.length
+      const ratio = end / example1.length
       const res = await pool.render({
         instanceId: 'skill-ex1-stream',
         scope: 'test:skill-stream',
         source: prefix,
-        streaming: lineIdx < lines.length,
+        mode: 'mdx',
+        streaming: !isFinal,
       })
+      expect(res.status).not.toBe('error')
       if (res.status !== 'ready' || !res.tree?.root) continue
 
       const childTypes = res.tree.root.children
         .filter((c): c is VelaUiNode => typeof c !== 'string')
         .map((c) => c.type)
 
-      // Fresh streaming updates must never regress child count or freeze on ReferenceError.
+      if (firstMarkdownPct === null && childTypes.includes('Markdown')) {
+        firstMarkdownPct = ratio * 100
+      }
+
       if (!res.stale) {
         expect(childTypes.length).toBeGreaterThanOrEqual(prevFreshChildCount)
         prevFreshChildCount = childTypes.length
-        if (ratio < 0.75 && childTypes.length > 0) {
-          observedCountsBefore75.push(childTypes.length)
+        if (ratio < 0.75) {
           for (const t of childTypes) observedTypesBefore75.add(t)
         }
       }
+
+      // Drag Slider mid-stream as soon as it becomes interactive and verify zero snap-back.
+      if (!draggedSlider && !isFinal) {
+        const slider = findNode(res.tree.root, (n) => n.type === 'Slider')
+        const onChange = slider?.props.onChange
+        if (slider && isVelaUiHandlerRef(onChange)) {
+          const moved = await pool.dispatch({
+            instanceId: 'skill-ex1-stream',
+            handlerId: onChange.__velaHandler,
+            args: [850],
+          })
+          expect(moved.status).toBe('ready')
+          const movedSlider = findNode(
+            moved.tree?.root ?? null,
+            (n) => n.type === 'Slider',
+          )
+          expect(movedSlider?.props.value).toBe(850)
+          draggedSlider = true
+        }
+      } else if (draggedSlider && !res.stale) {
+        const slider = findNode(res.tree.root, (n) => n.type === 'Slider')
+        expect(slider?.props.value).toBe(850)
+      }
     }
 
-    // Multiple distinct progressive frames (Tabs -> Slider -> Markdown -> Grid) arrive before 75% of Example 1!
-    expect(new Set(observedCountsBefore75).size).toBeGreaterThanOrEqual(3)
+    expect(firstMarkdownPct).not.toBeNull()
+    expect(firstMarkdownPct!).toBeLessThan(5)
+    expect(draggedSlider).toBe(true)
+    expect(observedTypesBefore75.has('Markdown')).toBe(true)
     expect(observedTypesBefore75.has('Tabs')).toBe(true)
     expect(observedTypesBefore75.has('Slider')).toBe(true)
-    expect(observedTypesBefore75.has('Markdown')).toBe(true)
     expect(prevFreshChildCount).toBe(6)
   })
 

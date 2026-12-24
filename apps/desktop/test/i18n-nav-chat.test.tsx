@@ -257,7 +257,9 @@ describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => 
     expect(cmds.find((c) => c.name === 'compact')?.description).toContain(
       '压缩',
     )
-    expect(cmds.find((c) => c.name === 'ui')?.description).toContain('vela-ui')
+    expect(cmds.find((c) => c.name === 'ui')?.description).toContain(
+      'Intelligent UI',
+    )
     expect(filterSlashCommands(cmds, '压缩')[0]?.name).toBe('compact')
 
     const hotkeys = await executeDesktopSlashCommand({

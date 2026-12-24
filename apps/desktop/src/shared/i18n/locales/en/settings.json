@@ -172,7 +172,7 @@
   "settings.herdr.connectionGroup": "Connection",
   "settings.herdr.hostContextGroup": "Host context (optional)",
   "settings.herdr.hostContextLabel": "Inject Vela Desktop host context",
-  "settings.herdr.hostContextSub": "Passes a short startup note to new Claude Code, Codex, {pi}, and Vela CLI sessions (local and remote) so they render inline {velaUi} and sandboxed Artifacts directly instead of assuming a plain terminal. Does not modify global config files; per session, overrides {appendFile} ({pi}/Vela) or {configToml} {devInstr} (Codex).",
+  "settings.herdr.hostContextSub": "Passes a short startup note to new Claude Code, Codex, {pi}, and Vela CLI sessions (local and remote) so they stream inline Intelligent UI and render sandboxed Artifacts directly instead of assuming a plain terminal. Does not modify global config files; per session, overrides {appendFile} ({pi}/Vela) or {configToml} {devInstr} (Codex).",
   "settings.herdr.hooksAgyDesc": "Labels each agy terminal with its conversation ID for instant binding on local and remote hosts.",
   "settings.herdr.hooksAgyTitle": "Antigravity CLI ({file})",
   "settings.herdr.hooksGroup": "Optional hooks & tips",
