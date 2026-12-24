@@ -494,14 +494,12 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
         renderRichText(
           tZh('settings.herdr.hostContextSub', {
             pi: richToken('pi'),
-            velaUi: richToken('velaUi'),
             appendFile: richToken('appendFile'),
             configToml: richToken('configToml'),
             devInstr: richToken('devInstr'),
           }),
           {
             pi: createElement('code', null, 'pi'),
-            velaUi: createElement('code', null, 'vela-ui'),
             appendFile: createElement('code', null, 'APPEND_SYSTEM.md'),
             configToml: createElement('code', null, 'config.toml'),
             devInstr: createElement('code', null, 'developer_instructions'),
@@ -513,7 +511,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     expect(zhHostHtml).toContain(
       '(<code>pi</code>/Vela)'.replace('(', '（').replace(')', '）'),
     )
-    expect(zhHostHtml).toContain('<code>vela-ui</code>')
+    expect(zhHostHtml).toContain('Intelligent UI')
     expect(zhHostHtml).toContain('<code>APPEND_SYSTEM.md</code>')
   })
 

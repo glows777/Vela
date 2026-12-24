@@ -204,7 +204,7 @@ export interface ParameterizedMessageParams {
   readonly "settings.herdr.codexSnippetDesc": { readonly flag: string | number }
   readonly "settings.herdr.codexSnippetTitle": { readonly flag: string | number }
   readonly "settings.herdr.hooksAgyTitle": { readonly file: string | number }
-  readonly "settings.herdr.hostContextSub": { readonly appendFile: string | number; readonly configToml: string | number; readonly devInstr: string | number; readonly pi: string | number; readonly velaUi: string | number }
+  readonly "settings.herdr.hostContextSub": { readonly appendFile: string | number; readonly configToml: string | number; readonly devInstr: string | number; readonly pi: string | number }
   readonly "settings.herdr.machines.connectHint": { readonly addButton: string | number; readonly cliCommand: string | number }
   readonly "settings.herdr.machines.lingerHint": { readonly command: string | number }
   readonly "settings.herdr.machines.liveTerminals": { readonly count: number }

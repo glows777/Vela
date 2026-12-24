@@ -112,7 +112,7 @@
   "artifacts.iui.markdown.linkError": "无法打开链接。",
   "artifacts.iui.preparing": "正在生成交互视图…",
   "artifacts.iui.select.defaultLabel": "选择选项",
-  "artifacts.iui.slash.description": "生成内联交互式 vela-ui 视图",
+  "artifacts.iui.slash.description": "生成内联交互式 Intelligent UI 视图",
   "artifacts.iui.slash.emptyHint": "请在 /ui 后描述你想生成的交互视图（例如：/ui 带滑块的延迟与成本估算器）。",
   "artifacts.iui.slider.defaultLabel": "滑块",
   "artifacts.iui.steps.stepLabel": "步骤 {number}",

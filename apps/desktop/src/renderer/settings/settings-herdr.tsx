@@ -443,14 +443,12 @@ export function SettingsHerdr() {
               {renderRichText(
                 t('settings.herdr.hostContextSub', {
                   pi: richToken('pi'),
-                  velaUi: richToken('velaUi'),
                   appendFile: richToken('appendFile'),
                   configToml: richToken('configToml'),
                   devInstr: richToken('devInstr'),
                 }),
                 {
                   pi: <code>pi</code>,
-                  velaUi: <code>vela-ui</code>,
                   appendFile: <code>APPEND_SYSTEM.md</code>,
                   configToml: <code>config.toml</code>,
                   devInstr: <code>developer_instructions</code>,

@@ -416,7 +416,7 @@ describe('Slice 4 i18n — artifacts & intelligent-ui domains', () => {
 
   test('Intelligent UI primitives localize copy and keep chart numbers locale-aware', () => {
     const tZh = createTranslator('zh-Hans')
-    expect(localizedUiSlashCommand(tZh).description).toContain('vela-ui')
+    expect(localizedUiSlashCommand(tZh).description).toContain('Intelligent UI')
     const emptySubmit = resolveUiSlashSubmission('/ui   ', tZh)
     expect(emptySubmit).toEqual({
       kind: 'empty',

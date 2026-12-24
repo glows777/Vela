@@ -171,7 +171,7 @@
   "settings.herdr.connectionGroup": "连接",
   "settings.herdr.hostContextGroup": "宿主上下文（可选）",
   "settings.herdr.hostContextLabel": "注入 Vela Desktop 宿主上下文",
-  "settings.herdr.hostContextSub": "向新建的 Claude Code、Codex、{pi} 与 Vela CLI 会话（本地和远程）传递简短启动说明，使其直接渲染内联 {velaUi} 与沙箱 Artifacts，而不是按纯终端处理。不修改全局配置文件；仅在单次会话中覆盖 {appendFile}（{pi}/Vela）或 {configToml} 的 {devInstr}（Codex）。",
+  "settings.herdr.hostContextSub": "向新建的 Claude Code、Codex、{pi} 与 Vela CLI 会话（本地和远程）传递简短启动说明，使其直接流式渲染内联 Intelligent UI 与沙箱 Artifacts，而不是按纯终端处理。不修改全局配置文件；仅在单次会话中覆盖 {appendFile}（{pi}/Vela）或 {configToml} 的 {devInstr}（Codex）。",
   "settings.herdr.hooksAgyDesc": "为每个 agy 终端标记对话 ID，便于本地和远程主机即时绑定。",
   "settings.herdr.hooksAgyTitle": "Antigravity CLI（{file}）",
   "settings.herdr.hooksGroup": "可选钩子与技巧",

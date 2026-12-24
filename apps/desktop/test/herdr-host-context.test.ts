@@ -114,10 +114,18 @@ function makeSnapshot(
 }
 
 describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
-  it('keeps the shared host-context string pure ASCII without shell/TOML-hazardous characters', () => {
+  it('keeps the shared host-context string pure ASCII without shell/TOML-hazardous characters and teaches streaming MDX', () => {
     expect(VELA_DESKTOP_HOST_CONTEXT.length).toBeGreaterThan(200)
     expect(VELA_DESKTOP_HOST_CONTEXT.length).toBeLessThan(1200)
     expect(VELA_DESKTOP_HOST_CONTEXT).not.toMatch(/[`$'"\\\n\r]/)
+    expect(VELA_DESKTOP_HOST_CONTEXT).toContain(
+      'full-message Intelligent UI MDX',
+    )
+    expect(VELA_DESKTOP_HOST_CONTEXT).toContain('<vela-js>')
+    expect(VELA_DESKTOP_HOST_CONTEXT).toContain('no outer vela-ui fence')
+    expect(VELA_DESKTOP_HOST_CONTEXT).toContain(
+      'never put backticks inside JSX props',
+    )
   })
 
   it('defaults injectHostContext to false and leaves all 5 engines untouched when off', () => {
@@ -351,15 +359,16 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
-    // Older managed bundle -> detected as outdated and cleanly updated.
+    // Previously installed v1.0.0 managed bundle -> detected as outdated and cleanly updated to 1.1.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.1.0')
     writeFileSync(
       join(expectedDir, 'plugin.json'),
-      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '0.9.0' }),
+      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '1.0.0' }),
       'utf8',
     )
     const outdated = getAgyHostContextHookStatus(opts)
     expect(outdated.state).toBe('outdated')
-    expect(outdated.installedVersion).toBe('0.9.0')
+    expect(outdated.installedVersion).toBe('1.0.0')
 
     const updated = manageAgyHostContextHook('update', opts)
     expect(updated.ok).toBe(true)

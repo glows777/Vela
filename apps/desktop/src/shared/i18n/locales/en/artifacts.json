@@ -113,7 +113,7 @@
   "artifacts.iui.markdown.linkError": "Could not open link.",
   "artifacts.iui.preparing": "Composing interactive view…",
   "artifacts.iui.select.defaultLabel": "Select option",
-  "artifacts.iui.slash.description": "Ask for an interactive inline vela-ui view",
+  "artifacts.iui.slash.description": "Ask for an interactive inline Intelligent UI view",
   "artifacts.iui.slash.emptyHint": "Describe what interactive view you want after /ui (e.g. /ui latency & cost estimator with sliders).",
   "artifacts.iui.slider.defaultLabel": "Slider",
   "artifacts.iui.steps.stepLabel": "STEP {number}",
