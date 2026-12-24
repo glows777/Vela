@@ -294,7 +294,8 @@ async function stopCodex(home: string) {
     }
   }
   for (const link of sockLinks) {
-    if (realpathSync(dirname(link)).startsWith(`${canonicalHome}/`)) {
+    const dirReal = realpathSync(dirname(link))
+    if (dirReal === canonicalHome || dirReal.startsWith(`${canonicalHome}/`)) {
       rmSync(link, { force: true })
     }
   }

@@ -296,37 +296,60 @@ test('dead Codex app-server-daemon records do not block run cleanup or recoverRu
     rmSync(deadRun.root, { recursive: true, force: true })
   }
 
-  // 2. Next-run supervisor recovery (`recoverRuns`) reclaims an abandoned run with dead Codex records.
-  const crashedOwner = Bun.spawnSync(
-    [
-      process.execPath,
-      '-e',
-      `
-        import { mkdirSync, writeFileSync } from 'node:fs';
-        import { join } from 'node:path';
-        import { createRun } from './test/support/managed-run.ts';
-        import { registerRun } from './test/support/run-registry.ts';
-        const run = createRun();
-        registerRun(run);
-        const dir = join(run.root, 'tmp', 'live-herdr', 'home', '.codex', 'app-server-daemon');
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'daemon.lock'), '');
-        writeFileSync(join(dir, 'daemon.pid'), JSON.stringify({ pid: ${deadDaemonPid} }));
-        writeFileSync(join(dir, 'daemon-updater.pid'), JSON.stringify({ pid: ${deadUpdaterPid} }));
-        process.stdout.write(run.root);
-      `,
-    ],
-    { cwd: root },
-  )
-  expect(crashedOwner.exitCode).toBe(0)
-  const crashedRoot = crashedOwner.stdout.toString().trim()
-  expect(crashedRoot.length).toBeGreaterThan(0)
+  // 2. Next-run supervisor recovery (`recoverRuns`) reclaims an abandoned run with dead Codex records
+  // inside a fixture-private TMPDIR registry (safe under both `-t` filtered runs and `--parallel=4`).
+  const regTmp = mkdtempSync(join(tmpdir(), 'codex-reg-'))
+  const regEnv = { ...process.env, TMPDIR: regTmp }
+  let crashedRoot = ''
   try {
-    const { recoverRuns } = await import('../support/run-registry.ts')
-    await recoverRuns()
+    const crashedOwner = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+          import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { createRun } from './test/support/managed-run.ts';
+          import { recoverRuns, registerRun } from './test/support/run-registry.ts';
+          await recoverRuns();
+          const run = createRun();
+          try {
+            registerRun(run);
+            const dir = join(run.root, 'tmp', 'live-herdr', 'home', '.codex', 'app-server-daemon');
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, 'daemon.lock'), '');
+            writeFileSync(join(dir, 'daemon.pid'), JSON.stringify({ pid: ${deadDaemonPid} }));
+            writeFileSync(join(dir, 'daemon-updater.pid'), JSON.stringify({ pid: ${deadUpdaterPid} }));
+            process.stdout.write(run.root);
+          } catch (err) {
+            rmSync(run.root, { recursive: true, force: true });
+            throw err;
+          }
+        `,
+      ],
+      { cwd: root, env: regEnv },
+    )
+    expect(crashedOwner.exitCode).toBe(0)
+    crashedRoot = crashedOwner.stdout.toString().trim()
+    expect(crashedRoot.length).toBeGreaterThan(0)
+    expect(existsSync(crashedRoot)).toBe(true)
+
+    const nextSupervisor = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+          import { recoverRuns } from './test/support/run-registry.ts';
+          await recoverRuns();
+        `,
+      ],
+      { cwd: root, env: regEnv },
+    )
+    expect(nextSupervisor.exitCode).toBe(0)
     expect(existsSync(crashedRoot)).toBe(false)
   } finally {
-    rmSync(crashedRoot, { recursive: true, force: true })
+    if (crashedRoot) rmSync(crashedRoot, { recursive: true, force: true })
+    rmSync(regTmp, { recursive: true, force: true })
   }
 
   // 3. A genuinely live PID inside .codex/app-server-daemon/daemon.pid preserves the run root.

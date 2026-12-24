@@ -240,7 +240,7 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       (closing ??= (async () => {
         playwrightClose = app.close()
         playwrightClose.catch(() => {})
-        const outcome = await withTimeout(
+        await withTimeout(
           Promise.race([
             playwrightClose.then(() => 'closed' as const),
             electronExited,
@@ -248,12 +248,11 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
           8000,
           'Electron close',
         )
-        if (outcome !== 'closed') {
-          assert(
-            outcome.code === 0 && outcome.signal === null,
-            `Electron exited with ${outcome.signal ?? outcome.code}`,
-          )
-        }
+        const exited = await electronExited
+        assert(
+          exited.code === 0 && exited.signal === null,
+          `Electron exited with ${exited.signal ?? exited.code}`,
+        )
         if (electron.pid) await waitForExit(electron.pid, 5000)
       })())
     defer(async () => {
