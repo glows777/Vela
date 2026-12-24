@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.26] - 2026-12-24
+
 ### Added
 
 - Wired full-message streaming Intelligent UI MDX into Vela Desktop (`ReplyText` / `MessageView` / `LiveStreamTurn` / `HerdrLivePreviewTurn`) behind a 0ms `hasVelaMdxSignal` fast gate (leaving plain Markdown and historical ```` ```vela-ui ```` fenced blocks 100% unchanged), with `mode`/`ptySoftWrap` plumbing through `IntelligentUiPool`, stable `instanceId` handoff across `HerdrLivePreviewTurn -> MessageView` and `LiveStreamTurn -> MessageView` (preserving mid-stream slider/input state on commit even across PTY Markdown formatting differences), Style A frameless prose flow with hover `UI | Code` MDX source inspection, nested streaming reveal animations (`opacity: 0 → 1`, `translateY(4px → 0)`, `200ms --vela-ease-out`, strictly gated by `LiveMotionContext` and `prefers-reduced-motion`), `Choice`/`Tabs` string-array shorthand polish, standard syntax-highlighted code blocks and read-only `<MermaidFigure>` inside MDX `Markdown` nodes (blocking recursive `vela-ui` and raw HTML), lifted whole-block masking for structured streams and `claude`/`codex` MDX previews, and a verified `agy` PTY safeguard masking stripped-MDX naked JS lines until `transcript.jsonl` commits. [#1192](https://github.com/glows777/Vela/issues/1192)
