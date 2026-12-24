@@ -28,6 +28,10 @@ export function buildClaudeLaunchArgv(firstMessage: string): string[] {
   return trimmed ? ['claude', '--', trimmed] : ['claude']
 }
 
+export function buildClaudeResumeArgv(ref: { sessionId: string }): string[] {
+  return ['claude', '--resume', ref.sessionId]
+}
+
 export function prepareClaudeLaunch(
   input: EngineLaunchPrepInput,
 ): EngineLaunchPrepResult {

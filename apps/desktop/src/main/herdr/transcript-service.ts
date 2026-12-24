@@ -174,16 +174,12 @@ export class HerdrTranscriptService {
     listener: (state: HerdrTranscriptState<Message>) => void,
   ): () => void {
     this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return () => void this.listeners.delete(listener)
   }
 
   onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void {
     this.livePreviewListeners.add(listener)
-    return () => {
-      this.livePreviewListeners.delete(listener)
-    }
+    return () => void this.livePreviewListeners.delete(listener)
   }
 
   async getTranscript(
@@ -342,6 +338,10 @@ export class HerdrTranscriptService {
     return listCandidates(toBindingTerminal(terminal), this.io, undefined, {
       listLocalVelaCandidates: this.listLocalVelaCandidates,
     })
+  }
+
+  getCachedBinding(address: string): SessionBinding | null {
+    return this.cache.get(address)?.binding ?? null
   }
 
   async resolveActiveBinding(
@@ -505,19 +505,16 @@ export class HerdrTranscriptService {
     this.unwatchAll()
     this.watchGen.clear()
     invalidateCachedPrefetches(this.cache.values())
-    const collections: Array<{ clear(): void }> = [
-      this.cache,
-      this.manualBindings,
-      this.backgroundRefreshes,
-      this.inFlightLoads,
-      this.inFlightVelaEarlier,
-      this.inFlightRefreshes,
-      this.queuedRefreshes,
-      this.persistedSessionLabels,
-      this.lastEmittedSig,
-      this.listeners,
-    ]
-    for (const c of collections) c.clear()
+    this.cache.clear()
+    this.manualBindings.clear()
+    this.backgroundRefreshes.clear()
+    this.inFlightLoads.clear()
+    this.inFlightVelaEarlier.clear()
+    this.inFlightRefreshes.clear()
+    this.queuedRefreshes.clear()
+    this.persistedSessionLabels.clear()
+    this.lastEmittedSig.clear()
+    this.listeners.clear()
   }
 
   private bumpWatchGen(address: string): number {
@@ -597,7 +594,7 @@ export class HerdrTranscriptService {
   private findTerminal(address: string): HerdrTerminal | undefined {
     return this.client
       .getSnapshot()
-      .terminals.find((item) => item.address === address)
+      .terminals.find((t) => t.address === address)
   }
 
   private async loadForBinding(

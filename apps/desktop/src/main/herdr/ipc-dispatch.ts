@@ -43,6 +43,7 @@ import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
+import { resumeHerdrTerminal } from './resume-terminal.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import {
   closeMention,
@@ -287,6 +288,12 @@ export async function dispatchHerdrRequest(
         extras?.launchOptions,
       )
     }
+    case 'resumeTerminal':
+      return resumeHerdrTerminal(client, req.terminal, {
+        transcriptService,
+        getSettings: extras?.getSettings,
+        launchOptions: extras?.launchOptions,
+      })
     case 'get':
       return client.get(req.terminal)
     case 'kill':

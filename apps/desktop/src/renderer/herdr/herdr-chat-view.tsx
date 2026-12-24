@@ -106,6 +106,7 @@ export type HerdrChatViewProps = {
   snapshot?: HerdrSnapshot
   /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
   onSelectTerminal?: (address: string) => void
+  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   /** Tier 1 structured conversation content (Slice 4). When omitted, auto-binds via `useHerdrTranscript`. */
   tier1Content?: ReactNode
@@ -134,6 +135,7 @@ export function HerdrChatView({
   herdrAppAvailable: herdrAppAvailableProp,
   snapshot: snapshotProp,
   onSelectTerminal,
+  onResumeTerminal,
   onNewAgent,
   tier1Content,
   approvalSlot,
@@ -707,6 +709,7 @@ export function HerdrChatView({
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}
                     onCancelEdit={messageActions.cancelEdit}
+                    onResumeTerminal={onResumeTerminal}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
                   />

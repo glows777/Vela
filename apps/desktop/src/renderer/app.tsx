@@ -12,7 +12,10 @@ import {
   useAppNavigation,
   usePendingSessionNavigation,
 } from './frame/app-navigation.ts'
-import { buildAppPaletteItems } from './frame/app-palette.ts'
+import {
+  buildAppPaletteItems,
+  resumeHerdrAgentFromPalette,
+} from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
 import {
@@ -545,6 +548,12 @@ export function App({ resume }: { resume?: Resume }) {
         openProjectPage,
         openSession,
         openAgent,
+        resumeAgent: (address) =>
+          void resumeHerdrAgentFromPalette(
+            address,
+            openAgent,
+            herdrLaunch.openResumedAgent,
+          ),
         openNewAgent: () => openNewAgent(),
         openAgentInHerdr,
         jumpNextAttentionAgent,
@@ -678,6 +687,7 @@ export function App({ resume }: { resume?: Resume }) {
             fallbackClassName={styles.main}
             headerBar={headerBar}
             onSelectTerminal={openAgent}
+            onResumeTerminal={herdrLaunch.openResumedAgent}
             onToggleSidebar={toggleSidebar}
             onNewAgent={openNewAgent}
             onAgentRemoved={() => navigate({ name: 'home' })}

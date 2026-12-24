@@ -293,6 +293,17 @@ export function useHerdrLaunch({
     setLaunchHint((prev) => (prev?.address === address ? prev : undefined))
   }, [])
 
+  const openResumedAgent = useCallback(
+    (terminal: HerdrTerminal, reused: boolean) => {
+      if (!reused) evictInspectorScope(herdrScopeKey(terminal.address))
+      setLaunchHint(undefined)
+      setStartup(null)
+      setLaunchedAgent(terminal)
+      navigate({ name: 'agent', address: terminal.address })
+    },
+    [navigate],
+  )
+
   return {
     launchedAgent,
     launchHint,
@@ -302,5 +313,6 @@ export function useHerdrLaunch({
     dismissLaunch,
     clearStartup,
     clearLaunchHintFor,
+    openResumedAgent,
   }
 }

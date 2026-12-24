@@ -5,7 +5,14 @@
  *   (avoiding a failing `terminal.attach` against non-live terminals).
  */
 
-import { CheckCircle2, Loader2, Plus, Trash2, XCircle } from 'lucide-react'
+import {
+  CheckCircle2,
+  Loader2,
+  Play,
+  Plus,
+  Trash2,
+  XCircle,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
   findHerdrDocEntry,
@@ -13,6 +20,7 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import { formatApprovalAge } from '../format.ts'
@@ -150,17 +158,22 @@ export function buildRelaunchPrefill(
 export function HerdrFinishedBar({
   terminal,
   snapshot,
+  canResume,
+  onResumeTerminal,
   onNewAgent,
   onRemoved,
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
+  canResume?: boolean
+  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }) {
   const { t } = useI18n()
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const [removing, setRemoving] = useState(false)
+  const [resuming, setResuming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const latestAddressRef = useRef(terminal.address)
   latestAddressRef.current = terminal.address
@@ -168,14 +181,41 @@ export function HerdrFinishedBar({
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
     setRemoving(false)
+    setResuming(false)
     setError(null)
   }
 
   const summary = formatFinishedSummary(terminal, t)
+  const showResume = Boolean(
+    onResumeTerminal && (canResume ?? hasResumableHerdrSession(terminal)),
+  )
+
+  const handleResume = async () => {
+    const bridge = getHerdrBridge()
+    if (!bridge?.resumeTerminal || resuming || removing) return
+    const targetAddress = terminal.address
+    setResuming(true)
+    setError(null)
+    try {
+      const result = await bridge.resumeTerminal(targetAddress)
+      if (latestAddressRef.current !== targetAddress) return
+      if (result.resumed) {
+        onResumeTerminal?.(result.terminal, result.reused)
+      } else {
+        setError(t('herdr.finished.resumeFailed'))
+        setResuming(false)
+      }
+    } catch {
+      if (latestAddressRef.current === targetAddress) {
+        setError(t('herdr.finished.resumeFailed'))
+        setResuming(false)
+      }
+    }
+  }
 
   const handleRemove = async () => {
     const bridge = getHerdrBridge()
-    if (!bridge || removing) return
+    if (!bridge || removing || resuming) return
     const targetAddress = terminal.address
     setRemoving(true)
     setError(null)
@@ -218,12 +258,25 @@ export function HerdrFinishedBar({
           </span>
         </div>
         <div className="flex flex-none items-center gap-2">
+          {showResume ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={resuming}
+              disabled={resuming || removing}
+              onClick={() => void handleResume()}
+            >
+              <Play size={13} aria-hidden="true" />
+              <span>{t('herdr.finished.resumeSession')}</span>
+            </Button>
+          ) : null}
           {onNewAgent ? (
             <Button
               type="button"
               variant="secondary"
               size="sm"
-              disabled={removing}
+              disabled={removing || resuming}
               onClick={() =>
                 onNewAgent(buildRelaunchPrefill(terminal, snapshot))
               }
@@ -237,7 +290,7 @@ export function HerdrFinishedBar({
             variant="secondary"
             size="sm"
             loading={removing}
-            disabled={removing}
+            disabled={removing || resuming}
             onClick={() => void handleRemove()}
           >
             <Trash2 size={13} aria-hidden="true" />

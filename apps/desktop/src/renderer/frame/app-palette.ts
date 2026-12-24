@@ -5,6 +5,7 @@ import type {
   ThemePreference,
 } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
 import {
   createTranslator,
   type SupportedLocale,
@@ -17,12 +18,39 @@ import {
   herdrEngineTag,
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
+import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { getLocaleState } from '../i18n.tsx'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import { resolveRenderedThemeMode } from '../theme.ts'
 import type { CommandPaletteItem } from './command-palette-model.ts'
+
+export async function resumeHerdrAgentFromPalette(
+  address: string,
+  openAgent: (address: string) => void,
+  openResumedAgent?: (terminal: HerdrTerminal, reused: boolean) => void,
+): Promise<void> {
+  const bridge = getHerdrBridge()
+  if (!bridge?.resumeTerminal) {
+    openAgent(address)
+    return
+  }
+  try {
+    const result = await bridge.resumeTerminal(address)
+    if (result.resumed) {
+      if (openResumedAgent) {
+        openResumedAgent(result.terminal, result.reused)
+      } else {
+        openAgent(result.terminal.address)
+      }
+      return
+    }
+  } catch {
+    // Silently fall back to read-only finished view without leaking raw errors.
+  }
+  openAgent(address)
+}
 
 const MAX_FINISHED_AGENTS_IN_PALETTE = 20
 
@@ -68,6 +96,7 @@ export function buildAppPaletteItems({
   openProjectPage,
   openSession,
   openAgent,
+  resumeAgent,
   openNewAgent,
   openAgentInHerdr,
   jumpNextAttentionAgent,
@@ -105,6 +134,7 @@ export function buildAppPaletteItems({
   openProjectPage: (projectId: string, sessionId?: string) => void
   openSession: (projectId: string | null, sessionId: string) => void
   openAgent?: (address: string) => void
+  resumeAgent?: (address: string) => void
   openNewAgent?: () => void
   openAgentInHerdr?: (address: string) => void
   jumpNextAttentionAgent?: () => void
@@ -192,11 +222,21 @@ export function buildAppPaletteItems({
                 terminal.engine ?? '',
                 terminal.machine ?? (locale === 'en' ? 'local' : 'local 本地'),
                 cwd,
+                terminal.state !== 'live' && hasResumableHerdrSession(terminal)
+                  ? bi(
+                      tEn('nav.palette.cmd.resumeAgentKeywords'),
+                      tEn('nav.palette.cmd.resumeAgentKeywords'),
+                      t('nav.palette.cmd.resumeAgentKeywords'),
+                    )
+                  : '',
                 locale === 'en' ? '' : '终端 代理',
               ]
                 .filter(Boolean)
                 .join(' '),
-              onSelect: () => openAgent(terminal.address),
+              onSelect: () =>
+                terminal.state !== 'live' && resumeAgent
+                  ? resumeAgent(terminal.address)
+                  : openAgent(terminal.address),
             }
           })
         })()

@@ -153,6 +153,7 @@ export function HerdrChatComposerDock({
   onOpenTerminal,
   editingResend = false,
   onCancelEdit,
+  onResumeTerminal,
   onNewAgent,
   onRemoved,
 }: {
@@ -196,11 +197,17 @@ export function HerdrChatComposerDock({
   onOpenTerminal: () => void
   editingResend?: boolean
   onCancelEdit?: () => void
+  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
 }): ReactNode {
   const { t } = useI18n()
   if (!isLive) {
+    const canResume = Boolean(
+      boundTranscript &&
+        (boundTranscript.binding.kind === 'file' ||
+          boundTranscript.binding.kind === 'vela-rpc'),
+    )
     return (
       <div className={styles.composerDock}>
         <div className={styles.composerInner}>
@@ -212,6 +219,8 @@ export function HerdrChatComposerDock({
           <HerdrFinishedBar
             terminal={terminal}
             snapshot={snapshot}
+            canResume={canResume || undefined}
+            onResumeTerminal={onResumeTerminal}
             onNewAgent={onNewAgent}
             onRemoved={onRemoved}
           />

@@ -18,6 +18,10 @@ export function buildAgyLaunchArgv(firstMessage: string): string[] {
   return trimmed ? ['agy', `--prompt-interactive=${trimmed}`] : ['agy']
 }
 
+export function buildAgyResumeArgv(ref: { sessionId: string }): string[] {
+  return ['agy', '--resume', ref.sessionId]
+}
+
 export function prepareAgyLaunch(
   input: EngineLaunchPrepInput,
 ): EngineLaunchPrepResult {
