@@ -69,6 +69,7 @@ import {
   HerdrPutResultSchema,
   HerdrReadResultSchema,
   HerdrResolveApprovalResultSchema,
+  HerdrResumeTerminalResultSchema,
   HerdrSendResultSchema,
   HerdrSettingsSchema,
   HerdrSideChatAskResultSchema,
@@ -196,6 +197,13 @@ export const herdrRpcContract = defineRpcContract({
         intent: HerdrLaunchAgentIntentSchema,
       }),
       result: HerdrTerminalSchema,
+    },
+    resumeTerminal: {
+      params: z.object({
+        method: z.literal('resumeTerminal'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrResumeTerminalResultSchema,
     },
     get: {
       params: z.object({
@@ -565,6 +573,7 @@ export const herdrRpcContract = defineRpcContract({
     HerdrLivePreview: HerdrLivePreviewSchema,
     HerdrTranscriptState: HerdrTranscriptStateSchema,
     HerdrTranscriptCandidate: HerdrTranscriptCandidateSchema,
+    HerdrResumeTerminalResult: HerdrResumeTerminalResultSchema,
     HerdrSlashCommand: HerdrSlashCommandSchema,
     HerdrApprovalSnapshot: HerdrApprovalSnapshotSchema,
     HerdrResolveApprovalInput: HerdrResolveApprovalInputSchema,

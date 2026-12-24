@@ -30,6 +30,7 @@ import {
 } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
+  builtinCommand as builtin,
   extractArgvFlagValue,
   extractTitleFromJsonlHead,
   findUniqueEngineFile,
@@ -41,20 +42,11 @@ import {
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
-import { buildPiLaunchArgv, preparePiLaunch } from './launch.ts'
-
-function builtin(
-  name: string,
-  description: string,
-  opensTerminal = false,
-): HerdrSlashCommand {
-  return {
-    name,
-    description,
-    source: 'builtin',
-    ...(opensTerminal ? { opensTerminal: true } : {}),
-  }
-}
+import {
+  buildPiLaunchArgv,
+  buildPiResumeArgv,
+  preparePiLaunch,
+} from './launch.ts'
 
 const PI_BUILTIN_COMMANDS: readonly HerdrSlashCommand[] = [
   builtin('compact', 'Compact conversation context to free up space'),
@@ -100,6 +92,7 @@ export const piAdapter: HerdrEngineAdapter = {
   prefixDiscoveredSkills: true,
 
   buildLaunchArgv: buildPiLaunchArgv,
+  buildResumeArgv: buildPiResumeArgv,
   prepareLaunch: preparePiLaunch,
 
   buildCommandScanSpecs(homeDir: string) {
