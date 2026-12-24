@@ -287,7 +287,14 @@ function extractIdFromPiPath(filePath: string): string | null {
 export function extractCodexOsc7577RefFromTerminal(
   terminal: SessionTerminalLike,
 ): StaticResumeTarget | null {
-  if (detectCandidateEngine(terminal) !== 'codex') return null
+  const engine = detectCandidateEngine(terminal)
+  if (
+    terminal.state === 'live'
+      ? engine !== 'codex'
+      : Boolean(engine && engine !== 'codex')
+  ) {
+    return null
+  }
   for (const raw of [
     terminal.labels['herdr.resume'],
     terminal.labels['hc.resume'],
@@ -378,8 +385,9 @@ function extractArgvSessionRef(
 /**
  * Synchronously extracts an explicit resumable session reference from a
  * terminal's labels, OSC 7577 keep-resume records, or unwrapped argv.
- * For live terminals, live Codex OSC 7577 records and explicit `codex resume`
- * argv take precedence over potentially stale persisted `vela.session` labels.
+ * Codex OSC 7577 records take precedence over non-manual persisted
+ * `vela.session` labels for both live and finished terminals, and live
+ * explicit `codex resume` argv also precedes stale `vela.session` labels.
  */
 export function extractStaticSessionRef(
   terminal: SessionTerminalLike,
@@ -387,7 +395,7 @@ export function extractStaticSessionRef(
   const engine = detectCandidateEngine(terminal)
   const isLive = terminal.state === 'live'
   const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
-  if (isLive && oscRef) return oscRef
+  if (oscRef) return oscRef
 
   const fgRef = terminal.foreground?.argv.length
     ? extractArgvSessionRef(terminal.foreground.argv, engine)
@@ -413,7 +421,6 @@ export function extractStaticSessionRef(
     if (parsed) return parsed
   }
 
-  if (oscRef) return oscRef
   return fgRef ?? argvRef
 }
 

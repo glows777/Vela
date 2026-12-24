@@ -230,18 +230,26 @@ export async function resumeHerdrTerminal(
     return { resumed: true, terminal, reused: true }
   }
 
-  let activeRef: ResolvedResumeRef | null = null
+  let activeBinding: SessionBinding | null | undefined = null
   if (options.transcriptService) {
     try {
       const resolved = await options.transcriptService.resolveActiveBinding(
         terminal.address,
       )
-      activeRef = bindingToResumeRef(resolved?.binding)
+      activeBinding = resolved?.binding
     } catch {
-      activeRef = null
+      activeBinding = null
     }
   }
-  const ref = activeRef ?? staticRefToResumeRef(terminal)
+  const activeRef = bindingToResumeRef(activeBinding)
+  const isManual =
+    (activeBinding?.kind === 'file' || activeBinding?.kind === 'vela-rpc') &&
+    activeBinding.source === 'manual'
+  const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
+  const ref =
+    isManual && activeRef
+      ? activeRef
+      : (oscRef ?? activeRef ?? staticRefToResumeRef(terminal))
   if (!ref) return { resumed: false, reason: 'no_session' }
 
   const adapter = getHerdrEngineAdapter(ref.engine)

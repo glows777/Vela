@@ -603,6 +603,91 @@ describe('resumeHerdrTerminal deduplication, launch, and security guards', () =>
     if (resSwitched.resumed) expect(resSwitched.reused).toBe(false)
     expect(switchedClient.runCalls).toHaveLength(1)
 
+    // Finished Codex terminal: stale auto vela.session=A + final OSC 7577=B resumes B.
+    const finSwitchedAuto = makeTerminal('t-fin-osc-auto', {
+      engine: 'codex',
+      state: 'finished',
+      labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
+      records: {
+        '7577': { state: 'idle', msg: `codex resume ${UUID_ALT}` },
+      },
+    })
+    const autoFinClient = makeFakeClient(makeSnapshot([finSwitchedAuto]))
+    const resAutoFin = await resumeHerdrTerminal(
+      autoFinClient.client,
+      't-fin-osc-auto',
+      {
+        transcriptService: {
+          resolveActiveBinding: async () => ({
+            terminal: finSwitchedAuto,
+            binding: {
+              kind: 'file',
+              engine: 'codex',
+              sessionId: UUID_CODEX,
+              path: `/tmp/${UUID_CODEX}.jsonl`,
+              source: 'label',
+            },
+            homeDir: makeTempHome(),
+          }),
+        },
+        launchOptions: { home: makeTempHome(), env: {} },
+      },
+    )
+    expect(resAutoFin.resumed).toBe(true)
+    expect(autoFinClient.runCalls[0]!.argv).toContain(UUID_ALT)
+    expect(autoFinClient.runCalls[0]!.argv).not.toContain(UUID_CODEX)
+    expect(autoFinClient.runCalls[0]!.labels?.['vela.session']).toBe(
+      `codex:id:${UUID_ALT}`,
+    )
+
+    // Finished shell-launched Codex terminal (engine/status/fg empty, OSC 7577 present) also resumes B.
+    const finShellCodex = makeTerminal('t-fin-shell-codex', {
+      engine: null,
+      state: 'finished',
+      argv: ['/bin/zsh', '-l'],
+      foreground: null,
+      status: null,
+      labels: {},
+      records: {
+        '7577': { state: 'idle', msg: `codex resume ${UUID_ALT}` },
+      },
+    })
+    expect(hasResumableHerdrSession(finShellCodex)).toBe(true)
+    const shellCodexClient = makeFakeClient(makeSnapshot([finShellCodex]))
+    await resumeHerdrTerminal(shellCodexClient.client, 't-fin-shell-codex', {
+      launchOptions: { home: makeTempHome(), env: {} },
+    })
+    expect(shellCodexClient.runCalls[0]!.argv).toContain(UUID_ALT)
+
+    // Finished Codex terminal: explicit manual binding=A overrides OSC 7577=B.
+    const manualFinClient = makeFakeClient(makeSnapshot([finSwitchedAuto]))
+    const resManualFin = await resumeHerdrTerminal(
+      manualFinClient.client,
+      't-fin-osc-auto',
+      {
+        transcriptService: {
+          resolveActiveBinding: async () => ({
+            terminal: finSwitchedAuto,
+            binding: {
+              kind: 'file',
+              engine: 'codex',
+              sessionId: UUID_CODEX,
+              path: `/tmp/${UUID_CODEX}.jsonl`,
+              source: 'manual',
+            },
+            homeDir: makeTempHome(),
+          }),
+        },
+        launchOptions: { home: makeTempHome(), env: {} },
+      },
+    )
+    expect(resManualFin.resumed).toBe(true)
+    expect(manualFinClient.runCalls[0]!.argv).toContain(UUID_CODEX)
+    expect(manualFinClient.runCalls[0]!.argv).not.toContain(UUID_ALT)
+    expect(manualFinClient.runCalls[0]!.labels?.['vela.session']).toBe(
+      `codex:id:${UUID_CODEX}`,
+    )
+
     // HerdrTranscriptService.getCachedBinding rejects stale cache once terminal labels/title change.
     const home = makeTempHome()
     const codexDir = join(home, '.codex', 'sessions', '2026', '12', '24')
