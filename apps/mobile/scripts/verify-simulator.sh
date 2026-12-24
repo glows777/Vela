@@ -7,30 +7,56 @@ mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 echo "Mobile evidence: $evidence"
 scratch=$(mktemp -d /tmp/vela-ios.XXXXXX)
-device=
+scratch=$(cd "$scratch" && pwd -P)
+child=
+# Waiting for a background child lets Bash dispatch TERM immediately.
+run_child() {
+  local rc=0
+  "$@" &
+  child=$!
+  wait "$child" || rc=$?
+  child=
+  return "$rc"
+}
+interrupt() {
+  trap '' INT TERM
+  if [[ -n "$child" ]]; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || true
+  fi
+  status=FAIL
+  exit "$1"
+}
 runtime=
 phase=prerequisites
 status=FAIL
 swift=NOT_RUN
 build=NOT_RUN
 bridge=NOT_RUN
+host=NOT_RUN
 cleanup() {
   local code=$? leaks=0
+  trap '' INT TERM
   set +e
-  if [[ -n "$device" ]]; then
-    xcrun simctl delete "$device" || leaks=$((leaks+1))
+  if [[ -s "$scratch/device" ]]; then
+    run_child xcrun simctl delete "$(<"$scratch/device")" || leaks=$((leaks+1))
   fi
   cd / || exit 1
-  find "$scratch" -depth -delete || leaks=$((leaks+1))
+  if [[ -e "$scratch/cleanup-failed" || -S "$scratch/hc.sock" ]]; then
+    echo "Unresolved host resources preserved in $scratch" >&2
+    leaks=$((leaks+1))
+  elif (( ! leaks )); then
+    find "$scratch" -depth -delete || leaks=$((leaks+1))
+  fi
   if (( leaks )); then status=FAIL; code=1; fi
-  printf '{"status":"%s","phase":"%s","swiftTest":"%s","build":"%s","bridgeUI":"%s","transport":"loopback fixture","runtime":"%s","leaks":%d}\n' \
-    "$status" "$phase" "$swift" "$build" "$bridge" "$runtime" "$leaks" > "$evidence/summary.json" || exit 1
+  printf '{"status":"%s","phase":"%s","swiftTest":"%s","build":"%s","hostBridgeRpc":"%s","simulatorUi":"%s","transport":"live host WS, simulator replay","runtime":"%s","leaks":%d}\n' \
+    "$status" "$phase" "$swift" "$build" "$host" "$bridge" "$runtime" "$leaks" > "$evidence/summary.json" || exit 1
   cat "$evidence/summary.json"
   exit "$code"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'interrupt 130' INT
+trap 'interrupt 143' TERM
 blocked() {
   status=BLOCKED
   phase=$1
@@ -38,33 +64,44 @@ blocked() {
   if [[ ${VELA_VERIFY_ALLOW_BLOCKED:-0} == 1 ]]; then exit 0; fi
   exit 2
 }
-swift --version || blocked 'Swift toolchain unavailable'
+command -v swift >/dev/null || blocked 'Swift toolchain unavailable'
+run_child swift --version || blocked 'Swift toolchain unavailable'
 phase='swift test'
 swift=FAIL
-(cd Packages/VelaMobile && swift test --scratch-path "$scratch/spm" --disable-automatic-resolution) > "$evidence/swift.log" 2>&1 || {
+run_child swift test --package-path Packages/VelaMobile --scratch-path "$scratch/spm" --disable-automatic-resolution > "$evidence/swift.log" 2>&1 || {
   tail -50 "$evidence/swift.log" >&2
   exit 1
 }
 swift=PASS
-xcodebuild -version && xcrun --find simctl || blocked 'Xcode or simctl unavailable'
-runtime=$(xcrun simctl list runtimes available | awk '/^iOS 26[. ]/ && !/unavailable/ {id=$NF} END {print id}') || blocked 'Cannot list simulator runtimes'
+phase='host Bridge RPC'
+command -v hc >/dev/null && command -v codex >/dev/null || blocked 'hc or Codex unavailable'
+host=FAIL
+mkdir "$scratch/home"
+run_child env -i "PATH=$PATH" "HOME=$scratch/home" "TMPDIR=$scratch" bun --no-env-file ../desktop/scripts/verify-mobile-bridge.ts "$scratch" > "$evidence/host.log" 2>&1 || {
+  cat "$evidence/host.log" >&2
+  exit 1
+}
+host=PASS
+command -v xcodebuild >/dev/null && command -v xcrun >/dev/null || blocked 'Xcode or xcrun unavailable'
+run_child xcrun --find simctl || blocked 'simctl unavailable'
+phase='Xcode version'
+run_child xcodebuild -version
+phase='list simulator runtimes'
+run_child xcrun simctl list runtimes available > "$scratch/runtimes"
+runtime=$(awk '/^iOS 26[. ]/ && !/unavailable/ {id=$NF} END {print id}' "$scratch/runtimes")
 [[ -n "$runtime" ]] || blocked 'iOS 26 runtime unavailable'
 phase='create simulator'
-device=$(xcrun simctl create "Vela-verify-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro "$runtime")
+run_child xcrun simctl create "Vela-verify-$$" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro "$runtime" > "$scratch/device"
+device=$(<"$scratch/device")
 
-# Reuse the app's existing pairing and WebSocket test server in a private project copy.
-# The synchronized test group picks up the added case without changing the checkout.
+# Replay the live transcript and ui.compile output through the existing pairing fixture.
 cp -R Vela.xcodeproj Vela VelaTests VelaUITests Info.plist "$scratch/"
 ln -s "$PWD/Packages" "$scratch/Packages"
 testFile="$scratch/VelaUITests/ChatStageUITests.swift"
-# Use the real Bridge compiler and runtime. Only the transport and transcript are fixtures.
-bun --no-env-file -e '
-  import { createBridgeUiCompiler } from "../desktop/src/bridge/intelligent-ui.ts"
-  const compiled = createBridgeUiCompiler().dispatch({
-    method: "compile", source: "return <Text>Widget source</Text>", includeRuntime: true
-  })
+run_child bun --no-env-file -e '
+  const {compiled,text} = await Bun.file(process.argv[1]).json()
   const data = Buffer.from(JSON.stringify(compiled))
-  if (compiled.status !== "ok" || data.length > 64000) throw Error("Invalid UI fixture or oversized WS frame")
+  if (data.length > 64000) throw Error("Oversized WS frame")
   const fixture = await Bun.file("VelaUITests/ChatStageUITests.swift").text()
   const source = fixture.replaceAll("Self.transcriptPayload(for: terminal)", "Self.smokeTranscript(terminal)")
     .replace(`case "getTranscript":`, `case "compile":
@@ -73,22 +110,13 @@ bun --no-env-file -e '
             sendJSON(["type": "res", "id": id, "ok": true, "data": result], on: conn)
         case "getTranscript":`)
   console.log(source)
-' > "$testFile"
+  console.log(`private let smokeBody = ${JSON.stringify(text)}`)
+' "$scratch/reply.json" > "$testFile"
 cat >> "$testFile" <<'SWIFT'
 
 extension Slice5BridgeStubServer {
     private static func smokeTranscript(_ terminal: String) -> [String: Any] {
-        let body = """
-        **Bridge heading**
-
-        ```vela-ui
-        return <Text>Widget source</Text>
-        ```
-
-        ```html
-        <!doctype html><h1>Artifact card</h1>
-        ```
-        """
+        let body = smokeBody
         let message = ["id": "reply", "role": "assistant", "sessionId": terminal,
                        "text": body, "createdAt": "2026-12-20T06:10:00.000Z"]
         let segment = ["kind": "markdown", "id": "md", "text": body]
@@ -140,7 +168,7 @@ args=(-project Vela.xcodeproj -scheme Vela -destination "platform=iOS Simulator,
       -derivedDataPath "$scratch/derived" -disableAutomaticPackageResolution)
 phase='xcodebuild build'
 build=FAIL
-xcodebuild "${args[@]}" build > "$evidence/build.log" 2>&1 || {
+run_child xcodebuild "${args[@]}" build > "$evidence/build.log" 2>&1 || {
   tail -40 "$evidence/build.log" >&2
   exit 1
 }
@@ -149,10 +177,10 @@ phase='Bridge transcript UI'
 bridge=FAIL
 result=$scratch/bridge.xcresult
 code=0
-xcodebuild "${args[@]}" -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$result" \
+run_child xcodebuild "${args[@]}" -parallel-testing-enabled NO -collect-test-diagnostics never -resultBundlePath "$result" \
   -only-testing:VelaUITests/ChatStageUITests/testBridgeTranscriptSmoke test > "$evidence/test.log" 2>&1 || code=$?
 if [[ -d "$result" ]]; then
-  xcrun xcresulttool export attachments --path "$result" --output-path "$evidence/screenshots"
+  run_child xcrun xcresulttool export attachments --path "$result" --output-path "$evidence/screenshots"
 fi
 if (( code )) || ! grep -q 'testBridgeTranscriptSmoke.*passed' "$evidence/test.log"; then
   tail -45 "$evidence/test.log" >&2

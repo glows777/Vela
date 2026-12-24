@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -16,14 +17,111 @@ import { withTimeout } from './verification-timeout.ts'
 
 type Scope = 'verify-herdr-live' | 'verify-surfaces-live'
 type Cleanup = () => Promise<unknown>
-export interface LiveRun {
+export interface CoreRun {
   scratch: string
-  evidence: string
   env: Record<string, string>
   report: Record<string, unknown>
   defer: (cleanup: Cleanup) => void
+}
+export interface LiveRun extends CoreRun {
+  evidence: string
   launch: () => Promise<Page>
   snapshot: (name: string) => Promise<void>
+}
+
+export function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
+}
+export async function waitForExit(pid: number, timeout = 5000) {
+  const deadline = Date.now() + timeout
+  while (alive(pid) && Date.now() < deadline) await Bun.sleep(50)
+  assert(!alive(pid), `Isolated process ${pid} still running`)
+}
+
+type Terminal = {
+  address: string
+  state: string
+  pid: number
+  argv: string[]
+  cols: number
+  rows: number
+}
+export function startCore(
+  { env, report, defer, scratch }: CoreRun,
+  work: string,
+  binary: string,
+) {
+  const socket = join(scratch, 'hc.sock')
+  env.HC_SOCKET = socket
+  env.VELA_HERDR_SOCKET = socket
+  const invoke = (...args: string[]) =>
+    execFileSync(binary, args, {
+      cwd: work,
+      env,
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+  const list = (): Terminal[] =>
+    JSON.parse(hc('ls', '--all')).terminals.map(
+      ({ address }: { address: string }) => JSON.parse(hc('get', address)),
+    )
+  // hc can auto-start on any command. Never operate on a replaced endpoint.
+  function identity() {
+    const stat = lstatSync(socket)
+    assert(
+      stat.isSocket() && stat.uid === process.getuid!(),
+      'Unowned hc socket',
+    )
+    return `${stat.dev}:${stat.ino}`
+  }
+  let owned: string
+  function hc(...args: string[]) {
+    assert.equal(identity(), owned, 'Isolated hc socket replaced')
+    return invoke(...args)
+  }
+  assert(!existsSync(socket), 'Expected a fresh private socket')
+  let output: string
+  let pid: number | undefined
+  try {
+    output = invoke('server', 'start')
+  } finally {
+    // A CLI timeout or bad JSON can follow a successful daemon launch. Prove
+    // the endpoint is ours before any teardown may talk to it. A failed stop
+    // throws, so the supervisor keeps scratch and counts the leak.
+    if (existsSync(socket)) {
+      owned = identity()
+      defer(async () => {
+        hc('server', 'stop')
+        if (pid) await waitForExit(pid)
+        assert(!existsSync(socket), 'Isolated hc socket did not close')
+      })
+      defer(async () => {
+        const pids = []
+        for (const terminal of list()) {
+          if (terminal.state === 'live') {
+            pids.push(terminal.pid)
+            hc('kill', terminal.address)
+          }
+        }
+        for (const pid of pids) await waitForExit(pid)
+        for (const terminal of list()) hc('rm', terminal.address)
+        assert.equal(list().length, 0, 'Leaked Herdr terminals')
+      })
+    }
+  }
+  assert(existsSync(socket), 'hc failed to create the scratch socket')
+  const core = JSON.parse(output)
+  assert(Number.isSafeInteger(core.pid) && core.pid > 1)
+  pid = core.pid
+  report.core = { binary, socket, pid, version: core.version }
+  assert.equal(list().length, 0, 'Expected a fresh hc daemon')
+  return { list, hc }
 }
 
 // Both live suites use the existing Desktop supervisor (SDK build, isolated
@@ -77,10 +175,42 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
     cleanups.push(cleanup)
   }
   let page: Page | undefined
+  const controller = new AbortController()
+  const { signal } = controller
+  let closeWindow: Cleanup | undefined
+  for (const name of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(name, () => {
+      controller.abort(Error(name))
+      // Closing the window unwinds pending Playwright waits. Await the journey
+      // itself, including any Vite or Electron startup, before disposing state.
+      if (closeWindow)
+        void closeWindow().catch((error) => errors.push(String(error)))
+    })
+  }
   const launch = async () => {
+    signal.throwIfAborted()
     const root = resolve(import.meta.dir, '..')
-    const dev = await startDevSession(root)
+    // A signal stops the build worker, which makes startDevSession reject after
+    // reaping it. Scratch teardown waits for that instead of racing the build.
+    const cancel = () => {
+      const rows = execFileSync('ps', ['-Ao', 'pid=,ppid=,command='], {
+        encoding: 'utf8',
+      })
+      for (const row of rows.split('\n')) {
+        const [pid, ppid, ...command] = row.trim().split(/\s+/)
+        if (
+          Number(ppid) === process.pid &&
+          command.join(' ').includes('dev-session-worker.mjs')
+        )
+          process.kill(Number(pid), 'SIGTERM')
+      }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    const dev = await startDevSession(root).finally(() =>
+      signal.removeEventListener('abort', cancel),
+    )
     defer(dev.close)
+    signal.throwIfAborted()
     defer(() =>
       stopDaemon({ agentDir: env.VELA_DIR, hostEnv: env, timeoutMs: 5000 }),
     )
@@ -92,14 +222,18 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       timeout: 45000,
     })
     const electron = app.process()
+    let closing: Promise<void> | undefined
+    closeWindow = () =>
+      (closing ??= withTimeout(app.close(), 8000, 'Electron close'))
     defer(async () => {
       try {
-        await withTimeout(app.close(), 10000, 'Electron close')
+        await closeWindow!()
       } catch (error) {
         electron.kill('SIGKILL')
         throw error
       }
     })
+    signal.throwIfAborted()
     page = await app.firstWindow()
     page.setDefaultTimeout(30000)
     page.on('pageerror', (error) => errors.push(error.message))
@@ -131,9 +265,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
     }
     await page.emulateMedia({ colorScheme: null })
   }
-  const interrupt = Promise.withResolvers<never>()
-  for (const signal of ['SIGINT', 'SIGTERM'] as const)
-    process.once(signal, () => interrupt.reject(Error(signal)))
   try {
     for (const path of [
       profile,
@@ -147,12 +278,11 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       join(profile, 'desktop-preferences.json'),
       JSON.stringify({ locale: 'en' }),
     )
-    await Promise.race([
-      journey({ env, report, evidence, scratch, defer, launch, snapshot }),
-      interrupt.promise,
-    ])
+    signal.throwIfAborted()
+    await journey({ env, report, evidence, scratch, defer, launch, snapshot })
+    signal.throwIfAborted()
   } catch (error) {
-    errors.push(String(error))
+    errors.push(String(signal.reason ?? error))
     console.error(error)
     if (page && !page.isClosed()) {
       try {
@@ -177,8 +307,16 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       }
     }
     try {
-      await rm(scratch, { recursive: true, maxRetries: 3 })
-      assert(!existsSync(scratch))
+      // The supervisor needs the endpoint and identity records for recovery.
+      const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
+        cwd: env.VELA_DIR!,
+        dot: true,
+      })
+      assert(records.next().done, `Unresolved daemon records in ${scratch}`)
+      if (!cleanupErrors.length) {
+        await rm(scratch, { recursive: true, maxRetries: 3 })
+        assert(!existsSync(scratch))
+      }
     } catch (error) {
       cleanupErrors.push(String(error))
     }
@@ -241,19 +379,37 @@ async function stream(page: Page, report: LiveRun['report']) {
   })
   await composer.fill('Show two previews and a counter')
   const samples = await page.evaluateHandle(() => {
-    const counts = { before: 0, mounted: 0, flashes: 0, frame: 0 }
+    const counts = {
+      before: 0,
+      mounted: 0,
+      flashes: 0,
+      frame: 0,
+      firstVisible: null as null | { width: number; height: number },
+      firstFlash: null as null | string,
+    }
     function sample() {
       const article = document.querySelector<HTMLElement>(
         '[data-role="assistant"]',
       )
       if (article) {
-        if (
-          /```vela-ui|useState\(|<Stack>|<Button label=/.test(article.innerText)
+        // Any raw fence, including a partial one such as ```ve, is a flash.
+        const raw = /`{3}|useState\(|<Stack>|<Button label=/.exec(
+          article.innerText,
         )
+        if (raw) {
           counts.flashes++
+          counts.firstFlash ??= article.innerText.slice(
+            Math.max(0, raw.index - 40),
+            raw.index + 40,
+          )
+        }
         if (article.dataset.streaming === 'true') {
-          if (article.querySelector('[data-vela-ui="Button"]')) counts.mounted++
-          else if (article.innerText.includes('Streaming preview'))
+          const button = article.querySelector('[data-vela-ui="Button"]')
+          const box = button?.getBoundingClientRect()
+          if (box && box.width > 0 && box.height > 0) {
+            counts.mounted++
+            counts.firstVisible ??= { width: box.width, height: box.height }
+          } else if (!button && article.innerText.includes('Streaming preview'))
             counts.before++
         }
       }
@@ -276,8 +432,22 @@ async function stream(page: Page, report: LiveRun['report']) {
     result.before > 1 && result.mounted > 1,
     'Missing active stream frames before or during widget mount',
   )
-  assert.equal(result.flashes, 0, 'Raw vela-ui source flashed')
-  await done.getByRole('button', { name: 'Increment' }).click()
+  assert.equal(
+    result.flashes,
+    0,
+    `Raw fence or vela-ui source flashed: ${result.firstFlash}`,
+  )
+  const increment = done.getByRole('button', { name: 'Increment' })
+  const finalBox = await increment.boundingBox()
+  assert(
+    result.firstVisible &&
+      finalBox &&
+      finalBox.width > 0 &&
+      finalBox.height > 0,
+    'Widget never occupied visible space',
+  )
+  report.stream = { ...result, finalBox }
+  await increment.click()
   await done.getByText('Count 1', { exact: true }).waitFor()
   report.counter = 1
 }
@@ -286,8 +456,12 @@ async function typography(
   page: Page,
   report: LiveRun['report'],
   snapshot: LiveRun['snapshot'],
+  surface: 'widget' | 'terminal',
 ) {
-  const code = page.locator('pre code').filter({ hasText: 'const liveCode' })
+  const code =
+    surface === 'terminal'
+      ? page.locator('[data-terminal-visible=true] .xterm-rows')
+      : page.locator('pre code').filter({ hasText: 'const liveCode' })
   const fonts = []
   for (const locale of ['en', 'zh-Hans', 'en'] as const) {
     await page.evaluate(
@@ -307,14 +481,21 @@ async function typography(
       .waitFor()
     const family = await code.evaluate((el) => getComputedStyle(el).fontFamily)
     fonts.push({ locale, family })
-    report.fonts = fonts
+    report[surface === 'terminal' ? 'terminalFonts' : 'fonts'] = fonts
     assert.match(family.split(',')[0]!, /mono|Menlo|Consolas/i)
-    assert.equal(family, fonts[0]!.family, `Code font changed in ${locale}`)
-    if (locale === 'zh-Hans') await snapshot('widget-zh-Hans')
+    assert.equal(
+      family,
+      fonts[0]!.family,
+      `${surface} font changed in ${locale}`,
+    )
+    if (locale === 'zh-Hans') await snapshot(`${surface}-zh-Hans`)
   }
 }
 
-async function surfaces({ env, scratch, launch, report, snapshot }: LiveRun) {
+async function surfaces(run: LiveRun) {
+  const { env, scratch, launch, report, snapshot } = run
+  const binary = Bun.which('hc')
+  const core = binary ? startCore(run, env.HOME!, binary) : null
   const scenario = join(scratch, 'scenario.json')
   await Bun.write(
     scenario,
@@ -334,7 +515,7 @@ async function surfaces({ env, scratch, launch, report, snapshot }: LiveRun) {
   await dialog.getByRole('button', { name: 'Create project' }).click()
   await page.getByText('Previews is ready.', { exact: true }).waitFor()
   await stream(page, report)
-  await typography(page, report, snapshot)
+  await typography(page, report, snapshot, 'widget')
   await snapshot('widget')
   const measurements: Array<{
     kind: string
@@ -373,20 +554,46 @@ async function surfaces({ env, scratch, launch, report, snapshot }: LiveRun) {
         assert(Math.abs(width - drawer.width) <= 2, `Fill mismatch: ${width}`)
       if (mode === 'mobile')
         assert(Math.abs(width - 390) <= 2, `Mobile mismatch: ${width}`)
-      if (mode === 'tablet' && width < 766) {
+      if (mode === 'tablet' && Math.abs(width - 768) > 2) {
         assert(
-          Math.abs(width - (drawer.width - 34)) <= 2,
+          width < 766 && Math.abs(width - (drawer.width - 34)) <= 2,
           `Unexpected Tablet width: ${width}`,
         )
-        known.push(`${kind} Tablet ${width}px (expected >=766px)`)
+        known.push(`${kind} Tablet ${width}px (expected 768 ± 2px)`)
       }
       await snapshot(`${kind}-${mode}`)
     }
   }
+  if (core) {
+    const { address } = JSON.parse(
+      core.hc(
+        'run',
+        '--bg',
+        '--no-parent',
+        '--',
+        '/bin/sh',
+        '-c',
+        'echo VelaTerminal1183 && exec cat',
+      ),
+    )
+    await page.locator('[data-terminals-chip]').click()
+    await page
+      .locator(`[data-popover-terminal-row][title$="(${address})"]`)
+      .click()
+    const rows = page.locator(
+      `[data-terminal-address="${address}"][data-terminal-visible=true] .xterm-rows`,
+    )
+    await rows.filter({ hasText: 'VelaTerminal1183' }).waitFor()
+    await typography(page, report, snapshot, 'terminal')
+    await snapshot('terminal')
+  } else {
+    report.terminalFonts = 'BLOCKED: hc missing'
+    report.status = 'BLOCKED'
+  }
   if (known.length) {
     const message = `#1171: ${known.join(', ')}`
     if (!process.argv.includes('--allow-known-1171')) throw Error(message)
-    report.status = 'DIAGNOSTIC'
+    report.status ??= 'DIAGNOSTIC'
     report.knownIssue = message
     console.warn(message)
   }

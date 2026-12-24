@@ -23,17 +23,20 @@ Start with the user action and the observable result. Record the checkout SHA, O
 VELA_EVIDENCE_ROOT=/tmp/vela-journeys-$$ bun run verify:journeys
 (
   set -e
+  unset VELA_TEST_ROOT TMUX_TMPDIR
   v=.skills/verify-vela/scripts/vela-verify.sh
   id=cli-$$
-  trap 'bash "$v" cleanup "$id"' EXIT
-  bash "$v" run "$id" version --version
-  bash "$v" launch "$id"
-  bash "$v" doctor "$id"
+  cli="$PWD/packages/vela/src/cli/main.ts"
+  vela_probe() { name=$1; shift; bash "$v" exec "$id" "$name" env VELA_TEST_ROOT="/tmp/vela-verify/$id" "$@"; }
+  trap 'vela_probe stop bun "$cli" daemon stop; bash "$v" cleanup "$id"; rm -f "/tmp/tmux-$(id -u)/vela-verify-$id"' EXIT
+  vela_probe version bun "$cli" --version
+  vela_probe launch tmux -L "vela-verify-$id" new-session -d -s vela -x 120 -y 40 bun "$cli" --approve
+  bash "$v" wait "$id" 'mock/mock-model|\(y/N\)' 30
   bash "$v" snap "$id" ready
 )
 ```
 
-Use `send`, `keys`, `wait` and `snap` to exercise the private tmux TUI. Use `exec` for SDK probes. Offline Lark tests cover local channel behavior. Verify real delivery separately when authorized.
+The helper clears inherited environment variables. Pass the private test root inside `exec`. Under `set -e`, a failed daemon stop exits nonzero and keeps scratch. tmux 3.6 leaves its socket file after `kill-server`, so the trap removes it. Use `send`, `keys`, `wait` and `snap` to exercise the private tmux TUI. Use `exec` for SDK probes. Offline Lark tests cover local channel behavior. Verify real delivery separately when authorized.
 
 ## 2. Desktop Projects and Lark
 
@@ -47,19 +50,21 @@ Inspect `result.json`, project creation, replies, restart persistence and fake-L
 ## 3. Desktop Herdr five-engine matrix
 
 Run `bun run desktop:verify:herdr` (`apps/desktop/scripts/verify-herdr-live.ts`).
-Inspect automatic Chat binding, the actual reply and Terminal at the prompt and in scrollback. Compare the before/after screenshots and sampled frame counts. Codex and pi use loopback Responses SSE. Vela CLI uses a local scenario. The runner leaves Claude and agy BLOCKED for separate authenticated runs.
-Read each engine result even on exit zero. PARTIAL leaves blocked engines open. For binding changes, also exercise native `/resume` with multiple locks and shared daemons on each affected OS.
+Inspect automatic Chat binding, the actual reply and Terminal at the prompt and in scrollback. Compare the before/after screenshots and the PTY size sampled on every frame across `Chat ↔ Terminal`. Codex and pi use loopback Responses SSE. Vela CLI uses a local scenario. The runner leaves Claude and agy BLOCKED for separate authenticated runs.
+Codex runs twice: GUI-launched `codex --no-daemon`, then two `hc`-launched `codex --no-alt-screen` terminals on one managed daemon (`engines.codex.sharedDaemon`). The second terminal runs `/new` and then an in-TUI `/resume`. Each Chat must stay on its own terminal's current thread.
+The default gate fails on #1178, where shared-daemon terminals cross-bind or stay unbound. Use `--allow-known-1178` only to collect diagnostics on the affected base. DIAGNOSTIC is never PASS.
+Read each engine result even on exit zero. PARTIAL leaves blocked engines open. macOS does not cover Linux `/proc` daemon discovery. Run binding changes on each affected OS.
 
 ## 4. Desktop Artifacts, Intelligent UI and i18n
 
 Run `bun run desktop:verify:surfaces` (`apps/desktop/scripts/verify-surfaces-live.ts`).
-Inspect HTML and JSX in Fill, Mobile (about 390 px) and Tablet (at least 766 px). Verify mid-stream widget mount, click the counter, and compare code fonts across `en → zh-Hans → en`.
+Inspect HTML and JSX in Fill, Mobile (about 390 px) and Tablet (768 ± 2 px). Verify mid-stream widget mount, click the counter, and compare code and live xterm fonts across `en → zh-Hans → en`.
 The default gate fails on #1171. Use `--allow-known-1171` only to collect diagnostics on the affected base. DIAGNOSTIC is never PASS.
 Both new Desktop runners accept `VELA_DESKTOP_EVIDENCE` and print their default `/tmp/vela-*-live-<timestamp>` path.
 
 ## 5. Mobile iOS 26 Simulator and Bridge
 
-Run `bun run mobile:verify:sim` (`apps/mobile/scripts/verify-simulator.sh`).
-Inspect Swift package tests, the simulator build, and a paired native transcript containing Markdown, a `vela-ui` widget and a fenced HTML Artifact. The WebSocket fixture exercises decoding and layout. Live host pairing and physical devices remain separate checks.
+Run `bun run mobile:verify:sim` (`apps/mobile/scripts/verify-simulator.sh`, which drives the host side through `apps/desktop/scripts/verify-mobile-bridge.ts`).
+Inspect Swift package tests, the simulator build, and a paired native transcript containing Markdown, a `vela-ui` widget and a fenced HTML Artifact. Inspect `hostBridgeRpc` for the real loopback Host Bridge transcript and UI compile calls, and `simulatorUi` for native layout with replayed responses. Physical devices remain a separate check.
 Inspect `summary.json`, logs and XCTest screenshots in `VELA_MOBILE_EVIDENCE` or the printed `/tmp/vela-mobile-sim-*` directory.
 `VELA_VERIFY_ALLOW_BLOCKED=1` permits exit zero for missing tooling only. Execution and cleanup failures still fail.

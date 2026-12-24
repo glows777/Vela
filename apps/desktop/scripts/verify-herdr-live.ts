@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import type { Page } from 'playwright'
-import { type LiveRun, managedScript } from './verify-surfaces-live.ts'
+import {
+  alive,
+  type CoreRun,
+  type LiveRun,
+  managedScript,
+  startCore,
+  waitForExit,
+} from './verify-surfaces-live.ts'
 
 const engines = ['codex', 'pi', 'vela', 'claude', 'agy'] as const
 type Engine = (typeof engines)[number]
@@ -13,6 +20,9 @@ type Result = {
   binary: string | null
   reason?: string
   binding?: unknown
+  freshGui?: string
+  sharedDaemon?: Record<string, unknown>
+  ptySamples?: unknown
   unboundFrames?: number
   terminal?: unknown
 }
@@ -77,9 +87,10 @@ function responses(text: string) {
   )
 }
 
-async function providers(
-  { scratch, env, defer, report }: LiveRun,
+export async function providers(
+  { scratch, env, defer, report }: CoreRun,
   work: string,
+  transcript?: string,
 ) {
   const requests: string[] = []
   report.requests = requests
@@ -98,8 +109,9 @@ async function providers(
         request.method === 'POST' &&
         (path === '/codex/responses' || path === '/pi/responses')
       ) {
-        await request.arrayBuffer()
-        return responses(answer(path.split('/')[1]!))
+        const body = await request.text()
+        const marker = body.match(/shared-probe-\d/)?.[0]
+        return responses(transcript ?? answer(marker ?? path.split('/')[1]!))
       }
       return new Response('Expected a local Responses POST', { status: 404 })
     },
@@ -111,6 +123,7 @@ async function providers(
   const codex = join(env.HOME!, '.codex')
   const pi = join(env.HOME!, '.pi/agent')
   await mkdir(codex)
+  defer(() => stopCodex(codex))
   await mkdir(pi, { recursive: true })
   Object.assign(env, {
     CODEX_HOME: codex,
@@ -167,93 +180,164 @@ trust_level = "trusted"
   return requests
 }
 
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
-    throw error
-  }
+// Each record names the Codex process that may own it.
+const codexRecords: Record<string, string> = {
+  'app-server.pid': 'app-server',
+  'daemon.pid': '--managed-daemon',
+  'daemon-updater.pid': 'daemon pid-update-loop',
 }
-async function waitForExit(pid: number) {
-  const deadline = Date.now() + 5000
-  while (alive(pid) && Date.now() < deadline) await Bun.sleep(50)
-  assert(!alive(pid), `Isolated process ${pid} still running`)
+
+async function ownedCodexPid(file: string, home: string) {
+  // Only a regular file inside this run's CODEX_HOME may name a PID to signal.
+  const stat = lstatSync(file)
+  assert(
+    stat.isFile() &&
+      stat.uid === process.getuid!() &&
+      realpathSync(file).startsWith(`${realpathSync(home)}/`),
+    `Refusing Codex PID record outside ${home}: ${file}`,
+  )
+  const role = codexRecords[basename(file)]
+  assert(role, `Unknown Codex PID record ${file}`)
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  const pid = typeof record === 'number' ? record : record.pid
+  assert(Number.isSafeInteger(pid) && pid > 1, `Invalid PID in ${file}`)
+  if (!alive(pid)) return
+  const command = execFileSync(
+    'ps',
+    ['-ww', '-p', String(pid), '-o', 'command='],
+    { encoding: 'utf8' },
+  )
+  const environment =
+    process.platform === 'linux'
+      ? (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0')
+      : execFileSync('ps', ['eww', '-p', String(pid), '-o', 'command='], {
+          encoding: 'utf8',
+        }).split(/\s+/)
+  assert(
+    /(?:^|\/)codex app-server(?: |$)/.test(command) &&
+      command.includes(role) &&
+      environment.includes(`CODEX_HOME=${home}`),
+    `Refusing unrelated PID ${pid} in ${file}: ${command.trim()}`,
+  )
+  return pid
 }
 
 async function stopCodex(home: string) {
-  for (const file of new Bun.Glob('**/app-server.pid').scanSync({
+  // Sorting stops the updater before the managed daemon so it cannot restart it.
+  const files = [
+    ...new Bun.Glob('**/{daemon-updater,daemon,app-server}.pid').scanSync({
+      cwd: home,
+      absolute: true,
+      dot: true,
+    }),
+  ].sort()
+  const errors = []
+  for (const file of files) {
+    try {
+      const pid = await ownedCodexPid(file, home)
+      if (pid) {
+        process.kill(pid, 'SIGTERM')
+        // The managed daemon drains clients before it exits.
+        await waitForExit(pid, 20000)
+      }
+    } catch (error) {
+      errors.push(String(error))
+    }
+  }
+  // Codex links its daemon sockets from a shared per-user directory.
+  for (const link of new Bun.Glob('**/*.sock').scanSync({
     cwd: home,
     absolute: true,
     dot: true,
+    onlyFiles: false,
   })) {
-    const pid = Number((await readFile(file, 'utf8')).trim())
-    assert(Number.isSafeInteger(pid) && pid > 1, `Invalid PID in ${file}`)
-    if (!alive(pid)) continue
-    const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-    })
-    assert(
-      /codex.*app-server/.test(command),
-      `Unexpected app-server PID ${pid}`,
-    )
-    process.kill(pid, 'SIGTERM')
-    await waitForExit(pid)
+    if (!lstatSync(link).isSymbolicLink()) continue
+    const target = resolve(dirname(link), readlinkSync(link))
+    if (existsSync(target)) errors.push(`Codex left socket ${target}`)
   }
+  if (errors.length) throw Error(errors.join('\n'))
 }
 
-type Terminal = {
-  address: string
-  state: string
-  pid: number
-  argv: string[]
-  cols: number
-  rows: number
-}
-function startCore(
-  { env, report, defer, scratch }: LiveRun,
-  work: string,
-  binary: string,
+async function watchSize(
+  page: Page,
+  address: string,
+  cols: number,
+  rows: number,
 ) {
-  const socket = join(scratch, 'hc.sock')
-  env.HC_SOCKET = socket
-  env.VELA_HERDR_SOCKET = socket
-  const hc = (...args: string[]) =>
-    execFileSync(binary, args, {
-      cwd: work,
-      env,
-      encoding: 'utf8',
-      timeout: 10000,
-    })
-  const list = (): Terminal[] =>
-    JSON.parse(hc('ls', '--all')).terminals.map(
-      ({ address }: { address: string }) => JSON.parse(hc('get', address)),
-    )
-  const core = JSON.parse(hc('server', 'start'))
-  report.core = { binary, socket, pid: core.pid, version: core.version }
-  defer(async () => {
-    // Even a status probe can restart hc. Only poll the owned PID after stop.
-    hc('server', 'stop')
-    await waitForExit(core.pid)
-    assert(!existsSync(socket), 'Isolated hc socket did not close')
-  })
-  defer(() => stopCodex(env.CODEX_HOME!))
-  defer(async () => {
-    const pids = []
-    for (const terminal of list()) {
-      if (terminal.state === 'live') {
-        pids.push(terminal.pid)
-        hc('kill', terminal.address)
+  return page.evaluateHandle(
+    async ({ address, cols, rows }) => {
+      const stats = {
+        samples: 0,
+        changes: [] as number[][],
+        notifications: false,
       }
+      const check = (size: { cols: number; rows: number }) => {
+        stats.samples++
+        if (size.cols !== cols || size.rows !== rows)
+          stats.changes.push([size.cols, size.rows])
+      }
+      // A read-only attach sees the actual PTY resize stream even while Chat hides xterm.
+      const handle = await window.vela.herdr.attach(
+        {
+          terminal: address,
+          observe: true,
+          cols,
+          rows,
+          resizeNotifications: true,
+          history: 0,
+        },
+        (event) => {
+          if (event.type === 'resize') check(event)
+        },
+      )
+      stats.notifications = handle.resizeNotifications
+      check(handle.terminal)
+      let running = true
+      const poll = async () => {
+        while (running) {
+          check(await window.vela.herdr.get(address))
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          )
+        }
+      }
+      const sampling = poll()
+      return async () => {
+        running = false
+        try {
+          await sampling
+        } finally {
+          await handle.close()
+        }
+        return stats
+      }
+    },
+    { address, cols, rows },
+  )
+}
+
+// Sample the PTY size on every frame while fn switches views.
+async function withPtySamples<T>(
+  page: Page,
+  address: string,
+  size: { cols: number; rows: number },
+  record: (stats: unknown) => void,
+  fn: () => Promise<T>,
+) {
+  const sizes = await watchSize(page, address, size.cols, size.rows)
+  let done = false
+  try {
+    const value = await fn()
+    done = true
+    return value
+  } finally {
+    const observed = await sizes.evaluate((stop) => stop())
+    record(observed)
+    if (done) {
+      assert(observed.samples > 2, 'No continuous PTY samples')
+      assert.deepEqual(observed.changes, [], 'PTY changed while switching')
     }
-    for (const pid of pids) await waitForExit(pid)
-    for (const terminal of list()) hc('rm', terminal.address)
-    assert.equal(list().length, 0, 'Leaked Herdr terminals')
-  })
-  assert(existsSync(socket))
-  assert.equal(list().length, 0, 'Expected a fresh hc daemon')
-  return { list, hc }
+  }
 }
 
 async function toggle(
@@ -412,6 +496,184 @@ async function launchEngine(
   await dialog.getByRole('button', { name: 'Launch agent' }).click()
 }
 
+// Two TUIs share one managed app-server, which holds every writer lock. Each
+// Chat must follow its own terminal, including after /new and /resume (#1178).
+async function sharedCodex(
+  page: Page,
+  run: LiveRun,
+  hc: (...args: string[]) => string,
+  result: Record<string, unknown>,
+) {
+  const home = run.env.CODEX_HOME!
+  const daemon = join(home, 'app-server-daemon/daemon.pid')
+  const known: string[] = []
+  const steps: unknown[] = []
+  result.steps = steps
+  async function until(what: string, ok: () => boolean) {
+    const deadline = Date.now() + 25000
+    while (!ok()) {
+      assert(Date.now() < deadline, `Timed out waiting for ${what}`)
+      await Bun.sleep(150)
+    }
+  }
+  // The TUI footer names the current thread once it has a prompt.
+  const footer = (address: string) =>
+    hc('read', address)
+      .split('\n')
+      .findLast((line) => line.includes('gpt-5.4 default · '))
+      ?.trim() ?? ''
+  async function replied(address: string, key: string) {
+    await until(`${key} reply in ${address}`, () =>
+      hc('read', address).includes(tail(key)),
+    )
+    const pid = await ownedCodexPid(daemon, home)
+    assert(pid, 'Expected a live shared Codex app-server')
+    result.pid ??= pid
+    assert.equal(pid, result.pid, 'Codex clients did not share one daemon')
+  }
+  async function start(key: string) {
+    const { address } = JSON.parse(
+      hc('run', '--bg', '--no-parent', '--', 'codex', '--no-alt-screen', key),
+    )
+    await replied(address, key)
+    return address as string
+  }
+  async function check(
+    step: string,
+    address: string,
+    key: string,
+    others: string[],
+    sessionId?: string,
+  ) {
+    await page
+      .locator(`button[data-agent-status][title$="(${address})"]`)
+      .click()
+    const marker = tail(key)
+    const deadline = Date.now() + 15000
+    for (;;) {
+      const state = await page.evaluate(
+        (address) => window.vela.herdr.getTranscript(address),
+        address,
+      )
+      const { binding, messages } = state
+      const crossed = others.filter((other) =>
+        messages.some((m) => m.text.includes(tail(other))),
+      )
+      let problem: string | undefined
+      if (binding.kind !== 'file') problem = JSON.stringify(binding)
+      else if (crossed.length) problem = `cross-bound to ${crossed.join(', ')}`
+      else if (sessionId && binding.sessionId !== sessionId)
+        problem = `bound to ${binding.sessionId}, expected ${sessionId}`
+      else if (
+        !messages.some((m) => m.role === 'assistant' && m.text.includes(marker))
+      )
+        problem = `no ${key} reply in ${binding.sessionId}`
+      if (problem && Date.now() < deadline) {
+        await Bun.sleep(200)
+        continue
+      }
+      steps.push({ step, address, key, binding, problem })
+      await page.screenshot({
+        path: join(run.evidence, `shared-${step}-${address}.png`),
+        scale: 'css',
+      })
+      if (problem || binding.kind !== 'file') {
+        known.push(`${step} ${address} (${key}): ${problem}`)
+        return
+      }
+      assert.equal(binding.engine, 'codex')
+      assert.notEqual(binding.source, 'manual')
+      await page
+        .locator(`[data-herdr-terminal="${address}"] [data-role="assistant"]`)
+        .filter({ hasText: marker })
+        .waitFor({ timeout: 15000 })
+      return binding.sessionId
+    }
+  }
+  const [one, two, three] = [
+    'shared-probe-1',
+    'shared-probe-2',
+    'shared-probe-3',
+  ]
+  const a = await start(one!)
+  const b = await start(two!)
+  const first = await check('initial', a, one!, [two!])
+  const second = await check('initial', b, two!, [one!])
+  await check('revisit', a, one!, [two!], first)
+  // Move the second terminal to a new thread, then /resume its first thread.
+  hc('send', b, '/new')
+  await until(`/new in ${b}`, () => {
+    const line = footer(b)
+    return line !== '' && !line.includes(two!)
+  })
+  hc('send', b, three!)
+  await replied(b, three!)
+  await check('new', b, three!, [one!, two!])
+  hc('send', b, '/resume')
+  await until(`/resume picker in ${b}`, () =>
+    hc('read', b).includes('Resume a previous session'),
+  )
+  hc('send', b, two!)
+  await until(`/resume ${two} in ${b}`, () => footer(b).endsWith(`· ${two}`))
+  await check('resume', b, two!, [one!, three!], second)
+  await check('revisit', a, one!, [two!, three!], first)
+  if (first && second) assert.notEqual(first, second)
+  // An unbound terminal has no Chat view to switch from. The last check left
+  // terminal A selected, so the PTY is sampled there.
+  if (known.length) result.ptySamples = 'NOT RUN: binding failed'
+  else await switchViews(page, hc, a, tail(one!), result)
+  return known
+}
+
+// The first Terminal view fits the PTY to the pane. Later switches keep it.
+async function switchViews(
+  page: Page,
+  hc: (...args: string[]) => string,
+  address: string,
+  marker: string,
+  result: Record<string, unknown>,
+) {
+  const mode = (value: string) =>
+    page.locator(`label:has(input[type=radio][value="${value}"])`)
+  const rows = page.locator(
+    `[data-terminal-address="${address}"][data-terminal-visible=true][data-terminal-status=attached] .xterm-rows`,
+  )
+  const chat = page
+    .locator(`[data-herdr-terminal="${address}"] [data-role="assistant"]`)
+    .filter({ hasText: marker })
+  await mode('terminal').click()
+  await rows.waitFor()
+  const deadline = Date.now() + 10000
+  let size = { cols: 0, rows: 0 }
+  for (let stable = 0; stable < 3; ) {
+    assert(Date.now() < deadline, 'Terminal size never settled')
+    await Bun.sleep(200)
+    const next = JSON.parse(hc('get', address))
+    const same = next.cols === size.cols && next.rows === size.rows
+    stable = same ? stable + 1 : 0
+    size = { cols: next.cols, rows: next.rows }
+  }
+  result.pty = size
+  await withPtySamples(
+    page,
+    address,
+    size,
+    (observed) => {
+      result.ptySamples = observed
+    },
+    async () => {
+      for (let i = 0; i < 3; i++) {
+        await mode('chat').click()
+        await chat.waitFor()
+        await mode('terminal').click()
+        await rows.waitFor()
+      }
+      await mode('chat').click()
+      await chat.waitFor()
+    },
+  )
+}
+
 async function herdr(run: LiveRun) {
   const { scratch, env, report, snapshot, evidence } = run
   const results = {} as Record<Engine, Result>
@@ -466,6 +728,7 @@ async function herdr(run: LiveRun) {
         .waitFor({ timeout: 25000 })
       const terminal = list().find((t) => t.argv[0] === engine)
       assert(terminal && terminal.state === 'live', JSON.stringify(list()))
+      if (engine === 'codex') assert(terminal.argv.includes('--no-daemon'))
       const { address } = terminal
       const state = await page.evaluate(
         (address) => window.vela.herdr.getTranscript(address),
@@ -483,13 +746,22 @@ async function herdr(run: LiveRun) {
       if (engine !== 'vela')
         assert(requests.includes(`POST /${engine}/responses`))
       await snapshot(`${engine}-chat`)
-      const stats = await toggle(page, address, marker, async (step) => {
-        await page.screenshot({
-          path: join(evidence, `${engine}-terminal-${step}.png`),
-          scale: 'css',
-        })
-        if (step === 'after') await snapshot(`${engine}-terminal`)
-      })
+      const stats = await withPtySamples(
+        page,
+        address,
+        terminal,
+        (observed) => {
+          result.ptySamples = observed
+        },
+        () =>
+          toggle(page, address, marker, async (step) => {
+            await page.screenshot({
+              path: join(evidence, `${engine}-terminal-${step}.png`),
+              scale: 'css',
+            })
+            if (step === 'after') await snapshot(`${engine}-terminal`)
+          }),
+      )
       const after = list().find((t) => t.address === address)
       const pty = [terminal.cols, terminal.rows]
       result.terminal = { ...stats, pty }
@@ -528,6 +800,40 @@ async function herdr(run: LiveRun) {
       })
     }
   }
+  const codex = results.codex
+  codex.freshGui = codex.status
+  const shared: Record<string, unknown> = { status: 'NOT RUN' }
+  if (codex.status !== 'BLOCKED') {
+    codex.sharedDaemon = shared
+    try {
+      const known = await sharedCodex(page, run, hc, shared)
+      shared.status = 'PASS'
+      if (known.length) {
+        const message = `#1178: ${known.join('; ')}`
+        if (!process.argv.includes('--allow-known-1178')) throw Error(message)
+        shared.status = 'DIAGNOSTIC'
+        report.knownIssue = message
+        console.warn(message)
+      }
+    } catch (error) {
+      console.error(error)
+      codex.status = 'FAIL'
+      Object.assign(shared, { status: 'FAIL', reason: String(error) })
+      await page.screenshot({
+        path: join(evidence, 'shared-failed.png'),
+        scale: 'css',
+      })
+      await Bun.write(
+        join(evidence, 'shared.txt'),
+        [
+          await page.locator('body').ariaSnapshot(),
+          ...list().map(
+            (t) => `${JSON.stringify(t)}\n${hc('read', t.address)}`,
+          ),
+        ].join('\n'),
+      )
+    }
+  }
   if (engines.some((e) => results[e].status === 'FAIL'))
     throw Error('Herdr journey failed. Inspect engine evidence.')
   if (
@@ -535,6 +841,7 @@ async function herdr(run: LiveRun) {
     (results.vela.status !== 'PASS' && results.pi.status !== 'PASS')
   )
     report.status = 'BLOCKED'
+  else if (shared.status === 'DIAGNOSTIC') report.status = 'DIAGNOSTIC'
   else if (engines.some((e) => results[e].status === 'BLOCKED'))
     report.status = 'PARTIAL'
 }
