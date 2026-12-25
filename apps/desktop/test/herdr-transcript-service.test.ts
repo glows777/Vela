@@ -1053,12 +1053,13 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     releaseRaceExec()
     await inFlight
 
-    // Wait > 3 poll intervals + pause/resume cycle: zero extra probes must run.
+    // Wait > 3 poll intervals + pause/resume cycle: zero extra probes must run after the in-flight fallback settles.
+    const probesAfterUnwatch = raceExecCalls
     await Bun.sleep(80)
     service.setPaused(true)
     service.setPaused(false)
     await Bun.sleep(80)
-    expect(raceExecCalls).toBe(1)
+    expect(raceExecCalls).toBe(probesAfterUnwatch)
 
     // Persistent EACCES error must surface error and NOT spin the 800ms startup poll timer.
     const locked = await service.getTranscript('box/t-eacces', true)
@@ -1881,7 +1882,8 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       ])
       expect(first.messages.map((m) => m.text)).toEqual(['turn-1'])
       expect(second.messages.map((m) => m.text)).toEqual(['turn-1'])
-      expect(execCalls).toBe(1)
+      // 1 LookScript attempt (failed in mock) + 1 fallback PID metadata read, shared across both concurrent callers.
+      expect(execCalls).toBe(2)
       expect(fileReads).toBe(2) // 1 PID metadata read + 1 transcript open read
 
       // Working polls read transcript directly without re-running binding resolution.
@@ -2023,7 +2025,8 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     try {
       const initial = await service.getTranscript('box/t-preview', true)
       expect(initial.messages.map((m) => m.text)).toEqual(['First reply'])
-      expect(bindingProbes).toBe(1)
+      // 1 LookScript attempt (failed in mock) + 1 fallback PID fileRead.
+      expect(bindingProbes).toBe(2)
 
       // New assistant reply lands; notification preview reads with watch=false, fresh=true.
       files[relPath] = `${line1}\n${line2}\n`
@@ -2033,7 +2036,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         'Second reply for HUD and chat',
       ])
       // Cached binding was reused without running a redundant binding probe.
-      expect(bindingProbes).toBe(1)
+      expect(bindingProbes).toBe(2)
 
       // Subsequent watched refresh (e.g. turn completion) MUST still emit the update.
       term = {

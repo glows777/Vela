@@ -49,7 +49,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
     liveStreamMode: 'osc-7599',
     modelControlMode: 'slash',
     supportsSideChat: true,
-    supportsBypassPermissions: false,
+    supportsBypassPermissions: true,
     closesMention: false,
     supportsModes: false,
     supportsModelSwitch: true,

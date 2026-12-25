@@ -146,6 +146,7 @@ export const agyAdapter: HerdrEngineAdapter = {
         pid: ctx.probePid,
         on: ctx.on,
         io: ctx.io,
+        remoteLook: ctx.remoteLook,
       })
       if (lock && UUID_RE.test(lock.sessionId)) {
         const compact = ctx.io.isLocal(ctx.on)
