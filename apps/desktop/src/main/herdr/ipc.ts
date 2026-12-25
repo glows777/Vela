@@ -17,7 +17,6 @@ import {
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
-  HERDR_SNAPSHOT,
   HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
@@ -174,11 +173,7 @@ export function setupHerdrIpc(
     if (!sender) {
       sender = createSnapshotDeltaSender((frame) => {
         if (contents.isDestroyed()) return false
-        if (frame.kind === 'full' && frame.snapshot) {
-          contents.send(HERDR_SNAPSHOT, frame.snapshot)
-        } else if (frame.kind === 'delta') {
-          contents.send(HERDR_SNAPSHOT_DELTA, frame)
-        }
+        contents.send(HERDR_SNAPSHOT_DELTA, frame)
         return true
       })
       snapshotSenders.set(contents.id, sender)

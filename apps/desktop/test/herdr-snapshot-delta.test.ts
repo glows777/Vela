@@ -8,6 +8,7 @@ import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 import { buildHerdrSidebarTree } from '../src/shared/herdr-projectors/sidebar-tree.ts'
 import {
   applyHerdrSnapshotDelta,
+  createSnapshotDeltaReceiver,
   createSnapshotDeltaSender,
   diffHerdrSnapshot,
   type HerdrSnapshotDelta,
@@ -504,5 +505,100 @@ describe('Slice C3: HerdrClient Topology Delta/Coalescing & Reference Stability'
       }
     }
     expect(reconstructed).toEqual(legacyFrameMsg.parsed.data as HerdrSnapshot)
+  })
+
+  test('createSnapshotDeltaReceiver preserves seq continuity across disconnect/reconnect and drops stale getSnapshot resyncs', async () => {
+    const t1 = makeTerminal({ address: 't1', title: 'v1' })
+    const s1 = makeSnapshotWithTree([t1])
+    const s2 = makeSnapshotWithTree([{ ...t1, title: 'v2' }])
+    const sDisconnected = makeSnapshotWithTree([], {
+      connection: 'disconnected',
+    })
+    const sReconnected = makeSnapshotWithTree([{ ...t1, title: 'v3' }])
+    const sPostReconnect = makeSnapshotWithTree([{ ...t1, title: 'v4' }])
+
+    const delivered: HerdrSnapshot[] = []
+    let fetchCalls = 0
+    let resolvePendingFetch: ((snap: HerdrSnapshot) => void) | null = null
+    const receiver = createSnapshotDeltaReceiver({
+      fetchFull: () => {
+        fetchCalls += 1
+        return new Promise<HerdrSnapshot>((resolve) => {
+          resolvePendingFetch = resolve
+        })
+      },
+      onSnapshot: (snap) => delivered.push(snap),
+    })
+
+    const sender = createSnapshotDeltaSender((frame) => {
+      receiver.onFrame(frame)
+      return true
+    })
+
+    // Full connect (seq=1) -> delta (seq=2) -> disconnect full (seq=3) -> reconnect full (seq=4) -> delta (seq=5).
+    expect(sender.push(s1)).toBe(true)
+    expect(sender.push(s2)).toBe(true)
+    expect(sender.push(sDisconnected)).toBe(true)
+    expect(sender.push(sReconnected)).toBe(true)
+    expect(sender.push(sPostReconnect)).toBe(true)
+    expect(fetchCalls).toBe(0)
+    expect(receiver.lastSeq).toBe(5)
+    expect(delivered.at(-1)?.terminals[0]?.title).toBe('v4')
+
+    // Sequence gap triggers resync; if a newer pushed full frame arrives before fetchFull resolves,
+    // the stale resync response MUST be dropped and MUST NOT reset lastSeq.
+    receiver.onFrame({
+      seq: 9,
+      kind: 'delta',
+      delta: diffHerdrSnapshot(sPostReconnect, s1)!,
+    })
+    expect(fetchCalls).toBe(1)
+    expect(receiver.lastSeq).toBeNull()
+    const staleResolve = resolvePendingFetch!
+    resolvePendingFetch = null
+
+    const sNewer = makeSnapshotWithTree([{ ...t1, title: 'v10-newer' }])
+    receiver.onFrame({ seq: 10, kind: 'full', snapshot: sNewer })
+    expect(receiver.lastSeq).toBe(10)
+    expect(delivered.at(-1)?.terminals[0]?.title).toBe('v10-newer')
+
+    // Stale fetchFull resolves now -> ignored!
+    staleResolve(s1)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(receiver.lastSeq).toBe(10)
+    expect(delivered.at(-1)?.terminals[0]?.title).toBe('v10-newer')
+
+    // Direct getSnapshot() racing with a newer pushed delta returns the newer pushed snapshot
+    // without overwriting lastSeq.
+    const getPromise = receiver.getSnapshot()
+    const staleGetResolve = resolvePendingFetch!
+    resolvePendingFetch = null
+    const s11 = makeSnapshotWithTree([{ ...t1, title: 'v11-pushed' }])
+    receiver.onFrame({
+      seq: 11,
+      kind: 'delta',
+      delta: diffHerdrSnapshot(sNewer, s11)!,
+    })
+    staleGetResolve(s1)
+    const got = await getPromise
+    expect(got.terminals[0]?.title).toBe('v11-pushed')
+    expect(receiver.lastSeq).toBe(11)
+
+    // After reset + unanchored getSnapshot(), lastSeq stays null so a stale delta CANNOT apply onto it.
+    receiver.reset()
+    const freshGet = receiver.getSnapshot()
+    resolvePendingFetch!(s1)
+    resolvePendingFetch = null
+    expect((await freshGet).terminals[0]?.title).toBe('v1')
+    expect(receiver.lastSeq).toBeNull()
+    const fetchBeforeGap = fetchCalls
+    receiver.onFrame({
+      seq: 2,
+      kind: 'delta',
+      delta: diffHerdrSnapshot(s1, s2)!,
+    })
+    expect(fetchCalls).toBe(fetchBeforeGap + 1)
+    resolvePendingFetch?.(s2)
   })
 })

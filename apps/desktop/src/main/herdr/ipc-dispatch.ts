@@ -73,6 +73,7 @@ export { closeMention }
 
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null, senderId: number) => void
+  setDraftTerminals?: (terminals: string[], senderId: number) => void
   watchTranscript?: (
     senderId: number,
     terminal: string,
@@ -395,6 +396,9 @@ export async function dispatchHerdrRequest(
       const targetAddress = extras?.sleepService
         ? await extras.sleepService.ensureAwakeForSend(req.terminal)
         : req.terminal
+      if (targetAddress !== req.terminal) {
+        extras?.transportRetryService?.cancel(targetAddress)
+      }
       await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
       const text = shouldCloseMentionForAddress(client, targetAddress)
         ? closeMention(req.text)
@@ -547,6 +551,10 @@ export async function dispatchHerdrRequest(
       extras?.setActiveTerminal?.(req.terminal, sender.id)
       return
     }
+    case 'setDraftTerminals': {
+      extras?.setDraftTerminals?.(req.terminals, sender.id)
+      return
+    }
     case 'getSettings':
       return extras?.getSettings?.() ?? { ...DEFAULT_HERDR_SETTINGS }
     case 'saveSettings': {
@@ -685,7 +693,17 @@ export async function dispatchHerdrRequest(
         req.method,
         req as unknown as Record<string, unknown>,
       )
-    case 'archiveTerminal':
+    case 'archiveTerminal': {
+      const archived = await dispatchHerdrArchiveRequest(
+        extras?.archiveService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+      transcriptService?.markTerminalClosed(req.terminal)
+      extras?.sleepService?.forgetTerminal(req.terminal)
+      extras?.transportRetryService?.cancel(req.terminal)
+      return archived
+    }
     case 'listArchivedChats':
     case 'getArchivedTranscript':
     case 'loadEarlierArchivedTranscript':

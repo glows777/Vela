@@ -17,6 +17,10 @@ import {
   runWithPtyReclamation,
   selectReclaimableSleepingTabs,
 } from '../src/main/herdr/pty-headroom.ts'
+import {
+  createHerdrRuntime,
+  type HerdrRuntime,
+} from '../src/main/herdr/runtime.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import { HcReplyError } from '../src/main/herdr/transport.ts'
 import {
@@ -41,17 +45,26 @@ import {
   MAX_TRANSPORT_RETRIES,
   TRANSPORT_RETRY_DELAYS_MS,
 } from '../src/shared/herdr-ops.ts'
+import {
+  FakeHerdrCore,
+  makeTerminalRecord,
+  waitFor,
+} from './herdr-fake-core.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555511'
 
 const tempDirs: string[] = []
+const activeCores: FakeHerdrCore[] = []
+const activeRuntimes: HerdrRuntime[] = []
 function makeTempDir(prefix = 'vela-c3-ops-'): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
+  for (const rt of activeRuntimes.splice(0)) rt.dispose()
+  for (const core of activeCores.splice(0)) await core.close()
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -722,5 +735,283 @@ describe('Slice C3: 10s chatMissGrace Disconnect Anti-Blanking', () => {
     })
 
     service.dispose()
+  })
+
+  test('HerdrRuntime cleans up sleep/retry on removed & archiveTerminal, enforces GUI Composer draft protection, and redirects viewed relaunch-tab wakes', async () => {
+    const dir = makeTempDir('vela-c3-rt-')
+    const socketPath = join(dir, 'hc.sock')
+    const sentCalls: Array<{ terminal: string; text: string }> = []
+    const putCalls: Array<{ terminal: string; name: string }> = []
+    const navigated: string[] = []
+
+    const core = new FakeHerdrCore({
+      socketPath,
+      onRpc: (call) => {
+        if (call.method === 'terminal.keys') {
+          const addr = String(call.params.terminal ?? '')
+          const existing = core.terminals.get(addr)
+          if (existing) {
+            existing.state = 'finished'
+            existing.status = null
+          }
+          return { sent: true }
+        }
+        if (call.method === 'terminal.put') {
+          const addr = String(call.params.terminal ?? '')
+          const name = String(call.params.name ?? '')
+          putCalls.push({ terminal: addr, name })
+          return { path: `/tmp/${name}`, bytes: 4 }
+        }
+        if (call.method === 'terminal.send') {
+          const addr = String(call.params.terminal ?? '')
+          const text = String(call.params.text ?? '')
+          sentCalls.push({ terminal: addr, text })
+          return { sent: true }
+        }
+        return undefined
+      },
+    })
+    activeCores.push(core)
+
+    const mkLive = (addr: string, cwd: string) =>
+      makeTerminalRecord(addr, {
+        cwd,
+        pid: 300,
+        labels: { 'vela.session': `claude:id:${UUID_1}` },
+        status: { state: 'idle', app: 'claude-code' },
+        status_ms: 1_000,
+        created_ms: 1_000,
+        foreground: {
+          pid: 300,
+          name: 'claude',
+          argv: ['claude', '--model', 'opus'],
+          cwd,
+        },
+      })
+
+    core.terminals.set('t-draft', mkLive('t-draft', '/ws/draft'))
+    core.terminals.set('t-peer', mkLive('t-peer', '/ws/draft'))
+    core.terminals.set('t-archive', mkLive('t-archive', '/ws/arch'))
+    core.terminals.set('t-remove', mkLive('t-remove', '/ws/rem'))
+    core.terminals.set('t-relaunch', mkLive('t-relaunch', '/ws/rel'))
+    await core.listen()
+
+    const runtime = createHerdrRuntime(
+      { socketPath, home: dir, snapshotCoalesceMs: 5 },
+      {
+        userDataDir: dir,
+        notifications: {
+          present: () => undefined,
+          onNavigateTerminal: (addr) => navigated.push(addr),
+          isWindowFocused: () => true,
+        },
+        sleepOptions: {
+          sweepIntervalMs: 0,
+          psRunner: async () => '  300 1 01:00:00 claude --model opus\n',
+          pollMs: 1,
+          quitGraceMs: 10,
+        },
+        retryOptions: {
+          delaysMs: [60_000],
+        },
+      },
+    )
+    activeRuntimes.push(runtime)
+
+    await waitFor(
+      () =>
+        runtime.client.getSnapshot().connection === 'connected' &&
+        runtime.client.getSnapshot().terminals.length === 5,
+      3_000,
+      'runtime connected with 5 terminals',
+    )
+
+    const sender = {
+      id: 7,
+      isDestroyed: () => false,
+      sendEvent: () => {},
+    }
+
+    // 1. GUI Composer draft protects `t-draft` from both auto-sleep and PTY reclamation.
+    await runtime.handleRequest(sender, {
+      method: 'setDraftTerminals',
+      terminals: ['t-draft'],
+    })
+    const pickWithDraft = runtime.sleepService
+      .pickSleepableTerminals(runtime.client.getSnapshot(), 60 * 60_000, 60_000)
+      .map((t) => t.address)
+    expect(pickWithDraft).not.toContain('t-draft')
+    expect(pickWithDraft).toContain('t-peer')
+
+    // Put `t-draft` to sleep manually, then verify PTY reclamation STILL refuses it while draft is present.
+    expect(
+      (await runtime.sleepService.sleepTerminal('t-draft', { manual: true }))
+        .slept,
+    ).toBe(true)
+    expect(await runtime.sleepService.reclaimIdleSleepingPtys(1, 'test')).toBe(
+      0,
+    )
+    expect(runtime.sleepService.isSleeping('t-draft')).toBe(true)
+
+    // Disconnecting the client clears its draft protection -> PTY reclamation can now reclaim `t-draft`.
+    runtime.disconnectClient(sender.id)
+    expect(await runtime.sleepService.reclaimIdleSleepingPtys(1, 'test')).toBe(
+      1,
+    )
+    expect(runtime.sleepService.isSleeping('t-draft')).toBe(false)
+
+    // 2. Authoritative `removed` event clears both sleepService and transportRetryService.
+    const armTransportRetry = async (addr: string) => {
+      const rec = core.terminals.get(addr)!
+      rec.status = { state: 'working', app: 'claude-code' }
+      core.latestConnection().sendEvent({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          seq: ++core.seq,
+          type: 'status',
+          terminal: addr,
+          data: { status: rec.status },
+        },
+      })
+      await waitFor(
+        () =>
+          runtime.client.getSnapshot().terminals.find((t) => t.address === addr)
+            ?.status?.state === 'working',
+        2_000,
+        `${addr} entered working`,
+      )
+      rec.status = {
+        state: 'error',
+        app: 'claude-code',
+        msg: 'API Error: 503 Service Unavailable',
+      }
+      core.latestConnection().sendEvent({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          seq: ++core.seq,
+          type: 'status',
+          terminal: addr,
+          data: { status: rec.status },
+        },
+      })
+      await waitFor(
+        () => Boolean(runtime.transportRetryService.getStateSnapshot()[addr]),
+        2_000,
+        `${addr} armed transport retry`,
+      )
+    }
+
+    await armTransportRetry('t-remove')
+    const removeRec = core.terminals.get('t-remove')!
+    removeRec.status = { state: 'idle', app: 'claude-code' }
+    core.latestConnection().sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: 't-remove',
+        data: { status: removeRec.status },
+      },
+    })
+    await waitFor(
+      () =>
+        runtime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-remove')?.status?.state ===
+        'idle',
+      2_000,
+      't-remove idle',
+    )
+    expect(
+      (await runtime.sleepService.sleepTerminal('t-remove', { manual: true }))
+        .slept,
+    ).toBe(true)
+    expect(runtime.sleepService.isSleeping('t-remove')).toBe(true)
+    expect(
+      runtime.transportRetryService.getStateSnapshot()['t-remove'],
+    ).toBeDefined()
+    core.terminals.delete('t-remove')
+    core.latestConnection().sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { seq: ++core.seq, type: 'removed', terminal: 't-remove' },
+    })
+    await waitFor(
+      () =>
+        !runtime.sleepService.isSleeping('t-remove') &&
+        !runtime.transportRetryService.getStateSnapshot()['t-remove'],
+      2_000,
+      'sleep and retry state cleared on authoritative removed',
+    )
+
+    // 3. `archiveTerminal` clears sleepService and transportRetryService cleanly.
+    await armTransportRetry('t-archive')
+    const archRec = core.terminals.get('t-archive')!
+    archRec.status = { state: 'idle', app: 'claude-code' }
+    core.latestConnection().sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: 't-archive',
+        data: { status: archRec.status },
+      },
+    })
+    await waitFor(
+      () =>
+        runtime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-archive')?.status?.state ===
+        'idle',
+      2_000,
+      't-archive idle',
+    )
+    expect(
+      (await runtime.sleepService.sleepTerminal('t-archive', { manual: true }))
+        .slept,
+    ).toBe(true)
+    expect(runtime.sleepService.isSleeping('t-archive')).toBe(true)
+    expect(
+      runtime.transportRetryService.getStateSnapshot()['t-archive'],
+    ).toBeDefined()
+    await runtime.handleRequest(sender, {
+      method: 'archiveTerminal',
+      terminal: 't-archive',
+    })
+    expect(runtime.sleepService.isSleeping('t-archive')).toBe(false)
+    expect(
+      runtime.transportRetryService.getStateSnapshot()['t-archive'],
+    ).toBeUndefined()
+
+    // 4. Viewed `relaunch-tab` wake: `put('t-relaunch')` -> `send('t-relaunch')` both deliver to the new tab
+    // AND navigate the active viewer via `onNavigateTerminal`.
+    await runtime.handleRequest(sender, {
+      method: 'setActiveTerminal',
+      terminal: 't-relaunch',
+    })
+    expect(
+      (await runtime.sleepService.sleepTerminal('t-relaunch', { manual: true }))
+        .slept,
+    ).toBe(true)
+    await runtime.handleRequest(sender, {
+      method: 'put',
+      terminal: 't-relaunch',
+      name: 'note.txt',
+      dataBase64: Buffer.from('test').toString('base64'),
+    })
+    await runtime.handleRequest(sender, {
+      method: 'send',
+      terminal: 't-relaunch',
+      text: 'follow up after put',
+    })
+    expect(putCalls).toHaveLength(1)
+    expect(sentCalls).toHaveLength(1)
+    expect(putCalls[0]!.terminal).not.toBe('t-relaunch')
+    expect(sentCalls[0]!.terminal).toBe(putCalls[0]!.terminal)
+    expect(navigated).toEqual([putCalls[0]!.terminal])
   })
 })

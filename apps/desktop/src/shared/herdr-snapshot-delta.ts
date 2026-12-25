@@ -514,3 +514,103 @@ export function createSnapshotDeltaSender(
     },
   }
 }
+
+/**
+ * Renderer/client-side receiver paired with `createSnapshotDeltaSender`.
+ * Enforces strict `seq === lastSeq + 1` continuity (never applying deltas onto
+ * unanchored `getSnapshot()` bases) and guards async resyncs with a monotonic
+ * generation counter so stale full snapshots never overwrite newer pushed frames.
+ */
+export function createSnapshotDeltaReceiver(options: {
+  fetchFull: () => Promise<HerdrSnapshot>
+  onSnapshot: (snapshot: HerdrSnapshot) => void
+}): {
+  onFrame(frame: HerdrSnapshotDeltaFrame): void
+  onLegacyFullSnapshot(snapshot: HerdrSnapshot): void
+  getSnapshot(): Promise<HerdrSnapshot>
+  reset(): void
+  readonly lastSeq: number | null
+} {
+  let lastSnapshot: HerdrSnapshot | null = null
+  let lastSeq: number | null = null
+  let generation = 0
+  let resyncTask: Promise<void> | null = null
+
+  const requestResync = () => {
+    if (resyncTask) return
+    const reqGen = generation
+    const task = options
+      .fetchFull()
+      .then((full) => {
+        if (generation !== reqGen) return
+        generation += 1
+        lastSnapshot = full
+        lastSeq = null
+        options.onSnapshot(full)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (resyncTask === task) resyncTask = null
+      })
+    resyncTask = task
+  }
+
+  return {
+    get lastSeq() {
+      return lastSeq
+    },
+    onFrame(frame: HerdrSnapshotDeltaFrame) {
+      if (frame.kind === 'full' && frame.snapshot) {
+        resyncTask = null
+        generation += 1
+        lastSnapshot = frame.snapshot
+        lastSeq = frame.seq
+        options.onSnapshot(frame.snapshot)
+        return
+      }
+      if (
+        frame.kind === 'delta' &&
+        frame.delta &&
+        lastSnapshot !== null &&
+        lastSeq !== null &&
+        frame.seq === lastSeq + 1
+      ) {
+        const next = applyHerdrSnapshotDelta(lastSnapshot, frame.delta)
+        if (next) {
+          generation += 1
+          lastSnapshot = next
+          lastSeq = frame.seq
+          options.onSnapshot(next)
+          return
+        }
+      }
+      // Sequence gap, missing base, unanchored resync base, or invalid delta: resync cleanly.
+      lastSeq = null
+      requestResync()
+    },
+    onLegacyFullSnapshot(snapshot: HerdrSnapshot) {
+      resyncTask = null
+      generation += 1
+      lastSnapshot = snapshot
+      lastSeq = null
+      options.onSnapshot(snapshot)
+    },
+    async getSnapshot(): Promise<HerdrSnapshot> {
+      const reqGen = generation
+      const full = await options.fetchFull()
+      if (generation !== reqGen && lastSnapshot !== null) {
+        return lastSnapshot
+      }
+      generation += 1
+      lastSnapshot = full
+      lastSeq = null
+      return full
+    },
+    reset() {
+      resyncTask = null
+      generation += 1
+      lastSnapshot = null
+      lastSeq = null
+    },
+  }
+}

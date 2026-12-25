@@ -59,6 +59,19 @@ export function getComposerDraftPresenceRevision(): number {
   return draftPresenceRevision
 }
 
+const HERDR_DRAFT_PREFIX = 'herdr:'
+
+export function listHerdrDraftAddresses(): string[] {
+  const out: string[] = []
+  for (const key of presentDraftKeys) {
+    if (!key.startsWith(HERDR_DRAFT_PREFIX)) continue
+    const address = key.slice(HERDR_DRAFT_PREFIX.length)
+    if (address) out.push(address)
+  }
+  out.sort()
+  return out
+}
+
 const PERSIST_DEBOUNCE_MS = 120
 
 function persistedAttachmentNames() {

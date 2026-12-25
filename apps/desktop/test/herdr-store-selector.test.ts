@@ -7,6 +7,11 @@ import { pathToFileURL } from 'node:url'
 import { $ } from 'bun'
 import { _electron, type ElectronApplication } from 'playwright'
 import {
+  discardComposerDraft,
+  listHerdrDraftAddresses,
+  seedComposerDraft,
+} from '../src/renderer/components/composer-drafts.ts'
+import {
   getHerdrSnapshot,
   resetHerdrStoreForTest,
   sameHerdrSidebarSnapshot,
@@ -92,6 +97,16 @@ describe('herdr-store granular selectors', () => {
 
     setHerdrSnapshotForTest(base, true)
     expect(getHerdrSnapshot()).toBe(base)
+
+    // Verify listHerdrDraftAddresses tracks `herdr:` composer drafts cleanly.
+    seedComposerDraft('herdr:t2', 'unsent draft')
+    seedComposerDraft('herdr:t1', 'another draft')
+    seedComposerDraft('session:s1', 'non-herdr draft')
+    expect(listHerdrDraftAddresses()).toEqual(['t1', 't2'])
+    discardComposerDraft('herdr:t1')
+    discardComposerDraft('herdr:t2')
+    discardComposerDraft('session:s1')
+    expect(listHerdrDraftAddresses()).toEqual([])
   })
 
   let scratch = ''
@@ -118,23 +133,62 @@ describe('herdr-store granular selectors', () => {
       desktopRoot,
       'src/renderer/herdr/sidebar-agents.tsx',
     )
+    const routeViewPath = join(
+      desktopRoot,
+      'src/renderer/herdr/herdr-route-view.tsx',
+    )
+    const draftsPath = join(
+      desktopRoot,
+      'src/renderer/components/composer-drafts.ts',
+    )
 
     await Bun.write(
       entryTsx,
       `
 import { createRoot } from 'react-dom/client'
-import { Profiler } from 'react'
+import { Profiler, StrictMode, useState } from 'react'
 import {
   setHerdrSnapshotForTest,
   useHerdrSelector,
 } from ${JSON.stringify(storePath)}
 import { herdrNeedsYou } from ${JSON.stringify(modelPath)}
 import { SidebarHerdrFooter } from ${JSON.stringify(agentsPath)}
+import {
+  useHerdrActiveAgentGrace,
+  useHerdrDraftPresenceSync,
+} from ${JSON.stringify(routeViewPath)}
+import {
+  discardComposerDraft,
+  seedComposerDraft,
+} from ${JSON.stringify(draftsPath)}
 
-const counts = { needs: 0, t1Title: 0, footer: 0 }
+const counts = { needs: 0, t1Title: 0, footer: 0, grace: 0 }
+const draftSyncCalls: string[][] = []
+;(window as unknown as { vela?: unknown }).vela = {
+  herdr: {
+    onSnapshot: () => () => {},
+    getSnapshot: () => new Promise(() => {}),
+    setDraftTerminals: async (terminals: string[]) => {
+      draftSyncCalls.push(terminals)
+    },
+  },
+}
+let graceApi: {
+  setTerminals: (t: unknown[]) => void
+  markRemoved: (addr: string) => void
+} | null = null
 ;(window as unknown as { __selectorCounts: typeof counts }).__selectorCounts = counts
+;(window as unknown as { __draftSyncCalls: string[][] }).__draftSyncCalls = draftSyncCalls
+;(window as unknown as { __seedDraft: typeof seedComposerDraft }).__seedDraft = seedComposerDraft
+;(window as unknown as { __discardDraft: typeof discardComposerDraft }).__discardDraft = discardComposerDraft
 ;(window as unknown as { __pushHerdrSnapshot: typeof setHerdrSnapshotForTest }).__pushHerdrSnapshot =
   setHerdrSnapshotForTest
+;(window as unknown as { __getGraceApi: () => typeof graceApi }).__getGraceApi = () => graceApi
+
+function DraftSyncProbe() {
+  useHerdrDraftPresenceSync()
+  return null
+}
 
 function NeedsProbe() {
   counts.needs += 1
@@ -150,6 +204,22 @@ function TitleProbe() {
   return <span data-probe="title">{title}</span>
 }
 
+function GraceProbe() {
+  const [terms, setTerms] = useState<any[]>([])
+  const { terminal, markRemoved } = useHerdrActiveAgentGrace('t1', terms, null, 80)
+  graceApi = { setTerminals: setTerms, markRemoved }
+  return (
+    <Profiler
+      id="grace"
+      onRender={() => {
+        counts.grace += 1
+      }}
+    >
+      <span data-probe="grace">{terminal?.title ?? 'none'}</span>
+    </Profiler>
+  )
+}
+
 function AppProbe() {
   return (
     <div>
@@ -163,6 +233,10 @@ function AppProbe() {
       >
         <SidebarHerdrFooter onOpenSettings={() => {}} />
       </Profiler>
+      <StrictMode>
+        <DraftSyncProbe />
+        <GraceProbe />
+      </StrictMode>
     </div>
   )
 }
@@ -312,5 +386,132 @@ app.whenReady().then(() => {
     expect(await page.locator('[data-probe="title"]').textContent()).toBe(
       't1-updated',
     )
+
+    // Verify useHerdrActiveAgentGrace under StrictMode: zero double-render on live ticks,
+    // retains terminal across transient disconnect, and clears on grace expiry / markRemoved.
+    await page.evaluate(
+      (t) => {
+        ;(
+          window as unknown as {
+            __getGraceApi: () => { setTerminals: (x: unknown[]) => void }
+          }
+        )
+          .__getGraceApi()
+          .setTerminals([t])
+      },
+      makeTerminal('t1', { title: 'tick-0' }),
+    )
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => r())),
+    )
+    const graceBefore = await page.evaluate(
+      () =>
+        (window as unknown as { __selectorCounts: { grace: number } })
+          .__selectorCounts.grace,
+    )
+    for (let i = 1; i <= 4; i++) {
+      await page.evaluate(
+        (t) => {
+          ;(
+            window as unknown as {
+              __getGraceApi: () => { setTerminals: (x: unknown[]) => void }
+            }
+          )
+            .__getGraceApi()
+            .setTerminals([t])
+        },
+        makeTerminal('t1', { title: `tick-${i}`, status_ms: 5_000 + i }),
+      )
+      await page.evaluate(
+        () => new Promise<void>((r) => requestAnimationFrame(() => r())),
+      )
+    }
+    const graceAfterTicks = await page.evaluate(
+      () =>
+        (window as unknown as { __selectorCounts: { grace: number } })
+          .__selectorCounts.grace,
+    )
+    // Exactly 1 committed render per live tick (4 ticks -> +4 commits, ZERO extra setState double-renders!).
+    expect(graceAfterTicks - graceBefore).toBe(4)
+    expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
+      'tick-4',
+    )
+
+    // Transient disconnect retains `tick-4` during grace window, then expires cleanly.
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __getGraceApi: () => { setTerminals: (x: unknown[]) => void }
+        }
+      )
+        .__getGraceApi()
+        .setTerminals([])
+    })
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => r())),
+    )
+    expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
+      'tick-4',
+    )
+    await Bun.sleep(120)
+    expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
+      'none',
+    )
+
+    // Explicit markRemoved clears immediately without waiting for graceMs.
+    await page.evaluate(
+      (t) => {
+        ;(
+          window as unknown as {
+            __getGraceApi: () => { setTerminals: (x: unknown[]) => void }
+          }
+        )
+          .__getGraceApi()
+          .setTerminals([t])
+      },
+      makeTerminal('t1', { title: 'tick-5' }),
+    )
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => r())),
+    )
+    expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
+      'tick-5',
+    )
+    await page.evaluate(() => {
+      const api = (
+        window as unknown as {
+          __getGraceApi: () => {
+            setTerminals: (x: unknown[]) => void
+            markRemoved: (a: string) => void
+          }
+        }
+      ).__getGraceApi()
+      api.markRemoved('t1')
+      api.setTerminals([])
+    })
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => r())),
+    )
+    expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
+      'none',
+    )
+
+    // Verify useHerdrDraftPresenceSync mirrors `herdr:` GUI Composer drafts to bridge.setDraftTerminals.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __seedDraft: (k: string, t: string) => void
+        __discardDraft: (k: string) => void
+      }
+      w.__seedDraft('herdr:t-bg', 'draft text')
+      w.__seedDraft('session:ignore', 'not herdr')
+      w.__discardDraft('herdr:t-bg')
+      w.__discardDraft('session:ignore')
+    })
+    const draftCalls = await page.evaluate(
+      () =>
+        (window as unknown as { __draftSyncCalls: string[][] })
+          .__draftSyncCalls,
+    )
+    expect(draftCalls).toEqual([['t-bg'], []])
   }, 30_000)
 })

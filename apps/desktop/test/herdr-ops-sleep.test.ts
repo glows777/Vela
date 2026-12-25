@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -176,6 +184,69 @@ describe('Slice C3: Explicit per-engine CLI launch flag allowlist', () => {
       '--add-dir',
       '/extra',
     ])
+
+    expect(
+      extractAllowedLaunchFlags('codex', [
+        'codex',
+        '--add-dir',
+        '/work',
+        'resume',
+        UUID_1,
+      ]),
+    ).toEqual(['--add-dir', '/work'])
+
+    expect(
+      extractAllowedLaunchFlags('codex', [
+        'codex',
+        '--enable',
+        'feat',
+        'resume',
+        UUID_1,
+      ]),
+    ).toEqual(['--enable', 'feat'])
+
+    expect(
+      extractAllowedLaunchFlags('codex', [
+        'codex',
+        '--add-dir',
+        '/a',
+        '--add-dir',
+        '/b',
+        'resume',
+        UUID_1,
+        '--model',
+        'o3',
+      ]),
+    ).toEqual(['--add-dir', '/a', '--add-dir', '/b', '--model', 'o3'])
+
+    expect(
+      extractAllowedLaunchFlags('claude', [
+        'claude',
+        '--add-dir',
+        '/work',
+        'Fix the auth bug',
+      ]),
+    ).toEqual(['--add-dir', '/work'])
+
+    expect(
+      extractAllowedLaunchFlags('claude', [
+        'claude',
+        '--add-dir',
+        '/repo/a',
+        '/repo/b',
+        'Fix CI/CD bug',
+      ]),
+    ).toEqual(['--add-dir', '/repo/a', '/repo/b'])
+
+    expect(
+      extractAllowedLaunchFlags('claude', [
+        'claude',
+        '--allowedTools',
+        'Bash(git status)',
+        'Read',
+        'Fix the auth bug',
+      ]),
+    ).toEqual(['--allowedTools', 'Bash(git status)', 'Read'])
 
     expect(
       extractAllowedLaunchFlags('pi', [
@@ -509,13 +580,16 @@ describe('Slice C3: Idle Auto-Sleep & Seamless Auto-Wake (HerdrSleepService)', (
     service.dispose()
   })
 
-  test('wake_timeout preserves sleep record and relaunch-tab wakes non-shell agent cleanly', async () => {
+  test('relaunch-tab wakes non-shell agent with pinned/pi/injectHostContext metadata, relaunchAliases put->send, and notifies viewers', async () => {
     const dir = makeTempDir()
+    let nowMs = 5_000
     const launchedInputs: Array<{
       argv?: string[]
       labels?: Record<string, string>
+      injectHostContext?: boolean
     }> = []
     const removed: string[] = []
+    const relaunchedEvents: Array<[string, string]> = []
     let terminal = makeTerminal({
       address: 't-direct',
       pid: 200,
@@ -526,14 +600,22 @@ describe('Slice C3: Idle Auto-Sleep & Seamless Auto-Wake (HerdrSleepService)', (
         cwd: '/workspace/app',
       },
       engine: 'codex',
-      labels: { 'vela.session': `codex:id:${UUID_2}` },
+      labels: {
+        'vela.session': `codex:id:${UUID_2}`,
+        'herdr.pinned': '1',
+      },
       status: { state: 'idle', app: 'codex' },
     })
+    let spawnedTerminal: HerdrTerminal | null = null
 
     const service = new HerdrSleepService({
       client: {
-        getSnapshot: () => makeSnapshot([terminal]),
-        get: async () => terminal,
+        getSnapshot: () =>
+          makeSnapshot(spawnedTerminal ? [spawnedTerminal] : [terminal]),
+        get: async (addr) =>
+          spawnedTerminal && addr === spawnedTerminal.address
+            ? spawnedTerminal
+            : terminal,
         keys: async () => {
           terminal = { ...terminal, state: 'finished', status: null }
           return { sent: true }
@@ -550,13 +632,22 @@ describe('Slice C3: Idle Auto-Sleep & Seamless Auto-Wake (HerdrSleepService)', (
         setPtyHeadroom: () => {},
       },
       launchTerminal: async (input) => {
-        launchedInputs.push({ argv: input.argv, labels: input.labels })
-        return makeTerminal({
+        launchedInputs.push({
+          argv: input.argv,
+          labels: input.labels,
+          injectHostContext: input.injectHostContext,
+        })
+        spawnedTerminal = makeTerminal({
           address: 't-direct-new',
           engine: 'codex',
           labels: input.labels ?? {},
         })
+        return spawnedTerminal
       },
+      getInjectHostContext: () => true,
+      onRelaunched: (oldAddr, newAddr) =>
+        relaunchedEvents.push([oldAddr, newAddr]),
+      now: () => nowMs,
       stateDir: dir,
       psRunner: async () => '  200 1 00:05:00 codex --full-auto\n',
       sleep: async () => {},
@@ -567,19 +658,106 @@ describe('Slice C3: Idle Auto-Sleep & Seamless Auto-Wake (HerdrSleepService)', (
     const slept = await service.sleepTerminal('t-direct')
     expect(slept.slept).toBe(true)
 
+    // First call (e.g. `put('t-direct')`) wakes into `t-direct-new`, preserves pinned + injectHostContext, and notifies.
     const targetAddr = await service.ensureAwakeForSend('t-direct')
     expect(targetAddr).toBe('t-direct-new')
+    expect(relaunchedEvents).toEqual([['t-direct', 't-direct-new']])
     expect(launchedInputs).toEqual([
       {
         argv: ['codex', '--full-auto', 'resume', UUID_2],
         labels: {
           'vela.session': `codex:id:${UUID_2}`,
           'vela.title': 'Claude Work',
+          'herdr.pinned': '1',
         },
+        injectHostContext: true,
       },
     ])
     expect(removed).toEqual(['t-direct'])
+
+    // Immediate follow-up call (e.g. `send('t-direct')`) resolves cleanly via relaunchAliases!
+    expect(await service.ensureAwakeForSend('t-direct')).toBe('t-direct-new')
+    expect(await service.wakeTerminal('t-direct')).toEqual({
+      woken: true,
+      terminal: spawnedTerminal!,
+    })
+
+    // After 60s TTL expires, alias stops resolving.
+    nowMs += 61_000
+    expect(service.resolveLiveAlias('t-direct')).toBe('t-direct')
     service.dispose()
+
+    // Also verify `pi.session_file` label preservation on `relaunch-tab` wake for `pi` terminals.
+    const piHome = realpathSync(makeTempDir('vela-c3-pi-'))
+    const piDir = join(piHome, '.pi', 'agent', 'sessions', 'proj')
+    mkdirSync(piDir, { recursive: true })
+    const piFile = join(piDir, `${UUID_1}.jsonl`)
+    writeFileSync(piFile, '{"type":"session"}\n', 'utf8')
+    const piLaunches: Array<{
+      argv?: string[]
+      labels?: Record<string, string>
+    }> = []
+    let piTerm = makeTerminal({
+      address: 't-pi',
+      pid: 250,
+      engine: 'pi',
+      labels: {
+        'vela.session': `pi:id:${UUID_1}`,
+        'pi.session_file': piFile,
+      },
+      foreground: {
+        pid: 250,
+        name: 'pi',
+        argv: ['pi', '--offline'],
+        cwd: '/workspace/app',
+      },
+      status: { state: 'idle', app: 'pi' },
+    })
+    const piService = new HerdrSleepService({
+      client: {
+        getSnapshot: () => makeSnapshot([piTerm]),
+        get: async () => piTerm,
+        keys: async () => {
+          piTerm = { ...piTerm, state: 'finished', status: null }
+          return { sent: true }
+        },
+        kill: async () => piTerm,
+        rm: async () => {},
+        readScreen: async () => ({ text: 'idle', cols: 80, rows: 24 }),
+        attach: async () => {
+          throw new Error('unexpected attach')
+        },
+        setSleeping: () => {},
+        setPtyHeadroom: () => {},
+      },
+      launchTerminal: async (input) => {
+        piLaunches.push({ argv: input.argv, labels: input.labels })
+        return makeTerminal({
+          address: 't-pi-new',
+          engine: 'pi',
+          labels: input.labels ?? {},
+        })
+      },
+      stateDir: dir,
+      homeDir: piHome,
+      psRunner: async () => '  250 1 00:05:00 pi --offline\n',
+      sleep: async () => {},
+      pollMs: 1,
+      quitGraceMs: 10,
+    })
+    expect((await piService.sleepTerminal('t-pi')).slept).toBe(true)
+    expect(await piService.ensureAwakeForSend('t-pi')).toBe('t-pi-new')
+    expect(piLaunches).toEqual([
+      {
+        argv: ['pi', '--offline', '--session', piFile],
+        labels: {
+          'vela.session': `pi:id:${UUID_1}`,
+          'vela.title': 'Claude Work',
+          'pi.session_file': piFile,
+        },
+      },
+    ])
+    piService.dispose()
   })
 })
 

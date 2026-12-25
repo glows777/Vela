@@ -8,6 +8,10 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { CHAT_MISS_GRACE_MS } from '../../shared/herdr-ops.ts'
+import {
+  listHerdrDraftAddresses,
+  subscribeComposerDraftPresence,
+} from '../components/composer-drafts.ts'
 import { useI18n } from '../i18n.tsx'
 import {
   evictInspectorScope,
@@ -19,6 +23,7 @@ import {
   deriveHerdrStartupState,
   HerdrLaunchingView,
 } from './herdr-startup-card.tsx'
+import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import type { ActiveHerdrStartup, useHerdrLaunch } from './use-herdr-launch.ts'
 
@@ -51,58 +56,100 @@ export function useHerdrActiveAgentGrace(
     ? (terminals?.find((t) => t.address === address) ??
       (launchedAgent?.address === address ? launchedAgent : undefined))
     : undefined
-  const [held, setHeld] = useState<HerdrTerminal | undefined>(liveTerminal)
-  const heldRef = useRef<HerdrTerminal | undefined>(liveTerminal)
-  const removedRef = useRef<string | null>(null)
-
-  if (liveTerminal && liveTerminal.address === address) {
-    removedRef.current = null
-    if (heldRef.current !== liveTerminal) {
-      heldRef.current = liveTerminal
-      setHeld(liveTerminal)
-    }
-  } else if (
-    !address ||
-    (heldRef.current && heldRef.current.address !== address)
-  ) {
-    heldRef.current = undefined
-    if (held !== undefined) setHeld(undefined)
-  }
+  const lastLiveRef = useRef<HerdrTerminal | undefined>(undefined)
+  const removedTerminalRef = useRef<{
+    address: string
+    terminal: HerdrTerminal | undefined
+  } | null>(null)
+  const [expiredAddress, setExpiredAddress] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!address || liveTerminal) return
-    if (removedRef.current === address) {
-      heldRef.current = undefined
-      setHeld(undefined)
+    if (liveTerminal && liveTerminal.address === address) {
+      const removed = removedTerminalRef.current
+      if (
+        removed &&
+        removed.address === address &&
+        removed.terminal === liveTerminal
+      ) {
+        lastLiveRef.current = undefined
+        return
+      }
+      removedTerminalRef.current = null
+      lastLiveRef.current = liveTerminal
+      if (expiredAddress !== null) setExpiredAddress(null)
       return
     }
-    if (!heldRef.current || heldRef.current.address !== address) return
+
+    if (!address) {
+      lastLiveRef.current = undefined
+      removedTerminalRef.current = null
+      if (expiredAddress !== null) setExpiredAddress(null)
+      return
+    }
+
+    if (lastLiveRef.current?.address !== address) {
+      lastLiveRef.current = undefined
+      if (expiredAddress !== null) setExpiredAddress(null)
+      return
+    }
+
+    if (removedTerminalRef.current?.address === address) {
+      lastLiveRef.current = undefined
+      if (expiredAddress !== address) setExpiredAddress(address)
+      return
+    }
+
+    if (expiredAddress === address) return
+
     const timer = setTimeout(() => {
-      if (heldRef.current?.address === address) {
-        heldRef.current = undefined
-        setHeld(undefined)
+      if (lastLiveRef.current?.address === address) {
+        lastLiveRef.current = undefined
+        setExpiredAddress(address)
       }
     }, graceMs)
     return () => clearTimeout(timer)
-  }, [address, liveTerminal, graceMs])
+  }, [address, liveTerminal, graceMs, expiredAddress])
 
   const markRemoved = useCallback((removedAddress: string) => {
-    removedRef.current = removedAddress
-    if (heldRef.current?.address === removedAddress) {
-      heldRef.current = undefined
-      setHeld(undefined)
-    }
+    const held =
+      lastLiveRef.current?.address === removedAddress
+        ? lastLiveRef.current
+        : undefined
+    removedTerminalRef.current = { address: removedAddress, terminal: held }
+    if (held) lastLiveRef.current = undefined
+    setExpiredAddress(removedAddress)
   }, [])
 
-  const effective =
-    liveTerminal ??
-    (address &&
-    held &&
-    held.address === address &&
-    removedRef.current !== address
-      ? held
-      : undefined)
-  return { terminal: effective, markRemoved }
+  const held =
+    !liveTerminal &&
+    address &&
+    expiredAddress !== address &&
+    removedTerminalRef.current?.address !== address &&
+    lastLiveRef.current?.address === address
+      ? lastLiveRef.current
+      : undefined
+  return { terminal: liveTerminal ?? held, markRemoved }
+}
+
+/**
+ * Mirrors unsent GUI Composer drafts (`herdr:<address>`) to main-process
+ * `HerdrRuntime` so background tabs with drafts are never auto-slept or PTY-reclaimed.
+ */
+export function useHerdrDraftPresenceSync(): void {
+  useEffect(() => {
+    const bridge = getHerdrBridge()
+    if (!bridge?.setDraftTerminals) return
+    let lastKey = ''
+    const sync = () => {
+      const next = listHerdrDraftAddresses()
+      const key = next.join('\0')
+      if (key === lastKey) return
+      lastKey = key
+      void bridge.setDraftTerminals?.(next).catch(() => {})
+    }
+    sync()
+    return subscribeComposerDraftPresence(sync)
+  }, [])
 }
 
 type HerdrRouteViewProps = {

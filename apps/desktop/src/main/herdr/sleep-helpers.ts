@@ -8,11 +8,14 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   findHerdrDocEntry,
+  HERDR_PINNED_LABEL,
   HERDR_SPACE_LABEL,
+  HERDR_TITLE_LABEL,
   type HerdrKeysResult,
   type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrTerminal,
+  type HerdrWakeTerminalResult,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { extractAllowedLaunchFlags } from '../../shared/herdr-ops.ts'
@@ -25,7 +28,14 @@ import {
 import { isValidSessionId, isValidVelaSessionId } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { validateSafeLocalPiPath } from './resume-terminal.ts'
-import { resolveRestorableShellArgv } from './shell-rest.ts'
+import {
+  isRestingTerminal,
+  posixShellQuote,
+  resolveRestorableShellArgv,
+  type ShellRestClient,
+  wakeRestingShell,
+} from './shell-rest.ts'
+import { buildNonResizingAttachOptions } from './submit-guard.ts'
 
 export { validateSafeLocalPiPath }
 
@@ -40,6 +50,7 @@ export type StoredSleepRecord = {
   cwd: string | null
   spaceId?: string
   title: string | null
+  pinned?: boolean
   sleptAtMs: number
   asleep: boolean
   resting: boolean
@@ -83,7 +94,7 @@ export function toPublicSleepState(rec: StoredSleepRecord): HerdrSleepState {
   }
 }
 
-export function resolveTerminalSpaceId(
+function resolveTerminalSpaceId(
   terminal: HerdrTerminal,
   snapshot: HerdrSnapshot,
 ): string | undefined {
@@ -124,6 +135,7 @@ function parseStoredRecord(raw: unknown): StoredSleepRecord | null {
       ? { spaceId: o.spaceId }
       : {}),
     title: typeof o.title === 'string' && o.title ? o.title : null,
+    ...(o.pinned === true ? { pinned: true } : {}),
     sleptAtMs:
       typeof o.sleptAtMs === 'number' && Number.isFinite(o.sleptAtMs)
         ? o.sleptAtMs
@@ -131,6 +143,54 @@ function parseStoredRecord(raw: unknown): StoredSleepRecord | null {
     asleep: true,
     resting: o.resting === true,
     mode: o.mode === 'relaunch-tab' ? 'relaunch-tab' : 'shell-in-place',
+  }
+}
+
+export function buildSleepDraftRecord(input: {
+  address: string
+  terminal: HerdrTerminal
+  snapshot: HerdrSnapshot
+  ref: { engine: ResumableEngineId; sessionId: string; path?: string }
+  shellHosted: boolean
+  nowMs: number
+}): StoredSleepRecord {
+  const { address, terminal, snapshot, ref, shellHosted, nowMs } = input
+  const sourceArgv = terminal.foreground?.argv.length
+    ? terminal.foreground.argv
+    : terminal.argv
+  const spaceId = resolveTerminalSpaceId(terminal, snapshot)
+  return {
+    address,
+    agent: ref.engine,
+    sessionId: ref.sessionId,
+    ...(ref.path ? { path: ref.path } : {}),
+    allowedFlags: extractAllowedLaunchFlags(ref.engine, sourceArgv),
+    cwd: (terminal.foreground?.cwd || terminal.cwd).trim() || null,
+    ...(spaceId ? { spaceId } : {}),
+    title:
+      terminal.labels[HERDR_TITLE_LABEL]?.trim() ||
+      snapshot.sessionTitles[address]?.trim() ||
+      terminal.title.trim() ||
+      null,
+    ...(terminal.labels[HERDR_PINNED_LABEL] === '1' ? { pinned: true } : {}),
+    sleptAtMs: nowMs,
+    asleep: false,
+    resting: false,
+    mode: shellHosted ? 'shell-in-place' : 'relaunch-tab',
+  }
+}
+
+export function buildRelaunchLabels(
+  rec: StoredSleepRecord,
+  safePiPath?: string,
+): Record<string, string> {
+  return {
+    'vela.session': `${rec.agent}:id:${rec.sessionId}`,
+    ...(rec.title ? { [HERDR_TITLE_LABEL]: rec.title } : {}),
+    ...(rec.pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
+    ...(rec.agent === 'pi' && safePiPath
+      ? { 'pi.session_file': safePiPath }
+      : {}),
   }
 }
 
@@ -214,6 +274,10 @@ export async function resolveSleepSessionRef(
 
   const staticRef = toStaticResumeTarget(extractStaticSessionRef(terminal))
   if (staticRef && isValidResumeId(staticRef.engine, staticRef.sessionId)) {
+    if (staticRef.engine === 'pi' && !staticRef.path) {
+      const piLabelPath = terminal.labels['pi.session_file']?.trim()
+      if (piLabelPath) return { ...staticRef, path: piLabelPath }
+    }
     return staticRef
   }
   return null
@@ -313,4 +377,82 @@ export async function quitAgentGracefully(input: {
 
   await client.kill(address).catch(() => {})
   return waitExited(Math.max(500, Math.floor(graceMs / 2)))
+}
+
+export async function wakeShellInPlace(input: {
+  client: ShellRestClient
+  address: string
+  current: HerdrTerminal
+  rec: StoredSleepRecord
+  resumeArgv: readonly string[]
+  timeoutMs: number
+  pollMs: number
+  sleep: (ms: number) => Promise<void>
+}): Promise<HerdrWakeTerminalResult> {
+  const { client, address, rec, resumeArgv, timeoutMs, pollMs, sleep } = input
+  let current = input.current
+
+  if (isRestingTerminal(current)) {
+    const shellWake = await wakeRestingShell(client, address, {
+      pollMs,
+      sleep,
+    })
+    if (shellWake.wasResting && !shellWake.restored) {
+      return {
+        woken: false,
+        reason: shellWake.reason ?? 'shell_wake_failed',
+      }
+    }
+    rec.resting = false
+    current = await client.get(address)
+  }
+
+  const handle = await client.attach(
+    buildNonResizingAttachOptions(address, current),
+    { onData: () => {} },
+  )
+  try {
+    if (
+      rec.cwd &&
+      current.foreground?.cwd &&
+      current.foreground.cwd !== rec.cwd
+    ) {
+      handle.write(
+        ` cd -- ${posixShellQuote(rec.cwd)}\r`,
+        handle.automaticInput,
+      )
+      await sleep(Math.min(150, pollMs))
+    }
+    handle.write(
+      ` ${resumeArgv.map(posixShellQuote).join(' ')}\r`,
+      handle.automaticInput,
+    )
+  } finally {
+    await handle.close()
+  }
+
+  let wokenTerminal = current
+  let resumed = false
+  for (let waited = 0; waited < timeoutMs; waited += pollMs) {
+    await sleep(pollMs)
+    try {
+      const polled = await client.get(address)
+      wokenTerminal = polled
+      if (
+        polled.state === 'live' &&
+        !isRestingTerminal(polled) &&
+        resolveRestorableShellArgv(polled) === null
+      ) {
+        resumed = true
+        break
+      }
+    } catch {
+      // Continue until timeout.
+    }
+  }
+
+  if (!resumed) {
+    return { woken: false, reason: 'wake_timeout' }
+  }
+  return { woken: true, terminal: wokenTerminal }
 }

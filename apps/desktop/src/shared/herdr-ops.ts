@@ -266,8 +266,11 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '-C',
       '--cd',
       '--local-provider',
+      '--add-dir',
+      '--enable',
+      '--disable',
     ]),
-    variadic: new Set(['--add-dir', '--enable', '--disable']),
+    variadic: new Set([]),
     dropSubcommands: new Set(['resume', 'fork']),
   },
   pi: {
@@ -301,8 +304,15 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '--sandbox',
       '--disable-slash-commands',
     ]),
-    value: new Set(['--agent', '--effort', '--mode', '--model', '--project']),
-    variadic: new Set(['--add-dir']),
+    value: new Set([
+      '--agent',
+      '--effort',
+      '--mode',
+      '--model',
+      '--project',
+      '--add-dir',
+    ]),
+    variadic: new Set([]),
   },
   vela: {
     binNames: ['vela'],
@@ -324,6 +334,41 @@ function isSafeFlagValue(value: string): boolean {
     value.length <= MAX_FLAG_VALUE_LEN &&
     !FLAG_CONTROL_CHARS_RE.test(value)
   )
+}
+
+const PATH_VARIADIC_FLAGS = new Set(['--add-dir'])
+const TOOL_VARIADIC_FLAGS = new Set([
+  '--allowedTools',
+  '--allowed-tools',
+  '--disallowedTools',
+  '--disallowed-tools',
+  '--tools',
+])
+const TOOL_SPEC_TOKEN_RE = /^[A-Za-z_][\w.:*,-]*(?:\([^)]*\))?$/
+
+function looksLikePathContinuation(token: string): boolean {
+  if (
+    token === '.' ||
+    token === '..' ||
+    token === '~' ||
+    token.startsWith('/') ||
+    token.startsWith('./') ||
+    token.startsWith('../') ||
+    token.startsWith('~/')
+  ) {
+    return true
+  }
+  return !/\s/.test(token) && token.includes('/')
+}
+
+function isVariadicContinuation(flagName: string, token: string): boolean {
+  if (PATH_VARIADIC_FLAGS.has(flagName)) {
+    return looksLikePathContinuation(token)
+  }
+  if (TOOL_VARIADIC_FLAGS.has(flagName)) {
+    return TOOL_SPEC_TOKEN_RE.test(token)
+  }
+  return !/\s/.test(token)
 }
 
 function isFlagToken(token: string): boolean {
@@ -416,6 +461,10 @@ export function extractAllowedLaunchFlags(
       const collected: string[] = []
       while (i + 1 < words.length && !isFlagToken(words[i + 1]!)) {
         const val = words[i + 1]!
+        if (allowlist.dropSubcommands?.has(val)) break
+        if (collected.length > 0 && !isVariadicContinuation(flagName, val)) {
+          break
+        }
         i++
         if (isSafeFlagValue(val)) collected.push(val)
       }

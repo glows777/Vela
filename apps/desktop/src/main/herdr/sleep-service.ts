@@ -5,25 +5,23 @@
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import {
-  HERDR_TITLE_LABEL,
-  type HerdrAttachHandle,
-  type HerdrAttachOptions,
-  type HerdrKeysResult,
-  type HerdrPtyHeadroom,
-  type HerdrReadResult,
-  type HerdrRunInput,
-  type HerdrSleepState,
-  type HerdrSleepTerminalResult,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-  type HerdrWakeTerminalResult,
+import type {
+  HerdrAttachHandle,
+  HerdrAttachOptions,
+  HerdrKeysResult,
+  HerdrPtyHeadroom,
+  HerdrReadResult,
+  HerdrRunInput,
+  HerdrSleepState,
+  HerdrSleepTerminalResult,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
 import {
   buildResumedEngineArgv,
   computePtysToFree,
   DEFAULT_AUTO_SLEEP_MINUTES,
-  extractAllowedLaunchFlags,
   PTY_RECLAIM_MAX_PER_SWEEP,
 } from '../../shared/herdr-ops.ts'
 import type { SessionBinding } from './parsers/types.ts'
@@ -38,23 +36,22 @@ import {
   hasBlockingAgentPrompt,
   isRestingTerminal,
   listProcessTable,
-  posixShellQuote,
   resolveRestorableShellArgv,
   restShellTerminal,
-  wakeRestingShell,
 } from './shell-rest.ts'
 import {
+  buildRelaunchLabels,
+  buildSleepDraftRecord,
   detectResumableEngine,
   loadPersistedSleepRecords,
   quitAgentGracefully,
   resolveSleepSessionRef,
-  resolveTerminalSpaceId,
   type StoredSleepRecord,
   savePersistedSleepRecords,
   toPublicSleepState,
   validateSafeLocalPiPath,
+  wakeShellInPlace,
 } from './sleep-helpers.ts'
-import { buildNonResizingAttachOptions } from './submit-guard.ts'
 
 export type { StoredSleepRecord }
 
@@ -67,6 +64,7 @@ const SLEEP_BUSY_COOLDOWN_MS = 10 * 60_000
 const SLEEP_PRUNE_MISSING_MS = 5 * 60_000
 const DEFAULT_QUIT_GRACE_MS = 4_000
 const DEFAULT_WAKE_READY_TIMEOUT_MS = 15_000
+const RELAUNCH_ALIAS_TTL_MS = 60_000
 const POLL_STEP_MS = 150
 const SLEEP_FILE_NAME = 'herdr-sleeping.json'
 
@@ -96,6 +94,8 @@ export type HerdrSleepServiceOptions = {
   hasDraftOrTyping?: (address: string) => boolean
   hasQueuedMessages?: (address: string) => boolean
   getAutoSleepMinutes?: () => number
+  getInjectHostContext?: () => boolean
+  onRelaunched?: (oldAddress: string, newAddress: string) => void
   stateDir?: string
   homeDir?: string
   sweepIntervalMs?: number
@@ -133,6 +133,10 @@ export class HerdrSleepService {
   private readonly restCheckedMs = new Map<string, number>()
   private readonly sleepOps = new Map<string, Promise<void>>()
   private readonly wakeOps = new Map<string, Promise<HerdrWakeTerminalResult>>()
+  private readonly relaunchAliases = new Map<
+    string,
+    { target: string; expiresAtMs: number }
+  >()
 
   private sweepTimer: ReturnType<typeof setInterval> | undefined
   private sweeping = false
@@ -194,6 +198,7 @@ export class HerdrSleepService {
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed || snapshot.connection !== 'connected') return
     const nowMs = this.now()
+    this.pruneExpiredAliases(nowMs)
     const byAddr = new Map<string, HerdrTerminal>()
     for (const t of snapshot.terminals) {
       byAddr.set(t.address, t)
@@ -383,32 +388,18 @@ export class HerdrSleepService {
       }
     }
 
-    const sourceArgv = terminal.foreground?.argv.length
-      ? terminal.foreground.argv
-      : terminal.argv
     const shellHosted =
       terminal.pid !== null &&
       terminal.foreground?.pid !== undefined &&
       terminal.foreground.pid !== terminal.pid
-    const spaceId = resolveTerminalSpaceId(terminal, snapshot)
-    const draftRecord: StoredSleepRecord = {
+    const draftRecord = buildSleepDraftRecord({
       address,
-      agent: ref.engine,
-      sessionId: ref.sessionId,
-      ...(ref.path ? { path: ref.path } : {}),
-      allowedFlags: extractAllowedLaunchFlags(ref.engine, sourceArgv),
-      cwd: (terminal.foreground?.cwd || terminal.cwd).trim() || null,
-      ...(spaceId ? { spaceId } : {}),
-      title:
-        terminal.labels[HERDR_TITLE_LABEL]?.trim() ||
-        snapshot.sessionTitles[address]?.trim() ||
-        terminal.title.trim() ||
-        null,
-      sleptAtMs: this.now(),
-      asleep: false,
-      resting: false,
-      mode: shellHosted ? 'shell-in-place' : 'relaunch-tab',
-    }
+      terminal,
+      snapshot,
+      ref,
+      shellHosted,
+      nowMs: this.now(),
+    })
     this.records.set(address, draftRecord)
 
     let release!: () => void
@@ -463,7 +454,39 @@ export class HerdrSleepService {
     }
   }
 
+  resolveLiveAlias(address: string): string {
+    const nowMs = this.now()
+    const visited = new Set<string>([address])
+    let current = address
+    while (true) {
+      const entry = this.relaunchAliases.get(current)
+      if (!entry) break
+      if (nowMs >= entry.expiresAtMs) {
+        this.relaunchAliases.delete(current)
+        break
+      }
+      if (visited.has(entry.target)) break
+      visited.add(entry.target)
+      current = entry.target
+    }
+    if (current !== address) {
+      const live = this.opts.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === current)
+      if (live && live.state !== 'live') {
+        this.relaunchAliases.delete(address)
+        return address
+      }
+    }
+    return current
+  }
+
   async ensureAwakeForSend(address: string): Promise<string> {
+    const aliased = this.resolveLiveAlias(address)
+    if (aliased !== address) {
+      this.touchActivity(aliased)
+      return aliased
+    }
     if (!this.isSleeping(address) && !this.sleepOps.has(address)) {
       this.touchActivity(address)
       return address
@@ -620,6 +643,10 @@ export class HerdrSleepService {
     this.sleepBusyUntilMs.delete(address)
     this.missingSinceMs.delete(address)
     this.restCheckedMs.delete(address)
+    this.relaunchAliases.delete(address)
+    for (const [oldAddr, entry] of [...this.relaunchAliases]) {
+      if (entry.target === address) this.relaunchAliases.delete(oldAddr)
+    }
     if (existed) {
       this.persist()
       this.publishSleeping()
@@ -640,6 +667,13 @@ export class HerdrSleepService {
     this.restCheckedMs.clear()
     this.sleepOps.clear()
     this.wakeOps.clear()
+    this.relaunchAliases.clear()
+  }
+
+  private pruneExpiredAliases(nowMs: number): void {
+    for (const [oldAddr, entry] of [...this.relaunchAliases]) {
+      if (nowMs >= entry.expiresAtMs) this.relaunchAliases.delete(oldAddr)
+    }
   }
 
   private async runWake(address: string): Promise<HerdrWakeTerminalResult> {
@@ -648,9 +682,13 @@ export class HerdrSleepService {
 
     const rec = this.records.get(address)
     if (!rec?.asleep) {
-      const existing = this.opts.client
+      const targetAddr = this.resolveLiveAlias(address)
+      let existing = this.opts.client
         .getSnapshot()
-        .terminals.find((t) => t.address === address)
+        .terminals.find((t) => t.address === targetAddr)
+      if (!existing && targetAddr !== address) {
+        existing = await this.opts.client.get(targetAddr).catch(() => undefined)
+      }
       return existing && existing.state === 'live'
         ? { woken: true, terminal: existing }
         : { woken: false, reason: 'not_sleeping' }
@@ -677,97 +715,50 @@ export class HerdrSleepService {
     }
 
     if (rec.mode === 'shell-in-place' && current && current.state === 'live') {
-      if (isRestingTerminal(current)) {
-        const shellWake = await wakeRestingShell(this.opts.client, address, {
-          pollMs: this.pollMs,
-          sleep: this.sleepFn,
-        })
-        if (shellWake.wasResting && !shellWake.restored) {
-          return {
-            woken: false,
-            reason: shellWake.reason ?? 'shell_wake_failed',
-          }
-        }
-        rec.resting = false
-        current = await this.opts.client.get(address)
-      }
-
-      const handle = await this.opts.client.attach(
-        buildNonResizingAttachOptions(address, current),
-        { onData: () => {} },
-      )
-      try {
-        if (
-          rec.cwd &&
-          current.foreground?.cwd &&
-          current.foreground.cwd !== rec.cwd
-        ) {
-          handle.write(
-            ` cd -- ${posixShellQuote(rec.cwd)}\r`,
-            handle.automaticInput,
-          )
-          await this.sleepFn(Math.min(150, this.pollMs))
-        }
-        handle.write(
-          ` ${resumeArgv.map(posixShellQuote).join(' ')}\r`,
-          handle.automaticInput,
-        )
-      } finally {
-        await handle.close()
-      }
-
-      const timeoutMs =
-        this.opts.wakeReadyTimeoutMs ?? DEFAULT_WAKE_READY_TIMEOUT_MS
-      let wokenTerminal = current
-      let resumed = false
-      for (let waited = 0; waited < timeoutMs; waited += this.pollMs) {
-        await this.sleepFn(this.pollMs)
-        try {
-          const polled = await this.opts.client.get(address)
-          wokenTerminal = polled
-          if (
-            polled.state === 'live' &&
-            !isRestingTerminal(polled) &&
-            resolveRestorableShellArgv(polled) === null
-          ) {
-            resumed = true
-            break
-          }
-        } catch {
-          // Continue until timeout.
-        }
-      }
-
-      if (!resumed) {
-        return { woken: false, reason: 'wake_timeout' }
-      }
-
+      const outcome = await wakeShellInPlace({
+        client: this.opts.client,
+        address,
+        current,
+        rec,
+        resumeArgv,
+        timeoutMs:
+          this.opts.wakeReadyTimeoutMs ?? DEFAULT_WAKE_READY_TIMEOUT_MS,
+        pollMs: this.pollMs,
+        sleep: this.sleepFn,
+      })
+      if (!outcome.woken) return outcome
       this.records.delete(address)
       this.restCheckedMs.delete(address)
       this.lastActiveMs.set(address, this.now())
       this.persist()
       this.publishSleeping()
-      return { woken: true, terminal: wokenTerminal }
+      return outcome
     }
 
-    const labels: Record<string, string> = {
-      'vela.session': `${rec.agent}:id:${rec.sessionId}`,
-      ...(rec.title ? { [HERDR_TITLE_LABEL]: rec.title } : {}),
-    }
+    const labels = buildRelaunchLabels(rec, safePiPath)
+    const injectHostContext = this.opts.getInjectHostContext?.()
     const spawned = await this.opts.launchTerminal({
       argv: resumeArgv,
       keep: true,
       labels,
       ...(rec.cwd ? { cwd: rec.cwd } : {}),
       ...(rec.spaceId ? { spaceId: rec.spaceId } : {}),
+      ...(injectHostContext !== undefined ? { injectHostContext } : {}),
     })
 
     this.records.delete(address)
     this.restCheckedMs.delete(address)
     this.lastActiveMs.set(spawned.address, this.now())
-    if (spawned.address !== address && current && current.state !== 'live') {
-      this.opts.markTerminalClosed?.(address)
-      await this.opts.client.rm(address).catch(() => {})
+    if (spawned.address !== address) {
+      this.relaunchAliases.set(address, {
+        target: spawned.address,
+        expiresAtMs: this.now() + RELAUNCH_ALIAS_TTL_MS,
+      })
+      this.opts.onRelaunched?.(address, spawned.address)
+      if (current && current.state !== 'live') {
+        this.opts.markTerminalClosed?.(address)
+        await this.opts.client.rm(address).catch(() => {})
+      }
     }
     this.persist()
     this.publishSleeping()

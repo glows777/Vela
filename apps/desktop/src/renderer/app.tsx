@@ -35,6 +35,7 @@ import { sameView } from './frame/view-history.ts'
 import {
   pendingHerdrLaunchForAddress,
   useHerdrActiveAgentGrace,
+  useHerdrDraftPresenceSync,
 } from './herdr/herdr-route-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
 import {
@@ -292,6 +293,8 @@ export function App({ resume }: { resume?: Resume }) {
     },
     [herdrLaunch.startLaunch],
   )
+
+  useHerdrDraftPresenceSync()
 
   useEffect(() => {
     return getHerdrBridge()?.onNavigateTerminal((address) => {

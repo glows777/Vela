@@ -33,6 +33,7 @@ import {
 } from './branch.ts'
 import { HerdrCheckpointStore, isCheckpointTurnEdge } from './checkpoints.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
+import { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrSnapshotDeltaUpdate } from './client-snapshot.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import {
@@ -365,9 +366,7 @@ export function createHerdrRuntime(
       })
     : undefined
 
-  const watchedByClient = new Map<number, Map<string, number>>()
-  const watchersByAddress = new Map<string, Set<number>>()
-  const activeTerminalByClient = new Map<number, string>()
+  const presence = new HerdrClientPresence()
   const snapshotListeners = new Set<(snapshot: HerdrSnapshot) => void>()
   const snapshotDeltaListeners = new Set<
     (update: HerdrSnapshotDeltaUpdate) => void
@@ -377,13 +376,12 @@ export function createHerdrRuntime(
   >()
   const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
 
-  const isViewedAddress = (address: string): boolean => {
-    for (const active of activeTerminalByClient.values()) {
-      if (active === address) return true
-    }
-    if (watchersByAddress.has(address)) return true
-    return registry.hasActiveAttach(address)
+  const syncNotificationActiveTerminals = () => {
+    notificationController?.setActiveTerminals(presence.activeTerminals())
   }
+
+  const isViewedAddress = (address: string): boolean =>
+    presence.isViewed(address, (a) => registry.hasActiveAttach(a))
 
   let sleepService!: HerdrSleepService
   const withPtyReclamation = <T>(action: () => Promise<T>): Promise<T> =>
@@ -406,11 +404,20 @@ export function createHerdrRuntime(
     markTerminalClosed: (address) =>
       transcriptService.markTerminalClosed(address),
     isViewed: isViewedAddress,
-    hasDraftOrTyping: (address) => registry.hasActiveAttach(address, true),
+    hasDraftOrTyping: (address) =>
+      registry.hasActiveAttach(address, true) || presence.hasGuiDraft(address),
     hasQueuedMessages: (address) =>
       Boolean(queueService.getQueuesSnapshot()[address]?.items.length),
     getAutoSleepMinutes: () =>
       settings.autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
+    getInjectHostContext: () => settings.injectHostContext,
+    onRelaunched: (oldAddress, newAddress) => {
+      const res = presence.handleRelaunched(oldAddress, newAddress)
+      if (res.activeChanged) syncNotificationActiveTerminals()
+      if (res.wasViewed) {
+        extras?.notifications?.onNavigateTerminal?.(newAddress)
+      }
+    },
     stateDir: extras?.userDataDir,
     homeDir: options?.home,
     ...extras?.sleepOptions,
@@ -433,94 +440,44 @@ export function createHerdrRuntime(
   })
 
   let knownAddresses = new Set<string>()
-  let nextWatchToken = 0
   let paused = false
   let disposed = false
 
-  const syncNotificationActiveTerminals = () => {
-    notificationController?.setActiveTerminals(activeTerminalByClient.values())
-  }
+  const unwatchAddress = (address: string) => transcriptService.unwatch(address)
 
   const unwatchTranscript = (clientId: number, address: string): void => {
-    const addresses = watchedByClient.get(clientId)
-    if (!addresses?.delete(address)) return
-    if (addresses.size === 0) watchedByClient.delete(clientId)
-
-    const clients = watchersByAddress.get(address)
-    if (!clients) return
-    clients.delete(clientId)
-    if (clients.size === 0) {
-      watchersByAddress.delete(address)
-      transcriptService.unwatch(address)
-    }
+    presence.unwatchTranscript(clientId, address, unwatchAddress)
   }
 
-  const watchTranscript = async (
+  const watchTranscript = (
     clientId: number,
     address: string,
   ): Promise<HerdrTranscriptState<Message>> => {
     if (disposed) {
       return transcriptService.getTranscript(address, false)
     }
-    let addresses = watchedByClient.get(clientId)
-    if (!addresses) {
-      addresses = new Map()
-      watchedByClient.set(clientId, addresses)
-    }
-    const existingToken = addresses.get(address)
-    const registrationToken =
-      existingToken === undefined ? ++nextWatchToken : undefined
-    if (registrationToken !== undefined) {
-      addresses.set(address, registrationToken)
-    }
-
-    let clients = watchersByAddress.get(address)
-    if (!clients) {
-      clients = new Set()
-      watchersByAddress.set(address, clients)
-    }
-    clients.add(clientId)
-
-    try {
-      return await transcriptService.getTranscript(address, true)
-    } catch (error) {
-      if (
-        registrationToken !== undefined &&
-        watchedByClient.get(clientId)?.get(address) === registrationToken
-      ) {
-        unwatchTranscript(clientId, address)
-      }
-      throw error
-    }
+    return presence.watchTranscript(
+      clientId,
+      address,
+      () => transcriptService.getTranscript(address, true),
+      unwatchAddress,
+    )
   }
 
   const disconnectClient = (senderId: number): void => {
     registry.closeSender(senderId)
-    if (activeTerminalByClient.delete(senderId)) {
+    if (presence.disconnectClient(senderId, unwatchAddress)) {
       syncNotificationActiveTerminals()
-    }
-    const addresses = watchedByClient.get(senderId)
-    if (!addresses) return
-    watchedByClient.delete(senderId)
-    for (const address of addresses.keys()) {
-      const clients = watchersByAddress.get(address)
-      if (!clients) continue
-      clients.delete(senderId)
-      if (clients.size === 0) {
-        watchersByAddress.delete(address)
-        transcriptService.unwatch(address)
-      }
     }
   }
 
   const dispatchExtras: HerdrDispatchExtras = {
     setActiveTerminal: (address, senderId) => {
-      if (address === null) {
-        activeTerminalByClient.delete(senderId)
-      } else {
-        activeTerminalByClient.set(senderId, address)
-      }
+      presence.setActiveTerminal(senderId, address)
       syncNotificationActiveTerminals()
+    },
+    setDraftTerminals: (terminals, senderId) => {
+      presence.setDraftTerminals(senderId, terminals)
     },
     watchTranscript,
     unwatchTranscript,
@@ -574,6 +531,8 @@ export function createHerdrRuntime(
   }
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
     transcriptService.markTerminalClosed(address)
+    sleepService.forgetTerminal(address)
+    transportRetryService.cancel(address)
   })
   const unsubscribeClientDelta = client.subscribeDelta(emitSnapshotDelta)
   const unsubscribeClient = client.subscribe((snapshot) => {
@@ -607,36 +566,11 @@ export function createHerdrRuntime(
       }
     }
     if (snapshot.connection === 'connected') {
-      for (const address of [...watchersByAddress.keys()]) {
-        if (
-          nextAddresses.has(address) ||
-          transcriptService.hasPendingMissGrace(address)
-        ) {
-          continue
-        }
-        const clients = watchersByAddress.get(address)
-        watchersByAddress.delete(address)
-        if (clients) {
-          for (const clientId of clients) {
-            const addresses = watchedByClient.get(clientId)
-            if (!addresses) continue
-            addresses.delete(address)
-            if (addresses.size === 0) watchedByClient.delete(clientId)
-          }
-        }
-        transcriptService.unwatch(address)
-      }
-      let activeChanged = false
-      for (const [clientId, activeAddress] of [...activeTerminalByClient]) {
-        if (
-          nextAddresses.has(activeAddress) ||
-          transcriptService.hasPendingMissGrace(activeAddress)
-        ) {
-          continue
-        }
-        activeTerminalByClient.delete(clientId)
-        activeChanged = true
-      }
+      const activeChanged = presence.pruneMissing(
+        nextAddresses,
+        (addr) => transcriptService.hasPendingMissGrace(addr),
+        unwatchAddress,
+      )
       if (activeChanged) syncNotificationActiveTerminals()
     }
     knownAddresses = nextAddresses
@@ -721,7 +655,7 @@ export function createHerdrRuntime(
         sleepService.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
-        activeTerminalByClient.clear()
+        presence.clearActive()
         syncNotificationActiveTerminals()
         return
       }
@@ -764,9 +698,7 @@ export function createHerdrRuntime(
       snapshotDeltaListeners.clear()
       transcriptListeners.clear()
       livePreviewListeners.clear()
-      watchedByClient.clear()
-      watchersByAddress.clear()
-      activeTerminalByClient.clear()
+      presence.clearAll()
       sleepService.dispose()
       transportRetryService.dispose()
       notificationController?.dispose()

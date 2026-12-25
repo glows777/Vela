@@ -504,6 +504,17 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.void(),
     },
+    setDraftTerminals: {
+      params: z.object({
+        method: z.literal('setDraftTerminals'),
+        terminals: z
+          .array(terminalSchema, {
+            error: 'terminals must be an array of terminal addresses',
+          })
+          .max(500, { error: 'terminals exceeds maximum count' }),
+      }),
+      result: z.void(),
+    },
     getSettings: {
       params: z.object({ method: z.literal('getSettings') }),
       result: HerdrSettingsSchema,

@@ -78,6 +78,7 @@ export const HERDR_METHODS = [
   'getApproval',
   'resolveApproval',
   'setActiveTerminal',
+  'setDraftTerminals',
   'getSettings',
   'saveSettings',
   'askSideChat',
