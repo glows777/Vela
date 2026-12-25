@@ -4,6 +4,17 @@ import { shouldToggleCommandPalette } from './command-palette-model.ts'
 import { parseJumpDigitKey } from './sidebar-jump.ts'
 
 export const FIND_IN_SESSION_EVENT = 'vela:find-in-session'
+export const FOCUS_COMPOSER_EVENT = 'vela:focus-composer'
+export const STASH_PROMPT_EVENT = 'vela:stash-prompt'
+
+function isInsideTerminal(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(
+    target.closest(
+      '.xterm, [data-herdr-terminal-stage], [data-terminal-pane], [data-view-mode="terminal"]',
+    ),
+  )
+}
 
 function dispatchFindInActiveSession(): boolean {
   const active =
@@ -19,7 +30,50 @@ function dispatchFindInActiveSession(): boolean {
   return true
 }
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘], ⌥⌘A, ⌘1-9, F6). */
+function findActiveComposerForm(): HTMLFormElement | null {
+  const active =
+    document.activeElement instanceof Element
+      ? (document.activeElement.closest<HTMLFormElement>(
+          'form.vela-composer-anchor',
+        ) ??
+        document.activeElement
+          .closest('[data-session-view]')
+          ?.querySelector<HTMLFormElement>('form.vela-composer-anchor'))
+      : null
+  if (active?.isConnected && !active.closest('.hidden')) return active
+
+  const candidates = [
+    document.querySelector<HTMLFormElement>(
+      'main[data-session-view="true"] form.vela-composer-anchor',
+    ),
+    document.querySelector<HTMLFormElement>(
+      'main [data-session-view="true"] form.vela-composer-anchor',
+    ),
+    document.querySelector<HTMLFormElement>(
+      '[data-session-view="true"] form.vela-composer-anchor',
+    ),
+    document.querySelector<HTMLFormElement>('main form.vela-composer-anchor'),
+  ]
+  for (const form of candidates) {
+    if (
+      form?.isConnected &&
+      !form.closest('.hidden') &&
+      !form.closest('[data-view-mode="terminal"]')
+    ) {
+      return form
+    }
+  }
+  return null
+}
+
+function dispatchComposerEvent(eventName: string): boolean {
+  const form = findActiveComposerForm()
+  if (!form) return false
+  form.dispatchEvent(new CustomEvent(eventName))
+  return true
+}
+
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘L, ⌘S, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘], ⌥⌘A, ⌘1-9, F6). */
 export function useAppShortcuts({
   ready,
   isMac,
@@ -87,6 +141,12 @@ export function useAppShortcuts({
       const inTextarea =
         event.target instanceof HTMLElement &&
         event.target.tagName === 'TEXTAREA'
+      const inNonComposerTextarea =
+        inTextarea &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('form.vela-composer-anchor')
+        )
 
       if (
         !isMac &&
@@ -179,6 +239,24 @@ export function useAppShortcuts({
         jumpDigit !== null &&
         (isMac || !overlayStack.hasKind('terminal-focus')) &&
         jumpSidebarRef.current?.(jumpDigit)
+      ) {
+        event.preventDefault()
+        return
+      }
+      if (
+        key === 'l' &&
+        !isInsideTerminal(event.target) &&
+        dispatchComposerEvent(FOCUS_COMPOSER_EVENT)
+      ) {
+        event.preventDefault()
+        return
+      }
+      if (
+        key === 's' &&
+        !inEditable &&
+        !inNonComposerTextarea &&
+        !isInsideTerminal(event.target) &&
+        dispatchComposerEvent(STASH_PROMPT_EVENT)
       ) {
         event.preventDefault()
         return

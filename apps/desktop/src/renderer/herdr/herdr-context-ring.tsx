@@ -2,6 +2,8 @@
  * Compact 14px circular SVG context usage indicator for the Herdr Composer toolbar.
  * Shows `113k` on narrow containers (`800x600`) and `113k · 56%` when wide, with a
  * full-precision tooltip and `--vela-accent` emphasis at >= 80% usage.
+ * When the active engine supports `/compact`, renders as an accessible button that
+ * triggers `/compact` on click.
  */
 
 import type { HerdrContextUsage } from '../../shared/herdr.ts'
@@ -37,24 +39,33 @@ export function formatContextTokens(tokens: number): string {
 export function formatContextTooltip(
   usage: HerdrContextUsage,
   locale: SupportedLocale = getLocaleState().locale,
+  canCompact = false,
 ): string {
   const fmt = createFormatters(locale)
   const t = createTranslator(locale)
   const used = fmt.number(Math.round(usage.usedTokens))
-  if (usage.maxTokens !== null && usage.percent !== null) {
-    const max = fmt.number(Math.round(usage.maxTokens))
-    const pct = Math.max(0, Math.min(100, Math.round(usage.percent)))
-    return t('herdr.context.tooltipWithMax', { used, max, percent: pct })
-  }
-  return t('herdr.context.tooltipUsedOnly', { used })
+  const summary =
+    usage.maxTokens !== null && usage.percent !== null
+      ? t('herdr.context.tooltipWithMax', {
+          used,
+          max: fmt.number(Math.round(usage.maxTokens)),
+          percent: Math.max(0, Math.min(100, Math.round(usage.percent))),
+        })
+      : t('herdr.context.tooltipUsedOnly', { used })
+  if (!canCompact) return summary
+  return `${summary}\n${t('herdr.context.clickToCompact')}`
 }
 
 export function HerdrContextRing({
   usage,
+  onCompact,
+  compactDisabled = false,
 }: {
   usage?: HerdrContextUsage | null
+  onCompact?: () => void
+  compactDisabled?: boolean
 }) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   if (!usage || !Number.isFinite(usage.usedTokens) || usage.usedTokens <= 0) {
     return null
   }
@@ -68,22 +79,13 @@ export function HerdrContextRing({
     percent !== null ? (percent > 0 ? percent / 100 : 0.02) : null
   const dashOffset =
     fraction !== null ? RING_CIRCUMFERENCE * (1 - fraction) : RING_CIRCUMFERENCE
-  const tooltip = formatContextTooltip(usage, locale)
+  const clickable = Boolean(onCompact)
+  const summaryTooltip = formatContextTooltip(usage, locale, false)
+  const tooltip = formatContextTooltip(usage, locale, clickable)
   const tokenText = formatContextTokens(usage.usedTokens)
 
-  return (
-    <span
-      role="img"
-      className={cn(
-        'inline-flex flex-none items-center gap-1.5 h-6 px-1.5 font-mono text-[11px] tabular-nums leading-none whitespace-nowrap select-none cursor-default transition-colors duration-micro',
-        isHigh ? 'text-accent-ink' : 'text-subtle',
-      )}
-      title={tooltip}
-      aria-label={tooltip}
-      data-herdr-context-ring="true"
-      data-context-tone={isHigh ? 'high' : 'normal'}
-      data-context-percent={percent ?? undefined}
-    >
+  const content = (
+    <>
       <svg
         width={RING_SIZE}
         height={RING_SIZE}
@@ -138,6 +140,47 @@ export function HerdrContextRing({
           </span>
         ) : null}
       </span>
+    </>
+  )
+
+  const baseClass = cn(
+    'inline-flex flex-none items-center gap-1.5 h-6 px-1.5 font-mono text-[11px] tabular-nums leading-none whitespace-nowrap select-none cursor-default transition-colors duration-micro',
+    isHigh ? 'text-accent-ink' : 'text-subtle',
+  )
+
+  if (onCompact) {
+    return (
+      <button
+        type="button"
+        disabled={compactDisabled}
+        className={cn(
+          baseClass,
+          'border-0 rounded-[var(--vela-radius-pill)] bg-transparent hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink active:not-disabled:bg-surface-active disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+        )}
+        title={tooltip}
+        aria-label={t('herdr.context.compactAria', { summary: summaryTooltip })}
+        data-herdr-context-ring="true"
+        data-context-compact="true"
+        data-context-tone={isHigh ? 'high' : 'normal'}
+        data-context-percent={percent ?? undefined}
+        onClick={onCompact}
+      >
+        {content}
+      </button>
+    )
+  }
+
+  return (
+    <span
+      role="img"
+      className={baseClass}
+      title={tooltip}
+      aria-label={tooltip}
+      data-herdr-context-ring="true"
+      data-context-tone={isHigh ? 'high' : 'normal'}
+      data-context-percent={percent ?? undefined}
+    >
+      {content}
     </span>
   )
 }

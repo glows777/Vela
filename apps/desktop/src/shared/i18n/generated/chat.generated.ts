@@ -6,7 +6,14 @@ export type SimpleMessageKey =
   | "chat.actions.copyFailedAria" | "chat.actions.editAndResend" | "chat.actions.forkFromHere"
   | "chat.actions.menuAria" | "chat.actions.moreAria" | "chat.actions.moreTitle"
   | "chat.actions.newBranchHint" | "chat.actions.reply" | "chat.actions.replyAria"
-  | "chat.actions.retryAria" | "chat.actions.rewindToHere" | "chat.approval.alreadyResolved"
+  | "chat.actions.retryAria" | "chat.actions.rewindToHere" | "chat.annotate.attachToChat"
+  | "chat.annotate.canvasAria" | "chat.annotate.clear" | "chat.annotate.color.amber"
+  | "chat.annotate.color.crimson" | "chat.annotate.color.green" | "chat.annotate.color.ink"
+  | "chat.annotate.color.teal" | "chat.annotate.color.vermilion" | "chat.annotate.color.white"
+  | "chat.annotate.copyPng" | "chat.annotate.exportFailed" | "chat.annotate.hint"
+  | "chat.annotate.textConfirm" | "chat.annotate.textPlaceholder" | "chat.annotate.title"
+  | "chat.annotate.tooLarge" | "chat.annotate.toolArrow" | "chat.annotate.toolPen"
+  | "chat.annotate.toolRect" | "chat.annotate.toolText" | "chat.approval.alreadyResolved"
   | "chat.approval.approve" | "chat.approval.approving" | "chat.approval.ariaQuestion"
   | "chat.approval.ariaTool" | "chat.approval.cancelling" | "chat.approval.chooseOption"
   | "chat.approval.customReplyAria" | "chat.approval.customReplyPlaceholder"
@@ -39,57 +46,60 @@ export type SimpleMessageKey =
   | "chat.composer.runningPlaceholder" | "chat.composer.sendingWhenReady"
   | "chat.composer.slashAria" | "chat.composer.slashTitle" | "chat.composer.steer"
   | "chat.composer.steerAria" | "chat.conversation.jumpToBottom"
-  | "chat.conversation.loadingEarlier" | "chat.conversation.projectChatAria"
-  | "chat.conversation.retryEarlier" | "chat.conversation.sessionMessagesAria"
-  | "chat.conversation.showEarlier" | "chat.enginePicker.clearFilter"
-  | "chat.enginePicker.engineAria" | "chat.enginePicker.engineDefault"
-  | "chat.enginePicker.filterAria" | "chat.enginePicker.filterPlaceholder"
-  | "chat.enginePicker.loading" | "chat.enginePicker.model" | "chat.enginePicker.setupHint"
-  | "chat.error.dismissAria" | "chat.error.modelError" | "chat.error.stoppedTitle"
-  | "chat.error.technicalDetails" | "chat.error.unknown" | "chat.error.updateKey" | "chat.find.aria"
-  | "chat.find.closeAria" | "chat.find.closeTitle" | "chat.find.loadedOnly" | "chat.find.nextAria"
-  | "chat.find.nextTitle" | "chat.find.placeholder" | "chat.find.prevAria" | "chat.find.prevTitle"
-  | "chat.fork.action" | "chat.fork.cancelled" | "chat.fork.currentTip" | "chat.fork.description"
-  | "chat.fork.title" | "chat.history.larkUnavailable" | "chat.history.openFullSession"
+  | "chat.conversation.jumpToBottomLive" | "chat.conversation.loadingEarlier"
+  | "chat.conversation.projectChatAria" | "chat.conversation.retryEarlier"
+  | "chat.conversation.sessionMessagesAria" | "chat.conversation.showEarlier"
+  | "chat.enginePicker.clearFilter" | "chat.enginePicker.engineAria"
+  | "chat.enginePicker.engineDefault" | "chat.enginePicker.filterAria"
+  | "chat.enginePicker.filterPlaceholder" | "chat.enginePicker.loading" | "chat.enginePicker.model"
+  | "chat.enginePicker.setupHint" | "chat.error.dismissAria" | "chat.error.modelError"
+  | "chat.error.stoppedTitle" | "chat.error.technicalDetails" | "chat.error.unknown"
+  | "chat.error.updateKey" | "chat.find.aria" | "chat.find.closeAria" | "chat.find.closeTitle"
+  | "chat.find.loadedOnly" | "chat.find.nextAria" | "chat.find.nextTitle" | "chat.find.placeholder"
+  | "chat.find.prevAria" | "chat.find.prevTitle" | "chat.fork.action" | "chat.fork.cancelled"
+  | "chat.fork.currentTip" | "chat.fork.description" | "chat.fork.title"
+  | "chat.history.larkUnavailable" | "chat.history.openFullSession"
   | "chat.history.reopenComposerLabel" | "chat.history.resolvedReadOnly" | "chat.history.title"
-  | "chat.image.externalDefault" | "chat.image.fallbackName" | "chat.image.loadError"
-  | "chat.image.loading" | "chat.image.originalUnavailable" | "chat.image.previewUnavailable"
-  | "chat.image.retained" | "chat.image.unavailable" | "chat.inspector.actions"
-  | "chat.inspector.aria" | "chat.inspector.backToMain" | "chat.inspector.boundaryAria"
-  | "chat.inspector.boundaryHeading" | "chat.inspector.close" | "chat.inspector.commitsLocalOnly"
-  | "chat.inspector.compacted" | "chat.inspector.compacting" | "chat.inspector.compactNow"
-  | "chat.inspector.contextWindow" | "chat.inspector.contextWindowAria" | "chat.inspector.cost"
-  | "chat.inspector.dismissWidthError" | "chat.inspector.environment" | "chat.inspector.expandAria"
-  | "chat.inspector.filesLocalOnly" | "chat.inspector.model" | "chat.inspector.nothingToCompact"
-  | "chat.inspector.overviewLocalOnly" | "chat.inspector.path" | "chat.inspector.projectSettings"
-  | "chat.inspector.quickActionsAria" | "chat.inspector.resizeAria" | "chat.inspector.restoreAria"
-  | "chat.inspector.restoreTitle" | "chat.inspector.runningJobs" | "chat.inspector.sessionTasksAria"
-  | "chat.inspector.tabArtifacts" | "chat.inspector.tabBranchTree" | "chat.inspector.tabChanges"
-  | "chat.inspector.tabCommits" | "chat.inspector.tabFiles" | "chat.inspector.tabOverview"
-  | "chat.inspector.tabsAria" | "chat.inspector.thinking" | "chat.inspector.title"
-  | "chat.inspector.tools" | "chat.lark.groupComposer" | "chat.lark.topicComposer"
-  | "chat.live.liveTag" | "chat.live.thinking" | "chat.live.thought" | "chat.live.waiting"
-  | "chat.markdown.linkOpenError" | "chat.message.postedAsBot" | "chat.message.someone"
-  | "chat.session.backToGroup" | "chat.session.cancelEdit" | "chat.session.composerLarkTopic"
-  | "chat.session.composerProject" | "chat.session.deleteFallbackName" | "chat.session.deleteTitle"
-  | "chat.session.discardEdit" | "chat.session.editMessage" | "chat.session.emptyDefault"
-  | "chat.session.handoffSession" | "chat.session.handoffThread" | "chat.slash.arg.focus"
-  | "chat.slash.arg.level" | "chat.slash.arg.path" | "chat.slash.arg.request"
-  | "chat.slash.arg.title" | "chat.slash.builtinDefault" | "chat.slash.category.app"
-  | "chat.slash.category.builtin" | "chat.slash.category.extension" | "chat.slash.category.info"
-  | "chat.slash.category.model" | "chat.slash.category.prompt" | "chat.slash.category.session"
-  | "chat.slash.category.skill" | "chat.slash.category.terminal" | "chat.slash.desc.approve"
-  | "chat.slash.desc.channel" | "chat.slash.desc.clone" | "chat.slash.desc.compact"
-  | "chat.slash.desc.context" | "chat.slash.desc.copy" | "chat.slash.desc.export"
-  | "chat.slash.desc.extensions" | "chat.slash.desc.fork" | "chat.slash.desc.hooks"
-  | "chat.slash.desc.hotkeys" | "chat.slash.desc.login" | "chat.slash.desc.logout"
-  | "chat.slash.desc.model" | "chat.slash.desc.name" | "chat.slash.desc.new"
-  | "chat.slash.desc.resume" | "chat.slash.desc.skill" | "chat.slash.desc.status"
-  | "chat.slash.desc.thinking" | "chat.slash.desc.tree" | "chat.slash.desc.ui"
-  | "chat.slash.desc.usage" | "chat.slash.exec.approveDecision.approved"
-  | "chat.slash.exec.approveDecision.cancelled" | "chat.slash.exec.approveDecision.denied"
-  | "chat.slash.exec.approveFailed" | "chat.slash.exec.approveNone"
-  | "chat.slash.exec.approvePrompt" | "chat.slash.exec.approveUsage"
+  | "chat.image.annotate" | "chat.image.externalDefault" | "chat.image.fallbackName"
+  | "chat.image.loadError" | "chat.image.loading" | "chat.image.originalUnavailable"
+  | "chat.image.previewUnavailable" | "chat.image.retained" | "chat.image.unavailable"
+  | "chat.inspector.actions" | "chat.inspector.aria" | "chat.inspector.backToMain"
+  | "chat.inspector.boundaryAria" | "chat.inspector.boundaryHeading" | "chat.inspector.close"
+  | "chat.inspector.commitsLocalOnly" | "chat.inspector.compacted" | "chat.inspector.compacting"
+  | "chat.inspector.compactNow" | "chat.inspector.contextWindow"
+  | "chat.inspector.contextWindowAria" | "chat.inspector.cost" | "chat.inspector.dismissWidthError"
+  | "chat.inspector.environment" | "chat.inspector.expandAria" | "chat.inspector.filesLocalOnly"
+  | "chat.inspector.model" | "chat.inspector.nothingToCompact" | "chat.inspector.overviewLocalOnly"
+  | "chat.inspector.path" | "chat.inspector.projectSettings" | "chat.inspector.quickActionsAria"
+  | "chat.inspector.resizeAria" | "chat.inspector.restoreAria" | "chat.inspector.restoreTitle"
+  | "chat.inspector.runningJobs" | "chat.inspector.sessionTasksAria" | "chat.inspector.tabArtifacts"
+  | "chat.inspector.tabBranchTree" | "chat.inspector.tabChanges" | "chat.inspector.tabCommits"
+  | "chat.inspector.tabFiles" | "chat.inspector.tabOverview" | "chat.inspector.tabsAria"
+  | "chat.inspector.thinking" | "chat.inspector.title" | "chat.inspector.tools"
+  | "chat.lark.groupComposer" | "chat.lark.topicComposer" | "chat.live.liveTag"
+  | "chat.live.thinking" | "chat.live.thought" | "chat.live.waiting" | "chat.markdown.linkOpenError"
+  | "chat.mention.fileBadge" | "chat.mention.filesAria" | "chat.mention.searching"
+  | "chat.mention.skillBadge" | "chat.mention.skillsAria" | "chat.message.postedAsBot"
+  | "chat.message.someone" | "chat.session.backToGroup" | "chat.session.cancelEdit"
+  | "chat.session.composerLarkTopic" | "chat.session.composerProject"
+  | "chat.session.deleteFallbackName" | "chat.session.deleteTitle" | "chat.session.discardEdit"
+  | "chat.session.editMessage" | "chat.session.emptyDefault" | "chat.session.handoffSession"
+  | "chat.session.handoffThread" | "chat.slash.arg.focus" | "chat.slash.arg.level"
+  | "chat.slash.arg.path" | "chat.slash.arg.request" | "chat.slash.arg.title"
+  | "chat.slash.builtinDefault" | "chat.slash.category.app" | "chat.slash.category.builtin"
+  | "chat.slash.category.extension" | "chat.slash.category.info" | "chat.slash.category.model"
+  | "chat.slash.category.prompt" | "chat.slash.category.session" | "chat.slash.category.skill"
+  | "chat.slash.category.terminal" | "chat.slash.desc.approve" | "chat.slash.desc.channel"
+  | "chat.slash.desc.clone" | "chat.slash.desc.compact" | "chat.slash.desc.context"
+  | "chat.slash.desc.copy" | "chat.slash.desc.export" | "chat.slash.desc.extensions"
+  | "chat.slash.desc.fork" | "chat.slash.desc.hooks" | "chat.slash.desc.hotkeys"
+  | "chat.slash.desc.login" | "chat.slash.desc.logout" | "chat.slash.desc.model"
+  | "chat.slash.desc.name" | "chat.slash.desc.new" | "chat.slash.desc.resume"
+  | "chat.slash.desc.skill" | "chat.slash.desc.status" | "chat.slash.desc.thinking"
+  | "chat.slash.desc.tree" | "chat.slash.desc.ui" | "chat.slash.desc.usage"
+  | "chat.slash.exec.approveDecision.approved" | "chat.slash.exec.approveDecision.cancelled"
+  | "chat.slash.exec.approveDecision.denied" | "chat.slash.exec.approveFailed"
+  | "chat.slash.exec.approveNone" | "chat.slash.exec.approvePrompt" | "chat.slash.exec.approveUsage"
   | "chat.slash.exec.channelNotice" | "chat.slash.exec.cloneCancelled"
   | "chat.slash.exec.cloneNeedSession" | "chat.slash.exec.cloneSuccess"
   | "chat.slash.exec.compactDone" | "chat.slash.exec.compactNeedSession"
@@ -100,26 +110,29 @@ export type SimpleMessageKey =
   | "chat.slash.exec.modelLarkError" | "chat.slash.exec.nameNeedSession"
   | "chat.slash.exec.nameUnnamed" | "chat.slash.exec.newNotice" | "chat.slash.exec.skillsEmpty"
   | "chat.slash.exec.thinkingLarkError" | "chat.slash.promptTemplateDefault"
-  | "chat.slash.uiEmptyHint" | "chat.store.attachmentSessionTitle" | "chat.store.larkGroupMissing"
-  | "chat.store.larkRejected" | "chat.store.messageTooLong" | "chat.store.newTopicTitle"
-  | "chat.store.placeGroup" | "chat.store.placeTopic" | "chat.thinking.label"
-  | "chat.thinking.levelAria" | "chat.thinking.loading" | "chat.thinking.noneAvailable"
-  | "chat.threads.aria" | "chat.threads.backToThreads" | "chat.threads.closeThreads"
-  | "chat.threads.contextCopyTitle" | "chat.threads.contextExpand" | "chat.threads.contextOpen"
-  | "chat.threads.dismissWidthError" | "chat.threads.emptyCopy" | "chat.threads.emptyHeading"
-  | "chat.threads.newThread" | "chat.threads.reopenThread" | "chat.threads.resizeAria"
-  | "chat.threads.resolve" | "chat.threads.resolveThread" | "chat.threads.threadEmptyCopy"
-  | "chat.threads.title" | "chat.todo.aria" | "chat.todo.cleared" | "chat.todo.title"
-  | "chat.tool.bashRunningKindCommand" | "chat.tool.durSubSecond" | "chat.tool.kindEdit"
-  | "chat.tool.kindRead" | "chat.tool.kindSearch" | "chat.tool.kindShell"
-  | "chat.tool.kindWebSearch" | "chat.tool.listSep" | "chat.tool.rollupWorked"
-  | "chat.tool.statusCompleted" | "chat.tool.statusFailed" | "chat.tool.statusPending"
-  | "chat.tool.statusRunning" | "chat.tool.stepLiveWorking" | "chat.tool.summarySearchedWebOne"
-  | "chat.tool.summaryUsedGithubOne" | "chat.topbar.deleteSession" | "chat.topbar.openGroupInLark"
-  | "chat.topbar.renameSession" | "chat.topbar.sessionNameAria" | "chat.topbar.showChanges"
-  | "chat.topbar.threadActions"
+  | "chat.slash.uiEmptyHint" | "chat.stash.closeAria" | "chat.stash.deleteAria"
+  | "chat.stash.listAria" | "chat.stash.time.justNow" | "chat.stash.title"
+  | "chat.store.attachmentSessionTitle" | "chat.store.larkGroupMissing" | "chat.store.larkRejected"
+  | "chat.store.messageTooLong" | "chat.store.newTopicTitle" | "chat.store.placeGroup"
+  | "chat.store.placeTopic" | "chat.thinking.label" | "chat.thinking.levelAria"
+  | "chat.thinking.loading" | "chat.thinking.noneAvailable" | "chat.threads.aria"
+  | "chat.threads.backToThreads" | "chat.threads.closeThreads" | "chat.threads.contextCopyTitle"
+  | "chat.threads.contextExpand" | "chat.threads.contextOpen" | "chat.threads.dismissWidthError"
+  | "chat.threads.emptyCopy" | "chat.threads.emptyHeading" | "chat.threads.newThread"
+  | "chat.threads.reopenThread" | "chat.threads.resizeAria" | "chat.threads.resolve"
+  | "chat.threads.resolveThread" | "chat.threads.threadEmptyCopy" | "chat.threads.title"
+  | "chat.todo.aria" | "chat.todo.cleared" | "chat.todo.title" | "chat.tool.bashRunningKindCommand"
+  | "chat.tool.durSubSecond" | "chat.tool.kindEdit" | "chat.tool.kindRead" | "chat.tool.kindSearch"
+  | "chat.tool.kindShell" | "chat.tool.kindWebSearch" | "chat.tool.listSep"
+  | "chat.tool.rollupWorked" | "chat.tool.statusCompleted" | "chat.tool.statusFailed"
+  | "chat.tool.statusPending" | "chat.tool.statusRunning" | "chat.tool.stepLiveWorking"
+  | "chat.tool.summarySearchedWebOne" | "chat.tool.summaryUsedGithubOne"
+  | "chat.topbar.deleteSession" | "chat.topbar.openGroupInLark" | "chat.topbar.renameSession"
+  | "chat.topbar.sessionNameAria" | "chat.topbar.showChanges" | "chat.topbar.threadActions"
+  | "chat.turnChanges.openInChanges"
 
 export interface ParameterizedMessageParams {
+  readonly "chat.annotate.colorAria": { readonly name: string | number }
   readonly "chat.approval.optionalNotePlaceholder": { readonly mod: string | number }
   readonly "chat.branch.bookmarkAria": { readonly preview: string | number }
   readonly "chat.branch.editBookmark": { readonly label: string | number }
@@ -133,6 +146,9 @@ export interface ParameterizedMessageParams {
   readonly "chat.composer.replyingToWithTime": { readonly author: string | number; readonly time: string | number }
   readonly "chat.composer.restoreNotice.attachments": { readonly count: number; readonly names: string | number }
   readonly "chat.composer.retryAttachment": { readonly name: string | number }
+  readonly "chat.conversation.jumpToBottomUnseen": { readonly count: string | number }
+  readonly "chat.diff.collapsedLines": { readonly count: number }
+  readonly "chat.diff.truncated": { readonly shown: string | number; readonly total: string | number }
   readonly "chat.enginePicker.missingModel": { readonly engine: string | number; readonly model: string | number }
   readonly "chat.enginePicker.noModelsMatch": { readonly query: string | number }
   readonly "chat.enginePicker.requiresLocal": { readonly engine: string | number }
@@ -143,6 +159,7 @@ export interface ParameterizedMessageParams {
   readonly "chat.fork.changedPaths": { readonly paths: string | number }
   readonly "chat.fork.throughMessage": { readonly role: string | number }
   readonly "chat.fork.worktreeNotice": { readonly head: string | number }
+  readonly "chat.image.annotateAria": { readonly name: string | number }
   readonly "chat.image.loadFromHost": { readonly host: string | number }
   readonly "chat.image.openAria": { readonly name: string | number }
   readonly "chat.image.viewAria": { readonly name: string | number }
@@ -171,6 +188,12 @@ export interface ParameterizedMessageParams {
   readonly "chat.slash.exec.usageSummary": { readonly cost: string | number; readonly tokens: string | number }
   readonly "chat.slash.extensionDefault": { readonly name: string | number }
   readonly "chat.slash.skillDefault": { readonly name: string | number }
+  readonly "chat.stash.button": { readonly count: string | number }
+  readonly "chat.stash.buttonTitle": { readonly shortcut: string | number }
+  readonly "chat.stash.restoreAria": { readonly preview: string | number }
+  readonly "chat.stash.time.days": { readonly count: string | number }
+  readonly "chat.stash.time.hours": { readonly count: string | number }
+  readonly "chat.stash.time.minutes": { readonly count: string | number }
   readonly "chat.store.larkPostFailed": { readonly place: string | number; readonly reason: string | number }
   readonly "chat.store.larkPostMayHavePosted": { readonly place: string | number; readonly reason: string | number }
   readonly "chat.thinking.fixed": { readonly level: string | number }
@@ -205,4 +228,8 @@ export interface ParameterizedMessageParams {
   readonly "chat.tool.summarySearchedWebMany": { readonly count: string | number }
   readonly "chat.tool.summaryUsedGithubMany": { readonly count: string | number }
   readonly "chat.tool.summaryUsedTools": { readonly count: number }
+  readonly "chat.turnChanges.aria": { readonly added: string | number; readonly count: string | number; readonly removed: string | number }
+  readonly "chat.turnChanges.filesCount": { readonly count: number }
+  readonly "chat.turnChanges.openFileDiffAria": { readonly name: string | number }
+  readonly "chat.turnChanges.showMore": { readonly count: number }
 }

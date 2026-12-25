@@ -4,15 +4,86 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   WorkspaceFileStatusCode,
   WorkspaceGitStatus,
 } from '../../shared/workspace-inspector.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
+import { readyFile } from '../components/draft-files.ts'
+import type { ImageAnnotateContextValue } from '../components/image-annotate-context.ts'
+import type { TurnChangesContextValue } from '../components/turn-changes-context.ts'
 import { getLocaleState } from '../i18n.tsx'
 import { vela } from '../vela.ts'
 import { type HerdrDrawerTab, pathBasename } from './view-helpers.ts'
+
+/** Provides Herdr turn-changes inspector navigation, `@path` mentions, and annotated-image composer attachment. */
+function useHerdrTurnContexts({
+  address,
+  cwd,
+  canAttach,
+  openDrawer,
+  setViewMode,
+  focusComposer,
+}: {
+  address: string
+  cwd: string
+  canAttach: boolean
+  openDrawer: (tab: HerdrDrawerTab) => void
+  setViewMode: (mode: 'chat' | 'terminal') => void
+  focusComposer: () => void
+}): {
+  requestedChangePath: { path?: string; seq: number } | null
+  turnChangesContext: TurnChangesContextValue
+  imageAnnotateContext: ImageAnnotateContextValue
+  handleMentionFile: (relPath: string) => void
+} {
+  const [requestedChangePath, setRequestedChangePath] = useState<{
+    path?: string
+    seq: number
+  } | null>(null)
+  const onOpenChanges = useCallback(
+    (relPath?: string) => {
+      setRequestedChangePath((prev) => ({
+        path: relPath,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+      openDrawer('change')
+    },
+    [openDrawer],
+  )
+  const turnChangesContext = useMemo<TurnChangesContextValue>(
+    () => ({ cwd, onOpenChanges }),
+    [cwd, onOpenChanges],
+  )
+  const onAttachAnnotatedImage = useCallback(
+    (attachment: ComposerAttachment) => {
+      composerDraft(`herdr:${address}`).add([readyFile(attachment)])
+      setViewMode('chat')
+      focusComposer()
+    },
+    [address, setViewMode, focusComposer],
+  )
+  const imageAnnotateContext = useMemo<ImageAnnotateContextValue>(
+    () => (canAttach ? { onAttachAnnotatedImage } : {}),
+    [canAttach, onAttachAnnotatedImage],
+  )
+  const handleMentionFile = useCallback(
+    (relPath: string) => {
+      appendHerdrFileMention(address, relPath)
+      setViewMode('chat')
+      focusComposer()
+    },
+    [address, setViewMode, focusComposer],
+  )
+  return {
+    requestedChangePath,
+    turnChangesContext,
+    imageAnnotateContext,
+    handleMentionFile,
+  }
+}
 
 /** Appends `@<relPath> ` into the Herdr composer draft without clobbering existing text. */
 export function appendHerdrFileMention(address: string, relPath: string): void {
@@ -88,7 +159,18 @@ export function formatHerdrDrawerMeta(
  * on terminal change / `diffRevision` updates (gracefully ignoring non-repo or
  * offline errors) and merges live updates emitted by `ChangePanel`.
  */
-export function useHerdrInspectorStatus(address: string, diffRevision: string) {
+export function useHerdrInspectorStatus(
+  address: string,
+  diffRevision: string,
+  turnOptions: {
+    cwd: string
+    canAttach: boolean
+    openDrawer: (tab: HerdrDrawerTab) => void
+    setViewMode: (mode: 'chat' | 'terminal') => void
+    focusComposer: () => void
+  },
+) {
+  const turnContexts = useHerdrTurnContexts({ address, ...turnOptions })
   const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null)
   const [trackedAddress, setTrackedAddress] = useState(address)
   const [refreshNonce, setRefreshNonce] = useState(0)
@@ -145,5 +227,6 @@ export function useHerdrInspectorStatus(address: string, diffRevision: string) {
     changedCount: gitStatusMap.size,
     handleStatusChange,
     refreshStatus,
+    ...turnContexts,
   }
 }

@@ -194,6 +194,7 @@ export type Event =
   | { type: 'local'; channel: 'local'; value: LocalEvent }
   | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'system_theme_changed' }
+  | { type: 'window_focus_changed'; focused: boolean }
   | {
       type: 'locale_changed'
       locale: LocalePreference

@@ -12,7 +12,9 @@ import Markdown, {
   type ExtraProps,
   type UrlTransform,
 } from 'react-markdown'
+import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
 import {
   decodeAssistantImageSentinel,
   encodeAssistantImageSentinel,
@@ -35,6 +37,11 @@ import {
   InlineLocalMarkdownImageLink,
   LocalMarkdownImageLink,
 } from './image-preview.tsx'
+import {
+  createRemarkMathResilience,
+  KATEX_OPTIONS,
+  shieldNonMathDollars,
+} from './markdown-math.ts'
 import {
   containsImageElement,
   createMarkdownMediaComponents,
@@ -169,6 +176,7 @@ const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:/m
 const INDENTED_RE = /^(?: {2,}|\t)/
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
 const FOOTNOTE_DEF_RE = /^ {0,3}\[\^/
+const MATH_BLOCK_FENCE_RE = /^ {0,3}\$\$[ \t]*$/
 const WORD_RE = /\S+\s*/g
 const CJK_SPLIT_RE =
   /([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+)/g
@@ -192,8 +200,14 @@ const PROSE_TAGS = new Set([
 ])
 const CONTAINER_TAGS = new Set(['ul', 'ol', 'table', 'thead', 'tbody', 'tr'])
 const EMPTY_SLICES: readonly InkSlice[] = []
-const REMARK_PLUGINS = [remarkGfm]
-const EMPTY_REHYPE_PLUGINS: Array<() => (tree: MarkdownRoot) => void> = []
+type MarkdownPlugins = NonNullable<
+  ComponentPropsWithoutRef<typeof Markdown>['remarkPlugins']
+>
+type RehypePlugins = NonNullable<
+  ComponentPropsWithoutRef<typeof Markdown>['rehypePlugins']
+>
+const BASE_REMARK_PLUGINS: MarkdownPlugins = [remarkGfm, remarkMath]
+const BASE_REHYPE_PLUGINS: RehypePlugins = [[rehypeKatex, KATEX_OPTIONS]]
 const REHYDRATE_SKIP_LEN = 160
 const MAX_BURST_SEGMENTS = 40
 const MAX_ACTIVE_SLICES = 64
@@ -344,6 +358,7 @@ function splitStableMarkdownPrefix(text: string): {
 
   const stableBlocks: MarkdownSegment[] = []
   let fence: { char: '`' | '~'; len: number } | null = null
+  let inMathBlock = false
   let blockStart = 0
   let blockFirstNonEmpty = ''
   let lastNonEmpty = ''
@@ -367,6 +382,16 @@ function splitStableMarkdownPrefix(text: string): {
       }
       continue
     }
+    if (inMathBlock) {
+      if (MATH_BLOCK_FENCE_RE.test(content)) {
+        inMathBlock = false
+      }
+      if (content.trim() !== '') {
+        lastNonEmpty = content
+        lastNonEmptyEnd = line.end
+      }
+      continue
+    }
     const open = FENCE_OPEN_RE.exec(content)
     if (open) {
       const marker = open[1]!
@@ -378,6 +403,13 @@ function splitStableMarkdownPrefix(text: string): {
         lastNonEmptyEnd = line.end
         continue
       }
+    }
+    if (MATH_BLOCK_FENCE_RE.test(content)) {
+      inMathBlock = true
+      if (!blockFirstNonEmpty) blockFirstNonEmpty = content
+      lastNonEmpty = content
+      lastNonEmptyEnd = line.end
+      continue
     }
     if (content.trim() === '') {
       let j = i + 1
@@ -550,10 +582,20 @@ const MarkdownBlock = memo(function MarkdownBlock({
   slices: readonly InkSlice[]
   scope?: Omit<CodeBlockScope, 'baseOffset'>
 }) {
-  const rehypePlugins = useMemo(() => {
+  const shielded = useMemo(() => shieldNonMathDollars(text), [text])
+  const remarkPlugins = useMemo<MarkdownPlugins>(() => {
+    if (!shielded.sentinel && !text.includes('$')) return BASE_REMARK_PLUGINS
+    return [
+      remarkGfm,
+      remarkMath,
+      createRemarkMathResilience(shielded.sentinel, shielded.text),
+    ]
+  }, [shielded, text])
+
+  const rehypePlugins = useMemo<RehypePlugins>(() => {
     const hasSources = index !== undefined || Boolean(starts)
-    if (!hasSources && slices.length === 0) return EMPTY_REHYPE_PLUGINS
-    const list: Array<() => (tree: MarkdownRoot) => void> = []
+    if (!hasSources && slices.length === 0) return BASE_REHYPE_PLUGINS
+    const list: RehypePlugins = [[rehypeKatex, KATEX_OPTIONS]]
     if (hasSources) list.push(markSources(index, starts, baseOffset))
     if (slices.length > 0) list.push(markFreshSlices(slices))
     return list
@@ -567,12 +609,12 @@ const MarkdownBlock = memo(function MarkdownBlock({
   const content = (
     <Markdown
       skipHtml
-      remarkPlugins={REMARK_PLUGINS}
+      remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
       urlTransform={markdownUrlTransform}
       components={MARKDOWN_COMPONENTS}
     >
-      {text}
+      {shielded.text}
     </Markdown>
   )
 
