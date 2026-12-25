@@ -6,6 +6,7 @@
 
 import type { Message } from '../../shared/bridge.ts'
 import {
+  encodeApprovalPromptKey,
   rowOfApprovalOption,
   sameScrolledApprovalList,
 } from '../../shared/herdr-approval-scroll.ts'
@@ -402,22 +403,59 @@ export function resolvePromptOptionIndex(
   now: HerdrParsedApproval,
 ): number {
   const nowOpts = now.options ?? []
-  const seenOpts = seen?.options ?? []
-  if (!seen || index < 0 || index >= seenOpts.length) return index
+  if (!seen) return index
+  const seenOpts = seen.options ?? []
+  if (index < 0 || index >= seenOpts.length) return -1
   const target = seenOpts[index]!
   if (!seen.fromCall || now.fromCall) {
-    // Match by number if scrolled window shifted.
+    // Match strictly by option number when numbered so scrolled windows never
+    // fall through to a raw index and execute a different option.
     if (target.number) {
-      const byNum = nowOpts.findIndex((o) => o.number === target.number)
-      if (byNum >= 0) return byNum
+      return nowOpts.findIndex((o) => o.number === target.number)
     }
-    return index
+    return index < nowOpts.length && nowOpts[index]!.label === target.label
+      ? index
+      : -1
   }
   const exact = nowOpts.findIndex((o) => o.label === target.label)
   if (exact >= 0) return exact
   const trimmed = target.label.replace(/\.+$/, '')
-  const prefix = nowOpts.findIndex((o) => o.label.startsWith(trimmed))
-  return prefix >= 0 ? prefix : index
+  return nowOpts.findIndex((o) => o.label.startsWith(trimmed))
+}
+
+/**
+ * Computes the signed row offset (relative to row 0 of `now.options`) for a numbered
+ * option that is currently scrolled off-window on a live scrollable menu (`!now.bare`).
+ * Returns `null` (fail closed) whenever the cursor is unknown, `now` has a `submit` row,
+ * or the target number falls outside the live menu's scrolled range.
+ */
+export function resolveOffWindowScrolledRow(
+  index: number,
+  seen: HerdrParsedApproval | null,
+  now: HerdrParsedApproval,
+): number | null {
+  if (
+    !seen ||
+    now.bare ||
+    now.submit ||
+    !now.options?.length ||
+    now.cursor === undefined ||
+    now.cursor < 0
+  ) {
+    return null
+  }
+  const target = seen.options?.[index]
+  if (!target?.number || !/^\d+$/.test(target.number)) return null
+  const firstNumStr = now.options[0]!.number
+  if (!firstNumStr || !/^\d+$/.test(firstNumStr)) return null
+  const targetNum = Number.parseInt(target.number, 10)
+  const liveFirst = Number.parseInt(firstNumStr, 10)
+  const liveLast = liveFirst + now.options.length - 1
+  const minNum = Math.max(1, liveFirst - (now.moreAbove ?? 0))
+  const maxNum = liveLast + (now.moreBelow ?? 0)
+  if (targetNum < minNum || targetNum > maxNum) return null
+  if (targetNum >= liveFirst && targetNum <= liveLast) return null
+  return targetNum - liveFirst
 }
 
 function promptOptionKey(
@@ -540,69 +578,8 @@ export function isSameApprovalAsk(
   )
 }
 
-type SerializedPromptIdentity = {
-  kind: HerdrApprovalKind
-  mode: HerdrParsedApproval['mode']
-  title: string
-  options?: { number?: string; label: string; keys: string[] }[]
-  submit?: { label: string; row: number }
-  context?: HerdrApprovalContext
-  bare?: boolean
-  fromCall?: boolean
-  moreAbove?: number
-  moreBelow?: number
-}
-
-const MAX_CONTEXT_FIELD_CHARS = 8_192
-
-function boundStr(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined
-  return value.length <= MAX_CONTEXT_FIELD_CHARS
-    ? value
-    : value.slice(0, MAX_CONTEXT_FIELD_CHARS)
-}
-
 /** Serializes the compact identity of a parsed prompt for live-screen re-verification. */
-export function encodePromptKey(parsed: HerdrParsedApproval): string {
-  const payload: SerializedPromptIdentity = {
-    kind: parsed.kind,
-    mode: parsed.mode,
-    title: parsed.title,
-    ...(parsed.options
-      ? {
-          options: parsed.options.map((o) => ({
-            ...(o.number ? { number: o.number } : {}),
-            label: o.label,
-            keys: o.keys,
-          })),
-        }
-      : {}),
-    ...(parsed.submit ? { submit: parsed.submit } : {}),
-    ...(parsed.context
-      ? {
-          context: {
-            title: parsed.context.title,
-            detail: parsed.context.detail,
-            notes: parsed.context.notes,
-            ...(parsed.context.command !== undefined
-              ? { command: boundStr(parsed.context.command) }
-              : {}),
-            ...(parsed.context.queue ? { queue: parsed.context.queue } : {}),
-            ...(parsed.context.clipped ? { clipped: true } : {}),
-            ...(parsed.context.raw !== undefined
-              ? { raw: boundStr(parsed.context.raw) }
-              : {}),
-            ...(parsed.context.fromCall ? { fromCall: true } : {}),
-          },
-        }
-      : {}),
-    ...(parsed.bare ? { bare: true } : {}),
-    ...(parsed.fromCall ? { fromCall: true } : {}),
-    ...(parsed.moreAbove ? { moreAbove: parsed.moreAbove } : {}),
-    ...(parsed.moreBelow ? { moreBelow: parsed.moreBelow } : {}),
-  }
-  return JSON.stringify(payload)
-}
+export const encodePromptKey = encodeApprovalPromptKey
 
 /** Decodes a prompt identity token created by `encodePromptKey`, or `null` if malformed. */
 export function decodePromptKey(key: string): HerdrParsedApproval | null {

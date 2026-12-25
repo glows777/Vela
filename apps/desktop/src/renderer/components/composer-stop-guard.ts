@@ -6,12 +6,14 @@
  *   interrupt never traps the button permanently in `Stopping…`.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export const STOP_CLICK_COYOTE_MS = 500
 export const NATURAL_END_COYOTE_MS = 350
 export const HERDR_STOP_PATIENCE_MS = 6_000
 export const PROJECT_STOP_PATIENCE_MS = 10_000
+
+const defaultNow = (): number => Date.now()
 
 export type ComposerStopGuardState = {
   wasRunning: boolean
@@ -134,7 +136,7 @@ export function useComposerStopGuard({
   running,
   patienceMs = PROJECT_STOP_PATIENCE_MS,
   onStop,
-  now = () => Date.now(),
+  now = defaultNow,
 }: {
   draftKey: string
   running: boolean
@@ -146,6 +148,9 @@ export function useComposerStopGuard({
   sendPointerGuarded: boolean
   triggerStop: () => void
 } {
+  const nowRef = useRef(now)
+  nowRef.current = now
+
   const [trackedKey, setTrackedKey] = useState(draftKey)
   const [state, setState] = useState<ComposerStopGuardState>(() =>
     createComposerStopGuardState(running),
@@ -165,20 +170,24 @@ export function useComposerStopGuard({
     }
   }
 
-  const delayMs = nextComposerStopGuardDelayMs(
-    effective,
-    running,
-    currentNow,
-    patienceMs,
-  )
+  const stoppingAt = effective.stoppingAt
+  const guardUntil = effective.guardUntil
 
   useEffect(() => {
+    const delayMs = nextComposerStopGuardDelayMs(
+      { wasRunning: running, stoppingAt, guardUntil },
+      running,
+      nowRef.current(),
+      patienceMs,
+    )
     if (delayMs === null) return
     const timer = setTimeout(() => {
-      setState((prev) => syncComposerRunning(prev, running, now(), patienceMs))
+      setState((prev) =>
+        syncComposerRunning(prev, running, nowRef.current(), patienceMs),
+      )
     }, delayMs + 5)
     return () => clearTimeout(timer)
-  }, [delayMs, running, patienceMs, now])
+  }, [stoppingAt, guardUntil, running, patienceMs])
 
   const stopping = isComposerStopping(
     effective,
@@ -194,9 +203,9 @@ export function useComposerStopGuard({
 
   const triggerStop = useCallback(() => {
     if (!onStop || stopping) return
-    setState((prev) => markComposerStopClicked(prev, now()))
+    setState((prev) => markComposerStopClicked(prev, nowRef.current()))
     onStop()
-  }, [onStop, stopping, now])
+  }, [onStop, stopping])
 
   return { stopping, sendPointerGuarded, triggerStop }
 }

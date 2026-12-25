@@ -256,13 +256,23 @@ describe('approval-keyboard: 1500ms typing guard, bare-Enter rejection, arrows, 
       }),
     ).toBeNull()
 
-    // Esc cancels when cancelable, ignored otherwise
+    // Esc cancels when cancelable, ignored otherwise or when a reply-quote chip is active
     expect(matchApprovalKeyAction(key('Escape'), base)).toEqual({
       type: 'cancel',
     })
     expect(
       matchApprovalKeyAction(key('Escape'), { ...base, canCancel: false }),
     ).toBeNull()
+    expect(
+      matchApprovalKeyAction(key('Escape'), { ...base, hasReplyQuote: true }),
+    ).toBeNull()
+    // Non-Escape shortcuts remain available when only a reply-quote chip is present
+    expect(
+      matchApprovalKeyAction(key('ArrowDown'), {
+        ...base,
+        hasReplyQuote: true,
+      }),
+    ).toEqual({ type: 'move', step: 1 })
 
     // IME composition, open modal, slash menu, and inline edit suppress all shortcuts
     expect(

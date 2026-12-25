@@ -395,6 +395,7 @@ export function Composer({
         ref={formRef}
         data-slash-open={slashDismissible ? 'true' : undefined}
         data-mention-open={ergonomics.mentions.open ? 'true' : undefined}
+        data-stash-open={ergonomics.stashOpen ? 'true' : undefined}
         className={cn(
           styles.composer,
           running && styles.running,

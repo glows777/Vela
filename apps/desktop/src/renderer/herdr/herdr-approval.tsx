@@ -23,7 +23,10 @@ import type {
   HerdrApprovalSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { mergeScrolledApproval } from '../../shared/herdr-approval-scroll.ts'
+import {
+  encodeApprovalPromptKey,
+  mergeScrolledApproval,
+} from '../../shared/herdr-approval-scroll.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { styles as cardStyles } from '../components/approval-card-styles.ts'
@@ -114,6 +117,8 @@ function HerdrApprovalCard({
   const shownAtRef = useRef(Date.now())
   const lastPromptSigRef = useRef('')
   const followUpTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const submittingRef = useRef(false)
+  submittingRef.current = submitting
 
   if (trackedAddress !== address) {
     setTrackedAddress(address)
@@ -155,7 +160,11 @@ function HerdrApprovalCard({
       if (!prev || prev.address !== next.address) return next
       const merged = mergeScrolledApproval(prev.parsed, next.parsed)
       return merged && merged !== next.parsed
-        ? { ...next, parsed: merged }
+        ? {
+            ...next,
+            parsed: merged,
+            promptKey: encodeApprovalPromptKey(merged),
+          }
         : next
     },
     [],
@@ -187,6 +196,7 @@ function HerdrApprovalCard({
     if (!blocked) {
       if (unreportedSnapshot && unreportedSnapshot.address === address) {
         setSnapshot((prev) => mergeIntoSnapshot(prev, unreportedSnapshot))
+        if (!submittingRef.current) setPendingChecks({})
       } else {
         setSnapshot(null)
       }
@@ -203,6 +213,7 @@ function HerdrApprovalCard({
         (next) => {
           if (cancelled || activeKey !== fetchKey) return
           setSnapshot((prev) => mergeIntoSnapshot(prev, next))
+          if (!submittingRef.current) setPendingChecks({})
           setSubmitting(false)
         },
         (cause) => {
@@ -252,7 +263,8 @@ function HerdrApprovalCard({
         onSuccess?: () => void
       },
     ): Promise<boolean> => {
-      if (!currentSnapshot || submitting) return false
+      if (!currentSnapshot || submittingRef.current) return false
+      submittingRef.current = true
       setSubmitting(true)
       setError(null)
       setStaleNotice(null)
@@ -287,6 +299,7 @@ function HerdrApprovalCard({
                 ? t('herdr.approval.promptChanged')
                 : t('herdr.approval.staleNotice'),
             )
+            submittingRef.current = false
             setSubmitting(false)
             refresh()
             return false
@@ -296,22 +309,25 @@ function HerdrApprovalCard({
               ? t('herdr.approval.screenUnreachable')
               : result.reason,
           )
+          submittingRef.current = false
           setSubmitting(false)
           return false
         }
         if (action.kind === 'text') setReplyText('')
         opts?.onSuccess?.()
+        submittingRef.current = false
         setSubmitting(false)
         scheduleFollowUpRefresh()
         return true
       } catch (cause) {
         rollbackPendingCheck()
         setError(errorMessage(cause))
+        submittingRef.current = false
         setSubmitting(false)
         return false
       }
     },
-    [currentSnapshot, submitting, blocked, t, refresh, scheduleFollowUpRefresh],
+    [currentSnapshot, blocked, t, refresh, scheduleFollowUpRefresh],
   )
 
   const handleChooseOption = useCallback(
@@ -384,9 +400,7 @@ function HerdrApprovalCard({
       void submitAction({
         kind: 'scroll',
         delta,
-        ...(parsed.moreAbove !== undefined
-          ? { expectedMoreAbove: parsed.moreAbove }
-          : {}),
+        expectedMoreAbove: parsed.moreAbove ?? 0,
       })
     },
     [parsed, submitAction],
@@ -435,6 +449,7 @@ function HerdrApprovalCard({
       const action = matchApprovalKeyAction(event, {
         inEmptyComposer: targetInfo.inEmptyComposer,
         slashMenuOpen: targetInfo.slashMenuOpen,
+        hasReplyQuote: targetInfo.hasReplyQuote,
         hasOpenModal: hasOpenApprovalModal(),
         inlineEditing: editingOptionKey !== null,
         guarded,

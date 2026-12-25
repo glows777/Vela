@@ -679,7 +679,8 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
     [LONG_BASH_CMD],
   )
 
-  // 2. Checkbox optimistic tick + rollback on `prompt_changed` stale rejection
+  // 2. Checkbox optimistic tick + rollback on `prompt_changed` stale rejection,
+  //    AND clearing stale `pendingChecks` when a fresh snapshot reflects an external Terminal untick
   await page.evaluate(() => {
     window.__b2UxTest?.setNextResolveResult({
       ok: false,
@@ -699,6 +700,27 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
   expect(await cliOption.getAttribute('data-herdr-approval-checked')).toBe(
     'false',
   )
+
+  // Now toggle cli checkbox ON -> live snapshot confirms checked: true ->
+  // Terminal externally unticks it to checked: false -> refresh MUST clear stale pendingChecks!
+  await page.evaluate(() => {
+    const cur = window.__b2UxTest
+    if (!cur) return
+    cur.setNextResolveResult({ ok: true, via: 'keys' })
+  })
+  await cliOption.click()
+  await waitForEval(
+    () => cliOption.getAttribute('data-herdr-approval-checked'),
+    (val) => val === 'true',
+  )
+  // Refresh returns live snapshot with cli checked: false -> stale pendingChecks MUST clear!
+  await card.getByRole('button', { name: 'Refresh prompt' }).click()
+  expect(
+    await waitForEval(
+      () => cliOption.getAttribute('data-herdr-approval-checked'),
+      (val) => val === 'false',
+    ),
+  ).toBe('false')
 
   // 3. Inline `"Type something."` editable option row -> dispatches `inline-text`
   await page.locator('[data-herdr-approval-option="2"]').click()
@@ -739,6 +761,7 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
   expect(scrollAction).toEqual({
     kind: 'scroll',
     delta: 4,
+    expectedMoreAbove: 0,
   })
 
   await page.locator('[data-herdr-approval-cycle="right"]').click()
@@ -801,6 +824,36 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
   ).toBe(0)
   // Clean up the typed '1' from composer, wait past 1500ms guard
   await composer.press('Backspace')
+  await page.waitForTimeout(1_600)
+
+  // Push 2 items to Prompt Stash so Cmd/Ctrl+S on empty composer opens Stash drawer:
+  // ArrowDown -> Enter AND Escape MUST NOT hijack the stash drawer to approve/cancel!
+  const stashShortcut = process.platform === 'darwin' ? 'Meta+s' : 'Control+s'
+  await composer.fill('first stashed follow-up')
+  await page.keyboard.press(stashShortcut)
+  await composer.fill('second stashed follow-up')
+  await page.keyboard.press(stashShortcut)
+  await page.waitForTimeout(1_600)
+  // Open stash drawer -> Escape closes stash drawer without cancelling terminal prompt
+  await page.keyboard.press(stashShortcut)
+  await page.locator('form[data-stash-open="true"]').waitFor()
+  await composer.press('Escape')
+  await page.waitForTimeout(80)
+  expect(
+    await page.evaluate(() => window.__b2UxTest?.resolveHerdrCalls.length ?? 0),
+  ).toBe(0)
+  expect(await page.locator('form[data-stash-open="true"]').count()).toBe(0)
+  // Re-open stash drawer -> ArrowDown + Enter restores first stashed item without approving terminal prompt!
+  await page.keyboard.press(stashShortcut)
+  await page.locator('form[data-stash-open="true"]').waitFor()
+  await composer.press('ArrowDown')
+  await composer.press('Enter')
+  await page.waitForTimeout(80)
+  expect(
+    await page.evaluate(() => window.__b2UxTest?.resolveHerdrCalls.length ?? 0),
+  ).toBe(0)
+  expect(await composer.inputValue()).toBe('first stashed follow-up')
+  await composer.fill('')
   await page.waitForTimeout(1_600)
 
   // Bare Enter in empty Composer MUST NEVER approve!

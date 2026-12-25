@@ -197,6 +197,7 @@ function ApprovalCardBody({
       const action = matchApprovalKeyAction(event, {
         inEmptyComposer: targetInfo.inEmptyComposer,
         slashMenuOpen: targetInfo.slashMenuOpen,
+        hasReplyQuote: targetInfo.hasReplyQuote,
         hasOpenModal: hasOpenApprovalModal(),
         inlineEditing: false,
         guarded,

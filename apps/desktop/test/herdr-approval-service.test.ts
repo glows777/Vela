@@ -7,6 +7,7 @@ import {
   alignApprovalPrompt,
   encodePromptKey,
   extractPendingToolCalls,
+  resolvePromptOptionIndex,
 } from '../src/main/herdr/approval-prompt-align.ts'
 import {
   encodeApprovalKeysToBytes,
@@ -34,6 +35,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  encodeApprovalPromptKey,
+  mergeScrolledApproval,
+} from '../src/shared/herdr-approval-scroll.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -1311,5 +1316,165 @@ describe('Herdr approval service', () => {
       ].join('\n'),
     })
     expect(await getHerdrApproval(agyFalseBlocked.client, 't1')).toBeNull()
+  })
+
+  test('scrolled merged [1..5]+[6..10] syncs promptKey, executes option 7, scrolls to off-window option 2 without hitting 7, fails closed without cursor, and scrolls +2 more accurately', async () => {
+    const page1Screen = [
+      'Select model',
+      '❯ 1. model-1',
+      '  2. model-2',
+      '  3. model-3',
+      '  4. model-4',
+      '  5. model-5',
+      '  … +7 more',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+    const page2Screen = [
+      'Select model',
+      '  ↑ 6. model-6',
+      '❯ 7. model-7',
+      '  8. model-8',
+      '  9. model-9',
+      '  10. model-10',
+      '  … +2 more',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+
+    const parsed1 = parseApprovalScreen({
+      screen: page1Screen,
+      kind: 'question',
+      engine: 'claude',
+    })
+    const parsed2 = parseApprovalScreen({
+      screen: page2Screen,
+      kind: 'question',
+      engine: 'claude',
+    })
+    const merged = mergeScrolledApproval(parsed1, parsed2)!
+    expect(merged.options?.map((o) => o.number)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+      '10',
+    ])
+    expect(merged.moreAbove).toBeUndefined()
+    expect(merged.moreBelow).toBe(2)
+
+    // resolvePromptOptionIndex MUST fail closed (-1) when target.number is off-window
+    expect(resolvePromptOptionIndex(1, merged, parsed2)).toBe(-1)
+    expect(resolvePromptOptionIndex(6, merged, parsed2)).toBe(1)
+
+    const mergedKey = encodeApprovalPromptKey(merged)
+
+    // 1. Clicking newly revealed option 7 (index 6 in merged) selects option 7 (cursor already on 7 -> enter)
+    const fake7 = makeFakeClient({ screen: page2Screen, features: [] })
+    const res7 = await resolveHerdrApproval(fake7.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 6 },
+    })
+    expect(res7).toEqual({ ok: true, via: 'keys' })
+    expect(fake7.keyCalls).toEqual([{ terminal: 't1', keys: ['enter'] }])
+
+    // 2. Clicking off-window option 2 (index 1 in merged) scrolls UP 5 rows (7->6->5->4->3->2) + enter (NEVER executes option 7!)
+    const fake2 = makeFakeClient({ screen: page2Screen, features: [] })
+    const res2 = await resolveHerdrApproval(fake2.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 1 },
+    })
+    expect(res2).toEqual({ ok: true, via: 'keys' })
+    expect(fake2.keyCalls).toEqual([
+      {
+        terminal: 't1',
+        keys: ['up', 'up', 'up', 'up', 'up', 'enter'],
+      },
+    ])
+
+    // 3. Clicking off-window option 2 when live cursor is unknown FAILS CLOSED (0 keys sent, NEVER executes option 7!)
+    const noCursorPage2 = page2Screen.replace('❯ 7. model-7', '  7. model-7')
+    const fakeNoCursor = makeFakeClient({ screen: noCursorPage2, features: [] })
+    const resNoCursor = await resolveHerdrApproval(fakeNoCursor.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 1 },
+    })
+    expect(resNoCursor).toEqual({
+      ok: false,
+      stale: true,
+      reason: 'prompt_changed',
+    })
+    expect(fakeNoCursor.keyCalls).toEqual([])
+    expect(fakeNoCursor.attachWrites).toEqual([])
+
+    // 4. Clicking +2 more after merge dispatches exactly 5 downs (from option 7 -> option 12)
+    const fakeScroll = makeFakeClient({ screen: page2Screen, features: [] })
+    const resScroll = await resolveHerdrApproval(fakeScroll.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'scroll', delta: 2, expectedMoreAbove: 0 },
+    })
+    expect(resScroll).toEqual({ ok: true, via: 'keys' })
+    expect(fakeScroll.keyCalls).toEqual([
+      { terminal: 't1', keys: ['down', 'down', 'down', 'down', 'down'] },
+    ])
+  })
+
+  test('sanitizes inline-text payloads before raw PTY write and rejects control-only payloads', async () => {
+    const screen = [
+      'Pick a target?',
+      '❯ 1. Core',
+      '  2. Type something.',
+      'Enter to select · Esc to cancel',
+    ].join('\n')
+    const fake = makeFakeClient({ screen, features: [] })
+    const snap = (await getHerdrApproval(fake.client, 't1'))!
+
+    // Multi-line + control bytes (CRLF, LF, TAB, ESC, Ctrl+C) are normalized/stripped safely
+    const res = await resolveHerdrApproval(fake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: snap.promptKey,
+      action: {
+        kind: 'inline-text',
+        optionIndex: 1,
+        text: 'safe\r\nline2\t\x1b[31m\x03end',
+      },
+    })
+    expect(res).toEqual({ ok: true, via: 'automatic_input' })
+    expect(fake.attachWrites).toHaveLength(1)
+    expect(fake.attachWrites[0]!.data).toBe('safe line2 [31mend\r')
+
+    // Control-only payload rejects with empty_text and performs ZERO writes or keystrokes
+    const fakeEmpty = makeFakeClient({ screen, features: [] })
+    const emptyRes = await resolveHerdrApproval(fakeEmpty.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: snap.promptKey,
+      action: {
+        kind: 'inline-text',
+        optionIndex: 1,
+        text: '\x03\x1b\r\n\t\x7f',
+      },
+    })
+    expect(emptyRes).toEqual({ ok: false, stale: false, reason: 'empty_text' })
+    expect(fakeEmpty.keyCalls).toEqual([])
+    expect(fakeEmpty.attachWrites).toEqual([])
   })
 })

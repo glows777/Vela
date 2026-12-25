@@ -4,6 +4,8 @@
  */
 
 import type {
+  HerdrApprovalContext,
+  HerdrApprovalKind,
   HerdrApprovalOption,
   HerdrParsedApproval,
 } from './herdr-interactions.ts'
@@ -224,4 +226,71 @@ export function sameScrolledApprovalList(
     (b.moreBelow ?? 0)
   if (totalHidden === 0) return false
   return scrollUnion(a, b).ok
+}
+
+type SerializedPromptIdentity = {
+  kind: HerdrApprovalKind
+  mode: HerdrParsedApproval['mode']
+  title: string
+  options?: { number?: string; label: string; keys: string[] }[]
+  submit?: { label: string; row: number }
+  context?: HerdrApprovalContext
+  bare?: boolean
+  fromCall?: boolean
+  moreAbove?: number
+  moreBelow?: number
+}
+
+const MAX_PROMPT_KEY_CONTEXT_CHARS = 8_192
+
+function boundContextField(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  return value.length <= MAX_PROMPT_KEY_CONTEXT_CHARS
+    ? value
+    : value.slice(0, MAX_PROMPT_KEY_CONTEXT_CHARS)
+}
+
+/**
+ * Serializes the compact identity of a parsed approval prompt (including merged
+ * scrolled option lists and `moreAbove`/`moreBelow` bounds) for live-screen re-verification.
+ */
+export function encodeApprovalPromptKey(parsed: HerdrParsedApproval): string {
+  const payload: SerializedPromptIdentity = {
+    kind: parsed.kind,
+    mode: parsed.mode,
+    title: parsed.title,
+    ...(parsed.options
+      ? {
+          options: parsed.options.map((o) => ({
+            ...(o.number ? { number: o.number } : {}),
+            label: o.label,
+            keys: o.keys,
+          })),
+        }
+      : {}),
+    ...(parsed.submit ? { submit: parsed.submit } : {}),
+    ...(parsed.context
+      ? {
+          context: {
+            title: parsed.context.title,
+            detail: parsed.context.detail,
+            notes: parsed.context.notes,
+            ...(parsed.context.command !== undefined
+              ? { command: boundContextField(parsed.context.command) }
+              : {}),
+            ...(parsed.context.queue ? { queue: parsed.context.queue } : {}),
+            ...(parsed.context.clipped ? { clipped: true } : {}),
+            ...(parsed.context.raw !== undefined
+              ? { raw: boundContextField(parsed.context.raw) }
+              : {}),
+            ...(parsed.context.fromCall ? { fromCall: true } : {}),
+          },
+        }
+      : {}),
+    ...(parsed.bare ? { bare: true } : {}),
+    ...(parsed.fromCall ? { fromCall: true } : {}),
+    ...(parsed.moreAbove ? { moreAbove: parsed.moreAbove } : {}),
+    ...(parsed.moreBelow ? { moreBelow: parsed.moreBelow } : {}),
+  }
+  return JSON.stringify(payload)
 }

@@ -27,6 +27,7 @@ import {
   isSameApprovalAsk,
   moveKeys,
   type PendingApprovalToolCall,
+  resolveOffWindowScrolledRow,
   resolvePromptOptionIndex,
   rowOfApprovalOption,
   stepsToRow,
@@ -53,6 +54,15 @@ export type ResolveHerdrApprovalOptions = {
 }
 
 const AGY_SUBAGENT_STEP_SETTLE_MS = 700
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before raw PTY write
+const INLINE_TEXT_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]+/g
+
+function sanitizeInlineApprovalText(raw: string): string {
+  return raw
+    .replace(/\r\n|\r|\n|\t/g, ' ')
+    .replace(INLINE_TEXT_CONTROL_RE, '')
+    .trim()
+}
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -488,7 +498,33 @@ export async function resolveHerdrApproval(
     case 'cancel':
       return dispatchKeysToTerminal(client, live, input, ['esc'], options)
 
-    case 'select':
+    case 'select': {
+      if (livePrompt?.options?.length) {
+        const inWindowIdx = resolvePromptOptionIndex(
+          input.action.optionIndex,
+          expectedPrompt,
+          livePrompt,
+        )
+        if (inWindowIdx < 0) {
+          const offRow = resolveOffWindowScrolledRow(
+            input.action.optionIndex,
+            expectedPrompt,
+            livePrompt,
+          )
+          if (offRow === null) return PROMPT_CHANGED_RESULT
+          const steps = stepsToRow(livePrompt, offRow)
+          if (steps === null) {
+            return { ok: false, stale: true, reason: 'cursor_unknown' }
+          }
+          return dispatchKeysToTerminal(
+            client,
+            live,
+            input,
+            [...moveKeys(steps), 'enter'],
+            options,
+          )
+        }
+      }
       return withResolvedTarget(
         livePrompt,
         expectedPrompt,
@@ -525,6 +561,7 @@ export async function resolveHerdrApproval(
           )
         },
       )
+    }
 
     case 'toggle':
       return withResolvedTarget(
@@ -554,7 +591,7 @@ export async function resolveHerdrApproval(
       )
 
     case 'inline-text': {
-      const words = input.action.text.trim()
+      const words = sanitizeInlineApprovalText(input.action.text)
       if (!words) {
         return { ok: false, stale: false, reason: 'empty_text' }
       }
@@ -642,7 +679,10 @@ export async function resolveHerdrApproval(
       const delta = input.action.delta
       if (delta === 0) return { ok: true, via: 'keys' }
       const expectedAbove =
-        input.action.expectedMoreAbove ?? livePrompt.moreAbove ?? 0
+        input.action.expectedMoreAbove ??
+        expectedPrompt?.moreAbove ??
+        livePrompt.moreAbove ??
+        0
       const liveAbove = livePrompt.moreAbove ?? 0
       const baseTarget =
         delta < 0

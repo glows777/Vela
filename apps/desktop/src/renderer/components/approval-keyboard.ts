@@ -64,6 +64,7 @@ export type ApprovalKeyEventLike = {
 export type ApprovalKeyMatchContext = {
   inEmptyComposer: boolean
   slashMenuOpen: boolean
+  hasReplyQuote?: boolean
   hasOpenModal: boolean
   inlineEditing: boolean
   guarded: boolean
@@ -120,7 +121,7 @@ export function matchApprovalKeyAction(
     return ctx.kbMoved && ctx.activeOptionIsCheckbox ? { type: 'toggle' } : null
   }
   if (event.key === 'Escape') {
-    return ctx.canCancel ? { type: 'cancel' } : null
+    return ctx.canCancel && !ctx.hasReplyQuote ? { type: 'cancel' } : null
   }
   if (event.key.length === 1 && event.key >= '1' && event.key <= '9') {
     return { type: 'digit', digit: Number.parseInt(event.key, 10) }
@@ -135,22 +136,44 @@ export function inspectComposerKeyTarget(
 ): {
   inEmptyComposer: boolean
   slashMenuOpen: boolean
+  hasReplyQuote: boolean
   activeDraftKey?: string
 } {
   if (!(target instanceof HTMLTextAreaElement)) {
-    return { inEmptyComposer: false, slashMenuOpen: false }
+    return {
+      inEmptyComposer: false,
+      slashMenuOpen: false,
+      hasReplyQuote: false,
+    }
   }
   const targetDraft = target.dataset.draft
   if (!targetDraft) {
-    return { inEmptyComposer: false, slashMenuOpen: false }
+    return {
+      inEmptyComposer: false,
+      slashMenuOpen: false,
+      hasReplyQuote: false,
+    }
   }
   if (draftKey && targetDraft !== draftKey) {
-    return { inEmptyComposer: false, slashMenuOpen: false }
+    return {
+      inEmptyComposer: false,
+      slashMenuOpen: false,
+      hasReplyQuote: false,
+    }
   }
-  const slashMenuOpen = Boolean(target.closest('[data-slash-open="true"]'))
+  const slashMenuOpen = Boolean(
+    target.closest(
+      '[data-slash-open="true"], [data-mention-open="true"], [data-stash-open="true"]',
+    ),
+  )
+  const hasReplyQuote = Boolean(
+    target.closest('[data-reply-quote="true"]') ||
+      target.form?.querySelector('[data-reply-quote="true"]'),
+  )
   return {
     inEmptyComposer: target.value.trim() === '',
     slashMenuOpen,
+    hasReplyQuote,
     activeDraftKey: targetDraft,
   }
 }
