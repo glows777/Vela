@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import velaPortraitUrl from '../../assets/vela-rest.webp'
 import { workerChoice } from '../../shared/engine.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrPermissionTier,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import {
   AgentIcon,
   agentDisplayName,
@@ -34,6 +38,8 @@ import {
   recentSessions,
   sessionProjectId,
 } from '../format.ts'
+import { HerdrLazyPermissionChip } from '../herdr/herdr-permission-chip.tsx'
+import { useHerdrSettings } from '../herdr/herdr-settings-store.ts'
 import {
   herdrActiveAgents,
   herdrDisplayTitle,
@@ -98,6 +104,7 @@ export function Home({
     agent: string
     text: string
     cwd?: string
+    bypassPermissions?: boolean
   }) => Promise<boolean>
   onOpenPalette?: () => void
   onOpenModelsSettings?: () => void
@@ -173,6 +180,12 @@ export function Home({
   const [picked, setPicked] = useState(
     () => resumePick ?? (snapshot.ready ? defaultHomePick(snapshot) : ''),
   )
+  const herdrSettings = useHerdrSettings()
+  const [herdrPermOverride, setHerdrPermOverride] =
+    useState<HerdrPermissionTier | null>(null)
+  const herdrPermissionTier: HerdrPermissionTier =
+    herdrPermOverride ??
+    (herdrSettings.bypassPermissionsByDefault ? 'bypass' : 'ask')
   const [launchError, setLaunchError] = useState('')
   const picker = useRef<HTMLButtonElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
@@ -375,6 +388,15 @@ export function Home({
                         }}
                       />
                     }
+                    extraControl={
+                      herdrTargetAgent ? (
+                        <HerdrLazyPermissionChip
+                          agent={herdrTargetAgent}
+                          tier={herdrPermissionTier}
+                          onChange={setHerdrPermOverride}
+                        />
+                      ) : undefined
+                    }
                     engine={isHerdrTarget ? undefined : draft.value}
                     sessionId={
                       project?.channel === 'lark'
@@ -405,6 +427,7 @@ export function Home({
                         agent: herdrTargetAgent,
                         text: body,
                         cwd: snapshot.settings?.homeDir,
+                        bypassPermissions: herdrPermissionTier === 'bypass',
                       })
                     } catch (cause) {
                       if (isCurrent()) {

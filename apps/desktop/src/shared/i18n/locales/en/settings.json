@@ -169,7 +169,7 @@
   "settings.herdr.agyHookUpdate": "Update",
   "settings.herdr.agyHookUpdateFailed": "Could not update Antigravity host-context hook.",
   "settings.herdr.bypassLabel": "Bypass permissions by default",
-  "settings.herdr.bypassSub": "Starts new Claude Code, Codex, and Antigravity ({agy}) chats with permission prompts bypassed. Does not affect {pi}, Vela CLI, shells, or templates, and can be overridden per launch in New agent.",
+  "settings.herdr.bypassSub": "Off by default (Ask). When enabled, starts new Claude Code, Codex, Antigravity ({agy}), and {pi} chats in Bypass mode. Does not affect Vela CLI, shells, or templates, and can be switched per chat in the composer or New agent.",
   "settings.herdr.codexSnippetDesc": "Vela injects {flag} when launching Codex so shared daemon multiplexing does not block transcript binding.",
   "settings.herdr.codexSnippetTitle": "Codex CLI ({flag})",
   "settings.herdr.connectionGroup": "Connection",

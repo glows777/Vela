@@ -293,5 +293,9 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ask({ method: 'reopenArchivedChat', archiveId }),
     forgetArchivedChat: (archiveId) =>
       ask({ method: 'forgetArchivedChat', archiveId }),
+    searchTranscripts: (input) => ask({ method: 'searchTranscripts', input }),
+    getPermissionState: (terminal) =>
+      ask({ method: 'getPermissionState', terminal }),
+    setPermissionMode: (input) => ask({ method: 'setPermissionMode', input }),
   }
 }

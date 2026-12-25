@@ -83,6 +83,10 @@ import {
   rewindMessageIdSchema,
 } from './herdr-rewind-schemas.ts'
 import {
+  HERDR_SEARCH_PERM_METHODS,
+  HERDR_SEARCH_PERM_MODELS,
+} from './herdr-search-perm-schemas.ts'
+import {
   HerdrApprovalSnapshotSchema,
   HerdrAttachInfoSchema,
   HerdrInterruptResultSchema,
@@ -712,6 +716,7 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.boolean(),
     },
+    ...HERDR_SEARCH_PERM_METHODS,
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
@@ -780,5 +785,6 @@ export const herdrRpcContract = defineRpcContract({
     HerdrScheduledSend: HerdrScheduledSendSchema,
     HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
     HerdrArchivedChat: HerdrArchivedChatSchema,
+    ...HERDR_SEARCH_PERM_MODELS,
   },
 })

@@ -19,9 +19,15 @@ export const styles = {
   active:
     'vela-palette-active bg-transparent hover:bg-transparent text-on-nav-selected',
   itemLeft: 'flex items-center gap-[9px] min-w-0 flex-1',
+  itemBody: 'flex flex-col min-w-0 flex-1 gap-[1px]',
+  itemTopRow: 'flex items-center gap-[7px] min-w-0',
   itemIcon:
     'inline-flex flex-none text-muted group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-85',
   itemLabel: 'flex-[0_1_auto] min-w-[min(14ch,100%)] truncate',
+  itemBadge:
+    'inline-flex flex-none max-w-[180px] truncate rounded-[var(--vela-radius-pill)] bg-fill-quiet px-[6px] py-px text-[11px] text-muted group-[.vela-palette-active]/palette:bg-paper/20 group-[.vela-palette-active]/palette:text-inherit',
+  itemSnippet:
+    'block min-w-0 truncate text-[11.5px] leading-[1.35] text-muted group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-90',
   itemDetail:
     'flex-[0_100_auto] min-w-0 text-subtle text-[length:var(--vela-text-xs)] truncate group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-85',
   itemRight: 'flex flex-none items-center gap-2',

@@ -1,10 +1,7 @@
 /**
- * Main view for a Herdr terminal (Tier 2 default with full-height `TerminalPane`,
- * Tier 1 structured transcript when bound, and blocked-state `ApprovalCard`).
- * Includes the 52px borderless `HerdrTopbar` (`[ Chat | Terminal ]` mode switch,
- * `Files`/`Changes`/`Commits` inspector triggers, and `⋯` menu), main-stage Space
- * Terminals in Terminal mode, a side-by-side resizable right inspector drawer,
- * `Composer` with instant optimistic send feedback, and visibility/focus-gated `herdr.seen`.
+ * Main view for a Herdr terminal: borderless `HerdrTopbar`, Tier 1 transcript
+ * (or Tier 2 `TerminalPane`), Space Terminals stage, inspector drawer, `Composer`,
+ * and visibility/focus-gated `herdr.seen`.
  */
 
 import {
@@ -49,6 +46,7 @@ import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
+  isHerdrEmptyLaunch,
 } from './herdr-empty-stage.tsx'
 import { useHerdrInspectorStatus } from './herdr-inspector-state.ts'
 import { useHerdrMessageActions } from './herdr-message-actions.tsx'
@@ -118,6 +116,7 @@ export type HerdrChatViewProps = {
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
   initialPendingMessage?: string | null
+  initialFind?: { query: string; seq: number } | null
   autoFocusComposer?: boolean
   startupLaunch?: ActiveHerdrStartup | null
   onStartupComplete?: () => void
@@ -141,6 +140,7 @@ export function HerdrChatView({
   initialDrawer = null,
   initialNotice = null,
   initialPendingMessage = null,
+  initialFind = null,
   autoFocusComposer = false,
   startupLaunch = null,
   onStartupComplete,
@@ -286,19 +286,24 @@ export function HerdrChatView({
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
 
-  const effectiveViewMode = drawerCtrl.effectiveViewMode
-  const isTerminalMode = isGuiChat && isLive && effectiveViewMode === 'terminal'
+  const isTerminalMode =
+    isGuiChat && isLive && drawerCtrl.effectiveViewMode === 'terminal'
   const shouldMountTerminalStage = useHerdrTerminalKeepAlive({
     canKeep: isGuiChat && isLive,
     isTerminalMode,
     sessionAddress: terminal.address,
     activeTerminalAddress: drawerCtrl.activeTerminalAddress,
   })
-  const { findOpen, findFocusSeq, closeFind } = useConversationFind(
+  const findCtrl = useConversationFind(
     mainRef,
     terminal.address,
     isGuiChat && !isTerminalMode,
+    initialFind ?? undefined,
   )
+
+  useEffect(() => {
+    if (initialFind?.seq) drawerCtrl.setViewMode('chat')
+  }, [initialFind?.seq, drawerCtrl.setViewMode])
 
   useEffect(() => {
     if (!autoFocusComposer || !isGuiChat || isTerminalMode) return
@@ -444,20 +449,17 @@ export function HerdrChatView({
     onFocusComposer: focusComposer,
   })
 
-  const isEmptyLaunch = Boolean(
-    isGuiChat &&
-      !startupState &&
-      terminal.state === 'live' &&
-      tier1Content === undefined &&
-      effectiveTranscript &&
-      !effectiveTranscript.hasEarlier &&
-      !effectiveTranscript.error &&
-      effectiveTranscript.messages.length === 0 &&
-      optimistic.messages.length === 0 &&
-      !hasLivePreview &&
-      !resolvedApproval &&
-      sideChat.cards.length === 0,
-  )
+  const isEmptyLaunch = isHerdrEmptyLaunch({
+    isGuiChat,
+    hasStartup: Boolean(startupState),
+    terminalState: terminal.state,
+    hasTier1Override: tier1Content !== undefined,
+    transcript: effectiveTranscript,
+    optimisticCount: optimistic.messages.length,
+    hasLivePreview,
+    hasApproval: Boolean(resolvedApproval),
+    sideChatCount: sideChat.cards.length,
+  })
   const isStartingLaunch =
     isEmptyLaunch &&
     effectiveTranscript?.binding.kind === 'pending' &&
@@ -522,7 +524,7 @@ export function HerdrChatView({
           subtitle={subtitle}
           cwd={cwd}
           isGuiChat={isGuiChat}
-          viewMode={effectiveViewMode}
+          viewMode={drawerCtrl.effectiveViewMode}
           effectiveDrawer={drawerCtrl.effectiveDrawer}
           artifactCount={sessionArtifacts.count}
           changedCount={inspectorStatus.changedCount}
@@ -544,12 +546,15 @@ export function HerdrChatView({
 
         {!isTerminalMode && isGuiChat ? (
           <SessionFindBar
-            open={findOpen}
+            open={findCtrl.findOpen}
             containerRef={mainRef}
             contentVersion={`${terminal.address}:${boundTranscript?.messages.length ?? 0}:${boundTranscript?.totalLines ?? 0}`}
-            focusSeq={findFocusSeq}
+            focusSeq={findCtrl.findFocusSeq}
+            initialQuery={findCtrl.initialQuery}
+            initialQuerySeq={findCtrl.initialQuerySeq}
+            preferLatest={findCtrl.preferLatest}
             hasEarlier={Boolean(boundTranscript?.hasEarlier)}
-            onClose={closeFind}
+            onClose={findCtrl.closeFind}
           />
         ) : null}
 
@@ -680,6 +685,7 @@ export function HerdrChatView({
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}
                     onCancelEdit={messageActions.cancelEdit}
+                    isFreshEmpty={isEmptyLaunch}
                     showSubagents={!isEmptyLaunch && !startupState}
                     showLiveStatus={
                       isWorking && !isStartingLaunch && !startupState

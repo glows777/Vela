@@ -43,7 +43,9 @@ import {
 } from './commands.ts'
 import {
   dispatchHerdrArchiveRequest,
+  dispatchHerdrPermissionRequest,
   dispatchHerdrScheduledSendRequest,
+  dispatchHerdrSearchTranscriptsRequest,
 } from './extras-ipc.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
@@ -53,6 +55,7 @@ import {
   type HerdrModelServiceLike,
 } from './model-ipc.ts'
 import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
+import type { HerdrPermissionServiceLike } from './permission-service.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
@@ -67,6 +70,7 @@ import {
   shouldCloseMentionForAddress,
 } from './slash-commands.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
+import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
 
@@ -90,6 +94,8 @@ export type HerdrDispatchExtras = {
   branchService?: HerdrBranchServiceLike
   scheduledSendService?: HerdrScheduledSendServiceLike
   archiveService?: HerdrArchiveServiceLike
+  transcriptSearchService?: HerdrTranscriptSearchServiceLike
+  permissionService?: HerdrPermissionServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
   assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
@@ -716,6 +722,19 @@ export async function dispatchHerdrRequest(
     case 'forgetArchivedChat':
       return dispatchHerdrArchiveRequest(
         extras?.archiveService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+    case 'searchTranscripts':
+      return dispatchHerdrSearchTranscriptsRequest(
+        extras?.transcriptSearchService,
+        req as unknown as Record<string, unknown>,
+        sender.id,
+      )
+    case 'getPermissionState':
+    case 'setPermissionMode':
+      return dispatchHerdrPermissionRequest(
+        extras?.permissionService,
         req.method,
         req as unknown as Record<string, unknown>,
       )

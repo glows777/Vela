@@ -51,6 +51,8 @@ export type AgentLaunchHint = {
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
   initialPendingMessage?: string | null
+  initialFindQuery?: string | null
+  initialFindSeq?: number
   autoFocusComposer?: boolean
 }
 
@@ -79,6 +81,7 @@ export function useHerdrLaunch({
   const [startup, setStartup] = useState<ActiveHerdrStartup | null>(null)
 
   const seqRef = useRef(0)
+  const findSeqRef = useRef(0)
   const attemptRef = useRef(0)
   const activeAttemptRef = useRef(0)
   const viewRef = useRef(view)
@@ -297,6 +300,20 @@ export function useHerdrLaunch({
     setLaunchHint({ address, initialNotice: notice })
   }, [])
 
+  const setLaunchFindQuery = useCallback((address: string, query: string) => {
+    const trimmed = query.trim()
+    if (!trimmed) {
+      setLaunchHint((prev) => (prev?.address === address ? prev : undefined))
+      return
+    }
+    setLaunchHint({
+      address,
+      initialViewMode: 'chat',
+      initialFindQuery: trimmed,
+      initialFindSeq: ++findSeqRef.current,
+    })
+  }, [])
+
   const openResumedAgent = useCallback(
     (
       terminal: HerdrTerminal,
@@ -330,6 +347,7 @@ export function useHerdrLaunch({
     clearStartup,
     clearLaunchHintFor,
     setLaunchNotice,
+    setLaunchFindQuery,
     openResumedAgent,
   }
 }

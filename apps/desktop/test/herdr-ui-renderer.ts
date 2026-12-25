@@ -2207,8 +2207,14 @@ export async function verifyHerdrUi(
       .getByText('--dangerously-skip-permissions', { exact: true })
       .waitFor()
 
+    await agentCombo.click()
+    await page.getByRole('option', { name: 'pi', exact: true }).click()
+    await dlgBypassSwitch.waitFor()
+    await newAgentDlg
+      .getByText(/Runs in Bypass mode.*Default is Ask/i)
+      .waitFor()
+
     for (const nonBypassOption of [
-      'pi',
       'Vela CLI (vela)',
       'Terminal shell (zsh)',
       'reviewer · Read-only reviewer',
@@ -2285,7 +2291,7 @@ export async function verifyHerdrUi(
     await page.evaluate(() => {
       window.__herdrUiTest?.setHerdrSettings({
         suppressWhenHerdrFrontmost: true,
-        bypassPermissionsByDefault: true,
+        bypassPermissionsByDefault: false,
         notifyOnTurnComplete: true,
         mutedTerminals: [],
         mutedSpaces: [],
@@ -2296,12 +2302,12 @@ export async function verifyHerdrUi(
       .getByRole('button', { name: 'New agent', exact: true })
       .click()
     await newAgentDlg.waitFor()
-    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('true')
-    await dlgBypassSwitch.click()
     expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('false')
+    await dlgBypassSwitch.click()
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('true')
     await page.evaluate(() => window.__herdrUiTest?.resolvePendingGetSettings())
     await settleFrames(page)
-    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('false')
+    expect(await dlgBypassSwitch.getAttribute('aria-checked')).toBe('true')
     await newAgentDlg.getByRole('button', { name: 'Cancel' }).click()
     await newAgentDlg.waitFor({ state: 'hidden' })
 
@@ -3430,7 +3436,7 @@ export async function verifyHerdrUi(
       cwd: '/fixture/vela',
       name: 'staged-run',
       spaceId: 'sp-vela',
-      bypassPermissions: true,
+      bypassPermissions: false,
     })
     await captureThemePair(page, shotDir, 'startup-card')
 
@@ -3847,7 +3853,7 @@ export async function verifyHerdrUi(
       keep: true,
       cwd: '/fixture/custom-override',
       name: 'custom-dir-run',
-      bypassPermissions: true,
+      bypassPermissions: false,
     })
 
     // Verify remote space submit forwards `on: 'buildbox'`, `cwd: '/srv/api'`, and `spaceId: 'sp-api'`.
@@ -3874,7 +3880,7 @@ export async function verifyHerdrUi(
       cwd: '/srv/api',
       name: 'remote-api-run',
       spaceId: 'sp-api',
-      bypassPermissions: true,
+      bypassPermissions: false,
     })
 
     await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t98'))

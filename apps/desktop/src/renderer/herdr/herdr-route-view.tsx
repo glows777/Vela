@@ -254,6 +254,11 @@ export function HerdrRouteView({
         initialDrawer={hint?.initialDrawer ?? null}
         initialNotice={hint?.initialNotice ?? null}
         initialPendingMessage={hint?.initialPendingMessage ?? null}
+        initialFind={
+          hint?.initialFindQuery && hint.initialFindSeq
+            ? { query: hint.initialFindQuery, seq: hint.initialFindSeq }
+            : null
+        }
         autoFocusComposer={hint?.autoFocusComposer ?? false}
         startupLaunch={herdrLaunch.startup}
         onStartupComplete={herdrLaunch.clearStartup}

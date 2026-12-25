@@ -258,17 +258,23 @@ export function App({ resume }: { resume?: Resume }) {
   }, [herdrReady, view.name, activeArchivedChat, navigate])
 
   const openAgent = useCallback(
-    (address: string, options?: { notice?: string }) => {
-      if (options?.notice) herdrLaunch.setLaunchNotice(address, options.notice)
+    (address: string, options?: { notice?: string; findQuery?: string }) => {
+      if (options?.findQuery)
+        herdrLaunch.setLaunchFindQuery(address, options.findQuery)
+      else if (options?.notice)
+        herdrLaunch.setLaunchNotice(address, options.notice)
       else herdrLaunch.clearLaunchHintFor(address)
       navigate({ name: 'agent', address })
     },
-    [navigate, herdrLaunch.clearLaunchHintFor, herdrLaunch.setLaunchNotice],
+    [
+      navigate,
+      herdrLaunch.clearLaunchHintFor,
+      herdrLaunch.setLaunchNotice,
+      herdrLaunch.setLaunchFindQuery,
+    ],
   )
   const openArchivedChat = useCallback(
-    (archiveId: string) => {
-      navigate({ name: 'archived-agent', archiveId })
-    },
+    (archiveId: string) => navigate({ name: 'archived-agent', archiveId }),
     [navigate],
   )
   const navGenRef = useRef({ view, gen: 0 })
@@ -283,11 +289,9 @@ export function App({ resume }: { resume?: Resume }) {
   }, [])
 
   const handleLaunchHerdrAgent = useCallback(
-    async (payload: {
-      agent: string
-      text: string
-      cwd?: string
-    }): Promise<boolean> => {
+    async (
+      payload: Parameters<typeof buildHomeHerdrLaunch>[0],
+    ): Promise<boolean> => {
       if (!getHerdrBridge()) return false
       herdrLaunch.startLaunch(buildHomeHerdrLaunch(payload))
       return true
@@ -297,11 +301,10 @@ export function App({ resume }: { resume?: Resume }) {
 
   useHerdrDraftPresenceSync()
 
-  useEffect(() => {
-    return getHerdrBridge()?.onNavigateTerminal((address) => {
-      openAgent(address)
-    })
-  }, [openAgent])
+  useEffect(
+    () => getHerdrBridge()?.onNavigateTerminal((address) => openAgent(address)),
+    [openAgent],
+  )
 
   const openProjectPage = useCallback(
     (projectId: string, sessionId?: string) => {
@@ -522,13 +525,7 @@ export function App({ resume }: { resume?: Resume }) {
   })
 
   const saveAppearance = useCallback(
-    (
-      patch: Partial<
-        ThemeAppearance & {
-          locale: LocalePreference
-        }
-      >,
-    ) =>
+    (patch: Partial<ThemeAppearance & { locale: LocalePreference }>) =>
       savePreferences(patch).catch((cause) => {
         reportPageError(errorViewFor(view), cause)
         throw cause
@@ -760,6 +757,11 @@ export function App({ resume }: { resume?: Resume }) {
               (view.name === 'history' ? view.target.projectId : project?.id) ??
               undefined,
             onMessage: (target) => navigate({ name: 'history', target }),
+          }}
+          agentSearch={{
+            herdrConnected: herdrSnapshot?.connection === 'connected',
+            onAgentChatHit: ({ terminal, query }) =>
+              openAgent(terminal, { findQuery: query }),
           }}
           onPaletteOpenChange={setPaletteOpen}
           themePreviewOpen={themePreviewOpen}

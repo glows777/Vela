@@ -67,7 +67,7 @@ export type HerdrSettings = {
 
 export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   suppressWhenHerdrFrontmost: true,
-  bypassPermissionsByDefault: true,
+  bypassPermissionsByDefault: false,
   injectHostContext: false,
   notifyOnTurnComplete: true,
   autoSleepMinutes: 30,

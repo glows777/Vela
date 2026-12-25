@@ -3,6 +3,7 @@ export type CommandPaletteGroup =
   | 'Agents'
   | 'Sessions'
   | 'Commands'
+  | 'AgentChats'
   | 'Messages'
 
 export type CommandPaletteIconKind =
@@ -27,6 +28,9 @@ export interface CommandPaletteItem {
   group: CommandPaletteGroup
   label: string
   detail?: string
+  badge?: string
+  snippet?: string
+  highlightQuery?: string
   shortcut?: string
   iconKind: CommandPaletteIconKind
   agentEngine?: string

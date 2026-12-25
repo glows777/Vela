@@ -56,5 +56,8 @@ export function prepareClaudeLaunch(
       labels['vela.session'] = `claude:id:${id}`
     }
   }
+  if (input.permissionMode && !labels['vela.permission_mode']) {
+    labels['vela.permission_mode'] = input.permissionMode
+  }
   return { argv, labels }
 }

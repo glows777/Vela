@@ -80,7 +80,7 @@ const bypassNoteClass =
 const bypassCodeClass = 'font-mono text-[11px] text-ink'
 
 const DOUBLE_DASH_PROMPT_AGENTS = new Set(['claude', 'codex', 'pi'])
-const BYPASS_PERMISSION_ENGINES = new Set(['claude', 'codex', 'agy'])
+const BYPASS_PERMISSION_ENGINES = new Set(['claude', 'codex', 'agy', 'pi'])
 
 /** Returns true only for built-in engines that support a launch-time permission bypass flag. */
 export function supportsHerdrBypassPermissions(agent: string): boolean {
@@ -188,7 +188,7 @@ export function NewAgentDialog({
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
   const [firstMessage, setFirstMessage] = useState('')
-  const [bypassPermissions, setBypassPermissions] = useState(true)
+  const [bypassPermissions, setBypassPermissions] = useState(false)
   const [error, setError] = useState('')
   const submittedRef = useRef(false)
   const wasOpenRef = useRef(false)
@@ -231,7 +231,7 @@ export function NewAgentDialog({
     setAgent(prefill?.agent ?? 'claude')
     setName('')
     setFirstMessage(prefill?.firstMessage ?? '')
-    setBypassPermissions(true)
+    setBypassPermissions(false)
     setError('')
   }, [open, prefill])
 
@@ -353,9 +353,8 @@ export function NewAgentDialog({
   const isLocal = effectiveMachine === LOCAL_MACHINE_VALUE
   const isShell = agent === 'zsh'
   const connected = snapshot.connection === 'connected'
-  const bypassFlag = supportsHerdrBypassPermissions(agent)
-    ? bypassPermissionsFlagFor(agent)
-    : null
+  const showBypassControl = supportsHerdrBypassPermissions(agent)
+  const bypassFlag = showBypassControl ? bypassPermissionsFlagFor(agent) : null
 
   const spaceNote = useMemo(() => {
     if (!selectedSpace) return undefined
@@ -594,7 +593,7 @@ export function NewAgentDialog({
             />
           </Field>
 
-          {bypassFlag ? (
+          {showBypassControl ? (
             <div className={bypassBoxClass}>
               <Switch
                 id="new-agent-bypass-permissions"
@@ -607,9 +606,15 @@ export function NewAgentDialog({
                 }}
               />
               <p className={bypassNoteClass}>
-                {t('herdr.newAgent.startsWithPrefix')}{' '}
-                <code className={bypassCodeClass}>{bypassFlag}</code>
-                {t('herdr.newAgent.startsWithSuffix')}
+                {bypassFlag ? (
+                  <>
+                    {t('herdr.newAgent.startsWithPrefix')}{' '}
+                    <code className={bypassCodeClass}>{bypassFlag}</code>
+                    {t('herdr.newAgent.startsWithSuffix')}
+                  </>
+                ) : (
+                  t('herdr.newAgent.bypassPiNote')
+                )}
               </p>
             </div>
           ) : null}

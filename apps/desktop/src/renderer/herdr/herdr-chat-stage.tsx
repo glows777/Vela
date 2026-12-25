@@ -26,7 +26,10 @@ import type {
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
-import { composerDraft } from '../components/composer-drafts.ts'
+import {
+  composerDraft,
+  transferComposerDraft,
+} from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
@@ -45,6 +48,7 @@ import {
   HerdrModelControl,
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
+import { HerdrPermissionChip } from './herdr-permission-chip.tsx'
 import { HerdrQueueDock } from './herdr-queue-dock.tsx'
 import {
   HerdrScheduledSendBanner,
@@ -221,6 +225,7 @@ export function HerdrChatComposerDock({
   onOpenTerminal,
   editingResend = false,
   onCancelEdit,
+  isFreshEmpty = false,
   showSubagents = false,
   showLiveStatus = false,
   onRefreshTranscript,
@@ -274,6 +279,7 @@ export function HerdrChatComposerDock({
   onOpenTerminal: () => void
   editingResend?: boolean
   onCancelEdit?: () => void
+  isFreshEmpty?: boolean
   showSubagents?: boolean
   showLiveStatus?: boolean
   onRefreshTranscript?: () => Promise<void>
@@ -557,6 +563,26 @@ export function HerdrChatComposerDock({
                   onContinue={compactAndContinue?.onContinue}
                   errorContainer={modelErrorSlot}
                   fallback={modelFallback}
+                />
+                <HerdrPermissionChip
+                  terminal={terminal}
+                  transcriptPermissionMode={boundTranscript?.permissionMode}
+                  isFreshEmpty={isFreshEmpty}
+                  disabled={isBlocked}
+                  onTerminalReplaced={
+                    onResumeTerminal
+                      ? (next) => {
+                          if (next.address !== terminal.address) {
+                            transferComposerDraft(
+                              `herdr:${terminal.address}`,
+                              `herdr:${next.address}`,
+                            )
+                          }
+                          onResumeTerminal(next, false)
+                        }
+                      : undefined
+                  }
+                  onError={onScheduleError}
                 />
               </>
             )}

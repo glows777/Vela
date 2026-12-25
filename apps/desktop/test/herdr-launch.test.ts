@@ -997,7 +997,7 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
         JSON.stringify({
           space: 'sp-ipc',
           folder: '/work/ipc',
-          argv: ['agy', '--dangerously-skip-permissions'],
+          argv: ['agy'],
           focus: false,
         }),
       ],

@@ -220,6 +220,9 @@ export function SessionFindBar({
   containerRef,
   contentVersion,
   focusSeq,
+  initialQuery,
+  initialQuerySeq = 0,
+  preferLatest = false,
   hasEarlier = false,
   onClose,
 }: {
@@ -227,13 +230,16 @@ export function SessionFindBar({
   containerRef: RefObject<HTMLElement | null>
   contentVersion: string | number
   focusSeq: number
+  initialQuery?: string
+  initialQuerySeq?: number
+  preferLatest?: boolean
   hasEarlier?: boolean
   onClose: () => void
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const findId = useId()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery ?? '')
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -242,6 +248,8 @@ export function SessionFindBar({
   const activeAnchorRef = useRef<FindMatchAnchor | null>(null)
   const activeIndexRef = useRef(0)
   const lastTermRef = useRef('')
+  const pendingScrollRef = useRef(Boolean(initialQuery?.trim()))
+  const lastInitSeqRef = useRef(initialQuerySeq)
   const startedNearBottomRef = useRef(false)
   const wasOpenRef = useRef(false)
   const openRef = useRef(open)
@@ -250,6 +258,16 @@ export function SessionFindBar({
   useLayoutEffect(() => {
     openRef.current = open
   }, [open])
+
+  useEffect(() => {
+    if (initialQuerySeq === lastInitSeqRef.current) return
+    lastInitSeqRef.current = initialQuerySeq
+    if (initialQuery !== undefined) {
+      setQuery(initialQuery)
+      setActiveIndex(0)
+      pendingScrollRef.current = Boolean(initialQuery.trim())
+    }
+  }, [initialQuery, initialQuerySeq])
 
   const applyActive = useCallback(
     (ranges: Range[], index: number, scroll: boolean) => {
@@ -324,22 +342,26 @@ export function SessionFindBar({
         )
       }
       lastTermRef.current = currentTerm
-      const next = termChanged
-        ? resolveInitialFindIndex(ranges.length, startedNearBottomRef.current)
+      if (termChanged) pendingScrollRef.current = true
+      const shouldInitialScroll = termChanged || pendingScrollRef.current
+      const shouldScroll =
+        ranges.length > 0 && allowScrollOnTermChange && shouldInitialScroll
+      const next = shouldInitialScroll
+        ? resolveInitialFindIndex(
+            ranges.length,
+            preferLatest || startedNearBottomRef.current,
+          )
         : resolvePreservedFindIndex(
             anchors,
             activeAnchorRef.current,
             activeIndexRef.current,
           )
+      if (shouldScroll) pendingScrollRef.current = false
       activeIndexRef.current = next
       setActiveIndex(next)
-      applyActive(
-        ranges,
-        next,
-        ranges.length > 0 && termChanged && allowScrollOnTermChange,
-      )
+      applyActive(ranges, next, shouldScroll)
     },
-    [applyActive, containerRef],
+    [applyActive, containerRef, preferLatest],
   )
 
   useEffect(() => {
@@ -372,6 +394,7 @@ export function SessionFindBar({
       activeIndexRef.current = 0
       setMatchCount(0)
       setActiveIndex(0)
+      pendingScrollRef.current = false
       setQuery('')
       return
     }

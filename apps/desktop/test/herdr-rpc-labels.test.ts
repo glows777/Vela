@@ -681,6 +681,7 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       ],
       labels: {
         'herdr.seen': '0',
+        'vela.permission_mode': 'ask',
         'vela.session': `claude:id:${fixedId}`,
         [HERDR_GUI_LAUNCH_LABEL]: '1',
       },
@@ -692,7 +693,11 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       ),
     ).toEqual({
       argv: ['codex', '--no-daemon', '--', 'Fix bug'],
-      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      labels: {
+        'herdr.seen': '0',
+        'vela.permission_mode': 'ask',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
     })
     expect(
       prepareRunParams(
@@ -701,7 +706,11 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       ),
     ).toEqual({
       argv: ['agy', '--prompt-interactive=Hi'],
-      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      labels: {
+        'herdr.seen': '0',
+        'vela.permission_mode': 'ask',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
     })
 
     // Claude: injects --dangerously-skip-permissions before `--` even if a permission flag appears after `--`, and strips bypassPermissions from wire params.
@@ -726,6 +735,7 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
       ],
       labels: {
         'herdr.seen': '0',
+        'vela.permission_mode': 'bypass',
         'vela.session': `claude:id:${fixedId}`,
         [HERDR_GUI_LAUNCH_LABEL]: '1',
       },
@@ -787,7 +797,11 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         '--',
         '--yolo',
       ],
-      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      labels: {
+        'herdr.seen': '0',
+        'vela.permission_mode': 'bypass',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
     })
     expect(codexPrepared.argv).not.toContain('-c')
     // Coexists cleanly with caller-provided --no-daemon and is idempotent.
@@ -847,7 +861,11 @@ describe('HerdrClient RPCs, labels, and IPC dispatch', () => {
         '--dangerously-skip-permissions',
         '--prompt-interactive=Check --dangerously-skip-permissions',
       ],
-      labels: { 'herdr.seen': '0', [HERDR_GUI_LAUNCH_LABEL]: '1' },
+      labels: {
+        'herdr.seen': '0',
+        'vela.permission_mode': 'bypass',
+        [HERDR_GUI_LAUNCH_LABEL]: '1',
+      },
     })
     expect(
       prepareRunParams(

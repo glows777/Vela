@@ -226,9 +226,18 @@ export default function velaPiTelemetry(pi) {
   }
 
   const effectivePermMode = async () => {
-    if (sessionBypass) return 'bypass'
     const fromEnv = normalizePermMode(process.env[PERM_ENV_KEY])
     if (fromEnv) return fromEnv
+    if (sessionBypass) {
+      // Honor explicit live chip switch back to 'ask' via terminal label.
+      const observed = await readTerminalPermMode()
+      if (observed === 'ask') {
+        sessionBypass = false
+        sessionBypassRestoresAsk = false
+        return 'ask'
+      }
+      return 'bypass'
+    }
     return (await readTerminalPermMode()) || 'bypass'
   }
 

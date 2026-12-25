@@ -92,6 +92,10 @@ const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
     true: 'ok',
     false: 'error',
   },
+  HerdrSetPermissionModeResult: {
+    true: 'ok',
+    false: 'error',
+  },
   HerdrRewindResult: {
     true: 'ok',
     false: 'error',

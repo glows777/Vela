@@ -41,6 +41,11 @@ import {
 import { styles } from './command-palette-styles.ts'
 
 import {
+  type PaletteAgentSearchProps,
+  PaletteHighlightedSnippet,
+  usePaletteAgentChats,
+} from './palette-agent-search.tsx'
+import {
   type PaletteMessageProps,
   usePaletteMessages,
 } from './palette-message-search.tsx'
@@ -53,6 +58,7 @@ const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Agents',
   'Sessions',
   'Commands',
+  'AgentChats',
   'Messages',
 ]
 
@@ -63,6 +69,7 @@ const GROUP_LABEL_KEY: Readonly<
     | 'nav.palette.group.agents'
     | 'nav.palette.group.sessions'
     | 'nav.palette.group.commands'
+    | 'nav.palette.group.agentChats'
     | 'nav.palette.group.messages'
   >
 > = {
@@ -70,6 +77,7 @@ const GROUP_LABEL_KEY: Readonly<
   Agents: 'nav.palette.group.agents',
   Sessions: 'nav.palette.group.sessions',
   Commands: 'nav.palette.group.commands',
+  AgentChats: 'nav.palette.group.agentChats',
   Messages: 'nav.palette.group.messages',
 }
 
@@ -117,10 +125,12 @@ export function CommandPalette({
   open,
   items,
   messageSearch,
+  agentSearch,
   onOpenChange,
 }: {
   open: boolean
   messageSearch: PaletteMessageProps
+  agentSearch?: PaletteAgentSearchProps
   items: readonly CommandPaletteItem[]
   onOpenChange: (open: boolean) => void
 }) {
@@ -156,6 +166,7 @@ export function CommandPalette({
     ...messageSearch,
     onScopeChange: () => inputRef.current?.focus(),
   })
+  const agentChats = usePaletteAgentChats(open, query, agentSearch)
   const orderedSections = useMemo(() => {
     const sections: Array<{
       group: CommandPaletteGroup
@@ -166,7 +177,9 @@ export function CommandPalette({
       const groupItems =
         group === 'Messages'
           ? messages.items
-          : filtered.filter((item) => item.group === group)
+          : group === 'AgentChats'
+            ? agentChats.items
+            : filtered.filter((item) => item.group === group)
       if (groupItems.length === 0) continue
       const entries = groupItems.map((item) => ({
         item,
@@ -175,7 +188,7 @@ export function CommandPalette({
       sections.push({ group, entries })
     }
     return sections
-  }, [filtered, messages.items])
+  }, [filtered, messages.items, agentChats.items])
 
   const flatItems = useMemo(
     () => orderedSections.flatMap((section) => section.entries),
@@ -422,10 +435,17 @@ export function CommandPalette({
                     {t('nav.palette.searchingMessages')}
                   </span>
                 )}
+                {!messages.pending && agentChats.pending && (
+                  <span role="status">
+                    {t('nav.palette.searchingAgentChats')}
+                  </span>
+                )}
                 {messages.error && <span role="alert">{messages.error}</span>}
                 {!messages.pending &&
+                  !agentChats.pending &&
                   !messages.error &&
-                  !messages.items.length && (
+                  !messages.items.length &&
+                  !agentChats.items.length && (
                     <span>{t('nav.palette.emptyMessages')}</span>
                   )}
               </div>
@@ -491,14 +511,38 @@ export function CommandPalette({
                                       entry.item.agentEngine,
                                     )}
                                   </span>
-                                  <span className={styles.itemLabel}>
-                                    {entry.item.label}
-                                  </span>
-                                  {entry.item.detail ? (
-                                    <span className={styles.itemDetail}>
-                                      {entry.item.detail}
+                                  {entry.item.snippet ? (
+                                    <span className={styles.itemBody}>
+                                      <span className={styles.itemTopRow}>
+                                        <span className={styles.itemLabel}>
+                                          {entry.item.label}
+                                        </span>
+                                        {entry.item.badge ? (
+                                          <span className={styles.itemBadge}>
+                                            {entry.item.badge}
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                      <PaletteHighlightedSnippet
+                                        text={entry.item.snippet}
+                                        query={
+                                          entry.item.highlightQuery ?? query
+                                        }
+                                        className={styles.itemSnippet}
+                                      />
                                     </span>
-                                  ) : null}
+                                  ) : (
+                                    <>
+                                      <span className={styles.itemLabel}>
+                                        {entry.item.label}
+                                      </span>
+                                      {entry.item.detail ? (
+                                        <span className={styles.itemDetail}>
+                                          {entry.item.detail}
+                                        </span>
+                                      ) : null}
+                                    </>
+                                  )}
                                 </span>
                                 <span className={styles.itemRight}>
                                   {entry.item.inlineControl ? (

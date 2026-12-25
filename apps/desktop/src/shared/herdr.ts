@@ -568,7 +568,8 @@ export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
 export interface HerdrBridge<TMessage = unknown>
   extends HerdrExtras.HerdrExtrasBridge<
       HerdrTranscriptState<TMessage>,
-      HerdrResumeTerminalResult
+      HerdrResumeTerminalResult,
+      HerdrTerminal
     >,
     HerdrOpsBridge<HerdrTerminal>,
     HerdrRewind.HerdrRewindBridge<HerdrTerminal> {
@@ -726,11 +727,7 @@ const WRAPPER_SHELLS = new Set([
 const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
 const SHELL_WRAPPER_ARGS_RE = /\$(?:[@*1]|argv\b)/
 
-/**
- * Unwraps `Herdr.app`'s shell-wrapped launch argv (`[shell, '-lic'|'-c', script, arg0, cmd, ...]`)
- * back to `[cmd, ...]`, while leaving plain interactive shells (`['/bin/zsh', '-li']`)
- * and direct `sh -c <script>` invocations intact.
- */
+/** Unwraps shell-wrapped Herdr launch argv back to `[cmd, ...]`, leaving plain shells intact. */
 export function unwrapHerdrShellArgv(
   argv: readonly string[],
 ): readonly string[] {
