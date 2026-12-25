@@ -18,6 +18,7 @@ import {
   parseApprovalScreen,
 } from './approval-parser.ts'
 import type { HerdrClient } from './client.ts'
+import { normalizeEngine } from './parsers/normalize.ts'
 
 export type HerdrApprovalClient = Pick<
   HerdrClient,
@@ -187,7 +188,10 @@ export async function resolveHerdrApproval(
 
   // Antigravity's subagent deny chord (`alt+j` -> settle -> `2` -> settle -> `esc`)
   // must pause for the management overlay to mount and re-check staleness before denying.
-  if (isAgySubagentDenyChord(keys)) {
+  if (
+    normalizeEngine(engineOf(live)) === 'agy' &&
+    isAgySubagentDenyChord(keys)
+  ) {
     const settleMs = Math.max(
       0,
       options?.stepSettleMs ?? AGY_SUBAGENT_STEP_SETTLE_MS,

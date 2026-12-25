@@ -21,8 +21,8 @@ import {
 import {
   composerDraft,
   composerHolds,
+  isScreenBlockedOrModal,
   toSubmitGuardEngine,
-  waitsOnPerson,
 } from './submit-screen.ts'
 
 const SUBMIT_SETTLE_MS = 1_500
@@ -244,24 +244,36 @@ async function safeReadScreenText(
   }
 }
 
+/** Builds non-observing, non-resizing `terminal.attach` options preserving live PTY dimensions. */
+export function buildNonResizingAttachOptions(
+  address: string,
+  terminal?: Pick<HerdrTerminal, 'cols' | 'rows'>,
+): HerdrAttachOptions {
+  return {
+    terminal: address,
+    cols: Math.max(1, terminal?.cols || 80),
+    rows: Math.max(1, terminal?.rows || 24),
+    observe: false,
+    resizeNotifications: false,
+    history: 0,
+    resumed: true,
+  }
+}
+
 async function writeViaAttach(
   client: HerdrPromptDeliveryClient,
   address: string,
+  terminal: HerdrTerminal | undefined,
   writeFn: (handle: HerdrAttachHandle) => Promise<void> | void,
 ): Promise<HerdrTerminal> {
   if (!client.attach) {
     throw new Error('Herdr client does not support terminal attach')
   }
+  const known =
+    terminal ??
+    client.getSnapshot().terminals.find((item) => item.address === address)
   const handle = await client.attach(
-    {
-      terminal: address,
-      cols: 0,
-      rows: 0,
-      observe: false,
-      resizeNotifications: false,
-      history: 0,
-      resumed: true,
-    },
+    buildNonResizingAttachOptions(address, known),
     { onData: () => {} },
   )
   try {
@@ -329,9 +341,9 @@ export async function deliverHardenedPrompt(
   if (shouldInspectDraft) {
     preScreen = await safeReadScreenText(client, address)
     if (preScreen !== null) {
-      if (deliveryMode !== 'standard' && waitsOnPerson(preScreen)) {
+      if (deliveryMode !== 'standard' && isScreenBlockedOrModal(preScreen)) {
         throw new Error(
-          'The agent is waiting on a choice: answer the question on screen first.',
+          'The agent has an open dialog or picker: finish or close it on screen first.',
         )
       }
       const draft = composerDraft(guardEngine, preScreen)
@@ -339,7 +351,7 @@ export async function deliverHardenedPrompt(
         const piSlash = guardEngine === 'pi' && draft.startsWith('/')
         const bytes = clearDraftBytes(draft, piSlash)
         const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
-        await writeViaAttach(client, address, async (handle) => {
+        await writeViaAttach(client, address, terminal, async (handle) => {
           if (
             handle.terminal.state !== 'live' ||
             handle.terminal.status?.state === 'blocked'
@@ -371,9 +383,9 @@ export async function deliverHardenedPrompt(
       terminal?.status?.state !== 'blocked'
     ) {
       const checked = await safeReadScreenText(client, address)
-      if (checked !== null && waitsOnPerson(checked)) {
+      if (checked !== null && isScreenBlockedOrModal(checked)) {
         throw new Error(
-          'The agent is waiting on a choice: answer the question on screen first.',
+          'The agent has an open dialog or picker: finish or close it on screen first.',
         )
       }
     }
@@ -387,6 +399,7 @@ export async function deliverHardenedPrompt(
     const liveTerminal = await writeViaAttach(
       client,
       address,
+      terminal,
       async (handle) => {
         assertAttachDeliveryAllowed(address, handle.terminal, sendOpts)
         handle.write(payload, handle.automaticInput)
@@ -406,7 +419,7 @@ export async function deliverHardenedPrompt(
         await sleep(retrySettleMs)
         const after = await safeReadScreenText(client, address)
         if (after === null || !composerHolds(after, text, 'pi')) break
-        await writeViaAttach(client, address, (handle) => {
+        await writeViaAttach(client, address, liveTerminal, (handle) => {
           if (
             handle.terminal.state === 'live' &&
             handle.terminal.status?.state !== 'blocked'
@@ -455,7 +468,7 @@ export async function deliverHardenedPrompt(
       },
       pressEnter: async () => {
         if (client.attach) {
-          await writeViaAttach(client, address, (handle) => {
+          await writeViaAttach(client, address, terminal, (handle) => {
             if (
               handle.terminal.state === 'live' &&
               handle.terminal.status?.state !== 'blocked'

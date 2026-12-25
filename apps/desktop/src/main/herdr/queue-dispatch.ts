@@ -17,6 +17,7 @@ import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
+import { buildNonResizingAttachOptions } from './submit-guard.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
 /** Kitty CSI `ctrl+enter` sequence verified on Claude Code to submit a queued turn immediately. */
@@ -180,20 +181,10 @@ async function triggerNativeMidTurnSteer(
     return true
   }
 
-  const cols = Math.max(1, live.cols || 80)
-  const rows = Math.max(1, live.rows || 24)
   // `herdr-core` viewers drop all input when `observe: true`; attach non-observing
   // with `resumed: true` and matching `cols`/`rows` so input lands without resizing.
   const handle = await client.attach(
-    {
-      terminal: address,
-      cols,
-      rows,
-      observe: false,
-      resizeNotifications: false,
-      history: 0,
-      resumed: true,
-    },
+    buildNonResizingAttachOptions(address, live),
     { onData: () => {} },
   )
   try {

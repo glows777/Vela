@@ -565,6 +565,36 @@ describe('Herdr approval service', () => {
       ),
     ).toEqual({ ok: true, via: 'keys' })
     expect(fgChangedEvents).toEqual(['alt+j', '2'])
+
+    // 5. Non-Agy terminals never trigger the stepped Agy deny flow even if passed the same key array.
+    const claudeEvents: string[] = []
+    const claudeFake = makeFakeClient({
+      terminal: makeTerminal({
+        engine: 'claude',
+        status: { state: 'blocked', app: 'claude-code', kind: 'permission' },
+      }),
+      features: ['automatic_input'],
+    })
+    const nonAgyRes = await resolveHerdrApproval(
+      claudeFake.client,
+      {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        action: { kind: 'keys', keys: ['alt+j', '2', 'esc'] },
+      },
+      {
+        stepSettleMs: 50,
+        sleep: async (ms) => {
+          claudeEvents.push(`sleep:${ms}`)
+        },
+      },
+    )
+    expect(nonAgyRes).toEqual({ ok: true, via: 'keys' })
+    expect(claudeEvents).toEqual([])
+    expect(claudeFake.keyCalls).toEqual([
+      { terminal: 't1', keys: ['alt+j', '2', 'esc'] },
+    ])
   })
 
   test('IPC dispatch validates approval & settings requests and persists Herdr settings', async () => {

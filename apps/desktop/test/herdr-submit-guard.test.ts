@@ -602,6 +602,63 @@ describe('submit-guard: end-to-end FakeHerdrCore delivery wiring', () => {
     expect(core.calls.filter((c) => c.method === 'terminal.send').length).toBe(
       multiCountBefore + 1,
     )
+
+    // 5. Write-attach calls preserve live cols/rows alongside resumed: true (never 0x0).
+    const attachCalls = core.calls.filter((c) => c.method === 'terminal.attach')
+    expect(attachCalls.length).toBeGreaterThan(0)
+    for (const call of attachCalls) {
+      expect(call.params.cols).toBeGreaterThanOrEqual(1)
+      expect(call.params.rows).toBeGreaterThanOrEqual(1)
+      expect(call.params.resumed).toBe(true)
+    }
+
+    // 6. Single-line slash commands fail loudly without typing into an open picker
+    //    even when waitsOnPerson is false (both with default clearDraft and clearDraft: false).
+    const piModelPicker = [
+      '╭────────────────────────────────────────╮',
+      '│ Filter models:                         │',
+      '│  anthropic/claude-sonnet-4-5           │',
+      '│  openai/gpt-5                          │',
+      '│ ↑/↓ models · ⎋ close                   │',
+      '╰────────────────────────────────────────╯',
+    ].join('\n')
+    const claudeModelPicker = [
+      'Select model',
+      '  1. Default (recommended)',
+      '  2. Opus',
+      '↑/↓ to navigate · Esc to close',
+    ].join('\n')
+    expect(waitsOnPerson(claudeModelPicker)).toBe(false)
+    expect(isPickerOpen(claudeModelPicker)).toBe(true)
+    expect(waitsOnPerson(piModelPicker)).toBe(false)
+    expect(isPickerOpen(piModelPicker)).toBe(true)
+    core.onRpc = (call) => {
+      if (call.method === 'terminal.read') {
+        const addr = String(call.params.terminal)
+        return {
+          text: addr === 't-pi' ? piModelPicker : claudeModelPicker,
+          complete: true,
+          how: 'screen',
+          why: null,
+        }
+      }
+      return undefined
+    }
+    const inputsBeforePicker = core.acceptedViewerInput.length
+    await expect(
+      deliverTerminalPrompt(client, 't-claude', '/compact', {
+        sleep: instantSleep,
+        slashGapMs: 0,
+      }),
+    ).rejects.toThrow(/open dialog or picker/i)
+    await expect(
+      deliverTerminalPrompt(client, 't-pi', '/thinking high', {
+        clearDraft: false,
+        sleep: instantSleep,
+        slashGapMs: 0,
+      }),
+    ).rejects.toThrow(/open dialog or picker/i)
+    expect(core.acceptedViewerInput.length).toBe(inputsBeforePicker)
   })
 
   test('HerdrQueueService restores queued item with actionable error when EnsureSubmitted fails', async () => {
