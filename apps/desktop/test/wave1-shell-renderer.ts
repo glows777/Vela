@@ -694,7 +694,7 @@ export async function verifyWave1ShellLayout(
     expect(narrowCheck.panelWidth).toBe(212)
     expect(narrowCheck.sidebarClipped).toBe(false)
     expect(narrowCheck.pageOverflow).toBe(false)
-    expect(narrowCheck.tabCount).toBe(9)
+    expect(narrowCheck.tabCount).toBe(10)
     expect(Math.max(...narrowCheck.tabHeights)).toBeLessThanOrEqual(36)
 
     // B1 0-thread ThreadsDrawer default collapsed + toggle + workspace path deduplication at 1280x800.
