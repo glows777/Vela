@@ -496,9 +496,12 @@ describe('notification-hud-model', () => {
         '</Card>',
       ].join('\n')
 
+      // Allow cold QuickJS Worker + WASM startup under parallel CI load on the first call.
       const evaluated = await formatEvaluatedNotificationPreview(
         codexMdx,
         renderMdx,
+        320,
+        2_000,
       )
       expect(evaluated).toBe(
         'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
