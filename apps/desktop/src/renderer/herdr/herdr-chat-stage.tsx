@@ -8,9 +8,10 @@
  */
 
 import { Paperclip } from 'lucide-react'
-import type { ReactNode, RefObject } from 'react'
+import { type ReactNode, type RefObject, useState } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
+  HerdrScheduledSend,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTerminalQueueState,
@@ -37,6 +38,11 @@ import {
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
 import { HerdrQueueDock } from './herdr-queue-dock.tsx'
+import {
+  HerdrScheduledSendBanner,
+  HerdrScheduledSendButton,
+  HerdrScheduledSendDialog,
+} from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
@@ -178,6 +184,7 @@ export function HerdrChatComposerDock({
   supportsSideChat,
   queue,
   queueBusy = false,
+  scheduledSend,
   notice,
   boundTranscript,
   detectedEngine,
@@ -210,6 +217,7 @@ export function HerdrChatComposerDock({
   onResumeTerminal,
   onNewAgent,
   onRemoved,
+  onScheduleError,
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
@@ -221,6 +229,7 @@ export function HerdrChatComposerDock({
   supportsSideChat: boolean
   queue?: HerdrTerminalQueueState
   queueBusy?: boolean
+  scheduledSend?: HerdrScheduledSend
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -261,8 +270,11 @@ export function HerdrChatComposerDock({
   onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
+  onScheduleError?: (message: string) => void
 }): ReactNode {
   const { t } = useI18n()
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [scheduleSeedDraft, setScheduleSeedDraft] = useState(true)
   const liveFooter = (
     <HerdrChatLiveFooter
       terminal={terminal}
@@ -379,6 +391,21 @@ export function HerdrChatComposerDock({
             onRemove={onQueueRemove}
             onClear={onQueueClear}
           />
+          <HerdrScheduledSendBanner
+            scheduled={scheduledSend}
+            onEdit={() => {
+              setScheduleSeedDraft(false)
+              setScheduleOpen(true)
+            }}
+            onError={onScheduleError}
+          />
+          <HerdrScheduledSendDialog
+            open={scheduleOpen}
+            terminalAddress={terminal.address}
+            existing={scheduledSend}
+            seedFromDraft={scheduleSeedDraft}
+            onOpenChange={setScheduleOpen}
+          />
           <Composer
             label={t('herdr.composer.label', { title })}
             runningPlaceholder={t('herdr.composer.runningPlaceholder', {
@@ -443,6 +470,14 @@ export function HerdrChatComposerDock({
                     onFocus={onFocusComposer}
                   />
                 ) : null}
+                <HerdrScheduledSendButton
+                  active={Boolean(scheduledSend)}
+                  className={styles.attachBtn}
+                  onClick={() => {
+                    setScheduleSeedDraft(true)
+                    setScheduleOpen(true)
+                  }}
+                />
                 <HerdrModelControl
                   controlRef={modelControlRef}
                   terminal={terminal}

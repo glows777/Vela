@@ -5,6 +5,7 @@
 @import "./primitives.css";
 @import "./katex-and-code.css";
 @import "./copy-sweep.css";
+@import "./markdown-extras.css";
 
 /*
  * Match both explicit data-theme and system mode (when data-theme is unset),

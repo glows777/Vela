@@ -7,21 +7,25 @@ export type SimpleMessageKey =
   | "herdr.approval.readingPrompt" | "herdr.approval.refreshAria" | "herdr.approval.respondAbove"
   | "herdr.approval.respondInDrawer" | "herdr.approval.responseAria"
   | "herdr.approval.responsePlaceholder" | "herdr.approval.sectionAria" | "herdr.approval.send"
-  | "herdr.approval.staleNotice" | "herdr.bind.button" | "herdr.bind.loadingSessions"
-  | "herdr.bind.time.justNow" | "herdr.composer.attachAria" | "herdr.composer.attachTitle"
-  | "herdr.composer.queueFollowUp" | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send"
-  | "herdr.composer.sendTitle" | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac"
-  | "herdr.composer.steerTitleOther" | "herdr.connection.connected" | "herdr.connection.disabled"
-  | "herdr.connection.disconnected" | "herdr.connection.unavailable"
-  | "herdr.context.clickToCompact" | "herdr.drawer.aria.artifacts" | "herdr.drawer.aria.change"
-  | "herdr.drawer.aria.commit" | "herdr.drawer.aria.files" | "herdr.drawer.close"
-  | "herdr.drawer.expand" | "herdr.drawer.expandDrawer" | "herdr.drawer.resizerLabel"
-  | "herdr.drawer.restoreSplit" | "herdr.drawer.restoreSplitView" | "herdr.drawer.title.artifacts"
-  | "herdr.drawer.title.change" | "herdr.drawer.title.commit" | "herdr.drawer.title.files"
-  | "herdr.empty.localMachine" | "herdr.empty.starter.investigateFailures"
-  | "herdr.empty.starter.reviewDiff" | "herdr.empty.starter.summarize"
-  | "herdr.fileCards.kind.archive" | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media"
-  | "herdr.fileCards.kind.pdf" | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
+  | "herdr.approval.staleNotice" | "herdr.archive.findInChat" | "herdr.archive.forget"
+  | "herdr.archive.previewEmpty" | "herdr.archive.previewFailed"
+  | "herdr.archive.previewUnavailable" | "herdr.archive.readOnlyBadge" | "herdr.archive.reopen"
+  | "herdr.archive.reopenFailed" | "herdr.archive.shelfTitle" | "herdr.bind.button"
+  | "herdr.bind.loadingSessions" | "herdr.bind.time.justNow" | "herdr.composer.attachAria"
+  | "herdr.composer.attachTitle" | "herdr.composer.queueFollowUp"
+  | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send" | "herdr.composer.sendTitle"
+  | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac" | "herdr.composer.steerTitleOther"
+  | "herdr.connection.connected" | "herdr.connection.disabled" | "herdr.connection.disconnected"
+  | "herdr.connection.unavailable" | "herdr.context.clickToCompact" | "herdr.drawer.aria.artifacts"
+  | "herdr.drawer.aria.change" | "herdr.drawer.aria.commit" | "herdr.drawer.aria.files"
+  | "herdr.drawer.close" | "herdr.drawer.expand" | "herdr.drawer.expandDrawer"
+  | "herdr.drawer.resizerLabel" | "herdr.drawer.restoreSplit" | "herdr.drawer.restoreSplitView"
+  | "herdr.drawer.title.artifacts" | "herdr.drawer.title.change" | "herdr.drawer.title.commit"
+  | "herdr.drawer.title.files" | "herdr.empty.localMachine"
+  | "herdr.empty.starter.investigateFailures" | "herdr.empty.starter.reviewDiff"
+  | "herdr.empty.starter.summarize" | "herdr.fileCards.kind.archive"
+  | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media" | "herdr.fileCards.kind.pdf"
+  | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
   | "herdr.fileCards.kind.spreadsheet" | "herdr.fileCards.revealInFinder"
   | "herdr.fileCards.sectionAria" | "herdr.finished.exitZero" | "herdr.finished.loadingScreen"
   | "herdr.finished.newAgentHere" | "herdr.finished.noOutput" | "herdr.finished.resumeFailed"
@@ -56,17 +60,24 @@ export type SimpleMessageKey =
   | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
   | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
   | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
-  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.sidebar.agents"
-  | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
-  | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.copyAddress"
-  | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread"
-  | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr" | "herdr.sidebar.menu.pin"
-  | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute" | "herdr.sidebar.menu.unpin"
-  | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents" | "herdr.sidebar.notificationsMuted"
-  | "herdr.sidebar.offlineHintPrefix" | "herdr.sidebar.offlineHintSuffix"
-  | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other" | "herdr.sidebar.pinned"
-  | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
+  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.scheduledSend.buttonAria"
+  | "herdr.scheduledSend.buttonTitle" | "herdr.scheduledSend.cancelAria"
+  | "herdr.scheduledSend.dateAria" | "herdr.scheduledSend.defaultPrompt"
+  | "herdr.scheduledSend.dialogDesc" | "herdr.scheduledSend.dialogTitle"
+  | "herdr.scheduledSend.errorEmpty" | "herdr.scheduledSend.errorInvalidTime"
+  | "herdr.scheduledSend.promptLabel" | "herdr.scheduledSend.scheduleAction"
+  | "herdr.scheduledSend.sendNow" | "herdr.scheduledSend.timeAria" | "herdr.scheduledSend.whenLabel"
+  | "herdr.sidebar.agents" | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
+  | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.archive"
+  | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill"
+  | "herdr.sidebar.menu.markUnread" | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr"
+  | "herdr.sidebar.menu.pin" | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute"
+  | "herdr.sidebar.menu.unpin" | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents"
+  | "herdr.sidebar.notificationsMuted" | "herdr.sidebar.offlineHintPrefix"
+  | "herdr.sidebar.offlineHintSuffix" | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other"
+  | "herdr.sidebar.pinned" | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
   | "herdr.sidebar.statusSr.thinking" | "herdr.sidebar.statusSr.working" | "herdr.sidebar.terminals"
+  | "herdr.sidebar.unreadEmpty" | "herdr.sidebar.unreadShowAll" | "herdr.sidebar.unsentDraft"
   | "herdr.sideChat.addToMessage" | "herdr.sideChat.addToMessageTitle"
   | "herdr.sideChat.buttonLabel" | "herdr.sideChat.cancelled" | "herdr.sideChat.closeAria"
   | "herdr.sideChat.copiedAnswer" | "herdr.sideChat.copyAnswer"
@@ -161,6 +172,9 @@ export interface ParameterizedMessageParams {
   readonly "herdr.queue.images": { readonly count: number }
   readonly "herdr.queue.removeAria": { readonly preview: string | number }
   readonly "herdr.renameAgent.description": { readonly address: string | number }
+  readonly "herdr.scheduledSend.banner": { readonly text: string | number; readonly when: string | number }
+  readonly "herdr.scheduledSend.offsetHours": { readonly count: string | number }
+  readonly "herdr.scheduledSend.offsetMin": { readonly count: string | number }
   readonly "herdr.sidebar.closeAgentDescAny": { readonly address: string | number; readonly title: string | number }
   readonly "herdr.sidebar.closeAgentDescCount": { readonly address: string | number; readonly count: number; readonly title: string | number }
   readonly "herdr.sidebar.collapseSpaceAria": { readonly space: string | number }
@@ -171,6 +185,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.terminalsCount": { readonly count: string | number }
   readonly "herdr.sidebar.terminalsInSpace": { readonly space: string | number }
   readonly "herdr.sidebar.terminalsInSpaceCount": { readonly count: string | number; readonly space: string | number }
+  readonly "herdr.sidebar.unreadFilterAria": { readonly count: string | number }
   readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
   readonly "herdr.sort.buttonLabel": { readonly mode: string | number }
   readonly "herdr.sort.time.days": { readonly count: string | number }

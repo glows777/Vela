@@ -1,4 +1,8 @@
-import type { Project, SettingsState } from '../../shared/bridge.ts'
+import type {
+  Project,
+  SettingsState,
+  ThemeAppearance,
+} from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import {
   NewAgentDialog,
@@ -15,12 +19,16 @@ import { UndoBar } from '../ui/undo-bar.tsx'
 import { CommandPalette } from './command-palette.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
 import { NewProjectDialog } from './new-project.tsx'
+import { ThemeLivePreview } from './theme-live-preview.tsx'
 
 export function AppDialogs({
   paletteOpen,
   paletteItems,
   messageSearch,
   onPaletteOpenChange,
+  themePreviewOpen = false,
+  onThemePreviewOpenChange,
+  onCommitAppearance,
   creatingProject,
   onCreatingProjectChange,
   onProjectCreated,
@@ -42,6 +50,9 @@ export function AppDialogs({
   messageSearch: import('./palette-message-search.tsx').PaletteMessageProps
   paletteItems: CommandPaletteItem[]
   onPaletteOpenChange: (open: boolean) => void
+  themePreviewOpen?: boolean
+  onThemePreviewOpenChange?: (open: boolean) => void
+  onCommitAppearance?: (patch: Partial<ThemeAppearance>) => void
   creatingProject: boolean
   onCreatingProjectChange: (open: boolean) => void
   onProjectCreated: (projectId: string) => void
@@ -71,6 +82,14 @@ export function AppDialogs({
         messageSearch={messageSearch}
         onOpenChange={onPaletteOpenChange}
       />
+      {onThemePreviewOpenChange && onCommitAppearance ? (
+        <ThemeLivePreview
+          open={themePreviewOpen}
+          appearance={settings}
+          onCommit={onCommitAppearance}
+          onClose={() => onThemePreviewOpenChange(false)}
+        />
+      ) : null}
       <NewProjectDialog
         open={creatingProject}
         onOpenChange={onCreatingProjectChange}

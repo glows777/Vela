@@ -22,9 +22,42 @@ export const drafts = loadPersistedDrafts()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 const missingAttachmentNames = loadPersistedDraftAttachments()
 const composers = new Map<string, ComposerDraft>()
+const draftPresenceListeners = new Set<() => void>()
+const presentDraftKeys = new Set<string>()
+let draftPresenceRevision = 0
 let nextOrder = 0
 let persistTimer: ReturnType<typeof setTimeout> | undefined
 let pendingFocusSessionId: string | undefined
+
+for (const [key, text] of drafts) {
+  if (text.trim()) presentDraftKeys.add(key)
+}
+for (const [key, files] of missingAttachmentNames) {
+  if (files.length > 0) presentDraftKeys.add(key)
+}
+
+function syncDraftPresence(key: string) {
+  const present = hasComposerDraft(key)
+  const had = presentDraftKeys.has(key)
+  if (present === had) return
+  if (present) presentDraftKeys.add(key)
+  else presentDraftKeys.delete(key)
+  draftPresenceRevision += 1
+  for (const listener of draftPresenceListeners) listener()
+}
+
+export function subscribeComposerDraftPresence(
+  listener: () => void,
+): () => void {
+  draftPresenceListeners.add(listener)
+  return () => {
+    draftPresenceListeners.delete(listener)
+  }
+}
+
+export function getComposerDraftPresenceRevision(): number {
+  return draftPresenceRevision
+}
 
 const PERSIST_DEBOUNCE_MS = 120
 
@@ -68,6 +101,7 @@ function setDraftText(key: string, text: string, immediate = false) {
   drafts.delete(key)
   drafts.set(key, text)
   schedulePersist(key, immediate || !text.trim())
+  syncDraftPresence(key)
 }
 
 if (typeof window !== 'undefined') {
@@ -169,6 +203,7 @@ class ComposerDraft {
       missingAttachmentNames.delete(this.key)
     } else attachmentDrafts.delete(this.key)
     schedulePersist(this.key, true)
+    syncDraftPresence(this.key)
     this.publish()
   }
   add(files: DraftFile[]) {
@@ -432,6 +467,7 @@ export function clearRestoredAttachmentNotice(key: string) {
 
 export function seedComposerDraft(key: string, text: string) {
   drafts.set(key, text)
+  syncDraftPresence(key)
 }
 
 export function discardComposerDraft(key: string) {
@@ -441,6 +477,7 @@ export function discardComposerDraft(key: string) {
   composers.get(key)?.dispose()
   composers.delete(key)
   schedulePersist(key, true)
+  syncDraftPresence(key)
 }
 
 /** Moves unsent text and attachments when switching Home targets, without touching in-flight sends. */
@@ -503,6 +540,7 @@ export function prunePersistedDrafts(
     drafts.delete(key)
     attachmentDrafts.delete(key)
     missingAttachmentNames.delete(key)
+    syncDraftPresence(key)
     removed = true
   }
   if (removed) flushPersistedDrafts()

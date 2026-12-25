@@ -4,6 +4,14 @@ export const agentSidebarStyles = {
   section:
     'flex flex-none flex-col gap-[2px] min-w-0 mt-[12px] pt-[10px] border-t border-hairline',
   headerActions: 'flex items-center gap-[2px] flex-none',
+  unreadPill:
+    'inline-flex flex-none items-center gap-[3px] h-[20px] px-[6px] border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted font-mono text-[10.5px] font-medium leading-none tabular-nums cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink',
+  unreadPillActive:
+    'bg-nav-selected text-on-nav-selected font-semibold dark:shadow-[inset_0_0_0_0.5px_var(--vela-nav-selected-edge)] hover:bg-nav-selected hover:text-on-nav-selected',
+  unreadEmptyBox:
+    'flex items-center justify-between gap-2 px-[10px] py-[6px] text-[length:var(--vela-text-xs)] text-muted',
+  unreadShowAll:
+    'flex-none border-0 bg-transparent p-0 text-[length:var(--vela-text-xs)] font-medium text-teal cursor-default hover:underline',
   sortTrigger:
     'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[6px] bg-transparent text-subtle cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink active:bg-sidebar-selected aria-expanded:bg-sidebar-hover aria-expanded:text-ink',
   sortTriggerActive: 'text-ink',
@@ -52,8 +60,11 @@ export const agentSidebarStyles = {
     "relative min-w-0 pl-[20px] before:content-[''] before:pointer-events-none before:absolute before:left-[11px] before:top-[-1px] before:w-[8px] before:h-[14px] before:border-l before:border-b before:border-tree-guide before:rounded-bl-[4px]",
   paneChildMid:
     "relative min-w-0 pl-[20px] before:content-[''] before:pointer-events-none before:absolute before:left-[11px] before:top-[-1px] before:bottom-0 before:w-px before:bg-tree-guide after:content-[''] after:pointer-events-none after:absolute after:left-[12px] after:top-[12px] after:w-[7px] after:h-px after:bg-tree-guide",
+  rowItem: 'group/row relative min-w-0',
   agentRow:
     'group/nav-row relative flex items-center gap-[7px] w-full min-w-0 min-h-[27px] pr-[10px] pl-[8px] border-0 rounded-[7px] bg-transparent text-muted text-[12.5px] text-left cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] aria-[current=page]:bg-transparent aria-[current=page]:text-on-nav-selected aria-[current=page]:font-medium [&:hover:not([aria-current=page])]:bg-sidebar-hover [&:hover:not([aria-current=page])]:text-ink [&:active:not([aria-current=page])]:bg-sidebar-selected',
+  agentRowHasActions:
+    'group-hover/row:pr-[48px] group-focus-within/row:pr-[48px]',
   agentRowChild: 'pl-[8px]',
   agentRowPaneChild: 'min-h-[25px] pl-[8px] text-[12px]',
   terminalRow:
@@ -61,10 +72,22 @@ export const agentSidebarStyles = {
   termIcon:
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   agentTitle: 'relative z-[1] flex-1 min-w-0 truncate',
+  draftIcon:
+    'relative z-[1] inline-flex flex-none items-center text-teal opacity-85',
   pinIcon:
     'relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
   muteIcon:
     'relative z-[1] flex-none text-subtle opacity-75 group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  trailingSlot: 'relative z-[1] inline-flex flex-none items-center gap-[5px]',
+  trailingHideOnHover:
+    'group-hover/row:opacity-0 group-focus-within/row:opacity-0 [transition:opacity_100ms_var(--vela-ease-standard)]',
+  jumpBadge:
+    'relative z-[1] inline-flex flex-none items-center justify-center min-w-[17px] h-[17px] px-[4px] rounded-[5px] border border-hairline bg-paper font-mono text-[10px] font-semibold leading-none tabular-nums text-muted shadow-[0_1px_1px_rgba(0,0,0,0.04)]',
+  rowHoverActions:
+    'pointer-events-none absolute right-[4px] top-1/2 z-[2] flex -translate-y-1/2 items-center gap-[2px] opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 [transition:opacity_100ms_var(--vela-ease-standard)]',
+  rowHoverActionBtn:
+    'grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle cursor-default [transition:background-color_100ms_var(--vela-ease-standard),color_100ms_var(--vela-ease-standard)] hover:bg-sidebar-selected hover:text-ink disabled:opacity-40',
+  rowHoverActionDanger: 'hover:text-accent-ink',
   spaceMuteIcon: 'flex-none text-subtle opacity-75',
   groupSection: 'flex flex-col min-w-0 mt-[6px] first:mt-[2px]',
   statusMeta:
