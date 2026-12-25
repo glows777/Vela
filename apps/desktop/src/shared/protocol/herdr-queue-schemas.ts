@@ -72,6 +72,28 @@ export const HerdrTerminalQueueStateSchema = z
   })
   .meta({ id: 'HerdrTerminalQueueState' })
 
+export const HerdrAttachmentsListSchema = z
+  .array(HerdrQueueAttachmentInputSchema, {
+    error: 'attachments must be an array',
+  })
+  .max(HERDR_MAX_QUEUE_ATTACHMENTS, {
+    error: `attachments exceeds ${HERDR_MAX_QUEUE_ATTACHMENTS} items`,
+  })
+  .optional()
+
+export function refineTextOrAttachments(
+  method: string,
+  val: { text: string; attachments?: readonly unknown[] },
+  ctx: z.RefinementCtx,
+) {
+  if (!val.text.trim() && (!val.attachments || val.attachments.length === 0)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `${method} requires text or at least one attachment`,
+    })
+  }
+}
+
 function queueMessageInputSchema(
   method: 'enqueueMessage' | 'steerMessage',
   id: string,
@@ -82,26 +104,9 @@ function queueMessageInputSchema(
       text: boundedString('text', MAX_TEXT_LENGTH),
       wireText: boundedString('wireText', MAX_TEXT_LENGTH).optional(),
       contextPrefix: boundedString('contextPrefix', MAX_TEXT_LENGTH).optional(),
-      attachments: z
-        .array(HerdrQueueAttachmentInputSchema, {
-          error: 'attachments must be an array',
-        })
-        .max(HERDR_MAX_QUEUE_ATTACHMENTS, {
-          error: `attachments exceeds ${HERDR_MAX_QUEUE_ATTACHMENTS} items`,
-        })
-        .optional(),
+      attachments: HerdrAttachmentsListSchema,
     })
-    .superRefine((val, ctx) => {
-      if (
-        !val.text.trim() &&
-        (!val.attachments || val.attachments.length === 0)
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${method} requires text or at least one attachment`,
-        })
-      }
-    })
+    .superRefine((val, ctx) => refineTextOrAttachments(method, val, ctx))
     .meta({ id })
 }
 

@@ -235,6 +235,13 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     removeQueuedMessage: (input) =>
       ask({ method: 'removeQueuedMessage', input }),
     clearQueue: (terminal) => ask({ method: 'clearQueue', terminal }),
+    listRewindPoints: (terminal) =>
+      ask({ method: 'listRewindPoints', terminal }),
+    previewRewind: (terminal, messageId) =>
+      ask({ method: 'previewRewind', terminal, messageId }),
+    executeRewind: (input) => ask({ method: 'executeRewind', input }),
+    rewindForResend: (input) => ask({ method: 'rewindForResend', input }),
+    branchSession: (input) => ask({ method: 'branchSession', input }),
     setScheduledSend: (input) => ask({ method: 'setScheduledSend', input }),
     cancelScheduledSend: (terminal) =>
       ask({ method: 'cancelScheduledSend', terminal }),

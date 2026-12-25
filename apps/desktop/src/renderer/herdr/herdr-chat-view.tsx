@@ -79,6 +79,7 @@ import { useHerdrCommands } from './use-herdr-commands.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import {
   useDelayedFlag,
+  useHerdrRefreshOnExitTerminalMode,
   useHerdrTerminalPresence,
 } from './use-herdr-presence.ts'
 import { useHerdrShortcuts } from './use-herdr-shortcuts.ts'
@@ -101,7 +102,11 @@ export type HerdrChatViewProps = {
   herdrAppAvailable?: boolean
   snapshot?: HerdrSnapshot
   onSelectTerminal?: (address: string) => void
-  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
+  onResumeTerminal?: (
+    terminal: HerdrTerminal,
+    reused: boolean,
+    options?: { notice?: string; autoFocusComposer?: boolean },
+  ) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   tier1Content?: ReactNode
   approvalSlot?: ReactNode
@@ -302,24 +307,11 @@ export function HerdrChatView({
     setComposerFocusSignal((n) => n + 1)
   }, [autoFocusComposer, isGuiChat, isTerminalMode, terminal.address])
 
-  const prevModeRef = useRef({
-    address: terminal.address,
-    terminalMode: isTerminalMode,
-  })
-  useEffect(() => {
-    const prev = prevModeRef.current
-    prevModeRef.current = {
-      address: terminal.address,
-      terminalMode: isTerminalMode,
-    }
-    if (
-      prev.address === terminal.address &&
-      prev.terminalMode &&
-      !isTerminalMode
-    ) {
-      void autoTranscript.refresh()
-    }
-  }, [terminal.address, isTerminalMode, autoTranscript.refresh])
+  useHerdrRefreshOnExitTerminalMode(
+    terminal.address,
+    isTerminalMode,
+    autoTranscript.refresh,
+  )
 
   useEffect(
     () => () => {
@@ -338,7 +330,32 @@ export function HerdrChatView({
     setNotice,
   )
 
-  const { handleSend, handleSteer } = useHerdrSend({
+  const focusComposer = useCallback(
+    () => setComposerFocusSignal((n) => n + 1),
+    [],
+  )
+  const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
+  const inspectorStatus = useHerdrInspectorStatus(
+    terminal.address,
+    diffRevision,
+    {
+      cwd,
+      canAttach: isLive && isGuiChat,
+      openDrawer: drawerCtrl.openDrawer,
+      setViewMode: drawerCtrl.setViewMode,
+      focusComposer,
+    },
+  )
+  const messageActions = useHerdrMessageActions({
+    terminalAddress: terminal.address,
+    activeAddressRef,
+    onFocusComposer: focusComposer,
+    onResumeTerminal,
+    onSelectTerminal,
+    onRefreshInspector: inspectorStatus.refreshStatus,
+    setNotice,
+  })
+  const { handleSend: sendRegular, handleSteer } = useHerdrSend({
     address: terminal.address,
     cwd: terminal.cwd,
     isWorking,
@@ -352,12 +369,14 @@ export function HerdrChatView({
     setPendingSendCount,
     setNotice,
     openInteractiveTerminal,
+    onOpenRewind:
+      terminal.machine === null && isLive
+        ? messageActions.openRewind
+        : undefined,
   })
-
-  const focusComposer = useCallback(
-    () => setComposerFocusSignal((n) => n + 1),
-    [],
-  )
+  const handleSend = messageActions.editingResend
+    ? messageActions.submitEditResend
+    : sendRegular
   const terminalQueue = snapshot?.queues?.[terminal.address]
   const queueActions = useHerdrQueueDockActions({
     address: terminal.address,
@@ -370,19 +389,10 @@ export function HerdrChatView({
     focusComposer,
     setNotice,
   })
-  const messageActions = useHerdrMessageActions({
-    terminalAddress: terminal.address,
-    activeAddressRef,
-    onFocusComposer: focusComposer,
-    onOpenTerminal: openInteractiveTerminal,
-    onSendPrompt: handleSend,
-    setNotice,
-  })
-  const handleConfirmSend = useCallback(() => {
-    messageActions.clearEditBanner()
-    conversationRef.current?.jumpToBottom()
-  }, [messageActions.clearEditBanner])
-
+  const handleConfirmSend = useCallback(
+    () => conversationRef.current?.jumpToBottom(),
+    [],
+  )
   const handleAddSideQuote = useCallback(
     (quoted: string) => {
       appendSideChatQuote(terminal.address, quoted)
@@ -390,7 +400,6 @@ export function HerdrChatView({
     },
     [terminal.address, focusComposer],
   )
-
   const title = herdrTerminalTitle(
     terminal,
     snapshot,
@@ -403,18 +412,6 @@ export function HerdrChatView({
   const engineLabel = boundTranscript?.model
     ? `${formatHerdrEngineLabel(terminal, t)} · ${boundTranscript.model}`
     : formatHerdrEngineLabel(terminal, t)
-  const diffRevision = `${terminal.turn}:${terminal.status_ms ?? 0}:${cwd}`
-  const inspectorStatus = useHerdrInspectorStatus(
-    terminal.address,
-    diffRevision,
-    {
-      cwd,
-      canAttach: isLive && isGuiChat,
-      openDrawer: drawerCtrl.openDrawer,
-      setViewMode: drawerCtrl.setViewMode,
-      focusComposer,
-    },
-  )
   const resolvedBanner =
     bannerSlot ??
     (!isGuiChat &&
@@ -735,6 +732,7 @@ export function HerdrChatView({
         initialTitle={title}
         onOpenChange={setRenameOpen}
       />
+      {messageActions.rewindDialogNode}
     </div>
   )
 

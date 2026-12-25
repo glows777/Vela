@@ -1,81 +1,89 @@
 /**
  * Honest 5-engine capability matrix and action wiring for Herdr Chat messages
  * (`claude`, `codex`, `pi`, `agy`, `vela`): Copy MD/Plain, Reply quote chip,
- * Retry (resend), Edit & resend banner, and native Terminal Rewind escape hatch.
+ * true destructive Rewind-and-Resend for Retry & Edit, native GUI `HerdrRewindDialog`,
+ * and live Herdr Session Branching into a new tab.
  */
 
 import { Pencil, X } from 'lucide-react'
-import { type MutableRefObject, useCallback, useMemo, useState } from 'react'
-import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import {
+  type MutableRefObject,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { attachmentMimeType } from '../../shared/attachment-mime.ts'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
+import { restoreDraft } from '../../shared/draft.ts'
+import {
+  type HerdrQueueAttachmentInput,
+  type HerdrRewindResult,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   composerDraft,
   type ReplyQuote,
 } from '../components/composer-drafts.ts'
+import { type DraftFile, readyFile } from '../components/draft-files.ts'
 import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
-import { vela } from '../vela.ts'
-import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
+import {
+  isImageAttachmentName,
+  parseHerdrMessageAttachments,
+} from './herdr-attachment-chips.tsx'
 import { extractHcReports } from './herdr-hc-reports.ts'
+import { HerdrRewindDialog } from './herdr-rewind-dialog.tsx'
+import { getHerdrBridge } from './herdr-store.ts'
+import { sanitizePutFilename } from './view-helpers.ts'
 
-export type HerdrRewindSpec =
-  | { kind: 'send'; command: string; hint: string }
-  | { kind: 'keys'; keys: string[]; hint: string }
+const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
 
-/**
- * Returns the native interactive CLI rewind trigger for each Herdr engine,
- * or `null` when an engine has no native CLI rewind command (e.g. `agy`).
- */
-export function herdrRewindSpecForEngine(
+export function isHerdrNativeRewindEngine(
   engine: string | null | undefined,
-): HerdrRewindSpec | null {
+): boolean {
   const normalized =
     normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
-  switch (normalized) {
-    case 'claude':
-      return { kind: 'send', command: '/rewind', hint: '/rewind' }
-    case 'codex':
-      return { kind: 'keys', keys: ['esc', 'esc'], hint: 'Esc Esc' }
-    case 'pi':
-    case 'vela':
-      return { kind: 'send', command: '/tree', hint: '/tree' }
-    default:
-      return null
-  }
+  return Boolean(normalized && NATIVE_REWIND_ENGINES.has(normalized))
 }
 
-async function triggerHerdrTerminalRewind(
-  address: string,
-  spec: HerdrRewindSpec,
-): Promise<void> {
-  if (spec.kind === 'send') {
-    await vela.herdr.send(address, spec.command)
-    return
-  }
-  await vela.herdr.keys(address, spec.keys)
+export function isHerdrBranchableEngine(
+  engine: string | null | undefined,
+): boolean {
+  const normalized =
+    normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
+  return Boolean(normalized && BRANCHABLE_ENGINES.has(normalized))
 }
 
-/** Maps each Herdr transcript message to its clean user prompt for Retry. */
-export function collectHerdrRetryPrompts(
+export type HerdrRetryTarget = {
+  messageId: string
+  prompt: string
+}
+
+/** Maps each Herdr transcript message to its turn's user message ID and clean prompt. */
+export function collectHerdrRetryTargets(
   messages: readonly DisplayMessage[],
-): Map<string, string> {
-  const map = new Map<string, string>()
-  let lastUserPrompt: string | undefined
+): Map<string, HerdrRetryTarget> {
+  const map = new Map<string, HerdrRetryTarget>()
+  let lastTurn: HerdrRetryTarget | undefined
   for (const message of messages) {
     if (message.role === 'user') {
       if (extractHcReports(message.text).length > 0) continue
       const cleaned = parseHerdrMessageAttachments(message.text).text.trim()
       if (cleaned) {
-        lastUserPrompt = cleaned
-        map.set(message.id, cleaned)
+        lastTurn = { messageId: message.id, prompt: cleaned }
+        map.set(message.id, lastTurn)
       } else {
-        lastUserPrompt = undefined
+        lastTurn = undefined
       }
-    } else if (message.role === 'assistant' && lastUserPrompt) {
-      map.set(message.id, lastUserPrompt)
+    } else if (message.role === 'assistant' && lastTurn) {
+      map.set(message.id, lastTurn)
     }
   }
   return map
@@ -83,19 +91,23 @@ export function collectHerdrRetryPrompts(
 
 export type HerdrMessageActionCallbacks = {
   onReply?: (quote: ReplyQuote) => void
-  onRetry?: (prompt: string) => void
-  onEdit?: (text: string) => void
-  onRewind?: (spec: HerdrRewindSpec) => void
+  onRetry?: (target: HerdrRetryTarget) => void
+  onEdit?: (messageId: string, text: string) => void
+  onRewind?: (messageId: string) => void
+  onBranch?: (messageId: string, mode: 'after' | 'before') => void
+  branching?: boolean
+  resending?: boolean
 }
 
-/** Builds honest per-message actions gated by engine, terminal state, and role. */
+/** Builds honest per-message actions gated by engine, locality, terminal state, and role. */
 export function buildHerdrMessageActions({
   message,
   cleanText,
   timestamp,
-  retryPrompt,
+  retryTarget,
   assistantLabel,
   engine,
+  isLocal = true,
   terminalState,
   isWorking,
   isBlocked = false,
@@ -105,9 +117,10 @@ export function buildHerdrMessageActions({
   message: Pick<DisplayMessage, 'id' | 'role'>
   cleanText: string
   timestamp?: string
-  retryPrompt?: string
+  retryTarget?: HerdrRetryTarget
   assistantLabel: string
   engine: string | null | undefined
+  isLocal?: boolean
   terminalState: HerdrTerminal['state']
   isWorking: boolean
   isBlocked?: boolean
@@ -119,7 +132,10 @@ export function buildHerdrMessageActions({
   const copyMarkdown = trimmed ? cleanText.replace(/\n$/, '') : undefined
   const isLive = terminalState === 'live'
   const canAct = isLive && !isWorking && !isBlocked
-  const rewindSpec = canAct ? herdrRewindSpecForEngine(engine) : null
+  const canNativeRewind = canAct && isLocal && isHerdrNativeRewindEngine(engine)
+  const canBranch = canAct && isLocal && isHerdrBranchableEngine(engine)
+  const turnUserMessageId =
+    message.role === 'user' ? message.id : retryTarget?.messageId
 
   const onReply =
     isLive && copyMarkdown && callbacks?.onReply
@@ -133,19 +149,34 @@ export function buildHerdrMessageActions({
           })
       : undefined
   const onRetry =
-    canAct && retryPrompt && callbacks?.onRetry
-      ? () => callbacks.onRetry?.(retryPrompt)
+    canAct && retryTarget && callbacks?.onRetry
+      ? () => callbacks.onRetry?.(retryTarget)
       : undefined
   const onEdit =
     canAct && message.role === 'user' && copyMarkdown && callbacks?.onEdit
-      ? () => callbacks.onEdit?.(copyMarkdown)
+      ? () => callbacks.onEdit?.(message.id, copyMarkdown)
       : undefined
   const onRewind =
-    rewindSpec && callbacks?.onRewind
-      ? () => callbacks.onRewind?.(rewindSpec)
+    canNativeRewind && turnUserMessageId && callbacks?.onRewind
+      ? () => callbacks.onRewind?.(turnUserMessageId)
+      : undefined
+  const onFork =
+    canBranch && callbacks?.onBranch
+      ? () =>
+          callbacks.onBranch?.(
+            message.id,
+            message.role === 'user' ? 'before' : 'after',
+          )
       : undefined
 
-  if (!copyMarkdown && !onReply && !onRetry && !onEdit && !onRewind) {
+  if (
+    !copyMarkdown &&
+    !onReply &&
+    !onRetry &&
+    !onEdit &&
+    !onRewind &&
+    !onFork
+  ) {
     return undefined
   }
   return {
@@ -153,12 +184,20 @@ export function buildHerdrMessageActions({
     onReply,
     onRetry,
     retryHint: onRetry ? t('herdr.message.retryHint') : undefined,
+    retryDisabled: callbacks?.resending,
     onEdit,
     editLabel: onEdit ? t('herdr.message.editLabel') : undefined,
     editHint: onEdit ? t('herdr.message.editHint') : undefined,
+    editDisabled: callbacks?.resending,
+    onFork,
+    forkLabel: onFork
+      ? callbacks?.branching
+        ? t('herdr.branch.branching')
+        : t('herdr.branch.createAction')
+      : undefined,
+    forkDisabled: callbacks?.branching,
     onRewind,
     rewindLabel: onRewind ? t('herdr.message.rewindLabel') : undefined,
-    rewindHint: rewindSpec?.hint,
   }
 }
 
@@ -187,7 +226,7 @@ export function buildHerdrTranscriptActionsMap({
     terminal.state === 'live' && terminal.status?.state === 'working'
   const isBlocked =
     terminal.state === 'live' && terminal.status?.state === 'blocked'
-  const retryPrompts = collectHerdrRetryPrompts(messages)
+  const retryTargets = collectHerdrRetryTargets(messages)
   const map = new Map<string, MessageActionHandlers>()
   for (const message of messages) {
     if (message.role === 'system') continue
@@ -199,9 +238,10 @@ export function buildHerdrTranscriptActionsMap({
       message,
       cleanText,
       timestamp: formatClock(message.createdAt) || undefined,
-      retryPrompt: retryPrompts.get(message.id),
+      retryTarget: retryTargets.get(message.id),
       assistantLabel,
       engine: resolvedEngine,
+      isLocal: terminal.machine === null,
       terminalState: terminal.state,
       isWorking,
       isBlocked,
@@ -214,35 +254,121 @@ export function buildHerdrTranscriptActionsMap({
 }
 
 type EditResendState = {
+  messageId: string
   priorText: string
   priorQuotes: ReplyQuote[]
+  priorFiles: DraftFile[]
 }
 
-/** Manages Herdr Reply quote, Retry resend, per-terminal Edit & resend banner, and Terminal Rewind. */
+export type RewindDialogRequest = {
+  open: boolean
+  messageId: string | null
+}
+
+function toWireAttachments(
+  attachments: readonly ComposerAttachment[] | undefined,
+): HerdrQueueAttachmentInput[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined
+  const out: HerdrQueueAttachmentInput[] = []
+  for (const att of attachments) {
+    if (!att.dataBase64) continue
+    const name = sanitizePutFilename(att.name)
+    const mimeType = attachmentMimeType(name, att.mimeType)
+    out.push({
+      name,
+      ...(mimeType ? { mimeType } : {}),
+      isImage: att.isImage || isImageAttachmentName(name),
+      size: att.size,
+      dataBase64: att.dataBase64,
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function populateComposerWithAttachments(
+  address: string,
+  text: string,
+  attachments: readonly ComposerAttachment[] | undefined,
+) {
+  const draft = composerDraft(`herdr:${address}`)
+  draft.write(text)
+  if (attachments?.length) {
+    draft.add(
+      attachments
+        .filter((att) => Boolean(att.dataBase64))
+        .map((att) =>
+          readyFile({
+            id: crypto.randomUUID(),
+            name: att.name,
+            mimeType: att.mimeType,
+            size: att.size,
+            isImage: att.isImage,
+            dataBase64: att.dataBase64!,
+          }),
+        ),
+    )
+  }
+}
+
+/**
+ * Manages Herdr Reply quote, true destructive Retry & Edit-and-Resend,
+ * native GUI `HerdrRewindDialog`, and live Session Branching.
+ */
 export function useHerdrMessageActions({
   terminalAddress,
   activeAddressRef,
   onFocusComposer,
-  onOpenTerminal,
-  onSendPrompt,
+  onResumeTerminal,
+  onSelectTerminal,
+  onRefreshInspector,
   setNotice,
 }: {
   terminalAddress: string
   activeAddressRef: MutableRefObject<string>
   onFocusComposer: () => void
-  onOpenTerminal: () => void
-  onSendPrompt: (
-    text: string,
-    attachments: undefined,
-    isCurrent: () => boolean,
-  ) => Promise<boolean>
+  onResumeTerminal?: (
+    terminal: HerdrTerminal,
+    reused: boolean,
+    options?: { notice?: string; autoFocusComposer?: boolean },
+  ) => void
+  onSelectTerminal?: (address: string) => void
+  onRefreshInspector?: () => void
   setNotice: (notice: string | null) => void
 }) {
+  const { t } = useI18n()
+  const onOpenTerminalTab = useCallback(
+    (
+      nextTerminal: HerdrTerminal,
+      options?: { notice?: string; autoFocusComposer?: boolean },
+    ) => {
+      if (onResumeTerminal) onResumeTerminal(nextTerminal, false, options)
+      else onSelectTerminal?.(nextTerminal.address)
+    },
+    [onResumeTerminal, onSelectTerminal],
+  )
   const [editByAddress, setEditByAddress] = useState<
     ReadonlyMap<string, EditResendState>
   >(() => new Map())
+  const [rewindDialog, setRewindDialog] = useState<RewindDialogRequest>({
+    open: false,
+    messageId: null,
+  })
+  const [branching, setBranching] = useState(false)
+  const [resending, setResending] = useState(false)
+  const branchingRef = useRef(false)
+  const resendingRef = useRef(false)
+
   const currentEdit = editByAddress.get(terminalAddress) ?? null
   const draftKey = `herdr:${terminalAddress}`
+
+  const clearEditForAddress = useCallback((address: string) => {
+    setEditByAddress((prev) => {
+      if (!prev.has(address)) return prev
+      const next = new Map(prev)
+      next.delete(address)
+      return next
+    })
+  }, [])
 
   const onReply = useCallback(
     (quote: ReplyQuote) => {
@@ -252,29 +378,137 @@ export function useHerdrMessageActions({
     [draftKey, onFocusComposer],
   )
 
-  const onRetry = useCallback(
-    (prompt: string) => {
-      const targetAddress = terminalAddress
-      void onSendPrompt(
-        prompt,
-        undefined,
-        () => activeAddressRef.current === targetAddress,
-      )
+  const openRewindDialog = useCallback(
+    (messageId: string | null = null) => {
+      setNotice(null)
+      setRewindDialog({ open: true, messageId })
     },
-    [activeAddressRef, onSendPrompt, terminalAddress],
+    [setNotice],
+  )
+
+  const closeRewindDialog = useCallback(() => {
+    setRewindDialog((prev) =>
+      prev.open ? { open: false, messageId: null } : prev,
+    )
+  }, [])
+
+  const handleRewindCompleted = useCallback(
+    (result: Extract<HerdrRewindResult, { ok: true }>) => {
+      const doneNotice =
+        result.mode === 'code'
+          ? t('herdr.rewind.doneCode', { count: result.filesChanged })
+          : result.mode === 'conversation'
+            ? t('herdr.rewind.doneChat')
+            : t('herdr.rewind.doneBoth')
+
+      if (result.mode !== 'code') {
+        const clean =
+          parseHerdrMessageAttachments(result.text).text.trim() || result.text
+        composerDraft(`herdr:${result.terminal.address}`).write(clean)
+      }
+      if (result.mode !== 'conversation') {
+        onRefreshInspector?.()
+      }
+
+      if (result.terminal.address !== terminalAddress && onOpenTerminalTab) {
+        onOpenTerminalTab(result.terminal, {
+          notice: doneNotice,
+          autoFocusComposer: result.mode !== 'code',
+        })
+        return
+      }
+      setNotice(doneNotice)
+      if (result.mode !== 'code') onFocusComposer()
+    },
+    [
+      terminalAddress,
+      onOpenTerminalTab,
+      onRefreshInspector,
+      onFocusComposer,
+      setNotice,
+      t,
+    ],
+  )
+
+  const onRetry = useCallback(
+    (target: HerdrRetryTarget) => {
+      if (resendingRef.current) return
+      const targetAddress = terminalAddress
+      const bridge = getHerdrBridge()
+      if (typeof bridge?.rewindForResend !== 'function') {
+        setNotice(t('herdr.message.rewindUnsupported'))
+        return
+      }
+      setNotice(null)
+      resendingRef.current = true
+      setResending(true)
+      void bridge
+        .rewindForResend({
+          terminal: targetAddress,
+          messageId: target.messageId,
+          text: target.prompt,
+          stopIfWorking: false,
+        })
+        .then((res) => {
+          if (!res.ok) {
+            if (res.rewound && res.terminal) {
+              const nextDraft = composerDraft(`herdr:${res.terminal.address}`)
+              if (!nextDraft.text && nextDraft.files.length === 0) {
+                nextDraft.write(res.text ?? target.prompt)
+              }
+              if (res.terminal.address !== targetAddress && onOpenTerminalTab) {
+                onOpenTerminalTab(res.terminal, {
+                  notice: res.message,
+                  autoFocusComposer: true,
+                })
+                return
+              }
+            }
+            if (activeAddressRef.current === targetAddress) {
+              setNotice(res.message)
+            }
+            return
+          }
+          if (res.terminal.address !== targetAddress && onOpenTerminalTab) {
+            onOpenTerminalTab(res.terminal)
+          }
+        })
+        .catch((cause) => {
+          if (activeAddressRef.current === targetAddress) {
+            setNotice(errorMessage(cause))
+          }
+        })
+        .finally(() => {
+          resendingRef.current = false
+          setResending(false)
+        })
+    },
+    [activeAddressRef, onOpenTerminalTab, setNotice, t, terminalAddress],
   )
 
   const onEdit = useCallback(
-    (text: string) => {
+    (messageId: string, text: string) => {
       const draft = composerDraft(draftKey)
       if (!currentEdit) {
+        const priorFiles = [...draft.files]
         const saved: EditResendState = {
+          messageId,
           priorText: draft.text,
           priorQuotes: [...draft.replyQuotes],
+          priorFiles,
         }
         setEditByAddress((prev) => {
           const next = new Map(prev)
           next.set(terminalAddress, saved)
+          return next
+        })
+        for (const file of priorFiles) draft.remove(file)
+      } else {
+        setEditByAddress((prev) => {
+          const existing = prev.get(terminalAddress)
+          if (!existing) return prev
+          const next = new Map(prev)
+          next.set(terminalAddress, { ...existing, messageId })
           return next
         })
       }
@@ -287,50 +521,201 @@ export function useHerdrMessageActions({
 
   const cancelEdit = useCallback(() => {
     if (!currentEdit) return
-    setEditByAddress((prev) => {
-      if (!prev.has(terminalAddress)) return prev
-      const next = new Map(prev)
-      next.delete(terminalAddress)
-      return next
-    })
+    clearEditForAddress(terminalAddress)
     const draft = composerDraft(draftKey)
+    for (const file of [...draft.files]) draft.remove(file)
     draft.write(currentEdit.priorText)
     draft.setReplyQuotes(currentEdit.priorQuotes)
+    if (currentEdit.priorFiles.length > 0) {
+      draft.add(currentEdit.priorFiles)
+    }
     onFocusComposer()
-  }, [currentEdit, draftKey, onFocusComposer, terminalAddress])
+  }, [
+    clearEditForAddress,
+    currentEdit,
+    draftKey,
+    onFocusComposer,
+    terminalAddress,
+  ])
 
-  const clearEditBanner = useCallback(() => {
-    setEditByAddress((prev) => {
-      if (!prev.has(terminalAddress)) return prev
-      const next = new Map(prev)
-      next.delete(terminalAddress)
-      return next
-    })
-  }, [terminalAddress])
-
-  const onRewind = useCallback(
-    (spec: HerdrRewindSpec) => {
+  const submitEditResend = useCallback(
+    async (
+      text: string,
+      attachments: ComposerAttachment[] | undefined,
+      isCurrent: () => boolean,
+    ): Promise<boolean> => {
+      const edit = editByAddress.get(terminalAddress)
+      if (!edit) return false
       const targetAddress = terminalAddress
+      const bridge = getHerdrBridge()
+      if (typeof bridge?.rewindForResend !== 'function') {
+        if (isCurrent()) setNotice(t('herdr.message.rewindUnsupported'))
+        return false
+      }
       setNotice(null)
-      onOpenTerminal()
-      void triggerHerdrTerminalRewind(targetAddress, spec).catch((cause) => {
-        if (activeAddressRef.current === targetAddress) {
-          setNotice(errorMessage(cause))
+      resendingRef.current = true
+      setResending(true)
+      try {
+        const res = await bridge.rewindForResend({
+          terminal: targetAddress,
+          messageId: edit.messageId,
+          text,
+          stopIfWorking: false,
+          attachments: toWireAttachments(attachments),
+        })
+        if (!res.ok) {
+          if (res.rewound && res.terminal) {
+            clearEditForAddress(targetAddress)
+            populateComposerWithAttachments(
+              res.terminal.address,
+              text,
+              attachments,
+            )
+            if (res.terminal.address !== targetAddress && onOpenTerminalTab) {
+              onOpenTerminalTab(res.terminal, {
+                notice: res.message,
+                autoFocusComposer: true,
+              })
+            } else if (isCurrent()) {
+              setNotice(res.message)
+              onFocusComposer()
+            }
+            return true
+          }
+          if (res.code === 'message_not_found') {
+            clearEditForAddress(targetAddress)
+          }
+          if (isCurrent()) setNotice(res.message)
+          return false
         }
-      })
+
+        clearEditForAddress(targetAddress)
+        const targetDraft = composerDraft(`herdr:${res.terminal.address}`)
+        if (edit.priorText.trim()) {
+          targetDraft.write(
+            targetDraft.text
+              ? restoreDraft(edit.priorText, targetDraft.text)
+              : edit.priorText,
+          )
+        }
+        if (edit.priorQuote && !targetDraft.replyQuote) {
+          targetDraft.setReplyQuote(edit.priorQuote)
+        }
+        if (edit.priorFiles.length > 0 && targetDraft.files.length === 0) {
+          targetDraft.add(edit.priorFiles)
+        }
+        if (res.terminal.address !== targetAddress && onOpenTerminalTab) {
+          onOpenTerminalTab(res.terminal)
+        }
+        return true
+      } catch (cause) {
+        if (isCurrent()) setNotice(errorMessage(cause))
+        return false
+      } finally {
+        resendingRef.current = false
+        setResending(false)
+      }
     },
-    [activeAddressRef, onOpenTerminal, setNotice, terminalAddress],
+    [
+      clearEditForAddress,
+      editByAddress,
+      onFocusComposer,
+      onOpenTerminalTab,
+      setNotice,
+      t,
+      terminalAddress,
+    ],
+  )
+
+  const onBranch = useCallback(
+    (messageId: string, mode: 'after' | 'before') => {
+      if (branchingRef.current) return
+      const targetAddress = terminalAddress
+      const bridge = getHerdrBridge()
+      if (typeof bridge?.branchSession !== 'function') {
+        setNotice(t('herdr.branch.failed'))
+        return
+      }
+      setNotice(null)
+      branchingRef.current = true
+      setBranching(true)
+      void bridge
+        .branchSession({ terminal: targetAddress, messageId, mode })
+        .then((res) => {
+          if (!res.ok) {
+            if (activeAddressRef.current === targetAddress) {
+              setNotice(res.message)
+            }
+            return
+          }
+          if (res.text !== undefined) {
+            const clean =
+              parseHerdrMessageAttachments(res.text).text.trim() || res.text
+            const nextDraft = composerDraft(`herdr:${res.terminal.address}`)
+            if (!nextDraft.text && nextDraft.files.length === 0) {
+              nextDraft.write(clean)
+            }
+          }
+          onOpenTerminalTab?.(res.terminal, {
+            autoFocusComposer: res.text !== undefined,
+          })
+        })
+        .catch((cause) => {
+          if (activeAddressRef.current === targetAddress) {
+            setNotice(errorMessage(cause))
+          }
+        })
+        .finally(() => {
+          branchingRef.current = false
+          setBranching(false)
+        })
+    },
+    [activeAddressRef, onOpenTerminalTab, setNotice, t, terminalAddress],
   )
 
   const callbacks = useMemo<HerdrMessageActionCallbacks>(
-    () => ({ onReply, onRetry, onEdit, onRewind }),
-    [onReply, onRetry, onEdit, onRewind],
+    () => ({
+      onReply,
+      onRetry,
+      onEdit,
+      onRewind: (messageId) => openRewindDialog(messageId),
+      onBranch,
+      branching,
+      resending,
+    }),
+    [
+      onReply,
+      onRetry,
+      onEdit,
+      openRewindDialog,
+      onBranch,
+      branching,
+      resending,
+    ],
+  )
+
+  const openRewind = useCallback(
+    () => openRewindDialog(null),
+    [openRewindDialog],
+  )
+  const rewindDialogNode = (
+    <HerdrRewindDialog
+      open={rewindDialog.open}
+      terminalAddress={terminalAddress}
+      initialMessageId={rewindDialog.messageId}
+      onOpenChange={(next) => {
+        if (!next) closeRewindDialog()
+      }}
+      onCompleted={handleRewindCompleted}
+    />
   )
 
   return {
     editingResend: currentEdit !== null,
     cancelEdit,
-    clearEditBanner,
+    submitEditResend,
+    openRewind,
+    rewindDialogNode,
     callbacks,
   }
 }

@@ -602,6 +602,9 @@ async function startDesktop() {
       ? (id, parentSessionId) =>
           hostController!.herdrVela.deleteSideSession(id, parentSessionId)
       : undefined,
+    forkLocalVelaSession: hostController
+      ? (input) => hostController!.herdrVela.forkSession(input)
+      : undefined,
     velaAgentDir: hostController?.agentDir,
     userDataDir: hostController?.userDataDir,
     onShowWindow: () => showOrCreateMainWindow(hostError),

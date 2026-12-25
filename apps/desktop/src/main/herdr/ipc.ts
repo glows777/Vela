@@ -20,12 +20,10 @@ import {
   HERDR_SNAPSHOT,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
-  type HerdrModelChoice,
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
-import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
 import {
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
@@ -33,16 +31,14 @@ import {
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import { dispatchHerdrHostContextHookRequest } from './adapters/agy/host-context-hook.ts'
-import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
 import {
   createHerdrPauseState,
   createHerdrRuntime,
   type HerdrRuntime,
+  type HerdrRuntimeExtras,
 } from './runtime.ts'
-import type { VelaSessionTitleFetcher } from './session-titles.ts'
-import type { VelaMessagesFetcher } from './transcript-service.ts'
 
 export type HerdrIpcController = {
   readonly client: HerdrClient
@@ -67,23 +63,23 @@ function wrapSender(contents: WebContents): HerdrIpcSender {
 
 export function setupHerdrIpc(
   options?: HerdrClientOptions,
-  extras?: {
-    fetchVelaMessages?: VelaMessagesFetcher
-    fetchVelaSessionTitle?: VelaSessionTitleFetcher
-    listVelaCandidates?: LocalVelaCandidatesLister
-    listLocalVelaModels?: () => Promise<HerdrModelChoice[]>
-    deleteLocalVelaSideSession?: (
-      id: string,
-      parentSessionId: string,
-    ) => Promise<boolean>
-    velaAgentDir?: string
-    userDataDir?: string
+  extras?: Pick<
+    HerdrRuntimeExtras,
+    | 'fetchVelaMessages'
+    | 'fetchVelaSessionTitle'
+    | 'listVelaCandidates'
+    | 'listLocalVelaModels'
+    | 'deleteLocalVelaSideSession'
+    | 'forkLocalVelaSession'
+    | 'velaAgentDir'
+    | 'userDataDir'
+    | 'renderMdxPreview'
+  > & {
     onShowWindow?: () => BrowserWindow | undefined
     isNotificationsMuted?: () => boolean
     isNotificationsDisabled?: () => boolean
     getLocale?: () => SupportedLocale
     presentAlert?: DesktopAlertPresenter
-    renderMdxPreview?: MdxPreviewRenderer
   },
 ): HerdrIpcController {
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
@@ -113,6 +109,7 @@ export function setupHerdrIpc(
     listVelaCandidates: extras?.listVelaCandidates,
     listLocalVelaModels: extras?.listLocalVelaModels,
     deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
+    forkLocalVelaSession: extras?.forkLocalVelaSession,
     velaAgentDir: extras?.velaAgentDir,
     userDataDir: extras?.userDataDir,
     renderMdxPreview: extras?.renderMdxPreview,
