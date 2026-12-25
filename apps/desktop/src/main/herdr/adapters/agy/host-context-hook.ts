@@ -1,16 +1,23 @@
 /**
- * Opt-in conditional Antigravity (`agy`) `SessionStart` hook plugin manager.
+ * Opt-in conditional Antigravity (`agy`) `SessionStart` + `PreInvocation` hook
+ * plugin manager.
  *
  * Antigravity CLI lacks an `--append-system-prompt` launch flag and injects
  * `<cli_overrides>` telling the model the user reads replies in a plain terminal.
- * When explicitly installed by the user from `Settings › Herdr`, this plugin
- * at `~/.gemini/config/plugins/vela-desktop-host` injects `VELA_DESKTOP_HOST_CONTEXT`
- * once on `SessionStart` ONLY when running inside a Vela/Herdr environment
- * (`VELA_DESKTOP=1`, `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and
- * fails open (`{}`) everywhere else with zero tokens or side effects.
+ * When explicitly installed by the user, this plugin at
+ * `~/.gemini/config/plugins/vela-desktop-host`:
+ * - On `SessionStart`: binds `vela.session=agy:id:<conversationId>` via `hc label`
+ *   when running inside `hc` (`HC_TERMINAL_ID`), and injects
+ *   `VELA_DESKTOP_HOST_CONTEXT` once inside Vela/Herdr (`VELA_DESKTOP=1`,
+ *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`); fails open (`{}`)
+ *   everywhere else with zero tokens or side effects.
+ * - On `PreInvocation`: when `HC_TERMINAL_ID` is set and `invocationNum` is `0`
+ *   (or omitted in protojson), refreshes `vela.session=agy:id:<conversationId>`
+ *   (covering `/resume` conversation switches) while always emitting `{}` (zero
+ *   `injectSteps`, zero prompt-cache impact, skipped on tool-loop follow-ups).
  *
- * Uses `/bin/sh ./hooks/session-start.sh` on POSIX hosts so it works even under
- * bare GUI/launchd `PATH`s without `node` on `PATH` (falls back to `node` on `win32`).
+ * Uses `/bin/sh` on POSIX hosts so it works under bare GUI/launchd `PATH`s
+ * without `node` on `PATH` (falls back to `node` on `win32`).
  */
 
 import { randomUUID } from 'node:crypto'
@@ -23,7 +30,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import type {
   HerdrAgyHostContextHookAction,
   HerdrAgyHostContextHookResult,
@@ -34,7 +41,7 @@ import { VELA_DESKTOP_HOST_CONTEXT } from '../../host-context.ts'
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.1.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.2.0'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
@@ -55,7 +62,7 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   {
     name: AGY_HOST_CONTEXT_PLUGIN_NAME,
     description:
-      'Injects Vela Desktop host rendering context on SessionStart inside Vela/Herdr sessions.',
+      'Injects Vela Desktop host rendering context on SessionStart and keeps Herdr session labels synced inside Vela/Herdr sessions.',
     version: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   },
   null,
@@ -68,15 +75,25 @@ const SESSION_START_PAYLOAD_JSON = JSON.stringify({
   ],
 })
 
-function buildHooksJson(command: string): string {
+function buildHooksJson(
+  sessionStartCommand: string,
+  sessionBindCommand: string,
+): string {
   return `${JSON.stringify(
     {
       [AGY_HOST_CONTEXT_PLUGIN_NAME]: {
         SessionStart: [
           {
             type: 'command',
-            command,
+            command: sessionStartCommand,
             timeout: 5,
+          },
+        ],
+        PreInvocation: [
+          {
+            type: 'command',
+            command: sessionBindCommand,
+            timeout: 3,
           },
         ],
       },
@@ -89,6 +106,28 @@ function buildHooksJson(command: string): string {
 const POSIX_SESSION_START_SCRIPT = `#!/bin/sh
 ${MANAGED_SH_MARKER}
 # version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
+  input=""
+  if [ ! -t 0 ]; then
+    input=$(cat 2>/dev/null || true)
+  fi
+  cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
+  if [ -z "$cid" ]; then
+    cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
+  fi
+  case "$cid" in
+    ""|*[!A-Za-z0-9._-]*)
+      hc label "$HC_TERMINAL_ID" "vela.phase=idle" >/dev/null 2>&1 || true
+      ;;
+    *)
+      if [ "\${#cid}" -le 128 ]; then
+        hc label "$HC_TERMINAL_ID" "vela.session=agy:id:$cid" "vela.phase=idle" >/dev/null 2>&1 || true
+      else
+        hc label "$HC_TERMINAL_ID" "vela.phase=idle" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+fi
 if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
   printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
 else
@@ -96,11 +135,66 @@ else
 fi
 `
 
+const POSIX_SESSION_BIND_SCRIPT = `#!/bin/sh
+${MANAGED_SH_MARKER}
+# version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
+  input=""
+  if [ ! -t 0 ]; then
+    input=$(cat 2>/dev/null || true)
+  fi
+  inv=$(printf '%s' "$input" | LC_ALL=C grep -o '"invocationNum"[[:space:]]*:[[:space:]]*[0-9][0-9]*' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*:[[:space:]]*//' || true)
+  if [ -z "$inv" ] || [ "$inv" = "0" ]; then
+    cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
+    if [ -z "$cid" ]; then
+      cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
+    fi
+    case "$cid" in
+      ""|*[!A-Za-z0-9._-]*) ;;
+      *)
+        if [ "\${#cid}" -le 128 ]; then
+          hc label "$HC_TERMINAL_ID" "vela.session=agy:id:$cid" >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+  fi
+fi
+printf '{}\\n'
+`
+
 const WIN32_SESSION_START_SCRIPT = `${MANAGED_MJS_MARKER}
 // version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
 const PAYLOAD = ${JSON.stringify(SESSION_START_PAYLOAD_JSON)}
+const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
 
 try {
+  const terminalId = process.env.HC_TERMINAL_ID?.trim() || ''
+  if (terminalId) {
+    let cid = ''
+    try {
+      if (!process.stdin.isTTY) {
+        const raw = readFileSync(0, 'utf8')
+        const parsed = raw.trim() ? JSON.parse(raw) : null
+        if (parsed && typeof parsed.conversationId === 'string') {
+          cid = parsed.conversationId.trim()
+        }
+      }
+    } catch {}
+    if (!cid) cid = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || ''
+    const labels = VALID_ID.test(cid)
+      ? ['vela.session=agy:id:' + cid, 'vela.phase=idle']
+      : ['vela.phase=idle']
+    try {
+      execFileSync('hc', ['label', terminalId, ...labels], {
+        timeout: 2000,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+    } catch {}
+  }
   const inVelaOrHerdr =
     process.env.VELA_DESKTOP === '1' ||
     Boolean(
@@ -114,27 +208,96 @@ try {
 }
 `
 
+const WIN32_SESSION_BIND_SCRIPT = `${MANAGED_MJS_MARKER}
+// version: ${AGY_HOST_CONTEXT_PLUGIN_VERSION}
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+
+const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
+
+try {
+  const terminalId = process.env.HC_TERMINAL_ID?.trim() || ''
+  if (terminalId) {
+    let cid = ''
+    let inv = 0
+    try {
+      if (!process.stdin.isTTY) {
+        const raw = readFileSync(0, 'utf8')
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.invocationNum === 'number') {
+              inv = parsed.invocationNum
+            }
+            if (typeof parsed.conversationId === 'string') {
+              cid = parsed.conversationId.trim()
+            }
+          } else {
+            inv = -1
+          }
+        }
+      }
+    } catch {
+      inv = -1
+    }
+    if (inv === 0) {
+      if (!cid) cid = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || ''
+      if (VALID_ID.test(cid)) {
+        try {
+          execFileSync('hc', ['label', terminalId, 'vela.session=agy:id:' + cid], {
+            timeout: 2000,
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+        } catch {}
+      }
+    }
+  }
+} catch {}
+process.stdout.write('{}\\n')
+`
+
 type HookBundleSpec = {
-  readonly scriptName: 'session-start.sh' | 'session-start.mjs'
+  readonly sessionStartName: 'session-start.sh' | 'session-start.mjs'
+  readonly sessionBindName: 'session-bind.sh' | 'session-bind.mjs'
   readonly hooksJson: string
-  readonly scriptSource: string
+  readonly sessionStartSource: string
+  readonly sessionBindSource: string
   readonly allowedHooksEntries: ReadonlySet<string>
 }
 
 function bundleForPlatform(platform: NodeJS.Platform): HookBundleSpec {
   if (platform === 'win32') {
     return {
-      scriptName: 'session-start.mjs',
-      hooksJson: buildHooksJson('node ./hooks/session-start.mjs'),
-      scriptSource: WIN32_SESSION_START_SCRIPT,
-      allowedHooksEntries: new Set(['session-start.mjs', '.DS_Store']),
+      sessionStartName: 'session-start.mjs',
+      sessionBindName: 'session-bind.mjs',
+      hooksJson: buildHooksJson(
+        'node ./hooks/session-start.mjs',
+        'node ./hooks/session-bind.mjs',
+      ),
+      sessionStartSource: WIN32_SESSION_START_SCRIPT,
+      sessionBindSource: WIN32_SESSION_BIND_SCRIPT,
+      allowedHooksEntries: new Set([
+        'session-start.mjs',
+        'session-bind.mjs',
+        '.DS_Store',
+      ]),
     }
   }
   return {
-    scriptName: 'session-start.sh',
-    hooksJson: buildHooksJson('/bin/sh ./hooks/session-start.sh'),
-    scriptSource: POSIX_SESSION_START_SCRIPT,
-    allowedHooksEntries: new Set(['session-start.sh', '.DS_Store']),
+    sessionStartName: 'session-start.sh',
+    sessionBindName: 'session-bind.sh',
+    hooksJson: buildHooksJson(
+      '/bin/sh ./hooks/session-start.sh',
+      '/bin/sh ./hooks/session-bind.sh',
+    ),
+    sessionStartSource: POSIX_SESSION_START_SCRIPT,
+    sessionBindSource: POSIX_SESSION_BIND_SCRIPT,
+    allowedHooksEntries: new Set([
+      'session-start.sh',
+      'session-bind.sh',
+      '.DS_Store',
+    ]),
   }
 }
 
@@ -144,16 +307,21 @@ export type AgyHostContextHookOptions = {
   platform?: NodeJS.Platform
 }
 
+function resolveHomeDir(options?: AgyHostContextHookOptions): string {
+  return resolve(
+    options?.home?.trim() ||
+      options?.env?.HOME?.trim() ||
+      options?.env?.USERPROFILE?.trim() ||
+      process.env.HOME?.trim() ||
+      homedir(),
+  )
+}
+
 export function resolveAgyHostContextPluginDir(
   options?: AgyHostContextHookOptions,
 ): string {
-  const home =
-    options?.home?.trim() ||
-    options?.env?.HOME?.trim() ||
-    process.env.HOME?.trim() ||
-    homedir()
   return join(
-    resolve(home),
+    resolveHomeDir(options),
     '.gemini',
     'config',
     'plugins',
@@ -168,6 +336,28 @@ function lstatOrNull(targetPath: string) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
     throw error
   }
+}
+
+function hasUnsafeParentChain(pluginDir: string, homeDir: string): boolean {
+  const parent = dirname(resolve(pluginDir))
+  const rel = relative(resolve(homeDir), parent)
+  if (!rel || rel === '.' || rel.startsWith('..')) return false
+  let cur = resolve(homeDir)
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, segment)
+    try {
+      const info = lstatSync(cur)
+      if (info.isSymbolicLink() || !info.isDirectory()) return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT') return false
+      if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES') {
+        return true
+      }
+      throw error
+    }
+  }
+  return false
 }
 
 function readRegularFileOrNull(filePath: string): string | null {
@@ -209,6 +399,7 @@ function hasManagedScriptMarker(scriptRaw: string): boolean {
 
 function inspectPluginDir(
   pluginDir: string,
+  homeDir: string,
   platform: NodeJS.Platform,
 ): HerdrAgyHostContextHookStatus {
   const t = getMainTranslator()
@@ -216,12 +407,7 @@ function inspectPluginDir(
     path: pluginDir,
     pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   }
-  const pluginsParent = dirname(pluginDir)
-  const parentInfo = lstatOrNull(pluginsParent)
-  if (
-    parentInfo &&
-    (parentInfo.isSymbolicLink() || !parentInfo.isDirectory())
-  ) {
+  if (hasUnsafeParentChain(pluginDir, homeDir)) {
     return {
       ...base,
       state: 'unmanaged',
@@ -261,29 +447,48 @@ function inspectPluginDir(
   const bundle = bundleForPlatform(platform)
   const pluginJsonRaw = readRegularFileOrNull(join(pluginDir, 'plugin.json'))
   const hooksJsonRaw = readRegularFileOrNull(join(pluginDir, 'hooks.json'))
-  const currentScriptRaw = readRegularFileOrNull(
-    join(hooksDir, bundle.scriptName),
-  )
-  // Recognize an earlier Vela-managed `.mjs` or `.sh` script so users can cleanly update or remove it.
-  const alternateScriptName =
-    bundle.scriptName === 'session-start.sh'
+  const currentStartPath = join(hooksDir, bundle.sessionStartName)
+  const currentBindPath = join(hooksDir, bundle.sessionBindName)
+  const currentStartRaw = readRegularFileOrNull(currentStartPath)
+  const currentBindRaw = readRegularFileOrNull(currentBindPath)
+  // Recognize earlier Vela-managed `.mjs` or `.sh` single- or dual-script bundles
+  // (v1.0.0 / v1.1.0 had only `session-start.{sh,mjs}`) so upgrades & removals work cleanly.
+  const altStartName =
+    bundle.sessionStartName === 'session-start.sh'
       ? 'session-start.mjs'
       : 'session-start.sh'
-  const alternateScriptRaw =
-    currentScriptRaw === null
-      ? readRegularFileOrNull(join(hooksDir, alternateScriptName))
+  const altBindName =
+    bundle.sessionBindName === 'session-bind.sh'
+      ? 'session-bind.mjs'
+      : 'session-bind.sh'
+  const altStartRaw =
+    currentStartRaw === null
+      ? readRegularFileOrNull(join(hooksDir, altStartName))
       : null
-  const scriptRaw = currentScriptRaw ?? alternateScriptRaw
+  const altBindPath = join(hooksDir, altBindName)
+  const altBindRaw =
+    currentStartRaw === null ? readRegularFileOrNull(altBindPath) : null
+
+  const startRaw = currentStartRaw ?? altStartRaw
+  const bindPath = currentStartRaw !== null ? currentBindPath : altBindPath
+  const bindRaw = currentStartRaw !== null ? currentBindRaw : altBindRaw
+  const bindStat = lstatOrNull(bindPath)
   const allowedHooksEntries =
-    currentScriptRaw !== null
+    currentStartRaw !== null
       ? bundle.allowedHooksEntries
-      : new Set([alternateScriptName, '.DS_Store'])
+      : new Set([altStartName, altBindName, '.DS_Store'])
+
+  // Permit `bindRaw === null` ONLY when the file is genuinely absent (legacy v1.0.0/v1.1.0);
+  // a symlink, subdirectory, FIFO, or oversized file at `session-bind.*` is unmanaged.
+  const bindValid =
+    bindRaw !== null ? hasManagedScriptMarker(bindRaw) : bindStat === null
 
   const isManaged =
     pluginJsonRaw !== null &&
     hooksJsonRaw !== null &&
-    scriptRaw !== null &&
-    hasManagedScriptMarker(scriptRaw) &&
+    startRaw !== null &&
+    hasManagedScriptMarker(startRaw) &&
+    bindValid &&
     hasOnlyAllowedEntries(pluginDir, ALLOWED_ROOT_ENTRIES) &&
     hasOnlyAllowedEntries(hooksDir, allowedHooksEntries)
 
@@ -296,12 +501,14 @@ function inspectPluginDir(
     }
   }
 
-  const installedVersion = extractInstalledVersion(pluginJsonRaw, scriptRaw)
+  const installedVersion = extractInstalledVersion(pluginJsonRaw, startRaw)
   const upToDate =
-    currentScriptRaw !== null &&
+    currentStartRaw !== null &&
+    currentBindRaw !== null &&
     pluginJsonRaw === AGY_HOST_CONTEXT_PLUGIN_JSON &&
     hooksJsonRaw === bundle.hooksJson &&
-    currentScriptRaw === bundle.scriptSource
+    currentStartRaw === bundle.sessionStartSource &&
+    currentBindRaw === bundle.sessionBindSource
 
   return {
     ...base,
@@ -313,10 +520,11 @@ function inspectPluginDir(
 export function getAgyHostContextHookStatus(
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookStatus {
+  const homeDir = resolveHomeDir(options)
   const pluginDir = resolveAgyHostContextPluginDir(options)
   const platform = options?.platform ?? process.platform
   try {
-    return inspectPluginDir(pluginDir, platform)
+    return inspectPluginDir(pluginDir, homeDir, platform)
   } catch {
     return {
       path: pluginDir,
@@ -339,10 +547,16 @@ function writePluginBundleTo(stageDir: string, bundle: HookBundleSpec): void {
     encoding: 'utf8',
     mode: 0o644,
   })
-  writeFileSync(join(hooksDir, bundle.scriptName), bundle.scriptSource, {
-    encoding: 'utf8',
-    mode: 0o755,
-  })
+  writeFileSync(
+    join(hooksDir, bundle.sessionStartName),
+    bundle.sessionStartSource,
+    { encoding: 'utf8', mode: 0o755 },
+  )
+  writeFileSync(
+    join(hooksDir, bundle.sessionBindName),
+    bundle.sessionBindSource,
+    { encoding: 'utf8', mode: 0o755 },
+  )
 }
 
 function cleanupDirQuietly(dirPath: string): void {
@@ -357,6 +571,12 @@ export function manageAgyHostContextHook(
   action: HerdrAgyHostContextHookAction,
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookResult {
+  if (!VALID_ACTIONS.has(action)) {
+    throw new TypeError(
+      `Unknown Antigravity host-context hook action: ${String(action)}`,
+    )
+  }
+  const homeDir = resolveHomeDir(options)
   const pluginDir = resolveAgyHostContextPluginDir(options)
   const platform = options?.platform ?? process.platform
   const bundle = bundleForPlatform(platform)
@@ -398,28 +618,24 @@ export function manageAgyHostContextHook(
     `.${AGY_HOST_CONTEXT_PLUGIN_NAME}.bak.${process.pid}.${randomUUID()}`,
   )
 
+  const rejectUnsafeParent = (): HerdrAgyHostContextHookResult => ({
+    ok: false,
+    status: getAgyHostContextHookStatus(options),
+    error:
+      'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
+  })
+
   try {
+    if (hasUnsafeParentChain(pluginDir, homeDir)) return rejectUnsafeParent()
     mkdirSync(pluginsParent, { recursive: true })
-    const parentCheck = lstatOrNull(pluginsParent)
-    if (
-      !parentCheck ||
-      parentCheck.isSymbolicLink() ||
-      !parentCheck.isDirectory()
-    ) {
-      return {
-        ok: false,
-        status: getAgyHostContextHookStatus(options),
-        error:
-          'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
-      }
-    }
+    if (hasUnsafeParentChain(pluginDir, homeDir)) return rejectUnsafeParent()
     writePluginBundleTo(stageDir, bundle)
 
     const existingInfo = lstatOrNull(pluginDir)
     if (!existingInfo) {
       renameSync(stageDir, pluginDir)
     } else {
-      const verified = inspectPluginDir(pluginDir, platform)
+      const verified = inspectPluginDir(pluginDir, homeDir, platform)
       if (verified.state === 'unmanaged') {
         cleanupDirQuietly(stageDir)
         return {

@@ -3,14 +3,20 @@ import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
+import { parseArgs } from '../../../src/cli/setup.ts'
 import {
+  applyHerdrHookTarget,
   hooksSetup,
+  inspectHerdrHooks,
+  planHerdrHooksRemoval,
   planHerdrHooksSetup,
 } from '../../../src/cli/setup-hooks.ts'
 
@@ -311,3 +317,165 @@ test.skipIf(process.platform === 'win32')(
     ])
   },
 )
+
+test('inspectHerdrHooks, applyHerdrHookTarget, and vela setup hooks --remove support non-destructive lifecycle and preserve user hooks and file modes', async () => {
+  const dir = tempDir()
+  dirs.push(dir)
+  const claudePath = join(dir.path, '.claude', 'settings.json')
+  const codexPath = join(dir.path, '.codex', 'hooks.json')
+  mkdirSync(join(dir.path, '.claude'), { recursive: true })
+  mkdirSync(join(dir.path, '.codex'), { recursive: true })
+
+  writeFileSync(
+    claudePath,
+    `${JSON.stringify(
+      {
+        enabledPlugins: { 'open-artifacts@open-artifacts': true },
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                {
+                  type: 'command',
+                  command: '/bin/sh ~/.agents/guards/run-guard.sh',
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { mode: 0o600 },
+  )
+  chmodSync(claudePath, 0o600)
+
+  // Parse CLI --remove flag.
+  expect(parseArgs(['setup', 'hooks', '--remove', '--yes'])).toMatchObject({
+    setup: true,
+    setupTarget: 'hooks',
+    setupHooksRemove: true,
+    setupHooksYes: true,
+  })
+
+  // Initial state: both absent.
+  const initial = inspectHerdrHooks({ homeDir: dir.path })
+  expect(initial.map((s) => [s.id, s.state])).toEqual([
+    ['claude', 'absent'],
+    ['codex', 'absent'],
+  ])
+
+  // Install Claude target only; Codex stays absent.
+  const claudeInstalled = applyHerdrHookTarget('claude', 'install', {
+    homeDir: dir.path,
+  })
+  expect(claudeInstalled.ok).toBe(true)
+  expect(claudeInstalled.status.state).toBe('installed')
+  if (process.platform !== 'win32') {
+    expect(lstatSync(claudePath).mode & 0o777).toBe(0o600)
+  }
+
+  // Reordering keys in settings.json does NOT produce false-positive outdated state.
+  const currentClaude = JSON.parse(readFileSync(claudePath, 'utf8')) as Record<
+    string,
+    unknown
+  >
+  writeFileSync(
+    claudePath,
+    `${JSON.stringify({ hooks: currentClaude.hooks, enabledPlugins: currentClaude.enabledPlugins }, null, 4)}\n`,
+  )
+  expect(inspectHerdrHooks({ homeDir: dir.path })[0]?.state).toBe('installed')
+
+  // Simulate outdated Vela hook command and stale Vela event -> detected as outdated and upgraded.
+  const staleClaude = JSON.parse(readFileSync(claudePath, 'utf8')) as {
+    hooks: Record<string, unknown[]>
+  }
+  staleClaude.hooks.Stop = [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: '/bin/sh -c "old-cmd # vela-herdr-hook"',
+          timeout: 5,
+        },
+      ],
+    },
+  ]
+  staleClaude.hooks.LegacyEvent = [
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: '/bin/sh -c "legacy # vela-herdr-hook"',
+          timeout: 5,
+        },
+      ],
+    },
+  ]
+  writeFileSync(claudePath, `${JSON.stringify(staleClaude, null, 2)}\n`)
+  expect(inspectHerdrHooks({ homeDir: dir.path })[0]?.state).toBe('outdated')
+
+  const upgraded = applyHerdrHookTarget('claude', 'update', {
+    homeDir: dir.path,
+  })
+  expect(upgraded.ok).toBe(true)
+  expect(upgraded.status.state).toBe('installed')
+  const afterUpgrade = JSON.parse(readFileSync(claudePath, 'utf8')) as {
+    hooks: Record<string, unknown[]>
+  }
+  expect(afterUpgrade.hooks.LegacyEvent).toBeUndefined()
+  expect(afterUpgrade.hooks.PreToolUse).toHaveLength(1)
+
+  // Install Codex as well, then run CLI `hooksSetup({ remove: true })`.
+  expect(
+    applyHerdrHookTarget('codex', 'install', { homeDir: dir.path }).ok,
+  ).toBe(true)
+  expect(
+    planHerdrHooksRemoval({ homeDir: dir.path }).every((p) => p.changed),
+  ).toBe(true)
+
+  const out: string[] = []
+  const removeCode = await hooksSetup({
+    homeDir: dir.path,
+    interactive: false,
+    yes: true,
+    remove: true,
+    write: (text) => out.push(text),
+  })
+  expect(removeCode).toBe(0)
+  expect(out.join('')).toContain('Proposed Herdr telemetry hook removals')
+
+  // All non-Vela hooks and settings survive; all Vela hooks are gone.
+  const cleanedClaude = JSON.parse(readFileSync(claudePath, 'utf8')) as {
+    enabledPlugins: Record<string, boolean>
+    hooks: Record<string, unknown[]>
+  }
+  expect(cleanedClaude.enabledPlugins).toEqual({
+    'open-artifacts@open-artifacts': true,
+  })
+  expect(Object.keys(cleanedClaude.hooks)).toEqual(['PreToolUse'])
+  const cleanedCodex = JSON.parse(readFileSync(codexPath, 'utf8')) as Record<
+    string,
+    unknown
+  >
+  expect(cleanedCodex.hooks).toBeUndefined()
+  expect(
+    inspectHerdrHooks({ homeDir: dir.path }).every((s) => s.state === 'absent'),
+  ).toBe(true)
+
+  // Symlinked target file is refused cleanly without touching symlink target.
+  const outsideFile = join(dir.path, 'outside.json')
+  writeFileSync(outsideFile, '{"keep":true}\n')
+  const symCodex = join(dir.path, 'codex-link.json')
+  symlinkSync(outsideFile, symCodex)
+  const symRes = applyHerdrHookTarget('codex', 'install', {
+    homeDir: dir.path,
+    codexHooksPath: symCodex,
+  })
+  expect(symRes.ok).toBe(false)
+  expect(symRes.status.state).toBe('invalid_json')
+  expect(readFileSync(outsideFile, 'utf8')).toBe('{"keep":true}\n')
+})

@@ -220,6 +220,7 @@ if (args.setupTarget === 'hooks') {
       interactive,
       yes: args.setupHooksYes,
       dryRun: args.setupHooksDryRun,
+      remove: args.setupHooksRemove,
       claudeSettingsPath: args.setupClaudeSettingsPath,
       codexHooksPath: args.setupCodexHooksPath,
     }),
