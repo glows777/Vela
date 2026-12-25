@@ -196,6 +196,14 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
     for (let i = 1; i < spans.length; i++) {
       expect(spans[i]!.offset).toBeGreaterThan(spans[i - 1]!.offset)
     }
+
+    // Diacritic-folded highlighting highlights both NFC ("Café") and NFD ("Cafe\u0301") matches.
+    const cafeNfc = splitHighlightSpans('Deployed Café gateway', 'cafe')
+    expect(cafeNfc.filter((s) => s.match).map((s) => s.text)).toEqual(['Café'])
+    const cafeNfd = splitHighlightSpans('Deployed Cafe\u0301 gateway', 'cafe')
+    expect(cafeNfd.filter((s) => s.match).map((s) => s.text)).toEqual([
+      'Cafe\u0301',
+    ])
   })
 
   test('searches across local, remote (real python3 + hostile query + symlink/hardlink rejection + POSIX fallback), and vela-rpc transcripts', async () => {
@@ -477,6 +485,191 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
       )
       expect(fallbackRes.hits.map((h) => h.terminal)).toEqual([
         'gpu-box/t-remote',
+      ])
+    } finally {
+      service.dispose()
+    }
+  }, 20_000)
+
+  test('remote search accepts real home-relative, tilde, and symlinked-$HOME paths across python3 and POSIX fallback while blocking traversal', async () => {
+    const localHome = makeTempDir('vela-c4-local-rel-')
+    const realRemoteHome = makeTempDir('vela-c4-real-home-')
+    const symParent = makeTempDir('vela-c4-sym-parent-')
+    const symRemoteHome = join(symParent, 'home-link')
+    symlinkSync(realRemoteHome, symRemoteHome)
+
+    const piDir = join(realRemoteHome, '.pi', 'agent', 'sessions', 'srv')
+    mkdirSync(piDir, { recursive: true })
+    const fileName = 'rel-pi.jsonl'
+    writeFileSync(
+      join(piDir, fileName),
+      `${JSON.stringify({
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'text',
+              text: 'Remote home-relative binding needle match.',
+            },
+          ],
+        },
+      })}\n`,
+      'utf8',
+    )
+
+    const tHomeRel = makeTerminal({
+      address: 'gpu-box/t-homerel',
+      machine: 'gpu-box',
+      engine: 'pi',
+      title: 'Home Relative Pi',
+      cwd: '/srv/ml',
+      foreground: { pid: 201, name: 'pi', argv: ['pi'], cwd: '/srv/ml' },
+    })
+    const tTilde = makeTerminal({
+      address: 'gpu-box/t-tilde',
+      machine: 'gpu-box',
+      engine: 'pi',
+      title: 'Tilde Pi',
+      cwd: '/srv/ml',
+      foreground: { pid: 202, name: 'pi', argv: ['pi'], cwd: '/srv/ml' },
+    })
+    const tSymHomeAbs = makeTerminal({
+      address: 'gpu-box/t-symhome',
+      machine: 'gpu-box',
+      engine: 'pi',
+      title: 'Symlink Home Pi',
+      cwd: '/srv/ml',
+      foreground: { pid: 203, name: 'pi', argv: ['pi'], cwd: '/srv/ml' },
+    })
+    const tTraversal = makeTerminal({
+      address: 'gpu-box/t-trav',
+      machine: 'gpu-box',
+      engine: 'pi',
+      title: 'Traversal Trap',
+      cwd: '/srv/ml',
+      foreground: { pid: 204, name: 'pi', argv: ['pi'], cwd: '/srv/ml' },
+    })
+
+    const bindings = new Map<string, SessionBinding>([
+      [
+        'gpu-box/t-homerel',
+        {
+          kind: 'file',
+          engine: 'pi',
+          path: `.pi/agent/sessions/srv/${fileName}`,
+          sessionId: '55555555-2222-4333-8444-555555555555',
+        },
+      ],
+      [
+        'gpu-box/t-tilde',
+        {
+          kind: 'file',
+          engine: 'pi',
+          path: `~/.pi/agent/sessions/srv/${fileName}`,
+          sessionId: '66666666-2222-4333-8444-555555555555',
+        },
+      ],
+      [
+        'gpu-box/t-symhome',
+        {
+          kind: 'file',
+          engine: 'pi',
+          path: `${symRemoteHome}/.pi/agent/sessions/srv/${fileName}`,
+          sessionId: '77777777-2222-4333-8444-555555555555',
+        },
+      ],
+      [
+        'gpu-box/t-trav',
+        {
+          kind: 'file',
+          engine: 'pi',
+          path: `~/.pi/agent/sessions/../../etc/passwd`,
+          sessionId: '88888888-2222-4333-8444-555555555555',
+        },
+      ],
+    ])
+
+    const pyBin = Bun.which('python3')
+    let forceMissingPython = false
+    const snapshot: HerdrSnapshot = {
+      ...makeSnapshot([tHomeRel, tTilde, tSymHomeAbs, tTraversal]),
+      machines: [
+        {
+          name: 'gpu-box',
+          host: 'gpu-box.internal',
+          state: 'connected',
+          version: '0.1.23',
+        },
+      ],
+    }
+
+    const service = new HerdrTranscriptSearchService({
+      homeDir: localHome,
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({
+          content: '',
+          total_lines: 0,
+          lines_returned: 0,
+        }),
+        machineExec: async ({ argv }) => {
+          if (forceMissingPython && argv[0] === 'python3') {
+            return {
+              stdout: '',
+              stderr: 'not found',
+              code: 127,
+              timed_out: false,
+              truncated: false,
+            }
+          }
+          const bin = argv[0] === 'python3' && pyBin ? pyBin : argv[0]!
+          const res = spawnSync(bin, argv.slice(1), {
+            env: { ...process.env, HOME: symRemoteHome },
+            encoding: 'utf8',
+            timeout: 5_000,
+          })
+          return {
+            stdout: res.stdout ?? '',
+            stderr: res.stderr ?? '',
+            code: res.status ?? 1,
+            timed_out: false,
+            truncated: false,
+          }
+        },
+      },
+      resolveActiveBinding: async (address) => {
+        const b = bindings.get(address)
+        return b ? { binding: b } : null
+      },
+    })
+
+    try {
+      // 1. python3 path: home-relative, tilde, and symlinked-$HOME absolute all match; traversal blocked!
+      if (pyBin) {
+        const pyRes = await service.search(
+          { query: 'home-relative binding needle', limit: 10 },
+          1,
+        )
+        const pyAddrs = pyRes.hits.map((h) => h.terminal).sort()
+        expect(pyAddrs).toEqual([
+          'gpu-box/t-homerel',
+          'gpu-box/t-symhome',
+          'gpu-box/t-tilde',
+        ])
+      }
+
+      // 2. POSIX fallback (python3 -> 127): home-relative, tilde (normalized), and symlinked-$HOME absolute all match; traversal blocked!
+      forceMissingPython = true
+      const posixRes = await service.search(
+        { query: 'home-relative binding needle', limit: 10 },
+        1,
+      )
+      const posixAddrs = posixRes.hits.map((h) => h.terminal).sort()
+      expect(posixAddrs).toEqual([
+        'gpu-box/t-homerel',
+        'gpu-box/t-symhome',
+        'gpu-box/t-tilde',
       ])
     } finally {
       service.dispose()

@@ -40,7 +40,38 @@ export type HighlightSpan = {
   match: boolean
 }
 
-/** Splits `text` into plain and matched spans for case-insensitive highlighting. */
+function foldWithSourceMap(text: string): {
+  folded: string
+  starts: number[]
+  ends: number[]
+} {
+  let folded = ''
+  const starts: number[] = []
+  const ends: number[] = []
+  let offset = 0
+  for (const ch of text) {
+    const next = offset + ch.length
+    const piece = ch
+      .normalize('NFD')
+      .replace(COMBINING_MARKS_RE, '')
+      .toLowerCase()
+    if (piece.length === 0) {
+      if (ends.length > 0 && COMBINING_MARKS_RE.test(ch.normalize('NFD'))) {
+        ends[ends.length - 1] = next
+      }
+      COMBINING_MARKS_RE.lastIndex = 0
+    }
+    for (let i = 0; i < piece.length; i++) {
+      starts.push(offset)
+      ends.push(next)
+    }
+    folded += piece
+    offset = next
+  }
+  return { folded, starts, ends }
+}
+
+/** Splits `text` into plain and matched spans for case- and diacritic-insensitive highlighting. */
 export function splitHighlightSpans(
   text: string,
   query: string,
@@ -49,17 +80,19 @@ export function splitHighlightSpans(
   const terms = foldForMatch(query).trim().split(/\s+/).filter(Boolean)
   if (terms.length === 0) return [{ offset: 0, text, match: false }]
 
-  // Build UTF-16 code unit mapping when folding preserves length; fall back to plain lowercase.
-  const lower = text.toLowerCase()
+  const { folded, starts, ends } = foldWithSourceMap(text)
   const intervals: Array<[number, number]> = []
-  for (const rawTerm of terms) {
-    const term = rawTerm.toLowerCase()
+  for (const term of terms) {
     if (!term) continue
     let from = 0
-    while (from <= lower.length - term.length) {
-      const idx = lower.indexOf(term, from)
+    while (from <= folded.length - term.length) {
+      const idx = folded.indexOf(term, from)
       if (idx < 0) break
-      intervals.push([idx, idx + term.length])
+      const rawStart = starts[idx]
+      const rawEnd = ends[idx + term.length - 1]
+      if (rawStart !== undefined && rawEnd !== undefined && rawEnd > rawStart) {
+        intervals.push([rawStart, rawEnd])
+      }
       from = idx + term.length
     }
   }

@@ -51,7 +51,8 @@ if not targets or not terms:
   print(json.dumps({"hits": []}))
   sys.exit(0)
 
-home = os.path.realpath(os.path.expanduser("~"))
+home_raw = os.path.expanduser("~")
+home = os.path.realpath(home_raw)
 META_RE = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\\s\\S]*?</\\1>")
 CODEX_CTX_RE = re.compile(r"^(?:# AGENTS\\.md instructions|<environment_context>|<permissions instructions>|<turn_aborted>|<subagent_notification>)")
 SPACE_RE = re.compile(r"\\s+")
@@ -172,20 +173,26 @@ def open_safe(root_rel, raw_path):
     return None
   if ".." in root_rel.split("/") or ".." in raw_path.split("/"):
     return None
+  if raw_path.startswith("~/"):
+    raw_path = raw_path[2:]
   raw_root = os.path.join(home, root_rel)
+  unres_root = os.path.join(home_raw, root_rel)
   root = os.path.realpath(raw_root)
-  cand = raw_path if os.path.isabs(raw_path) else os.path.join(home, raw_path)
   if os.path.isabs(raw_path):
-    if cand.startswith(root + os.sep):
-      rel = cand[len(root) + 1:]
-    elif cand.startswith(raw_root + os.sep):
-      rel = cand[len(raw_root) + 1:]
+    if raw_path.startswith(root + os.sep):
+      rel = raw_path[len(root) + 1:]
+    elif raw_path.startswith(raw_root + os.sep):
+      rel = raw_path[len(raw_root) + 1:]
+    elif raw_path.startswith(unres_root + os.sep):
+      rel = raw_path[len(unres_root) + 1:]
     else:
       return None
   else:
-    if not cand.startswith(raw_root + os.sep):
+    if not raw_path.startswith(root_rel + "/"):
       return None
-    rel = cand[len(raw_root) + 1:]
+    rel = raw_path[len(root_rel) + 1:]
+  if not rel:
+    return None
   cand = os.path.join(root, rel)
   cur = root
   for seg in [s for s in rel.split("/") if s]:
@@ -276,12 +283,39 @@ function isPythonMissing(code: number | null, stderr: string): boolean {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in remote transcript paths
 const REMOTE_PATH_CTRL_RE = /[\x00-\x1f\x7f]/
 
-function isSafeRemoteTranscriptPath(rawPath: string, rootRel: string): boolean {
-  if (!rawPath || REMOTE_PATH_CTRL_RE.test(rawPath)) return false
-  if (!rawPath.startsWith('/') && !rawPath.startsWith('~/')) return false
+/**
+ * Validates and normalizes a remote transcript path for both `python3` and
+ * POSIX `sh` scripts:
+ * - Home-relative `${rootRel}/...` (as produced by `boundTranscriptPath`) passes as-is.
+ * - Tilde `~/${rootRel}/...` normalizes to home-relative `${rootRel}/...`.
+ * - Absolute `/.../${rootRel}/...` passes as-is (verified against remote `$HOME` on host).
+ */
+function normalizeRemoteTranscriptPath(
+  rawPath: string,
+  rootRel: string,
+): string | null {
+  if (!rawPath || REMOTE_PATH_CTRL_RE.test(rawPath) || rawPath.includes('\\')) {
+    return null
+  }
   const parts = rawPath.split('/')
-  if (parts.includes('..')) return false
-  return rawPath.includes(`/${rootRel}/`)
+  if (parts.includes('..')) return null
+
+  const strippedTilde = rawPath.startsWith('~/') ? rawPath.slice(2) : rawPath
+  if (!strippedTilde.startsWith('/')) {
+    const prefix = `${rootRel}/`
+    if (
+      !strippedTilde.startsWith(prefix) ||
+      strippedTilde.length <= prefix.length
+    ) {
+      return null
+    }
+    return strippedTilde
+  }
+
+  const marker = `/${rootRel}/`
+  const idx = strippedTilde.indexOf(marker)
+  if (idx < 0 || idx + marker.length >= strippedTilde.length) return null
+  return strippedTilde
 }
 
 /**
@@ -307,9 +341,11 @@ export async function searchRemoteMachineTranscripts(input: {
   for (const target of input.targets) {
     if (safeTargets.length >= REMOTE_SEARCH_MAX_TARGETS_PER_HOST) break
     const rootRel = allowedRootRelative(target.engine)
-    if (!isSafeRemoteTranscriptPath(target.path, rootRel)) continue
+    const normalizedPath = normalizeRemoteTranscriptPath(target.path, rootRel)
+    if (!normalizedPath) continue
     safeTargets.push({
       ...target,
+      path: normalizedPath,
       rootRel,
     })
   }

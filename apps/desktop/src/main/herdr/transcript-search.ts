@@ -628,8 +628,11 @@ export class HerdrTranscriptSearchService
               text: msg.text,
               folded: foldSearchText(msg.text),
             })
-            if (state.messages.length > MAX_INDEXED_MESSAGES_PER_FILE) {
-              state.messages.shift()
+            if (state.messages.length >= MAX_INDEXED_MESSAGES_PER_FILE * 2) {
+              state.messages.splice(
+                0,
+                state.messages.length - MAX_INDEXED_MESSAGES_PER_FILE,
+              )
             }
           }
         },
@@ -678,7 +681,8 @@ export class HerdrTranscriptSearchService
           cancelOnAbort: false,
         })
         if (settledState) {
-          return findNewestMatchInIndexed(settledState.messages, terms)
+          const hit = findNewestMatchInIndexed(settledState.messages, terms)
+          if (hit || !sliceAbort.signal.aborted) return hit
         }
       } finally {
         clearTimeout(timer)

@@ -545,12 +545,27 @@ test('Slice C4 end-to-end in real Electron: Cmd+K In Agent Chats -> pre-filled C
               message: 'Vela CLI permissions are managed by project settings.',
             }
           }
+          const isRestart = cur.engine !== 'pi'
+          const nextAddress = isRestart
+            ? `${cur.address}-${input.tier}`
+            : cur.address
           const updated: HerdrTerminal = {
             ...cur,
+            address: nextAddress,
+            argv:
+              cur.engine === 'claude' && input.tier === 'bypass'
+                ? ['claude', '--dangerously-skip-permissions']
+                : cur.argv,
             labels: {
               ...cur.labels,
               'vela.permission_mode': input.tier,
             },
+          }
+          if (isRestart && transcriptsArg[cur.address]) {
+            transcriptsArg[nextAddress] = {
+              ...structuredClone(transcriptsArg[cur.address]!),
+              terminal: nextAddress,
+            }
           }
           liveSnap = {
             ...liveSnap,
@@ -562,9 +577,9 @@ test('Slice C4 end-to-end in real Electron: Cmd+K In Agent Chats -> pre-filled C
           return {
             ok: true,
             tier: input.tier,
-            appliedVia: cur.engine === 'pi' ? 'live_label' : 'restart_resume',
+            appliedVia: isRestart ? 'restart_resume' : 'live_label',
             terminal: structuredClone(updated),
-            restarted: false,
+            restarted: isRestart,
           }
         },
       }
@@ -700,7 +715,26 @@ test('Slice C4 end-to-end in real Electron: Cmd+K In Agent Chats -> pre-filled C
     { terminal: 'gpu-box/t-pi', tier: 'ask' },
   ])
 
-  // 5. Navigate to Vela CLI terminal -> honest read-only Ask chip (Bypass option disabled).
+  // 5. Switch Ask -> Bypass on Claude (restart_resume replacing t-local -> t-local-bypass) preserves unsent Composer draft!
+  await page.getByRole('button', { name: /Gateway Auth Refactor/ }).click()
+  await page
+    .getByRole('heading', { name: 'Gateway Auth Refactor', exact: true })
+    .waitFor()
+  const claudeComposer = page.getByRole('textbox', {
+    name: 'Message Gateway Auth Refactor',
+    exact: true,
+  })
+  await claudeComposer.waitFor()
+  await claudeComposer.fill('Keep my unsent prompt across permission restart')
+  await page.locator('[data-herdr-permission-chip="ask"]').click()
+  await page.locator('[data-herdr-permission-option="bypass"]').click()
+  await page.locator('[data-herdr-terminal="t-local-bypass"]').waitFor()
+  await page.locator('[data-herdr-permission-chip="bypass"]').waitFor()
+  expect(await claudeComposer.inputValue()).toBe(
+    'Keep my unsent prompt across permission restart',
+  )
+
+  // 6. Navigate to Vela CLI terminal -> honest read-only Ask chip (Bypass option disabled).
   await page.getByRole('button', { name: /Vela Release Helper/ }).click()
   await page
     .getByRole('heading', { name: 'Vela Release Helper', exact: true })

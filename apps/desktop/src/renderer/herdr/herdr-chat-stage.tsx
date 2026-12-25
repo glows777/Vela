@@ -20,6 +20,7 @@ import type {
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
+import { transferComposerDraft } from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
@@ -503,7 +504,15 @@ export function HerdrChatComposerDock({
                   disabled={isBlocked}
                   onTerminalReplaced={
                     onResumeTerminal
-                      ? (next) => onResumeTerminal(next, false)
+                      ? (next) => {
+                          if (next.address !== terminal.address) {
+                            transferComposerDraft(
+                              `herdr:${terminal.address}`,
+                              `herdr:${next.address}`,
+                            )
+                          }
+                          onResumeTerminal(next, false)
+                        }
                       : undefined
                   }
                   onError={onScheduleError}
