@@ -299,7 +299,13 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
               : null
           }, 'pi selector screen rendered Allow once')
           expect(approval.statusKind).toBe('permission')
-          expect(approval.parsed.mode).toBe('inline-terminal')
+          expect(approval.parsed.mode).toBe('numbered')
+          expect(approval.parsed.bare).toBe(true)
+          expect(approval.parsed.options.map((opt) => opt.label)).toEqual([
+            'Allow once',
+            'Allow for session',
+            'Deny',
+          ])
           expect(approval.parsed.screen).toContain('Allow once')
           expect(approval.parsed.screen).toContain('Allow for session')
           expect(approval.parsed.screen).toContain('Deny')
