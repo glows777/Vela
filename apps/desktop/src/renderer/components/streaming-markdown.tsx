@@ -25,6 +25,12 @@ import {
   hasVelaMdxSignal,
   maskStreamingPreMdxText,
 } from '../../shared/intelligent-ui/mdx-scanner.ts'
+import {
+  advanceIncrementalMarkdownSplit,
+  healStreamingMarkdownTail,
+  type IncrementalMarkdownSplitState,
+  type StableMarkdownBlock,
+} from '../../shared/streaming-markdown-heal.ts'
 import { useI18n } from '../i18n.tsx'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import { vela } from '../vela.ts'
@@ -38,6 +44,14 @@ import {
   LocalMarkdownImageLink,
 } from './image-preview.tsx'
 import {
+  createRemarkExtDashRules,
+  MarkdownBlockquote,
+  MarkdownDetails,
+  rehypeCodeLinks,
+  remarkGithubAlerts,
+  remarkSafeDetails,
+} from './markdown-alerts.tsx'
+import {
   createRemarkMathResilience,
   KATEX_OPTIONS,
   shieldNonMathDollars,
@@ -49,12 +63,11 @@ import {
   type MarkdownChild,
   type MarkdownRoot,
 } from './markdown-media-blocks.tsx'
-import { styles } from './message-styles.ts'
 import {
-  FENCE_CLOSE_RE,
-  FENCE_OPEN_RE,
-  holdbackIncompleteFenceTail,
-} from './streaming-fence-holdback.ts'
+  MarkdownBlockSourceContext,
+  MarkdownTable,
+} from './markdown-table-toolbar.tsx'
+import { styles } from './message-styles.ts'
 
 type MarkdownElement = Extract<MarkdownChild, { type: 'element' }>
 
@@ -64,7 +77,6 @@ type InkSlice = {
   delayMs: number
   addedAt: number
 }
-type MarkdownSegment = { text: string; offset: number }
 
 export type StreamingInkState = {
   paintedLen: number
@@ -172,11 +184,6 @@ export function advanceStreamingInkState(
   state.slices = nextSlices
 }
 
-const REF_LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:/m
-const INDENTED_RE = /^(?: {2,}|\t)/
-const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])(?:\s|$)/
-const FOOTNOTE_DEF_RE = /^ {0,3}\[\^/
-const MATH_BLOCK_FENCE_RE = /^ {0,3}\$\$[ \t]*$/
 const WORD_RE = /\S+\s*/g
 const CJK_SPLIT_RE =
   /([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+)/g
@@ -197,16 +204,30 @@ const PROSE_TAGS = new Set([
   'em',
   'del',
   'a',
+  'summary',
 ])
-const CONTAINER_TAGS = new Set(['ul', 'ol', 'table', 'thead', 'tbody', 'tr'])
+const CONTAINER_TAGS = new Set([
+  'ul',
+  'ol',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'details',
+])
 const EMPTY_SLICES: readonly InkSlice[] = []
+const EMPTY_STABLE_BLOCKS: readonly StableMarkdownBlock[] = []
 type MarkdownPlugins = NonNullable<
   ComponentPropsWithoutRef<typeof Markdown>['remarkPlugins']
 >
 type RehypePlugins = NonNullable<
   ComponentPropsWithoutRef<typeof Markdown>['rehypePlugins']
 >
-const BASE_REMARK_PLUGINS: MarkdownPlugins = [remarkGfm, remarkMath]
+const REMARK_GFM_PLUGIN: MarkdownPlugins[number] = [
+  remarkGfm,
+  { singleTilde: false },
+]
+const BASE_REMARK_PLUGINS: MarkdownPlugins = [REMARK_GFM_PLUGIN, remarkMath]
 const BASE_REHYPE_PLUGINS: RehypePlugins = [[rehypeKatex, KATEX_OPTIONS]]
 const REHYDRATE_SKIP_LEN = 160
 const MAX_BURST_SEGMENTS = 40
@@ -219,6 +240,8 @@ const CJK_CHUNK_SIZE = 3
 function MessageLink({
   children,
   href,
+  className,
+  title,
   node,
 }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
   const { t } = useI18n()
@@ -247,10 +270,14 @@ function MessageLink({
   if (!href || !URL.canParse(href)) return <>{children}</>
   const protocol = new URL(href).protocol
   if (protocol !== 'http:' && protocol !== 'https:') return <>{children}</>
+  const isCodeLink = node?.properties?.['data-code-link'] === 'true'
   return (
     <>
       <a
         href={href}
+        className={className}
+        title={title}
+        data-code-link={isCodeLink ? 'true' : undefined}
         onClick={(event) => {
           const target = event.target
           if (
@@ -286,22 +313,13 @@ const markdownUrlTransform: UrlTransform = (href, key, node) => {
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
 }
 
-function MarkdownTable({
-  children,
-  node,
-}: ComponentPropsWithoutRef<'table'> & ExtraProps) {
-  return (
-    <div className={styles.table} data-source={node?.properties['data-source']}>
-      <table>{children}</table>
-    </div>
-  )
-}
-
 const MARKDOWN_COMPONENTS: Components = {
   a: MessageLink,
+  blockquote: MarkdownBlockquote,
+  details: MarkdownDetails,
   pre: CodeBlock,
   table: MarkdownTable,
-  ...createMarkdownMediaComponents([CodeBlock, MarkdownTable]),
+  ...createMarkdownMediaComponents([CodeBlock, MarkdownTable, MarkdownDetails]),
 }
 
 // Identify a top-level Markdown block by its source item and UTF-16 offset.
@@ -328,126 +346,6 @@ function markSources(
       }
       child.properties['data-source'] = `${currentIndex}:${offset - start}`
     }
-  }
-}
-
-/** Splits streaming Markdown on clean blank-line boundaries so earlier blocks stay memoized. */
-function splitStableMarkdownPrefix(text: string): {
-  stableBlocks: MarkdownSegment[]
-  tail: MarkdownSegment
-} {
-  if (!text || REF_LINK_DEF_RE.test(text)) {
-    return { stableBlocks: [], tail: { text, offset: 0 } }
-  }
-  const lines: Array<{ start: number; end: number; content: string }> = []
-  let pos = 0
-  while (pos <= text.length) {
-    const nl = text.indexOf('\n', pos)
-    if (nl < 0) {
-      lines.push({ start: pos, end: text.length, content: text.slice(pos) })
-      break
-    }
-    const end = nl > pos && text[nl - 1] === '\r' ? nl - 1 : nl
-    lines.push({ start: pos, end, content: text.slice(pos, end) })
-    pos = nl + 1
-    if (pos === text.length) {
-      lines.push({ start: pos, end: pos, content: '' })
-      break
-    }
-  }
-
-  const stableBlocks: MarkdownSegment[] = []
-  let fence: { char: '`' | '~'; len: number } | null = null
-  let inMathBlock = false
-  let blockStart = 0
-  let blockFirstNonEmpty = ''
-  let lastNonEmpty = ''
-  let lastNonEmptyEnd = 0
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const content = line.content
-    if (fence) {
-      const close = FENCE_CLOSE_RE.exec(content)
-      if (
-        close &&
-        close[1]![0] === fence.char &&
-        close[1]!.length >= fence.len
-      ) {
-        fence = null
-      }
-      if (content.trim() !== '') {
-        lastNonEmpty = content
-        lastNonEmptyEnd = line.end
-      }
-      continue
-    }
-    if (inMathBlock) {
-      if (MATH_BLOCK_FENCE_RE.test(content)) {
-        inMathBlock = false
-      }
-      if (content.trim() !== '') {
-        lastNonEmpty = content
-        lastNonEmptyEnd = line.end
-      }
-      continue
-    }
-    const open = FENCE_OPEN_RE.exec(content)
-    if (open) {
-      const marker = open[1]!
-      const info = open[2] ?? ''
-      if (marker[0] !== '`' || !info.includes('`')) {
-        fence = { char: marker[0] as '`' | '~', len: marker.length }
-        if (!blockFirstNonEmpty) blockFirstNonEmpty = content
-        lastNonEmpty = content
-        lastNonEmptyEnd = line.end
-        continue
-      }
-    }
-    if (MATH_BLOCK_FENCE_RE.test(content)) {
-      inMathBlock = true
-      if (!blockFirstNonEmpty) blockFirstNonEmpty = content
-      lastNonEmpty = content
-      lastNonEmptyEnd = line.end
-      continue
-    }
-    if (content.trim() === '') {
-      let j = i + 1
-      while (j < lines.length && lines[j]!.content.trim() === '') j++
-      if (j < lines.length && lastNonEmpty !== '') {
-        const nextContent = lines[j]!.content
-        const isSafe =
-          !INDENTED_RE.test(lastNonEmpty) &&
-          !INDENTED_RE.test(nextContent) &&
-          !(lastNonEmpty.includes('|') && nextContent.includes('|')) &&
-          !(
-            (LIST_ITEM_RE.test(blockFirstNonEmpty) ||
-              LIST_ITEM_RE.test(lastNonEmpty)) &&
-            LIST_ITEM_RE.test(nextContent)
-          ) &&
-          !FOOTNOTE_DEF_RE.test(nextContent)
-        if (isSafe) {
-          stableBlocks.push({
-            text: text.slice(blockStart, lastNonEmptyEnd),
-            offset: blockStart,
-          })
-          blockStart = lines[j]!.start
-          blockFirstNonEmpty = ''
-          lastNonEmpty = ''
-          lastNonEmptyEnd = blockStart
-        }
-      }
-      i = j - 1
-      continue
-    }
-    if (!blockFirstNonEmpty) blockFirstNonEmpty = content
-    lastNonEmpty = content
-    lastNonEmptyEnd = line.end
-  }
-
-  return {
-    stableBlocks,
-    tail: { text: text.slice(blockStart), offset: blockStart },
   }
 }
 
@@ -574,6 +472,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   baseOffset,
   slices,
   scope,
+  isLiveTail = false,
 }: {
   text: string
   index?: number
@@ -581,56 +480,83 @@ const MarkdownBlock = memo(function MarkdownBlock({
   baseOffset: number
   slices: readonly InkSlice[]
   scope?: Omit<CodeBlockScope, 'baseOffset'>
+  isLiveTail?: boolean
 }) {
   const shielded = useMemo(() => shieldNonMathDollars(text), [text])
   const remarkPlugins = useMemo<MarkdownPlugins>(() => {
-    if (!shielded.sentinel && !text.includes('$')) return BASE_REMARK_PLUGINS
-    return [
-      remarkGfm,
-      remarkMath,
-      createRemarkMathResilience(shielded.sentinel, shielded.text),
-    ]
+    const needsMath = Boolean(shielded.sentinel) || text.includes('$')
+    const needsDashRules = text.includes('---') && text.includes('\n')
+    const needsAlerts = text.includes('[!')
+    const needsDetails =
+      text.includes('<') && text.toLowerCase().includes('<details')
+    if (!needsMath && !needsDashRules && !needsAlerts && !needsDetails) {
+      return BASE_REMARK_PLUGINS
+    }
+    const list: MarkdownPlugins = [REMARK_GFM_PLUGIN, remarkMath]
+    if (needsMath) {
+      list.push(createRemarkMathResilience(shielded.sentinel, shielded.text))
+    }
+    if (needsDashRules) {
+      list.push(createRemarkExtDashRules(shielded.text))
+    }
+    if (needsAlerts) {
+      list.push(remarkGithubAlerts)
+    }
+    if (needsDetails) {
+      list.push(remarkSafeDetails)
+    }
+    return list
   }, [shielded, text])
 
   const rehypePlugins = useMemo<RehypePlugins>(() => {
     const hasSources = index !== undefined || Boolean(starts)
-    if (!hasSources && slices.length === 0) return BASE_REHYPE_PLUGINS
+    const needsCodeLinks = text.includes('`') && /https?:\/\//i.test(text)
+    if (!hasSources && slices.length === 0 && !needsCodeLinks) {
+      return BASE_REHYPE_PLUGINS
+    }
     const list: RehypePlugins = [[rehypeKatex, KATEX_OPTIONS]]
+    if (needsCodeLinks) list.push(rehypeCodeLinks)
     if (hasSources) list.push(markSources(index, starts, baseOffset))
     if (slices.length > 0) list.push(markFreshSlices(slices))
     return list
-  }, [index, starts, baseOffset, slices])
+  }, [index, starts, baseOffset, slices, text])
 
   const blockScope = useMemo(
     () => (scope ? { ...scope, baseOffset } : undefined),
     [scope, baseOffset],
   )
+  const blockSource = useMemo(
+    () => ({ sourceText: text, isLiveTail }),
+    [text, isLiveTail],
+  )
 
-  const content = (
-    <Markdown
-      skipHtml
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      urlTransform={markdownUrlTransform}
-      components={MARKDOWN_COMPONENTS}
-    >
-      {shielded.text}
-    </Markdown>
+  const rendered = (
+    <MarkdownBlockSourceContext.Provider value={blockSource}>
+      <Markdown
+        skipHtml
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        urlTransform={markdownUrlTransform}
+        components={MARKDOWN_COMPONENTS}
+      >
+        {shielded.text}
+      </Markdown>
+    </MarkdownBlockSourceContext.Provider>
   )
 
   return blockScope ? (
     <CodeBlockScopeContext.Provider value={blockScope}>
-      {content}
+      {rendered}
     </CodeBlockScopeContext.Provider>
   ) : (
-    content
+    rendered
   )
 })
 
 /**
- * Renders assistant Markdown with block-prefix memoization while streaming and
- * unified subtle inline ink-in on single-token and multi-segment tail deltas
- * without remounting previously painted spans.
+ * Renders assistant Markdown with O(delta) block-prefix memoization, live
+ * streaming syntax healing, and unified subtle inline ink-in on single-token
+ * and multi-segment tail deltas without remounting previously painted spans.
  */
 export const ReplyText = memo(function ReplyText({
   text,
@@ -662,21 +588,42 @@ export const ReplyText = memo(function ReplyText({
   const streamText =
     allowMdx && live && !isMdx ? maskStreamingPreMdxText(text) : text
   const wasSplitRef = useRef(false)
+  const splitStateRef = useRef<IncrementalMarkdownSplitState | null>(null)
+
   const split = useMemo(() => {
     if (!isMdx && (live || wasSplitRef.current) && !starts) {
-      const next = splitStableMarkdownPrefix(streamText)
+      const next = advanceIncrementalMarkdownSplit(
+        splitStateRef.current,
+        streamText,
+      )
+      splitStateRef.current = next
       if (next.stableBlocks.length > 0) wasSplitRef.current = true
       return next
     }
-    return {
-      stableBlocks: [] as MarkdownSegment[],
-      tail: { text: streamText, offset: 0 },
-    }
+    splitStateRef.current = null
+    return null
   }, [isMdx, streamText, live, starts])
-  const tailText = live
-    ? holdbackIncompleteFenceTail(split.tail.text)
-    : split.tail.text
-  const visibleLen = split.tail.offset + tailText.length
+
+  const stableBlocks = split ? split.stableBlocks : EMPTY_STABLE_BLOCKS
+  const rawTail = split ? split.tail : { text: streamText, offset: 0 }
+  const tailRefDefsSuffix = split ? split.tailRefDefsSuffix : ''
+
+  const healedTail = useMemo(
+    () =>
+      live
+        ? healStreamingMarkdownTail(rawTail.text)
+        : {
+            sourceText: rawTail.text,
+            healedText: rawTail.text,
+            sourceLen: rawTail.text.length,
+          },
+    [live, rawTail.text],
+  )
+  const tailText = healedTail.sourceText
+  const tailRenderText = tailRefDefsSuffix
+    ? `${healedTail.healedText}${tailRefDefsSuffix}`
+    : healedTail.healedText
+  const visibleLen = rawTail.offset + tailText.length
 
   const inkRef = useRef<StreamingInkState | null>(null)
   let inkState = inkRef.current
@@ -684,7 +631,7 @@ export const ReplyText = memo(function ReplyText({
     inkState = createStreamingInkState(
       text.length,
       visibleLen,
-      split.tail.offset,
+      rawTail.offset,
       live,
       reduced,
     )
@@ -693,7 +640,7 @@ export const ReplyText = memo(function ReplyText({
   advanceStreamingInkState(inkState, {
     text,
     tailText,
-    tailOffset: split.tail.offset,
+    tailOffset: rawTail.offset,
     visibleLen,
     isMdx,
     live,
@@ -720,6 +667,7 @@ export const ReplyText = memo(function ReplyText({
         baseOffset={0}
         slices={EMPTY_SLICES}
         scope={scope}
+        isLiveTail={live}
       />
     )
     return (
@@ -747,17 +695,31 @@ export const ReplyText = memo(function ReplyText({
       data-reading-text
       data-typing={live || undefined}
     >
-      {[...split.stableBlocks, split.tail].map((block) => (
-        <MarkdownBlock
-          key={block.offset}
-          text={block === split.tail ? tailText : block.text}
-          index={index}
-          starts={starts}
-          baseOffset={block.offset}
-          slices={block === split.tail ? tailSlices : EMPTY_SLICES}
-          scope={scope}
-        />
-      ))}
+      {[...stableBlocks, null].map((block) =>
+        block ? (
+          <MarkdownBlock
+            key={block.offset}
+            text={block.renderText}
+            index={index}
+            starts={starts}
+            baseOffset={block.offset}
+            slices={EMPTY_SLICES}
+            scope={scope}
+            isLiveTail={false}
+          />
+        ) : (
+          <MarkdownBlock
+            key={rawTail.offset}
+            text={tailRenderText}
+            index={index}
+            starts={starts}
+            baseOffset={rawTail.offset}
+            slices={tailSlices}
+            scope={scope}
+            isLiveTail={live}
+          />
+        ),
+      )}
     </div>
   )
 })
