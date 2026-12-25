@@ -23,7 +23,6 @@ import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import { formatClock } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
-import { VelaUiPreparing } from '../intelligent-ui/fluid-slot.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
@@ -135,7 +134,6 @@ function applyRevealedTailText(
 
 function HerdrLivePreviewTurn({
   text,
-  maskedIntelligentUi = false,
   thinking,
   phase = 'streaming',
   source,
@@ -146,7 +144,6 @@ function HerdrLivePreviewTurn({
   thinkingSessionId,
 }: {
   text: string
-  maskedIntelligentUi?: boolean
   thinking?: string | null
   phase?: HerdrLivePreviewPhase
   source?: HerdrLivePreviewSource
@@ -160,7 +157,7 @@ function HerdrLivePreviewTurn({
   const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
     ? ''
     : trimmedThinking
-  const hasVisibleReply = Boolean(text || maskedIntelligentUi)
+  const hasVisibleReply = Boolean(text)
   const thinkingActive = !hasVisibleReply && phase === 'streaming'
   const showThinking = Boolean(
     thinkingBody || (trimmedThinking && thinkingActive),
@@ -199,11 +196,6 @@ function HerdrLivePreviewTurn({
           runId={runId}
           blockKey="herdr-live-preview"
         />
-      ) : null}
-      {maskedIntelligentUi ? (
-        <div>
-          <VelaUiPreparing />
-        </div>
       ) : null}
     </article>
   )
@@ -281,17 +273,12 @@ export function HerdrLivePreviewLeaf({
   thinkingSessionId?: string
 }) {
   const reveal = useHerdrRevealSnapshot(store)
-  if (
-    !reveal.previewText &&
-    !reveal.previewThinking &&
-    !reveal.previewMaskedIntelligentUi
-  ) {
+  if (!reveal.previewText && !reveal.previewThinking) {
     return null
   }
   return (
     <HerdrLivePreviewTurn
       text={reveal.previewText ?? ''}
-      maskedIntelligentUi={reveal.previewMaskedIntelligentUi}
       thinking={reveal.previewThinking}
       phase={phase}
       source={source}

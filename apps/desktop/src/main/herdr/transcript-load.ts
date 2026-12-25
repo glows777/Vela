@@ -15,7 +15,7 @@ import {
 } from './binding.ts'
 import type { HerdrClient } from './client.ts'
 import {
-  extractLastTurnPrompts,
+  extractLastAssistantText,
   isTranscriptAwaitingReply,
 } from './live-preview-context.ts'
 import {
@@ -74,8 +74,6 @@ export type HerdrTranscriptServiceOptions = {
   pendingPollMs?: number
   remoteWorkingPollMs?: number
   prefetchDelayMs?: number
-  livePreviewPollMs?: number
-  livePreviewStyledPollMs?: number
   livePreviewSettlingTtlMs?: number
   sendNudgeDelaysMs?: readonly [number, number]
   onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
@@ -473,7 +471,7 @@ export function persistAutoSessionLabel(input: {
 export function buildCommittedTranscriptMeta(
   state: HerdrTranscriptState<Message>,
 ) {
-  const { lastAssistantText } = extractLastTurnPrompts(state.messages)
+  const lastAssistantText = extractLastAssistantText(state.messages)
   const lastMsg = state.messages.at(-1)
   return {
     totalLines: state.totalLines,

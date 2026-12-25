@@ -24,13 +24,6 @@ import {
   isStrictlyInside,
   readLocalBoundedNoFollow,
 } from '../src/main/herdr/safe-fs.ts'
-import {
-  capTextWithTail,
-  finalizeScrolledPreviewSnapshot,
-  joinWrappedPreviewLines,
-  splitStyledScreenLines,
-  stitchScrolled,
-} from '../src/main/herdr/screen-stitch.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -107,59 +100,6 @@ describe('Herdr ANSI primitives (ansi.ts)', () => {
       (ch) => !/\s/.test(ch),
     )
     expect(oscAndCursor[firstVisible]).toBe('❯')
-  })
-})
-
-describe('Herdr screen stitching & tail capping (screen-stitch.ts)', () => {
-  test('splits styled screen rows, unwraps CJK soft-wraps, and stitches scrolled thinking/prose', () => {
-    expect(splitStyledScreenLines('a\nb\nc\n\n')).toBeNull()
-    const split = splitStyledScreenLines(
-      '\x1b[2mrow1\x1b[0m  \nrow2\nrow3\nrow4\n   \n',
-    )
-    expect(split).toEqual({
-      rawLines: ['\x1b[2mrow1\x1b[0m', 'row2', 'row3', 'row4'],
-      cleanLines: ['row1', 'row2', 'row3', 'row4'],
-    })
-
-    // Width 10: 5 CJK chars = visualWidth 10 >= 8 -> unwraps without newline
-    const joined = joinWrappedPreviewLines(
-      [
-        { text: '这是一段测', rawClean: '这是一段测' },
-        { text: '试文本', rawClean: '试文本' },
-        { text: 'next line', rawClean: 'next line' },
-      ],
-      10,
-    )
-    expect(joined).toBe('这是一段测试文本\nnext line')
-
-    // Ambiguous anchor fails closed
-    expect(
-      stitchScrolled('alpha beta\nalpha beta', 'alpha beta\ngamma'),
-    ).toBeNull()
-    expect(
-      stitchScrolled(
-        'line one\nanchor row\nold tail',
-        'anchor row\nold tail plus',
-      ),
-    ).toBe('line one\nanchor row\nold tail plus')
-
-    const capped = capTextWithTail('hello world', undefined, undefined, 5)
-    expect(capped).toEqual({ text: 'hello', tail: 'world' })
-
-    const finalized = finalizeScrolledPreviewSnapshot({
-      visibleProse: 'anchor prose\nmore output',
-      visibleThinking: '',
-      scrolled: true,
-      previous: {
-        text: 'prefix line\nanchor prose',
-        thinking: 'kept thinking',
-      },
-      maxBytes: 1024,
-    })
-    expect(finalized).toEqual({
-      text: 'prefix line\nanchor prose\nmore output',
-      thinking: 'kept thinking',
-    })
   })
 })
 
