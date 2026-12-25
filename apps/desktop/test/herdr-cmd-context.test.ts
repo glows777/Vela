@@ -126,6 +126,17 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
     )
     expect(unknownMaxHtml).toContain('42k')
     expect(unknownMaxHtml).not.toContain('%')
+    expect(unknownMaxHtml).not.toContain('<button')
+
+    const clickableHtml = renderToStaticMarkup(
+      createElement(HerdrContextRing, {
+        usage: { usedTokens: 113_420, maxTokens: 200_000, percent: 56 },
+        onCompact: () => {},
+      }),
+    )
+    expect(clickableHtml).toContain('<button')
+    expect(clickableHtml).toContain('data-context-compact="true"')
+    expect(clickableHtml).toContain('Click to compact context (/compact)')
   })
 
   test('maps HerdrSlashCommands alongside /btw & /side with crisp categories', () => {
@@ -900,14 +911,14 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     const agents = sidebar.getByRole('region', { name: 'Agents' })
     await agents.waitFor({ timeout: 10_000 })
 
-    // 1. Open Claude GUI chat -> Context Usage Ring shows 113k · 56% with tooltip and normal tone.
+    // 1. Open Claude GUI chat -> Context Usage Ring shows 113k · 56% with clickable compact tooltip and normal tone.
     await agents.getByRole('button', { name: /Claude Workspace/ }).click()
     const ring = page.locator('[data-herdr-context-ring="true"]')
     await ring.waitFor()
     expect(await ring.textContent()).toContain('113k')
     expect(await ring.textContent()).toContain('56%')
     expect(await ring.getAttribute('title')).toBe(
-      'Context: 113,420 / 200,000 (56%)',
+      'Context: 113,420 / 200,000 (56%)\nClick to compact context (/compact)',
     )
     expect(await ring.getAttribute('data-context-tone')).toBe('normal')
 
@@ -1157,7 +1168,9 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     await agents.getByRole('button', { name: /Pi Local/ }).click()
     await ring.waitFor()
     expect(await ring.textContent()).toBe('42k')
-    expect(await ring.getAttribute('title')).toBe('Context: 42,000 tokens')
+    expect(await ring.getAttribute('title')).toBe(
+      'Context: 42,000 tokens\nClick to compact context (/compact)',
+    )
 
     await agents.getByRole('button', { name: /Agy Clean/ }).click()
     await page.locator('textarea[data-draft="herdr:t-agy"]').waitFor()
