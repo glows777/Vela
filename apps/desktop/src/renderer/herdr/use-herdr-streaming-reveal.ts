@@ -15,21 +15,27 @@ import {
 import { useStreamingPageGuards } from '../components/streaming-page-guards.ts'
 import {
   computeMarkdownPrefixHandoff,
+  HERDR_COMMIT_CATCH_UP_MS,
   HerdrStreamingRevealState,
+  isStandaloneWordCodePoint,
   type RevealSyncInput,
   reconcileLivePreview,
   type StreamingRevealOutput,
   StreamingRevealPacer,
   safeRevealBoundary,
+  snapWordRevealBoundary,
 } from './streaming-reveal-pacer.ts'
 
 export {
   computeMarkdownPrefixHandoff,
+  HERDR_COMMIT_CATCH_UP_MS,
   HerdrStreamingRevealState,
+  isStandaloneWordCodePoint,
   reconcileLivePreview,
   type StreamingRevealOutput,
   StreamingRevealPacer,
   safeRevealBoundary,
+  snapWordRevealBoundary,
 }
 
 export type StreamingRevealInput = Omit<

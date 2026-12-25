@@ -46,18 +46,19 @@ export type SimpleMessageKey =
   | "chat.composer.runningPlaceholder" | "chat.composer.sendingWhenReady"
   | "chat.composer.slashAria" | "chat.composer.slashTitle" | "chat.composer.steer"
   | "chat.composer.steerAria" | "chat.conversation.jumpToBottom"
-  | "chat.conversation.loadingEarlier" | "chat.conversation.projectChatAria"
-  | "chat.conversation.retryEarlier" | "chat.conversation.sessionMessagesAria"
-  | "chat.conversation.showEarlier" | "chat.enginePicker.clearFilter"
-  | "chat.enginePicker.engineAria" | "chat.enginePicker.engineDefault"
-  | "chat.enginePicker.filterAria" | "chat.enginePicker.filterPlaceholder"
-  | "chat.enginePicker.loading" | "chat.enginePicker.model" | "chat.enginePicker.setupHint"
-  | "chat.error.dismissAria" | "chat.error.modelError" | "chat.error.stoppedTitle"
-  | "chat.error.technicalDetails" | "chat.error.unknown" | "chat.error.updateKey" | "chat.find.aria"
-  | "chat.find.closeAria" | "chat.find.closeTitle" | "chat.find.loadedOnly" | "chat.find.nextAria"
-  | "chat.find.nextTitle" | "chat.find.placeholder" | "chat.find.prevAria" | "chat.find.prevTitle"
-  | "chat.fork.action" | "chat.fork.cancelled" | "chat.fork.currentTip" | "chat.fork.description"
-  | "chat.fork.title" | "chat.history.larkUnavailable" | "chat.history.openFullSession"
+  | "chat.conversation.jumpToBottomLive" | "chat.conversation.loadingEarlier"
+  | "chat.conversation.projectChatAria" | "chat.conversation.retryEarlier"
+  | "chat.conversation.sessionMessagesAria" | "chat.conversation.showEarlier"
+  | "chat.enginePicker.clearFilter" | "chat.enginePicker.engineAria"
+  | "chat.enginePicker.engineDefault" | "chat.enginePicker.filterAria"
+  | "chat.enginePicker.filterPlaceholder" | "chat.enginePicker.loading" | "chat.enginePicker.model"
+  | "chat.enginePicker.setupHint" | "chat.error.dismissAria" | "chat.error.modelError"
+  | "chat.error.stoppedTitle" | "chat.error.technicalDetails" | "chat.error.unknown"
+  | "chat.error.updateKey" | "chat.find.aria" | "chat.find.closeAria" | "chat.find.closeTitle"
+  | "chat.find.loadedOnly" | "chat.find.nextAria" | "chat.find.nextTitle" | "chat.find.placeholder"
+  | "chat.find.prevAria" | "chat.find.prevTitle" | "chat.fork.action" | "chat.fork.cancelled"
+  | "chat.fork.currentTip" | "chat.fork.description" | "chat.fork.title"
+  | "chat.history.larkUnavailable" | "chat.history.openFullSession"
   | "chat.history.reopenComposerLabel" | "chat.history.resolvedReadOnly" | "chat.history.title"
   | "chat.image.annotate" | "chat.image.externalDefault" | "chat.image.fallbackName"
   | "chat.image.loadError" | "chat.image.loading" | "chat.image.originalUnavailable"
@@ -145,6 +146,7 @@ export interface ParameterizedMessageParams {
   readonly "chat.composer.replyingToWithTime": { readonly author: string | number; readonly time: string | number }
   readonly "chat.composer.restoreNotice.attachments": { readonly count: number; readonly names: string | number }
   readonly "chat.composer.retryAttachment": { readonly name: string | number }
+  readonly "chat.conversation.jumpToBottomUnseen": { readonly count: string | number }
   readonly "chat.diff.collapsedLines": { readonly count: number }
   readonly "chat.diff.truncated": { readonly shown: string | number; readonly total: string | number }
   readonly "chat.enginePicker.missingModel": { readonly engine: string | number; readonly model: string | number }
