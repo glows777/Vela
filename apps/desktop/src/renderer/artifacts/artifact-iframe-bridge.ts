@@ -20,6 +20,7 @@ export function useArtifactIframeBridge(options: {
   iframeRef: RefObject<HTMLIFrameElement | null>
   handle: ArtifactSessionHandle | null
   interactive: boolean
+  themeSync?: boolean
   previewVisible: boolean
   commentMode: boolean
   theme: VelaThemeSnapshot
@@ -31,6 +32,7 @@ export function useArtifactIframeBridge(options: {
     iframeRef,
     handle,
     interactive,
+    themeSync = interactive,
     previewVisible,
     commentMode,
     theme,
@@ -63,14 +65,14 @@ export function useArtifactIframeBridge(options: {
   )
 
   useEffect(() => {
-    if (!handle || !interactive || !previewVisible) return
+    if (!handle || !themeSync || !previewVisible) return
     postToIframe({
       source: ARTIFACT_BRIDGE_SOURCE,
       type: 'theme',
       appearance: theme.appearance,
       tokens: theme.tokens,
     })
-  }, [handle, interactive, previewVisible, theme, postToIframe])
+  }, [handle, themeSync, previewVisible, theme, postToIframe])
 
   useEffect(() => {
     if (!handle || !interactive || !previewVisible) return
@@ -141,21 +143,23 @@ export function useArtifactIframeBridge(options: {
   }, [iframeRef])
 
   const handleIframeLoad = useCallback(() => {
-    if (!interactive) return
-    postToIframe({
-      source: ARTIFACT_BRIDGE_SOURCE,
-      type: 'theme',
-      appearance: theme.appearance,
-      tokens: theme.tokens,
-    })
-    if (commentMode) {
+    if (!themeSync && !interactive) return
+    if (themeSync) {
+      postToIframe({
+        source: ARTIFACT_BRIDGE_SOURCE,
+        type: 'theme',
+        appearance: theme.appearance,
+        tokens: theme.tokens,
+      })
+    }
+    if (interactive && commentMode) {
       postToIframe({
         source: ARTIFACT_BRIDGE_SOURCE,
         type: 'pick-mode',
         enabled: true,
       })
     }
-  }, [interactive, commentMode, postToIframe, theme])
+  }, [themeSync, interactive, commentMode, postToIframe, theme])
 
   return { handleIframeLoad }
 }

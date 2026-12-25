@@ -88,6 +88,7 @@ type HerdrChatDrawerProps = {
   onRefreshStatus: () => void
   onMentionFile?: (relPath: string) => void
   requestedChangePath?: { path?: string; seq: number } | null
+  requestedFilePath?: { path: string; seq: number } | null
   shellRef: RefObject<HTMLDivElement | null>
 }
 
@@ -105,6 +106,7 @@ export function HerdrChatDrawer({
   onRefreshStatus,
   onMentionFile,
   requestedChangePath,
+  requestedFilePath,
   shellRef,
 }: HerdrChatDrawerProps) {
   const { t } = useI18n()
@@ -143,6 +145,11 @@ export function HerdrChatDrawer({
     if (!requestedChangePath) return
     setChangeInitialPath(requestedChangePath.path)
   }, [requestedChangePath])
+
+  useEffect(() => {
+    if (!requestedFilePath) return
+    setFilesInitialPath(requestedFilePath.path)
+  }, [requestedFilePath])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,

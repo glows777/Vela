@@ -17,6 +17,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { isOfficeOrZipArtifactKind } from '../../shared/artifacts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { inspectorStyles as codeStyles } from '../inspector/inspector-styles.ts'
@@ -226,6 +227,9 @@ export function ArtifactsPanel({
     iframeRef,
     handle,
     interactive: isBridgeInteractiveKind(active?.kind),
+    themeSync:
+      isBridgeInteractiveKind(active?.kind) ||
+      isOfficeOrZipArtifactKind(active?.kind),
     previewVisible: mode === 'preview',
     commentMode,
     theme,
@@ -496,7 +500,11 @@ export function ArtifactsPanel({
   const canOpenBrowser =
     active.source.kind === 'open-artifacts'
       ? Boolean(oaViewUrl ?? active.source.viewUrl)
-      : Boolean(handle && active.kind !== 'jsx')
+      : Boolean(
+          handle &&
+            active.kind !== 'jsx' &&
+            !isOfficeOrZipArtifactKind(active.kind),
+        )
   const iframeSrc = handle
     ? reloadNonce > 0
       ? `${handle.url}?r=${reloadNonce}`
@@ -746,7 +754,9 @@ export function ArtifactsPanel({
               sandbox={
                 active.kind === 'pdf'
                   ? undefined
-                  : 'allow-scripts allow-same-origin allow-forms'
+                  : isOfficeOrZipArtifactKind(active.kind)
+                    ? 'allow-scripts allow-same-origin'
+                    : 'allow-scripts allow-same-origin allow-forms'
               }
               onLoad={handleIframeLoad}
               className="block flex-1 size-full border-0 bg-paper"
