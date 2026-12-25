@@ -428,7 +428,8 @@ function computeEmphasisAndStrikeClosers(para: string): string {
         ch === '*' &&
         run === 1 &&
         isAsciiAlphaNum(before) &&
-        isAsciiAlphaNum(after)
+        isAsciiAlphaNum(after) &&
+        !stack.some((entry) => entry.char === '*' && entry.len % 2 === 1)
       ) {
         i += run
         continue

@@ -289,10 +289,16 @@ export function holdbackPartialTagOrAlertTail(text: string): string {
   if (text.endsWith('\n')) return text
   const lastNl = text.lastIndexOf('\n')
   const lastLine = text.slice(lastNl + 1).replace(/\r$/, '')
+  const startsNewBlockquote =
+    lastNl <= 0 ||
+    !text
+      .slice(text.lastIndexOf('\n', lastNl - 1) + 1, lastNl)
+      .trimStart()
+      .startsWith('>')
   if (
     (lastLine.includes('<') && PARTIAL_DETAILS_TAG_RE.test(lastLine)) ||
     (lastLine.includes('[!') &&
-      (lastNl < 0 || text.slice(0, lastNl).trimEnd() === '') &&
+      startsNewBlockquote &&
       PARTIAL_ALERT_MARKER_RE.test(lastLine))
   ) {
     return text.slice(0, lastNl + 1)

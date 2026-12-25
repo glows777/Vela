@@ -83,35 +83,51 @@ export function isMatchingFenceClose(
   )
 }
 
-/** Strips inline backtick code spans from a single line before scanning tags/refs. */
+/** Finds the index right after a closed inline code span starting at `start`, or `-1` if unclosed. */
+function findCodeSpanEnd(line: string, start: number): number {
+  let ticks = 0
+  while (start + ticks < line.length && line[start + ticks] === '`') ticks++
+  let j = start + ticks
+  while (j < line.length) {
+    if (line[j] === '`') {
+      let run = 0
+      while (j + run < line.length && line[j + run] === '`') run++
+      if (run === ticks) return j + run
+      j += run
+      continue
+    }
+    j++
+  }
+  return -1
+}
+
+function advanceInlineEscapeOrCode(line: string, i: number): number {
+  if (line[i] === '\\') return i + 2
+  if (line[i] === '`') {
+    const end = findCodeSpanEnd(line, i)
+    if (end > 0) return end
+    let next = i
+    while (next < line.length && line[next] === '`') next++
+    return next
+  }
+  return -1
+}
+
+/** Strips inline backtick code spans from a single line before scanning tags. */
 function stripInlineBackticks(line: string): string {
   if (!line.includes('`')) return line
   let out = ''
-  let i = 0
-  while (i < line.length) {
+  for (let i = 0; i < line.length; ) {
     if (line[i] === '`') {
-      let ticks = 0
-      while (i + ticks < line.length && line[i + ticks] === '`') ticks++
-      let j = i + ticks
-      let closed = false
-      while (j < line.length) {
-        if (line[j] === '`') {
-          let run = 0
-          while (j + run < line.length && line[j + run] === '`') run++
-          if (run === ticks) {
-            i = j + run
-            closed = true
-            break
-          }
-          j += run
-          continue
-        }
-        j++
+      const end = findCodeSpanEnd(line, i)
+      if (end > 0) {
+        i = end
+        continue
       }
-      if (!closed) {
-        out += line.slice(i, i + ticks)
-        i += ticks
-      }
+      let next = i
+      while (next < line.length && line[next] === '`') next++
+      out += line.slice(i, next)
+      i = next
       continue
     }
     out += line[i]
@@ -214,10 +230,10 @@ function extractLinkRefDefs(
 }
 
 function findClosingBracket(line: string, openIdx: number): number {
-  let i = openIdx + 1
-  while (i < line.length) {
-    if (line[i] === '\\') {
-      i += 2
+  for (let i = openIdx + 1; i < line.length; ) {
+    const skipped = advanceInlineEscapeOrCode(line, i)
+    if (skipped > 0) {
+      i = skipped
       continue
     }
     if (line[i] === '[') return -1
@@ -232,29 +248,28 @@ function extractRefLabelUses(blockText: string): ReadonlySet<string> {
   const labels = new Set<string>()
   visitUnfencedLines(blockText, (line) => {
     if (parseRefDefLine(line)) return
-    const plain = stripInlineBackticks(line)
-    let i = 0
-    while (i < plain.length) {
-      if (plain[i] === '\\') {
-        i += 2
+    for (let i = 0; i < line.length; ) {
+      const skipped = advanceInlineEscapeOrCode(line, i)
+      if (skipped > 0) {
+        i = skipped
         continue
       }
-      if (plain[i] === '[') {
-        const close = findClosingBracket(plain, i)
+      if (line[i] === '[') {
+        const close = findClosingBracket(line, i)
         if (close > i + 1) {
-          const inner = plain.slice(i + 1, close)
-          const after = plain[close + 1]
+          const inner = line.slice(i + 1, close)
+          const after = line[close + 1]
           if (after === '[') {
-            const close2 = findClosingBracket(plain, close + 1)
-            if (close2 > close + 1) {
+            const close2 = findClosingBracket(line, close + 1)
+            if (close2 >= close + 2) {
               const key = normalizeRefLabel(
-                plain.slice(close + 2, close2) || inner,
+                line.slice(close + 2, close2) || inner,
               )
               if (key && !key.startsWith('^')) labels.add(key)
               i = close2 + 1
               continue
             }
-          } else if (after !== '(' && after !== ':') {
+          } else if (after !== '(') {
             const key = normalizeRefLabel(inner)
             if (key && !key.startsWith('^') && !key.startsWith('!')) {
               labels.add(key)

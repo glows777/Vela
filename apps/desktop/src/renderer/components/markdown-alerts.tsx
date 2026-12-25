@@ -197,11 +197,17 @@ export function createRemarkExtDashRules(sourceText: string) {
       for (let i = 0; i < children.length; i++) {
         const node = children[i]!
         if (node.type === 'heading' && node.depth === 2) {
-          const start = node.position?.start?.offset
-          const end = node.position?.end?.offset
+          const startPoint = node.position?.start
+          const endPoint = node.position?.end
+          const start = startPoint?.offset
+          const end = endPoint?.offset
+          const startLine = startPoint?.line
+          const startColumn = startPoint?.column
           if (
             start !== undefined &&
             end !== undefined &&
+            startLine !== undefined &&
+            startColumn !== undefined &&
             end > start &&
             end <= sourceText.length
           ) {
@@ -210,20 +216,44 @@ export function createRemarkExtDashRules(sourceText: string) {
             if (lastNl > 0 && !ATX_HEADING_START_RE.test(raw)) {
               const lastLine = raw.slice(lastNl + 1).replace(/\r$/, '')
               if (DASH_RULE_LINE_RE.test(lastLine)) {
-                const paraEndOffset = start + lastNl
+                const paraRaw = raw.slice(0, lastNl).replace(/\r$/, '')
+                let nlCount = 0
+                let lastInnerNl = -1
+                for (
+                  let pos = paraRaw.indexOf('\n');
+                  pos >= 0;
+                  pos = paraRaw.indexOf('\n', pos + 1)
+                ) {
+                  nlCount++
+                  lastInnerNl = pos
+                }
+                const paraEndLine = startLine + nlCount
+                const paraEndColumn =
+                  nlCount === 0
+                    ? startColumn + paraRaw.length
+                    : 1 + (paraRaw.length - (lastInnerNl + 1))
+                const paraEndOffset = start + paraRaw.length
                 const paragraph: MdastNode = {
                   type: 'paragraph',
                   children: node.children ?? [],
                   position: {
-                    start: node.position?.start,
-                    end: { offset: paraEndOffset },
+                    start: startPoint,
+                    end: {
+                      line: paraEndLine,
+                      column: paraEndColumn,
+                      offset: paraEndOffset,
+                    },
                   },
                 }
                 const rule: MdastNode = {
                   type: 'thematicBreak',
                   position: {
-                    start: { offset: paraEndOffset + 1 },
-                    end: node.position?.end,
+                    start: {
+                      line: paraEndLine + 1,
+                      column: 1,
+                      offset: start + lastNl + 1,
+                    },
+                    end: endPoint,
                   },
                 }
                 children.splice(i, 1, paragraph, rule)
@@ -421,27 +451,26 @@ function consumeDetailsHtmlNode(
     }
 
     const closeMatch = DETAILS_CLOSE_AT_START_RE.exec(cursor)
-    if (closeMatch && stack.length > 0) {
-      const finished = stack.pop()!
-      pushToCurrent(finalizeDetailsFrame(finished))
+    if (closeMatch) {
+      if (stack.length > 0) {
+        const finished = stack.pop()!
+        pushToCurrent(finalizeDetailsFrame(finished))
+      }
       cursor = cursor.slice(closeMatch[0].length).trimStart()
       continue
     }
 
-    if (stack.length === 0) break
+    const target = stack.length > 0 ? stack[stack.length - 1]!.children : out
 
     // Look ahead for the next `<details` or `</details>` inside the same HTML block.
     const nextTagRe = /<details(?=[\s>])|<\/details\s*>/i
     const nextTag = nextTagRe.exec(cursor)
     if (!nextTag) {
-      appendSafeTextParagraph(stack[stack.length - 1]!.children, cursor)
+      appendSafeTextParagraph(target, cursor)
       break
     }
     if (nextTag.index > 0) {
-      appendSafeTextParagraph(
-        stack[stack.length - 1]!.children,
-        cursor.slice(0, nextTag.index),
-      )
+      appendSafeTextParagraph(target, cursor.slice(0, nextTag.index))
       cursor = cursor.slice(nextTag.index)
     } else {
       // Depth limit reached on nested `<details`: safely drop the tag marker.

@@ -146,6 +146,18 @@ describe('Slice A3: Plain ReplyText streaming holdback & inline healing', () => 
     const quotedHtml = renderReply('> Quoted text\n> ---\n> After', false)
     expect(quotedHtml).not.toContain('<h2>')
     expect(quotedHtml).toContain('<hr')
+
+    // Regression: ExtDashRules preserves data-source on both converted <p> and <hr> for scroll anchoring.
+    const anchored = renderToStaticMarkup(
+      createElement(ReplyText, {
+        text: 'Paragraph\n---\nNext',
+        live: false,
+        index: 0,
+      }),
+    )
+    expect(anchored).toContain('<p data-source="0:0">Paragraph</p>')
+    expect(anchored).toContain('<hr data-source="0:10"/>')
+    expect(anchored).toContain('<p data-source="0:14">Next</p>')
   })
 
   test('heals unclosed **, _, __, and ~~ markers while live and leaves settled unhealed', () => {
@@ -263,6 +275,17 @@ describe('Slice A3: Plain ReplyText streaming holdback & inline healing', () => 
     expect(healStreamingMarkdownTail(openDisplayMath).healedText).toBe(
       openDisplayMath,
     )
+
+    // Regression: pluralized italics like `*item*s` close cleanly without appending a stray `*`,
+    // while true intra-word single `*` (including `2*3`, `foo*bar`, and `**bold 2*3`) stays untouched.
+    const pluralItalic = renderReply('Check *item*s today', true)
+    expect(pluralItalic).toContain('<em>item</em>s')
+    expect(visibleText(pluralItalic)).toBe('Check items today')
+    expect(visibleText(renderReply('Value foo*bar ok', true))).toBe(
+      'Value foo*bar ok',
+    )
+    const boldWithMul = renderReply('Check **bold 2*3', true)
+    expect(boldWithMul).toContain('<strong>bold 2*3</strong>')
   })
 
   test('respects A5 KaTeX $...$ math spans while healing adjacent emphasis and keeping currency safe', () => {
@@ -385,6 +408,31 @@ describe('Slice A3: O(delta) cached lastStableOffset prefix scan & REF_LINK_DEF_
     expect(renderReply(forwardDoc, true)).toContain(
       '<a href="https://velab.si/">Vela</a>',
     )
+
+    // Regression: split/unsplit parity for code-formatted link text, mid-line `[ref]:`, and collapsed `[`foo`][]`.
+    const codeRefDoc =
+      'See [`foo`][md-file]: details.\n\nSecond.\n\n[md-file]: https://example.com/md'
+    for (const live of [true, false]) {
+      expect(renderReply(codeRefDoc, live)).toContain(
+        '<a href="https://example.com/md"><code>foo</code></a>',
+      )
+    }
+
+    const midLineColonShortcut =
+      'See [docs]: details.\n\nSecond.\n\n[docs]: https://example.com/docs'
+    for (const live of [true, false]) {
+      expect(renderReply(midLineColonShortcut, live)).toContain(
+        '<a href="https://example.com/docs">docs</a>',
+      )
+    }
+
+    const collapsedCodeRef =
+      'See [`foo`][].\n\nSecond.\n\n[`foo`]: https://example.com/foo'
+    for (const live of [true, false]) {
+      expect(renderReply(collapsedCodeRef, live)).toContain(
+        '<a href="https://example.com/foo"><code>foo</code></a>',
+      )
+    }
   })
 
   test('ignores [ref]: lines inside fenced code blocks and keeps multi-paragraph <details> intact', () => {
@@ -630,6 +678,16 @@ describe('Slice A3: GitHub Alerts (> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING
 
   test('handles streaming alert markers cleanly and keeps same-line text as plain blockquote', () => {
     expect(visibleText(renderReply('> [!NOT', true)).trim()).toBe('')
+    // Regression: holds back partial `> [!WAR` inside `<details>` / after a blank line in a multi-paragraph tail.
+    const alertInDetails = renderReply(
+      '<details open>\n<summary>Notes</summary>\n\n> [!WAR',
+      true,
+    )
+    expect(visibleText(alertInDetails)).not.toContain('[!WAR')
+    // Mid-blockquote lines stay untouched.
+    const midQuote = renderReply('> Line 1\n> [!WAR', true)
+    expect(visibleText(midQuote)).toContain('[!WAR')
+
     const streamingHeader = renderReply('> [!WARNING]', true)
     expect(streamingHeader).toContain('data-alert="warning"')
     expect(visibleText(streamingHeader)).toBe('Warning')
@@ -767,6 +825,26 @@ describe('Slice A3: Safe <details>/<summary> disclosures & strict XSS rejection'
     ]) {
       expect(visibleText(renderReply(partial, true))).toBe('Intro')
     }
+
+    // Regression: trailing text after `</details>` and consecutive `<details>` without blank lines are preserved.
+    const trailingNoBlank = renderReply(
+      '<details>\n<summary>Title</summary>\n\nParagraph 1\n</details>\nAfter without blank line',
+      false,
+    )
+    expect(trailingNoBlank).toContain('Title')
+    expect(trailingNoBlank).toContain('Paragraph 1')
+    expect(trailingNoBlank).toContain('After without blank line')
+
+    const consecutive = renderReply(
+      '<details><summary>A</summary>Body</details>Between<details><summary>B</summary>Body2</details>',
+      false,
+    )
+    expect(
+      (consecutive.match(/<details class="vela-details"/g) ?? []).length,
+    ).toBe(2)
+    expect(consecutive).toContain('Body')
+    expect(consecutive).toContain('Between')
+    expect(consecutive).toContain('Body2')
   })
 
   test('strictly strips standalone dangerous HTML tags without weakening skipHtml', () => {
