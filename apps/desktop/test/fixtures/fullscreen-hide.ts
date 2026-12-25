@@ -10,6 +10,9 @@ mock.module('../../src/main/host.ts', () => ({
 mock.module('../../src/main/updates/controller.ts', () => ({
   setupUpdates: () => ({ request: () => {}, active: false }),
 }))
+mock.module('../../src/main/integrations/ipc.ts', () => ({
+  setupIntegrationsIpc: () => ({ dispose: () => {} }),
+}))
 mock.module('@glows777/vela/internal/daemon/paths', () => ({
   resolveDaemonPaths: () => ({}),
 }))
