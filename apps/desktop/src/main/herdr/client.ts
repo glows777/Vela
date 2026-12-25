@@ -49,6 +49,7 @@ import {
 import { LineReader } from './framing.ts'
 import {
   applyTerminalEvent,
+  dropLeftStatus,
   isRecord,
   normalizeMachine,
   normalizeTemplate,
@@ -762,7 +763,7 @@ export class HerdrClient {
       version: this.version,
       coreName: this.coreName,
       features: [...this.features],
-      terminals: [...this.terminals.values()],
+      terminals: [...this.terminals.values()].map(dropLeftStatus),
       machines: [...this.machines],
       docs: { ...this.docs },
       templates: [...this.templates],

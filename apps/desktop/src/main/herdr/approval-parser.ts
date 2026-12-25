@@ -22,13 +22,21 @@ const AGY_PLAN_REVIEW_RE =
   /\b(?:plan\s+review|review(?:ing)?\s+(?:the\s+)?(?:implementation\s+)?plan|implementation_plan\.md|plan\s+ready\s+for\s+review)\b/i
 const AGY_PLAN_TEXT_RE =
   /(?:(?:type|enter|write|leave|provide|send|add)\s+(?:your\s+)?(?:feedback|comments?|reply|changes|response|instructions)|(?:approve|proceed)\s+or\s+(?:type|enter|reply|provide)|feedback\s*:)/i
-const AGY_HIDDEN_LINES_RE = /^⋯\s*\(\d+\s+lines?\s+hidden\)$/u
+const AGY_HIDDEN_LINES_RE = /^(?:┃\s*)?⋯\s*\(\d+\s+lines?\s+hidden\)$/u
 const AGY_MODEL_FOOTER_RE =
   /\S\s+·\s+(?:none|minimal|extra-low|low|medium|high|xhigh|max)\s*$/i
+const AGY_BAR_RE = /^\s*┃/
+const AGY_SUBAGENT_KEYS_RE = /^ctrl\+k approve\b.*\balt\+j manage\b/i
+const AGY_RULE_ONLY_RE = /^[─━═]{3,}$/
+
+/** Verified key chords for Antigravity's `┃` subagent approval bar. */
+const AGY_SUBAGENT_APPROVE_KEYS = ['ctrl+k'] as const
+export const AGY_SUBAGENT_DENY_KEYS = ['alt+j', '2', 'esc'] as const
 
 const MAX_SCREEN_CHARS = 16_384
 const MAX_TRAILING_FOOTERS = 4
 const MAX_PROMPT_LOOKBACK = 12
+const MAX_AGY_APPROVAL_SCAN = 40
 
 export type ApprovalParseInput = {
   screen: string
@@ -221,6 +229,66 @@ function parseConfirmPrompt(
   return null
 }
 
+function trimAgyFrame(line: string): string {
+  return line.replace(/^[\s│┃║]+|[\s│┃║]+$/g, '')
+}
+
+/**
+ * Detects Antigravity's `┃ ... ctrl+k approve · alt+j manage` subagent approval bar
+ * sitting immediately above the horizontal rule of the live input box.
+ */
+function parseAgySubagentApproval(
+  lines: readonly string[],
+  msg: string | undefined,
+  kind: 'permission' | 'question' | 'auth',
+): { title: string; options: ParsedApprovalOption[] } | null {
+  const floor = Math.max(0, lines.length - MAX_AGY_APPROVAL_SCAN)
+  let keysRow = -1
+  for (let i = lines.length - 1; i >= floor; i--) {
+    if (
+      !AGY_BAR_RE.test(lines[i]!) ||
+      !AGY_SUBAGENT_KEYS_RE.test(trimAgyFrame(lines[i]!))
+    ) {
+      continue
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = trimAgyFrame(lines[j]!)
+      if (!next) continue
+      if (AGY_RULE_ONLY_RE.test(next)) keysRow = i
+      break
+    }
+    break
+  }
+  if (keysRow < 0) return null
+
+  let top = keysRow
+  while (top > 0 && AGY_BAR_RE.test(lines[top - 1]!)) top--
+
+  let question = ''
+  for (let i = top; i < keysRow; i++) {
+    const trimmed = trimAgyFrame(lines[i]!)
+    if (!trimmed || AGY_RULE_ONLY_RE.test(trimmed)) continue
+    question = trimmed
+    break
+  }
+
+  const t = getMainTranslator()
+  return {
+    title: question || msg?.trim() || fallbackTitle(kind),
+    options: [
+      {
+        label: t('main.herdr.approval.approve'),
+        keys: [...AGY_SUBAGENT_APPROVE_KEYS],
+        primary: true,
+      },
+      {
+        label: t('main.herdr.approval.deny'),
+        keys: [...AGY_SUBAGENT_DENY_KEYS],
+      },
+    ],
+  }
+}
+
 /**
  * Parse a `blocked` terminal screen into a truth-driven approval card descriptor.
  * Never fabricates options or guesses keys; falls back to `inline-terminal` when ambiguous.
@@ -245,6 +313,20 @@ export function parseApprovalScreen(input: ApprovalParseInput): ParsedApproval {
       mode: 'inline-terminal',
       title: trimmedMsg || fallbackTitle(kind),
       screen,
+    }
+  }
+
+  // Antigravity renders subagent approvals in a `┃` bar directly above the live input box.
+  if (engine === 'agy') {
+    const agySubagent = parseAgySubagentApproval(lines, trimmedMsg, kind)
+    if (agySubagent) {
+      return {
+        kind,
+        mode: 'confirm',
+        title: agySubagent.title,
+        screen,
+        options: agySubagent.options,
+      }
     }
   }
 
