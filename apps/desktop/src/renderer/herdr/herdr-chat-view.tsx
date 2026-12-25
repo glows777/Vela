@@ -686,6 +686,9 @@ export function HerdrChatView({
                     engineLabel={engineLabel}
                     composerFocusSignal={composerFocusSignal}
                     slashCommands={commands.items}
+                    engineSkills={commands.skills}
+                    supportsCompact={commands.supportsCompact}
+                    stageContainerRef={mainRef}
                     modelControlRef={modelControlRef}
                     modelErrorSlot={modelErrorSlot}
                     onSetModelErrorSlot={setModelErrorSlot}
