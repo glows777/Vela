@@ -28,6 +28,7 @@ import {
   type HerdrAssistantImageReader,
   readHerdrAssistantImage,
 } from './assistant-images.ts'
+import { readStyledScreenSnapshot } from './attach-snapshot.ts'
 import {
   type HerdrAttachmentImageReader,
   readHerdrAttachmentImage,
@@ -301,6 +302,7 @@ export async function dispatchHerdrRequest(
             ? { bypassPermissions }
             : {}),
           ...(adapter ? { injectHostContext } : {}),
+          ...(intent.worktree ? { worktree: true } : {}),
         },
         extras?.launchOptions,
       )
@@ -389,6 +391,9 @@ export async function dispatchHerdrRequest(
       })
     }
     case 'readScreen':
+      if (req.styled) {
+        return readStyledScreenSnapshot(client, req.terminal)
+      }
       return client.readScreen(req.terminal)
     case 'openInHerdr':
       return openTerminalInHerdr(req.terminal)

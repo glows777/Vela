@@ -94,6 +94,8 @@ export function ImageAnnotateDialog({
   name,
   load,
   initialSrc,
+  onApply,
+  applyLabel,
   onOpenChange,
   onCloseAutoFocus,
 }: {
@@ -101,6 +103,11 @@ export function ImageAnnotateDialog({
   name: string
   load?: LoadImage
   initialSrc?: string
+  /** Optional override for applying the flattened PNG (e.g. replacing a pending Composer attachment in-place). */
+  onApply?: (
+    attachment: import('../../shared/bridge.ts').ComposerAttachment,
+  ) => void
+  applyLabel?: string
   onOpenChange: (open: boolean) => void
   onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
 }) {
@@ -374,8 +381,10 @@ export function ImageAnnotateDialog({
     return exported
   }, [imageEl, pendingText, marks, color, showFeedback, t])
 
+  const applyTarget = onApply ?? annotateCtx?.onAttachAnnotatedImage
+
   const handleAttach = useCallback(() => {
-    if (busy || !annotateCtx?.onAttachAnnotatedImage) return
+    if (busy || !applyTarget) return
     const exported = buildExport()
     if (!exported) return
     const attachment = buildAnnotatedAttachment(
@@ -384,9 +393,9 @@ export function ImageAnnotateDialog({
       exported.byteLength,
     )
     attachedOnCloseRef.current = true
-    annotateCtx.onAttachAnnotatedImage(attachment)
+    applyTarget(attachment)
     onOpenChange(false)
-  }, [busy, annotateCtx, buildExport, name, onOpenChange])
+  }, [busy, applyTarget, buildExport, name, onOpenChange])
 
   const handleCopyPng = useCallback(async () => {
     if (busy) return
@@ -446,6 +455,7 @@ export function ImageAnnotateDialog({
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
       const target = event.target
       const inInput =
         target instanceof HTMLInputElement ||
@@ -461,7 +471,7 @@ export function ImageAnnotateDialog({
       } else if (
         (event.metaKey || event.ctrlKey) &&
         event.key === 'Enter' &&
-        annotateCtx?.onAttachAnnotatedImage
+        applyTarget
       ) {
         event.preventDefault()
         handleAttach()
@@ -469,9 +479,9 @@ export function ImageAnnotateDialog({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, handleUndo, handleAttach, annotateCtx])
+  }, [open, handleUndo, handleAttach, applyTarget])
 
-  const canAttach = Boolean(annotateCtx?.onAttachAnnotatedImage)
+  const canAttach = Boolean(applyTarget)
   const toolItems: Array<{
     id: AnnotateTool
     label: string
@@ -750,7 +760,7 @@ export function ImageAnnotateDialog({
                 className={FOOTER_PRIMARY_BTN}
               >
                 <Paperclip size={13} aria-hidden="true" />
-                <span>{t('chat.annotate.attachToChat')}</span>
+                <span>{applyLabel ?? t('chat.annotate.attachToChat')}</span>
               </button>
             ) : null}
           </div>

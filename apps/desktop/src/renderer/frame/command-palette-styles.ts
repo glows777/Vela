@@ -31,6 +31,12 @@ export const styles = {
   dotIdle: 'bg-line group-[.vela-palette-active]/palette:bg-transparent',
   shortcut:
     'text-subtle text-[12px] tracking-[0.04em] group-[.vela-palette-active]/palette:text-inherit group-[.vela-palette-active]/palette:opacity-85',
+  inlineBadge:
+    'inline-flex items-center h-[20px] px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium tabular-nums group-[.vela-palette-active]/palette:bg-paper/20 group-[.vela-palette-active]/palette:text-inherit',
+  inlineSwitch:
+    'relative inline-flex items-center w-[28px] h-[16px] rounded-[var(--vela-radius-pill)] bg-line transition-colors duration-micro ease-standard data-[checked=true]:bg-teal',
+  inlineSwitchThumb:
+    'block size-[12px] rounded-[var(--vela-radius-round)] bg-paper shadow-sm transition-transform duration-micro ease-standard translate-x-[2px] data-[checked=true]:translate-x-[14px]',
   empty:
     'm-0 py-5 px-[14px] text-muted text-[length:var(--vela-text-sm)] text-center',
   foot: 'flex items-center justify-between h-[30px] px-[14px] border-t-[0.5px] border-t-hairline bg-transparent text-subtle text-[11px] tabular-nums',

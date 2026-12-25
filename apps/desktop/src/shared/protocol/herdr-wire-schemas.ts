@@ -235,6 +235,7 @@ export const HerdrSettingsSchema = z
     bypassPermissionsByDefault: z.boolean(),
     injectHostContext: z.boolean().optional(),
     notifyOnTurnComplete: z.boolean(),
+    defaultAgent: z.string().nullable().optional(),
     mutedTerminals: z.array(z.string()),
     mutedSpaces: z.array(z.string()),
   })

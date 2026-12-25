@@ -126,6 +126,21 @@ export function chooseDesktopFiles(): Promise<ComposerAttachment[]> {
   return vela.chooseFiles()
 }
 
+export function hasDesktopClipboardFiles(): boolean {
+  try {
+    return vela.hasClipboardFiles?.() === true
+  } catch {
+    return false
+  }
+}
+
+export function readDesktopClipboardFiles(): Promise<ComposerAttachment[]> {
+  if (typeof vela.readClipboardFiles !== 'function') {
+    return Promise.resolve([])
+  }
+  return vela.readClipboardFiles()
+}
+
 export function inspectDesktopSession(
   sessionId: string,
 ): Promise<SessionInspectionSummary> {

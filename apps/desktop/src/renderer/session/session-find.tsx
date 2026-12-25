@@ -17,8 +17,52 @@ import { styles } from './session-view-styles.ts'
 const HIGHLIGHT_ALL = 'vela-find'
 const HIGHLIGHT_CURRENT = 'vela-find-current'
 const MAX_MATCHES = 2000
+const FIND_BOTTOM_THRESHOLD_PX = 160
 
 type TextMatchSpan = { start: number; end: number }
+
+export type FindMatchAnchor = {
+  readingId: string | null
+  occurrenceInReading: number
+}
+
+/** True when the scroll viewport is positioned near the bottom of the transcript. */
+export function isNearBottomForFind(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx = FIND_BOTTOM_THRESHOLD_PX,
+): boolean {
+  if (scrollHeight <= clientHeight) return true
+  return scrollHeight - clientHeight - scrollTop <= thresholdPx
+}
+
+/** Picks the starting match index: bottom-most (`total - 1`) when near bottom, else top (`0`). */
+export function resolveInitialFindIndex(
+  total: number,
+  nearBottom: boolean,
+): number {
+  if (total <= 0) return 0
+  return nearBottom ? total - 1 : 0
+}
+
+/** Resolves the preserved active index across streaming/DOM updates using its `(readingId, occurrence)` anchor. */
+export function resolvePreservedFindIndex(
+  anchors: readonly FindMatchAnchor[],
+  previousAnchor: FindMatchAnchor | null,
+  fallbackIndex: number,
+): number {
+  if (anchors.length === 0) return 0
+  if (previousAnchor && previousAnchor.readingId !== null) {
+    const matched = anchors.findIndex(
+      (anchor) =>
+        anchor.readingId === previousAnchor.readingId &&
+        anchor.occurrenceInReading === previousAnchor.occurrenceInReading,
+    )
+    if (matched >= 0) return matched
+  }
+  return Math.max(0, Math.min(fallbackIndex, anchors.length - 1))
+}
 
 function foldForFind(text: string): {
   folded: string
@@ -100,9 +144,14 @@ function clearHighlights(root: HTMLElement | null) {
   }
 }
 
-function collectRanges(container: HTMLElement, query: string): Range[] {
-  if (!query) return []
+function collectRanges(
+  container: HTMLElement,
+  query: string,
+): { ranges: Range[]; anchors: FindMatchAnchor[] } {
+  if (!query) return { ranges: [], anchors: [] }
   const ranges: Range[] = []
+  const anchors: FindMatchAnchor[] = []
+  const readingCounts = new Map<string, number>()
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement
@@ -120,16 +169,25 @@ function collectRanges(container: HTMLElement, query: string): Range[] {
   let current = walker.nextNode()
   while (current && ranges.length < MAX_MATCHES) {
     const text = current.nodeValue ?? ''
+    const host =
+      (current instanceof Element
+        ? current
+        : current.parentElement
+      )?.closest<HTMLElement>('[data-reading-id]') ?? null
+    const readingId = host?.getAttribute('data-reading-id') ?? null
     for (const { start, end } of findTextMatches(text, query)) {
       const range = document.createRange()
       range.setStart(current, start)
       range.setEnd(current, end)
       ranges.push(range)
+      const count = readingId !== null ? (readingCounts.get(readingId) ?? 0) : 0
+      if (readingId !== null) readingCounts.set(readingId, count + 1)
+      anchors.push({ readingId, occurrenceInReading: count })
       if (ranges.length >= MAX_MATCHES) break
     }
     current = walker.nextNode()
   }
-  return ranges
+  return { ranges, anchors }
 }
 
 function scrollRangeIntoView(container: HTMLElement, range: Range) {
@@ -180,8 +238,12 @@ export function SessionFindBar({
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const rangesRef = useRef<Range[]>([])
+  const anchorsRef = useRef<FindMatchAnchor[]>([])
+  const activeAnchorRef = useRef<FindMatchAnchor | null>(null)
   const activeIndexRef = useRef(0)
   const lastTermRef = useRef('')
+  const startedNearBottomRef = useRef(false)
+  const wasOpenRef = useRef(false)
   const openRef = useRef(open)
   const term = query.trim()
 
@@ -197,6 +259,7 @@ export function SessionFindBar({
         el.removeAttribute('data-find-current')
       }
       const active = ranges[index]
+      activeAnchorRef.current = anchorsRef.current[index] ?? null
       if (
         typeof CSS !== 'undefined' &&
         CSS.highlights &&
@@ -218,59 +281,127 @@ export function SessionFindBar({
     [containerRef],
   )
 
+  const syncMatches = useCallback(
+    (currentTerm: string, allowScrollOnTermChange: boolean) => {
+      const box = findScrollBox(containerRef.current)
+      clearHighlights(box)
+      if (!openRef.current || !box || !currentTerm) {
+        rangesRef.current = []
+        anchorsRef.current = []
+        activeAnchorRef.current = null
+        lastTermRef.current = ''
+        activeIndexRef.current = 0
+        setMatchCount(0)
+        setActiveIndex(0)
+        return
+      }
+      const { ranges, anchors } = collectRanges(box, currentTerm)
+      rangesRef.current = ranges
+      anchorsRef.current = anchors
+      for (const range of ranges) {
+        const host =
+          (range.startContainer instanceof Element
+            ? range.startContainer
+            : range.startContainer.parentElement
+          )?.closest('[data-reading-id]') ?? null
+        host?.setAttribute('data-find-match', 'true')
+      }
+      if (
+        typeof CSS !== 'undefined' &&
+        CSS.highlights &&
+        typeof Highlight !== 'undefined' &&
+        ranges.length > 0
+      ) {
+        CSS.highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges))
+      }
+      setMatchCount(ranges.length)
+      const termChanged = lastTermRef.current !== currentTerm
+      if (termChanged && lastTermRef.current === '') {
+        startedNearBottomRef.current = isNearBottomForFind(
+          box.scrollTop,
+          box.clientHeight,
+          box.scrollHeight,
+        )
+      }
+      lastTermRef.current = currentTerm
+      const next = termChanged
+        ? resolveInitialFindIndex(ranges.length, startedNearBottomRef.current)
+        : resolvePreservedFindIndex(
+            anchors,
+            activeAnchorRef.current,
+            activeIndexRef.current,
+          )
+      activeIndexRef.current = next
+      setActiveIndex(next)
+      applyActive(
+        ranges,
+        next,
+        ranges.length > 0 && termChanged && allowScrollOnTermChange,
+      )
+    },
+    [applyActive, containerRef],
+  )
+
   useEffect(() => {
     void focusSeq
-    if (!open) return
+    if (!open) {
+      wasOpenRef.current = false
+      return
+    }
+    if (!wasOpenRef.current) {
+      const box = findScrollBox(containerRef.current)
+      startedNearBottomRef.current = box
+        ? isNearBottomForFind(box.scrollTop, box.clientHeight, box.scrollHeight)
+        : false
+    }
+    wasOpenRef.current = true
     const input = inputRef.current
     if (!input) return
     input.focus({ preventScroll: true })
     input.select()
-  }, [open, focusSeq])
+  }, [open, focusSeq, containerRef])
 
   useEffect(() => {
     void contentVersion
-    const box = findScrollBox(containerRef.current)
-    clearHighlights(box)
-    if (!open || !box || !term) {
+    if (!open) {
+      clearHighlights(findScrollBox(containerRef.current))
       rangesRef.current = []
+      anchorsRef.current = []
+      activeAnchorRef.current = null
       lastTermRef.current = ''
       activeIndexRef.current = 0
       setMatchCount(0)
       setActiveIndex(0)
-      if (!open) setQuery('')
+      setQuery('')
       return
     }
-    const ranges = collectRanges(box, term)
-    rangesRef.current = ranges
-    for (const range of ranges) {
-      const host =
-        (range.startContainer instanceof Element
-          ? range.startContainer
-          : range.startContainer.parentElement
-        )?.closest('[data-reading-id]') ?? null
-      host?.setAttribute('data-find-match', 'true')
+    syncMatches(term, true)
+  }, [containerRef, contentVersion, open, syncMatches, term])
+
+  // Preserve CSS Custom Highlight API ranges and active match anchor across live streaming DOM updates.
+  useEffect(() => {
+    if (!open || !term || typeof MutationObserver === 'undefined') return
+    const box = findScrollBox(containerRef.current)
+    if (!box) return
+    let rafId = 0
+    const observer = new MutationObserver(() => {
+      if (rafId !== 0) return
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        if (!openRef.current) return
+        syncMatches(term, false)
+      })
+    })
+    observer.observe(box, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    return () => {
+      observer.disconnect()
+      if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-    if (
-      typeof CSS !== 'undefined' &&
-      CSS.highlights &&
-      typeof Highlight !== 'undefined' &&
-      ranges.length > 0
-    ) {
-      CSS.highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges))
-    }
-    setMatchCount(ranges.length)
-    const termChanged = lastTermRef.current !== term
-    lastTermRef.current = term
-    const next =
-      ranges.length === 0
-        ? 0
-        : termChanged
-          ? 0
-          : Math.min(activeIndexRef.current, ranges.length - 1)
-    activeIndexRef.current = next
-    setActiveIndex(next)
-    applyActive(ranges, next, ranges.length > 0 && termChanged)
-  }, [applyActive, containerRef, contentVersion, open, term])
+  }, [containerRef, open, syncMatches, term])
 
   useOverlayLayer({
     id: `session-find-${findId}`,
@@ -378,7 +509,11 @@ export function SessionFindBar({
               setQuery(event.target.value)
             }}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.key === 'Process')
+              if (
+                event.nativeEvent.isComposing ||
+                event.key === 'Process' ||
+                event.keyCode === 229
+              )
                 return
               if (event.key === 'Enter') {
                 event.preventDefault()

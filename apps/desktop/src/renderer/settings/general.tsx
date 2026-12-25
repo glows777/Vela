@@ -42,6 +42,7 @@ export function General({ settings }: { settings: SettingsState }) {
         | 'themeAccent'
         | 'themeSurfaceTint'
         | 'chatTextSize'
+        | 'reducedMotion'
         | 'defaultTerminal'
         | 'terminalAppearance'
         | 'terminalFontSize'
@@ -192,6 +193,19 @@ export function General({ settings }: { settings: SettingsState }) {
             className={styles.rowControl}
             onChange={(chatTextSize) => updatePref({ chatTextSize })}
           />
+        </div>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label={t('settings.general.appearance.reducedMotion')}
+              checked={settings.reducedMotion === true}
+              onCheckedChange={(reducedMotion) => updatePref({ reducedMotion })}
+            />
+            <span className={styles.cardSub}>
+              {t('settings.general.appearance.reducedMotionSub')}
+            </span>
+          </div>
         </div>
       </div>
       <Terminal settings={settings} onUpdate={updatePref} />

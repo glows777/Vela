@@ -10,7 +10,9 @@ import {
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
+  ipcMain,
   nativeTheme,
   screen,
   session,
@@ -50,7 +52,12 @@ import {
   createArtifactRegistry,
 } from './artifacts/registry.ts'
 import { createArtifactWorkspaceProxy } from './artifacts/workspace-proxy.ts'
+import {
+  attachDesktopIpcListeners,
+  createCloseLayerCoordinator,
+} from './close-layer-coordinator.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
+import { isAuthorizedMainFrameSender } from './contract-ipc.ts'
 import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { getMainLocale, setMainLocale } from './i18n.ts'
@@ -176,7 +183,13 @@ const syncHerdrVisibility = () => {
 const trace = (message: string) => {
   if (process.env.VELA_DESKTOP_TRACE === '1') console.log(message)
 }
+const closeLayerCoordinator = createCloseLayerCoordinator()
+let detachIpcListeners: (() => void) | undefined
+
 const disposeDesktopSubsystems = async () => {
+  detachIpcListeners?.()
+  detachIpcListeners = undefined
+  closeLayerCoordinator.dispose()
   notificationHud?.dispose()
   await mcpAppsIpcController?.dispose()
   await openArtifactsController?.dispose()
@@ -350,7 +363,11 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
       })
     }
   }
-  window.on('focus', () => notifyWindowFocus(true))
+  window.on('focus', () => {
+    notifyWindowFocus(true)
+    hostController?.notifyWindowFocused()
+    herdrController?.notifyWindowFocused()
+  })
   window.on('blur', () => notifyWindowFocus(false))
   window.on('show', () => {
     windowHider.cancel(window)
@@ -535,6 +552,12 @@ async function startDesktop() {
   notificationHud?.updateLocale(
     hostController?.currentLocale() ?? getMainLocale(),
   )
+  detachIpcListeners ??= attachDesktopIpcListeners({
+    ipc: ipcMain,
+    clipboard,
+    closeLayerCoordinator,
+    isAuthorized: isAuthorizedMainFrameSender,
+  })
   session.defaultSession.setPermissionRequestHandler(
     (_contents, _permission, respond) => respond(false),
   )
@@ -692,6 +715,15 @@ async function startDesktop() {
     mainDir,
     initialLocale: hostController?.currentLocale() ?? getMainLocale(),
     onZoom: applyWindowZoom,
+    onCloseLayerOrWindow: () => {
+      const focused = BrowserWindow.getFocusedWindow()
+      if (!focused || focused.isDestroyed()) return
+      if (getMainWindows().includes(focused)) {
+        closeLayerCoordinator.requestClose(focused)
+      } else {
+        focused.close()
+      }
+    },
     onOpenSettings: (section) => {
       const win = showOrCreateMainWindow(hostError)
       const send = () => {

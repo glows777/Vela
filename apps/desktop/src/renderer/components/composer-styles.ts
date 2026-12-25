@@ -15,8 +15,10 @@ export const styles = {
     'shadow-[0_0_0_1.5px_var(--vela-teal),0_8px_24px_-12px_rgba(0,0,0,0.2)] dark:shadow-[0_0_0_1.5px_var(--vela-teal),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
   dropOverlay:
     'pointer-events-none absolute inset-[5px] z-[5] flex items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed border-teal bg-[color-mix(in_srgb,var(--vela-nav-selected)_62%,var(--vela-paper))] text-[length:var(--vela-text-xs)] font-semibold text-on-nav-selected backdrop-blur-[6px]',
+  replyQuotes:
+    'flex flex-col gap-1.5 mx-3 mt-2.5 max-h-[140px] overflow-y-auto',
   replyChip:
-    "relative flex items-center gap-2 mx-3 mt-2.5 py-1.5 pr-1.5 pl-3.5 rounded-inner bg-surface-subtle select-none before:content-[''] before:absolute before:inset-y-1.5 before:left-1.5 before:w-[2.5px] before:rounded-full before:bg-teal",
+    "relative flex items-center gap-2 py-1.5 pr-1.5 pl-3.5 rounded-inner bg-surface-subtle select-none before:content-[''] before:absolute before:inset-y-1.5 before:left-1.5 before:w-[2.5px] before:rounded-full before:bg-teal",
   replyChipBody: 'flex flex-1 flex-col gap-0.5 min-w-0',
   replyChipWho: 'text-teal text-[11px] font-semibold leading-[1.3] truncate',
   replyChipText: 'text-muted text-[12px] leading-[1.35] truncate',
@@ -31,8 +33,10 @@ export const styles = {
   attachName: 'min-w-0 overflow-hidden text-ellipsis whitespace-nowrap',
   attachSize:
     'flex-none text-subtle font-mono text-[10.5px] tabular-nums [&[role=alert]]:text-accent-ink',
+  attachAnnotate:
+    'grid flex-none place-items-center size-5 p-0 border-0 rounded-[var(--vela-radius-round)] bg-fill-quiet text-muted cursor-default transition-colors duration-micro ease-standard hover:bg-menu-hover hover:text-ink',
   attachRemove:
-    'grid flex-none place-items-center size-4 p-0 border-0 rounded-[var(--vela-radius-round)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+    'grid flex-none place-items-center size-4 p-0 border-0 rounded-[var(--vela-radius-round)] bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink',
   text: 'field-sizing-content w-full min-h-[40px] max-h-48 pt-[13px] px-4 pb-0.5 border-0 bg-transparent text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[1.5] overflow-y-auto resize-none outline-none placeholder:text-subtle',
   tools: 'flex flex-wrap items-center gap-1.5 pt-1 pr-[9px] pb-[9px] pl-[9px]',
   hint: 'block min-w-0 -mt-0.5 mx-0 mb-0 px-4 overflow-hidden text-subtle text-[11px] text-center text-ellipsis whitespace-nowrap [&_code]:font-mono [&_code]:text-[11px]',

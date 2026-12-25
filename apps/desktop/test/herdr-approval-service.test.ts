@@ -618,6 +618,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Legacy file missing newer fields migrates cleanly to defaults.
@@ -633,6 +634,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Invalid non-boolean values fall back to default `true`.
@@ -651,6 +653,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Independent patches preserve other fields on disk.
@@ -663,6 +666,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
     expect(
       saveHerdrSettings(
@@ -681,6 +685,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
     expect(
       saveHerdrSettings({ suppressWhenHerdrFrontmost: true }, dir),
@@ -691,6 +696,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
@@ -699,6 +705,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: false,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
 
     const fake = makeFakeClient({ features: [] })
@@ -829,6 +836,7 @@ describe('Herdr approval service', () => {
       notifyOnTurnComplete: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     await expect(

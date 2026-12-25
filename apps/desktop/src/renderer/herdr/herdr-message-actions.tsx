@@ -256,7 +256,7 @@ export function buildHerdrTranscriptActionsMap({
 type EditResendState = {
   messageId: string
   priorText: string
-  priorQuote: ReplyQuote | null
+  priorQuotes: ReplyQuote[]
   priorFiles: DraftFile[]
 }
 
@@ -372,7 +372,7 @@ export function useHerdrMessageActions({
 
   const onReply = useCallback(
     (quote: ReplyQuote) => {
-      composerDraft(draftKey).setReplyQuote(quote)
+      composerDraft(draftKey).addReplyQuote(quote)
       onFocusComposer()
     },
     [draftKey, onFocusComposer],
@@ -494,7 +494,7 @@ export function useHerdrMessageActions({
         const saved: EditResendState = {
           messageId,
           priorText: draft.text,
-          priorQuote: draft.replyQuote,
+          priorQuotes: [...draft.replyQuotes],
           priorFiles,
         }
         setEditByAddress((prev) => {
@@ -525,7 +525,7 @@ export function useHerdrMessageActions({
     const draft = composerDraft(draftKey)
     for (const file of [...draft.files]) draft.remove(file)
     draft.write(currentEdit.priorText)
-    draft.setReplyQuote(currentEdit.priorQuote)
+    draft.setReplyQuotes(currentEdit.priorQuotes)
     if (currentEdit.priorFiles.length > 0) {
       draft.add(currentEdit.priorFiles)
     }
@@ -598,8 +598,11 @@ export function useHerdrMessageActions({
               : edit.priorText,
           )
         }
-        if (edit.priorQuote && !targetDraft.replyQuote) {
-          targetDraft.setReplyQuote(edit.priorQuote)
+        if (
+          edit.priorQuotes.length > 0 &&
+          targetDraft.replyQuotes.length === 0
+        ) {
+          targetDraft.setReplyQuotes(edit.priorQuotes)
         }
         if (edit.priorFiles.length > 0 && targetDraft.files.length === 0) {
           targetDraft.add(edit.priorFiles)

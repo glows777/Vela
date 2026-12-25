@@ -1,7 +1,21 @@
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrReadResult, HerdrTerminal } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
 
 const MAX_BYTES = 256 * 1024
+const SYNC_UPDATE_START = '\x1b[?2026h'
+const DEFAULT_STYLED_IDLE_MS = 120
+const DEFAULT_STYLED_TIMEOUT_MS = 1_200
+
+/**
+ * Slices a raw observe-only `terminal.attach` stream to its initial full-screen
+ * paint before the first synchronized repaint frame (`CSI ? 2026 h`).
+ */
+export function extractAttachFirstPaint(rawAttach: string): string {
+  const firstNewline = rawAttach.indexOf('\n')
+  if (firstNewline < 0) return rawAttach
+  const syncIdx = rawAttach.indexOf(SYNC_UPDATE_START, firstNewline)
+  return syncIdx >= 0 ? rawAttach.slice(0, syncIdx) : rawAttach
+}
 
 type Reason = 'idle' | 'close' | 'sync' | 'cap' | 'abort'
 
@@ -123,5 +137,56 @@ export async function readAttachSnapshot(options: Options): Promise<{
   } finally {
     finish('abort')
     await handle?.close().catch(() => {})
+  }
+}
+
+export type StyledScreenClient = Pick<HerdrClient, 'getSnapshot' | 'get'> & {
+  attach?: HerdrClient['attach']
+}
+
+/**
+ * Captures an ANSI-styled screen snapshot via observe-only `terminal.attach`
+ * (since plain-text `terminal.read` strips all ANSI styling on real `hc`).
+ * Fails closed (`complete: false`, empty text) on error or truncation.
+ */
+export async function readStyledScreenSnapshot(
+  client: StyledScreenClient,
+  address: string,
+  options?: { idleMs?: number; timeoutMs?: number },
+): Promise<HerdrReadResult> {
+  if (typeof client.attach !== 'function') {
+    return { text: '', complete: false, how: 'attach', why: 'unsupported' }
+  }
+  let terminal: Pick<HerdrTerminal, 'address' | 'cols' | 'rows'> | undefined =
+    client.getSnapshot().terminals.find((t) => t.address === address)
+  if (!terminal) {
+    try {
+      terminal = await client.get(address)
+    } catch {
+      return { text: '', complete: false, how: 'attach', why: 'not_found' }
+    }
+  }
+  const activeAborts = new Set<() => void>()
+  try {
+    const snapshot = await readAttachSnapshot({
+      attach: (request, handlers) => client.attach!(request, handlers),
+      terminal,
+      idleMs: options?.idleMs ?? DEFAULT_STYLED_IDLE_MS,
+      timeoutMs: options?.timeoutMs ?? DEFAULT_STYLED_TIMEOUT_MS,
+      activeAborts,
+      isStopped: () => false,
+    })
+    if (!snapshot) {
+      return { text: '', complete: false, how: 'attach', why: 'empty' }
+    }
+    const paint = extractAttachFirstPaint(snapshot.text)
+    if (snapshot.reason === 'cap' && paint.length === snapshot.text.length) {
+      return { text: '', complete: false, how: 'attach', why: 'truncated' }
+    }
+    return { text: paint, complete: true, how: 'attach', why: null }
+  } catch {
+    return { text: '', complete: false, how: 'attach', why: 'error' }
+  } finally {
+    for (const abort of activeAborts) abort()
   }
 }

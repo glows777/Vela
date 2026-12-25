@@ -189,6 +189,7 @@ export const HerdrRunInputSchema = z
     injectHostContext: z
       .boolean({ error: 'injectHostContext must be a boolean' })
       .optional(),
+    worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
   })
   .meta({ id: 'HerdrRunInput' })
 
@@ -243,6 +244,7 @@ export const HerdrLaunchAgentIntentSchema = z
     injectHostContext: z
       .boolean({ error: 'injectHostContext must be a boolean' })
       .optional(),
+    worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
   })
   .meta({ id: 'HerdrLaunchAgentIntent' })
 
@@ -443,6 +445,7 @@ export const HerdrSettingsPatchSchema = z.object({
   notifyOnTurnComplete: z
     .boolean({ error: 'notifyOnTurnComplete must be a boolean' })
     .optional(),
+  defaultAgent: boundedString('defaultAgent', 128).nullable().optional(),
   mutedTerminals: mutedListSchema('mutedTerminals', true),
   mutedSpaces: mutedListSchema('mutedSpaces', false),
 })

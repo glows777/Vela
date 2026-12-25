@@ -181,10 +181,9 @@ describe('HerdrSubagentPill', () => {
     expect(src).not.toContain(
       '[open, selected, selectedChildAddr, selectedRunning',
     )
-    // Window Escape handler must ignore already-handled and IME-composing events.
-    expect(src).toContain(
-      'if (event.defaultPrevented || event.isComposing) return',
-    )
+    // Escape and layered Cmd+W are delegated to the IME-safe shared overlay stack.
+    expect(src).toContain('useOverlayLayer({')
+    expect(src).toContain('data-overlay-layer="dialog"')
   })
 })
 

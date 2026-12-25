@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
+  CLIPBOARD_HAS_FILES,
+  CLOSE_LAYER_RESPONSE,
   type DesktopBridge,
   EVENT,
   type Event,
@@ -85,6 +87,11 @@ const api: DesktopBridge = {
   removeProject: (input) => ask({ method: 'removeProject', input }),
   chooseFolder: () => ask({ method: 'chooseFolder' }),
   chooseFiles: () => ask({ method: 'chooseFiles' }),
+  hasClipboardFiles: () => ipcRenderer.sendSync(CLIPBOARD_HAS_FILES) === true,
+  readClipboardFiles: () => ask({ method: 'readClipboardFiles' }),
+  respondCloseLayer: (requestId, handled) => {
+    ipcRenderer.send(CLOSE_LAYER_RESPONSE, { requestId, handled })
+  },
   getDroppedFilePath: (file) => {
     try {
       const resolved = webUtils.getPathForFile(file)
