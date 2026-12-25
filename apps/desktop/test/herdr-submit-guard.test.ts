@@ -9,6 +9,10 @@ import {
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import {
+  closeClaudeLimitMenu,
+  isClaudeLimitMenuOpen,
+} from '../src/main/herdr/limit-menu.ts'
+import {
   type HerdrQueueClient,
   HerdrQueueService,
 } from '../src/main/herdr/queue-service.ts'
@@ -776,5 +780,142 @@ describe('submit-guard: end-to-end FakeHerdrCore delivery wiring', () => {
     expect(state?.paused).toBe(true)
     expect(state?.pausedReason).toBe('error')
     expect(state?.lastError).toBe(NOT_SUBMITTED_MESSAGE)
+  })
+
+  test('closeClaudeLimitMenu detects and auto-dismisses Claude usage-limit menus with Esc before continuing', async () => {
+    const limitScreen = [
+      'You hit your 5-hour usage limit.',
+      'What do you want to do?',
+      '❯ 1. Stop and wait for limit to reset',
+      '  2. Switch to extra usage',
+      '  3. Upgrade your plan',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n')
+
+    expect(isClaudeLimitMenuOpen(limitScreen)).toBe(true)
+    expect(isClaudeLimitMenuOpen(claudeScreen(''))).toBe(false)
+
+    // 1. Unit check: presses Esc until menu closes (capped at 3 attempts)
+    let escCount = 0
+    const closed = await closeClaudeLimitMenu(
+      {
+        readScreen: async () =>
+          escCount >= 2 ? claudeScreen('') : limitScreen,
+        sendEsc: async () => {
+          escCount++
+        },
+        sleep: instantSleep,
+      },
+      limitScreen,
+    )
+    expect(closed).toEqual({
+      screen: claudeScreen(''),
+      closed: true,
+      attempts: 2,
+    })
+    expect(escCount).toBe(2)
+
+    // Non-limit screens are never touched
+    let otherEsc = 0
+    expect(
+      await closeClaudeLimitMenu(
+        {
+          readScreen: async () => claudeScreen(''),
+          sendEsc: async () => {
+            otherEsc++
+          },
+          sleep: instantSleep,
+        },
+        claudeScreen(''),
+      ),
+    ).toEqual({
+      screen: claudeScreen(''),
+      closed: false,
+      attempts: 0,
+    })
+    expect(otherEsc).toBe(0)
+
+    // 2. End-to-end deliverTerminalPrompt dismisses limit menu before sending prompt
+    let currentScreen = limitScreen
+    const core = new FakeHerdrCore({
+      features: ['automatic_input'],
+      attachAutomaticInput: true,
+      onRpc: (call) => {
+        if (call.method === 'terminal.read') {
+          return {
+            text: currentScreen,
+            complete: true,
+            how: 'screen',
+            why: null,
+          }
+        }
+        if (call.method === 'terminal.keys') {
+          const keys = (call.params.keys as string[]) ?? []
+          if (keys.includes('esc')) {
+            currentScreen = claudeScreen('')
+          }
+          return { turn: 1, status: 'idle' }
+        }
+        return undefined
+      },
+    })
+    activeCores.push(core)
+    core.terminals.set(
+      't-claude-limit',
+      makeTerminalRecord('t-claude-limit', {
+        argv: ['claude'],
+        status: { state: 'idle', app: 'claude-code' },
+        foreground: {
+          pid: 201,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/repo',
+        },
+      }),
+    )
+    await core.listen()
+
+    const client = new HerdrClient({ socketPath: core.socketPath })
+    activeClients.push(client)
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+
+    const origPush = core.acceptedViewerInput.push.bind(
+      core.acceptedViewerInput,
+    )
+    core.acceptedViewerInput.push = (...items) => {
+      for (const item of items) {
+        if (DECODER.decode(item.payload) === '\x1b') {
+          currentScreen = claudeScreen('')
+        }
+      }
+      return origPush(...items)
+    }
+
+    const res = await deliverTerminalPrompt(
+      client,
+      't-claude-limit',
+      'continue with tests',
+      {
+        sleep: instantSleep,
+        clearDraftSettleMs: 0,
+      },
+    )
+    expect(res.started).toBe(true)
+    const escKeyCalls = core.calls.filter(
+      (c) =>
+        c.method === 'terminal.keys' &&
+        c.params.terminal === 't-claude-limit' &&
+        Array.isArray(c.params.keys) &&
+        c.params.keys.includes('esc'),
+    )
+    expect(escKeyCalls.length).toBeGreaterThanOrEqual(1)
+    expect(
+      core.calls.filter(
+        (c) =>
+          c.method === 'terminal.send' &&
+          c.params.terminal === 't-claude-limit',
+      ),
+    ).toHaveLength(1)
   })
 })

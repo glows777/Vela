@@ -10,6 +10,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
 import {
   createTranslator,
   type TranslateFn,
@@ -167,6 +168,7 @@ export function shouldSkipHerdrOptimisticBubble(
   text: string,
   engine: string | null | undefined,
 ): boolean {
+  if (isNonJsonlSlashCommand(text)) return true
   if (normalizeHerdrEngine(engine) !== 'vela') return false
   const parsed = parseLeadingSlashCommand(text)
   if (!parsed) return false

@@ -334,11 +334,22 @@ public extension GeneratedProtocol {
     enum HerdrApprovalAction: Codable, Sendable, Equatable {
         case keys([String])
         case text(String)
+        case select(Int)
+        case toggle(Int)
+        case inlineText(optionIndex: Int, text: String)
+        case cycle(optionIndex: Int, direction: String)
+        case scroll(delta: Int, expectedMoreAbove: Int?)
+        case submit
+        case cancel
 
         enum CodingKeys: String, CodingKey {
             case kind
             case keys
             case text
+            case optionIndex
+            case direction
+            case delta
+            case expectedMoreAbove
         }
 
         public init(from decoder: Decoder) throws {
@@ -353,6 +364,33 @@ public extension GeneratedProtocol {
                 self = .text(
                     try container.decode(String.self, forKey: .text)
                 )
+            case "select":
+                self = .select(
+                    try container.decode(Int.self, forKey: .optionIndex)
+                )
+            case "toggle":
+                self = .toggle(
+                    try container.decode(Int.self, forKey: .optionIndex)
+                )
+            case "inline-text":
+                self = .inlineText(
+                    optionIndex: try container.decode(Int.self, forKey: .optionIndex),
+                    text: try container.decode(String.self, forKey: .text)
+                )
+            case "cycle":
+                self = .cycle(
+                    optionIndex: try container.decode(Int.self, forKey: .optionIndex),
+                    direction: try container.decode(String.self, forKey: .direction)
+                )
+            case "scroll":
+                self = .scroll(
+                    delta: try container.decode(Int.self, forKey: .delta),
+                    expectedMoreAbove: try container.decodeIfPresent(Int.self, forKey: .expectedMoreAbove)
+                )
+            case "submit":
+                self = .submit
+            case "cancel":
+                self = .cancel
             default:
                 throw DecodingError.dataCorruptedError(
                     forKey: .kind,
@@ -371,7 +409,60 @@ public extension GeneratedProtocol {
             case .text(let text):
                 try container.encode("text", forKey: .kind)
                 try container.encode(text, forKey: .text)
+            case .select(let optionIndex):
+                try container.encode("select", forKey: .kind)
+                try container.encode(optionIndex, forKey: .optionIndex)
+            case .toggle(let optionIndex):
+                try container.encode("toggle", forKey: .kind)
+                try container.encode(optionIndex, forKey: .optionIndex)
+            case .inlineText(let optionIndex, let text):
+                try container.encode("inline-text", forKey: .kind)
+                try container.encode(optionIndex, forKey: .optionIndex)
+                try container.encode(text, forKey: .text)
+            case .cycle(let optionIndex, let direction):
+                try container.encode("cycle", forKey: .kind)
+                try container.encode(optionIndex, forKey: .optionIndex)
+                try container.encode(direction, forKey: .direction)
+            case .scroll(let delta, let expectedMoreAbove):
+                try container.encode("scroll", forKey: .kind)
+                try container.encode(delta, forKey: .delta)
+                try container.encodeIfPresent(expectedMoreAbove, forKey: .expectedMoreAbove)
+            case .submit:
+                try container.encode("submit", forKey: .kind)
+            case .cancel:
+                try container.encode("cancel", forKey: .kind)
             }
+        }
+    }
+
+    struct HerdrApprovalContext: Codable, Sendable, Equatable {
+        public var title: String
+        public var detail: [String]
+        public var command: String?
+        public var notes: [String]
+        public var queue: String?
+        public var clipped: Bool?
+        public var raw: String?
+        public var fromCall: Bool?
+
+        public init(
+            title: String,
+            detail: [String],
+            command: String? = nil,
+            notes: [String],
+            queue: String? = nil,
+            clipped: Bool? = nil,
+            raw: String? = nil,
+            fromCall: Bool? = nil
+        ) {
+            self.title = title
+            self.detail = detail
+            self.command = command
+            self.notes = notes
+            self.queue = queue
+            self.clipped = clipped
+            self.raw = raw
+            self.fromCall = fromCall
         }
     }
 
@@ -392,15 +483,39 @@ public extension GeneratedProtocol {
         public var label: String
         public var keys: [String]
         public var primary: Bool?
+        public var number: String?
+        public var selected: Bool?
+        public var checked: Bool?
+        public var value: String?
+        public var cycles: Bool?
+        public var free: Bool?
+        public var detail: String?
+        public var freeText: Bool?
 
         public init(
             label: String,
             keys: [String],
-            primary: Bool? = nil
+            primary: Bool? = nil,
+            number: String? = nil,
+            selected: Bool? = nil,
+            checked: Bool? = nil,
+            value: String? = nil,
+            cycles: Bool? = nil,
+            free: Bool? = nil,
+            detail: String? = nil,
+            freeText: Bool? = nil
         ) {
             self.label = label
             self.keys = keys
             self.primary = primary
+            self.number = number
+            self.selected = selected
+            self.checked = checked
+            self.value = value
+            self.cycles = cycles
+            self.free = free
+            self.detail = detail
+            self.freeText = freeText
         }
     }
 
@@ -411,6 +526,8 @@ public extension GeneratedProtocol {
         public var statusKind: HerdrApprovalKind?
         public var parsed: HerdrParsedApproval
         public var observedAtMs: Int64
+        public var unreported: Bool?
+        public var promptKey: String?
 
         public init(
             address: String,
@@ -418,7 +535,9 @@ public extension GeneratedProtocol {
             turn: Int,
             statusKind: HerdrApprovalKind? = nil,
             parsed: HerdrParsedApproval,
-            observedAtMs: Int64
+            observedAtMs: Int64,
+            unreported: Bool? = nil,
+            promptKey: String? = nil
         ) {
             self.address = address
             self.foregroundPid = foregroundPid
@@ -426,6 +545,8 @@ public extension GeneratedProtocol {
             self.statusKind = statusKind
             self.parsed = parsed
             self.observedAtMs = observedAtMs
+            self.unreported = unreported
+            self.promptKey = promptKey
         }
 
         enum CodingKeys: String, CodingKey {
@@ -435,6 +556,8 @@ public extension GeneratedProtocol {
             case statusKind
             case parsed
             case observedAtMs
+            case unreported
+            case promptKey
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -445,6 +568,21 @@ public extension GeneratedProtocol {
             try container.encode(statusKind, forKey: .statusKind)
             try container.encode(parsed, forKey: .parsed)
             try container.encode(observedAtMs, forKey: .observedAtMs)
+            try container.encodeIfPresent(unreported, forKey: .unreported)
+            try container.encodeIfPresent(promptKey, forKey: .promptKey)
+        }
+    }
+
+    struct HerdrApprovalSubmit: Codable, Sendable, Equatable {
+        public var label: String
+        public var row: Int
+
+        public init(
+            label: String,
+            row: Int
+        ) {
+            self.label = label
+            self.row = row
         }
     }
 
@@ -1274,19 +1412,52 @@ public extension GeneratedProtocol {
         public var title: String
         public var screen: String
         public var options: [HerdrApprovalOption]?
+        public var header: String?
+        public var context: HerdrApprovalContext?
+        public var submit: HerdrApprovalSubmit?
+        public var cursor: Int?
+        public var bare: Bool?
+        public var cancel: Bool?
+        public var hints: String?
+        public var fromCall: Bool?
+        public var spaceToggles: Bool?
+        public var moreAbove: Int?
+        public var moreBelow: Int?
 
         public init(
             kind: HerdrApprovalKind,
             mode: HerdrApprovalMode,
             title: String,
             screen: String,
-            options: [HerdrApprovalOption]? = nil
+            options: [HerdrApprovalOption]? = nil,
+            header: String? = nil,
+            context: HerdrApprovalContext? = nil,
+            submit: HerdrApprovalSubmit? = nil,
+            cursor: Int? = nil,
+            bare: Bool? = nil,
+            cancel: Bool? = nil,
+            hints: String? = nil,
+            fromCall: Bool? = nil,
+            spaceToggles: Bool? = nil,
+            moreAbove: Int? = nil,
+            moreBelow: Int? = nil
         ) {
             self.kind = kind
             self.mode = mode
             self.title = title
             self.screen = screen
             self.options = options
+            self.header = header
+            self.context = context
+            self.submit = submit
+            self.cursor = cursor
+            self.bare = bare
+            self.cancel = cancel
+            self.hints = hints
+            self.fromCall = fromCall
+            self.spaceToggles = spaceToggles
+            self.moreAbove = moreAbove
+            self.moreBelow = moreBelow
         }
     }
 
@@ -1417,17 +1588,23 @@ public extension GeneratedProtocol {
         public var terminal: String
         public var expectedForegroundPid: Int?
         public var expectedTurn: Int
+        public var expectedPromptKey: String?
+        public var allowUnreported: Bool?
         public var action: HerdrApprovalAction
 
         public init(
             terminal: String,
             expectedForegroundPid: Int? = nil,
             expectedTurn: Int,
+            expectedPromptKey: String? = nil,
+            allowUnreported: Bool? = nil,
             action: HerdrApprovalAction
         ) {
             self.terminal = terminal
             self.expectedForegroundPid = expectedForegroundPid
             self.expectedTurn = expectedTurn
+            self.expectedPromptKey = expectedPromptKey
+            self.allowUnreported = allowUnreported
             self.action = action
         }
 
@@ -1435,6 +1612,8 @@ public extension GeneratedProtocol {
             case terminal
             case expectedForegroundPid
             case expectedTurn
+            case expectedPromptKey
+            case allowUnreported
             case action
         }
 
@@ -1443,6 +1622,8 @@ public extension GeneratedProtocol {
             try container.encode(terminal, forKey: .terminal)
             try container.encode(expectedForegroundPid, forKey: .expectedForegroundPid)
             try container.encode(expectedTurn, forKey: .expectedTurn)
+            try container.encodeIfPresent(expectedPromptKey, forKey: .expectedPromptKey)
+            try container.encodeIfPresent(allowUnreported, forKey: .allowUnreported)
             try container.encode(action, forKey: .action)
         }
     }

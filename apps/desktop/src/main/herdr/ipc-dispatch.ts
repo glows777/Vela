@@ -22,6 +22,7 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import {
   type HerdrAssistantImageReader,
@@ -33,7 +34,11 @@ import {
 } from './attachment-images.ts'
 import type { HerdrBranchServiceLike } from './branch.ts'
 import type { HerdrClient } from './client.ts'
-import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
+import {
+  captureSlashEchoBeforeSend,
+  deliverTerminalPrompt,
+  validatePutPayload,
+} from './commands.ts'
 import {
   dispatchHerdrArchiveRequest,
   dispatchHerdrScheduledSendRequest,
@@ -333,9 +338,13 @@ export async function dispatchHerdrRequest(
       const text = shouldCloseMentionForAddress(client, req.terminal)
         ? closeMention(req.text)
         : req.text
+      const preEcho = transcriptService
+        ? await captureSlashEchoBeforeSend(client, req.terminal, text)
+        : null
       const result = await deliverTerminalPrompt(client, req.terminal, text, {
         sendOpts: req.opts,
       })
+      if (preEcho) transcriptService?.scheduleSlashEcho(req.terminal, preEcho)
       transcriptService?.notifySent(req.terminal)
       return result
     }
@@ -441,9 +450,24 @@ export async function dispatchHerdrRequest(
       )
     }
     case 'getApproval':
-      return getHerdrApproval(client, req.terminal)
+      return getHerdrApproval(client, req.terminal, {
+        ...(req.probeUnreported ? { probeUnreported: true } : {}),
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'resolveApproval':
-      return resolveHerdrApproval(client, req.input)
+      return resolveHerdrApproval(client, req.input, {
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'setActiveTerminal': {
       extras?.setActiveTerminal?.(req.terminal, sender.id)
       return

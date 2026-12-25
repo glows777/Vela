@@ -1,5 +1,9 @@
 import type { Message } from '../../../shared/bridge.ts'
-import type { HerdrContextUsage } from '../../../shared/herdr.ts'
+import type {
+  HerdrApprovalOption,
+  HerdrContextUsage,
+  HerdrParsedApproval,
+} from '../../../shared/herdr.ts'
 
 export type TranscriptEngine = 'claude' | 'agy' | 'pi' | 'codex'
 
@@ -37,6 +41,10 @@ export interface TranscriptIO {
   }): Promise<TranscriptExecResult>
   /** Optional plain-text visible screen reader (`terminal.read` `lines: 0`) for finished-terminal session hints. */
   readScreen?(terminal: string): Promise<string | null>
+  /** Optional list of live terminals on a remote machine so 1-RTT `LookScript` batches every terminal in one RPC. */
+  listRemoteTerminals?(on: string): readonly BindingTerminal[]
+  /** Optional shared cache key (e.g. `HerdrClient`) so sibling services share the 5s per-machine `LookScript` cache. */
+  readonly remoteLookKey?: object
   readonly homeDir: string
   isLocal(on: string | null): boolean
   /** Optional local override mirroring ANTIGRAVITY_APP_DATA_DIR. */
@@ -143,16 +151,6 @@ export type SessionCandidate = {
   updatedAtMs?: number
 }
 
-export type ParsedApprovalOption = {
-  label: string
-  keys: string[]
-  primary?: boolean
-}
+export type ParsedApprovalOption = HerdrApprovalOption
 
-export type ParsedApproval = {
-  kind: 'permission' | 'question' | 'auth'
-  mode: 'numbered' | 'confirm' | 'text-input' | 'inline-terminal'
-  title: string
-  screen: string
-  options?: ParsedApprovalOption[]
-}
+export type ParsedApproval = HerdrParsedApproval

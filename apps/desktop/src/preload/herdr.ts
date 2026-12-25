@@ -188,7 +188,14 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         ipcRenderer.off(HERDR_LIVE_PREVIEW, wrapped)
       }
     },
-    getApproval: (terminal) => ask({ method: 'getApproval', terminal }),
+    getApproval: (terminal, opts) =>
+      ask({
+        method: 'getApproval',
+        terminal,
+        ...(opts?.probeUnreported !== undefined
+          ? { probeUnreported: opts.probeUnreported }
+          : {}),
+      }),
     resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
     setActiveTerminal: (terminal) =>
       ask({ method: 'setActiveTerminal', terminal }),

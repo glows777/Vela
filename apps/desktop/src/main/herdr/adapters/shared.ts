@@ -25,6 +25,10 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from '../parsers/types.ts'
+import {
+  lookupRemoteUniqueEngineFile,
+  type RemoteMachineLook,
+} from '../remote-look.ts'
 import { readLocalBoundedNoFollow } from '../safe-fs.ts'
 import { extractSessionTitleForBinding } from '../session-title-extract.ts'
 
@@ -89,6 +93,7 @@ export type EngineLaunchPrepInput = {
   readonly argv: readonly string[]
   readonly labels: Readonly<Record<string, string>>
   readonly bypassPermissions: boolean
+  readonly permissionMode?: 'ask' | 'bypass'
   readonly injectHostContext?: boolean
   readonly on?: string
   readonly home?: string
@@ -204,6 +209,8 @@ export async function findUniqueEngineFile(
   on: string | null,
   io: TranscriptIO,
   subDir?: string,
+  remoteLook?: RemoteMachineLook,
+  sessionId?: string,
 ): Promise<string | null> {
   const depth = subDir ? Math.max(1, maxDepth - 1) : maxDepth
   const isCodex = engine === 'codex'
@@ -231,6 +238,20 @@ export async function findUniqueEngineFile(
       : null
   }
   if (on === null) return null
+  if (remoteLook) {
+    const fromLook = lookupRemoteUniqueEngineFile(
+      remoteLook,
+      engine,
+      matchesName,
+      subDir,
+      sessionId,
+    )
+    if (fromLook.hit) {
+      return fromLook.path
+        ? validateTranscriptPath(engine, fromLook.path, on, io)
+        : null
+    }
+  }
   const rel = subDir
     ? `${allowedRootRelative(engine)}/${subDir}`
     : allowedRootRelative(engine)

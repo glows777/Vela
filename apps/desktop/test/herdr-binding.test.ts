@@ -772,7 +772,8 @@ describe('strict session binding (2A)', () => {
       path: `.pi/agent/sessions/${encoded}/2026-01-01T00-00-00_${UUID_A}.jsonl`,
       source: 'label',
     })
-    expect(seenFast).toEqual([
+    expect(seenFast[0]?.[0]).toBe('/bin/sh')
+    expect(seenFast.slice(1)).toEqual([
       ['ls', '-1', '--', `.pi/agent/sessions/${encoded}`],
     ])
 
@@ -805,7 +806,7 @@ describe('strict session binding (2A)', () => {
       path: `.pi/agent/sessions/--other--/2026-01-01T00-00-00_${UUID_A}.jsonl`,
       source: 'label',
     })
-    expect(seenFallback.map((a) => a[0])).toEqual(['ls', 'find'])
+    expect(seenFallback.map((a) => a[0])).toEqual(['/bin/sh', 'ls', 'find'])
   })
 
   test('codex-fd parses local darwin lsof (incl. child wrapper), linux /proc/fd, remote exec, and rejects ambiguity or escapes', async () => {
@@ -1946,6 +1947,9 @@ describe('strict session binding (2A)', () => {
             stdout: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl\n`,
             stderr: '',
           }
+        }
+        if (argv[0] === '/bin/sh') {
+          return { code: 1, stdout: '', stderr: 'batch look unavailable' }
         }
         // Any printenv/lsof/proc FD probe would indicate codex-fd fallback ran!
         fdProbeInvoked = true

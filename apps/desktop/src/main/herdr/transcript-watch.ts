@@ -217,6 +217,7 @@ export function stateSignature(state: HerdrTranscriptState<Message>): string {
 
 export function createClientIO(
   client: Pick<HerdrClient, 'fileRead' | 'machineExec'> & {
+    getSnapshot?: HerdrClient['getSnapshot']
     readScreen?: HerdrClient['readScreen']
   },
   homeDir: string,
@@ -225,7 +226,17 @@ export function createClientIO(
   return {
     homeDir,
     ...(agyDataDir ? { agyDataDir } : {}),
+    remoteLookKey: client,
     isLocal: (on) => on === null,
+    ...(client.getSnapshot
+      ? {
+          listRemoteTerminals(on: string) {
+            return client.getSnapshot!()
+              .terminals.filter((t) => t.machine === on && t.state === 'live')
+              .map(toBindingTerminal)
+          },
+        }
+      : {}),
     ...(client.readScreen
       ? {
           async readScreen(terminal: string) {

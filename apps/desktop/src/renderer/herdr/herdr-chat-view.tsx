@@ -30,7 +30,7 @@ import {
 } from '../intelligent-ui/index.ts'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
-import { HerdrApprovalCard } from './herdr-approval.tsx'
+import { useHerdrApprovalSlot } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
@@ -67,7 +67,6 @@ import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
-  HerdrLiveStatusRow,
   HerdrTranscriptBody,
   herdrAssistantLabel,
   isBindableHerdrTerminal,
@@ -434,18 +433,16 @@ export function HerdrChatView({
     modelControlRef,
     onNewAgent,
   })
-  const resolvedApproval =
-    approvalSlot !== undefined ? (
-      approvalSlot
-    ) : isLive && terminal.status?.state === 'blocked' ? (
-      <HerdrApprovalCard
-        key={terminal.address}
-        terminal={terminal}
-        onExpandTerminal={isGuiChat ? openInteractiveTerminal : undefined}
-        hideInlineTerminal={!isGuiChat}
-        inlineTerminalLocation="above"
-      />
-    ) : null
+  const resolvedApproval = useHerdrApprovalSlot({
+    approvalSlot,
+    terminal,
+    isLive,
+    isAgent,
+    isGuiChat,
+    isTerminalMode,
+    onExpandTerminal: openInteractiveTerminal,
+    onFocusComposer: focusComposer,
+  })
 
   const isEmptyLaunch = Boolean(
     isGuiChat &&
@@ -622,6 +619,10 @@ export function HerdrChatView({
                           loadEarlierError={autoTranscript.loadEarlierError}
                           onLoadEarlier={autoTranscript.loadEarlier}
                           onSelectTerminal={onSelectTerminal}
+                          onOpenTerminal={openInteractiveTerminal}
+                          onOpenWorkspaceFile={
+                            inspectorStatus.onOpenWorkspaceFile
+                          }
                           messageActionCallbacks={messageActions.callbacks}
                           conversationRef={conversationRef}
                         />
@@ -641,16 +642,6 @@ export function HerdrChatView({
                       {resolvedApproval}
                     </div>
                   ) : null}
-
-                  <HerdrLiveStatusRow
-                    terminal={terminal}
-                    visible={
-                      isGuiChat &&
-                      isWorking &&
-                      !isStartingLaunch &&
-                      !startupState
-                    }
-                  />
 
                   <HerdrChatComposerDock
                     terminal={terminal}
@@ -689,6 +680,12 @@ export function HerdrChatView({
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}
                     onCancelEdit={messageActions.cancelEdit}
+                    showSubagents={!isEmptyLaunch && !startupState}
+                    showLiveStatus={
+                      isWorking && !isStartingLaunch && !startupState
+                    }
+                    onRefreshTranscript={autoTranscript.refresh}
+                    onSelectTerminal={onSelectTerminal}
                     onResumeTerminal={onResumeTerminal}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
@@ -725,6 +722,7 @@ export function HerdrChatView({
           isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
         }
         requestedChangePath={inspectorStatus.requestedChangePath}
+        requestedFilePath={inspectorStatus.requestedFilePath}
         shellRef={shellRef}
       />
 
