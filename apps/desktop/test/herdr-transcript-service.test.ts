@@ -2518,4 +2518,224 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       service.dispose()
     }
   })
+
+  test('respects post-completion cooldown on remote working refreshes and defaults remoteWorkingPollMs to 800ms without PTY scraping', async () => {
+    const unboundTerm: HerdrTerminal = makeTerminal({
+      address: 'buildbox/shell',
+      machine: 'buildbox',
+      engine: null,
+      title: 'zsh',
+      labels: {},
+      argv: ['zsh'],
+      cwd: '/srv/repo',
+      status: { state: 'working', app: 'make' },
+      foreground: { pid: 11, name: 'make', argv: ['make'], cwd: '/srv/repo' },
+      identity: 'id-shell',
+    })
+    const remoteClaudeTerm: HerdrTerminal = makeTerminal({
+      address: 'buildbox/slow-claude',
+      machine: 'buildbox',
+      engine: 'claude',
+      title: 'claude',
+      labels: {
+        'vela.session': `claude:id:${UUID_A}`,
+      },
+      argv: ['claude'],
+      cwd: '/srv/repo',
+      status: { state: 'working', app: 'claude-code' },
+      foreground: {
+        pid: 12,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/srv/repo',
+      },
+      identity: 'id-slow-claude',
+    })
+    const remotePiTerm: HerdrTerminal = makeTerminal({
+      address: 'buildbox/slow-pi',
+      machine: 'buildbox',
+      engine: 'pi',
+      title: 'pi',
+      labels: {
+        'pi.session_file': '/home/dev/.pi/agent/sessions/slow.jsonl',
+      },
+      argv: ['pi'],
+      cwd: '/srv/repo',
+      status: { state: 'working', app: 'pi' },
+      foreground: { pid: 13, name: 'pi', argv: ['pi'], cwd: '/srv/repo' },
+      identity: 'id-slow-pi',
+    })
+    let execCalls = 0
+    let slowFileReads = 0
+    let claudeAttachCalls = 0
+    let readScreenCalls = 0
+    const slowReadStarts: number[] = []
+    const slowReadEnds: number[] = []
+    const jsonlRows = [
+      JSON.stringify({
+        type: 'session',
+        id: 'slow-pi',
+        cwd: '/srv/repo',
+        timestamp: '2026-12-18T12:00:00.000Z',
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u1',
+        timestamp: '2026-12-18T12:00:01.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      }),
+    ]
+    const snap: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: [],
+      terminals: [unboundTerm, remoteClaudeTerm, remotePiTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    let trackPolls = false
+    const service = new HerdrTranscriptService({
+      homeDir: '/home/dev',
+      remoteWorkingPollMs: 70,
+      client: {
+        getSnapshot: () => snap,
+        subscribe: () => () => {},
+        readScreen: async () => {
+          readScreenCalls++
+          return { text: '', complete: true, how: 'screen', why: null }
+        },
+        attach: async (opts) => {
+          if (opts.terminal === 'buildbox/slow-claude') claudeAttachCalls++
+          return {
+            terminal: remotePiTerm,
+            automaticInput: false,
+            resizeNotifications: false,
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+        fileRead: async ({ offset = 1, limit = 200 }) => {
+          if (trackPolls) {
+            slowFileReads++
+            slowReadStarts.push(Date.now())
+            await Bun.sleep(90)
+            slowReadEnds.push(Date.now())
+          }
+          if (offset > jsonlRows.length) {
+            return {
+              text: '',
+              first: offset,
+              last: jsonlRows.length,
+              lines: jsonlRows.length,
+            }
+          }
+          const end = Math.min(jsonlRows.length, offset - 1 + limit)
+          return {
+            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
+            first: offset,
+            last: end,
+            lines: jsonlRows.length,
+          }
+        },
+        machineExec: async () => {
+          execCalls++
+          return {
+            stdout: '',
+            stderr: '',
+            stdoutBytes: new Uint8Array(),
+            stderrBytes: new Uint8Array(),
+            stdoutBase64: '',
+            stderrBase64: '',
+            code: 0,
+            signal: null,
+            truncated: false,
+            timed_out: false,
+            ms: 1,
+          }
+        },
+      },
+    })
+
+    try {
+      await service.getTranscript('buildbox/shell', true)
+      const execAfterInitial = execCalls
+      await Bun.sleep(160)
+      expect(execCalls).toBe(execAfterInitial)
+
+      // Claude never attaches observe stream or calls readScreen for live preview.
+      await service.getTranscript('buildbox/slow-claude', true)
+      await Bun.sleep(40)
+      expect(claudeAttachCalls).toBe(0)
+      expect(readScreenCalls).toBe(0)
+      service.unwatch('buildbox/slow-claude')
+
+      await service.getTranscript('buildbox/slow-pi', true)
+      trackPolls = true
+      await Bun.sleep(360)
+      expect(slowFileReads).toBeGreaterThanOrEqual(2)
+      for (let i = 1; i < slowReadStarts.length; i++) {
+        const gapAfterPrevEnd = slowReadStarts[i]! - slowReadEnds[i - 1]!
+        expect(gapAfterPrevEnd).toBeGreaterThanOrEqual(55)
+      }
+    } finally {
+      service.dispose()
+    }
+
+    // Verify default REMOTE_WORKING_THROTTLE_MS is tightened to 800ms (fires well before legacy 1200ms).
+    let defaultPollCount = 0
+    const defaultService = new HerdrTranscriptService({
+      homeDir: '/home/dev',
+      client: {
+        getSnapshot: () => snap,
+        subscribe: () => () => {},
+        fileRead: async ({ offset = 1, limit = 200 }) => {
+          defaultPollCount++
+          if (offset > jsonlRows.length) {
+            return {
+              text: '',
+              first: offset,
+              last: jsonlRows.length,
+              lines: jsonlRows.length,
+            }
+          }
+          const end = Math.min(jsonlRows.length, offset - 1 + limit)
+          return {
+            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
+            first: offset,
+            last: end,
+            lines: jsonlRows.length,
+          }
+        },
+        machineExec: async () => ({
+          stdout: '',
+          stderr: '',
+          stdoutBytes: new Uint8Array(),
+          stderrBytes: new Uint8Array(),
+          stdoutBase64: '',
+          stderrBase64: '',
+          code: 0,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 1,
+        }),
+      },
+    })
+    try {
+      await defaultService.getTranscript('buildbox/slow-pi', true)
+      const afterInitial = defaultPollCount
+      await Bun.sleep(980)
+      expect(defaultPollCount).toBeGreaterThan(afterInitial)
+    } finally {
+      defaultService.dispose()
+    }
+  })
 })

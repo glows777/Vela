@@ -6,7 +6,7 @@
 import { normalizeHerdrEngine } from '../../../shared/herdr.ts'
 
 export type HerdrAdapterCapabilities = {
-  readonly liveStreamMode: 'daemon-rpc' | 'jsonl-plus-hook' | 'pty-fallback'
+  readonly liveStreamMode: 'daemon-rpc' | 'osc-7599' | 'jsonl'
   readonly modelControlMode: 'native-rpc' | 'slash' | 'tui-picker-fallback'
   readonly supportsSideChat: boolean
   readonly supportsBypassPermissions: boolean
@@ -35,7 +35,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
     supportsEffortSwitch: true,
   },
   claude: {
-    liveStreamMode: 'jsonl-plus-hook',
+    liveStreamMode: 'jsonl',
     modelControlMode: 'tui-picker-fallback',
     supportsSideChat: true,
     supportsBypassPermissions: true,
@@ -46,7 +46,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
     supportsEffortSwitch: true,
   },
   pi: {
-    liveStreamMode: 'jsonl-plus-hook',
+    liveStreamMode: 'osc-7599',
     modelControlMode: 'slash',
     supportsSideChat: true,
     supportsBypassPermissions: false,
@@ -56,7 +56,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
     supportsEffortSwitch: true,
   },
   codex: {
-    liveStreamMode: 'jsonl-plus-hook',
+    liveStreamMode: 'jsonl',
     modelControlMode: 'tui-picker-fallback',
     supportsSideChat: true,
     supportsBypassPermissions: true,
@@ -68,7 +68,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
     unsupportedModelHint: CODEX_TERMINAL_HINT,
   },
   agy: {
-    liveStreamMode: 'pty-fallback',
+    liveStreamMode: 'jsonl',
     modelControlMode: 'tui-picker-fallback',
     supportsSideChat: true,
     supportsBypassPermissions: true,

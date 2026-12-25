@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Retired Tier 2 PTY prose/thinking scraping with zero config flags: removed `@xterm/headless` and the six dead screen-scraping/masking modules (`live-preview-screen.ts`, `live-preview-pi.ts`, `live-preview-pi-reader.ts`, `adapters/agy/fallback-preview.ts`, `screen-stitch.ts`, `herdr-live-iui-mask.ts`), slimmed `HerdrLivePreviewStream` into a zero-emulation `observe: true` `OSC 7599` byte-stream tap (remote `vela` and local/remote `pi`, immediate `CREDIT` ack) while preserving local `vela daemon` RPC streaming untouched, tightened remote working JSONL polling from `1200ms` to `800ms` so `claude`, `codex`, and `agy` deliver clean Markdown and Intelligent UI MDX directly on commit with zero PTY rewrite flashes or leaked JS, and added `16ms` per-terminal IPC coalescing in `HerdrLiveStreamHub` (0ms on first chunk after a quiet gap, synchronous flush on phase transitions/settling/clear/dispose) to eliminate O(N²) `HERDR_LIVE_PREVIEW` structured-clone IPC churn. [#1214](https://github.com/glows777/Vela/issues/1214)
+
 ### Fixed
 
 - Extended live streaming fence-tail holdback to fenced blocks inside blockquotes (`> ` / `> > `) and nested list items (list content indentation, including ordered and nested lists) while keeping top-level 4+ space indented code blocks untouched, and applied the same tail holdback to streaming full-message MDX prose (`extractMdxFallbackMarkdown` and compiled `Markdown` nodes) so trailing fenced blocks in MDX replies never flash raw delimiter prefixes. [#1208](https://github.com/glows777/Vela/issues/1208)

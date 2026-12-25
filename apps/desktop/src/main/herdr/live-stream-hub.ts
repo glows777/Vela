@@ -1,11 +1,11 @@
 /**
- * Unified main-process live streaming hub (`HerdrLiveStreamHub`) for all Herdr engines.
+ * Unified main-process Tier 1 structured live streaming hub (`HerdrLiveStreamHub`).
  *
- * Consolidates Tier 1 lossless structured deltas (local `vela daemon` `StreamDeltaEvent`
- * and in-band `OSC 7599` frames over persistent `observe: true` `terminal.attach`) with
- * Tier 2 bounded PTY extraction (`@xterm/headless` + `readScreen`/`readStyledScreen`
- * fallback) behind a single state machine with `source: 'structured' | 'pty'` provenance,
- * Tier 1 > Tier 2 precedence, 64 KiB cap, settling/commit handoff, and zero-leak cleanup.
+ * Consolidates lossless structured deltas from local `vela daemon` (`StreamDeltaEvent`)
+ * and in-band `OSC 7599` observe-only byte streams (remote `vela` and local/remote `pi`),
+ * coalescing `HERDR_LIVE_PREVIEW` emissions per terminal at 16ms (0ms on first chunk after
+ * a quiet gap, immediate synchronous flush on phase transitions, settling, clear, and dispose)
+ * with 64 KiB cap, settling/commit handoff, and zero-leak cleanup.
  */
 
 import type { StreamDeltaEvent } from '@glows777/vela'
@@ -15,6 +15,10 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import {
+  LIVE_PREVIEW_STREAM_MAX_BYTES,
+  previewMatchesCommittedMessage,
+} from '../../shared/herdr-live-match.ts'
 import type { HerdrClient } from './client.ts'
 import {
   type LivePreviewTerminalContext,
@@ -22,31 +26,23 @@ import {
   mapVelaDaemonDelta,
 } from './live-preview-context.ts'
 import {
-  LIVE_PREVIEW_STREAM_MAX_BYTES,
-  previewMatchesCommittedMessage,
-  supportsLivePreviewEngine,
-} from './live-preview-screen.ts'
-import {
   HerdrLivePreviewStream,
-  type LivePreviewStreamFrame,
+  supportsOsc7599Stream,
 } from './live-preview-stream.ts'
 import {
   acquireStructuredHubEntry,
-  applyPtyScreenSnapshot,
   applyStructuredDeltaToEntry,
   buildLivePreviewUpdate,
   clearAllEntryTimers,
-  clearEntryPollAndNullTimers,
+  clearEntryEmitTimer,
   clearEntrySettlingTimer,
   computeSettlingTtl,
   evaluateTranscriptCommit,
   type HubEntry,
   hasHubEntryContent,
   makeFreshHubEntry,
-  type PtyHubHost,
   resetHubEntryForTurn,
   type StructuredDeltaPushOptions,
-  schedulePtyPoll,
 } from './live-stream-state.ts'
 import type { HerdrStructuredDelta } from './osc-7599.ts'
 
@@ -57,27 +53,18 @@ export type {
 }
 export type HerdrLivePreviewUpdate = HerdrLivePreview
 
-const DEFAULT_NULL_HOLD_MS = 900
+const DEFAULT_EMIT_COALESCE_MS = 16
 
 export type HerdrLiveStreamHubOptions = {
-  readScreen?: (address: string) => Promise<{ text: string; complete: boolean }>
-  /** Optional ANSI-styled screen reader used for fallback `pi` polling when `attach` is absent. */
-  readStyledScreen?: (
-    address: string,
-  ) => Promise<{ text: string; complete: boolean }>
-  /** Optional persistent `observe: true` attach transport backed by `@xterm/headless` + `Osc7599Decoder`. */
+  /** Optional persistent `observe: true` attach transport for `OSC 7599` (remote `vela`, local/remote `pi`). */
   attach?: HerdrClient['attach']
   findTerminal?: (address: string) => HerdrTerminal | undefined
   isStopped?: () => boolean
   getContext: (address: string) => LivePreviewTerminalContext | null
   onPreview: (update: HerdrLivePreviewUpdate) => void
   onSettlingRefresh?: (address: string) => void
-  pollIntervalMs?: number
-  styledPollIntervalMs?: number
-  streamExtractIntervalMs?: number
   streamReconnectBaseMs?: number
-  nullHoldMs?: number
-  maxBackoffMs?: number
+  emitCoalesceMs?: number
   maxBytes?: number
   localSettlingTtlMs?: number
   remoteSettlingTtlMs?: number
@@ -87,78 +74,33 @@ export type HerdrLiveStreamHubOptions = {
 
 export class HerdrLiveStreamHub {
   private readonly entries = new Map<string, HubEntry>()
-  private readonly inFlightAddresses = new Set<string>()
-  private readonly streamFallbackMeta = new Map<
+  private readonly streamFailedMeta = new Map<
     string,
     { turn: number; engine: string | null }
   >()
   private readonly stream?: HerdrLivePreviewStream
-  private readonly ptyHost: PtyHubHost
   private drainingAddress: string | null = null
   private paused = false
   private disposed = false
 
   constructor(private readonly opts: HerdrLiveStreamHubOptions) {
-    this.ptyHost = {
-      get maxBytes() {
-        return opts.maxBytes ?? LIVE_PREVIEW_STREAM_MAX_BYTES
-      },
-      get nullHoldMs() {
-        return Math.max(0, opts.nullHoldMs ?? DEFAULT_NULL_HOLD_MS)
-      },
-      get maxBackoffMs() {
-        return Math.max(50, opts.maxBackoffMs ?? 2000)
-      },
-      inFlightAddresses: this.inFlightAddresses,
-      hasEntry: (address) => this.entries.has(address),
-      isActiveEntry: (address, entry) => this.entries.get(address) === entry,
-      isStale: (address, entry, gen) =>
-        this.disposed ||
-        this.paused ||
-        this.entries.get(address) !== entry ||
-        entry.gen !== gen ||
-        entry.structuredActive,
-      isStopped: () => this.disposed || this.paused,
-      getContext: (address) => this.opts.getContext(address),
-      canTrack: (ctx) => this.canTrack(ctx),
-      canUseStream: (address, normEngine, machine) =>
-        this.canUseStream(address, normEngine, machine),
-      pollDelayFor: (engine) => this.pollDelayFor(engine),
-      getPollReader: (normEngine) =>
-        normEngine === 'pi' ? this.opts.readStyledScreen : this.opts.readScreen,
-      now: () => (this.opts.now ?? Date.now)(),
-      sync: (address) => this.sync(address),
-      clear: (address) => this.clear(address),
-      emitClear: (address, entry) => this.emitClear(address, entry),
-      emitUpdate: (address, entry, text, thinking, phase) =>
-        this.emitUpdate(address, entry, text, thinking, phase),
-    }
-
     if (opts.attach && opts.findTerminal) {
       this.stream = new HerdrLivePreviewStream({
         attach: opts.attach,
         findTerminal: opts.findTerminal,
         isStopped: () =>
           this.disposed || this.paused || Boolean(opts.isStopped?.()),
-        onFrame: (address, frame) => this.handleStreamFrame(address, frame),
         onStructuredDelta: (address, delta) =>
           this.pushStructuredDelta(address, delta),
-        onFallback: (address) => {
+        onExhausted: (address) => {
           if (this.disposed || this.paused) return
           const ctx = this.opts.getContext(address)
-          this.streamFallbackMeta.set(address, {
+          this.streamFailedMeta.set(address, {
             turn: ctx?.turn ?? -1,
             engine: ctx?.engine ?? null,
           })
-          const entry = this.entries.get(address)
-          if (entry && !entry.localVelaDirect) {
-            entry.structuredActive = false
-          }
-          this.sync(address)
         },
-        extractIntervalMs: opts.streamExtractIntervalMs,
         reconnectBaseMs: opts.streamReconnectBaseMs,
-        now: opts.now,
       })
     }
   }
@@ -198,15 +140,12 @@ export class HerdrLiveStreamHub {
       if (
         ctx.statusState !== 'working' &&
         !isDraining &&
-        !(existing?.structuredActive && delta.type === 'turn_end')
+        !(existing?.hasStructuredTurn && delta.type === 'turn_end')
       ) {
         return
       }
     }
 
-    const wasPublishedPty = Boolean(
-      existing && !existing.structuredActive && existing.published,
-    )
     const entry = acquireStructuredHubEntry(
       this.entries,
       address,
@@ -215,15 +154,6 @@ export class HerdrLiveStreamHub {
       ctx,
       meta,
     )
-    if (
-      wasPublishedPty &&
-      (delta.type === 'turn_start' ||
-        delta.type === 'tool_start' ||
-        delta.type === 'tool_end' ||
-        delta.type === 'turn_end')
-    ) {
-      this.emitClear(address, entry)
-    }
     if (meta?.dedupSeq && typeof delta.seq === 'number') {
       if (delta.seq <= entry.structuredLastSeq) return
       entry.structuredLastSeq = delta.seq
@@ -234,7 +164,7 @@ export class HerdrLiveStreamHub {
       delta,
       ctx,
       meta,
-      this.ptyHost.maxBytes,
+      this.maxBytes,
     )
     if (outcome.action === 'clear') {
       this.emitClear(address, entry)
@@ -250,7 +180,9 @@ export class HerdrLiveStreamHub {
       if (hasHubEntryContent(entry)) {
         this.enterSettling(address, entry, ctx, true)
       } else {
-        if (entry.published) this.emitClear(address, entry)
+        if (entry.published || entry.pendingEmit !== null) {
+          this.emitClear(address, entry)
+        }
         this.opts.onSettlingRefresh?.(address)
       }
     }
@@ -304,21 +236,21 @@ export class HerdrLiveStreamHub {
     if (this.disposed || this.paused) return
     const ctx = this.opts.getContext(address)
     if (!ctx?.watched || ctx.state !== 'live') {
-      this.streamFallbackMeta.delete(address)
+      this.streamFailedMeta.delete(address)
       this.clear(address)
       return
     }
 
-    // Clear any stream fallback mark on turn/engine change or after leaving `working`
-    // so remote `vela` and mixed engines retry attach on subsequent turns.
-    const fb = this.streamFallbackMeta.get(address)
+    // Clear any attach exhaustion mark on turn/engine change or after leaving `working`
+    // so remote `vela` and `pi` retry observe attach on subsequent turns.
+    const failed = this.streamFailedMeta.get(address)
     if (
-      fb &&
+      failed &&
       (ctx.statusState !== 'working' ||
-        fb.turn !== ctx.turn ||
-        fb.engine !== ctx.engine)
+        failed.turn !== ctx.turn ||
+        failed.engine !== ctx.engine)
     ) {
-      this.streamFallbackMeta.delete(address)
+      this.streamFailedMeta.delete(address)
     }
 
     const existing = this.entries.get(address)
@@ -329,7 +261,8 @@ export class HerdrLiveStreamHub {
         !stillLocalVela ||
         (ctx.statusState !== 'working' &&
           !hasHubEntryContent(existing) &&
-          !existing.published)
+          !existing.published &&
+          existing.pendingEmit === null)
       ) {
         this.clear(address)
       } else {
@@ -344,55 +277,18 @@ export class HerdrLiveStreamHub {
       const entry = this.getOrCreate(ctx)
       const normEngine = normalizeHerdrEngine(ctx.engine)!
       if (entry.turn !== ctx.turn || entry.engine !== ctx.engine) {
-        const had = entry.published || hasHubEntryContent(entry)
+        const had =
+          entry.published ||
+          entry.pendingEmit !== null ||
+          hasHubEntryContent(entry)
         this.stream?.close(address)
-        this.streamFallbackMeta.delete(address)
-        resetHubEntryForTurn(entry, ctx, normEngine)
+        this.streamFailedMeta.delete(address)
+        resetHubEntryForTurn(entry, ctx)
         if (had) this.emitClear(address, entry)
-      } else if (entry.settlingTimer && !entry.structuredActive) {
-        clearEntrySettlingTimer(entry)
-      }
-
-      if (
-        !entry.structuredActive &&
-        entry.ptySnapshot?.text &&
-        previewMatchesCommittedMessage(
-          entry.ptySnapshot.text,
-          ctx.lastAssistantText,
-        )
-      ) {
-        this.clear(address)
-        return
       }
 
       if (this.canUseStream(address, normEngine, ctx.machine)) {
-        if (entry.pollTimer) {
-          clearTimeout(entry.pollTimer)
-          entry.pollTimer = undefined
-        }
-        if (
-          this.stream!.ensureAttached(address, normEngine, {
-            structuredOnly: normEngine === 'vela' || !ctx.awaitingReply,
-          })
-        ) {
-          return
-        }
-      }
-
-      if (
-        !entry.structuredActive &&
-        normEngine !== 'vela' &&
-        ctx.awaitingReply &&
-        this.canPollFallback(normEngine) &&
-        !this.inFlightAddresses.has(address) &&
-        !entry.pollTimer
-      ) {
-        schedulePtyPoll(
-          this.ptyHost,
-          address,
-          entry,
-          this.pollDelayFor(ctx.engine),
-        )
+        this.stream!.ensureAttached(address, normEngine)
       }
       return
     }
@@ -401,7 +297,6 @@ export class HerdrLiveStreamHub {
     this.drainAndCloseStream(address)
     const entry = this.entries.get(address)
     if (!entry) return
-    clearEntryPollAndNullTimers(entry)
     entry.gen++
     const done =
       (entry.text !== null &&
@@ -410,26 +305,18 @@ export class HerdrLiveStreamHub {
         (ctx.totalLines > entry.baseTotalLines ||
           ctx.lastMessageId !== entry.baseLastMessageId))
     const ttl = this.settlingTtl(ctx, entry)
-    const unsupportedEngine =
-      entry.source !== 'structured' && !supportsLivePreviewEngine(ctx.engine)
-    if (
-      !hasHubEntryContent(entry) ||
-      !ctx.bound ||
-      unsupportedEngine ||
-      done ||
-      ttl <= 0
-    ) {
+    if (!hasHubEntryContent(entry) || !ctx.bound || done || ttl <= 0) {
       this.clear(address)
       return
     }
     this.enterSettling(address, entry, ctx, true)
   }
 
-  /** Preserves an active streaming structured turn on mid-turn steering while clearing idle/PTY previews. */
+  /** Preserves an active streaming structured turn on mid-turn steering while clearing idle previews. */
   notifySent(address: string): void {
     if (this.disposed || this.paused) return
     const entry = this.entries.get(address)
-    if (entry?.structuredActive) {
+    if (entry) {
       if (entry.phase === 'streaming') return
       const ctx = this.opts.getContext(address)
       if (!entry.localVelaDirect && ctx && this.canTrack(ctx)) {
@@ -458,12 +345,7 @@ export class HerdrLiveStreamHub {
       if (verdict === 'keep') return
       if (verdict === 'clear') {
         const ctx = this.opts.getContext(address)
-        if (
-          !isLocalVela &&
-          entry.structuredActive &&
-          ctx &&
-          this.canTrack(ctx)
-        ) {
+        if (!isLocalVela && ctx && this.canTrack(ctx)) {
           // Mid-turn commit while still working: clear displayed preview without closing the observer/decoder.
           this.clearPreviewContent(address, entry)
           entry.baseTotalLines = state.totalLines
@@ -477,7 +359,7 @@ export class HerdrLiveStreamHub {
   }
 
   unwatch(address: string): void {
-    this.streamFallbackMeta.delete(address)
+    this.streamFailedMeta.delete(address)
     this.clear(address)
   }
 
@@ -485,12 +367,16 @@ export class HerdrLiveStreamHub {
     this.stream?.close(address)
     const entry = this.entries.get(address)
     if (!entry) return
+    const hadPending = entry.pendingEmit !== null
     entry.gen++
     clearAllEntryTimers(entry)
+    entry.pendingEmit = null
     this.entries.delete(address)
     if (
       !this.disposed &&
-      (entry.published || (entry.phase !== null && hasHubEntryContent(entry)))
+      (entry.published ||
+        hadPending ||
+        (entry.phase !== null && hasHubEntryContent(entry)))
     ) {
       this.emitClear(address, entry)
     }
@@ -506,28 +392,47 @@ export class HerdrLiveStreamHub {
   }
 
   dispose(): void {
+    if (this.disposed) return
+    if (!this.paused) {
+      for (const [address, entry] of [...this.entries]) {
+        if (this.disposed) break
+        if (this.entries.get(address) !== entry) continue
+        const pending = entry.pendingEmit
+        clearEntryEmitTimer(entry)
+        entry.pendingEmit = null
+        if (pending) {
+          this.flushEmitImmediate(
+            address,
+            entry,
+            pending.text,
+            pending.thinking,
+            pending.phase,
+            this.now(),
+          )
+        }
+      }
+    }
     this.disposed = true
     this.stream?.dispose()
     for (const entry of this.entries.values()) {
       entry.gen++
       clearAllEntryTimers(entry)
+      entry.pendingEmit = null
     }
     this.entries.clear()
-    this.streamFallbackMeta.clear()
+    this.streamFailedMeta.clear()
   }
 
-  private get pollMs(): number {
-    return Math.max(10, this.opts.pollIntervalMs ?? 220)
+  private get maxBytes(): number {
+    return this.opts.maxBytes ?? LIVE_PREVIEW_STREAM_MAX_BYTES
   }
 
-  private pollDelayFor(engine: string | null | undefined): number {
-    if (normalizeHerdrEngine(engine) === 'pi') {
-      return Math.max(
-        10,
-        this.opts.styledPollIntervalMs ?? Math.max(this.pollMs, 320),
-      )
-    }
-    return this.pollMs
+  private get emitCoalesceMs(): number {
+    return Math.max(0, this.opts.emitCoalesceMs ?? DEFAULT_EMIT_COALESCE_MS)
+  }
+
+  private now(): number {
+    return (this.opts.now ?? Date.now)()
   }
 
   private settlingTtl(
@@ -542,16 +447,8 @@ export class HerdrLiveStreamHub {
     normEngine: string,
     machine: string | null,
   ): boolean {
-    if (!this.stream || this.streamFallbackMeta.has(address)) return false
-    if (normEngine === 'vela') return machine !== null
-    return supportsLivePreviewEngine(normEngine)
-  }
-
-  private canPollFallback(normEngine: string): boolean {
-    if (normEngine === 'pi') {
-      return typeof this.opts.readStyledScreen === 'function'
-    }
-    return typeof this.opts.readScreen === 'function'
+    if (!this.stream || this.streamFailedMeta.has(address)) return false
+    return supportsOsc7599Stream(normEngine, machine)
   }
 
   private canTrack(ctx: LivePreviewTerminalContext): boolean {
@@ -565,34 +462,20 @@ export class HerdrLiveStreamHub {
     }
     const norm = normalizeHerdrEngine(ctx.engine)
     if (!norm) return false
-    if (norm === 'vela') {
-      return this.canUseStream(ctx.address, norm, ctx.machine)
-    }
-    if (!supportsLivePreviewEngine(ctx.engine)) {
-      return false
-    }
-    if (!ctx.awaitingReply) {
-      return norm === 'pi' && this.canUseStream(ctx.address, norm, ctx.machine)
-    }
-    return (
-      this.canUseStream(ctx.address, norm, ctx.machine) ||
-      this.canPollFallback(norm)
-    )
+    return this.canUseStream(ctx.address, norm, ctx.machine)
   }
 
   private getOrCreate(ctx: LivePreviewTerminalContext): HubEntry {
     let entry = this.entries.get(ctx.address)
     if (!entry) {
-      const norm = normalizeHerdrEngine(ctx.engine)
       entry = makeFreshHubEntry({
         address: ctx.address,
         engine: ctx.engine!,
-        source: norm === 'vela' ? 'structured' : 'pty',
         gen: 0,
         baseTotalLines: ctx.totalLines,
         baseLastMessageId: ctx.lastMessageId,
         turn: ctx.turn,
-        structuredActive: false,
+        hasStructuredTurn: false,
         localVelaDirect: false,
         sessionId: null,
         runId: null,
@@ -631,12 +514,7 @@ export class HerdrLiveStreamHub {
         entry.settlingTimer = undefined
         if (this.entries.get(address) !== entry) return
         const latestCtx = this.opts.getContext(address)
-        if (
-          !entry.localVelaDirect &&
-          entry.structuredActive &&
-          latestCtx &&
-          this.canTrack(latestCtx)
-        ) {
+        if (!entry.localVelaDirect && latestCtx && this.canTrack(latestCtx)) {
           this.clearPreviewContent(address, entry)
           return
         }
@@ -658,7 +536,10 @@ export class HerdrLiveStreamHub {
 
   private clearPreviewContent(address: string, entry: HubEntry): void {
     clearEntrySettlingTimer(entry)
-    const hadPublished = entry.published || hasHubEntryContent(entry)
+    clearEntryEmitTimer(entry)
+    const hadPublished =
+      entry.published || entry.pendingEmit !== null || hasHubEntryContent(entry)
+    entry.pendingEmit = null
     entry.text = null
     entry.thinking = null
     entry.phase = null
@@ -670,39 +551,11 @@ export class HerdrLiveStreamHub {
     }
   }
 
-  private handleStreamFrame(
-    address: string,
-    frame: LivePreviewStreamFrame,
-  ): void {
-    if (this.disposed || this.paused) return
-    const entry = this.entries.get(address)
-    if (!entry) {
-      this.stream?.close(address)
-      return
-    }
-    if (entry.structuredActive) return
-    const ctx = this.opts.getContext(address)
-    if (
-      !ctx ||
-      !this.canTrack(ctx) ||
-      !ctx.awaitingReply ||
-      entry.turn !== ctx.turn ||
-      entry.engine !== ctx.engine
-    ) {
-      this.sync(address)
-      return
-    }
-    applyPtyScreenSnapshot(
-      this.ptyHost,
-      address,
-      entry,
-      ctx,
-      frame.text,
-      frame.isAltBuffer,
-    )
-  }
-
   private emitClear(address: string, entry: HubEntry): void {
+    clearEntryEmitTimer(entry)
+    entry.pendingEmit = null
+    entry.lastEmitAt = null
+    entry.publishedPhase = null
     entry.text = null
     entry.thinking = null
     entry.phase = null
@@ -717,6 +570,58 @@ export class HerdrLiveStreamHub {
     thinking: string | null,
     phase: HerdrLivePreviewPhase,
   ): void {
+    const now = this.now()
+    const coalesceMs = this.emitCoalesceMs
+    const elapsed =
+      entry.lastEmitAt === null
+        ? Number.POSITIVE_INFINITY
+        : now - entry.lastEmitAt
+    const phaseChanged = entry.publishedPhase !== phase
+    if (
+      coalesceMs <= 0 ||
+      phase !== 'streaming' ||
+      phaseChanged ||
+      elapsed < 0 ||
+      elapsed >= coalesceMs
+    ) {
+      this.flushEmitImmediate(address, entry, text, thinking, phase, now)
+      return
+    }
+    entry.pendingEmit = { text, thinking, phase }
+    if (!entry.emitTimer) {
+      const remaining = Math.max(1, coalesceMs - elapsed)
+      entry.emitTimer = setTimeout(() => {
+        entry.emitTimer = undefined
+        if (this.disposed || this.paused) return
+        if (this.entries.get(address) !== entry) return
+        const pending = entry.pendingEmit
+        if (!pending) return
+        entry.pendingEmit = null
+        this.flushEmitImmediate(
+          address,
+          entry,
+          pending.text,
+          pending.thinking,
+          pending.phase,
+          this.now(),
+        )
+      }, remaining)
+      entry.emitTimer.unref?.()
+    }
+  }
+
+  private flushEmitImmediate(
+    address: string,
+    entry: HubEntry,
+    text: string | null,
+    thinking: string | null,
+    phase: HerdrLivePreviewPhase,
+    emittedAt: number,
+  ): void {
+    clearEntryEmitTimer(entry)
+    entry.pendingEmit = null
+    entry.lastEmitAt = emittedAt
+    entry.publishedPhase = phase
     entry.published = text !== null || thinking !== null
     this.opts.onPreview(this.makeUpdate(address, entry, text, thinking, phase))
   }
@@ -728,21 +633,15 @@ export class HerdrLiveStreamHub {
     thinking: string | null,
     phase: HerdrLivePreviewPhase,
   ): HerdrLivePreviewUpdate {
-    return buildLivePreviewUpdate(
-      terminal,
-      entry,
-      text,
-      thinking,
-      phase,
-      this.opts.now ?? Date.now,
+    return buildLivePreviewUpdate(terminal, entry, text, thinking, phase, () =>
+      this.now(),
     )
   }
 }
 
-/** Creates the unified `HerdrLiveStreamHub` wired to `HerdrClient` attach/readScreen capabilities. */
+/** Creates the unified `HerdrLiveStreamHub` wired to `HerdrClient` observe attach capabilities. */
 export function createTranscriptLiveStreamHub(input: {
   client: {
-    readScreen?: HerdrClient['readScreen']
     attach?: HerdrClient['attach']
   }
   findTerminal: (address: string) => HerdrTerminal | undefined
@@ -750,36 +649,22 @@ export function createTranscriptLiveStreamHub(input: {
   getContext: (address: string) => LivePreviewTerminalContext | null
   onPreview: (update: HerdrLivePreviewUpdate) => void
   onSettlingRefresh: (address: string) => void
-  pollIntervalMs?: number
-  styledPollIntervalMs?: number
   localSettlingTtlMs?: number
+  emitCoalesceMs?: number
 }): HerdrLiveStreamHub {
-  const hasRead = typeof input.client.readScreen === 'function'
   const hasAttach = typeof input.client.attach === 'function'
   return new HerdrLiveStreamHub({
-    ...(hasRead
-      ? { readScreen: input.client.readScreen!.bind(input.client) }
-      : {}),
     ...(hasAttach
       ? {
           attach: input.client.attach!.bind(input.client),
           findTerminal: input.findTerminal,
           isStopped: input.isStopped,
-          streamExtractIntervalMs:
-            input.pollIntervalMs !== undefined
-              ? Math.min(50, Math.max(5, input.pollIntervalMs))
-              : undefined,
-          streamReconnectBaseMs:
-            input.styledPollIntervalMs !== undefined
-              ? Math.max(10, input.styledPollIntervalMs)
-              : undefined,
         }
       : {}),
     getContext: input.getContext,
     onPreview: input.onPreview,
     onSettlingRefresh: input.onSettlingRefresh,
-    pollIntervalMs: input.pollIntervalMs,
-    styledPollIntervalMs: input.styledPollIntervalMs,
     localSettlingTtlMs: input.localSettlingTtlMs,
+    emitCoalesceMs: input.emitCoalesceMs,
   })
 }

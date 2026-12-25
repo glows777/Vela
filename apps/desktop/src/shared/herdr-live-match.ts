@@ -1,75 +1,23 @@
 /**
- * Shared pure Layer 1 / Layer 2 text-matching, Markdown-aware prefix handoff, and
+ * Shared pure text-matching, Markdown-aware prefix handoff, UTF-8 byte capping, and
  * grapheme/link-safe reveal boundary helpers.
  * Zero `node:*`, `electron`, or `bun:*` imports so both `main/` and `renderer/` share one source of truth.
  */
 
-export const LIVE_PREVIEW_MAX_BYTES = 16 * 1024
+/** Default streaming preview cap (64 KiB UTF-8) so long replies stream smoothly with bounded memory. */
+export const LIVE_PREVIEW_STREAM_MAX_BYTES = 64 * 1024
 
-const WIDE_RANGES: readonly [number, number][] = [
-  [0x1100, 0x115f],
-  [0x2329, 0x232a],
-  [0x2e80, 0x303e],
-  [0x3040, 0xa4cf],
-  [0xac00, 0xd7a3],
-  [0xf900, 0xfaff],
-  [0xfe10, 0xfe19],
-  [0xfe30, 0xfe6f],
-  [0xff00, 0xff60],
-  [0xffe0, 0xffe6],
-  [0x1f300, 0x1faff],
-  [0x20000, 0x3fffd],
-]
 const utf8Encoder = new TextEncoder()
-
-/** Pure-JS terminal column width (East-Asian fullwidth + emoji = 2, combining/control = 0). */
-export function visualWidth(text: string): number {
-  let width = 0
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!
-    if (
-      cp <= 0x1f ||
-      (cp >= 0x7f && cp <= 0x9f) ||
-      (cp >= 0x0300 && cp <= 0x036f) ||
-      cp === 0x200d ||
-      (cp >= 0xfe00 && cp <= 0xfe0f)
-    )
-      continue
-    width += WIDE_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi) ? 2 : 1
-  }
-  return width
-}
 
 /** Truncates `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte chars/surrogates. */
 export function truncatePreviewUtf8(
   text: string,
-  maxBytes = LIVE_PREVIEW_MAX_BYTES,
+  maxBytes = LIVE_PREVIEW_STREAM_MAX_BYTES,
 ): string {
   if (maxBytes <= 0 || !text) return ''
   if (text.length * 3 <= maxBytes) return text
   const { read } = utf8Encoder.encodeInto(text, new Uint8Array(maxBytes))
   return read === text.length ? text : text.slice(0, read)
-}
-
-/** Slices the trailing `maxUnits` UTF-16 code units without starting on a lone low surrogate. */
-export function sliceTailSafe(text: string, maxUnits: number): string {
-  if (text.length <= maxUnits) return text
-  let start = text.length - maxUnits
-  const code = text.charCodeAt(start)
-  if (code >= 0xdc00 && code <= 0xdfff) start++
-  return text.slice(start)
-}
-
-/** Returns the first or last full Unicode scalar value of `text` (surrogate-pair safe). */
-export function edgeChar(text: string, atEnd: boolean): string {
-  if (!text) return ''
-  if (!atEnd) return String.fromCodePoint(text.codePointAt(0)!)
-  const lo = text.charCodeAt(text.length - 1)
-  if (lo >= 0xdc00 && lo <= 0xdfff && text.length >= 2) {
-    const hi = text.charCodeAt(text.length - 2)
-    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(-2)
-  }
-  return text.slice(-1)
 }
 
 const MAX_INLINE_LINK_LOOKAHEAD = 240
