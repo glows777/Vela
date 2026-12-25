@@ -383,6 +383,7 @@ export function useHerdrConversationSource({
       loading,
       revalidating,
       silentSyncSeq,
+      working: terminal.status?.state === 'working',
       assistantLabel,
       trailing,
       liveRunId: `herdr:${terminal.address}:turn:${livePreview?.turn ?? terminal.turn}`,

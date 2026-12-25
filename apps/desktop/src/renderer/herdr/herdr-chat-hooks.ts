@@ -9,16 +9,19 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
-import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import {
   HERDR_MAX_PUT_BYTES,
   type HerdrQueueAttachmentInput,
+  type HerdrTerminal,
   type HerdrTerminalQueueState,
+  type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
@@ -44,7 +47,9 @@ import {
   isImageAttachmentName,
   seedHerdrAttachmentPreview,
 } from './herdr-attachment-chips.tsx'
+import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
+import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
 import { sanitizePutFilename } from './view-helpers.ts'
 
 const PREVIEWABLE_RASTER_MIMES = new Set([
@@ -690,5 +695,99 @@ export function useHerdrTerminalActions(
       : undefined,
     handleCopyAddress,
     handleStop,
+  }
+}
+
+export function useHerdrCompactAndContinue({
+  terminal,
+  boundTranscript,
+  isLive,
+  isWorking,
+  supportsCompact,
+  handleSend,
+  modelControlRef,
+}: {
+  terminal: HerdrTerminal
+  boundTranscript: HerdrTranscriptState<Message> | null
+  isLive: boolean
+  isWorking: boolean
+  supportsCompact: boolean
+  handleSend: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
+  modelControlRef: RefObject<HerdrModelControlHandle | null>
+}) {
+  const activeAddressRef = useRef(terminal.address)
+  activeAddressRef.current = terminal.address
+  const [dismissed, setDismissed] = useState<{
+    address: string
+    signature: string
+  } | null>(null)
+
+  const detected = useMemo(
+    () => detectHerdrUsageLimit(terminal, boundTranscript),
+    [terminal, boundTranscript],
+  )
+  const usageLimit =
+    detected &&
+    !(
+      dismissed?.address === terminal.address &&
+      dismissed.signature === detected.signature
+    )
+      ? detected
+      : null
+
+  const onDismissUsageLimit = useCallback(() => {
+    if (detected) {
+      setDismissed({ address: terminal.address, signature: detected.signature })
+    }
+  }, [detected, terminal.address])
+
+  const onCompact = useMemo(
+    () =>
+      supportsCompact && isLive
+        ? () =>
+            void handleSend(
+              '/compact',
+              undefined,
+              () => activeAddressRef.current === terminal.address,
+            )
+        : undefined,
+    [supportsCompact, isLive, handleSend, terminal.address],
+  )
+
+  const onContinue = useMemo(
+    () =>
+      isLive
+        ? async () => {
+            if (detected) {
+              setDismissed({
+                address: terminal.address,
+                signature: detected.signature,
+              })
+            }
+            return handleSend(
+              'Continue',
+              undefined,
+              () => activeAddressRef.current === terminal.address,
+            )
+          }
+        : undefined,
+    [isLive, detected, handleSend, terminal.address],
+  )
+
+  const onSwitchAndContinue = useCallback(() => {
+    modelControlRef.current?.openModelForContinue()
+  }, [modelControlRef])
+
+  return {
+    onCompact,
+    compactDisabled: isWorking || terminal.status?.state === 'blocked',
+    onContinue,
+    usageLimit,
+    onSwitchAndContinue,
+    onDismissUsageLimit,
   }
 }

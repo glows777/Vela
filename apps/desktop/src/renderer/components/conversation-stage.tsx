@@ -88,6 +88,7 @@ export type HerdrConversationSource = ConversationStageBase & {
     loading: boolean
     revalidating: boolean
     silentSyncSeq: number
+    working: boolean
     assistantLabel: string
     trailing: TrailingAssistantTarget
     liveRunId: string
@@ -592,6 +593,15 @@ export function ConversationStage({
         label={source.label}
         place={source.place}
         centered
+        working={
+          Boolean(source.liveTurn) ||
+          (source.kind === 'herdr' && source.herdr.working)
+        }
+        suppressUnseen={
+          source.paging.loadingEarlier ||
+          (source.kind === 'herdr' &&
+            (source.herdr.loading || source.herdr.revalidating))
+        }
         topThresholdPx={topThresholdPx}
         onScrollNearTop={
           source.paging.mode === 'auto' && source.paging.hasEarlier

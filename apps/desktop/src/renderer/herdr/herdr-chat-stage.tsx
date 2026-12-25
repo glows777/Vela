@@ -16,12 +16,15 @@ import type {
   HerdrTerminalQueueState,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
+import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { useHerdrCompactAndContinue } from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
@@ -36,6 +39,7 @@ import {
 import { HerdrQueueDock } from './herdr-queue-dock.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
+import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 
@@ -180,6 +184,9 @@ export function HerdrChatComposerDock({
   engineLabel,
   composerFocusSignal,
   slashCommands,
+  engineSkills,
+  supportsCompact = false,
+  stageContainerRef,
   modelControlRef,
   modelErrorSlot,
   onSetModelErrorSlot,
@@ -220,6 +227,9 @@ export function HerdrChatComposerDock({
   engineLabel: string
   composerFocusSignal: number
   slashCommands?: readonly SlashCommandItem[]
+  engineSkills?: readonly ComposerSkillItem[]
+  supportsCompact?: boolean
+  stageContainerRef?: RefObject<HTMLElement | null>
   modelControlRef: RefObject<HerdrModelControlHandle | null>
   modelErrorSlot: HTMLDivElement | null
   onSetModelErrorSlot: (el: HTMLDivElement | null) => void
@@ -266,6 +276,15 @@ export function HerdrChatComposerDock({
       onSelectTerminal={onSelectTerminal}
     />
   )
+  const compactAndContinue = useHerdrCompactAndContinue({
+    terminal,
+    boundTranscript,
+    isLive,
+    isWorking,
+    supportsCompact,
+    handleSend: onSend,
+    modelControlRef,
+  })
   if (!isLive) {
     const canResume = Boolean(
       boundTranscript &&
@@ -308,6 +327,12 @@ export function HerdrChatComposerDock({
   }
 
   const isBlocked = terminal.status?.state === 'blocked'
+  const mentionSkills =
+    normalizeHerdrEngine(detectedEngine) === 'codex' &&
+    engineSkills &&
+    engineSkills.length > 0
+      ? engineSkills
+      : undefined
   const steerShortcut = isMac ? '⌘↩' : 'Ctrl+Enter'
   const compactModelText = boundTranscript?.model || ''
   const detectedEngineName = agentDisplayName(detectedEngine)
@@ -335,6 +360,14 @@ export function HerdrChatComposerDock({
             terminalAddress={terminal.address}
             onAddToMessage={onAddSideQuote}
           />
+          {compactAndContinue?.usageLimit ? (
+            <HerdrUsageLimitBanner
+              detail={compactAndContinue.usageLimit.detail}
+              disabled={isWorking || isBlocked}
+              onSwitchAndContinue={compactAndContinue.onSwitchAndContinue}
+              onDismiss={compactAndContinue.onDismissUsageLimit}
+            />
+          ) : null}
           <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
           <HerdrQueueDock
             queue={queue}
@@ -356,6 +389,10 @@ export function HerdrChatComposerDock({
             running={isWorking}
             allowAttachments
             slashCommands={slashCommands}
+            mentionTarget={{ kind: 'herdr', address: terminal.address }}
+            mentionSkills={mentionSkills}
+            typeFocusContainerRef={stageContainerRef}
+            enableTypeFocus
             sendLabel={
               isWorking
                 ? t('herdr.composer.queueFollowUp')
@@ -378,7 +415,11 @@ export function HerdrChatComposerDock({
               ) : undefined
             }
             toolbarEnd={
-              <HerdrContextRing usage={boundTranscript?.contextUsage} />
+              <HerdrContextRing
+                usage={boundTranscript?.contextUsage}
+                onCompact={compactAndContinue?.onCompact}
+                compactDisabled={compactAndContinue?.compactDisabled}
+              />
             }
             onConfirm={onConfirmSend}
             onSend={onSend}
@@ -411,6 +452,7 @@ export function HerdrChatComposerDock({
                   fallbackLabel={engineLabel}
                   fallbackClassName={styles.engineBadge}
                   onOpenTerminal={onOpenTerminal}
+                  onContinue={compactAndContinue?.onContinue}
                   errorContainer={modelErrorSlot}
                   fallback={modelFallback}
                 />
