@@ -373,6 +373,7 @@ export function HerdrChatView({
     [],
   )
   const terminalQueue = snapshot?.queues?.[terminal.address]
+  const scheduledSend = snapshot?.scheduledSends?.[terminal.address]
   const queueActions = useHerdrQueueDockActions({
     address: terminal.address,
     queue: terminalQueue,
@@ -680,6 +681,7 @@ export function HerdrChatView({
                     supportsSideChat={supportsSideChat}
                     queue={terminalQueue}
                     queueBusy={queueActions.busy}
+                    scheduledSend={scheduledSend}
                     notice={notice}
                     boundTranscript={boundTranscript}
                     detectedEngine={detectedEngine}
@@ -705,6 +707,7 @@ export function HerdrChatView({
                     onResumeTerminal={onResumeTerminal}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
+                    onScheduleError={setNotice}
                   />
 
                   {isEmptyLaunch ? (

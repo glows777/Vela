@@ -22,6 +22,15 @@ import { Switch } from '../ui/switch.tsx'
 import { styles } from './appearance-controls-styles.ts'
 import { styles as pageStyles } from './settings-page-styles.ts'
 
+const PRESET_DESC_KEYS = {
+  mono: 'settings.general.appearance.presetDesc.mono',
+  vela: 'settings.general.appearance.presetDesc.vela',
+  'soft-dark': 'settings.general.appearance.presetDesc.softDark',
+  linen: 'settings.general.appearance.presetDesc.linen',
+  pacific: 'settings.general.appearance.presetDesc.pacific',
+  dusk: 'settings.general.appearance.presetDesc.dusk',
+} as const
+
 /** Mode selector, curated theme palette cards, and custom OKLCH accent controls inside Settings › General. */
 export function AppearanceControls({
   settings,
@@ -76,9 +85,14 @@ export function AppearanceControls({
   const previewMode = resolvedMode === 'dark' ? 'dark' : 'light'
 
   const selectPreset = (presetId: ThemePresetId) => {
+    const meta = THEME_PRESET_LIST.find((item) => item.id === presetId)
     cancelAndClear()
     onUpdate({
-      ...(isHighContrast ? { theme: 'light' } : {}),
+      ...(meta?.preferredMode
+        ? { theme: meta.preferredMode }
+        : isHighContrast
+          ? { theme: 'light' }
+          : {}),
       themePreset: presetId,
       themeAccent: '',
     })
@@ -119,7 +133,7 @@ export function AppearanceControls({
           aria-label={t('settings.general.appearance.palettesAria')}
         >
           {THEME_PRESET_LIST.map((preset) => {
-            const p = preset.preview[previewMode]
+            const p = preset.preview[preset.preferredMode ?? previewMode]
             const selected =
               !isHighContrast && !hasCustomAccent && activePreset === preset.id
             return (
@@ -179,7 +193,7 @@ export function AppearanceControls({
                 <div>
                   <div className={styles.presetTitle}>{preset.label}</div>
                   <div className={styles.presetDesc}>
-                    {t(`settings.general.appearance.presetDesc.${preset.id}`)}
+                    {t(PRESET_DESC_KEYS[preset.id])}
                   </div>
                 </div>
               </button>

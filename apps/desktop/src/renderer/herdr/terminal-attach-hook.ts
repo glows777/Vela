@@ -22,7 +22,9 @@ import {
   isTerminalBundledFontsSettled,
 } from './terminal-fonts.ts'
 import {
+  applyGa1FollowOnWrite,
   formatCloseReason,
+  type Ga1FollowState,
   PENDING_LOCAL_RESIZE_TTL_MS,
   type PendingLocalResize,
   type TerminalScrollSnapshot,
@@ -38,6 +40,7 @@ export type TerminalAttachStatus =
 export function useTerminalAttach({
   address,
   termRef,
+  viewportWrapRef,
   handleRef,
   autoFocusRef,
   visibleRef,
@@ -51,6 +54,7 @@ export function useTerminalAttach({
   ptySizeRef,
   stickWrapToBottomRef,
   programmaticWrapScrollTopRef,
+  ga1StateRef,
   savedScrollRef,
   fontsLoadedBeforeAttachRef,
   setFocused,
@@ -66,9 +70,11 @@ export function useTerminalAttach({
   requestWrapFit,
   syncShrinkLayout,
   scheduleWrapBottomScroll,
+  cancelWrapBottomScroll,
 }: {
   address: string
   termRef: RefObject<Terminal | null>
+  viewportWrapRef: RefObject<HTMLDivElement | null>
   handleRef: RefObject<HerdrAttachHandle | null>
   autoFocusRef: RefObject<boolean>
   visibleRef: RefObject<boolean>
@@ -85,6 +91,7 @@ export function useTerminalAttach({
   ptySizeRef: RefObject<{ cols: number; rows: number } | null>
   stickWrapToBottomRef: RefObject<boolean>
   programmaticWrapScrollTopRef: RefObject<number | null>
+  ga1StateRef: RefObject<Ga1FollowState>
   savedScrollRef: RefObject<TerminalScrollSnapshot | null>
   fontsLoadedBeforeAttachRef: RefObject<boolean>
   setFocused: (focused: boolean) => void
@@ -109,6 +116,7 @@ export function useTerminalAttach({
   resetLayoutState: () => void
   syncShrinkLayout: () => void
   scheduleWrapBottomScroll: () => void
+  cancelWrapBottomScroll: () => void
 }) {
   const disconnectedInBackgroundRef = useRef(false)
   const autoReattachedRef = useRef(false)
@@ -153,6 +161,7 @@ export function useTerminalAttach({
     setPtySize(null)
     stickWrapToBottomRef.current = true
     programmaticWrapScrollTopRef.current = null
+    ga1StateRef.current = { lastInputAt: 0, prevRows: [] }
     savedScrollRef.current = null
     fontsLoadedBeforeAttachRef.current = false
     updateStatus('connecting')
@@ -193,13 +202,23 @@ export function useTerminalAttach({
               const byteLength = bytes.byteLength
               term.write(bytes, () => {
                 if (!cancelled && activeHandle) activeHandle.ack(byteLength)
-                if (
-                  !cancelled &&
-                  visibleRef.current &&
-                  !fittedRef.current &&
-                  stickWrapToBottomRef.current
-                ) {
-                  scheduleWrapBottomScroll()
+                if (!cancelled && visibleRef.current && !fittedRef.current) {
+                  if (
+                    widthModeRef.current === 'original' &&
+                    applyGa1FollowOnWrite({
+                      wrap: viewportWrapRef.current,
+                      term,
+                      ga1State: ga1StateRef.current,
+                      programmaticWrapScrollTop: programmaticWrapScrollTopRef,
+                      stickWrapToBottom: stickWrapToBottomRef,
+                      cancelWrapBottomScroll,
+                    })
+                  ) {
+                    return
+                  }
+                  if (stickWrapToBottomRef.current) {
+                    scheduleWrapBottomScroll()
+                  }
                 }
               })
               return
@@ -392,9 +411,11 @@ export function useTerminalAttach({
     address,
     applyAppearance,
     autoFocusRef,
+    cancelWrapBottomScroll,
     fittedRef,
     focusedRef,
     fontsLoadedBeforeAttachRef,
+    ga1StateRef,
     getEffectiveAppearanceMode,
     getProfileSnapshot,
     handleRef,
@@ -417,6 +438,7 @@ export function useTerminalAttach({
     syncShrinkLayout,
     termRef,
     updateStatus,
+    viewportWrapRef,
     visibleRef,
     widthModeRef,
     yieldedExternalRef,

@@ -3,7 +3,7 @@ export const styles = {
     'vela-settings-card-row flex flex-col gap-[11px] py-[13px] px-[14px] [&+.vela-settings-card-row]:border-t-[0.5px] [&+.vela-settings-card-row]:border-t-hairline',
   rowHead: 'flex items-center justify-between gap-[12px] flex-wrap',
   presetGrid:
-    'grid grid-cols-5 gap-[9px] m-0 p-0 border-0 min-w-0 [@media(width<=720px)]:grid-cols-3',
+    'grid grid-cols-3 gap-[9px] m-0 p-0 border-0 min-w-0 [@media(width<=520px)]:grid-cols-2',
   presetCard:
     'group/card flex flex-col gap-[6px] p-[7px] border-0 rounded-[11px] bg-canvas text-left shadow-[inset_0_0_0_1px_var(--vela-hairline)] cursor-default transition-[transform,box-shadow] duration-[130ms] ease-vela-out hover:-translate-y-px hover:shadow-[inset_0_0_0_1px_var(--vela-border-strong)] aria-pressed:shadow-[inset_0_0_0_2px_var(--vela-ink)]',
   miniWindow:

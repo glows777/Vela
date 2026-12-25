@@ -61,6 +61,7 @@ const MAX_FINISHED_AGENTS_IN_PALETTE = 20
 const PRESET_DESC_KEYS = {
   mono: 'nav.theme.presetDesc.mono',
   vela: 'nav.theme.presetDesc.vela',
+  'soft-dark': 'nav.theme.presetDesc.softDark',
   linen: 'nav.theme.presetDesc.linen',
   pacific: 'nav.theme.presetDesc.pacific',
   dusk: 'nav.theme.presetDesc.dusk',
@@ -760,11 +761,13 @@ export function buildAppPaletteItems({
               )}`,
               onSelect: () =>
                 updateAppearance({
-                  ...(resolveRenderedThemeMode(
-                    appearance?.theme ?? 'system',
-                  ) === 'high-contrast'
-                    ? { theme: 'light' }
-                    : {}),
+                  ...(preset.preferredMode
+                    ? { theme: preset.preferredMode }
+                    : resolveRenderedThemeMode(
+                          appearance?.theme ?? 'system',
+                        ) === 'high-contrast'
+                      ? { theme: 'light' }
+                      : {}),
                   themePreset: preset.id,
                   themeAccent: '',
                 }),
