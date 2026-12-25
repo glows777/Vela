@@ -4,6 +4,8 @@
 
 import type { MessageKey, TranslateFn } from '../../shared/i18n/index.ts'
 import type {
+  IntegrationsSnapshot,
+  IntegrationsUpdateItemResult,
   IntelligentUiEngineState,
   IntelligentUiSkillAction,
   IntelligentUiSkillReasonCode,
@@ -63,6 +65,41 @@ export function integrationBadgeClass(tone: IntegrationBadgeTone): string {
     return cn(styles.badge, 'bg-accent-soft text-accent-ink')
   }
   return styles.badge
+}
+
+/** Resolves an `updateAll` result entry to a localized human label without leaking raw IDs. */
+export function formatUpdateItemLabel(
+  entry: IntegrationsUpdateItemResult,
+  snapshot: IntegrationsSnapshot,
+  t: TranslateFn,
+): string {
+  const sep = entry.id.indexOf(':')
+  const suffix = sep >= 0 ? entry.id.slice(sep + 1) : entry.id
+  if (entry.category === 'intelligent-ui') {
+    if (suffix === 'shared') {
+      return t('settings.integrations.skill.sharedTitle')
+    }
+    return (
+      snapshot.intelligentUi.engines.find((item) => item.id === suffix)
+        ?.title ?? suffix
+    )
+  }
+  if (entry.category === 'hooks') {
+    if (suffix === 'agy') {
+      return t('settings.integrations.hooks.agyTitle', { agy: 'agy' })
+    }
+    if (suffix === 'claude') {
+      return t('settings.integrations.hooks.claudeExternalTitle')
+    }
+    if (suffix === 'codex') {
+      return t('settings.integrations.hooks.codexExternalTitle')
+    }
+    return suffix
+  }
+  return (
+    snapshot.openArtifacts.agents.find((item) => item.id === suffix)?.title ??
+    suffix
+  )
 }
 
 function describeSkillReason(
@@ -356,7 +393,11 @@ export function IntelligentUiSkillSection({
                   </div>
                   <SkillActionButtons
                     target={engine.id}
-                    path={engine.path}
+                    path={
+                      engine.reasonCode === 'linked_external_outdated'
+                        ? snapshot.shared.path
+                        : engine.path
+                    }
                     actions={engine.actions}
                     busyKey={busyKey}
                     anyBusy={anyBusy}
@@ -376,12 +417,14 @@ export function IntelligentUiSkillSection({
 
 export function OpenArtifactsIntegrationsSection({
   snapshot,
+  disabled = false,
   busyKey,
   anyBusy,
   onAction,
   t,
 }: {
   snapshot: OpenArtifactsAgentIntegrationsSnapshot
+  disabled?: boolean
   busyKey: string | null
   anyBusy: boolean
   onAction: (
@@ -396,13 +439,19 @@ export function OpenArtifactsIntegrationsSection({
       <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>
         {t('settings.artifacts.agentsDesc')}
       </p>
-      {snapshot.error ? (
+      {!disabled && snapshot.error ? (
         <p className={styles.error} role="alert">
           {snapshot.error}
         </p>
       ) : null}
       <div data-settings-artifacts-agents="true" className={styles.card}>
-        {!snapshot.available ? (
+        {disabled ? (
+          <div className={styles.cardRow}>
+            <span className={styles.cardSub}>
+              {t('settings.artifacts.agentsDisabled')}
+            </span>
+          </div>
+        ) : !snapshot.available ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
               {snapshot.error

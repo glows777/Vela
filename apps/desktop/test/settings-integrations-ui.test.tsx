@@ -16,6 +16,7 @@ import {
   ManagedScriptsSection,
 } from '../src/renderer/settings/settings-integrations-hooks.tsx'
 import {
+  formatUpdateItemLabel,
   IntelligentUiSkillSection,
   OpenArtifactsIntegrationsSection,
 } from '../src/renderer/settings/settings-integrations-skill.tsx'
@@ -232,6 +233,10 @@ describe('Settings › Integrations UI & badge store', () => {
       expect(enHtml).toContain('data-skill-target="shared"')
       expect(zhHtml).not.toBe(enHtml)
       expect(zhHtml).not.toContain('settings.integrations.skill.reason.')
+      if (code === 'locally_modified') {
+        expect(enHtml).not.toContain('use Replace')
+        expect(zhHtml).not.toContain('替换')
+      }
     }
   })
 
@@ -464,5 +469,194 @@ describe('Settings › Integrations UI & badge store', () => {
       cmd?.onSelect()
       expect(opened).toBe('integrations')
     }
+  })
+
+  test('formats Update all failure labels without raw IDs or plumbing terms across en and zh-Hans', () => {
+    const fullSnapshot = {
+      intelligentUi: SAMPLE_SKILL_SNAPSHOT,
+      hooks: SAMPLE_HOOKS_SNAPSHOT,
+      openArtifacts: SAMPLE_OA_SNAPSHOT,
+      cliLauncher: null,
+      managedScripts: SAMPLE_SCRIPTS,
+      badge: { outdatedCount: 0, brokenCount: 0, items: [] },
+    }
+    const entries = [
+      {
+        id: 'intelligent-ui:shared',
+        category: 'intelligent-ui' as const,
+        ok: false,
+        error: 'EACCES',
+      },
+      {
+        id: 'intelligent-ui:claude',
+        category: 'intelligent-ui' as const,
+        ok: false,
+        error: 'EBUSY',
+      },
+      {
+        id: 'hooks:agy',
+        category: 'hooks' as const,
+        ok: false,
+        error: 'EPERM',
+      },
+      {
+        id: 'hooks:claude',
+        category: 'hooks' as const,
+        ok: false,
+        error: 'invalid',
+      },
+      {
+        id: 'open-artifacts:antigravity',
+        category: 'open-artifacts' as const,
+        ok: false,
+        error: 'network error',
+      },
+    ]
+
+    for (const locale of ['en', 'zh-Hans'] as const) {
+      const t = createTranslator(locale)
+      const labels = entries.map((entry) =>
+        formatUpdateItemLabel(entry, fullSnapshot, t),
+      )
+      expect(labels[0]).toBe(locale === 'en' ? 'Shared source' : '共享源目录')
+      expect(labels[1]).toBe('Claude Code')
+      expect(labels[4]).toBe('Antigravity')
+      for (const label of labels) {
+        expect(label).not.toContain(':')
+        for (const forbidden of FINAL_PLUMBING_DENYLIST) {
+          expect(label).not.toContain(forbidden)
+        }
+      }
+    }
+  })
+
+  test('handles disabled Open Artifacts, same-version outdated & unmanaged agy hooks, invalid_json, and CLI conflict/error states', () => {
+    const t = createTranslator('en')
+
+    const disabledOaHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(OpenArtifactsIntegrationsSection, {
+          snapshot: {
+            runtimeVersion: null,
+            available: false,
+            agents: [],
+            error: 'should stay hidden while disabled',
+          },
+          disabled: true,
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(disabledOaHtml).toContain(
+      'Unavailable while disabled in this environment.',
+    )
+    expect(disabledOaHtml).not.toContain('should stay hidden while disabled')
+
+    const sameVerHooksHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(HostHooksSection, {
+          hooks: {
+            agy: {
+              state: 'outdated',
+              path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
+              pluginVersion: '1.2.0',
+              installedVersion: '1.2.0',
+            },
+            external: [
+              {
+                id: 'claude',
+                title: 'Claude Code',
+                path: '/Users/test/.claude/settings.json',
+                state: 'invalid_json',
+                diff: '',
+                actions: [],
+                error: 'Unexpected token } in JSON',
+              },
+            ],
+            hasOutdatedManaged: true,
+          },
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(sameVerHooksHtml).toContain('Update available')
+    expect(sameVerHooksHtml).not.toContain('v1.2.0 → v1.2.0')
+    expect(sameVerHooksHtml).toContain('Invalid JSON')
+    expect(sameVerHooksHtml).toContain('Unexpected token } in JSON')
+
+    const unmanagedAgyHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(HostHooksSection, {
+          hooks: {
+            agy: {
+              state: 'unmanaged',
+              path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
+              pluginVersion: '1.2.0',
+              installedVersion: null,
+              detail: 'Parent directory is a symlink.',
+            },
+            external: [],
+            hasOutdatedManaged: false,
+          },
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(unmanagedAgyHtml).toContain('Parent directory is a symlink.')
+
+    const cliConflictHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(CliLauncherSection, {
+          status: {
+            target: '/Users/test/.local/bin/vela',
+            command: '/Applications/Vela.app/Contents/Resources/vela',
+            installed: false,
+            active: '/opt/homebrew/bin/vela',
+            conflict: 'Another vela executable exists at ~/.local/bin/vela.',
+          },
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(cliConflictHtml).toContain('Bundled command')
+    expect(cliConflictHtml).toContain(
+      'Another vela executable exists at ~/.local/bin/vela.',
+    )
+
+    const cliErrorHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(CliLauncherSection, {
+          status: null,
+          error: 'Could not inspect CLI launcher.',
+          busyKey: null,
+          anyBusy: false,
+          onAction: noop,
+          t,
+        }),
+      ),
+    )
+    expect(cliErrorHtml).toContain('Could not inspect CLI launcher.')
   })
 })

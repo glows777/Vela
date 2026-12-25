@@ -19,6 +19,7 @@ import type {
   OpenArtifactsInstallableAgentId,
 } from '../../shared/open-artifacts.ts'
 import type { TerminalAction } from '../../shared/terminal.ts'
+import { useOpenArtifactsStatus } from '../artifacts/open-artifacts-store.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { revealDesktopPath } from '../owner-api.ts'
@@ -35,6 +36,7 @@ import {
   ManagedScriptsSection,
 } from './settings-integrations-hooks.tsx'
 import {
+  formatUpdateItemLabel,
   IntelligentUiSkillSection,
   OpenArtifactsIntegrationsSection,
 } from './settings-integrations-skill.tsx'
@@ -53,6 +55,7 @@ export function SettingsIntegrations({
   onNavigate?: (section: SettingsSection) => void
 }) {
   const { t } = useI18n()
+  const { status: openArtifactsStatus } = useOpenArtifactsStatus()
   const [snapshot, setSnapshot] = useState<IntegrationsSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -85,11 +88,14 @@ export function SettingsIntegrations({
     const gen = ++requestGenRef.current
     setLoading(true)
     setFeedback(null)
+    setPendingReplace(null)
     try {
       const next = await api.getSnapshot()
+      if (gen === requestGenRef.current) {
+        syncIntegrationsBadge(next.badge)
+      }
       if (!mountedRef.current || gen !== requestGenRef.current) return
       setSnapshot(next)
-      syncIntegrationsBadge(next.badge)
     } catch (cause) {
       if (!mountedRef.current || gen !== requestGenRef.current) return
       setFeedback({ kind: 'error', text: errorMessage(cause) })
@@ -114,11 +120,14 @@ export function SettingsIntegrations({
       setLoading(false)
       setBusyKey(key)
       setFeedback(null)
+      setPendingReplace(null)
       try {
         const outcome = await execute()
+        if (gen === requestGenRef.current) {
+          syncIntegrationsBadge(outcome.snapshot.badge)
+        }
         if (!mountedRef.current || gen !== requestGenRef.current) return
         setSnapshot(outcome.snapshot)
-        syncIntegrationsBadge(outcome.snapshot.badge)
         if (outcome.error) {
           setFeedback({ kind: 'error', text: outcome.error })
         } else if (outcome.notice) {
@@ -204,9 +213,10 @@ export function SettingsIntegrations({
       const failures = result.results.filter((entry) => !entry.ok)
       if (failures.length > 0) {
         const details = failures
-          .map((entry) =>
-            entry.error ? `${entry.id}: ${entry.error}` : entry.id,
-          )
+          .map((entry) => {
+            const label = formatUpdateItemLabel(entry, result.snapshot, t)
+            return entry.error ? `${label}: ${entry.error}` : label
+          })
           .join('; ')
         return {
           snapshot: result.snapshot,
@@ -300,13 +310,15 @@ export function SettingsIntegrations({
           </div>
         </div>
       ) : !snapshot ? (
-        <div className={styles.card}>
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {t('settings.integrations.loading')}
-            </span>
+        loading ? (
+          <div className={styles.card}>
+            <div className={styles.cardRow}>
+              <span className={styles.cardSub}>
+                {t('settings.integrations.loading')}
+              </span>
+            </div>
           </div>
-        </div>
+        ) : null
       ) : (
         <>
           <IntelligentUiSkillSection
@@ -329,6 +341,7 @@ export function SettingsIntegrations({
           />
           <OpenArtifactsIntegrationsSection
             snapshot={snapshot.openArtifacts}
+            disabled={openArtifactsStatus.state === 'disabled'}
             busyKey={busyKey}
             anyBusy={anyBusy}
             onAction={handleOpenArtifactsAction}
@@ -359,6 +372,7 @@ export function SettingsIntegrations({
           trigger={pendingReplace.trigger}
           onCancel={() => setPendingReplace(null)}
           onConfirm={() => {
+            if (anyBusy) return
             const target = pendingReplace.target
             setPendingReplace(null)
             handleSkillAction(target, 'replace')

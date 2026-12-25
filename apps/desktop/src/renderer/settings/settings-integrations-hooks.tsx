@@ -43,29 +43,34 @@ function describeAgyHook(
         tone: 'positive',
         detail: t('settings.integrations.hooks.agyDetailInstalled'),
       }
-    case 'outdated':
+    case 'outdated': {
+      const hasDistinctVersion = Boolean(
+        agy.installedVersion && agy.installedVersion !== agy.pluginVersion,
+      )
       return {
-        label: agy.installedVersion
+        label: hasDistinctVersion
           ? t('settings.integrations.hooks.badgeOutdatedVersion', {
-              installed: agy.installedVersion,
+              installed: agy.installedVersion ?? '',
               latest: agy.pluginVersion,
             })
           : t('settings.integrations.hooks.badgeOutdated'),
         tone: 'attention',
-        detail: agy.installedVersion
+        detail: hasDistinctVersion
           ? t('settings.integrations.hooks.agyDetailOutdated', {
-              installed: agy.installedVersion,
+              installed: agy.installedVersion ?? '',
               latest: agy.pluginVersion,
             })
           : t('settings.integrations.hooks.agyDetailOutdatedUnknown', {
               latest: agy.pluginVersion,
             }),
       }
+    }
     case 'unmanaged':
       return {
         label: t('settings.integrations.hooks.badgeCustom'),
         tone: 'neutral',
-        detail: t('settings.integrations.hooks.agyDetailUnmanaged'),
+        detail:
+          agy.detail || t('settings.integrations.hooks.agyDetailUnmanaged'),
       }
     default:
       return {
