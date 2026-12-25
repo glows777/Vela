@@ -24,8 +24,10 @@ afterEach(async () => {
   for (const pool of activePools.splice(0)) await pool.dispose()
 })
 
-function trackedPool(): IntelligentUiPool {
-  const pool = createIntelligentUiPool()
+function trackedPool(
+  options?: Parameters<typeof createIntelligentUiPool>[0],
+): IntelligentUiPool {
+  const pool = createIntelligentUiPool(options)
   activePools.push(pool)
   return pool
 }
@@ -341,7 +343,7 @@ describe('<Markdown> sandbox end-to-end', () => {
   })
 
   test('oversized <Markdown> fails the settled render with a size-limit error', async () => {
-    const pool = trackedPool()
+    const pool = trackedPool({ evalTimeoutMs: 250 })
     const result = await pool.render({
       instanceId: 'md-big',
       scope: 'test:md',

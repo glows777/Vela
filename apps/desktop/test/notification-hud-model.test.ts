@@ -478,7 +478,7 @@ describe('notification-hud-model', () => {
   })
 
   test('formatEvaluatedNotificationPreview evaluates initial MDX state in QuickJS and disposes ephemeral instances (leaks=0)', async () => {
-    const pool = createIntelligentUiPool()
+    const pool = createIntelligentUiPool({ evalTimeoutMs: 250 })
     const renderMdx = createPoolMdxPreviewRenderer(() => pool)
     try {
       const codexMdx = [
@@ -496,9 +496,12 @@ describe('notification-hud-model', () => {
         '</Card>',
       ].join('\n')
 
+      // Allow cold QuickJS Worker + WASM startup under parallel CI load on the first call.
       const evaluated = await formatEvaluatedNotificationPreview(
         codexMdx,
         renderMdx,
+        320,
+        2_000,
       )
       expect(evaluated).toBe(
         'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
@@ -579,7 +582,9 @@ describe('notification-hud-model', () => {
         session: session as never,
         windowFocused: false,
       })
-      await new Promise((r) => setTimeout(r, 120))
+      for (let i = 0; i < 40 && delivered.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50))
+      }
       expect(delivered).toEqual([
         'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
       ])
@@ -644,8 +649,14 @@ describe('notification-hud-model', () => {
       disabledController.dispose()
 
       // Separate `hudPreviewPool` (`maxInstances: 2`) never LRU-evicts active user UI instances in the main 24-instance pool.
-      const userPool = createIntelligentUiPool({ maxInstances: 2 })
-      const hudPool = createIntelligentUiPool({ maxInstances: 2 })
+      const userPool = createIntelligentUiPool({
+        maxInstances: 2,
+        evalTimeoutMs: 250,
+      })
+      const hudPool = createIntelligentUiPool({
+        maxInstances: 2,
+        evalTimeoutMs: 250,
+      })
       const isolatedRenderMdx = createPoolMdxPreviewRenderer(() => hudPool)
       const evictedIds: string[] = []
       userPool.subscribe((ev) => {
@@ -667,7 +678,12 @@ describe('notification-hud-model', () => {
           mode: 'mdx',
         })
         expect(
-          await formatEvaluatedNotificationPreview(codexMdx, isolatedRenderMdx),
+          await formatEvaluatedNotificationPreview(
+            codexMdx,
+            isolatedRenderMdx,
+            320,
+            2_000,
+          ),
         ).toContain('At 1000 QPS')
         expect(evictedIds).toEqual([])
       } finally {

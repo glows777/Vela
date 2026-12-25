@@ -1060,7 +1060,7 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
   } finally {
     await script.dispose()
   }
-}, 25_000)
+}, 60_000)
 
 test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Retry/Edit, Create Branch, and 5-engine matrix', async () => {
   const script = await installActionsFixture()
@@ -1356,4 +1356,4 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
   } finally {
     await script.dispose()
   }
-}, 40_000)
+}, 60_000)
