@@ -347,8 +347,8 @@ export function inspectIntelligentUiSkill(
       ? { reasonCode: sharedInspected.reasonCode }
       : {}),
   }
-  const engines = resolveEngineSpecs(homeDir, env).map((spec) =>
-    inspectEngineSkill(spec, shared, bundled.hash, available),
+  const engines = resolveEngineSpecs(homeDir, env, options?.velaAgentDir).map(
+    (spec) => inspectEngineSkill(spec, shared, bundled.hash, available),
   )
   const hasOutdatedManaged =
     available &&
@@ -737,7 +737,11 @@ export function manageIntelligentUiSkill(
     platform: options?.platform ?? process.platform,
     appVersion: options?.appVersion?.trim() || null,
     bundled: readBundledSkill(options),
-    specs: resolveEngineSpecs(homeDir, options?.env ?? process.env),
+    specs: resolveEngineSpecs(
+      homeDir,
+      options?.env ?? process.env,
+      options?.velaAgentDir,
+    ),
     before: inspectIntelligentUiSkill(options),
     options,
   }

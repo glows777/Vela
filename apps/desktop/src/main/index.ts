@@ -717,7 +717,8 @@ async function startDesktop() {
   })
   integrationsController = setupIntegrationsIpc({
     velaAgentDir: hostController?.agentDir ?? environment.agentDir,
-    userDataDir: hostController?.userDataDir,
+    userDataDir:
+      hostController?.userDataDir ?? safeUserDataDir(environment.agentDir),
     openArtifactsAgents: openArtifactsController.agentManager,
     openArtifactsRuntimeVersion: openArtifactsController.runtimeVersion,
   })

@@ -148,6 +148,7 @@ export type IntegrationsSnapshot = {
   hooks: DesktopEngineHooksSnapshot
   openArtifacts: OpenArtifactsAgentIntegrationsSnapshot
   cliLauncher: TerminalStatus | null
+  cliLauncherError?: string
   managedScripts: ManagedInternalScriptItem[]
   badge: IntegrationsBadgeSummary
 }

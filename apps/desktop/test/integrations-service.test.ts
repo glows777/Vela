@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
 import type {
   OpenArtifactsAgentAction,
@@ -24,8 +25,10 @@ import type { TerminalAction, TerminalStatus } from '../src/shared/terminal.ts'
 // Wire Bun's test resolver to the real packages/vela implementation (matching tsconfig.main.json / vite.main.config.mjs).
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
 
-const { IntegrationsService, dispatchIntegrationsRequest, isSemverOlder } =
-  await import('../src/main/integrations/service.ts')
+const { IntegrationsService, dispatchIntegrationsRequest } = await import(
+  '../src/main/integrations/service.ts'
+)
+const { isSemverOlder } = await import('../src/main/integrations/badge.ts')
 
 const { manageAgyHostContextHook, resolveAgyHostContextPluginDir } =
   await import('../src/main/herdr/adapters/agy/host-context-hook.ts')
@@ -473,19 +476,19 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       )
     }
 
-    // Verify `vela:integrations:request` is strictly absent from Mobile Bridge sources.
-    const mobileBridgeDir = join(
-      import.meta.dir,
-      '..',
-      'src',
-      'main',
-      'mobile-bridge',
-    )
-    for (const file of readdirSync(mobileBridgeDir)) {
-      if (!file.endsWith('.ts')) continue
-      const content = readFileSync(join(mobileBridgeDir, file), 'utf8')
-      expect(content).not.toContain('vela:integrations')
-      expect(content).not.toContain('IntegrationsService')
+    // Verify `vela:integrations:request` is strictly absent from Mobile Bridge sources
+    // (both main/mobile-bridge/ and the remote bridge/ server).
+    for (const relDir of [
+      join('..', 'src', 'main', 'mobile-bridge'),
+      join('..', 'src', 'bridge'),
+    ]) {
+      const dirPath = join(import.meta.dir, relDir)
+      for (const file of readdirSync(dirPath)) {
+        if (!file.endsWith('.ts')) continue
+        const content = readFileSync(join(dirPath, file), 'utf8')
+        expect(content).not.toContain('vela:integrations')
+        expect(content).not.toContain('IntegrationsService')
+      }
     }
 
     // Verify symlinked installs.json is ignored safely by fast getBadge().
@@ -495,7 +498,7 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       outsideFile,
       JSON.stringify({
         version: 1,
-        apps: { 'claude-code': { version: '0.1.0' } },
+        apps: { 'claude-code': { version: '0.1.0', path: outside } },
       }),
     )
     const installsDir = join(home, '.agents', 'open-artifacts', 'agent-plugins')
@@ -511,5 +514,188 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       brokenCount: 0,
       items: [],
     })
+  })
+
+  it('guards against failed shared-skill double-updates, phantom dev/empty-path OA badges, home/velaAgentDir option drift, cliLauncherError, and concurrent mutation races', async () => {
+    const home = makeTempDir('vela-int-edge-home-')
+    const customVelaDir = makeTempDir('vela-int-custom-agent-')
+    const bundledDir = makeTempDir('vela-int-edge-bundled-')
+    const bundledFile = join(bundledDir, 'SKILL.md')
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v1\n---\n# v1\n',
+    )
+
+    // 1. Empty/missing path in installs.json and symlinked dev skill/plugins must NOT trigger phantom badges.
+    const devCheckout = makeTempDir('vela-oa-dev-')
+    writeFileSync(join(devCheckout, 'SKILL.md'), '# dev skill\n')
+    mkdirSync(join(customVelaDir, 'skills'), { recursive: true })
+    symlinkSync(devCheckout, join(customVelaDir, 'skills', 'open-artifacts'))
+    mkdirSync(join(home, '.gemini', 'config', 'plugins'), { recursive: true })
+    const devPluginLink = join(
+      home,
+      '.gemini',
+      'config',
+      'plugins',
+      'open-artifacts',
+    )
+    symlinkSync(devCheckout, devPluginLink)
+    const installsDir = join(home, '.agents', 'open-artifacts', 'agent-plugins')
+    mkdirSync(installsDir, { recursive: true })
+    writeFileSync(
+      join(installsDir, 'installs.json'),
+      JSON.stringify({
+        version: 1,
+        apps: {
+          'claude-code': { version: '0.31.0', path: '' },
+          codex: { version: '0.31.0' },
+          antigravity: { version: '0.31.0', path: devPluginLink },
+        },
+        skills: [
+          {
+            path: join(customVelaDir, 'skills', 'open-artifacts'),
+            version: '0.31.0',
+          },
+        ],
+      }),
+    )
+
+    // Passing `home` WITHOUT `env: { HOME: home }` still isolates OA installs.json to `home`,
+    // and `velaAgentDir` propagates to `intelligentUi.engines[vela]` and `cliLauncherError` surfaces cleanly.
+    const isolatedService = new IntegrationsService({
+      home,
+      velaAgentDir: customVelaDir,
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+      openArtifactsRuntimeVersion: '0.32.1',
+      runTerminalAction: () => {
+        throw new Error('Move Vela Desktop into Applications first.')
+      },
+    })
+    expect(await isolatedService.getBadge()).toEqual({
+      outdatedCount: 0,
+      brokenCount: 0,
+      items: [],
+    })
+    const isolatedSnap = await isolatedService.getSnapshot()
+    expect(isolatedSnap.cliLauncher).toBeNull()
+    expect(isolatedSnap.cliLauncherError).toBe(
+      'Move Vela Desktop into Applications first.',
+    )
+
+    // Seed standalone skill inside customVelaDir to verify `velaAgentDir` propagation into skillOptions().
+    mkdirSync(join(customVelaDir, 'skills', 'intelligent-ui'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(customVelaDir, 'skills', 'intelligent-ui', 'SKILL.md'),
+      '# custom vela dir skill\n',
+    )
+    const customVelaSnap = await isolatedService.getSnapshot()
+    const velaEngine = customVelaSnap.intelligentUi.engines.find(
+      (e) => e.id === 'vela',
+    )
+    expect(velaEngine?.path).toBe(
+      join(customVelaDir, 'skills', 'intelligent-ui'),
+    )
+    expect(velaEngine?.state).toBe('external_outdated')
+
+    // 2. When `shared` update fails (read-only parent), linked claude/agy/pi must NOT be retried (1 failure, not 4).
+    const failHome = makeTempDir('vela-int-fail-shared-')
+    const failEnv = { HOME: failHome }
+    const skillOpts = {
+      home: failHome,
+      env: failEnv,
+      bundledSkillPath: bundledFile,
+      appVersion: '0.14.25',
+    }
+    expect(manageIntelligentUiSkill('claude', 'install', skillOpts).ok).toBe(
+      true,
+    )
+    expect(manageIntelligentUiSkill('agy', 'install', skillOpts).ok).toBe(true)
+    expect(manageIntelligentUiSkill('pi', 'install', skillOpts).ok).toBe(true)
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v2\n---\n# v2\n',
+    )
+    const sharedParent = dirname(
+      resolveSharedIntelligentUiSkillDir({ home: failHome, env: failEnv }),
+    )
+    const failService = new IntegrationsService({
+      home: failHome,
+      env: failEnv,
+      platform: 'darwin',
+      bundledSkillPath: bundledFile,
+      appVersion: '0.14.26',
+    })
+    chmodSync(sharedParent, 0o500)
+    try {
+      const failRes = await failService.updateAll()
+      expect(failRes.ok).toBe(false)
+      expect(failRes.updatedCount).toBe(0)
+      expect(failRes.results).toHaveLength(1)
+      expect(failRes.results[0]?.id).toBe('intelligent-ui:shared')
+      expect(failRes.results[0]?.ok).toBe(false)
+    } finally {
+      chmodSync(sharedParent, 0o700)
+    }
+
+    // 3. Concurrent mutations serialize strictly through KeyedSerialQueue without interleaving.
+    const timeline: string[] = []
+    let activeMutations = 0
+    let maxConcurrency = 0
+    const slowOaBridge: OpenArtifactsAgentBridge = {
+      async listAgentIntegrations() {
+        return {
+          runtimeVersion: '0.32.1',
+          available: true,
+          agents: [
+            {
+              id: 'vela',
+              title: 'Vela',
+              found: true,
+              state: 'outdated',
+              version: '0.31.0',
+              actions: ['update', 'uninstall'],
+            },
+          ],
+        }
+      },
+      async manageAgentIntegration(id, action) {
+        activeMutations++
+        maxConcurrency = Math.max(maxConcurrency, activeMutations)
+        timeline.push(`start:${id}:${action}`)
+        await new Promise((r) => setTimeout(r, 25))
+        timeline.push(`end:${id}:${action}`)
+        activeMutations--
+        return {
+          ok: true,
+          id,
+          action,
+          snapshot: {
+            runtimeVersion: '0.32.1',
+            available: true,
+            agents: [],
+          },
+        }
+      },
+    }
+    const serialHome = makeTempDir('vela-int-serial-')
+    const serialService = new IntegrationsService({
+      home: serialHome,
+      env: { HOME: serialHome },
+      openArtifactsAgents: slowOaBridge,
+    })
+    await Promise.all([
+      serialService.updateAll(),
+      serialService.manageOpenArtifacts('vela', 'uninstall'),
+    ])
+    expect(maxConcurrency).toBe(1)
+    expect(timeline).toEqual([
+      'start:vela:update',
+      'end:vela:update',
+      'start:vela:uninstall',
+      'end:vela:uninstall',
+    ])
   })
 })

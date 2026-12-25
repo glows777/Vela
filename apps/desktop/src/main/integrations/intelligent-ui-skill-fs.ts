@@ -41,6 +41,7 @@ const ALLOWED_MANAGED_ENTRIES = new Set([
 export type IntelligentUiSkillFsOptions = {
   home?: string
   env?: Record<string, string | undefined>
+  velaAgentDir?: string
   platform?: NodeJS.Platform
   isPackaged?: boolean
   resourcesPath?: string
@@ -92,8 +93,9 @@ export function resolveVelaAgentDir(
 function resolveVelaSkillsDir(
   homeDir: string,
   env: Record<string, string | undefined>,
+  explicitAgentDir?: string,
 ): string {
-  return join(resolveVelaAgentDir(homeDir, env), 'skills')
+  return join(resolveVelaAgentDir(homeDir, env, explicitAgentDir), 'skills')
 }
 
 export function lstatSafe(
@@ -533,8 +535,9 @@ const ENGINE_TITLES: Record<IntelligentUiEngineId, string> = {
 export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
+  explicitAgentDir?: string,
 ): EnginePathSpec[] {
-  const velaSkillsDir = resolveVelaSkillsDir(homeDir, env)
+  const velaSkillsDir = resolveVelaSkillsDir(homeDir, env, explicitAgentDir)
   const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)
     ? homeDir
     : dirname(velaSkillsDir)
