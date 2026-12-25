@@ -10,6 +10,7 @@ const PUA_END = 0xf8ff
 
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
+const MATH_FENCE_LINE_RE = /^ {0,3}\$\$[ \t]*$/
 
 type RehypeKatexOptions = NonNullable<Parameters<typeof rehypeKatex>[0]>
 
@@ -136,7 +137,12 @@ function findSafeInlineMathClose(text: string, start: number): number {
       const prev = text[i - 1]
       const next = text[i + 1]
       if (isWhitespace(prev) || isAsciiDigit(next)) return -1
-      if (prev === '/' && isAsciiLetter(next)) return -1
+      if (
+        (prev === '/' || prev === ':' || prev === '=' || prev === '@') &&
+        isAsciiLetter(next)
+      ) {
+        return -1
+      }
       if (
         (prev === '(' || prev === '[') &&
         (i - 2 <= start || isWhitespace(text[i - 2]))
@@ -223,8 +229,12 @@ export function shieldNonMathDollars(text: string): {
         if (text[i + 1] === '$') {
           const close = findDoubleDollarClose(text, i)
           if (close === -1) {
-            i = text.length
-            break
+            if (atLineStart && MATH_FENCE_LINE_RE.test(line)) {
+              i = text.length
+              break
+            }
+            i += 2
+            continue
           }
           i = close
           continue
@@ -285,6 +295,9 @@ interface MdastNode {
   type: string
   value?: string
   url?: string
+  alt?: string | null
+  title?: string | null
+  meta?: string | null
   children?: MdastNode[]
   position?: {
     start?: { offset?: number }
@@ -359,6 +372,15 @@ export function createRemarkMathResilience(
       }
       if (typeof node.url === 'string' && sentinel) {
         node.url = restore(node.url)
+      }
+      if (typeof node.alt === 'string' && sentinel) {
+        node.alt = restore(node.alt)
+      }
+      if (typeof node.title === 'string' && sentinel) {
+        node.title = restore(node.title)
+      }
+      if (typeof node.meta === 'string' && sentinel) {
+        node.meta = restore(node.meta)
       }
 
       if (!node.children) return

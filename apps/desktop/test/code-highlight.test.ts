@@ -322,6 +322,13 @@ test('tokenizeCodeIncremental keeps O(delta) reuse inside multiline comments, te
       26,
     ],
     ['css', '.a {\n/* c1\nc2\nc3 */\ncolor: #fff;\n}\n', 16],
+    // Adjacent mixed quotes merged into a single `str` token must track the active
+    // construct entering each newline instead of checking `tok.text.startsWith(...)` at index 0.
+    ['bash', 'echo \'prefix\'"line 1\nline 2"\necho done\n', 22],
+    ['bash', 'echo "prefix"\'line 1\nline 2\'\necho done\n', 22],
+    ['bash', 'echo \'a\nb\'"c\nd"\necho end\n', 14],
+    ['python', 'x = """a"""\'\'\'line 1\nline 2\'\'\'\ny = 1\n', 22],
+    ['ts', 'const s = `a`"line 1\\\nline 2"\nconst y = 1\n', 23],
   ]
 
   for (const [lang, full, insideStart] of multilineCases) {

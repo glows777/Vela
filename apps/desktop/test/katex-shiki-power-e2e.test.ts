@@ -476,11 +476,13 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
         '<span class="vela-shimmer-text">Step…</span>',
         '<span class="vela-thinking-mark" data-thinking-mark="active"><i></i></span>',
         '<span class="vela-live-pulse animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite]"></span>',
+        '<span class="vela-status-mark-working"><svg width="14" height="14" viewBox="0 0 16 16"></svg></span>',
         '<svg width="14" height="14" viewBox="0 0 16 16"><circle class="vela-status-mark-blocked-ring" cx="8" cy="8" r="5.5" /></svg>',
       ].join('')
       document.body.appendChild(host)
 
       const blockedRing = host.querySelector('.vela-status-mark-blocked-ring')!
+      const workingSvg = host.querySelector('.vela-status-mark-working > svg')!
       const queryStates = () => ({
         attr: document.documentElement.dataset.windowFocused,
         shimmer: getComputedStyle(host.querySelector('.vela-shimmer')!)
@@ -492,6 +494,7 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
         ).animationPlayState,
         livePulse: getComputedStyle(host.querySelector('.vela-live-pulse')!)
           .animationPlayState,
+        workingSpin: getComputedStyle(workingSvg).animationPlayState,
         blockedRingState: getComputedStyle(blockedRing).animationPlayState,
         blockedRingIterations:
           getComputedStyle(blockedRing).animationIterationCount,
@@ -512,6 +515,7 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
     expect(focusAudit.focused.shimmerText).toBe('running')
     expect(focusAudit.focused.thinkingDot).toBe('running')
     expect(focusAudit.focused.livePulse).toBe('running')
+    expect(focusAudit.focused.workingSpin).toBe('running')
     expect(focusAudit.focused.blockedRingIterations).toBe('4')
 
     expect(focusAudit.unfocused.attr).toBe('false')
@@ -519,11 +523,13 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
     expect(focusAudit.unfocused.shimmerText).toBe('paused')
     expect(focusAudit.unfocused.thinkingDot).toBe('paused')
     expect(focusAudit.unfocused.livePulse).toBe('paused')
+    expect(focusAudit.unfocused.workingSpin).toBe('paused')
     expect(focusAudit.unfocused.blockedRingState).toBe('paused')
 
     expect(focusAudit.refocused.attr).toBe('true')
     expect(focusAudit.refocused.shimmer).toBe('running')
     expect(focusAudit.refocused.thinkingDot).toBe('running')
+    expect(focusAudit.refocused.workingSpin).toBe('running')
 
     expect(cspViolations).toEqual([])
     expect(pageErrors).toEqual([])

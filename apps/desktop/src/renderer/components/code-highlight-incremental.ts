@@ -59,6 +59,7 @@ type LineLexerState =
       kind: 'quoted'
       quote: string
       escapeMode: 'backslash' | 'double' | 'none'
+      multiline: boolean
       tokenKind: SyntaxTokenKind
     }
 
@@ -121,9 +122,173 @@ function isShellBoundary(ch: string | undefined): boolean {
   )
 }
 
+const RUST_LANGS = new Set(['rust', 'rs'])
+
+function scanBlockEnd(text: string, start: number, close: string): number {
+  const end = text.indexOf(close, start)
+  return end === -1 ? text.length : end + close.length
+}
+
+function scanQuotedFrom(
+  text: string,
+  startIndex: number,
+  quote: string,
+  escapeMode: 'backslash' | 'double' | 'none',
+  multiline: boolean,
+): number {
+  let i = startIndex
+  while (i < text.length) {
+    if (escapeMode === 'backslash' && text[i] === '\\') {
+      i = Math.min(text.length, i + 2)
+      continue
+    }
+    if (text.startsWith(quote, i)) {
+      if (escapeMode === 'double' && text.startsWith(quote, i + quote.length)) {
+        i += quote.length * 2
+        continue
+      }
+      return i + quote.length
+    }
+    if (!multiline && text[i] === '\n') return i
+    i++
+  }
+  return i
+}
+
+function resolveQuotedSubToken(
+  lang: string,
+  text: string,
+  p: number,
+  tokenKind: SyntaxTokenKind,
+): {
+  quoteStart: number
+  quote: string
+  escapeMode: 'backslash' | 'double' | 'none'
+  multiline: boolean
+} | null {
+  const ch = text[p]
+  if (!ch) return null
+
+  if (JS_LANGS.has(lang)) {
+    if (ch !== '"' && ch !== "'" && ch !== '`') return null
+    return {
+      quoteStart: p,
+      quote: ch,
+      escapeMode: 'backslash',
+      multiline: ch === '`',
+    }
+  }
+
+  if (GO_LANGS.has(lang)) {
+    if (ch !== '"' && ch !== "'" && ch !== '`') return null
+    return {
+      quoteStart: p,
+      quote: ch,
+      escapeMode: ch === '`' ? 'none' : 'backslash',
+      multiline: ch === '`',
+    }
+  }
+
+  if (RUST_LANGS.has(lang)) {
+    if (ch === '"') {
+      return {
+        quoteStart: p,
+        quote: '"',
+        escapeMode: 'backslash',
+        multiline: false,
+      }
+    }
+    if (ch === "'" && (text[p + 1] === '\\' || text[p + 2] === "'")) {
+      return {
+        quoteStart: p,
+        quote: "'",
+        escapeMode: 'backslash',
+        multiline: false,
+      }
+    }
+    return null
+  }
+
+  if (PY_LANGS.has(lang)) {
+    const hasPref =
+      'rfbuRFBU'.includes(ch) && (text[p + 1] === '"' || text[p + 1] === "'")
+    const quoteStart = hasPref ? p + 1 : p
+    const q = text[quoteStart]
+    if (q !== '"' && q !== "'") return null
+    const triple = q.repeat(3)
+    const isTriple = text.startsWith(triple, quoteStart)
+    return {
+      quoteStart,
+      quote: isTriple ? triple : q,
+      escapeMode: 'backslash',
+      multiline: isTriple,
+    }
+  }
+
+  if (lang === 'sql') {
+    if (tokenKind === 'str' && ch === "'") {
+      return {
+        quoteStart: p,
+        quote: "'",
+        escapeMode: 'double',
+        multiline: true,
+      }
+    }
+    if (tokenKind === 'type' && ch === '"') {
+      return {
+        quoteStart: p,
+        quote: '"',
+        escapeMode: 'double',
+        multiline: true,
+      }
+    }
+    return null
+  }
+
+  if (SH_LANGS.has(lang) && tokenKind === 'str') {
+    if (ch === '"') {
+      return {
+        quoteStart: p,
+        quote: '"',
+        escapeMode: 'backslash',
+        multiline: true,
+      }
+    }
+    if (ch === "'") {
+      return {
+        quoteStart: p,
+        quote: "'",
+        escapeMode: 'none',
+        multiline: true,
+      }
+    }
+    return null
+  }
+
+  if (
+    lang === 'json' ||
+    lang === 'jsonc' ||
+    lang === 'css' ||
+    lang === 'scss'
+  ) {
+    if (ch !== '"' && ch !== "'") return null
+    return {
+      quoteStart: p,
+      quote: ch,
+      escapeMode: 'backslash',
+      multiline: false,
+    }
+  }
+
+  return null
+}
+
 /**
- * Infers the lexer end-state at a `\n` inside `token` from `(lang, token.kind, token.text)`.
- * Returns `null` when the newline occurs inside an un-resumable state (such as a multiline HTML open tag).
+ * Infers the exact lexer end-state entering the next line after `\n` at
+ * `nlLocalIndex` inside `tokens[tokenIndex]`. Walks sub-tokens across merged
+ * same-kind tokens (e.g. adjacent `'a'"b\nc"`, `"""a"""'''b\nc'''`, or
+ * `` `a`"b\\\nc" ``) so earlier closed constructs never misclassify a later
+ * construct in the same merged token.
  */
 function inferNewlineState(
   lang: string,
@@ -151,96 +316,75 @@ function inferNewlineState(
   }
 
   if (tok.kind === 'cm') {
-    if (BLOCK_COMMENT_LANGS.has(lang) && tok.text.startsWith('/*')) {
-      return BLOCK_COMMENT_STATE
-    }
-    if (HTML_LANGS.has(lang) && tok.text.startsWith('<!--')) {
-      return HTML_COMMENT_STATE
+    let p = 0
+    while (p <= nlLocalIndex) {
+      if (BLOCK_COMMENT_LANGS.has(lang) && tok.text.startsWith('/*', p)) {
+        const end = scanBlockEnd(tok.text, p + 2, '*/')
+        if (nlLocalIndex < end) return BLOCK_COMMENT_STATE
+        p = end
+        continue
+      }
+      if (HTML_LANGS.has(lang) && tok.text.startsWith('<!--', p)) {
+        const end = scanBlockEnd(tok.text, p + 4, '-->')
+        if (nlLocalIndex < end) return HTML_COMMENT_STATE
+        p = end
+        continue
+      }
+      return null
     }
     return null
   }
 
-  if (tok.kind === 'str') {
-    if (JS_LANGS.has(lang) && tok.text.startsWith('`')) {
-      return {
-        kind: 'quoted',
-        quote: '`',
-        escapeMode: 'backslash',
-        tokenKind: 'str',
+  if (tok.kind === 'str' || tok.kind === 'type') {
+    if (tok.kind === 'type' && SH_LANGS.has(lang)) {
+      let p = 0
+      while (p <= nlLocalIndex) {
+        if (tok.text[p] !== '$') return null
+        if (tok.text[p + 1] === '{') {
+          const end = scanBlockEnd(tok.text, p + 2, '}')
+          if (nlLocalIndex < end) {
+            return { kind: 'brace-end', close: '}', tokenKind: 'type' }
+          }
+          p = end
+          continue
+        }
+        const nextCh = tok.text[p + 1]
+        if (nextCh && '?$!#@*0123456789'.includes(nextCh)) {
+          p += 2
+          continue
+        }
+        let j = p + 1
+        while (j < tok.text.length && /[A-Za-z0-9_$]/.test(tok.text[j]!)) j++
+        if (j <= p + 1) return null
+        p = j
       }
+      return null
     }
-    if (GO_LANGS.has(lang) && tok.text.startsWith('`')) {
-      return {
-        kind: 'quoted',
-        quote: '`',
-        escapeMode: 'none',
-        tokenKind: 'str',
-      }
-    }
-    if (PY_LANGS.has(lang)) {
-      const start =
-        'rfbuRFBU'.includes(tok.text[0] ?? '') &&
-        (tok.text[1] === '"' || tok.text[1] === "'")
-          ? 1
-          : 0
-      if (tok.text.startsWith('"""', start)) {
+
+    let p = 0
+    while (p <= nlLocalIndex) {
+      const sub = resolveQuotedSubToken(lang, tok.text, p, tok.kind)
+      if (!sub) return null
+      const end = scanQuotedFrom(
+        tok.text,
+        sub.quoteStart + sub.quote.length,
+        sub.quote,
+        sub.escapeMode,
+        sub.multiline,
+      )
+      if (nlLocalIndex < end) {
         return {
           kind: 'quoted',
-          quote: '"""',
-          escapeMode: 'backslash',
-          tokenKind: 'str',
+          quote: sub.quote,
+          escapeMode: sub.escapeMode,
+          multiline: sub.multiline,
+          tokenKind: tok.kind,
         }
       }
-      if (tok.text.startsWith("'''", start)) {
-        return {
-          kind: 'quoted',
-          quote: "'''",
-          escapeMode: 'backslash',
-          tokenKind: 'str',
-        }
-      }
-    }
-    if (lang === 'sql' && tok.text.startsWith("'")) {
-      return {
-        kind: 'quoted',
-        quote: "'",
-        escapeMode: 'double',
-        tokenKind: 'str',
-      }
-    }
-    if (SH_LANGS.has(lang)) {
-      if (tok.text.startsWith('"')) {
-        return {
-          kind: 'quoted',
-          quote: '"',
-          escapeMode: 'backslash',
-          tokenKind: 'str',
-        }
-      }
-      if (tok.text.startsWith("'")) {
-        return {
-          kind: 'quoted',
-          quote: "'",
-          escapeMode: 'none',
-          tokenKind: 'str',
-        }
-      }
+      if (end <= p) return null
+      p = end
     }
     return null
-  }
-
-  if (tok.kind === 'type') {
-    if (lang === 'sql' && tok.text.startsWith('"')) {
-      return {
-        kind: 'quoted',
-        quote: '"',
-        escapeMode: 'double',
-        tokenKind: 'type',
-      }
-    }
-    if (SH_LANGS.has(lang) && tok.text.startsWith('${')) {
-      return { kind: 'brace-end', close: '}', tokenKind: 'type' }
-    }
   }
 
   return null
@@ -291,32 +435,6 @@ function findLastCheckpointBefore(
   return found
 }
 
-function scanQuotedContinuation(
-  tailText: string,
-  quote: string,
-  escapeMode: 'backslash' | 'double' | 'none',
-): number {
-  let i = 0
-  while (i < tailText.length) {
-    if (escapeMode === 'backslash' && tailText[i] === '\\') {
-      i = Math.min(tailText.length, i + 2)
-      continue
-    }
-    if (tailText.startsWith(quote, i)) {
-      if (
-        escapeMode === 'double' &&
-        tailText.startsWith(quote, i + quote.length)
-      ) {
-        i += quote.length * 2
-        continue
-      }
-      return i + quote.length
-    }
-    i++
-  }
-  return tailText.length
-}
-
 /**
  * Tokenizes `tailText` starting from `state`. Returns `null` only when a shell
  * multiline string closes immediately before a non-boundary token (e.g. `"a"#b`),
@@ -347,7 +465,13 @@ function tokenizeTailFromState(
     contEnd = close === -1 ? tailText.length : close + state.close.length
     contKind = state.tokenKind
   } else {
-    contEnd = scanQuotedContinuation(tailText, state.quote, state.escapeMode)
+    contEnd = scanQuotedFrom(
+      tailText,
+      0,
+      state.quote,
+      state.escapeMode,
+      state.multiline,
+    )
     contKind = state.tokenKind
   }
 

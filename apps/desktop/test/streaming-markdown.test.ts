@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
 import {
+  createRemarkMathResilience,
   escapeSingleLineMathPercent,
   shieldNonMathDollars,
 } from '../src/renderer/components/markdown-math.ts'
@@ -485,6 +489,10 @@ describe('ReplyText offline MIT KaTeX math rendering', () => {
       'Prices: ($5) and ($10).',
       'Check $HOME and $PATH first.',
       'Look inside $HOME/$PATH.',
+      'PATH=$HOME/bin:$PATH',
+      'Set $FOO=$BAR in env.',
+      'SSH to $USER@$HOST now.',
+      'PID is $$ and costs $5 to $10.',
       'Identifier foo$bar$baz stays plain.',
       'Inline code `$x^2$` stays code.',
       '```sh\necho $HOME $PATH $x$\n```',
@@ -494,6 +502,58 @@ describe('ReplyText offline MIT KaTeX math rendering', () => {
       expect(html, sample).not.toContain('class="katex"')
       expect(html, sample).not.toContain('katex-error')
     }
+
+    // Preserves math-in-prose immediately followed by letters (e.g. $n$th) and restores
+    // shielded `$` sentinels inside image alt and link title attributes without PUA leaks.
+    const ordinalMath = renderReply('The $n$th item works.', false)
+    expect((ordinalMath.match(/class="katex"/g) ?? []).length).toBe(1)
+
+    const imgAltMd = '![Price chart $5](https://example.com/chart.png)'
+    const imgShielded = shieldNonMathDollars(imgAltMd)
+    const rawImgHtml = renderToStaticMarkup(
+      createElement(
+        Markdown,
+        {
+          remarkPlugins: [
+            remarkGfm,
+            remarkMath,
+            createRemarkMathResilience(imgShielded.sentinel, imgShielded.text),
+          ],
+        },
+        imgShielded.text,
+      ),
+    )
+    expect(rawImgHtml).toContain('alt="Price chart $5"')
+    expect(rawImgHtml).not.toMatch(/[\uE000-\uF8FF]/)
+    expect(renderReply(imgAltMd, false)).not.toMatch(/[\uE000-\uF8FF]/)
+
+    const linkTitleMd = '[pricing](https://example.com "Save $5")'
+    const linkShielded = shieldNonMathDollars(linkTitleMd)
+    const rawLinkHtml = renderToStaticMarkup(
+      createElement(
+        Markdown,
+        {
+          remarkPlugins: [
+            remarkGfm,
+            remarkMath,
+            createRemarkMathResilience(
+              linkShielded.sentinel,
+              linkShielded.text,
+            ),
+          ],
+        },
+        linkShielded.text,
+      ),
+    )
+    expect(rawLinkHtml).toContain('title="Save $5"')
+    expect(rawLinkHtml).not.toMatch(/[\uE000-\uF8FF]/)
+    expect(renderReply(linkTitleMd, false)).not.toMatch(/[\uE000-\uF8FF]/)
+
+    // Unclosed inline $$ must not prevent currency shielding later on the same line or message.
+    const inlinePidHtml = renderReply('PID is $$ and costs $5 to $10.', false)
+    expect(visibleText(inlinePidHtml)).toBe('PID is $$ and costs $5 to $10.')
+    expect(inlinePidHtml).not.toContain('class="katex"')
+    expect(inlinePidHtml).not.toMatch(/[\uE000-\uF8FF]/)
 
     // Currency followed by real inline math on the same line preserves currency and renders math.
     const mixed1 = renderReply('from $5 to $x$', false)

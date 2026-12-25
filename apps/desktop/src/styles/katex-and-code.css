@@ -126,6 +126,10 @@
 :root[data-window-focused="false"] .vela-shimmer-text,
 :root[data-window-focused="false"] .vela-thinking-mark *,
 :root[data-window-focused="false"] .vela-status-mark-blocked-ring,
+:root[data-window-focused="false"] .vela-status-mark-working > svg,
+:root[data-window-focused="false"] .vela-status-mark-loading > svg,
+:root[data-window-focused="false"] [class*="vela-busy-spin"],
+:root[data-window-focused="false"] .vela-iui-dot,
 :root[data-window-focused="false"] .vela-live-pulse,
 :root[data-window-focused="false"] [class*="vela-live-pulse"],
 :root[data-window-focused="false"]
