@@ -13,6 +13,8 @@ import {
   type HerdrFileReadResult,
   type HerdrInterruptResult,
   type HerdrKeysResult,
+  type HerdrMachine,
+  type HerdrMachineAddInput,
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
@@ -22,7 +24,11 @@ import {
   terminalMachineOf,
 } from '../../shared/herdr.ts'
 import { ChunkCoalescer } from './coalesce.ts'
-import { normalizeTerminal, prepareRunParams } from './model.ts'
+import {
+  normalizeMachine,
+  normalizeTerminal,
+  prepareRunParams,
+} from './model.ts'
 import {
   type DeliverHardenedPromptOptions,
   deliverHardenedPrompt,
@@ -32,6 +38,7 @@ import type { HerdrTransport } from './transport.ts'
 
 const SEND_DRAFT_WAIT_TIMEOUT_MS = 65_000
 const SEND_WAIT_TIMEOUT_MS = 190_000
+const MACHINE_ADD_TIMEOUT_MS = 60_000
 const MAX_PUT_BASE64_LENGTH = Math.ceil(HERDR_MAX_PUT_BYTES / 3) * 4 + 1024
 
 export type HerdrAttachHandlers = {
@@ -439,6 +446,58 @@ export async function execMachine(
     timed_out: result.timed_out === true,
     ms: typeof result.ms === 'number' ? result.ms : 0,
   }
+}
+
+export async function connectMachineRpc(
+  transport: HerdrTransport,
+  machine: string,
+): Promise<HerdrMachine> {
+  const result = await transport.call<unknown>('machine.connect', { machine })
+  const normalized = normalizeMachine(result)
+  if (!normalized) {
+    throw new Error('herdr-core machine.connect returned an invalid machine')
+  }
+  return normalized
+}
+
+export async function addMachineRpc(
+  transport: HerdrTransport,
+  rpcTimeoutMs: number,
+  input: HerdrMachineAddInput,
+): Promise<HerdrMachine> {
+  const params: Record<string, unknown> = {}
+  if (input.target !== undefined) params.target = input.target
+  if (input.via !== undefined) params.via = input.via
+  if (input.name !== undefined) params.name = input.name
+  if (input.session !== undefined) params.session = input.session
+  if (input.temporary !== undefined) params.temporary = input.temporary
+  const result = await transport.call<unknown>(
+    'machine.add',
+    params,
+    Math.max(rpcTimeoutMs, MACHINE_ADD_TIMEOUT_MS),
+  )
+  const normalized = normalizeMachine(result, 'connected')
+  if (!normalized) {
+    throw new Error('herdr-core machine.add returned an invalid machine')
+  }
+  return normalized
+}
+
+export async function renameMachineRpc(
+  transport: HerdrTransport,
+  machine: string,
+  newName: string,
+  fallbackState: string,
+): Promise<HerdrMachine> {
+  const result = await transport.call<unknown>('machine.rename', {
+    machine,
+    new_name: newName,
+  })
+  const normalized = normalizeMachine(result, fallbackState)
+  if (!normalized) {
+    throw new Error('herdr-core machine.rename returned an invalid machine')
+  }
+  return normalized
 }
 
 type AttachReplyPayload = {

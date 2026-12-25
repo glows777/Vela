@@ -29,6 +29,7 @@ import { sameView } from './frame/view-history.ts'
 import {
   HerdrRouteView,
   pendingHerdrLaunchForAddress,
+  useHerdrActiveAgentGrace,
 } from './herdr/herdr-route-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
 import {
@@ -153,15 +154,12 @@ export function App({ resume }: { resume?: Resume }) {
     view.name === 'agent'
       ? pendingHerdrLaunchForAddress(herdrLaunch.startup, view.address)
       : null
-  const activeAgent =
-    view.name === 'agent'
-      ? (herdrSnapshot?.terminals.find(
-          (terminal) => terminal.address === view.address,
-        ) ??
-        (herdrLaunch.launchedAgent?.address === view.address
-          ? herdrLaunch.launchedAgent
-          : undefined))
-      : undefined
+  const { terminal: activeAgent, markRemoved: markActiveAgentRemoved } =
+    useHerdrActiveAgentGrace(
+      view.name === 'agent' ? view.address : null,
+      herdrSnapshot?.terminals,
+      herdrLaunch.launchedAgent,
+    )
   const {
     threadCounts,
     threadsOpen,
@@ -683,7 +681,10 @@ export function App({ resume }: { resume?: Resume }) {
             onResumeTerminal={herdrLaunch.openResumedAgent}
             onToggleSidebar={toggleSidebar}
             onNewAgent={openNewAgent}
-            onAgentRemoved={() => navigate({ name: 'home' })}
+            onAgentRemoved={() => {
+              if (view.name === 'agent') markActiveAgentRemoved(view.address)
+              navigate({ name: 'home' })
+            }}
           />
         ) : view.name === 'history' ? (
           <div className={styles.main}>

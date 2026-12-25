@@ -18,12 +18,14 @@ import {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
   type HerdrModelChoice,
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { createSnapshotDeltaSender } from '../../shared/herdr-snapshot-delta.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
 import {
@@ -164,13 +166,35 @@ export function setupHerdrIpc(
   })
 
   const hookedSenders = new Set<number>()
+  const snapshotSenders = new Map<
+    number,
+    ReturnType<typeof createSnapshotDeltaSender>
+  >()
   let disposed = false
+
+  const getWindowDeltaSender = (contents: WebContents) => {
+    let sender = snapshotSenders.get(contents.id)
+    if (!sender) {
+      sender = createSnapshotDeltaSender((frame) => {
+        if (contents.isDestroyed()) return false
+        if (frame.kind === 'full' && frame.snapshot) {
+          contents.send(HERDR_SNAPSHOT, frame.snapshot)
+        } else if (frame.kind === 'delta') {
+          contents.send(HERDR_SNAPSHOT_DELTA, frame)
+        }
+        return true
+      })
+      snapshotSenders.set(contents.id, sender)
+    }
+    return sender
+  }
 
   const hookSender = (contents: WebContents) => {
     if (hookedSenders.has(contents.id)) return
     hookedSenders.add(contents.id)
     const id = contents.id
     const cleanup = () => {
+      snapshotSenders.delete(id)
       runtime.disconnectClient(id)
     }
     contents.once('destroyed', () => {
@@ -190,7 +214,8 @@ export function setupHerdrIpc(
     if (disposed) return
     for (const window of getMainWindows()) {
       if (window.isVisible()) {
-        window.webContents.send(HERDR_SNAPSHOT, snapshot)
+        hookSender(window.webContents)
+        getWindowDeltaSender(window.webContents).push(snapshot)
       }
     }
   }
@@ -223,6 +248,13 @@ export function setupHerdrIpc(
     unauthorizedMessage: 'Rejected Herdr IPC request from unauthorized frame',
     onRequest: (sender, request) => {
       hookSender(sender)
+      if (
+        typeof request === 'object' &&
+        request !== null &&
+        (request as { method?: unknown }).method === 'getSnapshot'
+      ) {
+        snapshotSenders.get(sender.id)?.reset()
+      }
       return runtime.handleRequest(wrapSender(sender), request)
     },
   })
@@ -276,6 +308,7 @@ export function setupHerdrIpc(
       if (disposed) return
       disposed = true
       hookedSenders.clear()
+      snapshotSenders.clear()
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()

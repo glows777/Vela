@@ -5,8 +5,9 @@
  * while the initial Herdr snapshot is still connecting.
  */
 
-import { type ReactNode, useCallback, useEffect } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { CHAT_MISS_GRACE_MS } from '../../shared/herdr-ops.ts'
 import { useI18n } from '../i18n.tsx'
 import {
   evictInspectorScope,
@@ -30,6 +31,78 @@ export function pendingHerdrLaunchForAddress(
     startup.viewAddress === address
     ? startup
     : null
+}
+
+/**
+ * Retains the last observed `HerdrTerminal` for an active agent route for up to
+ * `10s` (`CHAT_MISS_GRACE_MS`) across transient `herdr-core` reconnects so the
+ * chat stage never blanks or navigates away on brief socket drops.
+ */
+export function useHerdrActiveAgentGrace(
+  address: string | null,
+  terminals: readonly HerdrTerminal[] | undefined,
+  launchedAgent: HerdrTerminal | null | undefined,
+  graceMs = CHAT_MISS_GRACE_MS,
+): {
+  terminal: HerdrTerminal | undefined
+  markRemoved: (removedAddress: string) => void
+} {
+  const liveTerminal = address
+    ? (terminals?.find((t) => t.address === address) ??
+      (launchedAgent?.address === address ? launchedAgent : undefined))
+    : undefined
+  const [held, setHeld] = useState<HerdrTerminal | undefined>(liveTerminal)
+  const heldRef = useRef<HerdrTerminal | undefined>(liveTerminal)
+  const removedRef = useRef<string | null>(null)
+
+  if (liveTerminal && liveTerminal.address === address) {
+    removedRef.current = null
+    if (heldRef.current !== liveTerminal) {
+      heldRef.current = liveTerminal
+      setHeld(liveTerminal)
+    }
+  } else if (
+    !address ||
+    (heldRef.current && heldRef.current.address !== address)
+  ) {
+    heldRef.current = undefined
+    if (held !== undefined) setHeld(undefined)
+  }
+
+  useEffect(() => {
+    if (!address || liveTerminal) return
+    if (removedRef.current === address) {
+      heldRef.current = undefined
+      setHeld(undefined)
+      return
+    }
+    if (!heldRef.current || heldRef.current.address !== address) return
+    const timer = setTimeout(() => {
+      if (heldRef.current?.address === address) {
+        heldRef.current = undefined
+        setHeld(undefined)
+      }
+    }, graceMs)
+    return () => clearTimeout(timer)
+  }, [address, liveTerminal, graceMs])
+
+  const markRemoved = useCallback((removedAddress: string) => {
+    removedRef.current = removedAddress
+    if (heldRef.current?.address === removedAddress) {
+      heldRef.current = undefined
+      setHeld(undefined)
+    }
+  }, [])
+
+  const effective =
+    liveTerminal ??
+    (address &&
+    held &&
+    held.address === address &&
+    removedRef.current !== address
+      ? held
+      : undefined)
+  return { terminal: effective, markRemoved }
 }
 
 type HerdrRouteViewProps = {

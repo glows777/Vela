@@ -47,6 +47,75 @@ const SHELL_COMMANDS = new Set([
   'cmd',
 ])
 
+export type ParsedHerdrEventMessage =
+  | { kind: 'ignore' }
+  | { kind: 'heartbeat' }
+  | { kind: 'invalid_json' }
+  | { kind: 'malformed_missed' }
+  | { kind: 'missed'; seq: number; terminals: unknown[] }
+  | {
+      kind: 'doc'
+      seq?: number
+      machine: string | null
+      name: string | null
+    }
+  | {
+      kind: 'terminal'
+      seq?: number
+      type: string
+      terminal?: string
+      machine?: string
+      data: unknown
+    }
+
+/** Parses one JSONL message from `herdr-core`'s `events.subscribe` stream. */
+export function parseHerdrEventLine(line: string): ParsedHerdrEventMessage {
+  let message: unknown
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return { kind: 'invalid_json' }
+  }
+  if (!isRecord(message)) return { kind: 'ignore' }
+  const { method, params } = message
+  if (method === 'heartbeat') return { kind: 'heartbeat' }
+  if (method === 'missed') {
+    if (
+      !isRecord(params) ||
+      typeof params.seq !== 'number' ||
+      !Array.isArray(params.terminals)
+    ) {
+      return { kind: 'malformed_missed' }
+    }
+    return { kind: 'missed', seq: params.seq, terminals: params.terminals }
+  }
+  if (
+    method !== 'event' ||
+    !isRecord(params) ||
+    typeof params.type !== 'string'
+  ) {
+    return { kind: 'ignore' }
+  }
+  const seq = typeof params.seq === 'number' ? params.seq : undefined
+  if (params.type === 'doc') {
+    const data = isRecord(params.data) ? params.data : null
+    return {
+      kind: 'doc',
+      seq,
+      machine: typeof params.machine === 'string' ? params.machine : null,
+      name: typeof data?.name === 'string' ? data.name : null,
+    }
+  }
+  return {
+    kind: 'terminal',
+    seq,
+    type: params.type,
+    terminal: typeof params.terminal === 'string' ? params.terminal : undefined,
+    machine: typeof params.machine === 'string' ? params.machine : undefined,
+    data: params.data,
+  }
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

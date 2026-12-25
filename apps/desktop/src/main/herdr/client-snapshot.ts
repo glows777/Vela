@@ -1,0 +1,264 @@
+/**
+ * Snapshot projection, sleeping-agent terminal overlay, structural reconciliation,
+ * and leading/trailing delta coalescing helpers for `HerdrClient`.
+ */
+
+import {
+  HERDR_TITLE_LABEL,
+  type HerdrAppDoc,
+  type HerdrConnectionState,
+  type HerdrMachine,
+  type HerdrPtyHeadroom,
+  type HerdrSleepState,
+  type HerdrSnapshot,
+  type HerdrTemplate,
+  type HerdrTerminal,
+  type HerdrTerminalQueueState,
+  type HerdrTransportRetryState,
+} from '../../shared/herdr.ts'
+import { buildHerdrSidebarTree } from '../../shared/herdr-projectors/sidebar-tree.ts'
+import {
+  diffHerdrSnapshot,
+  type HerdrSnapshotDelta,
+  reconcileHerdrSnapshot,
+} from '../../shared/herdr-snapshot-delta.ts'
+import { dropLeftStatus } from './model.ts'
+
+const COALESCED_EVENT_TYPES = new Set([
+  'status',
+  'title',
+  'turn',
+  'size',
+  'foreground',
+  'labels',
+])
+
+export function isCoalescedHerdrEventType(type: string): boolean {
+  return COALESCED_EVENT_TYPES.has(type)
+}
+
+export function collectConnectedDocTargets(
+  machines: readonly HerdrMachine[],
+  docs: Record<string, HerdrAppDoc>,
+  appliedDocGen: Map<string, number>,
+): Array<string | null> {
+  const activeKeys = new Set<string>([''])
+  const targets: Array<string | null> = [null]
+  for (const machine of machines) {
+    if (machine.state === 'connected') {
+      activeKeys.add(machine.name)
+      targets.push(machine.name)
+    }
+  }
+  for (const key of Object.keys(docs)) {
+    if (!activeKeys.has(key)) {
+      delete docs[key]
+      appliedDocGen.delete(key)
+    }
+  }
+  return targets
+}
+
+export type HerdrSnapshotDeltaUpdate = {
+  seq: number
+  snapshot: HerdrSnapshot
+  delta: HerdrSnapshotDelta | null
+}
+
+export type HerdrSnapshotBuildState = {
+  connection: HerdrConnectionState
+  socketPath: string | null
+  version: string | null
+  coreName: string | null
+  features: readonly string[]
+  terminals: Iterable<HerdrTerminal>
+  machines: readonly HerdrMachine[]
+  docs: Readonly<Record<string, HerdrAppDoc>>
+  templates: readonly HerdrTemplate[]
+  herdrAppAvailable: boolean
+  sessionTitles: Readonly<Record<string, string>>
+  queues: Readonly<Record<string, HerdrTerminalQueueState>>
+  sleeping: Readonly<Record<string, HerdrSleepState>>
+  transportRetries: Readonly<Record<string, HerdrTransportRetryState>>
+  ptyHeadroom?: HerdrPtyHeadroom
+  lastError?: string
+}
+
+/**
+ * Overlays sleeping agent metadata onto a terminal whose agent process was put to sleep
+ * (leaving an interactive shell, resting `/bin/sh`, or finished stub) so sidebar trees,
+ * Desktop chat, and Mobile Bridge continue treating it as its sleeping agent session.
+ */
+function overlaySleepingTerminal(
+  terminal: HerdrTerminal,
+  sleep: HerdrSleepState | undefined,
+): HerdrTerminal {
+  if (!sleep) return terminal
+  const sessionLabel = `${sleep.agent}:id:${sleep.sessionId}`
+  const hasSessionLabel = terminal.labels['vela.session'] === sessionLabel
+  const desiredTitle = sleep.title?.trim() || undefined
+  const hasTitleLabel =
+    !desiredTitle || Boolean(terminal.labels[HERDR_TITLE_LABEL]?.trim())
+  const nextLabels =
+    hasSessionLabel && hasTitleLabel
+      ? terminal.labels
+      : {
+          ...terminal.labels,
+          ...(hasSessionLabel ? {} : { 'vela.session': sessionLabel }),
+          ...(hasTitleLabel || !desiredTitle
+            ? {}
+            : { [HERDR_TITLE_LABEL]: desiredTitle }),
+        }
+  return {
+    ...terminal,
+    engine: sleep.agent,
+    status: null,
+    labels: nextLabels,
+  }
+}
+
+/**
+ * Builds and structurally reconciles the next `HerdrSnapshot` against `prev`,
+ * preserving object references for all unchanged terminals, records, and
+ * `sidebarTree` subtrees. Returns `prev` itself when nothing changed.
+ */
+export function buildReconciledHerdrSnapshot(
+  prev: HerdrSnapshot | null,
+  state: HerdrSnapshotBuildState,
+): HerdrSnapshot {
+  const terminals: HerdrTerminal[] = []
+  for (const raw of state.terminals) {
+    const cleaned = dropLeftStatus(raw)
+    terminals.push(
+      overlaySleepingTerminal(cleaned, state.sleeping[cleaned.address]),
+    )
+  }
+  const hasQueues = Object.keys(state.queues).length > 0
+  const hasSleeping = Object.keys(state.sleeping).length > 0
+  const hasRetries = Object.keys(state.transportRetries).length > 0
+  const base: Omit<HerdrSnapshot, 'sidebarTree'> = {
+    connection: state.connection,
+    socketPath: state.socketPath,
+    version: state.version,
+    coreName: state.coreName,
+    features: [...state.features],
+    terminals,
+    machines: [...state.machines],
+    docs: { ...state.docs },
+    templates: [...state.templates],
+    herdrAppAvailable: state.herdrAppAvailable,
+    sessionTitles: { ...state.sessionTitles },
+    ...(hasQueues ? { queues: { ...state.queues } } : {}),
+    ...(hasSleeping ? { sleeping: { ...state.sleeping } } : {}),
+    ...(hasRetries ? { transportRetries: { ...state.transportRetries } } : {}),
+    ...(state.ptyHeadroom ? { ptyHeadroom: state.ptyHeadroom } : {}),
+    ...(state.lastError ? { error: state.lastError } : {}),
+  }
+  const candidate: HerdrSnapshot = {
+    ...base,
+    sidebarTree: buildHerdrSidebarTree(base),
+  }
+  return reconcileHerdrSnapshot(prev, candidate)
+}
+
+/**
+ * Leading/trailing snapshot coalescer for `HerdrClient`:
+ * - Lifecycle/urgent updates flush synchronously (`0ms` latency).
+ * - High-frequency ticks (`status`, `title`, `turn`, `size`, `foreground`, `labels`)
+ *   flush on the leading edge when idle and coalesce rapid bursts over `coalesceMs`
+ *   into a single reconciled diff.
+ */
+export class HerdrSnapshotCoalescer {
+  private readonly coalesceMs: number
+  private readonly onFlush: (update: HerdrSnapshotDeltaUpdate) => void
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private dirty = false
+  private lastFlushMs = 0
+  private seq = 0
+
+  constructor(
+    coalesceMs: number,
+    onFlush: (update: HerdrSnapshotDeltaUpdate) => void,
+  ) {
+    this.coalesceMs = Math.max(0, coalesceMs)
+    this.onFlush = onFlush
+  }
+
+  /**
+   * Computes a reconciled snapshot from `prev` and `buildState`, returning the
+   * latest snapshot and emitting (immediately or coalesced) only when changed.
+   */
+  publish(
+    getPrev: () => HerdrSnapshot,
+    buildState: () => HerdrSnapshotBuildState,
+    mode: 'immediate' | 'coalesced',
+  ): HerdrSnapshot {
+    if (mode === 'coalesced' && this.coalesceMs > 0) {
+      const elapsed = Date.now() - this.lastFlushMs
+      if (this.timer !== undefined || elapsed < this.coalesceMs) {
+        this.dirty = true
+        if (this.timer === undefined) {
+          this.timer = setTimeout(
+            () => {
+              this.timer = undefined
+              if (this.dirty) {
+                this.dirty = false
+                this.flushNow(getPrev(), buildState)
+              }
+            },
+            Math.max(1, this.coalesceMs - elapsed),
+          )
+          this.timer.unref?.()
+        }
+        return getPrev()
+      }
+    }
+    this.clearTimer()
+    return this.flushNow(getPrev(), buildState)
+  }
+
+  /** Flushes any pending coalesced tick synchronously (called before `getSnapshot()` if needed). */
+  flushPending(
+    getPrev: () => HerdrSnapshot,
+    buildState: () => HerdrSnapshotBuildState,
+  ): HerdrSnapshot {
+    if (!this.dirty && this.timer === undefined) return getPrev()
+    this.clearTimer()
+    return this.flushNow(getPrev(), buildState)
+  }
+
+  clearTimer(): void {
+    this.dirty = false
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
+  }
+
+  private flushNow(
+    prev: HerdrSnapshot,
+    buildState: () => HerdrSnapshotBuildState,
+  ): HerdrSnapshot {
+    const next = buildReconciledHerdrSnapshot(prev, buildState())
+    if (next === prev) return prev
+    const delta =
+      prev.connection === 'connected' && next.connection === 'connected'
+        ? diffHerdrSnapshot(prev, next)
+        : null
+    if (
+      prev.connection === 'connected' &&
+      next.connection === 'connected' &&
+      delta === null
+    ) {
+      return prev
+    }
+    this.lastFlushMs = Date.now()
+    this.seq += 1
+    this.onFlush({
+      seq: this.seq,
+      snapshot: next,
+      delta: delta ? { ...delta, seq: this.seq } : null,
+    })
+    return next
+  }
+}

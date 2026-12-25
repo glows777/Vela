@@ -127,7 +127,7 @@ function staticRefToResumeRef(
   return isValidResumeSessionId(target.engine, target.sessionId) ? target : null
 }
 
-function validateSafeLocalPiPath(
+export function validateSafeLocalPiPath(
   filePath: string | undefined,
   homeDir: string,
 ): string | undefined {

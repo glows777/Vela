@@ -32,6 +32,7 @@ export const BRIDGE_METHODS = [
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_HOST_CONTEXT_HOOK = 'vela:herdr-host-context-hook'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
+export const HERDR_SNAPSHOT_DELTA = 'vela:herdr-snapshot-delta'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
 export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
@@ -44,6 +45,8 @@ export const HERDR_METHODS = [
   'run',
   'launchAgent',
   'resumeTerminal',
+  'sleepTerminal',
+  'wakeTerminal',
   'get',
   'kill',
   'rm',

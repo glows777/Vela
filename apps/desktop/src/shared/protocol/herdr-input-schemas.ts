@@ -401,6 +401,10 @@ export const HerdrSettingsPatchSchema = z.object({
   notifyOnTurnComplete: z
     .boolean({ error: 'notifyOnTurnComplete must be a boolean' })
     .optional(),
+  autoSleepMinutes: intRange('autoSleepMinutes', 0, 1440).optional(),
+  autoRetryTransport: z
+    .boolean({ error: 'autoRetryTransport must be a boolean' })
+    .optional(),
   mutedTerminals: mutedListSchema('mutedTerminals', true),
   mutedSpaces: mutedListSchema('mutedSpaces', false),
 })

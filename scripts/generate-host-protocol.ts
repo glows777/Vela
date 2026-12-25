@@ -53,6 +53,8 @@ const TIMESTAMP_INT64_FIELDS = new Set([
   'uptimeMs',
   'observedAtMs',
   'activityMs',
+  'sleptAtMs',
+  'nextRetryAtMs',
 ])
 
 const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {

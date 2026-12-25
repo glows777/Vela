@@ -53,6 +53,10 @@ export type HerdrSettings = {
   /** Opt-in (default false): pass Vela Desktop host context to new Claude/Codex/pi/Vela launches. */
   injectHostContext: boolean
   notifyOnTurnComplete: boolean
+  /** Idle minutes before local idle Herdr agents auto-sleep (`0` disables auto-sleep). */
+  autoSleepMinutes?: number
+  /** Automatically retry active Herdr turns stopped on transient transport/5xx errors. */
+  autoRetryTransport?: boolean
   /** Qualified terminal addresses whose notifications are muted. */
   mutedTerminals: string[]
   /** Space keys (`<machineKey>::<spaceId>`) whose notifications are muted. */
@@ -64,6 +68,8 @@ export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   bypassPermissionsByDefault: true,
   injectHostContext: false,
   notifyOnTurnComplete: true,
+  autoSleepMinutes: 30,
+  autoRetryTransport: true,
   mutedTerminals: [],
   mutedSpaces: [],
 }

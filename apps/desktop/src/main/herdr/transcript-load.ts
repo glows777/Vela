@@ -76,6 +76,8 @@ export type HerdrTranscriptServiceOptions = {
   prefetchDelayMs?: number
   livePreviewSettlingTtlMs?: number
   sendNudgeDelaysMs?: readonly [number, number]
+  missGraceMs?: number
+  now?: () => number
   onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
   getSessionTitle?: (address: string) => string | undefined
   io?: TranscriptIO

@@ -8,6 +8,7 @@ import {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrAttachControl,
   type HerdrAttachEvent,
@@ -18,6 +19,10 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../shared/herdr.ts'
+import {
+  applyHerdrSnapshotDelta,
+  type HerdrSnapshotDeltaFrame,
+} from '../shared/herdr-snapshot-delta.ts'
 import { createContractInvoker } from './contract-proxy.ts'
 
 const ask = createContractInvoker<HerdrRequest>(HERDR_REQUEST)
@@ -35,6 +40,59 @@ type StreamSlot = {
 export function createHerdrBridge(): HerdrBridge<Message> {
   const streams = new Map<string, StreamSlot>()
   let nextStreamId = 1
+  let lastSnapshot: HerdrSnapshot | null = null
+  let lastSnapshotSeq = 0
+  let resyncing = false
+  const snapshotListeners = new Set<(snapshot: HerdrSnapshot) => void>()
+
+  const notifySnapshotListeners = (snapshot: HerdrSnapshot) => {
+    lastSnapshot = snapshot
+    for (const listener of snapshotListeners) listener(snapshot)
+  }
+
+  const onFullSnapshot = (
+    _event: Electron.IpcRendererEvent,
+    snapshot: HerdrSnapshot,
+  ) => {
+    notifySnapshotListeners(snapshot)
+  }
+
+  const onDeltaSnapshot = (
+    _event: Electron.IpcRendererEvent,
+    frame: HerdrSnapshotDeltaFrame,
+  ) => {
+    if (frame.kind === 'full' && frame.snapshot) {
+      lastSnapshotSeq = frame.seq
+      notifySnapshotListeners(frame.snapshot)
+      return
+    }
+    if (
+      frame.kind === 'delta' &&
+      frame.delta &&
+      lastSnapshot !== null &&
+      (lastSnapshotSeq === 0 || frame.seq === lastSnapshotSeq + 1)
+    ) {
+      const next = applyHerdrSnapshotDelta(lastSnapshot, frame.delta)
+      if (next) {
+        lastSnapshotSeq = frame.seq
+        notifySnapshotListeners(next)
+        return
+      }
+    }
+    // Missing base or sequence gap: resync full snapshot once cleanly.
+    if (!resyncing) {
+      resyncing = true
+      void ask<HerdrSnapshot>({ method: 'getSnapshot' })
+        .then((full) => {
+          lastSnapshotSeq = 0
+          notifySnapshotListeners(full)
+        })
+        .catch(() => {})
+        .finally(() => {
+          resyncing = false
+        })
+    }
+  }
 
   const onAttachEvent = (
     _event: Electron.IpcRendererEvent,
@@ -62,21 +120,32 @@ export function createHerdrBridge(): HerdrBridge<Message> {
   }
 
   return {
-    getSnapshot: () => ask({ method: 'getSnapshot' }),
+    getSnapshot: async () => {
+      const snapshot = await ask<HerdrSnapshot>({ method: 'getSnapshot' })
+      lastSnapshot = snapshot
+      lastSnapshotSeq = 0
+      return snapshot
+    },
     onSnapshot(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        snapshot: HerdrSnapshot,
-      ) => listener(snapshot)
-      ipcRenderer.on(HERDR_SNAPSHOT, wrapped)
+      if (snapshotListeners.size === 0) {
+        ipcRenderer.on(HERDR_SNAPSHOT, onFullSnapshot)
+        ipcRenderer.on(HERDR_SNAPSHOT_DELTA, onDeltaSnapshot)
+      }
+      snapshotListeners.add(listener)
       return () => {
-        ipcRenderer.off(HERDR_SNAPSHOT, wrapped)
+        snapshotListeners.delete(listener)
+        if (snapshotListeners.size === 0) {
+          ipcRenderer.off(HERDR_SNAPSHOT, onFullSnapshot)
+          ipcRenderer.off(HERDR_SNAPSHOT_DELTA, onDeltaSnapshot)
+        }
       }
     },
     reconnect: () => ask({ method: 'reconnect' }),
     run: (input) => ask({ method: 'run', input }),
     launchAgent: (intent) => ask({ method: 'launchAgent', intent }),
     resumeTerminal: (terminal) => ask({ method: 'resumeTerminal', terminal }),
+    sleepTerminal: (terminal) => ask({ method: 'sleepTerminal', terminal }),
+    wakeTerminal: (terminal) => ask({ method: 'wakeTerminal', terminal }),
     get: (terminal) => ask({ method: 'get', terminal }),
     kill: (terminal) => ask({ method: 'kill', terminal }),
     rm: (terminal) => ask({ method: 'rm', terminal }),

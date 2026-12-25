@@ -604,6 +604,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
     })
@@ -619,6 +621,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
     })
@@ -637,6 +641,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
     })
@@ -649,6 +655,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
     })
@@ -667,6 +675,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
     })
@@ -677,6 +687,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
     })
@@ -685,6 +697,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
     })
@@ -815,6 +829,8 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
     })

@@ -11,6 +11,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { reconcileHerdrSnapshot } from '../../shared/herdr-snapshot-delta.ts'
 import { shallowEqual } from '../store-snapshot.ts'
 
 export { shallowEqual }
@@ -63,16 +64,16 @@ function startHerdrStore(): void {
     return
   }
   started = true
-  bridge.onSnapshot((next) => {
-    currentState = { snapshot: next, ready: true }
+  const applySnapshot = (next: HerdrSnapshot) => {
+    const reconciled = reconcileHerdrSnapshot(currentState.snapshot, next)
+    if (reconciled === currentState.snapshot && currentState.ready) return
+    currentState = { snapshot: reconciled, ready: true }
     emit()
-  })
+  }
+  bridge.onSnapshot(applySnapshot)
   void bridge
     .getSnapshot()
-    .then((next) => {
-      currentState = { snapshot: next, ready: true }
-      emit()
-    })
+    .then(applySnapshot)
     .catch(() => {
       if (!currentState.ready) {
         currentState = { snapshot: currentState.snapshot, ready: true }

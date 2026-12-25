@@ -8,6 +8,7 @@ import type { RawData, WebSocketServer, WebSocket as WsSocket } from 'ws'
 import type { HerdrIpcSender } from '../main/herdr/ipc-dispatch.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import type { HerdrAttachEvent } from '../shared/herdr.ts'
+import { createSnapshotDeltaSender } from '../shared/herdr-snapshot-delta.ts'
 import {
   decodePtyFrame,
   encodePtyFrame,
@@ -34,6 +35,8 @@ export type ConnectedBridgeClient = {
   lastSeenMs: number
   watchedTerminals: Map<string, number>
   activeTerminal: string | null
+  wantsDelta: boolean
+  snapshotSender: ReturnType<typeof createSnapshotDeltaSender>
   sender: HerdrIpcSender
 }
 
@@ -193,6 +196,17 @@ export function parseHttpPathname(rawUrl: string | undefined): string {
   }
 }
 
+export function parseHttpWantsDelta(rawUrl: string | undefined): boolean {
+  try {
+    return (
+      new URL(rawUrl ?? '/', 'http://localhost').searchParams.get('delta') ===
+      '1'
+    )
+  } catch {
+    return false
+  }
+}
+
 function rawDataToUint8Array(raw: RawData): Uint8Array {
   if (raw instanceof Uint8Array) return raw
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
@@ -204,14 +218,16 @@ export function sendTextSafe(
   client: ConnectedBridgeClient,
   text: string,
   onError?: (context: string, error: unknown) => void,
-): void {
-  if (client.closed || client.ws.readyState !== WS_OPEN) return
+): boolean {
+  if (client.closed || client.ws.readyState !== WS_OPEN) return false
   try {
     client.ws.send(text, (error) => {
       if (error && !client.closed) onError?.('ws:send', error)
     })
+    return true
   } catch {
     // Closed socket will be torn down by the WebSocket close handler.
+    return false
   }
 }
 
@@ -234,6 +250,7 @@ export function bindBridgeClientSocket(params: {
   ws: WsSocket
   clientId: number
   authToken: string
+  wantsDelta?: boolean
   runtime: HerdrRuntime
   clients: Map<number, ConnectedBridgeClient>
   onClientCountChange: () => void
@@ -247,6 +264,7 @@ export function bindBridgeClientSocket(params: {
   onError?: (context: string, error: unknown) => void
 }): void {
   const { ws, clientId, authToken, runtime, clients, onError } = params
+  const wantsDelta = params.wantsDelta === true
   const client: ConnectedBridgeClient = {
     id: clientId,
     authToken,
@@ -255,6 +273,43 @@ export function bindBridgeClientSocket(params: {
     lastSeenMs: Date.now(),
     watchedTerminals: new Map(),
     activeTerminal: null,
+    wantsDelta,
+    snapshotSender: createSnapshotDeltaSender((frame) => {
+      if (client.closed) return false
+      if (frame.kind === 'delta' && wantsDelta && frame.delta) {
+        return sendTextSafe(
+          client,
+          JSON.stringify({
+            type: 'event',
+            event: 'snapshot_delta',
+            seq: frame.seq,
+            data: frame.delta,
+          }),
+          onError,
+        )
+      }
+      if (frame.kind === 'full' && frame.snapshot) {
+        return sendTextSafe(
+          client,
+          JSON.stringify(
+            wantsDelta
+              ? {
+                  type: 'event',
+                  event: 'snapshot',
+                  seq: frame.seq,
+                  data: frame.snapshot,
+                }
+              : {
+                  type: 'event',
+                  event: 'snapshot',
+                  data: frame.snapshot,
+                },
+          ),
+          onError,
+        )
+      }
+      return false
+    }),
     sender: {
       id: clientId,
       isDestroyed: () => client.closed,
@@ -291,15 +346,7 @@ export function bindBridgeClientSocket(params: {
   params.onClientCountChange()
 
   // Unconditionally push initial snapshot so clients flip to connected immediately.
-  sendTextSafe(
-    client,
-    JSON.stringify({
-      type: 'event',
-      event: 'snapshot',
-      data: runtime.client.getSnapshot(),
-    }),
-    onError,
-  )
+  client.snapshotSender.push(runtime.client.getSnapshot())
 
   ws.on('message', (raw: RawData, isBinary: boolean) => {
     if (client.closed) return

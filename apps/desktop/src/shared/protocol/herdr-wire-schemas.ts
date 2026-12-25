@@ -8,7 +8,20 @@
 import { z } from 'zod'
 import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
+import {
+  HerdrPtyHeadroomSchema,
+  HerdrSleepStateSchema,
+  HerdrSleepTerminalResultSchema,
+  HerdrTransportRetryStateSchema,
+} from './herdr-ops-schemas.ts'
 import { HerdrTerminalQueueStateSchema } from './herdr-queue-schemas.ts'
+
+export {
+  HerdrPtyHeadroomSchema,
+  HerdrSleepStateSchema,
+  HerdrSleepTerminalResultSchema,
+  HerdrTransportRetryStateSchema,
+}
 
 const HerdrStatusSchema = z
   .object({
@@ -219,6 +232,11 @@ export const HerdrSnapshotSchema = z
     sessionTitles: z.record(z.string(), z.string()),
     sidebarTree: HerdrSidebarTreeSchema.optional(),
     queues: z.record(z.string(), HerdrTerminalQueueStateSchema).optional(),
+    sleeping: z.record(z.string(), HerdrSleepStateSchema).optional(),
+    transportRetries: z
+      .record(z.string(), HerdrTransportRetryStateSchema)
+      .optional(),
+    ptyHeadroom: HerdrPtyHeadroomSchema.optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSnapshot' })
@@ -229,6 +247,8 @@ export const HerdrSettingsSchema = z
     bypassPermissionsByDefault: z.boolean(),
     injectHostContext: z.boolean().optional(),
     notifyOnTurnComplete: z.boolean(),
+    autoSleepMinutes: z.number().int().optional(),
+    autoRetryTransport: z.boolean().optional(),
     mutedTerminals: z.array(z.string()),
     mutedSpaces: z.array(z.string()),
   })
@@ -338,6 +358,19 @@ export const HerdrResumeTerminalResultSchema = z
     }),
   ])
   .meta({ id: 'HerdrResumeTerminalResult' })
+
+export const HerdrWakeTerminalResultSchema = z
+  .discriminatedUnion('woken', [
+    z.object({
+      woken: z.literal(true),
+      terminal: HerdrTerminalSchema,
+    }),
+    z.object({
+      woken: z.literal(false),
+      reason: z.string(),
+    }),
+  ])
+  .meta({ id: 'HerdrWakeTerminalResult' })
 
 const HerdrContextUsageSchema = z
   .object({

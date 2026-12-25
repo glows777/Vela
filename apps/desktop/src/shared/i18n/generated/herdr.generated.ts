@@ -46,22 +46,22 @@ export type SimpleMessageKey =
   | "herdr.newAgent.namePlaceholder" | "herdr.newAgent.spaceLabel"
   | "herdr.newAgent.spaceNoteDocLocal" | "herdr.newAgent.spaceNoteFolderLocal"
   | "herdr.newAgent.startsWithPrefix" | "herdr.newAgent.startsWithSuffix"
-  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.queue.clear"
-  | "herdr.queue.dockAria" | "herdr.queue.editTitle" | "herdr.queue.fallbackItem"
-  | "herdr.queue.listAria" | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
-  | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
-  | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
-  | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
-  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.sidebar.agents"
-  | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
-  | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.copyAddress"
-  | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread"
-  | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr" | "herdr.sidebar.menu.pin"
-  | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute" | "herdr.sidebar.menu.unpin"
-  | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents" | "herdr.sidebar.notificationsMuted"
-  | "herdr.sidebar.offlineHintPrefix" | "herdr.sidebar.offlineHintSuffix"
-  | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other" | "herdr.sidebar.pinned"
-  | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
+  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.pty.exhaustedGeneric"
+  | "herdr.queue.clear" | "herdr.queue.dockAria" | "herdr.queue.editTitle"
+  | "herdr.queue.fallbackItem" | "herdr.queue.listAria" | "herdr.queue.removeTitle"
+  | "herdr.queue.resolveApprovalBeforeSend" | "herdr.queue.resolveApprovalFirst"
+  | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow" | "herdr.queue.steer"
+  | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable" | "herdr.rename.saving"
+  | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote" | "herdr.renameAgent.placeholder"
+  | "herdr.renameAgent.title" | "herdr.sidebar.agents" | "herdr.sidebar.closeAgentTitle"
+  | "herdr.sidebar.footer.offline" | "herdr.sidebar.footer.openSettings"
+  | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill"
+  | "herdr.sidebar.menu.markUnread" | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr"
+  | "herdr.sidebar.menu.pin" | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute"
+  | "herdr.sidebar.menu.unpin" | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents"
+  | "herdr.sidebar.notificationsMuted" | "herdr.sidebar.offlineHintPrefix"
+  | "herdr.sidebar.offlineHintSuffix" | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other"
+  | "herdr.sidebar.pinned" | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
   | "herdr.sidebar.statusSr.thinking" | "herdr.sidebar.statusSr.working" | "herdr.sidebar.terminals"
   | "herdr.sideChat.addToMessage" | "herdr.sideChat.addToMessageTitle"
   | "herdr.sideChat.buttonLabel" | "herdr.sideChat.cancelled" | "herdr.sideChat.closeAria"
@@ -139,6 +139,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.newAgent.spaceNoteFolderRemote": { readonly machine: string | number }
   readonly "herdr.newAgent.spaceNoteFolderRemotePath": { readonly machine: string | number; readonly path: string | number }
   readonly "herdr.newAgent.templateOption": { readonly name: string | number }
+  readonly "herdr.pty.exhaustedWithCounts": { readonly max: string | number; readonly used: string | number }
   readonly "herdr.queue.actionAria": { readonly action: string | number; readonly preview: string | number }
   readonly "herdr.queue.editAria": { readonly preview: string | number }
   readonly "herdr.queue.files": { readonly count: number }
@@ -151,6 +152,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.queue.images": { readonly count: number }
   readonly "herdr.queue.removeAria": { readonly preview: string | number }
   readonly "herdr.renameAgent.description": { readonly address: string | number }
+  readonly "herdr.retry.exhausted": { readonly max: string | number }
+  readonly "herdr.retry.retrying": { readonly attempt: string | number; readonly max: string | number }
   readonly "herdr.sidebar.closeAgentDescAny": { readonly address: string | number; readonly title: string | number }
   readonly "herdr.sidebar.closeAgentDescCount": { readonly address: string | number; readonly count: number; readonly title: string | number }
   readonly "herdr.sidebar.collapseSpaceAria": { readonly space: string | number }
