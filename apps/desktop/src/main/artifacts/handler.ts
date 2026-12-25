@@ -4,7 +4,12 @@
  * handler installed by `protocol.ts`.
  */
 
-import { ARTIFACT_SCHEME, isHtmlMime } from '../../shared/artifacts.ts'
+import {
+  ARTIFACT_SCHEME,
+  isHtmlMime,
+  isOfficeOrZipArtifactPath,
+  OFFICE_ZIP_MAX_COMPRESSED_BYTES,
+} from '../../shared/artifacts.ts'
 import { validateRelativePath } from '../workspace-inspector/resolve.ts'
 import { buildArtifactHeaders, injectArtifactBridge } from './csp.ts'
 import {
@@ -15,6 +20,10 @@ import {
   isTranspilableModulePath,
   transformJsxSource,
 } from './jsx-transform.ts'
+import {
+  OfficeZipError,
+  renderOfficeOrZipPreviewHtml,
+} from './office-zip-preview.ts'
 import { type ArtifactRegistry, isValidArtifactToken } from './registry.ts'
 import {
   ARTIFACT_VENDOR_MIME,
@@ -437,9 +446,14 @@ export function createArtifactRequestHandler(
       mime = entry.mime
     } else {
       try {
+        const isOfficeEntry =
+          relPath === entry.entryPath && isOfficeOrZipArtifactPath(relPath)
         const result = await workspaceProxy.readAsset(entry.target, relPath, {
           mimeOverride:
             relPath === entry.entryPath ? entry.mimeOverride : undefined,
+          ...(isOfficeEntry
+            ? { maxBytes: OFFICE_ZIP_MAX_COMPRESSED_BYTES }
+            : {}),
         })
         bytes = result.bytes
         mime = result.mime
@@ -450,6 +464,25 @@ export function createArtifactRequestHandler(
         return makeTextResponse(
           500,
           'Internal error reading artifact asset',
+          method,
+        )
+      }
+    }
+
+    // Parse offline Office (`.xlsx`/`.docx`/`.pptx`) & `.zip` entries using
+    // strictly built-in `node:zlib` into a sandboxed HTML preview document.
+    if (relPath === entry.entryPath && isOfficeOrZipArtifactPath(relPath)) {
+      try {
+        const html = renderOfficeOrZipPreviewHtml(bytes, relPath, entry.title)
+        bytes = encodeUtf8Bytes(html)
+        mime = 'text/html; charset=utf-8'
+      } catch (error) {
+        if (error instanceof OfficeZipError) {
+          return makeTextResponse(error.status, error.message, method)
+        }
+        return makeTextResponse(
+          422,
+          'Could not parse Office or archive file for preview',
           method,
         )
       }

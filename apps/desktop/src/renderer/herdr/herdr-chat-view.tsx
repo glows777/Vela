@@ -67,7 +67,6 @@ import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
-  HerdrLiveStatusRow,
   HerdrTranscriptBody,
   herdrAssistantLabel,
   isBindableHerdrTerminal,
@@ -625,6 +624,10 @@ export function HerdrChatView({
                           loadEarlierError={autoTranscript.loadEarlierError}
                           onLoadEarlier={autoTranscript.loadEarlier}
                           onSelectTerminal={onSelectTerminal}
+                          onOpenTerminal={openInteractiveTerminal}
+                          onOpenWorkspaceFile={
+                            inspectorStatus.onOpenWorkspaceFile
+                          }
                           messageActionCallbacks={messageActions.callbacks}
                           conversationRef={conversationRef}
                         />
@@ -644,16 +647,6 @@ export function HerdrChatView({
                       {resolvedApproval}
                     </div>
                   ) : null}
-
-                  <HerdrLiveStatusRow
-                    terminal={terminal}
-                    visible={
-                      isGuiChat &&
-                      isWorking &&
-                      !isStartingLaunch &&
-                      !startupState
-                    }
-                  />
 
                   <HerdrChatComposerDock
                     terminal={terminal}
@@ -692,6 +685,12 @@ export function HerdrChatView({
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}
                     onCancelEdit={messageActions.cancelEdit}
+                    showSubagents={!isEmptyLaunch && !startupState}
+                    showLiveStatus={
+                      isWorking && !isStartingLaunch && !startupState
+                    }
+                    onRefreshTranscript={autoTranscript.refresh}
+                    onSelectTerminal={onSelectTerminal}
                     onResumeTerminal={onResumeTerminal}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
@@ -728,6 +727,7 @@ export function HerdrChatView({
           isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
         }
         requestedChangePath={inspectorStatus.requestedChangePath}
+        requestedFilePath={inspectorStatus.requestedFilePath}
         shellRef={shellRef}
       />
 

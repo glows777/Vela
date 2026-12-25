@@ -35,12 +35,18 @@ function useHerdrTurnContexts({
   focusComposer: () => void
 }): {
   requestedChangePath: { path?: string; seq: number } | null
+  requestedFilePath: { path: string; seq: number } | null
+  onOpenWorkspaceFile: (relPath: string) => void
   turnChangesContext: TurnChangesContextValue
   imageAnnotateContext: ImageAnnotateContextValue
   handleMentionFile: (relPath: string) => void
 } {
   const [requestedChangePath, setRequestedChangePath] = useState<{
     path?: string
+    seq: number
+  } | null>(null)
+  const [requestedFilePath, setRequestedFilePath] = useState<{
+    path: string
     seq: number
   } | null>(null)
   const onOpenChanges = useCallback(
@@ -50,6 +56,16 @@ function useHerdrTurnContexts({
         seq: (prev?.seq ?? 0) + 1,
       }))
       openDrawer('change')
+    },
+    [openDrawer],
+  )
+  const onOpenWorkspaceFile = useCallback(
+    (relPath: string) => {
+      setRequestedFilePath((prev) => ({
+        path: relPath,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+      openDrawer('files')
     },
     [openDrawer],
   )
@@ -79,6 +95,8 @@ function useHerdrTurnContexts({
   )
   return {
     requestedChangePath,
+    requestedFilePath,
+    onOpenWorkspaceFile,
     turnChangesContext,
     imageAnnotateContext,
     handleMentionFile,

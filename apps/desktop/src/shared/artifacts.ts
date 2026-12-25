@@ -19,6 +19,9 @@ export function isValidArtifactToken(value: unknown): value is string {
 /** Hard single-response byte cap across local, remote, and inline artifacts (8 MiB). */
 export const ARTIFACT_MAX_BYTES = 8 * 1024 * 1024
 
+/** Maximum compressed byte size accepted for offline Office & ZIP artifact inspection (25 MiB). */
+export const OFFICE_ZIP_MAX_COMPRESSED_BYTES = 25 * 1024 * 1024
+
 export const ARTIFACT_INLINE_LANGUAGES = [
   'mermaid',
   'svg',
@@ -71,6 +74,10 @@ export type ArtifactKind =
   | 'jsx'
   | 'image'
   | 'pdf'
+  | 'spreadsheet'
+  | 'document'
+  | 'presentation'
+  | 'archive'
   | 'open-artifacts'
   | 'mcp-app'
 
@@ -272,6 +279,10 @@ const PREVIEWABLE_EXTENSION_TO_KIND: Readonly<Record<string, ArtifactKind>> = {
   ico: 'image',
   bmp: 'image',
   pdf: 'pdf',
+  xlsx: 'spreadsheet',
+  docx: 'document',
+  pptx: 'presentation',
+  zip: 'archive',
 }
 
 export const ARTIFACT_MIME_TYPES: Readonly<Record<string, string>> = {
@@ -291,6 +302,10 @@ export const ARTIFACT_MIME_TYPES: Readonly<Record<string, string>> = {
   ico: 'image/x-icon',
   bmp: 'image/bmp',
   pdf: 'application/pdf',
+  zip: 'application/zip',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   css: 'text/css; charset=utf-8',
   js: 'text/javascript; charset=utf-8',
   mjs: 'text/javascript; charset=utf-8',
@@ -370,6 +385,36 @@ export function detectPreviewableKind(filePath: string): ArtifactKind | null {
   return PREVIEWABLE_EXTENSION_TO_KIND[ext] ?? null
 }
 
+export const ARTIFACT_MIME_ALLOWED_SAVE_EXTS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  'image/png': ['png'],
+  'image/svg+xml': ['svg'],
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/webp': ['webp'],
+  'image/gif': ['gif'],
+  'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/x-icon': ['ico'],
+  'text/html': ['html', 'htm'],
+  'text/markdown': ['md', 'markdown'],
+  'text/plain': ['txt', 'mmd', 'mermaid', 'jsx', 'tsx', 'ts'],
+  'application/pdf': ['pdf'],
+  'application/zip': ['zip'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': [
+    'docx',
+  ],
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': [
+    'pptx',
+  ],
+  'application/json': ['json', 'map'],
+  'text/css': ['css'],
+  'text/javascript': ['js', 'mjs', 'cjs'],
+  'application/xml': ['xml'],
+  'application/octet-stream': ['bin'],
+}
+
 export type FilesPreviewKind =
   | 'html'
   | 'svg'
@@ -377,6 +422,27 @@ export type FilesPreviewKind =
   | 'mermaid'
   | 'image'
   | 'pdf'
+  | 'spreadsheet'
+  | 'document'
+  | 'presentation'
+  | 'archive'
+
+/** True when `kind` is an offline Office/ZIP preview rendered to sandboxed HTML via built-in `node:zlib`. */
+export function isOfficeOrZipArtifactKind(
+  kind: ArtifactKind | FilesPreviewKind | null | undefined,
+): boolean {
+  return (
+    kind === 'spreadsheet' ||
+    kind === 'document' ||
+    kind === 'presentation' ||
+    kind === 'archive'
+  )
+}
+
+/** True when `filePath` is a `.zip`, `.xlsx`, `.docx`, or `.pptx` offline preview target. */
+export function isOfficeOrZipArtifactPath(filePath: string): boolean {
+  return isOfficeOrZipArtifactKind(detectPreviewableKind(filePath))
+}
 
 /** Returns the rich preview kind supported in `FilesPanel` `[Preview | Code]`, or null for code-only files. */
 export function detectFilesPreviewKind(
@@ -389,7 +455,11 @@ export function detectFilesPreviewKind(
     kind === 'markdown' ||
     kind === 'mermaid' ||
     kind === 'image' ||
-    kind === 'pdf'
+    kind === 'pdf' ||
+    kind === 'spreadsheet' ||
+    kind === 'document' ||
+    kind === 'presentation' ||
+    kind === 'archive'
   ) {
     return kind
   }

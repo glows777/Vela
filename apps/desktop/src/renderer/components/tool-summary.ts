@@ -68,6 +68,15 @@ const TOOL_ARG_KEYS = [
   'url',
   'Url',
   'id',
+  'description',
+  'title',
+  'summary',
+  'name',
+  'target',
+  'issue',
+  'channel',
+  'uri',
+  'resource',
 ] as const
 
 export function extractPrimaryToolArg(
@@ -104,16 +113,28 @@ function normalizeStepToolName(name: string): string {
   return trimmed
 }
 
-/** Converts raw tool/MCP identifiers (e.g. `mcp__linear__get_issue`) into concise readable titles. */
+/** Converts raw tool/MCP identifiers (e.g. `mcp__linear__get_issue`, `fetchDocument`) into concise readable titles. */
 export function prettyStepToolName(name: string): string {
   let clean = normalizeStepToolName(name)
   if (clean.startsWith('mcp__')) {
     const match = MCP_TOOL_RE.exec(clean)
     if (match?.[2]) clean = match[2]
   }
-  clean = clean.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()
+  clean = clean
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[_.:/-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (!clean) return ''
-  return clean[0]!.toUpperCase() + clean.slice(1)
+  const words = clean.split(' ').map((word, idx) => {
+    if (word.length >= 2 && word === word.toUpperCase() && /[A-Z]/.test(word)) {
+      return word
+    }
+    const lower = word.toLowerCase()
+    return idx === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower
+  })
+  return words.join(' ')
 }
 
 function clipStepSummary(text: string, maxLen = 56): string {
@@ -240,7 +261,12 @@ function countToolCategories(
   let durationSum = 0
   let hasDuration = false
 
-  for (const tool of tools) {
+  const nonTodo = tools.filter(
+    (tool) => tool.name !== 'todo' || tool.isError || tool.status === 'error',
+  )
+  const effectiveTools = nonTodo.length > 0 ? nonTodo : tools
+
+  for (const tool of effectiveTools) {
     const { category } = normalizeToolDisplay(tool, locale)
     if (category === 'edit') {
       const paths = extractEditFilePaths(tool)
