@@ -22,6 +22,7 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
+import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import {
   type HerdrAssistantImageReader,
   readHerdrAssistantImage,
@@ -33,6 +34,10 @@ import {
 import type { HerdrBranchServiceLike } from './branch.ts'
 import type { HerdrClient } from './client.ts'
 import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
+import {
+  dispatchHerdrArchiveRequest,
+  dispatchHerdrScheduledSendRequest,
+} from './extras-ipc.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { dispatchHerdrMachineOrSpaceRequest } from './machine-ipc.ts'
@@ -46,6 +51,7 @@ import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
 import type { HerdrRewindServiceLike } from './rewind.ts'
+import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import {
   closeMention,
@@ -72,6 +78,8 @@ export type HerdrDispatchExtras = {
   queueService?: HerdrQueueServiceLike
   rewindService?: HerdrRewindServiceLike
   branchService?: HerdrBranchServiceLike
+  scheduledSendService?: HerdrScheduledSendServiceLike
+  archiveService?: HerdrArchiveServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
   assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
@@ -544,5 +552,24 @@ export async function dispatchHerdrRequest(
         }
       }
       return extras.branchService.branchSession(req.input)
+    case 'setScheduledSend':
+    case 'cancelScheduledSend':
+    case 'sendScheduledNow':
+      return dispatchHerdrScheduledSendRequest(
+        extras?.scheduledSendService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+    case 'archiveTerminal':
+    case 'listArchivedChats':
+    case 'getArchivedTranscript':
+    case 'loadEarlierArchivedTranscript':
+    case 'reopenArchivedChat':
+    case 'forgetArchivedChat':
+      return dispatchHerdrArchiveRequest(
+        extras?.archiveService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
   }
 }

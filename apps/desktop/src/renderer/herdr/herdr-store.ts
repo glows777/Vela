@@ -178,7 +178,8 @@ export function sameHerdrSidebarSnapshot(
       a.machines === b.machines &&
       a.docs === b.docs &&
       a.sessionTitles === b.sessionTitles &&
-      a.sidebarTree === b.sidebarTree)
+      a.sidebarTree === b.sidebarTree &&
+      a.archivedChats === b.archivedChats)
   )
 }
 
@@ -207,6 +208,7 @@ export function useHerdrChatSnapshot<TPane>(
             tabPanes: selectTabPanes(terminal, s),
             machines: s.machines,
             connection: s.connection,
+            scheduledSend: s.scheduledSends?.[terminal.address],
           },
     (a, b) => {
       if (a === b) return true
@@ -218,6 +220,7 @@ export function useHerdrChatSnapshot<TPane>(
         a.herdrAppAvailable === b.herdrAppAvailable &&
         a.machines === b.machines &&
         a.connection === b.connection &&
+        a.scheduledSend === b.scheduledSend &&
         a.tabPanes.length === b.tabPanes.length &&
         a.tabPanes.every((pane, i) => shallowEqual(pane, b.tabPanes[i]))
       )
@@ -241,6 +244,9 @@ export function useHerdrChatSnapshot<TPane>(
         storeMeta.sessionTitle !== undefined
           ? { [terminal.address]: storeMeta.sessionTitle }
           : {},
+      ...(storeMeta.scheduledSend
+        ? { scheduledSends: { [terminal.address]: storeMeta.scheduledSend } }
+        : {}),
     }
   }, [snapshotProp, storeMeta, terminal])
   const tabPanes = useMemo(

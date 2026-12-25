@@ -8,6 +8,7 @@
 import {
   HERDR_APP_DOC,
   type HerdrAppDoc,
+  type HerdrArchivedChat,
   type HerdrAttachHandle,
   type HerdrAttachOptions,
   type HerdrConnectionState,
@@ -22,6 +23,7 @@ import {
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
+  type HerdrScheduledSend,
   type HerdrSendOptions,
   type HerdrSendResult,
   type HerdrSnapshot,
@@ -68,40 +70,31 @@ import { HcReplyError, HerdrTransport } from './transport.ts'
 
 export { HcReplyError }
 
-const DEFAULT_RPC_TIMEOUT_MS = 15_000
+const DEFAULT_CLIENT_CONFIG = {
+  rpcTimeoutMs: 15_000,
+  helloTimeoutMs: 10_000,
+  /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
+  heartbeatTimeoutMs: 45_000,
+  reconnectBaseMs: 500,
+  reconnectMaxMs: 15_000,
+  eventCreditThresholdBytes: 32 * 1024,
+  attachFlushMs: 16,
+  attachMaxBytes: 64 * 1024,
+} as const
 const MACHINE_ADD_TIMEOUT_MS = 60_000
-const DEFAULT_HELLO_TIMEOUT_MS = 10_000
-/** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
-const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000
-const DEFAULT_RECONNECT_BASE_MS = 500
-const DEFAULT_RECONNECT_MAX_MS = 15_000
-const DEFAULT_EVENT_CREDIT_THRESHOLD = 32 * 1024
-const DEFAULT_ATTACH_FLUSH_MS = 16
-const DEFAULT_ATTACH_MAX_BYTES = 64 * 1024
 
-export type HerdrClientOptions = {
+export type HerdrClientOptions = Partial<
+  Record<keyof typeof DEFAULT_CLIENT_CONFIG, number>
+> & {
   socketPath?: string
   env?: Record<string, string | undefined>
   home?: string
-  rpcTimeoutMs?: number
-  helloTimeoutMs?: number
-  heartbeatTimeoutMs?: number
-  reconnectBaseMs?: number
-  reconnectMaxMs?: number
-  eventCreditThresholdBytes?: number
-  attachFlushMs?: number
-  attachMaxBytes?: number
 }
 
 export class HerdrClient {
-  private readonly rpcTimeoutMs: number
-  private readonly helloTimeoutMs: number
-  private readonly heartbeatTimeoutMs: number
-  private readonly reconnectBaseMs: number
-  private readonly reconnectMaxMs: number
-  private readonly eventCreditThresholdBytes: number
-  private readonly attachFlushMs: number
-  private readonly attachMaxBytes: number
+  private readonly cfg: {
+    -readonly [K in keyof typeof DEFAULT_CLIENT_CONFIG]: number
+  }
 
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
   private readonly terminals = new Map<string, HerdrTerminal>()
@@ -118,6 +111,8 @@ export class HerdrClient {
   private templates: HerdrTemplate[] = []
   private sessionTitles: Record<string, string> = {}
   private queues: Record<string, HerdrTerminalQueueState> = {}
+  private scheduledSends: Record<string, HerdrScheduledSend> = {}
+  private archivedChats: HerdrArchivedChat[] = []
   private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
@@ -134,16 +129,13 @@ export class HerdrClient {
   private docGen = 0
 
   constructor(private readonly options: HerdrClientOptions = {}) {
-    this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
-    this.helloTimeoutMs = options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS
-    this.heartbeatTimeoutMs =
-      options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
-    this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS
-    this.reconnectMaxMs = options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS
-    this.eventCreditThresholdBytes =
-      options.eventCreditThresholdBytes ?? DEFAULT_EVENT_CREDIT_THRESHOLD
-    this.attachFlushMs = options.attachFlushMs ?? DEFAULT_ATTACH_FLUSH_MS
-    this.attachMaxBytes = options.attachMaxBytes ?? DEFAULT_ATTACH_MAX_BYTES
+    this.cfg = { ...DEFAULT_CLIENT_CONFIG }
+    for (const key of Object.keys(
+      DEFAULT_CLIENT_CONFIG,
+    ) as (keyof typeof DEFAULT_CLIENT_CONFIG)[]) {
+      const value = options[key]
+      if (value !== undefined) this.cfg[key] = value
+    }
     this.herdrAppAvailable = isHerdrAppAvailable({
       home: options.home,
       env: options.env,
@@ -216,12 +208,26 @@ export class HerdrClient {
     this.emitSnapshot()
   }
 
-  /** Replaces Desktop-managed per-terminal queue summaries and emits a snapshot. */
   setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
-    const prevEmpty = Object.keys(this.queues).length === 0
-    const nextEmpty = Object.keys(next).length === 0
-    if (prevEmpty && nextEmpty) return
+    if (Object.keys(this.queues).length === 0 && Object.keys(next).length === 0)
+      return
     this.queues = { ...next }
+    this.emitSnapshot()
+  }
+
+  setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
+    if (
+      Object.keys(this.scheduledSends).length === 0 &&
+      Object.keys(next).length === 0
+    )
+      return
+    this.scheduledSends = { ...next }
+    this.emitSnapshot()
+  }
+
+  setArchivedChats(next: readonly HerdrArchivedChat[]): void {
+    if (this.archivedChats.length === 0 && next.length === 0) return
+    this.archivedChats = [...next]
     this.emitSnapshot()
   }
 
@@ -255,7 +261,7 @@ export class HerdrClient {
   ): Promise<HerdrSendResult> {
     return sendTerminal(
       this.requireTransport(),
-      this.rpcTimeoutMs,
+      this.cfg.rpcTimeoutMs,
       terminal,
       text,
       opts,
@@ -272,7 +278,7 @@ export class HerdrClient {
   ): Promise<HerdrInterruptResult> {
     return interruptTerminal(
       this.requireTransport(),
-      this.rpcTimeoutMs,
+      this.cfg.rpcTimeoutMs,
       terminal,
       timeout,
     )
@@ -297,7 +303,7 @@ export class HerdrClient {
 
   /** Main-process-only; never expose arbitrary commands directly to the renderer. */
   async machineExec(opts: HerdrExecOptions): Promise<HerdrExecResult> {
-    return execMachine(this.requireTransport(), this.rpcTimeoutMs, opts)
+    return execMachine(this.requireTransport(), this.cfg.rpcTimeoutMs, opts)
   }
 
   async machineConnect(machine: string): Promise<HerdrMachine> {
@@ -308,11 +314,7 @@ export class HerdrClient {
       throw new Error('herdr-core machine.connect returned an invalid machine')
     }
     if (this.transport === transport) {
-      this.machines = [
-        ...this.machines.filter((m) => m.name !== normalized.name),
-        normalized,
-      ]
-      this.emitSnapshot()
+      this.upsertMachine(normalized)
       if (normalized.state === 'connected') {
         void this.fetchDoc(transport, normalized.name)
       }
@@ -320,34 +322,27 @@ export class HerdrClient {
     return normalized
   }
 
+  private upsertMachine(machine: HerdrMachine, dropName?: string): void {
+    this.machines = [
+      ...this.machines.filter(
+        (m) => m.name !== machine.name && m.name !== dropName,
+      ),
+      machine,
+    ]
+    this.emitSnapshot()
+  }
+
   async machineAdd(input: HerdrMachineAddInput): Promise<HerdrMachine> {
     const transport = this.requireTransport()
-    const params: Record<string, unknown> = {}
-    if (input.target !== undefined) params.target = input.target
-    if (input.via !== undefined) params.via = input.via
-    if (input.name !== undefined) params.name = input.name
-    if (input.session !== undefined) params.session = input.session
-    if (input.temporary !== undefined) params.temporary = input.temporary
+    const params = Object.fromEntries(
+      Object.entries(input).filter(([, v]) => v !== undefined),
+    )
     const result = await transport.call<unknown>(
       'machine.add',
       params,
-      Math.max(this.rpcTimeoutMs, MACHINE_ADD_TIMEOUT_MS),
+      Math.max(this.cfg.rpcTimeoutMs, MACHINE_ADD_TIMEOUT_MS),
     )
-    const normalized = normalizeMachine(result, 'connected')
-    if (!normalized) {
-      throw new Error('herdr-core machine.add returned an invalid machine')
-    }
-    if (this.transport === transport) {
-      await this.refreshMetadata(transport)
-      const refreshed = this.machines.find((m) => m.name === normalized.name)
-      if (refreshed) return refreshed
-      this.machines = [
-        ...this.machines.filter((m) => m.name !== normalized.name),
-        normalized,
-      ]
-      this.emitSnapshot()
-    }
-    return normalized
+    return this.finishMachineMutation(transport, result, 'machine.add')
   }
 
   async machineRename(machine: string, newName: string): Promise<HerdrMachine> {
@@ -357,21 +352,31 @@ export class HerdrClient {
       new_name: newName,
     })
     const prev = this.machines.find((m) => m.name === machine)
-    const normalized = normalizeMachine(result, prev?.state ?? 'connected')
+    return this.finishMachineMutation(
+      transport,
+      result,
+      'machine.rename',
+      prev?.state ?? 'connected',
+      machine,
+    )
+  }
+
+  private async finishMachineMutation(
+    transport: HerdrTransport,
+    raw: unknown,
+    method: string,
+    fallbackState: HerdrMachine['state'] = 'connected',
+    dropName?: string,
+  ): Promise<HerdrMachine> {
+    const normalized = normalizeMachine(raw, fallbackState)
     if (!normalized) {
-      throw new Error('herdr-core machine.rename returned an invalid machine')
+      throw new Error(`herdr-core ${method} returned an invalid machine`)
     }
     if (this.transport === transport) {
       await this.refreshMetadata(transport)
       const refreshed = this.machines.find((m) => m.name === normalized.name)
       if (refreshed) return refreshed
-      this.machines = [
-        ...this.machines.filter(
-          (m) => m.name !== machine && m.name !== normalized.name,
-        ),
-        normalized,
-      ]
-      this.emitSnapshot()
+      this.upsertMachine(normalized, dropName)
     }
     return normalized
   }
@@ -400,8 +405,8 @@ export class HerdrClient {
       this.requireTransport(),
       opts,
       handlers,
-      this.attachFlushMs,
-      this.attachMaxBytes,
+      this.cfg.attachFlushMs,
+      this.cfg.attachMaxBytes,
     )
   }
 
@@ -446,8 +451,8 @@ export class HerdrClient {
     this.socketPath = socketPath
     const transport = new HerdrTransport({
       socketPath,
-      helloTimeoutMs: this.helloTimeoutMs,
-      rpcTimeoutMs: this.rpcTimeoutMs,
+      helloTimeoutMs: this.cfg.helloTimeoutMs,
+      rpcTimeoutMs: this.cfg.rpcTimeoutMs,
       onClose: (error) =>
         this.handleTransportClose(transport, socketPath, error),
     })
@@ -466,7 +471,7 @@ export class HerdrClient {
         if (
           eventChannel >= 0 &&
           !transport.isDead &&
-          pendingCredit >= this.eventCreditThresholdBytes
+          pendingCredit >= this.cfg.eventCreditThresholdBytes
         ) {
           const grant = pendingCredit
           pendingCredit = 0
@@ -691,8 +696,8 @@ export class HerdrClient {
     this.lastError = classified.message
     this.emitSnapshot()
     const delay = Math.min(
-      this.reconnectMaxMs,
-      this.reconnectBaseMs * 2 ** Math.min(this.attempt, 16),
+      this.cfg.reconnectMaxMs,
+      this.cfg.reconnectBaseMs * 2 ** Math.min(this.attempt, 16),
     )
     this.attempt++
     this.reconnectTimer = setTimeout(() => {
@@ -729,21 +734,17 @@ export class HerdrClient {
     this.heartbeatTimer = setTimeout(() => {
       if (this.transport === transport && !transport.isDead) {
         transport.destroy(
-          `herdr-core event stream missed heartbeat after ${this.heartbeatTimeoutMs}ms`,
+          `herdr-core event stream missed heartbeat after ${this.cfg.heartbeatTimeoutMs}ms`,
         )
       }
-    }, this.heartbeatTimeoutMs)
+    }, this.cfg.heartbeatTimeoutMs)
   }
 
   private clearTimers(): void {
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = undefined
-    }
-    if (this.heartbeatTimer !== undefined) {
-      clearTimeout(this.heartbeatTimer)
-      this.heartbeatTimer = undefined
-    }
+    clearTimeout(this.reconnectTimer)
+    clearTimeout(this.heartbeatTimer)
+    this.reconnectTimer = undefined
+    this.heartbeatTimer = undefined
   }
 
   private requireTransport(): HerdrTransport {
@@ -771,6 +772,12 @@ export class HerdrClient {
       sessionTitles: { ...this.sessionTitles },
       ...(Object.keys(this.queues).length > 0
         ? { queues: { ...this.queues } }
+        : {}),
+      ...(Object.keys(this.scheduledSends).length > 0
+        ? { scheduledSends: { ...this.scheduledSends } }
+        : {}),
+      ...(this.archivedChats.length > 0
+        ? { archivedChats: [...this.archivedChats] }
         : {}),
       ...(this.lastError ? { error: this.lastError } : {}),
     }
