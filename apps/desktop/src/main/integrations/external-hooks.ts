@@ -11,21 +11,20 @@
 import {
   applyHerdrHookTarget,
   type HerdrHookAction,
-  type HerdrHookTargetId,
   type HerdrHookTargetStatus,
   inspectHerdrHooks,
 } from '@glows777/vela/internal/cli/setup-hooks'
+import type { HerdrAgyHostContextHookAction } from '../../shared/herdr-machines.ts'
 import type {
-  HerdrAgyHostContextHookAction,
-  HerdrAgyHostContextHookStatus,
-} from '../../shared/herdr-machines.ts'
+  DesktopEngineHookAction,
+  DesktopEngineHookId,
+  DesktopEngineHooksSnapshot,
+  DesktopExternalHookItem,
+} from '../../shared/integrations.ts'
 import {
   getAgyHostContextHookStatus,
   manageAgyHostContextHook,
 } from '../herdr/adapters/agy/host-context-hook.ts'
-
-export type DesktopEngineHookId = 'agy' | HerdrHookTargetId
-export type DesktopEngineHookAction = 'install' | 'update' | 'remove'
 
 const VALID_HOOK_ACTIONS = new Set<DesktopEngineHookAction>([
   'install',
@@ -33,23 +32,7 @@ const VALID_HOOK_ACTIONS = new Set<DesktopEngineHookAction>([
   'remove',
 ])
 
-type DesktopExternalHookItem = {
-  id: HerdrHookTargetId
-  title: string
-  path: string
-  state: HerdrHookTargetStatus['state']
-  diff: string
-  actions: DesktopEngineHookAction[]
-  error?: string
-}
-
-export type DesktopEngineHooksSnapshot = {
-  agy: HerdrAgyHostContextHookStatus
-  external: DesktopExternalHookItem[]
-  hasOutdatedManaged: boolean
-}
-
-export type DesktopEngineHookManageResult = {
+type DesktopEngineHookManageResult = {
   ok: boolean
   id: DesktopEngineHookId
   action: DesktopEngineHookAction

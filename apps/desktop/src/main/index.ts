@@ -62,6 +62,10 @@ import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { getMainLocale, setMainLocale } from './i18n.ts'
 import {
+  type IntegrationsIpcController,
+  setupIntegrationsIpc,
+} from './integrations/ipc.ts'
+import {
   type IntelligentUiIpcController,
   setupIntelligentUiIpc,
 } from './intelligent-ui/ipc.ts'
@@ -140,6 +144,7 @@ let intelligentUiController: IntelligentUiIpcController | undefined
 let hudPreviewPool: IntelligentUiPool | undefined
 let openArtifactsController: OpenArtifactsIpcController | undefined
 let mcpAppsIpcController: McpAppsIpcController | undefined
+let integrationsController: IntegrationsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let appIdentity: AppIdentityController | undefined
 let activeZoomLevel = 0
@@ -191,6 +196,7 @@ const disposeDesktopSubsystems = async () => {
   detachIpcListeners = undefined
   closeLayerCoordinator.dispose()
   notificationHud?.dispose()
+  integrationsController?.dispose()
   await mcpAppsIpcController?.dispose()
   await openArtifactsController?.dispose()
   await intelligentUiController?.dispose()
@@ -708,6 +714,13 @@ async function startDesktop() {
     resolveSessionCwd: hostController
       ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
       : undefined,
+  })
+  integrationsController = setupIntegrationsIpc({
+    velaAgentDir: hostController?.agentDir ?? environment.agentDir,
+    userDataDir:
+      hostController?.userDataDir ?? safeUserDataDir(environment.agentDir),
+    openArtifactsAgents: openArtifactsController.agentManager,
+    openArtifactsRuntimeVersion: openArtifactsController.runtimeVersion,
   })
   createWindow(hostError, hostController?.initialTheme())
   appIdentity = configureAppIdentity({

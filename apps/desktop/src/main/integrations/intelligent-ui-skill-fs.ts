@@ -22,6 +22,11 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type {
+  InspectedSkillDirState,
+  IntelligentUiEngineId,
+  IntelligentUiSkillReasonCode,
+} from '../../shared/integrations.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 
 export const INTELLIGENT_UI_SKILL_NAME = 'intelligent-ui'
@@ -36,6 +41,7 @@ const ALLOWED_MANAGED_ENTRIES = new Set([
 export type IntelligentUiSkillFsOptions = {
   home?: string
   env?: Record<string, string | undefined>
+  velaAgentDir?: string
   platform?: NodeJS.Platform
   isPackaged?: boolean
   resourcesPath?: string
@@ -43,35 +49,6 @@ export type IntelligentUiSkillFsOptions = {
   bundledSkillPath?: string
   appVersion?: string
 }
-
-export type InspectedSkillDirState =
-  | 'absent'
-  | 'installed'
-  | 'outdated'
-  | 'external_current'
-  | 'external_outdated'
-  | 'unmanaged'
-
-export type IntelligentUiSkillReasonCode =
-  | 'unsafe_parent'
-  | 'inspect_failed'
-  | 'unmanaged_entry'
-  | 'missing_skill_file'
-  | 'unreadable_dir'
-  | 'locally_modified'
-  | 'extra_files'
-  | 'external_current'
-  | 'external_outdated'
-  | 'external_unavailable'
-  | 'shared_blocked'
-  | 'native_shared'
-  | 'shared_outdated'
-  | 'linked_shared'
-  | 'linked_outdated'
-  | 'linked_external_outdated'
-  | 'external_symlink_current'
-  | 'external_symlink_outdated'
-  | 'external_symlink_unmanaged'
 
 type SkillMetaRecord = {
   managedBy: 'vela-desktop'
@@ -102,15 +79,23 @@ function expandLeadingTilde(rawPath: string, homeDir: string): string {
   return rawPath
 }
 
+export function resolveVelaAgentDir(
+  homeDir: string,
+  env: Record<string, string | undefined>,
+  explicitAgentDir?: string,
+): string {
+  const explicit = explicitAgentDir?.trim() || env.VELA_DIR?.trim()
+  return explicit
+    ? resolve(expandLeadingTilde(explicit, homeDir))
+    : join(homeDir, '.vela')
+}
+
 function resolveVelaSkillsDir(
   homeDir: string,
   env: Record<string, string | undefined>,
+  explicitAgentDir?: string,
 ): string {
-  const explicitVelaDir = env.VELA_DIR?.trim()
-  const baseDir = explicitVelaDir
-    ? resolve(expandLeadingTilde(explicitVelaDir, homeDir))
-    : join(homeDir, '.vela')
-  return join(baseDir, 'skills')
+  return join(resolveVelaAgentDir(homeDir, env, explicitAgentDir), 'skills')
 }
 
 export function lstatSafe(
@@ -530,8 +515,6 @@ export function linkOrCopyToEngine(
   }
 }
 
-export type IntelligentUiEngineId = 'vela' | 'codex' | 'claude' | 'agy' | 'pi'
-
 export type EnginePathSpec = {
   readonly id: IntelligentUiEngineId
   readonly title: string
@@ -552,8 +535,9 @@ const ENGINE_TITLES: Record<IntelligentUiEngineId, string> = {
 export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
+  explicitAgentDir?: string,
 ): EnginePathSpec[] {
-  const velaSkillsDir = resolveVelaSkillsDir(homeDir, env)
+  const velaSkillsDir = resolveVelaSkillsDir(homeDir, env, explicitAgentDir)
   const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)
     ? homeDir
     : dirname(velaSkillsDir)

@@ -43,6 +43,8 @@ import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type OpenArtifactsIpcController = {
   readonly client: OpenArtifactsClient
+  readonly agentManager: OpenArtifactsAgentManager
+  readonly runtimeVersion: string | null
   getActiveOrigin(): string | null
   updateTheme(appearance: ThemeAppearance): void
   dispose(): Promise<void>
@@ -160,6 +162,8 @@ export function setupOpenArtifactsIpc(
 
   return {
     client,
+    agentManager,
+    runtimeVersion: runtime?.version ?? null,
     getActiveOrigin: () => client.getActiveDaemonOrigin(),
     updateTheme(appearance: ThemeAppearance) {
       if (disposed) return
