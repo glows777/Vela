@@ -20,6 +20,7 @@ export type SimpleMessageKey =
   | "herdr.composer.attachTitle" | "herdr.composer.queueFollowUp"
   | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send" | "herdr.composer.sendTitle"
   | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac" | "herdr.composer.steerTitleOther"
+  | "herdr.composer.suggestionEditTitle" | "herdr.composer.suggestionHint"
   | "herdr.connection.connected" | "herdr.connection.disabled" | "herdr.connection.disconnected"
   | "herdr.connection.unavailable" | "herdr.context.clickToCompact" | "herdr.drawer.aria.artifacts"
   | "herdr.drawer.aria.change" | "herdr.drawer.aria.commit" | "herdr.drawer.aria.files"
@@ -28,9 +29,12 @@ export type SimpleMessageKey =
   | "herdr.drawer.title.artifacts" | "herdr.drawer.title.change" | "herdr.drawer.title.commit"
   | "herdr.drawer.title.files" | "herdr.empty.localMachine"
   | "herdr.empty.starter.investigateFailures" | "herdr.empty.starter.reviewDiff"
-  | "herdr.empty.starter.summarize" | "herdr.fileCards.kind.archive"
-  | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media" | "herdr.fileCards.kind.pdf"
-  | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
+  | "herdr.empty.starter.summarize" | "herdr.fastLauncher.enginesAria" | "herdr.fastLauncher.hints"
+  | "herdr.fastLauncher.hintsWithWorkspace" | "herdr.fastLauncher.moreOptions"
+  | "herdr.fastLauncher.nextWorkspace" | "herdr.fastLauncher.prevWorkspace"
+  | "herdr.fastLauncher.title" | "herdr.fastLauncher.worktree" | "herdr.fastLauncher.worktreeHint"
+  | "herdr.fileCards.kind.archive" | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media"
+  | "herdr.fileCards.kind.pdf" | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
   | "herdr.fileCards.kind.spreadsheet" | "herdr.fileCards.revealInFinder"
   | "herdr.fileCards.sectionAria" | "herdr.finished.exitZero" | "herdr.finished.loadingScreen"
   | "herdr.finished.newAgentHere" | "herdr.finished.noOutput" | "herdr.finished.resumeFailed"
@@ -158,6 +162,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.bind.time.minutesAgo": { readonly count: string | number }
   readonly "herdr.composer.label": { readonly title: string | number }
   readonly "herdr.composer.runningPlaceholder": { readonly shortcut: string | number }
+  readonly "herdr.composer.suggestionEditAria": { readonly suggestion: string | number }
+  readonly "herdr.composer.suggestionSendAria": { readonly suggestion: string | number }
   readonly "herdr.context.compactAria": { readonly summary: string | number }
   readonly "herdr.context.tooltipUsedOnly": { readonly used: string | number }
   readonly "herdr.context.tooltipWithMax": { readonly max: string | number; readonly percent: string | number; readonly used: string | number }

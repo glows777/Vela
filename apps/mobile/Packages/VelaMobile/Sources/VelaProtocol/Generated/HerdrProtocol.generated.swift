@@ -939,6 +939,7 @@ public extension GeneratedProtocol {
         public var spaceId: String?
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
+        public var worktree: Bool?
 
         public init(
             agent: String,
@@ -948,7 +949,8 @@ public extension GeneratedProtocol {
             firstMessage: String? = nil,
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
-            injectHostContext: Bool? = nil
+            injectHostContext: Bool? = nil,
+            worktree: Bool? = nil
         ) {
             self.agent = agent
             self.machine = machine
@@ -958,6 +960,7 @@ public extension GeneratedProtocol {
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
+            self.worktree = worktree
         }
     }
 
@@ -2058,6 +2061,7 @@ public extension GeneratedProtocol {
         public var spaceId: String?
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
+        public var worktree: Bool?
 
         public init(
             argv: [String]? = nil,
@@ -2075,7 +2079,8 @@ public extension GeneratedProtocol {
             size: HerdrTerminalSize? = nil,
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
-            injectHostContext: Bool? = nil
+            injectHostContext: Bool? = nil,
+            worktree: Bool? = nil
         ) {
             self.argv = argv
             self.line = line
@@ -2093,6 +2098,7 @@ public extension GeneratedProtocol {
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
+            self.worktree = worktree
         }
     }
 
@@ -2221,6 +2227,7 @@ public extension GeneratedProtocol {
         public var notifyOnTurnComplete: Bool
         public var autoSleepMinutes: Int?
         public var autoRetryTransport: Bool?
+        public var defaultAgent: String?
         public var mutedTerminals: [String]
         public var mutedSpaces: [String]
 
@@ -2231,6 +2238,7 @@ public extension GeneratedProtocol {
             notifyOnTurnComplete: Bool,
             autoSleepMinutes: Int? = nil,
             autoRetryTransport: Bool? = nil,
+            defaultAgent: String? = nil,
             mutedTerminals: [String],
             mutedSpaces: [String]
         ) {
@@ -2240,6 +2248,7 @@ public extension GeneratedProtocol {
             self.notifyOnTurnComplete = notifyOnTurnComplete
             self.autoSleepMinutes = autoSleepMinutes
             self.autoRetryTransport = autoRetryTransport
+            self.defaultAgent = defaultAgent
             self.mutedTerminals = mutedTerminals
             self.mutedSpaces = mutedSpaces
         }

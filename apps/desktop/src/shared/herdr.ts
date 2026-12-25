@@ -7,12 +7,7 @@ import type {
   HerdrLaunchAgentIntent,
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
-import type {
-  HerdrArchivedChat,
-  HerdrExtrasBridge,
-  HerdrExtrasRequest,
-  HerdrScheduledSend,
-} from './herdr-extras.ts'
+import type * as HerdrExtras from './herdr-extras.ts'
 import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
@@ -227,8 +222,8 @@ export type HerdrSnapshot = {
   sleeping?: Record<string, HerdrSleepState>
   transportRetries?: Record<string, HerdrTransportRetryState>
   ptyHeadroom?: HerdrPtyHeadroom
-  scheduledSends?: Record<string, HerdrScheduledSend>
-  archivedChats?: HerdrArchivedChat[]
+  scheduledSends?: Record<string, HerdrExtras.HerdrScheduledSend>
+  archivedChats?: HerdrExtras.HerdrArchivedChat[]
   error?: string
 }
 
@@ -289,6 +284,8 @@ export type HerdrRunInput = {
   bypassPermissions?: boolean
   /** Optional per-launch opt-in override for injecting Vela Desktop host context (`claude`, `codex`, `pi`, `vela`). */
   injectHostContext?: boolean
+  /** Optional local-only flag: launch the agent inside a freshly created Git worktree of `cwd`. */
+  worktree?: boolean
 }
 
 export type HerdrSendOptions = {
@@ -525,7 +522,7 @@ export type HerdrRequest =
       path: string
       thumbnail?: boolean
     }
-  | { method: 'readScreen'; terminal: string }
+  | { method: 'readScreen'; terminal: string; styled?: boolean }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
   | { method: 'machineConnect'; machine: string }
@@ -562,14 +559,14 @@ export type HerdrRequest =
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
   | HerdrRewind.HerdrRewindRequest
-  | HerdrExtrasRequest
+  | HerdrExtras.HerdrExtrasRequest
   | HerdrOpsRequest
 
 export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
 
 /** Renderer-facing Herdr contract (`window.vela.herdr`), omitting raw `fileRead`, `machineExec`, and `doc.set`. */
 export interface HerdrBridge<TMessage = unknown>
-  extends HerdrExtrasBridge<
+  extends HerdrExtras.HerdrExtrasBridge<
       HerdrTranscriptState<TMessage>,
       HerdrResumeTerminalResult
     >,
@@ -614,7 +611,10 @@ export interface HerdrBridge<TMessage = unknown>
     path: string,
     options?: { thumbnail?: boolean },
   ): Promise<string | undefined>
-  readScreen(terminal: string): Promise<HerdrReadResult>
+  readScreen(
+    terminal: string,
+    opts?: { styled?: boolean },
+  ): Promise<HerdrReadResult>
   openInHerdr(terminal: string): Promise<void>
   renameSpace(input: HerdrSpaceRenameInput): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>

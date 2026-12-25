@@ -255,6 +255,7 @@ export const HerdrSettingsSchema = z
     notifyOnTurnComplete: z.boolean(),
     autoSleepMinutes: z.number().int().optional(),
     autoRetryTransport: z.boolean().optional(),
+    defaultAgent: z.string().nullable().optional(),
     mutedTerminals: z.array(z.string()),
     mutedSpaces: z.array(z.string()),
   })

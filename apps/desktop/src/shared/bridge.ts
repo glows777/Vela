@@ -202,6 +202,7 @@ export type Event =
     }
   | { type: 'settings'; value: SettingsState }
   | { type: 'open_settings'; section?: 'general' | 'about' }
+  | { type: 'close_layer_request'; requestId: string }
   | { type: 'navigate_session'; sessionId: string; channel?: string }
   | { type: 'session_reset'; channel: string; sessionId: string }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
@@ -332,6 +333,12 @@ export interface DesktopBridge
   chooseFolder(): Promise<string | undefined>
   /** Native file picker in main for composer attachments. */
   chooseFiles(): Promise<ComposerAttachment[]>
+  /** Synchronously checks whether the OS clipboard currently holds file references (e.g. Finder copy). */
+  hasClipboardFiles?(): boolean
+  /** Validates and reads files currently on the OS clipboard (e.g. copied from macOS Finder). */
+  readClipboardFiles?(): Promise<ComposerAttachment[]>
+  /** Reports whether the renderer consumed a main-initiated layered Cmd/Ctrl+W close request. */
+  respondCloseLayer?(requestId: string, handled: boolean): void
   readUserImage(input: UserImageRequest): Promise<string | undefined>
   readOutputImage(
     input: import('./images.ts').ReadOutputImageInput,
@@ -445,6 +452,8 @@ export interface DesktopBridge
 /** IPC channels carry only the fixed methods above, never arbitrary SDK access. */
 export const REQUEST = 'vela:request'
 export const EVENT = 'vela:event'
+export const CLIPBOARD_HAS_FILES = 'vela:clipboard-has-files'
+export const CLOSE_LAYER_RESPONSE = 'vela:close-layer-response'
 
 export type Request =
   | BranchRequest
@@ -496,6 +505,7 @@ export type Request =
   | { method: 'removeProject'; input: { projectId: string } }
   | { method: 'chooseFolder' }
   | { method: 'chooseFiles' }
+  | { method: 'readClipboardFiles' }
   | {
       method: 'readImage'
       input:

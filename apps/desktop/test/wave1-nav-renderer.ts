@@ -544,7 +544,7 @@ export async function verifyWave1Nav(
       await findInput.fill('needle')
       const findBar = page.getByRole('search', { name: 'Find in session' })
       await findBar
-        .getByText('1 of 3', { exact: true })
+        .getByText('3 of 3', { exact: true })
         .waitFor({ timeout: 10_000 })
       const findCheck = await page.evaluate(() => ({
         hasHighlight: Boolean(CSS.highlights?.has('vela-find')),
@@ -557,11 +557,11 @@ export async function verifyWave1Nav(
 
       await findInput.press('Enter')
       await findBar
-        .getByText('2 of 3', { exact: true })
+        .getByText('1 of 3', { exact: true })
         .waitFor({ timeout: 10_000 })
       await findInput.press('Shift+Enter')
       await findBar
-        .getByText('1 of 3', { exact: true })
+        .getByText('3 of 3', { exact: true })
         .waitFor({ timeout: 10_000 })
 
       await captureThemePair(page, shotDir, 'nav-quick-chat-find', async () => {

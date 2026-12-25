@@ -6,6 +6,7 @@ import '../styles/base.css'
 import { createTranslator } from '../shared/i18n/index.ts'
 import { App } from './app.tsx'
 import { styles } from './app-styles.ts'
+import { installCloseLayerSync } from './frame/close-layer.ts'
 import { Wordmark } from './frame/wordmark.tsx'
 import {
   applyStoredLocale,
@@ -30,6 +31,7 @@ installSystemThemeSync(vela?.onEvent)
 applyStoredLocale()
 installLocaleSync(vela?.onEvent)
 installWindowFocusSync(vela?.onEvent)
+installCloseLayerSync(vela?.onEvent, vela?.respondCloseLayer)
 void ensureTerminalProfile().catch(() => {})
 
 function HostError() {

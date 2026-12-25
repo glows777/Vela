@@ -57,6 +57,8 @@ export type HerdrSettings = {
   autoSleepMinutes?: number
   /** Automatically retry active Herdr turns stopped on transient transport/5xx errors. */
   autoRetryTransport?: boolean
+  /** Optional default Herdr engine/template for 1-keystroke `Cmd+N` direct launch (`null` = show Fast Launcher). */
+  defaultAgent?: string | null
   /** Qualified terminal addresses whose notifications are muted. */
   mutedTerminals: string[]
   /** Space keys (`<machineKey>::<spaceId>`) whose notifications are muted. */
@@ -70,6 +72,7 @@ export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   notifyOnTurnComplete: true,
   autoSleepMinutes: 30,
   autoRetryTransport: true,
+  defaultAgent: null,
   mutedTerminals: [],
   mutedSpaces: [],
 }

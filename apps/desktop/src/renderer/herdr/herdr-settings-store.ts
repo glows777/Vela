@@ -29,6 +29,7 @@ const SETTINGS_KEYS: readonly HerdrSettingsKey[] = [
   'notifyOnTurnComplete',
   'autoSleepMinutes',
   'autoRetryTransport',
+  'defaultAgent',
   'mutedTerminals',
   'mutedSpaces',
 ]
@@ -41,6 +42,7 @@ function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
     notifyOnTurnComplete: 0,
     autoSleepMinutes: 0,
     autoRetryTransport: 0,
+    defaultAgent: 0,
     mutedTerminals: 0,
     mutedSpaces: 0,
   }
@@ -49,6 +51,10 @@ function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
 export function normalizeHerdrSettings(
   raw: Partial<HerdrSettings> | null | undefined,
 ): HerdrSettings {
+  const defaultAgent =
+    typeof raw?.defaultAgent === 'string' && raw.defaultAgent.trim()
+      ? raw.defaultAgent.trim()
+      : null
   return {
     suppressWhenHerdrFrontmost:
       typeof raw?.suppressWhenHerdrFrontmost === 'boolean'
@@ -75,6 +81,7 @@ export function normalizeHerdrSettings(
       typeof raw?.autoRetryTransport === 'boolean'
         ? raw.autoRetryTransport
         : (DEFAULT_HERDR_SETTINGS.autoRetryTransport ?? true),
+    defaultAgent,
     mutedTerminals: Array.isArray(raw?.mutedTerminals)
       ? raw.mutedTerminals.filter((x): x is string => typeof x === 'string')
       : [],

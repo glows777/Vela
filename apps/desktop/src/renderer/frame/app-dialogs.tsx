@@ -4,6 +4,7 @@ import type {
   ThemeAppearance,
 } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import { FastAgentLauncher } from '../herdr/fast-agent-launcher.tsx'
 import {
   NewAgentDialog,
   type NewAgentPrefill,
@@ -41,9 +42,13 @@ export function AppDialogs({
   mainSession,
   herdrSnapshot,
   activeAgentAddress,
+  isMac = false,
   creatingAgent = false,
+  creatingFastAgent = false,
   agentPrefill,
   onCreatingAgentChange,
+  onCreatingFastAgentChange,
+  onOpenFullAgentDialog,
   onLaunchAgent,
 }: {
   paletteOpen: boolean
@@ -69,9 +74,13 @@ export function AppDialogs({
   mainSession?: MainSessionDialogState
   herdrSnapshot?: HerdrSnapshot
   activeAgentAddress?: string
+  isMac?: boolean
   creatingAgent?: boolean
+  creatingFastAgent?: boolean
   agentPrefill?: NewAgentPrefill
   onCreatingAgentChange?: (open: boolean) => void
+  onCreatingFastAgentChange?: (open: boolean) => void
+  onOpenFullAgentDialog?: (prefill?: NewAgentPrefill) => void
   onLaunchAgent?: (request: HerdrLaunchRequest) => void
 }) {
   return (
@@ -132,6 +141,20 @@ export function AppDialogs({
           homeDir={settings.homeDir}
           onOpenChange={onCreatingAgentChange}
           onLaunch={onLaunchAgent}
+        />
+      ) : null}
+      {herdrSnapshot &&
+      onCreatingFastAgentChange &&
+      onOpenFullAgentDialog &&
+      onLaunchAgent ? (
+        <FastAgentLauncher
+          open={creatingFastAgent}
+          isMac={isMac}
+          snapshot={herdrSnapshot}
+          activeAgentAddress={activeAgentAddress}
+          onOpenChange={onCreatingFastAgentChange}
+          onLaunch={onLaunchAgent}
+          onOpenFullDialog={onOpenFullAgentDialog}
         />
       ) : null}
       <UndoBar />

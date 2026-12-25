@@ -382,6 +382,7 @@ export const herdrRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('readScreen'),
         terminal: terminalSchema,
+        styled: z.boolean({ error: 'styled must be a boolean' }).optional(),
       }),
       result: HerdrReadResultSchema,
     },

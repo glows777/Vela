@@ -53,6 +53,10 @@ export function useComposerErgonomics({
   mentionSkills,
   typeFocusContainerRef,
   enableTypeFocus,
+  pastePendingLabel,
+  onUndoAttachment,
+  onQueuePopLast,
+  onQueueSteerFirst,
 }: {
   draftKey: string
   text: string
@@ -67,6 +71,10 @@ export function useComposerErgonomics({
   mentionSkills?: readonly ComposerSkillItem[]
   typeFocusContainerRef?: RefObject<HTMLElement | null>
   enableTypeFocus?: boolean
+  pastePendingLabel?: string
+  onUndoAttachment?: () => boolean
+  onQueuePopLast?: () => boolean
+  onQueueSteerFirst?: () => boolean
 }) {
   const [trackedKey, setTrackedKey] = useState(draftKey)
   const [caret, setCaret] = useState(text.length)
@@ -211,6 +219,7 @@ export function useComposerErgonomics({
     containerRef: typeFocusContainerRef,
     fieldRef,
     allowAttachments,
+    pastePendingLabel,
     onAppendText: (chunk) => {
       const next = `${textRef.current}${chunk}`
       applyTextWithCaret(next, next.length, true)
@@ -221,7 +230,60 @@ export function useComposerErgonomics({
   const handleTextareaKeyDown = (
     event: ReactKeyboardEvent<HTMLTextAreaElement>,
   ): boolean => {
+    if (
+      event.nativeEvent.isComposing ||
+      event.key === 'Process' ||
+      event.keyCode === 229
+    ) {
+      return false
+    }
     const el = event.currentTarget
+    const isMac =
+      typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+    const primaryMod = isMac
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey
+
+    if (
+      primaryMod &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z' &&
+      onUndoAttachment?.()
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      return true
+    }
+
+    if (
+      !slashOpen &&
+      !mentions.interactive &&
+      !stashOpen &&
+      event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      event.key === 'ArrowUp' &&
+      onQueuePopLast?.()
+    ) {
+      event.preventDefault()
+      return true
+    }
+
+    if (
+      !slashOpen &&
+      !mentions.interactive &&
+      !stashOpen &&
+      primaryMod &&
+      event.shiftKey &&
+      !event.altKey &&
+      event.key === 'Enter' &&
+      onQueueSteerFirst?.()
+    ) {
+      event.preventDefault()
+      return true
+    }
 
     if (mentions.interactive) {
       if (event.key === 'ArrowDown') {

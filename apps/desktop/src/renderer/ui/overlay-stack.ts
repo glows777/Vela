@@ -5,6 +5,7 @@ export type OverlayLayerKind =
   | 'sheet'
   | 'popover'
   | 'find'
+  | 'drawer'
   | 'inline-edit'
   | 'terminal-focus'
 
@@ -25,6 +26,8 @@ interface OverlayStack {
   top: () => OverlayLayerEntry | undefined
   list: () => readonly OverlayLayerEntry[]
   handleKeyDown: (event: KeyboardEvent) => boolean
+  /** Dismisses the highest-priority closeable layer for Cmd/Ctrl+W (find -> modal -> drawer). */
+  dismissCloseLayer: () => boolean
   clear: () => void
 }
 
@@ -91,6 +94,7 @@ export function createOverlayStack(): OverlayStack {
     }
     for (let i = layers.length - 1; i >= 0; i--) {
       const layer = layers[i]!
+      if (layer.kind === 'drawer') continue
       if (layer.passthroughEscape) return false
       if (layer.canDismiss && !layer.canDismiss(event)) {
         if (event.defaultPrevented) return true
@@ -100,6 +104,72 @@ export function createOverlayStack(): OverlayStack {
       event.preventDefault()
       event.stopPropagation()
       layer.onDismiss()
+      return true
+    }
+    return false
+  }
+
+  const dismissCloseLayer = (): boolean => {
+    const pickLayer = (kinds: ReadonlySet<OverlayLayerKind>) => {
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        const layer = layers[i]!
+        if (!kinds.has(layer.kind)) continue
+        if (layer.passthroughEscape) continue
+        return layer
+      }
+      return undefined
+    }
+    // 1. Innermost: open In-Chat Find / Terminal Find (Cmd+F)
+    const findLayer = pickLayer(new Set(['find']))
+    if (findLayer) {
+      findLayer.onDismiss()
+      return true
+    }
+    // 2. Modal overlays: native popovers, Command Palette (Cmd+K), Fast Launcher (Cmd+N), dialogs/sheets
+    if (typeof document !== 'undefined') {
+      const openPopover = document.querySelector<HTMLElement>(
+        '[popover]:popover-open',
+      )
+      if (openPopover) {
+        openPopover.hidePopover()
+        return true
+      }
+    }
+    const modalLayer = pickLayer(new Set(['popover', 'dialog', 'sheet']))
+    if (modalLayer) {
+      modalLayer.onDismiss()
+      return true
+    }
+    // 2b. Unmanaged open modal dialogs (e.g. third-party Radix dialogs without useOverlayLayer)
+    // MUST close before any background persistent drawer is dismissed.
+    if (typeof document !== 'undefined' && hasUnmanagedOpenDialog()) {
+      const dialogs = document.querySelectorAll<HTMLElement>(
+        '[role="dialog"][data-state="open"]:not([data-overlay-layer])',
+      )
+      const topDialog = dialogs[dialogs.length - 1]
+      if (topDialog) {
+        const closeBtn = topDialog.querySelector<HTMLButtonElement>(
+          '[data-dialog-close]',
+        )
+        if (closeBtn) {
+          closeBtn.click()
+          return true
+        }
+        topDialog.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+        return true
+      }
+    }
+    // 3. Outermost UI layer: persistent right-hand drawers (Artifacts/Preview/Terminal/Diff/Threads)
+    const drawerLayer = pickLayer(new Set(['drawer']))
+    if (drawerLayer) {
+      drawerLayer.onDismiss()
       return true
     }
     return false
@@ -143,6 +213,7 @@ export function createOverlayStack(): OverlayStack {
     top: () => layers[layers.length - 1],
     list: () => [...layers],
     handleKeyDown,
+    dismissCloseLayer,
     clear,
   }
 }

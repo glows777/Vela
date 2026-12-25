@@ -569,6 +569,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
       autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
     expect(toggleMutedEntry(['t1'], 't2')).toEqual(['t1', 't2'])
     expect(toggleMutedEntry(['t1', 't2'], 't1')).toEqual(['t2'])

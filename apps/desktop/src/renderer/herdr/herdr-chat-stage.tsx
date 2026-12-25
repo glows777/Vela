@@ -8,7 +8,13 @@
  */
 
 import { Paperclip } from 'lucide-react'
-import { type ReactNode, type RefObject, useState } from 'react'
+import {
+  type ReactNode,
+  type RefObject,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
   HerdrScheduledSend,
@@ -20,6 +26,7 @@ import type {
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
+import { composerDraft } from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
@@ -46,9 +53,12 @@ import {
 } from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
+import { HerdrSuggestionChip } from './herdr-suggestion-chip.tsx'
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+import { useClaudeSuggestion } from './use-claude-suggestion.ts'
+import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
 
 function HerdrChatLiveFooter({
   terminal,
@@ -276,6 +286,12 @@ export function HerdrChatComposerDock({
   const { t } = useI18n()
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [scheduleSeedDraft, setScheduleSeedDraft] = useState(true)
+  const activeAddressRef = useRef(terminal.address)
+  activeAddressRef.current = terminal.address
+  const draftKey = `herdr:${terminal.address}`
+  const draft = composerDraft(draftKey)
+  useSyncExternalStore(draft.subscribe, draft.snapshot)
+  const isBlocked = terminal.status?.state === 'blocked'
   const liveFooter = (
     <HerdrChatLiveFooter
       terminal={terminal}
@@ -298,6 +314,36 @@ export function HerdrChatComposerDock({
     handleSend: onSend,
     modelControlRef,
   })
+  const queueHotkeys = useHerdrQueueHotkeys({
+    enabled: isLive && isGuiChat,
+    isMac,
+    queue,
+    isWorking,
+    isBlocked,
+    queueBusy,
+    stageContainerRef,
+    onQueueEdit,
+    onQueueSendNow,
+  })
+  const { suggestion: claudeSuggestion, dismissSuggestion } =
+    useClaudeSuggestion({
+      address: terminal.address,
+      engine: detectedEngine,
+      isLive,
+      isGuiChat,
+      isWorking,
+      isBlocked,
+      turn: terminal.turn,
+      statusMs: terminal.status_ms,
+      messageCount: boundTranscript?.messages.length ?? 0,
+    })
+  const composerEmpty =
+    !draft.text.trim() &&
+    draft.files.length === 0 &&
+    draft.replyQuotes.length === 0 &&
+    !draft.waiting &&
+    !editingResend
+  const visibleSuggestion = composerEmpty ? claudeSuggestion : null
   if (!isLive) {
     const canResume = Boolean(
       boundTranscript &&
@@ -339,7 +385,6 @@ export function HerdrChatComposerDock({
     )
   }
 
-  const isBlocked = terminal.status?.state === 'blocked'
   const mentionSkills =
     normalizeHerdrEngine(detectedEngine) === 'codex' &&
     engineSkills &&
@@ -386,6 +431,7 @@ export function HerdrChatComposerDock({
             queue={queue}
             isWorking={isWorking}
             isBlocked={isBlocked}
+            isMac={isMac}
             busy={queueBusy}
             onSendNow={onQueueSendNow}
             onEdit={onQueueEdit}
@@ -407,12 +453,29 @@ export function HerdrChatComposerDock({
             seedFromDraft={scheduleSeedDraft}
             onOpenChange={setScheduleOpen}
           />
+          <HerdrSuggestionChip
+            suggestion={visibleSuggestion}
+            disabled={isWorking || isBlocked}
+            onSend={(text) => {
+              dismissSuggestion()
+              const targetAddress = terminal.address
+              void onSend(
+                text,
+                undefined,
+                () => activeAddressRef.current === targetAddress,
+              )
+            }}
+            onEdit={(text) => {
+              draft.write(text)
+              onFocusComposer()
+            }}
+          />
           <Composer
             label={t('herdr.composer.label', { title })}
             runningPlaceholder={t('herdr.composer.runningPlaceholder', {
               shortcut: steerShortcut,
             })}
-            draftKey={`herdr:${terminal.address}`}
+            draftKey={draftKey}
             focusSignal={composerFocusSignal}
             running={isWorking}
             allowAttachments
@@ -421,6 +484,8 @@ export function HerdrChatComposerDock({
             mentionSkills={mentionSkills}
             typeFocusContainerRef={stageContainerRef}
             enableTypeFocus
+            onQueuePopLast={queueHotkeys.popLastQueued}
+            onQueueSteerFirst={queueHotkeys.steerFirstQueued}
             sendLabel={
               isWorking
                 ? t('herdr.composer.queueFollowUp')

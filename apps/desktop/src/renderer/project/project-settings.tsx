@@ -30,6 +30,7 @@ import {
   useDialogPresence,
 } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { CoordinatorRow } from './new-main-session-dialog.tsx'
 import { ProjectSettingsEnvironment } from './project-settings-environment.tsx'
@@ -199,6 +200,21 @@ export function ProjectSettingsDialog({
     }
     setConfirmDiscard({ proceed, trigger })
   }
+  const requestClose = () => {
+    guardDiscard(() => {
+      setInstructionsDirty(false)
+      setMemoryDirty(false)
+      onOpenChange(false)
+    })
+  }
+  useOverlayLayer({
+    id: `project-settings-${projectId ?? 'none'}`,
+    kind: 'dialog',
+    active: open && Boolean(activeProject),
+    blocksAppShortcuts: true,
+    canDismiss: () => !confirmDiscard,
+    onDismiss: requestClose,
+  })
   const handleRenameSave = async () => {
     if (!localProject || generalPending) return
     const trimmed = nameInput.trim()
@@ -276,6 +292,7 @@ export function ProjectSettingsDialog({
           />
           <DialogPrimitive.Content
             ref={contentRef}
+            data-overlay-layer="dialog"
             className={cn('vela-dialog-content', styles.dialog)}
             data-update-blocked={
               activeTabDirty ||

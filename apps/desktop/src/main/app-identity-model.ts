@@ -23,6 +23,7 @@ export type AppMenuAction =
   | 'zoom_in'
   | 'zoom_out'
   | 'zoom_reset'
+  | 'close_layer_or_window'
 
 type AppMenuRole =
   | 'about'
@@ -147,7 +148,13 @@ export function buildApplicationMenuDescriptors(
         },
         {
           label: t('main.menu.file'),
-          submenu: [{ label: t('main.menu.closeWindow'), role: 'close' }],
+          submenu: [
+            {
+              label: t('main.menu.closeWindow'),
+              accelerator: 'CommandOrControl+W',
+              action: 'close_layer_or_window',
+            },
+          ],
         },
       ]
     : [
@@ -215,7 +222,11 @@ export function buildApplicationMenuDescriptors(
       ]
     : [
         { label: t('main.menu.minimize'), role: 'minimize' },
-        { label: t('main.menu.closeWindow'), role: 'close' },
+        {
+          label: t('main.menu.closeWindow'),
+          accelerator: 'CommandOrControl+W',
+          action: 'close_layer_or_window',
+        },
       ]
 
   const helpSubmenu: AppMenuDescriptor[] = [

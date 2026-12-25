@@ -390,6 +390,7 @@ export class HerdrNotificationController {
   private readonly prevStates = new Map<string, PrevTerminalState>()
   private readonly notifiedKeys = new Map<string, string>()
   private readonly activeCleanups = new Set<() => void>()
+  private readonly cleanupsByAddress = new Map<string, Set<() => void>>()
   private readonly isHerdrFrontmostFn: () => Promise<boolean>
   private readonly activeTerminals = new Set<string>()
   private wasConnected = false
@@ -403,12 +404,42 @@ export class HerdrNotificationController {
   setActiveTerminal(address: string | null): void {
     this.activeTerminals.clear()
     if (address !== null) this.activeTerminals.add(address)
+    this.dismissActiveTerminals()
   }
 
   setActiveTerminals(addresses: Iterable<string>): void {
     this.activeTerminals.clear()
     for (const address of addresses) {
       this.activeTerminals.add(address)
+    }
+    this.dismissActiveTerminals()
+  }
+
+  /** Dismisses lingering notifications for active terminals when the main window regains focus. */
+  notifyWindowFocused(): void {
+    this.dismissActiveTerminals()
+  }
+
+  /** Immediately dismisses any lingering notification cards for a specific terminal route. */
+  dismissTerminal(address: string): void {
+    const cleanups = this.cleanupsByAddress.get(address)
+    if (!cleanups) return
+    this.cleanupsByAddress.delete(address)
+    for (const close of [...cleanups]) {
+      this.activeCleanups.delete(close)
+      try {
+        close()
+      } catch {
+        // Best-effort cleanup during route auto-dismiss.
+      }
+    }
+  }
+
+  private dismissActiveTerminals(): void {
+    if (this.disposed || this.activeTerminals.size === 0) return
+    if (!this.options.isWindowFocused()) return
+    for (const address of this.activeTerminals) {
+      this.dismissTerminal(address)
     }
   }
 
@@ -499,6 +530,7 @@ export class HerdrNotificationController {
       }
     }
     this.activeCleanups.clear()
+    this.cleanupsByAddress.clear()
   }
 
   private currentSettings(): HerdrSettings {
@@ -556,6 +588,13 @@ export class HerdrNotificationController {
     const removeCleanup = () => {
       if (cleanup) {
         this.activeCleanups.delete(cleanup)
+        const bucket = this.cleanupsByAddress.get(terminal.address)
+        if (bucket) {
+          bucket.delete(cleanup)
+          if (bucket.size === 0) {
+            this.cleanupsByAddress.delete(terminal.address)
+          }
+        }
         cleanup = undefined
       }
     }
@@ -570,6 +609,12 @@ export class HerdrNotificationController {
     })
     if (cleanup) {
       this.activeCleanups.add(cleanup)
+      let bucket = this.cleanupsByAddress.get(terminal.address)
+      if (!bucket) {
+        bucket = new Set()
+        this.cleanupsByAddress.set(terminal.address, bucket)
+      }
+      bucket.add(cleanup)
     }
   }
 }

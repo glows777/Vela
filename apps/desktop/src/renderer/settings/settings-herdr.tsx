@@ -30,6 +30,7 @@ import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import { HerdrDefaultAgentRow } from './herdr-default-agent-row.tsx'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
 import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
@@ -402,6 +403,10 @@ export function SettingsHerdr() {
         {t('settings.herdr.permissionsGroup')}
       </p>
       <div className={styles.card}>
+        <HerdrDefaultAgentRow
+          value={herdrSettings.defaultAgent}
+          onChange={(defaultAgent) => void handleSaveSettings({ defaultAgent })}
+        />
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch

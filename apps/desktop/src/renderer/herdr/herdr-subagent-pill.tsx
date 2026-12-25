@@ -18,6 +18,7 @@ import { prettyStepToolName } from '../components/tool-summary.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import { formatHerdrElapsed } from './view-helpers.ts'
@@ -285,16 +286,19 @@ export function HerdrSubagentPill({
     return () => clearInterval(timer)
   }, [open, runningCount])
 
+  useOverlayLayer({
+    id: 'herdr-subagent-pill',
+    kind: 'dialog',
+    active: open,
+    blocksAppShortcuts: false,
+    onDismiss: () => {
+      if (selectedId) setSelectedId(null)
+      else setOpen(false)
+    },
+  })
+
   useEffect(() => {
     if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        if (selectedId) setSelectedId(null)
-        else setOpen(false)
-      }
-    }
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null
       if (
@@ -305,13 +309,11 @@ export function HerdrSubagentPill({
         setOpen(false)
       }
     }
-    window.addEventListener('keydown', onKeyDown)
     window.addEventListener('mousedown', onPointerDown)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('mousedown', onPointerDown)
     }
-  }, [open, selectedId])
+  }, [open])
 
   const activeSelectedId = selected?.id ?? null
   const selectedChildAddr = selected?.childTerminalAddress ?? null
@@ -405,6 +407,7 @@ export function HerdrSubagentPill({
         <div
           role="dialog"
           aria-label={t('herdr.subagent.listAria')}
+          data-overlay-layer="dialog"
           data-herdr-subagent-drawer="true"
           className="absolute bottom-full left-3.5 right-3.5 z-30 mb-1.5 flex max-h-[340px] max-w-[560px] flex-col overflow-hidden rounded-[12px] border border-paper-edge bg-paper text-ink shadow-paper"
         >

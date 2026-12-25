@@ -95,6 +95,7 @@ export function configureAppIdentity(options: {
   onCheckUpdates: () => void
   onOpenSettings: (section?: 'general' | 'about') => void
   onZoom?: (direction: ZoomDirection) => void
+  onCloseLayerOrWindow?: () => void
   initialLocale?: SupportedLocale
 }): AppIdentityController {
   const info = getAppInfo()
@@ -144,6 +145,9 @@ export function configureAppIdentity(options: {
         break
       case 'zoom_reset':
         options.onZoom?.('reset')
+        break
+      case 'close_layer_or_window':
+        options.onCloseLayerOrWindow?.()
         break
     }
   }

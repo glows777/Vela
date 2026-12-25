@@ -56,6 +56,7 @@ export type DesktopPreferences = ThemeAppearance & {
   terminalWidthMode?: TerminalWidthMode
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
+  reducedMotion?: boolean
   zoomLevel?: number
   sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
@@ -92,6 +93,7 @@ export type SettingsState = ThemeAppearance & {
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
+  reducedMotion?: boolean
   sidebarCollapsed?: boolean
   pinnedWorkspaces: string[]
   workspacePreferences: Record<string, WorkspacePreference>

@@ -20,6 +20,17 @@ const PERSISTED_DRAFTS_VERSION = 2
 const MAX_DRAFT_ATTACHMENT_NAMES = 20
 const MAX_ATTACHMENT_NAME_CHARS = 120
 const MAX_DRAFT_ATTACHMENT_TOTAL_CHARS = 20_000
+const MAX_DRAFT_QUOTES = 10
+const MAX_DRAFT_QUOTE_TEXT_CHARS = 2_000
+const MAX_DRAFT_QUOTE_META_CHARS = 120
+const MAX_DRAFT_QUOTES_TOTAL_CHARS = 40_000
+
+export type PersistedDraftQuote = {
+  messageId: string
+  authorLabel: string
+  timestamp?: string
+  text: string
+}
 
 const PERSISTABLE_DRAFT_PREFIXES = [
   'home:',
@@ -161,6 +172,34 @@ export function isPersistableDraftKey(key: string): boolean {
 type PersistedDraftStore = {
   drafts: Map<string, string>
   attachments: Map<string, string[]>
+  quotes: Map<string, PersistedDraftQuote[]>
+}
+
+function sanitizeDraftQuote(raw: unknown): PersistedDraftQuote | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const messageId =
+    typeof raw.messageId === 'string'
+      ? raw.messageId.trim().slice(0, MAX_DRAFT_QUOTE_META_CHARS)
+      : ''
+  const authorLabel =
+    typeof raw.authorLabel === 'string'
+      ? raw.authorLabel.trim().slice(0, MAX_DRAFT_QUOTE_META_CHARS)
+      : ''
+  const text =
+    typeof raw.text === 'string'
+      ? raw.text.slice(0, MAX_DRAFT_QUOTE_TEXT_CHARS)
+      : ''
+  if (!messageId || !authorLabel || !text.trim()) return undefined
+  const timestamp =
+    typeof raw.timestamp === 'string' && raw.timestamp.trim()
+      ? raw.timestamp.trim().slice(0, 48)
+      : undefined
+  return {
+    messageId,
+    authorLabel,
+    ...(timestamp ? { timestamp } : {}),
+    text,
+  }
 }
 
 function sanitizeAttachmentName(raw: string): string | undefined {
@@ -192,17 +231,21 @@ function readPersistedDraftStore(
     }
     let draftRecord: Record<string, unknown> = parsed
     let attachmentRecord: Record<string, unknown> = {}
+    let quoteRecord: Record<string, unknown> = {}
     if ('version' in parsed) {
       if (
         parsed.version !== PERSISTED_DRAFTS_VERSION ||
         !isPlainRecord(parsed.drafts) ||
-        (parsed.attachments !== undefined && !isPlainRecord(parsed.attachments))
+        (parsed.attachments !== undefined &&
+          !isPlainRecord(parsed.attachments)) ||
+        (parsed.quotes !== undefined && !isPlainRecord(parsed.quotes))
       ) {
         safeRemove(storage, COMPOSER_DRAFTS_STORAGE_KEY)
         return undefined
       }
       draftRecord = parsed.drafts
       attachmentRecord = parsed.attachments ?? {}
+      quoteRecord = parsed.quotes ?? {}
     }
     const drafts = new Map<string, string>()
     let total = 0
@@ -232,7 +275,25 @@ function readPersistedDraftStore(
       }
       if (names.length > 0) attachments.set(key, names)
     }
-    return { drafts, attachments }
+    const quotes = new Map<string, PersistedDraftQuote[]>()
+    let quoteTotal = 0
+    for (const [key, value] of Object.entries(quoteRecord)) {
+      if (quotes.size >= MAX_PERSISTED_DRAFTS) break
+      if (!isPersistableDraftKey(key) || !Array.isArray(value)) continue
+      const items: PersistedDraftQuote[] = []
+      for (const rawItem of value) {
+        if (items.length >= MAX_DRAFT_QUOTES) break
+        const item = sanitizeDraftQuote(rawItem)
+        if (!item) continue
+        const size =
+          item.text.length + item.authorLabel.length + item.messageId.length
+        if (quoteTotal + size > MAX_DRAFT_QUOTES_TOTAL_CHARS) break
+        items.push(item)
+        quoteTotal += size
+      }
+      if (items.length > 0) quotes.set(key, items)
+    }
+    return { drafts, attachments, quotes }
   } catch {
     safeRemove(storage, COMPOSER_DRAFTS_STORAGE_KEY)
     return undefined
@@ -251,9 +312,16 @@ export function loadPersistedDraftAttachments(): Map<string, string[]> {
   return readPersistedDraftStore(storage)?.attachments ?? new Map()
 }
 
+export function loadPersistedDraftQuotes(): Map<string, PersistedDraftQuote[]> {
+  const storage = getStorage()
+  if (!storage) return new Map()
+  return readPersistedDraftStore(storage)?.quotes ?? new Map()
+}
+
 export function savePersistedDrafts(
   drafts: ReadonlyMap<string, string>,
   attachments: ReadonlyMap<string, readonly string[]> = new Map(),
+  quotes: ReadonlyMap<string, readonly PersistedDraftQuote[]> = new Map(),
 ): void {
   const storage = getStorage()
   if (!storage) return
@@ -285,19 +353,47 @@ export function savePersistedDrafts(
     }
     if (names.length > 0) attachmentEntries.push([key, names])
   }
+  const quoteEntries: [string, PersistedDraftQuote[]][] = []
+  let quoteTotal = 0
+  for (const [key, values] of Array.from(quotes.entries()).reverse()) {
+    if (quoteEntries.length >= MAX_PERSISTED_DRAFTS) break
+    if (!isPersistableDraftKey(key)) continue
+    const items: PersistedDraftQuote[] = []
+    for (const value of values) {
+      if (items.length >= MAX_DRAFT_QUOTES) break
+      const item = sanitizeDraftQuote(value)
+      if (!item) continue
+      const size =
+        item.text.length + item.authorLabel.length + item.messageId.length
+      if (quoteTotal + size > MAX_DRAFT_QUOTES_TOTAL_CHARS) break
+      items.push(item)
+      quoteTotal += size
+    }
+    if (items.length > 0) quoteEntries.push([key, items])
+  }
   try {
-    if (entries.length === 0 && attachmentEntries.length === 0) {
+    if (
+      entries.length === 0 &&
+      attachmentEntries.length === 0 &&
+      quoteEntries.length === 0
+    ) {
       storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY)
       return
     }
     entries.reverse()
     attachmentEntries.reverse()
+    quoteEntries.reverse()
     const payload =
-      attachmentEntries.length > 0
+      attachmentEntries.length > 0 || quoteEntries.length > 0
         ? {
             version: PERSISTED_DRAFTS_VERSION,
             drafts: Object.fromEntries(entries),
-            attachments: Object.fromEntries(attachmentEntries),
+            ...(attachmentEntries.length > 0
+              ? { attachments: Object.fromEntries(attachmentEntries) }
+              : {}),
+            ...(quoteEntries.length > 0
+              ? { quotes: Object.fromEntries(quoteEntries) }
+              : {}),
           }
         : Object.fromEntries(entries)
     storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload))
