@@ -11,6 +11,7 @@ vela sessions <list | read | delete> [options]
 vela daemon [start | stop | status | run | transfer --confirm]
 vela update [--check]
 vela setup [lark]
+vela setup hooks [--yes] [--dry-run] [--remove]
 vela setup github [owner/repo...] [--url https://public-origin]
 ```
 
@@ -21,7 +22,7 @@ An unknown option or a bad value prints the usage line and exits with code 2. Re
 Released Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
 
 1. Move Vela.app to a permanent, writable Applications folder or extract the complete Linux archive to a writable folder you intend to keep. Reopen Vela there.
-2. Open **Settings → General → Command line**. Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
+2. Open **Settings → Integrations → Command line** (also linked from **Settings → General → Command line**). Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
 3. Choose **Install launcher** to create `~/.local/bin/vela`. Run `~/.local/bin/vela --help` to verify it. Desktop leaves your shell profiles alone. To use the short name, add `~/.local/bin` to PATH yourself if needed. Append it after existing entries to preserve their priority.
 
 If Desktop finds another `vela` or the destination is occupied, it shows the bundled command you can run directly. Copy the entire command, including `ELECTRON_RUN_AS_NODE=1`, and append CLI arguments. Keep an existing npm or Bun installation if you use it. To switch, first resolve the conflict with its original installer or adjust PATH, then reopen Desktop.
@@ -81,6 +82,10 @@ Run `vela update` or type `/update` in the terminal editor to review an update. 
 Only the exact argument lists `update` and `update --check` select management mode. For a literal prompt use `vela -p update`, `vela --mode json update` or pipe the text to `vela`. Longer prompts such as `vela update docs` retain their normal meaning. Model replies, chat messages and script input do not dispatch the local editor command.
 
 The interactive terminal checks for updates in the background and caches the target for 24 hours in `<VELA_DIR>/cli-update.json`. Explicit checks bypass the cache. Set `VELA_SKIP_VERSION_CHECK=1` to disable automatic checks. They are also skipped for CI, print and JSON modes, the SDK, setup and in-memory sessions. Set `VELA_OFFLINE=1` to avoid all update network requests.
+
+## Herdr hooks setup
+
+`vela setup hooks` installs or updates fail-open `herdr-core` (`hc label`) telemetry hooks for externally launched Claude Code (`~/.claude/settings.json`) and Codex CLI (`~/.codex/hooks.json`) terminals, printing exact unified diffs before prompting for confirmation (`--dry-run` previews without writing, `--yes` confirms non-interactively, and `--remove` removes only Vela-managed hook entries). The same hooks can also be previewed, installed, updated, or removed from Vela Desktop's **Settings → Integrations**.
 
 ## GitHub setup
 
