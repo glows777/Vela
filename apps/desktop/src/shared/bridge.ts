@@ -446,6 +446,7 @@ export interface DesktopBridge
   intelligentUi: import('./intelligent-ui/types.ts').IntelligentUiBridge
   openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
   mcpApps: import('./mcp-apps.ts').McpAppsBridge
+  integrations: import('./integrations.ts').IntegrationsBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 

@@ -1,0 +1,88 @@
+/**
+ * Electron main-process IPC registration for `window.vela.integrations`.
+ *
+ * Strictly restricted to primary Desktop main frames (rejects subframes,
+ * notification HUD windows, and artifact popout windows) and never exposed
+ * over the remote Mobile Bridge.
+ */
+
+import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { INTEGRATIONS_REQUEST } from '../../shared/integrations.ts'
+import type { OpenArtifactsAgentBridge } from '../../shared/open-artifacts.ts'
+import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
+import { getAppInfo } from '../app-identity.ts'
+import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
+import { isAuthorizedMainFrameSender } from '../contract-ipc.ts'
+import { handleTerminal } from '../terminal-request.ts'
+import { dispatchIntegrationsRequest, IntegrationsService } from './service.ts'
+
+export type IntegrationsIpcController = {
+  readonly service: IntegrationsService
+  dispose(): void
+}
+
+export type SetupIntegrationsIpcOptions = {
+  home?: string
+  env?: Record<string, string | undefined>
+  velaAgentDir?: string
+  userDataDir?: string
+  openArtifactsHome?: string
+  openArtifactsRuntimeVersion?: string | null
+  openArtifactsAgents?: OpenArtifactsAgentBridge | null
+  runTerminalAction?:
+    | ((action: TerminalAction) => TerminalStatus | undefined)
+    | null
+}
+
+function isAuthorizedIntegrationsSender(
+  sender: WebContents,
+  senderFrame: WebContents['mainFrame'] | null,
+): boolean {
+  if (!isAuthorizedMainFrameSender(sender, senderFrame)) return false
+  const win = BrowserWindow.fromWebContents(sender)
+  return Boolean(win && !isArtifactPopoutWindow(win))
+}
+
+export function setupIntegrationsIpc(
+  options: SetupIntegrationsIpcOptions = {},
+): IntegrationsIpcController {
+  const service = new IntegrationsService({
+    home: options.home,
+    env: options.env,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appVersion: getAppInfo().version,
+    velaAgentDir: options.velaAgentDir,
+    userDataDir: options.userDataDir,
+    openArtifactsHome: options.openArtifactsHome,
+    openArtifactsRuntimeVersion: options.openArtifactsRuntimeVersion,
+    openArtifactsAgents: options.openArtifactsAgents,
+    runTerminalAction:
+      options.runTerminalAction !== undefined
+        ? options.runTerminalAction
+        : handleTerminal,
+  })
+
+  let disposed = false
+
+  ipcMain.handle(INTEGRATIONS_REQUEST, (event, request: unknown) => {
+    if (!isAuthorizedIntegrationsSender(event.sender, event.senderFrame)) {
+      throw new Error(
+        'Rejected Local Integrations IPC request from unauthorized frame',
+      )
+    }
+    if (disposed) {
+      throw new Error('Local Integrations IPC controller is shutting down')
+    }
+    return dispatchIntegrationsRequest(service, request)
+  })
+
+  return {
+    service,
+    dispose() {
+      if (disposed) return
+      disposed = true
+      ipcMain.removeHandler(INTEGRATIONS_REQUEST)
+    },
+  }
+}

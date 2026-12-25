@@ -9,15 +9,23 @@
 
 import { rmSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type {
+  IntelligentUiEngineId,
+  IntelligentUiEngineState,
+  IntelligentUiEngineStatus,
+  IntelligentUiSharedState,
+  IntelligentUiSharedStatus,
+  IntelligentUiSkillAction,
+  IntelligentUiSkillReasonCode,
+  IntelligentUiSkillSnapshot,
+  IntelligentUiSkillTarget,
+} from '../../shared/integrations.ts'
 import {
   type EnginePathSpec,
   hasUnsafeParentChain,
   INTELLIGENT_UI_SKILL_META_FILE,
   INTELLIGENT_UI_SKILL_NAME,
-  type InspectedSkillDirState,
-  type IntelligentUiEngineId,
   type IntelligentUiSkillFsOptions,
-  type IntelligentUiSkillReasonCode,
   inspectRegularSkillDir,
   linkOrCopyToEngine,
   lstatSafe,
@@ -33,48 +41,7 @@ import {
 
 export { INTELLIGENT_UI_SKILL_META_FILE, resolveBundledIntelligentUiSkillPath }
 
-export type IntelligentUiSkillTarget = 'shared' | IntelligentUiEngineId
-export type IntelligentUiSkillAction =
-  | 'install'
-  | 'update'
-  | 'replace'
-  | 'remove'
-type IntelligentUiSharedState = InspectedSkillDirState
-type IntelligentUiEngineState = InspectedSkillDirState | 'native' | 'linked'
-
-type IntelligentUiSharedStatus = {
-  path: string
-  state: IntelligentUiSharedState
-  managed: boolean
-  installedHash: string | null
-  installedAppVersion: string | null
-  actions: IntelligentUiSkillAction[]
-  reasonCode?: IntelligentUiSkillReasonCode
-}
-
-type IntelligentUiEngineStatus = {
-  id: IntelligentUiEngineId
-  title: string
-  path: string
-  nativeShared: boolean
-  state: IntelligentUiEngineState
-  managed: boolean
-  actions: IntelligentUiSkillAction[]
-  reasonCode?: IntelligentUiSkillReasonCode
-}
-
-export type IntelligentUiSkillSnapshot = {
-  available: boolean
-  bundledPath: string | null
-  bundledHash: string | null
-  bundledShortHash: string | null
-  shared: IntelligentUiSharedStatus
-  engines: IntelligentUiEngineStatus[]
-  hasOutdatedManaged: boolean
-  error?: string
-}
-
-export type IntelligentUiSkillManageResult = {
+type IntelligentUiSkillManageResult = {
   ok: boolean
   target: IntelligentUiSkillTarget
   action: IntelligentUiSkillAction

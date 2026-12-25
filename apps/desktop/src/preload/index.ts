@@ -12,6 +12,7 @@ import {
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
 import { createHerdrBridge } from './herdr.ts'
+import { createIntegrationsBridge } from './integrations.ts'
 import { createIntelligentUiBridge } from './intelligent-ui.ts'
 import { createMcpAppsBridge } from './mcp-apps.ts'
 import { createMobileBridge } from './mobile-bridge.ts'
@@ -179,6 +180,7 @@ const api: DesktopBridge = {
   intelligentUi: createIntelligentUiBridge(),
   openArtifacts: createOpenArtifactsBridge(),
   mcpApps: createMcpAppsBridge(),
+  integrations: createIntegrationsBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)
