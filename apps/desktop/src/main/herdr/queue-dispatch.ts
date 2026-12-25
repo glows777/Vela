@@ -14,7 +14,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import { validatePutPayload } from './commands.ts'
+import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
@@ -113,7 +113,9 @@ export function prepareQueueMessageInput(
 export type HerdrQueueDispatchClient = Pick<
   HerdrClient,
   'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach'
->
+> & {
+  readScreen?: HerdrClient['readScreen']
+}
 
 export type HerdrDispatchPayloadOutcome = {
   dispatched: boolean
@@ -285,7 +287,10 @@ export async function dispatchHerdrQueuePayload(
     before?.state === 'live' && before.status?.state === 'working'
   const engine = resolveSteerEngine(before)
 
-  const sendResult = await client.send(address, wire)
+  const sendResult = await deliverTerminalPrompt(client, address, wire, {
+    terminal: before,
+    skipEnsureSubmitted: wasWorking,
+  })
   options.onSentToPty?.()
   options.notifySent?.(address)
 

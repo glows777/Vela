@@ -13,13 +13,34 @@ import type {
   HerdrResolveApprovalResult,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { parseApprovalScreen } from './approval-parser.ts'
+import {
+  AGY_SUBAGENT_DENY_KEYS,
+  parseApprovalScreen,
+} from './approval-parser.ts'
 import type { HerdrClient } from './client.ts'
 
 export type HerdrApprovalClient = Pick<
   HerdrClient,
   'getSnapshot' | 'get' | 'readScreen' | 'send' | 'keys' | 'attach'
 >
+
+export type ResolveHerdrApprovalOptions = {
+  /** Pause between multi-step key chords (e.g. `alt+j` -> settle -> `2` -> `esc`). */
+  stepSettleMs?: number
+  sleep?: (ms: number) => Promise<void>
+}
+
+const AGY_SUBAGENT_STEP_SETTLE_MS = 700
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
+
+function isAgySubagentDenyChord(keys: readonly string[]): boolean {
+  return (
+    keys.length === AGY_SUBAGENT_DENY_KEYS.length &&
+    keys.every((key, idx) => key.toLowerCase() === AGY_SUBAGENT_DENY_KEYS[idx])
+  )
+}
 
 const NAMED_KEY_BYTES: Readonly<Record<string, number>> = {
   enter: 0x0d,
@@ -133,6 +154,7 @@ export async function getHerdrApproval(
 export async function resolveHerdrApproval(
   client: HerdrApprovalClient,
   input: HerdrResolveApprovalInput,
+  options?: ResolveHerdrApprovalOptions,
 ): Promise<HerdrResolveApprovalResult> {
   let live: HerdrTerminal
   try {
@@ -161,6 +183,47 @@ export async function resolveHerdrApproval(
   const keys = input.action.keys
   if (keys.length === 0) {
     return { ok: false, stale: false, reason: 'empty_keys' }
+  }
+
+  // Antigravity's subagent deny chord (`alt+j` -> settle -> `2` -> settle -> `esc`)
+  // must pause for the management overlay to mount and re-check staleness before denying.
+  if (isAgySubagentDenyChord(keys)) {
+    const settleMs = Math.max(
+      0,
+      options?.stepSettleMs ?? AGY_SUBAGENT_STEP_SETTLE_MS,
+    )
+    const sleep = options?.sleep ?? defaultSleep
+
+    await client.keys(input.terminal, [keys[0]!])
+    if (settleMs > 0) await sleep(settleMs)
+
+    const beforeDeny = await client.get(input.terminal).catch(() => null)
+    if (!beforeDeny) {
+      return { ok: false, stale: true, reason: 'terminal_not_found' }
+    }
+    const denyStale = staleReasonOf(
+      beforeDeny,
+      input.expectedForegroundPid,
+      input.expectedTurn,
+    )
+    if (denyStale) {
+      return { ok: false, stale: true, reason: denyStale }
+    }
+
+    await client.keys(input.terminal, [keys[1]!])
+    if (settleMs > 0) await sleep(settleMs)
+
+    // Pressing `2` resolves the block, so `status.state` may already have moved on;
+    // only require the same live foreground process before sending `esc` to close the view.
+    const beforeEsc = await client.get(input.terminal).catch(() => null)
+    if (
+      beforeEsc &&
+      beforeEsc.state === 'live' &&
+      (beforeEsc.foreground?.pid ?? null) === input.expectedForegroundPid
+    ) {
+      await client.keys(input.terminal, [keys[2]!])
+    }
+    return { ok: true, via: 'keys' }
   }
 
   const supportsAutomaticInput = client

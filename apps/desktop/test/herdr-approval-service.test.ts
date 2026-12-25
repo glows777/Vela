@@ -429,6 +429,144 @@ describe('Herdr approval service', () => {
     ])
   })
 
+  test('dispatches agy subagent approve (ctrl+k) and stepped deny (alt+j -> settle -> 2 -> esc) with staleness guards', async () => {
+    const agyTerminal = makeTerminal({
+      engine: 'agy',
+      status: { state: 'blocked', app: 'antigravity', kind: 'permission' },
+    })
+
+    // 1. Approve uses single-step ctrl+k via client.keys.
+    const approveFake = makeFakeClient({
+      terminal: agyTerminal,
+      features: ['automatic_input'],
+    })
+    expect(
+      await resolveHerdrApproval(approveFake.client, {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        action: { kind: 'keys', keys: ['ctrl+k'] },
+      }),
+    ).toEqual({ ok: true, via: 'keys' })
+    expect(approveFake.keyCalls).toEqual([{ terminal: 't1', keys: ['ctrl+k'] }])
+
+    // 2. Deny dispatches alt+j -> settle -> 2 -> settle -> esc even when status leaves `blocked` after `2`.
+    const events: string[] = []
+    let getCount = 0
+    const denyClient: HerdrApprovalClient = {
+      ...approveFake.client,
+      async get() {
+        getCount++
+        // After `2` is pressed (3rd get), agy resolves the block back to working while management view is still open.
+        return getCount >= 3
+          ? makeTerminal({
+              engine: 'agy',
+              status: { state: 'working', app: 'antigravity' },
+            })
+          : agyTerminal
+      },
+      async keys(_terminal, keys) {
+        events.push(`keys:${keys.join(',')}`)
+        return { turn: 4, status: 'working' }
+      },
+    }
+    const denied = await resolveHerdrApproval(
+      denyClient,
+      {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        action: { kind: 'keys', keys: ['alt+j', '2', 'esc'] },
+      },
+      {
+        stepSettleMs: 50,
+        sleep: async (ms) => {
+          events.push(`sleep:${ms}`)
+        },
+      },
+    )
+    expect(denied).toEqual({ ok: true, via: 'keys' })
+    expect(events).toEqual([
+      'keys:alt+j',
+      'sleep:50',
+      'keys:2',
+      'sleep:50',
+      'keys:esc',
+    ])
+
+    // 3. Aborts before `2` when terminal becomes stale during the alt+j settle window.
+    const staleEvents: string[] = []
+    let staleGetCount = 0
+    const staleDenyClient: HerdrApprovalClient = {
+      ...approveFake.client,
+      async get() {
+        staleGetCount++
+        return staleGetCount === 1
+          ? agyTerminal
+          : makeTerminal({
+              engine: 'agy',
+              status: { state: 'working', app: 'antigravity' },
+            })
+      },
+      async keys(_terminal, keys) {
+        staleEvents.push(keys.join(','))
+        return { turn: 4, status: 'working' }
+      },
+    }
+    expect(
+      await resolveHerdrApproval(
+        staleDenyClient,
+        {
+          terminal: 't1',
+          expectedForegroundPid: 500,
+          expectedTurn: 4,
+          action: { kind: 'keys', keys: ['alt+j', '2', 'esc'] },
+        },
+        { stepSettleMs: 0, sleep: async () => {} },
+      ),
+    ).toEqual({ ok: false, stale: true, reason: 'not_blocked' })
+    expect(staleEvents).toEqual(['alt+j'])
+
+    // 4. Skips trailing `esc` if foreground process exited/changed after `2` was already delivered.
+    const fgChangedEvents: string[] = []
+    let fgGetCount = 0
+    const fgChangedClient: HerdrApprovalClient = {
+      ...approveFake.client,
+      async get() {
+        fgGetCount++
+        return fgGetCount >= 3
+          ? makeTerminal({
+              engine: 'zsh',
+              status: null,
+              foreground: {
+                pid: 100,
+                name: 'zsh',
+                argv: ['-zsh'],
+                cwd: '/workspace/app',
+              },
+            })
+          : agyTerminal
+      },
+      async keys(_terminal, keys) {
+        fgChangedEvents.push(keys.join(','))
+        return { turn: 4, status: 'working' }
+      },
+    }
+    expect(
+      await resolveHerdrApproval(
+        fgChangedClient,
+        {
+          terminal: 't1',
+          expectedForegroundPid: 500,
+          expectedTurn: 4,
+          action: { kind: 'keys', keys: ['alt+j', '2', 'esc'] },
+        },
+        { stepSettleMs: 0, sleep: async () => {} },
+      ),
+    ).toEqual({ ok: true, via: 'keys' })
+    expect(fgChangedEvents).toEqual(['alt+j', '2'])
+  })
+
   test('IPC dispatch validates approval & settings requests and persists Herdr settings', async () => {
     const dir = makeTempDir()
     expect(loadHerdrSettings(dir)).toEqual({

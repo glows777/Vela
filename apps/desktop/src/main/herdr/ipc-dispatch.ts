@@ -31,7 +31,7 @@ import {
   readHerdrAttachmentImage,
 } from './attachment-images.ts'
 import type { HerdrClient } from './client.ts'
-import { validatePutPayload } from './commands.ts'
+import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
 import type { SeenTracker } from './labels.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import { dispatchHerdrMachineOrSpaceRequest } from './machine-ipc.ts'
@@ -320,7 +320,9 @@ export async function dispatchHerdrRequest(
       const text = shouldCloseMentionForAddress(client, req.terminal)
         ? closeMention(req.text)
         : req.text
-      const result = await client.send(req.terminal, text, req.opts)
+      const result = await deliverTerminalPrompt(client, req.terminal, text, {
+        sendOpts: req.opts,
+      })
       transcriptService?.notifySent(req.terminal)
       return result
     }
