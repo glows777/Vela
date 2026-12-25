@@ -2,9 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the unified `Settings › Integrations` hub UI (Intelligent UI skill manager across 5 engines, Host Context & Engine Hooks including Antigravity `vela-desktop-host v1.2.0` and external Claude/Codex Herdr hooks with diff preview, Artifact agent integrations, packaged Vela CLI launcher, and read-only managed scripts inventory), read-only startup/focus update badges with managed-only `Update all`, `⌘K` jump command, and full `en`/`zh-Hans` i18n coverage. [#1229](https://github.com/glows777/Vela/issues/1229)
+
 ### Fixed
 
-- Supersedes the unpublished `desktop-v0.14.27` tag (which ships the full Waves A–C Herdr experience parity release `#1214`, `#1213`, `#1212`, plus `#939`, `#1208`, and `#1229` backend Slices 1–2): stabilized macOS arm64 release CI test timing margins in `herdr-store-selector.test.ts`, `message-actions.test.tsx`, and `intelligent-ui-mdx.test.ts`, and aligned `docs/desktop.md` security notes with default `Ask` permissions.
+- Supersedes the unpublished `desktop-v0.14.27` tag (which carries Waves A–C Herdr experience parity `#1214`, `#1213`, `#1212`, plus `#939`, `#1208`, and `#1229` backend Slices 1–2): stabilized release CI test timing margins in `herdr-store-selector.test.ts`, `message-actions.test.tsx`, `intelligent-ui-mdx.test.ts`, `intelligent-ui-markdown.test.ts`, and `notification-hud-model.test.ts`, and aligned `docs/desktop.md` security notes with default `Ask` permissions.
 
 ## [0.14.27] - 2026-12-25
 
