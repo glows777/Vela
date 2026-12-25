@@ -16,8 +16,9 @@ import { MessageView } from '../src/renderer/components/message.tsx'
 import { MessageActionBar } from '../src/renderer/components/message-actions.tsx'
 import {
   buildHerdrMessageActions,
-  collectHerdrRetryPrompts,
-  herdrRewindSpecForEngine,
+  collectHerdrRetryTargets,
+  isHerdrBranchableEngine,
+  isHerdrNativeRewindEngine,
 } from '../src/renderer/herdr/herdr-message-actions.tsx'
 import {
   collectRetryTargets,
@@ -249,46 +250,34 @@ describe('ComposerDraft replyQuote lifecycle', () => {
 })
 
 describe('Herdr 5-engine capability matrix & retry target mapping', () => {
-  test('maps native terminal rewind commands honestly across all 5 engines', () => {
-    expect(herdrRewindSpecForEngine('claude')).toEqual({
-      kind: 'send',
-      command: '/rewind',
-      hint: '/rewind',
-    })
-    expect(herdrRewindSpecForEngine('codex')).toEqual({
-      kind: 'keys',
-      keys: ['esc', 'esc'],
-      hint: 'Esc Esc',
-    })
-    expect(herdrRewindSpecForEngine('pi')).toEqual({
-      kind: 'send',
-      command: '/tree',
-      hint: '/tree',
-    })
-    expect(herdrRewindSpecForEngine('vela')).toEqual({
-      kind: 'send',
-      command: '/tree',
-      hint: '/tree',
-    })
-    expect(herdrRewindSpecForEngine('agy')).toBeNull()
-    expect(herdrRewindSpecForEngine('unknown')).toBeNull()
+  test('gates native GUI rewind & branching honestly across all 5 engines', () => {
+    for (const engine of ['claude', 'codex', 'pi', 'vela']) {
+      expect(isHerdrNativeRewindEngine(engine)).toBe(true)
+      expect(isHerdrBranchableEngine(engine)).toBe(true)
+    }
+    expect(isHerdrNativeRewindEngine('agy')).toBe(false)
+    expect(isHerdrBranchableEngine('agy')).toBe(false)
+    expect(isHerdrNativeRewindEngine('unknown')).toBe(false)
+    expect(isHerdrBranchableEngine('unknown')).toBe(false)
   })
 
-  test('gates Copy, Reply, Retry, Edit, and Rewind by engine, terminal state, and role', () => {
+  test('gates Copy, Reply, Retry, Edit, Rewind, and Branch by engine, locality, terminal state, and role', () => {
     const callbacks = {
       onReply: () => {},
       onRetry: () => {},
       onEdit: () => {},
       onRewind: () => {},
+      onBranch: () => {},
     }
 
-    // Live idle Claude user message gets all 5 actions.
+    // Live idle local Claude user message gets all 6 actions including native GUI Rewind & Create Branch.
     const claudeUser = buildHerdrMessageActions({
       message: { id: 'u1', role: 'user' },
       cleanText: 'Check logs',
-      retryPrompt: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
       assistantLabel: 'Claude',
       engine: 'claude',
+      isLocal: true,
       terminalState: 'live',
       isWorking: false,
       callbacks,
@@ -297,16 +286,32 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(Boolean(claudeUser?.onReply)).toBe(true)
     expect(Boolean(claudeUser?.onRetry)).toBe(true)
     expect(Boolean(claudeUser?.onEdit)).toBe(true)
-    expect(claudeUser?.rewindLabel).toBe('Rewind in Terminal')
-    expect(claudeUser?.rewindHint).toBe('/rewind')
+    expect(claudeUser?.rewindLabel).toBe('Rewind to here')
+    expect(claudeUser?.forkLabel).toBe('Create Branch')
 
-    // Live idle AGY assistant message gets Copy, Reply, Retry; omits Edit and Rewind.
+    // Remote Claude session omits local GUI Rewind & Branch honestly.
+    const remoteClaude = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
+      assistantLabel: 'Claude',
+      engine: 'claude',
+      isLocal: false,
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(remoteClaude?.onRewind).toBeUndefined()
+    expect(remoteClaude?.onFork).toBeUndefined()
+
+    // Live idle AGY assistant message gets Copy, Reply, Retry; omits Edit, Rewind, and Branch.
     const agyAsst = buildHerdrMessageActions({
       message: { id: 'a1', role: 'assistant' },
       cleanText: 'Logs look clean.',
-      retryPrompt: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
       assistantLabel: 'Antigravity',
       engine: 'agy',
+      isLocal: true,
       terminalState: 'live',
       isWorking: false,
       callbacks,
@@ -316,14 +321,16 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(Boolean(agyAsst?.onRetry)).toBe(true)
     expect(agyAsst?.onEdit).toBeUndefined()
     expect(agyAsst?.onRewind).toBeUndefined()
+    expect(agyAsst?.onFork).toBeUndefined()
 
-    // Working terminal keeps Copy & Reply, omits Retry, Edit, Rewind.
+    // Working terminal keeps Copy & Reply, omits Retry, Edit, Rewind, Branch.
     const working = buildHerdrMessageActions({
       message: { id: 'u1', role: 'user' },
       cleanText: 'Check logs',
-      retryPrompt: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
       assistantLabel: 'Codex',
       engine: 'codex',
+      isLocal: true,
       terminalState: 'live',
       isWorking: true,
       callbacks,
@@ -333,14 +340,16 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(working?.onRetry).toBeUndefined()
     expect(working?.onEdit).toBeUndefined()
     expect(working?.onRewind).toBeUndefined()
+    expect(working?.onFork).toBeUndefined()
 
     // Finished terminal keeps Copy only.
     const finished = buildHerdrMessageActions({
       message: { id: 'a1', role: 'assistant' },
       cleanText: 'Done.',
-      retryPrompt: 'Check logs',
+      retryTarget: { messageId: 'u1', prompt: 'Check logs' },
       assistantLabel: 'pi',
       engine: 'pi',
+      isLocal: true,
       terminalState: 'finished',
       isWorking: false,
       callbacks,
@@ -349,6 +358,7 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(finished?.onReply).toBeUndefined()
     expect(finished?.onRetry).toBeUndefined()
     expect(finished?.onRewind).toBeUndefined()
+    expect(finished?.onFork).toBeUndefined()
   })
 
   test('collects clean retry prompts across Herdr attachments and Projects turns', () => {
@@ -375,10 +385,16 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
         createdAt: '2026-12-20T10:02:00Z',
       },
     ]
-    const herdrMap = collectHerdrRetryPrompts(msgs)
+    const herdrMap = collectHerdrRetryTargets(msgs)
     expect(herdrMap.has('a0')).toBe(false)
-    expect(herdrMap.get('u1')).toBe('Inspect this')
-    expect(herdrMap.get('a1')).toBe('Inspect this')
+    expect(herdrMap.get('u1')).toEqual({
+      messageId: 'u1',
+      prompt: 'Inspect this',
+    })
+    expect(herdrMap.get('a1')).toEqual({
+      messageId: 'u1',
+      prompt: 'Inspect this',
+    })
 
     const projMap = collectRetryTargets([
       msgs[0]!,
@@ -468,7 +484,7 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     ).toBeNull()
     expect(parseRetryImageDataUrl(undefined, 'x', 0)).toBeNull()
 
-    const herdrAttachmentOnly = collectHerdrRetryPrompts([
+    const herdrAttachmentOnly = collectHerdrRetryTargets([
       ...msgs,
       {
         id: 'u2-att-only',

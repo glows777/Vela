@@ -4,6 +4,8 @@
  * active-terminal tracking, and lifecycle fan-out without importing `electron`.
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { StreamDeltaEvent } from '@glows777/vela'
 import type { Message } from '../../shared/bridge.ts'
 import type {
@@ -18,10 +20,16 @@ import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview
 import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
 import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import { HerdrArchiveService } from './archive-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
+import {
+  createHerdrBranchService,
+  type LocalVelaSessionForker,
+} from './branch.ts'
+import { HerdrCheckpointStore, isCheckpointTurnEdge } from './checkpoints.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import {
   dispatchHerdrRequest,
@@ -39,6 +47,7 @@ import { HerdrPermissionService } from './permission-service.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
+import { HerdrRewindService } from './rewind.ts'
 import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
   HerdrSessionTitleService,
@@ -68,7 +77,7 @@ type HerdrRuntimeTranscriptOptions = Omit<
   | 'getSessionTitle'
 >
 
-type HerdrRuntimeExtras = {
+export type HerdrRuntimeExtras = {
   fetchVelaMessages?: VelaMessagesFetcher
   fetchVelaSessionTitle?: VelaSessionTitleFetcher
   listVelaCandidates?: LocalVelaCandidatesLister
@@ -77,6 +86,7 @@ type HerdrRuntimeExtras = {
     id: string,
     parentSessionId: string,
   ) => Promise<boolean>
+  forkLocalVelaSession?: LocalVelaSessionForker
   velaAgentDir?: string
   userDataDir?: string
   resizeAttachmentImage?: (bytes: Buffer, maxEdge: number) => string | undefined
@@ -194,6 +204,19 @@ export function createHerdrRuntime(
     client,
     notifySent: (address) => transcriptService.notifySent(address),
   })
+  const checkpointBaseDir = extras?.userDataDir
+    ? join(extras.userDataDir, 'herdr-checkpoints')
+    : join(tmpdir(), 'vela-herdr-checkpoints')
+  const rewindBackupDir = extras?.userDataDir
+    ? join(extras.userDataDir, 'herdr-rewind-backups')
+    : join(tmpdir(), 'vela-herdr-rewind-backups')
+  const checkpointStore = new HerdrCheckpointStore({
+    baseDir: checkpointBaseDir,
+  })
+  const launchOptions = {
+    home: options?.home,
+    env: options?.env,
+  }
   const scheduledSendService = new HerdrScheduledSendService({
     client,
     userDataDir: extras?.userDataDir,
@@ -289,6 +312,28 @@ export function createHerdrRuntime(
     },
   })
 
+  const rewindService = new HerdrRewindService({
+    client,
+    checkpoints: checkpointStore,
+    transcriptService,
+    fetchVelaMessages: extras?.fetchVelaMessages,
+    forkLocalVelaSession: extras?.forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    homeDir: options?.home,
+    backupDir: rewindBackupDir,
+    env: options?.env,
+  })
+  const branchService = createHerdrBranchService({
+    client,
+    transcriptService,
+    fetchVelaMessages: extras?.fetchVelaMessages,
+    forkLocalVelaSession: extras?.forkLocalVelaSession,
+    getSettings,
+    launchOptions,
+    homeDir: options?.home,
+  })
+
   const resolveNotificationPreview: NonNullable<
     HerdrNotificationControllerOptions['resolvePreview']
   > = async (terminal, alertState) => {
@@ -304,7 +349,10 @@ export function createHerdrRuntime(
       )
     }
     if (alertState === 'blocked') {
-      const approval = await getHerdrApproval(client, terminal.address)
+      const approval = await getHerdrApproval(client, terminal.address, {
+        readPendingCalls: (address) =>
+          readPendingApprovalToolCalls(transcriptService, address),
+      })
       if (!approval) return undefined
       const parsedTitle = approval.parsed.title.trim()
       if (parsedTitle && !isGenericApprovalTitle(parsedTitle))
@@ -433,16 +481,15 @@ export function createHerdrRuntime(
     modelControlService,
     slashCommandService,
     queueService,
+    rewindService,
+    branchService,
     scheduledSendService,
     archiveService,
     transcriptSearchService,
     permissionService,
     attachmentImageReader,
     assistantImageReader,
-    launchOptions: {
-      home: options?.home,
-      env: options?.env,
-    },
+    launchOptions,
   }
 
   const emitSnapshot = (snapshot: HerdrSnapshot) => {
@@ -466,6 +513,7 @@ export function createHerdrRuntime(
     transcriptService.onLivePreview(emitLivePreview)
 
   let lastConnection = client.getSnapshot().connection
+  const lastStatusByAddress = new Map<string, string>()
   if (lastConnection === 'connected') {
     void sideChatService.sweepStale('remote').catch(() => {})
   }
@@ -479,11 +527,25 @@ export function createHerdrRuntime(
     for (const terminal of snapshot.terminals) {
       nextAddresses.add(terminal.address)
       seenTracker.observe(terminal)
+      if (terminal.machine === null && terminal.state === 'live') {
+        const nextStatus = terminal.status?.state ?? ''
+        const prevStatus = lastStatusByAddress.get(terminal.address)
+        lastStatusByAddress.set(terminal.address, nextStatus)
+        const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
+        if (
+          cwd &&
+          prevStatus !== undefined &&
+          isCheckpointTurnEdge(prevStatus, nextStatus)
+        ) {
+          void checkpointStore.snapshot(cwd).catch(() => {})
+        }
+      }
     }
     for (const address of knownAddresses) {
       if (!nextAddresses.has(address)) {
         seenTracker.forget(address)
         transcriptMetaCache.delete(address)
+        lastStatusByAddress.delete(address)
       }
     }
     for (const address of [...watchersByAddress.keys()]) {

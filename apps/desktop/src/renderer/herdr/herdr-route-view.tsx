@@ -43,7 +43,11 @@ type HerdrRouteViewProps = {
   fallbackClassName: string
   headerBar: ReactNode
   onSelectTerminal: (address: string) => void
-  onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
+  onResumeTerminal?: (
+    terminal: HerdrTerminal,
+    reused: boolean,
+    options?: { notice?: string; autoFocusComposer?: boolean },
+  ) => void
   onToggleSidebar: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onAgentRemoved?: () => void

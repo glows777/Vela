@@ -63,6 +63,26 @@ import {
   HerdrTerminalQueueStateSchema,
 } from './herdr-queue-schemas.ts'
 import {
+  HerdrBranchErrorCodeSchema,
+  HerdrBranchInputSchema,
+  HerdrBranchModeSchema,
+  HerdrBranchResultSchema,
+  HerdrRewindCheckpointSourceSchema,
+  HerdrRewindErrorCodeSchema,
+  HerdrRewindFilePreviewSchema,
+  HerdrRewindFileStatusSchema,
+  HerdrRewindForResendErrorCodeSchema,
+  HerdrRewindForResendInputSchema,
+  HerdrRewindForResendResultSchema,
+  HerdrRewindInfoSchema,
+  HerdrRewindInputSchema,
+  HerdrRewindModeSchema,
+  HerdrRewindPointSchema,
+  HerdrRewindPreviewSchema,
+  HerdrRewindResultSchema,
+  rewindMessageIdSchema,
+} from './herdr-rewind-schemas.ts'
+import {
   HerdrObservedPermissionTierSchema,
   HerdrPermissionStateSchema,
   HerdrPermissionTierSchema,
@@ -456,6 +476,9 @@ export const herdrRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('getApproval'),
         terminal: terminalSchema,
+        probeUnreported: z
+          .boolean({ error: 'probeUnreported must be a boolean' })
+          .optional(),
       }),
       result: HerdrApprovalSnapshotSchema.nullable(),
     },
@@ -572,6 +595,42 @@ export const herdrRpcContract = defineRpcContract({
         terminal: terminalSchema,
       }),
       result: z.void(),
+    },
+    listRewindPoints: {
+      params: z.object({
+        method: z.literal('listRewindPoints'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrRewindInfoSchema,
+    },
+    previewRewind: {
+      params: z.object({
+        method: z.literal('previewRewind'),
+        terminal: terminalSchema,
+        messageId: rewindMessageIdSchema,
+      }),
+      result: HerdrRewindPreviewSchema,
+    },
+    executeRewind: {
+      params: z.object({
+        method: z.literal('executeRewind'),
+        input: HerdrRewindInputSchema,
+      }),
+      result: HerdrRewindResultSchema,
+    },
+    rewindForResend: {
+      params: z.object({
+        method: z.literal('rewindForResend'),
+        input: HerdrRewindForResendInputSchema,
+      }),
+      result: HerdrRewindForResendResultSchema,
+    },
+    branchSession: {
+      params: z.object({
+        method: z.literal('branchSession'),
+        input: HerdrBranchInputSchema,
+      }),
+      result: HerdrBranchResultSchema,
     },
     setScheduledSend: {
       params: z.object({
@@ -697,6 +756,23 @@ export const herdrRpcContract = defineRpcContract({
     HerdrSendQueuedNowInput: HerdrSendQueuedNowInputSchema,
     HerdrSendQueuedNowResult: HerdrSendQueuedNowResultSchema,
     HerdrQueueItemInput: HerdrQueueItemInputSchema,
+    HerdrRewindMode: HerdrRewindModeSchema,
+    HerdrRewindCheckpointSource: HerdrRewindCheckpointSourceSchema,
+    HerdrRewindFileStatus: HerdrRewindFileStatusSchema,
+    HerdrRewindPoint: HerdrRewindPointSchema,
+    HerdrRewindInfo: HerdrRewindInfoSchema,
+    HerdrRewindFilePreview: HerdrRewindFilePreviewSchema,
+    HerdrRewindPreview: HerdrRewindPreviewSchema,
+    HerdrRewindErrorCode: HerdrRewindErrorCodeSchema,
+    HerdrRewindForResendErrorCode: HerdrRewindForResendErrorCodeSchema,
+    HerdrRewindInput: HerdrRewindInputSchema,
+    HerdrRewindResult: HerdrRewindResultSchema,
+    HerdrRewindForResendInput: HerdrRewindForResendInputSchema,
+    HerdrRewindForResendResult: HerdrRewindForResendResultSchema,
+    HerdrBranchMode: HerdrBranchModeSchema,
+    HerdrBranchErrorCode: HerdrBranchErrorCodeSchema,
+    HerdrBranchInput: HerdrBranchInputSchema,
+    HerdrBranchResult: HerdrBranchResultSchema,
     HerdrScheduledSend: HerdrScheduledSendSchema,
     HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
     HerdrArchivedChat: HerdrArchivedChatSchema,

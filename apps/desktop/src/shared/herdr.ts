@@ -50,6 +50,7 @@ import {
   type HerdrTakenQueuedItem,
   type HerdrTerminalQueueState,
 } from './herdr-queue.ts'
+import type * as HerdrRewind from './herdr-rewind.ts'
 import type { OutputImage } from './images.ts'
 
 export type * from './herdr-extras.ts'
@@ -57,6 +58,7 @@ export type * from './herdr-interactions.ts'
 export type * from './herdr-machines.ts'
 export type * from './herdr-model.ts'
 export type * from './herdr-queue.ts'
+export type * from './herdr-rewind.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
@@ -472,6 +474,11 @@ export type HerdrTranscriptState<TMessage = Message> = {
   error?: string
 }
 
+export type HerdrRewindResult = HerdrRewind.HerdrRewindResultOf<HerdrTerminal>
+export type HerdrRewindForResendResult =
+  HerdrRewind.HerdrRewindForResendResultOf<HerdrTerminal>
+export type HerdrBranchResult = HerdrRewind.HerdrBranchResultOf<HerdrTerminal>
+
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -526,7 +533,7 @@ export type HerdrRequest =
       sessionId: string
       path: string
     }
-  | { method: 'getApproval'; terminal: string }
+  | { method: 'getApproval'; terminal: string; probeUnreported?: boolean }
   | { method: 'resolveApproval'; input: HerdrResolveApprovalInput }
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
@@ -543,6 +550,7 @@ export type HerdrRequest =
   | { method: 'takeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
+  | HerdrRewind.HerdrRewindRequest
   | HerdrExtrasRequest
 
 /**
@@ -551,10 +559,11 @@ export type HerdrRequest =
  */
 export interface HerdrBridge<TMessage = unknown>
   extends HerdrExtrasBridge<
-    HerdrTranscriptState<TMessage>,
-    HerdrResumeTerminalResult,
-    HerdrTerminal
-  > {
+      HerdrTranscriptState<TMessage>,
+      HerdrResumeTerminalResult,
+      HerdrTerminal
+    >,
+    HerdrRewind.HerdrRewindBridge<HerdrTerminal> {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
@@ -625,7 +634,10 @@ export interface HerdrBridge<TMessage = unknown>
     listener: (state: HerdrTranscriptState<TMessage>) => void,
   ): () => void
   onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void
-  getApproval(terminal: string): Promise<HerdrApprovalSnapshot | null>
+  getApproval(
+    terminal: string,
+    opts?: { probeUnreported?: boolean },
+  ): Promise<HerdrApprovalSnapshot | null>
   resolveApproval(
     input: HerdrResolveApprovalInput,
   ): Promise<HerdrResolveApprovalResult>

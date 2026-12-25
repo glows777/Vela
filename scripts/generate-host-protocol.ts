@@ -94,6 +94,18 @@ const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
     true: 'ok',
     false: 'error',
   },
+  HerdrRewindResult: {
+    true: 'ok',
+    false: 'error',
+  },
+  HerdrRewindForResendResult: {
+    true: 'ok',
+    false: 'error',
+  },
+  HerdrBranchResult: {
+    true: 'ok',
+    false: 'error',
+  },
 }
 
 const UNLABELED_SINGLE_PAYLOAD_ENUMS = new Set([

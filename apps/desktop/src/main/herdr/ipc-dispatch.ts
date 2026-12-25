@@ -22,6 +22,7 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import {
   type HerdrAssistantImageReader,
@@ -31,6 +32,7 @@ import {
   type HerdrAttachmentImageReader,
   readHerdrAttachmentImage,
 } from './attachment-images.ts'
+import type { HerdrBranchServiceLike } from './branch.ts'
 import type { HerdrClient } from './client.ts'
 import {
   captureSlashEchoBeforeSend,
@@ -56,6 +58,7 @@ import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { dispatchHerdrQueueRequest } from './queue-ipc.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
+import type { HerdrRewindServiceLike } from './rewind.ts'
 import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import {
@@ -82,6 +85,8 @@ export type HerdrDispatchExtras = {
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
   queueService?: HerdrQueueServiceLike
+  rewindService?: HerdrRewindServiceLike
+  branchService?: HerdrBranchServiceLike
   scheduledSendService?: HerdrScheduledSendServiceLike
   archiveService?: HerdrArchiveServiceLike
   transcriptSearchService?: HerdrTranscriptSearchServiceLike
@@ -335,6 +340,7 @@ export async function dispatchHerdrRequest(
     case 'setPinned':
       return seenTracker.setPinned(req.terminal, req.pinned)
     case 'send': {
+      await extras?.rewindService?.snapshotBeforeSend?.(req.terminal)
       const text = shouldCloseMentionForAddress(client, req.terminal)
         ? closeMention(req.text)
         : req.text
@@ -450,9 +456,24 @@ export async function dispatchHerdrRequest(
       )
     }
     case 'getApproval':
-      return getHerdrApproval(client, req.terminal)
+      return getHerdrApproval(client, req.terminal, {
+        ...(req.probeUnreported ? { probeUnreported: true } : {}),
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'resolveApproval':
-      return resolveHerdrApproval(client, req.input)
+      return resolveHerdrApproval(client, req.input, {
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'setActiveTerminal': {
       extras?.setActiveTerminal?.(req.terminal, sender.id)
       return
@@ -510,6 +531,57 @@ export async function dispatchHerdrRequest(
         req.method,
         req as unknown as Record<string, unknown>,
       )
+    case 'listRewindPoints':
+      if (!extras?.rewindService) {
+        return {
+          supported: false,
+          reason: 'service_unavailable',
+          canRestoreConversation: false,
+          canRestoreCode: false,
+          points: [],
+        }
+      }
+      return extras.rewindService.listRewindPoints(req.terminal)
+    case 'previewRewind':
+      if (!extras?.rewindService) {
+        return {
+          available: false,
+          filesChanged: 0,
+          insertions: 0,
+          deletions: 0,
+          files: [],
+          error: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
+        }
+      }
+      return extras.rewindService.previewRewind(req.terminal, req.messageId)
+    case 'executeRewind':
+      if (!extras?.rewindService) {
+        return {
+          ok: false,
+          code: 'rewind_failed',
+          message: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
+        }
+      }
+      return extras.rewindService.executeRewind(req.input)
+    case 'rewindForResend':
+      if (!extras?.rewindService) {
+        return {
+          ok: false,
+          code: 'rewind_failed',
+          rewound: false,
+          message: getMainTranslator()('main.herdr.rewind.serviceUnavailable'),
+        }
+      }
+      return extras.rewindService.rewindForResend(req.input)
+    case 'branchSession':
+      if (!extras?.branchService) {
+        return {
+          ok: false,
+          code: 'branch_failed',
+          message: getMainTranslator()('main.herdr.branch.serviceUnavailable'),
+        }
+      }
+      return extras.branchService.branchSession(req.input)
     case 'setScheduledSend':
     case 'cancelScheduledSend':
     case 'sendScheduledNow':
