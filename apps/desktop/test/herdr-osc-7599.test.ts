@@ -1176,6 +1176,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     const captured: string[] = []
     const labelLog: Record<string, string>[] = []
     let terminalPermLabel = 'ask'
+    let getFaultMode: 'ok' | 'drop' | 'error' = 'ok'
 
     const server = createServer((socket) => {
       let buf = ''
@@ -1191,6 +1192,21 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
             params?: { labels?: Record<string, string> }
           }
           if (req.method === 'terminal.get') {
+            if (getFaultMode === 'drop') {
+              socket.destroy()
+              return
+            }
+            if (getFaultMode === 'error') {
+              socket.write(
+                `${JSON.stringify({
+                  id: req.id,
+                  jsonrpc: '2.0',
+                  error: { code: -32000, message: 'transient daemon error' },
+                })}\n`,
+              )
+              nl = buf.indexOf('\n')
+              continue
+            }
             socket.write(
               `${JSON.stringify({
                 id: req.id,
@@ -1391,11 +1407,11 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         true,
       )
 
-      // 8. Explicit VELA_PI_PERMISSION_MODE=ask takes effect again after session_switch resets sessionBypass;
-      // VELA_PI_PERMISSION_MODE=bypass overrides ask label and never blocks!
-      process.env.VELA_PI_PERMISSION_MODE = 'ask'
+      // 8a. With VELA_PI_PERMISSION_MODE unset (default Vela GUI launch), session_switch
+      // MUST restore vela.permission_mode=ask and prompt again in Session 2 (no bypass leak!).
+      delete process.env.VELA_PI_PERMISSION_MODE
       handlers.get('session_switch')!({}, { mode: 'tui' })
-      nextChoices = ['Allow once']
+      nextChoices = ['Allow for session']
       expect(
         await toolCall(
           { toolName: 'bash', input: { command: 'after-switch' } },
@@ -1403,7 +1419,84 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         ),
       ).toBeUndefined()
       expect(selectCalls).toHaveLength(2)
+      await wait(25)
+      expect(terminalPermLabel).toBe('bypass')
 
+      // 8b. session_start also restores vela.permission_mode=ask without env override.
+      handlers.get('session_start')!({}, { mode: 'tui' })
+      nextChoices = ['Allow once']
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'after-session-start' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(3)
+      expect(terminalPermLabel).toBe('ask')
+
+      // 8c. Transient HC_TERMINAL_SOCKET drops and JSON-RPC errors MUST preserve lastObservedLabelMode='ask'
+      // instead of silently failing open to bypass, while a valid recovered 'bypass' response takes effect.
+      getFaultMode = 'drop'
+      nextChoices = ['Deny']
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'rm -rf /during-drop' } },
+          makeTuiCtx(),
+        ),
+      ).toEqual({ block: true, reason: 'Denied by user' })
+      expect(selectCalls).toHaveLength(4)
+
+      getFaultMode = 'error'
+      nextChoices = ['Deny']
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'rm -rf /during-rpc-error' } },
+          makeTuiCtx(),
+        ),
+      ).toEqual({ block: true, reason: 'Denied by user' })
+      expect(selectCalls).toHaveLength(5)
+
+      getFaultMode = 'ok'
+      terminalPermLabel = 'bypass'
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'after-valid-bypass' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(5)
+
+      // 8d. Untrusted toolName & detail strip C0/DEL/C1 control characters from prompt & OSC 7501 msg.
+      terminalPermLabel = 'ask'
+      const oscBeforeSanitize = captured.length
+      nextChoices = ['Allow once']
+      expect(
+        await toolCall(
+          {
+            toolName: 'mcp\x1b]7501;state=working\x07\x7f\x9b31m_exec',
+            input: { command: 'echo\x9d1\x00ok' },
+          },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(6)
+      const sanitizedTitle = selectCalls.at(-1)!.title
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: assert C0/DEL/C1 control chars were stripped
+      expect(/[\x00-\x1f\x7f-\x9f]/.test(sanitizedTitle)).toBe(false)
+      expect(sanitizedTitle).toContain('Allow mcp')
+      const sanitizedOsc = captured
+        .slice(oscBeforeSanitize)
+        .find((s) => s.includes('state=blocked'))
+      expect(sanitizedOsc).toBeDefined()
+      const msgMatch = sanitizedOsc?.match(/msg=([A-Za-z0-9+/=]+)/)
+      expect(msgMatch).not.toBeNull()
+      const decodedOscMsg = Buffer.from(msgMatch![1]!, 'base64').toString(
+        'utf8',
+      )
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: assert C0/DEL/C1 control chars were stripped
+      expect(/[\x00-\x1f\x7f-\x9f]/.test(decodedOscMsg)).toBe(false)
+
+      // 8e. Explicit VELA_PI_PERMISSION_MODE=bypass overrides ask label and never blocks.
       process.env.VELA_PI_PERMISSION_MODE = 'bypass'
       terminalPermLabel = 'ask'
       expect(
@@ -1412,7 +1505,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
           makeTuiCtx(),
         ),
       ).toBeUndefined()
-      expect(selectCalls).toHaveLength(2)
+      expect(selectCalls).toHaveLength(6)
 
       // 9. OSC 7599 streaming has zero regression alongside OSC 7501 approval frames.
       const oscBefore = captured.length

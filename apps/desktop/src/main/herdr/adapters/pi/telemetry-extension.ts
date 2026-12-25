@@ -59,7 +59,7 @@ export default function velaPiTelemetry(pi) {
 
   const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
   const INVALID_OSC_ID = /[^!-~]/g
-  const CONTROL_CHARS = /[\\x00-\\x1f\\x7f]+/g
+  const CONTROL_CHARS = /[\\x00-\\x1f\\x7f-\\x9f]+/g
   const PIPE_RE = /^[\\\\/]{2}[.?][\\\\/]pipe[\\\\/]/i
   const READONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
   const ALLOW_ONCE = 'Allow once'
@@ -81,6 +81,10 @@ export default function velaPiTelemetry(pi) {
   let sawDelta = false
   let activeTurnId = ''
   let sessionBypass = false
+  let sessionBypassRestoresAsk = false
+  let pendingAskRestore = false
+  let lastObservedLabelMode = ''
+  let pendingPermLabelWrite = Promise.resolve()
   let pendingApprovals = 0
   let approvalChain = Promise.resolve()
   const openTools = new Map()
@@ -181,9 +185,44 @@ export default function velaPiTelemetry(pi) {
     return v === 'ask' || v === 'bypass' ? v : ''
   }
 
+  const writePermLabel = (mode, restoreAsk = false) => {
+    const pair = PERM_LABEL_KEY + '=' + mode
+    const endpoint = hcSocketEndpoint()
+    if (!endpoint) {
+      hcLabelCli([pair])
+      return
+    }
+    const run = pendingPermLabelWrite.then(async () => {
+      const res = await hcSocketRpc(
+        'terminal.label',
+        { terminal: terminalId, labels: { [PERM_LABEL_KEY]: mode } },
+        1500,
+      )
+      if (res && !res.error) {
+        if (restoreAsk) pendingAskRestore = false
+      } else {
+        hcLabelCli([pair])
+      }
+    })
+    pendingPermLabelWrite = run.catch(() => undefined)
+  }
+
   const readTerminalPermMode = async () => {
+    await pendingPermLabelWrite
+    if (pendingAskRestore) {
+      writePermLabel('ask', true)
+      await pendingPermLabelWrite
+      if (pendingAskRestore) return 'ask'
+    }
     const res = await hcSocketRpc('terminal.get', { terminal: terminalId }, HC_RPC_TIMEOUT_MS)
-    return normalizePermMode(res?.result?.labels?.[PERM_LABEL_KEY])
+    if (res && !res.error && res.result && typeof res.result === 'object') {
+      const labels = res.result.labels
+      const observed =
+        labels && typeof labels === 'object' ? normalizePermMode(labels[PERM_LABEL_KEY]) : ''
+      lastObservedLabelMode = observed
+      return observed
+    }
+    return lastObservedLabelMode
   }
 
   const effectivePermMode = async () => {
@@ -191,6 +230,16 @@ export default function velaPiTelemetry(pi) {
     const fromEnv = normalizePermMode(process.env[PERM_ENV_KEY])
     if (fromEnv) return fromEnv
     return (await readTerminalPermMode()) || 'bypass'
+  }
+
+  const resetSessionBypass = () => {
+    sessionBypass = false
+    if (sessionBypassRestoresAsk) {
+      sessionBypassRestoresAsk = false
+      lastObservedLabelMode = 'ask'
+      pendingAskRestore = true
+      writePermLabel('ask', true)
+    }
   }
 
   const canEmitOsc = (ctx) => !ctx || ctx.mode === undefined || ctx.mode === 'tui'
@@ -288,7 +337,9 @@ export default function velaPiTelemetry(pi) {
   }
 
   const formatToolPrompt = (event) => {
-    const name = typeof event?.toolName === 'string' && event.toolName.trim() ? event.toolName.trim() : 'tool'
+    const rawName = typeof event?.toolName === 'string' ? event.toolName : ''
+    const cleanName = rawName.replace(CONTROL_CHARS, ' ').replace(/\\s+/g, ' ').trim()
+    const name = cleanName ? cleanName.slice(0, 64) : 'tool'
     const input = event && typeof event.input === 'object' && event.input ? event.input : {}
     let detail = ''
     for (const key of ['command', 'path', 'file_path', 'url']) {
@@ -327,13 +378,16 @@ export default function velaPiTelemetry(pi) {
   }
 
   pi.on('session_start', (_event, ctx) => {
-    sessionBypass = false
+    resetSessionBypass()
     if (canEmitOsc(ctx)) endTurn()
     syncSessionLabels(ctx, true)
+    if (!normalizePermMode(process.env[PERM_ENV_KEY])) {
+      void readTerminalPermMode()
+    }
   })
 
   pi.on('session_switch', (_event, ctx) => {
-    sessionBypass = false
+    resetSessionBypass()
     if (canEmitOsc(ctx)) endTurn()
     syncSessionLabels(ctx, false)
   })
@@ -349,7 +403,7 @@ export default function velaPiTelemetry(pi) {
       if (mode !== 'ask') return undefined
 
       const prompt = formatToolPrompt(event)
-      const statusMsg = prompt.split(/\\r?\\n/, 1)[0] || ('Allow ' + name + '?')
+      const statusMsg = prompt.split(/\\r?\\n/, 1)[0] || 'Allow tool?'
       let notifiedBlocked = false
       pendingApprovals++
 
@@ -378,7 +432,10 @@ export default function velaPiTelemetry(pi) {
       if (choice === ALLOW_ONCE) return undefined
       if (choice === ALLOW_SESSION) {
         sessionBypass = true
-        hcLabel([PERM_LABEL_KEY + '=bypass'])
+        sessionBypassRestoresAsk = true
+        pendingAskRestore = false
+        lastObservedLabelMode = 'bypass'
+        writePermLabel('bypass')
         return undefined
       }
       return { block: true, reason: 'Denied by user' }
