@@ -8,7 +8,8 @@ export type SimpleMessageKey =
   | "herdr.approval.respondInDrawer" | "herdr.approval.responseAria"
   | "herdr.approval.responsePlaceholder" | "herdr.approval.sectionAria" | "herdr.approval.send"
   | "herdr.approval.staleNotice" | "herdr.bind.button" | "herdr.bind.loadingSessions"
-  | "herdr.bind.time.justNow" | "herdr.composer.attachAria" | "herdr.composer.attachTitle"
+  | "herdr.bind.time.justNow" | "herdr.branch.branching" | "herdr.branch.createAction"
+  | "herdr.branch.failed" | "herdr.composer.attachAria" | "herdr.composer.attachTitle"
   | "herdr.composer.queueFollowUp" | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send"
   | "herdr.composer.sendTitle" | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac"
   | "herdr.composer.steerTitleOther" | "herdr.connection.connected" | "herdr.connection.disabled"
@@ -25,14 +26,14 @@ export type SimpleMessageKey =
   | "herdr.launch.bridgeUnavailable" | "herdr.launch.firstMessageUndelivered"
   | "herdr.launch.missingPayload" | "herdr.message.cancelEditingAria" | "herdr.message.editHint"
   | "herdr.message.editingBanner" | "herdr.message.editLabel" | "herdr.message.retryHint"
-  | "herdr.message.rewindLabel" | "herdr.message.you" | "herdr.model.choicesAria"
-  | "herdr.model.clearFilter" | "herdr.model.continuing" | "herdr.model.dismissErrorAria"
-  | "herdr.model.effort.high" | "herdr.model.effort.low" | "herdr.model.effort.max"
-  | "herdr.model.effort.medium" | "herdr.model.effort.minimal" | "herdr.model.effort.off"
-  | "herdr.model.effort.xhigh" | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle"
-  | "herdr.model.error.applyFailed" | "herdr.model.error.timeout" | "herdr.model.error.unavailable"
-  | "herdr.model.filterAria" | "herdr.model.filterPlaceholder" | "herdr.model.heading"
-  | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
+  | "herdr.message.rewindLabel" | "herdr.message.rewindUnsupported" | "herdr.message.you"
+  | "herdr.model.choicesAria" | "herdr.model.clearFilter" | "herdr.model.continuing"
+  | "herdr.model.dismissErrorAria" | "herdr.model.effort.high" | "herdr.model.effort.low"
+  | "herdr.model.effort.max" | "herdr.model.effort.medium" | "herdr.model.effort.minimal"
+  | "herdr.model.effort.off" | "herdr.model.effort.xhigh" | "herdr.model.effortButton"
+  | "herdr.model.effortDefaultTitle" | "herdr.model.error.applyFailed" | "herdr.model.error.timeout"
+  | "herdr.model.error.unavailable" | "herdr.model.filterAria" | "herdr.model.filterPlaceholder"
+  | "herdr.model.heading" | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
   | "herdr.model.persistsDefault" | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
   | "herdr.model.switchAndContinueArmHint" | "herdr.model.switchInTerminal"
   | "herdr.newAgent.agentTemplateLabel" | "herdr.newAgent.badgeEmpty" | "herdr.newAgent.badgeFolder"
@@ -52,7 +53,22 @@ export type SimpleMessageKey =
   | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
   | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
   | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
-  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.sidebar.agents"
+  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.rewind.action"
+  | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly" | "herdr.rewind.badgeCodeAndChat"
+  | "herdr.rewind.binaryFile" | "herdr.rewind.busy" | "herdr.rewind.checkingDiff"
+  | "herdr.rewind.chooseDescription" | "herdr.rewind.confirmCodeDesc" | "herdr.rewind.description"
+  | "herdr.rewind.doneBoth" | "herdr.rewind.doneChat" | "herdr.rewind.fileStatus.added"
+  | "herdr.rewind.fileStatus.deleted" | "herdr.rewind.fileStatus.modified" | "herdr.rewind.loading"
+  | "herdr.rewind.modeBothDesc" | "herdr.rewind.modeBothLabel" | "herdr.rewind.modeChatDesc"
+  | "herdr.rewind.modeChatLabel" | "herdr.rewind.modeCodeDesc" | "herdr.rewind.modeCodeLabel"
+  | "herdr.rewind.modesAria" | "herdr.rewind.noChanges" | "herdr.rewind.noCheckpoints"
+  | "herdr.rewind.noCodeSnapshot" | "herdr.rewind.noConversationSupport" | "herdr.rewind.pointsAria"
+  | "herdr.rewind.reason.noTranscript" | "herdr.rewind.reason.remote"
+  | "herdr.rewind.reason.terminalGone" | "herdr.rewind.reason.unsupported"
+  | "herdr.rewind.slashDesc" | "herdr.rewind.slashNoAttachments"
+  | "herdr.rewind.source.claudeFileHistory" | "herdr.rewind.source.gitShadow"
+  | "herdr.rewind.source.transcriptPatch" | "herdr.rewind.targetPromptLabel" | "herdr.rewind.title"
+  | "herdr.rewind.truncatedFile" | "herdr.rewind.unavailable" | "herdr.sidebar.agents"
   | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
   | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.copyAddress"
   | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread"
@@ -151,6 +167,12 @@ export interface ParameterizedMessageParams {
   readonly "herdr.queue.images": { readonly count: number }
   readonly "herdr.queue.removeAria": { readonly preview: string | number }
   readonly "herdr.renameAgent.description": { readonly address: string | number }
+  readonly "herdr.rewind.actionConfirmCodeOnly": { readonly count: number }
+  readonly "herdr.rewind.actionConfirmFiles": { readonly count: number }
+  readonly "herdr.rewind.confirmCodeTitle": { readonly count: number }
+  readonly "herdr.rewind.diffSummary": { readonly count: number }
+  readonly "herdr.rewind.doneCode": { readonly count: number }
+  readonly "herdr.rewind.filesTruncated": { readonly shown: string | number; readonly total: string | number }
   readonly "herdr.sidebar.closeAgentDescAny": { readonly address: string | number; readonly title: string | number }
   readonly "herdr.sidebar.closeAgentDescCount": { readonly address: string | number; readonly count: number; readonly title: string | number }
   readonly "herdr.sidebar.collapseSpaceAria": { readonly space: string | number }

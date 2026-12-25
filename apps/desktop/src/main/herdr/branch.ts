@@ -1,0 +1,319 @@
+/**
+ * Live Herdr Session Branching (`branchSession`):
+ * Forks a bound local agent session (`claude`, `codex`, `pi`, `vela`) at a
+ * chosen message boundary (`after` or `before`) and launches a brand-new Herdr
+ * tab attached to that branched session, leaving the original tab untouched.
+ */
+
+import { rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import {
+  type HerdrBranchErrorCode,
+  type HerdrBranchInput,
+  type HerdrBranchResult,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
+import {
+  type HerdrLaunchClient,
+  type HerdrLaunchOptions,
+  launchHerdrTerminal,
+} from './launch.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
+import type { SessionBinding } from './parsers/types.ts'
+import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
+import {
+  type DiscoveredTranscriptPoints,
+  discoverFileRewindPoints,
+  discoverVelaRewindPoints,
+  type ForkedSessionFile,
+  forkClaudeJsonl,
+  forkCodexJsonl,
+  forkPiJsonl,
+  resolveBranchCutTarget,
+  statTranscriptSize,
+} from './rewind-fork.ts'
+import type { HerdrTranscriptService } from './transcript-service.ts'
+import { toBindingTerminal } from './transcript-watch.ts'
+import type { VelaMessagesFetcher } from './vela-remote.ts'
+
+const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+
+export type LocalVelaSessionForker = (input: {
+  sessionId: string
+  entryId?: string
+  position: 'before' | 'at'
+}) => Promise<{ cancelled: boolean; sessionId?: string }>
+
+export type HerdrBranchServiceDeps = {
+  client: HerdrLaunchClient
+  transcriptService?: Pick<
+    HerdrTranscriptService,
+    'resolveActiveBinding' | 'getTranscript'
+  >
+  fetchVelaMessages?: VelaMessagesFetcher
+  forkLocalVelaSession?: LocalVelaSessionForker
+  getSettings?: () => {
+    bypassPermissionsByDefault: boolean
+    injectHostContext?: boolean
+  }
+  launchOptions?: HerdrLaunchOptions
+  homeDir?: string
+  now?: () => Date
+}
+
+export type HerdrBranchServiceLike = {
+  branchSession(input: HerdrBranchInput): Promise<HerdrBranchResult>
+}
+
+function isBranchableHerdrEngine(engine: string | null | undefined): boolean {
+  const normalized = normalizeHerdrEngine(engine)
+  return Boolean(normalized && BRANCHABLE_ENGINES.has(normalized))
+}
+
+function branchFail(
+  code: HerdrBranchErrorCode,
+  message: string,
+): HerdrBranchResult {
+  return { ok: false, code, message }
+}
+
+async function resolveBindingForTerminal(
+  deps: HerdrBranchServiceDeps,
+  terminal: HerdrTerminal,
+): Promise<SessionBinding | null> {
+  if (!deps.transcriptService) return null
+  const resolved = await deps.transcriptService
+    .resolveActiveBinding(terminal.address)
+    .catch(() => null)
+  return resolved?.binding ?? null
+}
+
+/**
+ * Creates a forked session copy at `input.messageId` (`after` or `before`) and
+ * launches a brand-new Herdr tab attached to that branch in the same space & cwd.
+ */
+export async function branchHerdrSession(
+  deps: HerdrBranchServiceDeps,
+  input: HerdrBranchInput,
+): Promise<HerdrBranchResult> {
+  const t = getMainTranslator()
+  const snapshot = deps.client.getSnapshot()
+  const terminal = snapshot.terminals.find(
+    (item) => item.address === input.terminal,
+  )
+  if (!terminal) {
+    return branchFail('terminal_not_found', t('main.herdr.branch.terminalGone'))
+  }
+  if (terminal.machine !== null) {
+    return branchFail(
+      'remote_unsupported',
+      t('main.herdr.branch.remoteUnsupported'),
+    )
+  }
+
+  const detected = detectTerminalEngine(toBindingTerminal(terminal))
+  const binding = await resolveBindingForTerminal(deps, terminal)
+  const resolvedEngine =
+    binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
+      ? binding.engine
+      : detected !== 'unknown'
+        ? detected
+        : normalizeHerdrEngine(terminal.engine)
+
+  if (!resolvedEngine || !isBranchableHerdrEngine(resolvedEngine)) {
+    return branchFail(
+      'unsupported_agent',
+      t('main.herdr.branch.unsupportedAgent', {
+        agent: resolvedEngine || 'This agent',
+      }),
+    )
+  }
+
+  if (!binding || (binding.kind !== 'file' && binding.kind !== 'vela-rpc')) {
+    return branchFail('no_transcript', t('main.herdr.branch.noTranscript'))
+  }
+
+  const adapter = getHerdrEngineAdapter(resolvedEngine)
+  if (!adapter?.buildResumeArgv) {
+    return branchFail(
+      'unsupported_agent',
+      t('main.herdr.branch.cannotReopen', { agent: resolvedEngine }),
+    )
+  }
+
+  const homeDir = deps.homeDir ?? deps.launchOptions?.home ?? homedir()
+  const mode = input.mode === 'before' ? 'before' : 'after'
+  const now = deps.now ? deps.now() : new Date()
+
+  let discovered: DiscoveredTranscriptPoints
+  try {
+    if (binding.kind === 'vela-rpc') {
+      if (!deps.fetchVelaMessages) {
+        return branchFail(
+          'branch_failed',
+          t('main.herdr.branch.daemonUnavailable'),
+        )
+      }
+      const page = await deps.fetchVelaMessages({
+        sessionId: binding.sessionId,
+        recent: true,
+        limit: 500,
+      })
+      discovered = discoverVelaRewindPoints(page.messages)
+    } else {
+      if (binding.engine === 'agy') {
+        return branchFail(
+          'unsupported_agent',
+          t('main.herdr.branch.unsupportedAgent', { agent: 'Antigravity' }),
+        )
+      }
+      discovered = discoverFileRewindPoints({
+        engine: binding.engine,
+        sessionId: binding.sessionId,
+        filePath: binding.path,
+        homeDir,
+      })
+    }
+  } catch (error) {
+    return branchFail(
+      'branch_failed',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+
+  const target = resolveBranchCutTarget({
+    discovered,
+    messageId: input.messageId,
+    mode,
+  })
+  if (!target.ok) {
+    return branchFail(
+      'message_not_found',
+      t('main.herdr.branch.messageNotFound'),
+    )
+  }
+
+  let forkedFile: ForkedSessionFile | null = null
+  let forkedSessionId: string | undefined
+  let argv: string[]
+
+  try {
+    if (binding.kind === 'vela-rpc') {
+      if (!deps.forkLocalVelaSession) {
+        return branchFail(
+          'branch_failed',
+          t('main.herdr.branch.daemonUnavailable'),
+        )
+      }
+      const res = await deps.forkLocalVelaSession({
+        sessionId: binding.sessionId,
+        entryId: target.velaEntryId,
+        position: target.velaPosition,
+      })
+      if (res.cancelled || !res.sessionId) {
+        return branchFail('branch_failed', t('main.herdr.branch.cancelled'))
+      }
+      forkedSessionId = res.sessionId
+      argv = adapter.buildResumeArgv({ sessionId: res.sessionId })
+    } else if (target.fresh) {
+      argv = adapter.buildLaunchArgv('')
+    } else if (binding.engine === 'pi') {
+      forkedFile = forkPiJsonl({
+        sourcePath: binding.path,
+        targetEntryId: target.piTargetEntryId,
+        includeTarget: target.piIncludeTarget,
+        homeDir,
+        now,
+      })
+      forkedSessionId = forkedFile.sessionId
+      argv = adapter.buildResumeArgv({
+        sessionId: forkedFile.sessionId,
+        path: forkedFile.file,
+      })
+    } else {
+      const cutByteOffset =
+        target.cutBefore && target.cutBefore.byteOffset >= 0
+          ? target.cutBefore.byteOffset
+          : statTranscriptSize(binding.path)
+      forkedFile =
+        binding.engine === 'codex'
+          ? forkCodexJsonl({
+              sourcePath: binding.path,
+              cutByteOffset,
+              homeDir,
+              now,
+            })
+          : forkClaudeJsonl({
+              sourcePath: binding.path,
+              cutByteOffset,
+              homeDir,
+            })
+      forkedSessionId = forkedFile.sessionId
+      argv = adapter.buildResumeArgv({ sessionId: forkedFile.sessionId })
+    }
+  } catch (error) {
+    if (forkedFile) rmSync(forkedFile.file, { force: true })
+    return branchFail(
+      'branch_failed',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+
+  const cwd = (terminal.foreground?.cwd || terminal.cwd).trim() || undefined
+  const spaceId = resolveExplicitSpaceIdForTerminal(terminal, snapshot)
+  const settings = deps.getSettings?.()
+  const bypassPermissions =
+    settings?.bypassPermissionsByDefault ??
+    DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
+  const injectHostContext =
+    settings?.injectHostContext ?? DEFAULT_HERDR_SETTINGS.injectHostContext
+  const labels: Record<string, string> = {}
+  if (forkedSessionId) {
+    labels['vela.session'] = `${resolvedEngine}:id:${forkedSessionId}`
+    if (resolvedEngine === 'pi' && forkedFile?.file) {
+      labels['pi.session_file'] = forkedFile.file
+    }
+  }
+
+  try {
+    const spawned = await launchHerdrTerminal(
+      deps.client,
+      {
+        argv,
+        keep: true,
+        labels,
+        ...(cwd ? { cwd } : {}),
+        ...(spaceId ? { spaceId } : {}),
+        ...(adapter.capabilities.supportsBypassPermissions
+          ? { bypassPermissions }
+          : {}),
+        injectHostContext,
+      },
+      deps.launchOptions,
+    )
+    return {
+      ok: true,
+      terminal: spawned,
+      ...(forkedSessionId ? { sessionId: forkedSessionId } : {}),
+      ...(target.prefillText !== undefined ? { text: target.prefillText } : {}),
+    }
+  } catch (error) {
+    if (forkedFile) rmSync(forkedFile.file, { force: true })
+    return branchFail(
+      'branch_failed',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+}
+
+export function createHerdrBranchService(
+  deps: HerdrBranchServiceDeps,
+): HerdrBranchServiceLike {
+  return {
+    branchSession: (input) => branchHerdrSession(deps, input),
+  }
+}

@@ -44,12 +44,23 @@ import {
   type HerdrTakenQueuedItem,
   type HerdrTerminalQueueState,
 } from './herdr-queue.ts'
+import type {
+  HerdrBranchInput,
+  HerdrBranchResultOf,
+  HerdrRewindForResendInput,
+  HerdrRewindForResendResultOf,
+  HerdrRewindInfo,
+  HerdrRewindInput,
+  HerdrRewindPreview,
+  HerdrRewindResultOf,
+} from './herdr-rewind.ts'
 import type { OutputImage } from './images.ts'
 
 export type * from './herdr-interactions.ts'
 export type * from './herdr-machines.ts'
 export type * from './herdr-model.ts'
 export type * from './herdr-queue.ts'
+export type * from './herdr-rewind.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
@@ -461,6 +472,11 @@ export type HerdrTranscriptState<TMessage = Message> = {
   error?: string
 }
 
+export type HerdrRewindResult = HerdrRewindResultOf<HerdrTerminal>
+export type HerdrRewindForResendResult =
+  HerdrRewindForResendResultOf<HerdrTerminal>
+export type HerdrBranchResult = HerdrBranchResultOf<HerdrTerminal>
+
 export type HerdrRequest =
   | { method: 'getSnapshot' }
   | { method: 'reconnect' }
@@ -532,6 +548,11 @@ export type HerdrRequest =
   | { method: 'takeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
+  | { method: 'listRewindPoints'; terminal: string }
+  | { method: 'previewRewind'; terminal: string; messageId: string }
+  | { method: 'executeRewind'; input: HerdrRewindInput }
+  | { method: 'rewindForResend'; input: HerdrRewindForResendInput }
+  | { method: 'branchSession'; input: HerdrBranchInput }
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
@@ -643,6 +664,16 @@ export interface HerdrBridge<TMessage = unknown> {
   ): Promise<HerdrTakenQueuedItem | null>
   removeQueuedMessage(input: HerdrQueueItemInput): Promise<boolean>
   clearQueue(terminal: string): Promise<void>
+  listRewindPoints?(terminal: string): Promise<HerdrRewindInfo>
+  previewRewind?(
+    terminal: string,
+    messageId: string,
+  ): Promise<HerdrRewindPreview>
+  executeRewind?(input: HerdrRewindInput): Promise<HerdrRewindResult>
+  rewindForResend?(
+    input: HerdrRewindForResendInput,
+  ): Promise<HerdrRewindForResendResult>
+  branchSession?(input: HerdrBranchInput): Promise<HerdrBranchResult>
 }
 
 const ENGINE_ALIASES: Readonly<Record<string, string>> = {

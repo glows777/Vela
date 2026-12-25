@@ -58,6 +58,7 @@ export type MessageActionHandlers = {
   editHint?: string
   editDisabled?: boolean
   onFork?: () => void
+  forkLabel?: string
   forkDisabled?: boolean
   onRewind?: () => void
   rewindLabel?: string
@@ -629,7 +630,7 @@ export function MessageActionBar({
               {actions?.onFork ? (
                 <ActionMenuItem
                   icon={GitBranch}
-                  label={t('chat.actions.forkFromHere')}
+                  label={actions.forkLabel ?? t('chat.actions.forkFromHere')}
                   disabled={actions.forkDisabled}
                   onClick={() => {
                     closeMenu(false)

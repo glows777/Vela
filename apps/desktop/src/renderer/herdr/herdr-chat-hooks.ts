@@ -13,7 +13,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import {
@@ -44,32 +43,14 @@ import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
   isImageAttachmentName,
+  resolveOptimisticHerdrPreview,
   seedHerdrAttachmentPreview,
 } from './herdr-attachment-chips.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
 import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
+import { tryInterceptHerdrRewindSlash } from './use-herdr-commands.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
-
-const PREVIEWABLE_RASTER_MIMES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-])
-
-function resolveOptimisticPreview(
-  name: string,
-  mimeType: string | undefined,
-  dataBase64: string,
-  isImage: boolean,
-): string | undefined {
-  if (!isImage || !dataBase64) return undefined
-  const raw = attachmentMimeType(name, mimeType)?.toLowerCase()
-  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw
-  if (!normalized || !PREVIEWABLE_RASTER_MIMES.has(normalized)) return undefined
-  return `data:${normalized};base64,${dataBase64}`
-}
 
 function joinHerdrMessageLines(
   body: string,
@@ -101,7 +82,7 @@ export function prepareHerdrSendAttachments(
     }
     const name = sanitizePutFilename(attachment.name)
     const isImage = attachment.isImage || isImageAttachmentName(name)
-    const preview = resolveOptimisticPreview(
+    const preview = resolveOptimisticHerdrPreview(
       name,
       attachment.mimeType,
       attachment.dataBase64,
@@ -209,6 +190,7 @@ export function useHerdrSend({
   setPendingSendCount,
   setNotice,
   openInteractiveTerminal,
+  onOpenRewind,
 }: {
   address: string
   cwd: string
@@ -226,6 +208,7 @@ export function useHerdrSend({
   setPendingSendCount: Dispatch<SetStateAction<number>>
   setNotice: (notice: string | null) => void
   openInteractiveTerminal: () => void
+  onOpenRewind?: () => void
 }) {
   const { t } = useI18n()
   const isWorkingRef = useRef(isWorking)
@@ -243,6 +226,17 @@ export function useHerdrSend({
       if (side.handled) {
         if (side.notice && isCurrent()) setNotice(side.notice)
         return side.accepted
+      }
+
+      const rw = tryInterceptHerdrRewindSlash(
+        text,
+        attachments,
+        isCurrent() ? onOpenRewind : undefined,
+        t,
+      )
+      if (rw.handled) {
+        if (rw.notice && isCurrent()) setNotice(rw.notice)
+        return rw.accepted
       }
 
       const uiCmd = resolveUiSlashSubmission(text, t)
@@ -372,6 +366,7 @@ export function useHerdrSend({
       setPendingSendCount,
       setNotice,
       openInteractiveTerminal,
+      onOpenRewind,
       t,
     ],
   )
@@ -752,7 +747,6 @@ export function useHerdrCompactAndContinue({
         : undefined,
     [supportsCompact, isLive, handleSend, terminal.address],
   )
-
   const onContinue = useMemo(
     () =>
       isLive
@@ -772,10 +766,10 @@ export function useHerdrCompactAndContinue({
         : undefined,
     [isLive, detected, handleSend, terminal.address],
   )
-
-  const onSwitchAndContinue = useCallback(() => {
-    modelControlRef.current?.openModelForContinue()
-  }, [modelControlRef])
+  const onSwitchAndContinue = useCallback(
+    () => modelControlRef.current?.openModelForContinue(),
+    [modelControlRef],
+  )
 
   return {
     onCompact,

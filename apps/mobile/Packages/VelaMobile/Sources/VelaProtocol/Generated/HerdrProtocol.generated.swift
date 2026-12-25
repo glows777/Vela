@@ -503,6 +503,82 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum HerdrBranchErrorCode: String, Codable, Sendable, Equatable {
+        case terminalNotFound = "terminal_not_found"
+        case remoteUnsupported = "remote_unsupported"
+        case unsupportedAgent = "unsupported_agent"
+        case noTranscript = "no_transcript"
+        case messageNotFound = "message_not_found"
+        case branchFailed = "branch_failed"
+    }
+
+    struct HerdrBranchInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var messageId: String?
+        public var mode: HerdrBranchMode?
+
+        public init(
+            terminal: String,
+            messageId: String? = nil,
+            mode: HerdrBranchMode? = nil
+        ) {
+            self.terminal = terminal
+            self.messageId = messageId
+            self.mode = mode
+        }
+    }
+
+    enum HerdrBranchMode: String, Codable, Sendable, Equatable {
+        case after
+        case before
+    }
+
+    enum HerdrBranchResult: Codable, Sendable, Equatable {
+        case ok(terminal: HerdrTerminal, sessionId: String?, text: String?)
+        case error(code: HerdrBranchErrorCode, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case terminal
+            case sessionId
+            case text
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .ok(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId),
+                    text: try container.decodeIfPresent(String.self, forKey: .text)
+                )
+            } else {
+                self = .error(
+                    code: try container.decode(HerdrBranchErrorCode.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .ok(let terminal, let sessionId, let text):
+                try container.encode(true, forKey: .ok)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(sessionId, forKey: .sessionId)
+                try container.encodeIfPresent(text, forKey: .text)
+            case .error(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
+            }
+        }
+    }
+
     enum HerdrConnectionState: String, Codable, Sendable, Equatable {
         case connected
         case disconnected
@@ -670,6 +746,46 @@ public extension GeneratedProtocol {
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
+        }
+    }
+
+    enum HerdrLineDiffOp: String, Codable, Sendable, Equatable {
+        case context
+        case remove
+        case add
+    }
+
+    struct HerdrLineDiffRow: Codable, Sendable, Equatable {
+        public var op: HerdrLineDiffOp
+        public var oldLine: Int?
+        public var newLine: Int?
+        public var text: String
+
+        public init(
+            op: HerdrLineDiffOp,
+            oldLine: Int? = nil,
+            newLine: Int? = nil,
+            text: String
+        ) {
+            self.op = op
+            self.oldLine = oldLine
+            self.newLine = newLine
+            self.text = text
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case op
+            case oldLine
+            case newLine
+            case text
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(op, forKey: .op)
+            try container.encode(oldLine, forKey: .oldLine)
+            try container.encode(newLine, forKey: .newLine)
+            try container.encode(text, forKey: .text)
         }
     }
 
@@ -1333,6 +1449,317 @@ public extension GeneratedProtocol {
             case .`false`(let reason):
                 try container.encode(false, forKey: .resumed)
                 try container.encode(reason, forKey: .reason)
+            }
+        }
+    }
+
+    enum HerdrRewindCheckpointSource: String, Codable, Sendable, Equatable {
+        case gitShadow = "git-shadow"
+        case claudeFileHistory = "claude-file-history"
+        case transcriptPatch = "transcript-patch"
+    }
+
+    enum HerdrRewindErrorCode: String, Codable, Sendable, Equatable {
+        case terminalNotFound = "terminal_not_found"
+        case remoteUnsupported = "remote_unsupported"
+        case unsupportedAgent = "unsupported_agent"
+        case agentBusy = "agent_busy"
+        case noTranscript = "no_transcript"
+        case messageNotFound = "message_not_found"
+        case noCheckpoint = "no_checkpoint"
+        case unsafePath = "unsafe_path"
+        case patchConflict = "patch_conflict"
+        case rewindFailed = "rewind_failed"
+    }
+
+    struct HerdrRewindFilePreview: Codable, Sendable, Equatable {
+        public var path: String
+        public var status: HerdrRewindFileStatus
+        public var added: Int
+        public var removed: Int
+        public var binary: Bool?
+        public var truncated: Bool?
+        public var rows: [HerdrLineDiffRow]
+
+        public init(
+            path: String,
+            status: HerdrRewindFileStatus,
+            added: Int,
+            removed: Int,
+            binary: Bool? = nil,
+            truncated: Bool? = nil,
+            rows: [HerdrLineDiffRow]
+        ) {
+            self.path = path
+            self.status = status
+            self.added = added
+            self.removed = removed
+            self.binary = binary
+            self.truncated = truncated
+            self.rows = rows
+        }
+    }
+
+    enum HerdrRewindFileStatus: String, Codable, Sendable, Equatable {
+        case modified
+        case added
+        case deleted
+    }
+
+    enum HerdrRewindForResendErrorCode: String, Codable, Sendable, Equatable {
+        case terminalNotFound = "terminal_not_found"
+        case remoteUnsupported = "remote_unsupported"
+        case unsupportedAgent = "unsupported_agent"
+        case agentBusy = "agent_busy"
+        case noTranscript = "no_transcript"
+        case messageNotFound = "message_not_found"
+        case noCheckpoint = "no_checkpoint"
+        case unsafePath = "unsafe_path"
+        case patchConflict = "patch_conflict"
+        case rewindFailed = "rewind_failed"
+        case sendFailed = "send_failed"
+    }
+
+    struct HerdrRewindForResendInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var messageId: String
+        public var text: String
+        public var stopIfWorking: Bool?
+        public var attachments: [HerdrQueueAttachmentInput]?
+
+        public init(
+            terminal: String,
+            messageId: String,
+            text: String,
+            stopIfWorking: Bool? = nil,
+            attachments: [HerdrQueueAttachmentInput]? = nil
+        ) {
+            self.terminal = terminal
+            self.messageId = messageId
+            self.text = text
+            self.stopIfWorking = stopIfWorking
+            self.attachments = attachments
+        }
+    }
+
+    enum HerdrRewindForResendResult: Codable, Sendable, Equatable {
+        case ok(terminal: HerdrTerminal, replacedTerminal: String?, sessionId: String?, rewound: Bool, sent: Bool, text: String, uploadedPaths: [String]?)
+        case error(code: HerdrRewindForResendErrorCode, rewound: Bool, terminal: HerdrTerminal?, text: String?, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case terminal
+            case replacedTerminal
+            case sessionId
+            case rewound
+            case sent
+            case text
+            case uploadedPaths
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .ok(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    replacedTerminal: try container.decodeIfPresent(String.self, forKey: .replacedTerminal),
+                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId),
+                    rewound: try container.decode(Bool.self, forKey: .rewound),
+                    sent: try container.decode(Bool.self, forKey: .sent),
+                    text: try container.decode(String.self, forKey: .text),
+                    uploadedPaths: try container.decodeIfPresent([String].self, forKey: .uploadedPaths)
+                )
+            } else {
+                self = .error(
+                    code: try container.decode(HerdrRewindForResendErrorCode.self, forKey: .code),
+                    rewound: try container.decode(Bool.self, forKey: .rewound),
+                    terminal: try container.decodeIfPresent(HerdrTerminal.self, forKey: .terminal),
+                    text: try container.decodeIfPresent(String.self, forKey: .text),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .ok(let terminal, let replacedTerminal, let sessionId, let rewound, let sent, let text, let uploadedPaths):
+                try container.encode(true, forKey: .ok)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(replacedTerminal, forKey: .replacedTerminal)
+                try container.encodeIfPresent(sessionId, forKey: .sessionId)
+                try container.encode(rewound, forKey: .rewound)
+                try container.encode(sent, forKey: .sent)
+                try container.encode(text, forKey: .text)
+                try container.encodeIfPresent(uploadedPaths, forKey: .uploadedPaths)
+            case .error(let code, let rewound, let terminal, let text, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(rewound, forKey: .rewound)
+                try container.encodeIfPresent(terminal, forKey: .terminal)
+                try container.encodeIfPresent(text, forKey: .text)
+                try container.encode(message, forKey: .message)
+            }
+        }
+    }
+
+    struct HerdrRewindInfo: Codable, Sendable, Equatable {
+        public var supported: Bool
+        public var reason: String?
+        public var agent: String?
+        public var canRestoreConversation: Bool
+        public var canRestoreCode: Bool
+        public var points: [HerdrRewindPoint]
+
+        public init(
+            supported: Bool,
+            reason: String? = nil,
+            agent: String? = nil,
+            canRestoreConversation: Bool,
+            canRestoreCode: Bool,
+            points: [HerdrRewindPoint]
+        ) {
+            self.supported = supported
+            self.reason = reason
+            self.agent = agent
+            self.canRestoreConversation = canRestoreConversation
+            self.canRestoreCode = canRestoreCode
+            self.points = points
+        }
+    }
+
+    struct HerdrRewindInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var messageId: String
+        public var mode: HerdrRewindMode
+
+        public init(
+            terminal: String,
+            messageId: String,
+            mode: HerdrRewindMode
+        ) {
+            self.terminal = terminal
+            self.messageId = messageId
+            self.mode = mode
+        }
+    }
+
+    enum HerdrRewindMode: String, Codable, Sendable, Equatable {
+        case both
+        case conversation
+        case code
+    }
+
+    struct HerdrRewindPoint: Codable, Sendable, Equatable {
+        public var id: String
+        public var text: String
+        public var time: String?
+        public var canRestoreCode: Bool
+        public var modes: [HerdrRewindMode]
+        public var checkpointSource: HerdrRewindCheckpointSource?
+
+        public init(
+            id: String,
+            text: String,
+            time: String? = nil,
+            canRestoreCode: Bool,
+            modes: [HerdrRewindMode],
+            checkpointSource: HerdrRewindCheckpointSource? = nil
+        ) {
+            self.id = id
+            self.text = text
+            self.time = time
+            self.canRestoreCode = canRestoreCode
+            self.modes = modes
+            self.checkpointSource = checkpointSource
+        }
+    }
+
+    struct HerdrRewindPreview: Codable, Sendable, Equatable {
+        public var available: Bool
+        public var source: HerdrRewindCheckpointSource?
+        public var filesChanged: Int
+        public var insertions: Int
+        public var deletions: Int
+        public var files: [HerdrRewindFilePreview]
+        public var truncatedFiles: Bool?
+        public var error: String?
+
+        public init(
+            available: Bool,
+            source: HerdrRewindCheckpointSource? = nil,
+            filesChanged: Int,
+            insertions: Int,
+            deletions: Int,
+            files: [HerdrRewindFilePreview],
+            truncatedFiles: Bool? = nil,
+            error: String? = nil
+        ) {
+            self.available = available
+            self.source = source
+            self.filesChanged = filesChanged
+            self.insertions = insertions
+            self.deletions = deletions
+            self.files = files
+            self.truncatedFiles = truncatedFiles
+            self.error = error
+        }
+    }
+
+    enum HerdrRewindResult: Codable, Sendable, Equatable {
+        case ok(mode: HerdrRewindMode, terminal: HerdrTerminal, replacedTerminal: String?, sessionId: String?, text: String, filesChanged: Int)
+        case error(code: HerdrRewindErrorCode, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case mode
+            case terminal
+            case replacedTerminal
+            case sessionId
+            case text
+            case filesChanged
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .ok(
+                    mode: try container.decode(HerdrRewindMode.self, forKey: .mode),
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    replacedTerminal: try container.decodeIfPresent(String.self, forKey: .replacedTerminal),
+                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId),
+                    text: try container.decode(String.self, forKey: .text),
+                    filesChanged: try container.decode(Int.self, forKey: .filesChanged)
+                )
+            } else {
+                self = .error(
+                    code: try container.decode(HerdrRewindErrorCode.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .ok(let mode, let terminal, let replacedTerminal, let sessionId, let text, let filesChanged):
+                try container.encode(true, forKey: .ok)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(replacedTerminal, forKey: .replacedTerminal)
+                try container.encodeIfPresent(sessionId, forKey: .sessionId)
+                try container.encode(text, forKey: .text)
+                try container.encode(filesChanged, forKey: .filesChanged)
+            case .error(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
             }
         }
     }

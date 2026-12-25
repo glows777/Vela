@@ -51,8 +51,24 @@ declare global {
       }>
       herdrSends: Array<{ terminal: string; text: string }>
       herdrKeys: Array<{ terminal: string; keys: string[] }>
+      herdrRewinds: Array<{
+        terminal: string
+        messageId: string
+        mode: string
+      }>
+      herdrResends: Array<{
+        terminal: string
+        messageId: string
+        text: string
+      }>
+      herdrBranches: Array<{
+        terminal: string
+        messageId?: string
+        mode: 'after' | 'before'
+      }>
       failNextSubmit: boolean
       failNextImageRead: boolean
+      failNextResend: boolean
       navigateTerminal: (address: string) => void
     }
   }
@@ -224,7 +240,51 @@ async function installActionsFixture() {
       }> = []
       const herdrSends: Array<{ terminal: string; text: string }> = []
       const herdrKeys: Array<{ terminal: string; keys: string[] }> = []
+      const herdrRewinds: Array<{
+        terminal: string
+        messageId: string
+        mode: string
+      }> = []
+      const herdrResends: Array<{
+        terminal: string
+        messageId: string
+        text: string
+      }> = []
+      const herdrBranches: Array<{
+        terminal: string
+        messageId?: string
+        mode: 'after' | 'before'
+      }> = []
       const navListeners = new Set<(address: string) => void>()
+      const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
+      const liveSnapshot: HerdrSnapshot = structuredClone(herdrSnapshot)
+      const publishSnapshot = () => {
+        const clone = structuredClone(liveSnapshot)
+        for (const listener of snapListeners) listener(clone)
+      }
+      const addMockTerminal = (
+        baseAddr: string,
+        nextAddr: string,
+        titleSuffix: string,
+      ) => {
+        const base =
+          liveSnapshot.terminals.find((t) => t.address === baseAddr) ??
+          liveSnapshot.terminals[0]!
+        const spawned: HerdrTerminal = {
+          ...structuredClone(base),
+          address: nextAddr,
+          title: `${base.title} (${titleSuffix})`,
+          identity: `id-${nextAddr}`,
+        }
+        liveSnapshot.terminals = [
+          ...liveSnapshot.terminals.filter((t) => t.address !== nextAddr),
+          spawned,
+        ]
+        transcripts[nextAddr] = structuredClone(transcripts[baseAddr]!)
+        transcripts[nextAddr]!.terminal = nextAddr
+        publishSnapshot()
+        return spawned
+      }
 
       const state = {
         copied,
@@ -233,8 +293,12 @@ async function installActionsFixture() {
         readImageCalls,
         herdrSends,
         herdrKeys,
+        herdrRewinds,
+        herdrResends,
+        herdrBranches,
         failNextSubmit: false,
         failNextImageRead: false,
+        failNextResend: false,
         navigateTerminal: (address: string) => {
           for (const listener of navListeners) listener(address)
         },
@@ -403,23 +467,26 @@ async function installActionsFixture() {
         onNavigateSession: () => () => {},
         onOpenSettings: () => () => {},
         herdr: {
-          getSnapshot: async () => structuredClone(herdrSnapshot),
-          onSnapshot: () => () => {},
+          getSnapshot: async () => structuredClone(liveSnapshot),
+          onSnapshot: (listener) => {
+            snapListeners.add(listener)
+            return () => snapListeners.delete(listener)
+          },
           reconnect: async () => {},
-          run: async () => herdrSnapshot.terminals[0]!,
+          run: async () => liveSnapshot.terminals[0]!,
           get: async (addr) =>
-            herdrSnapshot.terminals.find((t) => t.address === addr)!,
+            liveSnapshot.terminals.find((t) => t.address === addr)!,
           kill: async (addr) =>
-            herdrSnapshot.terminals.find((t) => t.address === addr)!,
+            liveSnapshot.terminals.find((t) => t.address === addr)!,
           rm: async () => {},
           label: async (addr) =>
-            herdrSnapshot.terminals.find((t) => t.address === addr)!,
+            liveSnapshot.terminals.find((t) => t.address === addr)!,
           rename: async (addr) =>
-            herdrSnapshot.terminals.find((t) => t.address === addr)!,
+            liveSnapshot.terminals.find((t) => t.address === addr)!,
           markSeen: async () => {},
           markUnread: async () => {},
           setPinned: async (addr) =>
-            herdrSnapshot.terminals.find((t) => t.address === addr)!,
+            liveSnapshot.terminals.find((t) => t.address === addr)!,
           send: async (terminal, text) => {
             herdrSends.push({ terminal, text })
             return { turn: 3, started: true, status: 'working' }
@@ -527,6 +594,156 @@ async function installActionsFixture() {
           takeQueuedMessage: async () => null,
           removeQueuedMessage: async () => false,
           clearQueue: async () => {},
+          listRewindPoints: async (addr) => {
+            const term = liveSnapshot.terminals.find((t) => t.address === addr)
+            if (!term || term.engine === 'agy') {
+              return {
+                supported: false,
+                reason: 'unsupported_agent',
+                agent: term?.engine,
+                canRestoreConversation: false,
+                canRestoreCode: false,
+                points: [],
+              }
+            }
+            return {
+              supported: true,
+              agent: term.engine,
+              canRestoreConversation: true,
+              canRestoreCode: true,
+              points: [
+                {
+                  id: `${addr}-u1`,
+                  text: `Prompt for **${term.engine}**`,
+                  time: '2026-12-20T10:10:00.000Z',
+                  canRestoreCode: true,
+                  modes: ['both', 'conversation', 'code'],
+                  checkpointSource: 'git-shadow',
+                },
+              ],
+            }
+          },
+          previewRewind: async (_addr, _messageId) => ({
+            available: true,
+            source: 'git-shadow',
+            filesChanged: 1,
+            insertions: 1,
+            deletions: 1,
+            files: [
+              {
+                path: 'src/app.ts',
+                status: 'modified',
+                added: 1,
+                removed: 1,
+                rows: [
+                  {
+                    op: 'context',
+                    oldLine: 1,
+                    newLine: 1,
+                    text: 'const a = 1',
+                  },
+                  {
+                    op: 'remove',
+                    oldLine: 2,
+                    newLine: null,
+                    text: 'const b = 2',
+                  },
+                  { op: 'add', oldLine: null, newLine: 2, text: 'const b = 1' },
+                ],
+              },
+            ],
+          }),
+          executeRewind: async (input) => {
+            herdrRewinds.push({
+              terminal: input.terminal,
+              messageId: input.messageId,
+              mode: input.mode,
+            })
+            const base =
+              liveSnapshot.terminals.find(
+                (t) => t.address === input.terminal,
+              ) ?? liveSnapshot.terminals[0]!
+            const nextTerm =
+              input.mode === 'code'
+                ? base
+                : addMockTerminal(
+                    input.terminal,
+                    `${input.terminal}-rewound`,
+                    'rewound',
+                  )
+            return {
+              ok: true,
+              mode: input.mode,
+              terminal: nextTerm,
+              ...(nextTerm.address !== input.terminal
+                ? { replacedTerminal: input.terminal }
+                : {}),
+              text: `Prompt for **${base.engine}**`,
+              filesChanged: input.mode === 'conversation' ? 0 : 1,
+            }
+          },
+          rewindForResend: async (input) => {
+            herdrResends.push({
+              terminal: input.terminal,
+              messageId: input.messageId,
+              text: input.text,
+            })
+            const base = liveSnapshot.terminals.find(
+              (t) => t.address === input.terminal,
+            )
+            if (base?.engine === 'agy') {
+              return {
+                ok: false,
+                rewound: false,
+                code: 'unsupported_agent',
+                message: 'Antigravity does not support conversation rewind.',
+              }
+            }
+            if (state.failNextResend) {
+              state.failNextResend = false
+              return {
+                ok: false,
+                rewound: false,
+                code: 'rewind_failed',
+                message: 'Simulated rewind failure',
+              }
+            }
+            const nextTerm = addMockTerminal(
+              input.terminal,
+              `${input.terminal}-resend`,
+              'resend',
+            )
+            return {
+              ok: true,
+              terminal: nextTerm,
+              replacedTerminal: input.terminal,
+              send: { turn: 3, started: true, status: 'working' },
+            }
+          },
+          branchSession: async (input) => {
+            herdrBranches.push({
+              terminal: input.terminal,
+              messageId: input.messageId,
+              mode: input.mode,
+            })
+            const base =
+              liveSnapshot.terminals.find(
+                (t) => t.address === input.terminal,
+              ) ?? liveSnapshot.terminals[0]!
+            const nextTerm = addMockTerminal(
+              input.terminal,
+              `${input.terminal}-branch-${input.mode}`,
+              'branch',
+            )
+            return {
+              ok: true,
+              terminal: nextTerm,
+              sessionId: `branch-${input.terminal}`,
+              ...(input.mode === 'before'
+                ? { text: `Prompt for **${base.engine}**` }
+                : {}),
+            }
+          },
         } satisfies HerdrBridge<Message>,
         workspaceInspector: {
           gitStatus: async () => ({
@@ -826,20 +1043,19 @@ test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip
   }
 }, 25_000)
 
-test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, Retry, and native Terminal Rewind', async () => {
+test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Retry/Edit, Create Branch, and 5-engine matrix', async () => {
   const script = await installActionsFixture()
   try {
     await page.setViewportSize({ width: 1024, height: 720 })
     await openRenderer()
     const sidebar = page.getByLabel('Sidebar')
 
-    // 1. Claude live idle: Copy MD/Plain, Reply, Retry, Edit & resend, Rewind -> Terminal (/rewind).
+    // 1. Claude live idle: Edit & resend banner, Cancel restores prior draft, failure keeps edited draft, success rewinds & restores prior draft.
     await sidebar.getByRole('button', { name: /Claude Agent/ }).click()
     const claudeUser = page.locator('[data-reading-id="t-claude-u1"]')
     const claudeAsst = page.locator('[data-reading-id="t-claude-a1"]')
     await claudeAsst.waitFor()
 
-    // Edit & resend prefills composer with dismissible banner, stays isolated across terminal switches, and Cancel restores prior draft.
     const claudeComposer = page.locator('textarea[data-draft="herdr:t-claude"]')
     await claudeComposer.fill('Existing unsent note')
     await claudeUser.hover()
@@ -848,12 +1064,34 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
     await editBanner.waitFor()
     expect(await claudeComposer.inputValue()).toBe('Prompt for **claude**')
 
-    // Switch to Codex: banner must NOT leak onto Codex; switch back to Claude: banner & Cancel still restore prior draft.
+    // Switch to Codex: banner must NOT leak onto Codex; switch back to Claude: Cancel restores prior draft.
     await sidebar.getByRole('button', { name: /Codex Agent/ }).click()
     await page.locator('[data-reading-id="t-codex-a1"]').waitFor()
     expect(await editBanner.count()).toBe(0)
     await sidebar.getByRole('button', { name: /Claude Agent/ }).click()
     await editBanner.waitFor()
+    await editBanner
+      .getByRole('button', { name: 'Cancel editing message' })
+      .click()
+    await editBanner.waitFor({ state: 'detached' })
+    expect(await claudeComposer.inputValue()).toBe('Existing unsent note')
+
+    // Failed Edit & resend keeps edited draft and shows explicit error notice without calling plain herdr.send.
+    await claudeUser.hover()
+    await claudeUser.getByRole('button', { name: 'Edit & resend' }).click()
+    await editBanner.waitFor()
+    await claudeComposer.fill('Edited Claude prompt')
+    await page.evaluate(() => {
+      window.__msgActionTest!.failNextResend = true
+    })
+    await claudeComposer.press('Enter')
+    await page.getByText('Simulated rewind failure').waitFor()
+    expect(await claudeComposer.inputValue()).toBe('Edited Claude prompt')
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
+    ).toBe(0)
+
+    // Cancel restores prior note, then clear draft for Reply test.
     await editBanner
       .getByRole('button', { name: 'Cancel editing message' })
       .click()
@@ -879,91 +1117,161 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
       text: '> Reply from claude with code.\n\nCan you elaborate?',
     })
 
-    // Assistant Retry resends the preceding user prompt.
+    // 2. Native GUI HerdrRewindDialog opened from message `Rewind to here`:
+    // displays 3 mode cards, live diff preview, gates Restore behind safety checkbox, renders in all 3 themes,
+    // executes rewind, navigates to rewound terminal, and restores prompt into Composer.
     await claudeAsst.hover()
-    await claudeAsst.getByRole('button', { name: 'Retry message' }).click()
-    await page.waitForFunction(
-      () => window.__msgActionTest!.herdrSends.length === 2,
-    )
+    await claudeAsst.getByRole('button', { name: 'Rewind to here' }).click()
+    const rewindDialog = page.getByRole('dialog', { name: 'Rewind' })
+    await rewindDialog.waitFor()
+    const previewBox = rewindDialog.locator('[data-rewind-preview="true"]')
+    await previewBox.waitFor()
+    expect(await previewBox.textContent()).toContain('1 file will change')
+    expect(await previewBox.textContent()).toContain('src/app.ts')
+    expect(await previewBox.textContent()).toContain('const b = 1')
+
     expect(
-      await page.evaluate(() => window.__msgActionTest!.herdrSends[1]),
-    ).toEqual({
-      terminal: 't-claude',
-      text: 'Prompt for **claude**',
+      await rewindDialog
+        .getByRole('radio', { name: /Restore code and conversation/ })
+        .count(),
+    ).toBe(1)
+    expect(
+      await rewindDialog
+        .getByRole('radio', { name: /Restore conversation only/ })
+        .count(),
+    ).toBe(1)
+    expect(
+      await rewindDialog
+        .getByRole('radio', { name: /Restore code only/ })
+        .count(),
+    ).toBe(1)
+
+    // Theme parity check (light, dark, high-contrast) while dialog is open.
+    for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t
+      }, theme)
+      const box = (await rewindDialog.boundingBox())!
+      expect(box.width).toBeGreaterThan(360)
+      expect(box.x).toBeGreaterThanOrEqual(8)
+    }
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.theme
     })
 
-    // Rewind in Terminal switches viewMode to terminal and sends `/rewind`.
-    await claudeAsst.hover()
-    await claudeAsst.getByRole('button', { name: 'Rewind in Terminal' }).click()
-    await page.locator('[data-view-mode="terminal"]').waitFor()
-    await page.waitForFunction(
-      () => window.__msgActionTest!.herdrSends.length === 3,
-    )
-    expect(
-      await page.evaluate(() => window.__msgActionTest!.herdrSends[2]),
-    ).toEqual({
-      terminal: 't-claude',
-      text: '/rewind',
+    const confirmSubmitBtn = rewindDialog.getByRole('button', {
+      name: 'Restore 1 file & rewind',
     })
+    expect(await confirmSubmitBtn.isDisabled()).toBe(true)
+    await rewindDialog.getByText('Confirm modifying 1 workspace file').click()
+    expect(await confirmSubmitBtn.isDisabled()).toBe(false)
+    await confirmSubmitBtn.click()
+    await rewindDialog.waitFor({ state: 'hidden' })
 
-    // 2. Codex live idle: Rewind in Terminal switches to Terminal and sends `['esc', 'esc']`.
+    const rewoundComposer = page.locator(
+      'textarea[data-draft="herdr:t-claude-rewound"]',
+    )
+    await rewoundComposer.waitFor()
+    expect(await rewoundComposer.inputValue()).toBe('Prompt for **claude**')
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrRewinds),
+    ).toEqual([
+      { terminal: 't-claude', messageId: 't-claude-u1', mode: 'both' },
+    ])
+
+    // 3. Codex: `/rewind` typed in Composer intercepts and opens native HerdrRewindDialog without calling herdr.send.
     await sidebar.getByRole('button', { name: /Codex Agent/ }).click()
     const codexAsst = page.locator('[data-reading-id="t-codex-a1"]')
     await codexAsst.waitFor()
-    await codexAsst.hover()
-    await codexAsst.getByRole('button', { name: 'Rewind in Terminal' }).click()
-    await page.locator('[data-view-mode="terminal"]').waitFor()
-    await page.waitForFunction(
-      () => window.__msgActionTest!.herdrKeys.length === 1,
-    )
+    const codexComposer = page.locator('textarea[data-draft="herdr:t-codex"]')
+    await codexComposer.fill('/rewind')
+    await codexComposer.press('Enter')
+    await rewindDialog.waitFor()
     expect(
-      await page.evaluate(() => window.__msgActionTest!.herdrKeys[0]),
+      await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
+    ).toBe(1)
+    await page.keyboard.press('Escape')
+    await rewindDialog.waitFor({ state: 'hidden' })
+
+    // Assistant Retry on Codex calls true destructive `rewindForResend` (NOT herdr.send).
+    await codexAsst.hover()
+    await codexAsst.getByRole('button', { name: 'Retry message' }).click()
+    await page.locator('textarea[data-draft="herdr:t-codex-resend"]').waitFor()
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrResends.at(-1)),
     ).toEqual({
       terminal: 't-codex',
-      keys: ['esc', 'esc'],
+      messageId: 't-codex-u1',
+      text: 'Prompt for **codex**',
     })
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
+    ).toBe(1)
 
-    // 3. pi and Vela CLI live idle: Rewind sends `/tree`.
-    for (const [label, addr] of [
-      ['Pi Agent', 't-pi'],
-      ['Vela Agent', 't-vela'],
-    ] as const) {
-      await sidebar.getByRole('button', { name: new RegExp(label) }).click()
-      const asst = page.locator(`[data-reading-id="${addr}-a1"]`)
-      await asst.waitFor()
-      await asst.hover()
-      await asst.getByRole('button', { name: 'Rewind in Terminal' }).click()
-      await page.locator('[data-view-mode="terminal"]').waitFor()
-    }
-    const sendsAfterTree = await page.evaluate(() =>
-      window.__msgActionTest!.herdrSends.slice(-2),
+    // 4. pi (`before` on user -> prefills composer) and Vela (`after` on assistant -> no prefill): Create Branch in ⋯ menu.
+    await sidebar.getByRole('button', { name: /Pi Agent/ }).click()
+    const piUser = page.locator('[data-reading-id="t-pi-u1"]')
+    await piUser.waitFor()
+    await piUser.hover()
+    await piUser.getByRole('button', { name: 'More message actions' }).click()
+    await page
+      .getByRole('menu', { name: 'Message actions' })
+      .getByRole('menuitem', { name: 'Create Branch' })
+      .click()
+    const piBranchComposer = page.locator(
+      'textarea[data-draft="herdr:t-pi-branch-before"]',
     )
-    expect(sendsAfterTree).toEqual([
-      { terminal: 't-pi', text: '/tree' },
-      { terminal: 't-vela', text: '/tree' },
+    await piBranchComposer.waitFor()
+    expect(await piBranchComposer.inputValue()).toBe('Prompt for **pi**')
+
+    await sidebar.getByRole('button', { name: /Vela Agent/ }).click()
+    const velaAsst = page.locator('[data-reading-id="t-vela-a1"]')
+    await velaAsst.waitFor()
+    await velaAsst.hover()
+    await velaAsst.getByRole('button', { name: 'More message actions' }).click()
+    await page
+      .getByRole('menu', { name: 'Message actions' })
+      .getByRole('menuitem', { name: 'Create Branch' })
+      .click()
+    const velaBranchComposer = page.locator(
+      'textarea[data-draft="herdr:t-vela-branch-after"]',
+    )
+    await velaBranchComposer.waitFor()
+    expect(await velaBranchComposer.inputValue()).toBe('')
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrBranches),
+    ).toEqual([
+      { terminal: 't-pi', messageId: 't-pi-u1', mode: 'before' },
+      { terminal: 't-vela', messageId: 't-vela-a1', mode: 'after' },
     ])
 
-    // 4. AGY live idle: Copy, Reply, Retry, Edit present; Rewind honestly omitted.
+    // 5. AGY live idle: Rewind & Create Branch honestly omitted; Retry surfaces explicit unsupported error without silent herdr.send.
     await sidebar.getByRole('button', { name: /AGY Agent/ }).click()
     const agyUser = page.locator('[data-reading-id="t-agy-u1"]')
     await agyUser.waitFor()
     expect(
-      await agyUser.getByRole('button', { name: 'Copy message' }).count(),
-    ).toBe(1)
-    expect(
-      await agyUser.getByRole('button', { name: 'Reply to message' }).count(),
-    ).toBe(1)
-    expect(
-      await agyUser.getByRole('button', { name: 'Retry message' }).count(),
-    ).toBe(1)
-    expect(
-      await agyUser.getByRole('button', { name: 'Edit & resend' }).count(),
-    ).toBe(1)
-    expect(
-      await agyUser.getByRole('button', { name: 'Rewind in Terminal' }).count(),
+      await agyUser.getByRole('button', { name: 'Rewind to here' }).count(),
     ).toBe(0)
+    await agyUser.hover()
+    await agyUser.getByRole('button', { name: 'More message actions' }).click()
+    const agyMenu = page.getByRole('menu', { name: 'Message actions' })
+    await agyMenu.waitFor()
+    expect(
+      await agyMenu.getByRole('menuitem', { name: 'Create Branch' }).count(),
+    ).toBe(0)
+    await page.keyboard.press('Escape')
+    await agyMenu.waitFor({ state: 'hidden' })
 
-    // 5. Working terminal: Copy & Reply present; Retry, Edit, Rewind omitted.
+    await agyUser.hover()
+    await agyUser.getByRole('button', { name: 'Retry message' }).click()
+    await page
+      .getByText('Antigravity does not support conversation rewind.')
+      .waitFor()
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
+    ).toBe(1)
+
+    // 6. Working terminal: Copy & Reply present; Retry, Edit, Rewind omitted.
     await sidebar.getByRole('button', { name: /Working Claude/ }).click()
     const busyUser = page.locator('[data-reading-id="t-busy-u1"]')
     await busyUser.waitFor()
@@ -980,12 +1288,10 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
       await busyUser.getByRole('button', { name: 'Edit & resend' }).count(),
     ).toBe(0)
     expect(
-      await busyUser
-        .getByRole('button', { name: 'Rewind in Terminal' })
-        .count(),
+      await busyUser.getByRole('button', { name: 'Rewind to here' }).count(),
     ).toBe(0)
 
-    // 6. Finished terminal: Copy MD & Copy Plain Text enabled; Reply, Retry, Edit, Rewind omitted.
+    // 7. Finished terminal: Copy MD & Copy Plain Text enabled; Reply, Retry, Edit, Rewind omitted.
     await page.evaluate(() =>
       window.__msgActionTest!.navigateTerminal('t-done'),
     )
@@ -1002,9 +1308,7 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
       await doneAsst.getByRole('button', { name: 'Retry message' }).count(),
     ).toBe(0)
     expect(
-      await doneAsst
-        .getByRole('button', { name: 'Rewind in Terminal' })
-        .count(),
+      await doneAsst.getByRole('button', { name: 'Rewind to here' }).count(),
     ).toBe(0)
     await doneAsst.getByRole('button', { name: 'More message actions' }).click()
     await page
@@ -1017,4 +1321,4 @@ test('Herdr Chat: 5-engine capability matrix, Reply chip, Edit & resend banner, 
   } finally {
     await script.dispose()
   }
-}, 30_000)
+}, 40_000)

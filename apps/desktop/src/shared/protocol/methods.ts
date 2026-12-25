@@ -89,6 +89,11 @@ export const HERDR_METHODS = [
   'takeQueuedMessage',
   'removeQueuedMessage',
   'clearQueue',
+  'listRewindPoints',
+  'previewRewind',
+  'executeRewind',
+  'rewindForResend',
+  'branchSession',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [
