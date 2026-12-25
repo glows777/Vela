@@ -134,7 +134,16 @@ const mutationOptions: MutationObserverInit = {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeFilter: ['style', 'class', 'hidden', 'open', 'width', 'height'],
+  attributeFilter: [
+    'style',
+    'class',
+    'hidden',
+    'open',
+    'width',
+    'height',
+    'data-revealing',
+    'data-streaming',
+  ],
 }
 
 function prefersReducedMotion(): boolean {
@@ -240,14 +249,18 @@ export class Conversation extends Component<
   }
 
   private syncStreaming(records: readonly MutationRecord[]) {
-    let sawChildList = false
+    let shouldReconcile = false
     for (const record of records) {
-      if (record.type === 'childList') {
-        sawChildList = true
+      if (
+        record.type === 'childList' ||
+        record.attributeName === 'data-revealing' ||
+        record.attributeName === 'data-streaming'
+      ) {
+        shouldReconcile = true
         break
       }
     }
-    if (sawChildList || (this.streaming && !this.streaming.isConnected)) {
+    if (shouldReconcile || (this.streaming && !this.streaming.isConnected)) {
       this.reconcileStreamingObserver()
     }
   }
@@ -276,6 +289,7 @@ export class Conversation extends Component<
     const count = syncUnseenTracker(this.unseen, collectReadingRows(node), {
       following: this.place.follow,
       suppress: Boolean(this.props.suppressUnseen),
+      seed: reset,
     })
     if (this.state.unseenCount !== count) {
       this.setState({ unseenCount: count })

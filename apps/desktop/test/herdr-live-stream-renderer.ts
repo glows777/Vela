@@ -2038,6 +2038,74 @@ export async function verifyHerdrLiveStream(
       cursorLockDrift.maxDrift,
       JSON.stringify(cursorLockDrift),
     ).toBeLessThanOrEqual(2)
+
+    //    (e) Round 2 regressions:
+    //        (i) Returning to a scrolled-up (!following) terminal must NOT count existing history as unseen.
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await page.getByRole('button', { name: 'Jump to bottom' }).waitFor()
+    // Switch away to Agy Burst and return to scrolled-up Claude Stream -> 0 unseen badge!
+    await page
+      .getByRole('button', { name: /Agy Burst/ })
+      .first()
+      .click()
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-reading-id="a-hist-a1"]')),
+    )
+    await page
+      .getByRole('button', { name: /Claude Stream/ })
+      .first()
+      .click()
+    await page.getByRole('button', { name: 'Jump to bottom' }).waitFor()
+    expect(await page.locator('[data-jump-badge="true"]').count()).toBe(0)
+
+    //        (ii) Attribute-only `data-revealing` removal on leaf completion reconciles `streaming`
+    //             and clears `data-height-floor` even without a concurrent childList mutation.
+    await page.getByRole('button', { name: 'Jump to bottom' }).click()
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-a2-attr-u',
+            sessionId: 'sess-claude',
+            role: 'user',
+            text: 'Attribute-only reveal completion check',
+            createdAt: '2026-12-18T12:08:10.000Z',
+          },
+          {
+            id: 'c-a2-attr-only',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'Leaf reveal completion without createdAt timestamp still reconciles streaming observer cleanly.',
+            createdAt: '',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 56,
+      })
+    }, floorMsgs)
+    await page.waitForFunction(() => {
+      const row = document.querySelector('[data-reading-id="c-a2-attr-only"]')
+      const host = row?.closest<HTMLElement>('[data-transcript-item="true"]')
+      return (
+        Boolean(row?.textContent?.includes('reconciles streaming observer')) &&
+        !document.querySelector('[data-revealing="true"]') &&
+        !host?.dataset.heightFloor
+      )
+    })
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }

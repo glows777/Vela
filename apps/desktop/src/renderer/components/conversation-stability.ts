@@ -116,6 +116,29 @@ function clearFloorStyle(el: HTMLElement | null): void {
   el.style.removeProperty('--vela-floor-height')
 }
 
+function resolveCommittedRunContainer(
+  container: HTMLElement,
+  runId: string,
+): HTMLElement | null {
+  const matches = container.querySelectorAll<HTMLElement>(
+    `[data-run="${escapeAttrValue(runId)}"][data-reading-id]`,
+  )
+  if (matches.length === 0) return null
+  // Pick the last visible match (skipping process parts clipped inside collapsed `TurnRollup`),
+  // then promote to its enclosing assistant `<article>` so min-height matches `LiveStreamTurn` 1:1.
+  let chosen: HTMLElement | null = null
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const candidate = matches[i]!
+    const collapsible = candidate.closest<HTMLElement>('.vela-collapsible')
+    if (collapsible && collapsible.dataset.open === 'false') continue
+    chosen = candidate
+    break
+  }
+  const target = chosen ?? matches[matches.length - 1]!
+  const article = target.closest<HTMLElement>('article[data-role="assistant"]')
+  return article && container.contains(article) ? article : target
+}
+
 /**
  * Manages the active streaming turn height floor and its `200ms` ease-out release
  * when streaming settles, with guaranteed zero leaked `rAF` timers.
@@ -177,10 +200,20 @@ export class StreamingHeightFloorController {
 
     if (streamingEl) {
       this.cancelRelease()
+      let carriedFloor = 0
       if (streamingEl !== this.activeEl) {
+        if (
+          this.activeEl &&
+          !this.activeEl.isConnected &&
+          this.activeEl.dataset.livePreview === 'true' &&
+          streamingEl.dataset.revealing === 'true'
+        ) {
+          carriedFloor = this.floorPx
+        }
         this.clearActive()
         this.activeEl = streamingEl
         this.activeRunId = streamingEl.dataset.run ?? null
+        this.floorPx = carriedFloor
       }
       const contentH = measureNaturalContentHeight(streamingEl)
       const nextFloor = computeStreamingFloor(
@@ -197,7 +230,7 @@ export class StreamingHeightFloorController {
     }
 
     // Streaming settled: hand off floor to either the same still-connected element
-    // (e.g. Herdr `data-revealing` finished) or the committed row sharing `data-run`.
+    // (e.g. Herdr `data-revealing` finished) or the committed assistant container sharing `data-run`.
     if (!this.activeEl) return
     const prevEl = this.activeEl
     const prevRunId = this.activeRunId
@@ -210,9 +243,7 @@ export class StreamingHeightFloorController {
     const targetEl = prevEl.isConnected
       ? prevEl
       : prevRunId
-        ? container.querySelector<HTMLElement>(
-            `[data-run="${escapeAttrValue(prevRunId)}"][data-reading-id]`,
-          )
+        ? resolveCommittedRunContainer(container, prevRunId)
         : null
 
     if (prevEl !== targetEl) clearFloorStyle(prevEl)
@@ -433,16 +464,23 @@ export type UnseenTrackerState = {
   knownIds: Set<string>
   lastBottomId: string | null
   unseenCount: number
+  seeded: boolean
 }
 
 export function createUnseenTracker(): UnseenTrackerState {
-  return { knownIds: new Set(), lastBottomId: null, unseenCount: 0 }
+  return {
+    knownIds: new Set(),
+    lastBottomId: null,
+    unseenCount: 0,
+    seeded: false,
+  }
 }
 
 export function resetUnseenTracker(state: UnseenTrackerState): void {
   state.knownIds.clear()
   state.lastBottomId = null
   state.unseenCount = 0
+  state.seeded = false
 }
 
 function parseReadingIds(
@@ -508,18 +546,19 @@ function rowHasAnyKnown(
 
 /**
  * Updates `state` with the current ordered transcript rows and returns the unseen arrival count.
- * - While `following` or `suppress` (history load / `loadEarlier` / revalidating): records all
- *   rows as known without incrementing unseen count (and clears unseen count when `following`).
- * - While `!following && !suppress`: counts only newly appended bottom rows (or newly merged
- *   trailing IDs on the last turn), ignoring prepended older history (`loadEarlier`).
+ * - While `following`, `suppress`, `seed` (re-opening a session), or before baseline seeding
+ *   (e.g. async history hydrating after `open()` while `!following`): records all rows as known
+ *   without incrementing unseen count (and clears unseen count when `following`).
+ * - While `!following && !suppress && seeded`: counts only newly appended bottom rows (or newly
+ *   merged trailing IDs on the last turn), ignoring prepended older history (`loadEarlier`).
  */
 export function syncUnseenTracker(
   state: UnseenTrackerState,
   rows: readonly ReadingRowDescriptor[],
-  options: { following: boolean; suppress?: boolean },
+  options: { following: boolean; suppress?: boolean; seed?: boolean },
 ): number {
-  const { following, suppress = false } = options
-  if (following || suppress) {
+  const { following, suppress = false, seed = false } = options
+  if (following || suppress || seed || !state.seeded) {
     for (const row of rows) rememberRow(state.knownIds, row)
     let bottomId: string | null = null
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -530,6 +569,9 @@ export function syncUnseenTracker(
     }
     state.lastBottomId =
       bottomId ?? (rows.length > 0 ? rows[rows.length - 1]!.id : null)
+    if (rows.length > 0 || following) {
+      state.seeded = true
+    }
     if (following) state.unseenCount = 0
     return state.unseenCount
   }

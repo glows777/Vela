@@ -70,12 +70,13 @@ describe('StreamingHeightFloor pure math', () => {
   })
 })
 
-function makeFakeBox(height: number, runId?: string) {
+function makeFakeBox(
+  height: number,
+  datasetInit: Record<string, string | undefined> = {},
+) {
   let contentH = height
   const props = new Map<string, string>()
-  const dataset: Record<string, string | undefined> = runId
-    ? { run: runId }
-    : {}
+  const dataset: Record<string, string | undefined> = { ...datasetInit }
   const child = {
     getBoundingClientRect: () => ({
       top: 100,
@@ -88,6 +89,7 @@ function makeFakeBox(height: number, runId?: string) {
     childElementCount: 1,
     children: [child],
     dataset,
+    closest: (_selector: string): unknown => null,
     style: {
       setProperty(name: string, value: string) {
         props.set(name, value)
@@ -140,9 +142,10 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
       const ctrl = new StreamingHeightFloorController()
       const container = {
         clientHeight: 800,
-        querySelector: () => null,
+        contains: () => true,
+        querySelectorAll: () => [],
       } as unknown as HTMLElement
-      const turn = makeFakeBox(420, 'run-1')
+      const turn = makeFakeBox(420, { run: 'run-1' })
 
       // Streaming starts -> sets holding floor to 420px.
       ctrl.update(turn as unknown as HTMLElement, container, {
@@ -222,6 +225,119 @@ describe('StreamingHeightFloorController lifecycle & zero-leak cleanup', () => {
       expect(turn.dataset.heightFloor).toBeUndefined()
       expect(turn.floorVar()).toBeUndefined()
       expect(scheduled.size).toBe(0)
+
+      ctrl.clear()
+      expect(scheduled.size).toBe(0)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCaf
+      globalThis.performance = origPerf
+    }
+  })
+
+  test('hands off floor to enclosing assistant article on Native multi-step settle (skipping collapsed TurnRollup processPart) and carries floor across Tier 1 -> Tier 2 Herdr handoff', () => {
+    const origRaf = globalThis.requestAnimationFrame
+    const origCaf = globalThis.cancelAnimationFrame
+    const origPerf = globalThis.performance
+    const scheduled = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    let now = 2000
+
+    globalThis.performance = {
+      ...origPerf,
+      now: () => now,
+    } as Performance
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextId++
+      scheduled.set(id, cb)
+      return id
+    }
+    globalThis.cancelAnimationFrame = (id) => {
+      scheduled.delete(id)
+    }
+
+    try {
+      // 1. Native multi-step settle: LiveStreamTurn unmounts, MessageView renders enclosing
+      //    <article data-role="assistant"> with a hidden collapsed processPart followed by visible answerPart.
+      const assistantArticle = makeFakeBox(240, { role: 'assistant' })
+      const collapsedRollup = { dataset: { open: 'false' } }
+      const hiddenProcessPart = makeFakeBox(0, {
+        run: 'run-multi',
+        readingId: 'p-proc',
+      })
+      hiddenProcessPart.closest = (sel: string) =>
+        sel === '.vela-collapsible'
+          ? collapsedRollup
+          : sel === 'article[data-role="assistant"]'
+            ? assistantArticle
+            : null
+      const visibleAnswerPart = makeFakeBox(180, {
+        run: 'run-multi',
+        readingId: 'p-ans',
+      })
+      visibleAnswerPart.closest = (sel: string) =>
+        sel === 'article[data-role="assistant"]' ? assistantArticle : null
+
+      const liveTurn = makeFakeBox(460, {
+        run: 'run-multi',
+        streaming: 'true',
+      })
+      const container = {
+        clientHeight: 800,
+        contains: (el: unknown) => el === assistantArticle,
+        querySelectorAll: () => [hiddenProcessPart, visibleAnswerPart],
+      } as unknown as HTMLElement
+
+      const ctrl = new StreamingHeightFloorController()
+      ctrl.update(liveTurn as unknown as HTMLElement, container, {
+        following: true,
+        reducedMotion: false,
+      })
+      expect(liveTurn.floorVar()).toBe('460px')
+
+      // LiveStreamTurn unmounts; settle must target `assistantArticle`, NOT `hiddenProcessPart`.
+      liveTurn.isConnected = false
+      ctrl.update(undefined, container, {
+        following: true,
+        reducedMotion: false,
+      })
+      expect(hiddenProcessPart.dataset.heightFloor).toBeUndefined()
+      expect(hiddenProcessPart.floorVar()).toBeUndefined()
+      expect(assistantArticle.dataset.heightFloor).toBe('releasing')
+      expect(assistantArticle.floorVar()).toBe('460px')
+      expect(scheduled.size).toBe(1)
+
+      // Finish 200ms release cleanly.
+      now = 2220
+      const [id1, cb1] = [...scheduled.entries()][0]!
+      scheduled.delete(id1)
+      cb1(now)
+      expect(assistantArticle.dataset.heightFloor).toBeUndefined()
+      expect(assistantArticle.floorVar()).toBeUndefined()
+      expect(scheduled.size).toBe(0)
+
+      // 2. Tier 1 (`data-live-preview="true"` disconnected) -> Tier 2 (`data-revealing="true"`) handoff
+      //    must carry previous high-water floor instead of resetting to 0.
+      const tier1Preview = makeFakeBox(380, {
+        streaming: 'true',
+        livePreview: 'true',
+        run: 'herdr-turn-1',
+      })
+      ctrl.update(tier1Preview as unknown as HTMLElement, container, {
+        following: true,
+        reducedMotion: false,
+      })
+      expect(tier1Preview.floorVar()).toBe('380px')
+
+      tier1Preview.isConnected = false
+      const tier2Reveal = makeFakeBox(190, { revealing: 'true' })
+      ctrl.update(tier2Reveal as unknown as HTMLElement, container, {
+        following: true,
+        reducedMotion: false,
+      })
+      expect(tier1Preview.floorVar()).toBeUndefined()
+      expect(tier2Reveal.dataset.heightFloor).toBe('holding')
+      expect(tier2Reveal.floorVar()).toBe('380px')
 
       ctrl.clear()
       expect(scheduled.size).toBe(0)
@@ -524,5 +640,58 @@ describe('UnseenTrackerState for JumpToBottom badge', () => {
     expect(tracker.unseenCount).toBe(0)
     expect(tracker.lastBottomId).toBeNull()
     expect(tracker.knownIds.size).toBe(0)
+    expect(tracker.seeded).toBe(false)
+  })
+
+  test('returning to a scrolled-up (!following) session and async hydration after reset seed baseline with 0 unseen', () => {
+    const tracker = createUnseenTracker()
+    const history = Array.from({ length: 20 }, (_, i) => row(`m${i + 1}`))
+
+    // Re-entering a scrolled-up session with existing history already mounted: seed: true -> 0 unseen!
+    resetUnseenTracker(tracker)
+    expect(
+      syncUnseenTracker(tracker, history, {
+        following: false,
+        suppress: false,
+        seed: true,
+      }),
+    ).toBe(0)
+    expect(tracker.seeded).toBe(true)
+
+    // Subsequent genuinely new arrival while still scrolled up -> 1 unseen.
+    expect(
+      syncUnseenTracker(tracker, [...history, row('m21')], {
+        following: false,
+        suppress: false,
+      }),
+    ).toBe(1)
+
+    // Re-entering a scrolled-up session while DOM is initially empty, then async history hydrates -> 0 unseen!
+    resetUnseenTracker(tracker)
+    expect(
+      syncUnseenTracker(tracker, [], {
+        following: false,
+        suppress: false,
+        seed: true,
+      }),
+    ).toBe(0)
+    expect(tracker.seeded).toBe(false)
+
+    // Async history arrives with 20 rows while still !following -> seeds baseline, 0 unseen!
+    expect(
+      syncUnseenTracker(tracker, history, {
+        following: false,
+        suppress: false,
+      }),
+    ).toBe(0)
+    expect(tracker.seeded).toBe(true)
+
+    // Genuine live message after hydration -> 1 unseen!
+    expect(
+      syncUnseenTracker(tracker, [...history, row('m21')], {
+        following: false,
+        suppress: false,
+      }),
+    ).toBe(1)
   })
 })
