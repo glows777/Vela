@@ -29,12 +29,15 @@ import {
   normalizeTerminal,
   prepareRunParams,
 } from './model.ts'
+import { captureSlashEchoBeforeSend } from './slash-echo.ts'
 import {
   type DeliverHardenedPromptOptions,
   deliverHardenedPrompt,
   type HerdrPromptDeliveryClient,
 } from './submit-guard.ts'
 import type { HerdrTransport } from './transport.ts'
+
+export { captureSlashEchoBeforeSend }
 
 const SEND_DRAFT_WAIT_TIMEOUT_MS = 65_000
 const SEND_WAIT_TIMEOUT_MS = 190_000

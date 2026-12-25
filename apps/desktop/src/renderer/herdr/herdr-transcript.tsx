@@ -433,6 +433,8 @@ export function HerdrTranscriptBody({
   loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
+  onOpenTerminal,
+  onOpenWorkspaceFile,
   messageActionCallbacks,
   conversationRef,
 }: {
@@ -449,6 +451,8 @@ export function HerdrTranscriptBody({
   loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  onOpenTerminal?: () => void
+  onOpenWorkspaceFile?: (relPath: string) => void
   messageActionCallbacks?: HerdrMessageActionCallbacks
   conversationRef?: RefObject<ScrollAnchor | null>
 }) {
@@ -466,6 +470,8 @@ export function HerdrTranscriptBody({
     loadEarlierError,
     onLoadEarlier,
     onSelectTerminal,
+    onOpenTerminal,
+    onOpenWorkspaceFile,
     messageActionCallbacks,
   })
   const imageRefreshKey = `${terminal.turn}:${terminal.status_ms ?? 0}:${state.messages.length}`

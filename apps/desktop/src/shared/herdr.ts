@@ -8,6 +8,12 @@ import type {
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
 import type {
+  HerdrArchivedChat,
+  HerdrExtrasBridge,
+  HerdrExtrasRequest,
+  HerdrScheduledSend,
+} from './herdr-extras.ts'
+import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
@@ -32,9 +38,10 @@ import type {
   HerdrModelState,
 } from './herdr-model.ts'
 import type {
+  HerdrOpsBridge,
+  HerdrOpsRequest,
   HerdrPtyHeadroom,
   HerdrSleepState,
-  HerdrSleepTerminalResult,
   HerdrTransportRetryState,
 } from './herdr-ops-types.ts'
 import {
@@ -52,6 +59,7 @@ import {
 } from './herdr-queue.ts'
 import type { OutputImage } from './images.ts'
 
+export type * from './herdr-extras.ts'
 export type * from './herdr-interactions.ts'
 export type * from './herdr-machines.ts'
 export type * from './herdr-model.ts'
@@ -213,12 +221,11 @@ export type HerdrSnapshot = {
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
   /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
   queues?: Record<string, HerdrTerminalQueueState>
-  /** Idle sleeping terminals keyed by qualified terminal address. */
   sleeping?: Record<string, HerdrSleepState>
-  /** Active/exhausted transport auto-retry states keyed by qualified terminal address. */
   transportRetries?: Record<string, HerdrTransportRetryState>
-  /** Local OS PTY usage & headroom status (`kern.tty.ptmx_max` on macOS). */
   ptyHeadroom?: HerdrPtyHeadroom
+  scheduledSends?: Record<string, HerdrScheduledSend>
+  archivedChats?: HerdrArchivedChat[]
   error?: string
 }
 
@@ -481,8 +488,6 @@ export type HerdrRequest =
   | { method: 'run'; input: HerdrRunInput }
   | { method: 'launchAgent'; intent: HerdrLaunchAgentIntent }
   | { method: 'resumeTerminal'; terminal: string }
-  | { method: 'sleepTerminal'; terminal: string }
-  | { method: 'wakeTerminal'; terminal: string }
   | { method: 'get'; terminal: string }
   | { method: 'kill'; terminal: string }
   | { method: 'rm'; terminal: string }
@@ -548,6 +553,8 @@ export type HerdrRequest =
   | { method: 'takeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
+  | HerdrExtrasRequest
+  | HerdrOpsRequest
 
 export type HerdrWakeTerminalResult =
   | { woken: true; terminal: HerdrTerminal }
@@ -557,15 +564,18 @@ export type HerdrWakeTerminalResult =
  * Renderer-facing Herdr contract (`window.vela.herdr`).
  * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
  */
-export interface HerdrBridge<TMessage = unknown> {
+export interface HerdrBridge<TMessage = unknown>
+  extends HerdrExtrasBridge<
+      HerdrTranscriptState<TMessage>,
+      HerdrResumeTerminalResult
+    >,
+    HerdrOpsBridge<HerdrWakeTerminalResult> {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
   run(input: HerdrRunInput): Promise<HerdrTerminal>
   launchAgent?(intent: HerdrLaunchAgentIntent): Promise<HerdrTerminal>
   resumeTerminal?(terminal: string): Promise<HerdrResumeTerminalResult>
-  sleepTerminal?(terminal: string): Promise<HerdrSleepTerminalResult>
-  wakeTerminal?(terminal: string): Promise<HerdrWakeTerminalResult>
   get(terminal: string): Promise<HerdrTerminal>
   kill(terminal: string): Promise<HerdrTerminal>
   rm(terminal: string): Promise<void>

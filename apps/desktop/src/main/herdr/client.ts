@@ -8,6 +8,7 @@
 import {
   HERDR_APP_DOC,
   type HerdrAppDoc,
+  type HerdrArchivedChat,
   type HerdrAttachHandle,
   type HerdrAttachOptions,
   type HerdrConnectionState,
@@ -23,6 +24,7 @@ import {
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
+  type HerdrScheduledSend,
   type HerdrSendOptions,
   type HerdrSendResult,
   type HerdrSleepState,
@@ -80,42 +82,30 @@ import { HcReplyError, HerdrTransport } from './transport.ts'
 
 export { HcReplyError }
 
-const DEFAULT_RPC_TIMEOUT_MS = 15_000
-const DEFAULT_HELLO_TIMEOUT_MS = 10_000
-/** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
-const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000
-const DEFAULT_RECONNECT_BASE_MS = 500
-const DEFAULT_RECONNECT_MAX_MS = 15_000
-const DEFAULT_EVENT_CREDIT_THRESHOLD = 32 * 1024
-const DEFAULT_ATTACH_FLUSH_MS = 16
-const DEFAULT_ATTACH_MAX_BYTES = 64 * 1024
-const DEFAULT_SNAPSHOT_COALESCE_MS = 16
+const DEFAULT_CLIENT_CONFIG = {
+  rpcTimeoutMs: 15_000,
+  helloTimeoutMs: 10_000,
+  /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
+  heartbeatTimeoutMs: 45_000,
+  reconnectBaseMs: 500,
+  reconnectMaxMs: 15_000,
+  eventCreditThresholdBytes: 32 * 1024,
+  attachFlushMs: 16,
+  attachMaxBytes: 64 * 1024,
+  snapshotCoalesceMs: 16,
+} as const
 
-export type HerdrClientOptions = {
+export type HerdrClientOptions = Partial<
+  Record<keyof typeof DEFAULT_CLIENT_CONFIG, number>
+> & {
   socketPath?: string
   env?: Record<string, string | undefined>
   home?: string
-  rpcTimeoutMs?: number
-  helloTimeoutMs?: number
-  heartbeatTimeoutMs?: number
-  reconnectBaseMs?: number
-  reconnectMaxMs?: number
-  eventCreditThresholdBytes?: number
-  attachFlushMs?: number
-  attachMaxBytes?: number
-  snapshotCoalesceMs?: number
 }
 
 export class HerdrClient {
   private readonly cfg: {
-    rpcTimeoutMs: number
-    helloTimeoutMs: number
-    heartbeatTimeoutMs: number
-    reconnectBaseMs: number
-    reconnectMaxMs: number
-    eventCreditThresholdBytes: number
-    attachFlushMs: number
-    attachMaxBytes: number
+    -readonly [K in keyof typeof DEFAULT_CLIENT_CONFIG]: number
   }
 
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
@@ -141,6 +131,8 @@ export class HerdrClient {
   private sleeping: Record<string, HerdrSleepState> = {}
   private transportRetries: Record<string, HerdrTransportRetryState> = {}
   private ptyHeadroom: HerdrPtyHeadroom | undefined
+  private scheduledSends: Record<string, HerdrScheduledSend> = {}
+  private archivedChats: HerdrArchivedChat[] = []
   private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
@@ -157,24 +149,19 @@ export class HerdrClient {
   private docGen = 0
 
   constructor(private readonly options: HerdrClientOptions = {}) {
-    this.cfg = {
-      rpcTimeoutMs: options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
-      helloTimeoutMs: options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS,
-      heartbeatTimeoutMs:
-        options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS,
-      reconnectBaseMs: options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS,
-      reconnectMaxMs: options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS,
-      eventCreditThresholdBytes:
-        options.eventCreditThresholdBytes ?? DEFAULT_EVENT_CREDIT_THRESHOLD,
-      attachFlushMs: options.attachFlushMs ?? DEFAULT_ATTACH_FLUSH_MS,
-      attachMaxBytes: options.attachMaxBytes ?? DEFAULT_ATTACH_MAX_BYTES,
+    this.cfg = { ...DEFAULT_CLIENT_CONFIG }
+    for (const key of Object.keys(
+      DEFAULT_CLIENT_CONFIG,
+    ) as (keyof typeof DEFAULT_CLIENT_CONFIG)[]) {
+      const value = options[key]
+      if (value !== undefined) this.cfg[key] = value
     }
     this.herdrAppAvailable = isHerdrAppAvailable({
       home: options.home,
       env: options.env,
     })
     this.snapshotCoalescer = new HerdrSnapshotCoalescer(
-      options.snapshotCoalesceMs ?? DEFAULT_SNAPSHOT_COALESCE_MS,
+      this.cfg.snapshotCoalesceMs,
       (update) => {
         this.snapshot = update.snapshot
         for (const listener of this.listeners) listener(update.snapshot)
@@ -257,6 +244,8 @@ export class HerdrClient {
     this.emitSnapshot('immediate')
   }
   setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
+    if (Object.keys(this.queues).length === 0 && Object.keys(next).length === 0)
+      return
     this.queues = { ...next }
     this.emitSnapshot('immediate')
   }
@@ -272,6 +261,21 @@ export class HerdrClient {
   }
   setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void {
     this.ptyHeadroom = headroom
+    this.emitSnapshot('immediate')
+  }
+  setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
+    if (
+      Object.keys(this.scheduledSends).length === 0 &&
+      Object.keys(next).length === 0
+    ) {
+      return
+    }
+    this.scheduledSends = { ...next }
+    this.emitSnapshot('immediate')
+  }
+  setArchivedChats(next: readonly HerdrArchivedChat[]): void {
+    if (this.archivedChats.length === 0 && next.length === 0) return
+    this.archivedChats = [...next]
     this.emitSnapshot('immediate')
   }
 
@@ -336,16 +340,6 @@ export class HerdrClient {
     return execMachine(this.requireTransport(), this.cfg.rpcTimeoutMs, opts)
   }
 
-  private upsertMachine(machine: HerdrMachine, removeName?: string): void {
-    this.machines = [
-      ...this.machines.filter(
-        (m) => m.name !== machine.name && m.name !== removeName,
-      ),
-      machine,
-    ]
-    this.emitSnapshot()
-  }
-
   async machineConnect(machine: string): Promise<HerdrMachine> {
     const transport = this.requireTransport()
     const normalized = await connectMachineRpc(transport, machine)
@@ -356,6 +350,16 @@ export class HerdrClient {
       }
     }
     return normalized
+  }
+
+  private upsertMachine(machine: HerdrMachine, dropName?: string): void {
+    this.machines = [
+      ...this.machines.filter(
+        (m) => m.name !== machine.name && m.name !== dropName,
+      ),
+      machine,
+    ]
+    this.emitSnapshot()
   }
 
   async machineAdd(input: HerdrMachineAddInput): Promise<HerdrMachine> {
@@ -738,8 +742,8 @@ export class HerdrClient {
   }
 
   private clearTimers(): void {
-    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer)
-    if (this.heartbeatTimer !== undefined) clearTimeout(this.heartbeatTimer)
+    clearTimeout(this.reconnectTimer)
+    clearTimeout(this.heartbeatTimer)
     this.reconnectTimer = undefined
     this.heartbeatTimer = undefined
     this.snapshotCoalescer.clearTimer()
@@ -772,6 +776,8 @@ export class HerdrClient {
       sleeping: this.sleeping,
       transportRetries: this.transportRetries,
       ptyHeadroom: this.ptyHeadroom,
+      scheduledSends: this.scheduledSends,
+      archivedChats: this.archivedChats,
       lastError: this.lastError,
     }
   }

@@ -14,6 +14,12 @@ const OVERLAY_SCROLLBAR_GUARD_PX = 14
 const TERMINAL_PROFILE_WAIT_MS = 250
 const TERMINAL_FONTS_WAIT_MS = 200
 export const PENDING_LOCAL_RESIZE_TTL_MS = 2_000
+export const GA1_FOLLOW_INPUT_MS = 1_500
+
+export type Ga1FollowState = {
+  lastInputAt: number
+  prevRows: string[]
+}
 
 export type PendingLocalResize = {
   key: string
@@ -307,6 +313,195 @@ export function revealTerminalWrapCursor(
     wrap.scrollTop = target
   }
   stickWrapToBottom.current = isViewportWrapFollowing(wrap, term)
+}
+
+/** Reads visible terminal rows as trimmed strings for `ga1Follow` diffing. */
+export function readTerminalVisibleRows(
+  term: TerminalBufferCursorLike | null,
+): string[] {
+  if (!term || term.rows <= 0) return []
+  const active = term.buffer.active
+  const rows: string[] = []
+  for (let row = 0; row < term.rows; row += 1) {
+    const line = active.getLine(active.viewportY + row)
+    rows.push(line ? line.translateToString(true) : '')
+  }
+  return rows
+}
+
+/** Returns the first and last row indices that changed between two visible frames. */
+export function findChangedTerminalRows(
+  prevRows: readonly string[],
+  nextRows: readonly string[],
+): { first: number; last: number } | null {
+  const len = Math.max(prevRows.length, nextRows.length)
+  let first = -1
+  let last = -1
+  for (let i = 0; i < len; i += 1) {
+    if ((prevRows[i] ?? '') !== (nextRows[i] ?? '')) {
+      if (first < 0) first = i
+      last = i
+    }
+  }
+  return first >= 0 ? { first, last } : null
+}
+
+/**
+ * Minimal scroll-to-show calculation (`ga1ScrollToShow`): keeps `[topPx, bottomPx]`
+ * in view without unnecessary scrolling, and top-aligns regions taller than the
+ * viewport so top-anchored pickers like `/resume` stay cleanly visible.
+ */
+export function computeGa1ScrollToShow(
+  topPx: number,
+  bottomPx: number,
+  scrollTop: number,
+  clientHeight: number,
+  maxScrollTop: number,
+  marginPx: number,
+): number {
+  const clamp = (v: number) => Math.max(0, Math.min(maxScrollTop, v))
+  if (topPx >= scrollTop && bottomPx <= scrollTop + clientHeight) {
+    return scrollTop
+  }
+  if (bottomPx - topPx > clientHeight) {
+    return Math.round(clamp(topPx - marginPx))
+  }
+  if (topPx < scrollTop) {
+    return Math.round(clamp(topPx - marginPx))
+  }
+  return Math.round(clamp(bottomPx + marginPx - clientHeight))
+}
+
+/**
+ * Computes `original`-mode post-keypress cursor/changed-row follow (`ga1Follow`,
+ * `1500ms` window). Follows the cursor row when visible and inside/adjacent to
+ * changed rows; otherwise follows the changed row band so top-anchored TUI
+ * pickers like `/resume` stay visible instead of snapping to the bottom.
+ */
+export function computeGa1FollowScrollTop(options: {
+  wrap: TerminalWrapScrollMetrics
+  term: TerminalBufferCursorLike | null
+  prevRows: readonly string[]
+  nextRows: readonly string[]
+  cursorVisible: boolean
+  lastInputAtMs: number
+  nowMs: number
+}):
+  | { handled: false }
+  | { handled: true; scrollTop: number; pinnedAtBottom: boolean } {
+  const {
+    wrap,
+    term,
+    prevRows,
+    nextRows,
+    cursorVisible,
+    lastInputAtMs,
+    nowMs,
+  } = options
+  if (lastInputAtMs <= 0 || nowMs - lastInputAtMs > GA1_FOLLOW_INPUT_MS) {
+    return { handled: false }
+  }
+  const maxScrollTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight)
+  if (maxScrollTop <= 2 || !term || term.rows <= 0) {
+    return { handled: false }
+  }
+  const rowHeight = wrap.scrollHeight / term.rows
+  const margin = rowHeight
+  const cursorY = Math.max(
+    0,
+    Math.min(term.rows - 1, term.buffer.active.cursorY),
+  )
+  const changed = findChangedTerminalRows(prevRows, nextRows)
+
+  let bandTop: number
+  let bandBottom: number
+  if (!changed) {
+    if (!cursorVisible) return { handled: false }
+    bandTop = cursorY * rowHeight
+    bandBottom = (cursorY + 1) * rowHeight
+  } else if (
+    cursorVisible &&
+    cursorY >= changed.first - 1 &&
+    cursorY <= changed.last + 1
+  ) {
+    bandTop = cursorY * rowHeight
+    bandBottom = (cursorY + 1) * rowHeight
+  } else {
+    bandTop = changed.first * rowHeight
+    bandBottom = (changed.last + 1) * rowHeight
+  }
+
+  const scrollTop = computeGa1ScrollToShow(
+    bandTop,
+    bandBottom,
+    wrap.scrollTop,
+    wrap.clientHeight,
+    maxScrollTop,
+    margin,
+  )
+  const pinnedAtBottom = isViewportWrapAtBottom({
+    scrollTop,
+    clientHeight: wrap.clientHeight,
+    scrollHeight: wrap.scrollHeight,
+  })
+  return { handled: true, scrollTop, pinnedAtBottom }
+}
+
+/** Detects whether xterm's hardware cursor (`DECTCEM`) is currently visible. */
+export function isTerminalCursorVisible(term: Terminal | null): boolean {
+  if (!term) return false
+  const coreHidden = (
+    term as unknown as {
+      _core?: { coreService?: { isCursorHidden?: boolean } }
+    }
+  )._core?.coreService?.isCursorHidden
+  if (typeof coreHidden === 'boolean') return !coreHidden
+  return Boolean(term.element?.querySelector('.xterm-cursor'))
+}
+
+/**
+ * Applies `ga1Follow` after an xterm `data` write completes in `original` mode.
+ * Returns `true` when `ga1Follow` handled viewport scrolling for this frame.
+ */
+export function applyGa1FollowOnWrite(options: {
+  wrap: HTMLElement | null
+  term: Terminal
+  ga1State: Ga1FollowState
+  programmaticWrapScrollTop: { current: number | null }
+  stickWrapToBottom: { current: boolean }
+  cancelWrapBottomScroll: () => void
+  nowMs?: number
+}): boolean {
+  const {
+    wrap,
+    term,
+    ga1State,
+    programmaticWrapScrollTop,
+    stickWrapToBottom,
+    cancelWrapBottomScroll,
+    nowMs = Date.now(),
+  } = options
+  const prevRows = ga1State.prevRows
+  const nextRows = readTerminalVisibleRows(term)
+  ga1State.prevRows = nextRows
+  if (!wrap) return false
+  const result = computeGa1FollowScrollTop({
+    wrap,
+    term,
+    prevRows,
+    nextRows,
+    cursorVisible: isTerminalCursorVisible(term),
+    lastInputAtMs: ga1State.lastInputAt,
+    nowMs,
+  })
+  if (!result.handled) return false
+  cancelWrapBottomScroll()
+  if (Math.abs(wrap.scrollTop - result.scrollTop) > 1) {
+    programmaticWrapScrollTop.current = result.scrollTop
+    wrap.scrollTop = result.scrollTop
+  }
+  stickWrapToBottom.current = result.pinnedAtBottom
+  return true
 }
 
 export type ViewportScrollbarMetrics = {

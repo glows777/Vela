@@ -8,6 +8,12 @@ import { z } from 'zod'
 import { isPlainRecord } from './common.ts'
 import { defineRpcContract } from './contract.ts'
 import {
+  archiveIdSchema,
+  HerdrArchivedChatSchema,
+  HerdrScheduledSendSchema,
+  HerdrSetScheduledSendInputSchema,
+} from './herdr-extras-schemas.ts'
+import {
   boundedString,
   HerdrAttachOptionsSchema,
   HerdrLaunchAgentIntentSchema,
@@ -575,6 +581,66 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.void(),
     },
+    setScheduledSend: {
+      params: z.object({
+        method: z.literal('setScheduledSend'),
+        input: HerdrSetScheduledSendInputSchema,
+      }),
+      result: HerdrScheduledSendSchema,
+    },
+    cancelScheduledSend: {
+      params: z.object({
+        method: z.literal('cancelScheduledSend'),
+        terminal: terminalSchema,
+      }),
+      result: z.boolean(),
+    },
+    sendScheduledNow: {
+      params: z.object({
+        method: z.literal('sendScheduledNow'),
+        terminal: terminalSchema,
+      }),
+      result: z.boolean(),
+    },
+    archiveTerminal: {
+      params: z.object({
+        method: z.literal('archiveTerminal'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrArchivedChatSchema,
+    },
+    listArchivedChats: {
+      params: z.object({ method: z.literal('listArchivedChats') }),
+      result: z.array(HerdrArchivedChatSchema),
+    },
+    getArchivedTranscript: {
+      params: z.object({
+        method: z.literal('getArchivedTranscript'),
+        archiveId: archiveIdSchema,
+      }),
+      result: HerdrTranscriptStateSchema,
+    },
+    loadEarlierArchivedTranscript: {
+      params: z.object({
+        method: z.literal('loadEarlierArchivedTranscript'),
+        archiveId: archiveIdSchema,
+      }),
+      result: HerdrTranscriptStateSchema,
+    },
+    reopenArchivedChat: {
+      params: z.object({
+        method: z.literal('reopenArchivedChat'),
+        archiveId: archiveIdSchema,
+      }),
+      result: HerdrResumeTerminalResultSchema,
+    },
+    forgetArchivedChat: {
+      params: z.object({
+        method: z.literal('forgetArchivedChat'),
+        archiveId: archiveIdSchema,
+      }),
+      result: z.boolean(),
+    },
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
@@ -623,5 +689,8 @@ export const herdrRpcContract = defineRpcContract({
     HerdrSendQueuedNowInput: HerdrSendQueuedNowInputSchema,
     HerdrSendQueuedNowResult: HerdrSendQueuedNowResultSchema,
     HerdrQueueItemInput: HerdrQueueItemInputSchema,
+    HerdrScheduledSend: HerdrScheduledSendSchema,
+    HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
+    HerdrArchivedChat: HerdrArchivedChatSchema,
   },
 })

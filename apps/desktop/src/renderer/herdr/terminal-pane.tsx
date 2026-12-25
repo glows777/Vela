@@ -58,6 +58,7 @@ import {
   updateAltModifierState,
 } from './terminal-keys.ts'
 import { useTerminalLayout } from './terminal-layout-hook.ts'
+import { applyLightPanelRescueToTerminal } from './terminal-light-panel.ts'
 import { createTerminalWebLinkHandler } from './terminal-links.ts'
 import type {
   ResolvedTerminalAppearance,
@@ -67,11 +68,14 @@ import { formatTerminalFontSize } from './terminal-typography.ts'
 import {
   captureTerminalScrollSnapshot,
   formatTerminalLinkError,
+  type Ga1FollowState,
   getNavigatorKeyboard,
   isMacPlatform,
   isPointerOnElementScrollbar,
+  isTerminalCursorVisible,
   isViewportWrapFollowing,
   type PendingLocalResize,
+  readTerminalVisibleRows,
   restoreTerminalScrollOnShow,
   revealTerminalWrapCursor,
   type TerminalScrollSnapshot,
@@ -114,6 +118,7 @@ export function TerminalPane({
   const pendingLocalResizesRef = useRef<PendingLocalResize[]>([])
   const stickWrapToBottomRef = useRef(true)
   const programmaticWrapScrollTopRef = useRef<number | null>(null)
+  const ga1StateRef = useRef<Ga1FollowState>({ lastInputAt: 0, prevRows: [] })
   const pendingFitRef = useRef<{
     followBottom: boolean
     preserveViewportY: number | null
@@ -222,6 +227,7 @@ export function TerminalPane({
   })
   const {
     surface,
+    surfaceRef: appearanceSurfaceRef,
     fontLigatures,
     baseFontSize,
     autoFontSize,
@@ -321,6 +327,7 @@ export function TerminalPane({
       fontWeightBold: initial.fontWeightBold,
       lineHeight: initial.lineHeight,
       macOptionIsMeta: false,
+      minimumContrastRatio: initial.minimumContrastRatio,
       scrollback: initial.scrollback,
       theme: initial.theme,
     })
@@ -367,6 +374,14 @@ export function TerminalPane({
 
     const searchResultsSub =
       searchAddon.onDidChangeResults(handleResultsChanged)
+    const renderSub = term.onRender(({ start, end }) =>
+      applyLightPanelRescueToTerminal(
+        term,
+        appearanceSurfaceRef.current,
+        start,
+        end,
+      ),
+    )
 
     term.open(container)
 
@@ -401,7 +416,14 @@ export function TerminalPane({
     const forwardInput = (data: string) => {
       if (!visibleRef.current) return
       if (!focusedRef.current) focusTerminal()
-      if (!fittedRef.current) {
+      ga1StateRef.current.lastInputAt = Date.now()
+      if (ga1StateRef.current.prevRows.length === 0) {
+        ga1StateRef.current.prevRows = readTerminalVisibleRows(term)
+      }
+      if (
+        !fittedRef.current &&
+        (widthModeRef.current !== 'original' || isTerminalCursorVisible(term))
+      ) {
         revealTerminalWrapCursor(
           viewportWrapRef.current,
           term,
@@ -490,6 +512,7 @@ export function TerminalPane({
       textarea?.removeEventListener('focus', onFocus)
       textarea?.removeEventListener('blur', onBlur)
       searchResultsSub.dispose()
+      renderSub.dispose()
       dataSub.dispose()
       term.dispose()
       termRef.current = null
@@ -497,6 +520,7 @@ export function TerminalPane({
       searchRef.current = null
     }
   }, [
+    appearanceSurfaceRef,
     applyShrinkLayoutNow,
     cancelShrinkRaf,
     cancelWrapBottomScroll,
@@ -515,6 +539,7 @@ export function TerminalPane({
   const { status, statusDetail, triggerReconnect } = useTerminalAttach({
     address,
     termRef,
+    viewportWrapRef,
     handleRef,
     autoFocusRef,
     visibleRef,
@@ -528,6 +553,7 @@ export function TerminalPane({
     ptySizeRef,
     stickWrapToBottomRef,
     programmaticWrapScrollTopRef,
+    ga1StateRef,
     savedScrollRef,
     fontsLoadedBeforeAttachRef,
     setFocused,
@@ -543,6 +569,7 @@ export function TerminalPane({
     requestWrapFit: fitToPane,
     syncShrinkLayout: applyShrinkLayoutNow,
     scheduleWrapBottomScroll,
+    cancelWrapBottomScroll,
   })
 
   // Preserve live attach stream & scroll position across hidden <-> visible toggles.

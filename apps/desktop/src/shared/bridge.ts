@@ -350,6 +350,10 @@ export interface DesktopBridge
   openLarkChat(chatId: string): Promise<void>
   openMessageLink(url: string): Promise<void>
   copyMessageCode(text: string): Promise<void>
+  saveMessageTableCsv?(input: {
+    csv: string
+    suggestedName?: string
+  }): Promise<{ saved: boolean; path?: string }>
   showContextMenu(items: ContextMenuItem[]): Promise<string | null>
   listRoutines(
     channel: string,
@@ -504,6 +508,10 @@ export type Request =
   | { method: 'openLarkChat'; chatId: string }
   | { method: 'openMessageLink'; url: string }
   | { method: 'copyMessageCode'; text: string }
+  | {
+      method: 'saveMessageTableCsv'
+      input: { csv: string; suggestedName?: string }
+    }
   | { method: 'showContextMenu'; items: ContextMenuItem[] }
   | { method: 'listRoutines'; channel: string; chatId: string }
   | {

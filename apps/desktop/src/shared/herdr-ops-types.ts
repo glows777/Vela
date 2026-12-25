@@ -35,3 +35,12 @@ export type HerdrTransportRetryState = {
   error: string
   exhausted: boolean
 }
+
+export type HerdrOpsRequest =
+  | { method: 'sleepTerminal'; terminal: string }
+  | { method: 'wakeTerminal'; terminal: string }
+
+export interface HerdrOpsBridge<TWakeResult = unknown> {
+  sleepTerminal?(terminal: string): Promise<HerdrSleepTerminalResult>
+  wakeTerminal?(terminal: string): Promise<TWakeResult>
+}

@@ -6,9 +6,11 @@
 import {
   HERDR_TITLE_LABEL,
   type HerdrAppDoc,
+  type HerdrArchivedChat,
   type HerdrConnectionState,
   type HerdrMachine,
   type HerdrPtyHeadroom,
+  type HerdrScheduledSend,
   type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrTemplate,
@@ -81,6 +83,8 @@ export type HerdrSnapshotBuildState = {
   sleeping: Readonly<Record<string, HerdrSleepState>>
   transportRetries: Readonly<Record<string, HerdrTransportRetryState>>
   ptyHeadroom?: HerdrPtyHeadroom
+  scheduledSends?: Readonly<Record<string, HerdrScheduledSend>>
+  archivedChats?: readonly HerdrArchivedChat[]
   lastError?: string
 }
 
@@ -136,6 +140,11 @@ export function buildReconciledHerdrSnapshot(
   const hasQueues = Object.keys(state.queues).length > 0
   const hasSleeping = Object.keys(state.sleeping).length > 0
   const hasRetries = Object.keys(state.transportRetries).length > 0
+  const hasScheduledSends =
+    state.scheduledSends !== undefined &&
+    Object.keys(state.scheduledSends).length > 0
+  const hasArchivedChats =
+    state.archivedChats !== undefined && state.archivedChats.length > 0
   const base: Omit<HerdrSnapshot, 'sidebarTree'> = {
     connection: state.connection,
     socketPath: state.socketPath,
@@ -152,6 +161,10 @@ export function buildReconciledHerdrSnapshot(
     ...(hasSleeping ? { sleeping: { ...state.sleeping } } : {}),
     ...(hasRetries ? { transportRetries: { ...state.transportRetries } } : {}),
     ...(state.ptyHeadroom ? { ptyHeadroom: state.ptyHeadroom } : {}),
+    ...(hasScheduledSends
+      ? { scheduledSends: { ...state.scheduledSends } }
+      : {}),
+    ...(hasArchivedChats ? { archivedChats: [...state.archivedChats!] } : {}),
     ...(state.lastError ? { error: state.lastError } : {}),
   }
   const candidate: HerdrSnapshot = {

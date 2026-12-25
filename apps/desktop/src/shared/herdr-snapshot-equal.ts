@@ -6,7 +6,9 @@
 
 import type {
   HerdrAppDoc,
+  HerdrArchivedChat,
   HerdrMachine,
+  HerdrScheduledSend,
   HerdrSnapshot,
   HerdrSpace,
   HerdrTab,
@@ -314,6 +316,41 @@ export function sameHerdrPtyHeadroom(
   )
 }
 
+export function sameHerdrScheduledSend(
+  a: HerdrScheduledSend,
+  b: HerdrScheduledSend,
+): boolean {
+  if (a === b) return true
+  return (
+    a.terminal === b.terminal &&
+    a.text === b.text &&
+    a.sendAt === b.sendAt &&
+    a.createdAt === b.createdAt &&
+    a.lastError === b.lastError
+  )
+}
+
+export function sameHerdrArchivedChat(
+  a: HerdrArchivedChat,
+  b: HerdrArchivedChat,
+): boolean {
+  if (a === b) return true
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.engine === b.engine &&
+    a.machine === b.machine &&
+    a.cwd === b.cwd &&
+    a.spaceId === b.spaceId &&
+    a.spaceName === b.spaceName &&
+    a.sessionId === b.sessionId &&
+    a.transcriptPath === b.transcriptPath &&
+    a.terminalAddress === b.terminalAddress &&
+    a.archivedAt === b.archivedAt &&
+    a.canReopen === b.canReopen
+  )
+}
+
 function reconcileKeyedArray<T>(
   prev: readonly T[],
   next: readonly T[],
@@ -616,6 +653,20 @@ export function reconcileHerdrSnapshot(
   const ptyHeadroom = sameHerdrPtyHeadroom(prev.ptyHeadroom, next.ptyHeadroom)
     ? prev.ptyHeadroom
     : next.ptyHeadroom
+  const scheduledSends = reconcileRecord(
+    prev.scheduledSends,
+    next.scheduledSends,
+    sameHerdrScheduledSend,
+  )
+  const archivedChats =
+    next.archivedChats && prev.archivedChats
+      ? reconcileKeyedArray(
+          prev.archivedChats,
+          next.archivedChats,
+          (c) => c.id,
+          sameHerdrArchivedChat,
+        )
+      : next.archivedChats
   const terminalsByAddress = new Map(terminals.map((t) => [t.address, t]))
   const sidebarTree =
     next.sidebarTree && prev.sidebarTree
@@ -643,6 +694,8 @@ export function reconcileHerdrSnapshot(
     sleeping === prev.sleeping &&
     transportRetries === prev.transportRetries &&
     ptyHeadroom === prev.ptyHeadroom &&
+    scheduledSends === prev.scheduledSends &&
+    archivedChats === prev.archivedChats &&
     prev.error === next.error
   ) {
     return prev
@@ -667,6 +720,10 @@ export function reconcileHerdrSnapshot(
       ? { transportRetries }
       : {}),
     ...(ptyHeadroom ? { ptyHeadroom } : {}),
+    ...(scheduledSends && Object.keys(scheduledSends).length > 0
+      ? { scheduledSends }
+      : {}),
+    ...(archivedChats && archivedChats.length > 0 ? { archivedChats } : {}),
     ...(next.error ? { error: next.error } : {}),
   }
 }

@@ -9,6 +9,10 @@ import { z } from 'zod'
 import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
 import {
+  HerdrArchivedChatSchema,
+  HerdrScheduledSendSchema,
+} from './herdr-extras-schemas.ts'
+import {
   HerdrPtyHeadroomSchema,
   HerdrSleepStateSchema,
   HerdrSleepTerminalResultSchema,
@@ -237,6 +241,8 @@ export const HerdrSnapshotSchema = z
       .record(z.string(), HerdrTransportRetryStateSchema)
       .optional(),
     ptyHeadroom: HerdrPtyHeadroomSchema.optional(),
+    scheduledSends: z.record(z.string(), HerdrScheduledSendSchema).optional(),
+    archivedChats: z.array(HerdrArchivedChatSchema).optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSnapshot' })

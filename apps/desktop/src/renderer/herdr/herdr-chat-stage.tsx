@@ -8,9 +8,10 @@
  */
 
 import { Paperclip } from 'lucide-react'
-import type { ReactNode, RefObject } from 'react'
+import { type ReactNode, type RefObject, useState } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
+  HerdrScheduledSend,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTerminalQueueState,
@@ -30,16 +31,64 @@ import { HerdrContextRing } from './herdr-context-ring.tsx'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
 import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
+import { HerdrLiveStatusRow } from './herdr-live-preview-turn.tsx'
 import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
 import { HerdrQueueDock } from './herdr-queue-dock.tsx'
+import {
+  HerdrScheduledSendBanner,
+  HerdrScheduledSendButton,
+  HerdrScheduledSendDialog,
+} from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
+import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+
+function HerdrChatLiveFooter({
+  terminal,
+  boundTranscript,
+  snapshot,
+  isGuiChat,
+  isWorking,
+  showSubagents,
+  showLiveStatus,
+  onRefreshTranscript,
+  onSelectTerminal,
+}: {
+  terminal: HerdrTerminal
+  boundTranscript: HerdrTranscriptState | null
+  snapshot?: HerdrSnapshot
+  isGuiChat: boolean
+  isWorking: boolean
+  showSubagents: boolean
+  showLiveStatus: boolean
+  onRefreshTranscript?: () => Promise<void>
+  onSelectTerminal?: (address: string) => void
+}) {
+  return (
+    <>
+      {isGuiChat && showSubagents ? (
+        <HerdrSubagentPill
+          terminal={terminal}
+          messages={boundTranscript?.messages ?? []}
+          isWorking={isWorking}
+          snapshot={snapshot}
+          onRefreshTranscript={onRefreshTranscript}
+          onSelectTerminal={onSelectTerminal}
+        />
+      ) : null}
+      <HerdrLiveStatusRow
+        terminal={terminal}
+        visible={isGuiChat && showLiveStatus}
+      />
+    </>
+  )
+}
 
 export function HerdrTerminalStage({
   terminal,
@@ -135,6 +184,7 @@ export function HerdrChatComposerDock({
   supportsSideChat,
   queue,
   queueBusy = false,
+  scheduledSend,
   notice,
   boundTranscript,
   detectedEngine,
@@ -160,9 +210,14 @@ export function HerdrChatComposerDock({
   onOpenTerminal,
   editingResend = false,
   onCancelEdit,
+  showSubagents = false,
+  showLiveStatus = false,
+  onRefreshTranscript,
+  onSelectTerminal,
   onResumeTerminal,
   onNewAgent,
   onRemoved,
+  onScheduleError,
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
@@ -174,6 +229,7 @@ export function HerdrChatComposerDock({
   supportsSideChat: boolean
   queue?: HerdrTerminalQueueState
   queueBusy?: boolean
+  scheduledSend?: HerdrScheduledSend
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -207,11 +263,31 @@ export function HerdrChatComposerDock({
   onOpenTerminal: () => void
   editingResend?: boolean
   onCancelEdit?: () => void
+  showSubagents?: boolean
+  showLiveStatus?: boolean
+  onRefreshTranscript?: () => Promise<void>
+  onSelectTerminal?: (address: string) => void
   onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
+  onScheduleError?: (message: string) => void
 }): ReactNode {
   const { t } = useI18n()
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [scheduleSeedDraft, setScheduleSeedDraft] = useState(true)
+  const liveFooter = (
+    <HerdrChatLiveFooter
+      terminal={terminal}
+      boundTranscript={boundTranscript}
+      snapshot={snapshot}
+      isGuiChat={isGuiChat}
+      isWorking={isWorking}
+      showSubagents={showSubagents}
+      showLiveStatus={showLiveStatus}
+      onRefreshTranscript={onRefreshTranscript}
+      onSelectTerminal={onSelectTerminal}
+    />
+  )
   const compactAndContinue = useHerdrCompactAndContinue({
     terminal,
     boundTranscript,
@@ -228,23 +304,26 @@ export function HerdrChatComposerDock({
           boundTranscript.binding.kind === 'vela-rpc'),
     )
     return (
-      <div className={styles.composerDock}>
-        <div className={styles.composerInner}>
-          {notice ? (
-            <div className={styles.noticeRow} role="alert">
-              {notice}
-            </div>
-          ) : null}
-          <HerdrFinishedBar
-            terminal={terminal}
-            snapshot={snapshot}
-            canResume={canResume || undefined}
-            onResumeTerminal={onResumeTerminal}
-            onNewAgent={onNewAgent}
-            onRemoved={onRemoved}
-          />
+      <>
+        {liveFooter}
+        <div className={styles.composerDock}>
+          <div className={styles.composerInner}>
+            {notice ? (
+              <div className={styles.noticeRow} role="alert">
+                {notice}
+              </div>
+            ) : null}
+            <HerdrFinishedBar
+              terminal={terminal}
+              snapshot={snapshot}
+              canResume={canResume || undefined}
+              onResumeTerminal={onResumeTerminal}
+              onNewAgent={onNewAgent}
+              onRemoved={onRemoved}
+            />
+          </div>
         </div>
-      </div>
+      </>
     )
   }
 
@@ -279,118 +358,144 @@ export function HerdrChatComposerDock({
   )
 
   return (
-    <div className={styles.composerDock}>
-      <div className={styles.composerInner}>
-        {notice ? (
-          <div className={styles.noticeRow} role="alert">
-            {notice}
-          </div>
-        ) : null}
-        <HerdrSideChatStack
-          key={terminal.address}
-          terminalAddress={terminal.address}
-          onAddToMessage={onAddSideQuote}
-        />
-        {compactAndContinue?.usageLimit ? (
-          <HerdrUsageLimitBanner
-            detail={compactAndContinue.usageLimit.detail}
-            disabled={isWorking || isBlocked}
-            onSwitchAndContinue={compactAndContinue.onSwitchAndContinue}
-            onDismiss={compactAndContinue.onDismissUsageLimit}
+    <>
+      {liveFooter}
+      <div className={styles.composerDock}>
+        <div className={styles.composerInner}>
+          {notice ? (
+            <div className={styles.noticeRow} role="alert">
+              {notice}
+            </div>
+          ) : null}
+          <HerdrSideChatStack
+            key={terminal.address}
+            terminalAddress={terminal.address}
+            onAddToMessage={onAddSideQuote}
           />
-        ) : null}
-        <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
-        <HerdrQueueDock
-          queue={queue}
-          isWorking={isWorking}
-          isBlocked={isBlocked}
-          busy={queueBusy}
-          onSendNow={onQueueSendNow}
-          onEdit={onQueueEdit}
-          onRemove={onQueueRemove}
-          onClear={onQueueClear}
-        />
-        <Composer
-          label={t('herdr.composer.label', { title })}
-          runningPlaceholder={t('herdr.composer.runningPlaceholder', {
-            shortcut: steerShortcut,
-          })}
-          draftKey={`herdr:${terminal.address}`}
-          focusSignal={composerFocusSignal}
-          running={isWorking}
-          allowAttachments
-          slashCommands={slashCommands}
-          mentionTarget={{ kind: 'herdr', address: terminal.address }}
-          mentionSkills={mentionSkills}
-          typeFocusContainerRef={stageContainerRef}
-          enableTypeFocus
-          sendLabel={
-            isWorking
-              ? t('herdr.composer.queueFollowUp')
-              : t('herdr.composer.send')
-          }
-          sendTitle={
-            isWorking
-              ? t('herdr.composer.queueFollowUpTitle')
-              : t('herdr.composer.sendTitle')
-          }
-          steerLabel={t('herdr.composer.steerNow')}
-          steerTitle={
-            isMac
-              ? t('herdr.composer.steerTitleMac')
-              : t('herdr.composer.steerTitleOther')
-          }
-          headerSlot={
-            editingResend && onCancelEdit ? (
-              <HerdrEditResendBanner onCancel={onCancelEdit} />
-            ) : undefined
-          }
-          toolbarEnd={
-            <HerdrContextRing
-              usage={boundTranscript?.contextUsage}
-              onCompact={compactAndContinue?.onCompact}
-              compactDisabled={compactAndContinue?.compactDisabled}
+          {compactAndContinue?.usageLimit ? (
+            <HerdrUsageLimitBanner
+              detail={compactAndContinue.usageLimit.detail}
+              disabled={isWorking || isBlocked}
+              onSwitchAndContinue={compactAndContinue.onSwitchAndContinue}
+              onDismiss={compactAndContinue.onDismissUsageLimit}
             />
-          }
-          onConfirm={onConfirmSend}
-          onSend={onSend}
-          onSteer={isWorking ? onSteer : undefined}
-          onStop={isWorking ? onStop : undefined}
-          renderToolbar={({ pickFiles }) => (
-            <>
-              <button
-                type="button"
-                className={styles.attachBtn}
-                aria-label={t('herdr.composer.attachAria')}
-                title={t('herdr.composer.attachTitle')}
-                onClick={pickFiles}
-              >
-                <Paperclip size={15} aria-hidden="true" />
-              </button>
-              {supportsSideChat ? (
-                <HerdrSideChatButton
-                  terminalAddress={terminal.address}
-                  className={styles.attachBtn}
-                  onFocus={onFocusComposer}
-                />
-              ) : null}
-              <HerdrModelControl
-                controlRef={modelControlRef}
-                terminal={terminal}
-                transcriptModel={boundTranscript?.model}
-                transcriptEffort={boundTranscript?.effort}
-                transcriptMode={boundTranscript?.permissionMode}
-                fallbackLabel={engineLabel}
-                fallbackClassName={styles.engineBadge}
-                onOpenTerminal={onOpenTerminal}
-                onContinue={compactAndContinue?.onContinue}
-                errorContainer={modelErrorSlot}
-                fallback={modelFallback}
+          ) : null}
+          <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
+          <HerdrQueueDock
+            queue={queue}
+            isWorking={isWorking}
+            isBlocked={isBlocked}
+            busy={queueBusy}
+            onSendNow={onQueueSendNow}
+            onEdit={onQueueEdit}
+            onRemove={onQueueRemove}
+            onClear={onQueueClear}
+          />
+          <HerdrScheduledSendBanner
+            scheduled={scheduledSend}
+            onEdit={() => {
+              setScheduleSeedDraft(false)
+              setScheduleOpen(true)
+            }}
+            onError={onScheduleError}
+          />
+          <HerdrScheduledSendDialog
+            open={scheduleOpen}
+            terminalAddress={terminal.address}
+            existing={scheduledSend}
+            seedFromDraft={scheduleSeedDraft}
+            onOpenChange={setScheduleOpen}
+          />
+          <Composer
+            label={t('herdr.composer.label', { title })}
+            runningPlaceholder={t('herdr.composer.runningPlaceholder', {
+              shortcut: steerShortcut,
+            })}
+            draftKey={`herdr:${terminal.address}`}
+            focusSignal={composerFocusSignal}
+            running={isWorking}
+            allowAttachments
+            slashCommands={slashCommands}
+            mentionTarget={{ kind: 'herdr', address: terminal.address }}
+            mentionSkills={mentionSkills}
+            typeFocusContainerRef={stageContainerRef}
+            enableTypeFocus
+            sendLabel={
+              isWorking
+                ? t('herdr.composer.queueFollowUp')
+                : t('herdr.composer.send')
+            }
+            sendTitle={
+              isWorking
+                ? t('herdr.composer.queueFollowUpTitle')
+                : t('herdr.composer.sendTitle')
+            }
+            steerLabel={t('herdr.composer.steerNow')}
+            steerTitle={
+              isMac
+                ? t('herdr.composer.steerTitleMac')
+                : t('herdr.composer.steerTitleOther')
+            }
+            headerSlot={
+              editingResend && onCancelEdit ? (
+                <HerdrEditResendBanner onCancel={onCancelEdit} />
+              ) : undefined
+            }
+            toolbarEnd={
+              <HerdrContextRing
+                usage={boundTranscript?.contextUsage}
+                onCompact={compactAndContinue?.onCompact}
+                compactDisabled={compactAndContinue?.compactDisabled}
               />
-            </>
-          )}
-        />
+            }
+            onConfirm={onConfirmSend}
+            onSend={onSend}
+            onSteer={isWorking ? onSteer : undefined}
+            onStop={isWorking ? onStop : undefined}
+            renderToolbar={({ pickFiles }) => (
+              <>
+                <button
+                  type="button"
+                  className={styles.attachBtn}
+                  aria-label={t('herdr.composer.attachAria')}
+                  title={t('herdr.composer.attachTitle')}
+                  onClick={pickFiles}
+                >
+                  <Paperclip size={15} aria-hidden="true" />
+                </button>
+                {supportsSideChat ? (
+                  <HerdrSideChatButton
+                    terminalAddress={terminal.address}
+                    className={styles.attachBtn}
+                    onFocus={onFocusComposer}
+                  />
+                ) : null}
+                <HerdrScheduledSendButton
+                  active={Boolean(scheduledSend)}
+                  className={styles.attachBtn}
+                  onClick={() => {
+                    setScheduleSeedDraft(true)
+                    setScheduleOpen(true)
+                  }}
+                />
+                <HerdrModelControl
+                  controlRef={modelControlRef}
+                  terminal={terminal}
+                  transcriptModel={boundTranscript?.model}
+                  transcriptEffort={boundTranscript?.effort}
+                  transcriptMode={boundTranscript?.permissionMode}
+                  fallbackLabel={engineLabel}
+                  fallbackClassName={styles.engineBadge}
+                  onOpenTerminal={onOpenTerminal}
+                  onContinue={compactAndContinue?.onContinue}
+                  errorContainer={modelErrorSlot}
+                  fallback={modelFallback}
+                />
+              </>
+            )}
+          />
+        </div>
       </div>
-    </div>
+    </>
   )
 }

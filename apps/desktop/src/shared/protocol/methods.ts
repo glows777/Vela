@@ -92,6 +92,15 @@ export const HERDR_METHODS = [
   'takeQueuedMessage',
   'removeQueuedMessage',
   'clearQueue',
+  'setScheduledSend',
+  'cancelScheduledSend',
+  'sendScheduledNow',
+  'archiveTerminal',
+  'listArchivedChats',
+  'getArchivedTranscript',
+  'loadEarlierArchivedTranscript',
+  'reopenArchivedChat',
+  'forgetArchivedChat',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [

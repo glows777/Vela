@@ -1,0 +1,67 @@
+/*
+ * Restrained 320ms top-to-bottom monochrome paper-mint copy wash (`mcCopySweep`)
+ * over code blocks, strictly honoring `prefers-reduced-motion: reduce`.
+ */
+
+@keyframes vela-copy-sweep {
+  0% {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+  22% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@layer components {
+  .vela-code-body[data-copy-sweep="true"] {
+    overflow: hidden;
+  }
+
+  .vela-copy-sweep-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in oklab, var(--vela-mint) 34%, var(--vela-ink) 5%) 42%,
+      color-mix(in oklab, var(--vela-mint) 18%, transparent) 78%,
+      transparent 100%
+    );
+    will-change: transform, opacity;
+    animation: vela-copy-sweep 320ms cubic-bezier(0.23, 1, 0.32, 1) 1 forwards;
+  }
+
+  :root[data-theme="dark"] .vela-copy-sweep-overlay {
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in oklab, var(--vela-mint) 26%, var(--vela-ink) 8%) 42%,
+      color-mix(in oklab, var(--vela-mint) 12%, transparent) 78%,
+      transparent 100%
+    );
+  }
+
+  :root[data-theme="high-contrast"] .vela-copy-sweep-overlay {
+    background: color-mix(in oklab, var(--vela-mint) 28%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-copy-sweep-overlay {
+      transform: none;
+      animation: none;
+      will-change: auto;
+      background: color-mix(in oklab, var(--vela-mint) 18%, transparent);
+      opacity: 0.55;
+    }
+  }
+}

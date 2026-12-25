@@ -280,6 +280,11 @@ export async function runBackgroundTranscriptRefresh(input: {
     binding: SessionBinding,
     state: HerdrTranscriptState<Message>,
   ) => void
+  transformEmitState?: (
+    address: string,
+    bindingKey: string,
+    state: HerdrTranscriptState<Message>,
+  ) => HerdrTranscriptState<Message>
   onEmitIfChanged: (state: HerdrTranscriptState<Message>) => void
   onSyncLivePreview: (address: string) => void
   onExpireRefresh: () => void
@@ -335,10 +340,15 @@ export async function runBackgroundTranscriptRefresh(input: {
   if (nextState !== result.state) return
   input.onTouchCache(input.address, result.entry)
   input.onEnsureWatchedIfDesired(latestTerminal, result.binding, result.state)
+  const view = input.transformEmitState
+    ? input.transformEmitState(
+        input.address,
+        result.entry.bindingKey,
+        result.state,
+      )
+    : result.state
   input.onEmitIfChanged(
-    result.bindingChanged
-      ? result.state
-      : { ...result.state, backgroundRefresh: true },
+    result.bindingChanged ? view : { ...view, backgroundRefresh: true },
   )
   input.onSyncLivePreview(input.address)
 }
@@ -365,4 +375,49 @@ export function resolveMissingTerminalWithMissGrace(input: {
   if (held && input.prevCached) return input.prevCached.state
   input.unwatch()
   return unboundTranscriptState(input.address, 'terminal_not_found')
+}
+
+/** Single-flight watched refresh runner with queued force-rebind coalescing. */
+export async function runWatchedTranscriptRefresh(input: {
+  address: string
+  forceRebind: boolean
+  isActive: () => boolean
+  inFlight: Set<string>
+  queued: Map<string, boolean>
+  load: (forceRebind: boolean) => Promise<HerdrTranscriptState<Message>>
+  onEmit: (state: HerdrTranscriptState<Message>) => void
+  onSyncLivePreview: () => void
+  onSyncRemotePoll: () => void
+}): Promise<void> {
+  if (!input.isActive()) return
+  if (input.inFlight.has(input.address)) {
+    const prev = input.queued.get(input.address) ?? false
+    input.queued.set(input.address, prev || input.forceRebind)
+    return
+  }
+  input.inFlight.add(input.address)
+  try {
+    const state = await input.load(input.forceRebind)
+    if (input.isActive()) {
+      input.onEmit(state)
+      input.onSyncLivePreview()
+    }
+  } catch {
+    // Errors are surfaced inside HerdrTranscriptState.error.
+  } finally {
+    input.inFlight.delete(input.address)
+    const queuedForceRebind = input.queued.get(input.address)
+    if (
+      queuedForceRebind !== undefined &&
+      input.queued.delete(input.address) &&
+      input.isActive()
+    ) {
+      void runWatchedTranscriptRefresh({
+        ...input,
+        forceRebind: queuedForceRebind,
+      })
+    } else {
+      input.onSyncRemotePoll()
+    }
+  }
 }
