@@ -279,25 +279,25 @@ export class HerdrClient {
     this.emitSnapshot('immediate')
   }
 
-  run(input: HerdrRunInput): Promise<HerdrTerminal> {
+  async run(input: HerdrRunInput): Promise<HerdrTerminal> {
     return runTerminal(this.requireTransport(), input)
   }
-  get(terminal: string): Promise<HerdrTerminal> {
+  async get(terminal: string): Promise<HerdrTerminal> {
     return getTerminal(this.requireTransport(), terminal)
   }
-  kill(terminal: string): Promise<HerdrTerminal> {
+  async kill(terminal: string): Promise<HerdrTerminal> {
     return killTerminal(this.requireTransport(), terminal)
   }
   async rm(terminal: string): Promise<void> {
     await this.requireTransport().call('terminal.rm', { terminal })
   }
-  label(
+  async label(
     terminal: string,
     labels: Record<string, string>,
   ): Promise<HerdrTerminal> {
     return labelTerminal(this.requireTransport(), terminal, labels)
   }
-  send(
+  async send(
     terminal: string,
     text: string,
     opts?: HerdrSendOptions,
@@ -310,10 +310,13 @@ export class HerdrClient {
       opts,
     )
   }
-  keys(terminal: string, keys: string[]): Promise<HerdrKeysResult> {
+  async keys(terminal: string, keys: string[]): Promise<HerdrKeysResult> {
     return keysTerminal(this.requireTransport(), terminal, keys)
   }
-  interrupt(terminal: string, timeout?: number): Promise<HerdrInterruptResult> {
+  async interrupt(
+    terminal: string,
+    timeout?: number,
+  ): Promise<HerdrInterruptResult> {
     return interruptTerminal(
       this.requireTransport(),
       this.cfg.rpcTimeoutMs,
@@ -321,22 +324,22 @@ export class HerdrClient {
       timeout,
     )
   }
-  put(
+  async put(
     terminal: string,
     name: string,
     dataBase64: string,
   ): Promise<HerdrPutResult> {
     return putTerminal(this.requireTransport(), terminal, name, dataBase64)
   }
-  readScreen(terminal: string): Promise<HerdrReadResult> {
+  async readScreen(terminal: string): Promise<HerdrReadResult> {
     return readTerminalScreen(this.requireTransport(), terminal)
   }
   /** Main-process-only; never expose arbitrary paths directly to the renderer. */
-  fileRead(opts: HerdrFileReadOptions): Promise<HerdrFileReadResult> {
+  async fileRead(opts: HerdrFileReadOptions): Promise<HerdrFileReadResult> {
     return readRemoteFile(this.requireTransport(), opts)
   }
   /** Main-process-only; never expose arbitrary commands directly to the renderer. */
-  machineExec(opts: HerdrExecOptions): Promise<HerdrExecResult> {
+  async machineExec(opts: HerdrExecOptions): Promise<HerdrExecResult> {
     return execMachine(this.requireTransport(), this.cfg.rpcTimeoutMs, opts)
   }
 

@@ -288,7 +288,7 @@ export function diffHerdrSnapshot(
   if (titlesDelta) records.sessionTitles = titlesDelta
 
   const diffOptRecord = <T>(
-    key: 'queues' | 'sleeping' | 'transportRetries',
+    key: 'queues' | 'sleeping' | 'transportRetries' | 'scheduledSends',
     p: Readonly<Record<string, T>> | undefined,
     n: Readonly<Record<string, T>> | undefined,
     eq: (a: T, b: T) => boolean,

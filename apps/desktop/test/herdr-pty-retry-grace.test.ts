@@ -688,7 +688,12 @@ describe('Slice C3: 10s chatMissGrace Disconnect Anti-Blanking', () => {
       'Visible across reconnect',
     ])
 
-    // Reconnect before grace expires clears pending miss and keeps chat alive!
+    // Reconnect before grace expires — even with transient `foreground: null` right after hc restart — MUST NOT blank chat!
+    emitSnap(makeSnapshot([{ ...terminal, engine: 'zsh', foreground: null }]))
+    await Bun.sleep(20)
+    expect(updates.some((u) => u.binding.kind === 'unbound')).toBe(false)
+
+    // Once foreground probe settles back to claude, pending miss grace clears cleanly!
     emitSnap(makeSnapshot([terminal]))
     await Bun.sleep(20)
     expect(service.hasPendingMissGrace('t-grace')).toBe(false)

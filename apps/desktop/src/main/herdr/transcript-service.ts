@@ -303,6 +303,7 @@ export class HerdrTranscriptService {
     const state = await this.loadForBinding(terminal, binding)
     const guarded = resolveLoadedStateWithMissGrace({
       address,
+      terminal,
       loadedState: state,
       prevCached,
       missGrace: this.missGrace,

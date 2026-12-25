@@ -8,7 +8,11 @@
  */
 
 import type { Message } from '../../shared/bridge.ts'
-import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
 import {
   CHAT_MISS_GRACE_MS,
   evaluateChatMissGrace,
@@ -47,9 +51,20 @@ function isPopulatedTranscriptState(
 
 function isTransientMissState(
   state: HerdrTranscriptState<Message>,
+  terminal?: Pick<HerdrTerminal, 'foreground' | 'labels'>,
 ): string | null {
   if (state.binding.kind === 'unbound') {
-    return state.binding.reason || 'unbound'
+    const reason = state.binding.reason || 'unbound'
+    // Right after herdr-core reconnects, foreground polling may transiently report
+    // `foreground: null` (making a shell-hosted agent look like `shell_terminal`).
+    if (
+      reason === 'shell_terminal' &&
+      terminal &&
+      (terminal.foreground === null || Boolean(terminal.labels['vela.session']))
+    ) {
+      return 'pane_not_found'
+    }
+    return reason
   }
   if (state.error) {
     return 'read_failed'
@@ -222,13 +237,14 @@ export function resolveLoadedStateWithMissGrace<
   TCached extends { state: HerdrTranscriptState<Message> },
 >(input: {
   address: string
+  terminal?: Pick<HerdrTerminal, 'foreground' | 'labels'>
   loadedState: HerdrTranscriptState<Message>
   prevCached: TCached | undefined
   missGrace: HerdrChatMissGraceController
   restoreCached: (cached: TCached) => void
   onExpireRefresh: () => void
 }): HerdrTranscriptState<Message> {
-  const missReason = isTransientMissState(input.loadedState)
+  const missReason = isTransientMissState(input.loadedState, input.terminal)
   if (
     missReason &&
     input.prevCached &&
@@ -331,6 +347,7 @@ export async function runBackgroundTranscriptRefresh(input: {
   }
   const nextState = resolveLoadedStateWithMissGrace({
     address: input.address,
+    terminal: latestTerminal,
     loadedState: result.state,
     prevCached: initialCached,
     missGrace: input.missGrace,
