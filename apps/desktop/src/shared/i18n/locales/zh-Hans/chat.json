@@ -123,6 +123,8 @@
   "chat.composer.steer": "插话引导",
   "chat.composer.steerAria": "立即插话引导",
   "chat.conversation.jumpToBottom": "跳至底部",
+  "chat.conversation.jumpToBottomLive": "跳至底部（正在回复）",
+  "chat.conversation.jumpToBottomUnseen": "跳至底部（{count} 条新消息）",
   "chat.conversation.loadingEarlier": "正在加载更早消息…",
   "chat.conversation.projectChatAria": "项目对话",
   "chat.conversation.retryEarlier": "重试加载更早消息",

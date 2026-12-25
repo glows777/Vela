@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   Component,
   createRef,
+  type MouseEvent,
   type ReactNode,
   type SyntheticEvent,
   type WheelEvent,
@@ -10,18 +11,51 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
+import {
+  captureReadingAnchor,
+  escapeAttrValue,
+  findReadingRow,
+  isInsideScrollableDescendantUpward,
+  READING_BLOCKS_SELECTOR,
+  type ReadingAnchor,
+  readingAnchorTarget,
+  readingTop,
+  serializeReadingIds,
+} from './conversation-anchor.ts'
+import {
+  collectReadingRows,
+  createUnseenTracker,
+  DisclosureCursorLockController,
+  findDisclosureHeader,
+  resetUnseenTracker,
+  StreamingHeightFloorController,
+  syncUnseenTracker,
+} from './conversation-stability.ts'
 import { styles } from './conversation-styles.ts'
 import { ImageViewerScope } from './image-preview.tsx'
 
+export { findReadingRow, serializeReadingIds }
+
 function JumpToBottom({
   visible,
+  unseenCount,
+  working,
   onClick,
 }: {
   visible: boolean
+  unseenCount: number
+  working: boolean
   onClick: () => void
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
+  const badge = unseenCount > 99 ? '99+' : String(unseenCount)
+  const ariaLabel =
+    unseenCount > 0
+      ? t('chat.conversation.jumpToBottomUnseen', { count: badge })
+      : working
+        ? t('chat.conversation.jumpToBottomLive')
+        : t('chat.conversation.jumpToBottom')
   return (
     <AnimatePresence>
       {visible ? (
@@ -29,7 +63,9 @@ function JumpToBottom({
           key="jump"
           type="button"
           className={styles.jumpBottom}
-          aria-label={t('chat.conversation.jumpToBottom')}
+          aria-label={ariaLabel}
+          data-unseen-count={unseenCount > 0 ? unseenCount : undefined}
+          data-jump-working={working ? 'true' : undefined}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'unset' }}
           exit={
@@ -63,27 +99,28 @@ function JumpToBottom({
         >
           <ArrowDown size={13} aria-hidden="true" />
           <span>{t('chat.conversation.jumpToBottom')}</span>
+          {unseenCount > 0 ? (
+            <span
+              className="vela-jump-badge"
+              data-jump-badge="true"
+              aria-hidden="true"
+            >
+              {badge}
+            </span>
+          ) : working ? (
+            <span
+              className="vela-jump-live-dot vela-live-pulse"
+              data-jump-live-dot="true"
+              aria-hidden="true"
+            />
+          ) : null}
         </motion.button>
       ) : null}
     </AnimatePresence>
   )
 }
 
-type Anchor = {
-  id?: string
-  run?: string
-  previous?: Set<string>
-  offset: number
-  bottomOffset: number
-  block?: {
-    element: WeakRef<Element>
-    source?: string
-    index: number
-    fromEnd: number
-    offset: number
-  }
-}
-type Place = { top: number; follow: boolean; anchor?: Anchor }
+type Place = { top: number; follow: boolean; anchor?: ReadingAnchor }
 const places = new Map<string, Place>()
 const jumpDistance = 160
 const followTolerance = 4
@@ -100,21 +137,6 @@ const mutationOptions: MutationObserverInit = {
   attributeFilter: ['style', 'class', 'hidden', 'open', 'width', 'height'],
 }
 
-function isInsideScrollableDescendantUpward(
-  target: EventTarget | null,
-  boundary: HTMLElement,
-): boolean {
-  let el = target instanceof HTMLElement ? target : null
-  while (el && el !== boundary) {
-    if (el.scrollHeight > el.clientHeight + 1 && el.scrollTop > 0) {
-      const overflowY = getComputedStyle(el).overflowY
-      if (overflowY === 'auto' || overflowY === 'scroll') return true
-    }
-    el = el.parentElement
-  }
-  return false
-}
-
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -122,10 +144,18 @@ function prefersReducedMotion(): boolean {
   )
 }
 
+function distanceFromBottom(node: HTMLElement) {
+  return node.scrollHeight - node.clientHeight - node.scrollTop
+}
+
 type ConversationProps = {
   label: string
   place: string
   centered?: boolean
+  /** True while the conversation has an active streaming or working turn. */
+  working?: boolean
+  /** Suppresses unseen-count increments during history load, revalidation, or `loadEarlier`. */
+  suppressUnseen?: boolean
   /** Called when the user scrolls up (`follow === false`) within `topThresholdPx` of the top. */
   onScrollNearTop?: () => void
   /** Notifies when the scroll container transitions between non-scrollable and scrollable. */
@@ -136,187 +166,20 @@ type ConversationProps = {
   children: ReactNode
 }
 
-/** Serialize merged source message IDs for `data-reading-ids` cross-page anchor fallback. */
-export function serializeReadingIds(
-  ids: readonly string[] | undefined,
-): string | undefined {
-  return ids && ids.length > 1 ? JSON.stringify(ids) : undefined
-}
-
-function readingIdsContain(raw: string | undefined, id: string): boolean {
-  if (!raw) return false
-  if (raw.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(raw) as unknown
-      return Array.isArray(parsed) && parsed.includes(id)
-    } catch {
-      return false
-    }
-  }
-  return raw.split(' ').includes(id)
-}
-
-function escapeAttrValue(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(value)
-  }
-  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
-}
-
-/**
- * Resolve a reading anchor row by primary `data-reading-id`, falling back to
- * `data-reading-ids` when an earlier page prepends steps into a merged assistant turn
- * (changing its primary id from `step_k` to `step_1`).
- */
-export function findReadingRow(
-  node: ParentNode,
-  id: string,
-): { row: HTMLElement; matchedByMergedId: boolean } | null {
-  const direct = node.querySelector<HTMLElement>(
-    `[data-reading-id="${escapeAttrValue(id)}"]`,
-  )
-  if (direct) return { row: direct, matchedByMergedId: false }
-  const merged = node.querySelectorAll<HTMLElement>('[data-reading-ids]')
-  for (const el of merged) {
-    if (readingIdsContain(el.dataset.readingIds, id)) {
-      return { row: el, matchedByMergedId: true }
-    }
-  }
-  return null
-}
-
-function distanceFromBottom(node: HTMLElement) {
-  return node.scrollHeight - node.clientHeight - node.scrollTop
-}
-
-// A tool can collapse or an earlier text block can grow without moving the row.
-// Track the mounted node without retaining detached transcripts in `places`.
-// Source offsets survive unseen changes before commit. Keep the ordinal for
-// unindexed history and for repeated indices across separate steps.
-const readingBlocks = '[data-reading-text] > *'
-
-function firstVisible<T extends Element>(
-  elements: NodeListOf<T>,
-  top: number,
-  bottom: number,
-): { element: T; index: number; rect: DOMRect } | undefined {
-  let low = 0
-  let high = elements.length
-  let rect: DOMRect | undefined
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    const candidate = elements[mid]!.getBoundingClientRect()
-    if (candidate.bottom <= top) low = mid + 1
-    else {
-      high = mid
-      rect = candidate
-    }
-  }
-  const element = elements[low]
-  if (!element || !rect || rect.top >= bottom) return
-  return { element, index: low, rect }
-}
-
-function visibleBlock(
-  row: HTMLElement,
-  top: number,
-  bottom: number,
-): Anchor['block'] {
-  const blocks = row.querySelectorAll(readingBlocks)
-  const hit = firstVisible(blocks, top, bottom)
-  if (!hit) return
-  return {
-    element: new WeakRef(hit.element),
-    source: hit.element.getAttribute('data-source') ?? undefined,
-    index: hit.index,
-    fromEnd: Math.max(0, blocks.length - 1 - hit.index),
-    offset: hit.rect.top - top,
-  }
-}
-
-/** Track the first visible message, including the individual parts of a native reply. */
-function capture(node: HTMLElement): Anchor | undefined {
-  const top = node.getBoundingClientRect().top
-  const bottom = top + node.clientHeight
-  const hit = firstVisible(
-    node.querySelectorAll<HTMLElement>('[data-reading-id],[data-streaming]'),
-    top,
-    bottom,
-  )
-  if (!hit) return
-  const row = hit.element
-  const id = row.dataset.readingId
-  const run = row.dataset.run
-  const previous =
-    !id && run
-      ? new Set(
-          Array.from(
-            node.querySelectorAll<HTMLElement>(
-              `[data-run="${escapeAttrValue(run)}"][data-reading-id]`,
-            ),
-            (el) => el.dataset.readingId!,
-          ),
-        )
-      : undefined
-  return {
-    id,
-    run,
-    previous,
-    offset: readingTop(row) - top,
-    bottomOffset: row.getBoundingClientRect().bottom - top,
-    block: visibleBlock(row, top, bottom),
-  }
-}
-
-function readingTarget(
-  row: HTMLElement,
-  anchor: Anchor,
-  matchedByMergedId: boolean,
-) {
-  const block = anchor.block
-  if (block) {
-    let element = block.element.deref()
-    if (!element || !row.contains(element)) {
-      const blocks = Array.from(row.querySelectorAll(readingBlocks))
-      if (matchedByMergedId) {
-        const tailIdx = blocks.length - 1 - block.fromEnd
-        if (tailIdx >= 0 && tailIdx < blocks.length) {
-          block.index = tailIdx
-        }
-      } else if (block.source) {
-        const matches = blocks.filter(
-          (el) => el.getAttribute('data-source') === block.source,
-        )
-        if (matches.length === 1) block.index = blocks.indexOf(matches[0]!)
-      }
-      element = blocks[block.index]
-      if (element) block.element = new WeakRef(element)
-    }
-    if (element) return element.getBoundingClientRect().top - block.offset
-  }
-  if (matchedByMergedId) {
-    return row.getBoundingClientRect().bottom - anchor.bottomOffset
-  }
-  return readingTop(row) - anchor.offset
-}
-
-// Native groups add or remove the turn header outside an individual message.
-function readingTop(row: HTMLElement) {
-  const body = row.querySelector(':scope > [data-turn-header] + *')
-  return (body ?? row).getBoundingClientRect().top
-}
-
 export class Conversation extends Component<
   ConversationProps,
-  { showJump: boolean }
+  { showJump: boolean; unseenCount: number; liveStreaming: boolean }
 > {
-  state = { showJump: false }
+  state = { showJump: false, unseenCount: 0, liveStreaming: false }
   private wrap = createRef<HTMLDivElement>()
   private box = createRef<HTMLElement>()
   private place: Place = { top: 0, follow: true }
   private observer?: ResizeObserver
   private children?: MutationObserver
-  private streaming?: Element
+  private streaming?: HTMLElement
+  private readonly heightFloor = new StreamingHeightFloorController()
+  private readonly disclosureLock = new DisclosureCursorLockController()
+  private readonly unseen = createUnseenTracker()
   private lastHeight = -1
   private lastClient = -1
   private lastFade = -1
@@ -331,12 +194,9 @@ export class Conversation extends Component<
     const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
-    // Observe the viewport plus the active live turn (direct or nested inside Herdr's list wrapper)
-    // while keeping O(1) ResizeObserver registrations.
     this.reconcileStreamingObserver()
     this.children = new MutationObserver((records) => {
       this.syncStreaming(records)
-      // A scroll event may still be queued when a descendant mutates.
       this.readScroll()
       this.restore()
     })
@@ -346,6 +206,8 @@ export class Conversation extends Component<
 
   componentWillUnmount() {
     this.cancelSmoothFollow()
+    this.disclosureLock.cancel()
+    this.heightFloor.clear()
     this.box.current?.removeEventListener('keydown', this.onKeyDown)
     this.children?.disconnect()
     this.observer?.disconnect()
@@ -364,9 +226,13 @@ export class Conversation extends Component<
     const observer = this.observer
     if (!node || !observer) return
     const live =
-      node.querySelector('[data-streaming]') ??
-      node.querySelector('[data-revealing="true"]') ??
+      node.querySelector<HTMLElement>('[data-streaming]') ??
+      node.querySelector<HTMLElement>('[data-revealing="true"]') ??
       undefined
+    const liveStreaming = Boolean(live)
+    if (this.state.liveStreaming !== liveStreaming) {
+      this.setState({ liveStreaming })
+    }
     if (live === this.streaming) return
     if (this.streaming) observer.unobserve(this.streaming)
     this.streaming = live
@@ -383,6 +249,36 @@ export class Conversation extends Component<
     }
     if (sawChildList || (this.streaming && !this.streaming.isConnected)) {
       this.reconcileStreamingObserver()
+    }
+  }
+
+  private syncHeightFloor() {
+    const node = this.box.current
+    if (!node) return
+    this.heightFloor.update(this.streaming, node, {
+      following: this.place.follow,
+      reducedMotion: prefersReducedMotion(),
+      suppress: this.disclosureLock.active,
+      onReleaseFrame: () => {
+        const cur = this.box.current
+        if (!cur || !this.place.follow) return
+        this.place.top = cur.scrollTop
+        this.lastHeight = cur.scrollHeight
+        this.updateJump()
+      },
+    })
+  }
+
+  private syncUnseen(reset = false) {
+    const node = this.box.current
+    if (!node) return
+    if (reset) resetUnseenTracker(this.unseen)
+    const count = syncUnseenTracker(this.unseen, collectReadingRows(node), {
+      following: this.place.follow,
+      suppress: Boolean(this.props.suppressUnseen),
+    })
+    if (this.state.unseenCount !== count) {
+      this.setState({ unseenCount: count })
     }
   }
 
@@ -444,7 +340,6 @@ export class Conversation extends Component<
       previous.children !== this.props.children ||
       previous.centered !== this.props.centered
     ) {
-      // A scroll event may still be queued when a delta arrives.
       this.readScroll()
     }
     return null
@@ -464,17 +359,21 @@ export class Conversation extends Component<
     ) {
       return
     }
+    this.reconcileStreamingObserver()
     this.restore(records.length > 0)
   }
 
   private open() {
     this.cancelSmoothFollow()
+    this.disclosureLock.cancel()
+    this.heightFloor.clear()
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
     this.lastScrollable = undefined
     this.lastFollow = undefined
     this.emitFollow()
     this.box.current!.scrollTop = this.place.top
+    this.syncUnseen(true)
     this.restore(true, true)
   }
 
@@ -485,12 +384,25 @@ export class Conversation extends Component<
       'data-following',
       this.place.follow ? 'true' : 'false',
     )
+    if (!this.place.follow) this.heightFloor.clear()
     this.props.onFollowChange?.(this.place.follow)
   }
 
   private restore(force = false, instant = false) {
     const node = this.box.current
     if (!node) return
+    this.syncHeightFloor()
+    this.syncUnseen()
+
+    if (this.disclosureLock.active) {
+      this.disclosureLock.applyNow()
+      this.lastHeight = node.scrollHeight
+      this.lastClient = node.clientHeight
+      this.place.top = node.scrollTop
+      this.updateJump()
+      return
+    }
+
     const { scrollHeight, clientHeight, scrollTop } = node
     const { follow, anchor } = this.place
     const targetTop = Math.max(0, scrollHeight - clientHeight)
@@ -511,9 +423,6 @@ export class Conversation extends Component<
     if (follow) {
       const delta = targetTop - scrollTop
       if (delta > 0.5) {
-        // Discrete line/tool growth glides smoothly; back-to-back growth while a
-        // glide is still in flight means sustained rapid streaming, so track 1:1
-        // instead of lagging behind and clipping the active bottom line.
         const sustainedGrowth = this.smoothRaf !== 0 && heightGrew
         const shouldSmooth =
           !instant &&
@@ -548,15 +457,16 @@ export class Conversation extends Component<
           : null)
       if (row) {
         const nodeTop = node.getBoundingClientRect().top
-        const drift = readingTarget(row, anchor, matchedByMergedId) - nodeTop
+        const drift =
+          readingAnchorTarget(row, anchor, matchedByMergedId) - nodeTop
         if (Math.abs(drift) > 0.5) {
           node.scrollTop += drift
-          // Earlier indexed text may have added paragraphs before this one.
-          // Save its new ordinal for the next live-to-history handoff.
           const block = anchor.block
           const element = block?.element.deref()
           if (block && element && row.contains(element)) {
-            const blocks = Array.from(row.querySelectorAll(readingBlocks))
+            const blocks = Array.from(
+              row.querySelectorAll(READING_BLOCKS_SELECTOR),
+            )
             block.index = blocks.indexOf(element)
             block.fromEnd = Math.max(0, blocks.length - 1 - block.index)
           }
@@ -592,13 +502,13 @@ export class Conversation extends Component<
   private readScroll() {
     const node = this.box.current!
     if (node.scrollTop === this.place.top) return
+    if (this.disclosureLock.active) this.disclosureLock.cancel()
     if (this.smoothRaf !== 0) {
-      // Immediate 0ms release on upward scroll; keep smooth follow active on downward scroll or <= 2px jitter.
       if (node.scrollTop < this.place.top - 2) {
         this.cancelSmoothFollow()
         this.place.top = node.scrollTop
         this.place.follow = false
-        this.place.anchor = capture(node)
+        this.place.anchor = captureReadingAnchor(node)
         this.emitFollow()
         return
       }
@@ -609,12 +519,44 @@ export class Conversation extends Component<
     if (!follow) this.cancelSmoothFollow()
     this.place.top = node.scrollTop
     this.place.follow = follow
-    this.place.anchor = follow ? undefined : capture(node)
+    this.place.anchor = follow ? undefined : captureReadingAnchor(node)
     this.emitFollow()
+    if (follow) this.syncUnseen()
   }
 
   private onLoad = (event: SyntheticEvent<HTMLElement>) => {
     if (event.target instanceof HTMLImageElement) this.restore(true)
+  }
+
+  private onClickCapture = (event: MouseEvent<HTMLElement>) => {
+    const node = this.box.current
+    if (!node) return
+    const header = findDisclosureHeader(event.target, node)
+    if (!header) return
+    this.cancelSmoothFollow()
+    this.heightFloor.clear()
+    if (this.place.follow) {
+      this.place.follow = false
+      this.place.anchor = captureReadingAnchor(node)
+      this.emitFollow()
+    }
+    this.disclosureLock.start(node, header, {
+      reducedMotion: prefersReducedMotion(),
+      onScrollAdjusted: (top) => {
+        this.place.top = top
+      },
+      onSettled: () => {
+        const cur = this.box.current
+        if (!cur) return
+        const atBottom = distanceFromBottom(cur) <= followTolerance
+        this.place.top = cur.scrollTop
+        this.place.follow = atBottom
+        this.place.anchor = atBottom ? undefined : captureReadingAnchor(cur)
+        this.emitFollow()
+        if (atBottom) this.syncUnseen()
+        this.updateJump()
+      },
+    })
   }
 
   private onScroll = () => {
@@ -651,12 +593,13 @@ export class Conversation extends Component<
       node.scrollHeight > node.clientHeight + followTolerance
     ) {
       this.place.follow = false
-      this.place.anchor = capture(node)
+      this.place.anchor = captureReadingAnchor(node)
       this.emitFollow()
     }
   }
 
   private onWheel = (event: WheelEvent<HTMLElement>) => {
+    if (event.deltaY !== 0) this.disclosureLock.cancel()
     if (event.deltaY < 0) {
       const node = this.box.current
       if (node && !isInsideScrollableDescendantUpward(event.target, node)) {
@@ -667,6 +610,16 @@ export class Conversation extends Component<
   }
 
   private onKeyDown = (event: KeyboardEvent) => {
+    if (
+      event.key === 'PageUp' ||
+      event.key === 'PageDown' ||
+      event.key === 'Home' ||
+      event.key === 'End' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown'
+    ) {
+      this.disclosureLock.cancel()
+    }
     if (
       event.key === 'PageUp' ||
       event.key === 'Home' ||
@@ -683,8 +636,9 @@ export class Conversation extends Component<
     const node = this.box.current
     if (!node) return
     this.cancelSmoothFollow()
+    this.disclosureLock.cancel()
     this.place.follow = false
-    this.place.anchor = capture(node)
+    this.place.anchor = captureReadingAnchor(node)
     this.emitFollow()
   }
 
@@ -698,14 +652,18 @@ export class Conversation extends Component<
 
   jumpToBottom = () => {
     this.cancelSmoothFollow()
+    this.disclosureLock.cancel()
+    this.heightFloor.clear()
     this.place.follow = true
     this.place.anchor = undefined
     this.emitFollow()
+    this.syncUnseen()
     this.restore(true, true)
   }
 
   render() {
-    const { label, centered, children, place } = this.props
+    const { label, centered, children, place, working } = this.props
+    const showWorking = Boolean(working || this.state.liveStreaming)
     return (
       <div
         ref={this.wrap}
@@ -717,6 +675,7 @@ export class Conversation extends Component<
           className={cn(styles.conversation, centered && styles.centered)}
           aria-label={label}
           data-conversation-scroll="true"
+          onClickCapture={this.onClickCapture}
           onScroll={this.onScroll}
           onWheel={this.onWheel}
           onLoadCapture={this.onLoad}
@@ -726,14 +685,11 @@ export class Conversation extends Component<
             focusTranscript={() => {
               const box = this.box.current
               if (!box || this.props.place !== place) return
-              // Only a dismissed viewer whose trigger disappeared needs a focus target.
               box.tabIndex = -1
               box.addEventListener(
                 'blur',
                 () => box.removeAttribute('tabindex'),
-                {
-                  once: true,
-                },
+                { once: true },
               )
               box.focus({ preventScroll: true })
             }}
@@ -744,6 +700,8 @@ export class Conversation extends Component<
         <JumpToBottom
           key={place}
           visible={this.state.showJump}
+          unseenCount={this.state.unseenCount}
+          working={showWorking}
           onClick={this.jumpToBottom}
         />
       </div>

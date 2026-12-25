@@ -124,6 +124,8 @@
   "chat.composer.steer": "Steer",
   "chat.composer.steerAria": "Steer now",
   "chat.conversation.jumpToBottom": "Jump to bottom",
+  "chat.conversation.jumpToBottomLive": "Jump to bottom (live reply)",
+  "chat.conversation.jumpToBottomUnseen": "Jump to bottom ({count} new)",
   "chat.conversation.loadingEarlier": "Loading earlier…",
   "chat.conversation.projectChatAria": "Project chat",
   "chat.conversation.retryEarlier": "Retry loading earlier",
