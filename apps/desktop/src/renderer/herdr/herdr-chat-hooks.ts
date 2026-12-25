@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import {
