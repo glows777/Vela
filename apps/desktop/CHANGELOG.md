@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.27] - 2026-12-25
+
 ### Added
 
 - **Herdr reading, Markdown, diff, math & offline Office/ZIP polish (Wave A)**: added Thinking Markdown rendering, line-level LCS `EditDiffView` with line numbers, two-column generic/MCP tool rows, turn `+N −M` file change footers, `mtimeMs + size` local image cache-busting, and hover `Annotate` canvas editing straight into the Composer; bundled offline MIT KaTeX math (`remark-math` + `rehype-katex`, zero CDN requests, currency-safe `$5` / `$50%$` guards), settled chat Shiki lazy syntax highlighting with sticky Copy and overflow Wrap cues, GFM table Copy/CSV export, GitHub Alerts, clickable inline-code URL links, and sanitized `<details>` disclosures; added `2.5s` screen-echo fallback for non-JSONL slash commands (`/cost`, `/status`, `/help`, `/usage`, `/context`), real single-tool names in step summaries, live-tail subagent pills, auto-detected deliverable file cards, `Worked for` turn dividers, subtle code/table copy sweep feedback, and zero-dependency `node:zlib` offline previews for `.zip`, `.xlsx`, `.docx`, and `.pptx` artifacts with zip-bomb limits. [#1214](https://github.com/glows777/Vela/issues/1214)
