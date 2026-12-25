@@ -891,6 +891,7 @@ describe('MDX security sandbox, __velaSafe boundaries, and sendToAgent caps', ()
     }
 
     // 5. sendToAgent(obj) enforces 4 KiB UTF-8 cap, circular-ref check, and strips prototype keys.
+    const capHost = createTrackedHost({ evalTimeoutMs: 250 })
     const capCompiled = compileIntelligentUi(
       [
         '<Row>',
@@ -903,7 +904,7 @@ describe('MDX security sandbox, __velaSafe boundaries, and sendToAgent caps', ()
     )
     expect(capCompiled.status).toBe('ok')
     if (capCompiled.status === 'ok') {
-      const res = await host.render('sec-cap', 'sec', capCompiled.code)
+      const res = await capHost.render('sec-cap', 'sec', capCompiled.code)
       expect(res.status).toBe('ready')
       for (const [label, pattern] of [
         ['Huge', /4096/],
@@ -917,7 +918,7 @@ describe('MDX security sandbox, __velaSafe boundaries, and sendToAgent caps', ()
         const h = btn.props.onClick
         expect(isVelaUiHandlerRef(h)).toBe(true)
         if (isVelaUiHandlerRef(h)) {
-          const click = await host.dispatch('sec-cap', h.__velaHandler)
+          const click = await capHost.dispatch('sec-cap', h.__velaHandler)
           expect(click.status).toBe('error')
           expect(click.error?.message).toMatch(pattern)
         }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Supersedes the unpublished `desktop-v0.14.27` tag (which ships the full Waves A–C Herdr experience parity release `#1214`, `#1213`, `#1212`, plus `#939`, `#1208`, and `#1229` backend Slices 1–2): stabilized macOS arm64 release CI test timing margins in `herdr-store-selector.test.ts`, `message-actions.test.tsx`, and `intelligent-ui-mdx.test.ts`, and aligned `docs/desktop.md` security notes with default `Ask` permissions.
+
 ## [0.14.27] - 2026-12-25
 
 ### Added

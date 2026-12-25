@@ -453,7 +453,12 @@ app.whenReady().then(() => {
     expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
       'tick-4',
     )
-    await Bun.sleep(120)
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-probe="grace"]')?.textContent === 'none',
+      undefined,
+      { timeout: 2_000 },
+    )
     expect(await page.locator('[data-probe="grace"]').textContent()).toBe(
       'none',
     )
