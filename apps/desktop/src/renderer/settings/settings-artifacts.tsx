@@ -1,21 +1,14 @@
 /**
  * `Settings › Artifacts` section: calm connection overview, manual reconnect /
- * start controls, and strictly opt-in agent plugin/skill installation for the
- * local shared artifact service (`window.vela.openArtifacts`).
- * Never auto-installs any plugin or skill and never exposes internal transport
+ * start controls, and a direct jump to `Settings › Integrations` for opt-in
+ * shared artifact agent plugins and skills. Never exposes internal transport
  * or protocol plumbing terms in primary UI copy.
  */
 
 import { Play, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
-import type {
-  OpenArtifactsAgentAction,
-  OpenArtifactsAgentIntegration,
-  OpenArtifactsAgentIntegrationsSnapshot,
-  OpenArtifactsInstallableAgentId,
-  OpenArtifactsStatus,
-} from '../../shared/open-artifacts.ts'
+import type { OpenArtifactsStatus } from '../../shared/open-artifacts.ts'
 import {
   reconnectOpenArtifacts,
   useOpenArtifactsStatus,
@@ -25,7 +18,9 @@ import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
+import { IntegrationsLinkRow } from './integrations-link-row.tsx'
 import { styles } from './settings-page-styles.ts'
+import type { SettingsSection } from './settings-section.ts'
 
 function describeStatus(
   status: OpenArtifactsStatus,
@@ -85,65 +80,20 @@ function describeStatus(
   }
 }
 
-function describeAgentBadge(
-  agent: OpenArtifactsAgentIntegration,
-  t: TranslateFn,
-): string {
-  switch (agent.state) {
-    case 'installed':
-      return agent.version
-        ? t('settings.artifacts.badgeInstalledVersion', {
-            version: agent.version,
-          })
-        : t('settings.artifacts.badgeInstalled')
-    case 'outdated':
-      return agent.version
-        ? t('settings.artifacts.badgeOutdatedVersion', {
-            version: agent.version,
-          })
-        : t('settings.artifacts.badgeOutdated')
-    case 'broken':
-      return t('settings.artifacts.badgeBroken')
-    case 'not_found':
-      return t('settings.artifacts.badgeNotDetected')
-    default:
-      return t('settings.artifacts.badgeNotInstalled')
-  }
-}
-
-function describeAgentSub(
-  agent: OpenArtifactsAgentIntegration,
-  t: TranslateFn,
-): string {
-  if (agent.note) return agent.note
-  if (!agent.found) return t('settings.artifacts.agentNotDetected')
-  return agent.id === 'vela'
-    ? t('settings.artifacts.agentVelaSkill')
-    : t('settings.artifacts.agentPlugin')
-}
-
-export function SettingsArtifacts() {
+export function SettingsArtifacts({
+  onNavigate,
+}: {
+  onNavigate?: (section: SettingsSection) => void
+} = {}) {
   const { t } = useI18n()
   const { status, cards } = useOpenArtifactsStatus()
   const [busyAction, setBusyAction] = useState<'reconnect' | 'start' | null>(
     null,
   )
   const [error, setError] = useState<string | null>(null)
-  const [agentsSnapshot, setAgentsSnapshot] =
-    useState<OpenArtifactsAgentIntegrationsSnapshot | null>(null)
-  const [agentsLoading, setAgentsLoading] = useState(false)
-  const [busyAgent, setBusyAgent] = useState<{
-    id: OpenArtifactsInstallableAgentId
-    action: OpenArtifactsAgentAction
-  } | null>(null)
-  const [agentsError, setAgentsError] = useState<string | null>(null)
   const mountedRef = useRef(true)
-  const refreshGenRef = useRef(0)
 
   const bridge = vela?.openArtifacts
-  const canListAgents =
-    status.state !== 'disabled' &&
-    typeof bridge?.listAgentIntegrations === 'function'
 
   useEffect(() => {
     mountedRef.current = true
@@ -151,37 +101,6 @@ export function SettingsArtifacts() {
       mountedRef.current = false
     }
   }, [])
-
-  const refreshAgents = useCallback(async () => {
-    const oa = vela?.openArtifacts
-    if (!oa || typeof oa.listAgentIntegrations !== 'function') return
-    const gen = ++refreshGenRef.current
-    setAgentsLoading(true)
-    setAgentsError(null)
-    try {
-      const next = await oa.listAgentIntegrations()
-      if (!mountedRef.current || gen !== refreshGenRef.current) return
-      setAgentsSnapshot(next)
-      if (next.error) setAgentsError(next.error)
-    } catch (cause) {
-      if (!mountedRef.current || gen !== refreshGenRef.current) return
-      setAgentsError(errorMessage(cause))
-    } finally {
-      if (mountedRef.current && gen === refreshGenRef.current) {
-        setAgentsLoading(false)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!canListAgents) {
-      refreshGenRef.current += 1
-      setAgentsLoading(false)
-      setAgentsError(null)
-      return
-    }
-    void refreshAgents()
-  }, [canListAgents, refreshAgents])
 
   const summary = describeStatus(status, t)
   const canReconnect =
@@ -201,33 +120,6 @@ export function SettingsArtifacts() {
       if (mountedRef.current) setError(errorMessage(cause))
     } finally {
       if (mountedRef.current) setBusyAction(null)
-    }
-  }
-
-  const runAgentAction = async (
-    id: OpenArtifactsInstallableAgentId,
-    action: OpenArtifactsAgentAction,
-  ) => {
-    if (!bridge || typeof bridge.manageAgentIntegration !== 'function') return
-    const gen = ++refreshGenRef.current
-    setAgentsLoading(false)
-    setBusyAgent({ id, action })
-    setAgentsError(null)
-    try {
-      const result = await bridge.manageAgentIntegration(id, action)
-      if (!mountedRef.current || gen !== refreshGenRef.current) return
-      setAgentsSnapshot(result.snapshot)
-      if (!result.ok) {
-        setAgentsError(
-          result.error || t('settings.artifacts.agentUpdateFailed'),
-        )
-      }
-    } catch (cause) {
-      if (mountedRef.current && gen === refreshGenRef.current) {
-        setAgentsError(errorMessage(cause))
-      }
-    } finally {
-      if (mountedRef.current) setBusyAgent(null)
     }
   }
 
@@ -309,141 +201,19 @@ export function SettingsArtifacts() {
         ) : null}
       </div>
 
-      <div className="mt-[14px] mb-[-2px] flex items-center justify-between gap-2 pl-[2px]">
-        <p className="m-0 text-muted text-[length:var(--vela-text-xs)] font-semibold">
-          {t('settings.artifacts.agentsGroup')}
-        </p>
-        {canListAgents ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            loading={agentsLoading}
-            disabled={agentsLoading || busyAgent !== null}
-            onClick={() => void refreshAgents()}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            <span>{t('common.action.refresh')}</span>
-          </Button>
-        ) : null}
-      </div>
-      <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>
-        {t('settings.artifacts.agentsDesc')}
-      </p>
-
-      {agentsError && status.state !== 'disabled' ? (
-        <p className={styles.error} role="alert">
-          {agentsError}
-        </p>
-      ) : null}
-
-      <div data-settings-artifacts-agents="true" className={styles.card}>
-        {status.state === 'disabled' ? (
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {t('settings.artifacts.agentsDisabled')}
-            </span>
-          </div>
-        ) : !agentsSnapshot && agentsLoading ? (
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {t('settings.artifacts.agentChecking')}
-            </span>
-          </div>
-        ) : !agentsSnapshot?.available ? (
-          <div className={styles.cardRow}>
-            <span className={styles.cardSub}>
-              {agentsError
-                ? t('settings.artifacts.agentCheckFailed')
-                : t('settings.artifacts.statusNotInstalledDetail')}
-            </span>
-          </div>
-        ) : (
-          <>
-            {agentsSnapshot.nodeWarning ? (
-              <div data-agent-node-warning="true" className={styles.cardRow}>
-                <span className={styles.cardSub}>
-                  {agentsSnapshot.nodeWarning}
-                </span>
-              </div>
-            ) : null}
-            {agentsSnapshot.agents.map((agent) => {
-              const isRowBusy = busyAgent?.id === agent.id
-              const anyBusy = busyAgent !== null || agentsLoading
-              return (
-                <div
-                  key={agent.id}
-                  data-agent-integration-row={agent.id}
-                  className={styles.cardRow}
-                >
-                  <div className={styles.cardMain}>
-                    <div className={styles.cardTitle}>
-                      <span>{agent.title}</span>
-                      <span
-                        data-agent-integration-state={agent.state}
-                        className={cn(
-                          styles.badge,
-                          agent.state === 'installed' && styles.badgeDefault,
-                        )}
-                      >
-                        {describeAgentBadge(agent, t)}
-                      </span>
-                    </div>
-                    <span className={styles.cardSub}>
-                      {describeAgentSub(agent, t)}
-                    </span>
-                  </div>
-                  {agent.actions.length > 0 ? (
-                    <div className={styles.rowActions}>
-                      {agent.actions.includes('install') ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          loading={isRowBusy && busyAgent?.action === 'install'}
-                          disabled={anyBusy}
-                          onClick={() =>
-                            void runAgentAction(agent.id, 'install')
-                          }
-                        >
-                          {t('settings.artifacts.install')}
-                        </Button>
-                      ) : null}
-                      {agent.actions.includes('update') ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          loading={isRowBusy && busyAgent?.action === 'update'}
-                          disabled={anyBusy}
-                          onClick={() =>
-                            void runAgentAction(agent.id, 'update')
-                          }
-                        >
-                          {agent.state === 'broken'
-                            ? t('settings.artifacts.repair')
-                            : t('settings.artifacts.update')}
-                        </Button>
-                      ) : null}
-                      {agent.actions.includes('uninstall') ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          loading={
-                            isRowBusy && busyAgent?.action === 'uninstall'
-                          }
-                          disabled={anyBusy}
-                          onClick={() =>
-                            void runAgentAction(agent.id, 'uninstall')
-                          }
-                        >
-                          {t('common.action.remove')}
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            })}
-          </>
-        )}
+      <p className={styles.groupLabel}>{t('settings.artifacts.agentsGroup')}</p>
+      <div className={styles.card}>
+        <IntegrationsLinkRow
+          dataAttr="data-artifacts-integrations-link"
+          title={t('settings.artifacts.manageAgentsTitle')}
+          description={
+            status.state === 'disabled'
+              ? t('settings.artifacts.agentsDisabled')
+              : t('settings.artifacts.agentsDesc')
+          }
+          showAction={status.state !== 'disabled'}
+          onNavigate={onNavigate}
+        />
       </div>
     </div>
   )

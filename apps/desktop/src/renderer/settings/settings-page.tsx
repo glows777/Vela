@@ -1,4 +1,5 @@
 import {
+  Blocks,
   Box,
   Info,
   Layers,
@@ -15,30 +16,28 @@ import { useCallback, useEffect, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
 import type { MessageKey } from '../../shared/i18n/index.ts'
 import { useI18n } from '../i18n.tsx'
+import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import { About } from './about.tsx'
 import { Environments } from './environments.tsx'
 import { General } from './general.tsx'
+import {
+  getIntegrationsAttentionCount,
+  useIntegrationsBadge,
+} from './integrations-badge-store.ts'
 import { Lark } from './lark.tsx'
 import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
 import { SettingsArtifacts } from './settings-artifacts.tsx'
 import { SettingsHerdr } from './settings-herdr.tsx'
+import { SettingsIntegrations } from './settings-integrations.tsx'
 import { SettingsMobile } from './settings-mobile.tsx'
 import { styles } from './settings-page-styles.ts'
+import type { SettingsSection } from './settings-section.ts'
 
-export type SettingsSection =
-  | 'general'
-  | 'models'
-  | 'lark'
-  | 'herdr'
-  | 'mobile'
-  | 'artifacts'
-  | 'environments'
-  | 'logs'
-  | 'about'
+export type { SettingsSection }
 
 const SECTIONS: {
   id: SettingsSection
@@ -51,6 +50,11 @@ const SECTIONS: {
   { id: 'herdr', labelKey: 'settings.sections.herdr', icon: Terminal },
   { id: 'mobile', labelKey: 'settings.sections.mobile', icon: Smartphone },
   { id: 'artifacts', labelKey: 'settings.sections.artifacts', icon: Layers },
+  {
+    id: 'integrations',
+    labelKey: 'settings.sections.integrations',
+    icon: Blocks,
+  },
   { id: 'environments', labelKey: 'settings.sections.environments', icon: Box },
   { id: 'logs', labelKey: 'settings.sections.logs', icon: ScrollText },
   { id: 'about', labelKey: 'settings.sections.about', icon: Info },
@@ -66,6 +70,8 @@ export function SettingsPage({
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
+  const integrationsBadge = useIntegrationsBadge()
+  const integrationsAttention = getIntegrationsAttentionCount(integrationsBadge)
   const [{ section, direction }, setNav] = useState<{
     section: SettingsSection
     direction: 1 | -1
@@ -128,6 +134,20 @@ export function SettingsPage({
                         delayMs={25 + idx * 15}
                       />
                     </span>
+                    {item.id === 'integrations' && integrationsAttention > 0 ? (
+                      <span
+                        data-integrations-nav-badge={integrationsAttention}
+                        aria-hidden="true"
+                        className={cn(
+                          'relative z-[1] ml-auto inline-flex flex-none items-center justify-center min-w-[17px] h-[17px] px-[5px] rounded-[var(--vela-radius-pill)] text-[11px] font-semibold tabular-nums',
+                          active
+                            ? 'bg-on-nav-selected text-nav-selected'
+                            : 'bg-accent-soft text-accent-ink',
+                        )}
+                      >
+                        {integrationsAttention}
+                      </span>
+                    ) : null}
                   </button>
                 )
               })}
@@ -150,11 +170,13 @@ export function SettingsPage({
             {section === 'lark' ? (
               <Lark settings={settings.lark} />
             ) : section === 'herdr' ? (
-              <SettingsHerdr />
+              <SettingsHerdr onNavigate={selectSection} />
             ) : section === 'mobile' ? (
               <SettingsMobile />
             ) : section === 'artifacts' ? (
-              <SettingsArtifacts />
+              <SettingsArtifacts onNavigate={selectSection} />
+            ) : section === 'integrations' ? (
+              <SettingsIntegrations onNavigate={selectSection} />
             ) : section === 'models' ? (
               <Models settings={settings} />
             ) : section === 'environments' ? (
@@ -164,7 +186,7 @@ export function SettingsPage({
             ) : section === 'about' ? (
               <About settings={settings} />
             ) : (
-              <General settings={settings} />
+              <General settings={settings} onNavigate={selectSection} />
             )}
           </motion.section>
         </div>

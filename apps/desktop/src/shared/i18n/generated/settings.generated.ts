@@ -11,7 +11,8 @@ export type SimpleMessageKey =
   | "settings.artifacts.agentUpdateFailed" | "settings.artifacts.agentVelaSkill"
   | "settings.artifacts.badgeBroken" | "settings.artifacts.badgeInstalled"
   | "settings.artifacts.badgeNotDetected" | "settings.artifacts.badgeNotInstalled"
-  | "settings.artifacts.badgeOutdated" | "settings.artifacts.install" | "settings.artifacts.note"
+  | "settings.artifacts.badgeOutdated" | "settings.artifacts.install"
+  | "settings.artifacts.manageAgentsTitle" | "settings.artifacts.note"
   | "settings.artifacts.reconnect" | "settings.artifacts.repair" | "settings.artifacts.serviceGroup"
   | "settings.artifacts.startService" | "settings.artifacts.statusConnected"
   | "settings.artifacts.statusConnectedDetail" | "settings.artifacts.statusDisabled"
@@ -69,16 +70,11 @@ export type SimpleMessageKey =
   | "settings.general.notifications.style" | "settings.general.notifications.styleOption.hud"
   | "settings.general.notifications.styleOption.native"
   | "settings.general.notifications.styleOption.off" | "settings.general.notifications.styleSub"
-  | "settings.general.title" | "settings.herdr.agyHookBadgeChecking"
-  | "settings.herdr.agyHookBadgeCustom" | "settings.herdr.agyHookBadgeNotInstalled"
-  | "settings.herdr.agyHookBadgeOutdated" | "settings.herdr.agyHookBadgeUnavailable"
-  | "settings.herdr.agyHookDefaultDetail" | "settings.herdr.agyHookInstall"
-  | "settings.herdr.agyHookUpdate" | "settings.herdr.agyHookUpdateFailed"
-  | "settings.herdr.bypassLabel" | "settings.herdr.connectionGroup"
+  | "settings.general.title" | "settings.herdr.bypassLabel" | "settings.herdr.connectionGroup"
   | "settings.herdr.defaultAgentAsk" | "settings.herdr.defaultAgentLabel"
-  | "settings.herdr.defaultAgentSub" | "settings.herdr.hooksAgyDesc" | "settings.herdr.hooksGroup"
-  | "settings.herdr.hooksToggle" | "settings.herdr.hostContextGroup"
-  | "settings.herdr.hostContextLabel" | "settings.herdr.machines.addButton"
+  | "settings.herdr.defaultAgentSub" | "settings.herdr.hostContextGroup"
+  | "settings.herdr.hostContextLabel" | "settings.herdr.integrationsLinkSub"
+  | "settings.herdr.integrationsLinkTitle" | "settings.herdr.machines.addButton"
   | "settings.herdr.machines.badgeTemp" | "settings.herdr.machines.connected"
   | "settings.herdr.machines.errorEnterName" | "settings.herdr.machines.errorEnterSsh"
   | "settings.herdr.machines.errorEnterVia" | "settings.herdr.machines.errorViaNameRequired"
@@ -104,6 +100,49 @@ export type SimpleMessageKey =
   | "settings.herdr.statusNotRunningDetail" | "settings.herdr.statusUnavailable"
   | "settings.herdr.statusUnavailableDetail" | "settings.herdr.suppressHerdrLabel"
   | "settings.herdr.suppressHerdrSub" | "settings.herdr.title" | "settings.herdr.unmuteAll"
+  | "settings.integrations.actionFailed" | "settings.integrations.cli.devOnlyBadge"
+  | "settings.integrations.cli.devOnlyDetail" | "settings.integrations.hooks.agyDetailAbsent"
+  | "settings.integrations.hooks.agyDetailInstalled"
+  | "settings.integrations.hooks.agyDetailUnmanaged" | "settings.integrations.hooks.badgeCustom"
+  | "settings.integrations.hooks.badgeInstalled" | "settings.integrations.hooks.badgeInvalidJson"
+  | "settings.integrations.hooks.badgeNotInstalled" | "settings.integrations.hooks.badgeOutdated"
+  | "settings.integrations.hooks.badgeZeroDisk" | "settings.integrations.hooks.claudeExternalTitle"
+  | "settings.integrations.hooks.codexExternalTitle" | "settings.integrations.hooks.desc"
+  | "settings.integrations.hooks.desktopFlagsTitle" | "settings.integrations.hooks.group"
+  | "settings.integrations.hooks.hideDiff" | "settings.integrations.hooks.invalidJsonFallback"
+  | "settings.integrations.hooks.openHerdr" | "settings.integrations.hooks.previewDiff"
+  | "settings.integrations.loading" | "settings.integrations.manageInIntegrations"
+  | "settings.integrations.note" | "settings.integrations.scripts.desc"
+  | "settings.integrations.scripts.group" | "settings.integrations.scripts.herdrShellRestTitle"
+  | "settings.integrations.scripts.notCreated" | "settings.integrations.scripts.piTelemetryTitle"
+  | "settings.integrations.skill.badgeAbsent" | "settings.integrations.skill.badgeExternalCurrent"
+  | "settings.integrations.skill.badgeExternalOutdated"
+  | "settings.integrations.skill.badgeInstalled" | "settings.integrations.skill.badgeLinked"
+  | "settings.integrations.skill.badgeNative" | "settings.integrations.skill.badgeOutdated"
+  | "settings.integrations.skill.badgeUnmanaged" | "settings.integrations.skill.desc"
+  | "settings.integrations.skill.group" | "settings.integrations.skill.reason.externalCurrent"
+  | "settings.integrations.skill.reason.externalOutdated"
+  | "settings.integrations.skill.reason.externalSymlinkCurrent"
+  | "settings.integrations.skill.reason.externalSymlinkOutdated"
+  | "settings.integrations.skill.reason.externalSymlinkUnmanaged"
+  | "settings.integrations.skill.reason.externalUnavailable"
+  | "settings.integrations.skill.reason.extraFiles"
+  | "settings.integrations.skill.reason.inspectFailed"
+  | "settings.integrations.skill.reason.linkedExternalOutdated"
+  | "settings.integrations.skill.reason.linkedOutdated"
+  | "settings.integrations.skill.reason.linkedShared"
+  | "settings.integrations.skill.reason.locallyModified"
+  | "settings.integrations.skill.reason.missingSkillFile"
+  | "settings.integrations.skill.reason.nativeShared"
+  | "settings.integrations.skill.reason.sharedBlocked"
+  | "settings.integrations.skill.reason.sharedOutdated"
+  | "settings.integrations.skill.reason.unmanagedEntry"
+  | "settings.integrations.skill.reason.unreadableDir"
+  | "settings.integrations.skill.reason.unsafeParent" | "settings.integrations.skill.replace"
+  | "settings.integrations.skill.replaceConfirmTitle"
+  | "settings.integrations.skill.sharedDefaultDesc" | "settings.integrations.skill.sharedTitle"
+  | "settings.integrations.skill.unavailable" | "settings.integrations.title"
+  | "settings.integrations.unavailable" | "settings.integrations.updateAllNoop"
   | "settings.lark.appId" | "settings.lark.appSecret" | "settings.lark.appSecretNewNote"
   | "settings.lark.appSecretSavedNote" | "settings.lark.chatsAddNote" | "settings.lark.chatsEnvNote"
   | "settings.lark.chatsGroup" | "settings.lark.connectionGroup" | "settings.lark.credentialsGroup"
@@ -165,12 +204,13 @@ export type SimpleMessageKey =
   | "settings.models.thinkingLevel" | "settings.models.title" | "settings.page.sectionsAria"
   | "settings.page.title" | "settings.sections.about" | "settings.sections.artifacts"
   | "settings.sections.environments" | "settings.sections.general" | "settings.sections.herdr"
-  | "settings.sections.lark" | "settings.sections.logs" | "settings.sections.mobile"
-  | "settings.sections.models" | "settings.terminal.addPathHint" | "settings.terminal.appearance"
-  | "settings.terminal.appearanceMatchVela" | "settings.terminal.appearanceSub"
-  | "settings.terminal.bundledCommand" | "settings.terminal.cliGroup"
-  | "settings.terminal.defaultApp" | "settings.terminal.defaultAppSub"
-  | "settings.terminal.fontSize" | "settings.terminal.fontSizeSub" | "settings.terminal.group"
+  | "settings.sections.integrations" | "settings.sections.lark" | "settings.sections.logs"
+  | "settings.sections.mobile" | "settings.sections.models" | "settings.terminal.addPathHint"
+  | "settings.terminal.appearance" | "settings.terminal.appearanceMatchVela"
+  | "settings.terminal.appearanceSub" | "settings.terminal.bundledCommand"
+  | "settings.terminal.cliGroup" | "settings.terminal.cliMovedSub" | "settings.terminal.defaultApp"
+  | "settings.terminal.defaultAppSub" | "settings.terminal.fontSize"
+  | "settings.terminal.fontSizeSub" | "settings.terminal.group"
   | "settings.terminal.installLauncher" | "settings.terminal.launcher"
   | "settings.terminal.removeLauncher" | "settings.terminal.widthMode"
   | "settings.terminal.widthMode.original" | "settings.terminal.widthMode.shrink"
@@ -203,12 +243,7 @@ export interface ParameterizedMessageParams {
   readonly "settings.environments.savedNotice": { readonly name: string | number }
   readonly "settings.general.language.fallbackHint": { readonly percent: string | number }
   readonly "settings.general.language.inProgress": { readonly autonym: string | number; readonly percent: string | number }
-  readonly "settings.herdr.agyHookBadgeInstalled": { readonly version: string | number }
-  readonly "settings.herdr.agyHookTitle": { readonly agy: string | number }
   readonly "settings.herdr.bypassSub": { readonly agy: string | number; readonly pi: string | number }
-  readonly "settings.herdr.codexSnippetDesc": { readonly flag: string | number }
-  readonly "settings.herdr.codexSnippetTitle": { readonly flag: string | number }
-  readonly "settings.herdr.hooksAgyTitle": { readonly file: string | number }
   readonly "settings.herdr.hostContextSub": { readonly appendFile: string | number; readonly configToml: string | number; readonly devInstr: string | number; readonly pi: string | number }
   readonly "settings.herdr.machines.connectHint": { readonly addButton: string | number; readonly cliCommand: string | number }
   readonly "settings.herdr.machines.lingerHint": { readonly command: string | number }
@@ -223,6 +258,20 @@ export interface ParameterizedMessageParams {
   readonly "settings.herdr.statusConnected": { readonly version: string | number }
   readonly "settings.herdr.unmuteAgentTitle": { readonly address: string | number; readonly label: string | number }
   readonly "settings.herdr.unmuteSpaceTitle": { readonly label: string | number }
+  readonly "settings.integrations.hooks.agyDetailOutdated": { readonly installed: string | number; readonly latest: string | number }
+  readonly "settings.integrations.hooks.agyDetailOutdatedUnknown": { readonly latest: string | number }
+  readonly "settings.integrations.hooks.agyTitle": { readonly agy: string | number }
+  readonly "settings.integrations.hooks.badgeInstalledVersion": { readonly version: string | number }
+  readonly "settings.integrations.hooks.badgeOutdatedVersion": { readonly installed: string | number; readonly latest: string | number }
+  readonly "settings.integrations.hooks.claudeExternalDesc": { readonly cmd: string | number }
+  readonly "settings.integrations.hooks.codexExternalDesc": { readonly cmd: string | number; readonly flag: string | number }
+  readonly "settings.integrations.hooks.desktopFlagsDesc": { readonly flag: string | number }
+  readonly "settings.integrations.scripts.toggle": { readonly count: number }
+  readonly "settings.integrations.skill.replaceConfirmDesc": { readonly path: string | number }
+  readonly "settings.integrations.updateAll": { readonly count: string | number }
+  readonly "settings.integrations.updateAllDone": { readonly count: number }
+  readonly "settings.integrations.updateAllError": { readonly details: string | number }
+  readonly "settings.integrations.updateAllPartialError": { readonly details: string | number; readonly failed: string | number; readonly updated: string | number }
   readonly "settings.lark.removeAria": { readonly chat: string | number }
   readonly "settings.lark.removeConfirmDesc": { readonly chat: string | number }
   readonly "settings.lark.startupLocalAvailable": { readonly error: string | number }

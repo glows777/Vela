@@ -411,7 +411,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     const tEn = createTranslator('en')
     const tZh = createTranslator('zh-Hans')
 
-    // All 9 Settings tabs strictly match Glossary 4A.
+    // All 10 Settings tabs strictly match Glossary 4A.
     expect([
       tZh('settings.sections.general'),
       tZh('settings.sections.models'),
@@ -419,6 +419,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
       tZh('settings.sections.herdr'),
       tZh('settings.sections.mobile'),
       tZh('settings.sections.artifacts'),
+      tZh('settings.sections.integrations'),
       tZh('settings.sections.environments'),
       tZh('settings.sections.logs'),
       tZh('settings.sections.about'),
@@ -429,6 +430,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
       'Herdr',
       '移动端',
       'Artifacts',
+      '集成',
       '执行环境',
       '日志与数据',
       '关于',

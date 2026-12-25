@@ -326,11 +326,118 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     totalDeletions: 0,
   }
 
+  const buildIntegrationsSnapshot = () => {
+    const oaOutdated = oaAgents.filter(
+      (a) => a.state === 'outdated' || a.state === 'broken',
+    )
+    const badge = {
+      outdatedCount: oaOutdated.filter((a) => a.state === 'outdated').length,
+      brokenCount: oaOutdated.filter((a) => a.state === 'broken').length,
+      items: oaOutdated.map((a) => ({
+        id: `oa:${a.id}`,
+        category: 'open-artifacts' as const,
+        state:
+          a.state === 'broken' ? ('broken' as const) : ('outdated' as const),
+      })),
+    }
+    return {
+      intelligentUi: {
+        available: true,
+        bundledPath: '/app/examples/skills/intelligent-ui/SKILL.md',
+        bundledHash: '0123456789abcdef',
+        bundledShortHash: '01234567',
+        shared: {
+          path: '/Users/test/.agents/skills/intelligent-ui',
+          state: 'absent' as const,
+          managed: false,
+          installedHash: null,
+          installedAppVersion: null,
+          actions: ['install' as const],
+        },
+        engines: [
+          {
+            id: 'vela' as const,
+            title: 'Vela',
+            path: '/Users/test/.agents/skills/intelligent-ui',
+            nativeShared: true,
+            state: 'absent' as const,
+            managed: false,
+            actions: ['install' as const],
+          },
+        ],
+        hasOutdatedManaged: false,
+      },
+      hooks: {
+        agy: {
+          state: 'absent' as const,
+          path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
+          pluginVersion: '1.2.0',
+          installedVersion: null,
+        },
+        external: [],
+        hasOutdatedManaged: false,
+      },
+      openArtifacts: {
+        runtimeVersion: '0.32.1',
+        available: true,
+        agents: oaAgents.map((a) => ({ ...a, actions: [...a.actions] })),
+      },
+      cliLauncher: null,
+      managedScripts: [
+        {
+          id: 'pi-telemetry' as const,
+          path: '/Users/test/.vela/desktop/vela-pi-telemetry.mjs',
+          exists: false,
+          sizeBytes: null,
+        },
+      ],
+      badge,
+    }
+  }
+
   const noop = async () => {}
   const noopSub = () => () => {}
 
   w.vela = {
     platform: 'darwin',
+    integrations: {
+      getBadge: async () => buildIntegrationsSnapshot().badge,
+      getSnapshot: async () => buildIntegrationsSnapshot(),
+      manageSkill: async () => ({
+        ok: true,
+        snapshot: buildIntegrationsSnapshot(),
+      }),
+      manageHook: async () => ({
+        ok: true,
+        snapshot: buildIntegrationsSnapshot(),
+      }),
+      manageOpenArtifacts: async (id: string, action: string) => {
+        log.oaAgentManageCalls.push({ id, action })
+        const entry = oaAgents.find((a) => a.id === id)
+        if (entry) {
+          if (action === 'install' || action === 'update') {
+            entry.state = 'installed'
+            entry.version = '0.32.1'
+            entry.actions = ['uninstall']
+          } else if (action === 'uninstall') {
+            entry.state = 'not_installed'
+            entry.version = null
+            entry.actions = ['install']
+          }
+        }
+        return { ok: true, snapshot: buildIntegrationsSnapshot() }
+      },
+      manageCliLauncher: async () => ({
+        ok: true,
+        snapshot: buildIntegrationsSnapshot(),
+      }),
+      updateAll: async () => ({
+        ok: true,
+        updatedCount: 0,
+        results: [],
+        snapshot: buildIntegrationsSnapshot(),
+      }),
+    },
     update: noop,
     restoreUpdate: async () => undefined,
     onUpdate: noopSub,

@@ -23,12 +23,19 @@ import { TurningText } from '../ui/turning-text.tsx'
 import { AppearanceControls } from './appearance-controls.tsx'
 import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
+import type { SettingsSection } from './settings-section.ts'
 import { Terminal } from './terminal.tsx'
 
 export { buildLanguageOptions }
 
 /** General paths, language, appearance, and desktop lifecycle preferences. */
-export function General({ settings }: { settings: SettingsState }) {
+export function General({
+  settings,
+  onNavigate,
+}: {
+  settings: SettingsState
+  onNavigate?: (section: SettingsSection) => void
+}) {
   const { locale, t } = useI18n()
   const [error, setError] = useState('')
 
@@ -208,7 +215,11 @@ export function General({ settings }: { settings: SettingsState }) {
           </div>
         </div>
       </div>
-      <Terminal settings={settings} onUpdate={updatePref} />
+      <Terminal
+        settings={settings}
+        onUpdate={updatePref}
+        onNavigate={onNavigate}
+      />
       <p className={styles.groupLabel}>
         <TurningText
           text={t('settings.general.notifications.group')}

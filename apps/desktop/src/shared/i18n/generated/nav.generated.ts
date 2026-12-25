@@ -48,6 +48,7 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.settingsArtifacts" | "nav.palette.cmd.settingsArtifactsKeywords"
   | "nav.palette.cmd.settingsEnvironments" | "nav.palette.cmd.settingsEnvironmentsKeywords"
   | "nav.palette.cmd.settingsHerdr" | "nav.palette.cmd.settingsHerdrKeywords"
+  | "nav.palette.cmd.settingsIntegrations" | "nav.palette.cmd.settingsIntegrationsKeywords"
   | "nav.palette.cmd.settingsLark" | "nav.palette.cmd.settingsLarkKeywords"
   | "nav.palette.cmd.settingsLogs" | "nav.palette.cmd.settingsLogsKeywords"
   | "nav.palette.cmd.settingsModels" | "nav.palette.cmd.settingsModelsKeywords"
@@ -116,4 +117,5 @@ export interface ParameterizedMessageParams {
   readonly "nav.sidebar.larkGroups": { readonly count: number }
   readonly "nav.sidebar.newSessionTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.removeProjectConfirm": { readonly cwd: string | number; readonly name: string | number }
+  readonly "nav.sidebar.settingsUpdatesAvailable": { readonly count: number }
 }
