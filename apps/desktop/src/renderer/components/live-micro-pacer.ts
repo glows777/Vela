@@ -1,31 +1,23 @@
 /**
- * Lightweight low-latency micro-pacer for Native Vela SSE streaming (`LiveStreamTurn`).
- * Smooths out ~65-85ms network/proxy jitter while guaranteeing:
+ * Low-latency `ByWord` locked-rate micro-pacer for Native Vela SSE streaming (`LiveStreamTurn`).
+ * Smooths bursty SSE arrivals over `220ms` catch-up (with inter-burst gap EMA up to `1000ms`
+ * and overdraft carry deduction) while guaranteeing:
  * - 0ms first-token paint (initial chunk paints immediately)
- * - 0ms snap on `reducedMotion`, `suspended`, `selecting`, `hidden`, `!following`, or large dumps
+ * - 0ms snap on `reducedMotion`, `suspended`, `selecting`, `hidden`, or `!following`
  * - True native rAF stepping isolated to the streaming leaf
  */
 
 import { type RefObject, useEffect, useRef, useState } from 'react'
-import { StreamingRevealPacer } from '../herdr/streaming-reveal-pacer.ts'
+import {
+  DEFAULT_CATCH_UP_MS,
+  StreamingRevealPacer,
+} from '../herdr/streaming-reveal-pacer.ts'
 import { useStreamingPageGuards } from './streaming-page-guards.ts'
-
-const NATIVE_CUSHION_SEC = 0.075
-const NATIVE_DRAIN_SEC = 0.095
-const NATIVE_MAX_BURST_SEC = 0.16
-const NATIVE_SOFT_FLOOR_CPS = 32
-const NATIVE_MAX_STEADY_CPS = 1400
-const NATIVE_TINY_TOKEN_CHARS = 8
-const NATIVE_SNAP_DELTA_CHARS = 180
 
 export class NativeStreamMicroPacer {
   private readonly pacer = new StreamingRevealPacer('', {
-    softFloorCps: NATIVE_SOFT_FLOOR_CPS,
-    maxSteadyCps: NATIVE_MAX_STEADY_CPS,
-    cushionSec: NATIVE_CUSHION_SEC,
-    drainSec: NATIVE_DRAIN_SEC,
-    maxBurstSec: NATIVE_MAX_BURST_SEC,
-    initialPaintChars: 0,
+    catchUpMs: DEFAULT_CATCH_UP_MS,
+    initialWordPaint: false,
   })
   private key = ''
 
@@ -35,6 +27,10 @@ export class NativeStreamMicroPacer {
 
   get isAnimating(): boolean {
     return this.pacer.isAnimating
+  }
+
+  get currentRateCps(): number {
+    return this.pacer.currentRateCps
   }
 
   sync(input: {
@@ -47,7 +43,7 @@ export class NativeStreamMicroPacer {
     const { key, text, streaming, snap, nowMs } = input
     if (key !== this.key) {
       this.key = key
-      this.pacer.reset(text)
+      this.pacer.reset(text, { nowMs, streaming: streaming && !snap })
       return this.pacer.currentText
     }
     if (snap || !text) {
@@ -56,16 +52,13 @@ export class NativeStreamMicroPacer {
     }
     const prevLen = this.pacer.targetLength
     const deltaLen = text.length - prevLen
-    // 0ms first-token paint on initial chunk, tiny idle single-token appends (<= 8 chars),
-    // and instant snap on large single-shot dumps.
+    // 0ms first-token paint on initial chunk; snap on edit/shrink/non-prefix replacement.
     if (
       prevLen === 0 ||
       deltaLen < 0 ||
-      !text.startsWith(this.pacer.targetText) ||
-      deltaLen > NATIVE_SNAP_DELTA_CHARS ||
-      (!this.pacer.isAnimating && deltaLen <= NATIVE_TINY_TOKEN_CHARS)
+      !text.startsWith(this.pacer.targetText)
     ) {
-      this.pacer.reset(text)
+      this.pacer.reset(text, { nowMs, streaming })
       return this.pacer.currentText
     }
     this.pacer.setTarget(text, { streaming, nowMs })
@@ -113,7 +106,7 @@ export function useConversationFollowing(
   return following && isConversationFollowing(containerRef.current)
 }
 
-/** React hook applying low-latency micro-pacing to a single Native Vela streaming text channel. */
+/** React hook applying `ByWord` locked-rate pacing to a single Native Vela streaming text channel. */
 export function useNativeStreamMicroPacer(input: {
   key: string
   text: string

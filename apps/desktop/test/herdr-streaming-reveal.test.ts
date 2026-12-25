@@ -5,11 +5,14 @@ import { NativeStreamMicroPacer } from '../src/renderer/components/live-micro-pa
 import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
 import {
   computeMarkdownPrefixHandoff,
+  HERDR_COMMIT_CATCH_UP_MS,
   HerdrRevealStore,
   HerdrStreamingRevealState,
+  isStandaloneWordCodePoint,
   reconcileLivePreview,
   StreamingRevealPacer,
   safeRevealBoundary,
+  snapWordRevealBoundary,
   useHerdrStreamingReveal,
 } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
 import {
@@ -143,63 +146,154 @@ describe('computeMarkdownPrefixHandoff & reconcileLivePreview', () => {
   })
 })
 
-describe('StreamingRevealPacer adaptive velocity', () => {
-  test('starts snapped on initial text and finishes short & long bursts within UX timing budgets', () => {
+describe('ByWord snapping (CJK standalone + Latin words + grapheme/link safety)', () => {
+  test('snaps Latin words with trailing whitespace while keeping CJK ideographs and kana standalone', () => {
+    expect(isStandaloneWordCodePoint('你'.codePointAt(0)!)).toBe(true)
+    expect(isStandaloneWordCodePoint('あ'.codePointAt(0)!)).toBe(true)
+    expect(isStandaloneWordCodePoint('カ'.codePointAt(0)!)).toBe(true)
+    expect(isStandaloneWordCodePoint('ー'.codePointAt(0)!)).toBe(true)
+    expect(isStandaloneWordCodePoint('𠮷'.codePointAt(0)!)).toBe(true)
+    expect(isStandaloneWordCodePoint('a'.codePointAt(0)!)).toBe(false)
+    expect(isStandaloneWordCodePoint('。'.codePointAt(0)!)).toBe(false)
+
+    // Latin word + trailing spaces/newlines snap as one unit without eating the next word.
+    const latin = 'Hello world\nnext'
+    expect(latin.slice(0, snapWordRevealBoundary(latin, 1))).toBe('Hello ')
+    expect(latin.slice(0, snapWordRevealBoundary(latin, 5))).toBe('Hello ')
+    expect(latin.slice(0, snapWordRevealBoundary(latin, 6))).toBe('Hello ')
+    expect(latin.slice(0, snapWordRevealBoundary(latin, 7))).toBe(
+      'Hello world\n',
+    )
+
+    // Mixed Latin + CJK stops cleanly at script boundaries and reveals one CJK char at a time.
+    const mixed = 'hello你好，世界!'
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 2))).toBe('hello')
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 5))).toBe('hello')
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 6))).toBe('hello你')
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 7))).toBe('hello你好')
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 8))).toBe('hello你好，')
+    expect(mixed.slice(0, snapWordRevealBoundary(mixed, 9))).toBe(
+      'hello你好，世',
+    )
+
+    // CJK Ext-B surrogate pair stays intact.
+    const extB = '𠮷野'
+    expect(extB.slice(0, snapWordRevealBoundary(extB, 1))).toBe('𠮷')
+    expect(extB.slice(0, snapWordRevealBoundary(extB, 2))).toBe('𠮷')
+
+    // Flags, ZWJ, combining marks, and inline markdown links stay intact through ByWord.
+    const flag = 'Go 🇺🇸 today'
+    expect(flag.slice(0, snapWordRevealBoundary(flag, 5))).toBe('Go 🇺🇸 ')
+    const link = 'See [the guide](https://example.com/docs) today.'
+    expect(
+      link.slice(0, snapWordRevealBoundary(link, link.indexOf('example'))),
+    ).toBe('See [the guide](https://example.com/docs) ')
+  })
+})
+
+describe('StreamingRevealPacer ByWord locked-rate velocity', () => {
+  test('locks constant linear burst rate (zero breathing slowdown) and completes 700ms Herdr commits on budget', () => {
     const pacer = new StreamingRevealPacer('Existing history text')
     expect(pacer.isAnimating).toBe(false)
     expect(pacer.currentText).toBe('Existing history text')
 
-    // Short 45-char burst (typical 220ms PTY chunk) finishes smoothly in ~250-380ms.
+    // Short 45-char burst finishes cleanly at the >=240 cps catch-up floor on word boundaries.
     pacer.reset('')
     const shortBurst = 'The westbound train pauses at Amberlake dock.'
     pacer.setTarget(shortBurst)
+    const observedRates: number[] = []
     let elapsedMs = 0
     while (pacer.isAnimating && elapsedMs < 2000) {
       pacer.step(16.67)
+      if (pacer.isAnimating) observedRates.push(pacer.currentRateCps)
       elapsedMs += 16.67
     }
     expect(pacer.currentText).toBe(shortBurst)
-    expect(elapsedMs).toBeGreaterThanOrEqual(200)
-    expect(elapsedMs).toBeLessThanOrEqual(450)
+    expect(observedRates.length).toBeGreaterThan(2)
+    // Locked rate never recomputes downward as backlog shrinks!
+    for (const rate of observedRates) {
+      expect(rate).toBe(observedRates[0])
+      expect(rate).toBeGreaterThanOrEqual(240)
+    }
+    expect(elapsedMs).toBeGreaterThanOrEqual(120)
+    expect(elapsedMs).toBeLessThanOrEqual(300)
 
-    // Large 4000-char single-chunk JSONL dump (agy/pi) completes cleanly within ~1.2s.
-    pacer.reset('')
+    // Large 4000-char Herdr commit (700ms catchUp) locks linear rate = backlog / 0.7s and finishes ~700ms.
+    const commitPacer = new StreamingRevealPacer('', {
+      catchUpMs: HERDR_COMMIT_CATCH_UP_MS,
+      initialWordPaint: false,
+    })
     const longBurst = '测试段落 Hello world 🌿 '.repeat(220)
-    pacer.setTarget(longBurst)
+    commitPacer.setTarget(longBurst)
     let longMs = 0
-    while (pacer.isAnimating && longMs < 3000) {
-      const { text } = pacer.step(16.67)
-      // Verify no broken lone high surrogate on any frame!
+    let lockedCommitRate = 0
+    while (commitPacer.isAnimating && longMs < 3000) {
+      const { text } = commitPacer.step(16.67)
+      if (commitPacer.isAnimating) {
+        if (lockedCommitRate === 0) {
+          lockedCommitRate = commitPacer.currentRateCps
+        } else {
+          expect(commitPacer.currentRateCps).toBe(lockedCommitRate)
+        }
+      }
       const lastCode = text.charCodeAt(text.length - 1)
       expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false)
       longMs += 16.67
     }
-    expect(pacer.currentText).toBe(longBurst)
-    expect(longMs).toBeLessThanOrEqual(1250)
+    expect(commitPacer.currentText).toBe(longBurst)
+    expect(lockedCommitRate).toBeCloseTo(longBurst.length / 0.7, 1)
+    expect(longMs).toBeGreaterThanOrEqual(650)
+    expect(longMs).toBeLessThanOrEqual(760)
   })
 
-  test('EMA velocity tracking avoids 160cps drain stalls on steady 40cps chunked streams and drains cleanly on settling', () => {
-    const pacer = new StreamingRevealPacer('')
+  test('word-snap overdraft carry deduction prevents long words from multiplying effective speed', () => {
+    const pacer = new StreamingRevealPacer('', {
+      catchUpMs: 700,
+      minCatchUpRateCps: 240,
+      initialWordPaint: false,
+    })
+    // Six 24-char words (~144 chars total). At 240 cps floor (4 chars/16.67ms frame),
+    // WITHOUT overdraft deduction each word would snap every single frame (~100ms total);
+    // WITH carry -= Math.max(next - shown, n), long words pause to pay back overdraft (~600ms).
+    const longWords =
+      'supercalifragilisticexp1 supercalifragilisticexp2 supercalifragilisticexp3 supercalifragilisticexp4 supercalifragilisticexp5 supercalifragilisticexp6'
+    pacer.setTarget(longWords)
+    let elapsedMs = 0
+    let pauseFrames = 0
+    let prevLen = 0
+    while (pacer.isAnimating && elapsedMs < 2000) {
+      const { revealedLen } = pacer.step(16.67)
+      if (revealedLen === prevLen) pauseFrames++
+      prevLen = revealedLen
+      elapsedMs += 16.67
+    }
+    expect(pacer.currentText).toBe(longWords)
+    expect(pauseFrames).toBeGreaterThan(15)
+    expect(elapsedMs).toBeGreaterThanOrEqual(500)
+    expect(elapsedMs).toBeLessThanOrEqual(750)
+  })
+
+  test('inter-burst gap EMA tracks gaps <= 1000ms, ignores longer tool pauses, and locks smooth slow-stream velocity', () => {
+    const pacer = new StreamingRevealPacer('', {
+      catchUpMs: 220,
+      initialWordPaint: false,
+    })
     const chunks = [
-      'Streaming ',
-      'prose at a',
-      ' steady 40',
-      ' chars per',
-      ' second sh',
-      'ould never',
-      ' stall mid',
-      ' poll tick',
-      ' in Herdr.',
+      'one two three four five ',
+      'six seven eight nine ten ',
+      'red blue green gold pink ',
+      'cat dog fox owl elk ram ',
+      'sun sky sea air dew fog ',
     ]
     let full = ''
-    let totalFrames = 0
     let activeFrames = 0
+    let totalFrames = 0
 
     for (let c = 0; c < chunks.length; c++) {
       full += chunks[c]!
       pacer.setTarget(full, { streaming: true })
-      // Simulate 250ms between poll ticks (~15 frames at 60fps).
-      for (let f = 0; f < 15; f++) {
+      // Simulate 500ms inter-burst intervals (30 frames at 16.67ms).
+      for (let f = 0; f < 30; f++) {
         const wasAnimating = pacer.isAnimating
         pacer.step(16.67)
         if (c > 0) {
@@ -209,21 +303,67 @@ describe('StreamingRevealPacer adaptive velocity', () => {
       }
     }
 
-    // With EMA velocity + ~170ms cushion, duty cycle stays high (old 160cps floor starved to ~30%).
-    expect(activeFrames / totalFrames).toBeGreaterThanOrEqual(0.85)
-    expect(pacer.estimatedCps).not.toBeNull()
-    expect(pacer.estimatedCps!).toBeGreaterThanOrEqual(25)
-    expect(pacer.estimatedCps!).toBeLessThanOrEqual(70)
+    // Gap EMA converged to ~500ms so words paced across the 500ms gap rather than finishing in 80ms.
+    expect(pacer.estimatedGapMs).toBeGreaterThanOrEqual(450)
+    expect(pacer.estimatedGapMs).toBeLessThanOrEqual(550)
+    expect(activeFrames / totalFrames).toBeGreaterThanOrEqual(0.75)
 
-    // Transition to settling -> drains cleanly to 0 within <= 0.85s.
+    // Tool pause > 1000ms must NOT corrupt the EMA gap.
+    const gapBeforePause = pacer.estimatedGapMs
+    pacer.step(1500)
+    full += 'Resumed after tool call.'
+    pacer.setTarget(full, { streaming: true })
+    expect(pacer.estimatedGapMs).toBe(gapBeforePause)
+
+    // Transition streaming -> settling drains remaining tail cleanly within 220ms catchUp.
     pacer.setTarget(full, { streaming: false })
     let drainMs = 0
-    while (pacer.isAnimating && drainMs < 1500) {
+    while (pacer.isAnimating && drainMs < 1000) {
       pacer.step(16.67)
       drainMs += 16.67
     }
     expect(pacer.currentText).toBe(full)
-    expect(drainMs).toBeLessThanOrEqual(850)
+    expect(drainMs).toBeLessThanOrEqual(260)
+  })
+
+  test('HerdrStreamingRevealState wires newly arrived Herdr JSONL turns into 700ms commit reveal with zero replay on history/switch', () => {
+    const state = new HerdrStreamingRevealState()
+    // History mount snaps immediately at 0ms.
+    const hist = state.sync({
+      sessionKey: 't-claude',
+      loading: false,
+      committedMessageId: 'm0',
+      committedText: 'Historical reply.',
+      livePreviewText: null,
+      following: true,
+    })
+    expect(hist.isAnimating).toBe(false)
+
+    // Brand-new Claude/Codex/Agy whole-block JSONL commit arrives (~700 chars -> reveals over ~700ms).
+    const wholeBlock =
+      'Newly landed Claude JSONL reply block gliding in smoothly word by word without PTY scraping. '.repeat(
+        8,
+      )
+    const started = state.sync({
+      sessionKey: 't-claude',
+      loading: false,
+      committedMessageId: 'm1',
+      committedText: wholeBlock,
+      livePreviewText: null,
+      following: true,
+    })
+    expect(started.isRevealingCommitted).toBe(true)
+    expect(started.committedVisibleText.length).toBeGreaterThan(0)
+    expect(started.committedVisibleText.length).toBeLessThan(wholeBlock.length)
+
+    let ms = 0
+    while (state.snapshot().isAnimating && ms < 2000) {
+      state.step(16.67)
+      ms += 16.67
+    }
+    expect(state.snapshot().committedVisibleText).toBe(wholeBlock)
+    expect(ms).toBeGreaterThanOrEqual(620)
+    expect(ms).toBeLessThanOrEqual(780)
   })
 
   test('HerdrStreamingRevealState paces livePreviewThinking smoothly and enforces 0ms snap guardrails', () => {

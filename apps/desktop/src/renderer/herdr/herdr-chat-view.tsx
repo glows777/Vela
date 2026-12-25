@@ -236,9 +236,7 @@ export function HerdrChatView({
   ])
 
   useEffect(() => {
-    if (activeStartup && startupState === null) {
-      onStartupComplete?.()
-    }
+    if (activeStartup && startupState === null) onStartupComplete?.()
   }, [activeStartup, startupState, onStartupComplete])
 
   const drawerCtrl = useHerdrDrawerController({
@@ -292,7 +290,6 @@ export function HerdrChatView({
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
 
-  const effectiveDrawer = drawerCtrl.effectiveDrawer
   const effectiveViewMode = drawerCtrl.effectiveViewMode
   const isTerminalMode = isGuiChat && isLive && effectiveViewMode === 'terminal'
   const shouldMountTerminalStage = useHerdrTerminalKeepAlive({
@@ -342,7 +339,6 @@ export function HerdrChatView({
 
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
-  const setViewMode = drawerCtrl.setViewMode
   const actions = useHerdrTerminalActions(
     terminal.address,
     terminal.machine,
@@ -424,7 +420,7 @@ export function HerdrChatView({
       cwd,
       canAttach: isLive && isGuiChat,
       openDrawer: drawerCtrl.openDrawer,
-      setViewMode,
+      setViewMode: drawerCtrl.setViewMode,
       focusComposer,
     },
   )
@@ -541,7 +537,7 @@ export function HerdrChatView({
           cwd={cwd}
           isGuiChat={isGuiChat}
           viewMode={effectiveViewMode}
-          effectiveDrawer={effectiveDrawer}
+          effectiveDrawer={drawerCtrl.effectiveDrawer}
           artifactCount={sessionArtifacts.count}
           changedCount={inspectorStatus.changedCount}
           herdrAppAvailable={herdrAppAvailable}
@@ -659,12 +655,12 @@ export function HerdrChatView({
 
                   <HerdrLiveStatusRow
                     terminal={terminal}
-                    visible={Boolean(
+                    visible={
                       isGuiChat &&
-                        isWorking &&
-                        !isStartingLaunch &&
-                        !startupState,
-                    )}
+                      isWorking &&
+                      !isStartingLaunch &&
+                      !startupState
+                    }
                   />
 
                   <HerdrChatComposerDock
@@ -684,6 +680,9 @@ export function HerdrChatView({
                     engineLabel={engineLabel}
                     composerFocusSignal={composerFocusSignal}
                     slashCommands={commands.items}
+                    engineSkills={commands.skills}
+                    supportsCompact={commands.supportsCompact}
+                    stageContainerRef={mainRef}
                     modelControlRef={modelControlRef}
                     modelErrorSlot={modelErrorSlot}
                     onSetModelErrorSlot={setModelErrorSlot}

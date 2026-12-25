@@ -1785,6 +1785,327 @@ export async function verifyHerdrLiveStream(
       sustainedResult.growthWhileNearBottom,
       JSON.stringify(sustainedResult),
     ).toBeGreaterThanOrEqual(32)
+
+    // 9. Slice A2 live Electron checks:
+    //    (a) 300ms 0->1 ink fade timing + cubic-bezier(0.23, 1, 0.32, 1) and reduced-motion instant snap.
+    const inkStyle = await page.evaluate(() => {
+      const span = document.createElement('span')
+      span.className = 'vela-ink-chunk'
+      document.body.appendChild(span)
+      const cs = getComputedStyle(span)
+      const out = {
+        name: cs.animationName,
+        duration: cs.animationDuration,
+        timing: cs.animationTimingFunction,
+      }
+      span.remove()
+      return out
+    })
+    expect(inkStyle).toEqual({
+      name: 'vela-ink-in',
+      duration: '0.3s',
+      timing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+    })
+
+    //    (b) JumpToBottom unseen count badge & working live dot while scrolled up (!following),
+    //        clearing cleanly on jump-to-bottom.
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+      window.__liveStreamTest!.emitTerminalPatch('t-claude', {
+        status: { state: 'working', app: 'claude-code' },
+      })
+    })
+    const jumpLiveDot = page.locator('[data-jump-live-dot="true"]')
+    await jumpLiveDot.waitFor()
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-a2-unseen-1',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'First unseen arrival while reading older messages.',
+            createdAt: '2026-12-18T12:07:01.000Z',
+          },
+          {
+            id: 'c-a2-unseen-2',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'Second unseen arrival while still scrolled up.',
+            createdAt: '2026-12-18T12:07:02.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 52,
+      })
+    }, paddedMsgs)
+    const jumpBadge = page.locator('[data-jump-badge="true"]')
+    await jumpBadge.waitFor()
+    expect(await jumpBadge.textContent()).toBe('2')
+    expect(
+      await jumpBadge.evaluate((el) => getComputedStyle(el).fontVariantNumeric),
+    ).toContain('tabular-nums')
+    await page.getByRole('button', { name: 'Jump to bottom' }).click()
+    await jumpBadge.waitFor({ state: 'detached' })
+    await page.evaluate(() => {
+      window.__liveStreamTest!.emitTerminalPatch('t-claude', {
+        status: { state: 'idle', app: 'claude-code' },
+      })
+    })
+
+    //    (c) Streaming height floor holds height without upward bounce when a multi-step
+    //        thinking/tool turn collapses on final answer, then releases over 200ms ease-out.
+    const floorMsgs = [
+      ...paddedMsgs,
+      {
+        id: 'c-a2-floor-u',
+        sessionId: 'sess-claude',
+        role: 'user' as const,
+        text: 'Inspect floor non-bounce',
+        createdAt: '2026-12-18T12:08:00.000Z',
+      },
+      {
+        id: 'c-a2-floor-step',
+        sessionId: 'sess-claude',
+        role: 'assistant' as const,
+        text: '',
+        thinking: 'Detailed reasoning line.\n'.repeat(10),
+        tools: [
+          {
+            id: 'floor-tool-1',
+            name: 'read',
+            input: { path: 'src/floor.ts' },
+            output: 'export const ok = true',
+            status: 'done' as const,
+          },
+          {
+            id: 'floor-tool-2',
+            name: 'bash',
+            input: { command: 'bun test' },
+            output: 'all passed',
+            status: 'done' as const,
+          },
+        ],
+        blocks: [
+          {
+            type: 'thinking' as const,
+            text: 'Detailed reasoning line.\n'.repeat(10),
+          },
+          { type: 'tool' as const, id: 'floor-tool-1' },
+          { type: 'tool' as const, id: 'floor-tool-2' },
+        ],
+        createdAt: '2026-12-18T12:08:01.000Z',
+      },
+    ]
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: msgs,
+        hasEarlier: false,
+        totalLines: 54,
+      })
+    }, floorMsgs)
+    await page.locator('[data-reading-id="c-a2-floor-step"]').waitFor()
+    const floorCheck = await page.evaluate(async (msgs) => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise<void>((r) => requestAnimationFrame(() => r()))
+
+      // Emit final answer merging into c-a2-floor-step: ActivityStepBlock collapses while
+      // the answer reveals over 700ms -> height floor must engage and release cleanly after settle.
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-a2-floor-ans',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'Short final answer after collapsing the multi-step reasoning block cleanly.',
+            blocks: [
+              {
+                type: 'text',
+                text: 'Short final answer after collapsing the multi-step reasoning block cleanly.',
+              },
+            ],
+            createdAt: '2026-12-18T12:08:03.000Z',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 55,
+      })
+
+      let sawHolding = false
+      let sawReleasing = false
+      let minFloorHeight = Number.POSITIVE_INFINITY
+      const start = performance.now()
+      while (performance.now() - start < 1400) {
+        const host = document
+          .querySelector<HTMLElement>('[data-reading-id="c-a2-floor-step"]')
+          ?.closest<HTMLElement>('[data-transcript-item="true"]')
+        const state = host?.dataset.heightFloor
+        if (state === 'holding') {
+          sawHolding = true
+          minFloorHeight = Math.min(
+            minFloorHeight,
+            parseFloat(
+              host?.style.getPropertyValue('--vela-floor-height') || '0',
+            ),
+          )
+        }
+        if (state === 'releasing') sawReleasing = true
+        if (
+          sawHolding &&
+          !state &&
+          !document.querySelector('[data-revealing="true"]')
+        ) {
+          break
+        }
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+      }
+      const finalHost = document
+        .querySelector<HTMLElement>('[data-reading-id="c-a2-floor-step"]')
+        ?.closest<HTMLElement>('[data-transcript-item="true"]')
+      return {
+        sawHolding,
+        sawReleasing,
+        minFloorHeight,
+        finalFloorAttr: finalHost?.dataset.heightFloor ?? null,
+      }
+    }, floorMsgs)
+    expect(floorCheck.sawHolding, JSON.stringify(floorCheck)).toBe(true)
+    expect(
+      floorCheck.minFloorHeight,
+      JSON.stringify(floorCheck),
+    ).toBeGreaterThan(40)
+    expect(floorCheck.finalFloorAttr, JSON.stringify(floorCheck)).toBeNull()
+
+    //    (d) Disclosure cursor-lock: clicking the historical step header near the bottom
+    //        keeps its viewport `top` anchored across the 200ms expand transition (no jump!).
+    const cursorLockDrift = await page.evaluate(async () => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+      await new Promise<void>((r) => requestAnimationFrame(() => r()))
+      const btn = document.querySelector<HTMLButtonElement>(
+        '[data-reading-id="c-a2-floor-step"] [data-step-block="true"] > button',
+      )!
+      const beforeTop = btn.getBoundingClientRect().top
+      btn.click()
+      let maxDrift = 0
+      const start = performance.now()
+      while (performance.now() - start < 260) {
+        const drift = Math.abs(btn.getBoundingClientRect().top - beforeTop)
+        if (drift > maxDrift) maxDrift = drift
+        await new Promise<void>((r) => requestAnimationFrame(() => r()))
+      }
+      return {
+        expanded: btn.getAttribute('aria-expanded'),
+        maxDrift,
+      }
+    })
+    expect(cursorLockDrift.expanded).toBe('true')
+    expect(
+      cursorLockDrift.maxDrift,
+      JSON.stringify(cursorLockDrift),
+    ).toBeLessThanOrEqual(2)
+
+    //    (e) Round 2 regressions:
+    //        (i) Returning to a scrolled-up (!following) terminal must NOT count existing history as unseen.
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        'section[aria-label^="Transcript for"]',
+      )!
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await page.getByRole('button', { name: 'Jump to bottom' }).waitFor()
+    // Switch away to Agy Burst and return to scrolled-up Claude Stream -> 0 unseen badge!
+    await page
+      .getByRole('button', { name: /Agy Burst/ })
+      .first()
+      .click()
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-reading-id="a-hist-a1"]')),
+    )
+    await page
+      .getByRole('button', { name: /Claude Stream/ })
+      .first()
+      .click()
+    await page.getByRole('button', { name: 'Jump to bottom' }).waitFor()
+    expect(await page.locator('[data-jump-badge="true"]').count()).toBe(0)
+
+    //        (ii) Attribute-only `data-revealing` removal on leaf completion reconciles `streaming`
+    //             and clears `data-height-floor` even without a concurrent childList mutation.
+    await page.getByRole('button', { name: 'Jump to bottom' }).click()
+    await page.evaluate((msgs) => {
+      window.__liveStreamTest!.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude',
+          source: 'label',
+        },
+        messages: [
+          ...msgs,
+          {
+            id: 'c-a2-attr-u',
+            sessionId: 'sess-claude',
+            role: 'user',
+            text: 'Attribute-only reveal completion check',
+            createdAt: '2026-12-18T12:08:10.000Z',
+          },
+          {
+            id: 'c-a2-attr-only',
+            sessionId: 'sess-claude',
+            role: 'assistant',
+            text: 'Leaf reveal completion without createdAt timestamp still reconciles streaming observer cleanly.',
+            createdAt: '',
+          },
+        ],
+        hasEarlier: false,
+        totalLines: 56,
+      })
+    }, floorMsgs)
+    await page.waitForFunction(() => {
+      const row = document.querySelector('[data-reading-id="c-a2-attr-only"]')
+      const host = row?.closest<HTMLElement>('[data-transcript-item="true"]')
+      return (
+        Boolean(row?.textContent?.includes('reconciles streaming observer')) &&
+        !document.querySelector('[data-revealing="true"]') &&
+        !host?.dataset.heightFloor
+      )
+    })
   } finally {
     await page.emulateMedia({ reducedMotion: 'no-preference' })
   }

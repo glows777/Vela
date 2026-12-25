@@ -19,7 +19,7 @@
 
 @keyframes vela-ink-in {
   from {
-    opacity: 0.18;
+    opacity: 0;
   }
   to {
     opacity: 1;
