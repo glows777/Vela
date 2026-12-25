@@ -52,6 +52,27 @@ export type InspectedSkillDirState =
   | 'external_outdated'
   | 'unmanaged'
 
+export type IntelligentUiSkillReasonCode =
+  | 'unsafe_parent'
+  | 'inspect_failed'
+  | 'unmanaged_entry'
+  | 'missing_skill_file'
+  | 'unreadable_dir'
+  | 'locally_modified'
+  | 'extra_files'
+  | 'external_current'
+  | 'external_outdated'
+  | 'external_unavailable'
+  | 'shared_blocked'
+  | 'native_shared'
+  | 'shared_outdated'
+  | 'linked_shared'
+  | 'linked_outdated'
+  | 'linked_external_outdated'
+  | 'external_symlink_current'
+  | 'external_symlink_outdated'
+  | 'external_symlink_unmanaged'
+
 type SkillMetaRecord = {
   managedBy: 'vela-desktop'
   skill: typeof INTELLIGENT_UI_SKILL_NAME
@@ -257,7 +278,7 @@ export function inspectRegularSkillDir(
   managed: boolean
   installedHash: string | null
   installedAppVersion: string | null
-  detail?: string
+  reasonCode?: IntelligentUiSkillReasonCode
 } {
   if (hasUnsafeParentChain(dirPath, rootBoundary)) {
     return {
@@ -265,8 +286,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: null,
       installedAppVersion: null,
-      detail:
-        'Parent directory is a symlink or non-directory; Vela will not modify it.',
+      reasonCode: 'unsafe_parent',
     }
   }
   const infoRes = lstatSafe(dirPath)
@@ -276,7 +296,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: null,
       installedAppVersion: null,
-      detail: 'Path cannot be inspected safely; Vela will not modify it.',
+      reasonCode: 'inspect_failed',
     }
   }
   const info = infoRes.stat
@@ -294,7 +314,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: null,
       installedAppVersion: null,
-      detail: 'Occupied by an unmanaged file or symlink.',
+      reasonCode: 'unmanaged_entry',
     }
   }
 
@@ -316,7 +336,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: null,
       installedAppVersion: null,
-      detail: 'Existing directory does not contain a readable SKILL.md.',
+      reasonCode: 'missing_skill_file',
     }
   }
 
@@ -332,7 +352,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: diskHash,
       installedAppVersion: meta?.appVersion ?? null,
-      detail: 'Directory could not be read safely; Vela will not modify it.',
+      reasonCode: 'unreadable_dir',
     }
   }
 
@@ -343,7 +363,7 @@ export function inspectRegularSkillDir(
         managed: false,
         installedHash: diskHash,
         installedAppVersion: meta.appVersion,
-        detail: 'Locally modified after Vela installation.',
+        reasonCode: 'locally_modified',
       }
     }
     const upToDate = bundledHash === null || diskHash === bundledHash
@@ -361,7 +381,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: diskHash,
       installedAppVersion: null,
-      detail: 'Contains additional custom files; Vela will not overwrite it.',
+      reasonCode: 'extra_files',
     }
   }
 
@@ -371,7 +391,7 @@ export function inspectRegularSkillDir(
       managed: false,
       installedHash: diskHash,
       installedAppVersion: null,
-      detail: 'Managed externally (bundled skill unavailable for comparison).',
+      reasonCode: 'external_unavailable',
     }
   }
   const matchesBundled = diskHash === bundledHash
@@ -380,9 +400,7 @@ export function inspectRegularSkillDir(
     managed: false,
     installedHash: diskHash,
     installedAppVersion: null,
-    detail: matchesBundled
-      ? 'Managed externally (matches bundled version).'
-      : 'Managed externally (differs from bundled version).',
+    reasonCode: matchesBundled ? 'external_current' : 'external_outdated',
   }
 }
 
@@ -523,6 +541,14 @@ export type EnginePathSpec = {
   readonly alternatePaths: readonly string[]
 }
 
+const ENGINE_TITLES: Record<IntelligentUiEngineId, string> = {
+  vela: 'Vela',
+  codex: 'Codex',
+  claude: 'Claude Code',
+  agy: 'Antigravity',
+  pi: 'Pi',
+}
+
 export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
@@ -534,7 +560,7 @@ export function resolveEngineSpecs(
   return [
     {
       id: 'vela',
-      title: 'Vela',
+      title: ENGINE_TITLES.vela,
       nativeShared: true,
       rootBoundary: velaRootBoundary,
       primaryPath: join(velaSkillsDir, INTELLIGENT_UI_SKILL_NAME),
@@ -542,7 +568,7 @@ export function resolveEngineSpecs(
     },
     {
       id: 'codex',
-      title: 'Codex',
+      title: ENGINE_TITLES.codex,
       nativeShared: true,
       rootBoundary: homeDir,
       primaryPath: join(homeDir, '.codex', 'skills', INTELLIGENT_UI_SKILL_NAME),
@@ -550,7 +576,7 @@ export function resolveEngineSpecs(
     },
     {
       id: 'claude',
-      title: 'Claude Code',
+      title: ENGINE_TITLES.claude,
       nativeShared: false,
       rootBoundary: homeDir,
       primaryPath: join(
@@ -563,7 +589,7 @@ export function resolveEngineSpecs(
     },
     {
       id: 'agy',
-      title: 'Antigravity',
+      title: ENGINE_TITLES.agy,
       nativeShared: false,
       rootBoundary: homeDir,
       primaryPath: join(
@@ -579,7 +605,7 @@ export function resolveEngineSpecs(
     },
     {
       id: 'pi',
-      title: 'Pi',
+      title: ENGINE_TITLES.pi,
       nativeShared: false,
       rootBoundary: homeDir,
       primaryPath: join(

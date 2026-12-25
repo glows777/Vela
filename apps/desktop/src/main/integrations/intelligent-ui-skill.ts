@@ -17,6 +17,7 @@ import {
   type InspectedSkillDirState,
   type IntelligentUiEngineId,
   type IntelligentUiSkillFsOptions,
+  type IntelligentUiSkillReasonCode,
   inspectRegularSkillDir,
   linkOrCopyToEngine,
   lstatSafe,
@@ -48,7 +49,7 @@ type IntelligentUiSharedStatus = {
   installedHash: string | null
   installedAppVersion: string | null
   actions: IntelligentUiSkillAction[]
-  detail?: string
+  reasonCode?: IntelligentUiSkillReasonCode
 }
 
 type IntelligentUiEngineStatus = {
@@ -59,7 +60,7 @@ type IntelligentUiEngineStatus = {
   state: IntelligentUiEngineState
   managed: boolean
   actions: IntelligentUiSkillAction[]
-  detail?: string
+  reasonCode?: IntelligentUiSkillReasonCode
 }
 
 export type IntelligentUiSkillSnapshot = {
@@ -111,7 +112,7 @@ function engineResult(
   state: IntelligentUiEngineState,
   managed: boolean,
   actions: IntelligentUiSkillAction[],
-  detail?: string,
+  reasonCode?: IntelligentUiSkillReasonCode,
 ): IntelligentUiEngineStatus {
   return {
     id: spec.id,
@@ -121,7 +122,7 @@ function engineResult(
     state,
     managed,
     actions,
-    ...(detail ? { detail } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
   }
 }
 
@@ -139,9 +140,7 @@ function inspectAbsentEngine(
       'absent',
       false,
       available && !blockedByShared ? ['install'] : [],
-      blockedByShared
-        ? 'Resolve or replace the shared ~/.agents/skills/intelligent-ui entry before linking.'
-        : undefined,
+      blockedByShared ? 'shared_blocked' : undefined,
     )
   }
   if (shared.state === 'absent') {
@@ -160,7 +159,7 @@ function inspectAbsentEngine(
       'native',
       shared.managed,
       shared.managed ? ['remove'] : [],
-      'Discovered natively from ~/.agents/skills.',
+      'native_shared',
     )
   }
   if (shared.state === 'outdated') {
@@ -170,7 +169,7 @@ function inspectAbsentEngine(
       'outdated',
       true,
       available ? ['update', 'remove'] : ['remove'],
-      'Shared skill in ~/.agents/skills has an update.',
+      'shared_outdated',
     )
   }
   if (shared.state === 'external_outdated') {
@@ -180,10 +179,17 @@ function inspectAbsentEngine(
       'external_outdated',
       false,
       available ? ['replace'] : [],
-      shared.detail,
+      shared.reasonCode,
     )
   }
-  return engineResult(spec, shared.path, 'unmanaged', false, [], shared.detail)
+  return engineResult(
+    spec,
+    shared.path,
+    'unmanaged',
+    false,
+    [],
+    shared.reasonCode,
+  )
 }
 
 function inspectSymlinkedEngine(
@@ -203,7 +209,7 @@ function inspectSymlinkedEngine(
         'outdated',
         true,
         available ? ['update', 'remove'] : ['remove'],
-        'Linked to ~/.agents/skills/intelligent-ui (update available).',
+        'linked_outdated',
       )
     }
     if (shared.state === 'external_outdated') {
@@ -213,7 +219,7 @@ function inspectSymlinkedEngine(
         'external_outdated',
         false,
         available ? ['replace', 'remove'] : ['remove'],
-        'Linked to external ~/.agents/skills/intelligent-ui (differs from bundled).',
+        'linked_external_outdated',
       )
     }
     if (shared.state === 'unmanaged') {
@@ -223,7 +229,7 @@ function inspectSymlinkedEngine(
         'unmanaged',
         false,
         ['remove'],
-        shared.detail,
+        shared.reasonCode,
       )
     }
     return engineResult(
@@ -232,7 +238,7 @@ function inspectSymlinkedEngine(
       'linked',
       true,
       ['remove'],
-      'Linked to ~/.agents/skills/intelligent-ui.',
+      'linked_shared',
     )
   }
   if (resolvedTarget) {
@@ -248,7 +254,7 @@ function inspectSymlinkedEngine(
         'external_current',
         false,
         [],
-        'External symlink (matches bundled version).',
+        'external_symlink_current',
       )
     }
     if (ext.state === 'outdated' || ext.state === 'external_outdated') {
@@ -258,7 +264,7 @@ function inspectSymlinkedEngine(
         'external_outdated',
         false,
         [],
-        'External symlink pointing to a different version.',
+        'external_symlink_outdated',
       )
     }
   }
@@ -268,7 +274,7 @@ function inspectSymlinkedEngine(
     'unmanaged',
     false,
     [],
-    'Occupied by an external or broken symlink.',
+    'external_symlink_unmanaged',
   )
 }
 
@@ -286,7 +292,7 @@ function inspectEngineSkill(
       'unmanaged',
       false,
       [],
-      'Parent directory is a symlink or non-directory; Vela will not modify it.',
+      'unsafe_parent',
     )
   }
   const infoRes = lstatSafe(observedPath)
@@ -297,7 +303,7 @@ function inspectEngineSkill(
       'unmanaged',
       false,
       [],
-      'Path cannot be inspected safely; Vela will not modify it.',
+      'inspect_failed',
     )
   }
   const info = infoRes.stat
@@ -331,7 +337,7 @@ function inspectEngineSkill(
     dirInspect.state,
     dirInspect.managed,
     actions,
-    dirInspect.detail,
+    dirInspect.reasonCode,
   )
 }
 
@@ -370,7 +376,9 @@ export function inspectIntelligentUiSkill(
     installedHash: sharedInspected.installedHash,
     installedAppVersion: sharedInspected.installedAppVersion,
     actions: sharedActionsFor(sharedInspected.state, available),
-    ...(sharedInspected.detail ? { detail: sharedInspected.detail } : {}),
+    ...(sharedInspected.reasonCode
+      ? { reasonCode: sharedInspected.reasonCode }
+      : {}),
   }
   const engines = resolveEngineSpecs(homeDir, env).map((spec) =>
     inspectEngineSkill(spec, shared, bundled.hash, available),
@@ -469,8 +477,7 @@ function handleSharedAction(
     if (shared.state !== 'absent') {
       return reply(
         false,
-        shared.detail ||
-          'Shared intelligent-ui skill already exists and will not be overwritten automatically.',
+        'Shared intelligent-ui skill already exists and will not be overwritten automatically.',
       )
     }
     writeManagedSkillDirAtomic(
@@ -633,8 +640,7 @@ function handleEngineAction(
     if (engineBefore.state !== 'absent') {
       return reply(
         false,
-        engineBefore.detail ||
-          `An existing ${engineBefore.title} skill occupies ${observedPath}.`,
+        `An existing ${engineBefore.title} skill occupies ${observedPath}.`,
       )
     }
     if (ctx.before.shared.state === 'absent') {
