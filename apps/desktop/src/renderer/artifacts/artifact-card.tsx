@@ -8,9 +8,12 @@
 import {
   AppWindow,
   Code2,
+  FileArchive,
+  FileSpreadsheet,
   FileText,
   GitBranch,
   Image as ImageIcon,
+  Presentation,
   Shapes,
 } from 'lucide-react'
 import type { ArtifactKind } from '../../shared/artifacts.ts'
@@ -44,7 +47,20 @@ export function ArtifactKindIcon({
       return <ImageIcon size={size} className={className} aria-hidden="true" />
     case 'jsx':
       return <Code2 size={size} className={className} aria-hidden="true" />
+    case 'spreadsheet':
+      return (
+        <FileSpreadsheet size={size} className={className} aria-hidden="true" />
+      )
+    case 'presentation':
+      return (
+        <Presentation size={size} className={className} aria-hidden="true" />
+      )
+    case 'archive':
+      return (
+        <FileArchive size={size} className={className} aria-hidden="true" />
+      )
     case 'markdown':
+    case 'document':
     case 'pdf':
       return <FileText size={size} className={className} aria-hidden="true" />
   }

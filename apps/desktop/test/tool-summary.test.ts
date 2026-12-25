@@ -9,6 +9,7 @@ import {
   formatStepBlockLabel,
   groupCompletedParts,
   normalizeToolDisplay,
+  prettyStepToolName,
   splitCompletedBlocks,
   stripShellWrapper,
   summarizeToolGroup,
@@ -746,5 +747,43 @@ describe('split native receipts & live commentary preservation', () => {
       ),
     )
     expect(instantClosed).toBe('')
+  })
+
+  test('displays single unclassified MCP/custom/camelCase tool real name instead of opaque "1 other step"', () => {
+    expect(prettyStepToolName('mcp__linear__get_issue')).toBe('Get issue')
+    expect(prettyStepToolName('default_api:read_resource')).toBe(
+      'Read resource',
+    )
+    expect(prettyStepToolName('fetchDocument')).toBe('Fetch document')
+    expect(prettyStepToolName('getPRStatus')).toBe('Get PR status')
+    expect(prettyStepToolName('slack.post_message')).toBe('Slack post message')
+
+    const mcpTool: MessageToolCall = {
+      id: 'm1',
+      name: 'mcp__linear__get_issue',
+      input: { issue: 'LIN-42' },
+      status: 'done',
+    }
+    expect(formatCompactStepTools([mcpTool], false)).toBe('Get issue LIN-42')
+    expect(formatCompactStepTools([mcpTool], true)).toBe('Get issue LIN-42')
+    expect(formatStepBlockLabel({ tools: [mcpTool], hasThinking: true })).toBe(
+      'Thought · Get issue LIN-42',
+    )
+
+    const withSilentTodo: MessageToolCall[] = [
+      { id: 'td1', name: 'todo', status: 'done' },
+      {
+        id: 'c1',
+        name: 'fetchDocument',
+        input: { title: 'Q4 Spec' },
+        status: 'done',
+      },
+    ]
+    expect(formatCompactStepTools(withSilentTodo, false)).toBe(
+      'Fetch document Q4 Spec',
+    )
+    expect(summarizeToolGroup(withSilentTodo).label).toBe(
+      'Fetch document Q4 Spec',
+    )
   })
 })

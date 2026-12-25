@@ -59,7 +59,11 @@ function isSandboxFramedKind(kind: SessionArtifactItem['kind']): boolean {
     kind === 'jsx' ||
     kind === 'svg' ||
     kind === 'image' ||
-    kind === 'pdf'
+    kind === 'pdf' ||
+    kind === 'spreadsheet' ||
+    kind === 'document' ||
+    kind === 'presentation' ||
+    kind === 'archive'
   )
 }
 

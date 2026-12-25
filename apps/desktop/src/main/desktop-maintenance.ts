@@ -663,7 +663,10 @@ export async function tryHandleLocalRequest(
           'Only absolute Vela, project, or workspace paths can be revealed',
         )
       }
-      if (!isAllowedRevealPath(trimmed, [deps.agentDir])) {
+      const extra = partitionExtraOpenFolderRoots(deps.extraOpenFolderRoots)
+      if (
+        !isAllowedRevealPath(trimmed, [deps.agentDir, ...extra.prefixRoots])
+      ) {
         throw new Error(
           'Cannot reveal a path outside the Vela data folder while the background service is disconnected',
         )

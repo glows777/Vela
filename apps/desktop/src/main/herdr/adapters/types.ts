@@ -19,6 +19,7 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from '../parsers/types.ts'
+import type { RemoteMachineLook } from '../remote-look.ts'
 import type { AgyRunnerHost } from '../side-chat-agy.ts'
 import type { SideChatCleanupRecord } from '../side-chat-cleanup.ts'
 import type { SideChatExchangeSummary } from '../side-chat-engines.ts'
@@ -52,6 +53,7 @@ type AdapterBindingContext = {
   readonly isGuiLaunch: boolean
   readonly argv: readonly string[]
   readonly probePid: number | null
+  readonly remoteLook?: RemoteMachineLook
 }
 
 type AdapterCandidateContext = {
@@ -149,6 +151,7 @@ export type HerdrEngineAdapter = {
     source: FileSessionBinding['source'],
     on: string | null,
     io: TranscriptIO,
+    remoteLook?: RemoteMachineLook,
   ): Promise<FileSessionBinding | null>
   idFromPath?(filePath: string): string | null
   argvHint?(

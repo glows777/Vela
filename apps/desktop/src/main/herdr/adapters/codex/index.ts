@@ -242,11 +242,27 @@ export const codexAdapter: HerdrEngineAdapter = {
     return sessionId ? { sessionId } : null
   },
 
-  async resolveById(sessionId, _cwd, source, on, io) {
+  async resolveById(sessionId, _cwd, source, on, io, remoteLook) {
     if (!isValidSessionId(sessionId)) return null
     const found =
-      (await findUniqueEngineFile('codex', `-${sessionId}.jsonl`, 4, on, io)) ??
-      (await findUniqueEngineFile('codex', `-${sessionId}_`, 4, on, io))
+      (await findUniqueEngineFile(
+        'codex',
+        `-${sessionId}.jsonl`,
+        4,
+        on,
+        io,
+        undefined,
+        remoteLook,
+      )) ??
+      (await findUniqueEngineFile(
+        'codex',
+        `-${sessionId}_`,
+        4,
+        on,
+        io,
+        undefined,
+        remoteLook,
+      ))
     return found
       ? makeFileBinding('codex', sessionId, found, source, on, io)
       : null
@@ -266,6 +282,7 @@ export const codexAdapter: HerdrEngineAdapter = {
         persistedSessionId,
         on: ctx.on,
         io: ctx.io,
+        remoteLook: ctx.remoteLook,
       })
       if (open?.kind === 'rollout') {
         if (
@@ -298,6 +315,7 @@ export const codexAdapter: HerdrEngineAdapter = {
           'lock',
           ctx.on,
           ctx.io,
+          ctx.remoteLook,
         )
         if (bound) return bound
         if (ctx.isLive) return makePendingBinding('codex', open.sessionId)
@@ -323,6 +341,7 @@ export const codexAdapter: HerdrEngineAdapter = {
         'argv',
         ctx.on,
         ctx.io,
+        ctx.remoteLook,
       )
       if (bound) return bound
       if (ctx.isLive) return makePendingBinding('codex', keepSessionId)
@@ -345,6 +364,7 @@ export const codexAdapter: HerdrEngineAdapter = {
           'argv',
           ctx.on,
           ctx.io,
+          ctx.remoteLook,
         )
         if (bound) return bound
       }

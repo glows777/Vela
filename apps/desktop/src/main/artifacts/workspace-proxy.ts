@@ -10,6 +10,7 @@ import path from 'node:path'
 import {
   ARTIFACT_MAX_BYTES,
   getArtifactMimeType,
+  OFFICE_ZIP_MAX_COMPRESSED_BYTES,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
@@ -42,7 +43,7 @@ export type ArtifactWorkspaceProxy = {
   readAsset(
     target: WorkspaceInspectorTarget,
     relPath: string,
-    options?: { mimeOverride?: string },
+    options?: { mimeOverride?: string; maxBytes?: number },
   ): Promise<WorkspaceAssetResult>
 }
 
@@ -350,14 +351,28 @@ export function createArtifactWorkspaceProxy(
       }
 
       try {
+        const effectiveMaxBytes =
+          readOptions?.maxBytes !== undefined
+            ? Math.max(
+                1,
+                Math.min(
+                  readOptions.maxBytes,
+                  Math.max(maxBytes, OFFICE_ZIP_MAX_COMPRESSED_BYTES),
+                ),
+              )
+            : maxBytes
         const bytes = resolved.isRemote
           ? await readRemoteConfinedAsset(
               resolved,
               normalizedPath,
-              maxBytes,
+              effectiveMaxBytes,
               timeoutSec,
             )
-          : await readLocalConfinedAsset(resolved.cwd, normalizedPath, maxBytes)
+          : await readLocalConfinedAsset(
+              resolved.cwd,
+              normalizedPath,
+              effectiveMaxBytes,
+            )
         const mime =
           readOptions?.mimeOverride ?? getArtifactMimeType(normalizedPath)
         return { bytes, mime }

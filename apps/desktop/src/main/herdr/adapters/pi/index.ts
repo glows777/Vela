@@ -120,12 +120,30 @@ export const piAdapter: HerdrEngineAdapter = {
     return isValidSessionId(val) ? { sessionId: val } : null
   },
 
-  async resolveById(sessionId, cwd, source, on, io) {
+  async resolveById(sessionId, cwd, source, on, io, remoteLook) {
     if (!isValidSessionId(sessionId)) return null
     const suffix = `_${sessionId}.jsonl`
     const found =
-      (await findUniqueEngineFile('pi', suffix, 2, on, io, encodePiCwd(cwd))) ??
-      (await findUniqueEngineFile('pi', suffix, 2, on, io))
+      (await findUniqueEngineFile(
+        'pi',
+        suffix,
+        2,
+        on,
+        io,
+        encodePiCwd(cwd),
+        remoteLook,
+        sessionId,
+      )) ??
+      (await findUniqueEngineFile(
+        'pi',
+        suffix,
+        2,
+        on,
+        io,
+        undefined,
+        remoteLook,
+        sessionId,
+      ))
     return found
       ? makeFileBinding('pi', sessionId, found, source, on, io)
       : null
@@ -145,6 +163,7 @@ export const piAdapter: HerdrEngineAdapter = {
         'argv',
         ctx.on,
         ctx.io,
+        ctx.remoteLook,
       )
       if (bound) return bound
       if (ctx.isLive) return makePendingBinding('pi', hint.sessionId)

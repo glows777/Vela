@@ -10,6 +10,7 @@ import type {
   HerdrLivePreviewSource,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { MessageView } from '../components/message.tsx'
 import {
@@ -32,7 +33,9 @@ import {
   type HerdrMessageAttachment,
 } from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
+import { HerdrFileCards } from './herdr-file-cards.tsx'
 import type { extractHcReports } from './herdr-hc-reports.ts'
+import { HerdrWorkedDivider } from './herdr-worked-divider.tsx'
 import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,
@@ -201,6 +204,19 @@ function HerdrLivePreviewTurn({
   )
 }
 
+function settledAnswerTextForDeliverables(message: DisplayMessage): string {
+  if (message.blocks?.length) {
+    const parts: string[] = []
+    for (const block of message.blocks) {
+      if (block.type === 'text' && !block.commentary && block.text.trim()) {
+        parts.push(block.text)
+      }
+    }
+    if (parts.length > 0) return parts.join('\n')
+  }
+  return message.text
+}
+
 /**
  * Consistent message row wrapper for all standard Herdr transcript items.
  * When `store` and `trailing` are provided (active trailing assistant message), subscribes
@@ -216,6 +232,11 @@ export const HerdrTranscriptMessageItem = memo(
     assistantLabel,
     isPending,
     messageActions,
+    workspaceTarget,
+    workspaceCwd,
+    isLocalWorkspace,
+    onOpenWorkspaceFile,
+    workedDurationMs,
   }: {
     store: HerdrRevealStore | null
     message: DisplayMessage
@@ -223,6 +244,11 @@ export const HerdrTranscriptMessageItem = memo(
     assistantLabel: string
     isPending: boolean
     messageActions?: MessageActionHandlers
+    workspaceTarget?: WorkspaceInspectorTarget
+    workspaceCwd?: string
+    isLocalWorkspace?: boolean
+    onOpenWorkspaceFile?: (relPath: string) => void
+    workedDurationMs?: number
   }) {
     const reveal = useHerdrRevealSnapshot(store)
     const isRevealingTail = Boolean(
@@ -232,6 +258,11 @@ export const HerdrTranscriptMessageItem = memo(
       isRevealingTail && trailing && reveal
         ? applyRevealedTailText(message, trailing, reveal.committedVisibleText)
         : message
+    const isSettledAssistant =
+      message.role === 'assistant' && !isPending && !isRevealingTail
+    const deliverableText = isSettledAssistant
+      ? settledAnswerTextForDeliverables(message)
+      : ''
     return (
       <div
         data-transcript-item="true"
@@ -245,6 +276,20 @@ export const HerdrTranscriptMessageItem = memo(
           messageActions={messageActions}
           hideActions={isPending || isRevealingTail}
         />
+        {isSettledAssistant && workspaceTarget && deliverableText ? (
+          <HerdrFileCards
+            messageId={message.id}
+            mergedMessageIds={message.mergedMessageIds}
+            text={deliverableText}
+            target={workspaceTarget}
+            cwd={workspaceCwd ?? ''}
+            isLocal={Boolean(isLocalWorkspace)}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+          />
+        ) : null}
+        {isSettledAssistant && workedDurationMs !== undefined ? (
+          <HerdrWorkedDivider durationMs={workedDurationMs} />
+        ) : null}
       </div>
     )
   },

@@ -28,20 +28,24 @@ export type SimpleMessageKey =
   | "herdr.fastLauncher.hintsWithWorkspace" | "herdr.fastLauncher.moreOptions"
   | "herdr.fastLauncher.nextWorkspace" | "herdr.fastLauncher.prevWorkspace"
   | "herdr.fastLauncher.title" | "herdr.fastLauncher.worktree" | "herdr.fastLauncher.worktreeHint"
-  | "herdr.finished.exitZero" | "herdr.finished.loadingScreen" | "herdr.finished.newAgentHere"
-  | "herdr.finished.noOutput" | "herdr.finished.resumeFailed" | "herdr.finished.resumeSession"
-  | "herdr.launch.bridgeUnavailable" | "herdr.launch.firstMessageUndelivered"
-  | "herdr.launch.missingPayload" | "herdr.message.cancelEditingAria" | "herdr.message.editHint"
-  | "herdr.message.editingBanner" | "herdr.message.editLabel" | "herdr.message.retryHint"
-  | "herdr.message.rewindLabel" | "herdr.message.you" | "herdr.model.choicesAria"
-  | "herdr.model.clearFilter" | "herdr.model.continuing" | "herdr.model.dismissErrorAria"
-  | "herdr.model.effort.high" | "herdr.model.effort.low" | "herdr.model.effort.max"
-  | "herdr.model.effort.medium" | "herdr.model.effort.minimal" | "herdr.model.effort.off"
-  | "herdr.model.effort.xhigh" | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle"
-  | "herdr.model.error.applyFailed" | "herdr.model.error.timeout" | "herdr.model.error.unavailable"
-  | "herdr.model.filterAria" | "herdr.model.filterPlaceholder" | "herdr.model.heading"
-  | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
-  | "herdr.model.persistsDefault" | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
+  | "herdr.fileCards.kind.archive" | "herdr.fileCards.kind.document" | "herdr.fileCards.kind.media"
+  | "herdr.fileCards.kind.pdf" | "herdr.fileCards.kind.presentation" | "herdr.fileCards.kind.report"
+  | "herdr.fileCards.kind.spreadsheet" | "herdr.fileCards.revealInFinder"
+  | "herdr.fileCards.sectionAria" | "herdr.finished.exitZero" | "herdr.finished.loadingScreen"
+  | "herdr.finished.newAgentHere" | "herdr.finished.noOutput" | "herdr.finished.resumeFailed"
+  | "herdr.finished.resumeSession" | "herdr.launch.bridgeUnavailable"
+  | "herdr.launch.firstMessageUndelivered" | "herdr.launch.missingPayload"
+  | "herdr.message.cancelEditingAria" | "herdr.message.editHint" | "herdr.message.editingBanner"
+  | "herdr.message.editLabel" | "herdr.message.retryHint" | "herdr.message.rewindLabel"
+  | "herdr.message.you" | "herdr.model.choicesAria" | "herdr.model.clearFilter"
+  | "herdr.model.continuing" | "herdr.model.dismissErrorAria" | "herdr.model.effort.high"
+  | "herdr.model.effort.low" | "herdr.model.effort.max" | "herdr.model.effort.medium"
+  | "herdr.model.effort.minimal" | "herdr.model.effort.off" | "herdr.model.effort.xhigh"
+  | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle" | "herdr.model.error.applyFailed"
+  | "herdr.model.error.timeout" | "herdr.model.error.unavailable" | "herdr.model.filterAria"
+  | "herdr.model.filterPlaceholder" | "herdr.model.heading" | "herdr.model.loading"
+  | "herdr.model.mode" | "herdr.model.noneAvailable" | "herdr.model.persistsDefault"
+  | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
   | "herdr.model.switchAndContinueArmHint" | "herdr.model.switchInTerminal"
   | "herdr.newAgent.agentTemplateLabel" | "herdr.newAgent.badgeEmpty" | "herdr.newAgent.badgeFolder"
   | "herdr.newAgent.bypassPermissions" | "herdr.newAgent.chooseFolder"
@@ -86,7 +90,9 @@ export type SimpleMessageKey =
   | "herdr.sideChat.foldAria" | "herdr.sideChat.followUpAria" | "herdr.sideChat.followUpPlaceholder"
   | "herdr.sideChat.sendFollowUpAria" | "herdr.sideChat.showLess" | "herdr.sideChat.showMore"
   | "herdr.sideChat.slash.btwDesc" | "herdr.sideChat.slash.sideDesc" | "herdr.sideChat.thinking"
-  | "herdr.sideChat.title" | "herdr.sideChat.viaSummary" | "herdr.sort.ariaLabel"
+  | "herdr.sideChat.title" | "herdr.sideChat.viaSummary" | "herdr.slashEcho.copied"
+  | "herdr.slashEcho.copy" | "herdr.slashEcho.dismiss" | "herdr.slashEcho.emptyOutput"
+  | "herdr.slashEcho.openTerminal" | "herdr.slashEcho.terminalOutput" | "herdr.sort.ariaLabel"
   | "herdr.sort.bucket.earlier" | "herdr.sort.bucket.pinned" | "herdr.sort.bucket.today"
   | "herdr.sort.bucket.yesterday" | "herdr.sort.option.name" | "herdr.sort.option.space"
   | "herdr.sort.option.status" | "herdr.sort.option.time" | "herdr.sort.short.name"
@@ -99,23 +105,26 @@ export type SimpleMessageKey =
   | "herdr.startup.cardAria" | "herdr.startup.dismiss" | "herdr.startup.escapeHint"
   | "herdr.startup.headline.opening" | "herdr.startup.headline.sending"
   | "herdr.startup.openTerminal" | "herdr.startup.showSidebar" | "herdr.startup.step.opening"
-  | "herdr.startup.step.sending" | "herdr.terminal.connecting" | "herdr.terminal.controlsAria"
-  | "herdr.terminal.decreaseFontAria" | "herdr.terminal.decreaseFontTitle"
-  | "herdr.terminal.disconnected" | "herdr.terminal.dismissLinkErrorAria"
-  | "herdr.terminal.increaseFontAria" | "herdr.terminal.increaseFontTitle"
-  | "herdr.terminal.paneAria" | "herdr.terminal.reconnect" | "herdr.terminal.widthMode.original"
-  | "herdr.terminal.widthMode.shrink" | "herdr.terminal.widthMode.wrap"
-  | "herdr.terminal.widthModeMenuAria" | "herdr.terminalFind.ariaLabel"
-  | "herdr.terminalFind.closeAria" | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria"
-  | "herdr.terminalFind.nextTitle" | "herdr.terminalFind.placeholder"
-  | "herdr.terminalFind.previousAria" | "herdr.terminalFind.previousTitle"
-  | "herdr.terminalTabs.confirmCloseTitle" | "herdr.terminalTabs.dismiss"
-  | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria" | "herdr.topbar.bgTasksAria"
-  | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle" | "herdr.topbar.modeChat"
-  | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions" | "herdr.topbar.openInHerdr"
-  | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal" | "herdr.topbar.tabPanesAria"
-  | "herdr.topbar.viewModeAria" | "herdr.usageLimit.aria" | "herdr.usageLimit.dismissAria"
-  | "herdr.usageLimit.title"
+  | "herdr.startup.step.sending" | "herdr.subagent.back" | "herdr.subagent.closeAria"
+  | "herdr.subagent.copiedLog" | "herdr.subagent.copyLog" | "herdr.subagent.listAria"
+  | "herdr.subagent.openTerminal" | "herdr.subagent.promptLabel" | "herdr.subagent.statusDone"
+  | "herdr.subagent.statusError" | "herdr.subagent.statusRunning" | "herdr.subagent.waitingOutput"
+  | "herdr.terminal.connecting" | "herdr.terminal.controlsAria" | "herdr.terminal.decreaseFontAria"
+  | "herdr.terminal.decreaseFontTitle" | "herdr.terminal.disconnected"
+  | "herdr.terminal.dismissLinkErrorAria" | "herdr.terminal.increaseFontAria"
+  | "herdr.terminal.increaseFontTitle" | "herdr.terminal.paneAria" | "herdr.terminal.reconnect"
+  | "herdr.terminal.widthMode.original" | "herdr.terminal.widthMode.shrink"
+  | "herdr.terminal.widthMode.wrap" | "herdr.terminal.widthModeMenuAria"
+  | "herdr.terminalFind.ariaLabel" | "herdr.terminalFind.closeAria"
+  | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria" | "herdr.terminalFind.nextTitle"
+  | "herdr.terminalFind.placeholder" | "herdr.terminalFind.previousAria"
+  | "herdr.terminalFind.previousTitle" | "herdr.terminalTabs.confirmCloseTitle"
+  | "herdr.terminalTabs.dismiss" | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria"
+  | "herdr.topbar.bgTasksAria" | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle"
+  | "herdr.topbar.modeChat" | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions"
+  | "herdr.topbar.openInHerdr" | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal"
+  | "herdr.topbar.tabPanesAria" | "herdr.topbar.viewModeAria" | "herdr.usageLimit.aria"
+  | "herdr.usageLimit.dismissAria" | "herdr.usageLimit.title"
 
 export interface ParameterizedMessageParams {
   readonly "herdr.attachment.copiedPathAria": { readonly name: string | number }
@@ -137,6 +146,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.empty.starting": { readonly assistant: string | number }
   readonly "herdr.empty.startWith": { readonly assistant: string | number }
   readonly "herdr.engine.viaHerdrCore": { readonly engine: string | number }
+  readonly "herdr.fileCards.openAria": { readonly name: string | number }
   readonly "herdr.finished.exitCode": { readonly code: string | number }
   readonly "herdr.finished.stoppedSignal": { readonly signal: string | number }
   readonly "herdr.finished.withReason": { readonly reason: string | number }
@@ -182,6 +192,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.terminalsInSpace": { readonly space: string | number }
   readonly "herdr.sidebar.terminalsInSpaceCount": { readonly count: string | number; readonly space: string | number }
   readonly "herdr.sidebar.unreadFilterAria": { readonly count: string | number }
+  readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
   readonly "herdr.sort.buttonLabel": { readonly mode: string | number }
   readonly "herdr.sort.time.days": { readonly count: string | number }
   readonly "herdr.sort.time.hours": { readonly count: string | number }
@@ -198,6 +209,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.startup.remoteMachineTitle": { readonly machine: string | number }
   readonly "herdr.startup.showSidebarTitle": { readonly shortcut: string | number }
   readonly "herdr.startup.step.starting": { readonly engine: string | number }
+  readonly "herdr.subagent.pillRecent": { readonly count: number }
+  readonly "herdr.subagent.pillRunning": { readonly count: number }
   readonly "herdr.terminal.couldNotOpenLink": { readonly error: string | number; readonly url: string | number }
   readonly "herdr.terminal.disconnectedReason": { readonly reason: string | number }
   readonly "herdr.terminal.fontSizeAutoTitle": { readonly size: string | number }
@@ -224,4 +237,10 @@ export interface ParameterizedMessageParams {
   readonly "herdr.transcript.startConversation": { readonly assistant: string | number }
   readonly "herdr.upload.couldNotRead": { readonly name: string | number }
   readonly "herdr.upload.exceedsLimit": { readonly name: string | number }
+  readonly "herdr.workedDivider.durHours": { readonly hours: string | number }
+  readonly "herdr.workedDivider.durHoursMinutes": { readonly hours: string | number; readonly minutes: string | number }
+  readonly "herdr.workedDivider.durMinutes": { readonly minutes: string | number }
+  readonly "herdr.workedDivider.durMinutesSeconds": { readonly minutes: string | number; readonly seconds: string | number }
+  readonly "herdr.workedDivider.durSeconds": { readonly seconds: string | number }
+  readonly "herdr.workedDivider.label": { readonly duration: string | number }
 }

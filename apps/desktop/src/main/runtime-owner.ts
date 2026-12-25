@@ -226,6 +226,7 @@ async function resolveAllowedRevealPath(
   rt: VelaRuntime,
   userDataDir: string,
   targetPath: string,
+  extraOpenFolderRoots?: readonly string[],
 ): Promise<string> {
   const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
   if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
@@ -234,7 +235,8 @@ async function resolveAllowedRevealPath(
     )
   }
   const allowedRoots = await collectAllowedLocalRoots(rt, userDataDir, true)
-  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
+  const extra = partitionExtraOpenFolderRoots(extraOpenFolderRoots)
+  if (!isAllowedRevealPath(trimmed, [...allowedRoots, ...extra.prefixRoots])) {
     throw new Error(
       'Cannot reveal a path outside Vela, project, or workspace folders',
     )
@@ -580,6 +582,7 @@ export async function handleDesktopOwnerRequest(
         rt,
         userDataDir,
         request.path,
+        extraOpenFolderRoots,
       )
       revealFile(resolved)
       return

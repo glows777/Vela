@@ -126,6 +126,14 @@ export function artifactKindHumanLabel(kind: ArtifactKind): string {
       return 'Image'
     case 'pdf':
       return 'PDF'
+    case 'spreadsheet':
+      return 'Spreadsheet'
+    case 'document':
+      return 'Document'
+    case 'presentation':
+      return 'Presentation'
+    case 'archive':
+      return 'Archive'
     case 'open-artifacts':
       return 'Interactive'
     case 'mcp-app':
@@ -154,6 +162,14 @@ export function localizeArtifactKindLabel(
       return t('artifacts.kind.image')
     case 'pdf':
       return t('artifacts.kind.pdf')
+    case 'spreadsheet':
+      return t('artifacts.kind.spreadsheet')
+    case 'document':
+      return t('artifacts.kind.document')
+    case 'presentation':
+      return t('artifacts.kind.presentation')
+    case 'archive':
+      return t('artifacts.kind.archive')
     case 'mcp-app':
       return t('artifacts.kind.app')
   }
@@ -164,6 +180,10 @@ export function artifactHasSourceCode(kind: ArtifactKind): boolean {
   return (
     kind !== 'image' &&
     kind !== 'pdf' &&
+    kind !== 'spreadsheet' &&
+    kind !== 'document' &&
+    kind !== 'presentation' &&
+    kind !== 'archive' &&
     kind !== 'open-artifacts' &&
     kind !== 'mcp-app'
   )
