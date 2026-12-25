@@ -146,6 +146,7 @@
   "chat.composer.slashTitle": "斜杠命令（/）",
   "chat.composer.steer": "插话引导",
   "chat.composer.steerAria": "立即插话引导",
+  "chat.composer.stopping": "正在停止…",
   "chat.conversation.jumpToBottom": "跳至底部",
   "chat.conversation.jumpToBottomLive": "跳至底部（正在回复）",
   "chat.conversation.jumpToBottomUnseen": "跳至底部（{count} 条新消息）",

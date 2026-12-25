@@ -427,11 +427,39 @@ const HerdrApprovalModeSchema = z
   .enum(['numbered', 'confirm', 'text-input', 'inline-terminal'])
   .meta({ id: 'HerdrApprovalMode' })
 
+const HerdrApprovalContextSchema = z
+  .object({
+    title: z.string(),
+    detail: z.array(z.string()),
+    command: z.string().optional(),
+    notes: z.array(z.string()),
+    queue: z.string().optional(),
+    clipped: z.boolean().optional(),
+    raw: z.string().optional(),
+    fromCall: z.boolean().optional(),
+  })
+  .meta({ id: 'HerdrApprovalContext' })
+
+const HerdrApprovalSubmitSchema = z
+  .object({
+    label: z.string(),
+    row: z.number().int(),
+  })
+  .meta({ id: 'HerdrApprovalSubmit' })
+
 const HerdrApprovalOptionSchema = z
   .object({
     label: z.string(),
     keys: z.array(z.string()),
     primary: z.boolean().optional(),
+    number: z.string().optional(),
+    selected: z.boolean().optional(),
+    checked: z.boolean().optional(),
+    value: z.string().optional(),
+    cycles: z.boolean().optional(),
+    free: z.boolean().optional(),
+    detail: z.string().optional(),
+    freeText: z.boolean().optional(),
   })
   .meta({ id: 'HerdrApprovalOption' })
 
@@ -442,6 +470,17 @@ const HerdrParsedApprovalSchema = z
     title: z.string(),
     screen: z.string(),
     options: z.array(HerdrApprovalOptionSchema).optional(),
+    header: z.string().optional(),
+    context: HerdrApprovalContextSchema.optional(),
+    submit: HerdrApprovalSubmitSchema.optional(),
+    cursor: z.number().int().optional(),
+    bare: z.boolean().optional(),
+    cancel: z.boolean().optional(),
+    hints: z.string().optional(),
+    fromCall: z.boolean().optional(),
+    spaceToggles: z.boolean().optional(),
+    moreAbove: z.number().int().optional(),
+    moreBelow: z.number().int().optional(),
   })
   .meta({ id: 'HerdrParsedApproval' })
 
@@ -453,6 +492,8 @@ export const HerdrApprovalSnapshotSchema = z
     statusKind: HerdrApprovalKindSchema.nullable(),
     parsed: HerdrParsedApprovalSchema,
     observedAtMs: z.number().int(),
+    unreported: z.boolean().optional(),
+    promptKey: z.string().optional(),
   })
   .meta({ id: 'HerdrApprovalSnapshot' })
 

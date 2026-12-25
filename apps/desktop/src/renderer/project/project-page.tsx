@@ -672,6 +672,7 @@ export function ProjectPage({
                     approval={groupApproval}
                     disabled={groupRunning}
                     duplicatePromptInMessages={duplicateGroupPrompt}
+                    composerDraftKey={`project:${project.id}`}
                     onResolve={resolveDesktopApproval}
                   />
                 }

@@ -325,6 +325,10 @@ export const HerdrResolveApprovalInputSchema = z
       .refine((n) => Number.isSafeInteger(n), {
         error: 'expectedTurn must be a non-negative integer',
       }),
+    expectedPromptKey: boundedString('expectedPromptKey', 32_768).optional(),
+    allowUnreported: z
+      .boolean({ error: 'allowUnreported must be a boolean' })
+      .optional(),
     action: z
       .discriminatedUnion(
         'kind',
@@ -346,8 +350,46 @@ export const HerdrResolveApprovalInputSchema = z
             kind: z.literal('text'),
             text: boundedString('action.text', MAX_TEXT_LENGTH),
           }),
+          z.object({
+            kind: z.literal('select'),
+            optionIndex: intRange('action.optionIndex', 0, 500),
+          }),
+          z.object({
+            kind: z.literal('toggle'),
+            optionIndex: intRange('action.optionIndex', 0, 500),
+          }),
+          z.object({
+            kind: z.literal('inline-text'),
+            optionIndex: intRange('action.optionIndex', 0, 500),
+            text: boundedString('action.text', MAX_TEXT_LENGTH),
+          }),
+          z.object({
+            kind: z.literal('cycle'),
+            optionIndex: intRange('action.optionIndex', 0, 500),
+            direction: z.enum(['left', 'right'], {
+              error: "action.direction must be 'left' or 'right'",
+            }),
+          }),
+          z.object({
+            kind: z.literal('scroll'),
+            delta: intRange('action.delta', -500, 500),
+            expectedMoreAbove: intRange(
+              'action.expectedMoreAbove',
+              0,
+              500,
+            ).optional(),
+          }),
+          z.object({
+            kind: z.literal('submit'),
+          }),
+          z.object({
+            kind: z.literal('cancel'),
+          }),
         ],
-        { error: "action.kind must be 'keys' or 'text'" },
+        {
+          error:
+            "action.kind must be 'keys', 'text', 'select', 'toggle', 'inline-text', 'cycle', 'scroll', 'submit', or 'cancel'",
+        },
       )
       .meta({ id: 'HerdrApprovalAction' }),
   })

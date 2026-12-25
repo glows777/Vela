@@ -1,10 +1,5 @@
-import { ArrowUp, CornerDownLeft, Paperclip, Square, X } from 'lucide-react'
-import {
-  AnimatePresence,
-  LayoutGroup,
-  motion,
-  useReducedMotion,
-} from 'motion/react'
+import { Paperclip, X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -25,11 +20,17 @@ import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { recordComposerTyped } from './approval-keyboard.ts'
 import { ComposerAttachmentStrip } from './composer-attachments.tsx'
+import { ComposerActionButtons } from './composer-controls.tsx'
 import { composerDraft } from './composer-drafts.ts'
 import { ComposerReplyQuotes } from './composer-reply-quotes.tsx'
 import { ComposerRestoreNotice } from './composer-restore-notice.tsx'
 import { ComposerStashDrawer } from './composer-stash-drawer.tsx'
+import {
+  PROJECT_STOP_PATIENCE_MS,
+  useComposerStopGuard,
+} from './composer-stop-guard.ts'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
 import { MentionMenu } from './mention-menu.tsx'
@@ -81,6 +82,7 @@ export function Composer({
   steerLabel,
   steerTitle,
   onStop,
+  stopPatienceMs = PROJECT_STOP_PATIENCE_MS,
   renderToolbar,
   toolbarEnd,
   headerSlot,
@@ -125,6 +127,8 @@ export function Composer({
   steerTitle?: string
   /** When running, queued, or waiting, shows a Stop square (beside Send while a draft or attachment is present). */
   onStop?: () => void
+  /** Patience timeout (`ms`) before `Stopping…` re-arms the Stop button (`6000` Herdr / `10000` Project). */
+  stopPatienceMs?: number
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   /** Optional compact status element rendered on the right of the toolbar before Send/Stop. */
   toolbarEnd?: ReactNode
@@ -345,6 +349,12 @@ export function Composer({
   }
 
   const reduced = useReducedMotion() ?? false
+  const { stopping, sendPointerGuarded, triggerStop } = useComposerStopGuard({
+    draftKey,
+    running,
+    patienceMs: stopPatienceMs,
+    onStop,
+  })
   if (exitingStripKey !== null && (exitingStripKey !== draftKey || reduced)) {
     setExitingStripKey(null)
   }
@@ -356,20 +366,6 @@ export function Composer({
     draft.sendingEdit ||
     !!waiting ||
     (files.some((file) => file.error) && !text.trim().startsWith('/'))
-  const actionBtnMotion = {
-    layout: reduced ? (false as const) : ('position' as const),
-    initial: reduced ? false : { opacity: 0, scale: 0.78 },
-    animate: { opacity: 1, scale: 1, pointerEvents: 'unset' as const },
-    exit: reduced
-      ? { opacity: 0, transition: velaMotion.instant }
-      : {
-          opacity: 0,
-          scale: 0.78,
-          pointerEvents: 'none' as const,
-          transition: { duration: velaMotion.duration.micro },
-        },
-    transition: reduced ? velaMotion.instant : velaMotion.spring.snappy,
-  }
 
   return (
     <div className={styles.wrap}>
@@ -412,6 +408,7 @@ export function Composer({
         ref={formRef}
         data-slash-open={slashDismissible ? 'true' : undefined}
         data-mention-open={ergonomics.mentions.open ? 'true' : undefined}
+        data-stash-open={ergonomics.stashOpen ? 'true' : undefined}
         className={cn(
           styles.composer,
           running && styles.running,
@@ -556,13 +553,16 @@ export function Composer({
           onCompositionStart={() => {
             composingRef.current = true
             setComposing(true)
+            recordComposerTyped(draftKey)
           }}
           onCompositionEnd={() => {
             composingRef.current = false
             setComposing(false)
+            recordComposerTyped(draftKey)
             ergonomics.syncCaretFromField()
           }}
           onChange={(event) => {
+            recordComposerTyped(draftKey)
             ergonomics.setCaret(
               event.target.selectionStart ?? event.target.value.length,
             )
@@ -663,69 +663,26 @@ export function Composer({
               {t('chat.composer.resending')}
             </span>
           )}
-          <LayoutGroup id={`${draftKey}-actions`}>
-            <div className={styles.actions}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                {onStop ? (
-                  <motion.button
-                    key="stop"
-                    type="button"
-                    {...actionBtnMotion}
-                    className={cn(styles.send, canSend && styles.stopSecondary)}
-                    data-composer-stop="true"
-                    aria-label={t('common.action.stop')}
-                    whileTap={reduced ? undefined : { scale: 0.96 }}
-                    onClick={onStop}
-                  >
-                    <Square size={11} fill="currentColor" aria-hidden="true" />
-                  </motion.button>
-                ) : null}
-                {running && onSteer && canSend ? (
-                  <motion.button
-                    key="steer"
-                    type="button"
-                    {...actionBtnMotion}
-                    className={styles.steer}
-                    data-composer-steer="true"
-                    aria-label={steerLabel ?? t('chat.composer.steerAria')}
-                    title={steerTitle}
-                    disabled={sendDisabled}
-                    whileTap={
-                      reduced || sendDisabled ? undefined : { scale: 0.96 }
-                    }
-                    onClick={() => runTextOrCommand(draft.text, true, onSteer)}
-                  >
-                    <CornerDownLeft size={12} aria-hidden="true" />
-                    <span>{t('chat.composer.steer')}</span>
-                  </motion.button>
-                ) : null}
-                {canSend || !onStop ? (
-                  <motion.button
-                    key="send"
-                    type="submit"
-                    {...actionBtnMotion}
-                    className={styles.send}
-                    data-composer-submit-mode={
-                      running && onSteer ? 'queue' : 'send'
-                    }
-                    aria-label={sendLabel ?? t('common.action.send')}
-                    title={sendTitle}
-                    disabled={sendDisabled}
-                    whileTap={
-                      reduced || sendDisabled ? undefined : { scale: 0.96 }
-                    }
-                  >
-                    <ArrowUp
-                      size={16}
-                      strokeWidth={2.5}
-                      aria-hidden="true"
-                      className="transition-transform duration-[160ms] ease-vela-spring [button:not(:disabled):hover>&]:-translate-y-px"
-                    />
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
-            </div>
-          </LayoutGroup>
+          <ComposerActionButtons
+            draftKey={draftKey}
+            running={running}
+            canSend={canSend}
+            sendDisabled={sendDisabled}
+            reduced={reduced}
+            hasStop={Boolean(onStop)}
+            stopping={stopping}
+            sendPointerGuarded={sendPointerGuarded}
+            sendLabel={sendLabel}
+            sendTitle={sendTitle}
+            steerLabel={steerLabel}
+            steerTitle={steerTitle}
+            onTriggerStop={triggerStop}
+            onSteerClick={
+              onSteer
+                ? () => runTextOrCommand(draft.text, true, onSteer)
+                : undefined
+            }
+          />
         </div>
       </form>
       {hint ? <p className={styles.hint}>{hint}</p> : null}

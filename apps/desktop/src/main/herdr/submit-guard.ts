@@ -18,6 +18,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { closeClaudeLimitMenu, isClaudeLimitMenuOpen } from './limit-menu.ts'
 import {
   composerDraft,
   composerHolds,
@@ -328,8 +329,41 @@ export async function deliverHardenedPrompt(
   const guardEngine = toSubmitGuardEngine(engine)
   const deliveryMode = resolvePromptDeliveryMode(engine, text)
 
-  // 1. Pre-send stale CLI draft cleanup (skipping blocked terminals, open dialogs, dimmed placeholders).
+  const dismissLimitMenu = async (screen: string) => {
+    if (
+      guardEngine !== 'claude' ||
+      !isClaudeLimitMenuOpen(screen) ||
+      !client.readScreen ||
+      (!client.keys && !client.attach)
+    ) {
+      return { screen, closed: false }
+    }
+    return closeClaudeLimitMenu(
+      {
+        readScreen: () => safeReadScreenText(client, address),
+        sendEsc: async () => {
+          if (client.keys) {
+            await client.keys(address, ['esc'])
+            return
+          }
+          await writeViaAttach(client, address, terminal, (handle) => {
+            handle.write('\x1b', handle.automaticInput)
+          })
+        },
+        sleep,
+      },
+      screen,
+    )
+  }
+
+  // 1. Auto-dismiss Claude Code's usage-limit menu if open, then clean stale CLI drafts.
   let preScreen: string | null = null
+  let effectiveSendOpts = sendOpts
+  const canInspectClaudeLimit =
+    !sendOpts?.force &&
+    guardEngine === 'claude' &&
+    terminal?.state !== 'finished' &&
+    Boolean(client.readScreen && (client.keys || client.attach))
   const shouldInspectDraft =
     options?.clearDraft !== false &&
     !sendOpts?.force &&
@@ -338,51 +372,87 @@ export async function deliverHardenedPrompt(
     terminal?.status?.state !== 'blocked' &&
     Boolean(client.readScreen && client.attach)
 
-  if (shouldInspectDraft) {
+  if (canInspectClaudeLimit && terminal?.status?.state === 'blocked') {
     preScreen = await safeReadScreenText(client, address)
+    if (preScreen !== null && isClaudeLimitMenuOpen(preScreen)) {
+      const dismissed = await dismissLimitMenu(preScreen)
+      preScreen = dismissed.screen
+      if (dismissed.closed && !isScreenBlockedOrModal(preScreen)) {
+        effectiveSendOpts = { ...sendOpts, force: true }
+      }
+    }
+  }
+
+  if (shouldInspectDraft || (canInspectClaudeLimit && preScreen === null)) {
+    preScreen ??= await safeReadScreenText(client, address)
     if (preScreen !== null) {
+      if (guardEngine === 'claude' && isClaudeLimitMenuOpen(preScreen)) {
+        const dismissed = await dismissLimitMenu(preScreen)
+        preScreen = dismissed.screen
+        if (dismissed.closed && !isScreenBlockedOrModal(preScreen)) {
+          effectiveSendOpts = { ...effectiveSendOpts, force: true }
+        }
+      }
       if (deliveryMode !== 'standard' && isScreenBlockedOrModal(preScreen)) {
         throw new Error(
           'The agent has an open dialog or picker: finish or close it on screen first.',
         )
       }
-      const draft = composerDraft(guardEngine, preScreen)
-      if (draft) {
-        const piSlash = guardEngine === 'pi' && draft.startsWith('/')
-        const bytes = clearDraftBytes(draft, piSlash)
-        const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
-        await writeViaAttach(client, address, terminal, async (handle) => {
-          if (
-            handle.terminal.state !== 'live' ||
-            handle.terminal.status?.state === 'blocked'
-          ) {
-            return
-          }
-          // Send leading ESC separately from `\x15\x0b` so pi-tui's StdinBuffer flushes
-          // standalone Escape instead of parsing `\x1b\x15` as Alt+Ctrl+U.
-          if (bytes.startsWith('\x1b') && bytes.length > 1) {
-            handle.write('\x1b', handle.automaticInput)
-            const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
-            if (escGapMs > 0) await sleep(escGapMs)
-            handle.write(bytes.slice(1), handle.automaticInput)
-          } else {
-            handle.write(bytes, handle.automaticInput)
-          }
-        })
-        await sleep(settleMs)
+      if (shouldInspectDraft && client.attach) {
+        const draft = composerDraft(guardEngine, preScreen)
+        if (draft) {
+          const piSlash = guardEngine === 'pi' && draft.startsWith('/')
+          const bytes = clearDraftBytes(draft, piSlash)
+          const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
+          await writeViaAttach(client, address, terminal, async (handle) => {
+            if (
+              handle.terminal.state !== 'live' ||
+              (!effectiveSendOpts?.force &&
+                handle.terminal.status?.state === 'blocked')
+            ) {
+              return
+            }
+            // Send leading ESC separately from `\x15\x0b` so pi-tui's StdinBuffer flushes
+            // standalone Escape instead of parsing `\x1b\x15` as Alt+Ctrl+U.
+            if (bytes.startsWith('\x1b') && bytes.length > 1) {
+              handle.write('\x1b', handle.automaticInput)
+              const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
+              if (escGapMs > 0) await sleep(escGapMs)
+              handle.write(bytes.slice(1), handle.automaticInput)
+            } else {
+              handle.write(bytes, handle.automaticInput)
+            }
+          })
+          await sleep(settleMs)
+        }
       }
     }
   }
 
   // 2. Engine-aware single-line slash delivery split (`claude` raw vs `pi` bracketed paste).
-  if (deliveryMode !== 'standard' && client.attach && !sendOpts?.wait) {
+  if (
+    deliveryMode !== 'standard' &&
+    client.attach &&
+    !effectiveSendOpts?.wait
+  ) {
     if (
       preScreen === null &&
-      !sendOpts?.force &&
+      !effectiveSendOpts?.force &&
       client.readScreen &&
       terminal?.status?.state !== 'blocked'
     ) {
-      const checked = await safeReadScreenText(client, address)
+      let checked = await safeReadScreenText(client, address)
+      if (
+        checked !== null &&
+        guardEngine === 'claude' &&
+        isClaudeLimitMenuOpen(checked)
+      ) {
+        const dismissed = await dismissLimitMenu(checked)
+        checked = dismissed.screen
+        if (dismissed.closed && !isScreenBlockedOrModal(checked)) {
+          effectiveSendOpts = { ...effectiveSendOpts, force: true }
+        }
+      }
       if (checked !== null && isScreenBlockedOrModal(checked)) {
         throw new Error(
           'The agent has an open dialog or picker: finish or close it on screen first.',
@@ -401,7 +471,7 @@ export async function deliverHardenedPrompt(
       address,
       terminal,
       async (handle) => {
-        assertAttachDeliveryAllowed(address, handle.terminal, sendOpts)
+        assertAttachDeliveryAllowed(address, handle.terminal, effectiveSendOpts)
         handle.write(payload, handle.automaticInput)
         if (slashGapMs > 0) await sleep(slashGapMs)
         handle.write('\r', handle.automaticInput)
@@ -437,8 +507,37 @@ export async function deliverHardenedPrompt(
     }
   }
 
-  // 3. Standard `terminal.send` + `EnsureSubmitted` lost-Enter detection & retry.
-  const sendResult = await client.send(address, text, sendOpts)
+  // 3. Standard `terminal.send` + Claude limit-menu recovery + `EnsureSubmitted` Enter retry.
+  let sendResult: HerdrSendResult
+  try {
+    sendResult = await client.send(address, text, effectiveSendOpts)
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (
+      guardEngine === 'claude' &&
+      !effectiveSendOpts?.force &&
+      /\bblocked\b/i.test(msg) &&
+      client.readScreen &&
+      (client.keys || client.attach)
+    ) {
+      const blockedScreen = await safeReadScreenText(client, address)
+      if (blockedScreen !== null && isClaudeLimitMenuOpen(blockedScreen)) {
+        const dismissed = await dismissLimitMenu(blockedScreen)
+        if (dismissed.closed && !isScreenBlockedOrModal(dismissed.screen)) {
+          sendResult = await client.send(address, text, {
+            ...effectiveSendOpts,
+            force: true,
+          })
+        } else {
+          throw error
+        }
+      } else {
+        throw error
+      }
+    } else {
+      throw error
+    }
+  }
 
   const shouldEnsure =
     !options?.skipEnsureSubmitted &&

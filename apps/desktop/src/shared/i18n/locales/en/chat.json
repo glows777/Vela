@@ -147,6 +147,7 @@
   "chat.composer.slashTitle": "Slash commands (/)",
   "chat.composer.steer": "Steer",
   "chat.composer.steerAria": "Steer now",
+  "chat.composer.stopping": "Stopping…",
   "chat.conversation.jumpToBottom": "Jump to bottom",
   "chat.conversation.jumpToBottomLive": "Jump to bottom (live reply)",
   "chat.conversation.jumpToBottomUnseen": "Jump to bottom ({count} new)",

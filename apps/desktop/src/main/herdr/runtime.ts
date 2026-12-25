@@ -18,6 +18,7 @@ import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview
 import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
 import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import { HerdrArchiveService } from './archive-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
@@ -266,7 +267,10 @@ export function createHerdrRuntime(
       )
     }
     if (alertState === 'blocked') {
-      const approval = await getHerdrApproval(client, terminal.address)
+      const approval = await getHerdrApproval(client, terminal.address, {
+        readPendingCalls: (address) =>
+          readPendingApprovalToolCalls(transcriptService, address),
+      })
       if (!approval) return undefined
       const parsedTitle = approval.parsed.title.trim()
       if (parsedTitle && !isGenericApprovalTitle(parsedTitle))
