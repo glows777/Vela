@@ -35,16 +35,19 @@ export function detectHerdrUsageLimit(
   transcript: Pick<HerdrTranscriptState<Message>, 'error' | 'messages'> | null,
 ): HerdrUsageLimitStop | null {
   if (terminal.state !== 'live') return null
-  if (terminal.status?.state === 'working') return null
+  if (
+    terminal.status?.state === 'working' ||
+    terminal.status?.state === 'blocked'
+  ) {
+    return null
+  }
 
   const statusText = [terminal.status?.msg, terminal.status?.title]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(' — ')
   if (
     statusText &&
-    (terminal.status?.state === 'error' ||
-      terminal.status?.state === 'blocked' ||
-      terminal.status?.state === 'idle') &&
+    (terminal.status?.state === 'error' || terminal.status?.state === 'idle') &&
     isUsageLimitMessage(statusText)
   ) {
     const detail = normalizeLimitDetail(statusText)

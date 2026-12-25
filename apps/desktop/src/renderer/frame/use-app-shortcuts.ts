@@ -126,6 +126,12 @@ export function useAppShortcuts({
       const inTextarea =
         event.target instanceof HTMLElement &&
         event.target.tagName === 'TEXTAREA'
+      const inNonComposerTextarea =
+        inTextarea &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('form.vela-composer-anchor')
+        )
 
       if (
         !isMac &&
@@ -195,6 +201,7 @@ export function useAppShortcuts({
       if (
         key === 's' &&
         !inEditable &&
+        !inNonComposerTextarea &&
         !isInsideTerminal(event.target) &&
         dispatchComposerEvent(STASH_PROMPT_EVENT)
       ) {

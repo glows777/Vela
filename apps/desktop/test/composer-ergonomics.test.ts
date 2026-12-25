@@ -293,11 +293,24 @@ describe('Slice B3 pure ergonomics modules', () => {
       }),
     ).toBeNull()
 
-    // While actively working, usage-limit banner stays hidden.
+    // While actively working or blocked on an approval prompt, usage-limit banner stays hidden.
     expect(
       detectHerdrUsageLimit(
         { ...stopped, status: { state: 'working', app: 'claude' } },
         { error: 'Rate limit exceeded (HTTP 429)' },
+      ),
+    ).toBeNull()
+    expect(
+      detectHerdrUsageLimit(
+        {
+          ...stopped,
+          status: {
+            state: 'blocked',
+            app: 'claude',
+            msg: 'Usage limit reached',
+          },
+        },
+        { messages: [] },
       ),
     ).toBeNull()
   })
@@ -750,9 +763,24 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
           branch: 'main',
           ahead: 0,
           behind: 0,
-          files: [],
-          totalAdditions: 0,
+          files: [
+            {
+              path: 'README.md',
+              status: 'M' as const,
+              staged: false,
+              additions: 1,
+              deletions: 0,
+              binary: false,
+            },
+          ],
+          totalAdditions: 1,
           totalDeletions: 0,
+        }),
+        gitDiff: async () => ({
+          path: 'README.md',
+          text: '@@ -1 +1 @@\n-old\n+new\n',
+          binary: false,
+          truncated: false,
         }),
         searchFiles: async (
           target: WorkspaceInspectorTarget,
@@ -953,6 +981,24 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
     expect(await composer.inputValue()).toBe('work in progress')
     // 1 item ('second stashed note') remains stashed globally.
     expect(await stashPill.textContent()).toContain('Stash 1')
+
+    // Regression: Cmd/Ctrl+S inside a non-Composer <textarea> (Workspace Inspector commit box)
+    // must NOT stash the adjacent Composer draft or steal focus.
+    await composer.fill('keep this composer draft')
+    await page.getByRole('button', { name: /Changes/ }).click()
+    const commitBox = page.getByRole('textbox', { name: /Commit message/i })
+    await commitBox.waitFor({ timeout: 5_000 })
+    await commitBox.click()
+    await commitBox.fill('draft commit note')
+    await page.keyboard.press(`${mod}+s`)
+    expect(await composer.inputValue()).toBe('keep this composer draft')
+    expect(await stashPill.textContent()).toContain('Stash 1')
+    expect(
+      await commitBox.evaluate((el) => document.activeElement === el),
+    ).toBe(true)
+    await page
+      .getByRole('button', { name: 'Close drawer', exact: true })
+      .click()
     await composer.fill('')
 
     // 5. Type-to-focus redirect (printable text & paste) + Cmd+L focus composer
