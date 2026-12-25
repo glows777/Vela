@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Unified Local Integrations hub (`Settings › Integrations`)**: consolidated local skill, hook, shared artifact plugin, and CLI launcher management into a dedicated Electron-main-frame-only **Settings → Integrations** pane (also accessible via `⌘K` → **Settings: Integrations**), with full English (`en`) and Simplified Chinese (`zh-Hans`) localization:
+  - One-click non-destructive `intelligent-ui` skill manager storing the bundled skill canonically in `~/.agents/skills/intelligent-ui` (native for Vela and Codex) and symlinking Claude Code, Antigravity, and Pi per selection (managed copy fallback on Windows), with explicit `ConfirmDialog` confirmation before replacing external skills.
+  - Host context & engine hooks section covering zero-disk Desktop launch flags, Antigravity (`agy`) `vela-desktop-host v1.2.0` (`SessionStart` + gated `PreInvocation` `hc label` binding), and external terminal Claude Code / Codex CLI Herdr telemetry hooks with expandable unified diff preview and `vela setup hooks --remove`.
+  - Pure-filesystem read-only startup/focus badge check (`< 10 ms`, zero writes, zero subprocesses) driving a quiet accent dot on Sidebar **Settings**, a compact count pill on **Settings → Integrations**, and a managed-only **Update all (N)** action.
+  - Collapsed-by-default read-only inventory of Vela-managed internal runtime helpers (`vela-pi-telemetry.mjs` and `vela-rest.sh`) with **Reveal** actions. [#1229](https://github.com/glows777/Vela/issues/1229)
+
+### Changed
+
+- Streamlined **Settings → Herdr**, **Settings → Artifacts**, and **Settings → General → Command line** by removing duplicated inline hook/plugin/launcher managers and obsolete manual `hooks.json` / Codex snippets in favor of clean **Manage in Integrations** links while keeping runtime service and host-context toggles in place. [#1229](https://github.com/glows777/Vela/issues/1229)
+
 ## [0.14.27] - 2026-12-25
 
 ### Added
