@@ -12,5 +12,10 @@ export default defineConfig({
   plugins: [tailwindcss(), react()],
   optimizeDeps: { entries: ['index.html', 'specimen.html'] },
   server: { host: '127.0.0.1' },
-  build: { rollupOptions: { input: 'index.html' } },
+  build: {
+    // Keep all bundled fonts (including small KaTeX woff2 files) as 'self' assets for font-src 'self' CSP.
+    assetsInlineLimit: (filePath) =>
+      /\.(?:woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
+    rollupOptions: { input: 'index.html' },
+  },
 })

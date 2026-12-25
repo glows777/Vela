@@ -342,6 +342,16 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     }
     windowHider.cancel(window)
   })
+  const notifyWindowFocus = (focused: boolean) => {
+    if (!window.isDestroyed()) {
+      window.webContents.send(EVENT, {
+        type: 'window_focus_changed',
+        focused,
+      })
+    }
+  }
+  window.on('focus', () => notifyWindowFocus(true))
+  window.on('blur', () => notifyWindowFocus(false))
   window.on('show', () => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
@@ -349,6 +359,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     mobileBridgeController?.notifyWindowShown()
   })
   window.on('hide', () => {
+    notifyWindowFocus(false)
     hostController?.notifyWindowVisibilityChanged()
     syncHerdrVisibility()
   })
@@ -403,6 +414,7 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
   window.webContents.on('dom-ready', () => {
     if (!window.isDestroyed()) {
       window.webContents.setZoomLevel(activeZoomLevel)
+      notifyWindowFocus(window.isFocused())
     }
   })
   window.webContents.on('before-input-event', (event, input) => {

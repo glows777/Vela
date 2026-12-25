@@ -1,13 +1,4 @@
-import {
-  ArrowUp,
-  CornerDownLeft,
-  FileText,
-  Image,
-  Paperclip,
-  RotateCw,
-  Square,
-  X,
-} from 'lucide-react'
+import { ArrowUp, CornerDownLeft, Paperclip, Square, X } from 'lucide-react'
 import {
   AnimatePresence,
   LayoutGroup,
@@ -18,6 +9,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -26,33 +18,33 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { ComposerAttachmentStrip } from './composer-attachments.tsx'
 import { composerDraft } from './composer-drafts.ts'
 import { ComposerRestoreNotice } from './composer-restore-notice.tsx'
+import { ComposerStashDrawer } from './composer-stash-drawer.tsx'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
-import { ImageViewer } from './image-preview.tsx'
 import { replyQuotePreview } from './markdown-plain.ts'
+import { MentionMenu } from './mention-menu.tsx'
+import type { ComposerSkillItem } from './mention-trigger.ts'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
   type SlashCommandItem,
 } from './slash-commands.ts'
 import { SlashMenu } from './slash-menu.tsx'
+import { useComposerErgonomics } from './use-composer-ergonomics.ts'
+import { extractClipboardFiles } from './use-composer-type-focus.ts'
 import type { SlashExecutionResult } from './use-slash-executor.ts'
 
 export const DISMISS_SLASH_EVENT = 'vela:dismiss-slash'
-
-function formatAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 export type ComposerToolbarContext = {
   slashOpen: boolean
@@ -74,6 +66,10 @@ export function Composer({
   focusSignal = 0,
   allowAttachments = true,
   slashCommands,
+  mentionTarget,
+  mentionSkills,
+  typeFocusContainerRef,
+  enableTypeFocus = false,
   onSlashCommand,
   onConfirm,
   onSend,
@@ -97,6 +93,13 @@ export function Composer({
   focusSignal?: number
   allowAttachments?: boolean
   slashCommands?: readonly SlashCommandItem[]
+  /** Active workspace target for inline `@` file autocomplete. */
+  mentionTarget?: WorkspaceInspectorTarget | null
+  /** Available skills for inline `$` Codex skill autocomplete. */
+  mentionSkills?: readonly ComposerSkillItem[]
+  /** Stage container enabling type-to-focus redirect for stray keys and paste. */
+  typeFocusContainerRef?: RefObject<HTMLElement | null>
+  enableTypeFocus?: boolean
   onSlashCommand?: (rawText: string) => Promise<SlashExecutionResult>
   onConfirm?: () => void
   onSend: (
@@ -140,6 +143,7 @@ export function Composer({
     isError?: boolean
   } | null>(null)
   const [trackedDraftKey, setTrackedDraftKey] = useState(draftKey)
+  const [composing, setComposing] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
@@ -154,6 +158,8 @@ export function Composer({
     setDismissedSlashText(null)
     setSlashIndex(0)
     setCommandBanner(null)
+    setComposing(false)
+    composingRef.current = false
   }
 
   const write = (next: string) => {
@@ -181,6 +187,22 @@ export function Composer({
 
   const slashDismissible =
     (slashOpen && filteredCommands.length > 0) || slashForcedOpen
+
+  const ergonomics = useComposerErgonomics({
+    draftKey,
+    text,
+    write,
+    addFiles: (nextFiles) => draft.add(nextFiles),
+    allowAttachments,
+    slashOpen: slashOpen && filteredCommands.length > 0,
+    composing,
+    formRef,
+    fieldRef: field,
+    mentionTarget,
+    mentionSkills,
+    typeFocusContainerRef,
+    enableTypeFocus,
+  })
 
   const dismissSlash = () => {
     setSlashForcedOpen(false)
@@ -237,6 +259,7 @@ export function Composer({
     const source = field.current
     const isCurrent = () =>
       !!source?.isConnected && source.dataset.draft === draftKey
+    if (body) ergonomics.recordSubmittedPrompt(body)
     draft.submit(body, submitFn, isCurrent, command, clear, onConfirm)
   }
 
@@ -266,16 +289,11 @@ export function Composer({
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!allowAttachments) return
-    const items = [...(event.clipboardData?.items ?? [])]
-    const imageFiles = items
-      .filter((item) => item.kind === 'file')
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null)
-      .map(localFile)
-      .filter((file) => file.image)
-    if (imageFiles.length === 0) return
+    const hasPlainText = Boolean(event.clipboardData?.getData('text/plain'))
+    const pastedFiles = extractClipboardFiles(event.clipboardData, hasPlainText)
+    if (pastedFiles.length === 0) return
     event.preventDefault()
-    draft.add(imageFiles)
+    draft.add(pastedFiles)
   }
 
   const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
@@ -366,9 +384,21 @@ export function Composer({
           </div>
         ) : null}
       </Collapsible>
+      <ComposerStashDrawer
+        entries={ergonomics.stashEntries}
+        open={ergonomics.stashOpen}
+        activeIndex={ergonomics.stashIndex}
+        shortcutLabel={ergonomics.shortcutLabel}
+        onToggleOpen={ergonomics.toggleStashDrawer}
+        onClose={() => ergonomics.setStashOpen(false)}
+        onHover={ergonomics.setStashIndex}
+        onRestore={ergonomics.restoreStashEntry}
+        onDelete={ergonomics.deleteStashEntry}
+      />
       <form
         ref={formRef}
         data-slash-open={slashDismissible ? 'true' : undefined}
+        data-mention-open={ergonomics.mentions.open ? 'true' : undefined}
         className={cn(
           styles.composer,
           running && styles.running,
@@ -380,7 +410,6 @@ export function Composer({
         onKeyDown={(event) => {
           if (
             event.defaultPrevented ||
-            !slashDismissible ||
             event.key !== 'Escape' ||
             composingRef.current ||
             event.nativeEvent.isComposing
@@ -400,6 +429,13 @@ export function Composer({
           ) {
             return
           }
+          if (ergonomics.mentions.open) {
+            event.preventDefault()
+            event.stopPropagation()
+            ergonomics.mentions.dismiss()
+            return
+          }
+          if (!slashDismissible) return
           event.preventDefault()
           event.stopPropagation()
           dismissSlash()
@@ -436,12 +472,22 @@ export function Composer({
           ) : null}
         </AnimatePresence>
         <SlashMenu
-          key={draftKey}
+          key={`slash:${draftKey}`}
           open={slashOpen && filteredCommands.length > 0}
           items={filteredCommands}
           activeIndex={Math.min(slashIndex, filteredCommands.length - 1)}
           onHover={setSlashIndex}
           onSelect={selectSlashItem}
+        />
+        <MentionMenu
+          key={`mention:${draftKey}`}
+          open={ergonomics.mentions.open}
+          sigil={ergonomics.mentions.sigil}
+          items={ergonomics.mentions.items}
+          loading={ergonomics.mentions.loading}
+          activeIndex={ergonomics.mentions.activeIndex}
+          onHover={ergonomics.mentions.setActiveIndex}
+          onSelect={ergonomics.selectMention}
         />
         {headerSlot}
         {draft.missingAttachments.length > 0 ? (
@@ -488,123 +534,23 @@ export function Composer({
           </section>
         ) : null}
         {showAttachStrip ? (
-          <motion.div
-            className="overflow-hidden"
-            initial={reduced ? false : { height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            transition={
-              reduced
-                ? velaMotion.instant
-                : { duration: 0.2, ease: [...velaMotion.ease.out] }
-            }
-          >
-            <ul
-              className={styles.attachStrip}
-              aria-label={t('chat.composer.attachmentsAria')}
-            >
-              <AnimatePresence
-                initial={false}
-                onExitComplete={() => setExitingStripKey(null)}
-              >
-                {attachments.map((att) => (
-                  <motion.li
-                    key={att.id}
-                    layout={reduced ? false : 'position'}
-                    className={styles.attachChip}
-                    data-image={att.image || undefined}
-                    title={att.error || att.name}
-                    initial={
-                      reduced ? false : { opacity: 0, scale: 0.92, y: 4 }
-                    }
-                    animate={{
-                      opacity: 1,
-                      scale: 1,
-                      y: 0,
-                      pointerEvents: 'unset',
-                    }}
-                    exit={
-                      reduced || att.read === chooseDesktopFiles
-                        ? undefined
-                        : {
-                            opacity: 0,
-                            scale: 0.9,
-                            pointerEvents: 'none',
-                            transition: { duration: 0.11 },
-                          }
-                    }
-                    transition={
-                      reduced ? velaMotion.instant : velaMotion.spring.snappy
-                    }
-                  >
-                    {att.image && att.ready?.dataBase64 ? (
-                      <ImageViewer
-                        key={draftKey}
-                        name={att.name}
-                        className={styles.thumbnailButton}
-                        load={async () =>
-                          `data:${att.ready?.mimeType};base64,${att.ready?.dataBase64}`
-                        }
-                      >
-                        <img
-                          className={styles.thumbnail}
-                          alt={att.name}
-                          src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
-                        />
-                      </ImageViewer>
-                    ) : att.image ? (
-                      <Image size={12} aria-hidden="true" />
-                    ) : (
-                      <FileText size={12} aria-hidden="true" />
-                    )}
-                    <span className={styles.attachName}>{att.name}</span>
-                    <span
-                      className={styles.attachSize}
-                      role={att.error ? 'alert' : undefined}
-                    >
-                      {att.error
-                        ? att.read
-                          ? t('chat.composer.readFailed')
-                          : att.error
-                        : att.ready
-                          ? formatAttachmentSize(att.ready.size)
-                          : t('chat.composer.reading')}
-                    </span>
-                    {att.error && att.read && (
-                      <button
-                        type="button"
-                        className={styles.attachRemove}
-                        aria-label={t('chat.composer.retryAttachment', {
-                          name: att.name,
-                        })}
-                        onClick={() => draft.retry(att)}
-                      >
-                        <RotateCw size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={styles.attachRemove}
-                      aria-label={t('chat.composer.removeAttachment', {
-                        name: att.name,
-                      })}
-                      onClick={() => {
-                        if (
-                          !reduced &&
-                          attachments.length === 1 &&
-                          att.read !== chooseDesktopFiles
-                        ) {
-                          setExitingStripKey(draftKey)
-                        }
-                        draft.remove(att)
-                      }}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  </motion.li>
-                ))}
-              </AnimatePresence>
-            </ul>
-          </motion.div>
+          <ComposerAttachmentStrip
+            draftKey={draftKey}
+            attachments={attachments}
+            reduced={reduced}
+            onExitComplete={() => setExitingStripKey(null)}
+            onRetry={(att) => draft.retry(att)}
+            onRemove={(att) => {
+              if (
+                !reduced &&
+                attachments.length === 1 &&
+                att.read !== chooseDesktopFiles
+              ) {
+                setExitingStripKey(draftKey)
+              }
+              draft.remove(att)
+            }}
+          />
         ) : null}
         <textarea
           data-draft={draftKey}
@@ -621,11 +567,22 @@ export function Composer({
           onPaste={handlePaste}
           onCompositionStart={() => {
             composingRef.current = true
+            setComposing(true)
           }}
           onCompositionEnd={() => {
             composingRef.current = false
+            setComposing(false)
+            ergonomics.syncCaretFromField()
           }}
-          onChange={(event) => write(event.target.value)}
+          onChange={(event) => {
+            ergonomics.setCaret(
+              event.target.selectionStart ?? event.target.value.length,
+            )
+            write(event.target.value)
+          }}
+          onSelect={ergonomics.syncCaretFromField}
+          onClick={ergonomics.syncCaretFromField}
+          onKeyUp={ergonomics.syncCaretFromField}
           onKeyDown={(event) => {
             if (
               composingRef.current ||
@@ -671,6 +628,7 @@ export function Composer({
                 return
               }
             }
+            if (ergonomics.handleTextareaKeyDown(event)) return
             if (
               event.key === 'Escape' &&
               !slashDismissible &&

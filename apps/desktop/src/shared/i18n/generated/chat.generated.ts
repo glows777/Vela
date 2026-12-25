@@ -78,8 +78,10 @@ export type SimpleMessageKey =
   | "chat.inspector.thinking" | "chat.inspector.title" | "chat.inspector.tools"
   | "chat.lark.groupComposer" | "chat.lark.topicComposer" | "chat.live.liveTag"
   | "chat.live.thinking" | "chat.live.thought" | "chat.live.waiting" | "chat.markdown.linkOpenError"
-  | "chat.message.postedAsBot" | "chat.message.someone" | "chat.session.backToGroup"
-  | "chat.session.cancelEdit" | "chat.session.composerLarkTopic" | "chat.session.composerProject"
+  | "chat.mention.fileBadge" | "chat.mention.filesAria" | "chat.mention.searching"
+  | "chat.mention.skillBadge" | "chat.mention.skillsAria" | "chat.message.postedAsBot"
+  | "chat.message.someone" | "chat.session.backToGroup" | "chat.session.cancelEdit"
+  | "chat.session.composerLarkTopic" | "chat.session.composerProject"
   | "chat.session.deleteFallbackName" | "chat.session.deleteTitle" | "chat.session.discardEdit"
   | "chat.session.editMessage" | "chat.session.emptyDefault" | "chat.session.handoffSession"
   | "chat.session.handoffThread" | "chat.slash.arg.focus" | "chat.slash.arg.level"
@@ -108,24 +110,26 @@ export type SimpleMessageKey =
   | "chat.slash.exec.modelLarkError" | "chat.slash.exec.nameNeedSession"
   | "chat.slash.exec.nameUnnamed" | "chat.slash.exec.newNotice" | "chat.slash.exec.skillsEmpty"
   | "chat.slash.exec.thinkingLarkError" | "chat.slash.promptTemplateDefault"
-  | "chat.slash.uiEmptyHint" | "chat.store.attachmentSessionTitle" | "chat.store.larkGroupMissing"
-  | "chat.store.larkRejected" | "chat.store.messageTooLong" | "chat.store.newTopicTitle"
-  | "chat.store.placeGroup" | "chat.store.placeTopic" | "chat.thinking.label"
-  | "chat.thinking.levelAria" | "chat.thinking.loading" | "chat.thinking.noneAvailable"
-  | "chat.threads.aria" | "chat.threads.backToThreads" | "chat.threads.closeThreads"
-  | "chat.threads.contextCopyTitle" | "chat.threads.contextExpand" | "chat.threads.contextOpen"
-  | "chat.threads.dismissWidthError" | "chat.threads.emptyCopy" | "chat.threads.emptyHeading"
-  | "chat.threads.newThread" | "chat.threads.reopenThread" | "chat.threads.resizeAria"
-  | "chat.threads.resolve" | "chat.threads.resolveThread" | "chat.threads.threadEmptyCopy"
-  | "chat.threads.title" | "chat.todo.aria" | "chat.todo.cleared" | "chat.todo.title"
-  | "chat.tool.bashRunningKindCommand" | "chat.tool.durSubSecond" | "chat.tool.kindEdit"
-  | "chat.tool.kindRead" | "chat.tool.kindSearch" | "chat.tool.kindShell"
-  | "chat.tool.kindWebSearch" | "chat.tool.listSep" | "chat.tool.rollupWorked"
-  | "chat.tool.statusCompleted" | "chat.tool.statusFailed" | "chat.tool.statusPending"
-  | "chat.tool.statusRunning" | "chat.tool.stepLiveWorking" | "chat.tool.summarySearchedWebOne"
-  | "chat.tool.summaryUsedGithubOne" | "chat.topbar.deleteSession" | "chat.topbar.openGroupInLark"
-  | "chat.topbar.renameSession" | "chat.topbar.sessionNameAria" | "chat.topbar.showChanges"
-  | "chat.topbar.threadActions" | "chat.turnChanges.openInChanges"
+  | "chat.slash.uiEmptyHint" | "chat.stash.closeAria" | "chat.stash.deleteAria"
+  | "chat.stash.listAria" | "chat.stash.time.justNow" | "chat.stash.title"
+  | "chat.store.attachmentSessionTitle" | "chat.store.larkGroupMissing" | "chat.store.larkRejected"
+  | "chat.store.messageTooLong" | "chat.store.newTopicTitle" | "chat.store.placeGroup"
+  | "chat.store.placeTopic" | "chat.thinking.label" | "chat.thinking.levelAria"
+  | "chat.thinking.loading" | "chat.thinking.noneAvailable" | "chat.threads.aria"
+  | "chat.threads.backToThreads" | "chat.threads.closeThreads" | "chat.threads.contextCopyTitle"
+  | "chat.threads.contextExpand" | "chat.threads.contextOpen" | "chat.threads.dismissWidthError"
+  | "chat.threads.emptyCopy" | "chat.threads.emptyHeading" | "chat.threads.newThread"
+  | "chat.threads.reopenThread" | "chat.threads.resizeAria" | "chat.threads.resolve"
+  | "chat.threads.resolveThread" | "chat.threads.threadEmptyCopy" | "chat.threads.title"
+  | "chat.todo.aria" | "chat.todo.cleared" | "chat.todo.title" | "chat.tool.bashRunningKindCommand"
+  | "chat.tool.durSubSecond" | "chat.tool.kindEdit" | "chat.tool.kindRead" | "chat.tool.kindSearch"
+  | "chat.tool.kindShell" | "chat.tool.kindWebSearch" | "chat.tool.listSep"
+  | "chat.tool.rollupWorked" | "chat.tool.statusCompleted" | "chat.tool.statusFailed"
+  | "chat.tool.statusPending" | "chat.tool.statusRunning" | "chat.tool.stepLiveWorking"
+  | "chat.tool.summarySearchedWebOne" | "chat.tool.summaryUsedGithubOne"
+  | "chat.topbar.deleteSession" | "chat.topbar.openGroupInLark" | "chat.topbar.renameSession"
+  | "chat.topbar.sessionNameAria" | "chat.topbar.showChanges" | "chat.topbar.threadActions"
+  | "chat.turnChanges.openInChanges"
 
 export interface ParameterizedMessageParams {
   readonly "chat.annotate.colorAria": { readonly name: string | number }
@@ -184,6 +188,12 @@ export interface ParameterizedMessageParams {
   readonly "chat.slash.exec.usageSummary": { readonly cost: string | number; readonly tokens: string | number }
   readonly "chat.slash.extensionDefault": { readonly name: string | number }
   readonly "chat.slash.skillDefault": { readonly name: string | number }
+  readonly "chat.stash.button": { readonly count: string | number }
+  readonly "chat.stash.buttonTitle": { readonly shortcut: string | number }
+  readonly "chat.stash.restoreAria": { readonly preview: string | number }
+  readonly "chat.stash.time.days": { readonly count: string | number }
+  readonly "chat.stash.time.hours": { readonly count: string | number }
+  readonly "chat.stash.time.minutes": { readonly count: string | number }
   readonly "chat.store.larkPostFailed": { readonly place: string | number; readonly reason: string | number }
   readonly "chat.store.larkPostMayHavePosted": { readonly place: string | number; readonly reason: string | number }
   readonly "chat.thinking.fixed": { readonly level: string | number }

@@ -14,6 +14,7 @@ import {
   createTranslator,
   type TranslateFn,
 } from '../../shared/i18n/translate.ts'
+import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { localizedUiSlashCommand } from '../intelligent-ui/ui-command.ts'
@@ -172,6 +173,35 @@ export function shouldSkipHerdrOptimisticBubble(
   return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
 }
 
+const DEFAULT_COMPACT_CAPABLE_ENGINES: ReadonlySet<string> = new Set([
+  'claude',
+  'codex',
+  'pi',
+  'agy',
+  'vela',
+])
+
+/** Extracts bare skill items for `$` skill autocomplete from Herdr commands. */
+function extractHerdrSkills(
+  commands: readonly HerdrSlashCommand[],
+): ComposerSkillItem[] {
+  const seen = new Set<string>()
+  const out: ComposerSkillItem[] = []
+  for (const cmd of commands) {
+    if (cmd.source !== 'skill') continue
+    const raw = cmd.name.trim()
+    const name = raw.toLowerCase().startsWith('skill:')
+      ? raw.slice('skill:'.length).trim()
+      : raw
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ name, description: cmd.description })
+  }
+  return out
+}
+
 /** Converts engine slash commands, `/ui`, and Vela side-chat commands into `SlashMenu` items. */
 export function toHerdrSlashMenuItems(
   commands: readonly HerdrSlashCommand[],
@@ -319,6 +349,19 @@ export function useHerdrCommands(
     return merged.length > 0 ? merged : undefined
   }, [enabled, commands, supportsSideChat, t])
 
+  const skills = useMemo(() => {
+    if (!enabled) return []
+    return extractHerdrSkills(commands)
+  }, [enabled, commands])
+
+  const supportsCompact = useMemo(() => {
+    if (!enabled) return false
+    if (loaded) {
+      return commands.some((cmd) => cmd.name.toLowerCase() === 'compact')
+    }
+    return DEFAULT_COMPACT_CAPABLE_ENGINES.has(engine)
+  }, [enabled, loaded, commands, engine])
+
   const tuiCommandNames = useMemo(() => {
     const set = new Set<string>()
     for (const cmd of commands) {
@@ -360,6 +403,8 @@ export function useHerdrCommands(
 
   return {
     items,
+    skills,
+    supportsCompact,
     isTuiCommand,
     isImmediateSlashCommand,
     shouldSkipOptimisticBubble,
