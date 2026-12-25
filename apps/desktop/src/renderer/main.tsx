@@ -1,6 +1,7 @@
 import { MotionConfig } from 'motion/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import 'katex/dist/katex.min.css'
 import '../styles/base.css'
 import { createTranslator } from '../shared/i18n/index.ts'
 import { App } from './app.tsx'
@@ -18,6 +19,7 @@ import { ensureTerminalProfile } from './terminal-profile-store.ts'
 import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
 import { restoreDrafts } from './update-drafts.ts'
 import { vela } from './vela.ts'
+import { installWindowFocusSync } from './window-focus.ts'
 
 // macOS paints the window material behind the page; styles opt into it with this flag.
 document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
@@ -27,6 +29,7 @@ applyStoredAppearance()
 installSystemThemeSync(vela?.onEvent)
 applyStoredLocale()
 installLocaleSync(vela?.onEvent)
+installWindowFocusSync(vela?.onEvent)
 void ensureTerminalProfile().catch(() => {})
 
 function HostError() {

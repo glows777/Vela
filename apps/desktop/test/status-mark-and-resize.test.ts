@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AgentIcon } from '../src/renderer/components/agent-icon.tsx'
+import { styles as conversationStyles } from '../src/renderer/components/conversation-styles.ts'
 import { StateMark } from '../src/renderer/components/state-mark.tsx'
 import { ThinkingBlock } from '../src/renderer/components/thinking-block.tsx'
 import {
@@ -38,6 +39,9 @@ import {
   StatusMark,
   type StatusMarkState,
 } from '../src/renderer/ui/status-mark.tsx'
+import { isCountdownTick } from '../src/renderer/ui/status-shimmer.tsx'
+import { installWindowFocusSync } from '../src/renderer/window-focus.ts'
+import type { Event } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
@@ -772,5 +776,131 @@ describe('Left sidebar drag-to-resize persistence and clamping (7A)', () => {
     store.set(SIDEBAR_WIDTH_STORAGE_KEY, '300px')
     expect(loadSidebarWidth()).toBeNull()
     expect(store.has(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(false)
+  })
+})
+
+describe('Slice A5 power, shimmer countdown, and JumpToBottom stopgaps', () => {
+  test('isCountdownTick suppresses blur crossfades on numeric timer ticks while preserving phase transitions', () => {
+    expect(isCountdownTick('Thinking · 12s', 'Thinking · 13s')).toBe(true)
+    expect(isCountdownTick('12s', '13s')).toBe(true)
+    expect(isCountdownTick('Resend in 29s', 'Resend in 28s')).toBe(true)
+    expect(isCountdownTick('Working · 1m 09s', 'Working · 1m 10s')).toBe(true)
+    expect(isCountdownTick('00:12', '00:13')).toBe(true)
+    expect(isCountdownTick('思考中 · 5秒', '思考中 · 6秒')).toBe(true)
+    expect(isCountdownTick('Thinking (12s)', 'Thinking (13s)')).toBe(true)
+
+    expect(isCountdownTick('Thinking · 12s', 'Thinking · 12s')).toBe(false)
+    expect(isCountdownTick('Thinking…', 'Working…')).toBe(false)
+    expect(isCountdownTick('Step 1', 'Step 2')).toBe(false)
+    expect(isCountdownTick('3 tools', '4 tools')).toBe(false)
+    expect(isCountdownTick('Thinking · 59s', 'Thinking · 1m 0s')).toBe(false)
+    expect(isCountdownTick('', '1s')).toBe(false)
+  })
+
+  test('JumpToBottom removes backdrop-blur-md in favor of opaque tinted paper + hairline', () => {
+    expect(conversationStyles.jumpBottom).not.toContain('backdrop-blur')
+    expect(conversationStyles.jumpBottom).toContain('bg-paper/95')
+    expect(conversationStyles.jumpBottom).toContain('border-paper-edge')
+  })
+
+  test('installWindowFocusSync updates data-window-focused from BrowserWindow events, window blur/focus, and visibility', () => {
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+    const dataset: Record<string, string> = {}
+    let hasFocus = true
+    let visibilityState = 'visible'
+    const winListeners = new Map<string, Set<() => void>>()
+    const docListeners = new Map<string, Set<() => void>>()
+    let ipcListener: ((event: Event) => void) | undefined
+
+    const addTo = (
+      map: Map<string, Set<() => void>>,
+      ev: string,
+      fn: () => void,
+    ) => {
+      const set = map.get(ev) ?? new Set()
+      set.add(fn)
+      map.set(ev, set)
+    }
+    const delFrom = (
+      map: Map<string, Set<() => void>>,
+      ev: string,
+      fn: () => void,
+    ) => {
+      map.get(ev)?.delete(fn)
+    }
+    const emit = (map: Map<string, Set<() => void>>, ev: string) => {
+      for (const fn of map.get(ev) ?? []) fn()
+    }
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        addEventListener: (ev: string, fn: () => void) =>
+          addTo(winListeners, ev, fn),
+        removeEventListener: (ev: string, fn: () => void) =>
+          delFrom(winListeners, ev, fn),
+      },
+    })
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        documentElement: { dataset },
+        get visibilityState() {
+          return visibilityState
+        },
+        hasFocus: () => hasFocus,
+        addEventListener: (ev: string, fn: () => void) =>
+          addTo(docListeners, ev, fn),
+        removeEventListener: (ev: string, fn: () => void) =>
+          delFrom(docListeners, ev, fn),
+      },
+    })
+
+    try {
+      const cleanup = installWindowFocusSync((listener) => {
+        ipcListener = listener
+        return () => {
+          ipcListener = undefined
+        }
+      })
+      expect(dataset.windowFocused).toBe('true')
+
+      // Renderer blur sets unfocused when document lost focus.
+      hasFocus = false
+      emit(winListeners, 'blur')
+      expect(dataset.windowFocused).toBe('false')
+
+      // BrowserWindow focus IPC restores focused state and guards against cross-origin iframe window blur.
+      hasFocus = true
+      ipcListener?.({ type: 'window_focus_changed', focused: true })
+      expect(dataset.windowFocused).toBe('true')
+
+      // Simulated iframe focus: window blurs while document.hasFocus() remains true -> stays focused.
+      emit(winListeners, 'blur')
+      expect(dataset.windowFocused).toBe('true')
+
+      // OS BrowserWindow blur pauses ambient animations.
+      ipcListener?.({ type: 'window_focus_changed', focused: false })
+      expect(dataset.windowFocused).toBe('false')
+
+      // Hidden document always pauses.
+      ipcListener?.({ type: 'window_focus_changed', focused: true })
+      visibilityState = 'hidden'
+      emit(docListeners, 'visibilitychange')
+      expect(dataset.windowFocused).toBe('false')
+
+      cleanup()
+      expect(ipcListener).toBeUndefined()
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: prevWindow,
+      })
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: prevDocument,
+      })
+    }
   })
 })
