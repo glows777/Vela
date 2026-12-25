@@ -431,6 +431,7 @@ export function HerdrChatComposerDock({
             queue={queue}
             isWorking={isWorking}
             isBlocked={isBlocked}
+            isMac={isMac}
             busy={queueBusy}
             onSendNow={onQueueSendNow}
             onEdit={onQueueEdit}

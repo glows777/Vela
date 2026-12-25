@@ -140,6 +140,32 @@ export function createOverlayStack(): OverlayStack {
       modalLayer.onDismiss()
       return true
     }
+    // 2b. Unmanaged open modal dialogs (e.g. third-party Radix dialogs without useOverlayLayer)
+    // MUST close before any background persistent drawer is dismissed.
+    if (typeof document !== 'undefined' && hasUnmanagedOpenDialog()) {
+      const dialogs = document.querySelectorAll<HTMLElement>(
+        '[role="dialog"][data-state="open"]:not([data-overlay-layer])',
+      )
+      const topDialog = dialogs[dialogs.length - 1]
+      if (topDialog) {
+        const closeBtn = topDialog.querySelector<HTMLButtonElement>(
+          '[data-dialog-close]',
+        )
+        if (closeBtn) {
+          closeBtn.click()
+          return true
+        }
+        topDialog.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+        return true
+      }
+    }
     // 3. Outermost UI layer: persistent right-hand drawers (Artifacts/Preview/Terminal/Diff/Threads)
     const drawerLayer = pickLayer(new Set(['drawer']))
     if (drawerLayer) {

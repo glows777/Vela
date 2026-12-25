@@ -28,6 +28,8 @@ import {
   type CloseableMainWindow,
   createCloseLayerCoordinator,
 } from '../src/main/close-layer-coordinator.ts'
+import { readStyledScreenSnapshot } from '../src/main/herdr/attach-snapshot.ts'
+import { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   HerdrNotificationController,
   type HerdrNotificationPayload,
@@ -48,6 +50,7 @@ import {
   overlayStack,
 } from '../src/renderer/ui/overlay-stack.ts'
 import type { Event, Session } from '../src/shared/bridge.ts'
+import { extractClaudeSuggestion } from '../src/shared/claude-suggestion.ts'
 import type {
   HerdrSettings,
   HerdrSnapshot,
@@ -284,6 +287,68 @@ describe('Layered Cmd+W coordinator and overlay priority', () => {
     expect(stack.dismissCloseLayer()).toBe(true)
     expect(dismissed).toEqual(['find', 'dialog', 'drawer'])
     expect(stack.dismissCloseLayer()).toBe(false)
+  })
+
+  test('overlayStack.dismissCloseLayer closes unmanaged open dialogs before background drawers without locale-specific button labels', () => {
+    const origDoc = globalThis.document
+    const origKeyEvent = globalThis.KeyboardEvent
+    let escapeDispatched = 0
+    let dialogOpen = true
+    const fakeDialog = {
+      querySelector: () => null,
+      dispatchEvent: (ev: { type?: string; key?: string }) => {
+        if (ev.key === 'Escape') {
+          escapeDispatched += 1
+          dialogOpen = false
+        }
+        return true
+      },
+    }
+    globalThis.KeyboardEvent = class FakeKeyboardEvent {
+      key: string
+      code: string
+      constructor(_type: string, init?: { key?: string; code?: string }) {
+        this.key = init?.key ?? ''
+        this.code = init?.code ?? ''
+      }
+    } as unknown as typeof KeyboardEvent
+    globalThis.document = {
+      querySelector: (selector: string) => {
+        if (selector.includes('[role="dialog"]') && dialogOpen) {
+          return fakeDialog
+        }
+        return null
+      },
+      querySelectorAll: (selector: string) =>
+        selector.includes('[role="dialog"]') && dialogOpen ? [fakeDialog] : [],
+    } as unknown as Document
+
+    try {
+      const stack = createOverlayStack()
+      let drawerClosed = 0
+      const unDrawer = stack.push({
+        id: 'bg-drawer',
+        kind: 'drawer',
+        blocksAppShortcuts: false,
+        onDismiss: () => {
+          drawerClosed += 1
+          unDrawer()
+        },
+      })
+
+      // 1st Cmd+W MUST dismiss the unmanaged dialog via Escape WITHOUT closing the background drawer.
+      expect(stack.dismissCloseLayer()).toBe(true)
+      expect(escapeDispatched).toBe(1)
+      expect(drawerClosed).toBe(0)
+
+      // 2nd Cmd+W closes the background drawer now that the dialog is gone.
+      expect(stack.dismissCloseLayer()).toBe(true)
+      expect(drawerClosed).toBe(1)
+      expect(stack.dismissCloseLayer()).toBe(false)
+    } finally {
+      globalThis.document = origDoc
+      globalThis.KeyboardEvent = origKeyEvent
+    }
   })
 
   test('createCloseLayerCoordinator respects renderer ack, rejects wrong sender, and falls back on timeout', async () => {
@@ -624,5 +689,95 @@ describe('Bottom-up Cmd+F helpers and Git worktree launcher', () => {
     await expect(
       createHerdrLaunchWorktree(nonGit, 'claude', { home: homeDir }),
     ).rejects.toThrow('not a Git repository')
+  })
+
+  test('real hc observe-only readStyledScreenSnapshot preserves ANSI dim suggestions and rejects user-typed SGR 39/37 text', async () => {
+    const hcBin = Bun.which('hc')
+    if (!hcBin) return
+    const dir = makeTempDir('vela-b5-hc-')
+    const sock = join(dir, 'hc.sock')
+    const env = { ...process.env, HC_SOCKET: sock }
+    const hc = (...args: string[]) =>
+      execFileSync(hcBin, args, {
+        cwd: dir,
+        env,
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+
+    hc('server', 'start')
+    let client: HerdrClient | undefined
+    const spawned: string[] = []
+    try {
+      const runDim = JSON.parse(
+        hc(
+          'run',
+          '--bg',
+          '--no-parent',
+          '--',
+          '/bin/sh',
+          '-c',
+          "printf '\\033[0m❯ \\033[2mVerify the edge cases with unit tests\\033[0m\\r\\n'; exec sleep 30",
+        ),
+      ) as { address: string }
+      spawned.push(runDim.address)
+
+      const runTyped = JSON.parse(
+        hc(
+          'run',
+          '--bg',
+          '--no-parent',
+          '--',
+          '/bin/sh',
+          '-c',
+          "printf '\\033[0m❯ \\033[90m \\033[39mUser typed secret command\\033[0m\\r\\n'; exec sleep 30",
+        ),
+      ) as { address: string }
+      spawned.push(runTyped.address)
+
+      await Bun.sleep(250)
+      client = new HerdrClient({ socketPath: sock })
+      client.start()
+      const deadline = Date.now() + 5_000
+      while (
+        client.getSnapshot().connection !== 'connected' &&
+        Date.now() < deadline
+      ) {
+        await Bun.sleep(25)
+      }
+      expect(client.getSnapshot().connection).toBe('connected')
+
+      // Plain readScreen strips ANSI on real hc, whereas styled attach preserves SGR dim.
+      const plain = await client.readScreen(runDim.address)
+      expect(plain.text.includes('\x1b')).toBe(false)
+      expect(extractClaudeSuggestion(plain.text)).toBeNull()
+
+      const styledDim = await readStyledScreenSnapshot(client, runDim.address)
+      expect(styledDim.complete).toBe(true)
+      expect(styledDim.text.includes('\x1b')).toBe(true)
+      expect(extractClaudeSuggestion(styledDim.text)).toBe(
+        'Verify the edge cases with unit tests',
+      )
+
+      const styledTyped = await readStyledScreenSnapshot(
+        client,
+        runTyped.address,
+      )
+      expect(styledTyped.complete).toBe(true)
+      expect(extractClaudeSuggestion(styledTyped.text)).toBeNull()
+    } finally {
+      client?.stop()
+      for (const addr of spawned) {
+        try {
+          hc('kill', addr)
+        } catch {}
+        try {
+          hc('rm', addr)
+        } catch {}
+      }
+      try {
+        hc('server', 'stop')
+      } catch {}
+    }
   })
 })

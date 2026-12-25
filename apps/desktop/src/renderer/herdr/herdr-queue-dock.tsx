@@ -18,6 +18,7 @@ export type HerdrQueueDockProps = {
   queue: HerdrTerminalQueueState | undefined
   isWorking: boolean
   isBlocked?: boolean
+  isMac?: boolean
   busy?: boolean
   onSendNow: (id?: string) => void
   onEdit: (id: string) => void
@@ -95,6 +96,7 @@ export function HerdrQueueDock({
   queue,
   isWorking,
   isBlocked = false,
+  isMac = false,
   busy = false,
   onSendNow,
   onEdit,
@@ -104,6 +106,9 @@ export function HerdrQueueDock({
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   if (!queue || queue.items.length === 0) return null
+
+  const steerFirstShortcut = isMac ? '⇧⌘↩' : 'Ctrl+Shift+Enter'
+  const editLastShortcut = isMac ? '⌥↑' : 'Alt+↑'
 
   const headerText = queueHeaderLabel(queue, isBlocked, t)
   const isAlert =
@@ -225,10 +230,9 @@ export function HerdrQueueDock({
                   })}
                   title={
                     isWorking
-                      ? `${t('herdr.queue.steerTitle')} (${index === 0 ? '⇧⌘↩' : ''})`.replace(
-                          ' ()',
-                          '',
-                        )
+                      ? index === 0
+                        ? `${t('herdr.queue.steerTitle')} (${steerFirstShortcut})`
+                        : t('herdr.queue.steerTitle')
                       : isBlocked
                         ? t('herdr.queue.resolveApprovalFirst')
                         : t('herdr.queue.sendNow')
@@ -246,7 +250,7 @@ export function HerdrQueueDock({
                   })}
                   title={
                     index === queue.items.length - 1
-                      ? `${t('herdr.queue.editTitle')} (⌥↑)`
+                      ? `${t('herdr.queue.editTitle')} (${editLastShortcut})`
                       : t('herdr.queue.editTitle')
                   }
                   data-queue-action="edit"

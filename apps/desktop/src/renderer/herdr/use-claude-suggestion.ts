@@ -1,7 +1,8 @@
 /**
- * Fetches Claude Code's idle dynamic follow-up prompt suggestion from the live
- * terminal screen once after the turn settles, guarded strictly against busy/blocked
- * states, non-Claude engines, and ANSI/chrome noise.
+ * Fetches Claude Code's idle dynamic follow-up prompt suggestion from an observe-only
+ * ANSI-styled terminal snapshot (`readScreen(address, { styled: true })`) with a small
+ * bounded retry schedule (450ms -> 1500ms -> 3000ms) so async suggestions arriving after
+ * turn settle are captured without polling indefinitely.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -9,7 +10,7 @@ import { extractClaudeSuggestion } from '../../shared/claude-suggestion.ts'
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { vela } from '../vela.ts'
 
-const SETTLE_DELAY_MS = 450
+const RETRY_DELAYS_MS = [450, 1_500, 3_000] as const
 
 export function useClaudeSuggestion({
   address,
@@ -53,21 +54,40 @@ export function useClaudeSuggestion({
     const readScreen = vela.herdr?.readScreen
     if (typeof readScreen !== 'function') return
     let cancelled = false
-    const timer = setTimeout(() => {
-      void readScreen(address).then(
-        (res) => {
-          if (cancelled || dismissedKeyRef.current === depKey) return
-          const extracted = extractClaudeSuggestion(res?.text ?? '')
-          setState({ depKey, text: extracted })
-        },
-        () => {
-          if (!cancelled) setState({ depKey, text: null })
-        },
-      )
-    }, SETTLE_DELAY_MS)
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const attempt = (idx: number) => {
+      if (cancelled || dismissedKeyRef.current === depKey) return
+      const delay = RETRY_DELAYS_MS[idx]
+      if (delay === undefined) return
+      const waitMs = idx === 0 ? delay : delay - RETRY_DELAYS_MS[idx - 1]!
+      timer = setTimeout(() => {
+        if (cancelled || dismissedKeyRef.current === depKey) return
+        void readScreen(address, { styled: true }).then(
+          (res) => {
+            if (cancelled || dismissedKeyRef.current === depKey) return
+            const extracted = extractClaudeSuggestion(res?.text ?? '')
+            if (extracted) {
+              setState({ depKey, text: extracted })
+              return
+            }
+            if (idx + 1 < RETRY_DELAYS_MS.length) {
+              attempt(idx + 1)
+            } else {
+              setState({ depKey, text: null })
+            }
+          },
+          () => {
+            if (!cancelled) setState({ depKey, text: null })
+          },
+        )
+      }, waitMs)
+    }
+
+    attempt(0)
     return () => {
       cancelled = true
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
     }
   }, [address, depKey, eligible])
 

@@ -818,6 +818,11 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
     await page.keyboard.press(`${mod}+f`)
     await findBar.waitFor()
 
+    // Keystroke-by-keystroke typing must never re-select and overwrite prior characters.
+    await page.keyboard.type('istanbul', { delay: 10 })
+    expect(await findInput.inputValue()).toBe('istanbul')
+    await findBar.getByText('2 of 2', { exact: true }).waitFor()
+
     for (const [query, expected] of [
       ['istanbul', { text: 'İstanbul', start: 21, end: 29 }],
       ['izmir', { text: 'İZMİR', start: 34, end: 39 }],

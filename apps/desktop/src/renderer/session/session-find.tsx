@@ -316,6 +316,13 @@ export function SessionFindBar({
       }
       setMatchCount(ranges.length)
       const termChanged = lastTermRef.current !== currentTerm
+      if (termChanged && lastTermRef.current === '') {
+        startedNearBottomRef.current = isNearBottomForFind(
+          box.scrollTop,
+          box.clientHeight,
+          box.scrollHeight,
+        )
+      }
       lastTermRef.current = currentTerm
       const next = termChanged
         ? resolveInitialFindIndex(ranges.length, startedNearBottomRef.current)
@@ -341,8 +348,8 @@ export function SessionFindBar({
       wasOpenRef.current = false
       return
     }
-    const box = findScrollBox(containerRef.current)
-    if (!wasOpenRef.current || !term) {
+    if (!wasOpenRef.current) {
+      const box = findScrollBox(containerRef.current)
       startedNearBottomRef.current = box
         ? isNearBottomForFind(box.scrollTop, box.clientHeight, box.scrollHeight)
         : false
@@ -352,7 +359,7 @@ export function SessionFindBar({
     if (!input) return
     input.focus({ preventScroll: true })
     input.select()
-  }, [open, focusSeq, containerRef, term])
+  }, [open, focusSeq, containerRef])
 
   useEffect(() => {
     void contentVersion

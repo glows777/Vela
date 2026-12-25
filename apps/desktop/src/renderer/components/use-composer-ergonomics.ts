@@ -53,6 +53,7 @@ export function useComposerErgonomics({
   mentionSkills,
   typeFocusContainerRef,
   enableTypeFocus,
+  pastePendingLabel,
   onUndoAttachment,
   onQueuePopLast,
   onQueueSteerFirst,
@@ -70,6 +71,7 @@ export function useComposerErgonomics({
   mentionSkills?: readonly ComposerSkillItem[]
   typeFocusContainerRef?: RefObject<HTMLElement | null>
   enableTypeFocus?: boolean
+  pastePendingLabel?: string
   onUndoAttachment?: () => boolean
   onQueuePopLast?: () => boolean
   onQueueSteerFirst?: () => boolean
@@ -217,6 +219,7 @@ export function useComposerErgonomics({
     containerRef: typeFocusContainerRef,
     fieldRef,
     allowAttachments,
+    pastePendingLabel,
     onAppendText: (chunk) => {
       const next = `${textRef.current}${chunk}`
       applyTextWithCaret(next, next.length, true)

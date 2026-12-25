@@ -111,7 +111,12 @@ export function createHerdrBridge(): HerdrBridge<Message> {
           ? { thumbnail: options.thumbnail }
           : {}),
       }),
-    readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
+    readScreen: (terminal, opts) =>
+      ask({
+        method: 'readScreen',
+        terminal,
+        ...(opts?.styled !== undefined ? { styled: opts.styled } : {}),
+      }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
     machineConnect: (machine) => ask({ method: 'machineConnect', machine }),

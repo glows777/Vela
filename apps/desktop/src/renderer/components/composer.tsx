@@ -212,6 +212,7 @@ export function Composer({
     mentionSkills,
     typeFocusContainerRef,
     enableTypeFocus,
+    pastePendingLabel: t('chat.composer.chooseFiles'),
     onUndoAttachment: () => draft.undoRemoveAttachment(),
     onQueuePopLast,
     onQueueSteerFirst,

@@ -3,6 +3,7 @@ import { MAX_ATTACHMENT_UNDO } from '../src/renderer/components/composer-attachm
 import {
   composerDraft,
   discardComposerDraft,
+  normalizeReplacedAttachmentName,
 } from '../src/renderer/components/composer-drafts.ts'
 import { readyFile } from '../src/renderer/components/draft-files.ts'
 import { composeReplyMessages } from '../src/renderer/components/markdown-plain.ts'
@@ -166,6 +167,35 @@ describe('Composer B5: in-place image replace, Cmd+Z attachment undo, multi-quot
     ])
     const missing = readyFile(makeAttachment('missing-id', 'x.png'))
     expect(draft.replace(missing, annotated)).toBe(false)
+
+    // Replacing non-PNG images (.jpg/.webp/.heic) with exported image/png normalizes extension to .png.
+    expect(normalizeReplacedAttachmentName('photo.jpg', 'image/png')).toBe(
+      'photo.png',
+    )
+    expect(normalizeReplacedAttachmentName('banner.webp', 'image/png')).toBe(
+      'banner.png',
+    )
+    expect(normalizeReplacedAttachmentName('v1.2.shot.HEIC', 'image/png')).toBe(
+      'v1.2.shot.png',
+    )
+    expect(normalizeReplacedAttachmentName('already.png', 'image/png')).toBe(
+      'already.png',
+    )
+    const jpgAttachment: ComposerAttachment = {
+      id: 'jpg-1',
+      name: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      size: 4,
+      isImage: true,
+      dataBase64: Buffer.from('jpeg').toString('base64'),
+    }
+    const jpgDraft = readyFile(jpgAttachment)
+    draft.add([jpgDraft])
+    expect(draft.replace(jpgDraft, annotated)).toBe(true)
+    const replacedJpg = draft.files.find((f) => f.id === 'jpg-1')
+    expect(replacedJpg?.name).toBe('photo.png')
+    expect(replacedJpg?.ready?.name).toBe('photo.png')
+    expect(replacedJpg?.ready?.mimeType).toBe('image/png')
   })
 
   test('Cmd+Z attachment undo restores removed attachment at original index only when text did not change', () => {
@@ -349,9 +379,43 @@ describe('Fast Keyboard Cmd+N Launcher and Claude suggestion parser', () => {
       'Run bun test and verify the edge cases',
     )
 
+    // Real hc 0.1.23 observe-only attach output (with CAN \x18, 2-byte \x1bH, and CSI cursor positioning)
+    const realHcAttach =
+      '\x18\x1b[!p\x1b[?25l\x1b[193G\x1bH\x1b[H❯ \x1b[0m\x1b[2mVerify the edge cases with unit tests\x1b[0m\x1b[2;1H  ? for shortcuts'
+    expect(extractClaudeSuggestion(realHcAttach)).toBe(
+      'Verify the edge cases with unit tests',
+    )
+
     // Non-dim user typed text MUST NOT be treated as a suggestion.
     expect(
       extractClaudeSuggestion('❯ user is already typing something'),
+    ).toBeNull()
+
+    // SGR foreground resets (39, 30-37, 91-97, bright 256-color, bright/colored RGB) MUST reset dim!
+    expect(
+      extractClaudeSuggestion(
+        '❯ \x1b[90m \x1b[39mUser typed secret command\x1b[0m',
+      ),
+    ).toBeNull()
+    expect(
+      extractClaudeSuggestion(
+        '❯ \x1b[38;5;244m \x1b[37mUser typed text\x1b[0m',
+      ),
+    ).toBeNull()
+    expect(
+      extractClaudeSuggestion(
+        '❯ \x1b[38;5;244m \x1b[38;5;255mBright white user text\x1b[0m',
+      ),
+    ).toBeNull()
+    expect(
+      extractClaudeSuggestion(
+        '❯ \x1b[38;2;120;120;120m \x1b[38;2;255;255;255mWhite RGB user text\x1b[0m',
+      ),
+    ).toBeNull()
+    expect(
+      extractClaudeSuggestion(
+        '❯ \x1b[38;2;120;120;120m \x1b[38;2;220;60;60mRed RGB user text\x1b[0m',
+      ),
     ).toBeNull()
 
     // Static placeholder rejected.

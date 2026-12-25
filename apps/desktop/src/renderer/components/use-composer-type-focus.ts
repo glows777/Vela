@@ -183,6 +183,7 @@ export function useComposerTypeFocus({
   containerRef,
   fieldRef,
   allowAttachments,
+  pastePendingLabel,
   onAppendText,
   onAttachFiles,
 }: {
@@ -190,11 +191,22 @@ export function useComposerTypeFocus({
   containerRef?: RefObject<HTMLElement | null>
   fieldRef: RefObject<HTMLTextAreaElement | null>
   allowAttachments: boolean
+  pastePendingLabel?: string
   onAppendText: (chunk: string) => void
   onAttachFiles: (files: DraftFile[]) => void
 }) {
-  const callbacksRef = useRef({ onAppendText, onAttachFiles, allowAttachments })
-  callbacksRef.current = { onAppendText, onAttachFiles, allowAttachments }
+  const callbacksRef = useRef({
+    onAppendText,
+    onAttachFiles,
+    allowAttachments,
+    pastePendingLabel,
+  })
+  callbacksRef.current = {
+    onAppendText,
+    onAttachFiles,
+    allowAttachments,
+    pastePendingLabel,
+  }
 
   useEffect(() => {
     if (!enabled || !containerRef) return
@@ -239,6 +251,7 @@ export function useComposerTypeFocus({
 
       const {
         allowAttachments: canAttach,
+        pastePendingLabel: pendingLabel,
         onAttachFiles: attach,
         onAppendText: append,
       } = callbacksRef.current
@@ -248,6 +261,7 @@ export function useComposerTypeFocus({
         const pastedFiles = buildClipboardPasteDraftFiles(
           event.clipboardData,
           Boolean(plain),
+          pendingLabel,
         )
         if (pastedFiles.length > 0) {
           event.preventDefault()

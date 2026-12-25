@@ -509,7 +509,7 @@ export type HerdrRequest =
       path: string
       thumbnail?: boolean
     }
-  | { method: 'readScreen'; terminal: string }
+  | { method: 'readScreen'; terminal: string; styled?: boolean }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
   | { method: 'machineConnect'; machine: string }
@@ -595,7 +595,10 @@ export interface HerdrBridge<TMessage = unknown>
     path: string,
     options?: { thumbnail?: boolean },
   ): Promise<string | undefined>
-  readScreen(terminal: string): Promise<HerdrReadResult>
+  readScreen(
+    terminal: string,
+    opts?: { styled?: boolean },
+  ): Promise<HerdrReadResult>
   openInHerdr(terminal: string): Promise<void>
   renameSpace(input: HerdrSpaceRenameInput): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>

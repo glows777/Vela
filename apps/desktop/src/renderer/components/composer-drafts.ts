@@ -24,6 +24,23 @@ export type ReplyQuote = {
   text: string
 }
 
+/**
+ * Normalizes a pending attachment filename when replaced with an annotated `image/png`
+ * export so `.jpg`/`.webp`/`.heic` names never mismatch the exported PNG bytes on upload.
+ */
+export function normalizeReplacedAttachmentName(
+  existingName: string,
+  nextMimeType?: string,
+  fallbackName = 'image.png',
+): string {
+  const base = existingName.trim() || fallbackName
+  if (nextMimeType !== 'image/png') return base
+  if (/\.png$/i.test(base)) return base
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  return `${stem}.png`
+}
+
 const MAX_REPLY_QUOTES = 10
 
 /** Only settled files can be saved in the encrypted restart snapshot. */
@@ -363,7 +380,11 @@ class ComposerDraft {
     )
     if (idx < 0) return false
     const existing = this.files[idx]!
-    const preservedName = existing.name || nextAttachment.name
+    const preservedName = normalizeReplacedAttachmentName(
+      existing.name,
+      nextAttachment.mimeType,
+      nextAttachment.name,
+    )
     const replaced: ComposerAttachment = {
       ...nextAttachment,
       id: existing.id,

@@ -3,7 +3,14 @@
  * inside `adapters/` (never imported directly by `runtime.ts` or UI).
  */
 
+import {
+  applySgrDimCodes,
+  type SgrDimState,
+} from '../../../shared/claude-suggestion.ts'
 import { findVisibleCharOffset, skipStyledAnsi, stripAnsi } from '../ansi.ts'
+import { extractAttachFirstPaint } from '../attach-snapshot.ts'
+
+export { extractAttachFirstPaint }
 
 export const DIVIDER_RE = /^[\s─━═\-_*·╭╮╰╯┌┐└┘┬┴┼]+$/
 export const BOX_DIVIDER_RE = /[─━═]{8,}/
@@ -29,7 +36,6 @@ const TRAILING_BOX_BORDER_RE =
 const SGR_AT_START_RE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: parse SGR style sequence for dim placeholder detection
   /^\x1b\[([0-9;]*)m/
-const SYNC_UPDATE_START = '\x1b[?2026h'
 
 export type ParsedScreenModelState = {
   model: string | null
@@ -45,11 +51,6 @@ export type ComposerBounds = {
   bodyEnd: number
   promptIdx: number | null
   footerStart: number
-}
-
-type SgrDimState = {
-  faint: boolean
-  mutedFg: boolean
 }
 
 export function splitCleanLines(rawScreen: string): string[] {
@@ -221,61 +222,6 @@ function isDimState(state: SgrDimState): boolean {
   return state.faint || state.mutedFg
 }
 
-function applySgrCodes(
-  codes: readonly number[],
-  current: SgrDimState,
-): SgrDimState {
-  let faint = current.faint
-  let mutedFg = current.mutedFg
-  for (let i = 0; i < codes.length; i++) {
-    const code = codes[i]!
-    if (code === 0) {
-      faint = false
-      mutedFg = false
-    } else if (code === 2) {
-      faint = true
-    } else if (code === 22) {
-      faint = false
-    } else if (code === 90) {
-      mutedFg = true
-    } else if (
-      code === 39 ||
-      (code >= 30 && code <= 37) ||
-      (code >= 91 && code <= 97)
-    ) {
-      mutedFg = false
-    } else if (code === 38 || code === 48 || code === 58) {
-      if (codes[i + 1] === 5 && codes[i + 2] !== undefined) {
-        if (code === 38) {
-          const idx = codes[i + 2]!
-          mutedFg = idx === 8 || (idx >= 238 && idx <= 250)
-        }
-        i += 2
-      } else if (codes[i + 1] === 2 && codes[i + 4] !== undefined) {
-        if (code === 38) {
-          const r = codes[i + 2]!
-          const g = codes[i + 3]!
-          const b = codes[i + 4]!
-          mutedFg =
-            Math.abs(r - g) <= 10 &&
-            Math.abs(g - b) <= 10 &&
-            r >= 80 &&
-            r <= 185
-        }
-        i += 4
-      }
-    }
-  }
-  return { faint, mutedFg }
-}
-
-export function extractAttachFirstPaint(rawAttach: string): string {
-  const firstNewline = rawAttach.indexOf('\n')
-  if (firstNewline < 0) return rawAttach
-  const syncIdx = rawAttach.indexOf(SYNC_UPDATE_START, firstNewline)
-  return syncIdx >= 0 ? rawAttach.slice(0, syncIdx) : rawAttach
-}
-
 function isAllVisibleTextDim(
   rawLine: string,
   contentStartIdx: number,
@@ -287,7 +233,7 @@ function isAllVisibleTextDim(
       const sgr = SGR_AT_START_RE.exec(rawLine.slice(i))
       if (sgr) {
         const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        style = applySgrCodes(codes, style)
+        style = applySgrDimCodes(codes, style)
         i += sgr[0].length
         continue
       }
@@ -310,7 +256,7 @@ function isAllVisibleTextDim(
       const sgr = SGR_AT_START_RE.exec(tail.slice(pos))
       if (sgr) {
         const codes = sgr[1] ? sgr[1].split(';').map(Number) : [0]
-        style = applySgrCodes(codes, style)
+        style = applySgrDimCodes(codes, style)
         pos += sgr[0].length
         continue
       }
