@@ -1,4 +1,10 @@
 import { expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  consumeCodeBlockHandoff,
+  saveCodeBlockState,
+} from '../src/renderer/components/code-block-state.ts'
 import {
   normalizeCodeLanguage,
   tokenizeCode,
@@ -7,6 +13,10 @@ import {
   type IncrementalTokenState,
   tokenizeCodeIncremental,
 } from '../src/renderer/components/code-highlight-incremental.ts'
+import {
+  isProseWrapLanguage,
+  StandardCodeBlock,
+} from '../src/renderer/components/standard-code-block.tsx'
 import { languageFromPath } from '../src/renderer/inspector/files-helpers.ts'
 import {
   ensureShikiLanguage,
@@ -281,3 +291,153 @@ test('pure-JS Shiki highlighter tokenizes TextMate grammars losslessly, caches s
     expect(await ensureShikiLanguage(lang), `load ${lang}`).toBe(true)
   }
 }, 20_000)
+
+test('tokenizeCodeIncremental keeps O(delta) reuse inside multiline comments, template literals, docstrings, SQL, shell, and HTML comments', () => {
+  const multilineCases: Array<[string, string, number]> = [
+    [
+      'ts',
+      `const head = 1\n/* block line 1\n * block line 2\n * block line 3\n * block line 4\n */\nconst tail = 2\n`,
+      35,
+    ],
+    [
+      'ts',
+      'const tpl = `line 1\\\nline 2\nline 3\nline 4`\nconst after = 1\n',
+      26,
+    ],
+    ['go', 'raw := `line 1\nline 2\nline 3\nline 4`\n_ = raw\n', 20],
+    [
+      'python',
+      'doc = """line 1\nline 2\n"" still inside\nline 4"""\nx = 1\n',
+      24,
+    ],
+    ['sql', "SELECT 'line 1\nline ''2''\nline 3', \"col\nname\" FROM t\n", 22],
+    [
+      'bash',
+      'msg="line 1\nline 2\nline 3"\necho "$msg"\nraw="a\nb"#attached\n',
+      18,
+    ],
+    [
+      'html',
+      '<!-- comment 1\ncomment 2\n-- still comment\ncomment 3 -->\n<div>ok</div>\n',
+      26,
+    ],
+    ['css', '.a {\n/* c1\nc2\nc3 */\ncolor: #fff;\n}\n', 16],
+    // Adjacent mixed quotes merged into a single `str` token must track the active
+    // construct entering each newline instead of checking `tok.text.startsWith(...)` at index 0.
+    ['bash', 'echo \'prefix\'"line 1\nline 2"\necho done\n', 22],
+    ['bash', 'echo "prefix"\'line 1\nline 2\'\necho done\n', 22],
+    ['bash', 'echo \'a\nb\'"c\nd"\necho end\n', 14],
+    ['python', 'x = """a"""\'\'\'line 1\nline 2\'\'\'\ny = 1\n', 22],
+    ['ts', 'const s = `a`"line 1\\\nline 2"\nconst y = 1\n', 23],
+  ]
+
+  for (const [lang, full, insideStart] of multilineCases) {
+    let state: IncrementalTokenState | null = null
+    let reusedInsideMultiline = false
+    for (let len = 1; len <= full.length; len++) {
+      const prefix = full.slice(0, len)
+      state = tokenizeCodeIncremental(state, prefix, lang)
+      expect(state.tokens, `${lang}@${len}`).toEqual(tokenizeCode(prefix, lang))
+      if (len >= insideStart && state.reusedTokens > 0) {
+        reusedInsideMultiline = true
+      }
+    }
+    expect(
+      reusedInsideMultiline,
+      `${lang} should reuse prefix tokens inside multiline construct`,
+    ).toBe(true)
+  }
+})
+
+test('StandardCodeBlock auto-wraps prose languages, preserves explicit user unwrap across handoff, keeps sticky header, and uses Shiki when settled', async () => {
+  for (const prose of ['text', 'txt', 'plaintext', 'markdown', 'md', 'mdx']) {
+    expect(isProseWrapLanguage(prose), prose).toBe(true)
+  }
+  for (const codeLang of ['ts', 'swift', 'docker', 'rust', 'python']) {
+    expect(isProseWrapLanguage(codeLang), codeLang).toBe(false)
+  }
+
+  // Markdown prose code block defaults to wrapped (`aria-pressed="true"`).
+  const mdDefault = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      { language: 'markdown', source: 'Long prose line\n' },
+      null,
+    ),
+  )
+  expect(mdDefault).toContain('aria-pressed="true"')
+  expect(mdDefault).toContain('vela-code-block')
+  expect(mdDefault).toContain('vela-code-head')
+  expect(mdDefault).toContain('vela-code-body')
+  expect(mdDefault).toContain('vela-code-wrap-btn')
+
+  // Explicitly unwrapping a prose block persists across live -> settled handoff.
+  const liveScope = {
+    sessionId: 'prose-wrap-handoff',
+    runId: 'r1',
+    live: true,
+    blockKey: '["",0]',
+  }
+  saveCodeBlockState(liveScope, 0, { wrapped: false, scrollLeft: 0 }, true)
+  const settledScope = {
+    sessionId: 'prose-wrap-handoff',
+    runId: 'r1',
+    messageId: 'm1',
+    live: false,
+    blockKey: '["",0]',
+  }
+  expect(consumeCodeBlockHandoff(settledScope, 0)).toEqual({
+    wrapped: false,
+    scrollLeft: 0,
+  })
+  const mdUnwrapped = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      {
+        language: 'md',
+        source: 'Long prose line\n',
+        scope: settledScope,
+        offset: 0,
+      },
+      null,
+    ),
+  )
+  expect(mdUnwrapped).toContain('aria-pressed="false"')
+
+  // Settled Swift & Dockerfile blocks upgrade to theme-invariant Shiki once loaded;
+  // live streaming blocks stay on incremental tokenizer (zero flash / zero async churn).
+  expect(await ensureShikiLanguage('swift')).toBe(true)
+  expect(await ensureShikiLanguage('docker')).toBe(true)
+
+  const swiftCode = 'struct Widget {\n  let name: String\n}\n'
+  const settledSwift = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      { language: 'swift', source: swiftCode, streaming: false },
+      null,
+    ),
+  )
+  expect(settledSwift).toContain('data-highlighter="shiki"')
+  expect(settledSwift).toContain('data-token="kw"')
+  expect(settledSwift).toContain('struct')
+
+  const liveSwift = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      { language: 'swift', source: swiftCode, streaming: true },
+      null,
+    ),
+  )
+  expect(liveSwift).toContain('data-highlighter="incremental"')
+
+  const dockerCode = 'FROM node:22-alpine\nRUN bun install\n'
+  const settledDocker = renderToStaticMarkup(
+    createElement(
+      StandardCodeBlock,
+      { language: 'dockerfile', source: dockerCode, streaming: false },
+      null,
+    ),
+  )
+  expect(settledDocker).toContain('data-highlighter="shiki"')
+  expect(settledDocker).toContain('data-token="kw"')
+})

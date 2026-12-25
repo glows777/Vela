@@ -6,11 +6,17 @@ import tokens from '../design/tokens.json'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import { buildAppPaletteItems } from '../src/renderer/frame/app-palette.ts'
 import {
+  buildThemeLivePreviewItems,
+  filterThemeLivePreviewItems,
+  findActiveThemePreviewIndex,
+} from '../src/renderer/frame/theme-live-preview.tsx'
+import {
   applyAppearance,
   applyStoredAppearance,
   installSystemThemeSync,
 } from '../src/renderer/theme.ts'
 import type { ThemeAppearance } from '../src/shared/bridge.ts'
+import { createTranslator } from '../src/shared/i18n/index.ts'
 import {
   contrastRatioRgb,
   deriveCustomThemeTokens,
@@ -100,7 +106,7 @@ function assertWcagAA(label: string, resolved: Record<string, string>) {
 }
 
 describe('theme engine & curated presets', () => {
-  test('all 5 curated presets pass WCAG AA across Light and Dark modes', () => {
+  test('all 6 curated presets pass WCAG AA across Light and Dark modes', () => {
     for (const preset of THEME_PRESETS) {
       for (const mode of ['light', 'dark'] as const) {
         const merged = {
@@ -111,6 +117,44 @@ describe('theme engine & curated presets', () => {
       }
     }
     assertWcagAA('high-contrast', baseThemeTokens('high-contrast'))
+  })
+
+  test('Soft Dark anti-CJK-halation preset locks exact surface hexes, ~12.3:1 contrast, preferredMode dark, and live preview helpers', () => {
+    const meta = THEME_PRESET_LIST.find((p) => p.id === 'soft-dark')
+    expect(meta).toBeDefined()
+    expect(meta?.label).toBe('Soft Dark')
+    expect(meta?.preferredMode).toBe('dark')
+
+    const dark = PRESET_TOKEN_OVERRIDES['soft-dark'].dark
+    expect(dark['vela-white']).toBe('#222226')
+    expect(dark['vela-paper']).toBe('#2a2a2f')
+    expect(dark['vela-sidebar']).toBe('#1e1e22')
+    expect(dark['vela-ink']).toBe('#e2e2e7')
+
+    const ratio = contrastRatioRgb(
+      parseHexRgb(dark['vela-ink'])!,
+      parseHexRgb(dark['vela-white'])!,
+    )
+    expect(ratio).toBeGreaterThan(12.0)
+    expect(ratio).toBeLessThan(12.6)
+
+    const t = createTranslator('en')
+    const items = buildThemeLivePreviewItems('light', t)
+    const softItem = items.find((item) => item.id === 'preset:soft-dark')
+    expect(softItem?.appearance).toEqual({
+      theme: 'dark',
+      themePreset: 'soft-dark',
+      themeAccent: '',
+    })
+    expect(
+      filterThemeLivePreviewItems(items, 'halation').map((i) => i.id),
+    ).toContain('preset:soft-dark')
+    expect(
+      findActiveThemePreviewIndex(items, {
+        theme: 'dark',
+        themePreset: 'soft-dark',
+      }),
+    ).toBe(items.findIndex((i) => i.id === 'preset:soft-dark'))
   })
 
   test('mono Light and Dark syntax tokens pass WCAG AA on both code-bg and paper while keeping semantic chroma and monochrome UI chrome', () => {
@@ -218,10 +262,18 @@ describe('theme engine & curated presets', () => {
 
   test('mono is the default preset ordered first; explicit vela and high-contrast emit zero overrides; canvas color stays synced for Electron', () => {
     expect(DEFAULT_THEME_PRESET).toBe('mono')
-    expect(THEME_PRESETS).toEqual(['mono', 'vela', 'linen', 'pacific', 'dusk'])
+    expect(THEME_PRESETS).toEqual([
+      'mono',
+      'vela',
+      'soft-dark',
+      'linen',
+      'pacific',
+      'dusk',
+    ])
     expect(THEME_PRESET_LIST.map((preset) => preset.id)).toEqual([
       'mono',
       'vela',
+      'soft-dark',
       'linen',
       'pacific',
       'dusk',
@@ -337,7 +389,7 @@ describe('desktop preference persistence & command palette', () => {
     expect(loadPreferences(dir)).toEqual(reset)
   })
 
-  test('buildAppPaletteItems exposes toggle, high contrast, all 5 presets, and contextual reset', () => {
+  test('buildAppPaletteItems exposes toggle, high contrast, all 6 presets, and contextual reset', () => {
     const patches: Partial<ThemeAppearance>[] = []
     const themes: string[] = []
     const items = buildAppPaletteItems({

@@ -45,8 +45,11 @@ function putBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
   if (oldest !== undefined) map.delete(oldest)
 }
 
-function isDefault(state: CodeBlockViewState): boolean {
-  return !state.wrapped && state.scrollLeft <= 0
+function isDefault(
+  state: CodeBlockViewState,
+  defaultWrapped: boolean,
+): boolean {
+  return state.wrapped === defaultWrapped && state.scrollLeft <= 0
 }
 
 function matchingHandoff(scope: CodeBlockScope, slotKey: string) {
@@ -102,11 +105,12 @@ export function saveCodeBlockState(
   scope: CodeBlockScope | undefined,
   offset: number | undefined,
   next: CodeBlockViewState,
+  defaultWrapped = false,
 ): void {
   if (!scope?.sessionId || offset === undefined) return
   const slotKey = slotKeyOf(scope, offset)
   const key = persistentKeyOf(scope, slotKey)
-  if (isDefault(next)) {
+  if (isDefault(next, defaultWrapped)) {
     savedByKey.delete(key)
     if (scope.live) {
       const handoff = handoffBySession.get(scope.sessionId)

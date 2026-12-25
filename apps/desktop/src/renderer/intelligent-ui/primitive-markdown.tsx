@@ -41,7 +41,9 @@ import {
   type VelaUiProps,
 } from './tokens.ts'
 
-const REMARK_PLUGINS = [remarkGfm]
+const REMARK_PLUGINS: NonNullable<
+  ComponentPropsWithoutRef<typeof Markdown>['remarkPlugins']
+> = [[remarkGfm, { singleTilde: false }]]
 const OPENABLE_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:'])
 
 const SIZE_CLASS: Readonly<Record<'sm' | 'md', string>> = {
@@ -121,6 +123,7 @@ function MdxMarkdownPre({
       className={className}
       language={language}
       source={source}
+      streaming={streaming}
     >
       {children}
     </StandardCodeBlock>

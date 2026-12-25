@@ -81,12 +81,14 @@ export function buildHerdrAgentContextMenuItems({
   pinned,
   isMuted,
   canMarkUnread,
+  canArchive = false,
   t = createTranslator(getLocaleState().locale),
 }: {
   herdrAppAvailable: boolean
   pinned: boolean
   isMuted: boolean
   canMarkUnread: boolean
+  canArchive?: boolean
   t?: TranslateFn
 }): ContextMenuItem[] {
   return [
@@ -115,6 +117,9 @@ export function buildHerdrAgentContextMenuItems({
     { id: 'copy-address', label: t('herdr.sidebar.menu.copyAddress') },
     { id: 'interrupt', label: t('herdr.sidebar.menu.interrupt') },
     { type: 'separator' },
+    ...(canArchive
+      ? [{ id: 'archive', label: t('herdr.sidebar.menu.archive') }]
+      : []),
     { id: 'kill', label: t('herdr.sidebar.menu.kill') },
   ]
 }

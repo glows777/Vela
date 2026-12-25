@@ -22,6 +22,7 @@ import {
   type ScrollAnchor,
   useConversationFind,
 } from '../components/conversation-stage.tsx'
+import { TurnContextsProvider } from '../components/turn-changes-footer.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
   IntelligentUiContext,
@@ -49,10 +50,7 @@ import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
-import {
-  appendHerdrFileMention,
-  useHerdrInspectorStatus,
-} from './herdr-inspector-state.ts'
+import { useHerdrInspectorStatus } from './herdr-inspector-state.ts'
 import { useHerdrMessageActions } from './herdr-message-actions.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import {
@@ -102,29 +100,21 @@ const LOADING_TRANSCRIPT_DELAY_MS = 140
 export type HerdrChatViewProps = {
   terminal: HerdrTerminal
   herdrAppAvailable?: boolean
-  /** Current Herdr snapshot for consistent doc/session title resolution. */
   snapshot?: HerdrSnapshot
-  /** Optional navigation callback for clickable `<hc from="...">` sub-agent quote cards. */
   onSelectTerminal?: (address: string) => void
   onResumeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
-  /** Tier 1 structured conversation content (Slice 4). When omitted, auto-binds via `useHerdrTranscript`. */
   tier1Content?: ReactNode
-  /** Blocked-state `ApprovalCard` slot (Slice 5). */
   approvalSlot?: ReactNode
-  /** Optional top banner slot (overrides default `Bind transcript` banner when provided). */
   bannerSlot?: ReactNode
-  /** Left sidebar collapse state so macOS traffic lights and Show sidebar toggle stay accessible. */
   sidebarCollapsed?: boolean
   isMac?: boolean
   onToggleSidebar?: () => void
-  /** Initial view mode / drawer / notice / optimistic prompt surfaced right after launching a new agent. */
   initialViewMode?: HerdrViewMode
   initialDrawer?: HerdrDrawerTab | null
   initialNotice?: string | null
   initialPendingMessage?: string | null
   autoFocusComposer?: boolean
-  /** Active staged startup progress state for a newly launched agent. */
   startupLaunch?: ActiveHerdrStartup | null
   onStartupComplete?: () => void
   onRemoved?: () => void
@@ -238,9 +228,7 @@ export function HerdrChatView({
   ])
 
   useEffect(() => {
-    if (activeStartup && startupState === null) {
-      onStartupComplete?.()
-    }
+    if (activeStartup && startupState === null) onStartupComplete?.()
   }, [activeStartup, startupState, onStartupComplete])
 
   const drawerCtrl = useHerdrDrawerController({
@@ -294,7 +282,6 @@ export function HerdrChatView({
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
 
-  const effectiveDrawer = drawerCtrl.effectiveDrawer
   const effectiveViewMode = drawerCtrl.effectiveViewMode
   const isTerminalMode = isGuiChat && isLive && effectiveViewMode === 'terminal'
   const shouldMountTerminalStage = useHerdrTerminalKeepAlive({
@@ -335,15 +322,15 @@ export function HerdrChatView({
     }
   }, [terminal.address, isTerminalMode, autoTranscript.refresh])
 
-  useEffect(() => {
-    return () => {
+  useEffect(
+    () => () => {
       activeAddressRef.current = ''
-    }
-  }, [])
+    },
+    [],
+  )
 
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
-  const setViewMode = drawerCtrl.setViewMode
   const actions = useHerdrTerminalActions(
     terminal.address,
     terminal.machine,
@@ -404,14 +391,6 @@ export function HerdrChatView({
     },
     [terminal.address, focusComposer],
   )
-  const handleMentionFile = useCallback(
-    (relPath: string) => {
-      appendHerdrFileMention(terminal.address, relPath)
-      setViewMode('chat')
-      focusComposer()
-    },
-    [terminal.address, setViewMode, focusComposer],
-  )
 
   const title = herdrTerminalTitle(
     terminal,
@@ -429,6 +408,13 @@ export function HerdrChatView({
   const inspectorStatus = useHerdrInspectorStatus(
     terminal.address,
     diffRevision,
+    {
+      cwd,
+      canAttach: isLive && isGuiChat,
+      openDrawer: drawerCtrl.openDrawer,
+      setViewMode: drawerCtrl.setViewMode,
+      focusComposer,
+    },
   )
   const resolvedBanner =
     bannerSlot ??
@@ -543,7 +529,7 @@ export function HerdrChatView({
           cwd={cwd}
           isGuiChat={isGuiChat}
           viewMode={effectiveViewMode}
-          effectiveDrawer={effectiveDrawer}
+          effectiveDrawer={drawerCtrl.effectiveDrawer}
           artifactCount={sessionArtifacts.count}
           changedCount={inspectorStatus.changedCount}
           herdrAppAvailable={herdrAppAvailable}
@@ -661,12 +647,12 @@ export function HerdrChatView({
 
                   <HerdrLiveStatusRow
                     terminal={terminal}
-                    visible={Boolean(
+                    visible={
                       isGuiChat &&
-                        isWorking &&
-                        !isStartingLaunch &&
-                        !startupState,
-                    )}
+                      isWorking &&
+                      !isStartingLaunch &&
+                      !startupState
+                    }
                   />
 
                   <HerdrChatComposerDock
@@ -680,12 +666,16 @@ export function HerdrChatView({
                     supportsSideChat={supportsSideChat}
                     queue={terminalQueue}
                     queueBusy={queueActions.busy}
+                    scheduledSend={snapshot?.scheduledSends?.[terminal.address]}
                     notice={notice}
                     boundTranscript={boundTranscript}
                     detectedEngine={detectedEngine}
                     engineLabel={engineLabel}
                     composerFocusSignal={composerFocusSignal}
                     slashCommands={commands.items}
+                    engineSkills={commands.skills}
+                    supportsCompact={commands.supportsCompact}
+                    stageContainerRef={mainRef}
                     modelControlRef={modelControlRef}
                     modelErrorSlot={modelErrorSlot}
                     onSetModelErrorSlot={setModelErrorSlot}
@@ -705,6 +695,7 @@ export function HerdrChatView({
                     onResumeTerminal={onResumeTerminal}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
+                    onScheduleError={setNotice}
                   />
 
                   {isEmptyLaunch ? (
@@ -733,7 +724,10 @@ export function HerdrChatView({
         gitStatusMap={inspectorStatus.gitStatusMap}
         onStatusChange={inspectorStatus.handleStatusChange}
         onRefreshStatus={inspectorStatus.refreshStatus}
-        onMentionFile={isGuiChat && isLive ? handleMentionFile : undefined}
+        onMentionFile={
+          isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
+        }
+        requestedChangePath={inspectorStatus.requestedChangePath}
         shellRef={shellRef}
       />
 
@@ -749,7 +743,9 @@ export function HerdrChatView({
   return (
     <IntelligentUiContext.Provider value={intelligentUi}>
       <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
-        {shellContent}
+        <TurnContextsProvider value={inspectorStatus}>
+          {shellContent}
+        </TurnContextsProvider>
       </SessionArtifactsContext.Provider>
     </IntelligentUiContext.Provider>
   )

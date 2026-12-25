@@ -448,6 +448,80 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrArchivedChat: Codable, Sendable, Equatable {
+        public var id: String
+        public var title: String
+        public var engine: String
+        public var machine: String?
+        public var cwd: String
+        public var spaceId: String?
+        public var spaceName: String?
+        public var sessionId: String?
+        public var transcriptPath: String?
+        public var terminalAddress: String
+        public var archivedAt: Int
+        public var canReopen: Bool
+
+        public init(
+            id: String,
+            title: String,
+            engine: String,
+            machine: String? = nil,
+            cwd: String,
+            spaceId: String? = nil,
+            spaceName: String? = nil,
+            sessionId: String? = nil,
+            transcriptPath: String? = nil,
+            terminalAddress: String,
+            archivedAt: Int,
+            canReopen: Bool
+        ) {
+            self.id = id
+            self.title = title
+            self.engine = engine
+            self.machine = machine
+            self.cwd = cwd
+            self.spaceId = spaceId
+            self.spaceName = spaceName
+            self.sessionId = sessionId
+            self.transcriptPath = transcriptPath
+            self.terminalAddress = terminalAddress
+            self.archivedAt = archivedAt
+            self.canReopen = canReopen
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case title
+            case engine
+            case machine
+            case cwd
+            case spaceId
+            case spaceName
+            case sessionId
+            case transcriptPath
+            case terminalAddress
+            case archivedAt
+            case canReopen
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(id, forKey: .id)
+            try container.encode(title, forKey: .title)
+            try container.encode(engine, forKey: .engine)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(cwd, forKey: .cwd)
+            try container.encodeIfPresent(spaceId, forKey: .spaceId)
+            try container.encodeIfPresent(spaceName, forKey: .spaceName)
+            try container.encodeIfPresent(sessionId, forKey: .sessionId)
+            try container.encodeIfPresent(transcriptPath, forKey: .transcriptPath)
+            try container.encode(terminalAddress, forKey: .terminalAddress)
+            try container.encode(archivedAt, forKey: .archivedAt)
+            try container.encode(canReopen, forKey: .canReopen)
+        }
+    }
+
     struct HerdrAttachInfo: Codable, Sendable, Equatable {
         public var streamId: String
         public var terminal: HerdrTerminal
@@ -1392,6 +1466,28 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrScheduledSend: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var text: String
+        public var sendAt: Int
+        public var createdAt: Int
+        public var lastError: String?
+
+        public init(
+            terminal: String,
+            text: String,
+            sendAt: Int,
+            createdAt: Int,
+            lastError: String? = nil
+        ) {
+            self.terminal = terminal
+            self.text = text
+            self.sendAt = sendAt
+            self.createdAt = createdAt
+            self.lastError = lastError
+        }
+    }
+
     struct HerdrSendOptions: Codable, Sendable, Equatable {
         public var force: Bool?
         public var `if`: String?
@@ -1469,6 +1565,22 @@ public extension GeneratedProtocol {
             try container.encode(turn, forKey: .turn)
             try container.encode(started, forKey: .started)
             try container.encode(status, forKey: .status)
+        }
+    }
+
+    struct HerdrSetScheduledSendInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var text: String
+        public var sendAt: Int
+
+        public init(
+            terminal: String,
+            text: String,
+            sendAt: Int
+        ) {
+            self.terminal = terminal
+            self.text = text
+            self.sendAt = sendAt
         }
     }
 
@@ -1871,6 +1983,8 @@ public extension GeneratedProtocol {
         public var sessionTitles: [String: String]
         public var sidebarTree: HerdrSidebarTree?
         public var queues: [String: HerdrTerminalQueueState]?
+        public var scheduledSends: [String: HerdrScheduledSend]?
+        public var archivedChats: [HerdrArchivedChat]?
         public var error: String?
 
         public init(
@@ -1887,6 +2001,8 @@ public extension GeneratedProtocol {
             sessionTitles: [String: String] = [:],
             sidebarTree: HerdrSidebarTree? = nil,
             queues: [String: HerdrTerminalQueueState]? = nil,
+            scheduledSends: [String: HerdrScheduledSend]? = nil,
+            archivedChats: [HerdrArchivedChat]? = nil,
             error: String? = nil
         ) {
             self.connection = connection
@@ -1902,6 +2018,8 @@ public extension GeneratedProtocol {
             self.sessionTitles = sessionTitles
             self.sidebarTree = sidebarTree
             self.queues = queues
+            self.scheduledSends = scheduledSends
+            self.archivedChats = archivedChats
             self.error = error
         }
 
@@ -1919,6 +2037,8 @@ public extension GeneratedProtocol {
             case sessionTitles
             case sidebarTree
             case queues
+            case scheduledSends
+            case archivedChats
             case error
         }
 
@@ -1937,6 +2057,8 @@ public extension GeneratedProtocol {
             try container.encode(sessionTitles, forKey: .sessionTitles)
             try container.encodeIfPresent(sidebarTree, forKey: .sidebarTree)
             try container.encodeIfPresent(queues, forKey: .queues)
+            try container.encodeIfPresent(scheduledSends, forKey: .scheduledSends)
+            try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
             try container.encodeIfPresent(error, forKey: .error)
         }
     }

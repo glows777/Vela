@@ -1,3 +1,4 @@
+import { PenLine } from 'lucide-react'
 import {
   createContext,
   isValidElement,
@@ -10,161 +11,30 @@ import {
 } from 'react'
 import { createTranslator } from '../../shared/i18n/index.ts'
 import { externalImageUrl, type OutputImage } from '../../shared/images.ts'
-import {
-  clampSuggestedFilename,
-  parseDataUrlBase64,
-  rasterizeImageUrlToPngBase64,
-} from '../artifacts/media-export.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
-import {
-  Dialog,
-  DialogContent,
-  type DialogContentProps,
-  DialogTrigger,
-} from '../ui/dialog.tsx'
+import { Dialog, DialogTrigger } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { AssistantImageContext } from './assistant-image-context.ts'
+import type { LoadImage } from './image-annotate-context.ts'
+import { ImageAnnotateDialog } from './image-annotate-dialog.tsx'
 import { styles } from './image-preview-styles.ts'
-import { PanZoomCanvas, useNaturalImageSize } from './pan-zoom-canvas.tsx'
+import {
+  ImageViewerContent,
+  type ViewerImage,
+} from './image-viewer-content.tsx'
 
-export type LoadImage = () => Promise<string | undefined>
+export type { LoadImage }
 
-function FullImage({ name, load }: { name: string; load: LoadImage }) {
-  const { t } = useI18n()
-  const [src, setSrc] = useState<string | null>()
-  const { naturalSize, onImageLoad } = useNaturalImageSize(src)
-
-  useEffect(() => {
-    if (src !== undefined) return
-    let active = true
-    void load().then(
-      (value) => {
-        if (active) setSrc(value ?? null)
-      },
-      () => {
-        if (active) setSrc(null)
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [load, src])
-
-  const handleCopyImage = useCallback(async () => {
-    if (!src) return
-    const bridge = vela?.artifacts
-    if (typeof bridge?.copyImage !== 'function') {
-      throw new Error(t('artifacts.error.previewServiceUnavailable'))
-    }
-    const pngBase64 = await rasterizeImageUrlToPngBase64(src)
-    await bridge.copyImage({ pngBase64 })
-  }, [src, t])
-
-  const handleSaveAs = useCallback(async () => {
-    if (!src) return false
-    const bridge = vela?.artifacts
-    if (typeof bridge?.saveFile !== 'function') {
-      throw new Error(t('artifacts.error.previewServiceUnavailable'))
-    }
-    const suggestedName = clampSuggestedFilename(name, 'image')
-    const parsed = parseDataUrlBase64(src)
-    if (parsed) {
-      const res = await bridge.saveFile({
-        suggestedName,
-        dataBase64: parsed.base64,
-        mime: parsed.mime,
-      })
-      return res.saved
-    }
-    const pngBase64 = await rasterizeImageUrlToPngBase64(src)
-    const res = await bridge.saveFile({
-      suggestedName,
-      dataBase64: pngBase64,
-      mime: 'image/png',
-    })
-    return res.saved
-  }, [name, src, t])
-
-  if (src) {
-    return (
-      <PanZoomCanvas
-        contentSize={naturalSize}
-        resetKey={src}
-        surfaceClassName="bg-canvas"
-        allowCheckerboard
-        onCopyImage={handleCopyImage}
-        onSaveAs={handleSaveAs}
-        ariaLabel={name}
-        className="flex-1 min-h-0 rounded-inner border border-hairline"
-      >
-        <img
-          className={styles.full}
-          src={src}
-          alt={name}
-          draggable={false}
-          onLoad={onImageLoad}
-          style={
-            naturalSize
-              ? { width: naturalSize.width, height: naturalSize.height }
-              : undefined
-          }
-          onError={() => setSrc(null)}
-        />
-      </PanZoomCanvas>
-    )
-  }
-  if (src === null)
-    return (
-      <div className={styles.viewerStatus}>
-        <span role="status">
-          {t('chat.image.unavailable')}{' '}
-          <button type="button" onClick={() => setSrc(undefined)}>
-            {t('common.action.retry')}
-          </button>
-        </span>
-      </div>
-    )
-  return (
-    <div className={styles.viewerStatus}>
-      <span role="status">{t('chat.image.loading')}</span>
-    </div>
-  )
+type OpenedImage = ViewerImage & {
+  trigger: HTMLButtonElement
+  initialSrc?: string
 }
-
-type ViewerImage = { name: string; load: LoadImage }
-type OpenedImage = ViewerImage & { trigger: HTMLButtonElement }
 type OpenedImageEntry = OpenedImage & { openSeq: number }
-const ImageViewerContext = createContext<((image: OpenedImage) => void) | null>(
-  null,
-)
-
-function ImageViewerContent({
-  image,
-  openSeq,
-  onCloseAutoFocus,
-}: {
-  image?: ViewerImage
-  openSeq?: number
-  onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
-}) {
-  return (
-    <DialogContent
-      className={styles.viewer}
-      bodyClassName="flex-1 min-h-0 overflow-hidden"
-      title={image?.name ?? ''}
-      aria-describedby={undefined}
-      onCloseAutoFocus={onCloseAutoFocus}
-    >
-      {image && (
-        <FullImage
-          key={openSeq ?? image.name}
-          name={image.name}
-          load={image.load}
-        />
-      )}
-    </DialogContent>
-  )
+type ImageScopeActions = {
+  openViewer: (image: OpenedImage) => void
+  openAnnotate: (image: OpenedImage) => void
 }
+const ImageViewerContext = createContext<ImageScopeActions | null>(null)
 
 export function ImageViewerScope({
   children,
@@ -174,15 +44,46 @@ export function ImageViewerScope({
   focusTranscript: () => void
 }) {
   const [image, setImage] = useState<OpenedImageEntry>()
+  const [annotating, setAnnotating] = useState<OpenedImageEntry>()
   const openSeqRef = useRef(0)
   const lastImageRef = useRef<OpenedImageEntry | undefined>(undefined)
+  const lastAnnotateRef = useRef<OpenedImageEntry | undefined>(undefined)
+  const handoffToAnnotateRef = useRef(false)
   if (image) lastImageRef.current = image
+  if (annotating) lastAnnotateRef.current = annotating
   const activeImage = image ?? lastImageRef.current
-  const openImage = useCallback((next: OpenedImage) => {
+  const activeAnnotate = annotating ?? lastAnnotateRef.current
+
+  const openViewer = useCallback((next: OpenedImage) => {
+    setAnnotating(undefined)
     setImage({ ...next, openSeq: ++openSeqRef.current })
   }, [])
+  const openAnnotate = useCallback((next: OpenedImage) => {
+    setImage(undefined)
+    setAnnotating({ ...next, openSeq: ++openSeqRef.current })
+  }, [])
+  const scopeActions = useRef<ImageScopeActions>({ openViewer, openAnnotate })
+  scopeActions.current = { openViewer, openAnnotate }
+  const stableActions = useCallback(
+    () => ({
+      openViewer: (next: OpenedImage) => scopeActions.current.openViewer(next),
+      openAnnotate: (next: OpenedImage) =>
+        scopeActions.current.openAnnotate(next),
+    }),
+    [],
+  )
+  const [actions] = useState(stableActions)
+
+  const restoreFocus = useCallback(
+    (trigger: HTMLButtonElement | undefined) => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      else focusTranscript()
+    },
+    [focusTranscript],
+  )
+
   return (
-    <ImageViewerContext.Provider value={openImage}>
+    <ImageViewerContext.Provider value={actions}>
       {children}
       <Dialog
         open={image !== undefined}
@@ -193,14 +94,45 @@ export function ImageViewerScope({
         <ImageViewerContent
           image={activeImage}
           openSeq={activeImage?.openSeq}
+          onAnnotate={
+            activeImage
+              ? (loadedSrc) => {
+                  handoffToAnnotateRef.current = true
+                  setImage(undefined)
+                  setAnnotating({
+                    name: activeImage.name,
+                    load: activeImage.load,
+                    trigger: activeImage.trigger,
+                    initialSrc: loadedSrc,
+                    openSeq: ++openSeqRef.current,
+                  })
+                }
+              : undefined
+          }
           onCloseAutoFocus={(event) => {
             event.preventDefault()
-            const trigger = lastImageRef.current?.trigger
-            if (trigger?.isConnected) trigger.focus({ preventScroll: true })
-            else focusTranscript()
+            if (handoffToAnnotateRef.current) {
+              handoffToAnnotateRef.current = false
+              return
+            }
+            restoreFocus(lastImageRef.current?.trigger)
           }}
         />
       </Dialog>
+      <ImageAnnotateDialog
+        key={activeAnnotate?.openSeq}
+        open={annotating !== undefined}
+        name={activeAnnotate?.name ?? ''}
+        load={activeAnnotate?.load}
+        initialSrc={activeAnnotate?.initialSrc}
+        onOpenChange={(open) => {
+          if (!open) setAnnotating(undefined)
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          restoreFocus(lastAnnotateRef.current?.trigger)
+        }}
+      />
     </ImageViewerContext.Provider>
   )
 }
@@ -219,9 +151,11 @@ export function ImageViewer({
   children: ReactNode
 }) {
   const { t } = useI18n()
-  const openImage = useContext(ImageViewerContext)
+  const scope = useContext(ImageViewerContext)
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const [annotateSrc, setAnnotateSrc] = useState<string | null>(null)
   const label = ariaLabel ?? t('chat.image.viewAria', { name })
-  if (openImage)
+  if (scope)
     return (
       <button
         className={className}
@@ -230,24 +164,41 @@ export function ImageViewer({
         aria-haspopup="dialog"
         {...dataAttributes}
         onClick={(event) =>
-          openImage({ name, load, trigger: event.currentTarget })
+          scope.openViewer({ name, load, trigger: event.currentTarget })
         }
       >
         {children}
       </button>
     )
   return (
-    <Dialog>
-      <DialogTrigger
-        className={className}
-        type="button"
-        aria-label={label}
-        {...dataAttributes}
-      >
-        {children}
-      </DialogTrigger>
-      <ImageViewerContent image={{ name, load }} />
-    </Dialog>
+    <>
+      <Dialog open={viewerOpen} onOpenChange={setViewerOpen}>
+        <DialogTrigger
+          className={className}
+          type="button"
+          aria-label={label}
+          {...dataAttributes}
+        >
+          {children}
+        </DialogTrigger>
+        <ImageViewerContent
+          image={{ name, load }}
+          onAnnotate={(loadedSrc) => {
+            setViewerOpen(false)
+            setAnnotateSrc(loadedSrc)
+          }}
+        />
+      </Dialog>
+      <ImageAnnotateDialog
+        open={annotateSrc !== null}
+        name={name}
+        load={load}
+        initialSrc={annotateSrc ?? undefined}
+        onOpenChange={(open) => {
+          if (!open) setAnnotateSrc(null)
+        }}
+      />
+    </>
   )
 }
 
@@ -276,6 +227,7 @@ export function ImagePreview({
   name,
   load,
   previewLoad = load,
+  refreshKey,
   onRetry,
   onUnavailable,
   width,
@@ -291,6 +243,8 @@ export function ImagePreview({
   name: string
   load?: LoadImage
   previewLoad?: LoadImage
+  /** Optional revision token triggering silent in-place revalidation after initial load. */
+  refreshKey?: string
   onRetry?: () => void
   onUnavailable?: () => void
   width?: number
@@ -306,11 +260,17 @@ export function ImagePreview({
   dataAttributes?: Readonly<Record<string, string | undefined>>
 }) {
   const { t } = useI18n()
+  const scope = useContext(ImageViewerContext)
   const host = useRef<HTMLSpanElement>(null)
   const onUnavailableRef = useRef(onUnavailable)
   onUnavailableRef.current = onUnavailable
   const [preview, setPreview] = useState<string | null | undefined>(initialSrc)
   const [naturalRatio, setNaturalRatio] = useState<number>()
+  const [localAnnotateOpen, setLocalAnnotateOpen] = useState(false)
+  const prevRefreshKeyRef = useRef(refreshKey)
+  const previewRef = useRef(preview)
+  previewRef.current = preview
+
   useEffect(() => {
     if (!previewLoad || preview !== undefined || !host.current) return
     let active = true
@@ -347,6 +307,32 @@ export function ImagePreview({
       observer.disconnect()
     }
   }, [previewLoad, preview])
+
+  // Silently refresh already-rendered thumbnails when `refreshKey` advances (e.g. file overwritten in place).
+  useEffect(() => {
+    if (prevRefreshKeyRef.current === refreshKey) return
+    prevRefreshKeyRef.current = refreshKey
+    if (!previewLoad || !previewRef.current) return
+    let active = true
+    void previewLoad()
+      .then((src) => (src ? thumbnail(src) : undefined))
+      .then(
+        (image) => {
+          if (!active || !image?.src) return
+          if (image.width > 0 && image.height > 0) {
+            setNaturalRatio(
+              Math.min(2.4, Math.max(0.55, image.width / image.height)),
+            )
+          }
+          setPreview((cur) => (cur === image.src ? cur : image.src))
+        },
+        () => {},
+      )
+    return () => {
+      active = false
+    }
+  }, [refreshKey, previewLoad])
+
   if (fallback !== undefined && (!load || preview === null)) {
     return <>{fallback}</>
   }
@@ -362,17 +348,49 @@ export function ImagePreview({
       }}
     >
       {preview && load ? (
-        <ImageViewer name={name} load={load} className={styles.previewButton}>
-          <img
-            src={preview}
-            alt={name}
-            decoding="async"
-            onError={() => {
-              setPreview(null)
-              onUnavailableRef.current?.()
+        <>
+          <ImageViewer name={name} load={load} className={styles.previewButton}>
+            <img
+              src={preview}
+              alt={name}
+              decoding="async"
+              onError={() => {
+                setPreview(null)
+                onUnavailableRef.current?.()
+              }}
+            />
+          </ImageViewer>
+          <button
+            type="button"
+            className={styles.annotatePill}
+            data-image-annotate="true"
+            data-annotate-label={t('chat.image.annotate')}
+            aria-label={t('chat.image.annotateAria', { name })}
+            title={t('chat.image.annotate')}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (scope) {
+                scope.openAnnotate({
+                  name,
+                  load,
+                  trigger: event.currentTarget,
+                })
+              } else {
+                setLocalAnnotateOpen(true)
+              }
             }}
-          />
-        </ImageViewer>
+          >
+            <PenLine size={11} aria-hidden="true" />
+          </button>
+          {!scope ? (
+            <ImageAnnotateDialog
+              open={localAnnotateOpen}
+              name={name}
+              load={load}
+              onOpenChange={setLocalAnnotateOpen}
+            />
+          ) : null}
+        </>
       ) : !load || preview === null ? (
         <span role="status">
           {missing ?? t('chat.image.unavailable')}{' '}
@@ -396,14 +414,17 @@ export function ImagePreview({
 export function TranscriptImage({
   sessionId,
   image,
+  maxWidth,
 }: {
   sessionId: string
   image: OutputImage
+  maxWidth?: number
 }) {
   const ref = image.ref
   return (
     <ImagePreview
       {...image}
+      maxWidth={maxWidth}
       key={JSON.stringify([sessionId, ref])}
       load={ref ? () => vela.readOutputImage({ sessionId, ref }) : undefined}
       previewLoad={
@@ -444,6 +465,7 @@ function useAssistantImageLoaders(path: string) {
   return {
     ctx,
     scopePathKey: `${ctx?.scopeKey ?? ''}\0${path}`,
+    refreshKey: ctx?.refreshKey,
     previewLoad,
     load,
   }
@@ -459,7 +481,7 @@ export function LocalMarkdownImage({
   block?: boolean
 }) {
   const { t } = useI18n()
-  const { ctx, scopePathKey, previewLoad, load } =
+  const { ctx, scopePathKey, refreshKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   if (!ctx) return alt ? <span>{alt}</span> : null
   const name = alt?.trim() || basenameOfPath(path, t('chat.image.fallbackName'))
@@ -469,6 +491,7 @@ export function LocalMarkdownImage({
       name={name}
       maxWidth={360}
       block={block}
+      refreshKey={refreshKey}
       previewLoad={previewLoad}
       load={load}
       fallback={alt ? <span>{alt}</span> : null}
@@ -519,7 +542,7 @@ export function LocalMarkdownImageLink({
   children?: ReactNode
 }) {
   const { t } = useI18n()
-  const { ctx, scopePathKey, previewLoad, load } =
+  const { ctx, scopePathKey, refreshKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   const [unavailableKey, setUnavailableKey] = useState<string | null>(null)
   const markUnavailable = useCallback(() => {
@@ -540,6 +563,7 @@ export function LocalMarkdownImageLink({
         key={scopePathKey}
         name={name}
         maxWidth={280}
+        refreshKey={refreshKey}
         previewLoad={previewLoad}
         load={load}
         onUnavailable={markUnavailable}

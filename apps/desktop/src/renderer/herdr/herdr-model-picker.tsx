@@ -4,7 +4,7 @@
  * native `<dialog popover="auto">` primitives, with graceful read-only fallback.
  */
 
-import { ChevronDown, ChevronsUpDown, Loader2, X } from 'lucide-react'
+import { ChevronDown, ChevronsUpDown, Loader2 } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -22,9 +22,14 @@ import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ThinkingSlider } from '../components/thinking-slider.tsx'
 import { useI18n } from '../i18n.tsx'
-import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
+import {
+  HerdrModelClosedError,
+  HerdrModelFooter,
+  HerdrQuickEffortFooter,
+  useHerdrModelContinue,
+} from './herdr-model-footer.tsx'
 import {
   activeHerdrMeterIndex as activeMeterIndex,
   HERDR_MODEL_ENGINE_TITLES as ENGINE_TITLES,
@@ -51,6 +56,7 @@ const SPINNER_ICON = (
 
 export type HerdrModelControlHandle = {
   openModel: () => boolean
+  openModelForContinue: () => boolean
   openEffort: () => boolean
   openMode: () => boolean
   cycleMode: () => boolean
@@ -66,6 +72,10 @@ export type HerdrModelControlProps = {
   /** Optional custom read-only fallback node (e.g. brand `<AgentIcon />` chip). */
   fallback?: ReactNode
   onOpenTerminal?: () => void
+  /** Optional callback to send `"Continue"` after switching models and settling. */
+  onContinue?: () => Promise<boolean>
+  /** Override settlement pause before sending `"Continue"` (defaults to 600ms). */
+  continueSettleMs?: number
   /** Optional portal host outside the Composer toolbar so model errors render full-width without wrapping Send. */
   errorContainer?: Element | null
   controlRef?: Ref<HerdrModelControlHandle>
@@ -81,6 +91,8 @@ export function HerdrModelControl({
   fallbackClassName,
   fallback,
   onOpenTerminal,
+  onContinue,
+  continueSettleMs,
   errorContainer,
   controlRef,
   api,
@@ -135,6 +147,12 @@ export function HerdrModelControl({
     !model.error
   const showControl = model.supported && model.via !== null && !allUnsupported
   const scopeKey = `${terminal.address}\0${model.via ?? ''}`
+  const continueCtrl = useHerdrModelContinue({
+    scopeKey,
+    turn: terminal.turn,
+    onContinue,
+    settleDelayMs: continueSettleMs,
+  })
 
   useEffect(() => {
     void scopeKey
@@ -177,6 +195,14 @@ export function HerdrModelControl({
       openModel: () => {
         if (!showControl || !model.via || busy || !modelTriggerRef.current)
           return false
+        continueCtrl.setContinueAfterPick(false)
+        modelTriggerRef.current.click()
+        return true
+      },
+      openModelForContinue: () => {
+        if (!showControl || !model.via || busy || !modelTriggerRef.current)
+          return false
+        continueCtrl.setContinueAfterPick(true)
         modelTriggerRef.current.click()
         return true
       },
@@ -210,6 +236,7 @@ export function HerdrModelControl({
       model.via,
       model.current.mode,
       model.applyChange,
+      continueCtrl.setContinueAfterPick,
       busy,
       canSwitchEffort,
       canSwitchMode,
@@ -246,14 +273,36 @@ export function HerdrModelControl({
     onOpenTerminal?.()
   }
 
-  const handleModelSelect = async (modelId: string) => {
+  const handleModelSelect = async (modelId: string, forceContinue = false) => {
     if (busy || !canSwitchModel) return
+    const shouldContinue = forceContinue || continueCtrl.continueAfterPick
     if (modelId === model.current.model) {
       modelPopRef.current?.hidePopover()
+      if (shouldContinue) {
+        continueCtrl.setContinueAfterPick(false)
+        continueCtrl.scheduleContinue(0)
+      }
       return
     }
     const ok = await model.applyChange({ kind: 'model', model: modelId })
-    if (ok) modelPopRef.current?.hidePopover()
+    if (ok) {
+      continueCtrl.markSwitched()
+      modelPopRef.current?.hidePopover()
+      if (shouldContinue) {
+        continueCtrl.setContinueAfterPick(false)
+        continueCtrl.scheduleContinue()
+      }
+    }
+  }
+
+  const handleSwitchAndContinue = () => {
+    if (!onContinue || busy || continueCtrl.continuing) return
+    if (continueCtrl.switchedThisTurn && !continueCtrl.continueAfterPick) {
+      modelPopRef.current?.hidePopover()
+      continueCtrl.scheduleContinue()
+      return
+    }
+    continueCtrl.setContinueAfterPick((armed) => !armed)
   }
 
   const handleEffortSelect = async (level: string, close?: boolean) => {
@@ -269,7 +318,14 @@ export function HerdrModelControl({
   const handleRetryInModelPopover = async () => {
     const failedKind = model.lastFailedKind
     const ok = await model.retry()
-    if (ok && failedKind === 'model') modelPopRef.current?.hidePopover()
+    if (ok && failedKind === 'model') {
+      continueCtrl.markSwitched()
+      modelPopRef.current?.hidePopover()
+      if (continueCtrl.continueAfterPick) {
+        continueCtrl.setContinueAfterPick(false)
+        continueCtrl.scheduleContinue()
+      }
+    }
   }
 
   const handleRetryInEffortPopover = async () => {
@@ -324,55 +380,30 @@ export function HerdrModelControl({
     }
   }
 
+  const canOfferContinue = Boolean(
+    canSwitchModel &&
+      onContinue &&
+      ((state?.models.length ?? 0) > 1 || continueCtrl.switchedThisTurn),
+  )
   const showFooter = Boolean(
-    state?.persistsDefault || isTerminalOnlyModel || model.error,
+    state?.persistsDefault ||
+      isTerminalOnlyModel ||
+      model.error ||
+      canOfferContinue,
   )
   const usePortalError = Boolean(errorContainer)
   const closedErrorNode =
     model.error && !modelOpen && !effortOpen ? (
-      <div
-        className={usePortalError ? styles.errorBanner : styles.inlineError}
-        role="alert"
-        data-herdr-model-error={model.error.code}
-      >
-        <span
-          className={
-            usePortalError ? styles.errorBannerMsg : styles.inlineErrorMsg
-          }
-          title={model.error.message}
-        >
-          {model.error.message}
-        </span>
-        <span className={styles.errorBannerActions}>
-          {model.error.retryable ? (
-            <button
-              type="button"
-              className={styles.inlineAction}
-              disabled={busy}
-              onClick={() => void model.retry()}
-            >
-              {t('common.action.retry')}
-            </button>
-          ) : null}
-          {onOpenTerminal ? (
-            <button
-              type="button"
-              className={styles.inlineAction}
-              onClick={handleOpenTerminal}
-            >
-              {t('herdr.model.switchInTerminal')}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={styles.inlineDismiss}
-            aria-label={t('herdr.model.dismissErrorAria')}
-            onClick={model.dismissError}
-          >
-            <X size={11} aria-hidden="true" />
-          </button>
-        </span>
-      </div>
+      <HerdrModelClosedError
+        code={model.error.code}
+        message={model.error.message}
+        retryable={model.error.retryable}
+        busy={busy}
+        usePortal={usePortalError}
+        onRetry={() => void model.retry()}
+        onOpenTerminal={onOpenTerminal ? handleOpenTerminal : undefined}
+        onDismiss={model.dismissError}
+      />
     ) : null
 
   return (
@@ -498,6 +529,7 @@ export function HerdrModelControl({
             const opened = event.newState === 'open'
             setModelOpen(opened)
             if (opened) model.refresh()
+            else continueCtrl.setContinueAfterPick(false)
           }}
         >
           {modelOpen && model.error ? (
@@ -576,47 +608,24 @@ export function HerdrModelControl({
             </div>
           ) : null}
           {showFooter ? (
-            <footer>
-              <span className={styles.footSummary}>
-                {state?.persistsDefault ? (
-                  <span className={styles.persistsNote}>
-                    {t('herdr.model.persistsDefault')}
-                  </span>
-                ) : (
-                  <>
-                    <b>{engineTitle}</b>
-                    {displayedEffort
-                      ? ` · ${localizeHerdrEffort(displayedEffort, t)}`
-                      : ''}
-                  </>
-                )}
-              </span>
-              <div className={styles.footActions}>
-                {model.error?.retryable ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => void handleRetryInModelPopover()}
-                  >
-                    {t('common.action.retry')}
-                  </Button>
-                ) : null}
-                {(isTerminalOnlyModel || model.error) && onOpenTerminal ? (
-                  <Button
-                    size="sm"
-                    variant={
-                      isTerminalOnlyModel && !model.error
-                        ? 'primary'
-                        : 'secondary'
-                    }
-                    onClick={handleOpenTerminal}
-                  >
-                    {t('herdr.model.switchInTerminal')}
-                  </Button>
-                ) : null}
-              </div>
-            </footer>
+            <HerdrModelFooter
+              engineTitle={engineTitle}
+              displayedEffort={displayedEffort}
+              persistsDefault={Boolean(state?.persistsDefault)}
+              isTerminalOnlyModel={isTerminalOnlyModel}
+              canSwitchModel={canSwitchModel}
+              hasError={Boolean(model.error)}
+              retryableError={Boolean(model.error?.retryable)}
+              busy={busy}
+              continuing={continueCtrl.continuing}
+              continueAfterPick={continueCtrl.continueAfterPick}
+              canOfferContinue={canOfferContinue}
+              onRetry={() => void handleRetryInModelPopover()}
+              onOpenTerminal={onOpenTerminal ? handleOpenTerminal : undefined}
+              onSwitchAndContinue={
+                canOfferContinue ? handleSwitchAndContinue : undefined
+              }
+            />
           ) : null}
         </dialog>
 
@@ -654,27 +663,12 @@ export function HerdrModelControl({
               />
             ) : null}
             {effortOpen && model.error ? (
-              <div className={styles.quickFooter}>
-                {model.error.retryable ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => void handleRetryInEffortPopover()}
-                  >
-                    {t('common.action.retry')}
-                  </Button>
-                ) : null}
-                {onOpenTerminal ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={handleOpenTerminal}
-                  >
-                    {t('herdr.model.switchInTerminal')}
-                  </Button>
-                ) : null}
-              </div>
+              <HerdrQuickEffortFooter
+                retryable={model.error.retryable}
+                busy={busy}
+                onRetry={() => void handleRetryInEffortPopover()}
+                onOpenTerminal={onOpenTerminal ? handleOpenTerminal : undefined}
+              />
             ) : null}
           </dialog>
         ) : null}

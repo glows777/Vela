@@ -1,0 +1,279 @@
+/*
+ * GFM table hover toolbar, GitHub Alerts, CodeLink inline-code URLs,
+ * and safe `<details>` / `<summary>` disclosures.
+ * Kept isolated from `primitives.css` to preserve Light / Dark / High-Contrast
+ * parity and avoid cross-slice merge churn.
+ */
+
+@layer components {
+  /* GFM table wrapper + calm hover/focus top-right mini-toolbar. */
+  .vela-table-wrap {
+    position: relative;
+    width: fit-content;
+    max-width: 100%;
+    margin-block-end: 0.65em;
+  }
+
+  .vela-table-wrap > .vela-table {
+    margin-block-end: 0;
+  }
+
+  .vela-table-toolbar {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--vela-line);
+    border-radius: var(--vela-radius-md);
+    background: var(--vela-popover-bg);
+    backdrop-filter: blur(12px) saturate(1.2);
+    box-shadow: var(--vela-tab-shadow);
+    opacity: 0;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity var(--vela-duration-fast) var(--vela-ease-standard);
+  }
+
+  .vela-table-wrap:hover > .vela-table-toolbar,
+  .vela-table-wrap:focus-within > .vela-table-toolbar,
+  .vela-table-toolbar[data-active="true"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .vela-table-toolbar-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--vela-radius-sm);
+    background: transparent;
+    color: var(--vela-muted);
+    cursor: default;
+    transition:
+      background-color var(--vela-duration-micro) var(--vela-ease-standard),
+      color var(--vela-duration-micro) var(--vela-ease-standard);
+  }
+
+  .vela-table-toolbar-btn:hover:not(:disabled) {
+    background: var(--vela-fill-quiet);
+    color: var(--vela-ink);
+  }
+
+  .vela-table-toolbar-btn:focus-visible {
+    outline: 2px solid var(--vela-focus-ring);
+    outline-offset: 0;
+  }
+
+  .vela-table-toolbar-btn[data-copied="true"] {
+    color: var(--vela-done);
+  }
+
+  :root[data-theme="high-contrast"] .vela-table-toolbar {
+    background: var(--vela-paper);
+    border-color: var(--vela-border-strong);
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  /* GitHub Alerts (> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION]). */
+  .vela-prose blockquote.vela-alert {
+    --vela-alert-accent: var(--vela-teal);
+    margin-inline: 0;
+    margin-block: 0 0.75em;
+    padding: 10px 14px;
+    border: 1px solid var(--vela-line);
+    border-inline-start: 3px solid var(--vela-alert-accent);
+    border-radius: var(--vela-radius-md);
+    background: color-mix(
+      in oklab,
+      var(--vela-alert-accent) 6%,
+      var(--vela-paper)
+    );
+    color: var(--vela-ink);
+  }
+
+  .vela-prose blockquote.vela-alert[data-alert="note"] {
+    --vela-alert-accent: var(--vela-teal);
+  }
+
+  .vela-prose blockquote.vela-alert[data-alert="tip"] {
+    --vela-alert-accent: var(--vela-done);
+  }
+
+  .vela-prose blockquote.vela-alert[data-alert="important"] {
+    --vela-alert-accent: #6941a8;
+  }
+
+  .vela-prose blockquote.vela-alert[data-alert="warning"] {
+    --vela-alert-accent: #8a5a10;
+  }
+
+  .vela-prose blockquote.vela-alert[data-alert="caution"] {
+    --vela-alert-accent: var(--vela-accent-ink);
+  }
+
+  :root[data-theme="dark"]
+    .vela-prose
+    blockquote.vela-alert[data-alert="important"] {
+    --vela-alert-accent: #c0a0f5;
+  }
+
+  :root[data-theme="dark"]
+    .vela-prose
+    blockquote.vela-alert[data-alert="warning"] {
+    --vela-alert-accent: #ebb964;
+  }
+
+  @media (prefers-color-scheme: dark) and (
+      prefers-contrast: no-preference
+    ) and (forced-colors: none) {
+    :root:not([data-theme])
+      .vela-prose
+      blockquote.vela-alert[data-alert="important"] {
+      --vela-alert-accent: #c0a0f5;
+    }
+
+    :root:not([data-theme])
+      .vela-prose
+      blockquote.vela-alert[data-alert="warning"] {
+      --vela-alert-accent: #ebb964;
+    }
+  }
+
+  :root[data-theme="high-contrast"] .vela-prose blockquote.vela-alert {
+    border-color: var(--vela-border-strong);
+    border-inline-start-color: var(--vela-alert-accent);
+    background: var(--vela-paper);
+  }
+
+  :root[data-theme="high-contrast"]
+    .vela-prose
+    blockquote.vela-alert[data-alert="important"] {
+    --vela-alert-accent: #4a2585;
+  }
+
+  :root[data-theme="high-contrast"]
+    .vela-prose
+    blockquote.vela-alert[data-alert="warning"] {
+    --vela-alert-accent: #634005;
+  }
+
+  .vela-alert-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-block-end: 0.4em;
+    color: var(--vela-alert-accent);
+    font-size: var(--vela-chat-text-size);
+    font-weight: 600;
+    line-height: 1.35;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .vela-alert-header:last-child {
+    margin-block-end: 0;
+  }
+
+  .vela-alert-body > :last-child {
+    margin-block-end: 0;
+  }
+
+  /* CodeLink: clickable inline-code URL preserving monospace code ink & pill styling. */
+  .vela-prose a.vela-code-link {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .vela-prose a.vela-code-link:hover {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 55%, transparent);
+    text-underline-offset: 2px;
+  }
+
+  .vela-prose a.vela-code-link > code {
+    background: var(--vela-fill-quiet);
+    border-radius: 5px;
+    padding: 1px 5px;
+    font-size: 0.88em;
+    color: inherit;
+  }
+
+  /* Safe <details> / <summary> disclosures inside Markdown. */
+  .vela-prose details.vela-details {
+    margin-block: 0 0.7em;
+    border: 1px solid var(--vela-line);
+    border-radius: var(--vela-radius-md);
+    background: var(--vela-paper);
+  }
+
+  .vela-prose details.vela-details > summary.vela-details-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    list-style: none;
+    color: var(--vela-ink);
+    font-size: var(--vela-chat-text-size);
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .vela-prose
+    details.vela-details
+    > summary.vela-details-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .vela-prose details.vela-details > summary.vela-details-summary:hover {
+    background: var(--vela-fill-quiet);
+    border-radius: calc(var(--vela-radius-md) - 1px);
+  }
+
+  .vela-prose details.vela-details[open] > summary.vela-details-summary:hover {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .vela-details-chevron {
+    flex: none;
+    color: var(--vela-muted);
+    transition: transform 180ms var(--vela-ease-calm);
+  }
+
+  .vela-prose details.vela-details[open] > summary .vela-details-chevron {
+    transform: rotate(90deg);
+  }
+
+  .vela-details-body {
+    padding: 8px 12px 10px 26px;
+    border-top: 1px solid var(--vela-line);
+  }
+
+  .vela-details-body > :last-child {
+    margin-block-end: 0;
+  }
+
+  :root[data-theme="high-contrast"] .vela-prose details.vela-details {
+    border-color: var(--vela-border-strong);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-table-toolbar,
+    .vela-table-toolbar-btn,
+    .vela-details-chevron {
+      transition: none;
+    }
+  }
+}

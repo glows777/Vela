@@ -12,6 +12,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { TranscriptImage } from './image-preview.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
 import { isUnclaimedFocus } from './thinking-block.tsx'
 import {
@@ -26,6 +27,7 @@ import {
 } from './thinking-state.ts'
 import { styles } from './tool-group-styles.ts'
 import {
+  type CollapsedStepImage,
   formatStepBlockLabel,
   pickStepBlockIcon,
   type StepBlockIconKind,
@@ -86,6 +88,7 @@ export function ActivityStepBlock({
   itemCount = 0,
   thinkingSessionId,
   rollup = !live,
+  collapsedImages,
   children,
 }: {
   label: string
@@ -97,6 +100,7 @@ export function ActivityStepBlock({
   itemCount?: number
   thinkingSessionId?: string
   rollup?: boolean
+  collapsedImages?: readonly CollapsedStepImage[]
   children: ReactNode
 }) {
   const { t } = useI18n()
@@ -299,6 +303,21 @@ export function ActivityStepBlock({
           </div>
         </div>
       </Collapsible>
+      {!live && !open && collapsedImages && collapsedImages.length > 0 ? (
+        <div
+          className={styles.collapsedImageStrip}
+          data-step-collapsed-images="true"
+        >
+          {collapsedImages.map((item) => (
+            <TranscriptImage
+              key={item.key}
+              sessionId={item.sessionId}
+              image={item.image}
+              maxWidth={180}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -315,6 +334,7 @@ export function TurnRollup({
   tools = [],
   defaultOpen = false,
   thinkingSessionId,
+  collapsedImages,
   children,
 }: {
   durationMs?: number
@@ -325,6 +345,7 @@ export function TurnRollup({
   tools?: readonly MessageToolCall[]
   defaultOpen?: boolean
   thinkingSessionId?: string
+  collapsedImages?: readonly CollapsedStepImage[]
   children: ReactNode
 }) {
   const { locale } = useI18n()
@@ -349,6 +370,7 @@ export function TurnRollup({
       failedCount={failedCount}
       defaultOpen={defaultOpen}
       thinkingSessionId={thinkingSessionId}
+      collapsedImages={collapsedImages}
       rollup
     >
       {children}

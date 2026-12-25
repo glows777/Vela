@@ -43,6 +43,7 @@ import { resolveTheme } from './window-material.ts'
 const MAC_SOUND_BIN = '/usr/bin/afplay'
 const MAC_SOUND_FILE = '/System/Library/Sounds/Pop.aiff'
 const MAC_SOUND_TIMEOUT_MS = 2_500
+const HUD_EXIT_HIDE_FALLBACK_MS = 240
 
 type DesktopAlertHandlers = {
   onClick: () => void
@@ -145,6 +146,7 @@ export function createNotificationHudController(options: {
   let rendererReady = false
   let disposed = false
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
+  let hideTimer: ReturnType<typeof setTimeout> | undefined
   let measuredStackHeight: number | undefined
   let lastWorkArea: HudWorkArea | undefined
   let lastAppliedBounds: HudWorkArea | undefined
@@ -154,6 +156,13 @@ export function createNotificationHudController(options: {
     if (expiryTimer) {
       clearTimeout(expiryTimer)
       expiryTimer = undefined
+    }
+  }
+
+  const clearHideTimer = () => {
+    if (hideTimer) {
+      clearTimeout(hideTimer)
+      hideTimer = undefined
     }
   }
 
@@ -229,7 +238,7 @@ export function createNotificationHudController(options: {
     expiryTimer.unref?.()
   }
 
-  const syncWindow = (refreshDisplay: boolean) => {
+  const syncWindow = (refreshDisplay: boolean, immediateHide = false) => {
     if (disposed) return
     scheduleExpiry()
     const cards = store.snapshot()
@@ -240,11 +249,31 @@ export function createNotificationHudController(options: {
         if (rendererReady) {
           hudWindow.webContents.send(NOTIFICATION_HUD_STATE, buildRenderState())
         }
-        if (hudWindow.isVisible()) hudWindow.hide()
+        if (hudWindow.isVisible()) {
+          clearHideTimer()
+          if (immediateHide || !rendererReady) {
+            hudWindow.hide()
+          } else {
+            hideTimer = setTimeout(() => {
+              hideTimer = undefined
+              if (
+                !disposed &&
+                store.size === 0 &&
+                hudWindow &&
+                !hudWindow.isDestroyed() &&
+                hudWindow.isVisible()
+              ) {
+                hudWindow.hide()
+              }
+            }, HUD_EXIT_HIDE_FALLBACK_MS)
+            hideTimer.unref?.()
+          }
+        }
       }
       return
     }
 
+    clearHideTimer()
     if (!hudWindow || hudWindow.isDestroyed()) return
     applyBounds(refreshDisplay)
     if (rendererReady) {
@@ -324,6 +353,7 @@ export function createNotificationHudController(options: {
       measuredStackHeight = undefined
       lastAppliedBounds = undefined
       clearExpiryTimer()
+      clearHideTimer()
       for (const card of store.clear()) {
         invokeClose(card.id)
       }
@@ -364,6 +394,11 @@ export function createNotificationHudController(options: {
           action.height >= 0 &&
           action.height <= 4000
         ) {
+          if (action.height === 0 && store.size === 0) {
+            clearHideTimer()
+            if (hudWindow.isVisible()) hudWindow.hide()
+            break
+          }
           measuredStackHeight = action.height > 0 ? action.height : undefined
           applyBounds(false)
         }
@@ -491,17 +526,19 @@ export function createNotificationHudController(options: {
 
   const dismissAll = () => {
     clearExpiryTimer()
+    clearHideTimer()
     const removed = store.clear()
     for (const card of removed) {
       invokeClose(card.id)
     }
-    syncWindow(false)
+    syncWindow(false, true)
   }
 
   const dispose = () => {
     if (disposed) return
     disposed = true
     clearExpiryTimer()
+    clearHideTimer()
     for (const child of activeSoundProcesses) {
       try {
         child.kill()
