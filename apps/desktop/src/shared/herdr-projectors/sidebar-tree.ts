@@ -490,7 +490,9 @@ export function buildHerdrSidebarTree(
     }
   }
 
-  const live = snapshot.terminals.filter((t) => t.state === 'live')
+  const live = snapshot.terminals.filter(
+    (t) => t.state === 'live' || Boolean(snapshot.sleeping?.[t.address]),
+  )
   const byMachine = new Map<string, HerdrTerminal[]>()
   for (const terminal of live) {
     const machineKey = terminal.machine ?? ''

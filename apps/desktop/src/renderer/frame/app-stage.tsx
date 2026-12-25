@@ -62,6 +62,7 @@ export function AppStage({
   focusSignal,
   resume,
   onNavigateHome,
+  onAgentRemoved,
   onOpenProjectPage,
   onOpenSession,
   onOpenAgent,
@@ -102,6 +103,7 @@ export function AppStage({
   focusSignal: number
   resume?: Resume
   onNavigateHome: () => void
+  onAgentRemoved?: () => void
   onOpenProjectPage: (projectId: string, sessionId?: string) => void
   onOpenSession: (projectId: string | null, sessionId: string) => void
   onOpenAgent: (address: string) => void
@@ -140,7 +142,7 @@ export function AppStage({
           onResumeTerminal={herdrLaunch.openResumedAgent}
           onToggleSidebar={onToggleSidebar}
           onNewAgent={onOpenNewAgent}
-          onAgentRemoved={onNavigateHome}
+          onAgentRemoved={onAgentRemoved ?? onNavigateHome}
         />
       ) : view.name === 'archived-agent' ? (
         activeArchivedChat ? (

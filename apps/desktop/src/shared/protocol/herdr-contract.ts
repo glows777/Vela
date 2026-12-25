@@ -92,6 +92,7 @@ import {
   HerdrModelChangeErrorCodeSchema,
   HerdrModelChangeResultSchema,
   HerdrModelStateSchema,
+  HerdrPtyHeadroomSchema,
   HerdrPutResultSchema,
   HerdrReadResultSchema,
   HerdrResolveApprovalResultSchema,
@@ -100,10 +101,14 @@ import {
   HerdrSettingsSchema,
   HerdrSideChatAskResultSchema,
   HerdrSlashCommandSchema,
+  HerdrSleepStateSchema,
+  HerdrSleepTerminalResultSchema,
   HerdrSnapshotSchema,
   HerdrTerminalSchema,
   HerdrTranscriptCandidateSchema,
   HerdrTranscriptStateSchema,
+  HerdrTransportRetryStateSchema,
+  HerdrWakeTerminalResultSchema,
 } from './herdr-wire-schemas.ts'
 import { HERDR_REQUEST } from './methods.ts'
 
@@ -230,6 +235,20 @@ export const herdrRpcContract = defineRpcContract({
         terminal: terminalSchema,
       }),
       result: HerdrResumeTerminalResultSchema,
+    },
+    sleepTerminal: {
+      params: z.object({
+        method: z.literal('sleepTerminal'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrSleepTerminalResultSchema,
+    },
+    wakeTerminal: {
+      params: z.object({
+        method: z.literal('wakeTerminal'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrWakeTerminalResultSchema,
     },
     get: {
       params: z.object({
@@ -486,6 +505,17 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.void(),
     },
+    setDraftTerminals: {
+      params: z.object({
+        method: z.literal('setDraftTerminals'),
+        terminals: z
+          .array(terminalSchema, {
+            error: 'terminals must be an array of terminal addresses',
+          })
+          .max(500, { error: 'terminals exceeds maximum count' }),
+      }),
+      result: z.void(),
+    },
     getSettings: {
       params: z.object({ method: z.literal('getSettings') }),
       result: HerdrSettingsSchema,
@@ -700,6 +730,11 @@ export const herdrRpcContract = defineRpcContract({
     HerdrTranscriptState: HerdrTranscriptStateSchema,
     HerdrTranscriptCandidate: HerdrTranscriptCandidateSchema,
     HerdrResumeTerminalResult: HerdrResumeTerminalResultSchema,
+    HerdrSleepState: HerdrSleepStateSchema,
+    HerdrSleepTerminalResult: HerdrSleepTerminalResultSchema,
+    HerdrWakeTerminalResult: HerdrWakeTerminalResultSchema,
+    HerdrPtyHeadroom: HerdrPtyHeadroomSchema,
+    HerdrTransportRetryState: HerdrTransportRetryStateSchema,
     HerdrSlashCommand: HerdrSlashCommandSchema,
     HerdrApprovalSnapshot: HerdrApprovalSnapshotSchema,
     HerdrResolveApprovalInput: HerdrResolveApprovalInputSchema,

@@ -34,7 +34,11 @@ import {
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useDesktopB5Controllers } from './frame/use-desktop-b5-controllers.ts'
 import { sameView } from './frame/view-history.ts'
-import { pendingHerdrLaunchForAddress } from './herdr/herdr-route-view.tsx'
+import {
+  pendingHerdrLaunchForAddress,
+  useHerdrActiveAgentGrace,
+  useHerdrDraftPresenceSync,
+} from './herdr/herdr-route-view.tsx'
 import { herdrNeedsYou } from './herdr/herdr-sidebar-model.ts'
 import {
   getHerdrBridge,
@@ -149,15 +153,12 @@ export function App({ resume }: { resume?: Resume }) {
     view.name === 'agent'
       ? pendingHerdrLaunchForAddress(herdrLaunch.startup, view.address)
       : null
-  const activeAgent =
-    view.name === 'agent'
-      ? (herdrSnapshot?.terminals.find(
-          (terminal) => terminal.address === view.address,
-        ) ??
-        (herdrLaunch.launchedAgent?.address === view.address
-          ? herdrLaunch.launchedAgent
-          : undefined))
-      : undefined
+  const { terminal: activeAgent, markRemoved: markActiveAgentRemoved } =
+    useHerdrActiveAgentGrace(
+      view.name === 'agent' ? view.address : null,
+      herdrSnapshot?.terminals,
+      herdrLaunch.launchedAgent,
+    )
   const activeArchivedChat =
     view.name === 'archived-agent'
       ? herdrSnapshot?.archivedChats?.find((c) => c.id === view.archiveId)
@@ -293,6 +294,8 @@ export function App({ resume }: { resume?: Resume }) {
     },
     [herdrLaunch.startLaunch],
   )
+
+  useHerdrDraftPresenceSync()
 
   useEffect(() => {
     return getHerdrBridge()?.onNavigateTerminal((address) => {
@@ -728,6 +731,10 @@ export function App({ resume }: { resume?: Resume }) {
           focusSignal={focusSignal}
           resume={resume}
           onNavigateHome={() => navigate({ name: 'home' })}
+          onAgentRemoved={() => {
+            if (view.name === 'agent') markActiveAgentRemoved(view.address)
+            navigate({ name: 'home' })
+          }}
           onOpenProjectPage={openProjectPage}
           onOpenSession={openSession}
           onOpenAgent={openAgent}

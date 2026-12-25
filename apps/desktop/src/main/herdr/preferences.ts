@@ -13,6 +13,10 @@ import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrSettings,
 } from '../../shared/herdr.ts'
+import {
+  DEFAULT_AUTO_SLEEP_MINUTES,
+  MAX_AUTO_SLEEP_MINUTES,
+} from '../../shared/herdr-ops.ts'
 
 export { DEFAULT_HERDR_SETTINGS }
 
@@ -43,6 +47,13 @@ function sanitizeStringList(value: unknown): string[] | undefined {
   return out
 }
 
+function sanitizeAutoSleepMinutes(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const rounded = Math.trunc(value)
+  if (rounded < 0 || rounded > MAX_AUTO_SLEEP_MINUTES) return undefined
+  return rounded
+}
+
 function sanitizeDefaultAgent(value: unknown): string | null | undefined {
   if (value === null) return null
   if (typeof value !== 'string') return undefined
@@ -60,6 +71,9 @@ function defaultSettings(): HerdrSettings {
       DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
     injectHostContext: DEFAULT_HERDR_SETTINGS.injectHostContext,
     notifyOnTurnComplete: DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    autoSleepMinutes:
+      DEFAULT_HERDR_SETTINGS.autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
+    autoRetryTransport: DEFAULT_HERDR_SETTINGS.autoRetryTransport ?? true,
     defaultAgent: DEFAULT_HERDR_SETTINGS.defaultAgent ?? null,
     mutedTerminals: [],
     mutedSpaces: [],
@@ -102,6 +116,8 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
     bypassPermissionsByDefault?: unknown
     injectHostContext?: unknown
     notifyOnTurnComplete?: unknown
+    autoSleepMinutes?: unknown
+    autoRetryTransport?: unknown
     defaultAgent?: unknown
     mutedTerminals?: unknown
     mutedSpaces?: unknown
@@ -124,6 +140,14 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
       typeof rec.notifyOnTurnComplete === 'boolean'
         ? rec.notifyOnTurnComplete
         : DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    autoSleepMinutes:
+      sanitizeAutoSleepMinutes(rec.autoSleepMinutes) ??
+      DEFAULT_HERDR_SETTINGS.autoSleepMinutes ??
+      DEFAULT_AUTO_SLEEP_MINUTES,
+    autoRetryTransport:
+      typeof rec.autoRetryTransport === 'boolean'
+        ? rec.autoRetryTransport
+        : (DEFAULT_HERDR_SETTINGS.autoRetryTransport ?? true),
     defaultAgent: defaultAgent ?? null,
     mutedTerminals: sanitizeStringList(rec.mutedTerminals) ?? [],
     mutedSpaces: sanitizeStringList(rec.mutedSpaces) ?? [],
@@ -153,6 +177,14 @@ export function saveHerdrSettings(
       typeof patch.notifyOnTurnComplete === 'boolean'
         ? patch.notifyOnTurnComplete
         : current.notifyOnTurnComplete,
+    autoSleepMinutes:
+      sanitizeAutoSleepMinutes(patch.autoSleepMinutes) ??
+      current.autoSleepMinutes ??
+      DEFAULT_AUTO_SLEEP_MINUTES,
+    autoRetryTransport:
+      typeof patch.autoRetryTransport === 'boolean'
+        ? patch.autoRetryTransport
+        : (current.autoRetryTransport ?? true),
     defaultAgent:
       patch.defaultAgent !== undefined
         ? (sanitizeDefaultAgent(patch.defaultAgent) ?? null)

@@ -63,22 +63,23 @@ export type SimpleMessageKey =
   | "herdr.newAgent.namePlaceholder" | "herdr.newAgent.spaceLabel"
   | "herdr.newAgent.spaceNoteDocLocal" | "herdr.newAgent.spaceNoteFolderLocal"
   | "herdr.newAgent.startsWithPrefix" | "herdr.newAgent.startsWithSuffix"
-  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.queue.clear"
-  | "herdr.queue.dockAria" | "herdr.queue.editTitle" | "herdr.queue.fallbackItem"
-  | "herdr.queue.listAria" | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
-  | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
-  | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
-  | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
-  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.rewind.action"
-  | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly" | "herdr.rewind.badgeCodeAndChat"
-  | "herdr.rewind.binaryFile" | "herdr.rewind.busy" | "herdr.rewind.checkingDiff"
-  | "herdr.rewind.chooseDescription" | "herdr.rewind.confirmCodeDesc" | "herdr.rewind.description"
-  | "herdr.rewind.doneBoth" | "herdr.rewind.doneChat" | "herdr.rewind.fileStatus.added"
-  | "herdr.rewind.fileStatus.deleted" | "herdr.rewind.fileStatus.modified" | "herdr.rewind.loading"
-  | "herdr.rewind.modeBothDesc" | "herdr.rewind.modeBothLabel" | "herdr.rewind.modeChatDesc"
-  | "herdr.rewind.modeChatLabel" | "herdr.rewind.modeCodeDesc" | "herdr.rewind.modeCodeLabel"
-  | "herdr.rewind.modesAria" | "herdr.rewind.noChanges" | "herdr.rewind.noCheckpoints"
-  | "herdr.rewind.noCodeSnapshot" | "herdr.rewind.noConversationSupport" | "herdr.rewind.pointsAria"
+  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.pty.exhaustedGeneric"
+  | "herdr.queue.clear" | "herdr.queue.dockAria" | "herdr.queue.editTitle"
+  | "herdr.queue.fallbackItem" | "herdr.queue.listAria" | "herdr.queue.removeTitle"
+  | "herdr.queue.resolveApprovalBeforeSend" | "herdr.queue.resolveApprovalFirst"
+  | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow" | "herdr.queue.steer"
+  | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable" | "herdr.rename.saving"
+  | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote" | "herdr.renameAgent.placeholder"
+  | "herdr.renameAgent.title" | "herdr.rewind.action" | "herdr.rewind.back"
+  | "herdr.rewind.badgeChatOnly" | "herdr.rewind.badgeCodeAndChat" | "herdr.rewind.binaryFile"
+  | "herdr.rewind.busy" | "herdr.rewind.checkingDiff" | "herdr.rewind.chooseDescription"
+  | "herdr.rewind.confirmCodeDesc" | "herdr.rewind.description" | "herdr.rewind.doneBoth"
+  | "herdr.rewind.doneChat" | "herdr.rewind.fileStatus.added" | "herdr.rewind.fileStatus.deleted"
+  | "herdr.rewind.fileStatus.modified" | "herdr.rewind.loading" | "herdr.rewind.modeBothDesc"
+  | "herdr.rewind.modeBothLabel" | "herdr.rewind.modeChatDesc" | "herdr.rewind.modeChatLabel"
+  | "herdr.rewind.modeCodeDesc" | "herdr.rewind.modeCodeLabel" | "herdr.rewind.modesAria"
+  | "herdr.rewind.noChanges" | "herdr.rewind.noCheckpoints" | "herdr.rewind.noCodeSnapshot"
+  | "herdr.rewind.noConversationSupport" | "herdr.rewind.pointsAria"
   | "herdr.rewind.reason.noTranscript" | "herdr.rewind.reason.remote"
   | "herdr.rewind.reason.terminalGone" | "herdr.rewind.reason.unsupported"
   | "herdr.rewind.slashDesc" | "herdr.rewind.slashNoAttachments"
@@ -190,6 +191,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.newAgent.spaceNoteFolderRemote": { readonly machine: string | number }
   readonly "herdr.newAgent.spaceNoteFolderRemotePath": { readonly machine: string | number; readonly path: string | number }
   readonly "herdr.newAgent.templateOption": { readonly name: string | number }
+  readonly "herdr.pty.exhaustedWithCounts": { readonly max: string | number; readonly used: string | number }
   readonly "herdr.queue.actionAria": { readonly action: string | number; readonly preview: string | number }
   readonly "herdr.queue.editAria": { readonly preview: string | number }
   readonly "herdr.queue.files": { readonly count: number }
@@ -202,6 +204,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.queue.images": { readonly count: number }
   readonly "herdr.queue.removeAria": { readonly preview: string | number }
   readonly "herdr.renameAgent.description": { readonly address: string | number }
+  readonly "herdr.retry.exhausted": { readonly max: string | number }
+  readonly "herdr.retry.retrying": { readonly attempt: string | number; readonly max: string | number }
   readonly "herdr.rewind.actionConfirmCodeOnly": { readonly count: number }
   readonly "herdr.rewind.actionConfirmFiles": { readonly count: number }
   readonly "herdr.rewind.confirmCodeTitle": { readonly count: number }

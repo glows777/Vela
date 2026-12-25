@@ -211,6 +211,8 @@
   "herdr.newAgent.templateOption": "{name} (template)",
   "herdr.newAgent.thisComputer": "This computer",
   "herdr.newAgent.title": "New agent",
+  "herdr.pty.exhaustedGeneric": "No pseudo-terminal left to open this chat. Close unused tabs or other terminal windows, then try again.",
+  "herdr.pty.exhaustedWithCounts": "No pseudo-terminal left to open this chat ({used} of {max} PTYs in use). Close unused tabs or other terminal windows, then try again.",
   "herdr.queue.actionAria": "{action}: {preview}",
   "herdr.queue.clear": "Clear",
   "herdr.queue.dockAria": "Queued follow-up messages",
@@ -247,6 +249,8 @@
   "herdr.renameAgent.fieldNote": "Leave blank to restore automatic title.",
   "herdr.renameAgent.placeholder": "Automatic title",
   "herdr.renameAgent.title": "Rename agent",
+  "herdr.retry.exhausted": "Auto-retry stopped after {max} attempts.",
+  "herdr.retry.retrying": "Connection dropped — retrying ({attempt}/{max})…",
   "herdr.rewind.action": "Rewind",
   "herdr.rewind.actionConfirmCodeOnly": {
     "one": "Restore {count} file",
