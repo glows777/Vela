@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -13,6 +15,7 @@ import {
 import {
   extractHerdrSubagents,
   HerdrSubagentPill,
+  stripSubagentAnsi,
 } from '../src/renderer/herdr/herdr-subagent-pill.tsx'
 import {
   computeHerdrTurnDurationMs,
@@ -154,6 +157,34 @@ describe('HerdrSubagentPill', () => {
       }),
     )
     expect(zhHtml).toContain('2 个子代理运行中')
+  })
+
+  test('strips ANSI CSI/OSC/charset sequences from child terminal logs and guards live-tail effect & Escape handler', () => {
+    const rawScreen =
+      '\x1b]7501;state=working;app=claude\x07' +
+      '\x1b]0;Worker Title\x1b\\' +
+      '\x1b[1;32m✓\x1b[0m \x1b(BTests passed: \x1b[38;5;208m42\x1b[0m\n' +
+      '中文日志 intact\x18!'
+    expect(stripSubagentAnsi(rawScreen)).toBe(
+      '✓ Tests passed: 42\n中文日志 intact!',
+    )
+    expect(stripSubagentAnsi('plain output')).toBe('plain output')
+
+    const src = readFileSync(
+      resolve(import.meta.dir, '../src/renderer/herdr/herdr-subagent-pill.tsx'),
+      'utf8',
+    )
+    // Polling useEffect must key strictly on primitive IDs/flags (never on the mutable `selected` object).
+    expect(src).toContain(
+      '[open, activeSelectedId, selectedChildAddr, selectedRunning]',
+    )
+    expect(src).not.toContain(
+      '[open, selected, selectedChildAddr, selectedRunning',
+    )
+    // Window Escape handler must ignore already-handled and IME-composing events.
+    expect(src).toContain(
+      'if (event.defaultPrevented || event.isComposing) return',
+    )
   })
 })
 

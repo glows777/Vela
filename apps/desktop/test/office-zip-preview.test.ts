@@ -354,6 +354,240 @@ describe('built-in node:zlib Office & ZIP parsers and HTML preview renderer', ()
     expect(OFFICE_ZIP_MAX_COMPRESSED_BYTES).toBe(25 * 1024 * 1024)
   })
 
+  test('rejects spoofed-header .zip bombs in renderOfficeOrZipPreviewHtml and handler (never swallows into 200 OK)', async () => {
+    // Spoofed-header ratio bomb: declares 100 bytes, inflates to 120 KiB of zeros (~870x ratio)
+    const spoofedRatioZip = buildZipBuffer([
+      {
+        name: 'bomb.txt',
+        data: Buffer.alloc(120 * 1024, 0),
+        method: 8,
+        spoofUncompressedSize: 100,
+      },
+    ])
+    let ratioErr: unknown
+    try {
+      renderOfficeOrZipPreviewHtml(spoofedRatioZip, 'bomb.zip', 'bomb.zip')
+    } catch (error) {
+      ratioErr = error
+    }
+    expect(ratioErr).toBeInstanceOf(OfficeZipError)
+    expect((ratioErr as OfficeZipError).code).toBe('zip_bomb')
+    expect((ratioErr as OfficeZipError).status).toBe(422)
+
+    // Spoofed-header entry exceeding MAX_ZIP_TEXT_ENTRY_BYTES (128 KiB -> native maxOutputLength -> 413 zip_bomb)
+    const spoofedOversizeZip = buildZipBuffer([
+      {
+        name: 'huge.txt',
+        data: Buffer.alloc(200 * 1024, 0x41),
+        method: 8,
+        spoofUncompressedSize: 100,
+      },
+    ])
+    let oversizeErr: unknown
+    try {
+      renderOfficeOrZipPreviewHtml(spoofedOversizeZip, 'huge.zip', 'huge.zip')
+    } catch (error) {
+      oversizeErr = error
+    }
+    expect(oversizeErr).toBeInstanceOf(OfficeZipError)
+    expect((oversizeErr as OfficeZipError).code).toBe('zip_bomb')
+    expect((oversizeErr as OfficeZipError).status).toBe(413)
+
+    // End-to-end handler check: spoofed .zip bomb must return 422/413 with strict CSP, never 200 OK
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela-zip-bomb-')))
+    tempDirs.push(dir)
+    writeFileSync(join(dir, 'spoofed-bomb.zip'), spoofedRatioZip)
+    writeFileSync(join(dir, 'oversize-bomb.zip'), spoofedOversizeZip)
+
+    const registry = createArtifactRegistry()
+    const proxy = createArtifactWorkspaceProxy({
+      resolveSessionCwd: async () => dir,
+    })
+    const handler = createArtifactRequestHandler(registry, proxy)
+    const target = { kind: 'session' as const, sessionId: 's-bomb' }
+
+    const ratioHandle = registry.register({
+      scope: 'session:s-bomb',
+      source: { kind: 'workspace', target, path: 'spoofed-bomb.zip' },
+    })
+    const ratioRes = await handler({ method: 'GET', url: ratioHandle.url })
+    expect(ratioRes.status).toBe(422)
+    expect(ratioRes.headers.get('content-security-policy')).toBe(
+      buildArtifactCsp({ allowNetwork: false }),
+    )
+
+    const oversizeHandle = registry.register({
+      scope: 'session:s-bomb',
+      source: { kind: 'workspace', target, path: 'oversize-bomb.zip' },
+    })
+    const oversizeRes = await handler({
+      method: 'GET',
+      url: oversizeHandle.url,
+    })
+    expect(oversizeRes.status).toBe(413)
+    expect(oversizeRes.headers.get('content-security-policy')).toBe(
+      buildArtifactCsp({ allowNetwork: false }),
+    )
+  })
+
+  test('classifies exhausted zero remaining budget (allowedMax === 0) as 413 zip_bomb instead of 400 invalid_zip', () => {
+    // Entry 1 uses low-ratio data that consumes the exact 32 KiB budget via spoofed header;
+    // Entry 2 then hits remainingBudget === 0 (allowedMax === 0) before inflateRawSync.
+    const exactBudgetPayload = Uint8Array.from(
+      { length: 32 * 1024 },
+      (_, i) => (i * 31 + (i >> 5)) & 0xff,
+    )
+    const twoEntryZip = buildZipBuffer([
+      {
+        name: 'first.bin',
+        data: exactBudgetPayload,
+        method: 8,
+        spoofUncompressedSize: 100,
+      },
+      {
+        name: 'second.txt',
+        data: 'overflow after exact budget',
+        method: 8,
+      },
+      {
+        name: 'third-store.txt',
+        data: 'store overflow',
+        method: 0,
+      },
+    ])
+    const archive = openZipArchive(twoEntryZip, {
+      maxDecompressedBytes: 32 * 1024,
+    })
+    const first = archive.readEntry('first.bin')
+    expect(first?.byteLength).toBe(32 * 1024)
+
+    let deflateErr: unknown
+    try {
+      archive.readEntry('second.txt')
+    } catch (error) {
+      deflateErr = error
+    }
+    expect(deflateErr).toBeInstanceOf(OfficeZipError)
+    expect((deflateErr as OfficeZipError).status).toBe(413)
+    expect((deflateErr as OfficeZipError).code).toBe('zip_bomb')
+
+    let storeErr: unknown
+    try {
+      archive.readEntry('third-store.txt')
+    } catch (error) {
+      storeErr = error
+    }
+    expect(storeErr).toBeInstanceOf(OfficeZipError)
+    expect((storeErr as OfficeZipError).status).toBe(413)
+    expect((storeErr as OfficeZipError).code).toBe('zip_bomb')
+  })
+
+  test('handles self-closing OOXML tags across DOCX tables, XLSX rows/strings, and PPTX text runs without corruption', () => {
+    // 1. DOCX: blank self-closing <w:p/> and <w:p w14:paraId="..."/> immediately before <w:tbl>,
+    // plus self-closing <w:p/>, <w:tc/>, and <w:t xml:space="preserve"/> inside table cells.
+    const docxWithSelfClosing = buildZipBuffer([
+      {
+        name: 'word/document.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:body>
+    <w:p><w:r><w:t>Summary</w:t></w:r></w:p>
+    <w:p/>
+    <w:p w14:paraId="00A1B2C3" w:rsidR="00123456"/>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p/><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t xml:space="preserve"/></w:r><w:r><w:t>Value</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc/>
+        <w:tc><w:p><w:r><w:t>99.9%</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`,
+      },
+    ])
+    const doc = parseDocxArchive(openZipArchive(docxWithSelfClosing))
+    expect(doc.blocks).toEqual([
+      { kind: 'paragraph', text: 'Summary' },
+      {
+        kind: 'table',
+        rows: [
+          ['Metric', 'Value'],
+          ['', '99.9%'],
+        ],
+      },
+    ])
+
+    // 2. XLSX: self-closing empty <row r="2"/> before <row> without explicit cell `r` attrs,
+    // plus self-closing <si/> and <t xml:space="preserve"/> in shared strings / inlineStr.
+    const xlsxWithSelfClosing = buildZipBuffer([
+      {
+        name: 'xl/workbook.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="SelfClose" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`,
+      },
+      {
+        name: 'xl/sharedStrings.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si/>
+  <si><r><t xml:space="preserve"/></r><r><t>Row Three Label</t></r></si>
+</sst>`,
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t xml:space="preserve"/><t>Header</t></is></c></row>
+    <row r="2"/>
+    <row><c t="s"><v>1</v></c><c><v>42</v></c></row>
+  </sheetData>
+</worksheet>`,
+      },
+    ])
+    const wb = parseXlsxArchive(openZipArchive(xlsxWithSelfClosing))
+    expect(wb.sheets).toHaveLength(1)
+    expect(wb.sheets[0]!.rows).toEqual([
+      ['Header', ''],
+      ['', ''],
+      ['Row Three Label', '42'],
+    ])
+
+    // 3. PPTX: self-closing <a:t xml:space="preserve"/> and <a:p/> must never leak raw XML markup.
+    const pptxWithSelfClosing = buildZipBuffer([
+      {
+        name: 'ppt/slides/slide1.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t xml:space="preserve"/></a:r><a:r><a:t>Real Slide Title</a:t></a:r></a:p></p:txBody></p:sp>
+    <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p/><a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr><a:r><a:t xml:space="preserve"/></a:r><a:r><a:t>Clean Bullet</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld>
+</p:sld>`,
+      },
+    ])
+    const deck = parsePptxArchive(openZipArchive(pptxWithSelfClosing))
+    expect(deck.slides).toHaveLength(1)
+    expect(deck.slides[0]!.title).toBe('Real Slide Title')
+    expect(deck.slides[0]!.paragraphs).toEqual([
+      { text: 'Clean Bullet', bullet: true, level: 0, isTitle: false },
+    ])
+    const pptxHtml = renderOfficeOrZipPreviewHtml(
+      pptxWithSelfClosing,
+      'deck.pptx',
+      'deck.pptx',
+    )
+    expect(pptxHtml).toContain('Real Slide Title')
+    expect(pptxHtml).toContain('Clean Bullet')
+    expect(pptxHtml).not.toContain('&lt;/a:r&gt;')
+    expect(pptxHtml).not.toContain('&lt;a:t')
+  })
+
   test('serves Office & ZIP workspace previews through vela-artifact:// with strict CSP and theme bridge', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela-office-zip-')))
     tempDirs.push(dir)

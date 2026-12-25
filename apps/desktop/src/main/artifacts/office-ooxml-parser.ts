@@ -45,19 +45,47 @@ function readXmlAttr(tagAttrs: string, attrLocalName: string): string | null {
   return decodeXmlEntities(m[1] ?? m[2] ?? '')
 }
 
+const XML_ANY_NS = '(?:[A-Za-z0-9_-]+:)?'
+const XML_ATTRS = '(?:"[^"]*"|\'[^\']*\'|[^>"\'/]|/(?!>))*'
+
+/**
+ * Builds a regex matching XML elements by local tag name(s), explicitly
+ * separating self-closing `<tag .../>` (`match[4] === undefined`) from paired
+ * `<tag ...>body</tag>` so empty tags never swallow following sibling elements.
+ *
+ * Captures: `[1] = nsPrefix`, `[2] = localName`, `[3] = rawAttrs`, `[4] = body | undefined`.
+ */
+function buildXmlElementRe(
+  localTagPattern: string,
+  nsPrefix: string = XML_ANY_NS,
+  flags = 'g',
+): RegExp {
+  return new RegExp(
+    `<(${nsPrefix})(${localTagPattern})(?=\\s|\\/|>)(${XML_ATTRS})(?:\\/>|>([\\s\\S]*?)<\\/\\1\\2\\s*>)`,
+    flags,
+  )
+}
+
+function buildXmlOpenTagRe(
+  localTagPattern: string,
+  nsPrefix: string = XML_ANY_NS,
+  flags = 'g',
+): RegExp {
+  return new RegExp(
+    `<${nsPrefix}${localTagPattern}(?=\\s|\\/|>)(${XML_ATTRS})\\/?>`,
+    flags,
+  )
+}
+
 function extractXmlTagTexts(fragment: string, localTag: string): string {
-  const withoutRuby = fragment.replace(
-    /<(?:[A-Za-z0-9_-]+:)?rPh\b[\s\S]*?<\/(?:[A-Za-z0-9_-]+:)?rPh>/g,
-    '',
-  )
-  const re = new RegExp(
-    `<(?:[A-Za-z0-9_-]+:)?${localTag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_-]+:)?${localTag}>`,
-    'g',
-  )
+  const withoutRuby = fragment.replace(buildXmlElementRe('rPh'), '')
+  const re = buildXmlElementRe(localTag)
   const out: string[] = []
   let m = re.exec(withoutRuby)
   while (m) {
-    out.push(decodeXmlEntities(m[1] ?? ''))
+    if (m[4] !== undefined) {
+      out.push(decodeXmlEntities(m[4]))
+    }
     m = re.exec(withoutRuby)
   }
   return out.join('')
@@ -109,11 +137,10 @@ function parseCellRef(ref: string): { col: number; row: number } | null {
 function parseSharedStrings(xml: string | null): string[] {
   if (!xml) return []
   const strings: string[] = []
-  const siRe =
-    /<(?:[A-Za-z0-9_-]+:)?si\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?si>/g
+  const siRe = buildXmlElementRe('si')
   let m = siRe.exec(xml)
   while (m) {
-    strings.push(extractXmlTagTexts(m[1]!, 't'))
+    strings.push(m[4] !== undefined ? extractXmlTagTexts(m[4], 't') : '')
     m = siRe.exec(xml)
   }
   return strings
@@ -127,55 +154,59 @@ function parseWorksheetXml(
   let maxRow = -1
   let maxCol = -1
   let rowCursor = -1
-  const rowRe =
-    /<(?:[A-Za-z0-9_-]+:)?row\b([^>]*)>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?row>/g
+  const rowRe = buildXmlElementRe('row')
+  const vRe = buildXmlElementRe('v', XML_ANY_NS, '')
   let rowMatch = rowRe.exec(xml)
   while (rowMatch) {
-    const rAttr = readXmlAttr(rowMatch[1] ?? '', 'r')
+    const rAttr = readXmlAttr(rowMatch[3] ?? '', 'r')
     rowCursor = rAttr
       ? Math.max(0, Number.parseInt(rAttr, 10) - 1)
       : rowCursor + 1
-    let colCursor = -1
-    const cellRe =
-      /<(?:[A-Za-z0-9_-]+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?c>)/g
-    let cellMatch = cellRe.exec(rowMatch[2] ?? '')
-    while (cellMatch) {
-      const attrs = cellMatch[1] ?? ''
-      const body = cellMatch[2] ?? ''
-      const refAttr = readXmlAttr(attrs, 'r')
-      const parsedRef = refAttr ? parseCellRef(refAttr) : null
-      const row = parsedRef ? parsedRef.row : rowCursor
-      const col = parsedRef ? parsedRef.col : colCursor + 1
-      colCursor = col
-      if (row > maxRow) maxRow = row
-      if (col > maxCol) maxCol = col
+    const rowBody = rowMatch[4]
+    if (rowBody) {
+      let colCursor = -1
+      const cellRe = buildXmlElementRe('c')
+      let cellMatch = cellRe.exec(rowBody)
+      while (cellMatch) {
+        const attrs = cellMatch[3] ?? ''
+        const body = cellMatch[4] ?? ''
+        const refAttr = readXmlAttr(attrs, 'r')
+        const parsedRef = refAttr ? parseCellRef(refAttr) : null
+        const row = parsedRef ? parsedRef.row : rowCursor
+        const col = parsedRef ? parsedRef.col : colCursor + 1
+        colCursor = col
+        if (row > maxRow) maxRow = row
+        if (col > maxCol) maxCol = col
 
-      if (row < MAX_XLSX_PREVIEW_ROWS && col < MAX_XLSX_PREVIEW_COLS && body) {
-        const type = readXmlAttr(attrs, 't') ?? ''
-        let value = ''
-        if (type === 'inlineStr') {
-          value = extractXmlTagTexts(body, 't')
-        } else {
-          const vMatch =
-            /<(?:[A-Za-z0-9_-]+:)?v\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?v>/.exec(
-              body,
-            )
-          const rawV = vMatch ? decodeXmlEntities(vMatch[1]!) : ''
-          if (type === 's') {
-            const idx = Number.parseInt(rawV.trim(), 10)
-            value =
-              Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length
-                ? sharedStrings[idx]!
-                : rawV
-          } else if (type === 'b') {
-            value = rawV.trim() === '1' ? 'TRUE' : 'FALSE'
+        if (
+          row < MAX_XLSX_PREVIEW_ROWS &&
+          col < MAX_XLSX_PREVIEW_COLS &&
+          body
+        ) {
+          const type = readXmlAttr(attrs, 't') ?? ''
+          let value = ''
+          if (type === 'inlineStr') {
+            value = extractXmlTagTexts(body, 't')
           } else {
-            value = rawV
+            const vMatch = vRe.exec(body)
+            const rawV =
+              vMatch?.[4] !== undefined ? decodeXmlEntities(vMatch[4]) : ''
+            if (type === 's') {
+              const idx = Number.parseInt(rawV.trim(), 10)
+              value =
+                Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length
+                  ? sharedStrings[idx]!
+                  : rawV
+            } else if (type === 'b') {
+              value = rawV.trim() === '1' ? 'TRUE' : 'FALSE'
+            } else {
+              value = rawV
+            }
           }
+          if (value !== '') cellMap.set(`${row}:${col}`, value)
         }
-        if (value !== '') cellMap.set(`${row}:${col}`, value)
+        cellMatch = cellRe.exec(rowBody)
       }
-      cellMatch = cellRe.exec(rowMatch[2] ?? '')
     }
     rowMatch = rowRe.exec(xml)
   }
@@ -219,7 +250,7 @@ export function parseXlsxArchive(
   const relsMap = new Map<string, string>()
   const relsXml = archive.readEntryText('xl/_rels/workbook.xml.rels')
   if (relsXml) {
-    const relRe = /<(?:[A-Za-z0-9_-]+:)?Relationship\b([^>]*)\/?>/g
+    const relRe = buildXmlOpenTagRe('Relationship')
     let m = relRe.exec(relsXml)
     while (m) {
       const id = readXmlAttr(m[1] ?? '', 'Id')
@@ -232,7 +263,7 @@ export function parseXlsxArchive(
     archive.readEntryText('xl/sharedStrings.xml'),
   )
   const sheets: ParsedXlsxSheet[] = []
-  const sheetRe = /<(?:[A-Za-z0-9_-]+:)?sheet\b([^>]*)\/?>/g
+  const sheetRe = buildXmlOpenTagRe('sheet')
   let m = sheetRe.exec(wbXml)
   let sheetIdx = 0
   while (m) {
@@ -272,21 +303,20 @@ export type ParsedDocxDocument = {
 
 function extractDocxParagraphText(pXml: string): string {
   let out = ''
-  const tokenRe =
-    /<(?:[A-Za-z0-9_-]+:)?(t|tab|br)\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?\1>)/g
+  const tokenRe = buildXmlElementRe('t|tab|br')
   let m = tokenRe.exec(pXml)
   while (m) {
-    const tag = m[1]!
+    const tag = m[2]!
     if (tag === 'tab') out += '\t'
     else if (tag === 'br') out += '\n'
-    else out += decodeXmlEntities(m[2] ?? '')
+    else if (m[4] !== undefined) out += decodeXmlEntities(m[4])
     m = tokenRe.exec(pXml)
   }
   return out
 }
 
 function detectDocxHeadingLevel(pXml: string): number | null {
-  const styleMatch = /<(?:[A-Za-z0-9_-]+:)?pStyle\b([^>]*)\/?>/.exec(pXml)
+  const styleMatch = buildXmlOpenTagRe('pStyle', XML_ANY_NS, '').exec(pXml)
   if (!styleMatch) return null
   const val = (readXmlAttr(styleMatch[1] ?? '', 'val') ?? '').trim()
   if (/^title$/i.test(val)) return 1
@@ -297,28 +327,35 @@ function detectDocxHeadingLevel(pXml: string): number | null {
 
 function parseDocxTable(tblXml: string): string[][] {
   const rows: string[][] = []
-  const trRe =
-    /<(?:[A-Za-z0-9_-]+:)?tr\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?tr>/g
+  const trRe = buildXmlElementRe('tr')
   let tr = trRe.exec(tblXml)
   while (tr) {
-    const cells: string[] = []
-    const tcRe =
-      /<(?:[A-Za-z0-9_-]+:)?tc\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?tc>/g
-    let tc = tcRe.exec(tr[1] ?? '')
-    while (tc) {
-      const paras: string[] = []
-      const pRe =
-        /<(?:[A-Za-z0-9_-]+:)?p\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?p>/g
-      let pm = pRe.exec(tc[1] ?? '')
-      while (pm) {
-        const text = extractDocxParagraphText(pm[1] ?? '').trim()
-        if (text) paras.push(text)
-        pm = pRe.exec(tc[1] ?? '')
+    const trBody = tr[4]
+    if (trBody !== undefined) {
+      const cells: string[] = []
+      const tcRe = buildXmlElementRe('tc')
+      let tc = tcRe.exec(trBody)
+      while (tc) {
+        const tcBody = tc[4]
+        if (tcBody === undefined) {
+          cells.push('')
+        } else {
+          const paras: string[] = []
+          const pRe = buildXmlElementRe('p')
+          let pm = pRe.exec(tcBody)
+          while (pm) {
+            if (pm[4] !== undefined) {
+              const text = extractDocxParagraphText(pm[4]).trim()
+              if (text) paras.push(text)
+            }
+            pm = pRe.exec(tcBody)
+          }
+          cells.push(paras.join('\n'))
+        }
+        tc = tcRe.exec(trBody)
       }
-      cells.push(paras.join('\n'))
-      tc = tcRe.exec(tr[1] ?? '')
+      if (cells.length > 0) rows.push(cells)
     }
-    if (cells.length > 0) rows.push(cells)
     tr = trRe.exec(tblXml)
   }
   return rows
@@ -335,33 +372,31 @@ export function parseDocxArchive(
       'Missing word/document.xml in document archive',
     )
   }
-  const bodyMatch =
-    /<(?:[A-Za-z0-9_-]+:)?body\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?body>/.exec(
-      docXml,
-    )
-  const body = bodyMatch ? bodyMatch[1]! : docXml
+  const bodyMatch = buildXmlElementRe('body', XML_ANY_NS, '').exec(docXml)
+  const body = bodyMatch ? (bodyMatch[4] ?? '') : docXml
   const blocks: ParsedDocxBlock[] = []
-  const topRe =
-    /<(?:[A-Za-z0-9_-]+:)?(p|tbl)\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?\1>/g
+  const topRe = buildXmlElementRe('p|tbl')
   let m = topRe.exec(body)
   while (m) {
-    if (m[1] === 'tbl') {
-      const rows = parseDocxTable(m[2] ?? '')
-      if (rows.length > 0) blocks.push({ kind: 'table', rows })
-    } else {
-      const pXml = m[2] ?? ''
-      const text = extractDocxParagraphText(pXml).trim()
-      if (text) {
-        const level = detectDocxHeadingLevel(pXml)
-        if (level !== null) {
-          blocks.push({ kind: 'heading', level, text })
-        } else {
-          const listItem = /<(?:[A-Za-z0-9_-]+:)?numPr\b/.test(pXml)
-          blocks.push({
-            kind: 'paragraph',
-            text,
-            ...(listItem ? { listItem: true } : {}),
-          })
+    const inner = m[4]
+    if (inner !== undefined) {
+      if (m[2] === 'tbl') {
+        const rows = parseDocxTable(inner)
+        if (rows.length > 0) blocks.push({ kind: 'table', rows })
+      } else {
+        const text = extractDocxParagraphText(inner).trim()
+        if (text) {
+          const level = detectDocxHeadingLevel(inner)
+          if (level !== null) {
+            blocks.push({ kind: 'heading', level, text })
+          } else {
+            const listItem = /<(?:[A-Za-z0-9_-]+:)?numPr\b/.test(inner)
+            blocks.push({
+              kind: 'paragraph',
+              text,
+              ...(listItem ? { listItem: true } : {}),
+            })
+          }
         }
       }
     }
@@ -395,17 +430,22 @@ const SLIDE_PATH_RE = /^ppt\/slides\/slide(\d+)\.xml$/i
 
 function parseSlideTable(tblXml: string): string[][] {
   const rows: string[][] = []
-  const trRe = /<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g
+  const trRe = buildXmlElementRe('tr', 'a:')
   let tr = trRe.exec(tblXml)
   while (tr) {
-    const cells: string[] = []
-    const tcRe = /<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g
-    let tc = tcRe.exec(tr[1] ?? '')
-    while (tc) {
-      cells.push(extractXmlTagTexts(tc[1] ?? '', 't').trim())
-      tc = tcRe.exec(tr[1] ?? '')
+    const trBody = tr[4]
+    if (trBody !== undefined) {
+      const cells: string[] = []
+      const tcRe = buildXmlElementRe('tc', 'a:')
+      let tc = tcRe.exec(trBody)
+      while (tc) {
+        cells.push(
+          tc[4] !== undefined ? extractXmlTagTexts(tc[4], 't').trim() : '',
+        )
+        tc = tcRe.exec(trBody)
+      }
+      if (cells.length > 0) rows.push(cells)
     }
-    if (cells.length > 0) rows.push(cells)
     tr = trRe.exec(tblXml)
   }
   return rows
@@ -419,49 +459,60 @@ function parseSlideXml(
   const paragraphs: ParsedPptxParagraph[] = []
   let title = ''
 
-  const spRe = /<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g
+  const spRe = buildXmlElementRe('sp', 'p:')
+  const phRe = buildXmlOpenTagRe('ph', 'p:', '')
+  const pPrRe = buildXmlOpenTagRe('pPr', 'a:', '')
   let sp = spRe.exec(slideXml)
   while (sp) {
-    const body = sp[1] ?? ''
-    const phMatch = /<p:ph\b([^>]*)\/?>/.exec(body)
-    const phType = phMatch ? (readXmlAttr(phMatch[1] ?? '', 'type') ?? '') : ''
-    const isTitleShape = phType === 'title' || phType === 'ctrTitle'
+    const body = sp[4]
+    if (body !== undefined) {
+      const phMatch = phRe.exec(body)
+      const phType = phMatch
+        ? (readXmlAttr(phMatch[1] ?? '', 'type') ?? '')
+        : ''
+      const isTitleShape = phType === 'title' || phType === 'ctrTitle'
 
-    const pRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g
-    let pm = pRe.exec(body)
-    while (pm) {
-      const pBody = pm[1] ?? ''
-      const text = extractXmlTagTexts(pBody, 't').trim()
-      if (text) {
-        const pPr = /<a:pPr\b([^>]*)\/?>/.exec(pBody)
-        const lvl = pPr
-          ? Number.parseInt(readXmlAttr(pPr[1] ?? '', 'lvl') ?? '0', 10) || 0
-          : 0
-        const hasBullet =
-          /<a:(?:buChar|buAutoNum)\b/.test(pBody) ||
-          (lvl > 0 && !/<a:buNone\b/.test(pBody))
-        if (isTitleShape && !title) {
-          title = text
-        } else {
-          paragraphs.push({
-            text,
-            bullet: !isTitleShape && hasBullet,
-            level: Math.max(0, Math.min(4, lvl)),
-            isTitle: isTitleShape,
-          })
+      const pRe = buildXmlElementRe('p', 'a:')
+      let pm = pRe.exec(body)
+      while (pm) {
+        const pBody = pm[4]
+        if (pBody !== undefined) {
+          const text = extractXmlTagTexts(pBody, 't').trim()
+          if (text) {
+            const pPr = pPrRe.exec(pBody)
+            const lvl = pPr
+              ? Number.parseInt(readXmlAttr(pPr[1] ?? '', 'lvl') ?? '0', 10) ||
+                0
+              : 0
+            const hasBullet =
+              /<a:(?:buChar|buAutoNum)\b/.test(pBody) ||
+              (lvl > 0 && !/<a:buNone\b/.test(pBody))
+            if (isTitleShape && !title) {
+              title = text
+            } else {
+              paragraphs.push({
+                text,
+                bullet: !isTitleShape && hasBullet,
+                level: Math.max(0, Math.min(4, lvl)),
+                isTitle: isTitleShape,
+              })
+            }
+          }
         }
+        pm = pRe.exec(body)
       }
-      pm = pRe.exec(body)
     }
     sp = spRe.exec(slideXml)
   }
 
   const tables: string[][][] = []
-  const tblRe = /<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g
+  const tblRe = buildXmlElementRe('tbl', 'a:')
   let tm = tblRe.exec(slideXml)
   while (tm) {
-    const parsed = parseSlideTable(tm[1] ?? '')
-    if (parsed.length > 0) tables.push(parsed)
+    if (tm[4] !== undefined) {
+      const parsed = parseSlideTable(tm[4])
+      if (parsed.length > 0) tables.push(parsed)
+    }
     tm = tblRe.exec(slideXml)
   }
 

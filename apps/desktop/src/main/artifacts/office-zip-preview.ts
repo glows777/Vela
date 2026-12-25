@@ -2,7 +2,7 @@
  * Offline HTML preview generator for `.zip`, `.xlsx`, `.docx`, and `.pptx`
  * workspace artifacts rendered strictly inside Vela's isolated `vela-artifact://`
  * CSP sandbox. Built exclusively on Node's built-in `node:zlib` via
- * `office-zip-parser.ts` (zero npm dependencies, zero network requests).
+ * `zip-archive.ts` and `office-ooxml-parser.ts` (zero npm dependencies, zero network requests).
  */
 
 import { escapeHtml, escapeInlineJson } from './jsx-transform.ts'
@@ -447,6 +447,9 @@ function renderZipHtml(title: string, archive: ParsedZipArchive): string {
     try {
       const bytes = archive.readEntry(entry.path, MAX_ZIP_TEXT_ENTRY_BYTES)
       if (!bytes) continue
+      if (embeddedBytes + bytes.byteLength > MAX_ZIP_EMBEDDED_PREVIEW_BYTES) {
+        continue
+      }
       const probeLen = Math.min(bytes.byteLength, 4096)
       let hasNul = false
       for (let i = 0; i < probeLen; i++) {
@@ -463,8 +466,17 @@ function renderZipHtml(title: string, archive: ParsedZipArchive): string {
       ).toString('utf8')
       textPreviews[entry.path] = text
       embeddedBytes += bytes.byteLength
-    } catch {
-      // Skip unreadable/corrupt individual text preview entries while keeping tree intact.
+    } catch (error) {
+      if (
+        error instanceof OfficeZipError &&
+        (error.code === 'zip_bomb' ||
+          error.code === 'size_limit' ||
+          error.code === 'path_traversal' ||
+          error.code === 'entry_limit')
+      ) {
+        throw error
+      }
+      // Skip unreadable/unsupported individual text preview entries while keeping tree intact.
     }
   }
 

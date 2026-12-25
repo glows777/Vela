@@ -459,35 +459,44 @@ export function openZipArchive(
     }
 
     const remainingBudget = maxDecompressed - actualDecompressedTotal
-    const allowedMax = Math.min(
-      remainingBudget,
-      maxEntryBytes ?? OFFICE_ZIP_MAX_SINGLE_ENTRY_BYTES,
-    )
-    if (allowedMax < 0) {
-      throw new OfficeZipError(
-        413,
-        'zip_bomb',
-        `Archive decompressed output exceeded ${maxDecompressed}-byte budget`,
-      )
-    }
-
+    const entryCap = maxEntryBytes ?? OFFICE_ZIP_MAX_SINGLE_ENTRY_BYTES
+    const allowedMax = Math.min(remainingBudget, entryCap)
     const compressedSlice = buf.subarray(dataStart, dataEnd)
     let out: Uint8Array
 
     if (entry.method === METHOD_STORE) {
-      if (compressedSlice.byteLength > allowedMax) {
+      if (compressedSlice.byteLength === 0 && remainingBudget >= 0) {
+        out = new Uint8Array(0)
+      } else if (
+        remainingBudget <= 0 ||
+        compressedSlice.byteLength > remainingBudget
+      ) {
+        throw new OfficeZipError(
+          413,
+          'zip_bomb',
+          `Archive decompressed output exceeded ${maxDecompressed}-byte budget`,
+        )
+      } else if (compressedSlice.byteLength > allowedMax) {
         throw new OfficeZipError(
           413,
           'size_limit',
           `Archive entry exceeds allowed size budget: ${entry.path}`,
         )
+      } else {
+        out = new Uint8Array(
+          compressedSlice.buffer,
+          compressedSlice.byteOffset,
+          compressedSlice.byteLength,
+        )
       }
-      out = new Uint8Array(
-        compressedSlice.buffer,
-        compressedSlice.byteOffset,
-        compressedSlice.byteLength,
-      )
     } else if (entry.method === METHOD_DEFLATE) {
+      if (allowedMax <= 0) {
+        throw new OfficeZipError(
+          413,
+          'zip_bomb',
+          `Archive decompressed output exceeded ${maxDecompressed}-byte budget`,
+        )
+      }
       try {
         const inflated = inflateRawSync(compressedSlice, {
           maxOutputLength: allowedMax,

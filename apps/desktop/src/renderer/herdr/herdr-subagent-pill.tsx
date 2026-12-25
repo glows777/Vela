@@ -25,6 +25,16 @@ import { formatHerdrElapsed } from './view-helpers.ts'
 const MAX_DISPLAYED_SUBAGENTS = 12
 const LIVE_TAIL_POLL_MS = 2_000
 
+const SUBAGENT_ANSI_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset escapes from raw child terminal screen output
+  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]|[=>M78])|\x18/g
+
+/** Strips terminal ANSI escape sequences (CSI/OSC/charset) from child terminal screen text. */
+export function stripSubagentAnsi(text: string): string {
+  if (!text.includes('\x1b') && !text.includes('\x18')) return text
+  return text.replace(SUBAGENT_ANSI_RE, '')
+}
+
 const SUBAGENT_TOOL_NAMES = new Set([
   'task',
   'agent',
@@ -278,6 +288,7 @@ export function HerdrSubagentPill({
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
       if (event.key === 'Escape') {
         event.preventDefault()
         if (selectedId) setSelectedId(null)
@@ -302,11 +313,15 @@ export function HerdrSubagentPill({
     }
   }, [open, selectedId])
 
-  const selectedChildAddr = selected?.childTerminalAddress
+  const activeSelectedId = selected?.id ?? null
+  const selectedChildAddr = selected?.childTerminalAddress ?? null
   const selectedRunning = selected?.status === 'running'
+  const onRefreshTranscriptRef = useRef(onRefreshTranscript)
+  onRefreshTranscriptRef.current = onRefreshTranscript
 
   useEffect(() => {
-    if (!open || !selected) return
+    if (!open || !activeSelectedId) return
+    if (!selectedChildAddr && !selectedRunning) return
     let cancelled = false
 
     const poll = () => {
@@ -314,7 +329,10 @@ export function HerdrSubagentPill({
         void vela.herdr.readScreen(selectedChildAddr).then(
           (res) => {
             if (!cancelled) {
-              setChildLog({ address: selectedChildAddr, text: res.text })
+              setChildLog({
+                address: selectedChildAddr,
+                text: stripSubagentAnsi(res.text),
+              })
             }
           },
           () => {
@@ -322,18 +340,17 @@ export function HerdrSubagentPill({
           },
         )
       } else if (selectedRunning) {
-        void onRefreshTranscript?.()
+        void onRefreshTranscriptRef.current?.()
       }
     }
 
     poll()
-    if (!selectedRunning && !selectedChildAddr) return
     const timer = setInterval(poll, LIVE_TAIL_POLL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
     }
-  }, [open, selected, selectedChildAddr, selectedRunning, onRefreshTranscript])
+  }, [open, activeSelectedId, selectedChildAddr, selectedRunning])
 
   const liveOutput = selected
     ? selected.childTerminalAddress &&
