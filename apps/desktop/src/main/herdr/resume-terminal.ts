@@ -160,9 +160,9 @@ function cleanSpaceId(raw: string | undefined): string | undefined {
   return trimmed
 }
 
-function resolveExplicitSpaceIdForTerminal(
+export function resolveExplicitSpaceIdForTerminal(
   terminal: HerdrTerminal,
-  snapshot: HerdrSnapshot,
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'terminals'>,
 ): string | undefined {
   const fromOne = (target: HerdrTerminal): string | undefined => {
     const docId = cleanSpaceId(

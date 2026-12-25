@@ -9,29 +9,40 @@ export type SimpleMessageKey =
   | "main.herdr.agyPlugin.manualExists" | "main.herdr.agyPlugin.parentInvalid"
   | "main.herdr.approval.approve" | "main.herdr.approval.authRequired" | "main.herdr.approval.deny"
   | "main.herdr.approval.needsAnswer" | "main.herdr.approval.no" | "main.herdr.approval.required"
-  | "main.herdr.approval.yes" | "main.herdr.model.agentBlocked" | "main.herdr.model.agentBusy"
-  | "main.herdr.model.agentNotIdle" | "main.herdr.model.mode.acceptEdits"
-  | "main.herdr.model.mode.auto" | "main.herdr.model.mode.bestOfN" | "main.herdr.model.mode.bypass"
+  | "main.herdr.approval.yes" | "main.herdr.branch.cancelled"
+  | "main.herdr.branch.daemonUnavailable" | "main.herdr.branch.messageNotFound"
+  | "main.herdr.branch.noTranscript" | "main.herdr.branch.remoteUnsupported"
+  | "main.herdr.branch.serviceUnavailable" | "main.herdr.branch.terminalGone"
+  | "main.herdr.model.agentBlocked" | "main.herdr.model.agentBusy" | "main.herdr.model.agentNotIdle"
+  | "main.herdr.model.mode.acceptEdits" | "main.herdr.model.mode.auto"
+  | "main.herdr.model.mode.bestOfN" | "main.herdr.model.mode.bypass"
   | "main.herdr.model.mode.default" | "main.herdr.model.mode.plan"
   | "main.herdr.model.processChanged" | "main.herdr.model.screenEmpty"
   | "main.herdr.model.sendFailed" | "main.herdr.model.serviceUnavailable"
-  | "main.herdr.model.terminalNotRunning" | "main.herdr.sideChat.agyDismissed"
-  | "main.herdr.sideChat.agyNoText" | "main.herdr.sideChat.agyUnreadableJson"
-  | "main.herdr.sideChat.cancelled" | "main.herdr.sideChat.claudeEmpty"
-  | "main.herdr.sideChat.claudeNoText" | "main.herdr.sideChat.claudeUnreadableJson"
-  | "main.herdr.sideChat.codexNoText" | "main.herdr.sideChat.piNoText"
-  | "main.herdr.sideChat.serviceUnavailable" | "main.herdr.sideChat.timedOut"
-  | "main.herdr.sideChat.velaNoText" | "main.herdr.sideChat.velaRequiresBinding"
-  | "main.herdrNotify.blockedFallback" | "main.herdrNotify.errorFallback"
-  | "main.herdrNotify.finishedFallback" | "main.hud.dismissAria" | "main.hud.dismissTitle"
-  | "main.hud.engine.shell" | "main.hud.state.blocked" | "main.hud.state.done"
-  | "main.hud.state.error" | "main.hud.windowTitle" | "main.iui.disabled" | "main.iui.disposed"
-  | "main.iui.unexpectedResponse" | "main.menu.actualSize" | "main.menu.bringAllToFront"
-  | "main.menu.checkUpdates" | "main.menu.closeWindow" | "main.menu.copy" | "main.menu.cut"
-  | "main.menu.edit" | "main.menu.file" | "main.menu.forceReload" | "main.menu.githubRepository"
-  | "main.menu.help" | "main.menu.hideOthers" | "main.menu.minimize" | "main.menu.paste"
-  | "main.menu.quit" | "main.menu.redo" | "main.menu.reload" | "main.menu.selectAll"
-  | "main.menu.services" | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
+  | "main.herdr.model.terminalNotRunning" | "main.herdr.rewind.agyUnsupported"
+  | "main.herdr.rewind.cannotLocateMessage" | "main.herdr.rewind.daemonUnavailable"
+  | "main.herdr.rewind.messageNotFound" | "main.herdr.rewind.noCheckpoint"
+  | "main.herdr.rewind.noTranscript" | "main.herdr.rewind.noWorkspace"
+  | "main.herdr.rewind.remoteUnsupported" | "main.herdr.rewind.resendRemoteUnsupported"
+  | "main.herdr.rewind.resendSendFailed" | "main.herdr.rewind.serviceUnavailable"
+  | "main.herdr.rewind.terminalGone" | "main.herdr.rewind.velaCancelled"
+  | "main.herdr.sideChat.agyDismissed" | "main.herdr.sideChat.agyNoText"
+  | "main.herdr.sideChat.agyUnreadableJson" | "main.herdr.sideChat.cancelled"
+  | "main.herdr.sideChat.claudeEmpty" | "main.herdr.sideChat.claudeNoText"
+  | "main.herdr.sideChat.claudeUnreadableJson" | "main.herdr.sideChat.codexNoText"
+  | "main.herdr.sideChat.piNoText" | "main.herdr.sideChat.serviceUnavailable"
+  | "main.herdr.sideChat.timedOut" | "main.herdr.sideChat.velaNoText"
+  | "main.herdr.sideChat.velaRequiresBinding" | "main.herdrNotify.blockedFallback"
+  | "main.herdrNotify.errorFallback" | "main.herdrNotify.finishedFallback" | "main.hud.dismissAria"
+  | "main.hud.dismissTitle" | "main.hud.engine.shell" | "main.hud.state.blocked"
+  | "main.hud.state.done" | "main.hud.state.error" | "main.hud.windowTitle" | "main.iui.disabled"
+  | "main.iui.disposed" | "main.iui.unexpectedResponse" | "main.menu.actualSize"
+  | "main.menu.bringAllToFront" | "main.menu.checkUpdates" | "main.menu.closeWindow"
+  | "main.menu.copy" | "main.menu.cut" | "main.menu.edit" | "main.menu.file"
+  | "main.menu.forceReload" | "main.menu.githubRepository" | "main.menu.help"
+  | "main.menu.hideOthers" | "main.menu.minimize" | "main.menu.paste" | "main.menu.quit"
+  | "main.menu.redo" | "main.menu.reload" | "main.menu.selectAll" | "main.menu.services"
+  | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
   | "main.menu.toggleFullScreen" | "main.menu.undo" | "main.menu.velaWebsite" | "main.menu.view"
   | "main.menu.window" | "main.menu.zoom" | "main.menu.zoomIn" | "main.menu.zoomOut"
   | "main.notify.approvalFallback" | "main.notify.completedFallback" | "main.notify.failedFallback"
@@ -53,6 +64,13 @@ export interface ParameterizedMessageParams {
   readonly "main.about.licenseLine": { readonly homepage: string | number; readonly license: string | number }
   readonly "main.daemon.disconnectedWithError": { readonly detail: string | number }
   readonly "main.dialog.openLinkErrorBody": { readonly detail: string | number; readonly url: string | number }
+  readonly "main.herdr.branch.cannotReopen": { readonly agent: string | number }
+  readonly "main.herdr.branch.unsupportedAgent": { readonly agent: string | number }
+  readonly "main.herdr.rewind.agentBusy": { readonly agent: string | number }
+  readonly "main.herdr.rewind.cannotReopen": { readonly agent: string | number }
+  readonly "main.herdr.rewind.resendSendFailedDetail": { readonly detail: string | number }
+  readonly "main.herdr.rewind.resendUnsupportedAgent": { readonly agent: string | number }
+  readonly "main.herdr.rewind.unsupportedAgent": { readonly agent: string | number }
   readonly "main.herdrNotify.authTitle": { readonly label: string | number }
   readonly "main.herdrNotify.errorTitle": { readonly label: string | number }
   readonly "main.herdrNotify.finishedTitle": { readonly label: string | number }
