@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.28] - 2026-12-25
+
 ### Added
 
 - **Unified Local Integrations hub (`Settings › Integrations`)**: consolidated local skill, hook, shared artifact plugin, and CLI launcher management into a dedicated Electron-main-frame-only **Settings → Integrations** pane (also accessible via `⌘K` → **Settings: Integrations**), with full English (`en`) and Simplified Chinese (`zh-Hans`) localization:
