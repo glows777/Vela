@@ -204,6 +204,60 @@ describe('HerdrCheckpointStore (shadow git)', () => {
     expect(git(repo, ['diff', '--cached', '--name-only'])).toBe('staged.txt')
   })
 
+  test('rejects mode 120000 symlink entries in targetTree across ALL changed paths without materializing them', async () => {
+    const outer = makeTempDir('vela-herdr-symlink-tree-')
+    const repo = join(outer, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const secret = join(outer, 'secret.txt')
+    writeFileSync(secret, 'OUTSIDE_SECRET', 'utf8')
+
+    git(repo, ['init', '-q', '-b', 'main'])
+    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-q', '-m', 'init'])
+
+    const shadowBase = makeTempDir('vela-herdr-symlink-shadow-')
+    let clock = 1_700_000_000_000
+    const store = new HerdrCheckpointStore({
+      baseDir: shadowBase,
+      now: () => clock,
+    })
+
+    // Snapshot a tree containing >20 normal files PLUS a deleted-later mode 120000 symlink
+    // named `z-escape-link` (sorted past the 20-file preview slice).
+    for (let i = 0; i < 24; i++) {
+      writeFileSync(
+        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
+        `v1-${i}\n`,
+        'utf8',
+      )
+    }
+    const linkPath = join(repo, 'z-escape-link')
+    symlinkSync(secret, linkPath)
+    const cpWithSymlink = await store.snapshot(repo, true)
+    expect(cpWithSymlink).not.toBeNull()
+
+    // Remove the symlink and mutate the 24 normal files so z-escape-link is entry #25.
+    clock += 5_000
+    rmSync(linkPath)
+    for (let i = 0; i < 24; i++) {
+      writeFileSync(
+        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
+        `v2-${i}\n`,
+        'utf8',
+      )
+    }
+
+    await expect(
+      store.previewRestore(repo, cpWithSymlink!.tree),
+    ).rejects.toThrow(WorkspaceContainmentError)
+    await expect(store.restore(repo, cpWithSymlink!.tree)).rejects.toThrow(
+      WorkspaceContainmentError,
+    )
+    expect(existsSync(linkPath)).toBe(false)
+    expect(readFileSync(secret, 'utf8')).toBe('OUTSIDE_SECRET')
+  })
+
   test('selectCheckpointForWindow & isCheckpointTurnEdge match Alma timing semantics', () => {
     const cps = [
       { at: 1000, tree: 'a'.repeat(40) },
@@ -266,7 +320,7 @@ describe('Claude file-history & transcript-patch checkpoints', () => {
           },
         },
       }),
-      // Later snapshot for same file should NOT override earliest backup in window.
+      // Later snapshot for same file (both exact and ./-prefixed alias) must NOT override earliest backup.
       JSON.stringify({
         type: 'file-history-snapshot',
         messageId: 'u-2',
@@ -274,6 +328,10 @@ describe('Claude file-history & transcript-patch checkpoints', () => {
           messageId: 'u-2',
           trackedFileBackups: {
             'src/index.ts': { backupFileName: 'later-missing@v2', version: 2 },
+            './src/index.ts': {
+              backupFileName: 'later-missing-alias@v2',
+              version: 2,
+            },
           },
         },
       }),
@@ -289,6 +347,10 @@ describe('Claude file-history & transcript-patch checkpoints', () => {
     })
     expect(plan).not.toBeNull()
     expect(plan!.source).toBe('claude-file-history')
+    expect(plan!.targets.map((t) => t.relPath)).toEqual([
+      'src/index.ts',
+      'src/added.ts',
+    ])
 
     const preview = buildFileCheckpointPreview(plan!, workspace)
     expect(preview.available).toBe(true)
@@ -433,5 +495,50 @@ describe('Claude file-history & transcript-patch checkpoints', () => {
         workspaceRoot: workspace,
       }),
     ).toThrow(PatchConflictError)
+
+    // Codex `*** Move to:` (both move-only and move+edit) fails loudly with PatchConflictError
+    // instead of silently dropping the rename or mutating the old filename.
+    const moveOnlyPatch = [
+      '*** Begin Patch',
+      '*** Update File: src/math.ts',
+      '*** Move to: src/calc.ts',
+      '*** End Patch',
+    ].join('\n')
+    const moveWithEditPatch = [
+      '*** Begin Patch',
+      '*** Update File: src/math.ts',
+      '*** Move to: src/calc.ts',
+      '@@',
+      ' export function add(a: number, b: number) {',
+      '-  return a + b',
+      '+  return a + b + 2',
+      ' }',
+      '*** End Patch',
+    ].join('\n')
+    expect(parseApplyPatchMutations(moveOnlyPatch)).toEqual([
+      { kind: 'move', rawPath: 'src/math.ts', targetPath: 'src/calc.ts' },
+    ])
+    expect(parseApplyPatchMutations(moveWithEditPatch)).toEqual([
+      { kind: 'move', rawPath: 'src/math.ts', targetPath: 'src/calc.ts' },
+    ])
+    for (const renamePatch of [moveOnlyPatch, moveWithEditPatch]) {
+      const renameMessages: Message[] = [
+        {
+          id: 'a-move',
+          sessionId: 's1',
+          role: 'assistant',
+          text: 'Renamed',
+          tools: [{ name: 'apply_patch', input: renamePatch, status: 'done' }],
+          createdAt: '2026-12-20T10:03:00.000Z',
+        },
+      ]
+      expect(() =>
+        buildTranscriptPatchPlan({
+          messages: renameMessages,
+          fromMessageIndex: 0,
+          workspaceRoot: workspace,
+        }),
+      ).toThrow(PatchConflictError)
+    }
   })
 })

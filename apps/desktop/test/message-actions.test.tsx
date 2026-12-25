@@ -69,6 +69,7 @@ declare global {
       failNextSubmit: boolean
       failNextImageRead: boolean
       failNextResend: boolean
+      nextPreviewUnavailable: boolean
       navigateTerminal: (address: string) => void
     }
   }
@@ -299,6 +300,7 @@ async function installActionsFixture() {
         failNextSubmit: false,
         failNextImageRead: false,
         failNextResend: false,
+        nextPreviewUnavailable: false,
         navigateTerminal: (address: string) => {
           for (const listener of navListeners) listener(address)
         },
@@ -623,36 +625,53 @@ async function installActionsFixture() {
               ],
             }
           },
-          previewRewind: async (_addr, _messageId) => ({
-            available: true,
-            source: 'git-shadow',
-            filesChanged: 1,
-            insertions: 1,
-            deletions: 1,
-            files: [
-              {
-                path: 'src/app.ts',
-                status: 'modified',
-                added: 1,
-                removed: 1,
-                rows: [
-                  {
-                    op: 'context',
-                    oldLine: 1,
-                    newLine: 1,
-                    text: 'const a = 1',
-                  },
-                  {
-                    op: 'remove',
-                    oldLine: 2,
-                    newLine: null,
-                    text: 'const b = 2',
-                  },
-                  { op: 'add', oldLine: null, newLine: 2, text: 'const b = 1' },
-                ],
-              },
-            ],
-          }),
+          previewRewind: async (_addr, _messageId) => {
+            if (state.nextPreviewUnavailable) {
+              state.nextPreviewUnavailable = false
+              return {
+                available: false,
+                filesChanged: 0,
+                insertions: 0,
+                deletions: 0,
+                files: [],
+              }
+            }
+            return {
+              available: true,
+              source: 'git-shadow',
+              filesChanged: 1,
+              insertions: 1,
+              deletions: 1,
+              files: [
+                {
+                  path: 'src/app.ts',
+                  status: 'modified',
+                  added: 1,
+                  removed: 1,
+                  rows: [
+                    {
+                      op: 'context',
+                      oldLine: 1,
+                      newLine: 1,
+                      text: 'const a = 1',
+                    },
+                    {
+                      op: 'remove',
+                      oldLine: 2,
+                      newLine: null,
+                      text: 'const b = 2',
+                    },
+                    {
+                      op: 'add',
+                      oldLine: null,
+                      newLine: 2,
+                      text: 'const b = 1',
+                    },
+                  ],
+                },
+              ],
+            }
+          },
           executeRewind: async (input) => {
             herdrRewinds.push({
               terminal: input.terminal,
@@ -1180,13 +1199,29 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     ])
 
     // 3. Codex: `/rewind` typed in Composer intercepts and opens native HerdrRewindDialog without calling herdr.send.
+    // Also verify unavailable preview (available: false, no error) shows explicit alert rather than "No changes".
     await sidebar.getByRole('button', { name: /Codex Agent/ }).click()
     const codexAsst = page.locator('[data-reading-id="t-codex-a1"]')
     await codexAsst.waitFor()
+    await page.evaluate(() => {
+      window.__msgActionTest!.nextPreviewUnavailable = true
+    })
     const codexComposer = page.locator('textarea[data-draft="herdr:t-codex"]')
     await codexComposer.fill('/rewind')
     await codexComposer.press('Enter')
     await rewindDialog.waitFor()
+    await rewindDialog.locator('[data-rewind-point="t-codex-u1"]').click()
+    const codexPreview = rewindDialog.locator('[data-rewind-preview="true"]')
+    await codexPreview.getByRole('alert').waitFor()
+    expect(await codexPreview.textContent()).toContain(
+      'No code snapshot for this turn',
+    )
+    expect(await codexPreview.textContent()).not.toContain('has not changed')
+    expect(
+      await rewindDialog
+        .getByRole('button', { name: 'Rewind', exact: true })
+        .isDisabled(),
+    ).toBe(true)
     expect(
       await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
     ).toBe(1)

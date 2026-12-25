@@ -34,6 +34,7 @@ import {
   MAX_PREVIEW_FILE_BYTES,
   MAX_PREVIEW_FILES,
   resolveSafeWorkspacePath,
+  WorkspaceContainmentError,
 } from './workspace-path-guard.ts'
 
 const CHECKPOINT_BIG_FILE_BYTES = 8 * 1024 * 1024
@@ -224,17 +225,50 @@ function parseZNumstat(raw: Buffer): DiffNumstatEntry[] {
   return entries
 }
 
-function parseZNameStatus(raw: Buffer): Map<string, HerdrRewindFileStatus> {
-  const tokens = raw.toString('utf8').split('\0').filter(Boolean)
-  const map = new Map<string, HerdrRewindFileStatus>()
+type RawDiffTreeEntry = {
+  oldMode: string
+  newMode: string
+  status: HerdrRewindFileStatus
+  path: string
+}
+
+const SYMLINK_GIT_MODE = '120000'
+
+function parseZRawDiffTree(raw: Buffer): RawDiffTreeEntry[] {
+  const tokens = raw.toString('utf8').split('\0')
+  const entries: RawDiffTreeEntry[] = []
   for (let i = 0; i + 1 < tokens.length; i += 2) {
-    const code = tokens[i]![0]
+    const meta = tokens[i]!
     const filePath = tokens[i + 1]!
-    if (code === 'A') map.set(filePath, 'added')
-    else if (code === 'D') map.set(filePath, 'deleted')
-    else map.set(filePath, 'modified')
+    if (!meta || !filePath) continue
+    const trimmed = meta.startsWith(':') ? meta.slice(1) : meta
+    const fields = trimmed.split(' ')
+    const oldMode = fields[0] ?? ''
+    const newMode = fields[1] ?? ''
+    const code = fields[4]?.[0] ?? 'M'
+    const status: HerdrRewindFileStatus =
+      code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified'
+    entries.push({ oldMode, newMode, status, path: filePath })
   }
-  return map
+  return entries
+}
+
+function assertSafeDiffEntries(
+  root: string,
+  entries: readonly RawDiffTreeEntry[],
+): void {
+  for (const entry of entries) {
+    if (
+      entry.oldMode === SYMLINK_GIT_MODE ||
+      entry.newMode === SYMLINK_GIT_MODE
+    ) {
+      throw new WorkspaceContainmentError(
+        entry.path,
+        `Refusing to restore or modify symbolic link in checkpoint tree: ${entry.path}`,
+      )
+    }
+    resolveSafeWorkspacePath(root, entry.path)
+  }
 }
 
 export class HerdrCheckpointStore {
@@ -333,7 +367,7 @@ export class HerdrCheckpointStore {
         }
       }
       const env = shadowEnv(repo)
-      const [numstatBuf, statusBuf] = await Promise.all([
+      const [numstatBuf, rawBuf] = await Promise.all([
         this.git(
           [
             'diff-tree',
@@ -351,7 +385,7 @@ export class HerdrCheckpointStore {
           [
             'diff-tree',
             '-r',
-            '--name-status',
+            '--raw',
             '--no-renames',
             '-z',
             current.tree,
@@ -362,8 +396,12 @@ export class HerdrCheckpointStore {
         ),
       ])
 
+      const rawEntries = parseZRawDiffTree(rawBuf)
+      assertSafeDiffEntries(repo.root, rawEntries)
+      const statuses = new Map<string, HerdrRewindFileStatus>(
+        rawEntries.map((entry) => [entry.path, entry.status]),
+      )
       const entries = parseZNumstat(numstatBuf)
-      const statuses = parseZNameStatus(statusBuf)
       let insertions = 0
       let deletions = 0
       for (const entry of entries) {
@@ -469,11 +507,11 @@ export class HerdrCheckpointStore {
         return { filesChanged: 0, before }
       }
       const env = shadowEnv(repo)
-      const namesBuf = await this.git(
+      const rawBuf = await this.git(
         [
           'diff-tree',
           '-r',
-          '--name-only',
+          '--raw',
           '--no-renames',
           '-z',
           before.tree,
@@ -482,13 +520,11 @@ export class HerdrCheckpointStore {
         repo.root,
         env,
       )
-      const changedPaths = namesBuf.toString('utf8').split('\0').filter(Boolean)
-      for (const relPath of changedPaths) {
-        resolveSafeWorkspacePath(repo.root, relPath)
-      }
+      const rawEntries = parseZRawDiffTree(rawBuf)
+      assertSafeDiffEntries(repo.root, rawEntries)
       await this.git(['read-tree', '--reset', '-u', targetTree], repo.root, env)
       this.recent.delete(repo.root)
-      return { filesChanged: changedPaths.length, before }
+      return { filesChanged: rawEntries.length, before }
     })
   }
 

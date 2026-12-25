@@ -434,15 +434,8 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     )
     if (!prepared.ok) return prepared.error
 
-    const directAgent = isDirectAgentTerminal(ctx.terminal)
-    if (ctx.terminal.state === 'live') {
-      if (directAgent) {
-        await this.client.kill(ctx.terminal.address).catch(() => {})
-      } else {
-        await this.client.interrupt(ctx.terminal.address).catch(() => {})
-      }
-    }
-
+    // Restore workspace code BEFORE terminating or replacing the idle terminal,
+    // so containment/conflict errors leave the live terminal unharmed.
     let filesChanged = 0
     if (wantCode && codeCheckpoint) {
       try {
@@ -483,6 +476,8 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
 
+    // Spawn the replacement terminal BEFORE killing/removing the old terminal,
+    // so spawn failures never strand the user with a dead terminal.
     let spawned: HerdrTerminal
     try {
       spawned = await launchHerdrTerminal(
@@ -508,8 +503,18 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
     }
 
-    if (directAgent && spawned.address !== ctx.terminal.address) {
-      await this.client.rm(ctx.terminal.address).catch(() => {})
+    const directAgent = isDirectAgentTerminal(ctx.terminal)
+    if (spawned.address !== ctx.terminal.address) {
+      if (ctx.terminal.state === 'live') {
+        if (directAgent) {
+          await this.client.kill(ctx.terminal.address).catch(() => {})
+        } else {
+          await this.client.interrupt(ctx.terminal.address).catch(() => {})
+        }
+      }
+      if (directAgent) {
+        await this.client.rm(ctx.terminal.address).catch(() => {})
+      }
     }
 
     return {

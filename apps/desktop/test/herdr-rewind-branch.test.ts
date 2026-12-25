@@ -464,6 +464,54 @@ describe('rewind-fork JSONL discovery & forking', () => {
       '"sessionId":"22222222-2222-4222-8222-222222222222"',
     )
     expect(readFileSync(src, 'utf8')).toBe(originalContent)
+
+    // Nested `toolUseResult.sessionId` inside kept JSONL records must NEVER be mutated.
+    const nestedSid = '99999999-9999-4999-8999-999999999999'
+    const srcWithNested = join(
+      homeDir,
+      '.claude',
+      'projects',
+      '-tmp-repo',
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl',
+    )
+    writeFileSync(
+      srcWithNested,
+      `${[
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-1',
+          sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          timestamp: '2026-12-20T10:00:00.000Z',
+          message: { role: 'user', content: 'Run subagent' },
+          toolUseResult: { sessionId: nestedSid, output: 'ok' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-2',
+          sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          timestamp: '2026-12-20T10:01:00.000Z',
+          message: { role: 'user', content: 'Second turn' },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+    const nestedPts = discoverFileRewindPoints({
+      engine: 'claude',
+      sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      filePath: srcWithNested,
+      homeDir,
+    })
+    const forkedNested = forkClaudeJsonl({
+      sourcePath: srcWithNested,
+      cutByteOffset: nestedPts.points[1]!.byteOffset,
+      homeDir,
+      newSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+    const keptRec = JSON.parse(
+      readFileSync(forkedNested.file, 'utf8').trim(),
+    ) as { sessionId: string; toolUseResult: { sessionId: string } }
+    expect(keptRec.sessionId).toBe('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
+    expect(keptRec.toolUseResult.sessionId).toBe(nestedSid)
   })
 
   test('Codex: cuts cleanly before task_started and rewrites session_meta.payload.id', () => {
@@ -757,6 +805,90 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     expect(readFileSync(join(repo, 'app.ts'), 'utf8')).toBe(
       'export const version = 1\n',
     )
+  })
+
+  test('executeRewind(mode: both) leaves live terminal unharmed when code restore or spawn fails', async () => {
+    const outer = makeTempDir('vela-herdr-fail-safe-')
+    const repo = join(outer, 'repo')
+    mkdirSync(repo, { recursive: true })
+    const secret = join(outer, 'secret.txt')
+    writeFileSync(secret, 'SECRET', 'utf8')
+    git(repo, ['init', '-q', '-b', 'main'])
+    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-q', '-m', 'init'])
+
+    const homeDir = makeTempDir('vela-herdr-fail-home-')
+    const shadowDir = makeTempDir('vela-herdr-fail-shadow-')
+    const sid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const claudePath = writeClaudeTranscript(homeDir, sid)
+
+    // Snapshot with a symlink (triggers unsafe_path during restore) and also test spawn failure.
+    let clock = Date.parse('2026-12-20T10:00:30.000Z')
+    const checkpoints = new HerdrCheckpointStore({
+      baseDir: shadowDir,
+      now: () => clock,
+    })
+    const linkPath = join(repo, 'escape-link')
+    execFileSync('ln', ['-s', secret, linkPath])
+    await checkpoints.snapshot(repo, true)
+    rmSync(linkPath)
+
+    const liveTerm = makeTerminal('t-live', 'claude', repo)
+    const fake = createFakeClient([liveTerm])
+    const service = new HerdrRewindService({
+      client: fake.client,
+      checkpoints,
+      transcriptService: {
+        resolveActiveBinding: async () => ({
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: sid,
+            path: claudePath,
+            source: 'pid',
+          },
+        }),
+        notifySent: () => {},
+      },
+      homeDir,
+    })
+
+    const discovered = discoverFileRewindPoints({
+      engine: 'claude',
+      sessionId: sid,
+      filePath: claudePath,
+      homeDir,
+    })
+    clock = Date.parse('2026-12-20T10:05:00.000Z')
+    const failedRestore = await service.executeRewind({
+      terminal: 't-live',
+      messageId: discovered.points[1]!.id,
+      mode: 'both',
+    })
+    expect(failedRestore.ok).toBe(false)
+    if (!failedRestore.ok) expect(failedRestore.code).toBe('unsafe_path')
+    expect(fake.killed).toEqual([])
+    expect(fake.removed).toEqual([])
+    expect(
+      fake.client.getSnapshot().terminals.find((t) => t.address === 't-live')
+        ?.state,
+    ).toBe('live')
+
+    // Spawn failure on conversation rewind also leaves live terminal unharmed.
+    fake.client.setFailRunOnce(true)
+    const failedSpawn = await service.executeRewind({
+      terminal: 't-live',
+      messageId: discovered.points[1]!.id,
+      mode: 'conversation',
+    })
+    expect(failedSpawn.ok).toBe(false)
+    expect(fake.killed).toEqual([])
+    expect(fake.removed).toEqual([])
+    expect(
+      fake.client.getSnapshot().terminals.find((t) => t.address === 't-live')
+        ?.state,
+    ).toBe('live')
   })
 
   test('rewindForResend stops working agent, leaves code untouched, uploads attachments, retries delivery, and refuses agy', async () => {

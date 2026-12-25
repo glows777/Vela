@@ -37,6 +37,7 @@ import {
   MAX_PREVIEW_FILES,
   resolveSafeBackupFile,
   resolveSafeWorkspacePath,
+  type SafeWorkspacePath,
   WorkspaceContainmentError,
   writeFileAtomicNoFollow,
 } from './workspace-path-guard.ts'
@@ -112,7 +113,10 @@ export function buildClaudeFileHistoryPlan(input: {
     workspaceRoot,
     claudeConfigDir,
   } = input
-  const earliestBackupByPath = new Map<string, string | null>()
+  const earliestBackupByPath = new Map<
+    string,
+    { safe: SafeWorkspacePath; backupFileName: string | null }
+  >()
   let inWindow = false
 
   for (let i = 0; i < transcriptLines.length; i++) {
@@ -142,7 +146,6 @@ export function buildClaudeFileHistoryPlan(input: {
     if (!tracked) continue
 
     for (const [rawPath, entryVal] of Object.entries(tracked)) {
-      if (earliestBackupByPath.has(rawPath)) continue
       const entry = asRecord(entryVal)
       if (!entry) continue
       const backupFileName =
@@ -152,7 +155,9 @@ export function buildClaudeFileHistoryPlan(input: {
             ? null
             : undefined
       if (backupFileName === undefined) continue
-      earliestBackupByPath.set(rawPath, backupFileName)
+      const safe = resolveSafeWorkspacePath(workspaceRoot, rawPath)
+      if (earliestBackupByPath.has(safe.relPath)) continue
+      earliestBackupByPath.set(safe.relPath, { safe, backupFileName })
     }
   }
 
@@ -160,8 +165,7 @@ export function buildClaudeFileHistoryPlan(input: {
 
   const backupRoot = join(claudeConfigDir, 'file-history', sessionId)
   const targets: FileRestoreTarget[] = []
-  for (const [rawPath, backupFileName] of earliestBackupByPath) {
-    const safe = resolveSafeWorkspacePath(workspaceRoot, rawPath)
+  for (const { safe, backupFileName } of earliestBackupByPath.values()) {
     if (backupFileName === null) {
       targets.push({
         relPath: safe.relPath,
@@ -197,6 +201,7 @@ type ReverseMutation =
   | { kind: 'add'; rawPath: string }
   | { kind: 'delete'; rawPath: string; deletedLines: string[] }
   | { kind: 'update_hunks'; rawPath: string; hunks: PatchHunk[] }
+  | { kind: 'move'; rawPath: string; targetPath: string }
   | {
       kind: 'edit'
       rawPath: string
@@ -237,8 +242,9 @@ export function parseApplyPatchMutations(patchText: string): ReverseMutation[] {
     if (line.startsWith('*** Update File: ')) {
       const rawPath = line.slice('*** Update File: '.length).trim()
       i++
+      let moveTo: string | null = null
       if (i < lines.length && lines[i]!.startsWith('*** Move to: ')) {
-        // Rename reverse is not safely representable as an in-place hunk patch; fail on conflict below.
+        moveTo = lines[i]!.slice('*** Move to: '.length).trim()
         i++
       }
       const hunks: PatchHunk[] = []
@@ -269,7 +275,9 @@ export function parseApplyPatchMutations(patchText: string): ReverseMutation[] {
       if (current && (current.oldLines.length || current.newLines.length)) {
         hunks.push(current)
       }
-      if (rawPath && hunks.length > 0) {
+      if (rawPath && moveTo) {
+        mutations.push({ kind: 'move', rawPath, targetPath: moveTo })
+      } else if (rawPath && hunks.length > 0) {
         mutations.push({ kind: 'update_hunks', rawPath, hunks })
       }
       continue
@@ -496,6 +504,15 @@ export function buildTranscriptPatchPlan(input: {
           mut.replaceAll,
         )
         break
+      case 'move': {
+        const safeTarget = resolveSafeWorkspacePath(
+          workspaceRoot,
+          mut.targetPath,
+        )
+        throw new PatchConflictError(
+          `File ${relPath} was moved to ${safeTarget.relPath} without a prior git snapshot; cannot safely auto-revert.`,
+        )
+      }
       case 'write':
         throw new PatchConflictError(
           `File ${relPath} was overwritten by a full Write tool call without a prior git snapshot.`,

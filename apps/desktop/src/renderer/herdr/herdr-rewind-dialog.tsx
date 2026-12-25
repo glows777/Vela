@@ -465,14 +465,14 @@ export function HerdrRewindDialog({
                     <StatusMark state="loading" size={13} />
                     <span>{t('herdr.rewind.checkingDiff')}</span>
                   </div>
-                ) : preview?.error ? (
+                ) : !preview?.available || preview.error ? (
                   <p
                     className="m-0 text-[12px] leading-[1.45] text-accent-ink"
                     role="alert"
                   >
-                    {preview.error}
+                    {preview?.error || t('herdr.rewind.noCodeSnapshot')}
                   </p>
-                ) : !preview || preview.filesChanged === 0 ? (
+                ) : preview.filesChanged === 0 ? (
                   <p className="m-0 text-[12px] text-muted">
                     {t('herdr.rewind.noChanges')}
                   </p>

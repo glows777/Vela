@@ -64,7 +64,6 @@ export type ForkedSessionFile = {
   file: string
 }
 
-const CLAUDE_SESSION_ID_FIELD_RE = /"sessionId"\s*:\s*"[0-9a-fA-F-]{8,}"/g
 const CODEX_ACTIVE_TYPE_RE =
   /"type"\s*:\s*"(?:function_call|custom_tool_call|local_shell_call|reasoning|web_search_call)"/
 const CODEX_ASSISTANT_RE = /"role"\s*:\s*"assistant"/
@@ -369,12 +368,26 @@ export function forkClaudeJsonl(input: {
     break
   }
 
-  const kept =
-    cut > 0 ? `${head.subarray(0, spans[cut - 1]![1]).toString('utf8')}\n` : ''
-  const rewritten = kept.replace(
-    CLAUDE_SESSION_ID_FIELD_RE,
-    `"sessionId":"${newId}"`,
-  )
+  const outLines: string[] = []
+  for (let i = 0; i < cut; i++) {
+    const [start, end] = spans[i]!
+    const rawLine = head.subarray(start, end).toString('utf8')
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    try {
+      const parsed = JSON.parse(trimmed)
+      const rec = asRecord(parsed)
+      if (rec && typeof rec.sessionId === 'string') {
+        rec.sessionId = newId
+        outLines.push(JSON.stringify(rec))
+        continue
+      }
+    } catch {
+      // Keep non-JSON line verbatim.
+    }
+    outLines.push(rawLine)
+  }
+  const rewritten = outLines.length > 0 ? `${outLines.join('\n')}\n` : ''
   const dest = join(dirname(safeSrc), `${newId}.jsonl`)
   const safeDest = assertUnderAllowedRoot('claude', dest, input.homeDir)
   writeFileAtomicNoFollow(safeDest, Buffer.from(rewritten, 'utf8'))
