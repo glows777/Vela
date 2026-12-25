@@ -1,16 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import type { StreamDeltaEvent } from '@glows777/vela'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
-import { extractHerdrLivePreview } from '../src/main/herdr/live-preview-screen.ts'
 import {
-  HeadlessScreenBuffer,
   HerdrLivePreviewStream,
+  supportsOsc7599Stream,
 } from '../src/main/herdr/live-preview-stream.ts'
 import {
   type HerdrLivePreviewUpdate,
   HerdrLiveStreamHub,
   type LivePreviewTerminalContext,
 } from '../src/main/herdr/live-stream-hub.ts'
+import { encodeOsc7599Frame } from '../src/main/herdr/osc-7599.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
@@ -38,13 +38,13 @@ async function waitUntil(
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
-    address: 't1',
+    address: 't-pi',
     machine: null,
-    engine: 'claude',
+    engine: 'pi',
     name: null,
-    title: 'Claude',
+    title: 'pi',
     labels: {},
-    argv: ['claude'],
+    argv: ['pi'],
     cwd: '/workspace/demo',
     state: 'live',
     created_ms: 1,
@@ -59,18 +59,18 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     signal: null,
     turn: 1,
     reported: true,
-    status: { state: 'working', app: 'claude-code' },
+    status: { state: 'working', app: 'pi' },
     status_ms: 1,
     records: {},
     foreground: {
       pid: 101,
-      name: 'claude',
-      argv: ['claude'],
+      name: 'pi',
+      argv: ['pi'],
       cwd: '/workspace/demo',
     },
     first_message: null,
     template: null,
-    identity: 'id-t1',
+    identity: 'id-t-pi',
     ...overrides,
   }
 }
@@ -79,8 +79,8 @@ function makeContext(
   overrides: Partial<LivePreviewTerminalContext> = {},
 ): LivePreviewTerminalContext {
   return {
-    address: 't1',
-    engine: 'claude',
+    address: 't-pi',
+    engine: 'pi',
     machine: null,
     state: 'live',
     statusState: 'working',
@@ -90,143 +90,75 @@ function makeContext(
     awaitingReply: true,
     totalLines: 4,
     lastMessageId: 'u1',
-    lastUserPrompt: 'Describe Amberlake',
     lastAssistantText: null,
     ...overrides,
   }
 }
 
-const RULE_80 = '─'.repeat(80)
-const claudeFrame = (body: string) =>
-  [
-    '\x1b[2J\x1b[H',
-    `● ${body}`,
-    '',
-    '✢ Thinking… (2s)',
-    '',
-    RULE_80,
-    '❯',
-    RULE_80,
-    '  ⏵⏵ auto mode on · esc to interrupt',
-  ].join('\r\n')
+describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () => {
+  test('only allows remote vela and local/remote pi, rejecting claude, codex, agy, and local vela', () => {
+    expect(supportsOsc7599Stream('pi', null)).toBe(true)
+    expect(supportsOsc7599Stream('pi', 'sshbox')).toBe(true)
+    expect(supportsOsc7599Stream('vela', 'sshbox')).toBe(true)
+    expect(supportsOsc7599Stream('vela', null)).toBe(false)
+    expect(supportsOsc7599Stream('claude', null)).toBe(false)
+    expect(supportsOsc7599Stream('claude', 'sshbox')).toBe(false)
+    expect(supportsOsc7599Stream('codex', null)).toBe(false)
+    expect(supportsOsc7599Stream('agy', null)).toBe(false)
 
-describe('HeadlessScreenBuffer (@xterm/headless)', () => {
-  test('preserves pi bg-filled boxes, italic thinking, and prose across SGR serialization', async () => {
-    const buf = new HeadlessScreenBuffer(80, 24)
+    let attachCalls = 0
+    const terminals = new Map<string, HerdrTerminal>([
+      ['t-claude', makeTerminal({ address: 't-claude', engine: 'claude' })],
+      ['t-codex', makeTerminal({ address: 't-codex', engine: 'codex' })],
+      ['t-agy', makeTerminal({ address: 't-agy', engine: 'agy' })],
+      [
+        't-vela-local',
+        makeTerminal({ address: 't-vela-local', engine: 'vela' }),
+      ],
+    ])
+    const stream = new HerdrLivePreviewStream({
+      attach: async () => {
+        attachCalls++
+        throw new Error('must not attach unsupported engines')
+      },
+      findTerminal: (addr) => terminals.get(addr),
+      isStopped: () => false,
+      onStructuredDelta: () => {},
+    })
     try {
-      const piRaw = [
-        '\x1b[?1049h\x1b[H',
-        '\x1b[0;48;2;45;59;71m Explain 97                                                                    \x1b[0m',
-        '',
-        ' \x1b[3;38;2;157;157;157mChecking primes 2, 3, 5, 7.\x1b[0m',
-        '',
-        ' 97 is prime because no smaller prime divides it.',
-        '',
-        `\x1b[38;2;97;147;140m── ⠸ Working ${'─'.repeat(67)}\x1b[0m`,
-        '',
-        `\x1b[38;2;97;147;140m${RULE_80}\x1b[0m`,
-        '~/repo (main)',
-        '1.0%/1.0M (auto)     claude-sonnet-5-5 • medium',
-      ].join('\r\n')
-      await new Promise<void>((resolve) => buf.write(piRaw, resolve))
-
-      expect(buf.isAlternateBuffer()).toBe(true)
-      const styled = buf.readStyledScreen()
-      const extracted = extractHerdrLivePreview('pi', styled, null, {
-        lastUserPrompt: 'Explain 97',
-      })
-      expect(extracted).toEqual({
-        text: '97 is prime because no smaller prime divides it.',
-        thinking: 'Checking primes 2, 3, 5, 7.',
-      })
+      expect(stream.ensureAttached('t-claude', 'claude')).toBe(false)
+      expect(stream.ensureAttached('t-codex', 'codex')).toBe(false)
+      expect(stream.ensureAttached('t-agy', 'agy')).toBe(false)
+      expect(stream.ensureAttached('t-vela-local', 'vela')).toBe(false)
+      expect(attachCalls).toBe(0)
+      expect(stream.activeCount).toBe(0)
     } finally {
-      buf.dispose()
-      expect(buf.isDisposed).toBe(true)
+      stream.dispose()
     }
   })
 
-  test('detects synchronized output mode (DEC 2026) and agy alt-buffer vs normal-buffer styled frames', async () => {
-    const buf = new HeadlessScreenBuffer(120, 30)
-    try {
-      await new Promise<void>((resolve) => buf.write('\x1b[?2026h', resolve))
-      expect(buf.isSynchronizedOutput()).toBe(true)
-      await new Promise<void>((resolve) => buf.write('\x1b[?2026l', resolve))
-      expect(buf.isSynchronizedOutput()).toBe(false)
-
-      const agyRule = '─'.repeat(100)
-      const agyRaw = [
-        '─'.repeat(60),
-        '> Explain 97',
-        '',
-        '▾ Thought for 4s',
-        '  \x1b[2mChecking divisors up to sqrt(97).\x1b[0m',
-        '',
-        '  97 is prime.',
-        '⡿  Generating...',
-        agyRule,
-        '>',
-        agyRule,
-        'esc to cancel                                          auto · Gemini 4 Carbon · medium',
-      ].join('\r\n')
-      await new Promise<void>((resolve) => buf.write(agyRaw, resolve))
-      expect(buf.isAlternateBuffer()).toBe(false)
-
-      const extracted = extractHerdrLivePreview(
-        'agy',
-        buf.readStyledScreen(),
-        null,
-        { lastUserPrompt: 'Explain 97', isAltBuffer: buf.isAlternateBuffer() },
-      )
-      expect(extracted).toEqual({
-        text: '97 is prime.',
-        thinking: 'Checking divisors up to sqrt(97).',
-      })
-
-      // Entering alternate buffer (e.g., workspace trust modal) flips isAlternateBuffer -> fail closed.
-      await new Promise<void>((resolve) =>
-        buf.write('\x1b[?1049h\x1b[HDo you trust the contents?', resolve),
-      )
-      expect(buf.isAlternateBuffer()).toBe(true)
-      expect(
-        extractHerdrLivePreview('agy', buf.readStyledScreen(), null, {
-          isAltBuffer: buf.isAlternateBuffer(),
-        }),
-      ).toBeNull()
-    } finally {
-      buf.dispose()
-    }
-  })
-})
-
-describe('HerdrLivePreviewStream & persistent observe attach', () => {
-  test('maintains a single persistent observe attach with ack flow control, resize, and zero readScreen polling', async () => {
+  test('attaches observe: true with immediate synchronous CREDIT ack, coalesced OSC 7599 decoding, and clean teardown', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
     const terminal = makeTerminal({ cols: 80, rows: 24 })
     const ctx = makeContext()
 
     let attachCount = 0
     let closeCount = 0
-    let readScreenCount = 0
     let totalAcked = 0
     let activeHandlers: HerdrAttachHandlers | null = null
 
-    const poller = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 12,
+    const hub = new HerdrLiveStreamHub({
       localSettlingTtlMs: 80,
-      readScreen: async () => {
-        readScreenCount++
-        return { text: '', complete: true }
-      },
       attach: async (opts, handlers): Promise<HerdrAttachHandle> => {
         expect(opts.observe).toBe(true)
         expect(opts.history).toBe(0)
-        expect(opts.resizeNotifications).toBe(true)
+        expect(opts.resizeNotifications).toBe(false)
         attachCount++
         activeHandlers = handlers
         return {
-          terminal: { ...terminal, cols: 100, rows: 30 },
+          terminal,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -244,53 +176,45 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     })
 
     try {
-      poller.sync('t1')
+      hub.sync('t-pi')
       await wait(15)
       expect(attachCount).toBe(1)
-      expect(poller.activeStreamCount).toBe(1)
+      expect(hub.activeStreamCount).toBe(1)
 
-      const chunk1 = Buffer.from(claudeFrame('First persistent chunk'), 'utf8')
-      activeHandlers!.onData(chunk1)
-      // True backpressure: ack fires only after @xterm/headless parses the chunk, never synchronously.
-      expect(totalAcked).toBe(0)
-      await waitUntil(
-        () => updates.at(-1)?.text === 'First persistent chunk',
-        'first persistent chunk preview',
-      )
-      expect(updates.at(-1)?.text).toBe('First persistent chunk')
-      expect(updates.at(-1)?.source).toBe('pty')
-      expect(totalAcked).toBe(chunk1.byteLength)
-
-      // Resize and push second chunk on the SAME persistent attach handle.
-      activeHandlers!.onResize?.(120, 36)
-      const chunk2 = Buffer.from(
-        claudeFrame('First persistent chunk grows smoothly'),
+      const chunk1 = Buffer.from(
+        [
+          encodeOsc7599Frame('s', 1, 'm1'),
+          encodeOsc7599Frame('t', 2, 'First '),
+          encodeOsc7599Frame('t', 3, 'structured chunk'),
+        ].join(''),
         'utf8',
       )
-      activeHandlers!.onData(chunk2)
-      await waitUntil(
-        () => updates.at(-1)?.text === 'First persistent chunk grows smoothly',
-        'second persistent chunk preview',
-      )
-      expect(updates.at(-1)?.text).toBe('First persistent chunk grows smoothly')
-      expect(attachCount).toBe(1)
-      expect(readScreenCount).toBe(0)
-      expect(totalAcked).toBe(chunk1.byteLength + chunk2.byteLength)
+      activeHandlers!.onData(chunk1)
+      // Immediate synchronous CREDIT ack (zero headless parser buffering).
+      expect(totalAcked).toBe(chunk1.byteLength)
+      expect(updates).toHaveLength(1)
+      expect(updates[0]).toMatchObject({
+        terminal: 't-pi',
+        engine: 'pi',
+        source: 'structured',
+        text: 'First structured chunk',
+        phase: 'streaming',
+      })
 
       // Transition to idle closes the attach stream immediately while holding settling preview.
       ctx.statusState = 'idle'
-      poller.sync('t1')
+      hub.sync('t-pi')
       expect(closeCount).toBe(1)
-      expect(poller.activeStreamCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
       expect(updates.at(-1)?.phase).toBe('settling')
-      expect(updates.at(-1)?.text).toBe('First persistent chunk grows smoothly')
+      expect(updates.at(-1)?.text).toBe('First structured chunk')
     } finally {
-      poller.dispose()
-      expect(poller.activeStreamCount).toBe(0)
+      hub.dispose()
+      expect(hub.activeStreamCount).toBe(0)
     }
   })
 
-  test('closes late-resolving attach handles on unwatch/pause and falls back to readScreen after repeated attach failures', async () => {
+  test('closes late-resolving attach handles and exhausts cleanly after 3 consecutive failures or empty closes', async () => {
     const terminal = makeTerminal()
     const ctx = makeContext()
 
@@ -304,11 +228,11 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
         }),
       findTerminal: () => terminal,
       isStopped: () => false,
-      onFrame: () => {},
+      onStructuredDelta: () => {},
     })
-    stream.ensureAttached('t1', 'claude')
+    expect(stream.ensureAttached('t-pi', 'pi')).toBe(true)
     expect(stream.activeCount).toBe(1)
-    stream.close('t1')
+    stream.close('t-pi')
     expect(stream.activeCount).toBe(0)
     resolveAttach!({
       terminal,
@@ -327,90 +251,9 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     expect(lateClosed).toBe(1)
     stream.dispose()
 
-    // 2. Persistent attach failures fall back gracefully to readScreen polling.
-    const updates: HerdrLivePreviewUpdate[] = []
+    // 2. Repeated empty attach closes stop after 3 attempts (no infinite reconnect loop).
     let attachAttempts = 0
-    let readScreenCalls = 0
-    const poller = new HerdrLiveStreamHub({
-      pollIntervalMs: 15,
-      streamReconnectBaseMs: 10,
-      attach: async () => {
-        attachAttempts++
-        throw new Error('observe attach rejected')
-      },
-      readScreen: async () => {
-        readScreenCalls++
-        return {
-          text: claudeFrame('Fallback readScreen reply'),
-          complete: true,
-        }
-      },
-      findTerminal: () => terminal,
-      getContext: () => ctx,
-      onPreview: (u) => updates.push(u),
-    })
-
-    try {
-      poller.sync('t1')
-      await wait(140)
-      expect(attachAttempts).toBe(3)
-      expect(readScreenCalls).toBeGreaterThanOrEqual(1)
-      expect(updates.at(-1)?.text).toBe('Fallback readScreen reply')
-    } finally {
-      poller.dispose()
-    }
-  })
-
-  test('holds already-streamed prose across transient null frames and clears after nullHoldMs expires', async () => {
-    const updates: HerdrLivePreviewUpdate[] = []
-    const ctx = makeContext()
-    let screen = claudeFrame('Streamed sentence so far')
-
-    const poller = new HerdrLiveStreamHub({
-      pollIntervalMs: 15,
-      nullHoldMs: 90,
-      readScreen: async () => ({ text: screen, complete: true }),
-      getContext: () => ctx,
-      onPreview: (u) => updates.push(u),
-    })
-
-    try {
-      poller.sync('t1')
-      await wait(30)
-      expect(updates.at(-1)?.text).toBe('Streamed sentence so far')
-
-      // Transient null redraw (e.g., collapsed tool hint) for 45ms (< 90ms nullHoldMs) must NOT flash null.
-      screen = claudeFrame('Bash(ls)')
-      await wait(45)
-      expect(updates.some((u) => u.text === null)).toBe(false)
-      expect(poller.getPreview('t1')?.text).toBe('Streamed sentence so far')
-
-      // Prose resumes cleanly without ever blank-flashing.
-      screen = claudeFrame('Streamed sentence so far, continuing smoothly.')
-      await wait(30)
-      expect(updates.at(-1)?.text).toBe(
-        'Streamed sentence so far, continuing smoothly.',
-      )
-      expect(updates.some((u) => u.text === null)).toBe(false)
-
-      // Sustained null beyond nullHoldMs (real tool execution) clears cleanly.
-      screen = claudeFrame('Bash(ls)')
-      await wait(130)
-      expect(updates.at(-1)?.text).toBeNull()
-    } finally {
-      poller.dispose()
-    }
-  })
-
-  test('falls back to readScreen after repeated empty attach closes (no infinite reconnect loop)', async () => {
-    const updates: HerdrLivePreviewUpdate[] = []
-    const terminal = makeTerminal()
-    const ctx = makeContext()
-    let attachAttempts = 0
-    let readScreenCalls = 0
-
-    const poller = new HerdrLiveStreamHub({
-      pollIntervalMs: 15,
+    const hub = new HerdrLiveStreamHub({
       streamReconnectBaseMs: 10,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         attachAttempts++
@@ -420,7 +263,7 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
         return {
           terminal,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -428,46 +271,198 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
           close: async () => {},
         }
       },
-      readScreen: async () => {
-        readScreenCalls++
-        return {
-          text: claudeFrame('Recovered via readScreen fallback'),
-          complete: true,
-        }
-      },
       findTerminal: () => terminal,
       getContext: () => ctx,
-      onPreview: (u) => updates.push(u),
+      onPreview: () => {},
     })
 
     try {
-      poller.sync('t1')
+      hub.sync('t-pi')
       await wait(160)
       expect(attachAttempts).toBe(3)
-      expect(poller.activeStreamCount).toBe(0)
-      expect(readScreenCalls).toBeGreaterThanOrEqual(1)
-      expect(updates.at(-1)?.text).toBe('Recovered via readScreen fallback')
+      expect(hub.activeStreamCount).toBe(0)
     } finally {
-      poller.dispose()
+      hub.dispose()
+    }
+  })
+})
+
+describe('HerdrLiveStreamHub 16ms per-terminal IPC coalescing', () => {
+  test('coalesces 100 rapid local vela daemon deltas into minimal IPC emissions with 0ms first chunk and synchronous flush on turn end / settle', async () => {
+    const updates: HerdrLivePreviewUpdate[] = []
+    let nowMs = 1_000
+    const ctx = makeContext({
+      address: 't-vela',
+      engine: 'vela',
+      machine: null,
+    })
+
+    const hub = new HerdrLiveStreamHub({
+      emitCoalesceMs: 16,
+      localSettlingTtlMs: 200,
+      now: () => nowMs,
+      getContext: (a) => (a === 't-vela' ? ctx : null),
+      onPreview: (u) => updates.push(u),
+    })
+
+    const target = {
+      address: 't-vela',
+      sessionId: 'sess-coal-1',
+      totalLines: 1,
+      lastMessageId: 'u1',
+      turn: 1,
+    }
+
+    try {
+      // 100 rapid token deltas arriving within a single 5ms burst.
+      const tokens: string[] = []
+      for (let i = 1; i <= 100; i++) {
+        const tok = `w${i} `
+        tokens.push(tok)
+        hub.handleVelaDaemonDelta(
+          {
+            type: 'text_delta',
+            sessionId: 'sess-coal-1',
+            runId: 'run-coal-1',
+            contentIndex: 0,
+            delta: tok,
+            seq: i,
+          },
+          [target],
+        )
+        if (i % 20 === 0) nowMs += 1
+      }
+      const expectedText = tokens.join('')
+
+      // First chunk emitted immediately at 0ms; the remaining 99 deltas are coalesced!
+      expect(updates).toHaveLength(1)
+      expect(updates[0]).toMatchObject({
+        terminal: 't-vela',
+        text: 'w1 ',
+        phase: 'streaming',
+      })
+      // getPreview() always reflects latest state immediately even while IPC is coalescing.
+      expect(hub.getPreview('t-vela')?.text).toBe(expectedText)
+
+      // Turn end / toolcall_end flushes synchronously with ALL 100 deltas in one settling IPC!
+      hub.handleVelaDaemonDelta(
+        {
+          type: 'toolcall_end',
+          sessionId: 'sess-coal-1',
+          runId: 'run-coal-1',
+          contentIndex: 1,
+          toolCall: { toolCallId: 'tc1', toolName: 'bash', input: {} },
+          seq: 101,
+        },
+        [target],
+      )
+      expect(updates).toHaveLength(2)
+      expect(updates[1]).toMatchObject({
+        terminal: 't-vela',
+        text: expectedText,
+        phase: 'settling',
+      })
+
+      // Step 2: phase transition settling -> streaming emits immediately at 0ms,
+      // subsequent rapid deltas coalesce and flush on the 16ms timer, and a quiet gap (>= 16ms) emits at 0ms!
+      updates.length = 0
+      hub.handleVelaDaemonDelta(
+        {
+          type: 'text_delta',
+          sessionId: 'sess-coal-1',
+          runId: 'run-coal-1',
+          contentIndex: 0,
+          delta: 'Burst2-A ',
+          seq: 102,
+        },
+        [target],
+      )
+      expect(updates).toHaveLength(1)
+      expect(updates[0]?.text).toBe('Burst2-A ')
+
+      for (let i = 103; i <= 150; i++) {
+        hub.handleVelaDaemonDelta(
+          {
+            type: 'text_delta',
+            sessionId: 'sess-coal-1',
+            runId: 'run-coal-1',
+            contentIndex: 0,
+            delta: `x${i}`,
+            seq: i,
+          },
+          [target],
+        )
+      }
+      expect(updates).toHaveLength(1)
+
+      // Advance clock and wait for the 16ms timer to fire once.
+      nowMs += 20
+      await waitUntil(() => updates.length === 2, '16ms coalesced timer flush')
+      expect(updates).toHaveLength(2)
+      expect(updates[1]?.text).toContain('x150')
+
+      // After >= 16ms quiet gap, next chunk emits immediately at 0ms.
+      nowMs += 20
+      hub.handleVelaDaemonDelta(
+        {
+          type: 'text_delta',
+          sessionId: 'sess-coal-1',
+          runId: 'run-coal-1',
+          contentIndex: 0,
+          delta: ' after-quiet',
+          seq: 151,
+        },
+        [target],
+      )
+      expect(updates).toHaveLength(3)
+      expect(updates[2]?.text?.endsWith(' after-quiet')).toBe(true)
+
+      // Pending coalesced delta flushes synchronously on dispose() with zero timer leaks.
+      hub.handleVelaDaemonDelta(
+        {
+          type: 'text_delta',
+          sessionId: 'sess-coal-1',
+          runId: 'run-coal-1',
+          contentIndex: 0,
+          delta: ' final-before-dispose',
+          seq: 152,
+        },
+        [target],
+      )
+      expect(updates).toHaveLength(3)
+      hub.dispose()
+      expect(updates).toHaveLength(4)
+      expect(updates[3]?.text?.endsWith(' final-before-dispose')).toBe(true)
+    } finally {
+      hub.dispose()
     }
   })
 
-  test('resets prior-turn snapshot when ctx.turn advances before sync() arrives on a stream frame', async () => {
+  test('coalesces 100 rapid OSC 7599 chunks on remote vela / pi and flushes synchronously on turn_end', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
-    const terminal = makeTerminal()
-    const ctx = makeContext({ turn: 1 })
+    let nowMs = 5_000
+    const terminal = makeTerminal({
+      address: 'sshbox/t-pi',
+      machine: 'sshbox',
+      engine: 'pi',
+    })
+    const ctx = makeContext({
+      address: 'sshbox/t-pi',
+      machine: 'sshbox',
+      engine: 'pi',
+    })
     let activeHandlers: HerdrAttachHandlers | null = null
-    let attachCount = 0
 
-    const poller = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 10,
+    const hub = new HerdrLiveStreamHub({
+      emitCoalesceMs: 16,
+      remoteSettlingTtlMs: 200,
+      now: () => nowMs,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
-        attachCount++
         activeHandlers = handlers
         return {
           terminal,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -481,44 +476,38 @@ describe('HerdrLivePreviewStream & persistent observe attach', () => {
     })
 
     try {
-      poller.sync('t1')
+      hub.sync('sshbox/t-pi')
       await wait(15)
-      activeHandlers!.onData(
-        Buffer.from(
-          claudeFrame('Turn 1 line A\r\n  Turn 1 anchor line'),
-          'utf8',
-        ),
-      )
-      await wait(30)
-      expect(updates.at(-1)?.text).toBe('Turn 1 line A\nTurn 1 anchor line')
+      expect(activeHandlers).not.toBeNull()
 
-      // Turn advances in context BEFORE sync() is called; stale Turn-1 scrolled frame must trigger reset, not stitch!
-      ctx.turn = 2
       activeHandlers!.onData(
-        Buffer.from(
-          [
-            '\x1b[2J\x1b[H',
-            '  Turn 1 anchor line',
-            '  Stale Turn 1 tail',
-            '',
-            '✢ Thinking… (2s)',
-            '',
-            RULE_80,
-            '❯',
-            RULE_80,
-            '  ⏵⏵ auto mode on · esc to interrupt',
-          ].join('\r\n'),
-          'utf8',
-        ),
+        Buffer.from(encodeOsc7599Frame('s', 1, 'osc-run-1'), 'utf8'),
       )
-      await wait(35)
-      expect(attachCount).toBeGreaterThanOrEqual(2)
-      expect(updates.some((u) => u.text?.includes('Stale Turn 1 tail'))).toBe(
-        false,
+      const tokens: string[] = []
+      for (let i = 1; i <= 100; i++) {
+        const tok = `t${i} `
+        tokens.push(tok)
+        activeHandlers!.onData(
+          Buffer.from(encodeOsc7599Frame('t', i + 1, tok), 'utf8'),
+        )
+        if (i % 25 === 0) nowMs += 1
+      }
+      expect(updates).toHaveLength(1)
+      expect(updates[0]?.text).toBe('t1 ')
+
+      // OSC 7599 turn_end flushes synchronously with all 100 chunks!
+      activeHandlers!.onData(
+        Buffer.from(encodeOsc7599Frame('e', 102, ''), 'utf8'),
       )
-      expect(updates.at(-1)?.text).toBeNull()
+      expect(updates).toHaveLength(2)
+      expect(updates[1]).toMatchObject({
+        terminal: 'sshbox/t-pi',
+        source: 'structured',
+        text: tokens.join(''),
+        phase: 'settling',
+      })
     } finally {
-      poller.dispose()
+      hub.dispose()
     }
   })
 })
@@ -617,7 +606,7 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
           return {
             terminal: remoteVelaTerminal,
             automaticInput: false,
-            resizeNotifications: true,
+            resizeNotifications: false,
             write: () => {},
             resize: () => {},
             focus: () => {},
@@ -685,7 +674,13 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         seq: 3,
       })
 
+      // Wait for 16ms IPC coalescer to flush the rapid burst.
+      await waitUntil(
+        () => previews.at(-1)?.text === 'Let me check status.',
+        'coalesced local vela delta',
+      )
       expect(previews.every((p) => p.terminal === 't-vela')).toBe(true)
+      expect(previews.length).toBeLessThanOrEqual(2)
       expect(previews.at(-1)).toMatchObject({
         terminal: 't-vela',
         engine: 'vela',
@@ -699,7 +694,7 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       expect(attachedTerminals).toEqual(['sshbox/t-vela'])
       expect(remoteHandlers).not.toBeNull()
 
-      // 2. toolcall_end transitions step 1 to settling and resets accumulator for step 2 on same runId.
+      // 2. toolcall_end transitions step 1 to settling synchronously and resets accumulator for step 2 on same runId.
       sendDelta({
         type: 'toolcall_end',
         sessionId,
@@ -776,7 +771,6 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       const previewsBeforeU2 = previews.length
       expect(previews.at(-1)?.text).toBe('Opening sentence ')
       expect(previews.at(-1)?.phase).toBe('streaming')
-      // User message u2 lands via 50ms debounced refresh with NO intervening delta while terminal is still working.
       persistedMessages = [
         ...persistedMessages,
         {
@@ -799,7 +793,7 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       ).toBe(false)
       expect(previews.at(-1)?.text).toBe('Opening sentence ')
       expect(previews.at(-1)?.phase).toBe('streaming')
-      // Next delta appends cleanly onto the preserved prefix!
+      // Next delta appends cleanly onto the preserved prefix (quiet gap > 16ms -> 0ms immediate emit)!
       sendDelta({
         type: 'text_delta',
         sessionId,

@@ -14,9 +14,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
-import { validatePutPayload } from './commands.ts'
+import { deliverTerminalPrompt, validatePutPayload } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
+import { buildNonResizingAttachOptions } from './submit-guard.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
 /** Kitty CSI `ctrl+enter` sequence verified on Claude Code to submit a queued turn immediately. */
@@ -113,7 +114,9 @@ export function prepareQueueMessageInput(
 export type HerdrQueueDispatchClient = Pick<
   HerdrClient,
   'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach'
->
+> & {
+  readScreen?: HerdrClient['readScreen']
+}
 
 export type HerdrDispatchPayloadOutcome = {
   dispatched: boolean
@@ -178,20 +181,10 @@ async function triggerNativeMidTurnSteer(
     return true
   }
 
-  const cols = Math.max(1, live.cols || 80)
-  const rows = Math.max(1, live.rows || 24)
   // `herdr-core` viewers drop all input when `observe: true`; attach non-observing
   // with `resumed: true` and matching `cols`/`rows` so input lands without resizing.
   const handle = await client.attach(
-    {
-      terminal: address,
-      cols,
-      rows,
-      observe: false,
-      resizeNotifications: false,
-      history: 0,
-      resumed: true,
-    },
+    buildNonResizingAttachOptions(address, live),
     { onData: () => {} },
   )
   try {
@@ -285,7 +278,10 @@ export async function dispatchHerdrQueuePayload(
     before?.state === 'live' && before.status?.state === 'working'
   const engine = resolveSteerEngine(before)
 
-  const sendResult = await client.send(address, wire)
+  const sendResult = await deliverTerminalPrompt(client, address, wire, {
+    terminal: before,
+    skipEnsureSubmitted: wasWorking,
+  })
   options.onSentToPty?.()
   options.notifySent?.(address)
 

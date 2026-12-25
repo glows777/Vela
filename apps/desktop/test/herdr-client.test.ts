@@ -1047,4 +1047,218 @@ describe('HerdrClient', () => {
     ])
     await raceHandle.close()
   })
+
+  test('drops stale OSC 7501 agent status when a shell terminal returns to its host shell (herdr-core #57)', async () => {
+    const core = trackCore(new FakeHerdrCore())
+    core.seq = 1
+    // 1. Initial subscribe contains a shell back at its own PID with stale agent `done` status.
+    core.terminals.set(
+      't-stale-shell',
+      makeTerminalRecord('t-stale-shell', {
+        pid: 100,
+        argv: ['/bin/zsh', '-l'],
+        status: { state: 'done', app: 'claude-code', msg: 'Finished' },
+        records: { '7577': { state: 'idle', msg: 'codex resume abc' } },
+        foreground: {
+          pid: 100,
+          name: 'zsh',
+          argv: ['-zsh'],
+          cwd: '/repo',
+        },
+      }),
+    )
+    // 2. Shell currently running an active agent (`fg.pid !== pid`) keeps its `working` status.
+    core.terminals.set(
+      't-active-agent',
+      makeTerminalRecord('t-active-agent', {
+        pid: 200,
+        argv: ['/bin/zsh', '-l'],
+        status: { state: 'working', app: 'claude-code' },
+        foreground: {
+          pid: 500,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/repo',
+        },
+      }),
+    )
+    // 3. Agent running a child bash subshell (`fg.pid !== pid`) must NOT lose its `working` status.
+    core.terminals.set(
+      't-child-subshell',
+      makeTerminalRecord('t-child-subshell', {
+        pid: 300,
+        argv: ['/bin/zsh', '-l'],
+        status: { state: 'working', app: 'claude-code' },
+        foreground: {
+          pid: 650,
+          name: 'bash',
+          argv: ['bash', '-c', 'sleep 5'],
+          cwd: '/repo',
+        },
+      }),
+    )
+    await core.listen()
+
+    const client = trackClient(new HerdrClient({ socketPath: core.socketPath }))
+    client.start()
+    await waitFor(() => client.getSnapshot().connection === 'connected')
+
+    const snap = client.getSnapshot()
+    const staleShell = snap.terminals.find(
+      (t) => t.address === 't-stale-shell',
+    )!
+    expect(staleShell.status).toBeNull()
+    expect(staleShell.engine).toBe('zsh')
+    // Non-7501 resume records remain intact.
+    expect(staleShell.records['7577']?.msg).toBe('codex resume abc')
+
+    const activeAgent = snap.terminals.find(
+      (t) => t.address === 't-active-agent',
+    )!
+    expect(activeAgent.status).toEqual({
+      state: 'working',
+      app: 'claude-code',
+    })
+    expect(activeAgent.engine).toBe('claude')
+
+    const childSubshell = snap.terminals.find(
+      (t) => t.address === 't-child-subshell',
+    )!
+    expect(childSubshell.status).toEqual({
+      state: 'working',
+      app: 'claude-code',
+    })
+
+    // 4. When active agent exits back to its shell (`foreground` event returns to `pid: 200`),
+    //    stale `working` status is cleared immediately.
+    const conn = core.latestConnection()
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 2,
+        type: 'foreground',
+        terminal: 't-active-agent',
+        data: { pid: 200, name: 'zsh', argv: ['-zsh'], cwd: '/repo' },
+      },
+    })
+    await waitFor(
+      () =>
+        client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-active-agent')?.status ===
+        null,
+    )
+    const exitedToShell = client
+      .getSnapshot()
+      .terminals.find((t) => t.address === 't-active-agent')!
+    expect(exitedToShell.engine).toBe('zsh')
+
+    // 5. Late stale `status` event arriving while already back at host shell is also cleared.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 3,
+        type: 'status',
+        terminal: 't-active-agent',
+        data: { status: { state: 'done', app: 'claude-code' } },
+      },
+    })
+    // Send a subsequent title event to synchronize observation.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 4,
+        type: 'title',
+        terminal: 't-active-agent',
+        data: { title: 'zsh' },
+      },
+    })
+    await waitFor(
+      () =>
+        client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-active-agent')?.title ===
+        'zsh',
+    )
+    expect(
+      client.getSnapshot().terminals.find((t) => t.address === 't-active-agent')
+        ?.status,
+    ).toBeNull()
+
+    // 6. Startup race: when a newly launched agent emits OSC 7501 status right before
+    //    `foreground` switches off the host shell, status appears as soon as `foreground` updates.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 5,
+        type: 'status',
+        terminal: 't-stale-shell',
+        data: { status: { state: 'working', app: 'pi' } },
+      },
+    })
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 6,
+        type: 'foreground',
+        terminal: 't-stale-shell',
+        data: { pid: 900, name: 'pi', argv: ['pi'], cwd: '/repo' },
+      },
+    })
+    await waitFor(
+      () =>
+        client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-stale-shell')?.status
+          ?.state === 'working',
+    )
+    expect(
+      client.getSnapshot().terminals.find((t) => t.address === 't-stale-shell')
+        ?.engine,
+    ).toBe('pi')
+
+    // 7. After agent exits back to host shell, running an unrelated command (e.g. vim)
+    //    must NOT resurrect the exited agent's stale status.
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 7,
+        type: 'foreground',
+        terminal: 't-stale-shell',
+        data: { pid: 100, name: 'zsh', argv: ['-zsh'], cwd: '/repo' },
+      },
+    })
+    conn.sendEvent({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: {
+        seq: 8,
+        type: 'foreground',
+        terminal: 't-stale-shell',
+        data: {
+          pid: 950,
+          name: 'vim',
+          argv: ['vim', 'README.md'],
+          cwd: '/repo',
+        },
+      },
+    })
+    await waitFor(
+      () =>
+        client
+          .getSnapshot()
+          .terminals.find((t) => t.address === 't-stale-shell')?.foreground
+          ?.name === 'vim',
+    )
+    expect(
+      client.getSnapshot().terminals.find((t) => t.address === 't-stale-shell')
+        ?.status,
+    ).toBeNull()
+  })
 })

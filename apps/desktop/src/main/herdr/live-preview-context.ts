@@ -22,10 +22,7 @@ export type LivePreviewTerminalContext = {
   awaitingReply: boolean
   totalLines: number
   lastMessageId: string | null
-  lastUserPrompt?: string | null
   lastAssistantText?: string | null
-  /** True when awaiting post-tool continuation (the turn's user prompt may have scrolled off). */
-  afterToolStep?: boolean
 }
 
 export type LocalVelaStreamTarget = {
@@ -88,13 +85,11 @@ export function isTranscriptAwaitingReply(
   return !last.text.trim()
 }
 
-/** Extracts the active turn's last user prompt and trailing post-tool assistant text (if any). */
-export function extractLastTurnPrompts(
+/** Extracts the trailing post-user assistant answer text (if any) for commit matching. */
+export function extractLastAssistantText(
   messages: readonly Message[] | undefined,
-): { lastUserPrompt: string | null; lastAssistantText: string | null } {
-  if (!messages?.length) {
-    return { lastUserPrompt: null, lastAssistantText: null }
-  }
+): string | null {
+  if (!messages?.length) return null
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]!.role === 'user') {
@@ -102,11 +97,9 @@ export function extractLastTurnPrompts(
       break
     }
   }
-  const lastUserPrompt =
-    lastUserIdx >= 0 ? messages[lastUserIdx]!.text.trim() || null : null
   const tail = messages.at(-1)
   if (tail?.role !== 'assistant' || messages.length - 1 <= lastUserIdx) {
-    return { lastUserPrompt, lastAssistantText: null }
+    return null
   }
   if (tail.blocks?.length) {
     const lastBlock = tail.blocks.at(-1)!
@@ -115,19 +108,16 @@ export function extractLastTurnPrompts(
       !lastBlock.commentary &&
       lastBlock.text.trim()
     ) {
-      return { lastUserPrompt, lastAssistantText: lastBlock.text }
+      return lastBlock.text
     }
-    return { lastUserPrompt, lastAssistantText: null }
+    return null
   }
   if (
     tail.tools?.some((t) => t.status === 'running' || t.status === 'pending')
   ) {
-    return { lastUserPrompt, lastAssistantText: null }
+    return null
   }
-  return {
-    lastUserPrompt,
-    lastAssistantText: tail.text.trim() ? tail.text : null,
-  }
+  return tail.text.trim() ? tail.text : null
 }
 
 /** Builds a `LivePreviewTerminalContext` snapshot for `HerdrLiveStreamHub`. */
@@ -156,9 +146,7 @@ export function buildLivePreviewContext(input: {
           status: terminal.status,
           turn: terminal.turn,
         })
-  const { lastUserPrompt, lastAssistantText } = extractLastTurnPrompts(
-    state?.messages,
-  )
+  const lastAssistantText = extractLastAssistantText(state?.messages)
   const awaitingReply = isTranscriptAwaitingReply(state)
   const lastMsg = state?.messages.at(-1)
   return {
@@ -173,9 +161,7 @@ export function buildLivePreviewContext(input: {
     awaitingReply,
     totalLines: state?.totalLines ?? 0,
     lastMessageId: lastMsg?.id ?? null,
-    lastUserPrompt,
     lastAssistantText,
-    afterToolStep: Boolean(awaitingReply && lastMsg?.role === 'assistant'),
   }
 }
 

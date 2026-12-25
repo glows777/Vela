@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
+import { stripAnsi } from '../src/main/herdr/ansi.ts'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
-import { HeadlessScreenBuffer } from '../src/main/herdr/live-preview-stream.ts'
 import {
   type HerdrLivePreviewUpdate,
   HerdrLiveStreamHub,
@@ -25,29 +25,15 @@ import type { HerdrAttachHandle, HerdrTerminal } from '../src/shared/herdr.ts'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const RULE_80 = '─'.repeat(80)
-const claudeFrame = (body: string) =>
-  [
-    '\x1b[2J\x1b[H',
-    `● ${body}`,
-    '',
-    '✢ Thinking… (2s)',
-    '',
-    RULE_80,
-    '❯',
-    RULE_80,
-    '  ⏵⏵ auto mode on · esc to interrupt',
-  ].join('\r\n')
-
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
     address: 't1',
     machine: null,
-    engine: 'claude',
+    engine: 'pi',
     name: null,
-    title: 'Claude',
+    title: 'pi',
     labels: {},
-    argv: ['claude'],
+    argv: ['pi'],
     cwd: '/workspace/demo',
     state: 'live',
     created_ms: 1,
@@ -62,13 +48,13 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     signal: null,
     turn: 1,
     reported: true,
-    status: { state: 'working', app: 'claude-code' },
+    status: { state: 'working', app: 'pi' },
     status_ms: 1,
     records: {},
     foreground: {
       pid: 101,
-      name: 'claude',
-      argv: ['claude'],
+      name: 'pi',
+      argv: ['pi'],
       cwd: '/workspace/demo',
     },
     first_message: null,
@@ -83,7 +69,7 @@ function makeContext(
 ): LivePreviewTerminalContext {
   return {
     address: 't1',
-    engine: 'claude',
+    engine: 'pi',
     machine: null,
     state: 'live',
     statusState: 'working',
@@ -93,7 +79,6 @@ function makeContext(
     awaitingReply: true,
     totalLines: 4,
     lastMessageId: 'u1',
-    lastUserPrompt: 'Describe Amberlake',
     lastAssistantText: null,
     ...overrides,
   }
@@ -255,49 +240,58 @@ describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
     ])
   })
 
-  test('@xterm/headless silently ignores OSC 7599 frames with zero visible screen leak', async () => {
-    const buf = new HeadlessScreenBuffer(80, 24)
-    try {
-      const mixed = [
-        'VISIBLE_BEFORE\r\n',
-        encodeOsc7599Frame('s', 1, 'r1'),
-        encodeOsc7599Frame('k', 2, 'hidden thinking'),
-        encodeOsc7599Frame('t', 3, '<Slider value={10} />'),
-        encodeOsc7599Frame('e', 4, ''),
-        'VISIBLE_AFTER\r\n',
-      ].join('')
-      await new Promise<void>((resolve) => buf.write(mixed, resolve))
-      const plain = buf.readPlainScreen()
-      expect(plain).toContain('VISIBLE_BEFORE')
-      expect(plain).toContain('VISIBLE_AFTER')
-      expect(plain).not.toContain('7599')
-      expect(plain).not.toContain('hidden thinking')
-      expect(plain).not.toContain('<Slider')
-    } finally {
-      buf.dispose()
-    }
+  test('stripAnsi removes OSC 7599 frames cleanly with zero visible text leak', () => {
+    const mixed = [
+      'VISIBLE_BEFORE\r\n',
+      encodeOsc7599Frame('s', 1, 'r1'),
+      encodeOsc7599Frame('k', 2, 'hidden thinking'),
+      encodeOsc7599Frame('t', 3, '<Slider value={10} />'),
+      encodeOsc7599Frame('e', 4, ''),
+      'VISIBLE_AFTER\r\n',
+    ].join('')
+    const plain = stripAnsi(mixed, 'screen')
+    expect(plain).toContain('VISIBLE_BEFORE')
+    expect(plain).toContain('VISIBLE_AFTER')
+    expect(plain).not.toContain('7599')
+    expect(plain).not.toContain('hidden thinking')
+    expect(plain).not.toContain('<Slider')
   })
 })
 
-describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
-  test('valid OSC 7599 promotes to source: structured, suppresses PTY scraping for that turn, and falls back to Tier 2 PTY on the next turn when absent', async () => {
+describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)', () => {
+  test('streams local pi over OSC 7599 while never attaching claude, codex, or agy', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
-    const terminal = makeTerminal({ address: 't-mix', engine: 'claude' })
-    const ctx = makeContext({ address: 't-mix', engine: 'claude', turn: 1 })
+    const terminals = new Map<string, HerdrTerminal>([
+      ['t-pi', makeTerminal({ address: 't-pi', engine: 'pi' })],
+      ['t-claude', makeTerminal({ address: 't-claude', engine: 'claude' })],
+      ['t-codex', makeTerminal({ address: 't-codex', engine: 'codex' })],
+      ['t-agy', makeTerminal({ address: 't-agy', engine: 'agy' })],
+    ])
+    const contexts = new Map<string, LivePreviewTerminalContext>([
+      ['t-pi', makeContext({ address: 't-pi', engine: 'pi', turn: 1 })],
+      [
+        't-claude',
+        makeContext({ address: 't-claude', engine: 'claude', turn: 1 }),
+      ],
+      [
+        't-codex',
+        makeContext({ address: 't-codex', engine: 'codex', turn: 1 }),
+      ],
+      ['t-agy', makeContext({ address: 't-agy', engine: 'agy', turn: 1 })],
+    ])
     let activeHandlers: HerdrAttachHandlers | null = null
-    let attachCount = 0
+    const attached: string[] = []
     let closeCount = 0
 
     const hub = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 10,
       localSettlingTtlMs: 120,
-      attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
-        attachCount++
+      attach: async (opts, handlers): Promise<HerdrAttachHandle> => {
+        attached.push(opts.terminal)
         activeHandlers = handlers
         return {
-          terminal,
+          terminal: terminals.get(opts.terminal)!,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -307,33 +301,44 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
           },
         }
       },
-      findTerminal: () => terminal,
-      getContext: () => ctx,
+      findTerminal: (addr) => terminals.get(addr),
+      getContext: (addr) => contexts.get(addr) ?? null,
       onPreview: (u) => updates.push(u),
     })
 
     try {
-      // Turn 1: OSC 7599 arrives alongside PTY TUI redraw -> Tier 1 structured wins, PTY text is NEVER emitted!
-      hub.sync('t-mix')
+      // claude, codex, agy must NEVER open observe attach or emit PTY previews.
+      hub.sync('t-claude')
+      hub.sync('t-codex')
+      hub.sync('t-agy')
       await wait(15)
-      expect(attachCount).toBe(1)
+      expect(attached).toEqual([])
+      expect(hub.activeCount).toBe(0)
+      expect(hub.activeStreamCount).toBe(0)
+
+      // pi opens observe attach and streams lossless OSC 7599 frames (ignoring non-OSC PTY bytes).
+      hub.sync('t-pi')
+      await wait(15)
+      expect(attached).toEqual(['t-pi'])
 
       const turn1Bytes = Buffer.from(
         [
           encodeOsc7599Frame('s', 1, 'r1'),
           encodeOsc7599Frame('k', 2, 'Lossless thought'),
           encodeOsc7599Frame('t', 3, 'Exact **MDX** `<Slider />`'),
-          claudeFrame('Scraped PTY fallback that must stay suppressed'),
+          'Plain terminal noise that must never be scraped\r\n',
         ].join(''),
         'utf8',
       )
       activeHandlers!.onData(turn1Bytes)
-      await wait(45)
+      await wait(25)
 
-      expect(updates.some((u) => u.source === 'pty')).toBe(false)
-      expect(updates.some((u) => u.text?.includes('Scraped PTY'))).toBe(false)
+      expect(updates.every((u) => u.source === 'structured')).toBe(true)
+      expect(
+        updates.some((u) => u.text?.includes('Plain terminal noise')),
+      ).toBe(false)
       expect(updates.at(-1)).toMatchObject({
-        terminal: 't-mix',
+        terminal: 't-pi',
         source: 'structured',
         thinking: 'Lossless thought',
         text: 'Exact **MDX** `<Slider />`',
@@ -345,9 +350,10 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
         Buffer.from(encodeOsc7599Frame('e', 4, ''), 'utf8'),
       )
       expect(updates.at(-1)?.phase).toBe('settling')
-      ctx.statusState = 'idle'
-      ctx.awaitingReply = false
-      hub.notifyTranscriptCommitted('t-mix', {
+      const piCtx = contexts.get('t-pi')!
+      piCtx.statusState = 'idle'
+      piCtx.awaitingReply = false
+      hub.notifyTranscriptCommitted('t-pi', {
         totalLines: 5,
         lastMessageId: 'a1',
         awaitingReply: false,
@@ -357,27 +363,6 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       expect(hub.activeCount).toBe(0)
       expect(hub.activeStreamCount).toBe(0)
       expect(closeCount).toBe(1)
-
-      // Turn 2: NO OSC 7599 emitted -> hub cleanly falls back to Tier 2 PTY (`source: 'pty'`)!
-      ctx.turn = 2
-      ctx.statusState = 'working'
-      ctx.awaitingReply = true
-      ctx.lastMessageId = 'u2'
-      ctx.lastAssistantText = null
-      hub.sync('t-mix')
-      await wait(15)
-      expect(attachCount).toBe(2)
-
-      activeHandlers!.onData(
-        Buffer.from(claudeFrame('Turn 2 fell back to Tier 2 PTY'), 'utf8'),
-      )
-      await wait(40)
-      expect(updates.at(-1)).toMatchObject({
-        terminal: 't-mix',
-        source: 'pty',
-        text: 'Turn 2 fell back to Tier 2 PTY',
-        phase: 'streaming',
-      })
     } finally {
       hub.dispose()
       expect(hub.activeCount).toBe(0)
@@ -406,14 +391,13 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     let activeHandlers: HerdrAttachHandlers | null = null
 
     const hub = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 10,
       remoteSettlingTtlMs: 120,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         activeHandlers = handlers
         return {
           terminal: remoteVela,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -466,38 +450,25 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     }
   })
 
-  test('HerdrStreamingRevealState bypasses herdr-live-iui-mask when livePreviewSource is structured and keeps masking for pty', () => {
-    const unfencedUiCode = [
+  test('HerdrStreamingRevealState passes structured interactive MDX through verbatim without PTY masking', () => {
+    const mdxStream = [
       'Here is your interactive widget:',
+      '<vela-js>',
       'const [count, setCount] = useState(1)',
-      'return (<Card><Metric label="Count" value={count} /></Card>)',
+      '</vela-js>',
+      '<Card><Metric label="Count" value={count} /></Card>',
     ].join('\n')
 
-    const ptyState = new HerdrStreamingRevealState()
-    const ptyOut = ptyState.sync({
-      sessionKey: 'pty-1',
-      committedMessageId: null,
-      committedText: '',
-      livePreviewText: unfencedUiCode,
-      livePreviewSource: 'pty',
-      following: true,
-      reducedMotion: true,
-    })
-    expect(ptyOut.previewMaskedIntelligentUi).toBe(true)
-    expect(ptyOut.previewText).toBe('Here is your interactive widget:')
-
-    const structuredState = new HerdrStreamingRevealState()
-    const structuredOut = structuredState.sync({
+    const state = new HerdrStreamingRevealState()
+    const out = state.sync({
       sessionKey: 'structured-1',
       committedMessageId: null,
       committedText: '',
-      livePreviewText: unfencedUiCode,
-      livePreviewSource: 'structured',
+      livePreviewText: mdxStream,
       following: true,
       reducedMotion: true,
     })
-    expect(structuredOut.previewMaskedIntelligentUi).toBe(false)
-    expect(structuredOut.previewText).toBe(unfencedUiCode)
+    expect(out.previewText).toBe(mdxStream)
   })
 
   test('keeps observe attach and Osc7599Decoder anti-spoofing alive across mid-turn tool commits, settling TTL expiry, and notifySent steering', async () => {
@@ -602,6 +573,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       handlers!.onData(
         Buffer.from(encodeOsc7599Frame('t', 6, 'continues intact.'), 'utf8'),
       )
+      await wait(25)
       expect(updates.at(-1)?.text).toBe('Step 2 prefix continues intact.')
 
       // Long-running second tool (> settlingTtlMs 35ms) expires settling preview WITHOUT tearing down attach!
@@ -629,18 +601,18 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     }
   })
 
-  test('drains buffered trailing OSC 7599 frames on working -> done, guards stale/user-only commits, clears promoted PTY, and resets fallback/empty localVelaDirect', async () => {
+  test('drains buffered trailing OSC 7599 frames on working -> done, guards stale/user-only commits, and resets attach exhaustion and empty localVelaDirect', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
     const terminal = makeTerminal({
       address: 'sshbox/t-edge',
       machine: 'sshbox',
-      engine: 'claude',
-      status: { state: 'working', app: 'claude-code' },
+      engine: 'pi',
+      status: { state: 'working', app: 'pi' },
     })
     const ctx = makeContext({
       address: 'sshbox/t-edge',
       machine: 'sshbox',
-      engine: 'claude',
+      engine: 'pi',
       statusState: 'working',
       totalLines: 2,
       lastMessageId: 'a1',
@@ -653,7 +625,6 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     let failAttach = false
 
     const hub = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 10,
       streamReconnectBaseMs: 5,
       remoteSettlingTtlMs: 200,
       maxBytes: 10,
@@ -664,7 +635,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
         return {
           terminal,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -687,22 +658,14 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
     })
 
     try {
-      // 1. PTY preview published, then promoted by control-only turn_start -> emits clear (no stale PTY!).
       hub.sync('sshbox/t-edge')
       await wait(15)
-      activeHandlers!.onData(Buffer.from(claudeFrame('PTY text'), 'utf8'))
-      await wait(35)
-      expect(updates.at(-1)).toMatchObject({ source: 'pty', text: 'PTY text' })
 
-      activeHandlers!.onData(
-        Buffer.from(encodeOsc7599Frame('s', 1, 't-turn'), 'utf8'),
-      )
-      expect(updates.at(-1)?.text).toBeNull()
-
-      // 2. Truncation latch (maxBytes = 10): 3x3B CJK = 9B + 3B CJK truncated -> subsequent 1B ASCII MUST NOT sneak past!
+      // 1. Truncation latch (maxBytes = 10): 3x3B CJK = 9B + 3B CJK truncated -> subsequent 1B ASCII MUST NOT sneak past!
       activeHandlers!.onData(
         Buffer.from(
           [
+            encodeOsc7599Frame('s', 1, 't-turn'),
             encodeOsc7599Frame('t', 2, '你好世'), // 9 UTF-8 bytes
             encodeOsc7599Frame('t', 3, '界'), // exceeds 10 B -> truncated & latched
             encodeOsc7599Frame('t', 4, '!'), // 1 B ASCII must NOT append after dropped '界'
@@ -712,7 +675,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       )
       expect(updates.at(-1)?.text).toBe('你好世')
 
-      // 3. Stale Turn 1 read (same baseTotalLines=2, baseLastMessageId='a1', awaitingReply=false) MUST NOT clear Turn 2!
+      // 2. Stale Turn 1 read (same baseTotalLines=2, baseLastMessageId='a1', awaitingReply=false) MUST NOT clear Turn 2!
       hub.notifyTranscriptCommitted('sshbox/t-edge', {
         totalLines: 2,
         lastMessageId: 'a1',
@@ -722,7 +685,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       })
       expect(updates.at(-1)?.text).toBe('你好世')
 
-      // 4. Buffered trailing frame in coalescer is drained when working -> done arrives!
+      // 3. Buffered trailing frame in coalescer is drained when working -> done arrives!
       activeHandlers!.onData(
         Buffer.from(encodeOsc7599Frame('s', 1, 't-turn-2'), 'utf8'),
       )
@@ -741,7 +704,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
         phase: 'settling',
       })
 
-      // 5. User-only commit while settling MUST NOT clear settling preview before assistant reply arrives!
+      // 4. User-only commit while settling MUST NOT clear settling preview before assistant reply arrives!
       hub.notifyTranscriptCommitted('sshbox/t-edge', {
         totalLines: 3,
         lastMessageId: 'u2',
@@ -754,7 +717,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
         phase: 'settling',
       })
 
-      // 6. Remote vela stream fallback resets cleanly on the next turn (not permanently blacklisted!).
+      // 5. Remote vela stream failure resets cleanly on the next turn (not permanently blacklisted!).
       ctx.engine = 'vela'
       ctx.turn = 2
       ctx.statusState = 'working'
@@ -764,7 +727,7 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       await wait(90)
       expect(attachAttempts - attemptsBefore).toBe(3)
 
-      // Next turn clears fallback blacklist and attaches cleanly!
+      // Next turn clears failure blacklist and attaches cleanly!
       failAttach = false
       ctx.turn = 3
       const attemptsBeforeT3 = attachAttempts
@@ -772,20 +735,36 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
       await wait(25)
       expect(attachAttempts).toBe(attemptsBeforeT3 + 1)
 
-      // 7. Empty localVelaDirect entry (prose-less toolcall_end) clears on rebind instead of blocking sync()!
+      // 6. Empty localVelaDirect entry (prose-less toolcall_end) clears on rebind to pi and attaches cleanly!
+      const localPi = makeTerminal({
+        address: 't-local',
+        machine: null,
+        engine: 'pi',
+        status: { state: 'working', app: 'pi' },
+      })
       const localCtx = makeContext({
         address: 't-local',
         machine: null,
         engine: 'vela',
         statusState: 'working',
       })
+      let localPiHandlers: HerdrAttachHandlers | null = null
       const localHub = new HerdrLiveStreamHub({
+        attach: async (_opts, h) => {
+          localPiHandlers = h
+          return {
+            terminal: localPi,
+            automaticInput: false,
+            resizeNotifications: false,
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+        findTerminal: (a) => (a === 't-local' ? localPi : undefined),
         getContext: (a) => (a === 't-local' ? localCtx : null),
-        readScreen: async () => ({
-          text: claudeFrame('Rebound Claude'),
-          complete: true,
-        }),
-        pollIntervalMs: 12,
         onPreview: (u) => updates.push(u),
       })
       try {
@@ -808,15 +787,25 @@ describe('HerdrLiveStreamHub Tier 1 <-> Tier 2 orchestration', () => {
             },
           ],
         )
-        // Rebind terminal from local vela to claude -> localVelaDirect must clear and track claude!
-        localCtx.engine = 'claude'
+        // Rebind terminal from local vela to pi -> localVelaDirect must clear and attach pi!
+        localCtx.engine = 'pi'
         localHub.sync('t-local')
-        await wait(35)
+        await wait(20)
+        expect(localPiHandlers).not.toBeNull()
+        localPiHandlers!.onData(
+          Buffer.from(
+            [
+              encodeOsc7599Frame('s', 1, 'pi-rebind'),
+              encodeOsc7599Frame('t', 2, 'Rebound Pi'),
+            ].join(''),
+            'utf8',
+          ),
+        )
         expect(updates.at(-1)).toMatchObject({
           terminal: 't-local',
-          engine: 'claude',
-          source: 'pty',
-          text: 'Rebound Claude',
+          engine: 'pi',
+          source: 'structured',
+          text: 'Rebound Pi',
         })
       } finally {
         localHub.dispose()
@@ -1071,7 +1060,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     }
   })
 
-  test('HerdrLiveStreamHub attaches pi immediately in structuredOnly mode before remote JSONL catches up and upgrades in place to Tier 2 PTY if OSC is absent', async () => {
+  test('HerdrLiveStreamHub attaches pi immediately before remote JSONL catches up and ignores non-OSC PTY redraws', async () => {
     const updates: HerdrLivePreviewUpdate[] = []
     const piTerm = makeTerminal({
       address: 'sshbox/t-pi-osc',
@@ -1088,13 +1077,11 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       statusState: 'working',
       // Turn 2 just began; remote JSONL has not yet observed the new user message.
       awaitingReply: false,
-      lastUserPrompt: 'Explain 97',
     })
     let attachCount = 0
     let activeHandlers: HerdrAttachHandlers | null = null
 
     const hub = new HerdrLiveStreamHub({
-      streamExtractIntervalMs: 10,
       remoteSettlingTtlMs: 120,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         attachCount++
@@ -1102,7 +1089,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         return {
           terminal: piTerm,
           automaticInput: false,
-          resizeNotifications: true,
+          resizeNotifications: false,
           write: () => {},
           resize: () => {},
           focus: () => {},
@@ -1119,17 +1106,13 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       '\x1b[?1049h\x1b[H',
       '\x1b[0;48;2;45;59;71m Explain 97                                                                    \x1b[0m',
       '',
-      ' 97 is prime from PTY fallback.',
+      ' 97 is prime from PTY redraw that must not be scraped.',
       '',
       `\x1b[38;2;97;147;140m── ⠸ Working ${'─'.repeat(67)}\x1b[0m`,
-      '',
-      `\x1b[38;2;97;147;140m${'─'.repeat(80)}\x1b[0m`,
-      '~/repo (main)',
-      '1.0%/1.0M (auto)     claude-sonnet • medium',
     ].join('\r\n')
 
     try {
-      // 1. Even with awaitingReply=false, pi attaches in structuredOnly mode: PTY text is suppressed while OSC streams immediately!
+      // Even with awaitingReply=false, pi attaches immediately; plain PTY bytes produce 0 previews while OSC streams verbatim!
       hub.sync('sshbox/t-pi-osc')
       await wait(15)
       expect(attachCount).toBe(1)
@@ -1149,6 +1132,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
           'utf8',
         ),
       )
+      await wait(25)
       expect(updates.at(-1)).toMatchObject({
         terminal: 'sshbox/t-pi-osc',
         engine: 'pi',
@@ -1158,7 +1142,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         phase: 'streaming',
       })
 
-      // 2. Turn 2 without OSC 7599: starts in structuredOnly (0 stale PTY), then awaitingReply flips true -> upgrades in place on SAME handle!
+      // Turn 2 without OSC 7599 emits 0 PTY previews even after awaitingReply flips true (JSONL delivers cleanly on commit).
       ctx.statusState = 'done'
       hub.sync('sshbox/t-pi-osc')
       hub.clear('sshbox/t-pi-osc')
@@ -1166,7 +1150,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
 
       ctx.turn = 2
       ctx.statusState = 'working'
-      ctx.awaitingReply = false
+      ctx.awaitingReply = true
       hub.sync('sshbox/t-pi-osc')
       await wait(15)
       expect(attachCount).toBe(2)
@@ -1174,19 +1158,6 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       activeHandlers!.onData(Buffer.from(piPtyFrame, 'utf8'))
       await wait(30)
       expect(updates).toHaveLength(0)
-
-      ctx.awaitingReply = true
-      hub.sync('sshbox/t-pi-osc')
-      await wait(35)
-      // Upgraded in place without closing/reopening attach!
-      expect(attachCount).toBe(2)
-      expect(updates.at(-1)).toMatchObject({
-        terminal: 'sshbox/t-pi-osc',
-        engine: 'pi',
-        source: 'pty',
-        text: '97 is prime from PTY fallback.',
-        phase: 'streaming',
-      })
     } finally {
       hub.dispose()
       expect(hub.activeCount).toBe(0)

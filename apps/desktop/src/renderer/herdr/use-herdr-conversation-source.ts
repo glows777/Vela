@@ -331,11 +331,6 @@ export function useHerdrConversationSource({
       thinkingSessionId,
       livePhase: livePreview?.phase,
       liveSource: livePreview?.source,
-      liveEngine:
-        normalizeHerdrEngine(livePreview?.engine) ??
-        normalizeHerdrEngine(state.binding.engine) ??
-        normalizeHerdrEngine(terminal.engine) ??
-        undefined,
       hasRawLivePreview,
       optimisticIds,
       optimisticCount: optimisticMessages?.length ?? 0,

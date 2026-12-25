@@ -16,7 +16,6 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Terminal } from '@xterm/headless'
 import { clientEnv } from '../../../test/support/loopback.ts'
 import * as fd from '../src/main/herdr/adapters/codex/fallback-fd.ts'
 import { selectDaemonThread } from '../src/main/herdr/adapters/codex/fallback-select.ts'
@@ -170,16 +169,278 @@ async function until(
   }
 }
 
+function createVtScreen(
+  cols: number,
+  rows: number,
+  writeReply: (reply: string) => void,
+) {
+  const blankRow = () => Array<string>(cols).fill(' ')
+  const grid: string[][] = Array.from({ length: rows }, blankRow)
+  let row = 0
+  let col = 0
+  let savedRow = 0
+  let savedCol = 0
+  let title = ''
+  let pending = ''
+
+  const clampRow = (r: number) => Math.max(0, Math.min(rows - 1, r))
+  const clampCol = (c: number) => Math.max(0, Math.min(cols - 1, c))
+  const scrollUp = (count = 1) => {
+    for (let i = 0; i < count; i++) {
+      grid.shift()
+      grid.push(blankRow())
+    }
+  }
+  const clearAll = () => {
+    for (let r = 0; r < rows; r++) grid[r] = blankRow()
+  }
+
+  const handleCsi = (paramsStr: string, final: string) => {
+    const priv =
+      paramsStr.startsWith('?') || paramsStr.startsWith('>')
+        ? paramsStr[0]!
+        : ''
+    const nums = (priv ? paramsStr.slice(1) : paramsStr)
+      .split(';')
+      .map((s) => (s ? Number.parseInt(s, 10) : 0))
+    const p1 = nums[0] || 0
+    const p2 = nums[1] || 0
+    if (priv === '?') {
+      if (final === '6' || (final === 'n' && p1 === 6)) {
+        writeReply(`\x1b[?${row + 1};${col + 1}R`)
+      } else if (final === 'u') {
+        writeReply('\x1b[?0u')
+      } else if ((final === 'h' || final === 'l') && p1 === 1049) {
+        clearAll()
+        row = 0
+        col = 0
+      }
+      return
+    }
+    if (priv === '>') return
+    switch (final) {
+      case 'A':
+        row = clampRow(row - (p1 || 1))
+        break
+      case 'B':
+        row = clampRow(row + (p1 || 1))
+        break
+      case 'C':
+        col = clampCol(col + (p1 || 1))
+        break
+      case 'D':
+        col = clampCol(col - (p1 || 1))
+        break
+      case 'E':
+        row = clampRow(row + (p1 || 1))
+        col = 0
+        break
+      case 'F':
+        row = clampRow(row - (p1 || 1))
+        col = 0
+        break
+      case 'G':
+        col = clampCol((p1 || 1) - 1)
+        break
+      case 'd':
+        row = clampRow((p1 || 1) - 1)
+        break
+      case 'H':
+      case 'f':
+        row = clampRow((p1 || 1) - 1)
+        col = clampCol((p2 || 1) - 1)
+        break
+      case 'J':
+        if (p1 === 2 || p1 === 3) {
+          clearAll()
+        } else if (p1 === 0) {
+          for (let c = col; c < cols; c++) grid[row]![c] = ' '
+          for (let r = row + 1; r < rows; r++) grid[r] = blankRow()
+        } else if (p1 === 1) {
+          for (let r = 0; r < row; r++) grid[r] = blankRow()
+          for (let c = 0; c <= col; c++) grid[row]![c] = ' '
+        }
+        break
+      case 'K':
+        if (p1 === 0) {
+          for (let c = col; c < cols; c++) grid[row]![c] = ' '
+        } else if (p1 === 1) {
+          for (let c = 0; c <= col; c++) grid[row]![c] = ' '
+        } else if (p1 === 2) {
+          grid[row] = blankRow()
+        }
+        break
+      case 'X': {
+        const n = Math.min(cols - col, p1 || 1)
+        for (let c = col; c < col + n; c++) grid[row]![c] = ' '
+        break
+      }
+      case 'P': {
+        const n = Math.min(cols - col, p1 || 1)
+        grid[row]!.splice(col, n)
+        while (grid[row]!.length < cols) grid[row]!.push(' ')
+        break
+      }
+      case '@': {
+        const n = Math.min(cols - col, p1 || 1)
+        grid[row]!.splice(col, 0, ...Array<string>(n).fill(' '))
+        grid[row]!.length = cols
+        break
+      }
+      case 'S':
+        scrollUp(p1 || 1)
+        break
+      case 's':
+        savedRow = row
+        savedCol = col
+        break
+      case 'u':
+        row = savedRow
+        col = savedCol
+        break
+      case 'n':
+        if (p1 === 6) writeReply(`\x1b[${row + 1};${col + 1}R`)
+        break
+      case 'c':
+        if (p1 === 0) writeReply('\x1b[?62;22c')
+        break
+      default:
+        break
+    }
+  }
+
+  return {
+    feed(chunk: Uint8Array | string) {
+      const s =
+        pending +
+        (typeof chunk === 'string'
+          ? chunk
+          : Buffer.from(chunk).toString('utf8'))
+      pending = ''
+      let i = 0
+      while (i < s.length) {
+        const ch = s[i]!
+        if (ch === '\x1b') {
+          if (i + 1 >= s.length) {
+            pending = s.slice(i)
+            break
+          }
+          const next = s[i + 1]!
+          if (next === '[') {
+            let j = i + 2
+            while (
+              j < s.length &&
+              (s.charCodeAt(j) < 0x40 || s.charCodeAt(j) > 0x7e)
+            ) {
+              j++
+            }
+            if (j >= s.length) {
+              pending = s.slice(i)
+              break
+            }
+            handleCsi(s.slice(i + 2, j), s[j]!)
+            i = j + 1
+            continue
+          }
+          if (next === ']') {
+            let j = i + 2
+            let end = -1
+            let step = 1
+            while (j < s.length) {
+              if (s[j] === '\x07') {
+                end = j
+                step = 1
+                break
+              }
+              if (s[j] === '\x1b' && j + 1 < s.length && s[j + 1] === '\\') {
+                end = j
+                step = 2
+                break
+              }
+              j++
+            }
+            if (end < 0) {
+              pending = s.slice(i)
+              break
+            }
+            const body = s.slice(i + 2, end)
+            if (body.startsWith('0;') || body.startsWith('2;')) {
+              title = body.slice(2)
+            } else if (body === '10;?') {
+              writeReply('\x1b]10;rgb:ffff/ffff/ffff\x07')
+            } else if (body === '11;?') {
+              writeReply('\x1b]11;rgb:0000/0000/0000\x07')
+            }
+            i = end + step
+            continue
+          }
+          if (next === '7') {
+            savedRow = row
+            savedCol = col
+            i += 2
+            continue
+          }
+          if (next === '8') {
+            row = savedRow
+            col = savedCol
+            i += 2
+            continue
+          }
+          if (next === '(' || next === ')') {
+            if (i + 2 >= s.length) {
+              pending = s.slice(i)
+              break
+            }
+            i += 3
+            continue
+          }
+          i += 2
+          continue
+        }
+        if (ch === '\r') {
+          col = 0
+          i++
+          continue
+        }
+        if (ch === '\n') {
+          if (row >= rows - 1) scrollUp(1)
+          else row++
+          i++
+          continue
+        }
+        if (ch === '\b') {
+          col = Math.max(0, col - 1)
+          i++
+          continue
+        }
+        const cp = s.codePointAt(i)!
+        const step = cp > 0xffff ? 2 : 1
+        if (cp >= 0x20) {
+          if (col >= cols) {
+            col = 0
+            if (row >= rows - 1) scrollUp(1)
+            else row++
+          }
+          grid[row]![col] = s.slice(i, i + step)
+          col++
+        }
+        i += step
+      }
+    },
+    getTitle: () => title,
+    getText: () => grid.map((line) => line.join('').trimEnd()).join('\n'),
+  }
+}
+
 function launch(
   binary: string,
   dir: ReturnType<typeof scratch>,
   marker: string,
 ) {
   const size = { cols: 110, rows: 36 }
-  const screen = new Terminal({ ...size, allowProposedApi: true })
-  let title = ''
-  screen.onTitleChange((value) => {
-    title = value
+  let ptyRef: ReturnType<typeof Bun.spawn>['terminal'] | undefined
+  const screen = createVtScreen(size.cols, size.rows, (reply) => {
+    ptyRef?.write(reply)
   })
   const created = Date.now()
   const child = Bun.spawn([binary, '--no-alt-screen', `Say ${marker}`], {
@@ -194,23 +455,23 @@ function launch(
     terminal: {
       ...size,
       data(_pty, data) {
-        screen.write(data)
+        screen.feed(data)
       },
     },
   })
   const pty = child.terminal!
-  screen.onData((data) => pty.write(data))
-  const text = () => {
-    const view = screen.buffer.active
-    return Array.from({ length: size.rows }, (_, i) =>
-      view.getLine(view.baseY + i)?.translateToString(true),
-    ).join('\n')
-  }
+  ptyRef = pty
+  const text = () => screen.getText()
   const wait = (check: (title: string, screen: string) => boolean) =>
     until(
-      () => check(title, text()),
+      () => check(screen.getTitle(), text()),
       () =>
-        JSON.stringify({ marker, title, exit: child.exitCode, text: text() }),
+        JSON.stringify({
+          marker,
+          title: screen.getTitle(),
+          exit: child.exitCode,
+          text: text(),
+        }),
       45_000,
     )
   return {
@@ -237,7 +498,7 @@ function launch(
         localIO(dir.home),
         dir.cwd,
         child.pid,
-        title,
+        screen.getTitle(),
         created,
       )
       if (result?.kind !== 'file')
@@ -254,7 +515,6 @@ function launch(
       if (child.exitCode === null) child.kill('SIGKILL')
       await child.exited
       pty.close()
-      screen.dispose()
     },
   }
 }

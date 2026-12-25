@@ -44,7 +44,9 @@ import {
 export type HerdrQueueClient = Pick<
   HerdrClient,
   'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach' | 'setQueues'
->
+> & {
+  readScreen?: HerdrClient['readScreen']
+}
 
 export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
