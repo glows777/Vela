@@ -1,8 +1,13 @@
 /**
  * Pure Layer 2 reveal pacing math and session/guardrail state machine.
- * Uses EMA incoming-velocity estimation + soft floor (~22 cps) + elastic streaming cushion
- * (~170ms) so steady streams flow at ~100% duty cycle while bursts drain within <= 0.85s.
- * Shares Markdown-aware matching and grapheme/link-safe boundaries via `shared/herdr-live-match.ts`.
+ * Uses Alma's smooth `ByWord` locked-rate algorithm:
+ * - Inter-burst gap EMA (gaps <= 1000ms: `gap = (gap*2 + g) / 3`)
+ * - Locked linear burst rate `rate = backlog / clamp(gap, catchUp, 1000ms)`
+ *   (floor `>= 240` chars/sec when `over === catchUp`), eliminating breathing slowdown
+ * - Word-snap overdraft carry deduction (`carry -= Math.max(next - shown, n)`)
+ *   so long words never multiply effective reveal speed
+ * - `ByWord` snapping: Latin words + trailing whitespace; CJK ideographs and kana stand alone
+ * - Shares Markdown-aware matching and grapheme/link-safe boundaries via `shared/herdr-live-match.ts`.
  * Zero DOM, `node:*`, `electron`, or `bun:*` imports.
  */
 
@@ -15,28 +20,26 @@ import {
 
 export { computeMarkdownPrefixHandoff, safeRevealBoundary }
 
-const DEFAULT_SOFT_FLOOR_CPS = 22
-const DEFAULT_MAX_STEADY_CPS = 960
-const DEFAULT_CUSHION_SEC = 0.17
-const DEFAULT_DRAIN_SEC = 0.28
-const DEFAULT_MAX_BURST_SEC = 0.85
-const DEFAULT_INITIAL_PAINT_CHARS = 3
-const MAX_FRAME_DT_MS = 50
-const EMA_ALPHA = 0.35
-const MIN_ARRIVAL_DT_MS = 16
-const MAX_ARRIVAL_DT_MS = 2000
-const STREAM_IDLE_CUSHION_HOLD_MS = 420
-const STREAM_IDLE_CUSHION_DECAY_MS = 220
-const MAX_CUSHION_CHARS = 140
+export const DEFAULT_CATCH_UP_MS = 220
+export const HERDR_COMMIT_CATCH_UP_MS = 700
+const DEFAULT_MAX_GAP_MS = 1000
+const DEFAULT_MIN_CATCH_UP_RATE_CPS = 240
+const MAX_FRAME_DT_MS = 100
+const CLAMPED_FRAME_DT_MS = 16
 const HIDDEN_THINKING_LABEL_RE = /^thinking(?:\.{3}|…)$/i
+const CJK_SCRIPT_RE =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u
+const WORD_CHAR_RE = /^[\p{L}\p{N}_]$/u
 
 export type StreamingRevealPacerOptions = {
-  softFloorCps?: number
-  maxSteadyCps?: number
-  cushionSec?: number
-  drainSec?: number
-  maxBurstSec?: number
-  initialPaintChars?: number
+  /** Target catch-up window in milliseconds (default 220ms; 700ms for Herdr JSONL commits). */
+  catchUpMs?: number
+  /** Minimum reveal rate in chars/sec when `over === catchUpMs` (default 240). */
+  minCatchUpRateCps?: number
+  /** Longest inter-burst gap in milliseconds included in the gap EMA (default 1000ms). */
+  maxGapMs?: number
+  /** Paint the first word immediately when starting from `base === 0` (default true). */
+  initialWordPaint?: boolean
 }
 
 export type PacerTargetOptions = {
@@ -44,6 +47,82 @@ export type PacerTargetOptions = {
   minRevealedLen?: number
   streaming?: boolean
   nowMs?: number
+}
+
+export type PacerResetOptions = {
+  nowMs?: number
+  streaming?: boolean
+}
+
+function isWordGapCode(code: number): boolean {
+  return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09
+}
+
+function codePointBefore(text: string, end: number): number {
+  const last = text.charCodeAt(end - 1)
+  if (last >= 0xdc00 && last <= 0xdfff && end >= 2) {
+    const prev = text.charCodeAt(end - 2)
+    if (prev >= 0xd800 && prev <= 0xdbff) {
+      return ((prev - 0xd800) << 10) + (last - 0xdc00) + 0x10000
+    }
+  }
+  return last
+}
+
+/**
+ * Reports whether `cp` stands alone as a `ByWord` reveal unit: Han ideographs
+ * (including `々`), Hiragana, Katakana, and the prolonged sound marks `ー`/`ｰ`.
+ */
+export function isStandaloneWordCodePoint(cp: number): boolean {
+  if (cp < 0x2e80) return false
+  if (cp === 0x30fc || cp === 0xff70) return true
+  const ch = String.fromCodePoint(cp)
+  return WORD_CHAR_RE.test(ch) && CJK_SCRIPT_RE.test(ch)
+}
+
+/**
+ * Snaps `targetIndex` forward onto a `ByWord` reveal boundary within `[0, limit]`:
+ * - Latin words expand to their end plus trailing spaces/newlines
+ * - Each CJK ideograph and kana stands alone as its own word unit
+ * - Preserves surrogate pairs, Regional Indicator flags, combining marks, ZWJ,
+ *   and inline `[label](url)` safety via `safeRevealBoundary`.
+ */
+export function snapWordRevealBoundary(
+  text: string,
+  targetIndex: number,
+  limit = text.length,
+): number {
+  const target = Math.max(0, Math.min(text.length, limit))
+  let idx = Math.max(0, Math.min(target, Math.floor(targetIndex)))
+  if (idx === 0 || idx >= target) return idx
+
+  // Complete UTF-16 surrogate pair if `idx` landed between high and low surrogate.
+  const prevCode = text.charCodeAt(idx - 1)
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+    idx = Math.min(target, idx + 1)
+    if (idx >= target) return target
+  }
+
+  const prevCp = codePointBefore(text, idx)
+  if (isWordGapCode(prevCp) || isStandaloneWordCodePoint(prevCp)) {
+    while (idx < target && isWordGapCode(text.charCodeAt(idx))) idx++
+  } else {
+    while (idx < target && !isWordGapCode(text.charCodeAt(idx))) {
+      const cp = text.codePointAt(idx)!
+      if (isStandaloneWordCodePoint(cp)) break
+      idx += cp > 0xffff ? 2 : 1
+    }
+    while (idx < target && isWordGapCode(text.charCodeAt(idx))) idx++
+  }
+
+  const safe = Math.min(target, safeRevealBoundary(text, idx))
+  let finalIdx = safe
+  if (finalIdx > idx) {
+    while (finalIdx < target && isWordGapCode(text.charCodeAt(finalIdx))) {
+      finalIdx++
+    }
+  }
+  return finalIdx
 }
 
 /** Returns `null` once committed assistant text already covers `previewText`, preventing duplicates. */
@@ -59,39 +138,43 @@ export function reconcileLivePreview(
 }
 
 /**
- * Pure, deterministic EMA velocity-tracking reveal pacer.
- * - While `streaming: true`, tracks incoming arrival rate via EMA, holds a ~170ms elastic
- *   cushion (auto-decaying on pauses), and never starves to 0 between chunks.
- * - While draining (`streaming: false` / settling / single-chunk commit), drains smoothly to 0
- *   within `<= 0.85s` with bounded catch-up on large dumps.
+ * Pure, deterministic `ByWord` locked-rate reveal pacer (ported from Alma's MIT `reveal.go`).
+ * - Tracks inter-burst arrival gaps `<= 1000ms` via EMA `(gap*2 + g) / 3`.
+ * - Computes `over = clamp(gap, catchUpMs, maxGapMs)` once per burst and locks linear
+ *   `rate = backlog / over` (floor `>= 240` chars/sec when `over === catchUpMs`) so reveal
+ *   velocity stays constant instead of breathing/slowing down as backlog shrinks.
+ * - Deducts word-snap overdraft from `carry` (`carry -= Math.max(next - shown, n)`).
  */
 export class StreamingRevealPacer {
-  private readonly softFloorCps: number
-  private readonly maxSteadyCps: number
-  private readonly cushionSec: number
-  private readonly drainSec: number
-  private readonly maxBurstSec: number
-  private readonly initialPaintChars: number
+  private readonly catchUpMs: number
+  private readonly minCatchUpRateCps: number
+  private readonly maxGapMs: number
+  private readonly initialWordPaint: boolean
 
   private targetStr: string
-  private cursor: number
+  private shown: number
+  private carry = 0
   private clockMs = 0
-  private lastArrivalMs: number | null = null
-  private emaCps: number | null = null
+  private arrivedMs: number | null = null
+  private gapMs = 0
+  private lockedRateCps = 0
+  private doneAtMs: number | null = null
+  private doneRateCps = 0
   private streaming = false
-  private drainFloorCps = 0
-  private burstFloorCps = 0
 
   constructor(initialText = '', options?: StreamingRevealPacerOptions) {
-    this.softFloorCps = options?.softFloorCps ?? DEFAULT_SOFT_FLOOR_CPS
-    this.maxSteadyCps = options?.maxSteadyCps ?? DEFAULT_MAX_STEADY_CPS
-    this.cushionSec = options?.cushionSec ?? DEFAULT_CUSHION_SEC
-    this.drainSec = options?.drainSec ?? DEFAULT_DRAIN_SEC
-    this.maxBurstSec = options?.maxBurstSec ?? DEFAULT_MAX_BURST_SEC
-    this.initialPaintChars =
-      options?.initialPaintChars ?? DEFAULT_INITIAL_PAINT_CHARS
+    this.catchUpMs = Math.max(1, options?.catchUpMs ?? DEFAULT_CATCH_UP_MS)
+    this.minCatchUpRateCps = Math.max(
+      1,
+      options?.minCatchUpRateCps ?? DEFAULT_MIN_CATCH_UP_RATE_CPS,
+    )
+    this.maxGapMs = Math.max(
+      this.catchUpMs,
+      options?.maxGapMs ?? DEFAULT_MAX_GAP_MS,
+    )
+    this.initialWordPaint = options?.initialWordPaint ?? true
     this.targetStr = initialText
-    this.cursor = initialText.length
+    this.shown = initialText.length
   }
 
   get targetText(): string {
@@ -102,14 +185,18 @@ export class StreamingRevealPacer {
     return this.targetStr.length
   }
 
-  get estimatedCps(): number | null {
-    return this.emaCps
+  get currentRateCps(): number {
+    return this.lockedRateCps
+  }
+
+  get estimatedGapMs(): number {
+    return this.gapMs
   }
 
   get revealedLength(): number {
-    return this.cursor >= this.targetStr.length
+    return this.shown >= this.targetStr.length
       ? this.targetStr.length
-      : safeRevealBoundary(this.targetStr, this.cursor)
+      : this.shown
   }
 
   get currentText(): string {
@@ -120,23 +207,32 @@ export class StreamingRevealPacer {
   }
 
   get isAnimating(): boolean {
-    return this.revealedLength < this.targetStr.length
+    return this.shown < this.targetStr.length
   }
 
-  reset(initialText = ''): void {
+  reset(initialText = '', options?: PacerResetOptions): void {
+    if (options?.nowMs !== undefined && Number.isFinite(options.nowMs)) {
+      this.clockMs = Math.max(this.clockMs, options.nowMs)
+    }
+    const nextStreaming = options?.streaming ?? false
     this.targetStr = initialText
-    this.cursor = initialText.length
-    this.lastArrivalMs = null
-    this.emaCps = null
-    this.streaming = false
-    this.drainFloorCps = 0
-    this.burstFloorCps = 0
+    this.shown = initialText.length
+    this.carry = 0
+    this.gapMs = 0
+    this.lockedRateCps = 0
+    this.doneAtMs = null
+    this.doneRateCps = 0
+    this.streaming = nextStreaming
+    this.arrivedMs =
+      nextStreaming && initialText.length > 0 ? this.clockMs : null
   }
 
   snap(): string {
-    this.cursor = this.targetStr.length
-    this.drainFloorCps = 0
-    this.burstFloorCps = 0
+    this.shown = this.targetStr.length
+    this.carry = 0
+    this.lockedRateCps = 0
+    this.doneAtMs = null
+    this.doneRateCps = 0
     return this.targetStr
   }
 
@@ -151,19 +247,10 @@ export class StreamingRevealPacer {
     const nextStreaming = options?.streaming ?? false
     if (text === this.targetStr) {
       if (this.streaming && !nextStreaming) {
+        // Stream ended: unlock rate so any remaining backlog finishes over `catchUpMs`.
         this.streaming = false
-        const backlog = Math.max(0, this.targetStr.length - this.cursor)
-        if (backlog > 0) {
-          const finishSec = Math.min(
-            this.maxBurstSec,
-            Math.max(this.drainSec, 0.22 + backlog / 900),
-          )
-          this.drainFloorCps = Math.max(this.drainFloorCps, backlog / finishSec)
-          this.burstFloorCps = Math.max(
-            this.burstFloorCps,
-            backlog / this.maxBurstSec,
-          )
-        }
+        this.lockedRateCps = 0
+        this.carry = Math.min(this.carry, 0)
       } else {
         this.streaming = nextStreaming
       }
@@ -171,141 +258,132 @@ export class StreamingRevealPacer {
     }
 
     const prevLen = this.targetStr.length
-    const shown = this.currentText
-    let base = this.cursor
-    if (options?.minRevealedLen !== undefined) {
-      base = Math.min(text.length, Math.max(0, options.minRevealedLen))
-    } else if (shown && !text.startsWith(shown)) {
-      base = Math.min(text.length, computeMarkdownPrefixHandoff(shown, text))
-    } else if (text.length < base) {
-      base = text.length
-    }
+    const wasIdle = this.shown >= prevLen
+    const shownText = this.currentText
+    let base = this.shown
+    let edited = false
 
-    if (base === 0 && text.trim().length > 0 && this.initialPaintChars > 0) {
-      const firstNonWs = text.search(/\S/)
+    if (options?.minRevealedLen !== undefined) {
       base = safeRevealBoundary(
         text,
-        Math.min(
-          text.length,
-          Math.max(this.initialPaintChars, firstNonWs + this.initialPaintChars),
-        ),
+        Math.min(text.length, Math.max(0, options.minRevealedLen)),
       )
+      edited = true
+    } else if (shownText && !text.startsWith(shownText)) {
+      base = Math.min(
+        text.length,
+        computeMarkdownPrefixHandoff(shownText, text),
+      )
+      edited = true
+    } else if (text.length < base) {
+      base = text.length
+      edited = true
     }
 
-    if (nextStreaming && text.length > prevLen) {
-      if (this.lastArrivalMs !== null) {
-        const dtMs = Math.min(
-          MAX_ARRIVAL_DT_MS,
-          Math.max(MIN_ARRIVAL_DT_MS, this.clockMs - this.lastArrivalMs),
-        )
-        const instCps = ((text.length - prevLen) / dtMs) * 1000
-        this.emaCps =
-          this.emaCps === null
-            ? instCps
-            : this.emaCps * (1 - EMA_ALPHA) + instCps * EMA_ALPHA
+    if (base === 0 && text.trim().length > 0 && this.initialWordPaint) {
+      const firstNonWs = text.search(/\S/)
+      base = snapWordRevealBoundary(text, firstNonWs + 1, text.length)
+    }
+
+    const isBurst = nextStreaming && !edited && text.length > prevLen
+    if (isBurst) {
+      if (this.arrivedMs !== null) {
+        const g = Math.max(0, this.clockMs - this.arrivedMs)
+        if (g <= this.maxGapMs) {
+          this.gapMs = this.gapMs === 0 ? g : (this.gapMs * 2 + g) / 3
+        }
       }
-      this.lastArrivalMs = this.clockMs
+      this.arrivedMs = this.clockMs
+      this.lockedRateCps = 0
     } else if (!nextStreaming) {
-      this.lastArrivalMs = null
+      this.arrivedMs = null
+      this.gapMs = 0
+      this.lockedRateCps = 0
+    } else if (edited) {
+      this.arrivedMs = this.clockMs
+      this.gapMs = 0
+      this.lockedRateCps = 0
     }
 
-    this.streaming = nextStreaming
-    const backlog = Math.max(0, text.length - base)
-    if (backlog > 0) {
-      this.burstFloorCps = Math.max(
-        this.burstFloorCps,
-        backlog / this.maxBurstSec,
-      )
-      if (!nextStreaming) {
-        const finishSec = Math.min(
-          this.maxBurstSec,
-          Math.max(this.drainSec, 0.22 + backlog / 900),
-        )
-        this.drainFloorCps = Math.max(this.drainFloorCps, backlog / finishSec)
-      } else {
-        this.drainFloorCps = 0
-      }
+    if (edited) {
+      this.carry = 0
+    } else if (wasIdle && this.carry < 0 && this.doneAtMs !== null) {
+      const idleSec = Math.max(0, this.clockMs - this.doneAtMs) / 1000
+      this.carry = Math.min(0, this.carry + this.doneRateCps * idleSec)
     }
+    this.doneAtMs = null
+    this.doneRateCps = 0
+    this.streaming = nextStreaming
     this.targetStr = text
-    this.cursor = base
+    this.shown = base
   }
 
   step(dtMs: number): { text: string; revealedLen: number; done: boolean } {
     const rawDtMs = Math.max(0, dtMs)
     this.clockMs += rawDtMs
-    if (this.cursor >= this.targetStr.length) {
-      this.burstFloorCps = 0
-      this.drainFloorCps = 0
+    const target = this.targetStr.length
+    if (this.shown >= target) {
+      this.carry = Math.min(this.carry, 0)
+      this.lockedRateCps = 0
       return {
         text: this.targetStr,
-        revealedLen: this.targetStr.length,
+        revealedLen: target,
         done: true,
       }
     }
-    const dtSec = Math.min(rawDtMs, MAX_FRAME_DT_MS) / 1000
-    const backlog = this.targetStr.length - this.cursor
-    let cps: number
-
-    if (this.streaming) {
-      const idleMs =
-        this.lastArrivalMs !== null
-          ? Math.max(0, this.clockMs - this.lastArrivalMs)
-          : 0
-      const cushionFactor =
-        idleMs <= STREAM_IDLE_CUSHION_HOLD_MS
-          ? 1
-          : Math.max(
-              0,
-              1 -
-                (idleMs - STREAM_IDLE_CUSHION_HOLD_MS) /
-                  STREAM_IDLE_CUSHION_DECAY_MS,
-            )
-      const estCps =
-        this.emaCps ??
-        Math.max(this.softFloorCps, Math.min(140, backlog / 0.35))
-      const targetCushion =
-        Math.min(estCps * this.cushionSec, MAX_CUSHION_CHARS) * cushionFactor
-
-      if (backlog > targetCushion) {
-        cps = estCps + (backlog - targetCushion) / this.drainSec
-      } else if (targetCushion > 0) {
-        const ratio = backlog / targetCushion
-        cps = Math.max(this.softFloorCps, estCps * (0.45 + 0.55 * ratio))
-      } else {
-        cps = Math.max(this.softFloorCps, backlog / this.drainSec)
+    if (rawDtMs === 0) {
+      return {
+        text: this.currentText,
+        revealedLen: this.shown,
+        done: false,
       }
-      cps = Math.max(
-        this.softFloorCps,
-        Math.min(this.maxSteadyCps, cps),
-        this.burstFloorCps,
-      )
-    } else {
-      cps = Math.max(
-        this.softFloorCps,
-        Math.min(this.maxSteadyCps, backlog / this.drainSec),
-        this.drainFloorCps,
-        this.burstFloorCps,
-      )
     }
 
-    const nextCursor = Math.min(
-      this.targetStr.length,
-      this.cursor + cps * dtSec,
-    )
-    const safeLen =
-      nextCursor >= this.targetStr.length
-        ? this.targetStr.length
-        : safeRevealBoundary(this.targetStr, nextCursor)
-    this.cursor = Math.max(nextCursor, safeLen)
-    const done = safeLen >= this.targetStr.length
+    const effectiveDtMs =
+      rawDtMs > MAX_FRAME_DT_MS ? CLAMPED_FRAME_DT_MS : rawDtMs
+    const backlog = target - this.shown
+    let rate = this.lockedRateCps
+    if (rate <= 0) {
+      let overMs = this.catchUpMs
+      if (this.streaming && this.gapMs > this.catchUpMs) {
+        overMs = Math.min(this.gapMs, this.maxGapMs)
+      }
+      rate = backlog / (overMs / 1000)
+      if (overMs === this.catchUpMs) {
+        rate = Math.max(rate, this.minCatchUpRateCps)
+      }
+      this.lockedRateCps = rate
+    }
+
+    this.carry += rate * (effectiveDtMs / 1000)
+    const n = Math.floor(this.carry)
+    if (n <= 0) {
+      return {
+        text: this.currentText,
+        revealedLen: this.shown,
+        done: false,
+      }
+    }
+
+    const candidate = Math.min(this.shown + n, target)
+    const next = snapWordRevealBoundary(this.targetStr, candidate, target)
+    // Word-snap overdraft deduction: charge full revealed word span so long words
+    // never multiply effective speed.
+    this.carry -= Math.max(next - this.shown, n)
+    if (next > this.shown) {
+      this.shown = next
+    }
+    const done = this.shown >= target
     if (done) {
-      this.cursor = this.targetStr.length
-      this.burstFloorCps = 0
-      this.drainFloorCps = 0
+      this.shown = target
+      this.carry = Math.min(this.carry, 0)
+      this.doneAtMs = this.clockMs
+      this.doneRateCps = rate
+      this.lockedRateCps = 0
     }
     return {
-      text: done ? this.targetStr : this.targetStr.slice(0, safeLen),
-      revealedLen: safeLen,
+      text: done ? this.targetStr : this.targetStr.slice(0, this.shown),
+      revealedLen: this.shown,
       done,
     }
   }
@@ -358,9 +436,15 @@ export class HerdrStreamingRevealState {
   private lastSilentSyncSeq = 0
   private forceSnap = false
   private rawThinkingPlaceholder: string | null = null
-  private readonly previewPacer = new StreamingRevealPacer('')
-  private readonly thinkingPacer = new StreamingRevealPacer('')
-  private readonly committedPacer = new StreamingRevealPacer('')
+  private readonly previewPacer = new StreamingRevealPacer('', {
+    catchUpMs: DEFAULT_CATCH_UP_MS,
+  })
+  private readonly thinkingPacer = new StreamingRevealPacer('', {
+    catchUpMs: DEFAULT_CATCH_UP_MS,
+  })
+  private readonly committedPacer = new StreamingRevealPacer('', {
+    catchUpMs: HERDR_COMMIT_CATCH_UP_MS,
+  })
 
   markHidden(): void {
     this.suppressNextCommit = true
