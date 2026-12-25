@@ -319,9 +319,10 @@ describe('Slice C3: HerdrClient Topology Delta/Coalescing & Reference Stability'
     await waitFor(
       () =>
         client.getSnapshot().connection === 'connected' &&
-        client.getSnapshot().terminals.length === 12,
+        client.getSnapshot().terminals.length === 12 &&
+        '' in client.getSnapshot().docs,
       2_000,
-      'client connected with 12 terminals',
+      'client connected with 12 terminals and initial doc settled',
     )
 
     const deltaEvents: Array<{
@@ -359,12 +360,14 @@ describe('Slice C3: HerdrClient Topology Delta/Coalescing & Reference Stability'
     // 20 rapid ticks must coalesce into <= 3 published updates (leading + trailing).
     expect(fullSnapshots.length).toBeGreaterThanOrEqual(1)
     expect(fullSnapshots.length).toBeLessThanOrEqual(3)
-    // Latest delta only upserts the single changed terminal (`t1`), NOT all 12!
-    const lastDelta = deltaEvents.at(-1)?.delta
-    expect(lastDelta).not.toBeNull()
-    expect(lastDelta?.lists?.terminals?.upsert?.map((t) => t.address)).toEqual([
-      't1',
-    ])
+    // Terminal delta only upserts the single changed terminal (`t1`), NOT all 12!
+    const lastTermDelta = deltaEvents.findLast((e) =>
+      Boolean(e.delta?.lists?.terminals),
+    )?.delta
+    expect(lastTermDelta).toBeDefined()
+    expect(
+      lastTermDelta?.lists?.terminals?.upsert?.map((t) => t.address),
+    ).toEqual(['t1'])
   })
 
   test('Mobile Bridge /v1/ws?delta=1 sends compact snapshot_delta frames while standard /v1/ws stays backwards-compatible', async () => {
