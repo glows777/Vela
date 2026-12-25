@@ -180,9 +180,25 @@ html, body {
 .hud-card.entering {
   animation: hud-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
+.hud-card.exiting {
+  opacity: 0;
+  transform: translateX(18px) scale(0.97);
+  pointer-events: none;
+  transition: transform 160ms cubic-bezier(0.32, 0.72, 0, 1), opacity 160ms ease;
+}
 @keyframes hud-in {
   from { opacity: 0; transform: translateX(22px) scale(0.97); }
   to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-card,
+  .hud-card.entering,
+  .hud-card.exiting,
+  .hud-state,
+  .hud-close {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 .hud-card:hover {
   box-shadow: var(--hud-shadow-hover, var(--hud-shadow));
@@ -355,13 +371,19 @@ html, body {
   const stackEl = document.getElementById('hud-stack');
   if (!stackEl) return;
 
+  const EXIT_FALLBACK_MS = 220;
   const nodesById = new Map();
+  const exitingById = new Map();
   const cardsById = new Map();
   const hoveredIds = new Set();
   let icons = {};
   let rafId = 0;
   let lastFrameMs = 0;
   let lastReportedHeight = 0;
+
+  function prefersReducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
 
   function makeSvgIcon(paths, size) {
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -540,6 +562,62 @@ html, body {
     }
   }
 
+  function removeCardWithExit(id, node) {
+    nodesById.delete(id);
+    cardsById.delete(id);
+    hoveredIds.delete(id);
+
+    if (prefersReducedMotion() || !node.el.isConnected) {
+      node.el.remove();
+      if (nodesById.size === 0 && exitingById.size === 0) {
+        lastReportedHeight = 0;
+        hud.reportHeight(0);
+      } else {
+        lastReportedHeight = -1;
+        requestAnimationFrame(reportMeasuredHeight);
+      }
+      return;
+    }
+
+    let finished = false;
+    const onEnd = (event) => {
+      if (event.target !== node.el) return;
+      if (event.propertyName !== 'opacity' && event.propertyName !== 'transform') return;
+      finish();
+    };
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timerId);
+      node.el.removeEventListener('transitionend', onEnd);
+      exitingById.delete(id);
+      node.el.remove();
+      if (nodesById.size === 0 && exitingById.size === 0) {
+        lastReportedHeight = 0;
+        hud.reportHeight(0);
+      } else {
+        lastReportedHeight = -1;
+        requestAnimationFrame(reportMeasuredHeight);
+      }
+    };
+    const timerId = setTimeout(finish, EXIT_FALLBACK_MS);
+    exitingById.set(id, {
+      node,
+      cancel: () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timerId);
+        node.el.removeEventListener('transitionend', onEnd);
+        exitingById.delete(id);
+        node.el.classList.remove('exiting');
+      },
+    });
+    node.el.classList.remove('entering');
+    void node.el.offsetWidth;
+    node.el.addEventListener('transitionend', onEnd);
+    node.el.classList.add('exiting');
+  }
+
   function renderState(state) {
     applyTheme(state);
     if (state.icons) icons = state.icons;
@@ -548,10 +626,7 @@ html, body {
 
     for (const [id, node] of [...nodesById.entries()]) {
       if (!nextIds.has(id)) {
-        node.el.remove();
-        nodesById.delete(id);
-        cardsById.delete(id);
-        hoveredIds.delete(id);
+        removeCardWithExit(id, node);
       }
     }
 
@@ -559,7 +634,13 @@ html, body {
       const card = incoming[i];
       let node = nodesById.get(card.id);
       if (!node) {
-        node = createCardNode(card);
+        const exiting = exitingById.get(card.id);
+        if (exiting) {
+          exiting.cancel();
+          node = exiting.node;
+        } else {
+          node = createCardNode(card);
+        }
         nodesById.set(card.id, node);
       }
       cardsById.set(card.id, {
@@ -577,11 +658,14 @@ html, body {
     }
 
     if (incoming.length === 0) {
-      lastReportedHeight = 0;
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
         lastFrameMs = 0;
+      }
+      if (exitingById.size === 0) {
+        lastReportedHeight = 0;
+        hud.reportHeight(0);
       }
       return;
     }

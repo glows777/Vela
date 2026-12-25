@@ -121,6 +121,7 @@ function MdxMarkdownPre({
       className={className}
       language={language}
       source={source}
+      streaming={streaming}
     >
       {children}
     </StandardCodeBlock>

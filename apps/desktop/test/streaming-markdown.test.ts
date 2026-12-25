@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  escapeSingleLineMathPercent,
+  shieldNonMathDollars,
+} from '../src/renderer/components/markdown-math.ts'
 import { holdbackIncompleteFenceTail } from '../src/renderer/components/streaming-fence-holdback.ts'
 import {
   advanceStreamingInkState,
@@ -438,5 +442,129 @@ describe('ReplyText streaming fence-opener holdback', () => {
     expect(
       visibleText(renderReply('Plain settled {variable} prose.', false)),
     ).toBe('Plain settled {variable} prose.')
+  })
+})
+
+describe('ReplyText offline MIT KaTeX math rendering', () => {
+  test('renders block display math (multiline and single-line $$...$$) and inline $...$ math', () => {
+    const multilineBlock = renderReply(
+      'Equation:\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$',
+      false,
+    )
+    expect(multilineBlock).toContain('class="katex-display"')
+    expect(multilineBlock).toContain('class="katex"')
+
+    const singleLineBlock = renderReply('$$E = mc^2$$', false)
+    expect(singleLineBlock).toContain('class="katex-display"')
+    expect(singleLineBlock).toContain('class="katex"')
+
+    const inlineDouble = renderReply('Inline $$a + b$$ inside prose.', false)
+    expect(inlineDouble).toContain('class="katex"')
+    expect(inlineDouble).not.toContain('class="katex-display"')
+
+    const inlineSubscript = renderReply(
+      'Subscripts $a_1 + a_2 = b_3$ and $\\alpha + \\beta$.',
+      false,
+    )
+    expect(inlineSubscript).toContain('class="katex"')
+    // Underscores inside inline math must not become <em> emphasis.
+    expect(inlineSubscript).not.toContain('<em>')
+
+    const cjkMath = renderReply('当$x > 0$时，和是 $15$，元组 $1,1,1$。', false)
+    expect((cjkMath.match(/class="katex"/g) ?? []).length).toBe(3)
+  })
+
+  test('protects currency amounts, shell env vars, and code from false math rendering while preserving adjacent math', () => {
+    const nonMathCases = [
+      'It costs $5.',
+      'Budget is $100 USD.',
+      'Price range is $5 to $10 today.',
+      'Costs $5 and $10 today.',
+      'Ratio $5/$10 or $5-$10 or $5–$10.',
+      'Spend $100 USD or $200 EUR.',
+      'Prices: ($5) and ($10).',
+      'Check $HOME and $PATH first.',
+      'Look inside $HOME/$PATH.',
+      'Identifier foo$bar$baz stays plain.',
+      'Inline code `$x^2$` stays code.',
+      '```sh\necho $HOME $PATH $x$\n```',
+    ]
+    for (const sample of nonMathCases) {
+      const html = renderReply(sample, false)
+      expect(html, sample).not.toContain('class="katex"')
+      expect(html, sample).not.toContain('katex-error')
+    }
+
+    // Currency followed by real inline math on the same line preserves currency and renders math.
+    const mixed1 = renderReply('from $5 to $x$', false)
+    expect(mixed1).toContain('from $5 to ')
+    expect((mixed1.match(/class="katex"/g) ?? []).length).toBe(1)
+
+    const mixed2 = renderReply('Price is $50 ($x$)', false)
+    expect(mixed2).toContain('Price is $50 (')
+    expect((mixed2.match(/class="katex"/g) ?? []).length).toBe(1)
+
+    const mixed3 = renderReply('Check $HOME and $E = mc^2$', false)
+    expect(mixed3).toContain('Check $HOME and ')
+    expect((mixed3.match(/class="katex"/g) ?? []).length).toBe(1)
+
+    // Shielding is strictly 1:1 length-preserving so UTF-16 source offsets never shift.
+    const offsetSample = 'Cost $5 to $10, formula $x^2$, and $HOME/$PATH.'
+    expect(shieldNonMathDollars(offsetSample).text.length).toBe(
+      offsetSample.length,
+    )
+  })
+
+  test('escapes unescaped % in single-line formulas without breaking multiline LaTeX comments', () => {
+    expect(escapeSingleLineMathPercent('50%')).toBe('50\\%')
+    expect(escapeSingleLineMathPercent('p = 5% \\times n')).toBe(
+      'p = 5\\% \\times n',
+    )
+    expect(escapeSingleLineMathPercent('50\\%')).toBe('50\\%')
+    expect(escapeSingleLineMathPercent('a \\\\%')).toBe('a \\\\\\%')
+    expect(escapeSingleLineMathPercent('x = 1 % comment\n+ 2')).toBe(
+      'x = 1 % comment\n+ 2',
+    )
+
+    const pctHtml = renderReply(
+      'Growth is $50%$ and $p = 5% \\times n$.',
+      false,
+    )
+    expect((pctHtml.match(/class="katex"/g) ?? []).length).toBe(2)
+    const pctVisual = pctHtml
+      .split('class="katex-html"')
+      .slice(1)
+      .map((part) => visibleText(part))
+      .join(' ')
+    expect(pctVisual).toContain('50%')
+    expect(pctVisual).toContain('5%×n')
+
+    const multilineComment = renderReply(
+      '$$\nx = 1 % keep comment hidden\n+ 2\n$$',
+      false,
+    )
+    expect(multilineComment).toContain('class="katex-display"')
+    const commentVisual = visibleText(
+      multilineComment.slice(multilineComment.indexOf('class="katex-html"')),
+    )
+    expect(commentVisual).toContain('x=1+2')
+    expect(commentVisual).not.toContain('%')
+    expect(commentVisual).not.toContain('keep')
+  })
+
+  test('falls back gracefully on malformed TeX without throwing and keeps multiline $$ blocks intact while streaming', () => {
+    for (const malformed of [
+      '$\\frac{1}{$',
+      '$\\unknowncmd$',
+      '$x^$',
+      '$$\\left( a + b$$',
+    ]) {
+      const html = renderReply(malformed, false)
+      expect(html.length).toBeGreaterThan(0)
+    }
+
+    // Blank line inside a streaming $$...$$ display math block must not split mid-equation.
+    const streamingBlock = renderReply('Intro\n\n$$\na = 1\n\nb = 2\n$$', true)
+    expect(streamingBlock).toContain('class="katex-display"')
   })
 })
