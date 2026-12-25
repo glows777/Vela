@@ -7,12 +7,7 @@ import type {
   HerdrLaunchAgentIntent,
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
-import type {
-  HerdrArchivedChat,
-  HerdrExtrasBridge,
-  HerdrExtrasRequest,
-  HerdrScheduledSend,
-} from './herdr-extras.ts'
+import type * as HerdrExtras from './herdr-extras.ts'
 import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
@@ -37,6 +32,14 @@ import type {
   HerdrModelChangeResult,
   HerdrModelState,
 } from './herdr-model.ts'
+import type {
+  HerdrOpsBridge,
+  HerdrOpsRequest,
+  HerdrPtyHeadroom,
+  HerdrSleepState,
+  HerdrTransportRetryState,
+  HerdrWakeTerminalResult as HerdrWakeTerminalResultBase,
+} from './herdr-ops-types.ts'
 import {
   HERDR_MAX_QUEUE_ATTACHMENTS,
   HERDR_MAX_QUEUE_ITEMS,
@@ -57,6 +60,7 @@ export type * from './herdr-extras.ts'
 export type * from './herdr-interactions.ts'
 export type * from './herdr-machines.ts'
 export type * from './herdr-model.ts'
+export type * from './herdr-ops-types.ts'
 export type * from './herdr-queue.ts'
 export type * from './herdr-rewind.ts'
 export {
@@ -67,6 +71,7 @@ export {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
 } from './protocol/methods.ts'
 export {
@@ -214,10 +219,11 @@ export type HerdrSnapshot = {
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
   /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
   queues?: Record<string, HerdrTerminalQueueState>
-  /** Desktop-managed per-terminal scheduled prompts keyed by qualified terminal address. */
-  scheduledSends?: Record<string, HerdrScheduledSend>
-  /** Desktop-managed archived Herdr chats available for read-only preview and Reopen. */
-  archivedChats?: HerdrArchivedChat[]
+  sleeping?: Record<string, HerdrSleepState>
+  transportRetries?: Record<string, HerdrTransportRetryState>
+  ptyHeadroom?: HerdrPtyHeadroom
+  scheduledSends?: Record<string, HerdrExtras.HerdrScheduledSend>
+  archivedChats?: HerdrExtras.HerdrArchivedChat[]
   error?: string
 }
 
@@ -278,6 +284,8 @@ export type HerdrRunInput = {
   bypassPermissions?: boolean
   /** Optional per-launch opt-in override for injecting Vela Desktop host context (`claude`, `codex`, `pi`, `vela`). */
   injectHostContext?: boolean
+  /** Optional local-only flag: launch the agent inside a freshly created Git worktree of `cwd`. */
+  worktree?: boolean
 }
 
 export type HerdrSendOptions = {
@@ -514,7 +522,7 @@ export type HerdrRequest =
       path: string
       thumbnail?: boolean
     }
-  | { method: 'readScreen'; terminal: string }
+  | { method: 'readScreen'; terminal: string; styled?: boolean }
   | { method: 'openInHerdr'; terminal: string }
   | { method: 'renameSpace'; input: HerdrSpaceRenameInput }
   | { method: 'machineConnect'; machine: string }
@@ -551,18 +559,19 @@ export type HerdrRequest =
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
   | HerdrRewind.HerdrRewindRequest
-  | HerdrExtrasRequest
+  | HerdrExtras.HerdrExtrasRequest
+  | HerdrOpsRequest
 
-/**
- * Renderer-facing Herdr contract (`window.vela.herdr`).
- * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
- */
+export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
+
+/** Renderer-facing Herdr contract (`window.vela.herdr`), omitting raw `fileRead`, `machineExec`, and `doc.set`. */
 export interface HerdrBridge<TMessage = unknown>
-  extends HerdrExtrasBridge<
+  extends HerdrExtras.HerdrExtrasBridge<
       HerdrTranscriptState<TMessage>,
       HerdrResumeTerminalResult,
       HerdrTerminal
     >,
+    HerdrOpsBridge<HerdrTerminal>,
     HerdrRewind.HerdrRewindBridge<HerdrTerminal> {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
@@ -603,7 +612,10 @@ export interface HerdrBridge<TMessage = unknown>
     path: string,
     options?: { thumbnail?: boolean },
   ): Promise<string | undefined>
-  readScreen(terminal: string): Promise<HerdrReadResult>
+  readScreen(
+    terminal: string,
+    opts?: { styled?: boolean },
+  ): Promise<HerdrReadResult>
   openInHerdr(terminal: string): Promise<void>
   renameSpace(input: HerdrSpaceRenameInput): Promise<void>
   machineConnect(machine: string): Promise<HerdrMachine>
@@ -715,11 +727,7 @@ const WRAPPER_SHELLS = new Set([
 const SHELL_C_FLAG_RE = /^-[a-zA-Z]*c[a-zA-Z]*$/
 const SHELL_WRAPPER_ARGS_RE = /\$(?:[@*1]|argv\b)/
 
-/**
- * Unwraps `Herdr.app`'s shell-wrapped launch argv (`[shell, '-lic'|'-c', script, arg0, cmd, ...]`)
- * back to `[cmd, ...]`, while leaving plain interactive shells (`['/bin/zsh', '-li']`)
- * and direct `sh -c <script>` invocations intact.
- */
+/** Unwraps shell-wrapped Herdr launch argv back to `[cmd, ...]`, leaving plain shells intact. */
 export function unwrapHerdrShellArgv(
   argv: readonly string[],
 ): readonly string[] {
@@ -741,11 +749,7 @@ export function terminalMachineOf(address: string): string | null {
 
 const DEFAULT_NUMERIC_TAB_NAME_RE = /^\d+$/
 
-/**
- * Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab).
- * When `localOnly` is true, inspects only the local `Herdr.app` doc (`docs['']`),
- * which already holds qualified remote addresses for remote panes opened locally.
- */
+/** Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab). */
 export function findHerdrDocEntry(
   address: string,
   machine: string | null,
@@ -772,11 +776,7 @@ export function findHerdrDocEntry(
   return undefined
 }
 
-/**
- * Resolves an explicit `Herdr.app` pane or single-pane tab title for `terminal`.
- * Multi-pane tabs only use per-pane `node.title`; single-pane tabs fall back to
- * `tab.name` when non-empty and not an auto-numbered default (`"1"`, `"2"`, …).
- */
+/** Resolves an explicit `Herdr.app` pane or non-numeric single-pane tab title for `terminal`. */
 export function resolveHerdrDocTitle(
   terminal: Pick<HerdrTerminal, 'address' | 'machine'>,
   snapshot?: Pick<HerdrSnapshot, 'docs'>,

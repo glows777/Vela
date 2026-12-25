@@ -17,12 +17,13 @@ import {
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
-  HERDR_SNAPSHOT,
+  HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { createSnapshotDeltaSender } from '../../shared/herdr-snapshot-delta.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import {
   isAuthorizedMainFrameSender,
@@ -44,6 +45,7 @@ export type HerdrIpcController = {
   readonly client: HerdrClient
   readonly runtime: HerdrRuntime
   notifyWindowVisibility(anyVisible: boolean): void
+  notifyWindowFocused(): void
   setExternalActive(active: boolean): void
   notifyVelaSessionChanged(sessionId: string): void
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void
@@ -161,13 +163,31 @@ export function setupHerdrIpc(
   })
 
   const hookedSenders = new Set<number>()
+  const snapshotSenders = new Map<
+    number,
+    ReturnType<typeof createSnapshotDeltaSender>
+  >()
   let disposed = false
+
+  const getWindowDeltaSender = (contents: WebContents) => {
+    let sender = snapshotSenders.get(contents.id)
+    if (!sender) {
+      sender = createSnapshotDeltaSender((frame) => {
+        if (contents.isDestroyed()) return false
+        contents.send(HERDR_SNAPSHOT_DELTA, frame)
+        return true
+      })
+      snapshotSenders.set(contents.id, sender)
+    }
+    return sender
+  }
 
   const hookSender = (contents: WebContents) => {
     if (hookedSenders.has(contents.id)) return
     hookedSenders.add(contents.id)
     const id = contents.id
     const cleanup = () => {
+      snapshotSenders.delete(id)
       runtime.disconnectClient(id)
     }
     contents.once('destroyed', () => {
@@ -187,7 +207,8 @@ export function setupHerdrIpc(
     if (disposed) return
     for (const window of getMainWindows()) {
       if (window.isVisible()) {
-        window.webContents.send(HERDR_SNAPSHOT, snapshot)
+        hookSender(window.webContents)
+        getWindowDeltaSender(window.webContents).push(snapshot)
       }
     }
   }
@@ -220,6 +241,13 @@ export function setupHerdrIpc(
     unauthorizedMessage: 'Rejected Herdr IPC request from unauthorized frame',
     onRequest: (sender, request) => {
       hookSender(sender)
+      if (
+        typeof request === 'object' &&
+        request !== null &&
+        (request as { method?: unknown }).method === 'getSnapshot'
+      ) {
+        snapshotSenders.get(sender.id)?.reset()
+      }
       return runtime.handleRequest(wrapSender(sender), request)
     },
   })
@@ -257,6 +285,10 @@ export function setupHerdrIpc(
       if (disposed) return
       pauseState.setWindowsVisible(anyVisible)
     },
+    notifyWindowFocused() {
+      if (disposed) return
+      runtime.notifyWindowFocused()
+    },
     setExternalActive(active: boolean) {
       if (disposed) return
       pauseState.setExternalActive(active)
@@ -273,6 +305,7 @@ export function setupHerdrIpc(
       if (disposed) return
       disposed = true
       hookedSenders.clear()
+      snapshotSenders.clear()
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()

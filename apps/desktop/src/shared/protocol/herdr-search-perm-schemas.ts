@@ -36,7 +36,7 @@ const HerdrTranscriptSearchRoleSchema = z
   .enum(['user', 'assistant'])
   .meta({ id: 'HerdrTranscriptSearchRole' })
 
-export const HerdrTranscriptSearchHitSchema = z
+const HerdrTranscriptSearchHitSchema = z
   .object({
     terminal: z.string(),
     engine: z.string(),
@@ -50,7 +50,7 @@ export const HerdrTranscriptSearchHitSchema = z
   })
   .meta({ id: 'HerdrTranscriptSearchHit' })
 
-export const HerdrTranscriptSearchResultSchema = z
+const HerdrTranscriptSearchResultSchema = z
   .object({
     query: z.string(),
     hits: z.array(HerdrTranscriptSearchHitSchema),
@@ -58,11 +58,11 @@ export const HerdrTranscriptSearchResultSchema = z
   })
   .meta({ id: 'HerdrTranscriptSearchResult' })
 
-export const HerdrPermissionTierSchema = z
+const HerdrPermissionTierSchema = z
   .enum(['ask', 'bypass'], { error: "tier must be 'ask' or 'bypass'" })
   .meta({ id: 'HerdrPermissionTier' })
 
-export const HerdrObservedPermissionTierSchema = z
+const HerdrObservedPermissionTierSchema = z
   .enum(['ask', 'bypass', 'auto'])
   .meta({ id: 'HerdrObservedPermissionTier' })
 
@@ -74,7 +74,7 @@ const HerdrPermissionSwitchMechanismSchema = z
   .enum(['live_label', 'restart_resume', 'unsupported'])
   .meta({ id: 'HerdrPermissionSwitchMechanism' })
 
-export const HerdrPermissionStateSchema = z
+const HerdrPermissionStateSchema = z
   .object({
     terminal: z.string(),
     engine: z.string(),
@@ -94,7 +94,7 @@ export const HerdrSetPermissionModeInputSchema = z
   })
   .meta({ id: 'HerdrSetPermissionModeInput' })
 
-export const HerdrSetPermissionModeErrorCodeSchema = z
+const HerdrSetPermissionModeErrorCodeSchema = z
   .enum(['unsupported', 'busy', 'blocked', 'not_found', 'no_session', 'failed'])
   .meta({ id: 'HerdrSetPermissionModeErrorCode' })
 
@@ -102,7 +102,7 @@ const HerdrPermissionAppliedViaSchema = z
   .enum(['live_label', 'restart_resume'])
   .meta({ id: 'HerdrPermissionAppliedVia' })
 
-export const HerdrSetPermissionModeResultSchema = z
+const HerdrSetPermissionModeResultSchema = z
   .discriminatedUnion('ok', [
     z.object({
       ok: z.literal(true),
@@ -118,3 +118,39 @@ export const HerdrSetPermissionModeResultSchema = z
     }),
   ])
   .meta({ id: 'HerdrSetPermissionModeResult' })
+
+export const HERDR_SEARCH_PERM_METHODS = {
+  searchTranscripts: {
+    params: z.object({
+      method: z.literal('searchTranscripts'),
+      input: HerdrTranscriptSearchInputSchema,
+    }),
+    result: HerdrTranscriptSearchResultSchema,
+  },
+  getPermissionState: {
+    params: z.object({
+      method: z.literal('getPermissionState'),
+      terminal: terminalSchema,
+    }),
+    result: HerdrPermissionStateSchema.nullable(),
+  },
+  setPermissionMode: {
+    params: z.object({
+      method: z.literal('setPermissionMode'),
+      input: HerdrSetPermissionModeInputSchema,
+    }),
+    result: HerdrSetPermissionModeResultSchema,
+  },
+}
+
+export const HERDR_SEARCH_PERM_MODELS = {
+  HerdrTranscriptSearchInput: HerdrTranscriptSearchInputSchema,
+  HerdrTranscriptSearchHit: HerdrTranscriptSearchHitSchema,
+  HerdrTranscriptSearchResult: HerdrTranscriptSearchResultSchema,
+  HerdrPermissionTier: HerdrPermissionTierSchema,
+  HerdrObservedPermissionTier: HerdrObservedPermissionTierSchema,
+  HerdrPermissionState: HerdrPermissionStateSchema,
+  HerdrSetPermissionModeInput: HerdrSetPermissionModeInputSchema,
+  HerdrSetPermissionModeErrorCode: HerdrSetPermissionModeErrorCodeSchema,
+  HerdrSetPermissionModeResult: HerdrSetPermissionModeResultSchema,
+}

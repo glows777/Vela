@@ -27,6 +27,9 @@ const SETTINGS_KEYS: readonly HerdrSettingsKey[] = [
   'bypassPermissionsByDefault',
   'injectHostContext',
   'notifyOnTurnComplete',
+  'autoSleepMinutes',
+  'autoRetryTransport',
+  'defaultAgent',
   'mutedTerminals',
   'mutedSpaces',
 ]
@@ -37,6 +40,9 @@ function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
     bypassPermissionsByDefault: 0,
     injectHostContext: 0,
     notifyOnTurnComplete: 0,
+    autoSleepMinutes: 0,
+    autoRetryTransport: 0,
+    defaultAgent: 0,
     mutedTerminals: 0,
     mutedSpaces: 0,
   }
@@ -45,6 +51,10 @@ function makeZeroSeqs(): Record<HerdrSettingsKey, number> {
 export function normalizeHerdrSettings(
   raw: Partial<HerdrSettings> | null | undefined,
 ): HerdrSettings {
+  const defaultAgent =
+    typeof raw?.defaultAgent === 'string' && raw.defaultAgent.trim()
+      ? raw.defaultAgent.trim()
+      : null
   return {
     suppressWhenHerdrFrontmost:
       typeof raw?.suppressWhenHerdrFrontmost === 'boolean'
@@ -62,6 +72,16 @@ export function normalizeHerdrSettings(
       typeof raw?.notifyOnTurnComplete === 'boolean'
         ? raw.notifyOnTurnComplete
         : DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    autoSleepMinutes:
+      typeof raw?.autoSleepMinutes === 'number' &&
+      Number.isFinite(raw.autoSleepMinutes)
+        ? Math.max(0, Math.min(1440, Math.trunc(raw.autoSleepMinutes)))
+        : (DEFAULT_HERDR_SETTINGS.autoSleepMinutes ?? 30),
+    autoRetryTransport:
+      typeof raw?.autoRetryTransport === 'boolean'
+        ? raw.autoRetryTransport
+        : (DEFAULT_HERDR_SETTINGS.autoRetryTransport ?? true),
+    defaultAgent,
     mutedTerminals: Array.isArray(raw?.mutedTerminals)
       ? raw.mutedTerminals.filter((x): x is string => typeof x === 'string')
       : [],

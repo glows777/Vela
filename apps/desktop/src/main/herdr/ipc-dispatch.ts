@@ -9,6 +9,7 @@ import type {
   HerdrAttachHandle,
   HerdrAttachInfo,
   HerdrAttachOptions,
+  HerdrRunInput,
   HerdrSettings,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -28,6 +29,7 @@ import {
   type HerdrAssistantImageReader,
   readHerdrAssistantImage,
 } from './assistant-images.ts'
+import { readStyledScreenSnapshot } from './attach-snapshot.ts'
 import {
   type HerdrAttachmentImageReader,
   readHerdrAttachmentImage,
@@ -67,13 +69,16 @@ import {
   type HerdrSlashCommandServiceLike,
   shouldCloseMentionForAddress,
 } from './slash-commands.ts'
+import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
+import type { HerdrTransportRetryService } from './transport-retry.ts'
 
 export { closeMention }
 
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null, senderId: number) => void
+  setDraftTerminals?: (terminals: string[], senderId: number) => void
   watchTranscript?: (
     senderId: number,
     terminal: string,
@@ -94,7 +99,21 @@ export type HerdrDispatchExtras = {
   attachmentImageReader?: HerdrAttachmentImageReader
   assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
+  sleepService?: Pick<
+    HerdrSleepService,
+    | 'sleepTerminal'
+    | 'wakeTerminal'
+    | 'ensureAwakeForSend'
+    | 'isSleeping'
+    | 'touchActivity'
+    | 'forgetTerminal'
+  >
+  transportRetryService?: Pick<HerdrTransportRetryService, 'cancel'>
+  launchTerminal?: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  withPtyReclamation?: <T>(action: () => Promise<T>) => Promise<T>
 }
+
+const STOP_KEYS = new Set(['esc', 'escape', 'ctrl+c', 'c-c'])
 
 export type HerdrIpcSender = {
   id: number
@@ -104,11 +123,21 @@ export type HerdrIpcSender = {
 
 type AttachEntry = {
   senderId: number
+  terminal: string
+  observe: boolean
   handle: HerdrAttachHandle
 }
 
 export class HerdrAttachRegistry {
   private readonly entries = new Map<string, AttachEntry>()
+
+  hasActiveAttach(address: string, interactiveOnly = false): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.terminal !== address) continue
+      if (!interactiveOnly || !entry.observe) return true
+    }
+    return false
+  }
 
   async open(
     client: HerdrClient,
@@ -147,7 +176,12 @@ export class HerdrAttachRegistry {
       await handle.close()
       throw new Error('Renderer closed before attach completed')
     }
-    this.entries.set(key, { senderId: sender.id, handle })
+    this.entries.set(key, {
+      senderId: sender.id,
+      terminal: opts.terminal,
+      observe: opts.observe === true,
+      handle,
+    })
     return {
       streamId,
       terminal: handle.terminal,
@@ -250,11 +284,11 @@ export async function dispatchHerdrRequest(
         req.input.injectHostContext ??
         settings?.injectHostContext ??
         DEFAULT_HERDR_SETTINGS.injectHostContext
-      return launchHerdrTerminal(
-        client,
-        { ...req.input, bypassPermissions, injectHostContext },
-        extras?.launchOptions,
-      )
+      const runLaunch =
+        extras?.launchTerminal ??
+        ((input: HerdrRunInput) =>
+          launchHerdrTerminal(client, input, extras?.launchOptions))
+      return runLaunch({ ...req.input, bypassPermissions, injectHostContext })
     }
     case 'launchAgent': {
       const intent = req.intent
@@ -292,36 +326,62 @@ export async function dispatchHerdrRequest(
         intent.injectHostContext ??
         settings?.injectHostContext ??
         DEFAULT_HERDR_SETTINGS.injectHostContext
-      return launchHerdrTerminal(
-        client,
-        {
-          argv,
-          keep: true,
-          ...(machine ? { on: machine } : {}),
-          ...(trimmedFolder ? { cwd: trimmedFolder } : {}),
-          ...(trimmedName ? { name: trimmedName } : {}),
-          ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
-            ? { spaceId: trimmedSpaceId }
-            : {}),
-          ...(adapter?.capabilities.supportsBypassPermissions
-            ? { bypassPermissions }
-            : {}),
-          ...(adapter ? { injectHostContext } : {}),
-        },
-        extras?.launchOptions,
-      )
-    }
-    case 'resumeTerminal':
-      return resumeHerdrTerminal(client, req.terminal, {
-        transcriptService,
-        getSettings: extras?.getSettings,
-        launchOptions: extras?.launchOptions,
+      const runLaunch =
+        extras?.launchTerminal ??
+        ((input: HerdrRunInput) =>
+          launchHerdrTerminal(client, input, extras?.launchOptions))
+      return runLaunch({
+        argv,
+        keep: true,
+        ...(machine ? { on: machine } : {}),
+        ...(trimmedFolder ? { cwd: trimmedFolder } : {}),
+        ...(trimmedName ? { name: trimmedName } : {}),
+        ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
+          ? { spaceId: trimmedSpaceId }
+          : {}),
+        ...(adapter?.capabilities.supportsBypassPermissions
+          ? { bypassPermissions }
+          : {}),
+        ...(adapter ? { injectHostContext } : {}),
+        ...(intent.worktree ? { worktree: true } : {}),
       })
+    }
+    case 'resumeTerminal': {
+      const doResume = () =>
+        resumeHerdrTerminal(client, req.terminal, {
+          transcriptService,
+          getSettings: extras?.getSettings,
+          launchOptions: extras?.launchOptions,
+        })
+      return extras?.withPtyReclamation
+        ? extras.withPtyReclamation(doResume)
+        : doResume()
+    }
+    case 'sleepTerminal':
+      return (
+        extras?.sleepService?.sleepTerminal(req.terminal, { manual: true }) ?? {
+          slept: false,
+          reason: 'unavailable',
+        }
+      )
+    case 'wakeTerminal':
+      return (
+        extras?.sleepService?.wakeTerminal(req.terminal) ?? {
+          woken: false,
+          reason: 'unavailable',
+        }
+      )
     case 'get':
       return client.get(req.terminal)
     case 'kill':
+      extras?.transportRetryService?.cancel(req.terminal)
+      extras?.sleepService?.forgetTerminal(req.terminal)
+      transcriptService?.markTerminalClosed(req.terminal)
       return client.kill(req.terminal)
     case 'rm':
+      extras?.transportRetryService?.cancel(req.terminal)
+      extras?.sleepService?.forgetTerminal(req.terminal)
+      transcriptService?.markTerminalClosed(req.terminal)
       return client.rm(req.terminal)
     case 'label':
       return client.label(req.terminal, req.labels)
@@ -340,28 +400,48 @@ export async function dispatchHerdrRequest(
     case 'setPinned':
       return seenTracker.setPinned(req.terminal, req.pinned)
     case 'send': {
-      await extras?.rewindService?.snapshotBeforeSend?.(req.terminal)
-      const text = shouldCloseMentionForAddress(client, req.terminal)
+      extras?.transportRetryService?.cancel(req.terminal)
+      const targetAddress = extras?.sleepService
+        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
+        : req.terminal
+      if (targetAddress !== req.terminal) {
+        extras?.transportRetryService?.cancel(targetAddress)
+      }
+      await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
+      const text = shouldCloseMentionForAddress(client, targetAddress)
         ? closeMention(req.text)
         : req.text
       const preEcho = transcriptService
-        ? await captureSlashEchoBeforeSend(client, req.terminal, text)
+        ? await captureSlashEchoBeforeSend(client, targetAddress, text)
         : null
-      const result = await deliverTerminalPrompt(client, req.terminal, text, {
+      const result = await deliverTerminalPrompt(client, targetAddress, text, {
         sendOpts: req.opts,
       })
-      if (preEcho) transcriptService?.scheduleSlashEcho(req.terminal, preEcho)
-      transcriptService?.notifySent(req.terminal)
+      if (preEcho) transcriptService?.scheduleSlashEcho(targetAddress, preEcho)
+      transcriptService?.notifySent(targetAddress)
       return result
     }
-    case 'keys':
-      return client.keys(req.terminal, req.keys)
+    case 'keys': {
+      const hasStopKey = req.keys.some((k) => STOP_KEYS.has(k.toLowerCase()))
+      if (hasStopKey) {
+        extras?.transportRetryService?.cancel(req.terminal)
+        return client.keys(req.terminal, req.keys)
+      }
+      const targetAddress = extras?.sleepService
+        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
+        : req.terminal
+      return client.keys(targetAddress, req.keys)
+    }
     case 'interrupt':
+      extras?.transportRetryService?.cancel(req.terminal)
       extras?.queueService?.pauseOnInterrupt(req.terminal)
       return client.interrupt(req.terminal, req.timeout)
     case 'put': {
       validatePutPayload(req.dataBase64)
-      return client.put(req.terminal, req.name, req.dataBase64)
+      const targetAddress = extras?.sleepService
+        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
+        : req.terminal
+      return client.put(targetAddress, req.name, req.dataBase64)
     }
     case 'readAttachmentImage': {
       if (extras?.attachmentImageReader) {
@@ -395,6 +475,9 @@ export async function dispatchHerdrRequest(
       })
     }
     case 'readScreen':
+      if (req.styled) {
+        return readStyledScreenSnapshot(client, req.terminal)
+      }
       return client.readScreen(req.terminal)
     case 'openInHerdr':
       return openTerminalInHerdr(req.terminal)
@@ -475,7 +558,12 @@ export async function dispatchHerdrRequest(
           : {}),
       })
     case 'setActiveTerminal': {
+      if (req.terminal) extras?.sleepService?.touchActivity(req.terminal)
       extras?.setActiveTerminal?.(req.terminal, sender.id)
+      return
+    }
+    case 'setDraftTerminals': {
+      extras?.setDraftTerminals?.(req.terminals, sender.id)
       return
     }
     case 'getSettings':
@@ -525,12 +613,38 @@ export async function dispatchHerdrRequest(
     case 'sendQueuedNow':
     case 'takeQueuedMessage':
     case 'removeQueuedMessage':
-    case 'clearQueue':
-      return dispatchHerdrQueueRequest(
-        extras?.queueService,
-        req.method,
-        req as unknown as Record<string, unknown>,
-      )
+    case 'clearQueue': {
+      const rawReq = req as unknown as Record<string, unknown>
+      const inputObj =
+        typeof rawReq.input === 'object' && rawReq.input !== null
+          ? (rawReq.input as Record<string, unknown>)
+          : null
+      const qTerminal =
+        typeof inputObj?.terminal === 'string'
+          ? inputObj.terminal
+          : typeof rawReq.terminal === 'string'
+            ? rawReq.terminal
+            : null
+      if (
+        qTerminal &&
+        (req.method === 'enqueueMessage' ||
+          req.method === 'steerMessage' ||
+          req.method === 'sendQueuedNow')
+      ) {
+        extras?.transportRetryService?.cancel(qTerminal)
+        if (extras?.sleepService) {
+          const awakeAddr =
+            await extras.sleepService.ensureAwakeForSend(qTerminal)
+          if (inputObj && awakeAddr !== qTerminal) {
+            return dispatchHerdrQueueRequest(extras?.queueService, req.method, {
+              ...rawReq,
+              input: { ...inputObj, terminal: awakeAddr },
+            })
+          }
+        }
+      }
+      return dispatchHerdrQueueRequest(extras?.queueService, req.method, rawReq)
+    }
     case 'listRewindPoints':
       if (!extras?.rewindService) {
         return {
@@ -590,7 +704,17 @@ export async function dispatchHerdrRequest(
         req.method,
         req as unknown as Record<string, unknown>,
       )
-    case 'archiveTerminal':
+    case 'archiveTerminal': {
+      const archived = await dispatchHerdrArchiveRequest(
+        extras?.archiveService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+      transcriptService?.markTerminalClosed(req.terminal)
+      extras?.sleepService?.forgetTerminal(req.terminal)
+      extras?.transportRetryService?.cancel(req.terminal)
+      return archived
+    }
     case 'listArchivedChats':
     case 'getArchivedTranscript':
     case 'loadEarlierArchivedTranscript':

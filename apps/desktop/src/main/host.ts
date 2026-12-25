@@ -24,6 +24,7 @@ import {
 } from '../shared/i18n/index.ts'
 import type { MdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
+import { readClipboardAttachments } from './clipboard-files.ts'
 import {
   pickNativeDialogPaths,
   saveNativeCsvFile,
@@ -54,6 +55,7 @@ export interface DesktopHostController {
   initialTheme(): ThemeAppearance
   currentLocale(): SupportedLocale
   notifyWindowVisibilityChanged(): void
+  notifyWindowFocused(): void
   fetchSessionMessages: VelaSessionHost['fetchSessionMessages']
   fetchSessionTitle: VelaSessionHost['fetchSessionTitle']
   resolveSessionWorkspaceCwd: VelaSessionHost['resolveSessionWorkspaceCwd']
@@ -285,6 +287,7 @@ export async function startHost(options?: {
             ['openFile', 'multiSelections'],
             activeResolvedLocale,
           ).then(attachments.pickAttachments),
+        readClipboardFiles: () => readClipboardAttachments(clipboard),
         revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
         onPreferencesSaved: applySavedPreferences,
         onActiveSessionsChanged: (sessionIds) =>
@@ -359,6 +362,9 @@ export async function startHost(options?: {
           notificationsController.setActiveSessions([])
         }
         trayHost?.refreshMenu()
+      },
+      notifyWindowFocused: () => {
+        notificationsController.notifyWindowFocused()
       },
       fetchSessionMessages: sessionHost.fetchSessionMessages,
       fetchSessionTitle: sessionHost.fetchSessionTitle,

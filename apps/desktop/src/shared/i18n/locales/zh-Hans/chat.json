@@ -1,11 +1,11 @@
 {
   "chat.actions.branchNext": "下一个分支",
   "chat.actions.branchPrev": "上一个分支",
+  "chat.actions.copiedAria": "已复制消息",
   "chat.actions.copyAria": "复制消息",
   "chat.actions.copyAsMarkdown": "复制为 Markdown",
   "chat.actions.copyAsPlainText": "复制为纯文本",
   "chat.actions.copyFailedAria": "复制消息失败",
-  "chat.actions.copiedAria": "已复制消息",
   "chat.actions.editAndResend": "编辑并重发",
   "chat.actions.forkFromHere": "从此处分叉",
   "chat.actions.menuAria": "消息操作",
@@ -30,14 +30,15 @@
   "chat.annotate.copyPng": "复制 PNG",
   "chat.annotate.exportFailed": "无法导出标注后的图片。",
   "chat.annotate.hint": "拖动绘制标注，或选择文字放置批注",
+  "chat.annotate.replaceAttachment": "应用到附件",
   "chat.annotate.textConfirm": "放置",
   "chat.annotate.textPlaceholder": "输入批注…",
   "chat.annotate.title": "标注图片",
+  "chat.annotate.tooLarge": "标注后的图片超出 8 MiB 限制。",
   "chat.annotate.toolArrow": "箭头",
   "chat.annotate.toolPen": "画笔",
   "chat.annotate.toolRect": "矩形",
   "chat.annotate.toolText": "文字",
-  "chat.annotate.tooLarge": "标注后的图片超出 8 MiB 限制。",
   "chat.approval.alreadyResolved": "该请求已处理。",
   "chat.approval.approve": "批准",
   "chat.approval.approving": "正在批准…",
@@ -127,6 +128,7 @@
   "chat.composer.dropOverlay": "松开以添加文件或图片",
   "chat.composer.engineAndModel": "引擎与模型",
   "chat.composer.notSent": "消息未发送。请检查已恢复的草稿后再重发。",
+  "chat.composer.quotedMessagesAria": "引用的消息",
   "chat.composer.readFailed": "读取失败",
   "chat.composer.reading": "读取中…",
   "chat.composer.removeAttachment": "移除 {name}",
@@ -444,13 +446,13 @@
   "chat.tool.kindShell": "命令",
   "chat.tool.kindWebSearch": "网页搜索",
   "chat.tool.listSep": "、",
+  "chat.tool.otherSteps": {
+    "other": "{count} 个其他步骤"
+  },
   "chat.tool.ranCommands": {
     "other": "执行了 {count} 条命令"
   },
   "chat.tool.ranCommandsAndOther": "{commands}及 {other}",
-  "chat.tool.otherSteps": {
-    "other": "{count} 个其他步骤"
-  },
   "chat.tool.rollupWorked": "已处理",
   "chat.tool.rollupWorkedFor": "已处理 {duration}",
   "chat.tool.rollupWorkedForAndTools": "已处理 {duration} · {tools}",

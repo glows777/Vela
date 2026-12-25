@@ -256,6 +256,7 @@ function readPreferences(filePath: string): {
     themeAccent?: unknown
     themeSurfaceTint?: unknown
     chatTextSize?: unknown
+    reducedMotion?: unknown
     zoomLevel?: unknown
     sidebarCollapsed?: unknown
     windowBounds?: unknown
@@ -328,6 +329,7 @@ function readPreferences(filePath: string): {
       chatTextSize: isChatTextSize(parsed.chatTextSize)
         ? parsed.chatTextSize
         : DEFAULT_PREFERENCES.chatTextSize,
+      ...(parsed.reducedMotion === true ? { reducedMotion: true } : {}),
       ...(zoomLevel !== undefined ? { zoomLevel } : {}),
       ...(typeof parsed.sidebarCollapsed === 'boolean'
         ? { sidebarCollapsed: parsed.sidebarCollapsed }
@@ -372,6 +374,10 @@ export function savePreferences(
     typeof patch.notificationsMuted === 'boolean'
       ? patch.notificationsMuted
       : current.notificationsMuted
+  const reducedMotion =
+    typeof patch.reducedMotion === 'boolean'
+      ? patch.reducedMotion
+      : current.reducedMotion
   const notificationStyle =
     patch.notificationStyle !== undefined &&
     isNotificationStyle(patch.notificationStyle)
@@ -468,6 +474,7 @@ export function savePreferences(
     chatTextSize: isChatTextSize(patch.chatTextSize)
       ? patch.chatTextSize
       : current.chatTextSize,
+    ...(reducedMotion === true ? { reducedMotion: true } : {}),
     ...(zoomLevel !== undefined ? { zoomLevel } : {}),
     ...(typeof sidebarCollapsed === 'boolean' ? { sidebarCollapsed } : {}),
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),

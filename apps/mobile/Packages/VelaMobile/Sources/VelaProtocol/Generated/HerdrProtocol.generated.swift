@@ -939,6 +939,7 @@ public extension GeneratedProtocol {
         public var spaceId: String?
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
+        public var worktree: Bool?
 
         public init(
             agent: String,
@@ -948,7 +949,8 @@ public extension GeneratedProtocol {
             firstMessage: String? = nil,
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
-            injectHostContext: Bool? = nil
+            injectHostContext: Bool? = nil,
+            worktree: Bool? = nil
         ) {
             self.agent = agent
             self.machine = machine
@@ -958,6 +960,7 @@ public extension GeneratedProtocol {
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
+            self.worktree = worktree
         }
     }
 
@@ -1519,6 +1522,28 @@ public extension GeneratedProtocol {
     enum HerdrPermissionTier: String, Codable, Sendable, Equatable {
         case ask
         case bypass
+    }
+
+    struct HerdrPtyHeadroom: Codable, Sendable, Equatable {
+        public var used: Int
+        public var max: Int
+        public var free: Int
+        public var reserve: Int
+        public var low: Bool
+
+        public init(
+            used: Int,
+            max: Int,
+            free: Int,
+            reserve: Int,
+            low: Bool
+        ) {
+            self.used = used
+            self.max = max
+            self.free = free
+            self.reserve = reserve
+            self.low = low
+        }
     }
 
     struct HerdrPutResult: Codable, Sendable, Equatable {
@@ -2096,6 +2121,7 @@ public extension GeneratedProtocol {
         public var spaceId: String?
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
+        public var worktree: Bool?
 
         public init(
             argv: [String]? = nil,
@@ -2113,7 +2139,8 @@ public extension GeneratedProtocol {
             size: HerdrTerminalSize? = nil,
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
-            injectHostContext: Bool? = nil
+            injectHostContext: Bool? = nil,
+            worktree: Bool? = nil
         ) {
             self.argv = argv
             self.line = line
@@ -2131,6 +2158,7 @@ public extension GeneratedProtocol {
             self.spaceId = spaceId
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
+            self.worktree = worktree
         }
     }
 
@@ -2328,6 +2356,9 @@ public extension GeneratedProtocol {
         public var bypassPermissionsByDefault: Bool
         public var injectHostContext: Bool?
         public var notifyOnTurnComplete: Bool
+        public var autoSleepMinutes: Int?
+        public var autoRetryTransport: Bool?
+        public var defaultAgent: String?
         public var mutedTerminals: [String]
         public var mutedSpaces: [String]
 
@@ -2336,6 +2367,9 @@ public extension GeneratedProtocol {
             bypassPermissionsByDefault: Bool,
             injectHostContext: Bool? = nil,
             notifyOnTurnComplete: Bool,
+            autoSleepMinutes: Int? = nil,
+            autoRetryTransport: Bool? = nil,
+            defaultAgent: String? = nil,
             mutedTerminals: [String],
             mutedSpaces: [String]
         ) {
@@ -2343,6 +2377,9 @@ public extension GeneratedProtocol {
             self.bypassPermissionsByDefault = bypassPermissionsByDefault
             self.injectHostContext = injectHostContext
             self.notifyOnTurnComplete = notifyOnTurnComplete
+            self.autoSleepMinutes = autoSleepMinutes
+            self.autoRetryTransport = autoRetryTransport
+            self.defaultAgent = defaultAgent
             self.mutedTerminals = mutedTerminals
             self.mutedSpaces = mutedSpaces
         }
@@ -2708,6 +2745,68 @@ public extension GeneratedProtocol {
         case prompt
     }
 
+    struct HerdrSleepState: Codable, Sendable, Equatable {
+        public var agent: String
+        public var sessionId: String
+        public var sleptAtMs: Int64
+        public var resting: Bool
+        public var cwd: String?
+        public var title: String?
+
+        public init(
+            agent: String,
+            sessionId: String,
+            sleptAtMs: Int64,
+            resting: Bool,
+            cwd: String? = nil,
+            title: String? = nil
+        ) {
+            self.agent = agent
+            self.sessionId = sessionId
+            self.sleptAtMs = sleptAtMs
+            self.resting = resting
+            self.cwd = cwd
+            self.title = title
+        }
+    }
+
+    enum HerdrSleepTerminalResult: Codable, Sendable, Equatable {
+        case `true`(state: HerdrSleepState)
+        case `false`(reason: String)
+
+        enum CodingKeys: String, CodingKey {
+            case slept
+            case state
+            case reason
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let slept = try container.decode(Bool.self, forKey: .slept)
+            if slept {
+                self = .`true`(
+                    state: try container.decode(HerdrSleepState.self, forKey: .state)
+                )
+            } else {
+                self = .`false`(
+                    reason: try container.decode(String.self, forKey: .reason)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let state):
+                try container.encode(true, forKey: .slept)
+                try container.encode(state, forKey: .state)
+            case .`false`(let reason):
+                try container.encode(false, forKey: .slept)
+                try container.encode(reason, forKey: .reason)
+            }
+        }
+    }
+
     struct HerdrSnapshot: Codable, Sendable, Equatable {
         public var connection: HerdrConnectionState
         public var socketPath: String?
@@ -2722,6 +2821,9 @@ public extension GeneratedProtocol {
         public var sessionTitles: [String: String]
         public var sidebarTree: HerdrSidebarTree?
         public var queues: [String: HerdrTerminalQueueState]?
+        public var sleeping: [String: HerdrSleepState]?
+        public var transportRetries: [String: HerdrTransportRetryState]?
+        public var ptyHeadroom: HerdrPtyHeadroom?
         public var scheduledSends: [String: HerdrScheduledSend]?
         public var archivedChats: [HerdrArchivedChat]?
         public var error: String?
@@ -2740,6 +2842,9 @@ public extension GeneratedProtocol {
             sessionTitles: [String: String] = [:],
             sidebarTree: HerdrSidebarTree? = nil,
             queues: [String: HerdrTerminalQueueState]? = nil,
+            sleeping: [String: HerdrSleepState]? = nil,
+            transportRetries: [String: HerdrTransportRetryState]? = nil,
+            ptyHeadroom: HerdrPtyHeadroom? = nil,
             scheduledSends: [String: HerdrScheduledSend]? = nil,
             archivedChats: [HerdrArchivedChat]? = nil,
             error: String? = nil
@@ -2757,6 +2862,9 @@ public extension GeneratedProtocol {
             self.sessionTitles = sessionTitles
             self.sidebarTree = sidebarTree
             self.queues = queues
+            self.sleeping = sleeping
+            self.transportRetries = transportRetries
+            self.ptyHeadroom = ptyHeadroom
             self.scheduledSends = scheduledSends
             self.archivedChats = archivedChats
             self.error = error
@@ -2776,6 +2884,9 @@ public extension GeneratedProtocol {
             case sessionTitles
             case sidebarTree
             case queues
+            case sleeping
+            case transportRetries
+            case ptyHeadroom
             case scheduledSends
             case archivedChats
             case error
@@ -2796,6 +2907,9 @@ public extension GeneratedProtocol {
             try container.encode(sessionTitles, forKey: .sessionTitles)
             try container.encodeIfPresent(sidebarTree, forKey: .sidebarTree)
             try container.encodeIfPresent(queues, forKey: .queues)
+            try container.encodeIfPresent(sleeping, forKey: .sleeping)
+            try container.encodeIfPresent(transportRetries, forKey: .transportRetries)
+            try container.encodeIfPresent(ptyHeadroom, forKey: .ptyHeadroom)
             try container.encodeIfPresent(scheduledSends, forKey: .scheduledSends)
             try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
             try container.encodeIfPresent(error, forKey: .error)
@@ -3431,6 +3545,82 @@ public extension GeneratedProtocol {
             self.totalLines = totalLines
             self.backgroundRefresh = backgroundRefresh
             self.error = error
+        }
+    }
+
+    struct HerdrTransportRetryState: Codable, Sendable, Equatable {
+        public var attempt: Int
+        public var maxAttempts: Int
+        public var nextRetryAtMs: Int64?
+        public var error: String
+        public var exhausted: Bool
+
+        public init(
+            attempt: Int,
+            maxAttempts: Int,
+            nextRetryAtMs: Int64? = nil,
+            error: String,
+            exhausted: Bool
+        ) {
+            self.attempt = attempt
+            self.maxAttempts = maxAttempts
+            self.nextRetryAtMs = nextRetryAtMs
+            self.error = error
+            self.exhausted = exhausted
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case attempt
+            case maxAttempts
+            case nextRetryAtMs
+            case error
+            case exhausted
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(attempt, forKey: .attempt)
+            try container.encode(maxAttempts, forKey: .maxAttempts)
+            try container.encode(nextRetryAtMs, forKey: .nextRetryAtMs)
+            try container.encode(error, forKey: .error)
+            try container.encode(exhausted, forKey: .exhausted)
+        }
+    }
+
+    enum HerdrWakeTerminalResult: Codable, Sendable, Equatable {
+        case `true`(terminal: HerdrTerminal)
+        case `false`(reason: String)
+
+        enum CodingKeys: String, CodingKey {
+            case woken
+            case terminal
+            case reason
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let woken = try container.decode(Bool.self, forKey: .woken)
+            if woken {
+                self = .`true`(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal)
+                )
+            } else {
+                self = .`false`(
+                    reason: try container.decode(String.self, forKey: .reason)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let terminal):
+                try container.encode(true, forKey: .woken)
+                try container.encode(terminal, forKey: .terminal)
+            case .`false`(let reason):
+                try container.encode(false, forKey: .woken)
+                try container.encode(reason, forKey: .reason)
+            }
         }
     }
 

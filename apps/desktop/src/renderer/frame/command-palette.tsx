@@ -290,6 +290,11 @@ export function CommandPalette({
 
   const choose = (entry: { item: CommandPaletteItem } | undefined) => {
     if (!entry) return
+    if (entry.item.keepOpen) {
+      entry.item.onSelect()
+      inputRef.current?.focus({ preventScroll: true })
+      return
+    }
     actionSelectedRef.current = true
     close()
     entry.item.onSelect()
@@ -540,6 +545,61 @@ export function CommandPalette({
                                   )}
                                 </span>
                                 <span className={styles.itemRight}>
+                                  {entry.item.inlineControl ? (
+                                    entry.item.inlineControl.kind ===
+                                    'toggle' ? (
+                                      <span
+                                        className="inline-flex items-center gap-1.5"
+                                        data-palette-inline-setting={
+                                          entry.item.id
+                                        }
+                                        data-checked={
+                                          entry.item.inlineControl.checked
+                                            ? 'true'
+                                            : 'false'
+                                        }
+                                      >
+                                        {entry.item.inlineControl.valueLabel ? (
+                                          <span className={styles.inlineBadge}>
+                                            {
+                                              entry.item.inlineControl
+                                                .valueLabel
+                                            }
+                                          </span>
+                                        ) : null}
+                                        <span
+                                          className={styles.inlineSwitch}
+                                          data-checked={
+                                            entry.item.inlineControl.checked
+                                              ? 'true'
+                                              : 'false'
+                                          }
+                                          aria-hidden="true"
+                                        >
+                                          <span
+                                            className={styles.inlineSwitchThumb}
+                                            data-checked={
+                                              entry.item.inlineControl.checked
+                                                ? 'true'
+                                                : 'false'
+                                            }
+                                          />
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className={styles.inlineBadge}
+                                        data-palette-inline-setting={
+                                          entry.item.id
+                                        }
+                                        data-value={
+                                          entry.item.inlineControl.valueLabel
+                                        }
+                                      >
+                                        {entry.item.inlineControl.valueLabel}
+                                      </span>
+                                    )
+                                  ) : null}
                                   {entry.item.tone ? (
                                     <span
                                       className={`${styles.dot} ${toneClass(entry.item.tone)}`}

@@ -21,6 +21,10 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import {
+  CHAT_MISS_GRACE_MS,
+  evaluateChatMissGrace,
+} from '../../shared/herdr-ops.ts'
+import {
   AssistantImageContext,
   type AssistantImageReader,
 } from '../components/assistant-image-context.ts'
@@ -131,6 +135,7 @@ export function useHerdrTranscript(
   const [state, setState] = useState<HerdrTranscriptState<Message> | null>(
     () => initialCached,
   )
+  const stateRef = useRef<HerdrTranscriptState<Message> | null>(initialCached)
   const [livePreview, setLivePreview] = useState<HerdrLivePreview | null>(null)
   const [loading, setLoading] = useState(
     () => shouldLoad && initialCached === null,
@@ -155,14 +160,25 @@ export function useHerdrTranscript(
   const updateSeqRef = useRef(0)
   const loadEarlierGenRef = useRef(0)
   const loadingEarlierRef = useRef(false)
+  const missSinceRef = useRef<number | null>(null)
+  const missTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearMissGrace = useCallback(() => {
+    missSinceRef.current = null
+    if (missTimerRef.current !== null) {
+      clearTimeout(missTimerRef.current)
+      missTimerRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
       activeKeyRef.current = ''
       loadEarlierGenRef.current += 1
       loadingEarlierRef.current = false
+      clearMissGrace()
     }
-  }, [])
+  }, [clearMissGrace])
 
   if (trackedKey !== nextTrackedKey) {
     setTrackedKey(nextTrackedKey)
@@ -194,17 +210,56 @@ export function useHerdrTranscript(
         setLivePreview(null)
       }
       if (nextSession) lastSessionKeyRef.current = nextSession
-      setState((prev) => {
-        const reconciled = reconcileTranscriptState(prev, next)
-        writeCachedHerdrTranscript(targetAddress, cacheIdentity, reconciled)
-        return reconciled
-      })
+      const missReason =
+        next.binding.kind === 'unbound'
+          ? next.binding.reason || 'unbound'
+          : next.error
+            ? 'read_failed'
+            : next.messages.length === 0
+              ? 'empty_page'
+              : null
+      const prev = stateRef.current
+      if (missReason && prev && prev.messages.length > 0) {
+        const decision = evaluateChatMissGrace({
+          hasValidContent: true,
+          explicitlyClosed: false,
+          reason: missReason,
+          missSinceMs: missSinceRef.current,
+          nowMs: Date.now(),
+          graceMs: CHAT_MISS_GRACE_MS,
+        })
+        if (decision.keep) {
+          missSinceRef.current = decision.missSinceMs
+          if (missTimerRef.current === null) {
+            missTimerRef.current = setTimeout(() => {
+              missTimerRef.current = null
+              if (activeKeyRef.current !== nextTrackedKey) return
+              void vela.herdr
+                .getTranscript(targetAddress, true)
+                .then((refreshed) => {
+                  if (activeKeyRef.current === nextTrackedKey) {
+                    commitTranscript(targetAddress, refreshed)
+                  }
+                })
+                .catch(() => {})
+            }, decision.remainingMs)
+          }
+          return
+        }
+      }
+      clearMissGrace()
+      const reconciled = reconcileTranscriptState(prev, next)
+      stateRef.current = reconciled
+      writeCachedHerdrTranscript(targetAddress, cacheIdentity, reconciled)
+      if (reconciled !== prev) setState(reconciled)
     },
-    [cacheIdentity],
+    [cacheIdentity, clearMissGrace, nextTrackedKey],
   )
 
   useEffect(() => {
+    clearMissGrace()
     if (!shouldLoad) {
+      stateRef.current = null
       setState(null)
       setLivePreview(null)
       setLoading(false)
@@ -215,6 +270,7 @@ export function useHerdrTranscript(
     let wasHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden'
     const cached = readCachedHerdrTranscript(terminal.address, cacheIdentity)
+    stateRef.current = cached
     lastSessionKeyRef.current =
       cached &&
       (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc')
@@ -244,7 +300,10 @@ export function useHerdrTranscript(
           }
         })
         .catch(() => {
-          if (!cancelled && cached === null) setState(null)
+          if (!cancelled && cached === null) {
+            stateRef.current = null
+            setState(null)
+          }
         })
 
     void fetchWatched(true).finally(() => {
@@ -272,6 +331,7 @@ export function useHerdrTranscript(
 
     return () => {
       cancelled = true
+      clearMissGrace()
       unsubscribe()
       unsubscribePreview()
       if (typeof document !== 'undefined') {
@@ -279,7 +339,13 @@ export function useHerdrTranscript(
       }
       void vela.herdr.unwatchTranscript(terminal.address).catch(() => {})
     }
-  }, [shouldLoad, terminal.address, cacheIdentity, commitTranscript])
+  }, [
+    shouldLoad,
+    terminal.address,
+    cacheIdentity,
+    clearMissGrace,
+    commitTranscript,
+  ])
 
   const refresh = useCallback(async () => {
     if (!shouldLoad) return

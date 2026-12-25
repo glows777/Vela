@@ -60,6 +60,7 @@ import {
   useStoreSelector,
   watchLarkProject,
 } from '../store.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { LarkOff } from './lark-off.tsx'
@@ -209,6 +210,18 @@ export function ProjectPage({
     setFocusState({ projectId: project.id, sessionId })
   }
   const closeFocus = () => setFocusState(undefined)
+
+  const hasOpenDrawer = Boolean(
+    (inspectorOpen && onCloseInspector) || (panel.open && !fullViewSessionId),
+  )
+  useOverlayLayer({
+    id: `project-drawer-${project.id}`,
+    kind: 'drawer',
+    active: hasOpenDrawer,
+    blocksAppShortcuts: false,
+    onDismiss: () =>
+      inspectorOpen ? onCloseInspector?.() : onPanel({ ...panel, open: false }),
+  })
   const closeOverlayOnComposerFocus = (event: FocusEvent<HTMLDivElement>) => {
     if (
       panel.open &&

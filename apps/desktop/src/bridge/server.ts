@@ -22,6 +22,7 @@ import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { dispatchWorkspaceInspectorRequest } from '../main/workspace-inspector/dispatch.ts'
 import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
 import type { HerdrSnapshot } from '../shared/herdr.ts'
+import { diffHerdrSnapshot } from '../shared/herdr-snapshot-delta.ts'
 import { bridgeRpcContract } from '../shared/protocol/bridge-contract.ts'
 import { parseContractRequest } from '../shared/protocol/contract.ts'
 import {
@@ -52,6 +53,7 @@ import {
   closeBridgeServersBounded,
   NOT_FOUND_BODY,
   parseHttpPathname,
+  parseHttpWantsDelta,
   rejectUpgradeResponse,
   scheduleSocketTerminateFallback,
   sendJsonResponse,
@@ -433,37 +435,61 @@ export async function createBridgeServer(
     }
   }
 
+  let lastFullBroadcastSnapshot: HerdrSnapshot | null = null
   const unsubscribeSnapshot = runtime.subscribeSnapshot(
     (snapshot: HerdrSnapshot) => {
       if (disposed) return
-      const liveAddresses = new Set(
-        snapshot.terminals.map((terminal) => terminal.address),
-      )
-      let activeChanged = false
-      for (const client of clients.values()) {
-        for (const addr of [...client.watchedTerminals.keys()]) {
-          if (!liveAddresses.has(addr)) client.watchedTerminals.delete(addr)
+      if (snapshot.connection === 'connected') {
+        const liveAddresses = new Set(
+          snapshot.terminals.map((terminal) => terminal.address),
+        )
+        let activeChanged = false
+        for (const client of clients.values()) {
+          for (const addr of [...client.watchedTerminals.keys()]) {
+            if (
+              !liveAddresses.has(addr) &&
+              !runtime.transcriptService.hasPendingMissGrace(addr)
+            ) {
+              client.watchedTerminals.delete(addr)
+            }
+          }
+          if (
+            client.activeTerminal !== null &&
+            !liveAddresses.has(client.activeTerminal) &&
+            !runtime.transcriptService.hasPendingMissGrace(
+              client.activeTerminal,
+            )
+          ) {
+            client.activeTerminal = null
+            activeChanged = true
+          }
         }
-        if (
-          client.activeTerminal !== null &&
-          !liveAddresses.has(client.activeTerminal)
-        ) {
-          client.activeTerminal = null
-          activeChanged = true
-        }
+        if (activeChanged) syncActiveTerminals()
       }
-      if (activeChanged) syncActiveTerminals()
       notifier.observeSnapshot(snapshot)
 
-      if (clients.size === 0) return
-      const wire = JSON.stringify({
-        type: 'event',
-        event: 'snapshot',
-        data: snapshot,
-      })
-      for (const client of clients.values()) {
-        sendTextSafe(client, wire, options.onError)
+      if (clients.size === 0) {
+        lastFullBroadcastSnapshot = snapshot
+        return
       }
+      const changedFromLastFull =
+        lastFullBroadcastSnapshot === null ||
+        diffHerdrSnapshot(lastFullBroadcastSnapshot, snapshot) !== null
+      let fullWire: string | undefined
+      for (const client of clients.values()) {
+        if (client.wantsDelta) {
+          client.snapshotSender.push(snapshot)
+          continue
+        }
+        if (!changedFromLastFull) continue
+        fullWire ??= JSON.stringify({
+          type: 'event',
+          event: 'snapshot',
+          data: snapshot,
+        })
+        sendTextSafe(client, fullWire, options.onError)
+      }
+      lastFullBroadcastSnapshot = snapshot
     },
   )
 
@@ -568,6 +594,7 @@ export async function createBridgeServer(
       }
       const clientId = --nextClientId
       const authToken = config.token
+      const wantsDelta = parseHttpWantsDelta(req.url)
       wss.handleUpgrade(req, socket, head, (ws) => {
         if (disposed) {
           try {
@@ -581,6 +608,7 @@ export async function createBridgeServer(
           ws,
           clientId,
           authToken,
+          wantsDelta,
           runtime,
           clients,
           onClientCountChange: notifyClientCount,

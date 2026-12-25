@@ -616,8 +616,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Legacy file missing newer fields migrates cleanly to defaults.
@@ -631,8 +634,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Invalid non-boolean values fall back to safe defaults (Ask by default).
@@ -649,8 +655,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     // Independent patches preserve other fields on disk.
@@ -661,8 +670,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
     expect(
       saveHerdrSettings(
@@ -679,8 +691,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
     expect(
       saveHerdrSettings({ suppressWhenHerdrFrontmost: true }, dir),
@@ -689,16 +704,22 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
     expect(loadHerdrSettings(dir)).toEqual({
       suppressWhenHerdrFrontmost: true,
       bypassPermissionsByDefault: true,
       injectHostContext: false,
       notifyOnTurnComplete: false,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: ['t1', 'buildbox/t2'],
       mutedSpaces: ['local:sp-1'],
+      defaultAgent: null,
     })
 
     const fake = makeFakeClient({ features: [] })
@@ -827,8 +848,11 @@ describe('Herdr approval service', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
+      autoSleepMinutes: 30,
+      autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],
+      defaultAgent: null,
     })
 
     await expect(

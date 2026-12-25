@@ -19,6 +19,10 @@ export type CommandPaletteIconKind =
   | 'panel'
   | 'theme'
 
+type CommandPaletteInlineControl =
+  | { kind: 'toggle'; checked: boolean; valueLabel?: string }
+  | { kind: 'cycle'; valueLabel: string }
+
 export interface CommandPaletteItem {
   id: string
   group: CommandPaletteGroup
@@ -32,6 +36,10 @@ export interface CommandPaletteItem {
   agentEngine?: string
   tone?: 'waiting' | 'running' | 'idle'
   keywords?: string
+  /** When true, activating the item applies live without closing Command Palette. */
+  keepOpen?: boolean
+  /** Optional inline live setting control rendered on the right of the palette row. */
+  inlineControl?: CommandPaletteInlineControl
   onSelect: () => void
 }
 

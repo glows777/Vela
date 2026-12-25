@@ -4,11 +4,18 @@ import { errorMessage } from '../errors.ts'
 import {
   isPersistableDraftKey,
   loadPersistedDraftAttachments,
+  loadPersistedDraftQuotes,
   loadPersistedDrafts,
   savePersistedDrafts,
 } from '../frame/ui-persistence.ts'
+import {
+  clearAttachmentUndo,
+  popUndoableAttachment,
+  recordRemovedAttachment,
+  transferAttachmentUndo,
+} from './composer-attachment-undo.ts'
 import { type DraftFile, readyFile } from './draft-files.ts'
-import { composeReplyMessage } from './markdown-plain.ts'
+import { composeReplyMessages } from './markdown-plain.ts'
 
 export type ReplyQuote = {
   messageId: string
@@ -17,10 +24,30 @@ export type ReplyQuote = {
   text: string
 }
 
+/**
+ * Normalizes a pending attachment filename when replaced with an annotated `image/png`
+ * export so `.jpg`/`.webp`/`.heic` names never mismatch the exported PNG bytes on upload.
+ */
+export function normalizeReplacedAttachmentName(
+  existingName: string,
+  nextMimeType?: string,
+  fallbackName = 'image.png',
+): string {
+  const base = existingName.trim() || fallbackName
+  if (nextMimeType !== 'image/png') return base
+  if (/\.png$/i.test(base)) return base
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  return `${stem}.png`
+}
+
+const MAX_REPLY_QUOTES = 10
+
 /** Only settled files can be saved in the encrypted restart snapshot. */
 export const drafts = loadPersistedDrafts()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 const missingAttachmentNames = loadPersistedDraftAttachments()
+const persistedReplyQuotes = loadPersistedDraftQuotes()
 const composers = new Map<string, ComposerDraft>()
 const draftPresenceListeners = new Set<() => void>()
 const presentDraftKeys = new Set<string>()
@@ -34,6 +61,9 @@ for (const [key, text] of drafts) {
 }
 for (const [key, files] of missingAttachmentNames) {
   if (files.length > 0) presentDraftKeys.add(key)
+}
+for (const [key, quotes] of persistedReplyQuotes) {
+  if (quotes.length > 0) presentDraftKeys.add(key)
 }
 
 function syncDraftPresence(key: string) {
@@ -59,6 +89,19 @@ export function getComposerDraftPresenceRevision(): number {
   return draftPresenceRevision
 }
 
+const HERDR_DRAFT_PREFIX = 'herdr:'
+
+export function listHerdrDraftAddresses(): string[] {
+  const out: string[] = []
+  for (const key of presentDraftKeys) {
+    if (!key.startsWith(HERDR_DRAFT_PREFIX)) continue
+    const address = key.slice(HERDR_DRAFT_PREFIX.length)
+    if (address) out.push(address)
+  }
+  out.sort()
+  return out
+}
+
 const PERSIST_DEBOUNCE_MS = 120
 
 function persistedAttachmentNames() {
@@ -78,7 +121,7 @@ function flushPersistedDrafts() {
     clearTimeout(persistTimer)
     persistTimer = undefined
   }
-  savePersistedDrafts(drafts, persistedAttachmentNames())
+  savePersistedDrafts(drafts, persistedAttachmentNames(), persistedReplyQuotes)
 }
 
 function clearPersistedMissingAttachments(key: string) {
@@ -121,7 +164,7 @@ type Submission = {
   order: number
   body: string
   outboundBody?: string
-  replyQuote?: ReplyQuote | null
+  replyQuotes?: ReplyQuote[]
   command?: boolean
   files: DraftFile[]
   send: (
@@ -148,11 +191,29 @@ class ComposerDraft {
   rejected = false
   waiting?: Submission
   files: DraftFile[]
-  replyQuote: ReplyQuote | null = null
+  replyQuotes: ReplyQuote[]
   constructor(private key: string) {
     const restored = attachmentDrafts.get(key)
     if (restored?.length) clearPersistedMissingAttachments(key)
     this.files = restored?.map(readyFile) ?? []
+    this.replyQuotes = [...(persistedReplyQuotes.get(key) ?? [])]
+  }
+  /** Backwards-compatible primary reply quote getter (`replyQuotes[0] ?? null`). */
+  get replyQuote(): ReplyQuote | null {
+    return this.replyQuotes[0] ?? null
+  }
+  set replyQuote(quote: ReplyQuote | null) {
+    this.replyQuotes = quote ? [quote] : []
+    this.syncPersistedQuotes()
+  }
+  private syncPersistedQuotes() {
+    if (this.replyQuotes.length > 0) {
+      persistedReplyQuotes.set(this.key, [...this.replyQuotes])
+    } else {
+      persistedReplyQuotes.delete(this.key)
+    }
+    schedulePersist(this.key, true)
+    syncDraftPresence(this.key)
   }
   get text() {
     return drafts.get(this.key) ?? ''
@@ -191,7 +252,47 @@ class ComposerDraft {
   setReplyQuote(quote: ReplyQuote | null) {
     if (this.disposed) return
     this.rejected = false
-    this.replyQuote = quote
+    this.replyQuotes = quote ? [quote] : []
+    this.syncPersistedQuotes()
+    this.publish()
+  }
+  setReplyQuotes(quotes: readonly ReplyQuote[]) {
+    if (this.disposed) return
+    this.rejected = false
+    this.replyQuotes = quotes.slice(0, MAX_REPLY_QUOTES)
+    this.syncPersistedQuotes()
+    this.publish()
+  }
+  /** Stacks a quote pill in Composer (deduplicating identical message/text entries). */
+  addReplyQuote(quote: ReplyQuote) {
+    if (this.disposed) return
+    this.rejected = false
+    const duplicate = this.replyQuotes.some(
+      (existing) =>
+        existing.messageId === quote.messageId && existing.text === quote.text,
+    )
+    if (duplicate) {
+      this.publish()
+      return
+    }
+    if (this.replyQuotes.length >= MAX_REPLY_QUOTES) {
+      this.replyQuotes = [...this.replyQuotes.slice(1), quote]
+    } else {
+      this.replyQuotes = [...this.replyQuotes, quote]
+    }
+    this.syncPersistedQuotes()
+    this.publish()
+  }
+  /** Removes a single stacked quote pill by reference or index. */
+  removeReplyQuote(target: ReplyQuote | number) {
+    if (this.disposed) return
+    const next =
+      typeof target === 'number'
+        ? this.replyQuotes.filter((_, idx) => idx !== target)
+        : this.replyQuotes.filter((item) => item !== target)
+    if (next.length === this.replyQuotes.length) return
+    this.replyQuotes = next
+    this.syncPersistedQuotes()
     this.publish()
   }
   private changed() {
@@ -262,10 +363,54 @@ class ComposerDraft {
   }
   remove(file: DraftFile) {
     if (this.waiting?.files.includes(file)) this.cancel()
+    const idx = this.files.indexOf(file)
+    if (idx < 0) return
+    if (file.ready) {
+      recordRemovedAttachment(this.key, file, idx, this.text)
+    }
     this.files = this.files.filter((item) => item !== file)
     this.changed()
   }
-  private restore({ order, body, replyQuote, files }: Submission) {
+  /** Restores the most recently removed attachment when Composer text has not changed since removal. */
+  undoRemoveAttachment(): boolean {
+    if (this.disposed) return false
+    const entry = popUndoableAttachment(this.key, this.text)
+    if (!entry) return false
+    const insertAt = Math.max(0, Math.min(entry.index, this.files.length))
+    this.files = [
+      ...this.files.slice(0, insertAt),
+      entry.file,
+      ...this.files.slice(insertAt),
+    ]
+    this.changed()
+    return true
+  }
+  /** Replaces a pending image attachment in-place (preserving caption, order, and sibling attachments). */
+  replace(target: DraftFile, nextAttachment: ComposerAttachment): boolean {
+    if (this.disposed) return false
+    const idx = this.files.findIndex(
+      (item) => item === target || item.id === target.id,
+    )
+    if (idx < 0) return false
+    const existing = this.files[idx]!
+    const preservedName = normalizeReplacedAttachmentName(
+      existing.name,
+      nextAttachment.mimeType,
+      nextAttachment.name,
+    )
+    const replaced: ComposerAttachment = {
+      ...nextAttachment,
+      id: existing.id,
+      name: preservedName,
+      path: undefined,
+    }
+    const nextFiles = [...this.files]
+    nextFiles[idx] = readyFile(replaced)
+    this.files = nextFiles
+    this.changed()
+    return true
+  }
+  private restore({ order, body, replyQuotes, files }: Submission) {
     // Failed sends form an ordered prefix ahead of whatever is being typed now.
     const earlier = this.recovered.filter((r) => r.order < order)
     const prefix = earlier
@@ -276,8 +421,9 @@ class ComposerDraft {
       .flatMap((r) => r.files)
       .filter((f) => this.files.includes(f)).length
     this.files.splice(index, 0, ...files)
-    if (replyQuote && !this.replyQuote) {
-      this.replyQuote = replyQuote
+    if (replyQuotes?.length && this.replyQuotes.length === 0) {
+      this.replyQuotes = [...replyQuotes]
+      this.syncPersistedQuotes()
     }
     if (body) {
       const current = this.text
@@ -305,9 +451,10 @@ class ComposerDraft {
       target.write(
         target.text ? restoreDraft(target.text, this.text) : this.text,
       )
-    if (this.replyQuote && !target.replyQuote) {
-      target.replyQuote = this.replyQuote
+    if (this.replyQuotes.length > 0 && target.replyQuotes.length === 0) {
+      target.setReplyQuotes(this.replyQuotes)
     }
+    transferAttachmentUndo(this.key, key)
     const missing = missingAttachmentNames.get(this.key)
     if (missing?.length) missingAttachmentNames.set(key, missing)
     missingAttachmentNames.delete(this.key)
@@ -315,7 +462,12 @@ class ComposerDraft {
     target.changed()
   }
   get hasInput() {
-    return !!(this.text || this.files.length || this.waiting)
+    return !!(
+      this.text ||
+      this.files.length ||
+      this.replyQuotes.length ||
+      this.waiting
+    )
   }
   cancel() {
     const batch = this.waiting
@@ -344,12 +496,14 @@ class ComposerDraft {
     this.rejected = false
     this.recovered = []
     missingAttachmentNames.delete(this.key)
-    const attachQuote =
-      clear && this.replyQuote && !body.startsWith('/') ? this.replyQuote : null
+    const attachQuotes =
+      clear && this.replyQuotes.length > 0 && !body.startsWith('/')
+        ? [...this.replyQuotes]
+        : []
     const batch: Submission = {
       order: ++nextOrder,
       body,
-      replyQuote: attachQuote,
+      ...(attachQuotes.length > 0 ? { replyQuotes: attachQuotes } : {}),
       files: this.files,
       send,
       isCurrent,
@@ -357,7 +511,11 @@ class ComposerDraft {
     }
     this.waiting = batch
     this.files = []
-    if (attachQuote) this.replyQuote = null
+    clearAttachmentUndo(this.key)
+    if (attachQuotes.length > 0) {
+      this.replyQuotes = []
+      this.syncPersistedQuotes()
+    }
     if (clear) setDraftText(this.key, '', true)
     if (command) {
       void command().then(
@@ -401,8 +559,11 @@ class ComposerDraft {
     try {
       const attachments = batch.files.map((file) => file.ready!)
       const textBody = batch.outboundBody ?? batch.body
-      const outboundBody = batch.replyQuote
-        ? composeReplyMessage(batch.replyQuote.text, textBody)
+      const outboundBody = batch.replyQuotes?.length
+        ? composeReplyMessages(
+            batch.replyQuotes.map((q) => q.text),
+            textBody,
+          )
         : textBody
       accepted = await batch.send(
         outboundBody,
@@ -425,7 +586,9 @@ class ComposerDraft {
     this.disposed = true
     this.waiting = undefined
     this.files = []
-    this.replyQuote = null
+    this.replyQuotes = []
+    persistedReplyQuotes.delete(this.key)
+    clearAttachmentUndo(this.key)
     missingAttachmentNames.delete(this.key)
     this.publish()
   }
@@ -455,6 +618,7 @@ export function hasComposerDraft(key: string) {
     drafts.get(key)?.trim() ||
       attachmentDrafts.get(key)?.length ||
       missingAttachmentNames.get(key)?.length ||
+      persistedReplyQuotes.get(key)?.length ||
       composers.get(key)?.transient,
   )
 }
@@ -474,6 +638,8 @@ export function discardComposerDraft(key: string) {
   drafts.delete(key)
   attachmentDrafts.delete(key)
   missingAttachmentNames.delete(key)
+  persistedReplyQuotes.delete(key)
+  clearAttachmentUndo(key)
   composers.get(key)?.dispose()
   composers.delete(key)
   schedulePersist(key, true)
@@ -488,14 +654,15 @@ export function transferComposerDraft(fromKey: string, toKey: string) {
     if (
       !from.text &&
       from.files.length === 0 &&
-      !from.replyQuote &&
+      from.replyQuotes.length === 0 &&
       from.missingAttachments.length === 0
     )
       return
     from.moveInputTo(toKey)
     drafts.delete(fromKey)
     from.files = []
-    from.replyQuote = null
+    from.replyQuotes = []
+    persistedReplyQuotes.delete(fromKey)
     attachmentDrafts.delete(fromKey)
     missingAttachmentNames.delete(fromKey)
     from.write('')
@@ -505,14 +672,19 @@ export function transferComposerDraft(fromKey: string, toKey: string) {
   const text = drafts.get(fromKey)
   const files = attachmentDrafts.get(fromKey)
   const missing = missingAttachmentNames.get(fromKey)
-  if (!text && !files?.length && !missing?.length) return
+  const quotes = persistedReplyQuotes.get(fromKey)
+  if (!text && !files?.length && !missing?.length && !quotes?.length) return
   const target = composerDraft(toKey)
   if (text) target.write(target.text ? restoreDraft(target.text, text) : text)
   if (files?.length) target.add(files.map(readyFile))
   if (missing?.length) missingAttachmentNames.set(toKey, missing)
+  if (quotes?.length && target.replyQuotes.length === 0) {
+    target.setReplyQuotes(quotes)
+  }
   drafts.delete(fromKey)
   attachmentDrafts.delete(fromKey)
   missingAttachmentNames.delete(fromKey)
+  persistedReplyQuotes.delete(fromKey)
   schedulePersist(fromKey, true)
   schedulePersist(toKey, true)
 }
@@ -526,6 +698,7 @@ export function prunePersistedDrafts(
   for (const key of new Set([
     ...drafts.keys(),
     ...missingAttachmentNames.keys(),
+    ...persistedReplyQuotes.keys(),
   ])) {
     if (composers.get(key)?.transient) continue
     let stale = false
@@ -540,6 +713,8 @@ export function prunePersistedDrafts(
     drafts.delete(key)
     attachmentDrafts.delete(key)
     missingAttachmentNames.delete(key)
+    persistedReplyQuotes.delete(key)
+    clearAttachmentUndo(key)
     syncDraftPresence(key)
     removed = true
   }

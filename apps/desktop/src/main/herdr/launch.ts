@@ -46,6 +46,7 @@ import {
   validateHerdrAddress,
 } from './open-herdr.ts'
 import { resolveHerdrSocket } from './socket.ts'
+import { createHerdrLaunchWorktree, type GitCommandRunner } from './worktree.ts'
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 5_000
 const DEFAULT_REMOTE_LAUNCH_TIMEOUT_MS = 15_000
@@ -66,6 +67,7 @@ export type HerdrLaunchOptions = FindHerdrAppOptions & {
   platform?: NodeJS.Platform
   userRuntimeDir?: string | null
   piTelemetryExtensionPath?: string
+  runGit?: GitCommandRunner
 }
 
 export type HerdrLaunchClient = {
@@ -453,13 +455,37 @@ export async function launchHerdrTerminal(
 ): Promise<HerdrTerminal> {
   const snapshot = client.getSnapshot()
   const machine = input.on?.trim() || null
+  let worktreeInput = input
+  if (input.worktree) {
+    if (machine) {
+      throw new Error(
+        'Git worktree launch is currently supported only for local workspaces',
+      )
+    }
+    if (!input.cwd?.trim()) {
+      throw new Error('Cannot create a Git worktree without a workspace folder')
+    }
+    const agentHint = input.argv?.[0] || 'agent'
+    const created = await createHerdrLaunchWorktree(input.cwd, agentHint, {
+      home: options.home,
+      runGit: options.runGit,
+    })
+    worktreeInput = {
+      ...input,
+      cwd: created.worktreePath,
+      labels: {
+        ...input.labels,
+        'git.branch': created.branchName,
+      },
+    }
+  }
   const isTemplate = isValidHerdrTemplateCommand(
-    input.argv?.[0],
+    worktreeInput.argv?.[0],
     snapshot.templates,
   )
   const effectiveInput = isTemplate
-    ? { ...input, bypassPermissions: false, injectHostContext: false }
-    : input
+    ? { ...worktreeInput, bypassPermissions: false, injectHostContext: false }
+    : worktreeInput
   let piTelemetryExtensionPath = options.piTelemetryExtensionPath
   const launchEngine =
     !isTemplate && effectiveInput.argv?.length
@@ -518,7 +544,7 @@ export async function launchHerdrTerminal(
       const args = buildHerdrAppLaunchCommand({
         targetSpace,
         machine,
-        cwd: input.cwd,
+        cwd: worktreeInput.cwd,
         argv: preparedArgv,
       })
       let launchedAddress: string | null = null
@@ -553,9 +579,10 @@ export async function launchHerdrTerminal(
     spaceId: _omittedSpaceId,
     bypassPermissions: _omittedBypass,
     injectHostContext: _omittedInjectHostContext,
+    worktree: _omittedWorktree,
     argv: _omittedArgv,
     ...restInput
-  } = input
+  } = worktreeInput
   const omitFallbackArgv = Boolean(
     preparedArgv && isBareDefaultShellArgv(preparedArgv),
   )

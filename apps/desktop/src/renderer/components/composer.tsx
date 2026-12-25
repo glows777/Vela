@@ -24,6 +24,7 @@ import { recordComposerTyped } from './approval-keyboard.ts'
 import { ComposerAttachmentStrip } from './composer-attachments.tsx'
 import { ComposerActionButtons } from './composer-controls.tsx'
 import { composerDraft } from './composer-drafts.ts'
+import { ComposerReplyQuotes } from './composer-reply-quotes.tsx'
 import { ComposerRestoreNotice } from './composer-restore-notice.tsx'
 import { ComposerStashDrawer } from './composer-stash-drawer.tsx'
 import {
@@ -32,7 +33,6 @@ import {
 } from './composer-stop-guard.ts'
 import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
-import { replyQuotePreview } from './markdown-plain.ts'
 import { MentionMenu } from './mention-menu.tsx'
 import type { ComposerSkillItem } from './mention-trigger.ts'
 import {
@@ -42,7 +42,7 @@ import {
 } from './slash-commands.ts'
 import { SlashMenu } from './slash-menu.tsx'
 import { useComposerErgonomics } from './use-composer-ergonomics.ts'
-import { extractClipboardFiles } from './use-composer-type-focus.ts'
+import { buildClipboardPasteDraftFiles } from './use-composer-type-focus.ts'
 import type { SlashExecutionResult } from './use-slash-executor.ts'
 
 export const DISMISS_SLASH_EVENT = 'vela:dismiss-slash'
@@ -75,6 +75,8 @@ export function Composer({
   onConfirm,
   onSend,
   onSteer,
+  onQueuePopLast,
+  onQueueSteerFirst,
   sendLabel,
   sendTitle,
   steerLabel,
@@ -115,6 +117,10 @@ export function Composer({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
+  /** Optional `Opt+Up` handler popping the last queued message back into Composer. */
+  onQueuePopLast?: () => boolean
+  /** Optional `Cmd/Ctrl+Shift+Enter` handler immediately steering the first queued message. */
+  onQueueSteerFirst?: () => boolean
   sendLabel?: string
   sendTitle?: string
   steerLabel?: string
@@ -133,7 +139,7 @@ export function Composer({
   const { t } = useI18n()
   const draft = composerDraft(draftKey)
   useSyncExternalStore(draft.subscribe, draft.snapshot)
-  const { text, files, waiting, replyQuote } = draft
+  const { text, files, waiting, replyQuotes } = draft
   const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
   const [exitingStripKey, setExitingStripKey] = useState<string | null>(null)
@@ -206,6 +212,10 @@ export function Composer({
     mentionSkills,
     typeFocusContainerRef,
     enableTypeFocus,
+    pastePendingLabel: t('chat.composer.chooseFiles'),
+    onUndoAttachment: () => draft.undoRemoveAttachment(),
+    onQueuePopLast,
+    onQueueSteerFirst,
   })
 
   const dismissSlash = () => {
@@ -294,7 +304,11 @@ export function Composer({
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!allowAttachments) return
     const hasPlainText = Boolean(event.clipboardData?.getData('text/plain'))
-    const pastedFiles = extractClipboardFiles(event.clipboardData, hasPlainText)
+    const pastedFiles = buildClipboardPasteDraftFiles(
+      event.clipboardData,
+      hasPlainText,
+      t('chat.composer.chooseFiles'),
+    )
     if (pastedFiles.length === 0) return
     event.preventDefault()
     draft.add(pastedFiles)
@@ -493,43 +507,13 @@ export function Composer({
             onDismiss={draft.dismissMissingAttachments}
           />
         ) : null}
-        {replyQuote ? (
-          <section
-            className={styles.replyChip}
-            data-reply-quote="true"
-            aria-label={t('chat.composer.replyingTo', {
-              author: replyQuote.authorLabel,
-            })}
-          >
-            <div className={styles.replyChipBody}>
-              <span className={styles.replyChipWho}>
-                {replyQuote.timestamp
-                  ? t('chat.composer.replyingToWithTime', {
-                      author: replyQuote.authorLabel,
-                      time: replyQuote.timestamp,
-                    })
-                  : t('chat.composer.replyingTo', {
-                      author: replyQuote.authorLabel,
-                    })}
-              </span>
-              <span className={styles.replyChipText}>
-                {replyQuotePreview(replyQuote.text) || replyQuote.text.trim()}
-              </span>
-            </div>
-            <button
-              type="button"
-              className={styles.replyChipClose}
-              aria-label={t('chat.composer.cancelReply')}
-              title={t('chat.composer.cancelReply')}
-              onClick={() => {
-                draft.setReplyQuote(null)
-                field.current?.focus()
-              }}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </section>
-        ) : null}
+        <ComposerReplyQuotes
+          quotes={replyQuotes}
+          onRemove={(quote) => {
+            draft.removeReplyQuote(quote)
+            field.current?.focus()
+          }}
+        />
         {showAttachStrip ? (
           <ComposerAttachmentStrip
             draftKey={draftKey}
@@ -537,6 +521,10 @@ export function Composer({
             reduced={reduced}
             onExitComplete={() => setExitingStripKey(null)}
             onRetry={(att) => draft.retry(att)}
+            onReplace={(att, next) => {
+              draft.replace(att, next)
+              field.current?.focus()
+            }}
             onRemove={(att) => {
               if (
                 !reduced &&
@@ -546,6 +534,7 @@ export function Composer({
                 setExitingStripKey(draftKey)
               }
               draft.remove(att)
+              field.current?.focus()
             }}
           />
         ) : null}
@@ -587,7 +576,8 @@ export function Composer({
             if (
               composingRef.current ||
               event.nativeEvent.isComposing ||
-              event.key === 'Process'
+              event.key === 'Process' ||
+              event.keyCode === 229
             ) {
               return
             }
@@ -633,11 +623,11 @@ export function Composer({
               event.key === 'Escape' &&
               !slashDismissible &&
               !text.trim() &&
-              replyQuote
+              replyQuotes.length > 0
             ) {
               event.preventDefault()
               event.stopPropagation()
-              draft.setReplyQuote(null)
+              draft.removeReplyQuote(replyQuotes.length - 1)
               return
             }
             if (event.key === 'Enter' && !event.shiftKey) {

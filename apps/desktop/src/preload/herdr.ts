@@ -8,6 +8,7 @@ import {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
+  HERDR_SNAPSHOT_DELTA,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrAttachControl,
   type HerdrAttachEvent,
@@ -18,6 +19,10 @@ import {
   type HerdrSnapshot,
   type HerdrTranscriptState,
 } from '../shared/herdr.ts'
+import {
+  createSnapshotDeltaReceiver,
+  type HerdrSnapshotDeltaFrame,
+} from '../shared/herdr-snapshot-delta.ts'
 import { createContractInvoker } from './contract-proxy.ts'
 
 const ask = createContractInvoker<HerdrRequest>(HERDR_REQUEST)
@@ -35,6 +40,28 @@ type StreamSlot = {
 export function createHerdrBridge(): HerdrBridge<Message> {
   const streams = new Map<string, StreamSlot>()
   let nextStreamId = 1
+  const snapshotListeners = new Set<(snapshot: HerdrSnapshot) => void>()
+
+  const snapshotReceiver = createSnapshotDeltaReceiver({
+    fetchFull: () => ask<HerdrSnapshot>({ method: 'getSnapshot' }),
+    onSnapshot: (snapshot) => {
+      for (const listener of snapshotListeners) listener(snapshot)
+    },
+  })
+
+  const onFullSnapshot = (
+    _event: Electron.IpcRendererEvent,
+    snapshot: HerdrSnapshot,
+  ) => {
+    snapshotReceiver.onLegacyFullSnapshot(snapshot)
+  }
+
+  const onDeltaSnapshot = (
+    _event: Electron.IpcRendererEvent,
+    frame: HerdrSnapshotDeltaFrame,
+  ) => {
+    snapshotReceiver.onFrame(frame)
+  }
 
   const onAttachEvent = (
     _event: Electron.IpcRendererEvent,
@@ -62,21 +89,28 @@ export function createHerdrBridge(): HerdrBridge<Message> {
   }
 
   return {
-    getSnapshot: () => ask({ method: 'getSnapshot' }),
+    getSnapshot: () => snapshotReceiver.getSnapshot(),
     onSnapshot(listener) {
-      const wrapped = (
-        _event: Electron.IpcRendererEvent,
-        snapshot: HerdrSnapshot,
-      ) => listener(snapshot)
-      ipcRenderer.on(HERDR_SNAPSHOT, wrapped)
+      if (snapshotListeners.size === 0) {
+        ipcRenderer.on(HERDR_SNAPSHOT, onFullSnapshot)
+        ipcRenderer.on(HERDR_SNAPSHOT_DELTA, onDeltaSnapshot)
+      }
+      snapshotListeners.add(listener)
       return () => {
-        ipcRenderer.off(HERDR_SNAPSHOT, wrapped)
+        snapshotListeners.delete(listener)
+        if (snapshotListeners.size === 0) {
+          ipcRenderer.off(HERDR_SNAPSHOT, onFullSnapshot)
+          ipcRenderer.off(HERDR_SNAPSHOT_DELTA, onDeltaSnapshot)
+          snapshotReceiver.reset()
+        }
       }
     },
     reconnect: () => ask({ method: 'reconnect' }),
     run: (input) => ask({ method: 'run', input }),
     launchAgent: (intent) => ask({ method: 'launchAgent', intent }),
     resumeTerminal: (terminal) => ask({ method: 'resumeTerminal', terminal }),
+    sleepTerminal: (terminal) => ask({ method: 'sleepTerminal', terminal }),
+    wakeTerminal: (terminal) => ask({ method: 'wakeTerminal', terminal }),
     get: (terminal) => ask({ method: 'get', terminal }),
     kill: (terminal) => ask({ method: 'kill', terminal }),
     rm: (terminal) => ask({ method: 'rm', terminal }),
@@ -111,7 +145,12 @@ export function createHerdrBridge(): HerdrBridge<Message> {
           ? { thumbnail: options.thumbnail }
           : {}),
       }),
-    readScreen: (terminal) => ask({ method: 'readScreen', terminal }),
+    readScreen: (terminal, opts) =>
+      ask({
+        method: 'readScreen',
+        terminal,
+        ...(opts?.styled !== undefined ? { styled: opts.styled } : {}),
+      }),
     openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
     renameSpace: (input) => ask({ method: 'renameSpace', input }),
     machineConnect: (machine) => ask({ method: 'machineConnect', machine }),
@@ -199,6 +238,8 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
     setActiveTerminal: (terminal) =>
       ask({ method: 'setActiveTerminal', terminal }),
+    setDraftTerminals: (terminals) =>
+      ask({ method: 'setDraftTerminals', terminals }),
     onNavigateTerminal(listener) {
       const wrapped = (_event: Electron.IpcRendererEvent, address: string) =>
         listener(address)

@@ -624,9 +624,9 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     const findInput = page.getByRole('textbox', { name: 'Find in session' })
     await findInput.waitFor()
     await findInput.fill('authentication')
-    await page.getByText('1 of 2', { exact: true }).waitFor()
-    await page.keyboard.press('Enter')
     await page.getByText('2 of 2', { exact: true }).waitFor()
+    await page.keyboard.press('Enter')
+    await page.getByText('1 of 2', { exact: true }).waitFor()
 
     const sortCombo = agents.getByRole('combobox', { name: 'Sort agents' })
     await sortCombo.click()

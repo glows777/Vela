@@ -20,20 +20,32 @@ import {
   type HerdrKeysResult,
   type HerdrMachine,
   type HerdrMachineAddInput,
+  type HerdrPtyHeadroom,
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
   type HerdrScheduledSend,
   type HerdrSendOptions,
   type HerdrSendResult,
+  type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrTemplate,
   type HerdrTerminal,
   type HerdrTerminalQueueState,
+  type HerdrTransportRetryState,
 } from '../../shared/herdr.ts'
-import { buildHerdrSidebarTree } from '../../shared/herdr-projectors/sidebar-tree.ts'
+import {
+  buildReconciledHerdrSnapshot,
+  collectConnectedDocTargets,
+  type HerdrSnapshotBuildState,
+  HerdrSnapshotCoalescer,
+  type HerdrSnapshotDeltaUpdate,
+  isCoalescedHerdrEventType,
+} from './client-snapshot.ts'
 import {
   AttachSizeRegistry,
+  addMachineRpc,
+  connectMachineRpc,
   execMachine,
   getTerminal,
   type HerdrAttachHandlers,
@@ -45,18 +57,18 @@ import {
   qualifyHerdrTerminalAddress,
   readRemoteFile,
   readTerminalScreen,
+  renameMachineRpc,
   runTerminal,
   sendTerminal,
 } from './commands.ts'
 import { LineReader } from './framing.ts'
 import {
   applyTerminalEvent,
-  dropLeftStatus,
-  isRecord,
   normalizeMachine,
   normalizeTemplate,
   normalizeTerminal,
   parseHerdrAppDoc,
+  parseHerdrEventLine,
 } from './model.ts'
 import { isHerdrAppAvailable } from './open-herdr.ts'
 import {
@@ -80,8 +92,8 @@ const DEFAULT_CLIENT_CONFIG = {
   eventCreditThresholdBytes: 32 * 1024,
   attachFlushMs: 16,
   attachMaxBytes: 64 * 1024,
+  snapshotCoalesceMs: 16,
 } as const
-const MACHINE_ADD_TIMEOUT_MS = 60_000
 
 export type HerdrClientOptions = Partial<
   Record<keyof typeof DEFAULT_CLIENT_CONFIG, number>
@@ -97,9 +109,14 @@ export class HerdrClient {
   }
 
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
+  private readonly deltaListeners = new Set<
+    (update: HerdrSnapshotDeltaUpdate) => void
+  >()
+  private readonly removedListeners = new Set<(address: string) => void>()
   private readonly terminals = new Map<string, HerdrTerminal>()
   private readonly appliedDocGen = new Map<string, number>()
   private readonly attachSizeRegistry = new AttachSizeRegistry()
+  private readonly snapshotCoalescer: HerdrSnapshotCoalescer
 
   private connection: HerdrConnectionState = 'disconnected'
   private socketPath: string | null = null
@@ -111,6 +128,9 @@ export class HerdrClient {
   private templates: HerdrTemplate[] = []
   private sessionTitles: Record<string, string> = {}
   private queues: Record<string, HerdrTerminalQueueState> = {}
+  private sleeping: Record<string, HerdrSleepState> = {}
+  private transportRetries: Record<string, HerdrTransportRetryState> = {}
+  private ptyHeadroom: HerdrPtyHeadroom | undefined
   private scheduledSends: Record<string, HerdrScheduledSend> = {}
   private archivedChats: HerdrArchivedChat[] = []
   private herdrAppAvailable: boolean
@@ -140,7 +160,15 @@ export class HerdrClient {
       home: options.home,
       env: options.env,
     })
-    this.snapshot = this.buildSnapshot()
+    this.snapshotCoalescer = new HerdrSnapshotCoalescer(
+      this.cfg.snapshotCoalesceMs,
+      (update) => {
+        this.snapshot = update.snapshot
+        for (const listener of this.listeners) listener(update.snapshot)
+        for (const listener of this.deltaListeners) listener(update)
+      },
+    )
+    this.snapshot = buildReconciledHerdrSnapshot(null, this.snapshotState())
   }
 
   start(): void {
@@ -184,6 +212,10 @@ export class HerdrClient {
   }
 
   getSnapshot(): HerdrSnapshot {
+    this.snapshot = this.snapshotCoalescer.flushPending(
+      () => this.snapshot,
+      () => this.snapshotState(),
+    )
     return this.snapshot
   }
 
@@ -194,66 +226,77 @@ export class HerdrClient {
     }
   }
 
-  /** Replaces cached auto-resolved session titles and emits a snapshot only when values change. */
-  setSessionTitles(next: Readonly<Record<string, string>>): void {
-    const prevKeys = Object.keys(this.sessionTitles)
-    const nextKeys = Object.keys(next)
-    if (
-      prevKeys.length === nextKeys.length &&
-      nextKeys.every((key) => this.sessionTitles[key] === next[key])
-    ) {
-      return
-    }
-    this.sessionTitles = { ...next }
-    this.emitSnapshot()
+  subscribeDelta(
+    listener: (update: HerdrSnapshotDeltaUpdate) => void,
+  ): () => void {
+    this.deltaListeners.add(listener)
+    return () => void this.deltaListeners.delete(listener)
   }
 
+  /** Fires on authoritative live `removed` events from `herdr-core` (not socket disconnects). */
+  onTerminalRemoved(listener: (address: string) => void): () => void {
+    this.removedListeners.add(listener)
+    return () => void this.removedListeners.delete(listener)
+  }
+
+  setSessionTitles(next: Readonly<Record<string, string>>): void {
+    this.sessionTitles = { ...next }
+    this.emitSnapshot('immediate')
+  }
   setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
     if (Object.keys(this.queues).length === 0 && Object.keys(next).length === 0)
       return
     this.queues = { ...next }
-    this.emitSnapshot()
+    this.emitSnapshot('immediate')
   }
-
+  setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void {
+    this.sleeping = { ...next }
+    this.emitSnapshot('immediate')
+  }
+  setTransportRetries(
+    next: Readonly<Record<string, HerdrTransportRetryState>>,
+  ): void {
+    this.transportRetries = { ...next }
+    this.emitSnapshot('immediate')
+  }
+  setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void {
+    this.ptyHeadroom = headroom
+    this.emitSnapshot('immediate')
+  }
   setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
     if (
       Object.keys(this.scheduledSends).length === 0 &&
       Object.keys(next).length === 0
-    )
+    ) {
       return
+    }
     this.scheduledSends = { ...next }
-    this.emitSnapshot()
+    this.emitSnapshot('immediate')
   }
-
   setArchivedChats(next: readonly HerdrArchivedChat[]): void {
     if (this.archivedChats.length === 0 && next.length === 0) return
     this.archivedChats = [...next]
-    this.emitSnapshot()
+    this.emitSnapshot('immediate')
   }
 
   async run(input: HerdrRunInput): Promise<HerdrTerminal> {
     return runTerminal(this.requireTransport(), input)
   }
-
   async get(terminal: string): Promise<HerdrTerminal> {
     return getTerminal(this.requireTransport(), terminal)
   }
-
   async kill(terminal: string): Promise<HerdrTerminal> {
     return killTerminal(this.requireTransport(), terminal)
   }
-
   async rm(terminal: string): Promise<void> {
     await this.requireTransport().call('terminal.rm', { terminal })
   }
-
   async label(
     terminal: string,
     labels: Record<string, string>,
   ): Promise<HerdrTerminal> {
     return labelTerminal(this.requireTransport(), terminal, labels)
   }
-
   async send(
     terminal: string,
     text: string,
@@ -267,11 +310,9 @@ export class HerdrClient {
       opts,
     )
   }
-
   async keys(terminal: string, keys: string[]): Promise<HerdrKeysResult> {
     return keysTerminal(this.requireTransport(), terminal, keys)
   }
-
   async interrupt(
     terminal: string,
     timeout?: number,
@@ -283,7 +324,6 @@ export class HerdrClient {
       timeout,
     )
   }
-
   async put(
     terminal: string,
     name: string,
@@ -291,16 +331,13 @@ export class HerdrClient {
   ): Promise<HerdrPutResult> {
     return putTerminal(this.requireTransport(), terminal, name, dataBase64)
   }
-
   async readScreen(terminal: string): Promise<HerdrReadResult> {
     return readTerminalScreen(this.requireTransport(), terminal)
   }
-
   /** Main-process-only; never expose arbitrary paths directly to the renderer. */
   async fileRead(opts: HerdrFileReadOptions): Promise<HerdrFileReadResult> {
     return readRemoteFile(this.requireTransport(), opts)
   }
-
   /** Main-process-only; never expose arbitrary commands directly to the renderer. */
   async machineExec(opts: HerdrExecOptions): Promise<HerdrExecResult> {
     return execMachine(this.requireTransport(), this.cfg.rpcTimeoutMs, opts)
@@ -308,11 +345,7 @@ export class HerdrClient {
 
   async machineConnect(machine: string): Promise<HerdrMachine> {
     const transport = this.requireTransport()
-    const result = await transport.call<unknown>('machine.connect', { machine })
-    const normalized = normalizeMachine(result)
-    if (!normalized) {
-      throw new Error('herdr-core machine.connect returned an invalid machine')
-    }
+    const normalized = await connectMachineRpc(transport, machine)
     if (this.transport === transport) {
       this.upsertMachine(normalized)
       if (normalized.state === 'connected') {
@@ -334,49 +367,34 @@ export class HerdrClient {
 
   async machineAdd(input: HerdrMachineAddInput): Promise<HerdrMachine> {
     const transport = this.requireTransport()
-    const params = Object.fromEntries(
-      Object.entries(input).filter(([, v]) => v !== undefined),
-    )
-    const result = await transport.call<unknown>(
-      'machine.add',
-      params,
-      Math.max(this.cfg.rpcTimeoutMs, MACHINE_ADD_TIMEOUT_MS),
-    )
-    return this.finishMachineMutation(transport, result, 'machine.add')
-  }
-
-  async machineRename(machine: string, newName: string): Promise<HerdrMachine> {
-    const transport = this.requireTransport()
-    const result = await transport.call<unknown>('machine.rename', {
-      machine,
-      new_name: newName,
-    })
-    const prev = this.machines.find((m) => m.name === machine)
-    return this.finishMachineMutation(
+    const normalized = await addMachineRpc(
       transport,
-      result,
-      'machine.rename',
-      prev?.state ?? 'connected',
-      machine,
+      this.cfg.rpcTimeoutMs,
+      input,
     )
-  }
-
-  private async finishMachineMutation(
-    transport: HerdrTransport,
-    raw: unknown,
-    method: string,
-    fallbackState: HerdrMachine['state'] = 'connected',
-    dropName?: string,
-  ): Promise<HerdrMachine> {
-    const normalized = normalizeMachine(raw, fallbackState)
-    if (!normalized) {
-      throw new Error(`herdr-core ${method} returned an invalid machine`)
-    }
     if (this.transport === transport) {
       await this.refreshMetadata(transport)
       const refreshed = this.machines.find((m) => m.name === normalized.name)
       if (refreshed) return refreshed
-      this.upsertMachine(normalized, dropName)
+      this.upsertMachine(normalized)
+    }
+    return normalized
+  }
+
+  async machineRename(machine: string, newName: string): Promise<HerdrMachine> {
+    const transport = this.requireTransport()
+    const prev = this.machines.find((m) => m.name === machine)
+    const normalized = await renameMachineRpc(
+      transport,
+      machine,
+      newName,
+      prev?.state ?? 'connected',
+    )
+    if (this.transport === transport) {
+      await this.refreshMetadata(transport)
+      const refreshed = this.machines.find((m) => m.name === normalized.name)
+      if (refreshed) return refreshed
+      this.upsertMachine(normalized, machine)
     }
     return normalized
   }
@@ -539,68 +557,62 @@ export class HerdrClient {
   private handleEventLine(transport: HerdrTransport, line: string): void {
     if (this.stopped || this.transport !== transport || line === '') return
     this.armHeartbeat(transport)
-    let message: unknown
-    try {
-      message = JSON.parse(line)
-    } catch {
+    const parsed = parseHerdrEventLine(line)
+    if (parsed.kind === 'ignore' || parsed.kind === 'heartbeat') return
+    if (parsed.kind === 'invalid_json') {
       transport.destroy('herdr-core sent invalid JSON on event stream')
       return
     }
-    if (!isRecord(message)) return
-    const { method, params } = message
-    if (method === 'heartbeat') return
-    if (method === 'missed') {
-      if (
-        !isRecord(params) ||
-        typeof params.seq !== 'number' ||
-        !Array.isArray(params.terminals)
-      ) {
-        transport.destroy('herdr-core sent malformed missed notification')
-        return
-      }
+    if (parsed.kind === 'malformed_missed') {
+      transport.destroy('herdr-core sent malformed missed notification')
+      return
+    }
+    if (parsed.kind === 'missed') {
       const prevSizes = this.attachSizeRegistry.snapshotWatched(this.terminals)
-      this.lastSeq = params.seq
-      this.replaceTerminals(params.terminals)
+      this.lastSeq = parsed.seq
+      this.replaceTerminals(parsed.terminals)
       this.attachSizeRegistry.notifyChanged(prevSizes, this.terminals)
-      this.emitSnapshot()
+      this.emitSnapshot('immediate')
       void this.refreshMetadata(transport)
       return
     }
-    if (method !== 'event' || !isRecord(params)) return
-    if (typeof params.seq === 'number') {
-      if (params.seq <= this.lastSeq) return
-      this.lastSeq = params.seq
+    if (parsed.seq !== undefined) {
+      if (parsed.seq <= this.lastSeq) return
+      this.lastSeq = parsed.seq
     }
-    if (typeof params.type !== 'string') return
-    if (params.type === 'doc') {
-      const data = isRecord(params.data) ? params.data : null
-      if (data?.name === HERDR_APP_DOC) {
-        void this.fetchDoc(
-          transport,
-          typeof params.machine === 'string' ? params.machine : null,
-        )
+    if (parsed.kind === 'doc') {
+      if (parsed.name === HERDR_APP_DOC) {
+        void this.fetchDoc(transport, parsed.machine)
       }
       return
     }
-    const eventTerminal =
-      typeof params.terminal === 'string' ? params.terminal : undefined
-    const eventMachine =
-      typeof params.machine === 'string' ? params.machine : undefined
     const changed = applyTerminalEvent(this.terminals, {
-      type: params.type,
-      terminal: eventTerminal,
-      machine: eventMachine,
-      data: params.data,
+      type: parsed.type,
+      terminal: parsed.terminal,
+      machine: parsed.machine,
+      data: parsed.data,
     })
     if (changed) {
-      if (params.type === 'size' && eventTerminal) {
-        const address = qualifyHerdrTerminalAddress(eventTerminal, eventMachine)
+      if (parsed.type === 'removed' && parsed.terminal) {
+        const removedAddress = qualifyHerdrTerminalAddress(
+          parsed.terminal,
+          parsed.machine,
+        )
+        for (const listener of this.removedListeners) listener(removedAddress)
+      }
+      if (parsed.type === 'size' && parsed.terminal) {
+        const address = qualifyHerdrTerminalAddress(
+          parsed.terminal,
+          parsed.machine,
+        )
         const updated = this.terminals.get(address)
         if (updated) {
           this.attachSizeRegistry.notify(address, updated.cols, updated.rows)
         }
       }
-      this.emitSnapshot()
+      this.emitSnapshot(
+        isCoalescedHerdrEventType(parsed.type) ? 'coalesced' : 'immediate',
+      )
     }
   }
 
@@ -633,20 +645,11 @@ export class HerdrClient {
         .map(normalizeTemplate)
         .filter((t): t is HerdrTemplate => t !== null)
     }
-    const activeKeys = new Set<string>([''])
-    const targets: Array<string | null> = [null]
-    for (const machine of this.machines) {
-      if (machine.state === 'connected') {
-        activeKeys.add(machine.name)
-        targets.push(machine.name)
-      }
-    }
-    for (const key of Object.keys(this.docs)) {
-      if (!activeKeys.has(key)) {
-        delete this.docs[key]
-        this.appliedDocGen.delete(key)
-      }
-    }
+    const targets = collectConnectedDocTargets(
+      this.machines,
+      this.docs,
+      this.appliedDocGen,
+    )
     this.emitSnapshot()
     await Promise.allSettled(
       targets.map((machine) => this.fetchDoc(transport, machine)),
@@ -723,6 +726,7 @@ export class HerdrClient {
     this.templates = []
     this.sessionTitles = {}
     this.queues = {}
+    this.transportRetries = {}
     this.version = null
     this.coreName = null
     this.features = []
@@ -745,6 +749,7 @@ export class HerdrClient {
     clearTimeout(this.heartbeatTimer)
     this.reconnectTimer = undefined
     this.heartbeatTimer = undefined
+    this.snapshotCoalescer.clearTimer()
   }
 
   private requireTransport(): HerdrTransport {
@@ -757,38 +762,34 @@ export class HerdrClient {
     return this.transport
   }
 
-  private buildSnapshot(): HerdrSnapshot {
-    const base = {
+  private snapshotState(): HerdrSnapshotBuildState {
+    return {
       connection: this.connection,
       socketPath: this.socketPath,
       version: this.version,
       coreName: this.coreName,
-      features: [...this.features],
-      terminals: [...this.terminals.values()].map(dropLeftStatus),
-      machines: [...this.machines],
-      docs: { ...this.docs },
-      templates: [...this.templates],
+      features: this.features,
+      terminals: this.terminals.values(),
+      machines: this.machines,
+      docs: this.docs,
+      templates: this.templates,
       herdrAppAvailable: this.herdrAppAvailable,
-      sessionTitles: { ...this.sessionTitles },
-      ...(Object.keys(this.queues).length > 0
-        ? { queues: { ...this.queues } }
-        : {}),
-      ...(Object.keys(this.scheduledSends).length > 0
-        ? { scheduledSends: { ...this.scheduledSends } }
-        : {}),
-      ...(this.archivedChats.length > 0
-        ? { archivedChats: [...this.archivedChats] }
-        : {}),
-      ...(this.lastError ? { error: this.lastError } : {}),
-    }
-    return {
-      ...base,
-      sidebarTree: buildHerdrSidebarTree(base),
+      sessionTitles: this.sessionTitles,
+      queues: this.queues,
+      sleeping: this.sleeping,
+      transportRetries: this.transportRetries,
+      ptyHeadroom: this.ptyHeadroom,
+      scheduledSends: this.scheduledSends,
+      archivedChats: this.archivedChats,
+      lastError: this.lastError,
     }
   }
 
-  private emitSnapshot(): void {
-    this.snapshot = this.buildSnapshot()
-    for (const listener of this.listeners) listener(this.snapshot)
+  private emitSnapshot(mode: 'immediate' | 'coalesced' = 'immediate'): void {
+    this.snapshot = this.snapshotCoalescer.publish(
+      () => this.snapshot,
+      () => this.snapshotState(),
+      mode,
+    )
   }
 }

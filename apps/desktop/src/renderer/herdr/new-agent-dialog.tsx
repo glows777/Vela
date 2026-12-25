@@ -105,6 +105,7 @@ export function buildHerdrRunInput({
   firstMessage,
   spaceId,
   bypassPermissions,
+  worktree,
 }: {
   machine: string
   agent: string
@@ -113,6 +114,7 @@ export function buildHerdrRunInput({
   firstMessage: string
   spaceId?: string
   bypassPermissions?: boolean
+  worktree?: boolean
 }): HerdrRunInput {
   const isTemplate = agent.startsWith(TEMPLATE_PREFIX)
   const command = isTemplate ? agent.slice(TEMPLATE_PREFIX.length) : agent
@@ -149,6 +151,7 @@ export function buildHerdrRunInput({
     ...(supportsHerdrBypassPermissions(agent) && bypassPermissions !== undefined
       ? { bypassPermissions }
       : {}),
+    ...(worktree ? { worktree: true } : {}),
   }
 }
 

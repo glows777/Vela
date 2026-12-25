@@ -791,3 +791,13 @@
     scroll-behavior: auto;
   }
 }
+
+html[data-reduced-motion="true"]:root:root *,
+html[data-reduced-motion="true"]:root:root *::before,
+html[data-reduced-motion="true"]:root:root *::after {
+  animation-duration: 0.01ms;
+  animation-iteration-count: 1;
+  transition-duration: 0s;
+  transition-delay: 0s;
+  scroll-behavior: auto;
+}
