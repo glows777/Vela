@@ -10,7 +10,7 @@
  * - Calm translucent bottom-right HUD pill with optional checkerboard, copy & export
  */
 
-import { Download, Grid2x2, Minus, Plus } from 'lucide-react'
+import { Download, Grid2x2, Minus, PenLine, Plus } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -27,6 +27,7 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { useTimedFeedback } from './image-annotate-context.ts'
 import {
   computeCenteredTransform,
   computeFitScale,
@@ -117,6 +118,10 @@ export type PanZoomCanvasProps = {
   onExportPng?: () => Promise<boolean | undefined> | boolean | undefined
   /** Optional Save As handler (renders Save as action in HUD). */
   onSaveAs?: () => Promise<boolean | undefined> | boolean | undefined
+  /** Optional Annotate handler (renders Annotate action in HUD). */
+  onAnnotate?: () => void
+  /** Optional custom label for Annotate button. */
+  annotateLabel?: string
   /** Optional accessible label for the interactive viewport. */
   ariaLabel?: string
   /** Optional extra classes on the outer container. */
@@ -150,6 +155,8 @@ export function PanZoomCanvas({
   onExportSvg,
   onExportPng,
   onSaveAs,
+  onAnnotate,
+  annotateLabel,
   ariaLabel,
   className,
   dataAttributes,
@@ -176,10 +183,7 @@ export function PanZoomCanvas({
   const [checkerboard, setCheckerboard] = useState(defaultCheckerboard)
   const [copied, setCopied] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<{
-    kind: 'ok' | 'error'
-    text: string
-  } | null>(null)
+  const { feedback, showFeedback, clearFeedback } = useTimedFeedback()
 
   const transformRef = useRef(transform)
   transformRef.current = transform
@@ -189,9 +193,6 @@ export function PanZoomCanvas({
   const actionGenRef = useRef(0)
   const mountedRef = useRef(true)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  )
-  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
 
@@ -210,7 +211,6 @@ export function PanZoomCanvas({
     return () => {
       mountedRef.current = false
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
     }
   }, [])
 
@@ -224,14 +224,10 @@ export function PanZoomCanvas({
       clearTimeout(copyTimerRef.current)
       copyTimerRef.current = undefined
     }
-    if (feedbackTimerRef.current) {
-      clearTimeout(feedbackTimerRef.current)
-      feedbackTimerRef.current = undefined
-    }
+    clearFeedback()
     setCopied(false)
-    setFeedback(null)
     setBusyAction(null)
-  }, [resetKey])
+  }, [resetKey, clearFeedback])
 
   // Auto-Fit synchronously on mount, resetKey change, or viewport/content resize before manual pan/zoom.
   useIsomorphicLayoutEffect(() => {
@@ -315,15 +311,6 @@ export function PanZoomCanvas({
     }
     node.addEventListener('wheel', handleWheel, { passive: false })
     return () => node.removeEventListener('wheel', handleWheel)
-  }, [])
-
-  const showFeedback = useCallback((kind: 'ok' | 'error', text: string) => {
-    setFeedback({ kind, text })
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
-    feedbackTimerRef.current = setTimeout(
-      () => setFeedback(null),
-      kind === 'error' ? 3200 : 1800,
-    )
   }, [])
 
   const handlePointerDown = useCallback(
@@ -503,7 +490,12 @@ export function PanZoomCanvas({
   const isAtFit = Math.abs(transform.scale - fitScale) <= 0.02
   const isAtActual = Math.abs(transform.scale - 1) <= 0.02
   const hasExtras = Boolean(
-    allowCheckerboard || onCopyImage || onExportSvg || onExportPng || onSaveAs,
+    allowCheckerboard ||
+      onCopyImage ||
+      onExportSvg ||
+      onExportPng ||
+      onSaveAs ||
+      onAnnotate,
   )
   const resolvedCopyLabel = copyLabel ?? t('artifacts.canvas.copyImage')
 
@@ -725,6 +717,21 @@ export function PanZoomCanvas({
             className={cn(HUD_BTN_BASE, 'w-[24px] px-0')}
           >
             <Download size={12} aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {onAnnotate ? (
+          <button
+            type="button"
+            data-pan-zoom-annotate="true"
+            aria-label={annotateLabel ?? t('chat.image.annotate')}
+            title={annotateLabel ?? t('chat.image.annotate')}
+            disabled={busyAction !== null}
+            onClick={onAnnotate}
+            className={cn(HUD_BTN_BASE, 'gap-1 px-2 text-ink')}
+          >
+            <PenLine size={11.5} aria-hidden="true" />
+            <span>{annotateLabel ?? t('chat.image.annotate')}</span>
           </button>
         ) : null}
       </div>

@@ -650,6 +650,13 @@ export function SessionView({
             running={running}
             hint={lark ? t('chat.lark.topicComposer') : hint}
             slashCommands={slashCommands}
+            mentionTarget={
+              !lark && localConnected
+                ? { kind: 'session', sessionId: session.sessionId }
+                : null
+            }
+            typeFocusContainerRef={wrapRef}
+            enableTypeFocus={!renaming}
             onSlashCommand={(rawText) =>
               Promise.resolve(
                 branching.command(rawText) ??

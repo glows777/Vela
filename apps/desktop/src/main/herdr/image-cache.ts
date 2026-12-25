@@ -357,6 +357,29 @@ function encodeValidatedImage(
   return rasterDataUrl(bytes)
 }
 
+/** Formats a local image thumbnail cache key stamped with `mtimeMs`, `size`, and `ino`. */
+export function formatLocalImageCacheKey(
+  targetPath: string,
+  stat: Pick<Stats, 'mtimeMs' | 'size' | 'ino'>,
+): string {
+  return `local\0${targetPath}\0${stat.mtimeMs}\0${stat.size}\0${stat.ino}`
+}
+
+/**
+ * Returns a fast `mtimeMs:size` stamp for a local non-symlink regular file so
+ * in-place overwrites immediately bust in-flight and preview cache keys.
+ */
+export function statLocalImageStamp(
+  rawPath: string,
+  home: string,
+): string | null {
+  const expanded = expandLocalPath(rawPath, home)
+  if (!expanded) return null
+  const st = lstatSync(expanded, { throwIfNoEntry: false })
+  if (!st || st.isSymbolicLink() || !st.isFile()) return null
+  return `${st.mtimeMs}:${st.size}`
+}
+
 export type ImageThumbnailCache = {
   get(key: string | null): string | undefined
   encodeAndCache(
@@ -430,6 +453,16 @@ export function createImageThumbnailCache(
     return out
   }
 
+  const evictStaleLocalVersions = (targetPath: string, keepKey: string) => {
+    const prefix = `local\0${targetPath}\0`
+    for (const [existingKey, entry] of cache) {
+      if (existingKey !== keepKey && existingKey.startsWith(prefix)) {
+        cacheBytes -= entry.bytes
+        cache.delete(existingKey)
+      }
+    }
+  }
+
   const readLocalFile = (
     targetPath: string,
     thumbnail: boolean,
@@ -439,13 +472,14 @@ export function createImageThumbnailCache(
       fd = openSync(targetPath, openFlags)
       const st = fstatSync(fd)
       if (!st.isFile() || st.size <= 0 || st.size > HERDR_MAX_PUT_BYTES) return
-      const key = thumbnail
-        ? `local\0${targetPath}\0${st.mtimeMs}\0${st.size}\0${st.ino}`
-        : null
+      const key = thumbnail ? formatLocalImageCacheKey(targetPath, st) : null
       const hit = get(key)
       if (hit !== undefined) return hit
       const bytes = readBoundedFd(fd, HERDR_MAX_PUT_BYTES)
-      return bytes ? encodeAndCache(bytes, thumbnail, key) : undefined
+      if (!bytes) return undefined
+      const encoded = encodeAndCache(bytes, thumbnail, key)
+      if (encoded && key) evictStaleLocalVersions(targetPath, key)
+      return encoded
     } catch {
       return undefined
     } finally {

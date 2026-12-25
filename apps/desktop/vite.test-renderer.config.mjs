@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: false,
       cssCodeSplit: false,
       minify: nodeEnv === 'production',
+      assetsInlineLimit: (filePath) =>
+        /\.(?:woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
       rolldownOptions: {
         input: entry,
         output: {

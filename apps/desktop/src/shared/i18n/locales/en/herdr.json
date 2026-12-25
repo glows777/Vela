@@ -54,6 +54,8 @@
   "herdr.connection.disabled": "Disabled",
   "herdr.connection.disconnected": "Offline",
   "herdr.connection.unavailable": "Unavailable",
+  "herdr.context.clickToCompact": "Click to compact context (/compact)",
+  "herdr.context.compactAria": "{summary}. Click to compact context",
   "herdr.context.tooltipUsedOnly": "Context: {used} tokens",
   "herdr.context.tooltipWithMax": "Context: {used} / {max} ({percent}%)",
   "herdr.drawer.ahead": "↑{count} ahead",
@@ -106,6 +108,7 @@
   "herdr.message.you": "You",
   "herdr.model.choicesAria": "Model choices",
   "herdr.model.clearFilter": "Clear filter",
+  "herdr.model.continuing": "Continuing…",
   "herdr.model.dismissErrorAria": "Dismiss model error",
   "herdr.model.effort.high": "High",
   "herdr.model.effort.low": "Low",
@@ -133,6 +136,8 @@
   "herdr.model.noneAvailable": "No models available.",
   "herdr.model.persistsDefault": "Persists as default",
   "herdr.model.reasoningEffort": "Reasoning effort",
+  "herdr.model.switchAndContinue": "Switch model & Continue",
+  "herdr.model.switchAndContinueArmHint": "Choose a model above to switch and continue.",
   "herdr.model.switchInTerminal": "Switch in Terminal",
   "herdr.model.terminalOnlyHint": "Switch {engine} models directly in the terminal.",
   "herdr.newAgent.agentTemplateLabel": "Agent / Template",
@@ -392,5 +397,8 @@
   "herdr.transcript.ariaLabel": "Transcript for {title}",
   "herdr.transcript.startConversation": "Start a conversation with {assistant}…",
   "herdr.upload.couldNotRead": "Could not read {name} for upload.",
-  "herdr.upload.exceedsLimit": "{name} exceeds the 8 MiB Herdr upload limit."
+  "herdr.upload.exceedsLimit": "{name} exceeds the 8 MiB Herdr upload limit.",
+  "herdr.usageLimit.aria": "Usage or rate limit reached",
+  "herdr.usageLimit.dismissAria": "Dismiss usage limit notice",
+  "herdr.usageLimit.title": "Usage limit reached"
 }

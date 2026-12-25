@@ -15,7 +15,7 @@ import {
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   HerdrApprovalAction,
   HerdrApprovalKind,
@@ -46,12 +46,13 @@ import {
   optionStableKey,
 } from './herdr-approval-options.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+import { useHerdrUnreportedApprovalPoll } from './use-herdr-approval-poll.ts'
 import {
   detectHerdrTerminalEngine,
   formatHerdrEngineLabel,
 } from './view-helpers.ts'
 
-export type HerdrApprovalCardProps = {
+type HerdrApprovalCardProps = {
   terminal: HerdrTerminal
   /** Optional unreported-dialog snapshot detected by `useHerdrUnreportedApprovalPoll`. */
   unreportedSnapshot?: HerdrApprovalSnapshot | null
@@ -73,7 +74,7 @@ function eyebrowForKind(kind: HerdrApprovalKind, t: TranslateFn): string {
   return t('herdr.approval.eyebrow.permission')
 }
 
-export function HerdrApprovalCard({
+function HerdrApprovalCard({
   terminal,
   unreportedSnapshot = null,
   onRefreshUnreported,
@@ -707,5 +708,47 @@ export function HerdrApprovalCard({
         </p>
       ) : null}
     </section>
+  )
+}
+
+/**
+ * Resolves the active approval card for `HerdrChatView`, combining an explicit
+ * test `approvalSlot` override, `status.state === 'blocked'`, and the `1500ms`
+ * unreported-dialog screen poll for live AI panes.
+ */
+export function useHerdrApprovalSlot(input: {
+  approvalSlot: ReactNode | undefined
+  terminal: HerdrTerminal
+  isLive: boolean
+  isAgent: boolean
+  isGuiChat: boolean
+  isTerminalMode: boolean
+  onExpandTerminal: () => void
+  onFocusComposer: () => void
+}): ReactNode {
+  const { approvalSlot, terminal, isLive, isAgent, isGuiChat, isTerminalMode } =
+    input
+  const unreported = useHerdrUnreportedApprovalPoll({
+    terminal,
+    active: approvalSlot === undefined && isLive && isAgent && !isTerminalMode,
+  })
+  if (approvalSlot !== undefined) return approvalSlot
+  if (
+    !isLive ||
+    (terminal.status?.state !== 'blocked' && unreported.snapshot === null)
+  ) {
+    return null
+  }
+  return (
+    <HerdrApprovalCard
+      key={terminal.address}
+      terminal={terminal}
+      unreportedSnapshot={unreported.snapshot}
+      onRefreshUnreported={unreported.refresh}
+      onExpandTerminal={isGuiChat ? input.onExpandTerminal : undefined}
+      onFocusComposer={input.onFocusComposer}
+      hideInlineTerminal={!isGuiChat}
+      inlineTerminalLocation="above"
+    />
   )
 }

@@ -436,6 +436,43 @@
     }
   }
 
+  [data-height-floor] {
+    --vela-floor-height: 0px;
+    min-height: var(--vela-floor-height);
+  }
+
+  .vela-jump-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    margin-inline-start: 2px;
+    border-radius: var(--vela-radius-pill);
+    background: var(--vela-fill-quiet);
+    color: var(--vela-ink);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-theme="high-contrast"] .vela-jump-badge {
+    border: 1px solid var(--vela-border-strong);
+  }
+
+  .vela-jump-live-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-inline-start: 2px;
+    border-radius: var(--vela-radius-round);
+    background: var(--vela-live-dot);
+    animation: vela-live-pulse var(--vela-duration-pulse)
+      var(--vela-ease-in-out) infinite;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .vela-collapsible,
     .vela-collapsible > .vela-collapsible-inner,
@@ -449,6 +486,11 @@
     .vela-dropdown[data-state="closed"],
     .vela-tactile {
       transition: none;
+    }
+
+    .vela-ink-chunk,
+    .vela-jump-live-dot {
+      animation: none;
     }
   }
 
@@ -1748,7 +1790,8 @@
   .vela-ink-chunk {
     display: inline;
     --vela-d: 0ms;
-    animation: vela-ink-in 150ms var(--vela-ease-calm) var(--vela-d) both;
+    animation: vela-ink-in 300ms cubic-bezier(0.23, 1, 0.32, 1) var(--vela-d)
+      both;
   }
 
   .vela-prose[data-typing] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
@@ -1927,6 +1970,68 @@
     border-radius: 5px;
     padding: 1px 5px;
     font-size: 0.88em;
+  }
+
+  /* Compact muted Markdown inside ThinkingBlock and ActivityStepBlock thought prose. */
+  .vela-thinking-prose .vela-prose {
+    color: var(--vela-muted);
+    font-size: calc(var(--vela-chat-text-size) - 1.5px);
+    line-height: 1.6;
+    letter-spacing: -0.004em;
+  }
+
+  .vela-thinking-prose .vela-prose p {
+    white-space: pre-line;
+  }
+
+  .vela-thinking-prose .vela-prose :is(strong, b, h1, h2, h3, h4) {
+    color: var(--vela-ink);
+    font-weight: 600;
+  }
+
+  .vela-thinking-prose
+    .vela-prose
+    :is(p, h1, h2, h3, h4, ul, ol, blockquote, pre) {
+    margin-block: 0 0.45em;
+  }
+
+  .vela-thinking-prose .vela-prose > :last-child {
+    margin-block-end: 0;
+  }
+
+  .vela-thinking-prose .vela-prose :is(h1, h2, h3, h4) {
+    margin-block-start: 0.7em;
+    line-height: 1.35;
+  }
+
+  .vela-thinking-prose .vela-prose > :is(h1, h2, h3, h4):first-child {
+    margin-block-start: 0;
+  }
+
+  .vela-thinking-prose .vela-prose h1 {
+    font-size: 1.12em;
+  }
+
+  .vela-thinking-prose .vela-prose h2 {
+    font-size: 1.06em;
+  }
+
+  .vela-thinking-prose .vela-prose :is(h3, h4) {
+    font-size: 1em;
+  }
+
+  .vela-thinking-prose
+    .vela-prose[data-typing]
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .vela-thinking-prose
+    .vela-prose[data-typing]
+    > :is(ul, ol):last-child
+    > li:last-child::after,
+  .vela-thinking-prose
+    .vela-prose[data-typing]
+    > blockquote:last-child
+    > p:last-child::after {
+    content: none;
   }
 
   .vela-table {
