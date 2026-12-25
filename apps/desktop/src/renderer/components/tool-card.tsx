@@ -10,17 +10,25 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { collapseLineDiff, computeLineDiff } from '../../shared/line-diff.ts'
+import {
+  type EditHunk,
+  extractEditHunks,
+  isEditDiffTool,
+} from '../../shared/turn-changes.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
+import { vela } from '../vela.ts'
 import { TranscriptImage } from './image-preview.tsx'
 import { useLiveMotionScope } from './live-motion-context.ts'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
 import { styles } from './tool-card-styles.ts'
 import {
+  extractPrimaryToolArg,
   extractRawToolArg,
   type NormalizedTool,
   normalizeToolDisplay,
@@ -28,6 +36,11 @@ import {
 } from './tool-summary.ts'
 
 type ToolData = MessageToolCall & { startedAt?: number }
+
+const MAX_FIELD_VALUE_CHARS = 2000
+const COMPACT_JSON_MAX_CHARS = 80
+const URL_TOKEN_RE = /https?:\/\/[^\s<>()[\]"'`]+/g
+const TRAILING_PUNCT_RE = /[.,;:!?]+$/
 
 function isShellCommandTool(name: string): boolean {
   const lower = name.toLowerCase()
@@ -52,59 +65,151 @@ function formatInputBlock(input: unknown): string {
   }
 }
 
-function numberedLines(text: string | undefined, prefix: string) {
-  if (text === undefined) return []
-  const seen = new Map<string, number>()
-  return text.split('\n').map((line) => {
-    const count = (seen.get(line) ?? 0) + 1
-    seen.set(line, count)
-    return { key: `${prefix}:${line}:${count}`, line }
-  })
+function clipFieldText(text: string): string {
+  if (text.length <= MAX_FIELD_VALUE_CHARS) return text
+  return `${text.slice(0, MAX_FIELD_VALUE_CHARS)}…`
 }
 
-type EditHunk = {
-  key: string
-  oldStr?: string
-  newStr?: string
-}
-
-function readSingleHunk(
-  rec: Record<string, unknown>,
-  key: string,
-): EditHunk | undefined {
-  const oldStr =
-    typeof rec.old_string === 'string'
-      ? rec.old_string
-      : typeof rec.oldText === 'string'
-        ? rec.oldText
-        : undefined
-  const newStr =
-    typeof rec.new_string === 'string'
-      ? rec.new_string
-      : typeof rec.newText === 'string'
-        ? rec.newText
-        : undefined
-  if (oldStr === undefined && newStr === undefined) return undefined
-  return { key, oldStr, newStr }
-}
-
-function extractEditHunks(input: unknown): EditHunk[] {
-  if (typeof input !== 'object' || input === null) return []
-  const rec = input as Record<string, unknown>
-  if (Array.isArray(rec.edits)) {
-    const hunks: EditHunk[] = []
-    for (const item of rec.edits) {
-      if (typeof item !== 'object' || item === null) continue
-      const hunk = readSingleHunk(
-        item as Record<string, unknown>,
-        `e-${hunks.length}`,
-      )
-      if (hunk) hunks.push(hunk)
-    }
-    if (hunks.length > 0) return hunks
+function formatFieldValue(value: unknown): string {
+  if (typeof value === 'string') return clipFieldText(value)
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
   }
-  const single = readSingleHunk(rec, 'single')
-  return single ? [single] : []
+  try {
+    const compact = JSON.stringify(value)
+    if (compact !== undefined && compact.length <= COMPACT_JSON_MAX_CHARS) {
+      return compact
+    }
+    return clipFieldText(JSON.stringify(value, null, 2) ?? String(value))
+  } catch {
+    return clipFieldText(String(value))
+  }
+}
+
+export type ToolInputField = {
+  key: string
+  value: string
+}
+
+/**
+ * Extracts scannable 2-column `key  value` rows for generic/MCP tool inputs,
+ * omitting empty values and the primary argument already displayed in the row header.
+ */
+export function extractToolInputFields(
+  name: string,
+  input: unknown,
+  displayedArg: string,
+): ToolInputField[] {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return []
+  }
+  const rec = input as Record<string, unknown>
+  const primary = extractPrimaryToolArg(name, input)
+  const normDisplayed = displayedArg.trim().replace(/\s+/g, ' ')
+  const fields: ToolInputField[] = []
+
+  for (const [key, raw] of Object.entries(rec)) {
+    if (raw === null || raw === undefined) continue
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      const normVal = trimmed.replace(/\s+/g, ' ')
+      if (
+        normDisplayed &&
+        ((primary?.key === key && normDisplayed.includes(normVal)) ||
+          normVal === normDisplayed)
+      ) {
+        continue
+      }
+      fields.push({ key, value: clipFieldText(raw) })
+      continue
+    }
+    fields.push({ key, value: formatFieldValue(raw) })
+  }
+  return fields
+}
+
+function LinkifiedFieldValue({ text }: { text: string }) {
+  const { t } = useI18n()
+  const [failedHref, setFailedHref] = useState<string | null>(null)
+  const nodes = useMemo(() => {
+    const parts: ReactNode[] = []
+    URL_TOKEN_RE.lastIndex = 0
+    let cursor = 0
+    let match = URL_TOKEN_RE.exec(text)
+    let idx = 0
+    while (match) {
+      let urlText = match[0]!
+      const trailing = TRAILING_PUNCT_RE.exec(urlText)
+      if (trailing) {
+        urlText = urlText.slice(0, urlText.length - trailing[0]!.length)
+      }
+      if (URL.canParse(urlText)) {
+        const parsed = new URL(urlText)
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          if (match.index > cursor) {
+            parts.push(text.slice(cursor, match.index))
+          }
+          const href = parsed.href
+          parts.push(
+            <a
+              key={`u-${idx++}-${match.index}`}
+              href={href}
+              className={styles.fieldLink}
+              onClick={(event) => {
+                event.preventDefault()
+                setFailedHref(null)
+                void vela.openMessageLink(href).catch(() => setFailedHref(href))
+              }}
+            >
+              {urlText}
+            </a>,
+          )
+          cursor = match.index + urlText.length
+        }
+      }
+      match = URL_TOKEN_RE.exec(text)
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor))
+    return parts
+  }, [text])
+
+  return (
+    <>
+      {nodes}
+      {failedHref ? (
+        <span role="status" className="ml-1.5 text-accent-ink">
+          {t('chat.markdown.linkOpenError')}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function ToolInputFieldsView({
+  fields,
+}: {
+  fields: readonly ToolInputField[]
+}) {
+  if (fields.length === 0) return null
+  return (
+    <div className={styles.fieldsList} data-tool-fields="true">
+      {fields.map((field) => (
+        <div
+          key={field.key}
+          className={styles.fieldRow}
+          data-tool-field-key={field.key}
+        >
+          <span className={styles.fieldKey} title={field.key}>
+            {field.key}
+          </span>
+          <span className={styles.fieldVal}>
+            <LinkifiedFieldValue text={field.value} />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function ToolCategoryIcon({
@@ -131,30 +236,122 @@ function ToolCategoryIcon({
   }
 }
 
-export function EditDiffView({ input }: { input: unknown }) {
-  const hunks = extractEditHunks(input)
-  if (hunks.length === 0) return null
+function EditHunkDiff({
+  hunk,
+  showPathHeader,
+}: {
+  hunk: EditHunk
+  showPathHeader: boolean
+}) {
+  const { t } = useI18n()
+  const [expandedAll, setExpandedAll] = useState(false)
+  const diff = useMemo(
+    () =>
+      computeLineDiff(hunk.oldStr, hunk.newStr, {
+        oldStart: hunk.startLine,
+        maxRows: 600,
+      }),
+    [hunk.oldStr, hunk.newStr, hunk.startLine],
+  )
+  const entries = useMemo(
+    () =>
+      expandedAll
+        ? diff.rows.map((row) => ({ kind: 'line' as const, ...row }))
+        : collapseLineDiff(diff.rows, 3),
+    [diff.rows, expandedAll],
+  )
+
+  if (diff.rows.length === 0) return null
+
   return (
-    <div className={styles.diff}>
-      {hunks.flatMap((hunk) => {
-        const removed = numberedLines(hunk.oldStr, `${hunk.key}-r`).map(
-          (entry) => (
-            <div key={entry.key} className={styles.diffRemove}>
-              <span>-</span>
-              <span>{entry.line}</span>
-            </div>
-          ),
+    <div className={styles.diff} data-edit-diff="true">
+      {showPathHeader && hunk.filePath ? (
+        <div className={styles.diffHead} title={hunk.filePath}>
+          {hunk.filePath}
+        </div>
+      ) : null}
+      {entries.map((entry) => {
+        if (entry.kind === 'collapse') {
+          return (
+            <button
+              key={`${hunk.key}-c-${entry.startIndex}`}
+              type="button"
+              className={styles.diffCollapseBtn}
+              data-diff-collapsed="true"
+              onClick={() => setExpandedAll(true)}
+            >
+              {t('chat.diff.collapsedLines', { count: entry.hiddenCount })}
+            </button>
+          )
+        }
+        const rowClass =
+          entry.op === 'add'
+            ? styles.diffAdd
+            : entry.op === 'remove'
+              ? styles.diffRemove
+              : styles.diffCtx
+        const markClass =
+          entry.op === 'add'
+            ? styles.diffMarkAdd
+            : entry.op === 'remove'
+              ? styles.diffMarkRemove
+              : styles.diffMarkCtx
+        const mark =
+          entry.op === 'add' ? '+' : entry.op === 'remove' ? '-' : ' '
+        return (
+          <div
+            key={`${hunk.key}-${entry.op}-${entry.oldLine ?? 'n'}-${entry.newLine ?? 'n'}`}
+            className={rowClass}
+            data-diff-op={entry.op}
+          >
+            <span className={styles.diffNum} data-diff-old-line>
+              {entry.oldLine ?? ''}
+            </span>
+            <span className={styles.diffNum} data-diff-new-line>
+              {entry.newLine ?? ''}
+            </span>
+            <span className={markClass}>{mark}</span>
+            <span className={styles.diffCode}>{entry.text}</span>
+          </div>
         )
-        const added = numberedLines(hunk.newStr, `${hunk.key}-a`).map(
-          (entry) => (
-            <div key={entry.key} className={styles.diffAdd}>
-              <span>+</span>
-              <span>{entry.line}</span>
-            </div>
-          ),
-        )
-        return [...removed, ...added]
       })}
+      {diff.truncated ? (
+        <div className={styles.diffTruncated} data-diff-truncated="true">
+          {t('chat.diff.truncated', {
+            shown: diff.rows.length,
+            total: diff.totalRows,
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export function EditDiffView({
+  input,
+  hunks: explicitHunks,
+  showFileHeaders,
+}: {
+  input?: unknown
+  hunks?: readonly EditHunk[]
+  showFileHeaders?: boolean
+}) {
+  const hunks = useMemo(
+    () => explicitHunks ?? extractEditHunks(input),
+    [explicitHunks, input],
+  )
+  if (hunks.length === 0) return null
+  const distinctPaths = new Set(hunks.map((h) => h.filePath).filter(Boolean))
+  const showPathHeader = showFileHeaders ?? distinctPaths.size > 1
+  return (
+    <div className="flex flex-col gap-1.5">
+      {hunks.map((hunk) => (
+        <EditHunkDiff
+          key={hunk.key}
+          hunk={hunk}
+          showPathHeader={showPathHeader}
+        />
+      ))}
     </div>
   )
 }
@@ -223,7 +420,8 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
  *   shimmer calms, duration slides in).
  * - Running shell commands (`bash` / `commandExecution`) glide open a smooth collapsible
  *   dark output drawer directly below the same row and glide shut on completion.
- * - Clicking any row opens its full input/output/edit diff details.
+ * - Clicking any row opens its line-level LCS edit diff, scannable `key  value` input
+ *   fields (non-Edit, non-Bash), or command & tool output details.
  */
 export function ToolCard({
   tool,
@@ -260,12 +458,21 @@ export function ToolCard({
   const isPending = tool.status === 'pending'
   const isSettled = !isRunning && !isPending
   const isError = tool.status === 'error' || Boolean(tool.isError)
-  const isRunningBash = isShellCommandTool(tool.name) && isRunning
+  const isShell = isShellCommandTool(tool.name)
+  const isRunningBash = isShell && isRunning
   const duration = formatDuration(tool.durationMs)
-  const inputText = formatInputBlock(tool.input)
-  const hasEditDiff =
-    (tool.name === 'edit' || tool.name === 'fileChange') &&
-    extractEditHunks(tool.input).length > 0
+  const hasEditDiff = isEditDiffTool(tool)
+  const isObjectInput =
+    typeof tool.input === 'object' &&
+    tool.input !== null &&
+    !Array.isArray(tool.input)
+  const inputFields =
+    !hasEditDiff && !isShell && isObjectInput
+      ? extractToolInputFields(tool.name, tool.input, arg)
+      : []
+  const showRawInput =
+    !hasEditDiff && (isShell || !isObjectInput) && tool.input !== undefined
+  const inputText = showRawInput ? formatInputBlock(tool.input) : ''
   const statusLabel = isRunning
     ? t('chat.tool.statusRunning')
     : isPending
@@ -327,7 +534,7 @@ export function ToolCard({
               </span>
             </span>
           </button>
-          {isShellCommandTool(tool.name) ? (
+          {isShell ? (
             <Collapsible open={isRunningBash} animateOnMount={animateEnter}>
               <RunningBashDrawerBody tool={tool} />
             </Collapsible>
@@ -336,6 +543,8 @@ export function ToolCard({
             <div className={styles.details}>
               {hasEditDiff ? (
                 <EditDiffView input={tool.input} />
+              ) : inputFields.length > 0 ? (
+                <ToolInputFieldsView fields={inputFields} />
               ) : inputText ? (
                 <pre className={styles.pre}>{inputText}</pre>
               ) : null}

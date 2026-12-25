@@ -87,6 +87,7 @@ type HerdrChatDrawerProps = {
   onStatusChange: (address: string, status: WorkspaceGitStatus) => void
   onRefreshStatus: () => void
   onMentionFile?: (relPath: string) => void
+  requestedChangePath?: { path?: string; seq: number } | null
   shellRef: RefObject<HTMLDivElement | null>
 }
 
@@ -103,6 +104,7 @@ export function HerdrChatDrawer({
   onStatusChange,
   onRefreshStatus,
   onMentionFile,
+  requestedChangePath,
   shellRef,
 }: HerdrChatDrawerProps) {
   const { t } = useI18n()
@@ -136,6 +138,11 @@ export function HerdrChatDrawer({
     if (drawer !== 'change') setChangeInitialPath(undefined)
     if (drawer !== 'commit') setCommitInitialSha(undefined)
   }, [drawer])
+
+  useEffect(() => {
+    if (!requestedChangePath) return
+    setChangeInitialPath(requestedChangePath.path)
+  }, [requestedChangePath])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,

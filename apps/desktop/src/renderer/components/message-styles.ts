@@ -15,7 +15,9 @@ export const styles = {
   personBubble:
     'm-0 py-2.5 px-[15px] border border-paper-edge [border-radius:var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-sm)] bg-paper text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[var(--vela-leading-body)] wrap-anywhere whitespace-pre-wrap select-text',
   assistant:
-    'min-w-0 flex flex-col gap-2 hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100 [&>.vela-action-row]:[margin-block:-2px_0]',
+    'min-w-0 flex flex-col gap-2 hover:[&_.vela-action-row]:opacity-100 focus-within:[&_.vela-action-row]:opacity-100 [&>.vela-action-row]:[margin-block:-2px_0]',
+  footerWithPersistent:
+    'flex flex-wrap items-center gap-1.5 min-h-[24px] [margin-block:-2px_0] [&>.vela-action-row]:[margin-block:0]',
   liveTag:
     'inline-flex items-center gap-1.5 text-muted text-[length:var(--vela-text-xs)]',
   turnHeader: 'flex items-baseline gap-2',
