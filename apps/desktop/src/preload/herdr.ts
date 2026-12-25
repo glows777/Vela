@@ -230,5 +230,20 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     removeQueuedMessage: (input) =>
       ask({ method: 'removeQueuedMessage', input }),
     clearQueue: (terminal) => ask({ method: 'clearQueue', terminal }),
+    setScheduledSend: (input) => ask({ method: 'setScheduledSend', input }),
+    cancelScheduledSend: (terminal) =>
+      ask({ method: 'cancelScheduledSend', terminal }),
+    sendScheduledNow: (terminal) =>
+      ask({ method: 'sendScheduledNow', terminal }),
+    archiveTerminal: (terminal) => ask({ method: 'archiveTerminal', terminal }),
+    listArchivedChats: () => ask({ method: 'listArchivedChats' }),
+    getArchivedTranscript: (archiveId) =>
+      ask({ method: 'getArchivedTranscript', archiveId }),
+    loadEarlierArchivedTranscript: (archiveId) =>
+      ask({ method: 'loadEarlierArchivedTranscript', archiveId }),
+    reopenArchivedChat: (archiveId) =>
+      ask({ method: 'reopenArchivedChat', archiveId }),
+    forgetArchivedChat: (archiveId) =>
+      ask({ method: 'forgetArchivedChat', archiveId }),
   }
 }

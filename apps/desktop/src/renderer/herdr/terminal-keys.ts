@@ -282,7 +282,36 @@ export function createTerminalKeyHandler(
 
     const lowerKey = ev.key.toLowerCase()
 
+    // Let global desktop landmark cycling (`F6` / `Shift+F6` / `Cmd+F6`) bubble cleanly.
+    if (
+      ev.key === 'F6' &&
+      !ev.altKey &&
+      !ev.ctrlKey &&
+      (!ev.metaKey || deps.isMac)
+    ) {
+      return false
+    }
+
+    // Let global live theme preview (`Cmd+Opt+A` / `Ctrl+Alt+A`) bubble cleanly.
+    if (
+      ev.altKey &&
+      !ev.shiftKey &&
+      ev.metaKey === deps.isMac &&
+      ev.ctrlKey !== deps.isMac &&
+      (ev.code === 'KeyA' || lowerKey === 'a')
+    ) {
+      return false
+    }
+
     if (deps.isMac && ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      if (
+        !ev.shiftKey &&
+        ((ev.key >= '1' && ev.key <= '9') ||
+          Boolean(ev.code && /^Digit[1-9]$/.test(ev.code)))
+      ) {
+        // Bubble cleanly to global sidebar `Cmd+1..9` jump shortcuts.
+        return false
+      }
       if (!ev.shiftKey && lowerKey === 'c') {
         if (ev.type === 'keydown' && deps.hasSelection()) {
           ev.preventDefault()

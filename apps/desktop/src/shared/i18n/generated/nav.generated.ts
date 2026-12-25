@@ -74,9 +74,14 @@ export type SimpleMessageKey =
   | "nav.sidebar.projects" | "nav.sidebar.removeProjectTitle" | "nav.sidebar.resizeAria"
   | "nav.sidebar.searchAria" | "nav.sidebar.searchLabel" | "nav.theme.appearance"
   | "nav.theme.appearanceSettings" | "nav.theme.checkUpdates" | "nav.theme.commandPalette"
-  | "nav.theme.modeAuto" | "nav.theme.modeDark" | "nav.theme.modeLabel" | "nav.theme.modeLight"
-  | "nav.theme.presetDesc.dusk" | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono"
-  | "nav.theme.presetDesc.pacific" | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria"
+  | "nav.theme.livePreview.activeBadge" | "nav.theme.livePreview.empty"
+  | "nav.theme.livePreview.footerHints" | "nav.theme.livePreview.highContrast"
+  | "nav.theme.livePreview.highContrastDesc" | "nav.theme.livePreview.modeDark"
+  | "nav.theme.livePreview.modeLight" | "nav.theme.livePreview.placeholder"
+  | "nav.theme.livePreview.title" | "nav.theme.modeAuto" | "nav.theme.modeDark"
+  | "nav.theme.modeLabel" | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk"
+  | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific"
+  | "nav.theme.presetDesc.softDark" | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria"
   | "nav.theme.triggerTitle"
 
 export interface ParameterizedMessageParams {

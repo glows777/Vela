@@ -44,6 +44,7 @@ function surfacesEqual(
     a.background === b.background &&
     a.foreground === b.foreground &&
     a.raisedBackground === b.raisedBackground &&
+    a.lightPanelBackground === b.lightPanelBackground &&
     a.borderColor === b.borderColor &&
     a.mutedForeground === b.mutedForeground &&
     a.isLight === b.isLight
@@ -252,6 +253,9 @@ export function useTerminalAppearance({
         term.options.fontWeightBold !== next.fontWeightBold
 
       term.options.theme = next.theme
+      if (term.options.minimumContrastRatio !== next.minimumContrastRatio) {
+        term.options.minimumContrastRatio = next.minimumContrastRatio
+      }
       if (term.options.cursorStyle !== next.cursorStyle) {
         term.options.cursorStyle = next.cursorStyle
       }
@@ -287,6 +291,9 @@ export function useTerminalAppearance({
 
       if (prevIsLight !== next.surface.isLight) {
         refreshDecorations(next.surface.searchDecorations)
+        if (!options?.skipLayout && visibleRef.current) {
+          term.refresh(0, Math.max(0, term.rows - 1))
+        }
       }
     },
     [

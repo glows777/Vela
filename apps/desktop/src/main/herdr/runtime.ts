@@ -19,6 +19,7 @@ import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts
 import { isGenericApprovalTitle } from './approval-parser.ts'
 import { getHerdrApproval } from './approval-service.ts'
 import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
+import { HerdrArchiveService } from './archive-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
@@ -37,6 +38,7 @@ import {
 } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import { HerdrQueueService } from './queue-service.ts'
+import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
   HerdrSessionTitleService,
   type VelaSessionTitleFetcher,
@@ -87,6 +89,8 @@ export type HerdrRuntime = {
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
   readonly queueService: HerdrQueueService
+  readonly scheduledSendService: HerdrScheduledSendService
+  readonly archiveService: HerdrArchiveService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
@@ -186,6 +190,11 @@ export function createHerdrRuntime(
     client,
     notifySent: (address) => transcriptService.notifySent(address),
   })
+  const scheduledSendService = new HerdrScheduledSendService({
+    client,
+    userDataDir: extras?.userDataDir,
+    notifySent: (address) => transcriptService.notifySent(address),
+  })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
     home: options?.home,
@@ -226,6 +235,20 @@ export function createHerdrRuntime(
     settings = saveHerdrSettings(patch, extras?.userDataDir)
     return settings
   }
+  const archiveService = new HerdrArchiveService({
+    client,
+    transcriptService,
+    fetchVelaMessages: extras?.fetchVelaMessages,
+    getSettings,
+    launchOptions: {
+      home: options?.home,
+      env: options?.env,
+    },
+    userDataDir: extras?.userDataDir,
+    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
+    agyDataDir: extras?.transcriptOptions?.agyDataDir,
+    io: extras?.transcriptOptions?.io,
+  })
 
   const resolveNotificationPreview: NonNullable<
     HerdrNotificationControllerOptions['resolvePreview']
@@ -371,6 +394,8 @@ export function createHerdrRuntime(
     modelControlService,
     slashCommandService,
     queueService,
+    scheduledSendService,
+    archiveService,
     attachmentImageReader,
     assistantImageReader,
     launchOptions: {
@@ -442,6 +467,7 @@ export function createHerdrRuntime(
     notificationController?.observeSnapshot(snapshot)
     emitSnapshot(snapshot)
     queueService.observeSnapshot(snapshot)
+    scheduledSendService.observeSnapshot(snapshot)
   })
 
   client.start()
@@ -452,6 +478,8 @@ export function createHerdrRuntime(
     registry,
     transcriptService,
     queueService,
+    scheduledSendService,
+    archiveService,
     handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown> {
       if (disposed) {
         return Promise.reject(new Error('Herdr runtime is disposed'))
@@ -548,6 +576,8 @@ export function createHerdrRuntime(
       modelControlService.dispose()
       slashCommandService.clear()
       queueService.dispose()
+      scheduledSendService.dispose()
+      archiveService.dispose()
       attachmentImageReader.clear()
       assistantImageReader.clear()
       sideChatService.dispose()

@@ -4,10 +4,11 @@
  * `shared/herdr-projectors/sidebar-tree.ts` when fixtures omit `sidebarTree`).
  */
 
-import type {
-  HerdrMachine,
-  HerdrSnapshot,
-  HerdrTerminal,
+import {
+  HERDR_SEEN_LABEL,
+  type HerdrMachine,
+  type HerdrSnapshot,
+  type HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type {
   HerdrSidebarAgentTone,
@@ -148,6 +149,67 @@ export function herdrSidebarStatusMark(
   return statusMarkOf(terminal)
 }
 
+/** Returns true when `terminal` has an explicit `herdr.seen` watermark behind its `turn`. */
+function hasHerdrUnreadTurn(terminal: HerdrTerminal): boolean {
+  const rawSeen = terminal.labels[HERDR_SEEN_LABEL]?.trim()
+  if (!rawSeen) return false
+  const seen = Number(rawSeen)
+  return Number.isFinite(seen) && terminal.turn > seen
+}
+
+/** Returns true when a sidebar agent row counts as unread for the `Bell + N` filter pill. */
+function isHerdrSidebarItemUnread(item: HerdrSidebarItem): boolean {
+  return (
+    item.kind === 'agent' &&
+    (item.tone === 'unread' || hasHerdrUnreadTurn(item.terminal))
+  )
+}
+
+/** Counts live unread agents across all spaces and `other`. */
+export function countHerdrUnreadAgents(model: HerdrSidebarModel): number {
+  let count = 0
+  for (const group of model.machines) {
+    for (const space of group.spaces) {
+      for (const item of space.items) {
+        if (isHerdrSidebarItemUnread(item)) count += 1
+      }
+    }
+  }
+  for (const item of model.other) {
+    if (isHerdrSidebarItemUnread(item)) count += 1
+  }
+  return count
+}
+
+/**
+ * Filters a sidebar model down to unread agents (keeping the currently viewed
+ * `activeAddress` visible so clicking an unread row never makes it vanish
+ * immediately upon being marked seen).
+ */
+export function filterHerdrSidebarModelUnread(
+  model: HerdrSidebarModel,
+  activeAddress?: string | null,
+): HerdrSidebarModel {
+  const keepItem = (item: HerdrSidebarItem) =>
+    isHerdrSidebarItemUnread(item) ||
+    (Boolean(activeAddress) && item.terminal.address === activeAddress)
+  const machines: HerdrSidebarMachineGroup[] = []
+  let totalLive = 0
+  for (const group of model.machines) {
+    const spaces: HerdrSidebarSpaceGroup[] = []
+    for (const space of group.spaces) {
+      const items = space.items.filter(keepItem)
+      if (items.length === 0) continue
+      totalLive += items.length
+      spaces.push({ ...space, items, terminals: [] })
+    }
+    if (spaces.length > 0) machines.push({ ...group, spaces })
+  }
+  const other = model.other.filter(keepItem)
+  totalLive += other.length
+  return { machines, other, totalLive }
+}
+
 /** Returns live terminals needing immediate human attention (`blocked` or `error`). */
 export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
@@ -166,10 +228,19 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
 }
 
 /** Returns live AI agents suitable for Home's unified active & recent feed (excluding blocked/error, processes, and shells). */
-export function herdrActiveAgents(snapshot: HerdrSnapshot): HerdrTerminal[] {
+export function herdrActiveAgents(
+  snapshot: HerdrSnapshot,
+  pinnedRunningAddress?: string | null,
+): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
-  const rank = (tone: HerdrAgentTone) =>
-    tone === 'running' ? 0 : tone === 'unread' ? 1 : 2
+  const rank = (terminal: HerdrTerminal) => {
+    const tone = herdrTerminalTone(terminal)
+    if (tone === 'running') return 0
+    if (pinnedRunningAddress && terminal.address === pinnedRunningAddress) {
+      return 0
+    }
+    return tone === 'unread' ? 1 : 2
+  }
   return snapshot.terminals
     .filter(
       (terminal) =>
@@ -179,7 +250,7 @@ export function herdrActiveAgents(snapshot: HerdrSnapshot): HerdrTerminal[] {
         terminal.status?.state !== 'error',
     )
     .sort((a, b) => {
-      const toneDiff = rank(herdrTerminalTone(a)) - rank(herdrTerminalTone(b))
+      const toneDiff = rank(a) - rank(b)
       if (toneDiff !== 0) return toneDiff
       const pinDiff = Number(isHerdrPinned(b)) - Number(isHerdrPinned(a))
       if (pinDiff !== 0) return pinDiff

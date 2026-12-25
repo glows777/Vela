@@ -57,6 +57,7 @@ const NESTED_BLOCK_TAGS = new Set([
   'h5',
   'h6',
   'div',
+  'details',
 ])
 
 export function containsImageElement(

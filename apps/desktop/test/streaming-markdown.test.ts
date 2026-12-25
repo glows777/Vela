@@ -134,14 +134,23 @@ describe('ReplyText streaming fence-opener holdback', () => {
     const inlineComplete = renderReply('Use `bun run test` to verify', true)
     expect(inlineComplete).toContain('<code>bun run test</code>')
 
-    // An unfinished inline code span mid-line is not a line-start fence opener.
+    // An unfinished inline code span mid-line is not a line-start fence opener:
+    // fence holdback leaves it intact, live inline healing closes it cleanly,
+    // and settled rendering preserves the literal unclosed backtick.
+    expect(holdbackIncompleteFenceTail('Use `bun')).toBe('Use `bun')
     const inlinePartial = renderReply('Use `bun', true)
-    expect(visibleText(inlinePartial)).toContain('Use `bun')
+    expect(inlinePartial).toContain('<code>bun</code>')
+    expect(visibleText(renderReply('Use `bun', false))).toContain('Use `bun')
 
     // A backtick fence info string containing a backtick is not a valid opener.
-    const invalidFence = renderReply('Intro\n```foo`bar', true)
-    expect(visibleText(invalidFence)).toContain('```foo`bar')
-    expect(invalidFence).not.toContain('<pre')
+    expect(holdbackIncompleteFenceTail('Intro\n```foo`bar')).toBe(
+      'Intro\n```foo`bar',
+    )
+    const invalidFenceLive = renderReply('Intro\n```foo`bar', true)
+    expect(invalidFenceLive).not.toContain('<pre')
+    const invalidFenceSettled = renderReply('Intro\n```foo`bar', false)
+    expect(visibleText(invalidFenceSettled)).toContain('```foo`bar')
+    expect(invalidFenceSettled).not.toContain('<pre')
   })
 
   test('holds an incomplete closing-fence prefix at the tail of an open fence and renders it when settled', () => {
