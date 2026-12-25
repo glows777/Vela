@@ -204,16 +204,30 @@ function extractHerdrSkills(
   return out
 }
 
-/** Converts engine slash commands, `/ui`, and Vela side-chat commands into `SlashMenu` items. */
+/** Converts engine slash commands, `/ui`, `/rewind`, and Vela side-chat commands into `SlashMenu` items. */
 export function toHerdrSlashMenuItems(
   commands: readonly HerdrSlashCommand[],
   supportsSideChat: boolean,
   t: TranslateFn = createTranslator(getLocaleState().locale),
+  supportsRewind = false,
 ): SlashCommandItem[] {
   const uiSlashCommand = localizedUiSlashCommand(t)
+  const rewindCommand: SlashCommandItem[] = supportsRewind
+    ? [
+        {
+          name: 'rewind',
+          description: t('herdr.rewind.slashDesc'),
+          category: 'builtin',
+        },
+      ]
+    : []
   const out: SlashCommandItem[] = supportsSideChat
-    ? [...localizedHerdrSideChatSlashCommands(t), uiSlashCommand]
-    : [uiSlashCommand]
+    ? [
+        ...localizedHerdrSideChatSlashCommands(t),
+        ...rewindCommand,
+        uiSlashCommand,
+      ]
+    : [...rewindCommand, uiSlashCommand]
   const seen = new Set(out.map((item) => item.name.toLowerCase()))
 
   for (const cmd of commands) {
@@ -345,11 +359,25 @@ export function useHerdrCommands(
     }
   }, [enabled, inSnapshot, scopeKey, terminal.address])
 
+  const supportsRewind =
+    enabled &&
+    terminal.machine === null &&
+    terminal.state === 'live' &&
+    (engine === 'claude' ||
+      engine === 'codex' ||
+      engine === 'pi' ||
+      engine === 'vela')
+
   const items = useMemo(() => {
     if (!enabled) return undefined
-    const merged = toHerdrSlashMenuItems(commands, supportsSideChat, t)
+    const merged = toHerdrSlashMenuItems(
+      commands,
+      supportsSideChat,
+      t,
+      supportsRewind,
+    )
     return merged.length > 0 ? merged : undefined
-  }, [enabled, commands, supportsSideChat, t])
+  }, [enabled, commands, supportsSideChat, t, supportsRewind])
 
   const skills = useMemo(() => {
     if (!enabled) return []
@@ -411,4 +439,25 @@ export function useHerdrCommands(
     isImmediateSlashCommand,
     shouldSkipOptimisticBubble,
   }
+}
+
+/** Intercepts `/rewind` in Herdr Composer and rejects attachments cleanly. */
+export function tryInterceptHerdrRewindSlash(
+  text: string,
+  attachments: readonly unknown[] | undefined,
+  onOpenRewind: (() => void) | undefined,
+  t: TranslateFn,
+): { handled: false } | { handled: true; accepted: boolean; notice?: string } {
+  if (!onOpenRewind || parseLeadingSlashCommand(text)?.name !== 'rewind') {
+    return { handled: false }
+  }
+  if (attachments?.length) {
+    return {
+      handled: true,
+      accepted: false,
+      notice: t('herdr.rewind.slashNoAttachments'),
+    }
+  }
+  onOpenRewind()
+  return { handled: true, accepted: true }
 }

@@ -298,9 +298,21 @@ export function useHerdrLaunch({
   }, [])
 
   const openResumedAgent = useCallback(
-    (terminal: HerdrTerminal, reused: boolean) => {
+    (
+      terminal: HerdrTerminal,
+      reused: boolean,
+      options?: { notice?: string; autoFocusComposer?: boolean },
+    ) => {
       if (!reused) evictInspectorScope(herdrScopeKey(terminal.address))
-      setLaunchHint(undefined)
+      setLaunchHint(
+        options?.notice || options?.autoFocusComposer
+          ? {
+              address: terminal.address,
+              ...(options.notice ? { initialNotice: options.notice } : {}),
+              ...(options.autoFocusComposer ? { autoFocusComposer: true } : {}),
+            }
+          : undefined,
+      )
       setStartup(null)
       setLaunchedAgent(terminal)
       navigate({ name: 'agent', address: terminal.address })

@@ -1,0 +1,239 @@
+/**
+ * True destructive Rewind-and-Resend orchestration for Herdr Retry & Edit-and-Resend
+ * (`main/herdr/rewind-resend.ts`), extracted cleanly from `rewind.ts`.
+ */
+
+import {
+  type HerdrQueueAttachmentInput,
+  type HerdrRewindForResendInput,
+  type HerdrRewindForResendResult,
+  type HerdrRewindInput,
+  type HerdrRewindResult,
+  type HerdrTerminal,
+  normalizeHerdrEngine,
+} from '../../shared/herdr.ts'
+import { getMainTranslator } from '../i18n.ts'
+import { deliverTerminalPrompt } from './commands.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
+import type { SessionBinding } from './parsers/types.ts'
+import type { HerdrPromptDeliveryClient } from './submit-guard.ts'
+import { toBindingTerminal } from './transcript-watch.ts'
+
+const STOP_POLL_MS = 200
+const RESEND_RETRY_POLL_MS = 400
+const TRANSIENT_NOT_READY_RE =
+  /still starting|not ready|not_ready|unavailable|initializing|busy/i
+
+export type HerdrRewindInteractiveClient = HerdrPromptDeliveryClient & {
+  interrupt(
+    terminal: string,
+    timeout?: number,
+  ): Promise<{ outcome: string; key: string }>
+  put(
+    terminal: string,
+    name: string,
+    dataBase64: string,
+  ): Promise<{ path: string; bytes: number }>
+}
+
+export type HerdrRewindResendHost = {
+  client: HerdrRewindInteractiveClient
+  supportedEngines: ReadonlySet<string>
+  resolveBinding(terminal: HerdrTerminal): Promise<SessionBinding | null>
+  executeConversationRewind(
+    input: HerdrRewindInput,
+    allowStoppingBusy: boolean,
+  ): Promise<HerdrRewindResult>
+  notifySent?: (address: string) => void
+  sleep: (ms: number) => Promise<void>
+  stopWaitTimeoutMs: number
+  resendInitialSettleMs: number
+  resendReadyTimeoutMs: number
+}
+
+async function stopWorkingTerminal(
+  host: HerdrRewindResendHost,
+  address: string,
+): Promise<void> {
+  await host.client.interrupt(address).catch(() => {})
+  const deadline = Date.now() + host.stopWaitTimeoutMs
+  while (Date.now() < deadline) {
+    const current = host.client
+      .getSnapshot()
+      .terminals.find((item) => item.address === address)
+    if (current?.state !== 'live' || current.status?.state !== 'working') {
+      return
+    }
+    await host.sleep(STOP_POLL_MS)
+  }
+}
+
+async function uploadAttachments(
+  host: HerdrRewindResendHost,
+  address: string,
+  attachments: readonly HerdrQueueAttachmentInput[],
+): Promise<string[]> {
+  const paths: string[] = []
+  for (const att of attachments) {
+    const uploaded = await host.client.put(address, att.name, att.dataBase64)
+    if (uploaded.path) paths.push(uploaded.path)
+  }
+  return paths
+}
+
+async function deliverWhenReady(
+  host: HerdrRewindResendHost,
+  address: string,
+  payload: string,
+): Promise<void> {
+  if (host.resendInitialSettleMs > 0) {
+    await host.sleep(host.resendInitialSettleMs)
+  }
+  const deadline = Date.now() + host.resendReadyTimeoutMs
+  let lastError: unknown = null
+  while (true) {
+    try {
+      await deliverTerminalPrompt(host.client, address, payload)
+      return
+    } catch (error) {
+      lastError = error
+      const msg = error instanceof Error ? error.message : String(error)
+      if (!TRANSIENT_NOT_READY_RE.test(msg) || Date.now() >= deadline) {
+        throw lastError
+      }
+      await host.sleep(RESEND_RETRY_POLL_MS)
+    }
+  }
+}
+
+export async function runHerdrRewindForResend(
+  host: HerdrRewindResendHost,
+  input: HerdrRewindForResendInput,
+): Promise<HerdrRewindForResendResult> {
+  const t = getMainTranslator()
+  const snapshot = host.client.getSnapshot()
+  const terminal = snapshot.terminals.find(
+    (item) => item.address === input.terminal,
+  )
+  if (!terminal) {
+    return {
+      ok: false,
+      code: 'terminal_not_found',
+      rewound: false,
+      message: t('main.herdr.rewind.terminalGone'),
+    }
+  }
+  if (terminal.machine !== null) {
+    return {
+      ok: false,
+      code: 'remote_unsupported',
+      rewound: false,
+      message: t('main.herdr.rewind.resendRemoteUnsupported'),
+    }
+  }
+
+  const detected = detectTerminalEngine(toBindingTerminal(terminal))
+  const resolvedBinding = await host.resolveBinding(terminal)
+  const engine =
+    resolvedBinding &&
+    (resolvedBinding.kind === 'file' || resolvedBinding.kind === 'vela-rpc')
+      ? resolvedBinding.engine
+      : detected !== 'unknown'
+        ? detected
+        : normalizeHerdrEngine(terminal.engine)
+
+  if (!engine || !host.supportedEngines.has(engine)) {
+    return {
+      ok: false,
+      code: 'unsupported_agent',
+      rewound: false,
+      message: t('main.herdr.rewind.resendUnsupportedAgent', {
+        agent: engine || 'This agent',
+      }),
+    }
+  }
+
+  if (
+    input.stopIfWorking &&
+    terminal.state === 'live' &&
+    terminal.status?.state === 'working'
+  ) {
+    await stopWorkingTerminal(host, terminal.address)
+  }
+
+  const rewound = await host.executeConversationRewind(
+    {
+      terminal: input.terminal,
+      messageId: input.messageId,
+      mode: 'conversation',
+    },
+    Boolean(input.stopIfWorking),
+  )
+
+  if (!rewound.ok) {
+    return {
+      ok: false,
+      code: rewound.code,
+      rewound: false,
+      message: rewound.message,
+    }
+  }
+
+  const targetTerminal = rewound.terminal
+  const textToSend = input.text.trim()
+  const attachments = input.attachments ?? []
+  if (!textToSend && attachments.length === 0) {
+    return {
+      ok: true,
+      terminal: targetTerminal,
+      ...(rewound.replacedTerminal
+        ? { replacedTerminal: rewound.replacedTerminal }
+        : {}),
+      ...(rewound.sessionId ? { sessionId: rewound.sessionId } : {}),
+      rewound: true,
+      sent: false,
+      text: rewound.text,
+    }
+  }
+
+  try {
+    const uploadedPaths = await uploadAttachments(
+      host,
+      targetTerminal.address,
+      attachments,
+    )
+    const wirePayload =
+      uploadedPaths.length > 0
+        ? textToSend
+          ? `${textToSend}\n${uploadedPaths.join('\n')}`
+          : uploadedPaths.join('\n')
+        : textToSend
+
+    await deliverWhenReady(host, targetTerminal.address, wirePayload)
+    host.notifySent?.(targetTerminal.address)
+    return {
+      ok: true,
+      terminal: targetTerminal,
+      ...(rewound.replacedTerminal
+        ? { replacedTerminal: rewound.replacedTerminal }
+        : {}),
+      ...(rewound.sessionId ? { sessionId: rewound.sessionId } : {}),
+      rewound: true,
+      sent: true,
+      text: input.text,
+      ...(uploadedPaths.length > 0 ? { uploadedPaths } : {}),
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : ''
+    return {
+      ok: false,
+      code: 'send_failed',
+      rewound: true,
+      terminal: targetTerminal,
+      text: input.text,
+      message: detail
+        ? t('main.herdr.rewind.resendSendFailedDetail', { detail })
+        : t('main.herdr.rewind.resendSendFailed'),
+    }
+  }
+}

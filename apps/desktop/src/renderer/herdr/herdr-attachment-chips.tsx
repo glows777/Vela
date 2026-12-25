@@ -5,6 +5,7 @@
 
 import { Check, Image, Paperclip } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
 import {
   type HerdrMessageAttachment,
@@ -27,6 +28,28 @@ const MAX_WARM_PREVIEW_ENTRIES = 32
 const MAX_WARM_PREVIEW_CHARS = 16 * 1024 * 1024
 const MAX_SINGLE_WARM_PREVIEW_CHARS =
   Math.ceil((HERDR_MAX_PUT_BYTES * 4) / 3) + 512
+
+const PREVIEWABLE_RASTER_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+])
+
+/** Builds a safe data-URL thumbnail for raster image attachments during optimistic send. */
+export function resolveOptimisticHerdrPreview(
+  name: string,
+  mimeType: string | undefined,
+  dataBase64: string,
+  isImage: boolean,
+): string | undefined {
+  if (!isImage || !dataBase64) return undefined
+  const raw = attachmentMimeType(name, mimeType)?.toLowerCase()
+  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw
+  return normalized && PREVIEWABLE_RASTER_MIMES.has(normalized)
+    ? `data:${normalized};base64,${dataBase64}`
+    : undefined
+}
 
 const CHIP_BASE_CLASS =
   'inline-flex items-center gap-1.5 max-w-[260px] h-7 px-2.5 rounded-[var(--vela-radius-pill)] border border-hairline bg-paper text-ink text-[12px] font-medium leading-none select-none'

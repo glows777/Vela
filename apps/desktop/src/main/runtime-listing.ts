@@ -415,6 +415,22 @@ export function createDesktopHerdrVelaHelpers(getRuntime: () => VelaRuntime) {
     listModels: () => listLocalVelaModels(getRuntime()),
     deleteSideSession: (id: string, parentSessionId: string) =>
       deleteLocalVelaSideSession(getRuntime(), id, parentSessionId),
+    forkSession: async (input: {
+      sessionId: string
+      entryId?: string
+      position: 'before' | 'at'
+    }): Promise<{ cancelled: boolean; sessionId?: string }> => {
+      const rt = getRuntime()
+      const res = input.entryId
+        ? await rt.sessions.fork(input.sessionId, input.entryId, {
+            position: input.position,
+          })
+        : await rt.sessions.clone(input.sessionId)
+      return {
+        cancelled: res.cancelled,
+        ...(res.sessionId ? { sessionId: res.sessionId } : {}),
+      }
+    },
   }
 }
 export async function buildDesktopSession(

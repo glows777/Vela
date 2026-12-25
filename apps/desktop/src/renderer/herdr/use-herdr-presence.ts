@@ -86,3 +86,19 @@ export function useDelayedFlag(
 
   return active && shown
 }
+
+/** Triggers a transcript refresh whenever the same terminal leaves interactive Terminal mode back to Chat. */
+export function useHerdrRefreshOnExitTerminalMode(
+  address: string,
+  isTerminalMode: boolean,
+  refresh: () => void | Promise<void>,
+): void {
+  const prevModeRef = useRef({ address, terminalMode: isTerminalMode })
+  useEffect(() => {
+    const prev = prevModeRef.current
+    prevModeRef.current = { address, terminalMode: isTerminalMode }
+    if (prev.address === address && prev.terminalMode && !isTerminalMode) {
+      void refresh()
+    }
+  }, [address, isTerminalMode, refresh])
+}
