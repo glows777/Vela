@@ -294,6 +294,49 @@ export function buildHerdrTimeSidebarView(
   return { sections, terminals }
 }
 
+export type HerdrWorkingPinState = {
+  address: string
+  pinnedWorking: boolean
+}
+
+/**
+ * Anti-jump `Working` pinning state transition:
+ * - Switching to a new active agent starts pinned only if it is already `running`.
+ * - Starting work on the active agent promotes it to `Working` immediately.
+ * - Finishing work (`running` -> `unread` | `idle`) keeps the active agent pinned
+ *   in `Working` until the user navigates to another agent or view.
+ * - Entering `waiting` (`blocked` / `error`) releases the pin so urgent items
+ *   surface in `Needs input`.
+ */
+export function reconcileWorkingPinState(
+  prev: HerdrWorkingPinState,
+  activeAddress: string | null,
+  activeTone: HerdrAgentTone | null,
+): HerdrWorkingPinState {
+  if (!activeAddress) {
+    return prev.address === '' && !prev.pinnedWorking
+      ? prev
+      : { address: '', pinnedWorking: false }
+  }
+  if (prev.address !== activeAddress) {
+    return {
+      address: activeAddress,
+      pinnedWorking: activeTone === 'running',
+    }
+  }
+  if (activeTone === 'waiting') {
+    return prev.pinnedWorking
+      ? { address: activeAddress, pinnedWorking: false }
+      : prev
+  }
+  if (activeTone === 'running') {
+    return prev.pinnedWorking
+      ? prev
+      : { address: activeAddress, pinnedWorking: true }
+  }
+  return prev
+}
+
 /**
  * Flattens all live agents into status buckets (`Needs input` -> `Working` -> `Unread` -> `Idle`)
  * while collecting non-AI processes and shells into a collapsed `Terminals` bucket.
@@ -301,14 +344,22 @@ export function buildHerdrTimeSidebarView(
 export function buildHerdrStatusSidebarView(
   model: HerdrSidebarModel,
   t: TranslateFn = createTranslator(getLocaleState().locale),
+  options?: { pinnedRunningAddress?: string | null },
 ): HerdrStatusSidebarView {
   const { agents, terminals } = collectGroupedSidebarEntries(model, t)
   const buckets = new Map<HerdrAgentTone, HerdrGroupedSidebarItem[]>(
     STATUS_ORDER.map((tone) => [tone, []]),
   )
+  const pinnedAddr = options?.pinnedRunningAddress ?? null
 
   for (const entry of agents) {
-    buckets.get(entry.item.tone)?.push(entry)
+    const effectiveTone: HerdrAgentTone =
+      pinnedAddr &&
+      entry.item.terminal.address === pinnedAddr &&
+      entry.item.tone !== 'waiting'
+        ? 'running'
+        : entry.item.tone
+    buckets.get(effectiveTone)?.push(entry)
   }
 
   const sections: HerdrStatusSection[] = []

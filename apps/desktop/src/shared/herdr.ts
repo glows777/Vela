@@ -8,6 +8,12 @@ import type {
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
 import type {
+  HerdrArchivedChat,
+  HerdrExtrasBridge,
+  HerdrExtrasRequest,
+  HerdrScheduledSend,
+} from './herdr-extras.ts'
+import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
@@ -46,6 +52,7 @@ import {
 } from './herdr-queue.ts'
 import type { OutputImage } from './images.ts'
 
+export type * from './herdr-extras.ts'
 export type * from './herdr-interactions.ts'
 export type * from './herdr-machines.ts'
 export type * from './herdr-model.ts'
@@ -205,6 +212,10 @@ export type HerdrSnapshot = {
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
   /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
   queues?: Record<string, HerdrTerminalQueueState>
+  /** Desktop-managed per-terminal scheduled prompts keyed by qualified terminal address. */
+  scheduledSends?: Record<string, HerdrScheduledSend>
+  /** Desktop-managed archived Herdr chats available for read-only preview and Reopen. */
+  archivedChats?: HerdrArchivedChat[]
   error?: string
 }
 
@@ -532,12 +543,17 @@ export type HerdrRequest =
   | { method: 'takeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
+  | HerdrExtrasRequest
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
  * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
  */
-export interface HerdrBridge<TMessage = unknown> {
+export interface HerdrBridge<TMessage = unknown>
+  extends HerdrExtrasBridge<
+    HerdrTranscriptState<TMessage>,
+    HerdrResumeTerminalResult
+  > {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>

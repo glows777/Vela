@@ -18,6 +18,7 @@ export type ThemePreference = (typeof THEME_PREFERENCES)[number]
 export const THEME_PRESETS = [
   'mono',
   'vela',
+  'soft-dark',
   'linen',
   'pacific',
   'dusk',
@@ -49,6 +50,8 @@ interface ThemePresetMeta {
   description: string
   swatch: string
   defaultSeed: string
+  /** Optional preferred light/dark mode applied when explicitly picking this preset. */
+  preferredMode?: ThemeColorMode
   preview: Record<ThemeColorMode, ThemePresetPreview>
 }
 
@@ -117,6 +120,34 @@ export const THEME_PRESET_LIST: readonly ThemePresetMeta[] = [
         ink: '#f2f1eb',
         muted: '#9eb0aa',
         button: '#f2f1eb',
+      },
+    },
+  },
+  {
+    id: 'soft-dark',
+    label: 'Soft Dark',
+    description: 'Low-glare dark',
+    swatch: 'linear-gradient(135deg, #2a2a2f 0 49%, #e2e2e7 51% 100%)',
+    defaultSeed: '#4d4d57',
+    preferredMode: 'dark',
+    preview: {
+      light: {
+        canvas: '#f4f4f6',
+        sidebar: '#ececf0',
+        paper: '#fbfbfc',
+        navSelected: '#e2e2e8',
+        ink: '#202026',
+        muted: '#54545d',
+        button: '#26262d',
+      },
+      dark: {
+        canvas: '#222226',
+        sidebar: '#1e1e22',
+        paper: '#2a2a2f',
+        navSelected: '#37383e',
+        ink: '#e2e2e7',
+        muted: '#a8a8b3',
+        button: '#e2e2e7',
       },
     },
   },

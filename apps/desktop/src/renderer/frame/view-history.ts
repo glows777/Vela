@@ -7,6 +7,7 @@ export type View =
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
   | { name: 'agent'; address: string }
+  | { name: 'archived-agent'; archiveId: string }
   | { name: 'history'; target: MessageTarget }
 
 export type HistoryEntry = {
@@ -28,6 +29,9 @@ export function sameView(a: View, b: View): boolean {
   }
   if (a.name === 'agent' && b.name === 'agent') {
     return a.address === b.address
+  }
+  if (a.name === 'archived-agent' && b.name === 'archived-agent') {
+    return a.archiveId === b.archiveId
   }
   if (a.name === 'history' && b.name === 'history') {
     return (

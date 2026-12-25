@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
+import { parseJumpDigitKey } from './sidebar-jump.ts'
 
 export const FIND_IN_SESSION_EVENT = 'vela:find-in-session'
 export const FOCUS_COMPOSER_EVENT = 'vela:focus-composer'
@@ -72,14 +73,16 @@ function dispatchComposerEvent(eventName: string): boolean {
   return true
 }
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘L, ⌘S, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘]). */
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘L, ⌘S, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘], ⌥⌘A, ⌘1-9, F6). */
 export function useAppShortcuts({
   ready,
   isMac,
   paletteOpen,
+  themePreviewOpen = false,
   hasSessionsRail,
   canInspect,
   onTogglePalette,
+  onToggleThemePreview,
   onToggleSidebar,
   onOpenGeneralSettings,
   onToggleInspector,
@@ -89,13 +92,17 @@ export function useAppShortcuts({
   onGoForward,
   onStopSession,
   onJumpNextAttentionAgent,
+  onJumpSidebarIndex,
+  onCycleLandmarkFocus,
 }: {
   ready: boolean
   isMac: boolean
   paletteOpen: boolean
+  themePreviewOpen?: boolean
   hasSessionsRail: boolean
   canInspect: boolean
   onTogglePalette: () => void
+  onToggleThemePreview?: () => void
   onToggleSidebar: () => void
   onOpenGeneralSettings: () => void
   onToggleInspector: () => void
@@ -105,11 +112,19 @@ export function useAppShortcuts({
   onGoForward: () => boolean
   onStopSession?: () => boolean
   onJumpNextAttentionAgent?: () => boolean
+  onJumpSidebarIndex?: (index1Based: number) => boolean
+  onCycleLandmarkFocus?: (direction: 1 | -1) => boolean
 }) {
   const stopSessionRef = useRef(onStopSession)
   stopSessionRef.current = onStopSession
   const jumpAttentionRef = useRef(onJumpNextAttentionAgent)
   jumpAttentionRef.current = onJumpNextAttentionAgent
+  const jumpSidebarRef = useRef(onJumpSidebarIndex)
+  jumpSidebarRef.current = onJumpSidebarIndex
+  const cycleFocusRef = useRef(onCycleLandmarkFocus)
+  cycleFocusRef.current = onCycleLandmarkFocus
+  const toggleThemePreviewRef = useRef(onToggleThemePreview)
+  toggleThemePreviewRef.current = onToggleThemePreview
 
   useEffect(() => {
     if (!ready) return
@@ -157,6 +172,35 @@ export function useAppShortcuts({
       }
 
       if (
+        event.key === 'F6' &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        (!event.metaKey || isMac) &&
+        !paletteOpen &&
+        !hasOpenDialog
+      ) {
+        if (cycleFocusRef.current?.(event.shiftKey ? -1 : 1)) {
+          event.preventDefault()
+          return
+        }
+      }
+
+      if (
+        event.altKey &&
+        !event.shiftKey &&
+        event.metaKey === isMac &&
+        event.ctrlKey !== isMac &&
+        !paletteOpen &&
+        (themePreviewOpen || !hasOpenDialog) &&
+        (event.code === 'KeyA' || event.key.toLowerCase() === 'a') &&
+        toggleThemePreviewRef.current
+      ) {
+        event.preventDefault()
+        toggleThemePreviewRef.current()
+        return
+      }
+
+      if (
         event.altKey &&
         !event.shiftKey &&
         event.metaKey === isMac &&
@@ -188,6 +232,15 @@ export function useAppShortcuts({
           event.preventDefault()
           onTogglePanel()
         }
+        return
+      }
+      const jumpDigit = parseJumpDigitKey(event)
+      if (
+        jumpDigit !== null &&
+        (isMac || !overlayStack.hasKind('terminal-focus')) &&
+        jumpSidebarRef.current?.(jumpDigit)
+      ) {
+        event.preventDefault()
         return
       }
       if (
@@ -256,6 +309,7 @@ export function useAppShortcuts({
     ready,
     isMac,
     paletteOpen,
+    themePreviewOpen,
     hasSessionsRail,
     canInspect,
     onTogglePalette,

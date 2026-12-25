@@ -72,6 +72,7 @@ export type ResolvedTerminalSurface = {
   background: string
   foreground: string
   raisedBackground: string
+  lightPanelBackground: string
   borderColor: string
   mutedForeground: string
   isLight: boolean
@@ -91,6 +92,7 @@ export type ResolvedTerminalAppearance = {
   cursorStyle: TerminalCursorStyle
   cursorBlink: boolean
   scrollback: number
+  minimumContrastRatio: number
   optionAsMeta: TerminalOptionAsMeta
   surface: ResolvedTerminalSurface
 }
@@ -335,7 +337,11 @@ function relativeLuminance(rgb: Rgb): number {
   return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
 }
 
-function mixHexColors(base: string, target: string, ratio: number): string {
+export function mixHexColors(
+  base: string,
+  target: string,
+  ratio: number,
+): string {
   const a = parseColorRgb(base)
   const b = parseColorRgb(target)
   if (!a || !b) return base
@@ -546,6 +552,7 @@ export function resolveTerminalAppearance(options: {
         foreground,
         isLight ? 0.05 : 0.07,
       ),
+      lightPanelBackground: mixHexColors(background, foreground, 0.06),
       borderColor: mixHexColors(background, foreground, isLight ? 0.14 : 0.16),
       mutedForeground: mixHexColors(
         background,
@@ -566,6 +573,7 @@ export function resolveTerminalAppearance(options: {
       background,
       foreground,
       raisedBackground: resolvedTokens.inverseRaised,
+      lightPanelBackground: mixHexColors(background, foreground, 0.06),
       borderColor: resolvedTokens.terminalBorder,
       mutedForeground: resolvedTokens.terminalTool,
       isLight,
@@ -611,6 +619,7 @@ export function resolveTerminalAppearance(options: {
         ? activeProfile.cursorBlink
         : true,
     scrollback: clampTerminalScrollback(activeProfile?.scrollback),
+    minimumContrastRatio: surface.isLight ? 4.5 : 1,
     optionAsMeta: rawProfile?.optionAsMeta ?? 'none',
     surface,
   }

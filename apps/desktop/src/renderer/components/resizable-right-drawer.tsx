@@ -311,7 +311,13 @@ export const ResizableRightDrawer = forwardRef<
           },
     }
     return (
-      <motion.aside ref={ref} style={mergedStyle} {...motionProps} {...rest}>
+      <motion.aside
+        ref={ref}
+        data-vela-right-drawer="true"
+        style={mergedStyle}
+        {...motionProps}
+        {...rest}
+      >
         {resizer}
         {children}
       </motion.aside>
@@ -319,7 +325,12 @@ export const ResizableRightDrawer = forwardRef<
   }
 
   return (
-    <aside ref={ref} style={mergedStyle} {...rest}>
+    <aside
+      ref={ref}
+      data-vela-right-drawer="true"
+      style={mergedStyle}
+      {...rest}
+    >
       {resizer}
       {children}
     </aside>

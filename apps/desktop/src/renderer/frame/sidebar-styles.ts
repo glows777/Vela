@@ -45,6 +45,8 @@ export const styles = {
   icon: 'relative z-[1] inline-flex flex-none text-teal group-aria-[current=page]/nav-row:text-inherit',
   badge:
     'relative z-[1] inline-flex flex-none items-center justify-center min-w-[17px] h-[17px] px-[5px] rounded-[var(--vela-radius-pill)] bg-accent-ink text-on-accent text-[11px] font-semibold tabular-nums group-aria-[current=page]/nav-row:bg-on-nav-selected group-aria-[current=page]/nav-row:text-nav-selected',
+  jumpBadge:
+    'relative z-[1] inline-flex flex-none items-center justify-center min-w-[17px] h-[17px] px-[4px] rounded-[5px] border border-hairline bg-paper font-mono text-[10px] font-semibold leading-none tabular-nums text-muted shadow-[0_1px_1px_rgba(0,0,0,0.04)]',
   dot: 'relative z-[1] flex-none size-[7px] mx-[3px] rounded-[var(--vela-radius-round)]',
   dot_waiting: 'bg-accent group-aria-[current=page]/nav-row:bg-on-nav-selected',
   dot_running:

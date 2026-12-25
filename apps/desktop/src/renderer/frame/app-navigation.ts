@@ -51,7 +51,9 @@ export const errorViewFor = (view: View): string =>
     ? `project:${view.projectId}`
     : view.name === 'agent'
       ? `agent:${view.address}`
-      : view.name
+      : view.name === 'archived-agent'
+        ? `archived:${view.archiveId}`
+        : view.name
 
 export function pageHeadingFor(
   view: View,
@@ -63,6 +65,9 @@ export function pageHeadingFor(
   if (view.name === 'memory') return { title: t('nav.page.memory') }
   if (view.name === 'settings') return { title: t('nav.page.settings') }
   if (view.name === 'agent') return { title: view.address }
+  if (view.name === 'archived-agent') {
+    return { title: t('herdr.archive.shelfTitle') }
+  }
   if (view.name === 'history') {
     return {
       title:
@@ -179,6 +184,13 @@ function isHistoryEntryValid(entry: HistoryEntry, snapshot: Snapshot): boolean {
     return (
       herdr.connection === 'connected' &&
       herdr.terminals.some((terminal) => terminal.address === address)
+    )
+  }
+  if (entry.view.name === 'archived-agent') {
+    const { archiveId } = entry.view
+    return (
+      getHerdrSnapshot().archivedChats?.some((chat) => chat.id === archiveId) ??
+      false
     )
   }
   return true
