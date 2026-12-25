@@ -696,7 +696,18 @@ describe('Bottom-up Cmd+F helpers and Git worktree launcher', () => {
     if (!hcBin) return
     const dir = makeTempDir('vela-b5-hc-')
     const sock = join(dir, 'hc.sock')
-    const env = { ...process.env, HC_SOCKET: sock }
+    const subDirs = ['home', 'cfg', 'state', 'data', 'run', 'cache']
+    for (const sub of subDirs) mkdirSync(join(dir, sub), { recursive: true })
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: join(dir, 'home'),
+      XDG_CONFIG_HOME: join(dir, 'cfg'),
+      XDG_STATE_HOME: join(dir, 'state'),
+      XDG_DATA_HOME: join(dir, 'data'),
+      XDG_RUNTIME_DIR: join(dir, 'run'),
+      XDG_CACHE_HOME: join(dir, 'cache'),
+      HC_SOCKET: sock,
+    }
     const hc = (...args: string[]) =>
       execFileSync(hcBin, args, {
         cwd: dir,
