@@ -1,9 +1,12 @@
 /**
- * Lightweight bundled `pi` telemetry & `OSC 7599` live-streaming extension (`-e`).
+ * Lightweight bundled `pi` telemetry, `OSC 7599` live-streaming, and interactive
+ * `tool_call` approval extension (`-e`).
  *
  * Emits `vela.session`, `vela.phase`, `vela.model`, and `vela.effort` labels via
- * `hc label` and lossless in-band `OSC 7599` v1 structured deltas (`s`/`k`/`t`/`u`/`v`/`e`)
- * to stdout in interactive TUI mode when `HC_TERMINAL_ID` is present.
+ * `HC_TERMINAL_SOCKET` / `hc label`, lossless in-band `OSC 7599` v1 structured deltas
+ * (`s`/`k`/`t`/`u`/`v`/`e`), and presents a synthetic `ctx.ui.select` approval dialog
+ * for mutating/shell tools when running in `ask` permission mode (`VELA_PI_PERMISSION_MODE=ask`
+ * or `vela.permission_mode=ask` label) while never blocking in `bypass` mode.
  * Strictly fail-open (0 bytes written) outside `hc` or in non-TUI modes (`print`/`json`/`rpc`).
  */
 
@@ -46,8 +49,9 @@ const REMOTE_MATERIALIZE_SCRIPT = [
   'printf \'%s\\n\' "$target"',
 ].join('\n')
 
-export const PI_TELEMETRY_EXTENSION_SOURCE = `// Vela Herdr lightweight pi telemetry & OSC 7599 streaming extension (auto-materialized, fail-open).
+export const PI_TELEMETRY_EXTENSION_SOURCE = `// Vela Herdr lightweight pi telemetry, OSC 7599 streaming & tool_call approval extension (auto-materialized, fail-open).
 import { execFile } from 'node:child_process'
+import { createConnection } from 'node:net'
 
 export default function velaPiTelemetry(pi) {
   const terminalId = process.env.HC_TERMINAL_ID?.trim()
@@ -55,19 +59,94 @@ export default function velaPiTelemetry(pi) {
 
   const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
   const INVALID_OSC_ID = /[^!-~]/g
+  const CONTROL_CHARS = /[\\x00-\\x1f\\x7f]+/g
+  const PIPE_RE = /^[\\\\/]{2}[.?][\\\\/]pipe[\\\\/]/i
+  const READONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls'])
+  const ALLOW_ONCE = 'Allow once'
+  const ALLOW_SESSION = 'Allow for session'
+  const DENY = 'Deny'
+  const PERM_ENV_KEY = 'VELA_PI_PERMISSION_MODE'
+  const PERM_LABEL_KEY = 'vela.permission_mode'
   const MAX_CHUNK_BYTES = 384
+  const MAX_OSC_7501_MSG_BYTES = 2048
+  const HC_RPC_TIMEOUT_MS = 400
+  const MAX_DETAIL_CHARS = 240
+  const INLINE_DETAIL_CHARS = 100
   let lastSessionId = ''
   let oscSeq = 0
+  let rpcSeq = 0
   let turnSeq = 0
   let toolSeq = 0
   let turnOpen = false
   let sawDelta = false
   let activeTurnId = ''
+  let sessionBypass = false
+  let pendingApprovals = 0
+  let approvalChain = Promise.resolve()
   const openTools = new Map()
   const anonymousTools = []
 
-  const hcLabel = (pairs) => {
-    if (!pairs.length) return
+  const hcSocketEndpoint = () => {
+    const raw = process.env.HC_TERMINAL_SOCKET?.trim() || ''
+    if (!raw) return ''
+    return process.platform === 'win32' && !PIPE_RE.test(raw) ? '\\\\\\\\.\\\\pipe\\\\' + raw : raw
+  }
+
+  const hcSocketRpc = (method, params, timeoutMs = HC_RPC_TIMEOUT_MS) => {
+    const endpoint = hcSocketEndpoint()
+    if (!endpoint) return Promise.resolve(null)
+    return new Promise((resolve) => {
+      let settled = false
+      let buf = ''
+      let timer
+      let sock
+      const finish = (value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        try {
+          sock?.destroy()
+        } catch {}
+        resolve(value)
+      }
+      try {
+        sock = createConnection(endpoint)
+        sock.unref?.()
+        sock.on('error', () => finish(null))
+        sock.on('end', () => finish(null))
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          const nl = buf.indexOf('\\n')
+          if (nl < 0) return
+          try {
+            finish(JSON.parse(buf.slice(0, nl)))
+          } catch {
+            finish(null)
+          }
+        })
+        sock.on('connect', () => {
+          try {
+            sock.write(
+              JSON.stringify({
+                id: 'vela-pi:' + process.pid + ':' + ++rpcSeq,
+                jsonrpc: '2.0',
+                method,
+                params,
+              }) + '\\n',
+            )
+          } catch {
+            finish(null)
+          }
+        })
+        timer = setTimeout(() => finish(null), timeoutMs)
+        timer.unref?.()
+      } catch {
+        finish(null)
+      }
+    })
+  }
+
+  const hcLabelCli = (pairs) => {
     try {
       const child = execFile('hc', ['label', terminalId, ...pairs], { timeout: 3000 }, () => {})
       child.on('error', () => {})
@@ -77,7 +156,70 @@ export default function velaPiTelemetry(pi) {
     }
   }
 
+  const hcLabel = (pairs) => {
+    if (!pairs.length) return
+    const endpoint = hcSocketEndpoint()
+    if (endpoint) {
+      const labels = {}
+      for (const pair of pairs) {
+        const eq = pair.indexOf('=')
+        if (eq > 0) labels[pair.slice(0, eq)] = pair.slice(eq + 1)
+      }
+      if (Object.keys(labels).length > 0) {
+        void hcSocketRpc('terminal.label', { terminal: terminalId, labels }, 1500).then((res) => {
+          if (!res || res.error) hcLabelCli(pairs)
+        })
+        return
+      }
+    }
+    hcLabelCli(pairs)
+  }
+
+  const normalizePermMode = (raw) => {
+    if (typeof raw !== 'string') return ''
+    const v = raw.trim().toLowerCase()
+    return v === 'ask' || v === 'bypass' ? v : ''
+  }
+
+  const readTerminalPermMode = async () => {
+    const res = await hcSocketRpc('terminal.get', { terminal: terminalId }, HC_RPC_TIMEOUT_MS)
+    return normalizePermMode(res?.result?.labels?.[PERM_LABEL_KEY])
+  }
+
+  const effectivePermMode = async () => {
+    if (sessionBypass) return 'bypass'
+    const fromEnv = normalizePermMode(process.env[PERM_ENV_KEY])
+    if (fromEnv) return fromEnv
+    return (await readTerminalPermMode()) || 'bypass'
+  }
+
   const canEmitOsc = (ctx) => !ctx || ctx.mode === undefined || ctx.mode === 'tui'
+
+  const truncateUtf8 = (text, maxBytes) => {
+    if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+    let bytes = 0
+    let end = 0
+    for (const ch of text) {
+      const sz = Buffer.byteLength(ch, 'utf8')
+      if (bytes + sz > maxBytes) break
+      bytes += sz
+      end += ch.length
+    }
+    return text.slice(0, end)
+  }
+
+  const writeOsc7501 = (state, kind = '', msg = '') => {
+    try {
+      if (typeof process.stdout?.write !== 'function') return
+      const pairs = ['state=' + state, 'app=pi']
+      if (state === 'blocked' && kind) pairs.push('kind=' + kind)
+      const cleaned = truncateUtf8(String(msg || '').replace(CONTROL_CHARS, ' ').trim(), MAX_OSC_7501_MSG_BYTES)
+      if (cleaned) pairs.push('msg=' + Buffer.from(cleaned, 'utf8').toString('base64'))
+      process.stdout.write('\\x1b]7501;' + pairs.join(':') + '\\x1b\\\\')
+    } catch {
+      // Fail-open: never disrupt the interactive pi TUI.
+    }
+  }
 
   const writeOsc = (op, payload = '') => {
     try {
@@ -145,9 +287,31 @@ export default function velaPiTelemetry(pi) {
     return provider && !id.startsWith(provider + '/') ? provider + '/' + id : id
   }
 
-  pi.on('session_start', (_event, ctx) => {
-    if (canEmitOsc(ctx)) endTurn()
-    const pairs = ['vela.phase=idle']
+  const formatToolPrompt = (event) => {
+    const name = typeof event?.toolName === 'string' && event.toolName.trim() ? event.toolName.trim() : 'tool'
+    const input = event && typeof event.input === 'object' && event.input ? event.input : {}
+    let detail = ''
+    for (const key of ['command', 'path', 'file_path', 'url']) {
+      if (typeof input[key] === 'string' && input[key].trim()) {
+        detail = input[key].trim()
+        break
+      }
+    }
+    detail = detail.replace(CONTROL_CHARS, ' ').replace(/\\s+/g, ' ').trim()
+    if (detail.length > MAX_DETAIL_CHARS) detail = detail.slice(0, MAX_DETAIL_CHARS - 3) + '...'
+    if (!detail) return 'Allow ' + name + '?'
+    if (detail.length <= INLINE_DETAIL_CHARS) return 'Allow ' + name + ': ' + detail
+    return 'Allow ' + name + '?\\n\\n  ' + detail
+  }
+
+  const runSerializedApproval = (fn) => {
+    const next = approvalChain.then(fn, fn)
+    approvalChain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  const syncSessionLabels = (ctx, includePhase) => {
+    const pairs = includePhase ? ['vela.phase=idle'] : []
     const sid = ctx?.sessionManager?.getSessionId?.()
     if (typeof sid === 'string' && VALID_ID.test(sid) && sid !== lastSessionId) {
       lastSessionId = sid
@@ -160,6 +324,65 @@ export default function velaPiTelemetry(pi) {
       pairs.push('vela.effort=' + thinking)
     }
     hcLabel(pairs)
+  }
+
+  pi.on('session_start', (_event, ctx) => {
+    sessionBypass = false
+    if (canEmitOsc(ctx)) endTurn()
+    syncSessionLabels(ctx, true)
+  })
+
+  pi.on('session_switch', (_event, ctx) => {
+    sessionBypass = false
+    if (canEmitOsc(ctx)) endTurn()
+    syncSessionLabels(ctx, false)
+  })
+
+  pi.on('tool_call', async (event, ctx) => {
+    if (!canEmitOsc(ctx)) return undefined
+    if (ctx?.hasUI === false || typeof ctx?.ui?.select !== 'function') return undefined
+    const name = typeof event?.toolName === 'string' ? event.toolName.trim() : ''
+    if (!name || READONLY_TOOLS.has(name)) return undefined
+
+    return runSerializedApproval(async () => {
+      const mode = await effectivePermMode()
+      if (mode !== 'ask') return undefined
+
+      const prompt = formatToolPrompt(event)
+      const statusMsg = prompt.split(/\\r?\\n/, 1)[0] || ('Allow ' + name + '?')
+      let notifiedBlocked = false
+      pendingApprovals++
+
+      let choice
+      try {
+        const selectPromise = ctx.ui.select(
+          prompt,
+          [ALLOW_ONCE, ALLOW_SESSION, DENY],
+          { blockedKind: 'permission' },
+        )
+        notifiedBlocked = true
+        hcLabel(['vela.phase=blocked'])
+        writeOsc7501('blocked', 'permission', statusMsg)
+        choice = await selectPromise
+      } catch {
+        // Fail-open if ctx.ui.select is unsupported or throws in a headless host.
+        return undefined
+      } finally {
+        pendingApprovals = Math.max(0, pendingApprovals - 1)
+        if (notifiedBlocked && pendingApprovals === 0) {
+          hcLabel(['vela.phase=working'])
+          writeOsc7501('working')
+        }
+      }
+
+      if (choice === ALLOW_ONCE) return undefined
+      if (choice === ALLOW_SESSION) {
+        sessionBypass = true
+        hcLabel([PERM_LABEL_KEY + '=bypass'])
+        return undefined
+      }
+      return { block: true, reason: 'Denied by user' }
+    })
   })
 
   pi.on('agent_start', () => {

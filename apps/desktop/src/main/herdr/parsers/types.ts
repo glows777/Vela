@@ -37,6 +37,10 @@ export interface TranscriptIO {
   }): Promise<TranscriptExecResult>
   /** Optional plain-text visible screen reader (`terminal.read` `lines: 0`) for finished-terminal session hints. */
   readScreen?(terminal: string): Promise<string | null>
+  /** Optional list of live terminals on a remote machine so 1-RTT `LookScript` batches every terminal in one RPC. */
+  listRemoteTerminals?(on: string): readonly BindingTerminal[]
+  /** Optional shared cache key (e.g. `HerdrClient`) so sibling services share the 5s per-machine `LookScript` cache. */
+  readonly remoteLookKey?: object
   readonly homeDir: string
   isLocal(on: string | null): boolean
   /** Optional local override mirroring ANTIGRAVITY_APP_DATA_DIR. */

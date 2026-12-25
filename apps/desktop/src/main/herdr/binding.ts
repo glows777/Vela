@@ -26,6 +26,11 @@ import type {
   TranscriptEngine,
   TranscriptIO,
 } from './parsers/types.ts'
+import {
+  collectRemoteLookRequestForTerminal,
+  getRemoteMachineLook,
+  type RemoteMachineLook,
+} from './remote-look.ts'
 
 export type { LocalVelaCandidatesLister }
 
@@ -52,6 +57,7 @@ async function resolveRef(
   on: string | null,
   io: TranscriptIO,
   allowPending = false,
+  remoteLook?: RemoteMachineLook,
 ): Promise<SessionBinding | null> {
   if (ref.engine === 'vela') {
     if (!ref.sessionId || !isValidVelaSessionId(ref.sessionId)) return null
@@ -74,7 +80,14 @@ async function resolveRef(
       : makeFileBinding(ref.engine, id, abs, source, on, io)
   }
   if (!ref.sessionId) return null
-  const found = await adapter?.resolveById?.(ref.sessionId, cwd, source, on, io)
+  const found = await adapter?.resolveById?.(
+    ref.sessionId,
+    cwd,
+    source,
+    on,
+    io,
+    remoteLook,
+  )
   if (found) return found
   if (
     allowPending &&
@@ -148,6 +161,40 @@ export async function resolveSessionBinding(input: {
   const probePid =
     terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
 
+  const labelChecks: [string | undefined, NormalizedEngine, boolean][] = [
+    [terminal.labels['vela.session'], engine, false],
+    ...(engine === 'pi' || terminal.labels['pi.session_file']
+      ? ([
+          [terminal.labels['pi.session_file'], 'pi', true],
+          [terminal.labels['alma.session'], 'pi', false],
+        ] as [string | undefined, NormalizedEngine, boolean][])
+      : []),
+  ]
+
+  // Check if a direct file-path or vela label resolves synchronously without needing remote LookScript.
+  const canTryDirectLabelFirst = !(
+    isLive && LIVE_RUNTIME_FIRST_ENGINES.has(engine)
+  )
+  const needsRemoteLook =
+    on !== null &&
+    !io.isLocal(on) &&
+    engine !== 'vela' &&
+    engine !== 'unknown' &&
+    !(
+      canTryDirectLabelFirst &&
+      labelChecks.some(([raw, fallback, fileOnly]) => {
+        const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
+        return Boolean(ref && (ref.engine === 'vela' || ref.path))
+      })
+    )
+  const remoteLook = needsRemoteLook
+    ? ((await getRemoteMachineLook(
+        on,
+        io,
+        collectRemoteLookRequestForTerminal(terminal),
+      )) ?? undefined)
+    : undefined
+
   const resolveRuntimeBinding = async (): Promise<SessionBinding> => {
     if (!adapter) {
       return { kind: 'unbound', engine, reason: 'unknown_engine' }
@@ -162,6 +209,7 @@ export async function resolveSessionBinding(input: {
         isGuiLaunch,
         argv,
         probePid,
+        remoteLook,
       })) ?? { kind: 'unbound', engine, reason: 'no_session_proof' }
     )
   }
@@ -174,21 +222,12 @@ export async function resolveSessionBinding(input: {
     }
   }
 
-  const labelChecks: [string | undefined, NormalizedEngine, boolean][] = [
-    [terminal.labels['vela.session'], engine, false],
-    ...(engine === 'pi' || terminal.labels['pi.session_file']
-      ? ([
-          [terminal.labels['pi.session_file'], 'pi', true],
-          [terminal.labels['alma.session'], 'pi', false],
-        ] as [string | undefined, NormalizedEngine, boolean][])
-      : []),
-  ]
   let labelBound: SessionBinding | null = null
   let pendingFromLabel: PendingSessionBinding | null = null
   for (const [raw, fallback, fileOnly] of labelChecks) {
     const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
     const bound = ref
-      ? await resolveRef(ref, cwd, 'label', on, io, isLive)
+      ? await resolveRef(ref, cwd, 'label', on, io, isLive, remoteLook)
       : null
     if (bound?.kind === 'pending') {
       pendingFromLabel ??= bound

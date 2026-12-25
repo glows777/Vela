@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
-import path, { isAbsolute, join } from 'node:path'
+import path, { join } from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { parseClaudeTranscript } from '../../parsers/claude.ts'
 import {
@@ -16,6 +16,11 @@ import {
   isValidSessionId,
 } from '../../parsers/normalize.ts'
 import type { FileSessionBinding, TranscriptIO } from '../../parsers/types.ts'
+import {
+  lookupRemoteClaudeSession,
+  parseClaudePidSessionJson,
+  type RemoteMachineLook,
+} from '../../remote-look.ts'
 import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildClaudeEnv,
@@ -93,8 +98,20 @@ async function resolveClaudePid(
   pid: number,
   on: string | null,
   io: TranscriptIO,
+  remoteLook?: RemoteMachineLook,
 ): Promise<FileSessionBinding | null> {
   if (!isValidPid(pid)) return null
+  if (!io.isLocal(on) && remoteLook) {
+    const looked = lookupRemoteClaudeSession(remoteLook, pid)
+    if (looked.hit) {
+      if (!looked.record) return null
+      const target = `${allowedRootRelative('claude')}/${encodeClaudeCwd(looked.record.cwd)}/${looked.record.sessionId}.jsonl`
+      const abs = validateTranscriptPath('claude', target, on, io)
+      return abs
+        ? makeFileBinding('claude', looked.record.sessionId, abs, 'pid', on, io)
+        : null
+    }
+  }
   const rel = `.claude/sessions/${pid}.json`
   const text = io.isLocal(on)
     ? await io
@@ -104,19 +121,8 @@ async function resolveClaudePid(
         .readLines({ on, path: rel, offset: 1, limit: 200 })
         .then((res) => (res.last >= res.first ? res.text : null))
         .catch(() => null)
-  if (!text || text.length > MAX_META_BYTES) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  const rec = asRecord(parsed)
-  if (!rec || (rec.pid !== undefined && rec.pid !== pid)) return null
-  if (typeof rec.sessionId !== 'string' || !isValidSessionId(rec.sessionId)) {
-    return null
-  }
-  if (typeof rec.cwd !== 'string' || !isAbsolute(rec.cwd)) return null
+  const rec = parseClaudePidSessionJson(text, pid, { allowWindowsAbs: true })
+  if (!rec) return null
   const target = `${allowedRootRelative('claude')}/${encodeClaudeCwd(rec.cwd)}/${rec.sessionId}.jsonl`
   const abs = validateTranscriptPath('claude', target, on, io)
   return abs
@@ -191,7 +197,7 @@ export const claudeAdapter: HerdrEngineAdapter = {
     return val && isValidSessionId(val) ? { sessionId: val } : null
   },
 
-  async resolveById(sessionId, cwd, source, on, io) {
+  async resolveById(sessionId, cwd, source, on, io, remoteLook) {
     if (!isValidSessionId(sessionId)) return null
     const encodedCwd = encodeClaudeCwd(cwd)
     const fileName = `${sessionId}.jsonl`
@@ -229,6 +235,7 @@ export const claudeAdapter: HerdrEngineAdapter = {
         on,
         io,
         encodedCwd,
+        remoteLook,
       )
       if (exactRemote) {
         return makeFileBinding('claude', sessionId, exactRemote, source, on, io)
@@ -239,6 +246,8 @@ export const claudeAdapter: HerdrEngineAdapter = {
         2,
         on,
         io,
+        undefined,
+        remoteLook,
       )
       if (crossRemote) {
         return makeFileBinding('claude', sessionId, crossRemote, source, on, io)
@@ -251,7 +260,12 @@ export const claudeAdapter: HerdrEngineAdapter = {
 
   async resolveBinding(ctx) {
     if (isValidPid(ctx.probePid)) {
-      const pidBound = await resolveClaudePid(ctx.probePid, ctx.on, ctx.io)
+      const pidBound = await resolveClaudePid(
+        ctx.probePid,
+        ctx.on,
+        ctx.io,
+        ctx.remoteLook,
+      )
       if (pidBound) return pidBound
     }
     const hint = claudeAdapter.argvHint?.(ctx.argv)
@@ -262,6 +276,7 @@ export const claudeAdapter: HerdrEngineAdapter = {
         'argv',
         ctx.on,
         ctx.io,
+        ctx.remoteLook,
       )
       if (bound) return bound
     }

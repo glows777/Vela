@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1162,6 +1163,293 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       hub.dispose()
       expect(hub.activeCount).toBe(0)
       expect(hub.activeStreamCount).toBe(0)
+    }
+  })
+
+  test('pi synthetic tool_call approval hook honors ask vs bypass mode, updates vela.phase & OSC 7501, serializes parallel calls, and fails open without UI', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-tool-call-'))
+    const sockPath = join(tempDir, 'hc.sock')
+    const prevHcId = process.env.HC_TERMINAL_ID
+    const prevHcSock = process.env.HC_TERMINAL_SOCKET
+    const prevPermEnv = process.env.VELA_PI_PERMISSION_MODE
+    const origWrite = process.stdout.write.bind(process.stdout)
+    const captured: string[] = []
+    const labelLog: Record<string, string>[] = []
+    let terminalPermLabel = 'ask'
+
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1)
+          const req = JSON.parse(line) as {
+            id: string
+            method: string
+            params?: { labels?: Record<string, string> }
+          }
+          if (req.method === 'terminal.get') {
+            socket.write(
+              `${JSON.stringify({
+                id: req.id,
+                jsonrpc: '2.0',
+                result: {
+                  labels: terminalPermLabel
+                    ? { 'vela.permission_mode': terminalPermLabel }
+                    : {},
+                },
+              })}\n`,
+            )
+          } else if (req.method === 'terminal.label') {
+            if (req.params?.labels) {
+              labelLog.push(req.params.labels)
+              if (req.params.labels['vela.permission_mode']) {
+                terminalPermLabel = req.params.labels['vela.permission_mode']
+              }
+            }
+            socket.write(
+              `${JSON.stringify({ id: req.id, jsonrpc: '2.0', result: {} })}\n`,
+            )
+          }
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve))
+
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      captured.push(
+        typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
+      )
+      return true
+    }) as typeof process.stdout.write
+
+    try {
+      const extPath = ensurePiTelemetryExtensionFile({ dir: tempDir })
+      expect(extPath).not.toBeNull()
+      const mod = (await import(
+        `${pathToFileURL(extPath!).href}?approval=${Date.now()}`
+      )) as {
+        default: (api: {
+          on: (
+            event: string,
+            handler: (event?: unknown, ctx?: unknown) => unknown,
+          ) => void
+        }) => void
+      }
+
+      process.env.HC_TERMINAL_ID = 't-pi-approve'
+      process.env.HC_TERMINAL_SOCKET = sockPath
+      delete process.env.VELA_PI_PERMISSION_MODE
+
+      const handlers = new Map<
+        string,
+        (event?: unknown, ctx?: unknown) => unknown
+      >()
+      mod.default({
+        on: (ev, fn) => handlers.set(ev, fn),
+      })
+      const toolCall = handlers.get('tool_call')!
+      expect(typeof toolCall).toBe('function')
+
+      const selectCalls: Array<{
+        title: string
+        options: string[]
+        opts: unknown
+      }> = []
+      let nextChoices: Array<string | undefined | Error> = []
+      const makeTuiCtx = () => ({
+        mode: 'tui',
+        hasUI: true,
+        ui: {
+          async select(title: string, options: string[], opts?: unknown) {
+            selectCalls.push({ title, options, opts })
+            const next = nextChoices.shift()
+            if (next instanceof Error) throw next
+            return next
+          },
+        },
+      })
+
+      // 1. Read-only tools bypass approval even in ask mode.
+      for (const toolName of ['read', 'grep', 'find', 'ls']) {
+        expect(
+          await toolCall({ toolName, input: { path: 'a.ts' } }, makeTuiCtx()),
+        ).toBeUndefined()
+      }
+      expect(selectCalls).toHaveLength(0)
+
+      // 2. Non-TUI & missing-UI contexts fail open without blocking.
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'rm -rf tmp' } },
+          { mode: 'print', hasUI: true, ui: { select: async () => 'Deny' } },
+        ),
+      ).toBeUndefined()
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'rm -rf tmp' } },
+          { mode: 'tui', hasUI: false, ui: {} },
+        ),
+      ).toBeUndefined()
+
+      // 3. Bypass mode via terminal label never prompts or emits blocked OSC 7501.
+      terminalPermLabel = 'bypass'
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'echo hi' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(0)
+      expect(captured).toHaveLength(0)
+
+      // 4. Ask mode via terminal label prompts, sets blocked (OSC 7501 + vela.phase), and restores working.
+      terminalPermLabel = 'ask'
+      nextChoices = ['Allow once']
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'git status' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      await wait(25)
+      expect(selectCalls).toHaveLength(1)
+      expect(selectCalls[0]).toEqual({
+        title: 'Allow bash: git status',
+        options: ['Allow once', 'Allow for session', 'Deny'],
+        opts: { blockedKind: 'permission' },
+      })
+      const osc7501Frames = captured.filter((s) => s.startsWith('\x1b]7501;'))
+      expect(osc7501Frames[0]).toContain(
+        'state=blocked:app=pi:kind=permission:msg=',
+      )
+      expect(osc7501Frames[1]).toBe('\x1b]7501;state=working:app=pi\x1b\\')
+      expect(labelLog.map((l) => l['vela.phase']).filter(Boolean)).toEqual([
+        'blocked',
+        'working',
+      ])
+
+      // 5. Deny and Esc (undefined) block execution cleanly and restore working.
+      nextChoices = ['Deny', undefined]
+      expect(
+        await toolCall(
+          { toolName: 'write', input: { path: 'secret.txt' } },
+          makeTuiCtx(),
+        ),
+      ).toEqual({ block: true, reason: 'Denied by user' })
+      expect(
+        await toolCall(
+          { toolName: 'edit', input: { path: 'app.ts' } },
+          makeTuiCtx(),
+        ),
+      ).toEqual({ block: true, reason: 'Denied by user' })
+
+      // 6. Throwing ctx.ui.select fails open and still restores working.
+      nextChoices = [new Error('headless ui')]
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'ls' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+
+      // 7. Parallel tool calls serialize; choosing "Allow for session" on #1 unblocks #2 immediately and persists bypass!
+      selectCalls.length = 0
+      labelLog.length = 0
+      let releaseFirstSelect!: (choice: string) => void
+      const parallelCtx = {
+        mode: 'tui',
+        hasUI: true,
+        ui: {
+          select(title: string, options: string[], opts?: unknown) {
+            selectCalls.push({ title, options, opts })
+            return new Promise<string>((resolve) => {
+              releaseFirstSelect = resolve
+            })
+          },
+        },
+      }
+      const p1 = toolCall(
+        { toolName: 'bash', input: { command: 'cmd-1' } },
+        parallelCtx,
+      )
+      const p2 = toolCall(
+        { toolName: 'bash', input: { command: 'cmd-2' } },
+        parallelCtx,
+      )
+      await wait(25)
+      expect(selectCalls).toHaveLength(1)
+      releaseFirstSelect('Allow for session')
+      expect(await Promise.all([p1, p2])).toEqual([undefined, undefined])
+      await wait(25)
+      expect(selectCalls).toHaveLength(1)
+      expect(terminalPermLabel).toBe('bypass')
+      expect(labelLog.some((l) => l['vela.permission_mode'] === 'bypass')).toBe(
+        true,
+      )
+
+      // 8. Explicit VELA_PI_PERMISSION_MODE=ask takes effect again after session_switch resets sessionBypass;
+      // VELA_PI_PERMISSION_MODE=bypass overrides ask label and never blocks!
+      process.env.VELA_PI_PERMISSION_MODE = 'ask'
+      handlers.get('session_switch')!({}, { mode: 'tui' })
+      nextChoices = ['Allow once']
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'after-switch' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(2)
+
+      process.env.VELA_PI_PERMISSION_MODE = 'bypass'
+      terminalPermLabel = 'ask'
+      expect(
+        await toolCall(
+          { toolName: 'bash', input: { command: 'env-bypass' } },
+          makeTuiCtx(),
+        ),
+      ).toBeUndefined()
+      expect(selectCalls).toHaveLength(2)
+
+      // 9. OSC 7599 streaming has zero regression alongside OSC 7501 approval frames.
+      const oscBefore = captured.length
+      const tuiCtx = { mode: 'tui' }
+      handlers.get('turn_start')!({}, tuiCtx)
+      handlers.get('message_update')!(
+        {
+          message: { role: 'assistant' },
+          assistantMessageEvent: { type: 'text_delta', delta: 'Approved!' },
+        },
+        tuiCtx,
+      )
+      handlers.get('turn_end')!({}, tuiCtx)
+      const dec = new Osc7599Decoder()
+      const decoded = dec.feed(captured.slice(oscBefore).join(''))
+      expect(
+        decoded
+          .filter(
+            (d): d is Extract<HerdrStructuredDelta, { type: 'text_delta' }> =>
+              d.type === 'text_delta',
+          )
+          .map((d) => d.delta)
+          .join(''),
+      ).toBe('Approved!')
+    } finally {
+      process.stdout.write = origWrite
+      if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
+      else delete process.env.HC_TERMINAL_ID
+      if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
+      else delete process.env.HC_TERMINAL_SOCKET
+      if (prevPermEnv !== undefined) {
+        process.env.VELA_PI_PERMISSION_MODE = prevPermEnv
+      } else {
+        delete process.env.VELA_PI_PERMISSION_MODE
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      rmSync(tempDir, { recursive: true, force: true })
     }
   })
 })

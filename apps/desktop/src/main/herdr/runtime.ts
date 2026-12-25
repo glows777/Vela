@@ -36,6 +36,7 @@ import {
 } from './notifications.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import { HerdrQueueService } from './queue-service.ts'
+import { invalidateRemoteMachineLook } from './remote-look.ts'
 import {
   HerdrSessionTitleService,
   type VelaSessionTitleFetcher,
@@ -549,6 +550,7 @@ export function createHerdrRuntime(
       sideChatService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()
+      invalidateRemoteMachineLook(client)
       registry.closeAll()
       client.stop()
     },

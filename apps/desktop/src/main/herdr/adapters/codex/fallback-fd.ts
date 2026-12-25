@@ -11,7 +11,9 @@ import {
 } from '../../lsof.ts'
 import { isValidPid } from '../../parsers/normalize.ts'
 import type { TranscriptIO } from '../../parsers/types.ts'
+import type { RemoteMachineLook } from '../../remote-look.ts'
 import {
+  type AppServerPid,
   findDaemonSession,
   type ProbeLocation,
   type RemoteProbe,
@@ -302,6 +304,10 @@ type PidProbe = {
   readFds(pids: number[]): Promise<CodexOpenFd[] | null>
   /** `null` when the child list is incomplete. */
   children(): Promise<number[] | null>
+  readAppServerPid?(): Promise<AppServerPid>
+  enrichLockMtimes?(
+    entries: readonly CodexOpenFd[],
+  ): Promise<readonly CodexOpenFd[] | null>
 }
 
 function hasCodexNoDaemonFlag(argv?: readonly string[]): boolean {
@@ -321,9 +327,13 @@ async function probeSession(
 ): Promise<CodexOpenSession | null> {
   const { pid } = input
   const noDaemon = hasCodexNoDaemonFlag(input.argv)
+  const getServerPid = () =>
+    probe.readAppServerPid ? probe.readAppServerPid() : readAppServerPid(opts)
   const direct = async (fds: CodexOpenFd[]) => {
     const entries = !opts.local
-      ? await enrichRemoteLockMtimes(fds, opts, opts.on, opts.io)
+      ? await (probe.enrichLockMtimes
+          ? probe.enrichLockMtimes(fds)
+          : enrichRemoteLockMtimes(fds, opts, opts.on, opts.io))
       : fds
     return entries && selectUniqueCodexSession(entries, opts)
   }
@@ -331,7 +341,7 @@ async function probeSession(
   if (hasAnyCodexCandidate(own, opts)) {
     if (!noDaemon) {
       // The caller may have already followed the TUI to its server PID.
-      const server = await readAppServerPid(opts)
+      const server = await getServerPid()
       if (server.kind === 'pid' && server.pid === pid) {
         return findDaemonSession(own, opts, input)
       }
@@ -351,7 +361,7 @@ async function probeSession(
   // Never pool the managed server's descriptors with a wrapper's private children.
   const [children, server] = await Promise.all([
     probe.children(),
-    readAppServerPid(opts),
+    getServerPid(),
   ])
   // Without the server PID, a daemon child is indistinguishable from a private one.
   if (!children || server.kind === 'unknown') return null
@@ -625,6 +635,63 @@ async function remoteProbe(
   }
 }
 
+function buildRemoteLookCodexProbe(
+  pid: number,
+  look: RemoteMachineLook,
+  opts: Extract<SelectCodexSessionOptions, { local: false }>,
+): { hit: true; probe: PidProbe | null } | { hit: false } {
+  if (!look.probedCodexPids.has(pid)) return { hit: false }
+  const cx = look.codex
+  if (cx.mode === 'none') return { hit: false }
+  if (cx.mode === 'lsof' && !cx.lsofOk) return { hit: false }
+  if (
+    cx.gonePids.has(pid) ||
+    !cx.alivePids.has(pid) ||
+    cx.overflowPids.has(pid)
+  ) {
+    return { hit: true, probe: null }
+  }
+  const probe: PidProbe = {
+    own: cx.fdsByPid.get(pid) ?? [],
+    async readFds(pids) {
+      for (const p of pids) {
+        if (cx.overflowPids.has(p)) return null
+      }
+      return pids.flatMap((p) => cx.fdsByPid.get(p) ?? [])
+    },
+    async children() {
+      if (!cx.childrenByPid.has(pid)) return []
+      return cx.childrenByPid.get(pid) ?? null
+    },
+    async readAppServerPid() {
+      if (cx.appServerPid.kind === 'error') {
+        throw new Error('Unsafe or invalid Codex daemon PID in remote look')
+      }
+      return cx.appServerPid
+    },
+    async enrichLockMtimes(fds) {
+      const lockPaths = new Set<string>()
+      for (const entry of fds) {
+        if (!entry.writable || entry.mtimeMs !== undefined) continue
+        const matched = matchCodexLockEntry(entry, opts)
+        if (matched) lockPaths.add(matched.path)
+      }
+      if (lockPaths.size <= 1) return fds
+      if (lockPaths.size > MAX_REMOTE_LOCK_PATHS) return null
+      if (cx.lockMtimesState === 'unavailable') return fds
+      if (cx.lockMtimesState === 'error') return null
+      for (const p of lockPaths) {
+        if (!cx.lockMtimes.has(p)) return null
+      }
+      return fds.map((entry) => {
+        const ms = cx.lockMtimes.get(posix.normalize(entry.path))
+        return ms !== undefined ? { ...entry, mtimeMs: ms } : entry
+      })
+    },
+  }
+  return { hit: true, probe }
+}
+
 type CodexProbeInput = CodexTerminalHint & {
   argv?: readonly string[]
   procRoot?: string
@@ -632,6 +699,7 @@ type CodexProbeInput = CodexTerminalHint & {
   on: string | null
   io: Pick<TranscriptIO, 'exec' | 'isLocal' | 'homeDir'>
   platform?: NodeJS.Platform
+  remoteLook?: RemoteMachineLook
   runLocalExec?: (file: string, args: string[]) => Promise<string | null>
   readLocalProcFds?: (pid: number) => Promise<CodexOpenFd[] | null>
 }
@@ -645,6 +713,24 @@ export async function findCodexOpenSession(
   try {
     const homeDir = io.homeDir
     if (on !== null && !io.isLocal(on)) {
+      if (input.remoteLook) {
+        const remoteFromLook: RemoteProbe = {
+          local: false,
+          homeDir,
+          remoteHome: input.remoteLook.remoteHome,
+          on,
+          io,
+        }
+        const looked = buildRemoteLookCodexProbe(
+          pid,
+          input.remoteLook,
+          remoteFromLook,
+        )
+        if (looked.hit) {
+          if (!looked.probe) return null
+          return await probeSession(input, remoteFromLook, looked.probe)
+        }
+      }
       const remoteHome = await resolveRemoteHome(on, io)
       if (!remoteHome) return null
       const remote: RemoteProbe = { local: false, homeDir, remoteHome, on, io }

@@ -31,6 +31,10 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  invalidateRemoteMachineLook,
+  syncRemoteLookInvalidation,
+} from './remote-look.ts'
+import {
   buildCommittedTranscriptMeta,
   executeBackgroundRefresh,
   executeLoadEarlier,
@@ -103,6 +107,7 @@ export class HerdrTranscriptService {
   private readonly queuedRefreshes = new Map<string, boolean>()
   private readonly persistedSessionLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
+  private readonly remoteProcessSig = new Map<string, string>()
   private readonly listeners = new Set<
     (s: HerdrTranscriptState<Message>) => void
   >()
@@ -156,6 +161,11 @@ export class HerdrTranscriptService {
       onSettlingRefresh: triggerSettlingRefresh,
       localSettlingTtlMs: options.livePreviewSettlingTtlMs,
     })
+    syncRemoteLookInvalidation(
+      this.io,
+      this.remoteProcessSig,
+      this.client.getSnapshot(),
+    )
     this.unsubscribeClient = this.client.subscribe((snapshot) => {
       this.handleSnapshot(snapshot)
     })
@@ -356,13 +366,17 @@ export class HerdrTranscriptService {
     sessionId: string,
     path: string,
   ): Promise<HerdrTranscriptState<Message>> {
+    const terminal = this.findTerminal(address)
     const manual = validateManualBinding({
       address,
-      terminal: this.findTerminal(address),
+      terminal,
       sessionId,
       path,
       io: this.io,
     })
+    if (terminal?.machine) {
+      invalidateRemoteMachineLook(this.io, terminal.machine)
+    }
     this.manualBindings.set(address, manual)
     this.liveStreamHub.clear(address)
     this.cache.get(address)?.reader?.invalidatePrefetch()
@@ -487,6 +501,8 @@ export class HerdrTranscriptService {
     if (this.disposed) return
     this.disposed = true
     this.unsubscribeClient()
+    invalidateRemoteMachineLook(this.io)
+    this.remoteProcessSig.clear()
     this.liveStreamHub.dispose()
     this.livePreviewListeners.clear()
     this.unwatchAll()
@@ -656,7 +672,9 @@ export class HerdrTranscriptService {
   }
 
   private handleSnapshot(snapshot: HerdrSnapshot): void {
-    if (this.disposed || this.paused || this.watched.size === 0) return
+    if (this.disposed) return
+    syncRemoteLookInvalidation(this.io, this.remoteProcessSig, snapshot)
+    if (this.paused || this.watched.size === 0) return
     reconcileWatchedSnapshot({
       snapshot,
       watched: this.watched,
