@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import {
   BrowserWindow,
   dialog,
@@ -94,6 +95,30 @@ export async function pickNativeDialogPaths(
     ? await dialog.showOpenDialog(owner, dialogOptions)
     : await dialog.showOpenDialog(dialogOptions)
   return result.canceled ? [] : result.filePaths
+}
+
+/** Opens a native Save dialog and writes UTF-8 CSV data to the chosen file. */
+export async function saveNativeCsvFile(
+  csv: string,
+  suggestedName: string,
+): Promise<{ saved: boolean; path?: string }> {
+  const focused = BrowserWindow.getFocusedWindow()
+  const owner =
+    focused && !isNotificationHudWindow(focused)
+      ? focused
+      : filterMainWindows(BrowserWindow.getAllWindows())[0]
+  const dialogOptions: Electron.SaveDialogOptions = {
+    defaultPath: suggestedName,
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  }
+  const result = owner
+    ? await dialog.showSaveDialog(owner, dialogOptions)
+    : await dialog.showSaveDialog(dialogOptions)
+  if (result.canceled || !result.filePath) {
+    return { saved: false }
+  }
+  await writeFile(result.filePath, csv, 'utf8')
+  return { saved: true, path: result.filePath }
 }
 
 /** Replaces Chromium's default WebKit menu with native Cut/Copy/Paste only on editable or selected text. */
