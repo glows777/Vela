@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto'
 import {
-  existsSync,
+  chmodSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -8,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const VELA_HOOK_MARKER = '# vela-herdr-hook'
@@ -65,6 +66,7 @@ interface TargetSpec {
   readonly id: HerdrHookTargetId
   readonly label: string
   readonly path: string
+  readonly rootBoundary?: string
   readonly desiredEvents: Readonly<Record<string, string>>
   readonly defaultMode: number
 }
@@ -97,6 +99,7 @@ function resolveTargetSpecs(options: HerdrHooksPathOptions = {}): TargetSpec[] {
       id: 'claude',
       label: 'Claude Code',
       path: claudePath,
+      rootBoundary: options.claudeSettingsPath ? undefined : home,
       desiredEvents: {
         SessionStart: buildSessionStartHookCommand('claude'),
         UserPromptSubmit: buildPhaseHookCommand('working'),
@@ -109,6 +112,7 @@ function resolveTargetSpecs(options: HerdrHooksPathOptions = {}): TargetSpec[] {
       id: 'codex',
       label: 'Codex CLI',
       path: codexPath,
+      rootBoundary: options.codexHooksPath ? undefined : home,
       desiredEvents: {
         SessionStart: buildSessionStartHookCommand('codex'),
         Stop: buildPhaseHookCommand('done'),
@@ -144,14 +148,32 @@ function makeCommandHookGroup(command: string): Record<string, unknown> {
   }
 }
 
-function assertPathNotSymlink(filePath: string): void {
+function assertPathNotSymlink(filePath: string, rootBoundary?: string): void {
   const parent = dirname(filePath)
-  const parentInfo = lstatSync(parent, { throwIfNoEntry: false })
-  if (parentInfo) {
-    if (parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) {
-      throw new Error(
-        `${filePath}: parent directory is a symlink or non-directory`,
-      )
+  if (rootBoundary) {
+    const resolvedRoot = resolve(rootBoundary)
+    const rel = relative(resolvedRoot, parent)
+    if (rel && rel !== '.' && !rel.startsWith('..')) {
+      let cur = resolvedRoot
+      for (const segment of rel.split(sep).filter(Boolean)) {
+        cur = join(cur, segment)
+        const info = lstatSync(cur, { throwIfNoEntry: false })
+        if (!info) break
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          throw new Error(
+            `${filePath}: parent directory is a symlink or non-directory`,
+          )
+        }
+      }
+    }
+  } else {
+    const parentInfo = lstatSync(parent, { throwIfNoEntry: false })
+    if (parentInfo) {
+      if (parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) {
+        throw new Error(
+          `${filePath}: parent directory is a symlink or non-directory`,
+        )
+      }
     }
   }
   const fileInfo = lstatSync(filePath, { throwIfNoEntry: false })
@@ -162,13 +184,16 @@ function assertPathNotSymlink(filePath: string): void {
   }
 }
 
-function readExistingHookDoc(filePath: string): {
+function readExistingHookDoc(
+  filePath: string,
+  rootBoundary?: string,
+): {
   existed: boolean
   beforeText: string
   parsed: unknown
   existingMode?: number
 } {
-  assertPathNotSymlink(filePath)
+  assertPathNotSymlink(filePath, rootBoundary)
   const fileInfo = lstatSync(filePath, { throwIfNoEntry: false })
   if (!fileInfo) {
     return { existed: false, beforeText: '', parsed: undefined }
@@ -395,7 +420,10 @@ function buildTargetPlan(
 }
 
 function planHookTargetInstall(spec: TargetSpec): HookTargetPlan {
-  const { existed, beforeText, parsed } = readExistingHookDoc(spec.path)
+  const { existed, beforeText, parsed } = readExistingHookDoc(
+    spec.path,
+    spec.rootBoundary,
+  )
   const merged = mergeHookEvents(parsed, spec.path, spec.desiredEvents)
   return buildTargetPlan(
     spec,
@@ -406,7 +434,10 @@ function planHookTargetInstall(spec: TargetSpec): HookTargetPlan {
 }
 
 function planHookTargetRemove(spec: TargetSpec): HookTargetPlan {
-  const { existed, beforeText, parsed } = readExistingHookDoc(spec.path)
+  const { existed, beforeText, parsed } = readExistingHookDoc(
+    spec.path,
+    spec.rootBoundary,
+  )
   if (!existed || parsed === undefined) {
     return buildTargetPlan(spec, existed, beforeText, beforeText)
   }
@@ -433,7 +464,10 @@ export function planHerdrHooksRemoval(
 
 function inspectTargetSpec(spec: TargetSpec): HerdrHookTargetStatus {
   try {
-    const { beforeText, parsed } = readExistingHookDoc(spec.path)
+    const { beforeText, parsed } = readExistingHookDoc(
+      spec.path,
+      spec.rootBoundary,
+    )
     const state = classifyInstalledHookState(
       parsed,
       spec.path,
@@ -483,13 +517,23 @@ export function inspectHerdrHooks(
   return resolveTargetSpecs(options).map(inspectTargetSpec)
 }
 
-function writeAtomic(filePath: string, content: string, mode: number): void {
+function writeAtomic(
+  filePath: string,
+  content: string,
+  mode: number,
+  rootBoundary?: string,
+): void {
+  assertPathNotSymlink(filePath, rootBoundary)
   const dir = dirname(filePath)
   mkdirSync(dir, { recursive: true })
-  assertPathNotSymlink(filePath)
-  const tmpPath = join(dir, `.hooks.${process.pid}.${Date.now()}.tmp`)
-  writeFileSync(tmpPath, content, { encoding: 'utf8', mode })
+  assertPathNotSymlink(filePath, rootBoundary)
+  const tmpPath = join(
+    dir,
+    `.hooks.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  )
+  writeFileSync(tmpPath, content, { encoding: 'utf8', mode, flag: 'wx' })
   try {
+    chmodSync(tmpPath, mode)
     renameSync(tmpPath, filePath)
   } catch (error) {
     try {
@@ -500,6 +544,12 @@ function writeAtomic(filePath: string, content: string, mode: number): void {
     throw error
   }
 }
+
+const VALID_HOOK_ACTIONS = new Set<HerdrHookAction>([
+  'install',
+  'update',
+  'remove',
+])
 
 /**
  * Applies `install`, `update`, or `remove` to a single external hook target
@@ -515,32 +565,33 @@ export function applyHerdrHookTarget(
   if (!spec) {
     throw new TypeError(`Unknown Herdr hook target: ${String(targetId)}`)
   }
-  const current = inspectTargetSpec(spec)
-  if (current.state === 'invalid_json') {
-    return {
-      ok: false,
-      status: current,
-      error: current.error || `${spec.path} cannot be modified safely.`,
-    }
+  if (!VALID_HOOK_ACTIONS.has(action)) {
+    throw new TypeError(`Unknown Herdr hook action: ${String(action)}`)
   }
   try {
-    const existing = readExistingHookDoc(spec.path)
+    const existing = readExistingHookDoc(spec.path, spec.rootBoundary)
     const mode = existing.existingMode ?? spec.defaultMode
+    let afterText = existing.beforeText
     if (action === 'remove') {
-      const plan = planHookTargetRemove(spec)
-      if (plan.changed) {
-        writeAtomic(spec.path, plan.afterText, mode)
+      if (existing.existed && existing.parsed !== undefined) {
+        const { doc, removedAny } = stripVelaHookEvents(
+          existing.parsed,
+          spec.path,
+        )
+        if (removedAny) afterText = `${JSON.stringify(doc, null, 2)}\n`
       }
-      return { ok: true, status: inspectTargetSpec(spec) }
+    } else {
+      const merged = mergeHookEvents(
+        existing.parsed,
+        spec.path,
+        spec.desiredEvents,
+      )
+      afterText = `${JSON.stringify(merged, null, 2)}\n`
     }
-    if (action === 'install' || action === 'update') {
-      const plan = planHookTargetInstall(spec)
-      if (plan.changed) {
-        writeAtomic(spec.path, plan.afterText, mode)
-      }
-      return { ok: true, status: inspectTargetSpec(spec) }
+    if (afterText !== existing.beforeText) {
+      writeAtomic(spec.path, afterText, mode, spec.rootBoundary)
     }
-    throw new TypeError(`Unknown Herdr hook action: ${String(action)}`)
+    return { ok: true, status: inspectTargetSpec(spec) }
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     return {
@@ -634,10 +685,11 @@ export async function hooksSetup(
   try {
     for (const plan of pending) {
       const spec = specs.find((item) => item.id === plan.id)!
-      const existingMode = existsSync(plan.path)
-        ? lstatSync(plan.path).mode & 0o777
+      const existingInfo = lstatSync(plan.path, { throwIfNoEntry: false })
+      const existingMode = existingInfo
+        ? existingInfo.mode & 0o777
         : spec.defaultMode
-      writeAtomic(plan.path, plan.afterText, existingMode)
+      writeAtomic(plan.path, plan.afterText, existingMode, spec.rootBoundary)
       write(`Updated ${plan.path}\n`)
     }
     return 0

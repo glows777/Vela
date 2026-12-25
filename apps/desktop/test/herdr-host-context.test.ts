@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -448,6 +449,39 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ),
     ).toEqual({})
 
+    // Large >20 KB stdin payloads (past macOS's 16 KB pipe buffer) must not truncate.
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-bind.sh'], {
+          cwd: expectedDir,
+          env: hcEnv,
+          input: JSON.stringify({
+            lastUserInput: 'A'.repeat(25_000),
+            conversationId: 'conv-large-loop-skip',
+            invocationNum: 1,
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
+          cwd: expectedDir,
+          env: hcEnv,
+          input: JSON.stringify({
+            lastUserInput: 'B'.repeat(25_000),
+            conversationId: 'conv-large-25k',
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+
     // PreInvocation outside hc skips hc label cleanly.
     expect(
       JSON.parse(
@@ -467,6 +501,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       'label t99 vela.session=agy:id:conv-real-1 vela.phase=idle',
       'label t99 vela.session=agy:id:conv-resumed-2',
       'label t99 vela.session=agy:id:conv-env-3',
+      'label t99 vela.session=agy:id:conv-large-25k vela.phase=idle',
     ])
 
     // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.2.0.
@@ -528,13 +563,72 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
+    const winBinDir = makeTempDir('vela-agy-win-fake-hc-')
+    const winHcLog = join(winBinDir, 'hc.log')
+    const winFakeHc = join(winBinDir, 'hc')
+    writeFileSync(
+      winFakeHc,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${winHcLog}"\n`,
+    )
+    chmodSync(winFakeHc, 0o755)
+    const winHcEnv = {
+      PATH: `${winBinDir}:${process.env.PATH ?? ''}`,
+      HC_TERMINAL_ID: 't88',
+    }
+
+    // Large >64 KB JSON must parse completely without mid-JSON slicing.
+    const largeStartOut = execFileSync(process.execPath, [scriptPath], {
+      cwd: expectedDir,
+      env: winHcEnv,
+      input: JSON.stringify({
+        lastUserInput: 'X'.repeat(70_000),
+        conversationId: 'conv-win-70k',
+      }),
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(largeStartOut)).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+
+    // Large >64 KB tool-loop follow-up (invocationNum=1) and malformed JSON must skip hc label.
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [bindScriptPath], {
+          cwd: expectedDir,
+          env: winHcEnv,
+          input: JSON.stringify({
+            lastUserInput: 'Y'.repeat(70_000),
+            conversationId: 'conv-win-skip',
+            invocationNum: 1,
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [bindScriptPath], {
+          cwd: expectedDir,
+          env: { ...winHcEnv, ANTIGRAVITY_CONVERSATION_ID: 'conv-env-skip' },
+          input: '{malformed-json',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
     const bindOut = execFileSync(process.execPath, [bindScriptPath], {
       cwd: expectedDir,
-      env: { PATH: process.env.PATH ?? '' },
+      env: winHcEnv,
       input: JSON.stringify({ conversationId: 'conv-win-1', invocationNum: 0 }),
       encoding: 'utf8',
     })
     expect(JSON.parse(bindOut)).toEqual({})
+    expect(readFileSync(winHcLog, 'utf8').trim().split('\n')).toEqual([
+      'label t88 vela.session=agy:id:conv-win-70k vela.phase=idle',
+      'label t88 vela.session=agy:id:conv-win-1',
+    ])
   })
 
   it('refuses unmanaged dirs, regular-file hooks (no raw ENOTDIR), and symlinked plugin/parent paths', () => {
@@ -582,6 +676,36 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     )
     expect(getAgyHostContextHookStatus(parentSymOpts).state).toBe('unmanaged')
     expect(manageAgyHostContextHook('install', parentSymOpts).ok).toBe(false)
+
+    // 5. Symlink at `~/.gemini/config` grandparent dir
+    const grandSymHome = makeTempDir('vela-agy-hook-grand-symlink-')
+    const grandSymOpts = { home: grandSymHome, env: { HOME: grandSymHome } }
+    mkdirSync(join(grandSymHome, '.gemini'), { recursive: true })
+    symlinkSync(outsideTarget, join(grandSymHome, '.gemini', 'config'))
+    expect(getAgyHostContextHookStatus(grandSymOpts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('install', grandSymOpts).ok).toBe(false)
+
+    // 6. Symlink or directory at `hooks/session-bind.sh` inside managed bundle must be `unmanaged`, never `outdated`
+    const tamperHome = makeTempDir('vela-agy-hook-bind-tamper-')
+    const tamperOpts = {
+      home: tamperHome,
+      env: { HOME: tamperHome },
+      platform: 'darwin' as const,
+    }
+    expect(manageAgyHostContextHook('install', tamperOpts).ok).toBe(true)
+    const tamperDir = resolveAgyHostContextPluginDir(tamperOpts)
+    const bindScript = join(tamperDir, 'hooks', 'session-bind.sh')
+    rmSync(bindScript)
+    symlinkSync(outsideTarget, bindScript)
+    expect(getAgyHostContextHookStatus(tamperOpts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('update', tamperOpts).ok).toBe(false)
+    expect(manageAgyHostContextHook('remove', tamperOpts).ok).toBe(false)
+    expect(lstatSync(bindScript).isSymbolicLink()).toBe(true)
+
+    rmSync(bindScript)
+    mkdirSync(bindScript)
+    expect(getAgyHostContextHookStatus(tamperOpts).state).toBe('unmanaged')
+    expect(manageAgyHostContextHook('update', tamperOpts).ok).toBe(false)
   })
 })
 

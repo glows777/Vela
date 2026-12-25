@@ -27,6 +27,12 @@ import {
 export type DesktopEngineHookId = 'agy' | HerdrHookTargetId
 export type DesktopEngineHookAction = 'install' | 'update' | 'remove'
 
+const VALID_HOOK_ACTIONS = new Set<DesktopEngineHookAction>([
+  'install',
+  'update',
+  'remove',
+])
+
 type DesktopExternalHookItem = {
   id: HerdrHookTargetId
   title: string
@@ -89,7 +95,12 @@ function toExternalItem(raw: HerdrHookTargetStatus): DesktopExternalHookItem {
 function resolveHomeDir(
   options?: DesktopEngineHooksOptions,
 ): string | undefined {
-  return options?.home?.trim() || options?.env?.HOME?.trim() || undefined
+  return (
+    options?.home?.trim() ||
+    options?.env?.HOME?.trim() ||
+    options?.env?.USERPROFILE?.trim() ||
+    undefined
+  )
 }
 
 /**
@@ -125,6 +136,9 @@ export function manageDesktopEngineHook(
   action: DesktopEngineHookAction,
   options?: DesktopEngineHooksOptions,
 ): DesktopEngineHookManageResult {
+  if (!VALID_HOOK_ACTIONS.has(action)) {
+    throw new TypeError(`Unknown Desktop engine hook action: ${String(action)}`)
+  }
   const homeDir = resolveHomeDir(options)
   if (id === 'agy') {
     const res = manageAgyHostContextHook(

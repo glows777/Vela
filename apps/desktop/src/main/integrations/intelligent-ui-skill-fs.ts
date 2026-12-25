@@ -14,12 +14,13 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  type Stats,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 
@@ -91,11 +92,17 @@ function resolveVelaSkillsDir(
   return join(baseDir, 'skills')
 }
 
-export function lstatOrNull(targetPath: string) {
+export function lstatSafe(
+  targetPath: string,
+): { ok: true; stat: Stats | null } | { ok: false } {
   try {
-    return lstatSync(targetPath)
+    return { ok: true, stat: lstatSync(targetPath) }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return { ok: true, stat: null }
+    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES') {
+      return { ok: false }
+    }
     throw error
   }
 }
@@ -108,23 +115,29 @@ export function realpathOrNull(targetPath: string): string | null {
   }
 }
 
+/**
+ * Walks top-down from `rootBoundary` to `dirname(targetPath)` so any regular
+ * file or symlink ancestor is caught on the first segment without triggering
+ * `ENOTDIR` on deeper segments.
+ */
 export function hasUnsafeParentChain(
   targetPath: string,
   rootBoundary: string,
 ): boolean {
   const resolvedRoot = resolve(rootBoundary)
+  const resolvedParent = dirname(resolve(targetPath))
+  const rel = relative(resolvedRoot, resolvedParent)
+  if (!rel || rel === '.' || rel.startsWith('..')) return false
   const realRoot = realpathOrNull(resolvedRoot) ?? resolvedRoot
-  let cur = dirname(resolve(targetPath))
-  while (cur !== resolvedRoot && cur.startsWith(`${resolvedRoot}${sep}`)) {
-    const info = lstatOrNull(cur)
-    if (info) {
-      if (info.isSymbolicLink() || !info.isDirectory()) return true
-      const realCur = realpathOrNull(cur)
-      if (!realCur || !isStrictlyInside(realRoot, realCur)) return true
-    }
-    const parent = dirname(cur)
-    if (parent === cur) break
-    cur = parent
+  let cur = resolvedRoot
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, segment)
+    const res = lstatSafe(cur)
+    if (!res.ok) return true
+    if (!res.stat) return false
+    if (res.stat.isSymbolicLink() || !res.stat.isDirectory()) return true
+    const realCur = realpathOrNull(cur)
+    if (!realCur || !isStrictlyInside(realRoot, realCur)) return true
   }
   return false
 }
@@ -256,7 +269,17 @@ export function inspectRegularSkillDir(
         'Parent directory is a symlink or non-directory; Vela will not modify it.',
     }
   }
-  const info = lstatOrNull(dirPath)
+  const infoRes = lstatSafe(dirPath)
+  if (!infoRes.ok) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: null,
+      installedAppVersion: null,
+      detail: 'Path cannot be inspected safely; Vela will not modify it.',
+    }
+  }
+  const info = infoRes.stat
   if (!info) {
     return {
       state: 'absent',
@@ -298,9 +321,20 @@ export function inspectRegularSkillDir(
   }
 
   const diskHash = sha256Hex(skillRaw)
-  const onlyAllowed = readdirSync(dirPath).every((entry) =>
-    ALLOWED_MANAGED_ENTRIES.has(entry),
-  )
+  let onlyAllowed = false
+  try {
+    onlyAllowed = readdirSync(dirPath).every((entry) =>
+      ALLOWED_MANAGED_ENTRIES.has(entry),
+    )
+  } catch {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: diskHash,
+      installedAppVersion: meta?.appVersion ?? null,
+      detail: 'Directory could not be read safely; Vela will not modify it.',
+    }
+  }
 
   if (meta) {
     if (!onlyAllowed || diskHash !== meta.sha256) {
@@ -312,16 +346,35 @@ export function inspectRegularSkillDir(
         detail: 'Locally modified after Vela installation.',
       }
     }
-    const matchesBundled = bundledHash !== null && diskHash === bundledHash
+    const upToDate = bundledHash === null || diskHash === bundledHash
     return {
-      state: matchesBundled ? 'installed' : 'outdated',
+      state: upToDate ? 'installed' : 'outdated',
       managed: true,
       installedHash: diskHash,
       installedAppVersion: meta.appVersion,
     }
   }
 
-  const matchesBundled = bundledHash !== null && diskHash === bundledHash
+  if (!onlyAllowed) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: diskHash,
+      installedAppVersion: null,
+      detail: 'Contains additional custom files; Vela will not overwrite it.',
+    }
+  }
+
+  if (bundledHash === null) {
+    return {
+      state: 'external_current',
+      managed: false,
+      installedHash: diskHash,
+      installedAppVersion: null,
+      detail: 'Managed externally (bundled skill unavailable for comparison).',
+    }
+  }
+  const matchesBundled = diskHash === bundledHash
   return {
     state: matchesBundled ? 'external_current' : 'external_outdated',
     managed: false,
@@ -346,7 +399,11 @@ export function writeManagedSkillDirAtomic(
       `Parent path of ${targetDir} contains a symlink or non-directory; refusing to write.`,
     )
   }
-  const existing = lstatOrNull(targetDir)
+  const existingRes = lstatSafe(targetDir)
+  if (!existingRes.ok) {
+    throw new Error(`Cannot inspect ${targetDir} safely; refusing to write.`)
+  }
+  const existing = existingRes.stat
   if (existing) {
     if (existing.isSymbolicLink() || !existing.isDirectory()) {
       throw new Error(`Refusing to overwrite non-directory at ${targetDir}.`)
@@ -398,7 +455,11 @@ export function writeManagedSkillDirAtomic(
         }
         throw swapError
       }
-      rmSync(backupDir, { recursive: true, force: true })
+      try {
+        rmSync(backupDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort post-swap backup cleanup; new skill is already live.
+      }
     }
   } catch (error) {
     try {
@@ -423,7 +484,8 @@ export function linkOrCopyToEngine(
       `Parent path of ${targetPath} contains a symlink or non-directory; refusing to link.`,
     )
   }
-  if (lstatOrNull(targetPath)) {
+  const existing = lstatSafe(targetPath)
+  if (!existing.ok || existing.stat) {
     throw new Error(`Target path already exists at ${targetPath}.`)
   }
   mkdirSync(dirname(targetPath), { recursive: true })
@@ -466,12 +528,15 @@ export function resolveEngineSpecs(
   env: Record<string, string | undefined>,
 ): EnginePathSpec[] {
   const velaSkillsDir = resolveVelaSkillsDir(homeDir, env)
+  const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)
+    ? homeDir
+    : dirname(velaSkillsDir)
   return [
     {
       id: 'vela',
       title: 'Vela',
       nativeShared: true,
-      rootBoundary: dirname(velaSkillsDir),
+      rootBoundary: velaRootBoundary,
       primaryPath: join(velaSkillsDir, INTELLIGENT_UI_SKILL_NAME),
       alternatePaths: [],
     },
@@ -530,24 +595,34 @@ export function resolveEngineSpecs(
 }
 
 export function pickObservedEnginePath(spec: EnginePathSpec): string {
+  if (hasUnsafeParentChain(spec.primaryPath, spec.rootBoundary)) {
+    return spec.primaryPath
+  }
+  const primary = lstatSafe(spec.primaryPath)
+  if (!primary.ok || primary.stat) return spec.primaryPath
   for (const alt of spec.alternatePaths) {
-    if (lstatOrNull(alt)) return alt
+    if (hasUnsafeParentChain(alt, spec.rootBoundary)) continue
+    const altRes = lstatSafe(alt)
+    if (altRes.ok && altRes.stat) return alt
   }
   return spec.primaryPath
 }
 
 export function removeManagedLinksTo(
-  candidatePaths: readonly string[],
+  specs: readonly EnginePathSpec[],
   sharedPath: string,
 ): void {
   const realShared = realpathOrNull(sharedPath)
   if (!realShared) return
-  for (const candidate of candidatePaths) {
-    const info = lstatOrNull(candidate)
-    if (!info?.isSymbolicLink()) continue
-    const target = realpathOrNull(candidate)
-    if (target && target === realShared) {
-      unlinkSync(candidate)
+  for (const spec of specs) {
+    for (const candidate of [spec.primaryPath, ...spec.alternatePaths]) {
+      if (hasUnsafeParentChain(candidate, spec.rootBoundary)) continue
+      const res = lstatSafe(candidate)
+      if (!res.ok || !res.stat?.isSymbolicLink()) continue
+      const target = realpathOrNull(candidate)
+      if (target && target === realShared) {
+        unlinkSync(candidate)
+      }
     }
   }
 }

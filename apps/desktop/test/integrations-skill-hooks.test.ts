@@ -258,6 +258,110 @@ describe('intelligent-ui cross-engine skill manager (Decision 2A)', () => {
     )
     expect(manageIntelligentUiSkill('claude', 'install', opts).ok).toBe(false)
   })
+
+  it('guards replace, symlinked parents on remove, ENOTDIR file ancestors, and unavailable bundled skill', () => {
+    const home = makeTempDir('vela-skill-guards-')
+    const bundledDir = makeTempDir('vela-bundled-guards-')
+    const bundledFile = join(bundledDir, 'SKILL.md')
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v1\n---\n# v1\n',
+    )
+    const opts = { home, env: { HOME: home }, bundledSkillPath: bundledFile }
+
+    // 1. External symlink at ~/.claude/skills/intelligent-ui must NOT let replace hijack shared.
+    const externalTarget = makeTempDir('vela-ext-custom-')
+    writeFileSync(join(externalTarget, 'SKILL.md'), '# external custom\n')
+    mkdirSync(join(home, '.claude', 'skills'), { recursive: true })
+    symlinkSync(
+      externalTarget,
+      join(home, '.claude', 'skills', 'intelligent-ui'),
+    )
+    const hijackRes = manageIntelligentUiSkill('claude', 'replace', opts)
+    expect(hijackRes.ok).toBe(false)
+    expect(existsSync(resolveSharedIntelligentUiSkillDir(opts))).toBe(false)
+
+    // 2. Calling replace on an absent engine must fail and never create a standalone copy.
+    const absentReplace = manageIntelligentUiSkill('pi', 'replace', opts)
+    expect(absentReplace.ok).toBe(false)
+    expect(
+      existsSync(join(home, '.pi', 'agent', 'skills', 'intelligent-ui')),
+    ).toBe(false)
+
+    // 3. Calling replace on an unmanaged shared dir (with extra files) must refuse and preserve files.
+    const sharedDir = resolveSharedIntelligentUiSkillDir(opts)
+    mkdirSync(sharedDir, { recursive: true })
+    writeFileSync(join(sharedDir, 'SKILL.md'), '# old custom\n')
+    writeFileSync(join(sharedDir, 'notes.txt'), 'keep me')
+    expect(inspectIntelligentUiSkill(opts).shared.state).toBe('unmanaged')
+    expect(manageIntelligentUiSkill('shared', 'replace', opts).ok).toBe(false)
+    expect(readFileSync(join(sharedDir, 'notes.txt'), 'utf8')).toBe('keep me')
+    rmSync(sharedDir, { recursive: true, force: true })
+
+    // 4. Removing managed shared must NOT unlink a symlink inside a symlinked parent dir (~/.pi/agent/skills -> outside).
+    expect(manageIntelligentUiSkill('shared', 'install', opts).ok).toBe(true)
+    const outsideDotfiles = makeTempDir('vela-outside-dotfiles-')
+    mkdirSync(join(home, '.pi', 'agent'), { recursive: true })
+    symlinkSync(outsideDotfiles, join(home, '.pi', 'agent', 'skills'))
+    symlinkSync(sharedDir, join(outsideDotfiles, 'intelligent-ui'))
+    expect(manageIntelligentUiSkill('shared', 'remove', opts).ok).toBe(true)
+    expect(
+      lstatSync(join(outsideDotfiles, 'intelligent-ui')).isSymbolicLink(),
+    ).toBe(true)
+
+    // 5. Regular file at ancestor paths (~/.gemini/skills, ~/.codex) must NOT throw ENOTDIR.
+    const enotdirHome = makeTempDir('vela-skill-enotdir-')
+    const enotdirOpts = {
+      home: enotdirHome,
+      env: { HOME: enotdirHome },
+      bundledSkillPath: bundledFile,
+    }
+    writeFileSync(join(enotdirHome, '.claude'), 'regular-file')
+    mkdirSync(join(enotdirHome, '.gemini'), { recursive: true })
+    writeFileSync(join(enotdirHome, '.gemini', 'skills'), 'regular-file')
+    const safeSnap = inspectIntelligentUiSkill(enotdirOpts)
+    expect(safeSnap.engines.find((e) => e.id === 'claude')?.state).toBe(
+      'unmanaged',
+    )
+    expect(safeSnap.engines.find((e) => e.id === 'agy')?.state).toBe('absent')
+    expect(manageIntelligentUiSkill('vela', 'install', enotdirOpts).ok).toBe(
+      true,
+    )
+    expect(manageIntelligentUiSkill('vela', 'remove', enotdirOpts).ok).toBe(
+      true,
+    )
+
+    // 6. Unavailable bundled SKILL.md must NOT flip installed managed skill to outdated.
+    expect(manageIntelligentUiSkill('shared', 'install', enotdirOpts).ok).toBe(
+      true,
+    )
+    const missingBundledSnap = inspectIntelligentUiSkill({
+      home: enotdirHome,
+      env: { HOME: enotdirHome },
+      isPackaged: true,
+      resourcesPath: makeTempDir('vela-empty-res-'),
+    })
+    expect(missingBundledSnap.available).toBe(false)
+    expect(missingBundledSnap.shared.state).toBe('installed')
+    expect(missingBundledSnap.hasOutdatedManaged).toBe(false)
+
+    // 7. Installing a non-native engine while managed shared is outdated refreshes shared cleanly.
+    writeFileSync(
+      bundledFile,
+      '---\nname: intelligent-ui\ndescription: v2\n---\n# v2\n',
+    )
+    const installOnOutdated = manageIntelligentUiSkill(
+      'pi',
+      'install',
+      enotdirOpts,
+    )
+    expect(installOnOutdated.ok).toBe(true)
+    expect(installOnOutdated.snapshot.shared.state).toBe('installed')
+    expect(
+      installOnOutdated.snapshot.engines.find((e) => e.id === 'pi')?.state,
+    ).toBe('linked')
+    expect(installOnOutdated.snapshot.hasOutdatedManaged).toBe(false)
+  })
 })
 
 describe('unified Desktop engine hooks manager (agy v1.2.0 + external claude/codex)', () => {
@@ -321,5 +425,8 @@ describe('unified Desktop engine hooks manager (agy v1.2.0 + external claude/cod
     expect(cleaned.snapshot.external.every((e) => e.state === 'absent')).toBe(
       true,
     )
+    expect(() =>
+      manageDesktopEngineHook('agy', 'bogus' as unknown as 'install', opts),
+    ).toThrow(TypeError)
   })
 })

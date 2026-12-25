@@ -30,7 +30,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import type {
   HerdrAgyHostContextHookAction,
   HerdrAgyHostContextHookResult,
@@ -109,9 +109,9 @@ ${MANAGED_SH_MARKER}
 if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
   input=""
   if [ ! -t 0 ]; then
-    input=$(dd bs=65536 count=1 2>/dev/null || true)
+    input=$(cat 2>/dev/null || true)
   fi
-  cid=$(printf '%s' "$input" | grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
+  cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
   if [ -z "$cid" ]; then
     cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
   fi
@@ -141,11 +141,11 @@ ${MANAGED_SH_MARKER}
 if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
   input=""
   if [ ! -t 0 ]; then
-    input=$(dd bs=65536 count=1 2>/dev/null || true)
+    input=$(cat 2>/dev/null || true)
   fi
-  inv=$(printf '%s' "$input" | grep -o '"invocationNum"[[:space:]]*:[[:space:]]*[0-9][0-9]*' 2>/dev/null | head -n 1 | sed 's/.*:[[:space:]]*//' || true)
+  inv=$(printf '%s' "$input" | LC_ALL=C grep -o '"invocationNum"[[:space:]]*:[[:space:]]*[0-9][0-9]*' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*:[[:space:]]*//' || true)
   if [ -z "$inv" ] || [ "$inv" = "0" ]; then
-    cid=$(printf '%s' "$input" | grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
+    cid=$(printf '%s' "$input" | LC_ALL=C grep -o '"conversationId"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-][A-Za-z0-9._-]*"' 2>/dev/null | head -n 1 | LC_ALL=C sed 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\\([A-Za-z0-9._-]*\\)".*/\\1/' || true)
     if [ -z "$cid" ]; then
       cid="\${ANTIGRAVITY_CONVERSATION_ID:-}"
     fi
@@ -176,7 +176,7 @@ try {
     let cid = ''
     try {
       if (!process.stdin.isTTY) {
-        const raw = readFileSync(0, 'utf8').slice(0, 65536)
+        const raw = readFileSync(0, 'utf8')
         const parsed = raw.trim() ? JSON.parse(raw) : null
         if (parsed && typeof parsed.conversationId === 'string') {
           cid = parsed.conversationId.trim()
@@ -222,18 +222,24 @@ try {
     let inv = 0
     try {
       if (!process.stdin.isTTY) {
-        const raw = readFileSync(0, 'utf8').slice(0, 65536)
-        const parsed = raw.trim() ? JSON.parse(raw) : null
-        if (parsed && typeof parsed === 'object') {
-          if (typeof parsed.invocationNum === 'number') {
-            inv = parsed.invocationNum
-          }
-          if (typeof parsed.conversationId === 'string') {
-            cid = parsed.conversationId.trim()
+        const raw = readFileSync(0, 'utf8')
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.invocationNum === 'number') {
+              inv = parsed.invocationNum
+            }
+            if (typeof parsed.conversationId === 'string') {
+              cid = parsed.conversationId.trim()
+            }
+          } else {
+            inv = -1
           }
         }
       }
-    } catch {}
+    } catch {
+      inv = -1
+    }
     if (inv === 0) {
       if (!cid) cid = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() || ''
       if (VALID_ID.test(cid)) {
@@ -301,16 +307,21 @@ export type AgyHostContextHookOptions = {
   platform?: NodeJS.Platform
 }
 
+function resolveHomeDir(options?: AgyHostContextHookOptions): string {
+  return resolve(
+    options?.home?.trim() ||
+      options?.env?.HOME?.trim() ||
+      options?.env?.USERPROFILE?.trim() ||
+      process.env.HOME?.trim() ||
+      homedir(),
+  )
+}
+
 export function resolveAgyHostContextPluginDir(
   options?: AgyHostContextHookOptions,
 ): string {
-  const home =
-    options?.home?.trim() ||
-    options?.env?.HOME?.trim() ||
-    process.env.HOME?.trim() ||
-    homedir()
   return join(
-    resolve(home),
+    resolveHomeDir(options),
     '.gemini',
     'config',
     'plugins',
@@ -325,6 +336,28 @@ function lstatOrNull(targetPath: string) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
     throw error
   }
+}
+
+function hasUnsafeParentChain(pluginDir: string, homeDir: string): boolean {
+  const parent = dirname(resolve(pluginDir))
+  const rel = relative(resolve(homeDir), parent)
+  if (!rel || rel === '.' || rel.startsWith('..')) return false
+  let cur = resolve(homeDir)
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, segment)
+    try {
+      const info = lstatSync(cur)
+      if (info.isSymbolicLink() || !info.isDirectory()) return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT') return false
+      if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES') {
+        return true
+      }
+      throw error
+    }
+  }
+  return false
 }
 
 function readRegularFileOrNull(filePath: string): string | null {
@@ -366,6 +399,7 @@ function hasManagedScriptMarker(scriptRaw: string): boolean {
 
 function inspectPluginDir(
   pluginDir: string,
+  homeDir: string,
   platform: NodeJS.Platform,
 ): HerdrAgyHostContextHookStatus {
   const t = getMainTranslator()
@@ -373,12 +407,7 @@ function inspectPluginDir(
     path: pluginDir,
     pluginVersion: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   }
-  const pluginsParent = dirname(pluginDir)
-  const parentInfo = lstatOrNull(pluginsParent)
-  if (
-    parentInfo &&
-    (parentInfo.isSymbolicLink() || !parentInfo.isDirectory())
-  ) {
+  if (hasUnsafeParentChain(pluginDir, homeDir)) {
     return {
       ...base,
       state: 'unmanaged',
@@ -418,12 +447,10 @@ function inspectPluginDir(
   const bundle = bundleForPlatform(platform)
   const pluginJsonRaw = readRegularFileOrNull(join(pluginDir, 'plugin.json'))
   const hooksJsonRaw = readRegularFileOrNull(join(pluginDir, 'hooks.json'))
-  const currentStartRaw = readRegularFileOrNull(
-    join(hooksDir, bundle.sessionStartName),
-  )
-  const currentBindRaw = readRegularFileOrNull(
-    join(hooksDir, bundle.sessionBindName),
-  )
+  const currentStartPath = join(hooksDir, bundle.sessionStartName)
+  const currentBindPath = join(hooksDir, bundle.sessionBindName)
+  const currentStartRaw = readRegularFileOrNull(currentStartPath)
+  const currentBindRaw = readRegularFileOrNull(currentBindPath)
   // Recognize earlier Vela-managed `.mjs` or `.sh` single- or dual-script bundles
   // (v1.0.0 / v1.1.0 had only `session-start.{sh,mjs}`) so upgrades & removals work cleanly.
   const altStartName =
@@ -438,24 +465,30 @@ function inspectPluginDir(
     currentStartRaw === null
       ? readRegularFileOrNull(join(hooksDir, altStartName))
       : null
+  const altBindPath = join(hooksDir, altBindName)
   const altBindRaw =
-    currentStartRaw === null
-      ? readRegularFileOrNull(join(hooksDir, altBindName))
-      : null
+    currentStartRaw === null ? readRegularFileOrNull(altBindPath) : null
 
   const startRaw = currentStartRaw ?? altStartRaw
+  const bindPath = currentStartRaw !== null ? currentBindPath : altBindPath
   const bindRaw = currentStartRaw !== null ? currentBindRaw : altBindRaw
+  const bindStat = lstatOrNull(bindPath)
   const allowedHooksEntries =
     currentStartRaw !== null
       ? bundle.allowedHooksEntries
       : new Set([altStartName, altBindName, '.DS_Store'])
+
+  // Permit `bindRaw === null` ONLY when the file is genuinely absent (legacy v1.0.0/v1.1.0);
+  // a symlink, subdirectory, FIFO, or oversized file at `session-bind.*` is unmanaged.
+  const bindValid =
+    bindRaw !== null ? hasManagedScriptMarker(bindRaw) : bindStat === null
 
   const isManaged =
     pluginJsonRaw !== null &&
     hooksJsonRaw !== null &&
     startRaw !== null &&
     hasManagedScriptMarker(startRaw) &&
-    (bindRaw === null || hasManagedScriptMarker(bindRaw)) &&
+    bindValid &&
     hasOnlyAllowedEntries(pluginDir, ALLOWED_ROOT_ENTRIES) &&
     hasOnlyAllowedEntries(hooksDir, allowedHooksEntries)
 
@@ -487,10 +520,11 @@ function inspectPluginDir(
 export function getAgyHostContextHookStatus(
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookStatus {
+  const homeDir = resolveHomeDir(options)
   const pluginDir = resolveAgyHostContextPluginDir(options)
   const platform = options?.platform ?? process.platform
   try {
-    return inspectPluginDir(pluginDir, platform)
+    return inspectPluginDir(pluginDir, homeDir, platform)
   } catch {
     return {
       path: pluginDir,
@@ -537,6 +571,12 @@ export function manageAgyHostContextHook(
   action: HerdrAgyHostContextHookAction,
   options?: AgyHostContextHookOptions,
 ): HerdrAgyHostContextHookResult {
+  if (!VALID_ACTIONS.has(action)) {
+    throw new TypeError(
+      `Unknown Antigravity host-context hook action: ${String(action)}`,
+    )
+  }
+  const homeDir = resolveHomeDir(options)
   const pluginDir = resolveAgyHostContextPluginDir(options)
   const platform = options?.platform ?? process.platform
   const bundle = bundleForPlatform(platform)
@@ -578,28 +618,24 @@ export function manageAgyHostContextHook(
     `.${AGY_HOST_CONTEXT_PLUGIN_NAME}.bak.${process.pid}.${randomUUID()}`,
   )
 
+  const rejectUnsafeParent = (): HerdrAgyHostContextHookResult => ({
+    ok: false,
+    status: getAgyHostContextHookStatus(options),
+    error:
+      'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
+  })
+
   try {
+    if (hasUnsafeParentChain(pluginDir, homeDir)) return rejectUnsafeParent()
     mkdirSync(pluginsParent, { recursive: true })
-    const parentCheck = lstatOrNull(pluginsParent)
-    if (
-      !parentCheck ||
-      parentCheck.isSymbolicLink() ||
-      !parentCheck.isDirectory()
-    ) {
-      return {
-        ok: false,
-        status: getAgyHostContextHookStatus(options),
-        error:
-          'The Antigravity plugins parent path is a symlink or non-directory; Vela will not modify it.',
-      }
-    }
+    if (hasUnsafeParentChain(pluginDir, homeDir)) return rejectUnsafeParent()
     writePluginBundleTo(stageDir, bundle)
 
     const existingInfo = lstatOrNull(pluginDir)
     if (!existingInfo) {
       renameSync(stageDir, pluginDir)
     } else {
-      const verified = inspectPluginDir(pluginDir, platform)
+      const verified = inspectPluginDir(pluginDir, homeDir, platform)
       if (verified.state === 'unmanaged') {
         cleanupDirQuietly(stageDir)
         return {

@@ -19,7 +19,7 @@ import {
   type IntelligentUiSkillFsOptions,
   inspectRegularSkillDir,
   linkOrCopyToEngine,
-  lstatOrNull,
+  lstatSafe,
   pickObservedEnginePath,
   readBundledSkill,
   realpathOrNull,
@@ -289,7 +289,18 @@ function inspectEngineSkill(
       'Parent directory is a symlink or non-directory; Vela will not modify it.',
     )
   }
-  const info = lstatOrNull(observedPath)
+  const infoRes = lstatSafe(observedPath)
+  if (!infoRes.ok) {
+    return engineResult(
+      spec,
+      observedPath,
+      'unmanaged',
+      false,
+      [],
+      'Path cannot be inspected safely; Vela will not modify it.',
+    )
+  }
+  const info = infoRes.stat
   if (!info) return inspectAbsentEngine(spec, shared, available)
   if (info.isSymbolicLink()) {
     return inspectSymlinkedEngine(
@@ -365,8 +376,9 @@ export function inspectIntelligentUiSkill(
     inspectEngineSkill(spec, shared, bundled.hash, available),
   )
   const hasOutdatedManaged =
-    (shared.state === 'outdated' && shared.managed) ||
-    engines.some((engine) => engine.state === 'outdated' && engine.managed)
+    available &&
+    ((shared.state === 'outdated' && shared.managed) ||
+      engines.some((engine) => engine.state === 'outdated' && engine.managed))
 
   return {
     available,
@@ -433,41 +445,30 @@ function handleSharedAction(
   ctx: ManageContext,
 ): IntelligentUiSkillManageResult {
   const { shared } = ctx.before
+  const reply = (ok: boolean, error?: string) =>
+    makeResult('shared', action, ok, ctx.options, error)
+
   if (action === 'remove') {
-    if (shared.state === 'absent') {
-      return makeResult('shared', action, true, ctx.options)
-    }
+    if (shared.state === 'absent') return reply(true)
     if (!shared.managed) {
-      return makeResult(
-        'shared',
-        action,
+      return reply(
         false,
-        ctx.options,
         'Refusing to remove an unmanaged or externally installed intelligent-ui skill.',
       )
     }
-    const candidates = ctx.specs.flatMap((spec) => [
-      spec.primaryPath,
-      ...spec.alternatePaths,
-    ])
-    removeManagedLinksTo(candidates, shared.path)
+    removeManagedLinksTo(ctx.specs, shared.path)
     rmSync(shared.path, { recursive: true, force: true })
-    return makeResult('shared', action, true, ctx.options)
+    return reply(true)
   }
 
   const src = requireBundledSrc(ctx, 'shared', action)
   if (!src.ok) return src.result
 
   if (action === 'install') {
-    if (shared.state === 'installed') {
-      return makeResult('shared', action, true, ctx.options)
-    }
+    if (shared.state === 'installed') return reply(true)
     if (shared.state !== 'absent') {
-      return makeResult(
-        'shared',
-        action,
+      return reply(
         false,
-        ctx.options,
         shared.detail ||
           'Shared intelligent-ui skill already exists and will not be overwritten automatically.',
       )
@@ -480,19 +481,14 @@ function handleSharedAction(
       ctx.appVersion,
       false,
     )
-    return makeResult('shared', action, true, ctx.options)
+    return reply(true)
   }
 
   if (action === 'update') {
-    if (shared.state === 'installed') {
-      return makeResult('shared', action, true, ctx.options)
-    }
+    if (shared.state === 'installed') return reply(true)
     if (!shared.managed || shared.state !== 'outdated') {
-      return makeResult(
-        'shared',
-        action,
+      return reply(
         false,
-        ctx.options,
         'Only Vela-managed outdated skills can be updated automatically.',
       )
     }
@@ -504,17 +500,25 @@ function handleSharedAction(
       ctx.appVersion,
       true,
     )
-    return makeResult('shared', action, true, ctx.options)
+    return reply(true)
   }
 
   if (action === 'replace') {
-    const info = lstatOrNull(shared.path)
-    if (info && (info.isSymbolicLink() || !info.isDirectory())) {
-      return makeResult(
-        'shared',
-        action,
+    if (shared.state !== 'external_outdated') {
+      return reply(
         false,
-        ctx.options,
+        'Only an externally installed skill that differs from the bundled version can be replaced.',
+      )
+    }
+    const infoRes = lstatSafe(shared.path)
+    if (
+      !infoRes.ok ||
+      !infoRes.stat ||
+      infoRes.stat.isSymbolicLink() ||
+      !infoRes.stat.isDirectory()
+    ) {
+      return reply(
+        false,
         'Refusing to replace a symlink or non-directory at ~/.agents/skills/intelligent-ui.',
       )
     }
@@ -526,10 +530,23 @@ function handleSharedAction(
       ctx.appVersion,
       true,
     )
-    return makeResult('shared', action, true, ctx.options)
+    return reply(true)
   }
 
   throw new TypeError(`Unknown skill action: ${String(action)}`)
+}
+
+function isLinkToShared(
+  candidatePath: string,
+  rootBoundary: string,
+  sharedPath: string,
+): boolean {
+  if (hasUnsafeParentChain(candidatePath, rootBoundary)) return false
+  const infoRes = lstatSafe(candidatePath)
+  if (!infoRes.ok || !infoRes.stat?.isSymbolicLink()) return false
+  const resolved = realpathOrNull(candidatePath)
+  const realShared = realpathOrNull(sharedPath)
+  return Boolean(resolved && realShared && resolved === realShared)
 }
 
 function handleEngineAction(
@@ -542,61 +559,63 @@ function handleEngineAction(
   if (!spec || !engineBefore) {
     throw new TypeError(`Unknown skill engine target: ${String(target)}`)
   }
+  const reply = (ok: boolean, error?: string) =>
+    makeResult(target, action, ok, ctx.options, error)
   const sharedPath = ctx.before.shared.path
   const observedPath = engineBefore.path
-  const observedInfo = lstatOrNull(observedPath)
+  const observedRes =
+    observedPath === sharedPath
+      ? { ok: true as const, stat: null }
+      : hasUnsafeParentChain(observedPath, spec.rootBoundary)
+        ? { ok: false as const }
+        : lstatSafe(observedPath)
+  const observedInfo = observedRes.ok ? observedRes.stat : null
 
   if (action === 'remove') {
-    if (engineBefore.state === 'absent') {
-      return makeResult(target, action, true, ctx.options)
-    }
+    if (engineBefore.state === 'absent') return reply(true)
     if (observedPath === sharedPath) {
-      const otherLinked = ctx.before.engines.filter(
-        (item) =>
-          item.id !== target &&
-          item.path !== sharedPath &&
-          (item.state === 'linked' ||
-            (lstatOrNull(item.path)?.isSymbolicLink() &&
-              realpathOrNull(item.path) === realpathOrNull(sharedPath))),
-      )
+      const otherLinked = ctx.before.engines.filter((item) => {
+        if (item.id === target || item.path === sharedPath) return false
+        const otherSpec = ctx.specs.find((s) => s.id === item.id)
+        return (
+          item.state === 'linked' ||
+          (otherSpec !== undefined &&
+            isLinkToShared(item.path, otherSpec.rootBoundary, sharedPath))
+        )
+      })
       if (otherLinked.length > 0) {
-        return makeResult(
-          target,
-          action,
+        return reply(
           false,
-          ctx.options,
           `Shared ~/.agents/skills/intelligent-ui is still linked by ${otherLinked.map((e) => e.title).join(', ')}. Remove the shared skill directly to uninstall across all engines.`,
         )
       }
       return { ...handleSharedAction('remove', ctx), target }
     }
-    if (!observedInfo) return makeResult(target, action, true, ctx.options)
-    if (observedInfo.isSymbolicLink()) {
-      const resolved = realpathOrNull(observedPath)
-      const realShared = realpathOrNull(sharedPath)
-      if (resolved && realShared && resolved === realShared) {
-        unlinkSync(observedPath)
-        return makeResult(target, action, true, ctx.options)
-      }
-      return makeResult(
-        target,
-        action,
+    if (!observedRes.ok) {
+      return reply(
         false,
-        ctx.options,
+        `Refusing to modify ${observedPath} because its parent chain is unsafe.`,
+      )
+    }
+    if (!observedInfo) return reply(true)
+    if (observedInfo.isSymbolicLink()) {
+      if (isLinkToShared(observedPath, spec.rootBoundary, sharedPath)) {
+        unlinkSync(observedPath)
+        return reply(true)
+      }
+      return reply(
+        false,
         `Refusing to remove external symlink at ${observedPath}.`,
       )
     }
     if (!engineBefore.managed) {
-      return makeResult(
-        target,
-        action,
+      return reply(
         false,
-        ctx.options,
         `Refusing to remove an unmanaged ${engineBefore.title} skill at ${observedPath}.`,
       )
     }
     rmSync(observedPath, { recursive: true, force: true })
-    return makeResult(target, action, true, ctx.options)
+    return reply(true)
   }
 
   const src = requireBundledSrc(ctx, target, action)
@@ -609,14 +628,11 @@ function handleEngineAction(
       engineBefore.state === 'installed' ||
       engineBefore.state === 'external_current'
     ) {
-      return makeResult(target, action, true, ctx.options)
+      return reply(true)
     }
     if (engineBefore.state !== 'absent') {
-      return makeResult(
-        target,
-        action,
+      return reply(
         false,
-        ctx.options,
         engineBefore.detail ||
           `An existing ${engineBefore.title} skill occupies ${observedPath}.`,
       )
@@ -631,14 +647,25 @@ function handleEngineAction(
         false,
       )
     } else if (
+      ctx.before.shared.state === 'outdated' &&
+      ctx.before.shared.managed
+    ) {
+      // Refresh an outdated Vela-managed shared source before linking so
+      // newly installed engines never land immediately in an outdated state.
+      writeManagedSkillDirAtomic(
+        sharedPath,
+        ctx.homeDir,
+        src.content,
+        src.hash,
+        ctx.appVersion,
+        true,
+      )
+    } else if (
       ctx.before.shared.state === 'external_outdated' ||
       ctx.before.shared.state === 'unmanaged'
     ) {
-      return makeResult(
-        target,
-        action,
+      return reply(
         false,
-        ctx.options,
         'Shared ~/.agents/skills/intelligent-ui is unmanaged or differs from bundled; replace or resolve it first.',
       )
     }
@@ -652,20 +679,20 @@ function handleEngineAction(
         ctx.appVersion,
       )
     }
-    return makeResult(target, action, true, ctx.options)
+    return reply(true)
   }
 
   if (action === 'update') {
     if (!engineBefore.managed || engineBefore.state !== 'outdated') {
-      return makeResult(
-        target,
-        action,
+      return reply(
         false,
-        ctx.options,
         `No Vela-managed outdated skill for ${engineBefore.title}.`,
       )
     }
-    if (observedPath === sharedPath || observedInfo?.isSymbolicLink()) {
+    if (
+      observedPath === sharedPath ||
+      isLinkToShared(observedPath, spec.rootBoundary, sharedPath)
+    ) {
       return { ...handleSharedAction('update', ctx), target }
     }
     writeManagedSkillDirAtomic(
@@ -676,22 +703,34 @@ function handleEngineAction(
       ctx.appVersion,
       true,
     )
-    return makeResult(target, action, true, ctx.options)
+    return reply(true)
   }
 
   if (action === 'replace') {
-    if (observedPath === sharedPath || observedInfo?.isSymbolicLink()) {
+    if (engineBefore.state !== 'external_outdated') {
+      return reply(
+        false,
+        `Only an externally installed differing ${engineBefore.title} skill can be replaced.`,
+      )
+    }
+    if (observedPath === sharedPath) {
       return { ...handleSharedAction('replace', ctx), target }
     }
-    if (
-      observedInfo &&
-      (observedInfo.isSymbolicLink() || !observedInfo.isDirectory())
-    ) {
-      return makeResult(
-        target,
-        action,
+    if (observedInfo?.isSymbolicLink()) {
+      if (
+        isLinkToShared(observedPath, spec.rootBoundary, sharedPath) &&
+        ctx.before.shared.state === 'external_outdated'
+      ) {
+        return { ...handleSharedAction('replace', ctx), target }
+      }
+      return reply(
         false,
-        ctx.options,
+        `Refusing to replace external symlink at ${observedPath}.`,
+      )
+    }
+    if (!observedRes.ok || !observedInfo?.isDirectory()) {
+      return reply(
+        false,
         `Refusing to replace non-directory at ${observedPath}.`,
       )
     }
@@ -703,7 +742,7 @@ function handleEngineAction(
       ctx.appVersion,
       true,
     )
-    return makeResult(target, action, true, ctx.options)
+    return reply(true)
   }
 
   throw new TypeError(`Unknown skill action: ${String(action)}`)
