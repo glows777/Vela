@@ -22,6 +22,7 @@ export function ComposerControls({
   onToggleSlash,
   targetControl,
   worktreeControl,
+  extraControl,
   engine,
   onEngineChange,
   modelTriggerRef,
@@ -37,6 +38,7 @@ export function ComposerControls({
   /** Optional destination selector (e.g. Home's project picker), placed before EnginePicker. */
   targetControl?: ReactNode
   worktreeControl?: ReactNode
+  extraControl?: ReactNode
   engine?: EngineChoice
   onEngineChange?: (choice: EngineChoice) => Promise<void> | void
   modelTriggerRef?: Ref<HTMLButtonElement>
@@ -76,6 +78,7 @@ export function ComposerControls({
         <div className={styles.picker}>{targetControl}</div>
       ) : null}
       {worktreeControl}
+      {extraControl}
       {engine && onEngineChange && (
         <EnginePicker
           compact

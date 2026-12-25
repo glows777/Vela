@@ -15,23 +15,28 @@ export type SimpleMessageKey =
   | "main.herdr.model.mode.default" | "main.herdr.model.mode.plan"
   | "main.herdr.model.processChanged" | "main.herdr.model.screenEmpty"
   | "main.herdr.model.sendFailed" | "main.herdr.model.serviceUnavailable"
-  | "main.herdr.model.terminalNotRunning" | "main.herdr.sideChat.agyDismissed"
-  | "main.herdr.sideChat.agyNoText" | "main.herdr.sideChat.agyUnreadableJson"
-  | "main.herdr.sideChat.cancelled" | "main.herdr.sideChat.claudeEmpty"
-  | "main.herdr.sideChat.claudeNoText" | "main.herdr.sideChat.claudeUnreadableJson"
-  | "main.herdr.sideChat.codexNoText" | "main.herdr.sideChat.piNoText"
-  | "main.herdr.sideChat.serviceUnavailable" | "main.herdr.sideChat.timedOut"
-  | "main.herdr.sideChat.velaNoText" | "main.herdr.sideChat.velaRequiresBinding"
-  | "main.herdrNotify.blockedFallback" | "main.herdrNotify.errorFallback"
-  | "main.herdrNotify.finishedFallback" | "main.hud.dismissAria" | "main.hud.dismissTitle"
-  | "main.hud.engine.shell" | "main.hud.state.blocked" | "main.hud.state.done"
-  | "main.hud.state.error" | "main.hud.windowTitle" | "main.iui.disabled" | "main.iui.disposed"
-  | "main.iui.unexpectedResponse" | "main.menu.actualSize" | "main.menu.bringAllToFront"
-  | "main.menu.checkUpdates" | "main.menu.closeWindow" | "main.menu.copy" | "main.menu.cut"
-  | "main.menu.edit" | "main.menu.file" | "main.menu.forceReload" | "main.menu.githubRepository"
-  | "main.menu.help" | "main.menu.hideOthers" | "main.menu.minimize" | "main.menu.paste"
-  | "main.menu.quit" | "main.menu.redo" | "main.menu.reload" | "main.menu.selectAll"
-  | "main.menu.services" | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
+  | "main.herdr.model.terminalNotRunning" | "main.herdr.permission.blocked"
+  | "main.herdr.permission.busy" | "main.herdr.permission.disposed"
+  | "main.herdr.permission.finished" | "main.herdr.permission.labelFailed"
+  | "main.herdr.permission.noSession" | "main.herdr.permission.relaunchFailed"
+  | "main.herdr.permission.terminalNotRunning" | "main.herdr.permission.velaManaged"
+  | "main.herdr.sideChat.agyDismissed" | "main.herdr.sideChat.agyNoText"
+  | "main.herdr.sideChat.agyUnreadableJson" | "main.herdr.sideChat.cancelled"
+  | "main.herdr.sideChat.claudeEmpty" | "main.herdr.sideChat.claudeNoText"
+  | "main.herdr.sideChat.claudeUnreadableJson" | "main.herdr.sideChat.codexNoText"
+  | "main.herdr.sideChat.piNoText" | "main.herdr.sideChat.serviceUnavailable"
+  | "main.herdr.sideChat.timedOut" | "main.herdr.sideChat.velaNoText"
+  | "main.herdr.sideChat.velaRequiresBinding" | "main.herdrNotify.blockedFallback"
+  | "main.herdrNotify.errorFallback" | "main.herdrNotify.finishedFallback" | "main.hud.dismissAria"
+  | "main.hud.dismissTitle" | "main.hud.engine.shell" | "main.hud.state.blocked"
+  | "main.hud.state.done" | "main.hud.state.error" | "main.hud.windowTitle" | "main.iui.disabled"
+  | "main.iui.disposed" | "main.iui.unexpectedResponse" | "main.menu.actualSize"
+  | "main.menu.bringAllToFront" | "main.menu.checkUpdates" | "main.menu.closeWindow"
+  | "main.menu.copy" | "main.menu.cut" | "main.menu.edit" | "main.menu.file"
+  | "main.menu.forceReload" | "main.menu.githubRepository" | "main.menu.help"
+  | "main.menu.hideOthers" | "main.menu.minimize" | "main.menu.paste" | "main.menu.quit"
+  | "main.menu.redo" | "main.menu.reload" | "main.menu.selectAll" | "main.menu.services"
+  | "main.menu.settings" | "main.menu.showAll" | "main.menu.toggleDevTools"
   | "main.menu.toggleFullScreen" | "main.menu.undo" | "main.menu.velaWebsite" | "main.menu.view"
   | "main.menu.window" | "main.menu.zoom" | "main.menu.zoomIn" | "main.menu.zoomOut"
   | "main.notify.approvalFallback" | "main.notify.completedFallback" | "main.notify.failedFallback"
@@ -53,6 +58,9 @@ export interface ParameterizedMessageParams {
   readonly "main.about.licenseLine": { readonly homepage: string | number; readonly license: string | number }
   readonly "main.daemon.disconnectedWithError": { readonly detail: string | number }
   readonly "main.dialog.openLinkErrorBody": { readonly detail: string | number; readonly url: string | number }
+  readonly "main.herdr.permission.notAvailable": { readonly address: string | number }
+  readonly "main.herdr.permission.restartUnsupported": { readonly engine: string | number }
+  readonly "main.herdr.permission.unsupported": { readonly engine: string | number }
   readonly "main.herdrNotify.authTitle": { readonly label: string | number }
   readonly "main.herdrNotify.errorTitle": { readonly label: string | number }
   readonly "main.herdrNotify.finishedTitle": { readonly label: string | number }

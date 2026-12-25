@@ -1152,6 +1152,12 @@ public extension GeneratedProtocol {
         case vela
     }
 
+    enum HerdrObservedPermissionTier: String, Codable, Sendable, Equatable {
+        case ask
+        case bypass
+        case auto
+    }
+
     struct HerdrParsedApproval: Codable, Sendable, Equatable {
         public var kind: HerdrApprovalKind
         public var mode: HerdrApprovalMode
@@ -1172,6 +1178,60 @@ public extension GeneratedProtocol {
             self.screen = screen
             self.options = options
         }
+    }
+
+    enum HerdrPermissionAppliedVia: String, Codable, Sendable, Equatable {
+        case liveLabel = "live_label"
+        case restartResume = "restart_resume"
+    }
+
+    enum HerdrPermissionSource: String, Codable, Sendable, Equatable {
+        case label
+        case argv
+        case transcript
+        case `default` = "default"
+    }
+
+    struct HerdrPermissionState: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var engine: String
+        public var supported: Bool
+        public var tier: HerdrObservedPermissionTier
+        public var source: HerdrPermissionSource
+        public var switchMechanism: HerdrPermissionSwitchMechanism
+        public var canSwitch: Bool
+        public var reason: String?
+
+        public init(
+            terminal: String,
+            engine: String,
+            supported: Bool,
+            tier: HerdrObservedPermissionTier,
+            source: HerdrPermissionSource,
+            switchMechanism: HerdrPermissionSwitchMechanism,
+            canSwitch: Bool,
+            reason: String? = nil
+        ) {
+            self.terminal = terminal
+            self.engine = engine
+            self.supported = supported
+            self.tier = tier
+            self.source = source
+            self.switchMechanism = switchMechanism
+            self.canSwitch = canSwitch
+            self.reason = reason
+        }
+    }
+
+    enum HerdrPermissionSwitchMechanism: String, Codable, Sendable, Equatable {
+        case liveLabel = "live_label"
+        case restartResume = "restart_resume"
+        case unsupported
+    }
+
+    enum HerdrPermissionTier: String, Codable, Sendable, Equatable {
+        case ask
+        case bypass
     }
 
     struct HerdrPutResult: Codable, Sendable, Equatable {
@@ -1565,6 +1625,77 @@ public extension GeneratedProtocol {
             try container.encode(turn, forKey: .turn)
             try container.encode(started, forKey: .started)
             try container.encode(status, forKey: .status)
+        }
+    }
+
+    enum HerdrSetPermissionModeErrorCode: String, Codable, Sendable, Equatable {
+        case unsupported
+        case busy
+        case blocked
+        case notFound = "not_found"
+        case noSession = "no_session"
+        case failed
+    }
+
+    struct HerdrSetPermissionModeInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var tier: HerdrPermissionTier
+
+        public init(
+            terminal: String,
+            tier: HerdrPermissionTier
+        ) {
+            self.terminal = terminal
+            self.tier = tier
+        }
+    }
+
+    enum HerdrSetPermissionModeResult: Codable, Sendable, Equatable {
+        case ok(tier: HerdrPermissionTier, appliedVia: HerdrPermissionAppliedVia, terminal: HerdrTerminal, restarted: Bool)
+        case error(code: HerdrSetPermissionModeErrorCode, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case tier
+            case appliedVia
+            case terminal
+            case restarted
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .ok(
+                    tier: try container.decode(HerdrPermissionTier.self, forKey: .tier),
+                    appliedVia: try container.decode(HerdrPermissionAppliedVia.self, forKey: .appliedVia),
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    restarted: try container.decode(Bool.self, forKey: .restarted)
+                )
+            } else {
+                self = .error(
+                    code: try container.decode(HerdrSetPermissionModeErrorCode.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .ok(let tier, let appliedVia, let terminal, let restarted):
+                try container.encode(true, forKey: .ok)
+                try container.encode(tier, forKey: .tier)
+                try container.encode(appliedVia, forKey: .appliedVia)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(restarted, forKey: .restarted)
+            case .error(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
+            }
         }
     }
 
@@ -2548,6 +2679,102 @@ public extension GeneratedProtocol {
             self.cwd = cwd
             self.updatedAtMs = updatedAtMs
         }
+    }
+
+    struct HerdrTranscriptSearchHit: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var engine: String
+        public var machine: String?
+        public var title: String
+        public var workspace: String?
+        public var snippet: String
+        public var role: HerdrTranscriptSearchRole
+        public var live: Bool
+        public var updatedAt: Int64
+
+        public init(
+            terminal: String,
+            engine: String,
+            machine: String? = nil,
+            title: String,
+            workspace: String? = nil,
+            snippet: String,
+            role: HerdrTranscriptSearchRole,
+            live: Bool,
+            updatedAt: Int64
+        ) {
+            self.terminal = terminal
+            self.engine = engine
+            self.machine = machine
+            self.title = title
+            self.workspace = workspace
+            self.snippet = snippet
+            self.role = role
+            self.live = live
+            self.updatedAt = updatedAt
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case terminal
+            case engine
+            case machine
+            case title
+            case workspace
+            case snippet
+            case role
+            case live
+            case updatedAt
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(engine, forKey: .engine)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(title, forKey: .title)
+            try container.encodeIfPresent(workspace, forKey: .workspace)
+            try container.encode(snippet, forKey: .snippet)
+            try container.encode(role, forKey: .role)
+            try container.encode(live, forKey: .live)
+            try container.encode(updatedAt, forKey: .updatedAt)
+        }
+    }
+
+    struct HerdrTranscriptSearchInput: Codable, Sendable, Equatable {
+        public var query: String
+        public var limit: Int?
+        public var includeFinished: Bool?
+
+        public init(
+            query: String,
+            limit: Int? = nil,
+            includeFinished: Bool? = nil
+        ) {
+            self.query = query
+            self.limit = limit
+            self.includeFinished = includeFinished
+        }
+    }
+
+    struct HerdrTranscriptSearchResult: Codable, Sendable, Equatable {
+        public var query: String
+        public var hits: [HerdrTranscriptSearchHit]
+        public var truncated: Bool
+
+        public init(
+            query: String,
+            hits: [HerdrTranscriptSearchHit],
+            truncated: Bool
+        ) {
+            self.query = query
+            self.hits = hits
+            self.truncated = truncated
+        }
+    }
+
+    enum HerdrTranscriptSearchRole: String, Codable, Sendable, Equatable {
+        case user
+        case assistant
     }
 
     struct HerdrTranscriptState: Codable, Sendable, Equatable {

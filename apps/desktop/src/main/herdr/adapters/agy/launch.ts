@@ -33,5 +33,8 @@ export function prepareAgyLaunch(
   ) {
     argv.splice(1, 0, '--dangerously-skip-permissions')
   }
+  if (input.permissionMode && !labels['vela.permission_mode']) {
+    labels['vela.permission_mode'] = input.permissionMode
+  }
   return { argv, labels }
 }

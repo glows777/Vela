@@ -139,10 +139,12 @@ export function buildHomeHerdrLaunch({
   agent,
   text,
   cwd,
+  bypassPermissions,
 }: {
   agent: string
   text: string
   cwd?: string
+  bypassPermissions?: boolean
 }) {
   const trimmedFirst = text.trim()
   const displayFirst = stripUiTurnContract(trimmedFirst)
@@ -155,6 +157,7 @@ export function buildHomeHerdrLaunch({
       folder: trimmedCwd,
       name: '',
       firstMessage: trimmedFirst,
+      ...(bypassPermissions !== undefined ? { bypassPermissions } : {}),
     }),
     engineLabel,
     title: (trimmedCwd ? pathBasename(trimmedCwd) : '') || engineLabel,

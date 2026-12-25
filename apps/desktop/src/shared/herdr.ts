@@ -552,7 +552,8 @@ export type HerdrRequest =
 export interface HerdrBridge<TMessage = unknown>
   extends HerdrExtrasBridge<
     HerdrTranscriptState<TMessage>,
-    HerdrResumeTerminalResult
+    HerdrResumeTerminalResult,
+    HerdrTerminal
   > {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void

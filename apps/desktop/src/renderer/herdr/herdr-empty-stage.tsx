@@ -4,12 +4,39 @@
  * and quick starter prompt pills beneath the centered composer.
  */
 
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { formatHerdrCwd } from './view-helpers.ts'
+
+export function isHerdrEmptyLaunch(input: {
+  isGuiChat: boolean
+  hasStartup: boolean
+  terminalState: HerdrTerminal['state']
+  hasTier1Override: boolean
+  transcript: HerdrTranscriptState | null
+  optimisticCount: number
+  hasLivePreview: boolean
+  hasApproval: boolean
+  sideChatCount: number
+}): boolean {
+  return Boolean(
+    input.isGuiChat &&
+      !input.hasStartup &&
+      input.terminalState === 'live' &&
+      !input.hasTier1Override &&
+      input.transcript &&
+      !input.transcript.hasEarlier &&
+      !input.transcript.error &&
+      input.transcript.messages.length === 0 &&
+      input.optimisticCount === 0 &&
+      !input.hasLivePreview &&
+      !input.hasApproval &&
+      input.sideChatCount === 0,
+  )
+}
 
 export function HerdrEmptyStageHero({
   terminal,

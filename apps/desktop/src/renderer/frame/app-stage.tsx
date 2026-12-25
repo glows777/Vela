@@ -111,6 +111,7 @@ export function AppStage({
     agent: string
     text: string
     cwd?: string
+    bypassPermissions?: boolean
   }) => Promise<boolean>
   onOpenPalette: () => void
   onOpenModelsSettings: () => void

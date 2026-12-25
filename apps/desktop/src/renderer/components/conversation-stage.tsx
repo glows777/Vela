@@ -139,24 +139,59 @@ export function useConversationFind(
   containerRef: RefObject<HTMLElement | null>,
   resetKey: string,
   enabled = true,
+  externalFind?: { query?: string | null; seq?: number },
 ): {
   findOpen: boolean
   findFocusSeq: number
+  initialQuery: string | undefined
+  initialQuerySeq: number
+  preferLatest: boolean
   closeFind: () => void
 } {
-  const [findOpen, setFindOpen] = useState(false)
-  const [findFocusSeq, setFindFocusSeq] = useState(0)
+  const extQuery = externalFind?.query?.trim() || undefined
+  const extSeq = externalFind?.seq ?? 0
+  const [findOpen, setFindOpen] = useState(Boolean(extQuery && extSeq > 0))
+  const [findFocusSeq, setFindFocusSeq] = useState(extSeq > 0 ? 1 : 0)
+  const [initialQuery, setInitialQuery] = useState<string | undefined>(
+    extQuery && extSeq > 0 ? extQuery : undefined,
+  )
+  const [initialQuerySeq, setInitialQuerySeq] = useState(extSeq > 0 ? 1 : 0)
+  const [preferLatest, setPreferLatest] = useState(
+    Boolean(extQuery && extSeq > 0),
+  )
   const [tracked, setTracked] = useState(resetKey)
+  const [trackedExtSeq, setTrackedExtSeq] = useState(extSeq)
 
   if (tracked !== resetKey) {
     setTracked(resetKey)
-    setFindOpen(false)
+    if (extQuery && extSeq > 0 && extSeq !== trackedExtSeq) {
+      setTrackedExtSeq(extSeq)
+      setFindOpen(true)
+      setFindFocusSeq((value) => value + 1)
+      setInitialQuery(extQuery)
+      setInitialQuerySeq((value) => value + 1)
+      setPreferLatest(true)
+    } else if (!extQuery || extSeq <= 0) {
+      setFindOpen(false)
+      setInitialQuery(undefined)
+      setPreferLatest(false)
+    }
+  } else if (extSeq > 0 && extSeq !== trackedExtSeq) {
+    setTrackedExtSeq(extSeq)
+    if (extQuery) {
+      setFindOpen(true)
+      setFindFocusSeq((value) => value + 1)
+      setInitialQuery(extQuery)
+      setInitialQuerySeq((value) => value + 1)
+      setPreferLatest(true)
+    }
   }
 
   useEffect(() => {
     const node = containerRef.current
     if (!node || !enabled) return
     const openFind = () => {
+      setPreferLatest(false)
       setFindOpen(true)
       setFindFocusSeq((value) => value + 1)
     }
@@ -167,7 +202,13 @@ export function useConversationFind(
   return {
     findOpen,
     findFocusSeq,
-    closeFind: () => setFindOpen(false),
+    initialQuery,
+    initialQuerySeq,
+    preferLatest,
+    closeFind: () => {
+      setFindOpen(false)
+      setPreferLatest(false)
+    },
   }
 }
 

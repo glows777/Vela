@@ -166,7 +166,7 @@
   "settings.herdr.agyHookUpdate": "更新",
   "settings.herdr.agyHookUpdateFailed": "无法更新 Antigravity 宿主上下文钩子。",
   "settings.herdr.bypassLabel": "默认跳过权限确认",
-  "settings.herdr.bypassSub": "新建 Claude Code、Codex 与 Antigravity（{agy}）对话时默认跳过权限提示。不影响 {pi}、Vela CLI、Shell 或模板，也可在新建代理时按次覆盖。",
+  "settings.herdr.bypassSub": "默认关闭（逐次询问）。开启后，新建 Claude Code、Codex、Antigravity（{agy}）与 {pi} 对话将以跳过确认模式启动。不影响 Vela CLI、Shell 或模板，也可在输入框档位或新建代理时按次切换。",
   "settings.herdr.codexSnippetDesc": "Vela 在启动 Codex 时会注入 {flag}，避免共享守护进程复用阻塞会话记录绑定。",
   "settings.herdr.codexSnippetTitle": "Codex CLI（{flag}）",
   "settings.herdr.connectionGroup": "连接",

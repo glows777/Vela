@@ -37,6 +37,7 @@ import {
   HerdrModelControl,
   type HerdrModelControlHandle,
 } from './herdr-model-picker.tsx'
+import { HerdrPermissionChip } from './herdr-permission-chip.tsx'
 import { HerdrQueueDock } from './herdr-queue-dock.tsx'
 import {
   HerdrScheduledSendBanner,
@@ -210,6 +211,7 @@ export function HerdrChatComposerDock({
   onOpenTerminal,
   editingResend = false,
   onCancelEdit,
+  isFreshEmpty = false,
   showSubagents = false,
   showLiveStatus = false,
   onRefreshTranscript,
@@ -263,6 +265,7 @@ export function HerdrChatComposerDock({
   onOpenTerminal: () => void
   editingResend?: boolean
   onCancelEdit?: () => void
+  isFreshEmpty?: boolean
   showSubagents?: boolean
   showLiveStatus?: boolean
   onRefreshTranscript?: () => Promise<void>
@@ -490,6 +493,18 @@ export function HerdrChatComposerDock({
                   onContinue={compactAndContinue?.onContinue}
                   errorContainer={modelErrorSlot}
                   fallback={modelFallback}
+                />
+                <HerdrPermissionChip
+                  terminal={terminal}
+                  transcriptPermissionMode={boundTranscript?.permissionMode}
+                  isFreshEmpty={isFreshEmpty}
+                  disabled={isBlocked}
+                  onTerminalReplaced={
+                    onResumeTerminal
+                      ? (next) => onResumeTerminal(next, false)
+                      : undefined
+                  }
+                  onError={onScheduleError}
                 />
               </>
             )}

@@ -11,7 +11,7 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
-  BYTE_WINDOW_TARGET_BYTES,
+  adaptiveFirstChunkBytes,
   type ByteWindowIdentity,
   type ByteWindowPage,
   type ByteWindowTailResult,
@@ -694,7 +694,8 @@ export async function readRemoteByteWindow(input: {
   expectedFingerprint?: string
   targetBytes?: number
 }): Promise<ByteWindowPage | ByteWindowTailResult> {
-  const targetBytes = input.targetBytes ?? BYTE_WINDOW_TARGET_BYTES
+  const targetBytes =
+    input.targetBytes ?? adaptiveFirstChunkBytes(input.pageSize)
   const rootRel = allowedRootRelative(input.engine)
   let pyRes: Awaited<ReturnType<TranscriptIO['exec']>> | null = null
   let pythonMissing = false

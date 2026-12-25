@@ -562,7 +562,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
   test('normalizes partial HerdrSettings and toggles muted entries cleanly', () => {
     expect(normalizeHerdrSettings(undefined)).toEqual({
       suppressWhenHerdrFrontmost: true,
-      bypassPermissionsByDefault: true,
+      bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
       mutedTerminals: [],

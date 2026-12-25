@@ -4,6 +4,13 @@
  * with zero circular dependencies.
  */
 
+import type {
+  HerdrSearchPermBridge,
+  HerdrSearchPermRequest,
+} from './herdr-search-perm.ts'
+
+export type * from './herdr-search-perm.ts'
+
 export type HerdrScheduledSend = {
   terminal: string
   text: string
@@ -46,8 +53,13 @@ export type HerdrExtrasRequest =
   | { method: 'loadEarlierArchivedTranscript'; archiveId: string }
   | { method: 'reopenArchivedChat'; archiveId: string }
   | { method: 'forgetArchivedChat'; archiveId: string }
+  | HerdrSearchPermRequest
 
-export interface HerdrExtrasBridge<TTranscript = unknown, TResume = unknown> {
+export interface HerdrExtrasBridge<
+  TTranscript = unknown,
+  TResume = unknown,
+  TTerminal = unknown,
+> extends HerdrSearchPermBridge<TTerminal> {
   setScheduledSend?(
     input: HerdrSetScheduledSendInput,
   ): Promise<HerdrScheduledSend>

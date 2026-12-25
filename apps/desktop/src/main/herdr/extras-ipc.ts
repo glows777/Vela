@@ -9,8 +9,14 @@ import {
   HerdrSetScheduledSendInputSchema,
 } from '../../shared/protocol/herdr-extras-schemas.ts'
 import { terminalSchema } from '../../shared/protocol/herdr-input-schemas.ts'
+import {
+  HerdrSetPermissionModeInputSchema,
+  HerdrTranscriptSearchInputSchema,
+} from '../../shared/protocol/herdr-search-perm-schemas.ts'
 import type { HerdrArchiveServiceLike } from './archive-service.ts'
+import type { HerdrPermissionServiceLike } from './permission-service.ts'
 import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
+import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 
 export type HerdrScheduledSendRequestMethod =
   | 'setScheduledSend'
@@ -24,6 +30,10 @@ export type HerdrArchiveRequestMethod =
   | 'loadEarlierArchivedTranscript'
   | 'reopenArchivedChat'
   | 'forgetArchivedChat'
+
+export type HerdrPermissionRequestMethod =
+  | 'getPermissionState'
+  | 'setPermissionMode'
 
 function parseOrThrow<T>(
   schema: z.ZodType<T>,
@@ -127,6 +137,50 @@ export function dispatchHerdrArchiveRequest(
         'archiveId must be a non-empty valid identifier',
       )
       return service.forgetArchivedChat(archiveId)
+    }
+  }
+}
+
+export function dispatchHerdrSearchTranscriptsRequest(
+  service: HerdrTranscriptSearchServiceLike | undefined,
+  request: Record<string, unknown>,
+  senderId: number,
+): unknown {
+  if (!service) {
+    throw new Error('Herdr transcript search service is unavailable')
+  }
+  const input = parseOrThrow(
+    HerdrTranscriptSearchInputSchema,
+    request.input,
+    'searchTranscripts input must be an object',
+  )
+  return service.search(input, senderId)
+}
+
+export function dispatchHerdrPermissionRequest(
+  service: HerdrPermissionServiceLike | undefined,
+  method: HerdrPermissionRequestMethod,
+  request: Record<string, unknown>,
+): unknown {
+  if (!service) {
+    throw new Error('Herdr permission service is unavailable')
+  }
+  switch (method) {
+    case 'getPermissionState': {
+      const terminal = parseOrThrow(
+        terminalSchema,
+        request.terminal,
+        'terminal must be a non-empty valid identifier',
+      )
+      return service.getPermissionState(terminal)
+    }
+    case 'setPermissionMode': {
+      const input = parseOrThrow(
+        HerdrSetPermissionModeInputSchema,
+        request.input,
+        'setPermissionMode input must be an object',
+      )
+      return service.setPermissionMode(input)
     }
   }
 }

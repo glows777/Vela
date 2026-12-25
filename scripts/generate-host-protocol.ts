@@ -90,6 +90,10 @@ const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
     true: 'ok',
     false: 'error',
   },
+  HerdrSetPermissionModeResult: {
+    true: 'ok',
+    false: 'error',
+  },
 }
 
 const UNLABELED_SINGLE_PAYLOAD_ENUMS = new Set([

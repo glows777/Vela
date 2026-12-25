@@ -44,9 +44,10 @@ export type SimpleMessageKey =
   | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
   | "herdr.model.switchAndContinueArmHint" | "herdr.model.switchInTerminal"
   | "herdr.newAgent.agentTemplateLabel" | "herdr.newAgent.badgeEmpty" | "herdr.newAgent.badgeFolder"
-  | "herdr.newAgent.bypassPermissions" | "herdr.newAgent.chooseFolder"
-  | "herdr.newAgent.customSpaceOption" | "herdr.newAgent.customSpaceSelected"
-  | "herdr.newAgent.description" | "herdr.newAgent.engine.zsh" | "herdr.newAgent.firstMessageLabel"
+  | "herdr.newAgent.bypassPermissions" | "herdr.newAgent.bypassPiNote"
+  | "herdr.newAgent.chooseFolder" | "herdr.newAgent.customSpaceOption"
+  | "herdr.newAgent.customSpaceSelected" | "herdr.newAgent.description"
+  | "herdr.newAgent.engine.zsh" | "herdr.newAgent.firstMessageLabel"
   | "herdr.newAgent.firstMessageNote" | "herdr.newAgent.firstMessagePlaceholder"
   | "herdr.newAgent.folderLabel" | "herdr.newAgent.folderNoteLocal"
   | "herdr.newAgent.folderNoteRemote" | "herdr.newAgent.launchButton"
@@ -54,9 +55,14 @@ export type SimpleMessageKey =
   | "herdr.newAgent.namePlaceholder" | "herdr.newAgent.spaceLabel"
   | "herdr.newAgent.spaceNoteDocLocal" | "herdr.newAgent.spaceNoteFolderLocal"
   | "herdr.newAgent.startsWithPrefix" | "herdr.newAgent.startsWithSuffix"
-  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.queue.clear"
-  | "herdr.queue.dockAria" | "herdr.queue.editTitle" | "herdr.queue.fallbackItem"
-  | "herdr.queue.listAria" | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
+  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.permission.askDetail"
+  | "herdr.permission.askLabel" | "herdr.permission.autoDetail" | "herdr.permission.autoLabel"
+  | "herdr.permission.bypassDetail" | "herdr.permission.bypassLabel" | "herdr.permission.heading"
+  | "herdr.permission.lazyEmptyNote" | "herdr.permission.lazyNote" | "herdr.permission.liveNote"
+  | "herdr.permission.tipAsk" | "herdr.permission.tipAuto" | "herdr.permission.tipBypass"
+  | "herdr.permission.velaNote" | "herdr.queue.clear" | "herdr.queue.dockAria"
+  | "herdr.queue.editTitle" | "herdr.queue.fallbackItem" | "herdr.queue.listAria"
+  | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
   | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
   | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
   | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
@@ -160,6 +166,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.newAgent.spaceNoteFolderRemote": { readonly machine: string | number }
   readonly "herdr.newAgent.spaceNoteFolderRemotePath": { readonly machine: string | number; readonly path: string | number }
   readonly "herdr.newAgent.templateOption": { readonly name: string | number }
+  readonly "herdr.permission.restartNote": { readonly engine: string | number }
+  readonly "herdr.permission.tipReadOnly": { readonly tier: string | number }
   readonly "herdr.queue.actionAria": { readonly action: string | number; readonly preview: string | number }
   readonly "herdr.queue.editAria": { readonly preview: string | number }
   readonly "herdr.queue.files": { readonly count: number }

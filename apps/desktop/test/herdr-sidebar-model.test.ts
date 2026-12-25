@@ -1147,11 +1147,11 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
     cwd: '/work/new',
   })
 
-  // supportsHerdrBypassPermissions is true ONLY for claude/codex/agy and buildHerdrRunInput forwards bypassPermissions ONLY for those engines.
+  // supportsHerdrBypassPermissions is true for claude/codex/agy/pi and buildHerdrRunInput forwards bypassPermissions ONLY for those engines.
   expect(supportsHerdrBypassPermissions('claude')).toBe(true)
   expect(supportsHerdrBypassPermissions('codex')).toBe(true)
   expect(supportsHerdrBypassPermissions('agy')).toBe(true)
-  expect(supportsHerdrBypassPermissions('pi')).toBe(false)
+  expect(supportsHerdrBypassPermissions('pi')).toBe(true)
   expect(supportsHerdrBypassPermissions('vela')).toBe(false)
   expect(supportsHerdrBypassPermissions('zsh')).toBe(false)
   expect(supportsHerdrBypassPermissions('template:claude')).toBe(false)
@@ -1202,13 +1202,22 @@ test('buildHerdrRunInput maps local/remote, agy/claude/codex/pi/vela, templates,
     cwd: '/work/vela',
     bypassPermissions: true,
   })
-  for (const agent of [
-    'pi',
-    'vela',
-    'zsh',
-    'template:reviewer',
-    'template:claude',
-  ]) {
+  expect(
+    buildHerdrRunInput({
+      machine: '__local__',
+      agent: 'pi',
+      folder: '/work/vela',
+      name: '',
+      firstMessage: 'Hi',
+      bypassPermissions: false,
+    }),
+  ).toEqual({
+    argv: ['pi', '--', 'Hi'],
+    keep: true,
+    cwd: '/work/vela',
+    bypassPermissions: false,
+  })
+  for (const agent of ['vela', 'zsh', 'template:reviewer', 'template:claude']) {
     const built = buildHerdrRunInput({
       machine: '__local__',
       agent,

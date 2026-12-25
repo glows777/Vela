@@ -63,6 +63,17 @@ import {
   HerdrTerminalQueueStateSchema,
 } from './herdr-queue-schemas.ts'
 import {
+  HerdrObservedPermissionTierSchema,
+  HerdrPermissionStateSchema,
+  HerdrPermissionTierSchema,
+  HerdrSetPermissionModeErrorCodeSchema,
+  HerdrSetPermissionModeInputSchema,
+  HerdrSetPermissionModeResultSchema,
+  HerdrTranscriptSearchHitSchema,
+  HerdrTranscriptSearchInputSchema,
+  HerdrTranscriptSearchResultSchema,
+} from './herdr-search-perm-schemas.ts'
+import {
   HerdrApprovalSnapshotSchema,
   HerdrAttachInfoSchema,
   HerdrInterruptResultSchema,
@@ -622,6 +633,27 @@ export const herdrRpcContract = defineRpcContract({
       }),
       result: z.boolean(),
     },
+    searchTranscripts: {
+      params: z.object({
+        method: z.literal('searchTranscripts'),
+        input: HerdrTranscriptSearchInputSchema,
+      }),
+      result: HerdrTranscriptSearchResultSchema,
+    },
+    getPermissionState: {
+      params: z.object({
+        method: z.literal('getPermissionState'),
+        terminal: terminalSchema,
+      }),
+      result: HerdrPermissionStateSchema.nullable(),
+    },
+    setPermissionMode: {
+      params: z.object({
+        method: z.literal('setPermissionMode'),
+        input: HerdrSetPermissionModeInputSchema,
+      }),
+      result: HerdrSetPermissionModeResultSchema,
+    },
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
@@ -668,5 +700,14 @@ export const herdrRpcContract = defineRpcContract({
     HerdrScheduledSend: HerdrScheduledSendSchema,
     HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
     HerdrArchivedChat: HerdrArchivedChatSchema,
+    HerdrTranscriptSearchInput: HerdrTranscriptSearchInputSchema,
+    HerdrTranscriptSearchHit: HerdrTranscriptSearchHitSchema,
+    HerdrTranscriptSearchResult: HerdrTranscriptSearchResultSchema,
+    HerdrPermissionTier: HerdrPermissionTierSchema,
+    HerdrObservedPermissionTier: HerdrObservedPermissionTierSchema,
+    HerdrPermissionState: HerdrPermissionStateSchema,
+    HerdrSetPermissionModeInput: HerdrSetPermissionModeInputSchema,
+    HerdrSetPermissionModeErrorCode: HerdrSetPermissionModeErrorCodeSchema,
+    HerdrSetPermissionModeResult: HerdrSetPermissionModeResultSchema,
   },
 })

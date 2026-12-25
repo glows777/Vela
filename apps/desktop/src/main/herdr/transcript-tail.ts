@@ -12,8 +12,9 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  hydrateLocalAgyTruncatedLines,
   isOver64MbError,
-  LARGE_TRANSCRIPT_THRESHOLD_BYTES,
+  UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES,
 } from './transcript-byte-io.ts'
 import {
   type ByteEarlierPage,
@@ -67,10 +68,12 @@ type EarlierReadOutcome =
   | { kind: 'cancelled' }
 
 /**
- * Bounded, incremental JSONL tail reader backed by `TranscriptIO.readLines` for
- * files `<= 64 MiB`, transparently switching to bounded byte-window paging
- * (`O_NOFOLLOW` local `readSync` or remote `python3`/POSIX `io.exec`) when a
- * file exceeds 64 MiB or `herdr-core` reports `is over 64 MB`.
+ * Bounded, incremental JSONL tail reader.
+ * Uses unified adaptive byte-window paging from byte 0 (`O_NOFOLLOW`, `nlink === 1`,
+ * `firstChunk(want) = min(2 MiB, max(64 KiB, want * 8 KiB))`) for all existing
+ * local regular files, eliminating the 64 MiB whole-file read cliff while falling
+ * back cleanly to line-indexed `file.read` for remote files `<= 64 MiB` (and
+ * switching seamlessly to remote `python3`/POSIX byte-window paging over 64 MiB).
  */
 export function createTranscriptTailReader(input: {
   binding: FileSessionBinding
@@ -84,7 +87,7 @@ export function createTranscriptTailReader(input: {
   const { binding, on, io } = input
   const pageSize = Math.max(1, input.pageSize ?? DEFAULT_TAIL_PAGE_SIZE)
   const largeThresholdBytes =
-    input.largeThresholdBytes ?? LARGE_TRANSCRIPT_THRESHOLD_BYTES
+    input.largeThresholdBytes ?? UNIFIED_BYTE_WINDOW_THRESHOLD_BYTES
   const byteTail = createByteWindowTailController({
     binding,
     on,
@@ -250,23 +253,60 @@ export function createTranscriptTailReader(input: {
       binding.sessionId,
     )
     let result = firstPass
-    // Byte-window mode uses byte offsets as `lineNumber`, so never pass them as
-    // line indices into Agy `transcript_full.jsonl`.
-    if (mode === 'line' && firstPass.truncatedContentLines?.length) {
-      const changed = await hydrateAgyLines({
-        binding,
-        on,
-        io,
-        lineNumbers: firstPass.truncatedContentLines,
-        storeLine: (lineNumber, fullText) => {
-          const prevRaw = lineStore.get(lineNumber)?.text
-          if (prevRaw !== undefined && !hydratedRawLines.has(lineNumber)) {
-            hydratedRawLines.set(lineNumber, prevRaw)
+    // Hydrate truncated Agy content: line mode uses line-indexed `file.read`;
+    // local byte-window mode matches by `step_index` via bounded `O_NOFOLLOW` tail read.
+    if (firstPass.truncatedContentLines?.length) {
+      let changed = false
+      if (mode === 'line') {
+        changed = await hydrateAgyLines({
+          binding,
+          on,
+          io,
+          lineNumbers: firstPass.truncatedContentLines,
+          storeLine: (lineNumber, fullText) => {
+            const prevRaw = lineStore.get(lineNumber)?.text
+            if (prevRaw !== undefined && !hydratedRawLines.has(lineNumber)) {
+              hydratedRawLines.set(lineNumber, prevRaw)
+            }
+            return storeLine(lineNumber, fullText)
+          },
+          hydrated,
+        })
+      } else if (
+        binding.engine === 'agy' &&
+        binding.fullPath &&
+        io.isLocal(on)
+      ) {
+        const neededSteps = new Map<number, number>()
+        for (const lineNumber of firstPass.truncatedContentLines) {
+          if (hydrated.has(lineNumber)) continue
+          const raw = lineStore.get(lineNumber)?.text
+          if (!raw) continue
+          try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>
+            if (
+              typeof parsed.step_index === 'number' &&
+              Number.isSafeInteger(parsed.step_index)
+            ) {
+              neededSteps.set(parsed.step_index, lineNumber)
+            }
+          } catch {
+            // Skip malformed lines.
           }
-          return storeLine(lineNumber, fullText)
-        },
-        hydrated,
-      })
+        }
+        if (neededSteps.size > 0) {
+          const fullByLine = hydrateLocalAgyTruncatedLines({
+            fullPath: binding.fullPath,
+            homeDir: io.homeDir,
+            agyDataDir: io.agyDataDir,
+            neededSteps,
+          })
+          for (const [lineNumber, fullText] of fullByLine) {
+            hydrated.add(lineNumber)
+            if (storeLine(lineNumber, fullText)) changed = true
+          }
+        }
+      }
       if (changed) {
         result = parseTranscript(
           binding.engine,

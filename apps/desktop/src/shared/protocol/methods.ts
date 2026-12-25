@@ -98,6 +98,9 @@ export const HERDR_METHODS = [
   'loadEarlierArchivedTranscript',
   'reopenArchivedChat',
   'forgetArchivedChat',
+  'searchTranscripts',
+  'getPermissionState',
+  'setPermissionMode',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [

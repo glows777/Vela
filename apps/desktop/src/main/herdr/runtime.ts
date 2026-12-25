@@ -35,6 +35,7 @@ import {
   HerdrNotificationController,
   type HerdrNotificationControllerOptions,
 } from './notifications.ts'
+import { HerdrPermissionService } from './permission-service.ts'
 import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
 import { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
@@ -46,6 +47,7 @@ import {
 import { HerdrSideChatService } from './side-chat.ts'
 import { formatVelaTranscriptSummary } from './side-chat-vela.ts'
 import { HerdrSlashCommandService } from './slash-commands.ts'
+import { HerdrTranscriptSearchService } from './transcript-search.ts'
 import {
   HerdrTranscriptService,
   type HerdrTranscriptServiceOptions,
@@ -91,6 +93,8 @@ export type HerdrRuntime = {
   readonly queueService: HerdrQueueService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
+  readonly transcriptSearchService: HerdrTranscriptSearchService
+  readonly permissionService: HerdrPermissionService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
@@ -249,6 +253,41 @@ export function createHerdrRuntime(
     agyDataDir: extras?.transcriptOptions?.agyDataDir,
     io: extras?.transcriptOptions?.io,
   })
+  const transcriptMetaCache = new Map<
+    string,
+    { permissionMode?: string; messageCount: number }
+  >()
+  const rememberTranscriptMeta = (
+    state: HerdrTranscriptState<Message>,
+  ): void => {
+    transcriptMetaCache.set(state.terminal, {
+      ...(state.permissionMode ? { permissionMode: state.permissionMode } : {}),
+      messageCount: state.messages.length,
+    })
+  }
+  const transcriptSearchService = new HerdrTranscriptSearchService({
+    client,
+    resolveActiveBinding: (address) =>
+      transcriptService.resolveActiveBinding(address),
+    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
+    getTranscript: (address, watch) =>
+      transcriptService.getTranscript(address, watch),
+    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
+    agyDataDir: extras?.transcriptOptions?.agyDataDir,
+    io: extras?.transcriptOptions?.io,
+  })
+  const permissionService = new HerdrPermissionService({
+    client,
+    resolveActiveBinding: (address) =>
+      transcriptService.resolveActiveBinding(address),
+    getCachedTranscriptMeta: (address) =>
+      transcriptMetaCache.get(address) ?? null,
+    getSettings,
+    launchOptions: {
+      home: options?.home,
+      env: options?.env,
+    },
+  })
 
   const resolveNotificationPreview: NonNullable<
     HerdrNotificationControllerOptions['resolvePreview']
@@ -343,7 +382,9 @@ export function createHerdrRuntime(
     clients.add(clientId)
 
     try {
-      return await transcriptService.getTranscript(address, true)
+      const state = await transcriptService.getTranscript(address, true)
+      rememberTranscriptMeta(state)
+      return state
     } catch (error) {
       if (
         registrationToken !== undefined &&
@@ -357,6 +398,7 @@ export function createHerdrRuntime(
 
   const disconnectClient = (senderId: number): void => {
     registry.closeSender(senderId)
+    transcriptSearchService.cancelClient(senderId)
     if (activeTerminalByClient.delete(senderId)) {
       syncNotificationActiveTerminals()
     }
@@ -393,6 +435,8 @@ export function createHerdrRuntime(
     queueService,
     scheduledSendService,
     archiveService,
+    transcriptSearchService,
+    permissionService,
     attachmentImageReader,
     assistantImageReader,
     launchOptions: {
@@ -407,6 +451,7 @@ export function createHerdrRuntime(
   }
 
   const emitTranscript = (state: HerdrTranscriptState<Message>) => {
+    rememberTranscriptMeta(state)
     if (disposed || paused) return
     for (const listener of transcriptListeners) listener(state)
   }
@@ -436,7 +481,10 @@ export function createHerdrRuntime(
       seenTracker.observe(terminal)
     }
     for (const address of knownAddresses) {
-      if (!nextAddresses.has(address)) seenTracker.forget(address)
+      if (!nextAddresses.has(address)) {
+        seenTracker.forget(address)
+        transcriptMetaCache.delete(address)
+      }
     }
     for (const address of [...watchersByAddress.keys()]) {
       if (nextAddresses.has(address)) continue
@@ -477,6 +525,8 @@ export function createHerdrRuntime(
     queueService,
     scheduledSendService,
     archiveService,
+    transcriptSearchService,
+    permissionService,
     handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown> {
       if (disposed) {
         return Promise.reject(new Error('Herdr runtime is disposed'))
@@ -575,6 +625,9 @@ export function createHerdrRuntime(
       queueService.dispose()
       scheduledSendService.dispose()
       archiveService.dispose()
+      transcriptSearchService.dispose()
+      permissionService.dispose()
+      transcriptMetaCache.clear()
       attachmentImageReader.clear()
       assistantImageReader.clear()
       sideChatService.dispose()

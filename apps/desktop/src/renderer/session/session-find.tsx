@@ -162,6 +162,9 @@ export function SessionFindBar({
   containerRef,
   contentVersion,
   focusSeq,
+  initialQuery,
+  initialQuerySeq = 0,
+  preferLatest = false,
   hasEarlier = false,
   onClose,
 }: {
@@ -169,25 +172,40 @@ export function SessionFindBar({
   containerRef: RefObject<HTMLElement | null>
   contentVersion: string | number
   focusSeq: number
+  initialQuery?: string
+  initialQuerySeq?: number
+  preferLatest?: boolean
   hasEarlier?: boolean
   onClose: () => void
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const findId = useId()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery ?? '')
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const rangesRef = useRef<Range[]>([])
   const activeIndexRef = useRef(0)
   const lastTermRef = useRef('')
+  const pendingScrollRef = useRef(Boolean(initialQuery?.trim()))
+  const lastInitSeqRef = useRef(initialQuerySeq)
   const openRef = useRef(open)
   const term = query.trim()
 
   useLayoutEffect(() => {
     openRef.current = open
   }, [open])
+
+  useEffect(() => {
+    if (initialQuerySeq === lastInitSeqRef.current) return
+    lastInitSeqRef.current = initialQuerySeq
+    if (initialQuery !== undefined) {
+      setQuery(initialQuery)
+      setActiveIndex(0)
+      pendingScrollRef.current = Boolean(initialQuery.trim())
+    }
+  }, [initialQuery, initialQuerySeq])
 
   const applyActive = useCallback(
     (ranges: Range[], index: number, scroll: boolean) => {
@@ -237,7 +255,10 @@ export function SessionFindBar({
       activeIndexRef.current = 0
       setMatchCount(0)
       setActiveIndex(0)
-      if (!open) setQuery('')
+      if (!open) {
+        pendingScrollRef.current = false
+        setQuery('')
+      }
       return
     }
     const ranges = collectRanges(box, term)
@@ -261,16 +282,21 @@ export function SessionFindBar({
     setMatchCount(ranges.length)
     const termChanged = lastTermRef.current !== term
     lastTermRef.current = term
+    if (termChanged) pendingScrollRef.current = true
+    const shouldScroll = ranges.length > 0 && pendingScrollRef.current
     const next =
       ranges.length === 0
         ? 0
-        : termChanged
-          ? 0
+        : shouldScroll
+          ? preferLatest
+            ? ranges.length - 1
+            : 0
           : Math.min(activeIndexRef.current, ranges.length - 1)
+    if (shouldScroll) pendingScrollRef.current = false
     activeIndexRef.current = next
     setActiveIndex(next)
-    applyActive(ranges, next, ranges.length > 0 && termChanged)
-  }, [applyActive, containerRef, contentVersion, open, term])
+    applyActive(ranges, next, shouldScroll)
+  }, [applyActive, containerRef, contentVersion, open, preferLatest, term])
 
   useOverlayLayer({
     id: `session-find-${findId}`,

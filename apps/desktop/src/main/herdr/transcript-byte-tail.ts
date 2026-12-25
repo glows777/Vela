@@ -120,7 +120,8 @@ export function createByteWindowTailController(input: {
       if (!io.isLocal(on)) return false
       const safePath = assertPath()
       const size = statLocalTranscriptSize(safePath)
-      return size !== null && size > thresholdBytes
+      if (size === null) return false
+      return thresholdBytes <= 0 ? size >= 0 : size > thresholdBytes
     },
 
     async open(): Promise<{ lines: IndexedLine[]; bounds: ByteWindowBounds }> {

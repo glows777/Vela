@@ -25,6 +25,7 @@ export function AppDialogs({
   paletteOpen,
   paletteItems,
   messageSearch,
+  agentSearch,
   onPaletteOpenChange,
   themePreviewOpen = false,
   onThemePreviewOpenChange,
@@ -48,6 +49,7 @@ export function AppDialogs({
 }: {
   paletteOpen: boolean
   messageSearch: import('./palette-message-search.tsx').PaletteMessageProps
+  agentSearch?: import('./palette-agent-search.tsx').PaletteAgentSearchProps
   paletteItems: CommandPaletteItem[]
   onPaletteOpenChange: (open: boolean) => void
   themePreviewOpen?: boolean
@@ -80,6 +82,7 @@ export function AppDialogs({
         open={paletteOpen}
         items={paletteItems}
         messageSearch={messageSearch}
+        agentSearch={agentSearch}
         onOpenChange={onPaletteOpenChange}
       />
       {onThemePreviewOpenChange && onCommitAppearance ? (

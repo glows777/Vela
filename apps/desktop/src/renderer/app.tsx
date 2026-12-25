@@ -257,12 +257,22 @@ export function App({ resume }: { resume?: Resume }) {
   }, [herdrReady, view.name, activeArchivedChat, navigate])
 
   const openAgent = useCallback(
-    (address: string, options?: { notice?: string }) => {
-      if (options?.notice) herdrLaunch.setLaunchNotice(address, options.notice)
-      else herdrLaunch.clearLaunchHintFor(address)
+    (address: string, options?: { notice?: string; findQuery?: string }) => {
+      if (options?.findQuery) {
+        herdrLaunch.setLaunchFindQuery(address, options.findQuery)
+      } else if (options?.notice) {
+        herdrLaunch.setLaunchNotice(address, options.notice)
+      } else {
+        herdrLaunch.clearLaunchHintFor(address)
+      }
       navigate({ name: 'agent', address })
     },
-    [navigate, herdrLaunch.clearLaunchHintFor, herdrLaunch.setLaunchNotice],
+    [
+      navigate,
+      herdrLaunch.clearLaunchHintFor,
+      herdrLaunch.setLaunchNotice,
+      herdrLaunch.setLaunchFindQuery,
+    ],
   )
   const openArchivedChat = useCallback(
     (archiveId: string) => {
@@ -285,6 +295,7 @@ export function App({ resume }: { resume?: Resume }) {
       agent: string
       text: string
       cwd?: string
+      bypassPermissions?: boolean
     }): Promise<boolean> => {
       if (!getHerdrBridge()) return false
       herdrLaunch.startLaunch(buildHomeHerdrLaunch(payload))
@@ -748,6 +759,11 @@ export function App({ resume }: { resume?: Resume }) {
             (view.name === 'history' ? view.target.projectId : project?.id) ??
             undefined,
           onMessage: (target) => navigate({ name: 'history', target }),
+        }}
+        agentSearch={{
+          herdrConnected: herdrSnapshot?.connection === 'connected',
+          onAgentChatHit: ({ terminal, query }) =>
+            openAgent(terminal, { findQuery: query }),
         }}
         onPaletteOpenChange={setPaletteOpen}
         themePreviewOpen={themePreviewOpen}

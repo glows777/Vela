@@ -43,5 +43,8 @@ export function prepareCodexLaunch(
   if (!hasFlagBeforeDoubleDash(argv, CODEX_NO_DAEMON_FLAGS)) {
     argv.splice(1, 0, '--no-daemon')
   }
+  if (input.permissionMode && !labels['vela.permission_mode']) {
+    labels['vela.permission_mode'] = input.permissionMode
+  }
   return { argv, labels }
 }

@@ -1,0 +1,120 @@
+/**
+ * Zod v4 input and wire DTO schemas for Herdr Cross-Host Transcript Full-Text
+ * Search (`searchTranscripts`) and Live Permission Tier control
+ * (`getPermissionState` / `setPermissionMode`).
+ * Imported only by `main/`, `bridge/`, `shared/protocol/`, and `scripts/generate-host-protocol.ts`.
+ */
+
+import { z } from 'zod'
+import { boundedString, terminalSchema } from './herdr-input-schemas.ts'
+import { HerdrTerminalSchema } from './herdr-wire-schemas.ts'
+
+const MAX_SEARCH_QUERY_LENGTH = 200
+const MAX_SEARCH_LIMIT = 60
+
+export const HerdrTranscriptSearchInputSchema = z
+  .object({
+    query: boundedString('query', MAX_SEARCH_QUERY_LENGTH).refine(
+      (value) => value.trim().length > 0,
+      { error: 'query must be non-empty' },
+    ),
+    limit: z
+      .number({ error: `limit must be an integer in [1, ${MAX_SEARCH_LIMIT}]` })
+      .int({ error: `limit must be an integer in [1, ${MAX_SEARCH_LIMIT}]` })
+      .min(1, { error: `limit must be an integer in [1, ${MAX_SEARCH_LIMIT}]` })
+      .max(MAX_SEARCH_LIMIT, {
+        error: `limit must be an integer in [1, ${MAX_SEARCH_LIMIT}]`,
+      })
+      .optional(),
+    includeFinished: z
+      .boolean({ error: 'includeFinished must be a boolean' })
+      .optional(),
+  })
+  .meta({ id: 'HerdrTranscriptSearchInput' })
+
+const HerdrTranscriptSearchRoleSchema = z
+  .enum(['user', 'assistant'])
+  .meta({ id: 'HerdrTranscriptSearchRole' })
+
+export const HerdrTranscriptSearchHitSchema = z
+  .object({
+    terminal: z.string(),
+    engine: z.string(),
+    machine: z.string().nullable(),
+    title: z.string(),
+    workspace: z.string().optional(),
+    snippet: z.string(),
+    role: HerdrTranscriptSearchRoleSchema,
+    live: z.boolean(),
+    updatedAt: z.number().int(),
+  })
+  .meta({ id: 'HerdrTranscriptSearchHit' })
+
+export const HerdrTranscriptSearchResultSchema = z
+  .object({
+    query: z.string(),
+    hits: z.array(HerdrTranscriptSearchHitSchema),
+    truncated: z.boolean(),
+  })
+  .meta({ id: 'HerdrTranscriptSearchResult' })
+
+export const HerdrPermissionTierSchema = z
+  .enum(['ask', 'bypass'], { error: "tier must be 'ask' or 'bypass'" })
+  .meta({ id: 'HerdrPermissionTier' })
+
+export const HerdrObservedPermissionTierSchema = z
+  .enum(['ask', 'bypass', 'auto'])
+  .meta({ id: 'HerdrObservedPermissionTier' })
+
+const HerdrPermissionSourceSchema = z
+  .enum(['label', 'argv', 'transcript', 'default'])
+  .meta({ id: 'HerdrPermissionSource' })
+
+const HerdrPermissionSwitchMechanismSchema = z
+  .enum(['live_label', 'restart_resume', 'unsupported'])
+  .meta({ id: 'HerdrPermissionSwitchMechanism' })
+
+export const HerdrPermissionStateSchema = z
+  .object({
+    terminal: z.string(),
+    engine: z.string(),
+    supported: z.boolean(),
+    tier: HerdrObservedPermissionTierSchema,
+    source: HerdrPermissionSourceSchema,
+    switchMechanism: HerdrPermissionSwitchMechanismSchema,
+    canSwitch: z.boolean(),
+    reason: z.string().optional(),
+  })
+  .meta({ id: 'HerdrPermissionState' })
+
+export const HerdrSetPermissionModeInputSchema = z
+  .object({
+    terminal: terminalSchema,
+    tier: HerdrPermissionTierSchema,
+  })
+  .meta({ id: 'HerdrSetPermissionModeInput' })
+
+export const HerdrSetPermissionModeErrorCodeSchema = z
+  .enum(['unsupported', 'busy', 'blocked', 'not_found', 'no_session', 'failed'])
+  .meta({ id: 'HerdrSetPermissionModeErrorCode' })
+
+const HerdrPermissionAppliedViaSchema = z
+  .enum(['live_label', 'restart_resume'])
+  .meta({ id: 'HerdrPermissionAppliedVia' })
+
+export const HerdrSetPermissionModeResultSchema = z
+  .discriminatedUnion('ok', [
+    z.object({
+      ok: z.literal(true),
+      tier: HerdrPermissionTierSchema,
+      appliedVia: HerdrPermissionAppliedViaSchema,
+      terminal: HerdrTerminalSchema,
+      restarted: z.boolean(),
+    }),
+    z.object({
+      ok: z.literal(false),
+      code: HerdrSetPermissionModeErrorCodeSchema,
+      message: z.string(),
+    }),
+  ])
+  .meta({ id: 'HerdrSetPermissionModeResult' })
