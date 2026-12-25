@@ -104,6 +104,7 @@ const api: DesktopBridge = {
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
   copyMessageCode: (text) => ask({ method: 'copyMessageCode', text }),
+  saveMessageTableCsv: (input) => ask({ method: 'saveMessageTableCsv', input }),
   showContextMenu: (items) => ask({ method: 'showContextMenu', items }),
   listRoutines: (channel, chatId) =>
     ask({ method: 'listRoutines', channel, chatId }),

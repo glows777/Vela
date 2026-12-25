@@ -24,7 +24,11 @@ import {
 } from '../shared/i18n/index.ts'
 import type { MdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
-import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
+import {
+  pickNativeDialogPaths,
+  saveNativeCsvFile,
+  showNativeContextMenu,
+} from './context-menu.ts'
 import * as maintenance from './desktop-maintenance.ts'
 import { loadExternalImage } from './external-images.ts'
 import * as hydrated from './hydrated-senders.ts'
@@ -270,6 +274,7 @@ export async function startHost(options?: {
         cachedLocalProjectRoots: sessionHost.getCachedLocalProjectRoots(),
         extraOpenFolderRoots: options?.getHerdrLocalRoots?.(),
         copyText: (text) => clipboard.writeText(text),
+        saveCsvFile: saveNativeCsvFile,
         openExternalUrl: openExternalHttpUrl,
         chooseFolder: () =>
           pickNativeDialogPaths(['openDirectory'], activeResolvedLocale).then(
