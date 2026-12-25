@@ -12,6 +12,7 @@ import {
   type ArtifactSessionHandle,
   type FilesPreviewKind,
   getArtifactMimeType,
+  isOfficeOrZipArtifactKind,
 } from '../../shared/artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { errorMessage } from '../errors.ts'
@@ -50,8 +51,14 @@ export function FilesRichPreview({
   const targetRef = useRef(target)
   targetRef.current = target
 
+  const isOfficeZip = isOfficeOrZipArtifactKind(kind)
   const needsProtocol =
-    kind === 'html' || kind === 'svg' || kind === 'image' || kind === 'pdf'
+    kind === 'html' ||
+    kind === 'svg' ||
+    kind === 'image' ||
+    kind === 'pdf' ||
+    isOfficeZip
+  const supportsThemeSync = kind === 'html' || isOfficeZip
   const requestKey = `${targetKey}\0${path}`
   const [registered, setRegistered] = useState<{
     key: string
@@ -128,7 +135,7 @@ export function FilesRichPreview({
   const syncIframeTheme = useCallback(() => {
     const win = iframeRef.current?.contentWindow
     const current = handleRef.current
-    if (!win || !current || kind !== 'html') return
+    if (!win || !current || !supportsThemeSync) return
     try {
       win.postMessage(
         {
@@ -142,13 +149,13 @@ export function FilesRichPreview({
     } catch {
       // Ignore postMessage failure if the frame is not ready yet.
     }
-  }, [kind, theme])
+  }, [supportsThemeSync, theme])
 
   useEffect(() => {
-    if (handle && kind === 'html') {
+    if (handle && supportsThemeSync) {
       syncIframeTheme()
     }
-  }, [handle, kind, syncIframeTheme])
+  }, [handle, supportsThemeSync, syncIframeTheme])
 
   const resolveSvgText = useCallback(async (): Promise<string> => {
     const current = handleRef.current
@@ -247,7 +254,9 @@ export function FilesRichPreview({
         sandbox={
           kind === 'pdf'
             ? undefined
-            : 'allow-scripts allow-same-origin allow-forms'
+            : isOfficeZip
+              ? 'allow-scripts allow-same-origin'
+              : 'allow-scripts allow-same-origin allow-forms'
         }
         onLoad={syncIframeTheme}
         className="block flex-1 size-full border-0 bg-paper"

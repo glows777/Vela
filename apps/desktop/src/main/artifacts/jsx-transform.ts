@@ -32,7 +32,7 @@ export function isTranspilableModulePath(filePath: string): boolean {
   return TRANSPILABLE_MODULE_RE.test(clean)
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -41,7 +41,7 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function escapeInlineJson(value: unknown): string {
+export function escapeInlineJson(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')

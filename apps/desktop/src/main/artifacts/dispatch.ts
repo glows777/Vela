@@ -6,6 +6,7 @@
 import {
   ARTIFACT_INLINE_LANGUAGES,
   ARTIFACT_MAX_BYTES,
+  ARTIFACT_MIME_ALLOWED_SAVE_EXTS,
   ARTIFACT_MIME_TYPES,
   type ArtifactInlineLanguage,
   type ArtifactRegisterInput,
@@ -45,26 +46,6 @@ const CONTROL_CHARS_GLOBAL_RE = /[\x00-\x1f\x7f]+/g
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const INLINE_LANGUAGE_SET = new Set<string>(ARTIFACT_INLINE_LANGUAGES)
-
-const MIME_ALLOWED_SAVE_EXTS: Readonly<Record<string, readonly string[]>> = {
-  'image/png': ['png'],
-  'image/svg+xml': ['svg'],
-  'image/jpeg': ['jpg', 'jpeg'],
-  'image/webp': ['webp'],
-  'image/gif': ['gif'],
-  'image/avif': ['avif'],
-  'image/bmp': ['bmp'],
-  'image/x-icon': ['ico'],
-  'text/html': ['html', 'htm'],
-  'text/markdown': ['md', 'markdown'],
-  'text/plain': ['txt', 'mmd', 'mermaid', 'jsx', 'tsx', 'ts'],
-  'application/pdf': ['pdf'],
-  'application/json': ['json', 'map'],
-  'text/css': ['css'],
-  'text/javascript': ['js', 'mjs', 'cjs'],
-  'application/xml': ['xml'],
-  'application/octet-stream': ['bin'],
-}
 
 export type ResolvedArtifactSaveInput =
   | {
@@ -412,7 +393,7 @@ export function sanitizeSaveFilename(
     : ''
 
   const mimeEssence = (mime?.split(';', 1)[0] ?? '').trim().toLowerCase()
-  const allowedExts = MIME_ALLOWED_SAVE_EXTS[mimeEssence]
+  const allowedExts = ARTIFACT_MIME_ALLOWED_SAVE_EXTS[mimeEssence]
 
   let rawStem: string
   let ext: string

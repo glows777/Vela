@@ -20,6 +20,7 @@ import {
   type HerdrQueueAttachmentInput,
   type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
+import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   prependHerdrOpenArtifactContext,
@@ -149,7 +150,9 @@ async function sendHerdrPayloadWithContext(options: {
   )
   const payload = joinHerdrMessageLines(options.body, uploadedPaths)
   if (!payload) return false
-  const wire = options.isTuiCommand
+  const skipArtifactContext =
+    options.isTuiCommand || isNonJsonlSlashCommand(payload)
+  const wire = skipArtifactContext
     ? payload
     : await prependHerdrOpenArtifactContext(
         options.address,
@@ -300,7 +303,9 @@ export function useHerdrSend({
       const optId = skipOptimistic
         ? null
         : enqueueOptimistic(displayBody || wireBody, optimisticAttachments)
-      if (optId) conversationRef.current?.jumpToBottom()
+      if (optId || (!tuiCommand && isNonJsonlSlashCommand(wireBody))) {
+        conversationRef.current?.jumpToBottom()
+      }
       setPendingSendCount((count) => count + 1)
 
       try {

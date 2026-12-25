@@ -17,6 +17,7 @@ import type {
   CanonicalLiveTurn,
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import {
   HerdrLivePreviewLeaf,
@@ -101,6 +102,11 @@ export type HerdrConversationSource = ConversationStageBase & {
       string,
       ComponentProps<typeof MessageView>['messageActions']
     >
+    workspaceTarget?: WorkspaceInspectorTarget
+    workspaceCwd?: string
+    isLocalWorkspace?: boolean
+    onOpenWorkspaceFile?: (relPath: string) => void
+    workedDurationsById?: ReadonlyMap<string, number>
   }
 }
 
@@ -261,6 +267,11 @@ function TurnList({
       optimisticIds,
       hasRawLivePreview,
       actionsById,
+      workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace,
+      onOpenWorkspaceFile,
+      workedDurationsById,
     } = source.herdr
     if (turns.length === 0 && !hasRawLivePreview) {
       return <>{emptyContent}</>
@@ -284,6 +295,11 @@ function TurnList({
               assistantLabel={assistantLabel}
               isPending={isPending}
               messageActions={actionsById?.get(message.id)}
+              workspaceTarget={workspaceTarget}
+              workspaceCwd={workspaceCwd}
+              isLocalWorkspace={isLocalWorkspace}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+              workedDurationMs={workedDurationsById?.get(message.id)}
             />
           )
         })}

@@ -4,6 +4,7 @@
 @import "./motion.css";
 @import "./primitives.css";
 @import "./katex-and-code.css";
+@import "./copy-sweep.css";
 
 /*
  * Match both explicit data-theme and system mode (when data-theme is unset),

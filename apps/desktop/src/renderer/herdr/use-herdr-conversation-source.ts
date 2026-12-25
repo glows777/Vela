@@ -4,6 +4,7 @@ import {
   useCallback,
   useMemo,
   useRef,
+  useState,
 } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import {
@@ -16,6 +17,8 @@ import type {
   CanonicalLiveTurn,
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
+import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
+import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
@@ -33,7 +36,9 @@ import {
   buildHerdrTranscriptActionsMap,
   type HerdrMessageActionCallbacks,
 } from './herdr-message-actions.tsx'
+import { HerdrSlashEchoCard } from './herdr-slash-echo-card.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
+import { computeHerdrTurnDurationMs } from './herdr-worked-divider.tsx'
 
 const AUTO_LOAD_TOP_THRESHOLD_PX = 600
 const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
@@ -94,6 +99,8 @@ export function useHerdrConversationSource({
   loadEarlierError = null,
   onLoadEarlier,
   onSelectTerminal,
+  onOpenTerminal,
+  onOpenWorkspaceFile,
   messageActionCallbacks,
 }: {
   terminal: HerdrTerminal
@@ -109,18 +116,38 @@ export function useHerdrConversationSource({
   loadEarlierError?: string | null
   onLoadEarlier: () => Promise<void>
   onSelectTerminal?: (address: string) => void
+  onOpenTerminal?: () => void
+  onOpenWorkspaceFile?: (relPath: string) => void
   messageActionCallbacks?: HerdrMessageActionCallbacks
 }): HerdrConversationSource {
   const { t } = useI18n()
   const prevTerminalRef = useRef(terminal.address)
   const prevDisplayRef = useRef<readonly DisplayMessage[]>([])
   const prevSilentSyncRef = useRef(silentSyncSeq)
+  const [dismissedEchoIds, setDismissedEchoIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
+
+  if (trackedAddress !== terminal.address) {
+    setTrackedAddress(terminal.address)
+    setDismissedEchoIds(new Set())
+  }
 
   if (prevTerminalRef.current !== terminal.address) {
     prevTerminalRef.current = terminal.address
     prevDisplayRef.current = []
     prevSilentSyncRef.current = silentSyncSeq
   }
+
+  const handleDismissEcho = useCallback((id: string) => {
+    setDismissedEchoIds((prev) => {
+      if (prev.has(id)) return prev
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
+  }, [])
 
   const assistantLabel = herdrAssistantLabel(state.binding.engine)
   const optimisticIds = useMemo(
@@ -225,6 +252,25 @@ export function useHerdrConversationSource({
     trailing.openAssistantTurn,
   ])
 
+  const isWorking =
+    terminal.state === 'live' && terminal.status?.state === 'working'
+
+  const workedDurationsById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let idx = 0; idx < displayMessages.length; idx++) {
+      if (isWorking && idx === displayMessages.length - 1) continue
+      const dur = computeHerdrTurnDurationMs(displayMessages, idx)
+      if (dur !== null) map.set(displayMessages[idx]!.id, dur)
+    }
+    return map
+  }, [displayMessages, isWorking])
+
+  const workspaceTarget = useMemo<WorkspaceInspectorTarget>(
+    () => ({ kind: 'herdr', address: terminal.address }),
+    [terminal.address],
+  )
+  const workspaceCwd = terminal.foreground?.cwd || terminal.cwd
+
   const resolveTarget = useCallback(
     (from: string): string =>
       terminal.machine && !from.includes('/')
@@ -236,6 +282,16 @@ export function useHerdrConversationSource({
   const renderSpecialTurn = useCallback(
     (turn: CanonicalTurn<DisplayMessage>): ReactNode | undefined => {
       const message = turn.message
+      const slashEcho = parseSlashEchoMessage(message)
+      if (slashEcho) {
+        if (dismissedEchoIds.has(slashEcho.id)) return null
+        return createElement(HerdrSlashEchoCard, {
+          key: slashEcho.id,
+          echo: slashEcho,
+          onOpenTerminal,
+          onDismiss: handleDismissEcho,
+        })
+      }
       const hcReports =
         message.role === 'user' ? extractHcReports(message.text) : []
       if (hcReports.length > 0 && message.role === 'user') {
@@ -272,6 +328,9 @@ export function useHerdrConversationSource({
     [
       actionsById,
       assistantLabel,
+      dismissedEchoIds,
+      handleDismissEcho,
+      onOpenTerminal,
       onSelectTerminal,
       optimisticAttachments,
       optimisticIds,
@@ -335,6 +394,11 @@ export function useHerdrConversationSource({
       optimisticIds,
       optimisticCount: optimisticMessages?.length ?? 0,
       actionsById,
+      workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace: terminal.machine === null,
+      onOpenWorkspaceFile,
+      workedDurationsById,
     },
   }
 }
