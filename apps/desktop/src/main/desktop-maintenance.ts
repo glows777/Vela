@@ -540,6 +540,10 @@ export async function tryHandleLocalRequest(
     cachedLocalProjectRoots: readonly string[]
     extraOpenFolderRoots?: readonly string[]
     copyText: (text: string) => void
+    saveCsvFile?: (
+      csv: string,
+      suggestedName: string,
+    ) => Promise<{ saved: boolean; path?: string }>
     openExternalUrl: (url: string) => Promise<void>
     chooseFolder: () => Promise<string | undefined>
     chooseFiles: () => Promise<ComposerAttachment[]>
@@ -574,6 +578,46 @@ export async function tryHandleLocalRequest(
       }
       deps.copyText(request.text)
       return { handled: true, value: undefined }
+    case 'saveMessageTableCsv': {
+      const input = request.input
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        typeof input.csv !== 'string'
+      ) {
+        throw new TypeError('Table CSV export requires a string csv payload')
+      }
+      if (input.csv.length === 0) {
+        throw new RangeError('Table CSV export payload must not be empty')
+      }
+      if (Buffer.byteLength(input.csv, 'utf8') > 8 * 1024 * 1024) {
+        throw new RangeError('Table CSV export exceeds the 8 MiB limit')
+      }
+      const rawName =
+        typeof input.suggestedName === 'string' ? input.suggestedName : ''
+      const base = rawName
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0 controls from suggested CSV filename
+        .replace(/[\x00-\x1f\x7f]+/g, '')
+        .replaceAll('\\', '/')
+        .split('/')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0 && part !== '.' && part !== '..')
+        .at(-1)
+      const stem = (base ?? 'table')
+        .replace(/\.csv$/i, '')
+        .replace(/[<>:"/\\|?*]+/g, '-')
+        .replace(/^\.+/, '')
+        .slice(0, 80)
+        .trim()
+      const suggestedName = `${stem || 'table'}.csv`
+      if (!deps.saveCsvFile) {
+        throw new Error('CSV save dialog handler is unavailable')
+      }
+      return {
+        handled: true,
+        value: await deps.saveCsvFile(input.csv, suggestedName),
+      }
+    }
     case 'openMessageLink':
       return { handled: true, value: await deps.openExternalUrl(request.url) }
     case 'chooseFolder':

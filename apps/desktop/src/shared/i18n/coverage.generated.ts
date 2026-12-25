@@ -17,13 +17,13 @@ export interface LocaleCoverageSnapshot {
 
 export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSnapshot>> = {
   "en": {
-    translated: 2363,
-    total: 2363,
+    translated: 2374,
+    total: 2374,
     percent: 100,
     domains: {
       common: { translated: 74, total: 74, percent: 100 },
       nav: { translated: 218, total: 218, percent: 100 },
-      chat: { translated: 467, total: 467, percent: 100 },
+      chat: { translated: 478, total: 478, percent: 100 },
       herdr: { translated: 415, total: 415, percent: 100 },
       inspector: { translated: 90, total: 90, percent: 100 },
       artifacts: { translated: 148, total: 148, percent: 100 },
@@ -33,13 +33,13 @@ export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSna
     },
   },
   "zh-Hans": {
-    translated: 2363,
-    total: 2363,
+    translated: 2374,
+    total: 2374,
     percent: 100,
     domains: {
       common: { translated: 74, total: 74, percent: 100 },
       nav: { translated: 218, total: 218, percent: 100 },
-      chat: { translated: 467, total: 467, percent: 100 },
+      chat: { translated: 478, total: 478, percent: 100 },
       herdr: { translated: 415, total: 415, percent: 100 },
       inspector: { translated: 90, total: 90, percent: 100 },
       artifacts: { translated: 148, total: 148, percent: 100 },
