@@ -322,14 +322,22 @@ describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => 
       ),
     ).toBe('已处理 12 秒')
     expect(formatCompactStepTools(tools, false, 'zh-Hans')).toBe(
-      '执行了 1 条命令及 1 个其他步骤',
+      '运行了 1 条命令、读取了 1 个文件',
     )
     expect(
       formatStepBlockLabel(
         { tools, hasThinking: true, durationMs: 23_000 },
         'zh-Hans',
       ),
-    ).toBe('已思考 23 秒 · 执行了 1 条命令及 1 个其他步骤')
+    ).toBe('已思考 23 秒 · 运行了 1 条命令、读取了 1 个文件')
+    const mixedOtherTools: MessageToolCall[] = [
+      { id: '1', name: 'bash', input: 'ls', status: 'done' },
+      { id: '2', name: 'post_message', status: 'done' },
+      { id: '3', name: 'swarm', status: 'done' },
+    ]
+    expect(formatCompactStepTools(mixedOtherTools, false, 'zh-Hans')).toBe(
+      '执行了 1 条命令及 2 个其他步骤',
+    )
   })
 
   test('renders key nav and chat components in zh-Hans with single ellipsis and Glossary 4A terms', () => {

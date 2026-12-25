@@ -16,6 +16,28 @@
   "chat.actions.replyAria": "引用回复消息",
   "chat.actions.retryAria": "重试消息",
   "chat.actions.rewindToHere": "回退到此处",
+  "chat.annotate.attachToChat": "附入对话",
+  "chat.annotate.canvasAria": "图片标注画布",
+  "chat.annotate.clear": "清空",
+  "chat.annotate.color.amber": "琥珀",
+  "chat.annotate.color.crimson": "正红",
+  "chat.annotate.color.green": "翠绿",
+  "chat.annotate.color.ink": "墨黑",
+  "chat.annotate.color.teal": "青碧",
+  "chat.annotate.color.vermilion": "朱红",
+  "chat.annotate.color.white": "纯白",
+  "chat.annotate.colorAria": "标注颜色 {name}",
+  "chat.annotate.copyPng": "复制 PNG",
+  "chat.annotate.exportFailed": "无法导出标注后的图片。",
+  "chat.annotate.hint": "拖动绘制标注，或选择文字放置批注",
+  "chat.annotate.textConfirm": "放置",
+  "chat.annotate.textPlaceholder": "输入批注…",
+  "chat.annotate.title": "标注图片",
+  "chat.annotate.toolArrow": "箭头",
+  "chat.annotate.toolPen": "画笔",
+  "chat.annotate.toolRect": "矩形",
+  "chat.annotate.toolText": "文字",
+  "chat.annotate.tooLarge": "标注后的图片超出 8 MiB 限制。",
   "chat.approval.alreadyResolved": "该请求已处理。",
   "chat.approval.approve": "批准",
   "chat.approval.approving": "正在批准…",
@@ -128,6 +150,10 @@
   "chat.conversation.retryEarlier": "重试加载更早消息",
   "chat.conversation.sessionMessagesAria": "会话消息",
   "chat.conversation.showEarlier": "显示更早消息",
+  "chat.diff.collapsedLines": {
+    "other": "展开 {count} 行未更改内容"
+  },
+  "chat.diff.truncated": "仅显示前 {shown} 行（共 {total} 行）",
   "chat.enginePicker.clearFilter": "清除筛选",
   "chat.enginePicker.engineAria": "引擎",
   "chat.enginePicker.engineDefault": "引擎默认",
@@ -171,6 +197,8 @@
   "chat.history.reopenComposerLabel": "发送消息以重新打开此会话",
   "chat.history.resolvedReadOnly": "已解决 · 只读",
   "chat.history.title": "会话历史",
+  "chat.image.annotate": "标注",
+  "chat.image.annotateAria": "标注 {name}",
   "chat.image.externalDefault": "外部图片",
   "chat.image.fallbackName": "图片",
   "chat.image.loadError": "图片加载失败",
@@ -442,5 +470,14 @@
   "chat.topbar.renameSession": "重命名会话",
   "chat.topbar.sessionNameAria": "会话名称",
   "chat.topbar.showChanges": "查看变更",
-  "chat.topbar.threadActions": "子线程操作"
+  "chat.topbar.threadActions": "子线程操作",
+  "chat.turnChanges.aria": "改动文件：{count} 个，+{added}，-{removed}",
+  "chat.turnChanges.filesCount": {
+    "other": "{count} 个文件"
+  },
+  "chat.turnChanges.openFileDiffAria": "在变更面板中查看 {name}",
+  "chat.turnChanges.openInChanges": "在变更面板中查看",
+  "chat.turnChanges.showMore": {
+    "other": "展开其余 {count} 个文件"
+  }
 }

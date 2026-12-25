@@ -7,5 +7,5 @@ export const styles = {
   chevron:
     'transition-[transform] duration-[200ms] ease-standard motion-reduce:[transition-property:opacity] motion-reduce:duration-quick',
   chevronOpen: '[transform:rotate(90deg)]',
-  body: 'm-0 py-[var(--vela-space-2)] px-[var(--vela-space-3)] rounded-inner bg-group shadow-[inset_0_0_0_0.5px_var(--vela-hairline)] text-muted font-sans text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.5] whitespace-pre-wrap wrap-anywhere max-h-64 overflow-y-auto select-text',
+  body: 'vela-thinking-prose m-0 py-[var(--vela-space-2)] px-[var(--vela-space-3)] rounded-inner bg-group shadow-[inset_0_0_0_0.5px_var(--vela-hairline)] max-h-64 overflow-y-auto select-text',
 } as const

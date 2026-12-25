@@ -7,15 +7,15 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import type { Message } from '../../shared/bridge.ts'
 import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
+import { collectTurnChanges } from '../../shared/turn-changes.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
 import { formatClock, formatFullTime } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import type { DisplayMessage } from '../session/native-replies.ts'
-import { committedTextStarts } from '../session/reply-blocks.ts'
+import { AssistantBody, advanceBlockCursor } from './assistant-body.tsx'
 import { serializeReadingIds } from './conversation.tsx'
-import { TranscriptImage } from './image-preview.tsx'
 import {
   hasAnyMessageAction,
   MessageActionBar,
@@ -23,21 +23,12 @@ import {
   resolveActionHandlers,
 } from './message-actions.tsx'
 import { styles } from './message-styles.ts'
-import { ReplyText } from './streaming-markdown.tsx'
-import { ThinkingBlock } from './thinking-block.tsx'
-import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
-import { ToolCard } from './tool-card.tsx'
-import { ActivityStepBlock, TurnRollup } from './tool-group.tsx'
-import { styles as stepStyles } from './tool-group-styles.ts'
-import {
-  collectProcessStepMetrics,
-  formatStepBlockLabel,
-  groupCompletedParts,
-  pickStepBlockIcon,
-  resolveMessageBlocks,
-  splitCompletedBlocks,
-} from './tool-summary.ts'
+import { TurnRollup } from './tool-group.tsx'
+import { groupCompletedParts } from './tool-summary.ts'
+import { TurnChangesPanel, TurnChangesPill } from './turn-changes-footer.tsx'
 import { UserImages } from './user-images.tsx'
+
+export { AssistantBody }
 
 type UserIdentity = Pick<
   Message,
@@ -85,24 +76,6 @@ function markUserEntranceAnimated(token: string): void {
   if (oldest !== undefined) animatedUserTokens.delete(oldest)
 }
 
-function advanceBlockCursor(
-  list: readonly ReplyBlock[],
-  initialPreviousCall = '',
-  initialTextOrdinal = 0,
-): { previousCall: string; textOrdinal: number } {
-  let previousCall = initialPreviousCall
-  let textOrdinal = initialTextOrdinal
-  for (const block of list) {
-    if (block.type === 'tool') {
-      previousCall = block.id
-      textOrdinal = 0
-    } else if (block.type === 'text' && block.text.trim()) {
-      textOrdinal++
-    }
-  }
-  return { previousCall, textOrdinal }
-}
-
 /**
  * A person's message is a plain-text bubble; Vela answers in Markdown under its turn label.
  * In a Lark group every person keeps their name and timestamp, and the app's own posts
@@ -142,6 +115,7 @@ export const MessageView = memo(function MessageView({
   const [enteringUser, setEnteringUser] = useState(() =>
     shouldAnimateUserEntrance(message),
   )
+  const [changesOpen, setChangesOpen] = useState(false)
   const userNodeRef = useRef<HTMLDivElement>(null)
   const entranceToken =
     message.role === 'user' ? userEntranceToken(message) : undefined
@@ -241,6 +215,20 @@ export const MessageView = memo(function MessageView({
         : undefined,
     [message.parts],
   )
+  const turnChanges = useMemo(
+    () =>
+      message.role === 'assistant' && !group && !hideActions && !liveAnswer
+        ? collectTurnChanges(message.tools, message.parts)
+        : null,
+    [
+      message.role,
+      message.tools,
+      message.parts,
+      group,
+      hideActions,
+      liveAnswer,
+    ],
+  )
   if (message.role === 'system')
     return (
       <p
@@ -335,34 +323,47 @@ export const MessageView = memo(function MessageView({
   ) {
     return null
   }
+  const hasTurnChanges = Boolean(turnChanges && turnChanges.files.length > 0)
+  const changesPill =
+    hasTurnChanges && turnChanges ? (
+      <TurnChangesPill
+        summary={turnChanges}
+        open={changesOpen}
+        onToggle={() => setChangesOpen((v) => !v)}
+      />
+    ) : undefined
   const showAssistantBar =
     !hideActions &&
-    hasAnyMessageAction(resolvedActions, undefined, extraActions)
-  const renderPartActionBar = (part: Message) => {
+    (hasAnyMessageAction(resolvedActions, undefined, extraActions) ||
+      hasTurnChanges)
+  const renderPartActionBar = (part: Message, isTurnEnd: boolean) => {
     if (group || hideActions) return null
+    const leading = isTurnEnd ? changesPill : undefined
     if (part.id === message.id) {
-      return showAssistantBar ? (
+      return showAssistantBar || leading ? (
         <MessageActionBar
           messageRole="assistant"
           timestampIso={message.createdAt}
           actions={resolvedActions}
           extra={extraActions}
+          persistentLeading={leading}
         />
       ) : null
     }
     const subExtra = actionsForPart?.(part.id)
     const sub = partActionHandlers?.(part.id)
-    if (!sub && !subExtra) return null
+    if (!sub && !subExtra && !leading) return null
     const subCopy = part.text.trim() ? part.text.replace(/\n$/, '') : undefined
     const subActions = sub
       ? resolveActionHandlers(sub, undefined, { copyMarkdown: subCopy })
       : undefined
-    return hasAnyMessageAction(subActions, undefined, subExtra) ? (
+    return hasAnyMessageAction(subActions, undefined, subExtra) || leading ? (
       <MessageActionBar
         messageRole="assistant"
         timestampIso={part.createdAt}
         actions={subActions}
         extra={subExtra}
+        persistentLeading={leading}
       />
     ) : null
   }
@@ -399,10 +400,15 @@ export const MessageView = memo(function MessageView({
         ) : null}
       </div>
       {segments ? (
-        segments.map((segment) => {
+        segments.map((segment, segIdx) => {
+          const isLastSegment = segIdx === segments.length - 1
           const renderPart = (
             part: DisplayMessage,
-            opts: { inStepBlock?: boolean; live?: boolean },
+            opts: {
+              inStepBlock?: boolean
+              live?: boolean
+              isTurnEnd?: boolean
+            },
           ) => (
             <div
               key={part.id}
@@ -419,12 +425,13 @@ export const MessageView = memo(function MessageView({
                 liveAnswer={opts.live}
                 activeTodoToolId={activeTodoToolId}
               />
-              {renderPartActionBar(part)}
+              {renderPartActionBar(part, Boolean(opts.isTurnEnd))}
             </div>
           )
           if (segment.kind === 'plain') {
             return renderPart(segment.part, {
-              live: liveAnswer && segment === segments.at(-1),
+              live: liveAnswer && isLastSegment,
+              isTurnEnd: isLastSegment,
             })
           }
           const {
@@ -446,6 +453,7 @@ export const MessageView = memo(function MessageView({
                 hasCommentary={segment.hasCommentary}
                 hasThinking={segment.hasThinking}
                 tools={segment.tools}
+                collapsedImages={segment.collapsedImages}
                 thinkingSessionId={
                   segment.hasThinking ? answerPart.sessionId : undefined
                 }
@@ -475,12 +483,12 @@ export const MessageView = memo(function MessageView({
                 <AssistantBody
                   message={answerMessage}
                   suppressRollup
-                  liveAnswer={liveAnswer && segment === segments.at(-1)}
+                  liveAnswer={liveAnswer && isLastSegment}
                   activeTodoToolId={activeTodoToolId}
                   initialPreviousCall={answerCursor?.previousCall}
                   initialTextOrdinal={answerCursor?.textOrdinal}
                 />
-                {renderPartActionBar(answerPart)}
+                {renderPartActionBar(answerPart, isLastSegment)}
               </div>
             </div>
           )
@@ -507,6 +515,7 @@ export const MessageView = memo(function MessageView({
               timestampIso={message.createdAt}
               actions={resolvedActions}
               extra={extraActions}
+              persistentLeading={changesPill}
             />
           ) : null}
         </>
@@ -525,251 +534,13 @@ export const MessageView = memo(function MessageView({
           extra={extraActions}
         />
       ) : null}
+      {hasTurnChanges && turnChanges ? (
+        <TurnChangesPanel
+          summary={turnChanges}
+          sessionId={message.sessionId}
+          open={changesOpen}
+        />
+      ) : null}
     </article>
   )
-})
-
-export const AssistantBody = memo(function AssistantBody({
-  message,
-  active = false,
-  live = false,
-  liveAnswer = false,
-  suppressRollup = false,
-  inStepBlock = false,
-  defaultRollupOpen = false,
-  activeTodoToolId,
-  initialPreviousCall,
-  initialTextOrdinal,
-}: {
-  message: Pick<
-    Message,
-    | 'sessionId'
-    | 'text'
-    | 'thinking'
-    | 'tools'
-    | 'blocks'
-    | 'durationMs'
-    | 'runId'
-    | 'nativePart'
-  > & { id?: string }
-  active?: boolean
-  live?: boolean
-  liveAnswer?: boolean
-  suppressRollup?: boolean
-  inStepBlock?: boolean
-  defaultRollupOpen?: boolean
-  activeTodoToolId?: string | null
-  initialPreviousCall?: string
-  initialTextOrdinal?: number
-}) {
-  const { locale } = useI18n()
-  const runId = message.runId ?? message.nativePart?.runId
-  const tools = new Map(message.tools?.map((t) => [t.id, t]))
-  const blocks = resolveMessageBlocks(message)
-
-  const renderBlocks = (
-    list: readonly ReplyBlock[],
-    opts: {
-      isLiveTurn: boolean
-      lastBlockIsTyping: boolean
-      flatInStepBlock: boolean
-      initialPreviousCall?: string
-      initialTextOrdinal?: number
-    },
-  ): ReactNode[] => {
-    const lastThinking = list.findLastIndex((b) => b.type === 'thinking')
-    let previousCall = opts.initialPreviousCall ?? ''
-    let textOrdinal = opts.initialTextOrdinal ?? 0
-    const keys = new Set<string>()
-    const nodes: ReactNode[] = []
-
-    for (let i = 0; i < list.length; i++) {
-      const block = list[i]!
-      if (block.type === 'tool') {
-        previousCall = block.id
-        textOrdinal = 0
-        const tool = tools.get(block.id)
-        if (!tool) continue
-        nodes.push(
-          <ToolCard
-            key={`call-${block.id}`}
-            tool={tool}
-            sessionId={message.sessionId}
-            active={
-              tool.name === 'todo' && activeTodoToolId !== undefined
-                ? tool.id === activeTodoToolId
-                : opts.isLiveTurn
-            }
-          />,
-        )
-        continue
-      }
-      if (block.type === 'image') {
-        nodes.push(
-          <TranscriptImage
-            key={`image-${block.index}`}
-            sessionId={message.sessionId}
-            image={block.image}
-          />,
-        )
-        continue
-      }
-      if (!block.text.trim()) continue
-      const source = JSON.stringify([
-        message.sessionId,
-        previousCall,
-        block.type,
-        block.index,
-      ])
-      const key = keys.has(source) ? `${source}-${i}` : source
-      keys.add(source)
-      if (block.type === 'thinking') {
-        if (opts.flatInStepBlock) {
-          nodes.push(
-            <p key={key} className={stepStyles.thoughtProse}>
-              {block.text.trim()}
-            </p>,
-          )
-        } else {
-          nodes.push(
-            <ThinkingBlock
-              key={key}
-              text={block.text}
-              active={active && opts.isLiveTurn && i === lastThinking}
-              sessionId={message.sessionId}
-              blockId={
-                i === lastThinking
-                  ? (message.id ?? LIVE_THINKING_BLOCK)
-                  : `${message.id ?? 'live'}:${i}`
-              }
-            />,
-          )
-        }
-        continue
-      }
-      const blockKey = JSON.stringify([previousCall, textOrdinal++])
-      nodes.push(
-        <ReplyText
-          key={key}
-          text={block.text}
-          index={block.index}
-          starts={committedTextStarts.get(message)}
-          live={opts.lastBlockIsTyping && i === list.length - 1}
-          inLiveTurn={opts.isLiveTurn}
-          sessionId={message.sessionId}
-          runId={runId}
-          messageId={message.id}
-          blockKey={blockKey}
-        />,
-      )
-    }
-    return nodes
-  }
-
-  if (inStepBlock || suppressRollup) {
-    return renderBlocks(blocks, {
-      isLiveTurn: live || active || liveAnswer,
-      lastBlockIsTyping: (live && !message.id) || liveAnswer,
-      flatInStepBlock: inStepBlock,
-      initialPreviousCall,
-      initialTextOrdinal,
-    })
-  }
-
-  const split = splitCompletedBlocks(blocks)
-  const processBlocks = split.shouldRollup ? split.processBlocks : blocks
-  const answerBlocks = split.shouldRollup ? split.answerBlocks : []
-
-  const {
-    stepTools,
-    failedCount,
-    summedDuration,
-    hasToolDuration,
-    hasCommentary,
-    nonEmptyThinkingCount,
-    hasRunningTool,
-    hasBashRunning,
-    nonTodoToolCount,
-  } = collectProcessStepMetrics(processBlocks, tools, split.shouldRollup)
-
-  const hasProcessStepWave = split.shouldRollup
-    ? true
-    : nonTodoToolCount > 0 || hasCommentary || nonEmptyThinkingCount > 1
-
-  if (hasProcessStepWave) {
-    const hasThinking = nonEmptyThinkingCount > 0
-    const stepLive =
-      hasRunningTool || ((live || active) && answerBlocks.length === 0)
-    const isAnswerlessSettled = !stepLive && answerBlocks.length === 0
-    const hasLiveNonCommentaryReply =
-      live &&
-      processBlocks.some(
-        (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
-      )
-    const durationMs =
-      message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
-    const label = formatStepBlockLabel(
-      {
-        tools: stepTools,
-        hasThinking,
-        hasCommentary,
-        durationMs: stepLive ? undefined : durationMs,
-        live: stepLive,
-      },
-      locale,
-    )
-    const processCursor = advanceBlockCursor(
-      processBlocks,
-      initialPreviousCall,
-      initialTextOrdinal,
-    )
-    const itemCount =
-      stepTools.length + nonEmptyThinkingCount + (hasCommentary ? 1 : 0)
-
-    return (
-      <>
-        <ActivityStepBlock
-          key="step-block"
-          label={label}
-          icon={pickStepBlockIcon(stepTools, hasThinking)}
-          live={stepLive}
-          failedCount={failedCount}
-          defaultOpen={
-            defaultRollupOpen ||
-            isAnswerlessSettled ||
-            hasLiveNonCommentaryReply
-          }
-          hasBashRunning={hasBashRunning}
-          itemCount={itemCount}
-          thinkingSessionId={hasThinking ? message.sessionId : undefined}
-          rollup={!stepLive && answerBlocks.length > 0}
-        >
-          {renderBlocks(processBlocks, {
-            isLiveTurn: live || active || hasRunningTool,
-            lastBlockIsTyping: false,
-            flatInStepBlock: true,
-            initialPreviousCall,
-            initialTextOrdinal,
-          })}
-        </ActivityStepBlock>
-        {answerBlocks.length > 0
-          ? renderBlocks(answerBlocks, {
-              isLiveTurn: live || liveAnswer,
-              lastBlockIsTyping: (live && !message.id) || liveAnswer,
-              flatInStepBlock: false,
-              initialPreviousCall: processCursor.previousCall,
-              initialTextOrdinal: processCursor.textOrdinal,
-            })
-          : null}
-      </>
-    )
-  }
-
-  return renderBlocks(blocks, {
-    isLiveTurn: live || active || liveAnswer,
-    lastBlockIsTyping: (live && !message.id) || liveAnswer,
-    flatInStepBlock: false,
-    initialPreviousCall,
-    initialTextOrdinal,
-  })
 })

@@ -1,0 +1,297 @@
+import { memo, type ReactNode } from 'react'
+import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import { useI18n } from '../i18n.tsx'
+import { committedTextStarts } from '../session/reply-blocks.ts'
+import { TranscriptImage } from './image-preview.tsx'
+import { ReplyText } from './streaming-markdown.tsx'
+import { ThinkingBlock } from './thinking-block.tsx'
+import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
+import { ToolCard } from './tool-card.tsx'
+import { ActivityStepBlock } from './tool-group.tsx'
+import { styles as stepStyles } from './tool-group-styles.ts'
+import {
+  collectCollapsedStepImages,
+  collectProcessStepMetrics,
+  formatStepBlockLabel,
+  pickStepBlockIcon,
+  resolveMessageBlocks,
+  splitCompletedBlocks,
+} from './tool-summary.ts'
+
+export function advanceBlockCursor(
+  list: readonly ReplyBlock[],
+  initialPreviousCall = '',
+  initialTextOrdinal = 0,
+): { previousCall: string; textOrdinal: number } {
+  let previousCall = initialPreviousCall
+  let textOrdinal = initialTextOrdinal
+  for (const block of list) {
+    if (block.type === 'tool') {
+      previousCall = block.id
+      textOrdinal = 0
+    } else if (block.type === 'text' && block.text.trim()) {
+      textOrdinal++
+    }
+  }
+  return { previousCall, textOrdinal }
+}
+
+export const AssistantBody = memo(function AssistantBody({
+  message,
+  active = false,
+  live = false,
+  liveAnswer = false,
+  suppressRollup = false,
+  inStepBlock = false,
+  defaultRollupOpen = false,
+  activeTodoToolId,
+  initialPreviousCall,
+  initialTextOrdinal,
+}: {
+  message: Pick<
+    Message,
+    | 'sessionId'
+    | 'text'
+    | 'thinking'
+    | 'tools'
+    | 'blocks'
+    | 'durationMs'
+    | 'runId'
+    | 'nativePart'
+  > & { id?: string }
+  active?: boolean
+  live?: boolean
+  liveAnswer?: boolean
+  suppressRollup?: boolean
+  inStepBlock?: boolean
+  defaultRollupOpen?: boolean
+  activeTodoToolId?: string | null
+  initialPreviousCall?: string
+  initialTextOrdinal?: number
+}) {
+  const { locale } = useI18n()
+  const runId = message.runId ?? message.nativePart?.runId
+  const tools = new Map(message.tools?.map((t) => [t.id, t]))
+  const blocks = resolveMessageBlocks(message)
+
+  const renderBlocks = (
+    list: readonly ReplyBlock[],
+    opts: {
+      isLiveTurn: boolean
+      lastBlockIsTyping: boolean
+      flatInStepBlock: boolean
+      initialPreviousCall?: string
+      initialTextOrdinal?: number
+    },
+  ): ReactNode[] => {
+    const lastThinking = list.findLastIndex((b) => b.type === 'thinking')
+    let previousCall = opts.initialPreviousCall ?? ''
+    let textOrdinal = opts.initialTextOrdinal ?? 0
+    const keys = new Set<string>()
+    const nodes: ReactNode[] = []
+
+    for (let i = 0; i < list.length; i++) {
+      const block = list[i]!
+      if (block.type === 'tool') {
+        previousCall = block.id
+        textOrdinal = 0
+        const tool = tools.get(block.id)
+        if (!tool) continue
+        nodes.push(
+          <ToolCard
+            key={`call-${block.id}`}
+            tool={tool}
+            sessionId={message.sessionId}
+            active={
+              tool.name === 'todo' && activeTodoToolId !== undefined
+                ? tool.id === activeTodoToolId
+                : opts.isLiveTurn
+            }
+          />,
+        )
+        continue
+      }
+      if (block.type === 'image') {
+        nodes.push(
+          <TranscriptImage
+            key={`image-${block.index}`}
+            sessionId={message.sessionId}
+            image={block.image}
+          />,
+        )
+        continue
+      }
+      if (!block.text.trim()) continue
+      const source = JSON.stringify([
+        message.sessionId,
+        previousCall,
+        block.type,
+        block.index,
+      ])
+      const key = keys.has(source) ? `${source}-${i}` : source
+      keys.add(source)
+      if (block.type === 'thinking') {
+        if (opts.flatInStepBlock) {
+          nodes.push(
+            <div
+              key={key}
+              className={stepStyles.thoughtProse}
+              data-step-thought="true"
+            >
+              <ReplyText
+                text={block.text.trim()}
+                live={active && opts.isLiveTurn && i === lastThinking}
+                inLiveTurn={opts.isLiveTurn}
+                allowMdx={false}
+              />
+            </div>,
+          )
+        } else {
+          nodes.push(
+            <ThinkingBlock
+              key={key}
+              text={block.text}
+              active={active && opts.isLiveTurn && i === lastThinking}
+              sessionId={message.sessionId}
+              blockId={
+                i === lastThinking
+                  ? (message.id ?? LIVE_THINKING_BLOCK)
+                  : `${message.id ?? 'live'}:${i}`
+              }
+            />,
+          )
+        }
+        continue
+      }
+      const blockKey = JSON.stringify([previousCall, textOrdinal++])
+      nodes.push(
+        <ReplyText
+          key={key}
+          text={block.text}
+          index={block.index}
+          starts={committedTextStarts.get(message)}
+          live={opts.lastBlockIsTyping && i === list.length - 1}
+          inLiveTurn={opts.isLiveTurn}
+          sessionId={message.sessionId}
+          runId={runId}
+          messageId={message.id}
+          blockKey={blockKey}
+        />,
+      )
+    }
+    return nodes
+  }
+
+  if (inStepBlock || suppressRollup) {
+    return renderBlocks(blocks, {
+      isLiveTurn: live || active || liveAnswer,
+      lastBlockIsTyping: (live && !message.id) || liveAnswer,
+      flatInStepBlock: inStepBlock,
+      initialPreviousCall,
+      initialTextOrdinal,
+    })
+  }
+
+  const split = splitCompletedBlocks(blocks)
+  const processBlocks = split.shouldRollup ? split.processBlocks : blocks
+  const answerBlocks = split.shouldRollup ? split.answerBlocks : []
+
+  const {
+    stepTools,
+    failedCount,
+    summedDuration,
+    hasToolDuration,
+    hasCommentary,
+    nonEmptyThinkingCount,
+    hasRunningTool,
+    hasBashRunning,
+    nonTodoToolCount,
+  } = collectProcessStepMetrics(processBlocks, tools, split.shouldRollup)
+
+  const hasProcessStepWave = split.shouldRollup
+    ? true
+    : nonTodoToolCount > 0 || hasCommentary || nonEmptyThinkingCount > 1
+
+  if (hasProcessStepWave) {
+    const hasThinking = nonEmptyThinkingCount > 0
+    const stepLive =
+      hasRunningTool || ((live || active) && answerBlocks.length === 0)
+    const isAnswerlessSettled = !stepLive && answerBlocks.length === 0
+    const hasLiveNonCommentaryReply =
+      live &&
+      processBlocks.some(
+        (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
+      )
+    const durationMs =
+      message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
+    const label = formatStepBlockLabel(
+      {
+        tools: stepTools,
+        hasThinking,
+        hasCommentary,
+        durationMs: stepLive ? undefined : durationMs,
+        live: stepLive,
+      },
+      locale,
+    )
+    const processCursor = advanceBlockCursor(
+      processBlocks,
+      initialPreviousCall,
+      initialTextOrdinal,
+    )
+    const itemCount =
+      stepTools.length + nonEmptyThinkingCount + (hasCommentary ? 1 : 0)
+    const collapsedImages = collectCollapsedStepImages(
+      message.sessionId,
+      processBlocks,
+      tools,
+    )
+
+    return (
+      <>
+        <ActivityStepBlock
+          key="step-block"
+          label={label}
+          icon={pickStepBlockIcon(stepTools, hasThinking)}
+          live={stepLive}
+          failedCount={failedCount}
+          defaultOpen={
+            defaultRollupOpen ||
+            isAnswerlessSettled ||
+            hasLiveNonCommentaryReply
+          }
+          hasBashRunning={hasBashRunning}
+          itemCount={itemCount}
+          thinkingSessionId={hasThinking ? message.sessionId : undefined}
+          collapsedImages={collapsedImages}
+          rollup={!stepLive && answerBlocks.length > 0}
+        >
+          {renderBlocks(processBlocks, {
+            isLiveTurn: live || active || hasRunningTool,
+            lastBlockIsTyping: false,
+            flatInStepBlock: true,
+            initialPreviousCall,
+            initialTextOrdinal,
+          })}
+        </ActivityStepBlock>
+        {answerBlocks.length > 0
+          ? renderBlocks(answerBlocks, {
+              isLiveTurn: live || liveAnswer,
+              lastBlockIsTyping: (live && !message.id) || liveAnswer,
+              flatInStepBlock: false,
+              initialPreviousCall: processCursor.previousCall,
+              initialTextOrdinal: processCursor.textOrdinal,
+            })
+          : null}
+      </>
+    )
+  }
+
+  return renderBlocks(blocks, {
+    isLiveTurn: live || active || liveAnswer,
+    lastBlockIsTyping: (live && !message.id) || liveAnswer,
+    flatInStepBlock: false,
+    initialPreviousCall,
+    initialTextOrdinal,
+  })
+})
