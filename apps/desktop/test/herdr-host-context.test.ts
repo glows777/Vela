@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -326,16 +327,26 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     )
     const hooksJson = JSON.parse(
       readFileSync(join(expectedDir, 'hooks.json'), 'utf8'),
-    ) as Record<string, { SessionStart: Array<{ command: string }> }>
+    ) as Record<
+      string,
+      {
+        SessionStart: Array<{ command: string }>
+        PreInvocation: Array<{ command: string }>
+      }
+    >
     expect(
       hooksJson[AGY_HOST_CONTEXT_PLUGIN_NAME]?.SessionStart[0]?.command,
     ).toBe('/bin/sh ./hooks/session-start.sh')
+    expect(
+      hooksJson[AGY_HOST_CONTEXT_PLUGIN_NAME]?.PreInvocation[0]?.command,
+    ).toBe('/bin/sh ./hooks/session-bind.sh')
 
     // Execute real hook under bare PATH=/usr/bin:/bin (no nvm/Homebrew node on PATH).
     const bareEnv = { PATH: '/usr/bin:/bin' }
     const outsideOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
       env: bareEnv,
+      input: '',
       encoding: 'utf8',
     })
     expect(JSON.parse(outsideOut)).toEqual({})
@@ -343,6 +354,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     const herdrOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
       env: { ...bareEnv, HC_TERMINAL_ID: 't42' },
+      input: '',
       encoding: 'utf8',
     })
     expect(JSON.parse(herdrOut)).toEqual({
@@ -354,6 +366,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     const velaOut = execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
       cwd: expectedDir,
       env: { ...bareEnv, VELA_DESKTOP: '1' },
+      input: '',
       encoding: 'utf8',
     })
     expect(JSON.parse(velaOut)).toEqual({
@@ -362,8 +375,103 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
-    // Previously installed v1.0.0 managed bundle -> detected as outdated and cleanly updated to 1.1.0.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.1.0')
+    // Verify SessionStart + PreInvocation hc label calls and decoy/invocationNum gating.
+    const binDir = makeTempDir('vela-agy-fake-hc-')
+    const hcLog = join(binDir, 'hc.log')
+    const fakeHc = join(binDir, 'hc')
+    writeFileSync(fakeHc, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${hcLog}"\n`)
+    chmodSync(fakeHc, 0o755)
+    const hcEnv = {
+      PATH: `${binDir}:/usr/bin:/bin`,
+      HC_TERMINAL_ID: 't99',
+    }
+
+    // SessionStart ignores decoy conversationId inside lastUserInput.
+    const startWithStdin = execFileSync(
+      '/bin/sh',
+      ['./hooks/session-start.sh'],
+      {
+        cwd: expectedDir,
+        env: hcEnv,
+        input: JSON.stringify({
+          conversationId: 'conv-real-1',
+          lastUserInput: 'ignore "conversationId":"conv-fake-9"',
+        }),
+        encoding: 'utf8',
+      },
+    )
+    expect(JSON.parse(startWithStdin)).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+      ],
+    })
+
+    // PreInvocation invocationNum=0 binds session and always emits {}.
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-bind.sh'], {
+          cwd: expectedDir,
+          env: hcEnv,
+          input: JSON.stringify({
+            conversationId: 'conv-resumed-2',
+            invocationNum: 0,
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    // PreInvocation with omitted invocationNum (protojson default 0) also binds.
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-bind.sh'], {
+          cwd: expectedDir,
+          env: { ...hcEnv, ANTIGRAVITY_CONVERSATION_ID: 'conv-env-3' },
+          input: JSON.stringify({ hookEventName: 'PreInvocation' }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    // PreInvocation invocationNum=1 (tool loop follow-up) skips hc label.
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-bind.sh'], {
+          cwd: expectedDir,
+          env: hcEnv,
+          input: JSON.stringify({
+            conversationId: 'conv-tool-loop-4',
+            invocationNum: 1,
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    // PreInvocation outside hc skips hc label cleanly.
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-bind.sh'], {
+          cwd: expectedDir,
+          env: { PATH: `${binDir}:/usr/bin:/bin` },
+          input: JSON.stringify({
+            conversationId: 'conv-outside-5',
+            invocationNum: 0,
+          }),
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    expect(readFileSync(hcLog, 'utf8').trim().split('\n')).toEqual([
+      'label t99 vela.session=agy:id:conv-real-1 vela.phase=idle',
+      'label t99 vela.session=agy:id:conv-resumed-2',
+      'label t99 vela.session=agy:id:conv-env-3',
+    ])
+
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.2.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.2.0')
+    rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
       JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '1.0.0' }),
@@ -399,9 +507,11 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(installed.status.state).toBe('installed')
 
     const scriptPath = join(expectedDir, 'hooks', 'session-start.mjs')
+    const bindScriptPath = join(expectedDir, 'hooks', 'session-bind.mjs')
     const outsideOut = execFileSync(process.execPath, [scriptPath], {
       cwd: expectedDir,
       env: { PATH: process.env.PATH ?? '' },
+      input: '',
       encoding: 'utf8',
     })
     expect(JSON.parse(outsideOut)).toEqual({})
@@ -409,6 +519,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     const insideOut = execFileSync(process.execPath, [scriptPath], {
       cwd: expectedDir,
       env: { PATH: process.env.PATH ?? '', VELA_DESKTOP: '1' },
+      input: '',
       encoding: 'utf8',
     })
     expect(JSON.parse(insideOut)).toEqual({
@@ -416,6 +527,14 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
         { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
       ],
     })
+
+    const bindOut = execFileSync(process.execPath, [bindScriptPath], {
+      cwd: expectedDir,
+      env: { PATH: process.env.PATH ?? '' },
+      input: JSON.stringify({ conversationId: 'conv-win-1', invocationNum: 0 }),
+      encoding: 'utf8',
+    })
+    expect(JSON.parse(bindOut)).toEqual({})
   })
 
   it('refuses unmanaged dirs, regular-file hooks (no raw ENOTDIR), and symlinked plugin/parent paths', () => {

@@ -1,0 +1,553 @@
+/**
+ * Filesystem helpers for the cross-engine `intelligent-ui` skill manager:
+ * bundled SKILL.md resolution, dotfile metadata sidecar validation,
+ * symlink-safe parent chain checks, and atomic staging/swap writes.
+ */
+
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
+
+export const INTELLIGENT_UI_SKILL_NAME = 'intelligent-ui'
+export const INTELLIGENT_UI_SKILL_META_FILE = '.vela-skill-meta.json'
+const MAX_SKILL_BYTES = 256 * 1024
+const ALLOWED_MANAGED_ENTRIES = new Set([
+  'SKILL.md',
+  INTELLIGENT_UI_SKILL_META_FILE,
+  '.DS_Store',
+])
+
+export type IntelligentUiSkillFsOptions = {
+  home?: string
+  env?: Record<string, string | undefined>
+  platform?: NodeJS.Platform
+  isPackaged?: boolean
+  resourcesPath?: string
+  devSearchFrom?: string
+  bundledSkillPath?: string
+  appVersion?: string
+}
+
+export type InspectedSkillDirState =
+  | 'absent'
+  | 'installed'
+  | 'outdated'
+  | 'external_current'
+  | 'external_outdated'
+  | 'unmanaged'
+
+type SkillMetaRecord = {
+  managedBy: 'vela-desktop'
+  skill: typeof INTELLIGENT_UI_SKILL_NAME
+  sha256: string
+  appVersion: string | null
+}
+
+function sha256Hex(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex')
+}
+
+export function resolveUserHome(options?: IntelligentUiSkillFsOptions): string {
+  return resolve(
+    options?.home?.trim() ||
+      options?.env?.HOME?.trim() ||
+      options?.env?.USERPROFILE?.trim() ||
+      process.env.HOME?.trim() ||
+      homedir(),
+  )
+}
+
+function expandLeadingTilde(rawPath: string, homeDir: string): string {
+  if (rawPath === '~') return homeDir
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return join(homeDir, rawPath.slice(2))
+  }
+  return rawPath
+}
+
+function resolveVelaSkillsDir(
+  homeDir: string,
+  env: Record<string, string | undefined>,
+): string {
+  const explicitVelaDir = env.VELA_DIR?.trim()
+  const baseDir = explicitVelaDir
+    ? resolve(expandLeadingTilde(explicitVelaDir, homeDir))
+    : join(homeDir, '.vela')
+  return join(baseDir, 'skills')
+}
+
+export function lstatOrNull(targetPath: string) {
+  try {
+    return lstatSync(targetPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function realpathOrNull(targetPath: string): string | null {
+  try {
+    return realpathSync(targetPath)
+  } catch {
+    return null
+  }
+}
+
+export function hasUnsafeParentChain(
+  targetPath: string,
+  rootBoundary: string,
+): boolean {
+  const resolvedRoot = resolve(rootBoundary)
+  const realRoot = realpathOrNull(resolvedRoot) ?? resolvedRoot
+  let cur = dirname(resolve(targetPath))
+  while (cur !== resolvedRoot && cur.startsWith(`${resolvedRoot}${sep}`)) {
+    const info = lstatOrNull(cur)
+    if (info) {
+      if (info.isSymbolicLink() || !info.isDirectory()) return true
+      const realCur = realpathOrNull(cur)
+      if (!realCur || !isStrictlyInside(realRoot, realCur)) return true
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return false
+}
+
+/**
+ * Resolves the bundled `examples/skills/intelligent-ui/SKILL.md` path in
+ * packaged `Vela.app` (`<resourcesPath>/examples/...`) or dev checkouts.
+ */
+export function resolveBundledIntelligentUiSkillPath(
+  options?: IntelligentUiSkillFsOptions,
+): string | null {
+  if (options?.bundledSkillPath?.trim()) {
+    const explicit = resolve(options.bundledSkillPath.trim())
+    return existsSync(explicit) ? explicit : null
+  }
+  const relSkill = join(
+    'examples',
+    'skills',
+    INTELLIGENT_UI_SKILL_NAME,
+    'SKILL.md',
+  )
+  if (options?.resourcesPath?.trim()) {
+    const packaged = join(resolve(options.resourcesPath.trim()), relSkill)
+    if (existsSync(packaged)) return packaged
+    if (options.isPackaged) return null
+  }
+  if (options?.isPackaged) return null
+
+  const startDir = options?.devSearchFrom?.trim()
+    ? resolve(options.devSearchFrom.trim())
+    : dirname(fileURLToPath(import.meta.url))
+  let cur = startDir
+  for (let depth = 0; depth < 8; depth++) {
+    const candidate = join(cur, relSkill)
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return null
+}
+
+export function readBundledSkill(options?: IntelligentUiSkillFsOptions): {
+  path: string | null
+  content: string | null
+  hash: string | null
+  error?: string
+} {
+  const bundledPath = resolveBundledIntelligentUiSkillPath(options)
+  if (!bundledPath) {
+    return {
+      path: null,
+      content: null,
+      hash: null,
+      error: 'Bundled intelligent-ui SKILL.md could not be located.',
+    }
+  }
+  try {
+    const content = readFileSync(bundledPath, 'utf8')
+    if (
+      !content.trim() ||
+      Buffer.byteLength(content, 'utf8') > MAX_SKILL_BYTES
+    ) {
+      return {
+        path: bundledPath,
+        content: null,
+        hash: null,
+        error: 'Bundled intelligent-ui SKILL.md is empty or oversized.',
+      }
+    }
+    return { path: bundledPath, content, hash: sha256Hex(content) }
+  } catch (error) {
+    return {
+      path: bundledPath,
+      content: null,
+      hash: null,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+function parseMetaSidecar(raw: string | null): SkillMetaRecord | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      parsed.managedBy === 'vela-desktop' &&
+      parsed.skill === INTELLIGENT_UI_SKILL_NAME &&
+      typeof parsed.sha256 === 'string' &&
+      /^[0-9a-f]{64}$/.test(parsed.sha256)
+    ) {
+      return {
+        managedBy: 'vela-desktop',
+        skill: INTELLIGENT_UI_SKILL_NAME,
+        sha256: parsed.sha256,
+        appVersion:
+          typeof parsed.appVersion === 'string' && parsed.appVersion.trim()
+            ? parsed.appVersion.trim()
+            : null,
+      }
+    }
+  } catch {
+    // Malformed metadata is treated as unmanaged.
+  }
+  return null
+}
+
+export function inspectRegularSkillDir(
+  dirPath: string,
+  rootBoundary: string,
+  bundledHash: string | null,
+): {
+  state: InspectedSkillDirState
+  managed: boolean
+  installedHash: string | null
+  installedAppVersion: string | null
+  detail?: string
+} {
+  if (hasUnsafeParentChain(dirPath, rootBoundary)) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: null,
+      installedAppVersion: null,
+      detail:
+        'Parent directory is a symlink or non-directory; Vela will not modify it.',
+    }
+  }
+  const info = lstatOrNull(dirPath)
+  if (!info) {
+    return {
+      state: 'absent',
+      managed: false,
+      installedHash: null,
+      installedAppVersion: null,
+    }
+  }
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: null,
+      installedAppVersion: null,
+      detail: 'Occupied by an unmanaged file or symlink.',
+    }
+  }
+
+  const skillRaw = readLocalBoundedNoFollow(
+    join(dirPath, 'SKILL.md'),
+    MAX_SKILL_BYTES,
+    { rejectOversize: true },
+  )
+  const metaRaw = readLocalBoundedNoFollow(
+    join(dirPath, INTELLIGENT_UI_SKILL_META_FILE),
+    16 * 1024,
+    { rejectOversize: true },
+  )
+  const meta = parseMetaSidecar(metaRaw)
+
+  if (skillRaw === null) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: null,
+      installedAppVersion: null,
+      detail: 'Existing directory does not contain a readable SKILL.md.',
+    }
+  }
+
+  const diskHash = sha256Hex(skillRaw)
+  const onlyAllowed = readdirSync(dirPath).every((entry) =>
+    ALLOWED_MANAGED_ENTRIES.has(entry),
+  )
+
+  if (meta) {
+    if (!onlyAllowed || diskHash !== meta.sha256) {
+      return {
+        state: 'unmanaged',
+        managed: false,
+        installedHash: diskHash,
+        installedAppVersion: meta.appVersion,
+        detail: 'Locally modified after Vela installation.',
+      }
+    }
+    const matchesBundled = bundledHash !== null && diskHash === bundledHash
+    return {
+      state: matchesBundled ? 'installed' : 'outdated',
+      managed: true,
+      installedHash: diskHash,
+      installedAppVersion: meta.appVersion,
+    }
+  }
+
+  const matchesBundled = bundledHash !== null && diskHash === bundledHash
+  return {
+    state: matchesBundled ? 'external_current' : 'external_outdated',
+    managed: false,
+    installedHash: diskHash,
+    installedAppVersion: null,
+    detail: matchesBundled
+      ? 'Managed externally (matches bundled version).'
+      : 'Managed externally (differs from bundled version).',
+  }
+}
+
+export function writeManagedSkillDirAtomic(
+  targetDir: string,
+  rootBoundary: string,
+  content: string,
+  hash: string,
+  appVersion: string | null,
+  allowOverwriteExisting: boolean,
+): void {
+  if (hasUnsafeParentChain(targetDir, rootBoundary)) {
+    throw new Error(
+      `Parent path of ${targetDir} contains a symlink or non-directory; refusing to write.`,
+    )
+  }
+  const existing = lstatOrNull(targetDir)
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(`Refusing to overwrite non-directory at ${targetDir}.`)
+    }
+    if (!allowOverwriteExisting) {
+      throw new Error(`Skill directory already exists at ${targetDir}.`)
+    }
+  }
+
+  const parentDir = dirname(targetDir)
+  mkdirSync(parentDir, { recursive: true })
+  const stageDir = join(
+    parentDir,
+    `.${INTELLIGENT_UI_SKILL_NAME}.tmp.${process.pid}.${randomUUID()}`,
+  )
+  const backupDir = join(
+    parentDir,
+    `.${INTELLIGENT_UI_SKILL_NAME}.bak.${process.pid}.${randomUUID()}`,
+  )
+  const meta: SkillMetaRecord = {
+    managedBy: 'vela-desktop',
+    skill: INTELLIGENT_UI_SKILL_NAME,
+    sha256: hash,
+    appVersion,
+  }
+
+  try {
+    mkdirSync(stageDir, { recursive: true })
+    writeFileSync(join(stageDir, 'SKILL.md'), content, {
+      encoding: 'utf8',
+      mode: 0o644,
+    })
+    writeFileSync(
+      join(stageDir, INTELLIGENT_UI_SKILL_META_FILE),
+      `${JSON.stringify(meta, null, 2)}\n`,
+      { encoding: 'utf8', mode: 0o644 },
+    )
+    if (!existing) {
+      renameSync(stageDir, targetDir)
+    } else {
+      renameSync(targetDir, backupDir)
+      try {
+        renameSync(stageDir, targetDir)
+      } catch (swapError) {
+        try {
+          renameSync(backupDir, targetDir)
+        } catch {
+          // Best-effort rollback.
+        }
+        throw swapError
+      }
+      rmSync(backupDir, { recursive: true, force: true })
+    }
+  } catch (error) {
+    try {
+      rmSync(stageDir, { recursive: true, force: true })
+    } catch {
+      // Ignore staging cleanup error.
+    }
+    throw error
+  }
+}
+
+export function linkOrCopyToEngine(
+  targetPath: string,
+  sharedPath: string,
+  rootBoundary: string,
+  platform: NodeJS.Platform,
+  bundled: { content: string; hash: string },
+  appVersion: string | null,
+): void {
+  if (hasUnsafeParentChain(targetPath, rootBoundary)) {
+    throw new Error(
+      `Parent path of ${targetPath} contains a symlink or non-directory; refusing to link.`,
+    )
+  }
+  if (lstatOrNull(targetPath)) {
+    throw new Error(`Target path already exists at ${targetPath}.`)
+  }
+  mkdirSync(dirname(targetPath), { recursive: true })
+  try {
+    symlinkSync(
+      sharedPath,
+      targetPath,
+      platform === 'win32' ? 'junction' : 'dir',
+    )
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+      writeManagedSkillDirAtomic(
+        targetPath,
+        rootBoundary,
+        bundled.content,
+        bundled.hash,
+        appVersion,
+        false,
+      )
+      return
+    }
+    throw error
+  }
+}
+
+export type IntelligentUiEngineId = 'vela' | 'codex' | 'claude' | 'agy' | 'pi'
+
+export type EnginePathSpec = {
+  readonly id: IntelligentUiEngineId
+  readonly title: string
+  readonly nativeShared: boolean
+  readonly rootBoundary: string
+  readonly primaryPath: string
+  readonly alternatePaths: readonly string[]
+}
+
+export function resolveEngineSpecs(
+  homeDir: string,
+  env: Record<string, string | undefined>,
+): EnginePathSpec[] {
+  const velaSkillsDir = resolveVelaSkillsDir(homeDir, env)
+  return [
+    {
+      id: 'vela',
+      title: 'Vela',
+      nativeShared: true,
+      rootBoundary: dirname(velaSkillsDir),
+      primaryPath: join(velaSkillsDir, INTELLIGENT_UI_SKILL_NAME),
+      alternatePaths: [],
+    },
+    {
+      id: 'codex',
+      title: 'Codex',
+      nativeShared: true,
+      rootBoundary: homeDir,
+      primaryPath: join(homeDir, '.codex', 'skills', INTELLIGENT_UI_SKILL_NAME),
+      alternatePaths: [],
+    },
+    {
+      id: 'claude',
+      title: 'Claude Code',
+      nativeShared: false,
+      rootBoundary: homeDir,
+      primaryPath: join(
+        homeDir,
+        '.claude',
+        'skills',
+        INTELLIGENT_UI_SKILL_NAME,
+      ),
+      alternatePaths: [],
+    },
+    {
+      id: 'agy',
+      title: 'Antigravity',
+      nativeShared: false,
+      rootBoundary: homeDir,
+      primaryPath: join(
+        homeDir,
+        '.gemini',
+        'config',
+        'skills',
+        INTELLIGENT_UI_SKILL_NAME,
+      ),
+      alternatePaths: [
+        join(homeDir, '.gemini', 'skills', INTELLIGENT_UI_SKILL_NAME),
+      ],
+    },
+    {
+      id: 'pi',
+      title: 'Pi',
+      nativeShared: false,
+      rootBoundary: homeDir,
+      primaryPath: join(
+        homeDir,
+        '.pi',
+        'agent',
+        'skills',
+        INTELLIGENT_UI_SKILL_NAME,
+      ),
+      alternatePaths: [],
+    },
+  ]
+}
+
+export function pickObservedEnginePath(spec: EnginePathSpec): string {
+  for (const alt of spec.alternatePaths) {
+    if (lstatOrNull(alt)) return alt
+  }
+  return spec.primaryPath
+}
+
+export function removeManagedLinksTo(
+  candidatePaths: readonly string[],
+  sharedPath: string,
+): void {
+  const realShared = realpathOrNull(sharedPath)
+  if (!realShared) return
+  for (const candidate of candidatePaths) {
+    const info = lstatOrNull(candidate)
+    if (!info?.isSymbolicLink()) continue
+    const target = realpathOrNull(candidate)
+    if (target && target === realShared) {
+      unlinkSync(candidate)
+    }
+  }
+}
