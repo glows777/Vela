@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import {
   DEFAULT_TERMINAL_WIDTH_MODE,
   MAX_TERMINAL_FONT_SIZE,
@@ -8,10 +8,8 @@ import {
   type TerminalAppId,
   type TerminalWidthMode,
 } from '../../shared/bridge.ts'
-import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { resolveTerminalFontSizePx } from '../herdr/terminal-typography.ts'
 import { useI18n } from '../i18n.tsx'
-import { errorMessage } from '../store.ts'
 import {
   formatTerminalProfileSummary,
   useTerminalProfile,
@@ -19,9 +17,9 @@ import {
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Select, type SelectOption } from '../ui/select.tsx'
-import { vela } from '../vela.ts'
-import { renderRichText, richToken } from './rich-text.tsx'
+import { IntegrationsLinkRow } from './integrations-link-row.tsx'
 import { styles } from './settings-page-styles.ts'
+import type { SettingsSection } from './settings-section.ts'
 
 type TerminalPreferencePatch = Partial<{
   defaultTerminal: TerminalAppId
@@ -45,6 +43,7 @@ const CHAT_TEXT_PX_BY_SIZE = {
 export function Terminal({
   settings,
   onUpdate,
+  onNavigate,
 }: {
   settings?: Pick<
     SettingsState,
@@ -55,6 +54,7 @@ export function Terminal({
     | 'chatTextSize'
   >
   onUpdate?: (patch: TerminalPreferencePatch) => void
+  onNavigate?: (section: SettingsSection) => void
 }) {
   const { t } = useI18n()
   const configuredApp: TerminalAppId = settings?.defaultTerminal ?? 'auto'
@@ -70,24 +70,6 @@ export function Terminal({
     error: profileError,
     refresh: refreshProfile,
   } = useTerminalProfile(configuredApp, appearanceMode)
-
-  const [status, setStatus] = useState<TerminalStatus>()
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const run = useCallback(async (action: TerminalAction) => {
-    setBusy(true)
-    setError('')
-    try {
-      setStatus(await vela.terminal(action))
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }, [])
-  useEffect(() => {
-    void run('status')
-  }, [run])
 
   const detectedDefaultName =
     profileSnapshot?.detectedDefaultApp.name ?? 'Terminal'
@@ -305,93 +287,16 @@ export function Terminal({
         </>
       ) : null}
 
-      {status || error ? (
+      {onNavigate ? (
         <>
           <p className={styles.groupLabel}>{t('settings.terminal.cliGroup')}</p>
           <div className={styles.card}>
-            {status && (
-              <div className={styles.cardRow}>
-                <div className={styles.cardMain}>
-                  <span className={styles.cardTitle}>
-                    {t('settings.terminal.launcher')}
-                  </span>
-                  <code className={styles.monoPath}>{status.target}</code>
-                  <span className={styles.cardSub}>
-                    {status.active
-                      ? renderRichText(
-                          t('settings.terminal.pathFound', {
-                            active: richToken('active'),
-                            checkCmd: richToken('cmd'),
-                          }),
-                          {
-                            active: <code>{status.active}</code>,
-                            cmd: <code>command -v vela</code>,
-                          },
-                        )
-                      : renderRichText(
-                          t('settings.terminal.pathMissing', {
-                            checkCmd: richToken('cmd'),
-                          }),
-                          {
-                            cmd: <code>command -v vela</code>,
-                          },
-                        )}
-                  </span>
-                  {status.conflict && (
-                    <span className={styles.cardSub}>{status.conflict}</span>
-                  )}
-                  {status.installed && !status.active && (
-                    <span className={styles.cardSub}>
-                      {t('settings.terminal.addPathHint')}
-                    </span>
-                  )}
-                </div>
-                {!status.conflict && (
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(status.installed ? 'remove' : 'install')
-                    }
-                  >
-                    {status.installed
-                      ? t('settings.terminal.removeLauncher')
-                      : t('settings.terminal.installLauncher')}
-                  </Button>
-                )}
-              </div>
-            )}
-            {status?.conflict && (
-              <div className={styles.cardRow}>
-                <div className={styles.cardMain}>
-                  <span className={styles.cardTitle}>
-                    {t('settings.terminal.bundledCommand')}
-                  </span>
-                  <code className={styles.monoPath}>{status.command}</code>
-                </div>
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => void run('status')}
-                >
-                  {t('common.action.refresh')}
-                </Button>
-              </div>
-            )}
-            {error && (
-              <div className={styles.cardRow}>
-                <span className={styles.error} role="alert">
-                  {error}
-                </span>
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => void run('status')}
-                >
-                  {t('common.action.retry')}
-                </Button>
-              </div>
-            )}
+            <IntegrationsLinkRow
+              dataAttr="data-general-cli-integrations-link"
+              title={t('settings.terminal.launcher')}
+              description={t('settings.terminal.cliMovedSub')}
+              onNavigate={onNavigate}
+            />
           </div>
         </>
       ) : null}

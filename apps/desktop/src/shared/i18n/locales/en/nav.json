@@ -147,6 +147,8 @@
   "nav.palette.cmd.settingsEnvironmentsKeywords": "docker sandbox catalog skills mcp",
   "nav.palette.cmd.settingsHerdr": "Settings: Herdr",
   "nav.palette.cmd.settingsHerdrKeywords": "herdr hc agents machines socket notifications hooks",
+  "nav.palette.cmd.settingsIntegrations": "Settings: Integrations",
+  "nav.palette.cmd.settingsIntegrationsKeywords": "integrations skills hooks plugins intelligent-ui agy claude codex cli launcher",
   "nav.palette.cmd.settingsLark": "Settings: Lark",
   "nav.palette.cmd.settingsLarkKeywords": "lark feishu channel bot group chats",
   "nav.palette.cmd.settingsLogs": "Settings: Logs & Data",
@@ -238,6 +240,10 @@
   "nav.sidebar.resizeAria": "Resize sidebar",
   "nav.sidebar.searchAria": "Search commands",
   "nav.sidebar.searchLabel": "Search…",
+  "nav.sidebar.settingsUpdatesAvailable": {
+    "one": "{count} local integration update available",
+    "other": "{count} local integration updates available"
+  },
   "nav.theme.appearance": "Appearance",
   "nav.theme.appearanceSettings": "Appearance & Theme",
   "nav.theme.checkUpdates": "Check for updates",

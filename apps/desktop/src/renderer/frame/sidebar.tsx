@@ -37,6 +37,11 @@ import {
   sessionProjectId,
 } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
+import {
+  getIntegrationsAttentionCount,
+  useIntegrationsBadge,
+  useIntegrationsBadgePolling,
+} from '../settings/integrations-badge-store.ts'
 import { UpdateNotice } from '../settings/updates.tsx'
 import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -110,6 +115,8 @@ function Row({
   pillDependency,
   disabled = false,
   badge,
+  attentionDot = false,
+  title,
   hint,
   onClick,
 }: {
@@ -121,6 +128,8 @@ function Row({
   pillDependency?: string
   disabled?: boolean
   badge?: number
+  attentionDot?: boolean
+  title?: string
   hint?: string
   onClick?: () => void
 }) {
@@ -130,6 +139,7 @@ function Row({
       className={cn(styles.row, pill && styles.rowPill)}
       aria-current={current ? 'page' : undefined}
       disabled={disabled}
+      title={title}
       onClick={onClick}
     >
       {pill && current ? (
@@ -153,6 +163,13 @@ function Row({
         <span className={styles.badge} aria-hidden="true">
           {badge}
         </span>
+      ) : null}
+      {attentionDot ? (
+        <span
+          className={cn(styles.dot, styles.dot_waiting)}
+          data-settings-integrations-dot="true"
+          aria-hidden="true"
+        />
       ) : null}
       {hint ? (
         <span className={styles.rowHint} aria-hidden="true">
@@ -262,6 +279,10 @@ export function Sidebar({
   onCheckUpdates?: () => unknown
 }) {
   const { locale, t } = useI18n()
+  useIntegrationsBadgePolling()
+  const integrationsAttention = getIntegrationsAttentionCount(
+    useIntegrationsBadge(),
+  )
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
   const [confirmRemove, setConfirmRemove] = useState<{
@@ -644,6 +665,14 @@ export function Sidebar({
               icon={<SlidersHorizontal size={15} />}
               label={t('nav.page.settings')}
               labelDelayMs={135}
+              attentionDot={integrationsAttention > 0}
+              title={
+                integrationsAttention > 0
+                  ? t('nav.sidebar.settingsUpdatesAvailable', {
+                      count: integrationsAttention,
+                    })
+                  : undefined
+              }
               hint={settingsShortcut}
               current={current === 'settings'}
               onClick={onSettings}

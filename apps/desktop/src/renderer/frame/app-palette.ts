@@ -650,6 +650,18 @@ export function buildAppPaletteItems({
       onSelect: () => openSettingsSection('artifacts'),
     },
     {
+      id: 'cmd:settings-integrations',
+      group: 'Commands',
+      label: t('nav.palette.cmd.settingsIntegrations'),
+      iconKind: 'settings',
+      keywords: bi(
+        tEn('nav.palette.cmd.settingsIntegrations'),
+        tEn('nav.palette.cmd.settingsIntegrationsKeywords'),
+        t('nav.palette.cmd.settingsIntegrationsKeywords'),
+      ),
+      onSelect: () => openSettingsSection('integrations'),
+    },
+    {
       id: 'cmd:settings-environments',
       group: 'Commands',
       label: t('nav.palette.cmd.settingsEnvironments'),

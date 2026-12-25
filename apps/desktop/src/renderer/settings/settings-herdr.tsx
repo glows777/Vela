@@ -1,17 +1,12 @@
 /**
  * `Settings › Herdr` section: connection status, socket path, remote machine management
- * (`HerdrMachinesSection`), default permission-bypass, notification toggles + muted spaces/agents,
- * and optional hook snippets. Never auto-starts, stops, or restarts `herdr-core`.
+ * (`HerdrMachinesSection`), default permission-bypass, runtime host-context switch,
+ * and notification toggles + muted spaces/agents. Never auto-starts, stops, or restarts `herdr-core`.
  */
 
-import { BellOff, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  HerdrAgyHostContextHookAction,
-  HerdrAgyHostContextHookStatus,
-  HerdrSettings,
-  HerdrSnapshot,
-} from '../../shared/herdr.ts'
+import { BellOff, RefreshCw, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { HerdrSettings, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import {
@@ -27,37 +22,14 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
-import { CopyIcon } from '../ui/copy-icon.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
 import { HerdrDefaultAgentRow } from './herdr-default-agent-row.tsx'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
+import { IntegrationsLinkRow } from './integrations-link-row.tsx'
 import { renderRichText, richToken } from './rich-text.tsx'
 import { styles } from './settings-page-styles.ts'
-
-const AGY_HOOK_SNIPPET = JSON.stringify(
-  {
-    hooks: {
-      SessionStart: [
-        {
-          command:
-            'test -n "$HC_TERMINAL_ID" && hc label "$HC_TERMINAL_ID" "vela.session=agy:id:$ANTIGRAVITY_CONVERSATION_ID"; echo "{}"',
-        },
-      ],
-      PreInvocation: [
-        {
-          command:
-            'test -n "$HC_TERMINAL_ID" && hc label "$HC_TERMINAL_ID" "vela.session=agy:id:$ANTIGRAVITY_CONVERSATION_ID"; echo "{}"',
-        },
-      ],
-    },
-  },
-  null,
-  2,
-)
-
-const CODEX_SNIPPET =
-  'hc run -- codex --no-daemon\n# Or add --no-daemon to your Herdr template so Codex writes a per-session rollout.'
+import type { SettingsSection } from './settings-section.ts'
 
 function formatConnectionSummary(
   snapshot: HerdrSnapshot | null,
@@ -122,89 +94,18 @@ function formatMutedSpaceLabel(
   return machine ? `${machine} · ${cleanId}` : cleanId
 }
 
-function formatHookStatusBadge(
-  status: HerdrAgyHostContextHookStatus | null,
-  loading: boolean,
-  unavailable: boolean,
-  t: TranslateFn,
-): {
-  label: string
-  installed: boolean
-} {
-  if (loading && !status)
-    return { label: t('settings.herdr.agyHookBadgeChecking'), installed: false }
-  if (unavailable || !status)
-    return {
-      label: t('settings.herdr.agyHookBadgeUnavailable'),
-      installed: false,
-    }
-  switch (status.state) {
-    case 'installed':
-      return {
-        label: t('settings.herdr.agyHookBadgeInstalled', {
-          version: status.pluginVersion,
-        }),
-        installed: true,
-      }
-    case 'outdated':
-      return {
-        label: t('settings.herdr.agyHookBadgeOutdated'),
-        installed: false,
-      }
-    case 'unmanaged':
-      return { label: t('settings.herdr.agyHookBadgeCustom'), installed: false }
-    default:
-      return {
-        label: t('settings.herdr.agyHookBadgeNotInstalled'),
-        installed: false,
-      }
-  }
-}
-
-export function SettingsHerdr() {
+export function SettingsHerdr({
+  onNavigate,
+}: {
+  onNavigate?: (section: SettingsSection) => void
+} = {}) {
   const { t } = useI18n()
   const [snapshot, setSnapshot] = useState<HerdrSnapshot | null>(null)
   const herdrSettings = useHerdrSettings()
   const [reconnecting, setReconnecting] = useState(false)
-  const [hookStatus, setHookStatus] =
-    useState<HerdrAgyHostContextHookStatus | null>(null)
-  const [hookLoading, setHookLoading] = useState(false)
-  const [hookUnavailable, setHookUnavailable] = useState(false)
-  const [hookBusy, setHookBusy] =
-    useState<HerdrAgyHostContextHookAction | null>(null)
-  const [hookError, setHookError] = useState<string | null>(null)
-  const [hooksOpen, setHooksOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
-  const hookRefreshGenRef = useRef(0)
-
-  const refreshHookStatus = useCallback(async () => {
-    if (typeof vela.herdr.getHostContextHookStatus !== 'function') {
-      if (mountedRef.current) {
-        setHookLoading(false)
-        setHookUnavailable(true)
-      }
-      return
-    }
-    const gen = ++hookRefreshGenRef.current
-    setHookLoading(true)
-    setHookError(null)
-    try {
-      const next = await vela.herdr.getHostContextHookStatus()
-      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
-      setHookStatus(next)
-      setHookUnavailable(false)
-    } catch (cause) {
-      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
-      setHookUnavailable(true)
-      setHookError(errorMessage(cause))
-    } finally {
-      if (mountedRef.current && gen === hookRefreshGenRef.current) {
-        setHookLoading(false)
-      }
-    }
-  }, [])
 
   useEffect(() => {
     let active = true
@@ -221,13 +122,12 @@ export function SettingsHerdr() {
       },
     )
     void refreshHerdrSettings()
-    void refreshHookStatus()
     return () => {
       active = false
       mountedRef.current = false
       off()
     }
-  }, [refreshHookStatus])
+  }, [])
 
   const liveCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -271,7 +171,6 @@ export function SettingsHerdr() {
     setReconnecting(true)
     try {
       await vela.herdr.reconnect()
-      void refreshHookStatus()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -287,37 +186,6 @@ export function SettingsHerdr() {
       if (mountedRef.current) setError(errorMessage(cause))
     }
   }
-
-  const handleManageHook = async (action: HerdrAgyHostContextHookAction) => {
-    if (typeof vela.herdr.manageHostContextHook !== 'function') return
-    const gen = ++hookRefreshGenRef.current
-    setHookError(null)
-    setHookBusy(action)
-    try {
-      const result = await vela.herdr.manageHostContextHook(action)
-      if (!mountedRef.current || gen !== hookRefreshGenRef.current) return
-      setHookStatus(result.status)
-      setHookUnavailable(false)
-      if (!result.ok) {
-        setHookError(result.error || t('settings.herdr.agyHookUpdateFailed'))
-      }
-    } catch (cause) {
-      if (mountedRef.current && gen === hookRefreshGenRef.current) {
-        setHookError(errorMessage(cause))
-      }
-    } finally {
-      if (mountedRef.current) setHookBusy(null)
-    }
-  }
-
-  const hookBadge = formatHookStatusBadge(
-    hookStatus,
-    hookLoading,
-    hookUnavailable,
-    t,
-  )
-  const canCheckHook = typeof vela.herdr.getHostContextHookStatus === 'function'
-  const showHookError = Boolean(hookError && hookError !== hookStatus?.detail)
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -463,91 +331,12 @@ export function SettingsHerdr() {
           </div>
         </div>
 
-        <div data-settings-agy-host-hook="true" className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <div className="flex items-center justify-between gap-2">
-              <div className={styles.cardTitle}>
-                <span>
-                  {renderRichText(
-                    t('settings.herdr.agyHookTitle', { agy: richToken('agy') }),
-                    { agy: <code>agy</code> },
-                  )}
-                </span>
-                <span
-                  data-agy-host-hook-state={
-                    hookStatus?.state ??
-                    (hookUnavailable ? 'unavailable' : 'loading')
-                  }
-                  className={cn(
-                    styles.badge,
-                    hookBadge.installed && styles.badgeDefault,
-                  )}
-                >
-                  {hookBadge.label}
-                </span>
-              </div>
-              <div className="flex flex-none items-center gap-1.5">
-                {!hookStatus && hookUnavailable && canCheckHook ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    loading={hookLoading}
-                    disabled={hookLoading || hookBusy !== null}
-                    onClick={() => void refreshHookStatus()}
-                  >
-                    {t('common.action.retry')}
-                  </Button>
-                ) : null}
-                {hookStatus?.state === 'absent' ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    loading={hookBusy === 'install'}
-                    disabled={hookBusy !== null || hookLoading}
-                    onClick={() => void handleManageHook('install')}
-                  >
-                    {t('settings.herdr.agyHookInstall')}
-                  </Button>
-                ) : null}
-                {hookStatus?.state === 'outdated' ? (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    loading={hookBusy === 'update'}
-                    disabled={hookBusy !== null || hookLoading}
-                    onClick={() => void handleManageHook('update')}
-                  >
-                    {t('settings.herdr.agyHookUpdate')}
-                  </Button>
-                ) : null}
-                {hookStatus?.state === 'installed' ||
-                hookStatus?.state === 'outdated' ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    loading={hookBusy === 'remove'}
-                    disabled={hookBusy !== null || hookLoading}
-                    onClick={() => void handleManageHook('remove')}
-                  >
-                    {t('common.action.remove')}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-            <span className={styles.cardSub}>
-              {hookStatus?.detail || t('settings.herdr.agyHookDefaultDetail')}
-            </span>
-            {showHookError ? (
-              <span className={styles.error} role="alert">
-                {hookError}
-              </span>
-            ) : null}
-          </div>
-        </div>
+        <IntegrationsLinkRow
+          dataAttr="data-herdr-integrations-link"
+          title={t('settings.herdr.integrationsLinkTitle')}
+          description={t('settings.herdr.integrationsLinkSub')}
+          onNavigate={onNavigate}
+        />
       </div>
 
       <p className={styles.groupLabel}>
@@ -673,114 +462,6 @@ export function SettingsHerdr() {
               </div>
             </div>
           </div>
-        ) : null}
-      </div>
-
-      <p className={styles.groupLabel}>{t('settings.herdr.hooksGroup')}</p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <button
-            type="button"
-            className="flex flex-1 items-center justify-between gap-2 border-0 bg-transparent p-0 text-left text-ink text-[length:var(--vela-text-sm)] font-medium"
-            aria-expanded={hooksOpen}
-            onClick={() => setHooksOpen((open) => !open)}
-          >
-            <span>{t('settings.herdr.hooksToggle')}</span>
-            {hooksOpen ? (
-              <ChevronDown
-                size={15}
-                className="text-muted"
-                aria-hidden="true"
-              />
-            ) : (
-              <ChevronRight
-                size={15}
-                className="text-muted"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-        </div>
-
-        {hooksOpen ? (
-          <>
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className={styles.cardTitle}>
-                    <span>
-                      {renderRichText(
-                        t('settings.herdr.hooksAgyTitle', {
-                          file: richToken('file'),
-                        }),
-                        { file: <code>hooks.json</code> },
-                      )}
-                    </span>
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      void handleCopy('agy-hook', AGY_HOOK_SNIPPET)
-                    }
-                  >
-                    <CopyIcon copied={copiedId === 'agy-hook'} size={12} />
-                    <span>
-                      {copiedId === 'agy-hook'
-                        ? t('common.action.copied')
-                        : t('common.action.copy')}
-                    </span>
-                  </Button>
-                </div>
-                <span className={styles.cardSub}>
-                  {t('settings.herdr.hooksAgyDesc')}
-                </span>
-                <pre className="m-0 mt-1.5 p-2.5 overflow-x-auto rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink font-mono text-[11.5px] leading-[1.45]">
-                  {AGY_HOOK_SNIPPET}
-                </pre>
-              </div>
-            </div>
-
-            <div className={styles.cardRow}>
-              <div className={styles.cardMain}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className={styles.cardTitle}>
-                    <span>
-                      {renderRichText(
-                        t('settings.herdr.codexSnippetTitle', {
-                          flag: richToken('flag'),
-                        }),
-                        { flag: <code>--no-daemon</code> },
-                      )}
-                    </span>
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void handleCopy('codex-tip', CODEX_SNIPPET)}
-                  >
-                    <CopyIcon copied={copiedId === 'codex-tip'} size={12} />
-                    <span>
-                      {copiedId === 'codex-tip'
-                        ? t('common.action.copied')
-                        : t('common.action.copy')}
-                    </span>
-                  </Button>
-                </div>
-                <span className={styles.cardSub}>
-                  {renderRichText(
-                    t('settings.herdr.codexSnippetDesc', {
-                      flag: richToken('flag'),
-                    }),
-                    { flag: <code>--no-daemon</code> },
-                  )}
-                </span>
-                <pre className="m-0 mt-1.5 p-2.5 overflow-x-auto rounded-[var(--vela-radius-md)] border border-hairline bg-canvas text-ink font-mono text-[11.5px] leading-[1.45]">
-                  {CODEX_SNIPPET}
-                </pre>
-              </div>
-            </div>
-          </>
         ) : null}
       </div>
     </>

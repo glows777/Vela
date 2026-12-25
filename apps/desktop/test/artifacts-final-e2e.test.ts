@@ -384,7 +384,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     1,
   )
 
-  // Settings › Artifacts
+  // Settings › Artifacts -> jump to Settings › Integrations for agent plugins
   await sidebar.getByRole('button', { name: 'Settings' }).click()
   await page
     .getByRole('navigation', { name: 'Settings sections' })
@@ -400,6 +400,21 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   expect(settingsText).toContain('Nothing is installed automatically.')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(settingsText).not.toContain(forbidden)
+  }
+
+  // Jump from Settings › Artifacts to Settings › Integrations
+  await page
+    .locator('[data-artifacts-integrations-link="true"]')
+    .getByRole('button', { name: 'Manage in Integrations' })
+    .click()
+  await page.locator('[data-settings-integrations="true"]').waitFor()
+  const integrationsText = await page
+    .locator('[data-settings-integrations="true"]')
+    .innerText()
+  expect(integrationsText).toContain('Agent integrations (optional)')
+  expect(integrationsText).toContain('Nothing is installed automatically.')
+  for (const forbidden of FINAL_PLUMBING_DENYLIST) {
+    expect(integrationsText).not.toContain(forbidden)
   }
 
   // Agent integrations (optional): nothing auto-installed on open; explicit Install/Remove updates row cleanly.
@@ -423,6 +438,13 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     { id: 'vela', action: 'install' },
     { id: 'vela', action: 'uninstall' },
   ])
+
+  // Return to Settings › Artifacts to verify service hydration and reconnect controls
+  await page
+    .getByRole('navigation', { name: 'Settings sections' })
+    .getByRole('button', { name: 'Artifacts' })
+    .click()
+  await page.locator('[data-settings-artifacts="true"]').waitFor()
 
   // Hydration error while connected surfaces cleanly, and clicking Reconnect refreshes cards
   const listsBeforeReconnect = await page.evaluate(

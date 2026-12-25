@@ -143,6 +143,8 @@
   "nav.palette.cmd.settingsEnvironmentsKeywords": "执行环境 沙箱 目录",
   "nav.palette.cmd.settingsHerdr": "设置：Herdr",
   "nav.palette.cmd.settingsHerdrKeywords": "远端 机器 通知 钩子 终端",
+  "nav.palette.cmd.settingsIntegrations": "设置：集成",
+  "nav.palette.cmd.settingsIntegrationsKeywords": "集成 技能 钩子 插件 本地 启动命令",
   "nav.palette.cmd.settingsLark": "设置：Lark",
   "nav.palette.cmd.settingsLarkKeywords": "飞书 渠道 机器人 群聊",
   "nav.palette.cmd.settingsLogs": "设置：日志与数据",
@@ -232,6 +234,9 @@
   "nav.sidebar.resizeAria": "调整侧栏宽度",
   "nav.sidebar.searchAria": "搜索命令",
   "nav.sidebar.searchLabel": "搜索…",
+  "nav.sidebar.settingsUpdatesAvailable": {
+    "other": "有 {count} 项本地集成可更新"
+  },
   "nav.theme.appearance": "外观",
   "nav.theme.appearanceSettings": "外观与主题",
   "nav.theme.checkUpdates": "检查更新",
