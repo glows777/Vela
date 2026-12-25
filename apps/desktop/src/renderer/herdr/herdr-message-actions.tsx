@@ -598,8 +598,11 @@ export function useHerdrMessageActions({
               : edit.priorText,
           )
         }
-        if (edit.priorQuote && !targetDraft.replyQuote) {
-          targetDraft.setReplyQuote(edit.priorQuote)
+        if (
+          edit.priorQuotes.length > 0 &&
+          targetDraft.replyQuotes.length === 0
+        ) {
+          targetDraft.setReplyQuotes(edit.priorQuotes)
         }
         if (edit.priorFiles.length > 0 && targetDraft.files.length === 0) {
           targetDraft.add(edit.priorFiles)
