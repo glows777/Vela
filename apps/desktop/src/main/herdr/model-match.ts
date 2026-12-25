@@ -531,3 +531,35 @@ export function classifySendError(
   }
   return { code: 'failed', message: msg || t('main.herdr.model.sendFailed') }
 }
+
+export function unsupportedChangeHint(
+  caps:
+    | {
+        supportsModes: boolean
+        supportsModelSwitch: boolean
+        supportsEffortSwitch: boolean
+        unsupportedModelHint?: string
+      }
+    | null
+    | undefined,
+  engineId: HerdrModelVia,
+  kind: HerdrModelChangeInput['change']['kind'],
+): string | null {
+  if (!caps) return null
+  if (kind === 'mode' && !caps.supportsModes) {
+    return `${engineId} does not support permission modes.`
+  }
+  if (kind === 'model' && !caps.supportsModelSwitch) {
+    return (
+      caps.unsupportedModelHint ??
+      `${engineId} does not support model switching.`
+    )
+  }
+  if (kind === 'effort' && !caps.supportsEffortSwitch) {
+    return (
+      caps.unsupportedModelHint ??
+      `${engineId} does not support effort switching.`
+    )
+  }
+  return null
+}

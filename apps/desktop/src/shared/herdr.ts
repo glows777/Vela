@@ -526,7 +526,7 @@ export type HerdrRequest =
       sessionId: string
       path: string
     }
-  | { method: 'getApproval'; terminal: string }
+  | { method: 'getApproval'; terminal: string; probeUnreported?: boolean }
   | { method: 'resolveApproval'; input: HerdrResolveApprovalInput }
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
@@ -624,7 +624,10 @@ export interface HerdrBridge<TMessage = unknown>
     listener: (state: HerdrTranscriptState<TMessage>) => void,
   ): () => void
   onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void
-  getApproval(terminal: string): Promise<HerdrApprovalSnapshot | null>
+  getApproval(
+    terminal: string,
+    opts?: { probeUnreported?: boolean },
+  ): Promise<HerdrApprovalSnapshot | null>
   resolveApproval(
     input: HerdrResolveApprovalInput,
   ): Promise<HerdrResolveApprovalResult>

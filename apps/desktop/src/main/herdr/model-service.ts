@@ -25,6 +25,10 @@ import {
 import { readAttachSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import {
+  dismissClaudeLimitMenuForKeysClient,
+  isClaudeLimitMenuOpen,
+} from './limit-menu.ts'
+import {
   executeEffortChange,
   executeModeChange,
   executeModelSwitch,
@@ -41,6 +45,7 @@ import {
   isLiveTerminal,
   isSupportedVia,
   type TranscriptModelMeta,
+  unsupportedChangeHint,
   validateChangeTarget,
   validateGateTerminal,
 } from './model-match.ts'
@@ -304,10 +309,28 @@ export class HerdrModelControlService {
     }
   }
 
+  private dismissClaudeLimitMenu(
+    address: string,
+    via: HerdrModelVia,
+    screen: string,
+  ) {
+    return dismissClaudeLimitMenuForKeysClient({
+      engine: via,
+      address,
+      initialScreen: screen,
+      readScreen: async () => (await this.safeReadScreen(address)) || null,
+      sendEsc: async () => {
+        await this.client.keys(address, ['esc'])
+      },
+      sleep: (ms) => this.sleepFn(ms),
+    })
+  }
+
   private async fetchIdleGateTerminal(
     address: string,
     expectedBinding: string,
     fallbackState?: HerdrModelState,
+    allowStaleBlocked = false,
   ): Promise<
     | { ok: true; live: HerdrTerminal; via: HerdrModelVia }
     | { ok: false; result: HerdrModelChangeResult }
@@ -329,7 +352,14 @@ export class HerdrModelControlService {
       return { ok: false, result: fail(gate.code, gate.message, fallbackState) }
     }
     const statusErr = checkIdleStatus(live)
-    if (statusErr) {
+    if (
+      statusErr &&
+      !(
+        allowStaleBlocked &&
+        gate.via === 'claude' &&
+        statusErr.code === 'blocked'
+      )
+    ) {
       return {
         ok: false,
         result: fail(statusErr.code, statusErr.message, fallbackState),
@@ -342,14 +372,23 @@ export class HerdrModelControlService {
     address: string,
     expectedBinding: string,
     fallbackState?: HerdrModelState,
+    allowStaleBlocked = false,
   ): Promise<
-    | { ok: true; live: HerdrTerminal; via: HerdrModelVia; screen: string }
+    | {
+        ok: true
+        live: HerdrTerminal
+        via: HerdrModelVia
+        screen: string
+        forceSend?: boolean
+      }
     | { ok: false; result: HerdrModelChangeResult }
   > {
+    // Allow inspecting a blocked Claude screen first so usage-limit menus can be auto-dismissed via Esc.
     const initial = await this.fetchIdleGateTerminal(
       address,
       expectedBinding,
       fallbackState,
+      true,
     )
     if (!initial.ok) return initial
 
@@ -362,7 +401,42 @@ export class HerdrModelControlService {
       }
     }
 
-    if (detectAdapterOpenModal(initial.via, readRes.text)) {
+    let screenText = readRes.text
+    let forceSend =
+      allowStaleBlocked && initial.live.status?.state === 'blocked'
+    let dismissedLimit = false
+    if (initial.via === 'claude' && isClaudeLimitMenuOpen(screenText)) {
+      const dismissed = await this.dismissClaudeLimitMenu(
+        address,
+        initial.via,
+        screenText,
+      )
+      if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
+      screenText = dismissed.screen
+      if (dismissed.closed) {
+        dismissedLimit = true
+        forceSend = true
+      }
+    }
+
+    if (
+      !allowStaleBlocked &&
+      !dismissedLimit &&
+      initial.live.status?.state === 'blocked'
+    ) {
+      const blockedErr = checkIdleStatus(initial.live)
+      return {
+        ok: false,
+        result: fail(
+          blockedErr?.code ?? 'blocked',
+          blockedErr?.message ??
+            'Close the active prompt or dialog in Terminal before switching.',
+          fallbackState,
+        ),
+      }
+    }
+
+    if (detectAdapterOpenModal(initial.via, screenText)) {
       return {
         ok: false,
         result: fail(
@@ -372,9 +446,9 @@ export class HerdrModelControlService {
         ),
       }
     }
-    if (hasAdapterComposerDraft(initial.via, readRes.text)) {
+    if (hasAdapterComposerDraft(initial.via, screenText)) {
       let styledBody: string | null = null
-      if (!readRes.text.includes('\x1b')) {
+      if (!screenText.includes('\x1b')) {
         const styled = await this.readStyledScreen(initial.live)
         if (this.disposed) return { ok: false, result: DISPOSED_RESULT }
         if (
@@ -402,6 +476,7 @@ export class HerdrModelControlService {
         address,
         expectedBinding,
         fallbackState,
+        forceSend,
       )
       if (!fresh.ok) return fresh
       const postRead = await this.readScreenOrFail(address)
@@ -452,9 +527,10 @@ export class HerdrModelControlService {
         live: fresh.live,
         via: fresh.via,
         screen: postRead.text,
+        ...(forceSend ? { forceSend: true } : {}),
       }
     }
-    if (!hasAdapterComposerAnchor(initial.via, readRes.text)) {
+    if (!hasAdapterComposerAnchor(initial.via, screenText)) {
       return {
         ok: false,
         result: fail(
@@ -469,7 +545,8 @@ export class HerdrModelControlService {
       ok: true,
       live: initial.live,
       via: initial.via,
-      screen: readRes.text,
+      screen: screenText,
+      ...(forceSend ? { forceSend: true } : {}),
     }
   }
 
@@ -479,14 +556,15 @@ export class HerdrModelControlService {
     fallbackState: HerdrModelState,
     expectedBinding: string,
     liveStatus?: string | null,
+    forceAfterLimitDismiss = false,
   ): Promise<HerdrModelChangeResult | null> {
     if (this.disposed) return DISPOSED_RESULT
     // herdr-core's `terminal.send` `if` guard only accepts `"idle" | "working"` and
     // rejects OSC 7501 `state=done` (agy, claude-code, vela after a finished turn).
     // When the terminal is `done`, re-verify the live idle gate immediately before
     // sending without `{ if: 'idle' }` (preserving herdr-core's blocked-dialog guard).
-    let useIdleGuard = liveStatus !== 'done'
-    if (liveStatus === 'done') {
+    let useIdleGuard = liveStatus !== 'done' && !forceAfterLimitDismiss
+    if (liveStatus === 'done' && !forceAfterLimitDismiss) {
       const freshGate = await this.fetchIdleGateTerminal(
         address,
         expectedBinding,
@@ -496,9 +574,11 @@ export class HerdrModelControlService {
       useIdleGuard = freshGate.live.status?.state === 'idle'
     }
     try {
-      await (useIdleGuard
-        ? this.client.send(address, command, { if: 'idle' })
-        : this.client.send(address, command))
+      await (forceAfterLimitDismiss
+        ? this.client.send(address, command, { force: true })
+        : useIdleGuard
+          ? this.client.send(address, command, { if: 'idle' })
+          : this.client.send(address, command))
       return null
     } catch (error) {
       if (this.disposed) return DISPOSED_RESULT
@@ -512,7 +592,7 @@ export class HerdrModelControlService {
     }
   }
 
-  private applyContext(): ModelApplyContext {
+  private applyContext(forceAfterLimitDismiss = false): ModelApplyContext {
     return {
       client: this.client,
       isDisposed: () => this.disposed,
@@ -540,9 +620,15 @@ export class HerdrModelControlService {
           fallbackState,
           expectedBinding,
           liveStatus,
+          forceAfterLimitDismiss,
         ),
       verifyLiveAndSafeScreen: (address, expectedBinding, fallbackState) =>
-        this.verifyLiveAndSafeScreen(address, expectedBinding, fallbackState),
+        this.verifyLiveAndSafeScreen(
+          address,
+          expectedBinding,
+          fallbackState,
+          forceAfterLimitDismiss,
+        ),
     }
   }
 
@@ -580,29 +666,6 @@ export class HerdrModelControlService {
     }
     const via = gate.via
     const viaCaps = getHerdrAdapterCapabilities(via)
-    const unsupportedChangeHint = (
-      caps: ReturnType<typeof getHerdrAdapterCapabilities>,
-      engineId: HerdrModelVia,
-      kind: HerdrModelChangeInput['change']['kind'],
-    ): string | null => {
-      if (!caps) return null
-      if (kind === 'mode' && !caps.supportsModes) {
-        return `${engineId} does not support permission modes.`
-      }
-      if (kind === 'model' && !caps.supportsModelSwitch) {
-        return (
-          caps.unsupportedModelHint ??
-          `${engineId} does not support model switching.`
-        )
-      }
-      if (kind === 'effort' && !caps.supportsEffortSwitch) {
-        return (
-          caps.unsupportedModelHint ??
-          `${engineId} does not support effort switching.`
-        )
-      }
-      return null
-    }
 
     const earlyUnsupported = unsupportedChangeHint(
       viaCaps,
@@ -614,13 +677,36 @@ export class HerdrModelControlService {
       return fail('unsupported', earlyUnsupported, state)
     }
 
+    let dismissedClaudeLimit = false
+    let preReadScreen: string | null = null
     const earlyStatusErr = checkIdleStatus(live)
     if (earlyStatusErr) {
-      const state = await this.buildState(live, via)
-      return fail(earlyStatusErr.code, earlyStatusErr.message, state)
+      if (earlyStatusErr.code === 'blocked' && via === 'claude') {
+        const blockedRead = await this.readScreenOrFail(input.terminal)
+        if (this.disposed) return DISPOSED_RESULT
+        if (blockedRead.ok && isClaudeLimitMenuOpen(blockedRead.text)) {
+          const dismissed = await this.dismissClaudeLimitMenu(
+            input.terminal,
+            via,
+            blockedRead.text,
+          )
+          if (this.disposed) return DISPOSED_RESULT
+          if (dismissed.closed) {
+            dismissedClaudeLimit = true
+            preReadScreen = dismissed.screen
+          }
+        }
+      }
+      if (!dismissedClaudeLimit) {
+        const state = await this.buildState(live, via)
+        return fail(earlyStatusErr.code, earlyStatusErr.message, state)
+      }
     }
 
-    const initialRead = await this.readScreenOrFail(input.terminal)
+    const initialRead =
+      preReadScreen !== null
+        ? { ok: true as const, text: preReadScreen }
+        : await this.readScreenOrFail(input.terminal)
     if (this.disposed) return DISPOSED_RESULT
     if (!initialRead.ok) return fail('failed', initialRead.message)
 
@@ -663,6 +749,7 @@ export class HerdrModelControlService {
       input.terminal,
       input.binding,
       initialState,
+      dismissedClaudeLimit,
     )
     if (!verified.ok) return verified.result
 
@@ -675,7 +762,9 @@ export class HerdrModelControlService {
       return fail('unsupported', verifiedUnsupported, initialState)
     }
 
-    const ctx = this.applyContext()
+    const ctx = this.applyContext(
+      dismissedClaudeLimit || verified.forceSend === true,
+    )
     if (input.change.kind === 'mode') {
       return executeModeChange(
         ctx,
