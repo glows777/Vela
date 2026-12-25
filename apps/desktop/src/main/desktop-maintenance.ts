@@ -304,6 +304,7 @@ export function applyDesktopPreferences(
     ...(prefs.themeAccent ? { themeAccent: prefs.themeAccent } : {}),
     ...(prefs.themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
     chatTextSize: prefs.chatTextSize,
+    reducedMotion: prefs.reducedMotion === true,
     sidebarCollapsed: prefs.sidebarCollapsed === true,
     pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
     workspacePreferences: prefs.workspacePreferences ?? {},
@@ -547,6 +548,7 @@ export async function tryHandleLocalRequest(
     openExternalUrl: (url: string) => Promise<void>
     chooseFolder: () => Promise<string | undefined>
     chooseFiles: () => Promise<ComposerAttachment[]>
+    readClipboardFiles?: () => Promise<ComposerAttachment[]>
     revealFile: (resolvedPath: string) => void
     openFolder?: (dirPath: string, target: ExternalAppTarget) => Promise<void>
     getTerminalProfile?: () => Promise<TerminalProfileSnapshot>
@@ -624,6 +626,11 @@ export async function tryHandleLocalRequest(
       return { handled: true, value: await deps.chooseFolder() }
     case 'chooseFiles':
       return { handled: true, value: await deps.chooseFiles() }
+    case 'readClipboardFiles':
+      return {
+        handled: true,
+        value: deps.readClipboardFiles ? await deps.readClipboardFiles() : [],
+      }
     case 'getTerminalProfile':
       return {
         handled: true,

@@ -215,7 +215,7 @@ export function buildHerdrTranscriptActionsMap({
 
 type EditResendState = {
   priorText: string
-  priorQuote: ReplyQuote | null
+  priorQuotes: ReplyQuote[]
 }
 
 /** Manages Herdr Reply quote, Retry resend, per-terminal Edit & resend banner, and Terminal Rewind. */
@@ -246,7 +246,7 @@ export function useHerdrMessageActions({
 
   const onReply = useCallback(
     (quote: ReplyQuote) => {
-      composerDraft(draftKey).setReplyQuote(quote)
+      composerDraft(draftKey).addReplyQuote(quote)
       onFocusComposer()
     },
     [draftKey, onFocusComposer],
@@ -270,7 +270,7 @@ export function useHerdrMessageActions({
       if (!currentEdit) {
         const saved: EditResendState = {
           priorText: draft.text,
-          priorQuote: draft.replyQuote,
+          priorQuotes: [...draft.replyQuotes],
         }
         setEditByAddress((prev) => {
           const next = new Map(prev)
@@ -295,7 +295,7 @@ export function useHerdrMessageActions({
     })
     const draft = composerDraft(draftKey)
     draft.write(currentEdit.priorText)
-    draft.setReplyQuote(currentEdit.priorQuote)
+    draft.setReplyQuotes(currentEdit.priorQuotes)
     onFocusComposer()
   }, [currentEdit, draftKey, onFocusComposer, terminalAddress])
 

@@ -292,6 +292,7 @@ export async function dispatchHerdrRequest(
             ? { bypassPermissions }
             : {}),
           ...(adapter ? { injectHostContext } : {}),
+          ...(intent.worktree ? { worktree: true } : {}),
         },
         extras?.launchOptions,
       )

@@ -34,6 +34,7 @@ import { ChangePanel } from '../inspector/change-panel.tsx'
 import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
 import { cn } from '../ui/cn.ts'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { formatHerdrDrawerMeta } from './herdr-inspector-state.ts'
@@ -115,6 +116,14 @@ export function HerdrChatDrawer({
     toggleMaximize,
     closeDrawer,
   } = controller
+
+  useOverlayLayer({
+    id: 'herdr-chat-drawer',
+    kind: 'drawer',
+    active: Boolean(drawer),
+    blocksAppShortcuts: false,
+    onDismiss: closeDrawer,
+  })
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [changeInitialPath, setChangeInitialPath] = useState<
     string | undefined

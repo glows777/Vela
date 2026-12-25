@@ -7,7 +7,12 @@
  */
 
 import { type RefObject, useEffect, useRef } from 'react'
+import {
+  hasDesktopClipboardFiles,
+  readDesktopClipboardFiles,
+} from '../owner-api.ts'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
+import { vela } from '../vela.ts'
 import { type DraftFile, localFile } from './draft-files.ts'
 
 export type TypeFocusKeyEventLike = {
@@ -122,21 +127,55 @@ function isTargetInStage(
   return false
 }
 
-/** Extracts attached files from a clipboard `DataTransfer` (filtering to images when `imagesOnly` is set). */
+/**
+ * Extracts attached files from a clipboard `DataTransfer`.
+ * When `imagesOnly` is set (plain text also present on the clipboard), keeps images AND
+ * real local Finder files resolved via Electron's `webUtils.getPathForFile`.
+ */
 export function extractClipboardFiles(
   clipboardData: DataTransfer | null | undefined,
   imagesOnly = false,
 ): DraftFile[] {
   if (!clipboardData) return []
   const items = [...(clipboardData.items ?? [])]
-  const raw = items
+  const rawFiles = items
     .filter((item) => item.kind === 'file')
     .map((item) => item.getAsFile())
     .filter((file): file is File => file !== null)
-    .map(localFile)
-  const files =
-    raw.length > 0 ? raw : [...(clipboardData.files ?? [])].map(localFile)
-  return imagesOnly ? files.filter((file) => file.image) : files
+  const fileList =
+    rawFiles.length > 0 ? rawFiles : [...(clipboardData.files ?? [])]
+  return fileList
+    .map((file) => ({
+      draft: localFile(file),
+      hasLocalPath: Boolean(vela?.getDroppedFilePath?.(file)),
+    }))
+    .filter(({ draft, hasLocalPath }) =>
+      imagesOnly ? draft.image || hasLocalPath : true,
+    )
+    .map(({ draft }) => draft)
+}
+
+/**
+ * Resolves clipboard file attachments for paste events: prefers native OS clipboard
+ * Finder file references (`NSFilenamesPboardType` / `public.file-url`) via main IPC
+ * so multi-file and non-image Finder copies attach cleanly, falling back to `DataTransfer`.
+ */
+export function buildClipboardPasteDraftFiles(
+  clipboardData: DataTransfer | null | undefined,
+  hasPlainText: boolean,
+  pendingLabel = 'Pasted files',
+): DraftFile[] {
+  if (hasDesktopClipboardFiles()) {
+    return [
+      {
+        id: crypto.randomUUID(),
+        name: pendingLabel,
+        image: false,
+        read: readDesktopClipboardFiles,
+      },
+    ]
+  }
+  return extractClipboardFiles(clipboardData, hasPlainText)
 }
 
 export function useComposerTypeFocus({
@@ -206,7 +245,7 @@ export function useComposerTypeFocus({
 
       const plain = event.clipboardData?.getData('text/plain')
       if (canAttach) {
-        const pastedFiles = extractClipboardFiles(
+        const pastedFiles = buildClipboardPasteDraftFiles(
           event.clipboardData,
           Boolean(plain),
         )

@@ -7,7 +7,7 @@ type UndoEntry = {
   id: number
   message: string
   undoLabel?: string
-  onUndo: () => void | Promise<void>
+  onUndo?: () => void | Promise<void>
 }
 
 let nextId = 1
@@ -53,6 +53,25 @@ export function showUndo({
   return id
 }
 
+/** Displays a brief non-blocking status pill (e.g. "All caught up") in the shared floating bar. */
+export function showNotice({
+  message,
+  durationMs = 2800,
+}: {
+  message: string
+  durationMs?: number
+}): number {
+  if (timer) {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const id = nextId++
+  current = { id, message }
+  emit()
+  timer = setTimeout(() => dismissUndo(id), durationMs)
+  return id
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)
@@ -78,7 +97,7 @@ export function UndoBar() {
   const error = status.id === entry.id ? status.error : ''
 
   const runUndo = async () => {
-    if (undoing) return
+    if (undoing || !entry.onUndo) return
     if (timer) {
       clearTimeout(timer)
       timer = undefined
@@ -117,17 +136,19 @@ export function UndoBar() {
         </span>
       ) : null}
       <div className="flex shrink-0 items-center gap-1">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={undoing}
-          onClick={() => void runUndo()}
-        >
-          {undoing
-            ? t('common.action.undoing')
-            : (entry.undoLabel ?? t('common.action.undo'))}
-        </Button>
+        {entry.onUndo ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={undoing}
+            onClick={() => void runUndo()}
+          >
+            {undoing
+              ? t('common.action.undoing')
+              : (entry.undoLabel ?? t('common.action.undo'))}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"

@@ -49,6 +49,7 @@ export type DesktopNotificationPresenter = (
 
 export interface DesktopNotificationController {
   setActiveSessions(sessionIds: readonly string[]): void
+  notifyWindowFocused(): void
   observeEvent(event: RuntimeEvent): void
   evictSession(sessionId: string): void
   clearPreviews(): void
@@ -252,10 +253,33 @@ export function createNotificationLifecycleController(
   options: NotificationLifecycleOptions,
 ): DesktopNotificationController {
   const activeCleanups = new Set<() => void>()
+  const cleanupsBySession = new Map<string, Set<() => void>>()
   const assistantPreviews = new Map<string, string>()
   const rawMdxPreviews = new Map<string, string>()
   let activeSessionIds = new Set<string>()
   let disposed = false
+
+  const dismissSessionNotifications = (sessionId: string) => {
+    const cleanups = cleanupsBySession.get(sessionId)
+    if (!cleanups) return
+    cleanupsBySession.delete(sessionId)
+    for (const close of [...cleanups]) {
+      activeCleanups.delete(close)
+      try {
+        close()
+      } catch {
+        // Best-effort cleanup during route auto-dismiss.
+      }
+    }
+  }
+
+  const dismissActiveSessions = () => {
+    if (disposed || activeSessionIds.size === 0) return
+    if (options.isWindowFocused && !options.isWindowFocused()) return
+    for (const sessionId of activeSessionIds) {
+      dismissSessionNotifications(sessionId)
+    }
+  }
 
   const deliver = (payload: DesktopNotificationPayload) => {
     if (disposed) return
@@ -266,6 +290,11 @@ export function createNotificationLifecycleController(
     const removeCleanup = () => {
       if (cleanup) {
         activeCleanups.delete(cleanup)
+        const bucket = cleanupsBySession.get(payload.sessionId)
+        if (bucket) {
+          bucket.delete(cleanup)
+          if (bucket.size === 0) cleanupsBySession.delete(payload.sessionId)
+        }
         cleanup = undefined
       }
     }
@@ -288,7 +317,15 @@ export function createNotificationLifecycleController(
       },
       { onClick, onClose: removeCleanup },
     )
-    if (cleanup) activeCleanups.add(cleanup)
+    if (cleanup) {
+      activeCleanups.add(cleanup)
+      let bucket = cleanupsBySession.get(payload.sessionId)
+      if (!bucket) {
+        bucket = new Set()
+        cleanupsBySession.set(payload.sessionId, bucket)
+      }
+      bucket.add(cleanup)
+    }
   }
 
   return {
@@ -296,6 +333,10 @@ export function createNotificationLifecycleController(
       activeSessionIds = new Set(
         sessionIds.map((id) => id.trim()).filter(Boolean),
       )
+      dismissActiveSessions()
+    },
+    notifyWindowFocused() {
+      dismissActiveSessions()
     },
     observeEvent(event) {
       observeRuntimeAssistantPreview(assistantPreviews, event, rawMdxPreviews)
@@ -384,6 +425,7 @@ export function createNotificationLifecycleController(
         }
       }
       activeCleanups.clear()
+      cleanupsBySession.clear()
     },
   }
 }

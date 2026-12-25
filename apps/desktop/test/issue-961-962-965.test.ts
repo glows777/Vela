@@ -826,7 +826,7 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
       ['İZ', { text: 'İZ', start: 34, end: 36 }],
     ] as const) {
       await findInput.fill(query)
-      await findBar.getByText('1 of 2', { exact: true }).waitFor()
+      await findBar.getByText('2 of 2', { exact: true }).waitFor()
       const hl = await readHighlights()
       expect(hl.all).toEqual([expected, expected])
       expect(pageErrors).toEqual([])
@@ -837,9 +837,9 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
 
     // Esc after clicking Next match closes find bar and clears highlights.
     await findInput.fill('istanbul')
-    await findBar.getByText('1 of 2', { exact: true }).waitFor()
-    await nextBtn.click()
     await findBar.getByText('2 of 2', { exact: true }).waitFor()
+    await nextBtn.click()
+    await findBar.getByText('1 of 2', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await findBar.waitFor({ state: 'detached' })
     expect(await readHighlights()).toEqual({ all: [], current: [] })
@@ -848,11 +848,11 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
     await page.keyboard.press(`${mod}+f`)
     await findBar.waitFor()
     await findInput.fill('istanbul')
-    await findBar.getByText('1 of 2', { exact: true }).waitFor()
-    await nextBtn.click()
     await findBar.getByText('2 of 2', { exact: true }).waitFor()
-    await prevBtn.click()
+    await nextBtn.click()
     await findBar.getByText('1 of 2', { exact: true }).waitFor()
+    await prevBtn.click()
+    await findBar.getByText('2 of 2', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await findBar.waitFor({ state: 'detached' })
     expect(await readHighlights()).toEqual({ all: [], current: [] })
@@ -892,9 +892,9 @@ test('in-session find matches lowercase Turkish İ queries and closes on Esc aft
     const drawerFind = drawer.locator('search[aria-label="Find in session"]')
     await drawerFind.waitFor()
     await drawerFind.getByLabel('Find in session').fill('layout')
-    await drawerFind.getByText('1 of 2', { exact: true }).waitFor()
-    await drawerFind.getByRole('button', { name: 'Next match' }).click()
     await drawerFind.getByText('2 of 2', { exact: true }).waitFor()
+    await drawerFind.getByRole('button', { name: 'Next match' }).click()
+    await drawerFind.getByText('1 of 2', { exact: true }).waitFor()
     await page.keyboard.press('Escape')
     await drawerFind.waitFor({ state: 'detached' })
     expect(

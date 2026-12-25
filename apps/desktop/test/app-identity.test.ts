@@ -77,7 +77,12 @@ describe('app identity metadata and menu model', () => {
     const fileSub =
       fileMenu && 'submenu' in fileMenu ? (fileMenu.submenu ?? []) : []
     expect(
-      fileSub.some((item) => 'role' in item && item.role === 'close'),
+      fileSub.some(
+        (item) =>
+          'action' in item &&
+          item.action === 'close_layer_or_window' &&
+          item.accelerator === 'CommandOrControl+W',
+      ),
     ).toBe(true)
 
     const viewProd = prod.find(

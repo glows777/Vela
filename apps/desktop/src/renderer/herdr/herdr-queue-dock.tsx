@@ -225,7 +225,10 @@ export function HerdrQueueDock({
                   })}
                   title={
                     isWorking
-                      ? t('herdr.queue.steerTitle')
+                      ? `${t('herdr.queue.steerTitle')} (${index === 0 ? '⇧⌘↩' : ''})`.replace(
+                          ' ()',
+                          '',
+                        )
                       : isBlocked
                         ? t('herdr.queue.resolveApprovalFirst')
                         : t('herdr.queue.sendNow')
@@ -241,7 +244,11 @@ export function HerdrQueueDock({
                   aria-label={t('herdr.queue.editAria', {
                     preview: previewText,
                   })}
-                  title={t('herdr.queue.editTitle')}
+                  title={
+                    index === queue.items.length - 1
+                      ? `${t('herdr.queue.editTitle')} (⌥↑)`
+                      : t('herdr.queue.editTitle')
+                  }
                   data-queue-action="edit"
                   onClick={() => onEdit(item.id)}
                 >

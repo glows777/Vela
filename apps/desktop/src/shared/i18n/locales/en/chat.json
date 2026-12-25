@@ -1,11 +1,11 @@
 {
   "chat.actions.branchNext": "Next branch",
   "chat.actions.branchPrev": "Previous branch",
+  "chat.actions.copiedAria": "Copied message",
   "chat.actions.copyAria": "Copy message",
   "chat.actions.copyAsMarkdown": "Copy as Markdown",
   "chat.actions.copyAsPlainText": "Copy as Plain Text",
   "chat.actions.copyFailedAria": "Could not copy message",
-  "chat.actions.copiedAria": "Copied message",
   "chat.actions.editAndResend": "Edit & resend",
   "chat.actions.forkFromHere": "Fork from here",
   "chat.actions.menuAria": "Message actions",
@@ -30,14 +30,15 @@
   "chat.annotate.copyPng": "Copy PNG",
   "chat.annotate.exportFailed": "Could not export annotated image.",
   "chat.annotate.hint": "Drag to mark up or pick Text to place a callout",
+  "chat.annotate.replaceAttachment": "Apply to attachment",
   "chat.annotate.textConfirm": "Place",
   "chat.annotate.textPlaceholder": "Add callout…",
   "chat.annotate.title": "Annotate image",
+  "chat.annotate.tooLarge": "Annotated image exceeds the 8 MiB limit.",
   "chat.annotate.toolArrow": "Arrow",
   "chat.annotate.toolPen": "Pen",
   "chat.annotate.toolRect": "Rectangle",
   "chat.annotate.toolText": "Text",
-  "chat.annotate.tooLarge": "Annotated image exceeds the 8 MiB limit.",
   "chat.approval.alreadyResolved": "This request was already resolved.",
   "chat.approval.approve": "Approve",
   "chat.approval.approving": "Approving…",
@@ -127,6 +128,7 @@
   "chat.composer.dropOverlay": "Drop files or images to attach",
   "chat.composer.engineAndModel": "Engine and model",
   "chat.composer.notSent": "Message not sent. Review the restored draft before sending again.",
+  "chat.composer.quotedMessagesAria": "Quoted messages",
   "chat.composer.readFailed": "Read failed",
   "chat.composer.reading": "Reading…",
   "chat.composer.removeAttachment": "Remove {name}",
@@ -446,15 +448,15 @@
   "chat.tool.kindShell": "Shell",
   "chat.tool.kindWebSearch": "Web search",
   "chat.tool.listSep": ", ",
+  "chat.tool.otherSteps": {
+    "one": "{count} other step",
+    "other": "{count} other steps"
+  },
   "chat.tool.ranCommands": {
     "one": "Ran {count} command",
     "other": "Ran {count} commands"
   },
   "chat.tool.ranCommandsAndOther": "{commands}, {other}",
-  "chat.tool.otherSteps": {
-    "one": "{count} other step",
-    "other": "{count} other steps"
-  },
   "chat.tool.rollupWorked": "Worked",
   "chat.tool.rollupWorkedFor": "Worked for {duration}",
   "chat.tool.rollupWorkedForAndTools": "Worked for {duration} · {tools}",

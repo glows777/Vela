@@ -449,23 +449,9 @@ export function findHerdrSelectedCollapseKey(args: {
     : ''
 }
 
-/**
- * Returns the next live AI agent needing human attention (`blocked`/`error` first,
- * then `unread`), cycling cleanly past `currentAddress` on repeated invocations.
- */
-export function findNextAttentionAgent(
-  snapshot: HerdrSnapshot,
-  currentAddress?: string | null,
-): string | null {
-  if (snapshot.connection !== 'connected') return null
-  if (snapshot.sidebarTree) {
-    const addrs = snapshot.sidebarTree.attentionAddresses
-    if (addrs.length === 0) return null
-    if (!currentAddress) return addrs[0]!
-    const idx = addrs.indexOf(currentAddress)
-    return idx < 0 ? addrs[0]! : addrs[(idx + 1) % addrs.length]!
-  }
-  const candidates = snapshot.terminals
+function orderedAttentionAddresses(snapshot: HerdrSnapshot): string[] {
+  if (snapshot.sidebarTree) return snapshot.sidebarTree.attentionAddresses
+  return snapshot.terminals
     .filter((terminal) => {
       if (terminal.state !== 'live') return false
       const tone = herdrTerminalTone(terminal)
@@ -480,12 +466,47 @@ export function findNextAttentionAgent(
         (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms)
       return timeDiff !== 0 ? timeDiff : a.address.localeCompare(b.address)
     })
+    .map((terminal) => terminal.address)
+}
 
-  if (candidates.length === 0) return null
-  if (!currentAddress) return candidates[0]!.address
-  const idx = candidates.findIndex((t) => t.address === currentAddress)
-  if (idx < 0) return candidates[0]!.address
-  return candidates[(idx + 1) % candidates.length]!.address
+/**
+ * Returns the next live AI agent needing human attention (`blocked`/`error` first,
+ * then `unread`), cycling cleanly past `currentAddress` on repeated invocations.
+ */
+export function findNextAttentionAgent(
+  snapshot: HerdrSnapshot,
+  currentAddress?: string | null,
+): string | null {
+  if (snapshot.connection !== 'connected') return null
+  const ordered = orderedAttentionAddresses(snapshot)
+  if (ordered.length === 0) return null
+  if (!currentAddress) return ordered[0]!
+  const idx = ordered.indexOf(currentAddress)
+  return idx < 0 ? ordered[0]! : ordered[(idx + 1) % ordered.length]!
+}
+
+/**
+ * Returns the next live AI agent needing attention OTHER than `excludeAddress`
+ * (used by `Cmd+Shift+S` Mark Done & Jump Next so marking the last unread chat
+ * never jumps back to itself).
+ */
+export function findNextAttentionAfterDone(
+  snapshot: HerdrSnapshot,
+  excludeAddress?: string | null,
+): string | null {
+  if (snapshot.connection !== 'connected') return null
+  const ordered = orderedAttentionAddresses(snapshot)
+  if (ordered.length === 0) return null
+  if (!excludeAddress) return ordered[0]!
+  const idx = ordered.indexOf(excludeAddress)
+  if (idx >= 0) {
+    for (let step = 1; step < ordered.length; step += 1) {
+      const candidate = ordered[(idx + step) % ordered.length]!
+      if (candidate !== excludeAddress) return candidate
+    }
+    return null
+  }
+  return ordered.find((addr) => addr !== excludeAddress) ?? null
 }
 
 /**

@@ -1,16 +1,18 @@
 import type {
+  DesktopPreferences,
   Project,
   Session,
+  SettingsState,
   ThemeAppearance,
   ThemePreference,
 } from '../../shared/bridge.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrSettings,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
-import {
-  createTranslator,
-  type SupportedLocale,
-} from '../../shared/i18n/index.ts'
-import { THEME_PRESET_LIST } from '../../shared/theme-palettes.ts'
+import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { projectName, sessionProjectId, visibleSession } from '../format.ts'
@@ -25,6 +27,11 @@ import { getLocaleState } from '../i18n.tsx'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import { resolveRenderedThemeMode } from '../theme.ts'
+import {
+  buildInlineSettingPaletteItems,
+  buildThemePresetPaletteItems,
+  createPaletteTranslators,
+} from './app-palette-inline-settings.ts'
 import type { CommandPaletteItem } from './command-palette-model.ts'
 
 export async function resumeHerdrAgentFromPalette(
@@ -57,15 +64,6 @@ export async function resumeHerdrAgentFromPalette(
 }
 
 const MAX_FINISHED_AGENTS_IN_PALETTE = 20
-
-const PRESET_DESC_KEYS = {
-  mono: 'nav.theme.presetDesc.mono',
-  vela: 'nav.theme.presetDesc.vela',
-  'soft-dark': 'nav.theme.presetDesc.softDark',
-  linen: 'nav.theme.presetDesc.linen',
-  pacific: 'nav.theme.presetDesc.pacific',
-  dusk: 'nav.theme.presetDesc.dusk',
-} as const
 
 function agentPaletteTone(
   terminal: HerdrTerminal,
@@ -122,6 +120,11 @@ export function buildAppPaletteItems({
   setTheme,
   appearance,
   updateAppearance,
+  settings,
+  herdrSettings,
+  markDoneAndJumpNext,
+  updatePreferences,
+  updateHerdrSettings,
 }: {
   locale?: SupportedLocale
   projects: readonly Project[]
@@ -160,11 +163,13 @@ export function buildAppPaletteItems({
   setTheme: (theme: ThemePreference) => void
   appearance?: ThemeAppearance
   updateAppearance?: (patch: Partial<ThemeAppearance>) => void
+  settings?: SettingsState
+  herdrSettings?: HerdrSettings
+  markDoneAndJumpNext?: () => void
+  updatePreferences?: (patch: Partial<DesktopPreferences>) => void
+  updateHerdrSettings?: (patch: Partial<HerdrSettings>) => void
 }): CommandPaletteItem[] {
-  const t = createTranslator(locale)
-  const tEn = createTranslator('en')
-  const bi = (labelEn: string, kwEn: string, kwLoc: string) =>
-    locale === 'en' ? kwEn : [labelEn, kwEn, kwLoc].filter(Boolean).join(' ')
+  const { t, tEn, bi } = createPaletteTranslators(locale)
 
   const projectMap = new Map(projects.map((item) => [item.id, item]))
   const projectItems: CommandPaletteItem[] = projects.map((item) => ({
@@ -743,55 +748,24 @@ export function buildAppPaletteItems({
       ),
       onSelect: () => setTheme('high-contrast'),
     },
-    ...(updateAppearance
-      ? [
-          ...THEME_PRESET_LIST.map((preset) => {
-            const descKey = PRESET_DESC_KEYS[preset.id]
-            const localizedDesc = descKey ? t(descKey) : preset.description
-            return {
-              id: `cmd:theme-preset-${preset.id}`,
-              group: 'Commands' as const,
-              label: t('nav.palette.cmd.themePreset', { label: preset.label }),
-              detail: localizedDesc,
-              iconKind: 'theme' as const,
-              keywords: `${bi(
-                tEn('nav.palette.cmd.themePreset', { label: preset.label }),
-                `${tEn('nav.palette.cmd.themePresetKeywords')} ${preset.id} ${preset.label} ${preset.description}`,
-                t('nav.palette.cmd.themePresetKeywords'),
-              )}`,
-              onSelect: () =>
-                updateAppearance({
-                  ...(preset.preferredMode
-                    ? { theme: preset.preferredMode }
-                    : resolveRenderedThemeMode(
-                          appearance?.theme ?? 'system',
-                        ) === 'high-contrast'
-                      ? { theme: 'light' }
-                      : {}),
-                  themePreset: preset.id,
-                  themeAccent: '',
-                }),
-            }
-          }),
-          ...(appearance?.themeAccent
-            ? [
-                {
-                  id: 'cmd:theme-reset-accent',
-                  group: 'Commands' as const,
-                  label: t('nav.palette.cmd.themeResetAccent'),
-                  iconKind: 'theme' as const,
-                  keywords: bi(
-                    tEn('nav.palette.cmd.themeResetAccent'),
-                    tEn('nav.palette.cmd.themeResetAccentKeywords'),
-                    t('nav.palette.cmd.themeResetAccentKeywords'),
-                  ),
-                  onSelect: () => updateAppearance({ themeAccent: '' }),
-                },
-              ]
-            : []),
-        ]
-      : []),
+    ...buildThemePresetPaletteItems({ locale, appearance, updateAppearance }),
   ]
 
-  return [...projectItems, ...agentItems, ...sessionItems, ...commands]
+  const inlineItems = buildInlineSettingPaletteItems({
+    locale,
+    shiftMod,
+    settings,
+    herdrConnected,
+    herdrSettings,
+    markDoneAndJumpNext,
+    updatePreferences,
+    updateHerdrSettings,
+  })
+  return [
+    ...projectItems,
+    ...agentItems,
+    ...sessionItems,
+    ...inlineItems,
+    ...commands,
+  ]
 }

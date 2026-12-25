@@ -15,6 +15,7 @@ export type SimpleMessageKey =
   | "herdr.composer.attachTitle" | "herdr.composer.queueFollowUp"
   | "herdr.composer.queueFollowUpTitle" | "herdr.composer.send" | "herdr.composer.sendTitle"
   | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac" | "herdr.composer.steerTitleOther"
+  | "herdr.composer.suggestionEditTitle" | "herdr.composer.suggestionHint"
   | "herdr.connection.connected" | "herdr.connection.disabled" | "herdr.connection.disconnected"
   | "herdr.connection.unavailable" | "herdr.context.clickToCompact" | "herdr.drawer.aria.artifacts"
   | "herdr.drawer.aria.change" | "herdr.drawer.aria.commit" | "herdr.drawer.aria.files"
@@ -23,21 +24,24 @@ export type SimpleMessageKey =
   | "herdr.drawer.title.artifacts" | "herdr.drawer.title.change" | "herdr.drawer.title.commit"
   | "herdr.drawer.title.files" | "herdr.empty.localMachine"
   | "herdr.empty.starter.investigateFailures" | "herdr.empty.starter.reviewDiff"
-  | "herdr.empty.starter.summarize" | "herdr.finished.exitZero" | "herdr.finished.loadingScreen"
-  | "herdr.finished.newAgentHere" | "herdr.finished.noOutput" | "herdr.finished.resumeFailed"
-  | "herdr.finished.resumeSession" | "herdr.launch.bridgeUnavailable"
-  | "herdr.launch.firstMessageUndelivered" | "herdr.launch.missingPayload"
-  | "herdr.message.cancelEditingAria" | "herdr.message.editHint" | "herdr.message.editingBanner"
-  | "herdr.message.editLabel" | "herdr.message.retryHint" | "herdr.message.rewindLabel"
-  | "herdr.message.you" | "herdr.model.choicesAria" | "herdr.model.clearFilter"
-  | "herdr.model.continuing" | "herdr.model.dismissErrorAria" | "herdr.model.effort.high"
-  | "herdr.model.effort.low" | "herdr.model.effort.max" | "herdr.model.effort.medium"
-  | "herdr.model.effort.minimal" | "herdr.model.effort.off" | "herdr.model.effort.xhigh"
-  | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle" | "herdr.model.error.applyFailed"
-  | "herdr.model.error.timeout" | "herdr.model.error.unavailable" | "herdr.model.filterAria"
-  | "herdr.model.filterPlaceholder" | "herdr.model.heading" | "herdr.model.loading"
-  | "herdr.model.mode" | "herdr.model.noneAvailable" | "herdr.model.persistsDefault"
-  | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
+  | "herdr.empty.starter.summarize" | "herdr.fastLauncher.enginesAria" | "herdr.fastLauncher.hints"
+  | "herdr.fastLauncher.hintsWithWorkspace" | "herdr.fastLauncher.moreOptions"
+  | "herdr.fastLauncher.nextWorkspace" | "herdr.fastLauncher.prevWorkspace"
+  | "herdr.fastLauncher.title" | "herdr.fastLauncher.worktree" | "herdr.fastLauncher.worktreeHint"
+  | "herdr.finished.exitZero" | "herdr.finished.loadingScreen" | "herdr.finished.newAgentHere"
+  | "herdr.finished.noOutput" | "herdr.finished.resumeFailed" | "herdr.finished.resumeSession"
+  | "herdr.launch.bridgeUnavailable" | "herdr.launch.firstMessageUndelivered"
+  | "herdr.launch.missingPayload" | "herdr.message.cancelEditingAria" | "herdr.message.editHint"
+  | "herdr.message.editingBanner" | "herdr.message.editLabel" | "herdr.message.retryHint"
+  | "herdr.message.rewindLabel" | "herdr.message.you" | "herdr.model.choicesAria"
+  | "herdr.model.clearFilter" | "herdr.model.continuing" | "herdr.model.dismissErrorAria"
+  | "herdr.model.effort.high" | "herdr.model.effort.low" | "herdr.model.effort.max"
+  | "herdr.model.effort.medium" | "herdr.model.effort.minimal" | "herdr.model.effort.off"
+  | "herdr.model.effort.xhigh" | "herdr.model.effortButton" | "herdr.model.effortDefaultTitle"
+  | "herdr.model.error.applyFailed" | "herdr.model.error.timeout" | "herdr.model.error.unavailable"
+  | "herdr.model.filterAria" | "herdr.model.filterPlaceholder" | "herdr.model.heading"
+  | "herdr.model.loading" | "herdr.model.mode" | "herdr.model.noneAvailable"
+  | "herdr.model.persistsDefault" | "herdr.model.reasoningEffort" | "herdr.model.switchAndContinue"
   | "herdr.model.switchAndContinueArmHint" | "herdr.model.switchInTerminal"
   | "herdr.newAgent.agentTemplateLabel" | "herdr.newAgent.badgeEmpty" | "herdr.newAgent.badgeFolder"
   | "herdr.newAgent.bypassPermissions" | "herdr.newAgent.chooseFolder"
@@ -124,6 +128,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.bind.time.minutesAgo": { readonly count: string | number }
   readonly "herdr.composer.label": { readonly title: string | number }
   readonly "herdr.composer.runningPlaceholder": { readonly shortcut: string | number }
+  readonly "herdr.composer.suggestionEditAria": { readonly suggestion: string | number }
+  readonly "herdr.composer.suggestionSendAria": { readonly suggestion: string | number }
   readonly "herdr.context.compactAria": { readonly summary: string | number }
   readonly "herdr.context.tooltipUsedOnly": { readonly used: string | number }
   readonly "herdr.context.tooltipWithMax": { readonly max: string | number; readonly percent: string | number; readonly used: string | number }

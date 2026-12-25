@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
+import { dismissTopCloseLayer } from './close-layer.ts'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
 import { parseJumpDigitKey } from './sidebar-jump.ts'
 
@@ -92,6 +93,7 @@ export function useAppShortcuts({
   onGoForward,
   onStopSession,
   onJumpNextAttentionAgent,
+  onMarkDoneAndJumpNext,
   onJumpSidebarIndex,
   onCycleLandmarkFocus,
 }: {
@@ -112,6 +114,7 @@ export function useAppShortcuts({
   onGoForward: () => boolean
   onStopSession?: () => boolean
   onJumpNextAttentionAgent?: () => boolean
+  onMarkDoneAndJumpNext?: () => void
   onJumpSidebarIndex?: (index1Based: number) => boolean
   onCycleLandmarkFocus?: (direction: 1 | -1) => boolean
 }) {
@@ -119,6 +122,8 @@ export function useAppShortcuts({
   stopSessionRef.current = onStopSession
   const jumpAttentionRef = useRef(onJumpNextAttentionAgent)
   jumpAttentionRef.current = onJumpNextAttentionAgent
+  const markDoneRef = useRef(onMarkDoneAndJumpNext)
+  markDoneRef.current = onMarkDoneAndJumpNext
   const jumpSidebarRef = useRef(onJumpSidebarIndex)
   jumpSidebarRef.current = onJumpSidebarIndex
   const cycleFocusRef = useRef(onCycleLandmarkFocus)
@@ -129,7 +134,13 @@ export function useAppShortcuts({
   useEffect(() => {
     if (!ready) return
     const onShortcut = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.key === 'Process' ||
+        event.keyCode === 229 ||
+        event.repeat
+      ) {
         return
       }
       const hasOpenDialog = overlayStack.isBlocked() || hasUnmanagedOpenDialog()
@@ -218,6 +229,10 @@ export function useAppShortcuts({
         return
       }
       const key = event.key.toLowerCase()
+      if (!event.shiftKey && key === 'w' && dismissTopCloseLayer()) {
+        event.preventDefault()
+        return
+      }
       if (
         !event.shiftKey &&
         shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)
@@ -231,6 +246,15 @@ export function useAppShortcuts({
         if (key === 'i' && hasSessionsRail && !inEditable) {
           event.preventDefault()
           onTogglePanel()
+        } else if (
+          key === 's' &&
+          !inEditable &&
+          !inNonComposerTextarea &&
+          !isInsideTerminal(event.target) &&
+          markDoneRef.current
+        ) {
+          event.preventDefault()
+          markDoneRef.current()
         }
         return
       }

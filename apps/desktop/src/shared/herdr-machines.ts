@@ -53,6 +53,8 @@ export type HerdrSettings = {
   /** Opt-in (default false): pass Vela Desktop host context to new Claude/Codex/pi/Vela launches. */
   injectHostContext: boolean
   notifyOnTurnComplete: boolean
+  /** Optional default Herdr engine/template for 1-keystroke `Cmd+N` direct launch (`null` = show Fast Launcher). */
+  defaultAgent?: string | null
   /** Qualified terminal addresses whose notifications are muted. */
   mutedTerminals: string[]
   /** Space keys (`<machineKey>::<spaceId>`) whose notifications are muted. */
@@ -64,6 +66,7 @@ export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   bypassPermissionsByDefault: true,
   injectHostContext: false,
   notifyOnTurnComplete: true,
+  defaultAgent: null,
   mutedTerminals: [],
   mutedSpaces: [],
 }

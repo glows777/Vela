@@ -7,8 +7,16 @@
 import type { ISearchResultChangeEvent, SearchAddon } from '@xterm/addon-search'
 import type { Terminal } from '@xterm/xterm'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { useI18n } from '../i18n.tsx'
+import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { terminalStyles as styles } from './herdr-chat-styles.ts'
 import type {
   ResolvedTerminalSurface,
@@ -202,7 +210,16 @@ export function TerminalFindBar({
   onClose,
 }: TerminalFindBarProps) {
   const { t } = useI18n()
+  const findId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
+
+  useOverlayLayer({
+    id: `terminal-find-${findId}`,
+    kind: 'find',
+    active: open,
+    blocksAppShortcuts: false,
+    onDismiss: onClose,
+  })
 
   useEffect(() => {
     void focusSeq

@@ -101,6 +101,7 @@ export type HerdrRuntime = {
     listener: (preview: HerdrLivePreview) => void,
   ): () => void
   setPaused(paused: boolean): void
+  notifyWindowFocused(): void
   notifyVelaSessionChanged(sessionId: string): void
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void
   getSettings(): HerdrSettings
@@ -545,6 +546,10 @@ export function createHerdrRuntime(
         client.reconnect()
       }
       emitSnapshot(snap)
+    },
+    notifyWindowFocused(): void {
+      if (disposed) return
+      notificationController?.notifyWindowFocused()
     },
     notifyVelaSessionChanged(sessionId: string): void {
       if (disposed) return

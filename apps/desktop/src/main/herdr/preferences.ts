@@ -43,6 +43,15 @@ function sanitizeStringList(value: unknown): string[] | undefined {
   return out
 }
 
+function sanitizeDefaultAgent(value: unknown): string | null | undefined {
+  if (value === null) return null
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (trimmed.length > 128 || CONTROL_CHARS.test(trimmed)) return undefined
+  return trimmed
+}
+
 function defaultSettings(): HerdrSettings {
   return {
     suppressWhenHerdrFrontmost:
@@ -51,6 +60,7 @@ function defaultSettings(): HerdrSettings {
       DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
     injectHostContext: DEFAULT_HERDR_SETTINGS.injectHostContext,
     notifyOnTurnComplete: DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    defaultAgent: DEFAULT_HERDR_SETTINGS.defaultAgent ?? null,
     mutedTerminals: [],
     mutedSpaces: [],
   }
@@ -92,9 +102,11 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
     bypassPermissionsByDefault?: unknown
     injectHostContext?: unknown
     notifyOnTurnComplete?: unknown
+    defaultAgent?: unknown
     mutedTerminals?: unknown
     mutedSpaces?: unknown
   }
+  const defaultAgent = sanitizeDefaultAgent(rec.defaultAgent)
   return {
     suppressWhenHerdrFrontmost:
       typeof rec.suppressWhenHerdrFrontmost === 'boolean'
@@ -112,6 +124,7 @@ export function loadHerdrSettings(userDataDir?: string): HerdrSettings {
       typeof rec.notifyOnTurnComplete === 'boolean'
         ? rec.notifyOnTurnComplete
         : DEFAULT_HERDR_SETTINGS.notifyOnTurnComplete,
+    defaultAgent: defaultAgent ?? null,
     mutedTerminals: sanitizeStringList(rec.mutedTerminals) ?? [],
     mutedSpaces: sanitizeStringList(rec.mutedSpaces) ?? [],
   }
@@ -140,6 +153,10 @@ export function saveHerdrSettings(
       typeof patch.notifyOnTurnComplete === 'boolean'
         ? patch.notifyOnTurnComplete
         : current.notifyOnTurnComplete,
+    defaultAgent:
+      patch.defaultAgent !== undefined
+        ? (sanitizeDefaultAgent(patch.defaultAgent) ?? null)
+        : (current.defaultAgent ?? null),
     mutedTerminals:
       sanitizeStringList(patch.mutedTerminals) ?? current.mutedTerminals,
     mutedSpaces: sanitizeStringList(patch.mutedSpaces) ?? current.mutedSpaces,

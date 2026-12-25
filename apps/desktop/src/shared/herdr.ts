@@ -276,6 +276,8 @@ export type HerdrRunInput = {
   bypassPermissions?: boolean
   /** Optional per-launch opt-in override for injecting Vela Desktop host context (`claude`, `codex`, `pi`, `vela`). */
   injectHostContext?: boolean
+  /** Optional local-only flag: launch the agent inside a freshly created Git worktree of `cwd`. */
+  worktree?: boolean
 }
 
 export type HerdrSendOptions = {

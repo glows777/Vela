@@ -193,7 +193,7 @@ export function useSessionMessageActions({
   )
   const handleReplyMessage = useCallback(
     (message: DisplayMessage) => {
-      composerDraft(`session:${session.sessionId}`).setReplyQuote({
+      composerDraft(`session:${session.sessionId}`).addReplyQuote({
         messageId: message.id,
         authorLabel: message.role === 'user' ? t('common.you') : 'Vela',
         timestamp: formatClock(message.createdAt, locale) || undefined,

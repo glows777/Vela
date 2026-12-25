@@ -48,6 +48,7 @@ export type HerdrIpcController = {
   readonly client: HerdrClient
   readonly runtime: HerdrRuntime
   notifyWindowVisibility(anyVisible: boolean): void
+  notifyWindowFocused(): void
   setExternalActive(active: boolean): void
   notifyVelaSessionChanged(sessionId: string): void
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void
@@ -259,6 +260,10 @@ export function setupHerdrIpc(
     notifyWindowVisibility(anyVisible: boolean) {
       if (disposed) return
       pauseState.setWindowsVisible(anyVisible)
+    },
+    notifyWindowFocused() {
+      if (disposed) return
+      runtime.notifyWindowFocused()
     },
     setExternalActive(active: boolean) {
       if (disposed) return
