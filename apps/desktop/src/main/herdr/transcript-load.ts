@@ -9,6 +9,7 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import { HERDR_SLASH_ECHO_PREFIX } from '../../shared/herdr-slash-echo.ts'
 import {
   type LocalVelaCandidatesLister,
   resolveSessionBinding,
@@ -30,6 +31,10 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import {
+  createTranscriptSlashEchoTracker,
+  type HerdrSlashEchoTracker,
+} from './slash-echo.ts'
 import { sanitizeTranscriptError } from './transcript-byte-io.ts'
 import {
   createTranscriptTailReader,
@@ -76,6 +81,7 @@ export type HerdrTranscriptServiceOptions = {
   prefetchDelayMs?: number
   livePreviewSettlingTtlMs?: number
   sendNudgeDelaysMs?: readonly [number, number]
+  slashEchoWaitMs?: number
   onBindingResolved?: (terminal: HerdrTerminal, binding: SessionBinding) => void
   getSessionTitle?: (address: string) => string | undefined
   io?: TranscriptIO
@@ -84,6 +90,77 @@ export type HerdrTranscriptServiceOptions = {
 export type InFlightEarlierEntry = {
   bindingKey: string
   promise: Promise<HerdrTranscriptState<Message>>
+}
+
+export function resolveTranscriptTimingOptions(
+  options: HerdrTranscriptServiceOptions,
+): {
+  pendingPollMs: number
+  remoteWorkingPollMs: number
+  prefetchDelayMs: number
+  sendNudgeDelaysMs: readonly [number, number]
+  homeDir: string
+  agyDataDir?: string
+} {
+  return {
+    pendingPollMs: Math.max(20, options.pendingPollMs ?? 800),
+    remoteWorkingPollMs: Math.max(20, options.remoteWorkingPollMs ?? 800),
+    prefetchDelayMs: Math.max(0, options.prefetchDelayMs ?? 80),
+    sendNudgeDelaysMs: options.sendNudgeDelaysMs ?? [350, 1200],
+    homeDir: options.homeDir ?? '',
+    agyDataDir: options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR,
+  }
+}
+
+export function resumePausedWatchedAddresses(input: {
+  pausedAddresses: Set<string>
+  desiredWatched: ReadonlySet<string>
+  bumpWatchGen: (address: string) => number
+  isValidGen: (address: string, gen: number) => boolean
+  load: (address: string, gen: number) => Promise<HerdrTranscriptState<Message>>
+  emit: (state: HerdrTranscriptState<Message>) => void
+}): void {
+  const toResume = [...input.pausedAddresses].filter((address) =>
+    input.desiredWatched.has(address),
+  )
+  input.pausedAddresses.clear()
+  for (const address of toResume) {
+    const gen = input.bumpWatchGen(address)
+    void input
+      .load(address, gen)
+      .then((state) => {
+        if (input.isValidGen(address, gen)) input.emit(state)
+      })
+      .catch(() => {})
+  }
+}
+
+export function createServiceSlashEchoTracker(input: {
+  readScreen: (address: string) => Promise<string | null>
+  getCached: (address: string) => TranscriptCacheEntry | undefined
+  isActive: () => boolean
+  emit: (state: HerdrTranscriptState<Message>) => void
+  waitMs?: number
+}): HerdrSlashEchoTracker {
+  const tracker = createTranscriptSlashEchoTracker({
+    readScreen: input.readScreen,
+    getSnapshot: (address) => {
+      const cached = input.getCached(address)
+      return cached
+        ? { bindingKey: cached.bindingKey, messages: cached.state.messages }
+        : null
+    },
+    onEchoReady: (address) => {
+      const cached = input.getCached(address)
+      if (input.isActive() && cached) {
+        input.emit(
+          tracker.applyToState(address, cached.bindingKey, cached.state),
+        )
+      }
+    },
+    waitMs: input.waitMs,
+  })
+  return tracker
 }
 
 export type TranscriptCacheEntry = {
@@ -471,13 +548,22 @@ export function persistAutoSessionLabel(input: {
 export function buildCommittedTranscriptMeta(
   state: HerdrTranscriptState<Message>,
 ) {
-  const lastAssistantText = extractLastAssistantText(state.messages)
-  const lastMsg = state.messages.at(-1)
+  const realMessages = state.messages.some((m) =>
+    m.id.startsWith(HERDR_SLASH_ECHO_PREFIX),
+  )
+    ? state.messages.filter((m) => !m.id.startsWith(HERDR_SLASH_ECHO_PREFIX))
+    : state.messages
+  const cleanState =
+    realMessages === state.messages
+      ? state
+      : { ...state, messages: realMessages }
+  const lastAssistantText = extractLastAssistantText(realMessages)
+  const lastMsg = realMessages.at(-1)
   return {
     totalLines: state.totalLines,
     lastMessageId: lastMsg?.id ?? null,
     lastMessageRole: lastMsg?.role ?? null,
-    awaitingReply: isTranscriptAwaitingReply(state),
+    awaitingReply: isTranscriptAwaitingReply(cleanState),
     lastAssistantText,
   }
 }

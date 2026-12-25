@@ -27,7 +27,9 @@ import {
 import {
   type ArtifactSaveFileResult,
   type ArtifactSessionHandle,
+  isOfficeOrZipArtifactPath,
   isTextReadableArtifactMime,
+  OFFICE_ZIP_MAX_COMPRESSED_BYTES,
 } from '../../shared/artifacts.ts'
 import type { ThemeAppearance } from '../../shared/bridge.ts'
 import { resolveTheme, windowMaterialOptions } from '../window-material.ts'
@@ -309,7 +311,12 @@ export function createArtifactPopoutController(
     const asset = await options.workspaceProxy.readAsset(
       entry.target,
       entry.entryPath,
-      { mimeOverride: entry.mimeOverride },
+      {
+        mimeOverride: entry.mimeOverride,
+        ...(isOfficeOrZipArtifactPath(entry.entryPath)
+          ? { maxBytes: OFFICE_ZIP_MAX_COMPRESSED_BYTES }
+          : {}),
+      },
     )
     return {
       bytes: asset.bytes,

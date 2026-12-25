@@ -37,6 +37,7 @@ import {
   type IncrementalTokenState,
   tokenizeCodeIncremental,
 } from './code-highlight-incremental.ts'
+import { useCopySweep } from './copy-sweep.ts'
 
 const useBeforePaint =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
@@ -148,6 +149,7 @@ export function StandardCodeBlock({
   const isStreaming = Boolean(streaming ?? scope?.live)
   const defaultWrapped = isProseWrapLanguage(language)
   const [copy, setCopy] = useState<'idle' | 'copied' | 'error'>('idle')
+  const { sweeping, sweepNonce, triggerSweep } = useCopySweep()
   const [wrapOverride, setWrapOverride] = useState<boolean | undefined>(
     () => peekCodeBlockState(scope, offset)?.wrapped,
   )
@@ -255,6 +257,7 @@ export function StandardCodeBlock({
     void vela.copyMessageCode(text.replace(/\n$/, '')).then(
       () => {
         setCopy('copied')
+        triggerSweep()
         resetTimer.current = setTimeout(() => setCopy('idle'), 1800)
       },
       () => {
@@ -323,7 +326,16 @@ export function StandardCodeBlock({
         className={styles.body}
         data-overflow-left={overflow.canScrollLeft ? 'true' : undefined}
         data-overflow-right={overflow.canScrollRight ? 'true' : undefined}
+        data-copy-sweep={sweeping ? 'true' : undefined}
       >
+        {sweeping ? (
+          <span
+            key={sweepNonce}
+            className="vela-copy-sweep-overlay"
+            data-copy-sweep-overlay="true"
+            aria-hidden="true"
+          />
+        ) : null}
         <pre
           ref={block}
           className={cn(styles.pre, wrapped ? styles.wrap : styles.nowrap)}
