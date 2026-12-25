@@ -57,6 +57,64 @@ export function isDarkNeutralPanelRgb(
   return hi <= DARK_PANEL_MAX_CHANNEL && hi - lo <= NEUTRAL_SPREAD_MAX
 }
 
+/**
+ * Parses a rendered inline CSS `background-color` (`#rgb`, `#rrggbb`, `rgb(...)`,
+ * or `rgba(...)`) and returns true only when it is an opaque/semi-opaque
+ * dark-neutral RGB panel color. Prevents overwriting selection or Find overlays.
+ */
+export function isDarkNeutralCssColor(cssColor: string): boolean {
+  const trimmed = cssColor.trim()
+  if (!trimmed) return false
+  const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(trimmed)
+  if (hex6) {
+    return isDarkNeutralPanelRgb(
+      Number.parseInt(hex6[1]!, 16),
+      Number.parseInt(hex6[2]!, 16),
+      Number.parseInt(hex6[3]!, 16),
+    )
+  }
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(trimmed)
+  if (hex3) {
+    return isDarkNeutralPanelRgb(
+      Number.parseInt(hex3[1]! + hex3[1]!, 16),
+      Number.parseInt(hex3[2]! + hex3[2]!, 16),
+      Number.parseInt(hex3[3]! + hex3[3]!, 16),
+    )
+  }
+  const rgb =
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
+      trimmed,
+    )
+  if (!rgb) return false
+  if (rgb[4] !== undefined && Number(rgb[4]) < 0.5) return false
+  return isDarkNeutralPanelRgb(
+    Math.min(255, Number(rgb[1])),
+    Math.min(255, Number(rgb[2])),
+    Math.min(255, Number(rgb[3])),
+  )
+}
+
+/**
+ * Guards rendered DOM span rescue against clobbering xterm cursors, search/Find
+ * decorations (`xterm-decoration-top`), or text selection highlights whose
+ * rendered `backgroundColor` is no longer the underlying dark-neutral RGB panel.
+ */
+export function shouldRescueRenderedLightPanelSpan(
+  cell: LightPanelCellLike | undefined,
+  renderedBgColor: string,
+  classList: { contains(token: string): boolean },
+): boolean {
+  if (!cell) return false
+  if (
+    classList.contains('xterm-cursor') ||
+    classList.contains('xterm-decoration-top')
+  ) {
+    return false
+  }
+  if (!renderedBgColor || !isDarkNeutralCssColor(renderedBgColor)) return false
+  return shouldRescueLightPanelCell(cell)
+}
+
 /** Returns true for neutral mid-grey dimmed placeholder RGB foregrounds (e.g. `/btw`). */
 export function isDimMidGreyRgb(r: number, g: number, b: number): boolean {
   const hi = Math.max(r, g, b)
@@ -238,16 +296,21 @@ export function applyLightPanelRescueToTerminal(
       col = advanceColForText(line, col, text)
 
       if (!(node instanceof HTMLSpanElement)) continue
-      if (node.classList.contains('xterm-cursor')) continue
-      if (!node.style.backgroundColor) continue
-
       const cell = line.getCell(nodeStartCol)
-      if (!cell || !shouldRescueLightPanelCell(cell)) continue
+      if (
+        !shouldRescueRenderedLightPanelSpan(
+          cell,
+          node.style.backgroundColor,
+          node.classList,
+        )
+      ) {
+        continue
+      }
 
       node.style.backgroundColor = panelBg
-      if (cell.isFgDefault()) {
+      if (cell!.isFgDefault()) {
         node.style.color = ''
-      } else if (cell.isFgRGB()) {
+      } else if (cell!.isFgRGB()) {
         node.style.color = mutedFg
       }
       node.dataset.velaLightPanelRescued = 'true'

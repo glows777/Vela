@@ -24,6 +24,7 @@ import {
   seedComposerDraft,
   subscribeComposerDraftPresence,
 } from '../src/renderer/components/composer-drafts.ts'
+import { cycleLandmarkFocus } from '../src/renderer/frame/landmark-focus.ts'
 import {
   getVisibleSidebarJumpTargets,
   invokeSidebarJumpTarget,
@@ -53,10 +54,12 @@ import {
 import {
   deriveLightPanelBackground,
   isDarkFullCanvasBuffer,
+  isDarkNeutralCssColor,
   isDarkNeutralPanelRgb,
   isDimMidGreyRgb,
   type LightPanelCellLike,
   shouldRescueLightPanelCell,
+  shouldRescueRenderedLightPanelSpan,
 } from '../src/renderer/herdr/terminal-light-panel.ts'
 import { resolveTerminalAppearance } from '../src/renderer/herdr/terminal-theme.ts'
 import {
@@ -412,6 +415,238 @@ describe('B4 sidebar jump targets, terminal shortcut passthrough & scheduled/arc
     expect(formatScheduledWhen(parsed!, parsed! - 60_000)).toBe('09:30')
   })
 
+  test('HerdrScheduledSendService does not spin a 10ms timer when a due entry waits on a working terminal', async () => {
+    const dir = makeTempDir('vela-sched-nospin-')
+    const sent: string[] = []
+    const nowMs = 1_700_000_000_000
+    let snap = makeSnapshot([
+      makeTerminal('t1', { status: { state: 'working' } }),
+      makeTerminal('t2', { status: { state: 'idle' } }),
+    ])
+    const client: HerdrScheduledSendClient = {
+      getSnapshot: () => snap,
+      get: async (addr) => snap.terminals.find((t) => t.address === addr)!,
+      send: async () => ({ delivered: true, settled: true }),
+      keys: async () => ({ delivered: true, settled: true }),
+      setScheduledSends: () => {},
+    }
+
+    const armedDelays: number[] = []
+    const origSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((
+      fn: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      armedDelays.push(Number(delay ?? 0))
+      return origSetTimeout(fn, delay, ...args)
+    }) as typeof setTimeout
+
+    const svc = new HerdrScheduledSendService({
+      client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliver: async (terminal, text) => {
+        sent.push(`${terminal}:${text}`)
+      },
+    })
+    try {
+      // Already-due entry on working terminal must NOT arm a 10ms spin timer.
+      svc.setScheduledSend({
+        terminal: 't1',
+        text: 'Wait for idle',
+        sendAt: nowMs - 500,
+      })
+      await svc.sendScheduledNow('t1')
+      await new Promise((r) => origSetTimeout(r, 40))
+      expect(armedDelays).toEqual([])
+      expect(sent).toEqual([])
+
+      // Adding a future entry on t2 arms ONLY the 5000ms timer, never a 10ms spin for due t1.
+      svc.setScheduledSend({
+        terminal: 't2',
+        text: 'Later',
+        sendAt: nowMs + 5_000,
+      })
+      expect(armedDelays).toEqual([5_000])
+
+      // When t1 settles, observeSnapshot dispatches t1 immediately.
+      snap = makeSnapshot([
+        makeTerminal('t1', { status: { state: 'done' } }),
+        makeTerminal('t2', { status: { state: 'idle' } }),
+      ])
+      svc.observeSnapshot(snap)
+      await new Promise((r) => origSetTimeout(r, 20))
+      expect(sent).toEqual(['t1:Wait for idle'])
+    } finally {
+      svc.dispose()
+      globalThis.setTimeout = origSetTimeout
+    }
+  })
+
+  test('cycleLandmarkFocus skips hidden main when right drawer is maximized and avoids Sidebar trap', () => {
+    const origNode = Object.getOwnPropertyDescriptor(globalThis, 'Node')
+    const origHtml = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement')
+
+    class FakeNode {
+      parent: FakeElement | null = null
+      children: FakeElement[] = []
+      contains(target: unknown): boolean {
+        let cur = target as FakeNode | null
+        while (cur) {
+          if (cur === this) return true
+          cur = cur.parent
+        }
+        return false
+      }
+    }
+    class FakeElement extends FakeNode {
+      attrs = new Map<string, string>()
+      classes = new Set<string>()
+      constructor(
+        public tagName: string,
+        private readonly doc: { activeElement: FakeElement | null },
+        attrs: Record<string, string> = {},
+        classes: string[] = [],
+      ) {
+        super()
+        for (const [k, v] of Object.entries(attrs)) this.attrs.set(k, v)
+        for (const c of classes) this.classes.add(c)
+      }
+      append(child: FakeElement) {
+        child.parent = this
+        this.children.push(child)
+        return child
+      }
+      hasAttribute(name: string) {
+        return this.attrs.has(name)
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs.set(name, val)
+      }
+      matches(selector: string): boolean {
+        return selector.split(',').some((raw) => {
+          const s = raw.trim()
+          if (s.includes('.hidden')) return this.classes.has('hidden')
+          if (s.includes('data-vela-sidebar="true"')) {
+            return (
+              this.tagName === 'ASIDE' &&
+              this.attrs.get('data-vela-sidebar') === 'true' &&
+              this.attrs.get('data-collapsed') !== 'true'
+            )
+          }
+          if (s.includes('data-vela-right-drawer="true"')) {
+            return (
+              this.tagName === 'ASIDE' &&
+              this.attrs.get('data-vela-right-drawer') === 'true' &&
+              this.attrs.get('data-collapsed') !== 'true'
+            )
+          }
+          if (s === 'main') return this.tagName === 'MAIN'
+          if (s.startsWith('textarea')) return this.tagName === 'TEXTAREA'
+          if (s.startsWith('button')) return this.tagName === 'BUTTON'
+          return false
+        })
+      }
+      closest(selector: string): FakeElement | null {
+        let cur: FakeElement | null = this
+        while (cur) {
+          if (cur.matches(selector)) return cur
+          cur = cur.parent
+        }
+        return null
+      }
+      querySelectorAll(selector: string): FakeElement[] {
+        const out: FakeElement[] = []
+        const walk = (node: FakeElement) => {
+          for (const child of node.children) {
+            if (child.matches(selector)) out.push(child)
+            walk(child)
+          }
+        }
+        walk(this)
+        return out
+      }
+      querySelector(selector: string): FakeElement | null {
+        return this.querySelectorAll(selector)[0] ?? null
+      }
+      focus() {
+        this.doc.activeElement = this
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Node', {
+      configurable: true,
+      value: FakeNode,
+    })
+    Object.defineProperty(globalThis, 'HTMLElement', {
+      configurable: true,
+      value: FakeElement,
+    })
+
+    try {
+      const fakeDoc: {
+        activeElement: FakeElement | null
+        root?: FakeElement
+        querySelector: (s: string) => FakeElement | null
+        querySelectorAll: (s: string) => FakeElement[]
+      } = {
+        activeElement: null,
+        querySelector: (s) => fakeDoc.root!.querySelector(s),
+        querySelectorAll: (s) => fakeDoc.root!.querySelectorAll(s),
+      }
+      const root = new FakeElement('DIV', fakeDoc)
+      fakeDoc.root = root
+      const sidebar = root.append(
+        new FakeElement('ASIDE', fakeDoc, { 'data-vela-sidebar': 'true' }),
+      )
+      const sidebarBtn = sidebar.append(new FakeElement('BUTTON', fakeDoc))
+      const main = root.append(new FakeElement('MAIN', fakeDoc, {}, ['hidden']))
+      const composer = main.append(new FakeElement('TEXTAREA', fakeDoc))
+      const drawer = root.append(
+        new FakeElement('ASIDE', fakeDoc, { 'data-vela-right-drawer': 'true' }),
+      )
+      const drawerBtn = drawer.append(new FakeElement('BUTTON', fakeDoc))
+
+      // Drawer maximized (<main class="hidden">): F6 and Shift+F6 cycle cleanly Sidebar <-> Drawer.
+      sidebarBtn.focus()
+      expect(cycleLandmarkFocus(1, fakeDoc as unknown as Document)).toBe(
+        'drawer',
+      )
+      expect(fakeDoc.activeElement).toBe(drawerBtn)
+
+      expect(cycleLandmarkFocus(1, fakeDoc as unknown as Document)).toBe(
+        'sidebar',
+      )
+      expect(fakeDoc.activeElement).toBe(sidebarBtn)
+
+      expect(cycleLandmarkFocus(-1, fakeDoc as unknown as Document)).toBe(
+        'drawer',
+      )
+      expect(fakeDoc.activeElement).toBe(drawerBtn)
+
+      // Restore split view (<main> visible): cycles Sidebar -> Content -> Drawer -> Sidebar.
+      main.classes.delete('hidden')
+      sidebarBtn.focus()
+      expect(cycleLandmarkFocus(1, fakeDoc as unknown as Document)).toBe(
+        'content',
+      )
+      expect(fakeDoc.activeElement).toBe(composer)
+      expect(cycleLandmarkFocus(1, fakeDoc as unknown as Document)).toBe(
+        'drawer',
+      )
+      expect(fakeDoc.activeElement).toBe(drawerBtn)
+    } finally {
+      if (origNode) Object.defineProperty(globalThis, 'Node', origNode)
+      else Reflect.deleteProperty(globalThis, 'Node')
+      if (origHtml) Object.defineProperty(globalThis, 'HTMLElement', origHtml)
+      else Reflect.deleteProperty(globalThis, 'HTMLElement')
+    }
+  })
+
   test('HerdrArchiveService archives, persists, previews read-only, reopens, and forgets', async () => {
     const dir = makeTempDir('vela-archive-')
     const fakeHome = join(dir, 'home')
@@ -541,6 +776,48 @@ describe('B4 sidebar jump targets, terminal shortcut passthrough & scheduled/arc
     expect(svc1.listArchivedChats()).toHaveLength(1)
     expect(svc1.forgetArchivedChat(second.id)).toBe(true)
     expect(svc1.listArchivedChats()).toHaveLength(0)
+
+    // Custom agyDataDir is forwarded to assertUnderAllowedRoot during archived preview.
+    const customAgyDir = join(dir, 'custom-agy-data')
+    const agyConvId = '44444444-4444-4444-8444-444444444444'
+    const agyLogDir = join(
+      customAgyDir,
+      'brain',
+      agyConvId,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(agyLogDir, { recursive: true })
+    const agyPath = join(agyLogDir, 'transcript.jsonl')
+    writeFileSync(agyPath, '', 'utf8')
+    const agyTerm = makeTerminal('t-agy', {
+      engine: 'agy',
+      argv: ['agy'],
+      title: 'Agy archived',
+      status: { state: 'done' },
+    })
+    liveTerminals = [agyTerm]
+    const agySvc = new HerdrArchiveService({
+      client,
+      userDataDir: join(dir, 'agy-store'),
+      homeDir: fakeHome,
+      agyDataDir: customAgyDir,
+      transcriptService: {
+        resolveActiveBinding: async () => ({
+          terminal: agyTerm,
+          binding: {
+            kind: 'file',
+            engine: 'agy',
+            path: agyPath,
+            sessionId: agyConvId,
+          },
+        }),
+        getCachedBinding: () => null,
+      },
+    })
+    const archivedAgy = await agySvc.archiveTerminal('t-agy')
+    const agyPreview = await agySvc.getArchivedTranscript(archivedAgy.id)
+    expect(agyPreview.binding.kind).toBe('file')
   })
 })
 
@@ -610,6 +887,52 @@ describe('B4 Codex light-theme dark-panel rescue & terminal original-mode ga1Fol
     expect(
       shouldRescueLightPanelCell(
         mockCell({ bgRgb: [45, 45, 48], fgDefault: true, inverse: true }),
+      ),
+    ).toBe(false)
+
+    // Rendered DOM span guards preserve text selection and Cmd+F search highlights!
+    expect(isDarkNeutralCssColor('rgb(45, 45, 48)')).toBe(true)
+    expect(isDarkNeutralCssColor('#2d2d30')).toBe(true)
+    expect(isDarkNeutralCssColor('rgb(207, 227, 218)')).toBe(false) // selection
+    expect(isDarkNeutralCssColor('rgb(242, 234, 208)')).toBe(false) // Cmd+F match
+    expect(isDarkNeutralCssColor('rgba(45, 45, 48, 0.2)')).toBe(false)
+
+    const panelCell = mockCell({ bgRgb: [45, 45, 48], fgDefault: true })
+    const noClasses = { contains: () => false }
+    const decorationClasses = {
+      contains: (c: string) => c === 'xterm-decoration-top',
+    }
+    const cursorClasses = { contains: (c: string) => c === 'xterm-cursor' }
+
+    expect(
+      shouldRescueRenderedLightPanelSpan(
+        panelCell,
+        'rgb(45, 45, 48)',
+        noClasses,
+      ),
+    ).toBe(true)
+    // Selected span painted light mint over a dark-neutral buffer cell -> NOT overwritten.
+    expect(
+      shouldRescueRenderedLightPanelSpan(
+        panelCell,
+        'rgb(207, 227, 218)',
+        noClasses,
+      ),
+    ).toBe(false)
+    // Cmd+F decoration span -> NOT overwritten even if dark bg.
+    expect(
+      shouldRescueRenderedLightPanelSpan(
+        panelCell,
+        'rgb(45, 45, 48)',
+        decorationClasses,
+      ),
+    ).toBe(false)
+    // Cursor span -> NOT overwritten.
+    expect(
+      shouldRescueRenderedLightPanelSpan(
+        panelCell,
+        'rgb(45, 45, 48)',
+        cursorClasses,
       ),
     ).toBe(false)
 

@@ -66,44 +66,46 @@ function focusSidebarTarget(sidebar: HTMLElement): boolean {
 function focusContentTarget(
   doc: Document,
   drawer: HTMLElement | null,
+  sidebar: HTMLElement | null,
 ): boolean {
   const main = findMainContentElement(doc)
-  const scope: ParentNode = main ?? doc
+  if (!main) return false
+
+  const isInMain = (node: HTMLElement) =>
+    !drawer?.contains(node) &&
+    !sidebar?.contains(node) &&
+    isVisibleElement(node)
 
   // If Terminal main stage is visible, focus the active xterm textarea.
-  const termTextarea = scope.querySelector<HTMLElement>(
+  const termTextarea = main.querySelector<HTMLElement>(
     '[data-terminal-visible="true"] .xterm-helper-textarea',
   )
-  if (termTextarea && isVisibleElement(termTextarea)) {
+  if (termTextarea && isInMain(termTextarea)) {
     termTextarea.focus()
     return true
   }
 
-  // Prefer the main chat composer textarea outside any right drawer.
-  const textareas = scope.querySelectorAll<HTMLTextAreaElement>(
+  // Prefer the main chat composer textarea outside any right drawer or sidebar.
+  const textareas = main.querySelectorAll<HTMLTextAreaElement>(
     'textarea:not([disabled])',
   )
   for (const textarea of textareas) {
-    if (drawer?.contains(textarea)) continue
-    if (isVisibleElement(textarea)) {
+    if (isInMain(textarea)) {
       textarea.focus()
       return true
     }
   }
 
   const fallback = Array.from(
-    scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).find((node) => !drawer?.contains(node) && isVisibleElement(node))
+    main.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).find((node) => isInMain(node))
   if (fallback) {
     fallback.focus()
     return true
   }
-  if (main) {
-    if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1')
-    main.focus()
-    return true
-  }
-  return false
+  if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1')
+  main.focus()
+  return true
 }
 
 function focusDrawerTarget(drawer: HTMLElement): boolean {
@@ -123,20 +125,22 @@ function focusDrawerTarget(drawer: HTMLElement): boolean {
 function getAvailableLandmarks(doc: Document): FocusLandmark[] {
   const regions: FocusLandmark[] = []
   if (findSidebarElement(doc)) regions.push('sidebar')
-  regions.push('content')
+  if (findMainContentElement(doc)) regions.push('content')
   if (findRightDrawerElement(doc)) regions.push('drawer')
   return regions
 }
 
-function detectActiveLandmark(doc: Document): FocusLandmark {
+function detectActiveLandmark(doc: Document): FocusLandmark | null {
   const active = doc.activeElement
   if (active instanceof Node) {
     const sidebar = findSidebarElement(doc)
     if (sidebar?.contains(active)) return 'sidebar'
     const drawer = findRightDrawerElement(doc)
     if (drawer?.contains(active)) return 'drawer'
+    const main = findMainContentElement(doc)
+    if (main?.contains(active)) return 'content'
   }
-  return 'content'
+  return null
 }
 
 /**
@@ -150,22 +154,26 @@ export function cycleLandmarkFocus(
   const regions = getAvailableLandmarks(doc)
   if (regions.length === 0) return null
   const current = detectActiveLandmark(doc)
-  const currentIndex = regions.indexOf(current)
-  const start = currentIndex >= 0 ? currentIndex : 0
+  const currentIndex = current ? regions.indexOf(current) : -1
   const drawer = findRightDrawerElement(doc)
   const sidebar = findSidebarElement(doc)
 
-  for (let step = 1; step <= regions.length; step += 1) {
+  for (let step = 0; step < regions.length; step += 1) {
     const idx =
-      (((start + direction * step) % regions.length) + regions.length) %
-      regions.length
+      currentIndex >= 0
+        ? (((currentIndex + direction * (step + 1)) % regions.length) +
+            regions.length) %
+          regions.length
+        : direction > 0
+          ? step
+          : regions.length - 1 - step
     const target = regions[idx]!
     const ok =
       target === 'sidebar'
         ? Boolean(sidebar && focusSidebarTarget(sidebar))
         : target === 'drawer'
           ? Boolean(drawer && focusDrawerTarget(drawer))
-          : focusContentTarget(doc, drawer)
+          : focusContentTarget(doc, drawer, sidebar)
     if (ok) return target
   }
   return null

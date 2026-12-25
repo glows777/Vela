@@ -324,16 +324,15 @@ export class HerdrScheduledSendService {
   private armTimer(): void {
     this.clearTimer()
     if (this.disposed || this.entries.size === 0) return
+    const now = this.now()
     let earliest = Number.POSITIVE_INFINITY
     for (const entry of this.entries.values()) {
       if (entry.lastError || this.inFlight.has(entry.terminal)) continue
+      if (entry.sendAt <= now) continue
       if (entry.sendAt < earliest) earliest = entry.sendAt
     }
     if (!Number.isFinite(earliest)) return
-    const delay = Math.max(
-      10,
-      Math.min(MAX_TIMER_DELAY_MS, earliest - this.now()),
-    )
+    const delay = Math.max(10, Math.min(MAX_TIMER_DELAY_MS, earliest - now))
     this.timer = setTimeout(() => {
       this.timer = undefined
       this.checkDue()

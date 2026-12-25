@@ -7,7 +7,7 @@
  */
 
 import { AlertCircle, Clock, Send, X } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HerdrScheduledSend } from '../../shared/herdr.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import { errorMessage } from '../errors.ts'
@@ -118,22 +118,29 @@ export function HerdrScheduledSendDialog({
   const [sourceDraft, setSourceDraft] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const latestExistingRef = useRef(existing)
+  latestExistingRef.current = existing
+  const latestSeedRef = useRef(seedFromDraft)
+  latestSeedRef.current = seedFromDraft
+  const latestTRef = useRef(t)
+  latestTRef.current = t
 
   useEffect(() => {
     if (!open) return
+    const currentExisting = latestExistingRef.current
     const draft = composerDraft(`herdr:${terminalAddress}`)
     const draftText = draft.text.trim()
-    let initialText = existing?.text ?? ''
+    let initialText = currentExisting?.text ?? ''
     let capturedDraft: string | null = null
-    if (seedFromDraft && draftText) {
+    if (latestSeedRef.current && draftText) {
       initialText = draftText
       capturedDraft = draft.text
     }
     if (!initialText) {
-      initialText = t('herdr.scheduledSend.defaultPrompt')
+      initialText = latestTRef.current('herdr.scheduledSend.defaultPrompt')
     }
-    const target = existing
-      ? new Date(Math.max(existing.sendAt, Date.now() + 60_000))
+    const target = currentExisting
+      ? new Date(Math.max(currentExisting.sendAt, Date.now() + 60_000))
       : new Date(Date.now() + 60 * 60_000)
     setText(initialText)
     setDateStr(formatScheduledDateInput(target))
@@ -141,7 +148,7 @@ export function HerdrScheduledSendDialog({
     setSourceDraft(capturedDraft)
     setError(null)
     setBusy(false)
-  }, [open, terminalAddress, existing, seedFromDraft, t])
+  }, [open, terminalAddress])
 
   const applyOffsetMinutes = (minutes: number) => {
     const target = new Date(Date.now() + minutes * 60_000)

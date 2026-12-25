@@ -244,6 +244,7 @@ function makeSyntheticTerminal(chat: HerdrArchivedChat): HerdrTerminal {
 function resolveArchivedBinding(
   chat: HerdrArchivedChat,
   homeDir: string,
+  agyDataDir?: string,
 ): SessionBinding {
   if (chat.engine === 'vela' && chat.sessionId) {
     if (isValidVelaSessionId(chat.sessionId)) {
@@ -266,7 +267,10 @@ function resolveArchivedBinding(
         chat.engine,
         chat.transcriptPath,
         homeDir,
-        { verifyLocal: chat.machine === null },
+        {
+          verifyLocal: chat.machine === null,
+          ...(agyDataDir ? { agyDataDir } : {}),
+        },
       )
       return {
         kind: 'file',
@@ -298,6 +302,7 @@ export class HerdrArchiveService {
   private readonly launchOptions?: HerdrLaunchOptions
   private readonly filePath: string
   private readonly homeDir: string
+  private readonly agyDataDir?: string
   private readonly io: TranscriptIO
   private readonly now: () => number
   private items: HerdrArchivedChat[]
@@ -312,13 +317,10 @@ export class HerdrArchiveService {
     this.launchOptions = options.launchOptions
     this.filePath = resolveArchivePath(options.userDataDir)
     this.homeDir = options.homeDir ?? options.launchOptions?.home ?? homedir()
+    this.agyDataDir = options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR
     this.io =
       options.io ??
-      createClientIO(
-        options.client,
-        this.homeDir,
-        options.agyDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR,
-      )
+      createClientIO(options.client, this.homeDir, this.agyDataDir)
     this.now = options.now ?? (() => Date.now())
     this.items = loadArchived(this.filePath)
     if (this.items.length > 0) {
@@ -470,7 +472,7 @@ export class HerdrArchiveService {
   ): Promise<HerdrTranscriptState<Message>> {
     const chat = this.items.find((item) => item.id === archiveId)
     if (!chat) return this.notFoundTranscript(archiveId)
-    const binding = resolveArchivedBinding(chat, this.homeDir)
+    const binding = resolveArchivedBinding(chat, this.homeDir, this.agyDataDir)
     const synthetic = makeSyntheticTerminal(chat)
     if (binding.kind === 'unbound') {
       return {

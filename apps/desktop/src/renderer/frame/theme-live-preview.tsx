@@ -285,7 +285,7 @@ export function ThemeLivePreview({
       ? 'mode:high-contrast'
       : `preset:${snapshotRef.current.themePreset ?? DEFAULT_THEME_PRESET}`
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (
       event.nativeEvent.isComposing ||
       event.key === 'Process' ||
@@ -317,6 +317,12 @@ export function ThemeLivePreview({
       return
     }
     if (event.key === 'Enter' && !event.shiftKey) {
+      if (
+        event.target instanceof HTMLButtonElement &&
+        event.target.closest('fieldset')
+      ) {
+        return
+      }
       event.preventDefault()
       commitItem(items[clampedIndex])
     }
@@ -342,6 +348,7 @@ export function ThemeLivePreview({
         data-theme-live-preview="true"
         data-overlay-layer="true"
         className={previewStyles.panel}
+        onKeyDown={handleKeyDown}
       >
         <div className={previewStyles.head}>
           <Search
@@ -364,7 +371,6 @@ export function ThemeLivePreview({
               setQuery(event.target.value)
               setSelectedIndex(0)
             }}
-            onKeyDown={handleKeyDown}
           />
           <fieldset
             className={`${previewStyles.modeToggle} m-0 border-0`}
@@ -374,7 +380,10 @@ export function ThemeLivePreview({
               type="button"
               className={previewStyles.modeBtn}
               aria-pressed={previewMode === 'light'}
-              onClick={() => setPreviewMode('light')}
+              onClick={() => {
+                setPreviewMode('light')
+                inputRef.current?.focus()
+              }}
             >
               {t('nav.theme.livePreview.modeLight')}
             </button>
@@ -382,7 +391,10 @@ export function ThemeLivePreview({
               type="button"
               className={previewStyles.modeBtn}
               aria-pressed={previewMode === 'dark'}
-              onClick={() => setPreviewMode('dark')}
+              onClick={() => {
+                setPreviewMode('dark')
+                inputRef.current?.focus()
+              }}
             >
               {t('nav.theme.livePreview.modeDark')}
             </button>
