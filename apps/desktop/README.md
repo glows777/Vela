@@ -2,7 +2,7 @@
 
 Electron desktop app hosting **Projects (Local + Lark)** over the single-writer `vela daemon` (`connectRuntime()` + `daemon.mjs`) and the multi-machine **Herdr client** over `herdr-core`'s framed OpenRPC socket. See the [Vela Desktop user guide](../../docs/desktop.md) for the full feature overview.
 
-Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → General → Command line** to install or remove its optional launcher.
+Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → Integrations → Command line** (also linked from **Settings → General → Command line**) to install or remove its optional launcher.
 
 Open Inspector (⌘I on macOS, Ctrl+I on Linux) and select **Changes** to review a local Git session. Managed worktrees also offer **Branch changes**, including commits since the merge base. Click a checkout badge to open Changes directly. In a project’s Threads drawer, the badge opens that thread in Full view alongside its diff.
 

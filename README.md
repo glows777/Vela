@@ -31,7 +31,7 @@ See the [Vela Desktop guide](docs/desktop.md) for setup, socket discovery, short
 
 ### Desktop app
 
-Download the latest `desktop-v…` release for macOS (Apple Silicon) or Linux (x64) from [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow [Personal Mac installation](docs/upgrading.md#personal-mac-installation) first. The Desktop app includes the `vela` CLI (installable from **Settings → General → Command line**).
+Download the latest `desktop-v…` release for macOS (Apple Silicon) or Linux (x64) from [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow [Personal Mac installation](docs/upgrading.md#personal-mac-installation) first. The Desktop app includes the `vela` CLI (installable from **Settings → Integrations → Command line**, also linked from **Settings → General → Command line**).
 
 ### CLI & daemon
 
