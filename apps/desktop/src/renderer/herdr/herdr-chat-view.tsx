@@ -78,6 +78,7 @@ import {
 } from './herdr-transcript.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
+import { useHerdrUnreportedApprovalPoll } from './use-herdr-approval-poll.ts'
 import { useHerdrCommands } from './use-herdr-commands.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import {
@@ -451,14 +452,25 @@ export function HerdrChatView({
     modelControlRef,
     onNewAgent,
   })
+  const unreportedApproval = useHerdrUnreportedApprovalPoll({
+    terminal,
+    active: approvalSlot === undefined && isLive && isAgent && !isTerminalMode,
+  })
+  const showApprovalCard =
+    isLive &&
+    (terminal.status?.state === 'blocked' ||
+      unreportedApproval.snapshot !== null)
   const resolvedApproval =
     approvalSlot !== undefined ? (
       approvalSlot
-    ) : isLive && terminal.status?.state === 'blocked' ? (
+    ) : showApprovalCard ? (
       <HerdrApprovalCard
         key={terminal.address}
         terminal={terminal}
+        unreportedSnapshot={unreportedApproval.snapshot}
+        onRefreshUnreported={unreportedApproval.refresh}
         onExpandTerminal={isGuiChat ? openInteractiveTerminal : undefined}
+        onFocusComposer={focusComposer}
         hideInlineTerminal={!isGuiChat}
         inlineTerminalLocation="above"
       />

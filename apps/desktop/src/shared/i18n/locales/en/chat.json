@@ -123,6 +123,7 @@
   "chat.composer.slashTitle": "Slash commands (/)",
   "chat.composer.steer": "Steer",
   "chat.composer.steerAria": "Steer now",
+  "chat.composer.stopping": "Stopping…",
   "chat.conversation.jumpToBottom": "Jump to bottom",
   "chat.conversation.loadingEarlier": "Loading earlier…",
   "chat.conversation.projectChatAria": "Project chat",

@@ -38,7 +38,7 @@ export type SimpleMessageKey =
   | "chat.composer.reading" | "chat.composer.resending" | "chat.composer.restoreNotice.dismiss"
   | "chat.composer.runningPlaceholder" | "chat.composer.sendingWhenReady"
   | "chat.composer.slashAria" | "chat.composer.slashTitle" | "chat.composer.steer"
-  | "chat.composer.steerAria" | "chat.conversation.jumpToBottom"
+  | "chat.composer.steerAria" | "chat.composer.stopping" | "chat.conversation.jumpToBottom"
   | "chat.conversation.loadingEarlier" | "chat.conversation.projectChatAria"
   | "chat.conversation.retryEarlier" | "chat.conversation.sessionMessagesAria"
   | "chat.conversation.showEarlier" | "chat.enginePicker.clearFilter"
