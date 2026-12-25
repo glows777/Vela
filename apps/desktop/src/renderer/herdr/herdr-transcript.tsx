@@ -415,15 +415,17 @@ export function HerdrTranscriptBody({
     onSelectTerminal,
     messageActionCallbacks,
   })
+  const imageRefreshKey = `${terminal.turn}:${terminal.status_ms ?? 0}:${state.messages.length}`
   const assistantImages = useMemo<AssistantImageReader>(
     () => ({
       scopeKey: `herdr:${terminal.address}`,
+      refreshKey: imageRefreshKey,
       readImage: (path, opts) =>
         typeof vela?.herdr?.readAssistantImage === 'function'
           ? vela.herdr.readAssistantImage(terminal.address, path, opts)
           : Promise.resolve(undefined),
     }),
-    [terminal.address],
+    [terminal.address, imageRefreshKey],
   )
   return (
     <AssistantImageContext.Provider value={assistantImages}>

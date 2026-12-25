@@ -4,13 +4,31 @@
  */
 
 import { type ReactNode, useCallback, useContext, useMemo } from 'react'
-import type { Message, Project, Session } from '../../shared/bridge.ts'
+import type {
+  ComposerAttachment,
+  Message,
+  Project,
+  Session,
+} from '../../shared/bridge.ts'
 import { formatVelaOpenArtifactsSession } from '../../shared/open-artifacts.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import {
   AssistantImageContext,
   type AssistantImageReader,
 } from '../components/assistant-image-context.ts'
+import {
+  composerDraft,
+  requestSessionFocus,
+} from '../components/composer-drafts.ts'
+import { readyFile } from '../components/draft-files.ts'
+import {
+  ImageAnnotateContext,
+  type ImageAnnotateContextValue,
+} from '../components/image-annotate-context.ts'
+import {
+  TurnChangesContext,
+  type TurnChangesContextValue,
+} from '../components/turn-changes-context.ts'
 import { isSessionRunning } from '../format.ts'
 import { ProjectIntelligentUiProvider } from '../intelligent-ui/index.ts'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
@@ -119,11 +137,13 @@ export function ProjectSessionArtifactsProvider({
     onSendFeedback: handleSendFeedback,
   })
 
+  const imageRefreshKey = `${session.updatedAt ?? ''}:${messages.length}`
   const assistantImages = useMemo<AssistantImageReader | null>(
     () =>
       isLocalWorkspace
         ? {
             scopeKey: `session:${session.sessionId}`,
+            refreshKey: imageRefreshKey,
             readImage: (path, opts) =>
               typeof vela?.readWorkspaceImage === 'function'
                 ? vela.readWorkspaceImage({
@@ -134,7 +154,31 @@ export function ProjectSessionArtifactsProvider({
                 : Promise.resolve(undefined),
           }
         : null,
-    [isLocalWorkspace, session.sessionId],
+    [isLocalWorkspace, session.sessionId, imageRefreshKey],
+  )
+
+  const handleAttachAnnotatedImage = useCallback(
+    (attachment: ComposerAttachment) => {
+      composerDraft(`session:${session.sessionId}`).add([readyFile(attachment)])
+      requestSessionFocus(session.sessionId)
+    },
+    [session.sessionId],
+  )
+  const imageAnnotateValue = useMemo<ImageAnnotateContextValue>(
+    () =>
+      session.archived
+        ? {}
+        : { onAttachAnnotatedImage: handleAttachAnnotatedImage },
+    [session.archived, handleAttachAnnotatedImage],
+  )
+  const turnChangesValue = useMemo<TurnChangesContextValue>(
+    () => ({
+      cwd: workspaceCwd,
+      onOpenChanges: navigation
+        ? () => navigation.openChanges(session.sessionId)
+        : undefined,
+    }),
+    [workspaceCwd, navigation, session.sessionId],
   )
 
   return (
@@ -145,9 +189,13 @@ export function ProjectSessionArtifactsProvider({
       onError={onError}
     >
       <SessionArtifactsContext.Provider value={contextValue}>
-        <AssistantImageContext.Provider value={assistantImages}>
-          {children}
-        </AssistantImageContext.Provider>
+        <TurnChangesContext.Provider value={turnChangesValue}>
+          <ImageAnnotateContext.Provider value={imageAnnotateValue}>
+            <AssistantImageContext.Provider value={assistantImages}>
+              {children}
+            </AssistantImageContext.Provider>
+          </ImageAnnotateContext.Provider>
+        </TurnChangesContext.Provider>
       </SessionArtifactsContext.Provider>
     </ProjectIntelligentUiProvider>
   )

@@ -70,7 +70,7 @@ export type { HerdrTranscriptServiceOptions, VelaMessagesFetcher }
 
 const MAX_CACHE_ENTRIES = 32
 const LOCAL_WATCH_DEBOUNCE_MS = 50
-const REMOTE_WORKING_THROTTLE_MS = 1200
+const REMOTE_WORKING_THROTTLE_MS = 800
 const DEFAULT_PENDING_POLL_MS = 800
 const DEFAULT_PREFETCH_DELAY_MS = 80
 const DEFAULT_SEND_NUDGE_DELAYS_MS: readonly [number, number] = [350, 1200]
@@ -154,8 +154,6 @@ export class HerdrTranscriptService {
       getContext: (address) => this.livePreviewContext(address),
       onPreview: emitLivePreview,
       onSettlingRefresh: triggerSettlingRefresh,
-      pollIntervalMs: options.livePreviewPollMs,
-      styledPollIntervalMs: options.livePreviewStyledPollMs,
       localSettlingTtlMs: options.livePreviewSettlingTtlMs,
     })
     this.unsubscribeClient = this.client.subscribe((snapshot) => {

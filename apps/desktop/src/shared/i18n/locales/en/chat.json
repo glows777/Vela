@@ -16,6 +16,28 @@
   "chat.actions.replyAria": "Reply to message",
   "chat.actions.retryAria": "Retry message",
   "chat.actions.rewindToHere": "Rewind to here",
+  "chat.annotate.attachToChat": "Attach to chat",
+  "chat.annotate.canvasAria": "Annotation canvas",
+  "chat.annotate.clear": "Clear",
+  "chat.annotate.color.amber": "Amber",
+  "chat.annotate.color.crimson": "Red",
+  "chat.annotate.color.green": "Green",
+  "chat.annotate.color.ink": "Charcoal",
+  "chat.annotate.color.teal": "Teal",
+  "chat.annotate.color.vermilion": "Vermilion",
+  "chat.annotate.color.white": "White",
+  "chat.annotate.colorAria": "Ink color {name}",
+  "chat.annotate.copyPng": "Copy PNG",
+  "chat.annotate.exportFailed": "Could not export annotated image.",
+  "chat.annotate.hint": "Drag to mark up or pick Text to place a callout",
+  "chat.annotate.textConfirm": "Place",
+  "chat.annotate.textPlaceholder": "Add callout…",
+  "chat.annotate.title": "Annotate image",
+  "chat.annotate.toolArrow": "Arrow",
+  "chat.annotate.toolPen": "Pen",
+  "chat.annotate.toolRect": "Rectangle",
+  "chat.annotate.toolText": "Text",
+  "chat.annotate.tooLarge": "Annotated image exceeds the 8 MiB limit.",
   "chat.approval.alreadyResolved": "This request was already resolved.",
   "chat.approval.approve": "Approve",
   "chat.approval.approving": "Approving…",
@@ -129,6 +151,11 @@
   "chat.conversation.retryEarlier": "Retry loading earlier",
   "chat.conversation.sessionMessagesAria": "Session messages",
   "chat.conversation.showEarlier": "Show earlier messages",
+  "chat.diff.collapsedLines": {
+    "one": "Show {count} unchanged line",
+    "other": "Show {count} unchanged lines"
+  },
+  "chat.diff.truncated": "Showing first {shown} of {total} lines",
   "chat.enginePicker.clearFilter": "Clear filter",
   "chat.enginePicker.engineAria": "Engine",
   "chat.enginePicker.engineDefault": "Engine default",
@@ -172,6 +199,8 @@
   "chat.history.reopenComposerLabel": "Send a message to reopen this session",
   "chat.history.resolvedReadOnly": "Resolved · Read only",
   "chat.history.title": "Session history",
+  "chat.image.annotate": "Annotate",
+  "chat.image.annotateAria": "Annotate {name}",
   "chat.image.externalDefault": "External image",
   "chat.image.fallbackName": "Image",
   "chat.image.loadError": "Image could not be loaded",
@@ -471,5 +500,16 @@
   "chat.topbar.renameSession": "Rename session",
   "chat.topbar.sessionNameAria": "Session name",
   "chat.topbar.showChanges": "Show changes",
-  "chat.topbar.threadActions": "Thread actions"
+  "chat.topbar.threadActions": "Thread actions",
+  "chat.turnChanges.aria": "Changed files: {count}, +{added}, -{removed}",
+  "chat.turnChanges.filesCount": {
+    "one": "{count} file",
+    "other": "{count} files"
+  },
+  "chat.turnChanges.openFileDiffAria": "Open {name} in Changes",
+  "chat.turnChanges.openInChanges": "Open in Changes",
+  "chat.turnChanges.showMore": {
+    "one": "Show {count} more file",
+    "other": "Show {count} more files"
+  }
 }

@@ -12,6 +12,11 @@ import {
   safeRevealBoundary,
   useHerdrStreamingReveal,
 } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
+import {
+  LIVE_PREVIEW_STREAM_MAX_BYTES,
+  previewMatchesCommittedMessage,
+  truncatePreviewUtf8,
+} from '../src/shared/herdr-live-match.ts'
 
 describe('safeRevealBoundary & Markdown safety', () => {
   test('never splits UTF-16 surrogate pairs, ZWJ emojis, or combining marks', () => {
@@ -681,5 +686,72 @@ describe('HerdrStreamingRevealState guardrails & Layer 1 -> Layer 2 handoff', ()
     const html = renderToStaticMarkup(createElement(Probe))
     expect(html).toContain('data-anim="false"')
     expect(html).toContain('SSR initial history')
+  })
+})
+
+describe('previewMatchesCommittedMessage & truncatePreviewUtf8', () => {
+  test('matches exact, wrapped, surpassed, and markdown-formatted committed replies', () => {
+    expect(previewMatchesCommittedMessage('Hello world', 'Hello world')).toBe(
+      true,
+    )
+    expect(
+      previewMatchesCommittedMessage(
+        'Hello\nworld',
+        'Hello world, plus extra committed detail.',
+      ),
+    ).toBe(true)
+    expect(
+      previewMatchesCommittedMessage(
+        'Check our docs and run build now',
+        'Check [our docs](https://example.com/a/b) and run `build` **now**!',
+      ),
+    ).toBe(true)
+    expect(previewMatchesCommittedMessage('OK', '**OK**!')).toBe(true)
+    expect(previewMatchesCommittedMessage('你好', '你好世界')).toBe(true)
+    for (const lang of ['typescript', 'bash', 'python', 'json']) {
+      expect(
+        previewMatchesCommittedMessage(
+          'Here is code:\nconst x = 1\nDone',
+          `Here is code:\n\`\`\`${lang}\nconst x = 1\n\`\`\`\nDone and verified.`,
+        ),
+      ).toBe(true)
+    }
+    expect(
+      previewMatchesCommittedMessage(
+        'See the docs here for deploy steps',
+        'See [the docs](https://docs.example.com/guide/deploy) here for deploy steps and more.',
+      ),
+    ).toBe(true)
+    expect(
+      previewMatchesCommittedMessage(
+        'Check file shows errors',
+        'Check [file](src/foo.ts) shows errors clearly.',
+      ),
+    ).toBe(true)
+  })
+
+  test('rejects shorter partial commits, word splits, and unrelated replies', () => {
+    expect(previewMatchesCommittedMessage('Hello world', 'Hello')).toBe(false)
+    expect(previewMatchesCommittedMessage('Hi', 'History of Unix')).toBe(false)
+    expect(
+      previewMatchesCommittedMessage(
+        'Amberlake village',
+        'Completely different',
+      ),
+    ).toBe(false)
+    expect(previewMatchesCommittedMessage('', 'Hello')).toBe(false)
+    expect(previewMatchesCommittedMessage('Hello', null)).toBe(false)
+  })
+
+  test('truncates UTF-8 safely without splitting multi-byte chars or surrogate pairs', () => {
+    const prefix = 'a'.repeat(LIVE_PREVIEW_STREAM_MAX_BYTES - 2)
+    const truncated = truncatePreviewUtf8(
+      `${prefix}🌿`,
+      LIVE_PREVIEW_STREAM_MAX_BYTES,
+    )
+    expect(Buffer.byteLength(truncated, 'utf8')).toBeLessThanOrEqual(
+      LIVE_PREVIEW_STREAM_MAX_BYTES,
+    )
+    expect(truncated).toBe(prefix)
   })
 })

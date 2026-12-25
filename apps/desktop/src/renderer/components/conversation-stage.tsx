@@ -94,7 +94,6 @@ export type HerdrConversationSource = ConversationStageBase & {
     thinkingSessionId: string
     livePhase?: HerdrLivePreviewPhase
     liveSource?: HerdrLivePreviewSource
-    liveEngine?: string
     hasRawLivePreview: boolean
     optimisticIds?: ReadonlySet<string>
     optimisticCount: number
@@ -405,8 +404,6 @@ function HerdrConversationBody({
     livePreviewText: source.liveTurn?.text ?? null,
     livePreviewThinking: source.liveTurn?.thinking ?? null,
     livePreviewPhase: source.herdr.livePhase,
-    livePreviewSource: source.herdr.liveSource,
-    livePreviewEngine: source.herdr.liveEngine,
     following: effectiveFollowing,
     containerRef: listWrapRef,
   })

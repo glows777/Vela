@@ -5,6 +5,7 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
+import { ReplyText } from './streaming-markdown.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
   beginLiveThinkingEpoch,
@@ -203,7 +204,14 @@ export function ThinkingBlock({
         />
       </button>
       <Collapsible open={open && Boolean(trimmed)}>
-        <pre className={styles.body}>{trimmed}</pre>
+        <div className={styles.body} data-thinking-body="true">
+          <ReplyText
+            text={trimmed}
+            live={active}
+            inLiveTurn={active}
+            allowMdx={false}
+          />
+        </div>
       </Collapsible>
     </div>
   )

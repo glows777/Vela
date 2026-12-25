@@ -30,6 +30,22 @@ export type HerdrCoreEvent = {
 
 const INTERPRETERS = new Set(['node', 'bun', 'python', 'python3'])
 const NON_SCRIPT_FLAGS = new Set(['-e', '--eval', '-p', '--print', '-c', '-m'])
+const SHELL_COMMANDS = new Set([
+  'zsh',
+  'bash',
+  'fish',
+  'sh',
+  'dash',
+  'ksh',
+  'tcsh',
+  'csh',
+  'ash',
+  'nu',
+  'nushell',
+  'pwsh',
+  'powershell',
+  'cmd',
+])
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -145,12 +161,51 @@ function inferEngine(
   return argv.length > 0 ? engineFromArgv(argv) : null
 }
 
+function isShellCommand(raw: string | null | undefined): boolean {
+  const normalized = normalizeHerdrEngine(raw)
+  return normalized !== null && SHELL_COMMANDS.has(normalized)
+}
+
+function isShellForeground(foreground: HerdrForeground | null): boolean {
+  if (!foreground) return false
+  const name = foreground.name.trim()
+  if (name) return isShellCommand(name)
+  const first = foreground.argv[0]?.trim()
+  return first ? isShellCommand(first) : false
+}
+
+function isShellArgv(argv: readonly string[]): boolean {
+  if (argv.length === 0) return false
+  const effective = unwrapHerdrShellArgv(argv)
+  return isShellCommand(effective[0])
+}
+
+/**
+ * Clears stale OSC 7501 agent `status` left behind after an agent exits back to
+ * its host shell (`herdr-core#57`), preventing phantom `working`/`done` badges.
+ * Preserves active status when a child subshell runs under a live agent (`fg.pid !== pid`).
+ */
+export function dropLeftStatus(terminal: HerdrTerminal): HerdrTerminal {
+  if (terminal.state !== 'live' || !terminal.status) return terminal
+  if (!terminal.status.state && !terminal.status.app) return terminal
+  const fg = terminal.foreground
+  if (!fg?.pid || !isShellForeground(fg)) return terminal
+  const returnedToHostShell =
+    terminal.pid !== null ? fg.pid === terminal.pid : isShellArgv(terminal.argv)
+  if (!returnedToHostShell) return terminal
+  return {
+    ...terminal,
+    status: null,
+    engine: inferEngine(null, fg, terminal.argv),
+  }
+}
+
 export function normalizeTerminal(value: unknown): HerdrTerminal | null {
   if (!isRecord(value) || typeof value.address !== 'string') return null
   const argv = stringArray(value.argv)
   const status = normalizeStatus(value.status)
   const foreground = normalizeForeground(value.foreground)
-  return {
+  return dropLeftStatus({
     address: value.address,
     machine: terminalMachineOf(value.address),
     engine: inferEngine(status, foreground, argv),
@@ -179,7 +234,7 @@ export function normalizeTerminal(value: unknown): HerdrTerminal | null {
     first_message: normalizeFirstMessage(value.first_message),
     template: stringOrNull(value.template),
     identity: typeof value.identity === 'string' ? value.identity : '',
-  }
+  })
 }
 
 export function normalizeMachine(
@@ -421,6 +476,9 @@ export function applyTerminalEvent(
         typeof data.reported === 'boolean' ? data.reported : existing.reported
       const status_ms =
         'status_ms' in data ? numberOrNull(data.status_ms) : existing.status_ms
+      // Store raw status on the internal map so an agent emitting OSC 7501 just before
+      // `herdr-core`'s foreground poll updates from the host shell does not lose its initial
+      // status; snapshots project through `dropLeftStatus` while at the host shell.
       terminals.set(existing.address, {
         ...existing,
         status,
@@ -457,11 +515,14 @@ export function applyTerminalEvent(
       const foreground =
         event.data === null ? null : normalizeForeground(event.data)
       if (event.data !== null && foreground === null) return false
-      terminals.set(existing.address, {
-        ...existing,
-        foreground,
-        engine: inferEngine(existing.status, foreground, existing.argv),
-      })
+      terminals.set(
+        existing.address,
+        dropLeftStatus({
+          ...existing,
+          foreground,
+          engine: inferEngine(existing.status, foreground, existing.argv),
+        }),
+      )
       return true
     }
     default:

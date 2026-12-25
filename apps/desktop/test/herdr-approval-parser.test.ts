@@ -183,4 +183,90 @@ describe('parseApprovalScreen (truth-driven 3A)', () => {
       title: 'Authentication required',
     })
   })
+
+  test('detects Antigravity ┃ subagent approval bar above live input box and ignores quoted or folded panels', () => {
+    const subagentScreen = [
+      '● Spawned 1 subagent (ctrl+o to expand)',
+      '',
+      ' ┃ self needs approval for Bash',
+      ' ┃ ──────────────────────────────────────────────────────────────────────────',
+      ' ┃',
+      ' ┃ ● Bash(touch s5.txt)',
+      ' ┃',
+      ' ┃ ctrl+k approve · alt+j manage',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  ● Agent(self: S5 Shell Runner)  Blocked · Bash · 6s',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '? for shortcuts                             Gemini 4 Neon · high · 1 subagent(s)',
+    ].join('\n')
+
+    const parsed = parseApprovalScreen({
+      screen: subagentScreen,
+      kind: 'permission',
+      engine: 'agy',
+    })
+    expect(parsed).toEqual({
+      kind: 'permission',
+      mode: 'confirm',
+      title: 'self needs approval for Bash',
+      screen: subagentScreen,
+      options: [
+        { label: 'Approve', keys: ['ctrl+k'], primary: true },
+        { label: 'Deny', keys: ['alt+j', '2', 'esc'] },
+      ],
+    })
+
+    // Also works when the subagent status row is absent under the live input box.
+    const bare = subagentScreen.replace(
+      '  ● Agent(self: S5 Shell Runner)  Blocked · Bash · 6s\n',
+      '',
+    )
+    expect(
+      parseApprovalScreen({ screen: bare, kind: 'permission', engine: 'agy' }),
+    ).toMatchObject({
+      mode: 'confirm',
+      title: 'self needs approval for Bash',
+    })
+
+    // Quoted bar in prose (not directly above the input box horizontal rule) must not trigger.
+    const quoted = [
+      '┃ ctrl+k approve · alt+j manage',
+      'that is what it said.',
+      '────────────────────',
+      '> ',
+      '────────────────────',
+      '? for shortcuts',
+    ].join('\n')
+    expect(
+      parseApprovalScreen({ screen: quoted, kind: 'permission', engine: 'agy' })
+        .mode,
+    ).toBe('inline-terminal')
+
+    // Folded lines inside a ┃ bar must still fail closed to inline-terminal.
+    const foldedSubagent = [
+      ' ┃ self needs approval for Bash',
+      ' ┃ ⋯ (12 lines hidden)',
+      ' ┃ ctrl+k approve · alt+j manage',
+      '────────────────────────────────────────',
+      '>',
+    ].join('\n')
+    expect(
+      parseApprovalScreen({
+        screen: foldedSubagent,
+        kind: 'permission',
+        engine: 'agy',
+      }).mode,
+    ).toBe('inline-terminal')
+
+    // Non-agy engines ignore ┃ panel syntax.
+    expect(
+      parseApprovalScreen({
+        screen: subagentScreen,
+        kind: 'permission',
+        engine: 'claude',
+      }).mode,
+    ).toBe('inline-terminal')
+  })
 })

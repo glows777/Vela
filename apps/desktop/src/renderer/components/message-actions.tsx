@@ -235,12 +235,15 @@ export function MessageActionBar({
   timestampIso,
   actions,
   extra,
+  persistentLeading,
 }: {
   messageRole: 'user' | 'assistant'
   timestamp?: string
   timestampIso?: string
   actions?: MessageActionHandlers
   extra?: ReactNode
+  /** Calm persistent control (e.g. turn `+N −M` changed-files pill) that stays visible at rest beside hover actions. */
+  persistentLeading?: ReactNode
 }) {
   const { locale, t } = useI18n()
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>(
@@ -374,8 +377,9 @@ export function MessageActionBar({
     actions?.onRetry || actions?.onEdit || actions?.onFork || actions?.onRewind,
   )
   const hasMenu = hasGroup1 || hasGroup2
+  const hasHoverContent = Boolean(timestamp || branches || hasMenu || extra)
 
-  if (!timestamp && !branches && !hasMenu && !extra) return null
+  if (!hasHoverContent && !persistentLeading) return null
 
   const copyAriaLabel =
     copyState === 'idle'
@@ -405,7 +409,7 @@ export function MessageActionBar({
         ? 'origin-bottom-left'
         : 'origin-top-left'
 
-  return (
+  const hoverBar = hasHoverContent ? (
     <div
       className={styles.actionRow}
       data-message-actions="true"
@@ -650,6 +654,15 @@ export function MessageActionBar({
             document.body,
           )
         : null}
+    </div>
+  ) : null
+
+  if (!persistentLeading) return hoverBar
+
+  return (
+    <div className={styles.footerWithPersistent} data-turn-footer="true">
+      {persistentLeading}
+      {hoverBar}
     </div>
   )
 }

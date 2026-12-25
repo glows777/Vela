@@ -23,6 +23,11 @@ import {
 } from '../../shared/herdr.ts'
 import { ChunkCoalescer } from './coalesce.ts'
 import { normalizeTerminal, prepareRunParams } from './model.ts'
+import {
+  type DeliverHardenedPromptOptions,
+  deliverHardenedPrompt,
+  type HerdrPromptDeliveryClient,
+} from './submit-guard.ts'
 import type { HerdrTransport } from './transport.ts'
 
 const SEND_DRAFT_WAIT_TIMEOUT_MS = 65_000
@@ -270,6 +275,20 @@ export async function sendTerminal(
     started: typeof result.started === 'boolean' ? result.started : null,
     status: typeof result.status === 'string' ? result.status : null,
   }
+}
+
+/**
+ * Hardened GUI prompt & slash command delivery over a `HerdrClient`-like target:
+ * clears stale CLI draft text, splits single-line slash commands (`claude` raw vs
+ * `pi` bracketed paste), and runs bounded `EnsureSubmitted` Enter retries.
+ */
+export function deliverTerminalPrompt(
+  client: HerdrPromptDeliveryClient,
+  terminal: string,
+  text: string,
+  options?: DeliverHardenedPromptOptions,
+): Promise<HerdrSendResult> {
+  return deliverHardenedPrompt(client, terminal, text, options)
 }
 
 export async function keysTerminal(

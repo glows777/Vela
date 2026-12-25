@@ -22,6 +22,7 @@ import {
   type ScrollAnchor,
   useConversationFind,
 } from '../components/conversation-stage.tsx'
+import { TurnContextsProvider } from '../components/turn-changes-footer.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
   IntelligentUiContext,
@@ -49,10 +50,7 @@ import {
   HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
 } from './herdr-empty-stage.tsx'
-import {
-  appendHerdrFileMention,
-  useHerdrInspectorStatus,
-} from './herdr-inspector-state.ts'
+import { useHerdrInspectorStatus } from './herdr-inspector-state.ts'
 import { useHerdrMessageActions } from './herdr-message-actions.tsx'
 import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import {
@@ -238,9 +236,7 @@ export function HerdrChatView({
   ])
 
   useEffect(() => {
-    if (activeStartup && startupState === null) {
-      onStartupComplete?.()
-    }
+    if (activeStartup && startupState === null) onStartupComplete?.()
   }, [activeStartup, startupState, onStartupComplete])
 
   const drawerCtrl = useHerdrDrawerController({
@@ -294,7 +290,6 @@ export function HerdrChatView({
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
 
-  const effectiveDrawer = drawerCtrl.effectiveDrawer
   const effectiveViewMode = drawerCtrl.effectiveViewMode
   const isTerminalMode = isGuiChat && isLive && effectiveViewMode === 'terminal'
   const shouldMountTerminalStage = useHerdrTerminalKeepAlive({
@@ -335,15 +330,15 @@ export function HerdrChatView({
     }
   }, [terminal.address, isTerminalMode, autoTranscript.refresh])
 
-  useEffect(() => {
-    return () => {
+  useEffect(
+    () => () => {
       activeAddressRef.current = ''
-    }
-  }, [])
+    },
+    [],
+  )
 
   const cwd = terminal.foreground?.cwd || terminal.cwd
   const openInteractiveTerminal = drawerCtrl.openInteractiveTerminal
-  const setViewMode = drawerCtrl.setViewMode
   const actions = useHerdrTerminalActions(
     terminal.address,
     terminal.machine,
@@ -404,14 +399,6 @@ export function HerdrChatView({
     },
     [terminal.address, focusComposer],
   )
-  const handleMentionFile = useCallback(
-    (relPath: string) => {
-      appendHerdrFileMention(terminal.address, relPath)
-      setViewMode('chat')
-      focusComposer()
-    },
-    [terminal.address, setViewMode, focusComposer],
-  )
 
   const title = herdrTerminalTitle(
     terminal,
@@ -429,6 +416,13 @@ export function HerdrChatView({
   const inspectorStatus = useHerdrInspectorStatus(
     terminal.address,
     diffRevision,
+    {
+      cwd,
+      canAttach: isLive && isGuiChat,
+      openDrawer: drawerCtrl.openDrawer,
+      setViewMode: drawerCtrl.setViewMode,
+      focusComposer,
+    },
   )
   const resolvedBanner =
     bannerSlot ??
@@ -543,7 +537,7 @@ export function HerdrChatView({
           cwd={cwd}
           isGuiChat={isGuiChat}
           viewMode={effectiveViewMode}
-          effectiveDrawer={effectiveDrawer}
+          effectiveDrawer={drawerCtrl.effectiveDrawer}
           artifactCount={sessionArtifacts.count}
           changedCount={inspectorStatus.changedCount}
           herdrAppAvailable={herdrAppAvailable}
@@ -661,12 +655,12 @@ export function HerdrChatView({
 
                   <HerdrLiveStatusRow
                     terminal={terminal}
-                    visible={Boolean(
+                    visible={
                       isGuiChat &&
-                        isWorking &&
-                        !isStartingLaunch &&
-                        !startupState,
-                    )}
+                      isWorking &&
+                      !isStartingLaunch &&
+                      !startupState
+                    }
                   />
 
                   <HerdrChatComposerDock
@@ -736,7 +730,10 @@ export function HerdrChatView({
         gitStatusMap={inspectorStatus.gitStatusMap}
         onStatusChange={inspectorStatus.handleStatusChange}
         onRefreshStatus={inspectorStatus.refreshStatus}
-        onMentionFile={isGuiChat && isLive ? handleMentionFile : undefined}
+        onMentionFile={
+          isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
+        }
+        requestedChangePath={inspectorStatus.requestedChangePath}
         shellRef={shellRef}
       />
 
@@ -752,7 +749,9 @@ export function HerdrChatView({
   return (
     <IntelligentUiContext.Provider value={intelligentUi}>
       <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
-        {shellContent}
+        <TurnContextsProvider value={inspectorStatus}>
+          {shellContent}
+        </TurnContextsProvider>
       </SessionArtifactsContext.Provider>
     </IntelligentUiContext.Provider>
   )
