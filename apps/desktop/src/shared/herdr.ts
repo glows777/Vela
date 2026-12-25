@@ -7,12 +7,7 @@ import type {
   HerdrLaunchAgentIntent,
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
-import type {
-  HerdrArchivedChat,
-  HerdrExtrasBridge,
-  HerdrExtrasRequest,
-  HerdrScheduledSend,
-} from './herdr-extras.ts'
+import type * as HerdrExtras from './herdr-extras.ts'
 import type {
   HerdrApprovalSnapshot,
   HerdrResolveApprovalInput,
@@ -215,9 +210,9 @@ export type HerdrSnapshot = {
   /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
   queues?: Record<string, HerdrTerminalQueueState>
   /** Desktop-managed per-terminal scheduled prompts keyed by qualified terminal address. */
-  scheduledSends?: Record<string, HerdrScheduledSend>
+  scheduledSends?: Record<string, HerdrExtras.HerdrScheduledSend>
   /** Desktop-managed archived Herdr chats available for read-only preview and Reopen. */
-  archivedChats?: HerdrArchivedChat[]
+  archivedChats?: HerdrExtras.HerdrArchivedChat[]
   error?: string
 }
 
@@ -553,14 +548,14 @@ export type HerdrRequest =
   | { method: 'removeQueuedMessage'; input: HerdrQueueItemInput }
   | { method: 'clearQueue'; terminal: string }
   | HerdrRewind.HerdrRewindRequest
-  | HerdrExtrasRequest
+  | HerdrExtras.HerdrExtrasRequest
 
 /**
  * Renderer-facing Herdr contract (`window.vela.herdr`).
  * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
  */
 export interface HerdrBridge<TMessage = unknown>
-  extends HerdrExtrasBridge<
+  extends HerdrExtras.HerdrExtrasBridge<
       HerdrTranscriptState<TMessage>,
       HerdrResumeTerminalResult
     >,
