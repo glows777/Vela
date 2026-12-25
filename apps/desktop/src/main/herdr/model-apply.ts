@@ -29,6 +29,7 @@ import {
   readVelaUnsupportedEffortLines,
 } from './adapters/vela/fallback-screen.ts'
 import type { HerdrClient } from './client.ts'
+import { isClaudeLimitMenuOpen } from './limit-menu.ts'
 import {
   matchesClaudeTarget,
   resolveAgyFromLabel,
@@ -186,6 +187,7 @@ export async function executeModelSwitch(
         : null
 
   let autoConfirmedClaude = false
+  let dismissedLimitInLoop = 0
   return runSlashConfirmLoop(
     ctx,
     terminal,
@@ -197,6 +199,11 @@ export async function executeModelSwitch(
     true,
     async (screen) => {
       if (via === 'claude') {
+        if (dismissedLimitInLoop < 3 && isClaudeLimitMenuOpen(screen)) {
+          dismissedLimitInLoop++
+          await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+          return null
+        }
         const dialog = parseClaudeSwitchConfirmDialog(screen)
         if (dialog) {
           if (!autoConfirmedClaude) {

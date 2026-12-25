@@ -1,13 +1,21 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parseApprovalScreen } from '../src/main/herdr/approval-parser.ts'
+import {
+  alignApprovalPrompt,
+  encodePromptKey,
+  extractPendingToolCalls,
+  resolvePromptOptionIndex,
+} from '../src/main/herdr/approval-prompt-align.ts'
 import {
   encodeApprovalKeysToBytes,
   getHerdrApproval,
   type HerdrApprovalClient,
   resolveHerdrApproval,
 } from '../src/main/herdr/approval-service.ts'
+import { readLocalClaudeSubagentPendingCalls } from '../src/main/herdr/approval-subagent-calls.ts'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -27,6 +35,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  encodeApprovalPromptKey,
+  mergeScrolledApproval,
+} from '../src/shared/herdr-approval-scroll.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -869,5 +881,616 @@ describe('Herdr approval service', () => {
         extras,
       ),
     ).rejects.toThrow(TypeError)
+  })
+
+  test('AlignPrompt restores clipped >12-line Bash commands, AskUserQuestion headers/descriptions, and local Claude subagent calls', () => {
+    const longCmd = Array.from(
+      { length: 16 },
+      (_, i) => `echo "step-${i + 1}"`,
+    ).join('\n')
+    const clippedScreen = [
+      'Bash command',
+      '  echo "step-1"',
+      '  echo "step-2"',
+      '  …',
+      'Do you want to proceed?',
+      '❯ 1. Yes',
+      '  2. No',
+      'Esc to cancel',
+    ].join('\n')
+    const base = parseApprovalScreen({
+      screen: clippedScreen,
+      kind: 'permission',
+      engine: 'claude',
+    })
+    const alignedBash = alignApprovalPrompt(base, [
+      {
+        id: 'tu-bash-1',
+        name: 'Bash',
+        input: { command: longCmd, description: 'Run 16 build steps' },
+      },
+    ])!
+    expect(alignedBash.context?.command).toBe(longCmd)
+    expect(alignedBash.context?.fromCall).toBe(true)
+    expect(alignedBash.context?.detail).toContain('Run 16 build steps')
+
+    // AskUserQuestion restores option detail + header cleanly
+    const askScreen = [
+      'Which deployment target should we use?',
+      '❯ 1. Staging',
+      '  2. Production',
+      '  3. Type something.',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+    const askBase = parseApprovalScreen({
+      screen: askScreen,
+      kind: 'question',
+      engine: 'claude',
+    })
+    const alignedAsk = alignApprovalPrompt(askBase, [
+      {
+        id: 'tu-ask-1',
+        name: 'AskUserQuestion',
+        input: {
+          questions: [
+            {
+              header: 'Deploy',
+              question: 'Which deployment target should we use?',
+              options: [
+                { label: 'Staging', description: 'Safe canary cluster' },
+                { label: 'Production', description: 'Live traffic' },
+              ],
+            },
+          ],
+        },
+      },
+    ])!
+    expect(alignedAsk.header).toBe('Deploy')
+    expect(alignedAsk.options?.[0]?.detail).toBe('Safe canary cluster')
+    expect(alignedAsk.options?.[1]?.detail).toBe('Live traffic')
+    expect(alignedAsk.options?.[2]?.freeText).toBe(true)
+
+    // Local Claude subagent transcript tail reader handles `isSidechain: true`
+    const dir = makeTempDir()
+    const sessionPath = join(dir, 'sess-123.jsonl')
+    writeFileSync(sessionPath, '', 'utf8')
+    const subDir = join(dir, 'sess-123', 'subagents')
+    mkdirSync(subDir, { recursive: true })
+    writeFileSync(
+      join(subDir, 'agent-a1.meta.json'),
+      JSON.stringify({
+        toolUseId: 'agent-a1',
+        agentType: 'Explore',
+        description: 'Inspect scripts',
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      join(subDir, 'agent-a1.jsonl'),
+      `${JSON.stringify({
+        type: 'assistant',
+        isSidechain: true,
+        timestamp: '2026-12-25T10:00:00.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'sub-tu-1',
+              name: 'Bash',
+              input: { command: 'git status --short && ls -la' },
+            },
+          ],
+        },
+      })}\n`,
+      'utf8',
+    )
+    const subCalls = readLocalClaudeSubagentPendingCalls(sessionPath, [
+      'agent-a1',
+    ])
+    expect(subCalls).toEqual([
+      {
+        id: 'sub-tu-1',
+        name: 'Bash',
+        input: { command: 'git status --short && ls -la' },
+      },
+    ])
+    expect(
+      extractPendingToolCalls([
+        {
+          id: 't1',
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'c1',
+              name: 'Bash',
+              input: { command: 'echo ok' },
+              status: 'pending',
+            },
+          ],
+        },
+      ]),
+    ).toEqual([{ id: 'c1', name: 'Bash', input: { command: 'echo ok' } }])
+  })
+
+  test('re-verifies live screen prompt identity before dispatching and aborts with prompt_changed when screen changed', async () => {
+    const initialScreen = [
+      'Bash command',
+      '  rm -rf build/',
+      'Do you want to proceed?',
+      '❯ 1. Yes',
+      '  2. No',
+      'Esc to cancel',
+    ].join('\n')
+    const changedScreen = [
+      'Bash command',
+      '  rm -rf /',
+      'Delete entire filesystem?',
+      '❯ 1. Confirm wipe',
+      '  2. Cancel',
+      'Esc to cancel',
+    ].join('\n')
+
+    const parsedInitial = parseApprovalScreen({
+      screen: initialScreen,
+      kind: 'permission',
+      engine: 'claude',
+    })
+    const expectedPromptKey = encodePromptKey(parsedInitial)
+
+    const fake = makeFakeClient({ screen: changedScreen })
+    const res = await resolveHerdrApproval(fake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey,
+      action: { kind: 'select', optionIndex: 0 },
+    })
+    expect(res).toEqual({
+      ok: false,
+      stale: true,
+      reason: 'prompt_changed',
+    })
+    expect(fake.attachCalls).toEqual([])
+    expect(fake.keyCalls).toEqual([])
+    expect(fake.sendCalls).toEqual([])
+  })
+
+  test('dispatches structured select, toggle, inline-text, cycle, scroll, submit, and cancel actions accurately', async () => {
+    // 1. Multi-select toggle (spaceToggles) + Submit
+    const multiScreen = [
+      'Select packages?',
+      '❯ 1. [x] core',
+      '  2. [ ] cli',
+      '  3. [ ] Type something.',
+      '  4. Submit',
+      '↑/↓ Navigate · space Toggle · Enter to submit · Esc to cancel',
+    ].join('\n')
+    const multiFake = makeFakeClient({ screen: multiScreen, features: [] })
+    const multiSnap = (await getHerdrApproval(multiFake.client, 't1'))!
+    expect(multiSnap.promptKey).toBeTruthy()
+
+    const toggleRes = await resolveHerdrApproval(multiFake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: multiSnap.promptKey,
+      action: { kind: 'toggle', optionIndex: 1 },
+    })
+    expect(toggleRes).toEqual({ ok: true, via: 'keys' })
+    expect(multiFake.keyCalls[0]).toEqual({
+      terminal: 't1',
+      keys: ['down', 'space'],
+    })
+
+    const inlineRes = await resolveHerdrApproval(multiFake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: multiSnap.promptKey,
+      action: { kind: 'inline-text', optionIndex: 2, text: 'desktop-sdk' },
+    })
+    expect(inlineRes).toEqual({ ok: true, via: 'automatic_input' })
+    expect(multiFake.keyCalls[1]).toEqual({
+      terminal: 't1',
+      keys: ['down', 'down'],
+    })
+    // Has `submit` row so inline-text writes without pressing Enter immediately
+    expect(multiFake.attachWrites[0]?.data).toBe('desktop-sdk')
+
+    const submitRes = await resolveHerdrApproval(multiFake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: multiSnap.promptKey,
+      action: { kind: 'submit' },
+    })
+    expect(submitRes).toEqual({ ok: true, via: 'keys' })
+    expect(multiFake.keyCalls[2]).toEqual({
+      terminal: 't1',
+      keys: ['down', 'down', 'down', 'enter'],
+    })
+
+    const cancelRes = await resolveHerdrApproval(multiFake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: multiSnap.promptKey,
+      action: { kind: 'cancel' },
+    })
+    expect(cancelRes).toEqual({ ok: true, via: 'keys' })
+    expect(multiFake.keyCalls[3]).toEqual({ terminal: 't1', keys: ['esc'] })
+
+    // 2. Cycleable rows (free Effort row sends bare left; standard cycleable row navigates first)
+    const cycleScreen = [
+      'Select model',
+      '> Gemini 4 Neon',
+      '  Effort  ◂ ●─◉──○ ▸  high',
+      '  Mode    ‹ Balanced ›',
+      'Enter to confirm · ←/→ to adjust · Esc to cancel',
+    ].join('\n')
+    const cycleFake = makeFakeClient({
+      terminal: makeTerminal({ engine: 'agy' }),
+      screen: cycleScreen,
+      features: [],
+    })
+    const cycleSnap = (await getHerdrApproval(cycleFake.client, 't1'))!
+    const effortIdx = cycleSnap.parsed.options!.findIndex(
+      (o) => o.label === 'Effort',
+    )
+    const modeIdx = cycleSnap.parsed.options!.findIndex(
+      (o) => o.label === 'Mode',
+    )
+    expect(effortIdx).toBeGreaterThanOrEqual(0)
+    expect(modeIdx).toBeGreaterThanOrEqual(0)
+
+    expect(
+      await resolveHerdrApproval(cycleFake.client, {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        expectedPromptKey: cycleSnap.promptKey,
+        action: { kind: 'cycle', optionIndex: effortIdx, direction: 'left' },
+      }),
+    ).toEqual({ ok: true, via: 'keys' })
+    expect(cycleFake.keyCalls[0]).toEqual({ terminal: 't1', keys: ['left'] })
+
+    expect(
+      await resolveHerdrApproval(cycleFake.client, {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        expectedPromptKey: cycleSnap.promptKey,
+        action: { kind: 'cycle', optionIndex: modeIdx, direction: 'right' },
+      }),
+    ).toEqual({ ok: true, via: 'keys' })
+    expect(cycleFake.keyCalls[1]).toEqual({
+      terminal: 't1',
+      keys: ['down', 'down', 'right'],
+    })
+
+    // 3. Scrollable pagination dispatches arrow steps into hidden options
+    const scrollScreen = [
+      'Select model',
+      '❯ 1. claude-sonnet-4-6',
+      '  2. claude-opus-4-6',
+      '  … +4 more',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+    const scrollFake = makeFakeClient({ screen: scrollScreen, features: [] })
+    const scrollSnap = (await getHerdrApproval(scrollFake.client, 't1'))!
+    expect(
+      await resolveHerdrApproval(scrollFake.client, {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        expectedPromptKey: scrollSnap.promptKey,
+        action: { kind: 'scroll', delta: 2 },
+      }),
+    ).toEqual({ ok: true, via: 'keys' })
+    expect(scrollFake.keyCalls[0]).toEqual({
+      terminal: 't1',
+      keys: ['down', 'down', 'down'],
+    })
+  })
+
+  test('probeUnreported catches pre-turn-1 trust dialogs, pi menus, and Claude fake-done AskUserQuestion while suppressing Agy false-blocked', async () => {
+    // 1. Pre-turn-1 trust dialog while idle
+    const trustFake = makeFakeClient({
+      terminal: makeTerminal({
+        turn: 0,
+        status: { state: 'idle', app: 'claude-code' },
+      }),
+      screen: [
+        '/workspace/app',
+        'Do you trust the files in this folder?',
+        '❯ 1. Yes, proceed',
+        '  2. No, exit',
+        'Enter to confirm · Esc to exit',
+      ].join('\n'),
+    })
+    const trustSnap = await getHerdrApproval(trustFake.client, 't1', {
+      probeUnreported: true,
+    })
+    expect(trustSnap).toMatchObject({
+      unreported: true,
+      parsed: {
+        mode: 'numbered',
+        title: 'Do you trust the files in this folder?',
+      },
+    })
+
+    // 2. Claude unanswered AskUserQuestion where herdr-core prematurely reported `done`
+    // (a) screen shows question + numbered choices without OSC blocked -> parsed & aligned
+    const fakeDoneScreen = [
+      'Which database adapter should we use?',
+      '  1. SQLite',
+      '  2. Postgres',
+      '  3. Other',
+    ].join('\n')
+    const claudeDoneFake = makeFakeClient({
+      terminal: makeTerminal({
+        engine: 'claude',
+        status: { state: 'done', app: 'claude-code' },
+      }),
+      screen: fakeDoneScreen,
+    })
+    const pendingAskCall = {
+      id: 'tu-ask-done',
+      name: 'AskUserQuestion',
+      input: {
+        questions: [
+          {
+            header: 'Storage',
+            question: 'Which database adapter should we use?',
+            options: [
+              { label: 'SQLite', description: 'Zero-config local DB' },
+              { label: 'Postgres', description: 'Production cluster' },
+            ],
+          },
+        ],
+      },
+    }
+    const askSnap = await getHerdrApproval(claudeDoneFake.client, 't1', {
+      probeUnreported: true,
+      readPendingCalls: () => [pendingAskCall],
+    })
+    expect(askSnap).toMatchObject({
+      unreported: true,
+      statusKind: 'question',
+      parsed: {
+        mode: 'numbered',
+        header: 'Storage',
+        title: 'Which database adapter should we use?',
+        options: [
+          { label: 'SQLite', detail: 'Zero-config local DB', number: '1' },
+          { label: 'Postgres', detail: 'Production cluster', number: '2' },
+          { label: 'Other', number: '3' },
+        ],
+      },
+    })
+
+    // (b) screen partially scrolled / no hint row -> builds prompt from pending AskUserQuestion call (`fromCall: true`)
+    const scrolledDoneFake = makeFakeClient({
+      terminal: makeTerminal({
+        engine: 'claude',
+        status: { state: 'done', app: 'claude-code' },
+      }),
+      screen: 'Which database adapter should we use?\n1. SQLite',
+    })
+    const fromCallSnap = await getHerdrApproval(scrolledDoneFake.client, 't1', {
+      probeUnreported: true,
+      readPendingCalls: () => [pendingAskCall],
+    })
+    expect(fromCallSnap).toMatchObject({
+      unreported: true,
+      statusKind: 'question',
+      parsed: {
+        mode: 'numbered',
+        fromCall: true,
+        header: 'Storage',
+        title: 'Which database adapter should we use?',
+        options: [
+          { label: 'SQLite', detail: 'Zero-config local DB', number: '1' },
+          { label: 'Postgres', detail: 'Production cluster', number: '2' },
+          { label: 'Type something.', freeText: true, number: '3' },
+          { label: 'Chat about this', number: '4' },
+        ],
+      },
+    })
+
+    // Resolving an unreported fake-done AskUserQuestion works cleanly with allowUnreported: true
+    const resolvedDone = await resolveHerdrApproval(
+      scrolledDoneFake.client,
+      {
+        terminal: 't1',
+        expectedForegroundPid: 500,
+        expectedTurn: 4,
+        expectedPromptKey: fromCallSnap!.promptKey,
+        allowUnreported: true,
+        action: { kind: 'select', optionIndex: 1 },
+      },
+      {
+        readPendingCalls: () => [pendingAskCall],
+      },
+    )
+    expect(resolvedDone).toEqual({ ok: true, via: 'automatic_input' })
+
+    // 3. Agy false-blocked when live input box is clearly active -> returns null cleanly
+    const agyFalseBlocked = makeFakeClient({
+      terminal: makeTerminal({
+        engine: 'agy',
+        status: { state: 'blocked', app: 'agy', kind: 'permission' },
+      }),
+      screen: [
+        'Finished task.',
+        '────────────────────────────────────────',
+        '> ',
+        '────────────────────────────────────────',
+        '? for shortcuts        Gemini 4 Neon · high',
+      ].join('\n'),
+    })
+    expect(await getHerdrApproval(agyFalseBlocked.client, 't1')).toBeNull()
+  })
+
+  test('scrolled merged [1..5]+[6..10] syncs promptKey, executes option 7, scrolls to off-window option 2 without hitting 7, fails closed without cursor, and scrolls +2 more accurately', async () => {
+    const page1Screen = [
+      'Select model',
+      '❯ 1. model-1',
+      '  2. model-2',
+      '  3. model-3',
+      '  4. model-4',
+      '  5. model-5',
+      '  … +7 more',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+    const page2Screen = [
+      'Select model',
+      '  ↑ 6. model-6',
+      '❯ 7. model-7',
+      '  8. model-8',
+      '  9. model-9',
+      '  10. model-10',
+      '  … +2 more',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n')
+
+    const parsed1 = parseApprovalScreen({
+      screen: page1Screen,
+      kind: 'question',
+      engine: 'claude',
+    })
+    const parsed2 = parseApprovalScreen({
+      screen: page2Screen,
+      kind: 'question',
+      engine: 'claude',
+    })
+    const merged = mergeScrolledApproval(parsed1, parsed2)!
+    expect(merged.options?.map((o) => o.number)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+      '10',
+    ])
+    expect(merged.moreAbove).toBeUndefined()
+    expect(merged.moreBelow).toBe(2)
+
+    // resolvePromptOptionIndex MUST fail closed (-1) when target.number is off-window
+    expect(resolvePromptOptionIndex(1, merged, parsed2)).toBe(-1)
+    expect(resolvePromptOptionIndex(6, merged, parsed2)).toBe(1)
+
+    const mergedKey = encodeApprovalPromptKey(merged)
+
+    // 1. Clicking newly revealed option 7 (index 6 in merged) selects option 7 (cursor already on 7 -> enter)
+    const fake7 = makeFakeClient({ screen: page2Screen, features: [] })
+    const res7 = await resolveHerdrApproval(fake7.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 6 },
+    })
+    expect(res7).toEqual({ ok: true, via: 'keys' })
+    expect(fake7.keyCalls).toEqual([{ terminal: 't1', keys: ['enter'] }])
+
+    // 2. Clicking off-window option 2 (index 1 in merged) scrolls UP 5 rows (7->6->5->4->3->2) + enter (NEVER executes option 7!)
+    const fake2 = makeFakeClient({ screen: page2Screen, features: [] })
+    const res2 = await resolveHerdrApproval(fake2.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 1 },
+    })
+    expect(res2).toEqual({ ok: true, via: 'keys' })
+    expect(fake2.keyCalls).toEqual([
+      {
+        terminal: 't1',
+        keys: ['up', 'up', 'up', 'up', 'up', 'enter'],
+      },
+    ])
+
+    // 3. Clicking off-window option 2 when live cursor is unknown FAILS CLOSED (0 keys sent, NEVER executes option 7!)
+    const noCursorPage2 = page2Screen.replace('❯ 7. model-7', '  7. model-7')
+    const fakeNoCursor = makeFakeClient({ screen: noCursorPage2, features: [] })
+    const resNoCursor = await resolveHerdrApproval(fakeNoCursor.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'select', optionIndex: 1 },
+    })
+    expect(resNoCursor).toEqual({
+      ok: false,
+      stale: true,
+      reason: 'prompt_changed',
+    })
+    expect(fakeNoCursor.keyCalls).toEqual([])
+    expect(fakeNoCursor.attachWrites).toEqual([])
+
+    // 4. Clicking +2 more after merge dispatches exactly 5 downs (from option 7 -> option 12)
+    const fakeScroll = makeFakeClient({ screen: page2Screen, features: [] })
+    const resScroll = await resolveHerdrApproval(fakeScroll.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: mergedKey,
+      action: { kind: 'scroll', delta: 2, expectedMoreAbove: 0 },
+    })
+    expect(resScroll).toEqual({ ok: true, via: 'keys' })
+    expect(fakeScroll.keyCalls).toEqual([
+      { terminal: 't1', keys: ['down', 'down', 'down', 'down', 'down'] },
+    ])
+  })
+
+  test('sanitizes inline-text payloads before raw PTY write and rejects control-only payloads', async () => {
+    const screen = [
+      'Pick a target?',
+      '❯ 1. Core',
+      '  2. Type something.',
+      'Enter to select · Esc to cancel',
+    ].join('\n')
+    const fake = makeFakeClient({ screen, features: [] })
+    const snap = (await getHerdrApproval(fake.client, 't1'))!
+
+    // Multi-line + control bytes (CRLF, LF, TAB, ESC, Ctrl+C) are normalized/stripped safely
+    const res = await resolveHerdrApproval(fake.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: snap.promptKey,
+      action: {
+        kind: 'inline-text',
+        optionIndex: 1,
+        text: 'safe\r\nline2\t\x1b[31m\x03end',
+      },
+    })
+    expect(res).toEqual({ ok: true, via: 'automatic_input' })
+    expect(fake.attachWrites).toHaveLength(1)
+    expect(fake.attachWrites[0]!.data).toBe('safe line2 [31mend\r')
+
+    // Control-only payload rejects with empty_text and performs ZERO writes or keystrokes
+    const fakeEmpty = makeFakeClient({ screen, features: [] })
+    const emptyRes = await resolveHerdrApproval(fakeEmpty.client, {
+      terminal: 't1',
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: snap.promptKey,
+      action: {
+        kind: 'inline-text',
+        optionIndex: 1,
+        text: '\x03\x1b\r\n\t\x7f',
+      },
+    })
+    expect(emptyRes).toEqual({ ok: false, stale: false, reason: 'empty_text' })
+    expect(fakeEmpty.keyCalls).toEqual([])
+    expect(fakeEmpty.attachWrites).toEqual([])
   })
 })

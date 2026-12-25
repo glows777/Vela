@@ -485,6 +485,7 @@ export function SessionView({
           approval={activeApproval}
           disabled={running}
           duplicatePromptInMessages={duplicatePromptInMessages}
+          composerDraftKey={`session:${session.sessionId}`}
           onResolve={resolveDesktopApproval}
         />
         {visibleFailure ? (

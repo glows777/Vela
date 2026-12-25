@@ -43,6 +43,7 @@ import type {
   HerdrPtyHeadroom,
   HerdrSleepState,
   HerdrTransportRetryState,
+  HerdrWakeTerminalResult as HerdrWakeTerminalResultBase,
 } from './herdr-ops-types.ts'
 import {
   HERDR_MAX_QUEUE_ATTACHMENTS,
@@ -536,7 +537,7 @@ export type HerdrRequest =
       sessionId: string
       path: string
     }
-  | { method: 'getApproval'; terminal: string }
+  | { method: 'getApproval'; terminal: string; probeUnreported?: boolean }
   | { method: 'resolveApproval'; input: HerdrResolveApprovalInput }
   | { method: 'setActiveTerminal'; terminal: string | null }
   | { method: 'getSettings' }
@@ -556,20 +557,15 @@ export type HerdrRequest =
   | HerdrExtrasRequest
   | HerdrOpsRequest
 
-export type HerdrWakeTerminalResult =
-  | { woken: true; terminal: HerdrTerminal }
-  | { woken: false; reason: string }
+export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
 
-/**
- * Renderer-facing Herdr contract (`window.vela.herdr`).
- * Intentionally omits raw `fileRead`, `machineExec`, and `doc.set`.
- */
+/** Renderer-facing Herdr contract (`window.vela.herdr`), omitting raw `fileRead`, `machineExec`, and `doc.set`. */
 export interface HerdrBridge<TMessage = unknown>
   extends HerdrExtrasBridge<
       HerdrTranscriptState<TMessage>,
       HerdrResumeTerminalResult
     >,
-    HerdrOpsBridge<HerdrWakeTerminalResult> {
+    HerdrOpsBridge<HerdrTerminal> {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>
@@ -640,7 +636,10 @@ export interface HerdrBridge<TMessage = unknown>
     listener: (state: HerdrTranscriptState<TMessage>) => void,
   ): () => void
   onLivePreview(listener: (preview: HerdrLivePreview) => void): () => void
-  getApproval(terminal: string): Promise<HerdrApprovalSnapshot | null>
+  getApproval(
+    terminal: string,
+    opts?: { probeUnreported?: boolean },
+  ): Promise<HerdrApprovalSnapshot | null>
   resolveApproval(
     input: HerdrResolveApprovalInput,
   ): Promise<HerdrResolveApprovalResult>
@@ -744,11 +743,7 @@ export function terminalMachineOf(address: string): string | null {
 
 const DEFAULT_NUMERIC_TAB_NAME_RE = /^\d+$/
 
-/**
- * Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab).
- * When `localOnly` is true, inspects only the local `Herdr.app` doc (`docs['']`),
- * which already holds qualified remote addresses for remote panes opened locally.
- */
+/** Looks up a terminal's `Herdr.app` layout entry (pane metadata and enclosing tab). */
 export function findHerdrDocEntry(
   address: string,
   machine: string | null,
@@ -775,11 +770,7 @@ export function findHerdrDocEntry(
   return undefined
 }
 
-/**
- * Resolves an explicit `Herdr.app` pane or single-pane tab title for `terminal`.
- * Multi-pane tabs only use per-pane `node.title`; single-pane tabs fall back to
- * `tab.name` when non-empty and not an auto-numbered default (`"1"`, `"2"`, …).
- */
+/** Resolves an explicit `Herdr.app` pane or non-numeric single-pane tab title for `terminal`. */
 export function resolveHerdrDocTitle(
   terminal: Pick<HerdrTerminal, 'address' | 'machine'>,
   snapshot?: Pick<HerdrSnapshot, 'docs'>,

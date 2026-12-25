@@ -20,6 +20,7 @@ import type {
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
+import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { useI18n } from '../i18n.tsx'
@@ -452,6 +453,7 @@ export function HerdrChatComposerDock({
             onSend={onSend}
             onSteer={isWorking ? onSteer : undefined}
             onStop={isWorking ? onStop : undefined}
+            stopPatienceMs={HERDR_STOP_PATIENCE_MS}
             renderToolbar={({ pickFiles }) => (
               <>
                 <button

@@ -464,6 +464,9 @@ export const herdrRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('getApproval'),
         terminal: terminalSchema,
+        probeUnreported: z
+          .boolean({ error: 'probeUnreported must be a boolean' })
+          .optional(),
       }),
       result: HerdrApprovalSnapshotSchema.nullable(),
     },

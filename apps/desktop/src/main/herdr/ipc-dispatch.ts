@@ -23,6 +23,7 @@ import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { getHerdrApproval, resolveHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import {
   type HerdrAssistantImageReader,
@@ -518,9 +519,24 @@ export async function dispatchHerdrRequest(
       )
     }
     case 'getApproval':
-      return getHerdrApproval(client, req.terminal)
+      return getHerdrApproval(client, req.terminal, {
+        ...(req.probeUnreported ? { probeUnreported: true } : {}),
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'resolveApproval':
-      return resolveHerdrApproval(client, req.input)
+      return resolveHerdrApproval(client, req.input, {
+        ...(transcriptService
+          ? {
+              readPendingCalls: (address) =>
+                readPendingApprovalToolCalls(transcriptService, address),
+            }
+          : {}),
+      })
     case 'setActiveTerminal': {
       if (req.terminal) extras?.sleepService?.touchActivity(req.terminal)
       extras?.setActiveTerminal?.(req.terminal, sender.id)

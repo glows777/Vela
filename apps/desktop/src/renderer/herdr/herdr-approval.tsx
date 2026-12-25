@@ -1,9 +1,11 @@
 /**
- * Truth-driven `blocked` approval card for `HerdrChatView`.
- * Captures the live terminal screen (`lines: 0`) whenever `status.state === 'blocked'`
- * and renders only verbatim options (`numbered` / `confirm`), an inline reply box
- * (`text-input`, e.g. `agy` plan review), or a compact interactive `TerminalPane`
- * (`inline-terminal`) — never fabricating options or guessing keys.
+ * Truth-driven approval & question card for `HerdrChatView`.
+ * Supports both `status.state === 'blocked'` approvals and unreported-dialog snapshots
+ * (from `useHerdrUnreportedApprovalPoll`), empty-Composer keyboard control (`1-9`, `↑/↓`,
+ * `Enter` only after arrows, `Space` checkbox toggle, `Esc` cancel) protected by a `1500ms`
+ * typing/mount guard, live-screen prompt identity verification, all 4 rich prompt modes
+ * (multi-select checkboxes with optimistic rollback, inline `"Type something"`, scrollable
+ * pagination, cycleable fields), aligned command previews, and compact `<TerminalPane compact />` fallback.
  */
 
 import {
@@ -11,32 +13,58 @@ import {
   Loader2,
   RefreshCw,
   Terminal as TerminalIcon,
+  X,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   HerdrApprovalAction,
   HerdrApprovalKind,
+  HerdrApprovalOption,
   HerdrApprovalSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import {
+  encodeApprovalPromptKey,
+  mergeScrolledApproval,
+} from '../../shared/herdr-approval-scroll.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { styles as cardStyles } from '../components/approval-card-styles.ts'
+import {
+  APPROVAL_TYPING_GUARD_MS,
+  getComposerLastTypedAt,
+  hasOpenApprovalModal,
+  inspectComposerKeyTarget,
+  isApprovalShortcutGuarded,
+  matchApprovalKeyAction,
+} from '../components/approval-keyboard.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
+import { HerdrApprovalContextView } from './herdr-approval-context.tsx'
+import {
+  HerdrApprovalOptions,
+  optionStableKey,
+} from './herdr-approval-options.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
+import { useHerdrUnreportedApprovalPoll } from './use-herdr-approval-poll.ts'
 import {
   detectHerdrTerminalEngine,
   formatHerdrEngineLabel,
 } from './view-helpers.ts'
 
-export type HerdrApprovalCardProps = {
+type HerdrApprovalCardProps = {
   terminal: HerdrTerminal
+  /** Optional unreported-dialog snapshot detected by `useHerdrUnreportedApprovalPoll`. */
+  unreportedSnapshot?: HerdrApprovalSnapshot | null
+  /** Triggers an immediate re-poll of unreported dialogs after answering or cancelling. */
+  onRefreshUnreported?: () => void
   /** Switches the main stage to interactive `Terminal` mode (present in Tier 1 Chat mode). */
   onExpandTerminal?: () => void
+  /** Focuses the Herdr Composer when choosing `"Chat about this"` / `"No, and tell..."`. */
+  onFocusComposer?: () => void
   /** Set when another `TerminalPane` is already visible (Tier 2). */
   hideInlineTerminal?: boolean
   /** Describes where the active `TerminalPane` is shown when `hideInlineTerminal` is true. */
@@ -49,9 +77,12 @@ function eyebrowForKind(kind: HerdrApprovalKind, t: TranslateFn): string {
   return t('herdr.approval.eyebrow.permission')
 }
 
-export function HerdrApprovalCard({
+function HerdrApprovalCard({
   terminal,
+  unreportedSnapshot = null,
+  onRefreshUnreported,
   onExpandTerminal,
+  onFocusComposer,
   hideInlineTerminal = false,
   inlineTerminalLocation = 'above',
 }: HerdrApprovalCardProps) {
@@ -62,6 +93,9 @@ export function HerdrApprovalCard({
   const turn = terminal.turn
   const statusMs = terminal.status_ms ?? 0
   const statusKind = terminal.status?.kind ?? null
+  const active =
+    blocked ||
+    Boolean(unreportedSnapshot && unreportedSnapshot.address === address)
 
   const [trackedAddress, setTrackedAddress] = useState(address)
   const [snapshot, setSnapshot] = useState<HerdrApprovalSnapshot | null>(null)
@@ -71,6 +105,20 @@ export function HerdrApprovalCard({
   const [error, setError] = useState<string | null>(null)
   const [staleNotice, setStaleNotice] = useState<string | null>(null)
   const [refreshSeq, setRefreshSeq] = useState(0)
+  const [kbIndex, setKbIndex] = useState(-1)
+  const [kbMoved, setKbMoved] = useState(false)
+  const [kbScrollSeq, setKbScrollSeq] = useState(0)
+  const [pendingChecks, setPendingChecks] = useState<Record<string, boolean>>(
+    {},
+  )
+  const [editingOptionKey, setEditingOptionKey] = useState<string | null>(null)
+  const [editingDraft, setEditingDraft] = useState('')
+
+  const shownAtRef = useRef(Date.now())
+  const lastPromptSigRef = useRef('')
+  const followUpTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const submittingRef = useRef(false)
+  submittingRef.current = submitting
 
   if (trackedAddress !== address) {
     setTrackedAddress(address)
@@ -80,23 +128,79 @@ export function HerdrApprovalCard({
     setReplyText('')
     setError(null)
     setStaleNotice(null)
+    setKbIndex(-1)
+    setKbMoved(false)
+    setPendingChecks({})
+    setEditingOptionKey(null)
+    setEditingDraft('')
+    shownAtRef.current = Date.now()
+    lastPromptSigRef.current = ''
   }
 
-  const currentSnapshot = snapshot?.address === address ? snapshot : null
+  const clearFollowUpTimers = useCallback(() => {
+    for (const timer of followUpTimersRef.current) clearTimeout(timer)
+    followUpTimersRef.current = []
+  }, [])
+
+  const lastTimerAddressRef = useRef(address)
+  useEffect(() => {
+    if (lastTimerAddressRef.current !== address) {
+      lastTimerAddressRef.current = address
+      clearFollowUpTimers()
+    }
+    return clearFollowUpTimers
+  }, [clearFollowUpTimers, address])
+
+  const mergeIntoSnapshot = useCallback(
+    (
+      prev: HerdrApprovalSnapshot | null,
+      next: HerdrApprovalSnapshot | null,
+    ): HerdrApprovalSnapshot | null => {
+      if (!next) return null
+      if (!prev || prev.address !== next.address) return next
+      const merged = mergeScrolledApproval(prev.parsed, next.parsed)
+      return merged && merged !== next.parsed
+        ? {
+            ...next,
+            parsed: merged,
+            promptKey: encodeApprovalPromptKey(merged),
+          }
+        : next
+    },
+    [],
+  )
 
   const refresh = useCallback(() => {
-    setRefreshSeq((n) => n + 1)
-  }, [])
+    if (blocked) {
+      setRefreshSeq((n) => n + 1)
+    } else {
+      onRefreshUnreported?.()
+      setRefreshSeq((n) => n + 1)
+    }
+  }, [blocked, onRefreshUnreported])
+
+  const scheduleFollowUpRefresh = useCallback(() => {
+    clearFollowUpTimers()
+    for (const delay of [180, 480]) {
+      followUpTimersRef.current.push(
+        setTimeout(() => {
+          refresh()
+        }, delay),
+      )
+    }
+  }, [clearFollowUpTimers, refresh])
 
   const fetchKey = `${address}:${fgPid ?? ''}:${turn}:${statusMs}:${statusKind ?? ''}:${refreshSeq}`
 
   useEffect(() => {
     if (!blocked) {
-      setSnapshot(null)
+      if (unreportedSnapshot && unreportedSnapshot.address === address) {
+        setSnapshot((prev) => mergeIntoSnapshot(prev, unreportedSnapshot))
+        if (!submittingRef.current) setPendingChecks({})
+      } else {
+        setSnapshot(null)
+      }
       setLoading(false)
-      setSubmitting(false)
-      setError(null)
-      setStaleNotice(null)
       return
     }
     let cancelled = false
@@ -108,7 +212,8 @@ export function HerdrApprovalCard({
       .then(
         (next) => {
           if (cancelled || activeKey !== fetchKey) return
-          setSnapshot(next)
+          setSnapshot((prev) => mergeIntoSnapshot(prev, next))
+          if (!submittingRef.current) setPendingChecks({})
           setSubmitting(false)
         },
         (cause) => {
@@ -123,44 +228,298 @@ export function HerdrApprovalCard({
     return () => {
       cancelled = true
     }
-  }, [blocked, address, fetchKey])
+  }, [blocked, address, fetchKey, unreportedSnapshot, mergeIntoSnapshot])
 
-  const submitAction = async (action: HerdrApprovalAction) => {
-    if (!currentSnapshot || submitting) return
-    setSubmitting(true)
-    setError(null)
-    setStaleNotice(null)
-    try {
-      const result = await vela.herdr.resolveApproval({
-        terminal: currentSnapshot.address,
-        expectedForegroundPid: currentSnapshot.foregroundPid,
-        expectedTurn: currentSnapshot.turn,
-        action,
-      })
-      if (!result.ok) {
-        if (result.stale) {
-          setStaleNotice(t('herdr.approval.staleNotice'))
+  const currentSnapshot =
+    snapshot?.address === address
+      ? snapshot
+      : unreportedSnapshot?.address === address
+        ? unreportedSnapshot
+        : null
+  const parsed = currentSnapshot?.parsed ?? null
+
+  const promptSig = parsed
+    ? `${address}:${parsed.title}:${parsed.options?.map((o) => `${o.number ?? ''}:${o.label}`).join('|') ?? ''}:${parsed.context?.queue ?? ''}`
+    : ''
+
+  useEffect(() => {
+    if (promptSig === lastPromptSigRef.current) return
+    lastPromptSigRef.current = promptSig
+    if (promptSig) {
+      shownAtRef.current = Date.now()
+    }
+    setKbIndex(-1)
+    setKbMoved(false)
+    setPendingChecks({})
+    setEditingOptionKey(null)
+    setEditingDraft('')
+  }, [promptSig])
+
+  const submitAction = useCallback(
+    async (
+      action: HerdrApprovalAction,
+      opts?: {
+        rollbackCheck?: { key: string; prev: boolean | undefined }
+        onSuccess?: () => void
+      },
+    ): Promise<boolean> => {
+      if (!currentSnapshot || submittingRef.current) return false
+      submittingRef.current = true
+      setSubmitting(true)
+      setError(null)
+      setStaleNotice(null)
+      const rollbackPendingCheck = () => {
+        if (!opts?.rollbackCheck) return
+        const { key, prev } = opts.rollbackCheck
+        setPendingChecks((curr) => {
+          const next = { ...curr }
+          if (prev === undefined) delete next[key]
+          else next[key] = prev
+          return next
+        })
+      }
+      try {
+        const result = await vela.herdr.resolveApproval({
+          terminal: currentSnapshot.address,
+          expectedForegroundPid: currentSnapshot.foregroundPid,
+          expectedTurn: currentSnapshot.turn,
+          ...(currentSnapshot.promptKey
+            ? { expectedPromptKey: currentSnapshot.promptKey }
+            : {}),
+          ...(!blocked || currentSnapshot.unreported
+            ? { allowUnreported: true }
+            : {}),
+          action,
+        })
+        if (!result.ok) {
+          rollbackPendingCheck()
+          if (result.stale) {
+            setStaleNotice(
+              result.reason === 'prompt_changed'
+                ? t('herdr.approval.promptChanged')
+                : t('herdr.approval.staleNotice'),
+            )
+            submittingRef.current = false
+            setSubmitting(false)
+            refresh()
+            return false
+          }
+          setError(
+            result.reason === 'screen_unreachable'
+              ? t('herdr.approval.screenUnreachable')
+              : result.reason,
+          )
+          submittingRef.current = false
           setSubmitting(false)
-          refresh()
-          return
+          return false
         }
-        setError(result.reason)
+        if (action.kind === 'text') setReplyText('')
+        opts?.onSuccess?.()
+        submittingRef.current = false
         setSubmitting(false)
+        scheduleFollowUpRefresh()
+        return true
+      } catch (cause) {
+        rollbackPendingCheck()
+        setError(errorMessage(cause))
+        submittingRef.current = false
+        setSubmitting(false)
+        return false
+      }
+    },
+    [currentSnapshot, blocked, t, refresh, scheduleFollowUpRefresh],
+  )
+
+  const handleChooseOption = useCallback(
+    (index: number, option: HerdrApprovalOption) => {
+      if (!parsed || submitting) return
+      if (option.value !== undefined) {
+        void submitAction({
+          kind: 'cycle',
+          optionIndex: index,
+          direction: 'right',
+        })
         return
       }
-      if (action.kind === 'text') setReplyText('')
-      setSubmitting(false)
-    } catch (cause) {
-      setError(errorMessage(cause))
-      setSubmitting(false)
-    }
-  }
+      if (option.freeText) {
+        setEditingOptionKey(optionStableKey(option, index))
+        setEditingDraft(
+          option.label.startsWith('Type something') ? '' : option.label,
+        )
+        return
+      }
+      if (option.checked !== undefined) {
+        const key = option.number ?? String(index + 1)
+        const prevOverride = Object.hasOwn(pendingChecks, key)
+          ? pendingChecks[key]
+          : undefined
+        const currentVal = prevOverride ?? option.checked
+        setPendingChecks((curr) => ({ ...curr, [key]: !currentVal }))
+        void submitAction(
+          { kind: 'toggle', optionIndex: index },
+          { rollbackCheck: { key, prev: prevOverride } },
+        )
+        return
+      }
+      void submitAction(
+        { kind: 'select', optionIndex: index },
+        {
+          onSuccess: () => {
+            if (
+              option.label.startsWith('Chat about this') ||
+              option.label.startsWith('No, and tell')
+            ) {
+              onFocusComposer?.()
+            }
+          },
+        },
+      )
+    },
+    [parsed, submitting, pendingChecks, submitAction, onFocusComposer],
+  )
 
-  if (!blocked) return null
+  const handleCycleField = useCallback(
+    (index: number, direction: 'left' | 'right') => {
+      void submitAction({ kind: 'cycle', optionIndex: index, direction })
+    },
+    [submitAction],
+  )
+
+  const handleSubmitInlineEdit = useCallback(
+    (index: number, text: string) => {
+      setEditingOptionKey(null)
+      setEditingDraft('')
+      void submitAction({ kind: 'inline-text', optionIndex: index, text })
+    },
+    [submitAction],
+  )
+
+  const handleScrollMore = useCallback(
+    (delta: number) => {
+      if (!parsed) return
+      void submitAction({
+        kind: 'scroll',
+        delta,
+        expectedMoreAbove: parsed.moreAbove ?? 0,
+      })
+    },
+    [parsed, submitAction],
+  )
+
+  const handleCancelPrompt = useCallback(() => {
+    void submitAction({ kind: 'cancel' })
+  }, [submitAction])
+
+  const handleSubmitMultiSelect = useCallback(() => {
+    void submitAction({ kind: 'submit' })
+  }, [submitAction])
+
+  const highlightedIndex = (() => {
+    if (!parsed?.options?.length) return -1
+    if (kbIndex >= 0 && kbIndex < parsed.options.length) return kbIndex
+    return parsed.options.findIndex((o) => o.selected)
+  })()
+
+  // Empty-Composer keyboard shortcuts (`1-9`, `↑/↓`, `Enter` only after arrows, `Space` toggle, `Esc` cancel)
+  // protected by `1500ms` typing/mount guard (`ux1TypingGuard`).
+  useEffect(() => {
+    if (
+      !active ||
+      !parsed ||
+      (parsed.mode !== 'numbered' && parsed.mode !== 'confirm') ||
+      !parsed.options?.length
+    ) {
+      return
+    }
+    const draftKey = `herdr:${address}`
+    const options = parsed.options
+    const onKeyDown = (event: KeyboardEvent) => {
+      const targetInfo = inspectComposerKeyTarget(event.target, draftKey)
+      if (!targetInfo.inEmptyComposer) return
+      const guarded = isApprovalShortcutGuarded({
+        now: Date.now(),
+        lastTypedAt: getComposerLastTypedAt(draftKey),
+        shownAt: shownAtRef.current,
+        guardMs: APPROVAL_TYPING_GUARD_MS,
+      })
+      const activeOpt =
+        highlightedIndex >= 0 && highlightedIndex < options.length
+          ? options[highlightedIndex]
+          : undefined
+      const action = matchApprovalKeyAction(event, {
+        inEmptyComposer: targetInfo.inEmptyComposer,
+        slashMenuOpen: targetInfo.slashMenuOpen,
+        hasReplyQuote: targetInfo.hasReplyQuote,
+        hasOpenModal: hasOpenApprovalModal(),
+        inlineEditing: editingOptionKey !== null,
+        guarded,
+        busy: submitting,
+        kbMoved,
+        activeOptionIsCheckbox: activeOpt?.checked !== undefined,
+        canCancel: Boolean(parsed.cancel),
+      })
+      if (!action) return
+
+      if (action.type === 'move') {
+        event.preventDefault()
+        event.stopPropagation()
+        const base =
+          highlightedIndex >= 0
+            ? highlightedIndex
+            : action.step > 0
+              ? -1
+              : options.length
+        const nextIdx = Math.max(
+          0,
+          Math.min(options.length - 1, base + action.step),
+        )
+        setKbIndex(nextIdx)
+        setKbMoved(true)
+        setKbScrollSeq((s) => s + 1)
+        return
+      }
+      if (action.type === 'confirm' || action.type === 'toggle') {
+        if (highlightedIndex < 0 || highlightedIndex >= options.length) return
+        event.preventDefault()
+        event.stopPropagation()
+        handleChooseOption(highlightedIndex, options[highlightedIndex]!)
+        return
+      }
+      if (action.type === 'cancel') {
+        event.preventDefault()
+        event.stopPropagation()
+        handleCancelPrompt()
+        return
+      }
+      if (action.type === 'digit') {
+        const num = String(action.digit)
+        const idx = options.findIndex(
+          (o, i) => (o.number ?? String(i + 1)) === num,
+        )
+        if (idx < 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        handleChooseOption(idx, options[idx]!)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [
+    active,
+    parsed,
+    address,
+    highlightedIndex,
+    editingOptionKey,
+    submitting,
+    kbMoved,
+    handleChooseOption,
+    handleCancelPrompt,
+  ])
+
+  if (!active) return null
 
   const detectedEngine = detectHerdrTerminalEngine(terminal)
   const engineLabel = formatHerdrEngineLabel(terminal, t)
-  const parsed = currentSnapshot?.parsed
   const answerInTerminalButton = onExpandTerminal ? (
     <Button
       variant="secondary"
@@ -173,17 +532,34 @@ export function HerdrApprovalCard({
     </Button>
   ) : null
 
+  const hasAlignedDetails = Boolean(
+    parsed?.header || parsed?.options?.some((o) => Boolean(o.detail)),
+  )
+
   return (
     <section
       aria-label={t('herdr.approval.sectionAria')}
       data-herdr-approval={address}
       data-herdr-approval-mode={parsed?.mode ?? 'loading'}
+      data-herdr-approval-unreported={
+        currentSnapshot?.unreported ? 'true' : undefined
+      }
       className="flex flex-none flex-col gap-[var(--vela-space-3)] py-3.5 px-4 border-[1.5px] border-accent rounded-[14px] bg-paper"
     >
       <div className={cardStyles.header}>
-        <p className={cardStyles.eyebrow}>
-          {eyebrowForKind(parsed?.kind ?? 'permission', t)}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <p className={cardStyles.eyebrow}>
+            {eyebrowForKind(parsed?.kind ?? 'permission', t)}
+          </p>
+          {parsed?.header ? (
+            <span
+              className="inline-flex items-center py-px px-2 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted text-[length:var(--vela-text-xs)] font-medium"
+              data-herdr-approval-header={parsed.header}
+            >
+              {parsed.header}
+            </span>
+          ) : null}
+        </div>
         <div className={cardStyles.headerMeta}>
           <span
             className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-subtle select-none"
@@ -202,6 +578,19 @@ export function HerdrApprovalCard({
             <RefreshCw size={11} aria-hidden="true" />
             <span>{t('common.action.refresh')}</span>
           </Button>
+          {parsed?.cancel ? (
+            <button
+              type="button"
+              disabled={submitting}
+              aria-label={t('herdr.approval.cancelAria')}
+              title={t('herdr.approval.cancelAria')}
+              data-herdr-approval-cancel="true"
+              className="grid size-6 place-items-center rounded-[6px] border-0 bg-transparent text-muted hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink disabled:opacity-45"
+              onClick={handleCancelPrompt}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -218,7 +607,9 @@ export function HerdrApprovalCard({
 
           {parsed.mode === 'numbered' || parsed.mode === 'confirm' ? (
             <>
-              {parsed.screen ? (
+              {parsed.context ? (
+                <HerdrApprovalContextView context={parsed.context} />
+              ) : parsed.screen && !hasAlignedDetails ? (
                 <pre
                   className={cn(
                     cardStyles.payload,
@@ -228,30 +619,25 @@ export function HerdrApprovalCard({
                   {parsed.screen}
                 </pre>
               ) : null}
-              <div className={cardStyles.options}>
-                {(parsed.options ?? []).map((option) => (
-                  <button
-                    key={`${option.label}:${option.keys.join(',')}`}
-                    type="button"
-                    className={cardStyles.optionButton}
-                    disabled={submitting}
-                    onClick={() =>
-                      void submitAction({ kind: 'keys', keys: option.keys })
-                    }
-                  >
-                    <span className={cardStyles.optionHead}>
-                      <span className={cardStyles.optionLabel}>
-                        {option.label}
-                      </span>
-                      {option.primary ? (
-                        <span className={cardStyles.recommended}>
-                          {t('herdr.approval.defaultBadge')}
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <HerdrApprovalOptions
+                parsed={parsed}
+                submitting={submitting}
+                highlightedIndex={highlightedIndex}
+                kbScrollSeq={kbScrollSeq}
+                pendingChecks={pendingChecks}
+                editingOptionKey={editingOptionKey}
+                editingDraft={editingDraft}
+                onEditingDraftChange={setEditingDraft}
+                onCancelInlineEdit={() => {
+                  setEditingOptionKey(null)
+                  setEditingDraft('')
+                }}
+                onSubmitInlineEdit={handleSubmitInlineEdit}
+                onChooseOption={handleChooseOption}
+                onCycleField={handleCycleField}
+                onScrollMore={handleScrollMore}
+                onSubmitMultiSelect={handleSubmitMultiSelect}
+              />
               {answerInTerminalButton ? (
                 <div className={cardStyles.actions}>
                   {answerInTerminalButton}
@@ -337,5 +723,47 @@ export function HerdrApprovalCard({
         </p>
       ) : null}
     </section>
+  )
+}
+
+/**
+ * Resolves the active approval card for `HerdrChatView`, combining an explicit
+ * test `approvalSlot` override, `status.state === 'blocked'`, and the `1500ms`
+ * unreported-dialog screen poll for live AI panes.
+ */
+export function useHerdrApprovalSlot(input: {
+  approvalSlot: ReactNode | undefined
+  terminal: HerdrTerminal
+  isLive: boolean
+  isAgent: boolean
+  isGuiChat: boolean
+  isTerminalMode: boolean
+  onExpandTerminal: () => void
+  onFocusComposer: () => void
+}): ReactNode {
+  const { approvalSlot, terminal, isLive, isAgent, isGuiChat, isTerminalMode } =
+    input
+  const unreported = useHerdrUnreportedApprovalPoll({
+    terminal,
+    active: approvalSlot === undefined && isLive && isAgent && !isTerminalMode,
+  })
+  if (approvalSlot !== undefined) return approvalSlot
+  if (
+    !isLive ||
+    (terminal.status?.state !== 'blocked' && unreported.snapshot === null)
+  ) {
+    return null
+  }
+  return (
+    <HerdrApprovalCard
+      key={terminal.address}
+      terminal={terminal}
+      unreportedSnapshot={unreported.snapshot}
+      onRefreshUnreported={unreported.refresh}
+      onExpandTerminal={isGuiChat ? input.onExpandTerminal : undefined}
+      onFocusComposer={input.onFocusComposer}
+      hideInlineTerminal={!isGuiChat}
+      inlineTerminalLocation="above"
+    />
   )
 }

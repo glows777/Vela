@@ -2194,4 +2194,59 @@ describe('HerdrModelControlService', () => {
       },
     ])
   })
+
+  test('Claude: auto-dismisses usage-limit menu with Esc before executing /model switch', async () => {
+    const limitScreen = [
+      'You hit your 5-hour usage limit.',
+      'What do you want to do?',
+      '❯ 1. Stop and wait for limit to reset',
+      '  2. Switch to extra usage',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n')
+    const idleScreen = '────────────\n❯ \n────────────\n? for shortcuts'
+    let screen = limitScreen
+    let activeModel = 'flashway/claude-opus-5-5'
+    const claudeTerm = makeTerminal('t-claude-limit', {
+      status: { state: 'blocked', app: 'claude-code', kind: 'permission' },
+    })
+
+    const { service, keyCalls, sends } = createMockHarness({
+      terminals: [claudeTerm],
+      screens: () => screen,
+      meta: () => ({ model: activeModel, effort: 'high' }),
+      onKeys: (_t, keys) => {
+        if (keys.includes('esc') && screen === limitScreen) {
+          screen = idleScreen
+          claudeTerm.status = { state: 'idle', app: 'claude-code' }
+        }
+      },
+      onSend: (_t, text) => {
+        if (text === '/model flashway/claude-sonnet-5-5') {
+          activeModel = 'flashway/claude-sonnet-5-5'
+          screen = [
+            'Set model to `flashway/claude-sonnet-5-5` (Claude Sonnet 5.5 · Flashway)',
+            '────────────',
+            '❯ ',
+            '────────────',
+            '? for shortcuts',
+          ].join('\n')
+        }
+      },
+    })
+
+    const state = (await service.read('t-claude-limit'))!
+    const res = await service.apply({
+      terminal: 't-claude-limit',
+      binding: state.binding,
+      change: { kind: 'model', model: 'flashway/claude-sonnet-5-5' },
+    })
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.state.current.model).toBe('flashway/claude-sonnet-5-5')
+    }
+    expect(keyCalls.some((k) => k.keys.includes('esc'))).toBe(true)
+    expect(sends.map((s) => s.text)).toContain(
+      '/model flashway/claude-sonnet-5-5',
+    )
+  })
 })

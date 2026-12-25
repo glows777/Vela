@@ -1,5 +1,9 @@
 import type { Message } from '../../../shared/bridge.ts'
-import type { HerdrContextUsage } from '../../../shared/herdr.ts'
+import type {
+  HerdrApprovalOption,
+  HerdrContextUsage,
+  HerdrParsedApproval,
+} from '../../../shared/herdr.ts'
 
 export type TranscriptEngine = 'claude' | 'agy' | 'pi' | 'codex'
 
@@ -147,16 +151,6 @@ export type SessionCandidate = {
   updatedAtMs?: number
 }
 
-export type ParsedApprovalOption = {
-  label: string
-  keys: string[]
-  primary?: boolean
-}
+export type ParsedApprovalOption = HerdrApprovalOption
 
-export type ParsedApproval = {
-  kind: 'permission' | 'question' | 'auth'
-  mode: 'numbered' | 'confirm' | 'text-input' | 'inline-terminal'
-  title: string
-  screen: string
-  options?: ParsedApprovalOption[]
-}
+export type ParsedApproval = HerdrParsedApproval
