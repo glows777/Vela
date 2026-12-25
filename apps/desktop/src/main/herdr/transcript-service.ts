@@ -30,6 +30,10 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import {
+  invalidateRemoteMachineLook,
+  syncRemoteLookInvalidation,
+} from './remote-look.ts'
 import type {
   HerdrSlashEchoTracker,
   PreSendSlashEchoSnapshot,
@@ -83,6 +87,9 @@ export type { HerdrTranscriptServiceOptions, VelaMessagesFetcher }
 
 const MAX_CACHE_ENTRIES = 32
 const LOCAL_WATCH_DEBOUNCE_MS = 50
+type TranscriptState = HerdrTranscriptState<Message>
+type TranscriptListener = (s: TranscriptState) => void
+type LivePreviewListener = (p: HerdrLivePreview) => void
 
 export class HerdrTranscriptService {
   private readonly client: HerdrTranscriptServiceOptions['client']
@@ -90,10 +97,7 @@ export class HerdrTranscriptService {
   private readonly listLocalVelaCandidates?: LocalVelaCandidatesLister
   private readonly io: TranscriptIO
   private readonly pageSize?: number
-  private readonly pendingPollMs: number
-  private readonly remoteWorkingPollMs: number
-  private readonly prefetchDelayMs: number
-  private readonly sendNudgeDelaysMs: readonly [number, number]
+  private readonly timing: ReturnType<typeof resolveTranscriptTimingOptions>
   private readonly onBindingResolved?: HerdrTranscriptServiceOptions['onBindingResolved']
   private readonly getSessionTitle?: HerdrTranscriptServiceOptions['getSessionTitle']
   private readonly cache = new Map<string, TranscriptCacheEntry>()
@@ -103,21 +107,15 @@ export class HerdrTranscriptService {
   private readonly watchGen = new Map<string, number>()
   private readonly pausedAddresses = new Set<string>()
   private readonly backgroundRefreshes = new Set<string>()
-  private readonly inFlightLoads = new Map<
-    string,
-    Promise<HerdrTranscriptState<Message>>
-  >()
+  private readonly inFlightLoads = new Map<string, Promise<TranscriptState>>()
   private readonly inFlightVelaEarlier = new Map<string, InFlightEarlierEntry>()
   private readonly inFlightRefreshes = new Set<string>()
   private readonly queuedRefreshes = new Map<string, boolean>()
   private readonly persistedSessionLabels = new Set<string>()
   private readonly lastEmittedSig = new Map<string, string>()
-  private readonly listeners = new Set<
-    (s: HerdrTranscriptState<Message>) => void
-  >()
-  private readonly livePreviewListeners = new Set<
-    (p: HerdrLivePreview) => void
-  >()
+  private readonly remoteProcessSig = new Map<string, string>()
+  private readonly listeners = new Set<TranscriptListener>()
+  private readonly livePreviewListeners = new Set<LivePreviewListener>()
   private readonly liveStreamHub: HerdrLiveStreamHub
   private readonly missGrace: HerdrChatMissGraceController
   private readonly slashEcho: HerdrSlashEchoTracker
@@ -130,16 +128,13 @@ export class HerdrTranscriptService {
     this.fetchVelaMessages = options.fetchVelaMessages
     this.listLocalVelaCandidates = options.listLocalVelaCandidates
     this.pageSize = options.pageSize
-    const timing = resolveTranscriptTimingOptions(options)
-    this.pendingPollMs = timing.pendingPollMs
-    this.remoteWorkingPollMs = timing.remoteWorkingPollMs
-    this.prefetchDelayMs = timing.prefetchDelayMs
-    this.sendNudgeDelaysMs = timing.sendNudgeDelaysMs
+    this.timing = resolveTranscriptTimingOptions(options)
     this.onBindingResolved = options.onBindingResolved
     this.getSessionTitle = options.getSessionTitle
-    const homeDir = timing.homeDir || homedir()
+    const homeDir = this.timing.homeDir || homedir()
     this.io =
-      options.io ?? createClientIO(options.client, homeDir, timing.agyDataDir)
+      options.io ??
+      createClientIO(options.client, homeDir, this.timing.agyDataDir)
     this.liveStreamHub = createTranscriptLiveStreamHub({
       client: options.client,
       findTerminal: (address) => this.findTerminal(address),
@@ -163,6 +158,11 @@ export class HerdrTranscriptService {
       emit: (state) => this.emitIfChanged(state),
       waitMs: options.slashEchoWaitMs,
     })
+    syncRemoteLookInvalidation(
+      this.io,
+      this.remoteProcessSig,
+      this.client.getSnapshot(),
+    )
     this.unsubscribeClient = this.client.subscribe((s) =>
       this.handleSnapshot(s),
     )
@@ -180,12 +180,12 @@ export class HerdrTranscriptService {
     return this.missGrace.hasPendingMiss(address)
   }
 
-  onUpdate(fn: (s: HerdrTranscriptState<Message>) => void): () => void {
+  onUpdate(fn: TranscriptListener): () => void {
     this.listeners.add(fn)
     return () => void this.listeners.delete(fn)
   }
 
-  onLivePreview(fn: (p: HerdrLivePreview) => void): () => void {
+  onLivePreview(fn: LivePreviewListener): () => void {
     this.livePreviewListeners.add(fn)
     return () => void this.livePreviewListeners.delete(fn)
   }
@@ -194,7 +194,7 @@ export class HerdrTranscriptService {
     address: string,
     watch = false,
     fresh = false,
-  ): Promise<HerdrTranscriptState<Message>> {
+  ): Promise<TranscriptState> {
     let expectedWatchGen: number | undefined
     if (watch && !this.disposed) {
       this.desiredWatched.add(address)
@@ -212,11 +212,7 @@ export class HerdrTranscriptService {
           this.manualBindings.get(address),
         )
       ) {
-        const viewState = this.slashEcho.applyToState(
-          address,
-          cached.bindingKey,
-          cached.state,
-        )
+        const viewState = this.applyEcho(address, cached, cached.state)
         if (watch) {
           this.ensureWatched(terminal, cached.binding, cached.state)
           this.lastEmittedSig.set(address, stateSignature(viewState))
@@ -274,7 +270,7 @@ export class HerdrTranscriptService {
     watchMode: 'start' | 'refresh' | 'none',
     expectedWatchGen?: number,
     forceRebind = true,
-  ): Promise<HerdrTranscriptState<Message>> {
+  ): Promise<TranscriptState> {
     if (this.disposed) return unboundTranscriptState(address, 'disposed')
     const prevCached = this.cache.get(address)
     const terminal = this.findTerminal(address)
@@ -335,7 +331,7 @@ export class HerdrTranscriptService {
     }
   }
 
-  async loadEarlier(address: string): Promise<HerdrTranscriptState<Message>> {
+  async loadEarlier(address: string): Promise<TranscriptState> {
     const cached = this.cache.get(address)
     if (!cached) return this.getTranscript(address, this.watched.has(address))
     const isVela = cached.binding.kind === 'vela-rpc'
@@ -354,11 +350,7 @@ export class HerdrTranscriptService {
         return result.state
       }
       this.touchCache(address, result.entry)
-      const viewState = this.slashEcho.applyToState(
-        address,
-        result.entry.bindingKey,
-        result.state,
-      )
+      const viewState = this.applyEcho(address, result.entry, result.state)
       this.emitIfChanged(viewState)
       if (result.scheduleFilePrefetch) this.scheduleEarlierPrefetch(address, 0)
       return viewState
@@ -407,14 +399,18 @@ export class HerdrTranscriptService {
     address: string,
     sessionId: string,
     path: string,
-  ): Promise<HerdrTranscriptState<Message>> {
+  ): Promise<TranscriptState> {
+    const terminal = this.findTerminal(address)
     const manual = validateManualBinding({
       address,
-      terminal: this.findTerminal(address),
+      terminal,
       sessionId,
       path,
       io: this.io,
     })
+    if (terminal?.machine) {
+      invalidateRemoteMachineLook(this.io, terminal.machine)
+    }
     this.manualBindings.set(address, manual)
     this.liveStreamHub.clear(address)
     this.slashEcho.clearTerminal(address)
@@ -443,7 +439,7 @@ export class HerdrTranscriptService {
     this.liveStreamHub.notifySent(address)
     scheduleSendNudgeTimers({
       entry,
-      delaysMs: this.sendNudgeDelaysMs,
+      delaysMs: this.timing.sendNudgeDelaysMs,
       getMessages: () => this.cache.get(address)?.state.messages,
       isActive: () =>
         !this.disposed && !this.paused && this.watched.has(address),
@@ -540,9 +536,9 @@ export class HerdrTranscriptService {
     this.disposed = true
     this.missGrace.dispose()
     this.unsubscribeClient()
+    invalidateRemoteMachineLook(this.io)
     this.liveStreamHub.dispose()
     this.slashEcho.dispose()
-    this.livePreviewListeners.clear()
     this.unwatchAll()
     invalidateCachedPrefetches(this.cache.values())
     for (const c of [
@@ -556,6 +552,8 @@ export class HerdrTranscriptService {
       this.queuedRefreshes,
       this.persistedSessionLabels,
       this.lastEmittedSig,
+      this.remoteProcessSig,
+      this.livePreviewListeners,
       this.listeners,
     ]) {
       c.clear()
@@ -627,7 +625,7 @@ export class HerdrTranscriptService {
   private async loadForBinding(
     terminal: HerdrTerminal,
     binding: SessionBinding,
-  ): Promise<HerdrTranscriptState<Message>> {
+  ): Promise<TranscriptState> {
     const address = terminal.address
     const loaded = await loadTranscriptForBinding({
       terminal,
@@ -641,17 +639,21 @@ export class HerdrTranscriptService {
       getSessionTitle: this.getSessionTitle,
     })
     this.touchCache(address, loaded.entry)
-    return this.slashEcho.applyToState(
-      address,
-      loaded.entry.bindingKey,
-      loaded.state,
-    )
+    return this.applyEcho(address, loaded.entry, loaded.state)
+  }
+
+  private applyEcho(
+    address: string,
+    entry: TranscriptCacheEntry,
+    state: TranscriptState,
+  ): TranscriptState {
+    return this.slashEcho.applyToState(address, entry.bindingKey, state)
   }
 
   private ensureWatched(
     terminal: HerdrTerminal,
     binding: SessionBinding,
-    state: HerdrTranscriptState<Message>,
+    state: TranscriptState,
     deferLivePreviewSync = false,
   ): void {
     const address = terminal.address
@@ -666,13 +668,13 @@ export class HerdrTranscriptService {
       binding,
       state,
       isLocal: this.io.isLocal(terminal.machine),
-      pendingPollMs: this.pendingPollMs,
+      pendingPollMs: this.timing.pendingPollMs,
       onLocalChange: () => this.scheduleLocalRefresh(address),
       onPoll: () => void this.refreshWatched(address),
     })
 
     if (binding.kind === 'file' && state.hasEarlier) {
-      this.scheduleEarlierPrefetch(address, this.prefetchDelayMs)
+      this.scheduleEarlierPrefetch(address, this.timing.prefetchDelayMs)
     }
     this.syncRemoteWorkingPoll(address, false)
     if (!deferLivePreviewSync) this.liveStreamHub.sync(address)
@@ -701,7 +703,9 @@ export class HerdrTranscriptService {
   }
 
   private handleSnapshot(snapshot: HerdrSnapshot): void {
-    if (this.disposed || this.paused) return
+    if (this.disposed) return
+    syncRemoteLookInvalidation(this.io, this.remoteProcessSig, snapshot)
+    if (this.paused) return
     reconcileWatchedWithMissGrace({
       snapshot,
       watched: this.watched,
@@ -734,7 +738,7 @@ export class HerdrTranscriptService {
       bindingKind: this.cache.get(address)?.binding.kind,
       isLocal: terminal ? this.io.isLocal(terminal.machine) : true,
       inFlight: this.inFlightRefreshes.has(address),
-      throttleMs: this.remoteWorkingPollMs,
+      throttleMs: this.timing.remoteWorkingPollMs,
       allowImmediate,
       markCompleted,
       onRefresh: () => {
@@ -759,7 +763,7 @@ export class HerdrTranscriptService {
     })
   }
 
-  private emitIfChanged(state: HerdrTranscriptState<Message>): void {
+  private emitIfChanged(state: TranscriptState): void {
     const sig = stateSignature(state)
     if (this.lastEmittedSig.get(state.terminal) === sig) return
     this.lastEmittedSig.set(state.terminal, sig)
@@ -788,7 +792,7 @@ export class HerdrTranscriptService {
     })
   }
 
-  private emit(state: HerdrTranscriptState<Message>): void {
+  private emit(state: TranscriptState): void {
     for (const listener of this.listeners) listener(state)
   }
 }

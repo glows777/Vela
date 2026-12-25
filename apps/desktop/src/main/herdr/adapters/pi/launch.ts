@@ -103,5 +103,8 @@ export function preparePiLaunch(
       labels['vela.session'] = `pi:id:${id}`
     }
   }
+  if (input.permissionMode && !labels['vela.permission_mode']) {
+    labels['vela.permission_mode'] = input.permissionMode
+  }
   return { argv, labels }
 }

@@ -1489,6 +1489,8 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
     }
     expect(events).toEqual([
       'session_start',
+      'session_switch',
+      'tool_call',
       'agent_start',
       'turn_start',
       'message_start',
@@ -1752,5 +1754,100 @@ describe('Herdr.app tab/space launch with safety guards and herdr-core fallback'
         'Fallback PTY',
       ])
     }
+  })
+
+  test('C2: wires vela.permission_mode=ask|bypass labels for pi launches (both Herdr.app and terminal.run) without injecting unknown CLI flags', async () => {
+    const fixedId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+    const docs: Record<string, HerdrAppDoc> = {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [{ id: 'sp-pi', name: 'pi', folder: '/work/pi', tabs: [] }],
+      },
+    }
+
+    // 1. bypassPermissions: false -> vela.permission_mode='ask' on Herdr.app launch (no extra CLI flags).
+    const cAsk = makeFakeLaunchClient({ docs })
+    const askCmds: string[][] = []
+    await launchHerdrTerminal(
+      cAsk.client,
+      {
+        argv: ['pi', '--', 'Edit file'],
+        cwd: '/work/pi',
+        bypassPermissions: false,
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        binaryPath: '/opt/herdr-app',
+        piTelemetryExtensionPath: '/tmp/vela-pi-telemetry.mjs',
+        idGenerator: () => fixedId,
+        runHerdrAppCommand: async (_bin, args) => {
+          askCmds.push([...args])
+          return {
+            stdout: JSON.stringify({ terminal: 't-pi-ask' }),
+            stderr: '',
+          }
+        },
+      },
+    )
+    expect(askCmds).toHaveLength(1)
+    expect(JSON.parse(askCmds[0]![2]!).argv).toEqual([
+      'pi',
+      '--session-id',
+      fixedId,
+      '-e',
+      '/tmp/vela-pi-telemetry.mjs',
+      '--',
+      'Edit file',
+    ])
+    expect(cAsk.labelCalls).toEqual([
+      {
+        terminal: 't-pi-ask',
+        labels: {
+          'vela.session': `pi:id:${fixedId}`,
+          'vela.permission_mode': 'ask',
+          [HERDR_GUI_LAUNCH_LABEL]: '1',
+        },
+      },
+    ])
+
+    // 2. bypassPermissions: true -> vela.permission_mode='bypass' on terminal.run fallback.
+    const cBypass = makeFakeLaunchClient({ herdrAppAvailable: false })
+    await launchHerdrTerminal(
+      cBypass.client,
+      {
+        argv: ['pi', '--', 'Run tests'],
+        cwd: '/work/pi',
+        bypassPermissions: true,
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        piTelemetryExtensionPath: '/tmp/vela-pi-telemetry.mjs',
+        idGenerator: () => fixedId,
+      },
+    )
+    expect(cBypass.runCalls).toHaveLength(1)
+    expect(cBypass.runCalls[0]!.labels?.['vela.permission_mode']).toBe('bypass')
+
+    // 3. Caller-provided vela.permission_mode label is preserved.
+    const cExplicit = makeFakeLaunchClient({ herdrAppAvailable: false })
+    await launchHerdrTerminal(
+      cExplicit.client,
+      {
+        argv: ['pi'],
+        cwd: '/work/pi',
+        bypassPermissions: true,
+        labels: { 'vela.permission_mode': 'ask' },
+      },
+      {
+        home: TEST_HOME,
+        env: TEST_ENV,
+        piTelemetryExtensionPath: '/tmp/vela-pi-telemetry.mjs',
+        idGenerator: () => fixedId,
+      },
+    )
+    expect(cExplicit.runCalls[0]!.labels?.['vela.permission_mode']).toBe('ask')
   })
 })

@@ -627,10 +627,17 @@ export function prepareRunParams(
   if (input.argv !== undefined) {
     let argv = [...input.argv]
     const engine = argv.length > 0 ? normalizeHerdrEngine(argv[0]) : null
+    const permissionMode =
+      input.bypassPermissions === false
+        ? 'ask'
+        : input.bypassPermissions === true
+          ? 'bypass'
+          : undefined
     const prepared = prepareEngineLaunch(engine, {
       argv,
       labels,
       bypassPermissions: input.bypassPermissions === true,
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
       injectHostContext: input.injectHostContext === true,
       ...(input.on !== undefined ? { on: input.on } : {}),
       ...(options?.home !== undefined ? { home: options.home } : {}),

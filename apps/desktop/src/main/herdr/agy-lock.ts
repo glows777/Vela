@@ -17,6 +17,7 @@ import { promisify } from 'node:util'
 import { MAX_FD_ENTRIES, MAX_LSOF_BYTES, scanLsofFieldOutput } from './lsof.ts'
 import { isValidPid } from './parsers/normalize.ts'
 import type { TranscriptIO } from './parsers/types.ts'
+import { lookupRemoteAgyEntry, type RemoteMachineLook } from './remote-look.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -760,10 +761,16 @@ export async function findAgyPresenceLock(input: {
   io: Pick<TranscriptIO, 'exec' | 'isLocal'> &
     Partial<Pick<TranscriptIO, 'homeDir' | 'agyDataDir'>>
   platform?: NodeJS.Platform
+  remoteLook?: RemoteMachineLook
 }): Promise<AgyPresenceLock | null> {
   if (!isValidPid(input.pid)) return null
   try {
     if (!input.io.isLocal(input.on) && input.on !== null) {
+      const entry = lookupRemoteAgyEntry(input.remoteLook, input.pid)
+      if (entry) {
+        if (entry.kind === 'none' || entry.kind === 'error') return null
+        return selectRemotePresenceOrDb(entry.paths)
+      }
       return await findRemoteLock(input.pid, input.on, input.io)
     }
     const homeDir = input.io.homeDir ?? homedir()

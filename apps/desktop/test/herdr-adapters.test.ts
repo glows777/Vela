@@ -106,7 +106,7 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
 
     const pi = getHerdrEngineAdapter('pi')
     expect(pi?.id).toBe('pi')
-    expect(pi?.capabilities.supportsBypassPermissions).toBe(false)
+    expect(pi?.capabilities.supportsBypassPermissions).toBe(true)
     expect(pi?.capabilities.supportsModes).toBe(false)
     expect(pi?.prefixDiscoveredSkills).toBe(true)
     expect(pi?.buildLaunchArgv('Fix bug')).toEqual(['pi', '--', 'Fix bug'])
