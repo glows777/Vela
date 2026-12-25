@@ -3853,7 +3853,7 @@ export async function verifyHerdrUi(
       keep: true,
       cwd: '/fixture/custom-override',
       name: 'custom-dir-run',
-      bypassPermissions: true,
+      bypassPermissions: false,
     })
 
     // Verify remote space submit forwards `on: 'buildbox'`, `cwd: '/srv/api'`, and `spaceId: 'sp-api'`.
@@ -3880,7 +3880,7 @@ export async function verifyHerdrUi(
       cwd: '/srv/api',
       name: 'remote-api-run',
       spaceId: 'sp-api',
-      bypassPermissions: true,
+      bypassPermissions: false,
     })
 
     await page.evaluate(() => window.__herdrUiTest?.removeTerminal('t98'))
