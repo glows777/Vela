@@ -19,6 +19,7 @@ import {
   REMOTE_SIZE_AND_CAT_SNIPPET,
   resolveContainedLocalImagePath,
   resolveLocalHerdrAttachmentTarget,
+  statLocalImageStamp,
 } from './image-cache.ts'
 import { isValidSessionId } from './parsers/normalize.ts'
 import type { ResolvedActiveBinding } from './transcript-watch.ts'
@@ -333,6 +334,10 @@ export function createHerdrAssistantImageReader(
         (t) => t.address === terminalAddress,
       )
       if (!terminal) return Promise.resolve(undefined)
+      const localStamp =
+        terminal.machine === null
+          ? (statLocalImageStamp(parsed.path, home) ?? '')
+          : ''
       const flightKey = JSON.stringify([
         terminalAddress,
         terminal.turn,
@@ -340,6 +345,7 @@ export function createHerdrAssistantImageReader(
         terminal.cwd,
         terminal.foreground?.cwd ?? '',
         parsed.path,
+        localStamp,
         thumbnail,
       ])
       return imageCache.dedupeInFlight(flightKey, async () => {

@@ -151,6 +151,32 @@ export function mergeSpanDuration(
   return count > 0 ? sum : spanDuration
 }
 
+function mergeToolCallEntry(
+  existing: MessageToolCall,
+  incoming: MessageToolCall,
+): MessageToolCall {
+  if (toolStatusRank(incoming.status) > toolStatusRank(existing.status)) {
+    const input = incoming.input ?? existing.input
+    const resultBlocks = incoming.resultBlocks ?? existing.resultBlocks
+    return {
+      ...existing,
+      ...incoming,
+      ...(input !== undefined ? { input } : {}),
+      ...(resultBlocks !== undefined ? { resultBlocks } : {}),
+    }
+  }
+  const patchInput =
+    existing.input === undefined && incoming.input !== undefined
+  const patchBlocks =
+    existing.resultBlocks === undefined && incoming.resultBlocks !== undefined
+  if (!patchInput && !patchBlocks) return existing
+  return {
+    ...existing,
+    ...(patchInput ? { input: incoming.input } : {}),
+    ...(patchBlocks ? { resultBlocks: incoming.resultBlocks } : {}),
+  }
+}
+
 function mergeAssistantSpan(span: readonly Message[]): CanonicalDisplayMessage {
   const first = span[0]!
   const last = span.at(-1)!
@@ -161,17 +187,7 @@ function mergeAssistantSpan(span: readonly Message[]): CanonicalDisplayMessage {
     for (const tool of msg.tools ?? []) {
       const existingIdx = toolIndex.get(tool.id)
       if (existingIdx !== undefined) {
-        const existing = tools[existingIdx]!
-        if (toolStatusRank(tool.status) > toolStatusRank(existing.status)) {
-          const input = tool.input ?? existing.input
-          tools[existingIdx] = {
-            ...existing,
-            ...tool,
-            ...(input !== undefined ? { input } : {}),
-          }
-        } else if (existing.input === undefined && tool.input !== undefined) {
-          tools[existingIdx] = { ...existing, input: tool.input }
-        }
+        tools[existingIdx] = mergeToolCallEntry(tools[existingIdx]!, tool)
       } else {
         toolIndex.set(tool.id, tools.length)
         tools.push(tool)
@@ -353,18 +369,7 @@ function projectCanonicalTurnSegments(msg: Message): CanonicalTurnSegment[] {
   const toolMap = new Map<string, MessageToolCall>()
   for (const tool of msg.tools ?? []) {
     const existing = toolMap.get(tool.id)
-    if (!existing) {
-      toolMap.set(tool.id, tool)
-    } else if (toolStatusRank(tool.status) > toolStatusRank(existing.status)) {
-      toolMap.set(
-        tool.id,
-        tool.input === undefined && existing.input !== undefined
-          ? { ...tool, input: existing.input }
-          : tool,
-      )
-    } else if (existing.input === undefined && tool.input !== undefined) {
-      toolMap.set(tool.id, { ...existing, input: tool.input })
-    }
+    toolMap.set(tool.id, existing ? mergeToolCallEntry(existing, tool) : tool)
   }
 
   const out: CanonicalTurnSegment[] = []

@@ -14,6 +14,7 @@ export const styles = {
   chevronOpen: '[transform:rotate(90deg)]',
   stepRail:
     'flex flex-col gap-1.5 ms-1.5 py-1 pr-0 pl-3 border-s-[1.5px] border-tree-guide',
-  thoughtProse:
-    'm-0 text-muted font-sans text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.56] whitespace-pre-wrap wrap-anywhere select-text',
+  thoughtProse: 'vela-thinking-prose m-0 select-text',
+  collapsedImageStrip:
+    'flex items-start gap-2 overflow-x-auto pl-5 pt-0.5 pb-1',
 } as const
