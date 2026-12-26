@@ -1,214 +1,79 @@
 /**
- * Electron-free `ProjectRuntime` core lifecycle facade for Vela Projects v2.
+ * Electron-free `ProjectRuntime` facade for Vela Projects v2.
  *
  * Composes `ProjectStore`, `ProjectMemoryService`, `ProjectLibraryService`,
- * `GitWorktreeService`, single-controller PID lock (`socket-lock.ts`),
- * isolated Main/Worker launcher & adoption (`launcher.ts`), startup & `hc`
- * reconnect reconciler (`reconciler.ts`), and passive native Todo/Plan
- * projector (`todo-projector.ts`) with clean extension hooks for Slices C2 & C3.
+ * `GitWorktreeService`, single-controller PID lock, `ProjectLauncher`,
+ * H2 `session-identity.ts` reconciler, passive Todo projector, `ProjectOrchestrator`,
+ * `ProjectHandoffService`, `ProjectRoutinesService`, `ProjectNotificationCoalescer`,
+ * and `ProjectSleepPolicy`.
  */
 
-import type { Message } from '../../shared/bridge-messages.ts'
+import type { HerdrConnectionState, HerdrSnapshot } from '../../shared/herdr.ts'
 import type {
-  HerdrConnectionState,
-  HerdrSnapshot,
-  HerdrTerminal,
-  HerdrTranscriptState,
-} from '../../shared/herdr.ts'
-import {
-  PROJECT_LABEL_KEY,
-  PROJECT_ROLE_LABEL_KEY,
-  type ProjectRecord,
-  type ProjectThreadRef,
-  type ProjectThreadTodoSummary,
+  ProjectGitHubWebhookEvent,
+  ProjectRecord,
 } from '../../shared/projects.ts'
-import type { HerdrLaunchOptions } from '../herdr/launch.ts'
-import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
-import {
-  type AdoptTerminalOptions,
-  type AdoptTerminalResult,
-  type LaunchMainOptions,
-  type LaunchMainResult,
-  type LaunchWorkerThreadInput,
-  type LaunchWorkerThreadResult,
-  type ProjectHerdrClient,
+import type { HandoffMainOptions, ProjectHandoffService } from './handoff.ts'
+import type {
+  AdoptTerminalOptions,
+  LaunchMainOptions,
+  LaunchWorkerThreadInput,
   ProjectLauncher,
-  type ProjectRemoteApiProvider,
+  ProjectRemoteApiProvider,
 } from './launcher.ts'
-import {
-  ProjectLibraryService,
-  type ProjectLibraryServiceOptions,
-} from './library-service.ts'
-import {
-  ProjectMemoryService,
-  type ProjectMemoryServiceOptions,
-} from './memory-service.ts'
-import type { ProjectPathsOptions, VelaProjectsRootLayout } from './paths.ts'
-import {
-  type ProjectSessionIdentityResolver,
-  type ReconcileProjectsOptions,
-  type ReconcileResult,
-  type ReconcileWakeEvent,
-  reconcileProjects,
+import type { ProjectLibraryService } from './library-service.ts'
+import type { ProjectMemoryService } from './memory-service.ts'
+import type { ProjectNotificationCoalescer } from './notifications.ts'
+import type {
+  ProjectOrchestrator,
+  ProposeThreadItemInput,
+  ProposeThreadsOptions,
+  ResolveThreadApprovalInput,
+  StartProposedThreadOverrides,
+} from './orchestrator.ts'
+import type { VelaProjectsRootLayout } from './paths.ts'
+import type {
+  ProjectSessionIdentityResolver,
+  ReconcileProjectsOptions,
+  ReconcileResult,
 } from './reconciler.ts'
+import type {
+  ProjectRoutineExecutor,
+  ProjectRoutinesService,
+} from './routines-service.ts'
+import {
+  buildReconcileTriggerSignature,
+  type ProjectRuntimeEvent,
+  type ProjectRuntimeHerdrHost,
+  type ProjectRuntimeOptions,
+  type ProjectRuntimeState,
+  type ProjectTodoSource,
+} from './runtime-helpers.ts'
+import {
+  createProjectRuntimeSubsystems,
+  disposeRuntimeSubsystems,
+  executeRuntimeReconcilePass,
+  ProjectTodoTracker,
+} from './runtime-wiring.ts'
+import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import {
   acquireProjectsControllerLock,
   type ProjectsControllerLock,
-  type ProjectsControllerLockInfo,
-  type ProjectsControllerLockOptions,
 } from './socket-lock.ts'
-import {
-  type CreateProjectInput,
+import type {
+  CreateProjectInput,
   ProjectStore,
-  type UpdateProjectInput,
+  UpdateProjectInput,
 } from './store.ts'
-import {
-  projectThreadTodoSummary,
-  projectTranscriptTodoSummary,
-} from './todo-projector.ts'
 
-export type ProjectRuntimeHerdrHost = {
-  readonly client: ProjectHerdrClient
-  readonly worktreeService: GitWorktreeService
-  readonly transcriptService?: Pick<
-    HerdrTranscriptService,
-    'getTranscript' | 'onUpdate'
-  >
-  subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
+export type {
+  ProjectRuntimeEvent,
+  ProjectRuntimeHerdrHost,
+  ProjectRuntimeOptions,
+  ProjectRuntimeState,
 }
 
-export type ProjectRuntimeEvent =
-  | { type: 'started'; lock: ProjectsControllerLockInfo }
-  | { type: 'disposed' }
-  | { type: 'project_created'; project: ProjectRecord }
-  | { type: 'project_updated'; project: ProjectRecord }
-  | { type: 'project_deleted'; slug: string }
-  | { type: 'main_launched'; result: LaunchMainResult }
-  | { type: 'thread_launched'; result: LaunchWorkerThreadResult }
-  | { type: 'thread_adopted'; result: AdoptTerminalResult }
-  | { type: 'reconciled'; result: ReconcileResult }
-  | { type: 'reconcile_error'; error: Error }
-  | { type: 'wake_events'; events: ReconcileWakeEvent[] }
-  | {
-      type: 'thread_todo_updated'
-      projectSlug: string
-      threadId: string
-      terminalAddress: string
-      todo: ProjectThreadTodoSummary | null
-    }
-
-export type ProjectRuntimeState = {
-  started: boolean
-  disposed: boolean
-  lock: ProjectsControllerLockInfo | null
-  lastReconcile: ReconcileResult | null
-}
-
-export type ProjectRuntimeOptions = {
-  herdr: ProjectRuntimeHerdrHost
-  paths?: ProjectPathsOptions
-  store?: ProjectStore
-  memoryService?: ProjectMemoryService
-  libraryService?: ProjectLibraryService
-  memoryOptions?: Omit<ProjectMemoryServiceOptions, 'store'>
-  libraryOptions?: Omit<ProjectLibraryServiceOptions, 'store'>
-  controllerOwner?: string
-  lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
-  launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
-  remoteApiProvider?: ProjectRemoteApiProvider | null
-  resolveSessionIdentity?: ProjectSessionIdentityResolver | null
-  onError?: (error: Error) => void
-  idGenerator?: () => string
-  now?: () => number
-}
-
-function projectTerminalSignature(terminal: HerdrTerminal): string {
-  return [
-    terminal.address,
-    terminal.state,
-    terminal.status?.state ?? '',
-    terminal.status?.msg ?? '',
-    terminal.exit_code ?? '',
-    terminal.signal ?? '',
-    terminal.turn,
-    terminal.labels[PROJECT_LABEL_KEY] ?? '',
-    terminal.labels[PROJECT_ROLE_LABEL_KEY] ?? '',
-    terminal.labels['vela.thread'] ?? '',
-    terminal.labels['git.branch'] ?? '',
-    terminal.labels['herdr.pinned'] ?? '',
-    terminal.labels['vela.session'] ?? '',
-  ].join('\x1f')
-}
-
-function buildReconcileTriggerSignature(snapshot: HerdrSnapshot): string {
-  const connectedMachines = snapshot.machines
-    .filter((m) => m.state === 'connected')
-    .map((m) => m.name)
-    .sort()
-  const projectTerminals = snapshot.terminals
-    .filter((t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()))
-    .map(projectTerminalSignature)
-    .sort()
-  const sleepingKeys = Object.keys(snapshot.sleeping ?? {}).sort()
-  return [
-    snapshot.connection,
-    connectedMachines.join(','),
-    projectTerminals.join('\x1e'),
-    sleepingKeys.join(','),
-  ].join('|')
-}
-
-function wakeDedupKey(
-  event: ReconcileWakeEvent,
-  terminal: HerdrTerminal | undefined,
-): string {
-  return [
-    event.projectSlug,
-    event.threadId,
-    event.terminalAddress,
-    event.kind,
-    event.nextStatus,
-    terminal?.state ?? 'missing',
-    terminal?.turn ?? -1,
-    terminal?.exit_code ?? '',
-    terminal?.signal ?? '',
-  ].join('|')
-}
-
-function todoSummariesEqual(
-  a: ProjectThreadTodoSummary | null | undefined,
-  b: ProjectThreadTodoSummary | null | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  if (
-    a.completed !== b.completed ||
-    a.total !== b.total ||
-    a.items.length !== b.items.length
-  ) {
-    return false
-  }
-  for (let i = 0; i < a.items.length; i++) {
-    const left = a.items[i]!
-    const right = b.items[i]!
-    if (
-      left.id !== right.id ||
-      left.text !== right.text ||
-      left.status !== right.status ||
-      left.activeForm !== right.activeForm
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/**
- * Electron-free single-core `ProjectRuntime` managing lifecycle, single-controller
- * PID locking, isolated Main/Worker launching, standalone adoption, reconnect
- * reconciliation, and passive native Todo/Plan projection.
- */
 export class ProjectRuntime {
   readonly root: VelaProjectsRootLayout
   readonly store: ProjectStore
@@ -217,17 +82,20 @@ export class ProjectRuntime {
   readonly worktreeService: GitWorktreeService
   readonly herdr: ProjectRuntimeHerdrHost
   readonly launcher: ProjectLauncher
+  readonly handoff: ProjectHandoffService
+  readonly notifications: ProjectNotificationCoalescer
+  readonly sleepPolicy: ProjectSleepPolicy
+  readonly orchestrator: ProjectOrchestrator
+  readonly routines: ProjectRoutinesService
 
   private readonly controllerOwner: string
-  private readonly lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
+  private readonly lockOptions?: ProjectRuntimeOptions['lockOptions']
   private readonly onError?: (error: Error) => void
   private readonly now: () => number
   private readonly listeners = new Set<(event: ProjectRuntimeEvent) => void>()
-  private readonly todoByAddress = new Map<
-    string,
-    ProjectThreadTodoSummary | null
-  >()
   private readonly activeWakeKeyByThread = new Map<string, string>()
+  private readonly persistedSessionLabels = new Set<string>()
+  private readonly todoTracker: ProjectTodoTracker
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -245,37 +113,33 @@ export class ProjectRuntime {
   constructor(options: ProjectRuntimeOptions) {
     this.herdr = options.herdr
     this.worktreeService = options.herdr.worktreeService
-    this.store = options.store ?? new ProjectStore(options.paths)
-    this.root = this.store.root
-    this.memoryService =
-      options.memoryService ??
-      new ProjectMemoryService({
-        ...options.paths,
-        ...options.memoryOptions,
-        store: this.store,
-      })
-    this.libraryService =
-      options.libraryService ??
-      new ProjectLibraryService({
-        ...options.paths,
-        ...options.libraryOptions,
-        store: this.store,
-      })
     this.controllerOwner = options.controllerOwner?.trim() || 'vela-projects'
     this.lockOptions = options.lockOptions
     this.onError = options.onError
     this.now = options.now ?? Date.now
     this.resolveSessionIdentity = options.resolveSessionIdentity ?? null
-    this.launcher = new ProjectLauncher({
-      store: this.store,
-      libraryService: this.libraryService,
-      worktreeService: this.worktreeService,
-      herdrClient: this.herdr.client,
-      launchOptions: options.launchOptions,
-      remoteApiProvider: options.remoteApiProvider ?? null,
-      resolveSessionIdentity: this.resolveSessionIdentity,
-      idGenerator: options.idGenerator,
+
+    const s = createProjectRuntimeSubsystems({
+      options,
       now: this.now,
+      persistedSessionLabels: this.persistedSessionLabels,
+      emit: (event) => this.emit(event),
+      reportBackgroundError: (cause) => this.reportBackgroundError(cause),
+    })
+    this.store = s.store
+    this.root = s.store.root
+    this.memoryService = s.memoryService
+    this.libraryService = s.libraryService
+    this.launcher = s.launcher
+    this.notifications = s.notifications
+    this.handoff = s.handoff
+    this.sleepPolicy = s.sleepPolicy
+    this.orchestrator = s.orchestrator
+    this.routines = s.routines
+    this.todoTracker = new ProjectTodoTracker({
+      store: this.store,
+      herdr: this.herdr,
+      emit: (event) => this.emit(event),
     })
   }
 
@@ -288,7 +152,6 @@ export class ProjectRuntime {
     }
   }
 
-  /** Subscribes to `ProjectRuntimeEvent` updates (for UI, C2 orchestrator, and C3 bridge/RPC). */
   subscribe(listener: (event: ProjectRuntimeEvent) => void): () => void {
     if (this.disposed) return () => {}
     this.listeners.add(listener)
@@ -297,33 +160,30 @@ export class ProjectRuntime {
     }
   }
 
-  /** Plugs in C3's remote API URL + scoped Bearer token provider at runtime. */
   setRemoteApiProvider(provider: ProjectRemoteApiProvider | null): void {
     this.launcher.setRemoteApiProvider(provider)
+    this.sleepPolicy.setRemoteApiProvider(provider)
   }
 
-  /** Plugs in H2's authoritative `session-identity.ts` resolver at runtime. */
   setSessionIdentityResolver(
     resolver: ProjectSessionIdentityResolver | null,
   ): void {
     this.resolveSessionIdentity = resolver
     this.launcher.setSessionIdentityResolver(resolver)
+    this.handoff.setSessionIdentityResolver(resolver)
+    this.sleepPolicy.setSessionIdentityResolver(resolver)
   }
 
-  /**
-   * Acquires the single-controller PID lock beside `projects.sock`, wires `HerdrRuntime`
-   * snapshot/transcript subscriptions, and performs initial reconciliation when connected.
-   */
+  setRoutineExecutor(executor: ProjectRoutineExecutor | null): void {
+    this.routines.setExecutor(executor)
+  }
+
   async start(): Promise<ReconcileResult | null> {
     if (this.disposed) {
       throw new Error('ProjectRuntime is disposed and cannot be started.')
     }
-    if (this.started) {
-      return this.lastReconcile
-    }
-    if (this.startPromise) {
-      return await this.startPromise
-    }
+    if (this.started) return this.lastReconcile
+    if (this.startPromise) return await this.startPromise
 
     this.startPromise = this.performStart()
     try {
@@ -338,71 +198,58 @@ export class ProjectRuntime {
       ...this.lockOptions,
       owner: this.controllerOwner,
     })
-
     if (this.disposed) {
       await acquiredLock.release().catch(() => {})
       throw new Error('ProjectRuntime was disposed during start().')
     }
-
     this.lock = acquiredLock
     this.started = true
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const initialSnapshot = this.herdr.client.getSnapshot()
     this.lastConnection = initialSnapshot.connection
-
-    this.unsubscribeSnapshot = this.herdr.subscribeSnapshot((snapshot) => {
-      this.handleSnapshot(snapshot)
-    })
-
+    this.sleepPolicy.observeSnapshot(initialSnapshot)
+    this.sleepPolicy.start()
+    this.routines.start()
+    this.unsubscribeSnapshot = this.herdr.subscribeSnapshot((snap) =>
+      this.handleSnapshot(snap),
+    )
     if (this.herdr.transcriptService) {
       this.unsubscribeTranscript = this.herdr.transcriptService.onUpdate(
         (state) => {
-          void this.handleTranscriptUpdate(state).catch(() => {})
+          if (!this.disposed) this.todoTracker.handleTranscriptUpdate(state)
         },
       )
     }
-
-    if (initialSnapshot.connection === 'connected') {
-      this.lastTriggerSig = buildReconcileTriggerSignature(initialSnapshot)
-      return await this.enqueueReconcile(initialSnapshot, {
-        catchUpAttention: true,
-      })
-    }
-
-    return null
+    if (initialSnapshot.connection !== 'connected') return null
+    this.lastTriggerSig = buildReconcileTriggerSignature(initialSnapshot)
+    return await this.enqueueReconcile(initialSnapshot, {
+      catchUpAttention: true,
+    })
   }
 
-  /** Stops subscriptions, awaits in-flight start/operations, and releases the controller PID lock. */
   async dispose(): Promise<void> {
-    if (this.disposePromise) {
-      return await this.disposePromise
-    }
-    this.disposePromise = this.performDispose()
+    if (this.disposePromise) return await this.disposePromise
+    this.disposePromise = (async () => {
+      this.disposed = true
+      this.started = false
+      this.unsubscribeSnapshot?.()
+      this.unsubscribeSnapshot = null
+      this.unsubscribeTranscript?.()
+      this.unsubscribeTranscript = null
+      await disposeRuntimeSubsystems(this)
+      await this.startPromise?.catch(() => {})
+      await this.opQueue.catch(() => {})
+      const heldLock = this.lock
+      this.lock = null
+      if (heldLock) await heldLock.release()
+      this.emit({ type: 'disposed' })
+      this.listeners.clear()
+      this.todoTracker.clear()
+      this.activeWakeKeyByThread.clear()
+      this.persistedSessionLabels.clear()
+    })()
     return await this.disposePromise
-  }
-
-  private async performDispose(): Promise<void> {
-    this.disposed = true
-    this.started = false
-    this.unsubscribeSnapshot?.()
-    this.unsubscribeSnapshot = null
-    this.unsubscribeTranscript?.()
-    this.unsubscribeTranscript = null
-
-    await this.startPromise?.catch(() => {})
-    await this.opQueue.catch(() => {})
-
-    const heldLock = this.lock
-    this.lock = null
-    if (heldLock) {
-      await heldLock.release()
-    }
-
-    this.emit({ type: 'disposed' })
-    this.listeners.clear()
-    this.todoByAddress.clear()
-    this.activeWakeKeyByThread.clear()
   }
 
   private reportBackgroundError(cause: unknown): void {
@@ -421,47 +268,43 @@ export class ProjectRuntime {
     return run
   }
 
-  private syncTriggerSignatureFromCurrentSnapshot(): void {
-    const snapshot = this.herdr.client.getSnapshot()
-    this.lastConnection = snapshot.connection
-    this.lastTriggerSig =
-      snapshot.connection === 'connected'
-        ? buildReconcileTriggerSignature(snapshot)
-        : null
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    this.assertUsable()
+    return this.enqueueOp(async () => {
+      this.assertUsable()
+      const result = await fn()
+      const snapshot = this.herdr.client.getSnapshot()
+      this.lastConnection = snapshot.connection
+      this.lastTriggerSig =
+        snapshot.connection === 'connected'
+          ? buildReconcileTriggerSignature(snapshot)
+          : null
+      return result
+    })
   }
 
   private assertUsable(): void {
-    if (this.disposed) {
-      throw new Error('ProjectRuntime is disposed.')
-    }
+    if (this.disposed) throw new Error('ProjectRuntime is disposed.')
   }
 
   private emit(event: ProjectRuntimeEvent): void {
-    for (const listener of [...this.listeners]) {
-      listener(event)
-    }
+    for (const listener of [...this.listeners]) listener(event)
   }
 
   private handleSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed) return
+    this.sleepPolicy.observeSnapshot(snapshot)
     const prevConnection = this.lastConnection
     this.lastConnection = snapshot.connection
-
     if (snapshot.connection !== 'connected') {
       this.lastTriggerSig = null
       return
     }
-
     const reconnected = prevConnection !== 'connected'
     const nextSig = buildReconcileTriggerSignature(snapshot)
-    if (!reconnected && nextSig === this.lastTriggerSig) {
-      return
-    }
+    if (!reconnected && nextSig === this.lastTriggerSig) return
     this.lastTriggerSig = nextSig
-    if (reconnected) {
-      // Allow offline catch-up wake events after an `hc` restart or reconnect.
-      this.activeWakeKeyByThread.clear()
-    }
+    if (reconnected) this.activeWakeKeyByThread.clear()
     this.enqueueReconcile(
       snapshot,
       { catchUpAttention: reconnected },
@@ -473,76 +316,30 @@ export class ProjectRuntime {
     snapshot: HerdrSnapshot,
     options?: ReconcileProjectsOptions,
     throwOnProjectErrors = true,
-  ): Promise<ReconcileResult | null> {
-    return this.enqueueOp(async () => {
-      if (this.disposed) return null
-      const result = await reconcileProjects(this.store, snapshot, {
+  ) {
+    return this.enqueueOp(() =>
+      executeRuntimeReconcilePass({
+        snapshot,
+        options,
+        throwOnProjectErrors,
+        isDisposed: () => this.disposed,
+        store: this.store,
+        herdr: this.herdr,
+        handoff: this.handoff,
+        orchestrator: this.orchestrator,
         now: this.now,
-        resolveSessionIdentity: this.resolveSessionIdentity ?? undefined,
-        labelTerminal: (addr, labels) => this.herdr.client.label(addr, labels),
-        ...options,
-      })
-      if (this.disposed) return result
-      this.lastReconcile = result
-      this.emit({ type: 'reconciled', result })
-
-      // Clear wake dedup entries whenever a thread resumes working or is resolved,
-      // so repeated waiting_human -> working -> waiting_human cycles within the same turn always wake Main.
-      for (const diff of result.projects) {
-        for (const change of diff.updatedThreads) {
-          if (
-            change.next.status === 'working' ||
-            change.next.status === 'done'
-          ) {
-            this.activeWakeKeyByThread.delete(
-              `${diff.projectSlug}:${change.next.id}`,
-            )
-          }
-        }
-      }
-      for (const terminal of snapshot.terminals) {
-        if (terminal.state === 'live' && terminal.status?.state === 'working') {
-          const slug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
-          const threadId = terminal.labels['vela.thread']?.trim()
-          if (slug && threadId) {
-            this.activeWakeKeyByThread.delete(`${slug}:${threadId}`)
-          }
-        }
-      }
-
-      const terminalByAddr = new Map(
-        snapshot.terminals.map((t) => [t.address, t]),
-      )
-      const freshWakes: ReconcileWakeEvent[] = []
-      for (const event of result.wakeEvents) {
-        const threadKey = `${event.projectSlug}:${event.threadId}`
-        const key = wakeDedupKey(
-          event,
-          terminalByAddr.get(event.terminalAddress),
-        )
-        if (this.activeWakeKeyByThread.get(threadKey) === key) continue
-        this.activeWakeKeyByThread.set(threadKey, key)
-        freshWakes.push(event)
-      }
-      if (freshWakes.length > 0) {
-        this.emit({ type: 'wake_events', events: freshWakes })
-      }
-
-      if (result.errors.length > 0) {
-        const summary = result.errors
-          .map((entry) => `${entry.projectSlug}: ${entry.message}`)
-          .join('; ')
-        const err = new Error(`Failed to reconcile project(s): ${summary}`)
-        if (throwOnProjectErrors) {
-          throw err
-        }
-        this.reportBackgroundError(err)
-      }
-      return result
-    })
+        resolveSessionIdentity: this.resolveSessionIdentity,
+        persistedSessionLabels: this.persistedSessionLabels,
+        activeWakeKeyByThread: this.activeWakeKeyByThread,
+        onReconciled: (result) => {
+          this.lastReconcile = result
+        },
+        emit: (event) => this.emit(event),
+        reportBackgroundError: (cause) => this.reportBackgroundError(cause),
+      }),
+    )
   }
 
-  /** Explicitly runs reconciliation against `snapshot` (or the current `HerdrClient` snapshot). */
   async reconcileNow(
     options?: ReconcileProjectsOptions & { snapshot?: HerdrSnapshot },
   ): Promise<ReconcileResult> {
@@ -557,191 +354,225 @@ export class ProjectRuntime {
     return result
   }
 
-  // --- Project CRUD facade ---
+  // --- Project CRUD ---
 
-  async createProject(input: CreateProjectInput): Promise<ProjectRecord> {
+  private async mutateProject(op: Promise<ProjectRecord>) {
+    this.assertUsable()
+    const project = await op
+    this.emit({ type: 'project_updated', project })
+    return project
+  }
+
+  async createProject(input: CreateProjectInput) {
     this.assertUsable()
     const project = await this.store.createProject(input)
     this.emit({ type: 'project_created', project })
     return project
   }
 
-  async getProject(slug: string): Promise<ProjectRecord | null> {
+  getProject(slug: string) {
     this.assertUsable()
-    return await this.store.getProject(slug)
+    return this.store.getProject(slug)
   }
 
-  async listProjects(options?: {
-    includeArchived?: boolean
-  }): Promise<ProjectRecord[]> {
+  listProjects(options?: { includeArchived?: boolean }) {
     this.assertUsable()
-    return await this.store.listProjects(options)
+    return this.store.listProjects(options)
   }
 
-  async updateProject(
-    slug: string,
-    patch: UpdateProjectInput,
-  ): Promise<ProjectRecord> {
-    this.assertUsable()
-    const project = await this.store.updateProject(slug, patch)
-    this.emit({ type: 'project_updated', project })
-    return project
+  updateProject(slug: string, patch: UpdateProjectInput) {
+    return this.mutateProject(this.store.updateProject(slug, patch))
   }
 
-  async archiveProject(slug: string): Promise<ProjectRecord> {
-    this.assertUsable()
-    const project = await this.store.archiveProject(slug)
-    this.emit({ type: 'project_updated', project })
-    return project
+  archiveProject(slug: string) {
+    return this.mutateProject(this.store.archiveProject(slug))
   }
 
-  async unarchiveProject(slug: string): Promise<ProjectRecord> {
-    this.assertUsable()
-    const project = await this.store.unarchiveProject(slug)
-    this.emit({ type: 'project_updated', project })
-    return project
+  unarchiveProject(slug: string) {
+    return this.mutateProject(this.store.unarchiveProject(slug))
   }
 
-  async deleteProject(slug: string): Promise<boolean> {
+  async deleteProject(slug: string) {
     this.assertUsable()
     const deleted = await this.store.deleteProject(slug)
-    if (deleted) {
-      this.emit({ type: 'project_deleted', slug })
-    }
+    if (deleted) this.emit({ type: 'project_deleted', slug })
     return deleted
   }
 
-  async listThreads(slug: string): Promise<ProjectThreadRef[]> {
+  listThreads(slug: string) {
     this.assertUsable()
-    return await this.store.listThreads(slug)
+    return this.store.listThreads(slug)
   }
 
-  // --- Launch & adoption ---
+  // --- Launch, adoption, orchestration, handoff, routines & sleep ---
 
-  async launchMain(
-    slug: string,
-    options?: LaunchMainOptions,
-  ): Promise<LaunchMainResult> {
-    this.assertUsable()
-    return await this.enqueueOp(async () => {
-      this.assertUsable()
-      const result = await this.launcher.launchMain(slug, options)
-      this.syncTriggerSignatureFromCurrentSnapshot()
+  launchMain(slug: string, opts?: LaunchMainOptions) {
+    return this.runSerialized(async () => {
+      const result = await this.launcher.launchMain(slug, opts)
       this.emit({ type: 'main_launched', result })
       return result
     })
   }
 
-  async launchWorkerThread(
-    slug: string,
-    input: LaunchWorkerThreadInput,
-  ): Promise<LaunchWorkerThreadResult> {
-    this.assertUsable()
-    return await this.enqueueOp(async () => {
-      this.assertUsable()
-      const result = await this.launcher.launchWorkerThread(slug, input)
-      this.syncTriggerSignatureFromCurrentSnapshot()
+  handoffMain(slug: string, opts?: HandoffMainOptions) {
+    return this.runSerialized(async () => {
+      const result = await this.handoff.handoffMain(slug, opts)
+      this.emit({ type: 'main_handed_off', result })
+      return result
+    })
+  }
+
+  launchWorkerThread(slug: string, input: LaunchWorkerThreadInput) {
+    return this.runSerialized(async () => {
+      const result = await this.orchestrator.spawnThread(slug, input)
       this.emit({ type: 'thread_launched', result })
       return result
     })
   }
 
-  async adoptTerminal(
+  spawnThread(slug: string, input: LaunchWorkerThreadInput) {
+    return this.launchWorkerThread(slug, input)
+  }
+
+  proposeThreads(
+    slug: string,
+    proposals: readonly ProposeThreadItemInput[],
+    opts?: ProposeThreadsOptions,
+  ) {
+    this.assertUsable()
+    return this.orchestrator.proposeThreads(slug, proposals, opts)
+  }
+
+  listProposals(slug: string, opts?: { pendingOnly?: boolean }) {
+    this.assertUsable()
+    return this.orchestrator.listProposals(slug, opts)
+  }
+
+  startProposedThread(
+    slug: string,
+    proposalId: string,
+    itemId: string,
+    overrides?: StartProposedThreadOverrides,
+  ) {
+    return this.runSerialized(async () => {
+      const res = await this.orchestrator.startProposedThread(
+        slug,
+        proposalId,
+        itemId,
+        overrides,
+      )
+      this.emit({ type: 'thread_launched', result: res.launched })
+      return res
+    })
+  }
+
+  dismissProposedThread(slug: string, proposalId: string, itemId?: string) {
+    this.assertUsable()
+    return this.orchestrator.dismissProposedThread(slug, proposalId, itemId)
+  }
+
+  startAllProposedThreads(
+    slug: string,
+    proposalId: string,
+    overrides?: StartProposedThreadOverrides,
+  ) {
+    return this.runSerialized(async () => {
+      const res = await this.orchestrator.startAllProposedThreads(
+        slug,
+        proposalId,
+        overrides,
+      )
+      for (const launched of res.started) {
+        this.emit({ type: 'thread_launched', result: launched })
+      }
+      return res
+    })
+  }
+
+  resolveThread(slug: string, threadId: string) {
+    this.assertUsable()
+    return this.orchestrator.resolveThread(slug, threadId)
+  }
+
+  getThreadApproval(
+    slug: string,
+    threadId: string,
+    opts?: { probeUnreported?: boolean },
+  ) {
+    this.assertUsable()
+    return this.orchestrator.getThreadApproval(slug, threadId, opts)
+  }
+
+  resolveThreadApproval(
+    slug: string,
+    threadId: string,
+    input: ResolveThreadApprovalInput,
+  ) {
+    this.assertUsable()
+    return this.orchestrator.resolveThreadApproval(slug, threadId, input)
+  }
+
+  flushPendingWakes(projectSlug?: string) {
+    this.assertUsable()
+    return this.orchestrator.flushPendingWakes(projectSlug)
+  }
+
+  syncActiveWork(slug: string) {
+    this.assertUsable()
+    return this.handoff.syncActiveWork(slug)
+  }
+
+  handleGitHubWebhook(event: ProjectGitHubWebhookEvent) {
+    this.assertUsable()
+    return this.routines.handleGitHubWebhook(event)
+  }
+
+  sleepThread(
+    slug: string,
+    threadId: string,
+    opts?: { manual?: boolean; reclaimZeroPty?: boolean },
+  ) {
+    this.assertUsable()
+    return this.sleepPolicy.sleepThread(slug, threadId, opts)
+  }
+
+  sweepIdleThreads() {
+    this.assertUsable()
+    return this.sleepPolicy.sweepIdleThreads()
+  }
+
+  wakeThread(slug: string, threadId: string) {
+    this.assertUsable()
+    return this.sleepPolicy.wakeThread(slug, threadId)
+  }
+
+  adoptTerminal(
     slug: string,
     terminalAddress: string,
-    options?: AdoptTerminalOptions,
-  ): Promise<AdoptTerminalResult> {
-    this.assertUsable()
-    return await this.enqueueOp(async () => {
-      this.assertUsable()
+    opts?: AdoptTerminalOptions,
+  ) {
+    return this.runSerialized(async () => {
       const result = await this.launcher.adoptTerminal(
         slug,
         terminalAddress,
-        options,
+        opts,
       )
-      this.syncTriggerSignatureFromCurrentSnapshot()
+      await this.handoff.syncActiveWork(slug).catch(() => {})
       this.emit({ type: 'thread_adopted', result })
       return result
     })
   }
 
-  // --- Passive native Todo/Plan projection (ZERO custom Todo) ---
-
-  projectThreadTodo(
-    source:
-      | Pick<HerdrTranscriptState<Message>, 'messages'>
-      | readonly Pick<Message, 'tools'>[]
-      | null
-      | undefined,
-  ): ProjectThreadTodoSummary | null {
-    if (!source) return null
-    if (Array.isArray(source)) {
-      return projectThreadTodoSummary(source)
-    }
-    return projectTranscriptTodoSummary(
-      source as Pick<HerdrTranscriptState<Message>, 'messages'>,
-    )
+  projectThreadTodo(source: ProjectTodoSource) {
+    return this.todoTracker.project(source)
   }
 
-  async getThreadTodoSummary(
+  getThreadTodoSummary(
     slug: string,
     threadId: string,
-    options?: { fresh?: boolean },
-  ): Promise<ProjectThreadTodoSummary | null> {
+    opts?: { fresh?: boolean },
+  ) {
     this.assertUsable()
-    const threads = await this.store.listThreads(slug)
-    const thread = threads.find((t) => t.id === threadId)
-    if (!thread) {
-      throw new Error(
-        `Thread "${threadId}" does not exist in project "${slug}".`,
-      )
-    }
-    if (!options?.fresh && this.todoByAddress.has(thread.terminalAddress)) {
-      return this.todoByAddress.get(thread.terminalAddress) ?? null
-    }
-    if (!this.herdr.transcriptService) {
-      return null
-    }
-    const transcript = await this.herdr.transcriptService.getTranscript(
-      thread.terminalAddress,
-      false,
-      options?.fresh ?? false,
-    )
-    const summary = projectTranscriptTodoSummary(transcript)
-    this.todoByAddress.set(thread.terminalAddress, summary)
-    return summary
-  }
-
-  private async handleTranscriptUpdate(
-    state: HerdrTranscriptState<Message>,
-  ): Promise<void> {
-    if (this.disposed) return
-    const snapshot = this.herdr.client.getSnapshot()
-    const terminal = snapshot.terminals.find(
-      (t) => t.address === state.terminal,
-    )
-    const slug = terminal?.labels[PROJECT_LABEL_KEY]?.trim()
-    if (!slug) return
-    const role = terminal?.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-    if (role === 'main') return
-    const threadId = terminal?.labels['vela.thread']?.trim()
-    if (!threadId) return
-
-    const nextTodo = projectTranscriptTodoSummary(state)
-    const prevTodo = this.todoByAddress.get(state.terminal)
-    if (
-      this.todoByAddress.has(state.terminal) &&
-      todoSummariesEqual(prevTodo, nextTodo)
-    ) {
-      return
-    }
-    this.todoByAddress.set(state.terminal, nextTodo)
-    this.emit({
-      type: 'thread_todo_updated',
-      projectSlug: slug,
-      threadId,
-      terminalAddress: state.terminal,
-      todo: nextTodo,
-    })
+    return this.todoTracker.getForThread(slug, threadId, opts)
   }
 }

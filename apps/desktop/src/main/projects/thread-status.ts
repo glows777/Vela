@@ -1,7 +1,8 @@
 /**
- * Pure terminal-engine detection, thin H2 session-identity hooks, and
- * `HerdrTerminal -> ProjectThreadStatus` mapping shared by `launcher.ts`
- * and `reconciler.ts`.
+ * Pure terminal-engine detection, H2 single-arbiter session-identity wiring
+ * (`main/herdr/session-identity.ts` + unconditional `vela.session` write-through),
+ * and `HerdrTerminal -> ProjectThreadStatus` mapping shared across `launcher.ts`,
+ * `reconciler.ts`, `handoff.ts`, and `sleep-policy.ts`.
  */
 
 import {
@@ -13,6 +14,15 @@ import type {
   ProjectEngineId,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
+import type { SessionBinding } from '../herdr/parsers/types.ts'
+import {
+  ensurePersistedSessionIdentity,
+  formatVelaSessionLabel,
+  type IdentityClaim,
+  type ResolvedSessionIdentity,
+  resolveTerminalSessionIdentity,
+  type SessionIdentityTier,
+} from '../herdr/session-identity.ts'
 
 const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
   'claude',
@@ -34,12 +44,15 @@ export type ProjectTerminalSessionIdentity = {
   sessionId: string
   /** Canonical `vela.session` label value (e.g. `claude:id:<uuid>`). */
   sessionLabel?: string
+  tier?: SessionIdentityTier
+  source?: ResolvedSessionIdentity['source']
+  path?: string
 }
 
 /**
- * Thin session-identity lookup hook so C2/H2 can plug `main/herdr/session-identity.ts`
- * (single evidence arbiter + unconditional `vela.session` write-through) directly into
- * C1's adoption and reconciliation paths without duplicating identity trees.
+ * Optional custom session-identity lookup hook. Results are fed into H2's
+ * canonical `resolveTerminalSessionIdentity` arbiter so `P0 > P1 > P2 > P3 > P4`
+ * precedence is always preserved.
  */
 export type ProjectSessionIdentityResolver = (
   terminal: HerdrTerminal,
@@ -47,6 +60,27 @@ export type ProjectSessionIdentityResolver = (
   | Promise<ProjectTerminalSessionIdentity | null>
   | ProjectTerminalSessionIdentity
   | null
+
+/**
+ * Adapter onto `HerdrTranscriptService.resolveActiveBinding` for live FD/lock/PID
+ * session evidence (`P2`) and manual overrides (`P0`).
+ */
+export type ProjectSessionBindingLookup = (
+  address: string,
+) =>
+  | Promise<{ binding: SessionBinding } | null>
+  | { binding: SessionBinding }
+  | null
+
+export type ResolveProjectIdentityOptions = {
+  resolveActiveBinding?: ProjectSessionBindingLookup
+  resolveSessionIdentity?: ProjectSessionIdentityResolver
+  labelTerminal?: (
+    terminal: string,
+    labels: Record<string, string>,
+  ) => Promise<unknown>
+  persistedSessionLabels?: Set<string>
+}
 
 function asProjectEngine(
   raw: string | null | undefined,
@@ -72,37 +106,95 @@ export function parseSessionLabelIdentity(
   return { engine, sessionId, sessionLabel: trimmed }
 }
 
-function formatSessionLabel(identity: ProjectTerminalSessionIdentity): string {
-  return (
-    identity.sessionLabel?.trim() ||
-    `${identity.engine}:id:${identity.sessionId}`
-  )
+function toProjectIdentity(
+  resolved: ResolvedSessionIdentity,
+): ProjectTerminalSessionIdentity {
+  return {
+    engine: resolved.engine,
+    sessionId: resolved.sessionId,
+    sessionLabel: formatVelaSessionLabel(resolved.engine, resolved.sessionId),
+    tier: resolved.tier,
+    source: resolved.source,
+    ...(resolved.path ? { path: resolved.path } : {}),
+  }
 }
 
+/**
+ * Resolves a terminal's canonical session identity through landed H2
+ * `resolveTerminalSessionIdentity` (`P0 > P1 > P2 > P3 > P4`), combining live
+ * `HerdrTranscriptService.resolveActiveBinding` evidence, static terminal claims
+ * (OSC 7577, `vela.session`, `pi.session_file`, launch argv), and any custom hook.
+ */
+export async function resolveProjectTerminalIdentity(
+  terminal: HerdrTerminal,
+  options: Pick<
+    ResolveProjectIdentityOptions,
+    'resolveActiveBinding' | 'resolveSessionIdentity'
+  > = {},
+): Promise<{
+  resolved: ResolvedSessionIdentity | null
+  identity: ProjectTerminalSessionIdentity | null
+}> {
+  let activeBinding: SessionBinding | null = null
+  if (options.resolveActiveBinding) {
+    try {
+      activeBinding =
+        (await options.resolveActiveBinding(terminal.address))?.binding ?? null
+    } catch {
+      activeBinding = null
+    }
+  }
+
+  const extraClaims: IdentityClaim[] = []
+  if (options.resolveSessionIdentity) {
+    const custom = await options.resolveSessionIdentity(terminal)
+    if (custom?.sessionId?.trim()) {
+      extraClaims.push({
+        engine: custom.engine,
+        sessionId: custom.sessionId.trim(),
+        tier: custom.tier ?? 'P2',
+        source: custom.source ?? 'engine_hook',
+        ...(custom.path ? { path: custom.path } : {}),
+      })
+    }
+  }
+
+  const resolved = resolveTerminalSessionIdentity({
+    terminal,
+    activeBinding,
+    ...(extraClaims.length > 0 ? { extraClaims } : {}),
+  })
+  if (!resolved) {
+    return { resolved: null, identity: null }
+  }
+  return { resolved, identity: toProjectIdentity(resolved) }
+}
+
+/**
+ * Resolves a terminal's session identity via H2's single arbiter and unconditionally
+ * writes through `vela.session=<engine>:id:<sessionId>` onto `hc` regardless of launch
+ * origin (GUI, `--bg --keep`, `Herdr.app`, or external `hc run`) so exit, Auto-Sleep
+ * 0-PTY reclamation, and host restart recover `O(1)`.
+ */
 export async function resolveAndWriteThroughIdentity(
   terminal: HerdrTerminal,
-  options: {
-    resolveSessionIdentity?: ProjectSessionIdentityResolver
-    labelTerminal?: (
-      terminal: string,
-      labels: Record<string, string>,
-    ) => Promise<unknown>
-  },
+  options: ResolveProjectIdentityOptions,
 ): Promise<ProjectTerminalSessionIdentity | null> {
-  const resolved = options.resolveSessionIdentity
-    ? await options.resolveSessionIdentity(terminal)
-    : parseSessionLabelIdentity(terminal.labels[VELA_SESSION_LABEL_KEY])
-  if (!resolved) return null
-  const nextLabel = formatSessionLabel(resolved)
-  if (
-    options.labelTerminal &&
-    terminal.labels[VELA_SESSION_LABEL_KEY]?.trim() !== nextLabel
-  ) {
-    await options
-      .labelTerminal(terminal.address, { [VELA_SESSION_LABEL_KEY]: nextLabel })
-      .catch(() => {})
+  const { resolved, identity } = await resolveProjectTerminalIdentity(
+    terminal,
+    options,
+  )
+  if (!resolved || !identity) return null
+
+  if (options.labelTerminal) {
+    await ensurePersistedSessionIdentity({
+      terminal,
+      identity: resolved,
+      labelFn: options.labelTerminal,
+      persisted: options.persistedSessionLabels,
+    })
   }
-  return { ...resolved, sessionLabel: nextLabel }
+  return identity
 }
 
 /** Detects one of the 5 supported Vela Project engines from a `HerdrTerminal`, or `null`. */

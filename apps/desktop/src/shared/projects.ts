@@ -24,6 +24,12 @@ export const PROJECT_ROLE_LABEL_KEY = 'vela.role'
 export const PROJECT_THREAD_LABEL_KEY = 'vela.thread'
 export const PROJECT_ID_LABEL_KEY = 'vela.project.id'
 export const PROJECT_GIT_BRANCH_LABEL_KEY = 'git.branch'
+export const PROJECT_READONLY_LABEL_KEY = 'vela.readonly'
+export const PROJECT_MAIN_ARCHIVE_ROLE = 'main_archive'
+
+export const PROJECT_DEFAULT_WAKE_BATCH_MS = 8_000
+export const PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS = 1_200
+export const PROJECT_DEFAULT_NOTIFICATION_COALESCE_MS = 2_500
 
 export type ProjectRole = 'main' | 'thread'
 
@@ -49,6 +55,18 @@ export type ProjectRepo = {
   label?: string
 }
 
+export type ProjectMainSessionRecord = {
+  id: string
+  terminalAddress: string
+  engine: ProjectEngineId
+  model?: string
+  effort?: string
+  startedAt: number
+  handedOffAt: number
+  reason?: string
+  readOnly: true
+}
+
 export type ProjectRecord = {
   schemaVersion: 1
   id: string
@@ -64,6 +82,7 @@ export type ProjectRecord = {
   pinned: boolean
   archived: boolean
   mainTerminalAddress: string | null
+  previousMainSessions?: ProjectMainSessionRecord[]
   createdAt: number
   updatedAt: number
 }
@@ -96,6 +115,8 @@ export type ProjectThreadRef = {
   terminalAddress: string
   machine: string | null
   engine: ProjectEngineId
+  /** Persisted canonical H2 `vela.session` label (e.g. `claude:id:<uuid>`) for O(1) 0-PTY recovery. */
+  sessionLabel?: string
   repoId?: string
   worktreePath?: string
   branch?: string
@@ -106,6 +127,44 @@ export type ProjectThreadRef = {
   updatedAt: number
   archivedAt?: number
 }
+
+export type ProjectThreadProposalItemStatus =
+  | 'pending'
+  | 'started'
+  | 'dismissed'
+  | 'failed'
+
+export type ProjectThreadProposalItem = {
+  id: string
+  title: string
+  prompt?: string
+  repoId?: string
+  repoPath?: string
+  machine?: string | null
+  branchName?: string
+  baseRef?: string
+  engine?: ProjectEngineTarget
+  status: ProjectThreadProposalItemStatus
+  threadId?: string
+  error?: string
+  startedAt?: number
+  dismissedAt?: number
+}
+
+export type ProjectThreadProposalStatus = 'pending' | 'resolved' | 'dismissed'
+
+export type ProjectThreadProposal = {
+  id: string
+  projectSlug: string
+  summary?: string
+  createdByThreadId?: string
+  status: ProjectThreadProposalStatus
+  items: ProjectThreadProposalItem[]
+  createdAt: number
+  updatedAt: number
+}
+
+export type ProjectWakeState = 'waiting_human' | 'completed' | 'failed'
 
 export type ProjectMemoryLayer = 'project' | 'account'
 
@@ -284,6 +343,8 @@ export type ProjectRoutineTrigger =
   | { kind: 'cron'; expression: string; timezone?: string }
   | { kind: 'webhook'; event: string; repo?: string; filter?: string }
 
+type ProjectRoutineRunStatus = 'ok' | 'no_output' | 'error'
+
 export type ProjectRoutine = {
   id: string
   name: string
@@ -292,10 +353,70 @@ export type ProjectRoutine = {
   trigger: ProjectRoutineTrigger
   engine?: ProjectEngineTarget
   lastRunAt?: number
-  lastRunStatus?: 'ok' | 'no_output' | 'error'
+  lastRunStatus?: ProjectRoutineRunStatus
   lastRunSummary?: string
   createdAt: number
   updatedAt: number
+}
+
+export type ProjectRoutineRunRecord = {
+  id: string
+  projectSlug: string
+  routineId: string
+  routineName: string
+  triggerKind: 'cron' | 'webhook' | 'manual'
+  startedAt: number
+  finishedAt: number
+  status: ProjectRoutineRunStatus
+  silent: boolean
+  output?: string
+  error?: string
+  threadId?: string
+  terminalAddress?: string
+}
+
+export type ProjectGitHubWebhookEvent = {
+  event: string
+  action?: string
+  repo?: string
+  ref?: string
+  labels?: string[]
+  deliveryId?: string
+  payload?: Record<string, unknown>
+}
+
+export type ProjectNotificationKind =
+  | 'waiting_human'
+  | 'completed'
+  | 'failed'
+  | 'routine'
+
+export type ProjectNotificationItem = {
+  threadId?: string
+  threadTitle?: string
+  terminalAddress?: string
+  routineId?: string
+  routineName?: string
+  engine?: ProjectEngineId
+  kind: ProjectNotificationKind
+  summary: string
+  observedAt: number
+}
+
+export type ProjectNotificationEvent = {
+  id: string
+  projectSlug: string
+  projectId: string
+  projectName: string
+  kind: ProjectNotificationKind
+  title: string
+  body: string
+  count: number
+  waitingCount: number
+  completedCount: number
+  failedCount: number
+  items: ProjectNotificationItem[]
+  createdAt: number
 }
 
 export type P2PGrant = {

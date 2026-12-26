@@ -1,0 +1,262 @@
+/**
+ * Pure snapshot signature, wake deduplication, Todo comparison, and shared
+ * `ProjectRuntime` type declarations so `runtime.ts` stays concise (< 550 lines).
+ */
+
+import type { Message } from '../../shared/bridge-messages.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  type ProjectNotificationEvent,
+  type ProjectRecord,
+  type ProjectRoutineRunRecord,
+  type ProjectThreadTodoSummary,
+} from '../../shared/projects.ts'
+import type { HerdrLaunchOptions } from '../herdr/launch.ts'
+import type { SessionBinding } from '../herdr/parsers/types.ts'
+import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
+import type { GitWorktreeService } from '../herdr/worktree-service.ts'
+import type { HandoffMainResult } from './handoff.ts'
+import type {
+  AdoptTerminalResult,
+  LaunchMainResult,
+  LaunchWorkerThreadResult,
+  ProjectHerdrClient,
+  ProjectRemoteApiProvider,
+} from './launcher.ts'
+import type {
+  ProjectLibraryService,
+  ProjectLibraryServiceOptions,
+} from './library-service.ts'
+import type {
+  ProjectMemoryService,
+  ProjectMemoryServiceOptions,
+} from './memory-service.ts'
+import type { ProjectNotificationCoalescerOptions } from './notifications.ts'
+import type {
+  ProjectApprovalAdapter,
+  ProjectOrchestratorEvent,
+} from './orchestrator.ts'
+import type { ProjectPathsOptions } from './paths.ts'
+import type {
+  ProjectSessionIdentityResolver,
+  ReconcileResult,
+  ReconcileWakeEvent,
+} from './reconciler.ts'
+import type { ProjectRoutineExecutor } from './routines-service.ts'
+import type {
+  ProjectSleepPolicyEvent,
+  ProjectSleepServiceAdapter,
+} from './sleep-policy.ts'
+import type {
+  ProjectsControllerLockInfo,
+  ProjectsControllerLockOptions,
+} from './socket-lock.ts'
+import type { ProjectStore } from './store.ts'
+
+export type ProjectRuntimeHerdrHost = {
+  readonly client: ProjectHerdrClient
+  readonly worktreeService: GitWorktreeService
+  readonly transcriptService?: Pick<
+    HerdrTranscriptService,
+    'getTranscript' | 'onUpdate'
+  > & {
+    resolveActiveBinding?(
+      address: string,
+    ): Promise<{ binding: SessionBinding } | null>
+  }
+  readonly sleepService?: ProjectSleepServiceAdapter | null
+  readonly approval?: ProjectApprovalAdapter | null
+  subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
+}
+
+export type ProjectRuntimeEvent =
+  | { type: 'started'; lock: ProjectsControllerLockInfo }
+  | { type: 'disposed' }
+  | { type: 'project_created'; project: ProjectRecord }
+  | { type: 'project_updated'; project: ProjectRecord }
+  | { type: 'project_deleted'; slug: string }
+  | { type: 'main_launched'; result: LaunchMainResult }
+  | { type: 'main_handed_off'; result: HandoffMainResult }
+  | { type: 'thread_launched'; result: LaunchWorkerThreadResult }
+  | { type: 'thread_adopted'; result: AdoptTerminalResult }
+  | { type: 'reconciled'; result: ReconcileResult }
+  | { type: 'reconcile_error'; error: Error }
+  | { type: 'wake_events'; events: ReconcileWakeEvent[] }
+  | { type: 'routine_run'; record: ProjectRoutineRunRecord }
+  | { type: 'project_notification'; notification: ProjectNotificationEvent }
+  | ProjectOrchestratorEvent
+  | ProjectSleepPolicyEvent
+  | {
+      type: 'thread_todo_updated'
+      projectSlug: string
+      threadId: string
+      terminalAddress: string
+      todo: ProjectThreadTodoSummary | null
+    }
+
+export type ProjectRuntimeState = {
+  started: boolean
+  disposed: boolean
+  lock: ProjectsControllerLockInfo | null
+  lastReconcile: ReconcileResult | null
+}
+
+export type ProjectRuntimeOptions = {
+  herdr: ProjectRuntimeHerdrHost
+  paths?: ProjectPathsOptions
+  store?: ProjectStore
+  memoryService?: ProjectMemoryService
+  libraryService?: ProjectLibraryService
+  memoryOptions?: Omit<ProjectMemoryServiceOptions, 'store'>
+  libraryOptions?: Omit<ProjectLibraryServiceOptions, 'store'>
+  controllerOwner?: string
+  lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
+  launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
+  remoteApiProvider?: ProjectRemoteApiProvider | null
+  resolveSessionIdentity?: ProjectSessionIdentityResolver | null
+  wakeBatchWindowMs?: number
+  wakeExcerptMaxChars?: number
+  notificationOptions?: Pick<
+    ProjectNotificationCoalescerOptions,
+    'coalesceWindowMs'
+  >
+  routineExecutor?: ProjectRoutineExecutor | null
+  routinePollIntervalMs?: number
+  sleepPolicyOptions?: {
+    doneIdleMs?: number
+    idleThreadMs?: number
+    sweepIntervalMs?: number
+    maxSleepPerSweep?: number
+    isTerminalViewed?: (address: string) => boolean
+  }
+  onError?: (error: Error) => void
+  idGenerator?: () => string
+  now?: () => number
+}
+
+function projectTerminalSignature(terminal: HerdrTerminal): string {
+  return [
+    terminal.address,
+    terminal.state,
+    terminal.status?.state ?? '',
+    terminal.status?.msg ?? '',
+    terminal.exit_code ?? '',
+    terminal.signal ?? '',
+    terminal.turn,
+    terminal.labels[PROJECT_LABEL_KEY] ?? '',
+    terminal.labels[PROJECT_ROLE_LABEL_KEY] ?? '',
+    terminal.labels['vela.thread'] ?? '',
+    terminal.labels['git.branch'] ?? '',
+    terminal.labels['herdr.pinned'] ?? '',
+    terminal.labels['vela.session'] ?? '',
+  ].join('\x1f')
+}
+
+export function buildReconcileTriggerSignature(
+  snapshot: HerdrSnapshot,
+): string {
+  const connectedMachines = snapshot.machines
+    .filter((m) => m.state === 'connected')
+    .map((m) => m.name)
+    .sort()
+  const projectTerminals = snapshot.terminals
+    .filter((t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()))
+    .map(projectTerminalSignature)
+    .sort()
+  const sleepingKeys = Object.keys(snapshot.sleeping ?? {}).sort()
+  return [
+    snapshot.connection,
+    connectedMachines.join(','),
+    projectTerminals.join('\x1e'),
+    sleepingKeys.join(','),
+  ].join('|')
+}
+
+export function filterFreshReconcileWakes(
+  result: ReconcileResult,
+  snapshot: HerdrSnapshot,
+  activeWakeKeyByThread: Map<string, string>,
+): { changedSlugs: Set<string>; freshWakes: ReconcileWakeEvent[] } {
+  const changedSlugs = new Set<string>()
+  for (const diff of result.projects) {
+    if (
+      diff.addedThreads.length > 0 ||
+      diff.updatedThreads.length > 0 ||
+      diff.disappearedThreads.length > 0
+    ) {
+      changedSlugs.add(diff.projectSlug)
+    }
+    for (const change of diff.updatedThreads) {
+      if (change.next.status === 'working' || change.next.status === 'done') {
+        activeWakeKeyByThread.delete(`${diff.projectSlug}:${change.next.id}`)
+      }
+    }
+  }
+  for (const terminal of snapshot.terminals) {
+    if (terminal.state === 'live' && terminal.status?.state === 'working') {
+      const slug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
+      const threadId = terminal.labels['vela.thread']?.trim()
+      if (slug && threadId) {
+        activeWakeKeyByThread.delete(`${slug}:${threadId}`)
+      }
+    }
+  }
+
+  const terminalByAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
+  const freshWakes: ReconcileWakeEvent[] = []
+  for (const event of result.wakeEvents) {
+    const threadKey = `${event.projectSlug}:${event.threadId}`
+    const terminal = terminalByAddr.get(event.terminalAddress)
+    const key = [
+      event.projectSlug,
+      event.threadId,
+      event.terminalAddress,
+      event.kind,
+      event.nextStatus,
+      terminal?.state ?? 'missing',
+      terminal?.turn ?? -1,
+      terminal?.exit_code ?? '',
+      terminal?.signal ?? '',
+    ].join('|')
+    if (activeWakeKeyByThread.get(threadKey) === key) continue
+    activeWakeKeyByThread.set(threadKey, key)
+    freshWakes.push(event)
+  }
+  return { changedSlugs, freshWakes }
+}
+
+export function todoSummariesEqual(
+  a: ProjectThreadTodoSummary | null | undefined,
+  b: ProjectThreadTodoSummary | null | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.completed !== b.completed ||
+    a.total !== b.total ||
+    a.items.length !== b.items.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.items.length; i++) {
+    const left = a.items[i]!
+    const right = b.items[i]!
+    if (
+      left.id !== right.id ||
+      left.text !== right.text ||
+      left.status !== right.status ||
+      left.activeForm !== right.activeForm
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export type ProjectTodoSource =
+  | Pick<{ messages: Message[] }, 'messages'>
+  | readonly Pick<Message, 'tools'>[]
+  | null
+  | undefined

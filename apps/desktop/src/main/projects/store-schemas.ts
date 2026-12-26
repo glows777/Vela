@@ -11,6 +11,7 @@ import {
   type ProjectEngineDefaults,
   type ProjectEngineId,
   type ProjectEngineTarget,
+  type ProjectMainSessionRecord,
   type ProjectRecord,
   type ProjectRepo,
   type ProjectRoutine,
@@ -69,7 +70,7 @@ export function assertFiniteTimestamp(
   return value
 }
 
-function validateEngineTarget(
+export function validateEngineTarget(
   raw: unknown,
   label: string,
   filePath?: string,
@@ -204,6 +205,77 @@ export function assertInstructionsWithinLimit(content: string): string {
   return content
 }
 
+export function validateMainSessionRecords(
+  raw: unknown,
+  filePath?: string,
+): ProjectMainSessionRecord[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `Invalid previousMainSessions${filePath ? ` in ${filePath}` : ''}: expected an array.`,
+    )
+  }
+  return raw.map((item, idx) => {
+    const prefix = `previousMainSessions[${idx}]`
+    if (!isRecord(item)) {
+      throw new Error(
+        `Invalid ${prefix}${filePath ? ` in ${filePath}` : ''}: expected an object.`,
+      )
+    }
+    const id = assertNonEmptyString(item.id, `${prefix}.id`, filePath)
+    const terminalAddress = assertNonEmptyString(
+      item.terminalAddress,
+      `${prefix}.terminalAddress`,
+      filePath,
+    )
+    if (
+      typeof item.engine !== 'string' ||
+      !VALID_ENGINES.has(item.engine as ProjectEngineId)
+    ) {
+      throw new Error(
+        `Invalid ${prefix}.engine${filePath ? ` in ${filePath}` : ''}.`,
+      )
+    }
+    const model =
+      item.model === undefined
+        ? undefined
+        : assertNonEmptyString(item.model, `${prefix}.model`, filePath)
+    const effort =
+      item.effort === undefined
+        ? undefined
+        : assertNonEmptyString(item.effort, `${prefix}.effort`, filePath)
+    const startedAt = assertFiniteTimestamp(
+      item.startedAt,
+      `${prefix}.startedAt`,
+      filePath ?? 'project.json',
+    )
+    const handedOffAt = assertFiniteTimestamp(
+      item.handedOffAt,
+      `${prefix}.handedOffAt`,
+      filePath ?? 'project.json',
+    )
+    const reason =
+      item.reason === undefined
+        ? undefined
+        : assertNonEmptyString(item.reason, `${prefix}.reason`, filePath)
+    if (item.readOnly !== true) {
+      throw new Error(
+        `Invalid ${prefix}.readOnly${filePath ? ` in ${filePath}` : ''}: expected true.`,
+      )
+    }
+    return {
+      id,
+      terminalAddress,
+      engine: item.engine as ProjectEngineId,
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      startedAt,
+      handedOffAt,
+      ...(reason !== undefined ? { reason } : {}),
+      readOnly: true as const,
+    }
+  })
+}
+
 export function validateProjectRecord(
   raw: unknown,
   filePath: string,
@@ -256,6 +328,10 @@ export function validateProjectRecord(
       `Invalid mainTerminalAddress in ${filePath}: expected string or null.`,
     )
   }
+  const previousMainSessions =
+    raw.previousMainSessions === undefined
+      ? undefined
+      : validateMainSessionRecords(raw.previousMainSessions, filePath)
   const createdAt = assertFiniteTimestamp(raw.createdAt, 'createdAt', filePath)
   const updatedAt = assertFiniteTimestamp(raw.updatedAt, 'updatedAt', filePath)
   return {
@@ -273,6 +349,7 @@ export function validateProjectRecord(
     pinned: raw.pinned as boolean,
     archived: raw.archived as boolean,
     mainTerminalAddress: raw.mainTerminalAddress,
+    ...(previousMainSessions !== undefined ? { previousMainSessions } : {}),
     createdAt,
     updatedAt,
   }
@@ -329,6 +406,7 @@ export function validateThreadRef(
     raw[key] === undefined
       ? undefined
       : assertNonEmptyString(raw[key], `${prefix}.${key}`, filePath)
+  const sessionLabel = opt('sessionLabel')
   const repoId = opt('repoId')
   const worktreePath = opt('worktreePath')
   const branch = opt('branch')
@@ -343,6 +421,7 @@ export function validateThreadRef(
     terminalAddress,
     machine,
     engine: raw.engine as ProjectEngineId,
+    ...(sessionLabel !== undefined ? { sessionLabel } : {}),
     ...(repoId !== undefined ? { repoId } : {}),
     ...(worktreePath !== undefined ? { worktreePath } : {}),
     ...(branch !== undefined ? { branch } : {}),

@@ -21,6 +21,7 @@ import {
 import {
   PROJECT_GIT_BRANCH_LABEL_KEY,
   PROJECT_LABEL_KEY,
+  PROJECT_MAIN_ARCHIVE_ROLE,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectEngineId,
@@ -32,6 +33,7 @@ import type { ProjectStore } from './store.ts'
 import {
   deriveProjectThreadStatus,
   detectProjectEngineFromTerminal,
+  type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
   parseSessionLabelIdentity,
   type ReconcileWakeEventKind,
@@ -101,6 +103,8 @@ export type ReconcileProjectsOptions = {
   catchUpAttention?: boolean
   /** Include archived projects during reconciliation (default `false`). */
   includeArchived?: boolean
+  /** Optional `HerdrTranscriptService.resolveActiveBinding` adapter for live H2 `P0`/`P2` claims. */
+  resolveActiveBinding?: ProjectSessionBindingLookup
   /** Optional authoritative session identity resolver (H2 integration hook). */
   resolveSessionIdentity?: ProjectSessionIdentityResolver
   /** Optional label writer for idempotent `vela.session` write-through when resolved. */
@@ -108,6 +112,8 @@ export type ReconcileProjectsOptions = {
     terminal: string,
     labels: Record<string, string>,
   ) => Promise<unknown>
+  /** Shared write-through dedup set for H2 `ensurePersistedSessionIdentity`. */
+  persistedSessionLabels?: Set<string>
   /** Clock override for deterministic tests. */
   now?: () => number
 }
@@ -126,6 +132,7 @@ function terminalHasChanges(a: ProjectThreadRef, b: ProjectThreadRef): boolean {
     a.terminalAddress !== b.terminalAddress ||
     a.machine !== b.machine ||
     a.engine !== b.engine ||
+    a.sessionLabel !== b.sessionLabel ||
     a.repoId !== b.repoId ||
     a.worktreePath !== b.worktreePath ||
     a.branch !== b.branch ||
@@ -339,9 +346,14 @@ async function reconcileSingleProject(ctx: {
   const labeledMains = labeledTerminals.filter(
     (t) => t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main',
   )
-  const labeledWorkers = labeledTerminals.filter(
-    (t) => t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() !== 'main',
+  const labeledArchivedMains = labeledTerminals.filter(
+    (t) =>
+      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === PROJECT_MAIN_ARCHIVE_ROLE,
   )
+  const labeledWorkers = labeledTerminals.filter((t) => {
+    const role = t.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
+    return role !== 'main' && role !== PROJECT_MAIN_ARCHIVE_ROLE
+  })
 
   const { mainStatus, nextMainAddress, shouldPersistMain } = resolveMainState(
     project,
@@ -353,7 +365,7 @@ async function reconcileSingleProject(ctx: {
       mainTerminalAddress: nextMainAddress,
     })
   }
-  for (const mainTerm of labeledMains) {
+  for (const mainTerm of [...labeledMains, ...labeledArchivedMains]) {
     await resolveAndWriteThroughIdentity(mainTerm, options)
   }
 
@@ -457,10 +469,13 @@ async function reconcileSingleProject(ctx: {
       const idx = current.findIndex((item) => item.id === stored.id)
       if (idx < 0) return { result: null }
       const cur = current[idx]!
+      const nextSessionLabel =
+        resolvedIdentity?.sessionLabel ?? cur.sessionLabel
       const candidate: ProjectThreadRef = {
         ...cur,
         machine: activeTerminal.machine,
         engine: detectedEngine,
+        ...(nextSessionLabel ? { sessionLabel: nextSessionLabel } : {}),
         ...(branchFromLabel ? { branch: branchFromLabel } : {}),
         status: derived.status,
         pinned: nextPinned,
@@ -535,6 +550,9 @@ async function reconcileSingleProject(ctx: {
       terminalAddress: terminal.address,
       machine: terminal.machine,
       engine,
+      ...(resolvedIdentity?.sessionLabel
+        ? { sessionLabel: resolvedIdentity.sessionLabel }
+        : {}),
       ...(branch ? { branch } : {}),
       status: derived.status,
       pinned: isPinnedOf(terminal),

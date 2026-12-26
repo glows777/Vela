@@ -16,12 +16,16 @@
 import { randomUUID } from 'node:crypto'
 import {
   HERDR_TITLE_LABEL,
+  type HerdrAttachHandle,
+  type HerdrAttachOptions,
+  type HerdrKeysResult,
+  type HerdrReadResult,
   type HerdrRunInput,
+  type HerdrSendOptions,
+  type HerdrSendResult,
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
-import { displayTitleOf } from '../../shared/herdr-projectors/terminal-classify.ts'
-import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import {
   PROJECT_GIT_BRANCH_LABEL_KEY,
   PROJECT_ID_LABEL_KEY,
@@ -46,13 +50,18 @@ import type {
 } from '../herdr/worktree-service.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
 import {
+  type AdoptTerminalOptions,
+  type AdoptTerminalResult,
+  adoptProjectTerminal,
+} from './launcher-adopt.ts'
+import {
   buildBootstrapContext,
   buildProjectEngineArgv,
   buildProjectEnv,
   buildWorktreeBranchSuggestion,
   dedupeLocalPaths,
   ENGINE_CLI_CAPABILITIES,
-  matchProjectRepoId,
+  mergeProjectEngineTarget,
   mergeProjectLabels,
   normalizeProjectTerminalAddress,
   type ProjectLaunchBootstrapContext,
@@ -65,20 +74,18 @@ import type { ProjectStore } from './store.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
 import {
   deriveProjectThreadStatus,
-  detectProjectEngineFromTerminal,
+  type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
-  type ProjectTerminalSessionIdentity,
-  parseSessionLabelIdentity,
 } from './thread-status.ts'
 
 export {
+  type AdoptTerminalOptions,
+  type AdoptTerminalResult,
   buildProjectEngineArgv,
   ENGINE_CLI_CAPABILITIES,
   normalizeProjectTerminalAddress,
   type ProjectRemoteApiCredentials,
 }
-
-const VELA_SESSION_LABEL_KEY = 'vela.session'
 
 export type ProjectRemoteApiProvider = (context: {
   project: ProjectRecord
@@ -94,6 +101,20 @@ export type ProjectHerdrClient = Omit<HerdrLaunchClient, 'getSnapshot'> & {
   getSnapshot(): HerdrSnapshot
   kill?(terminal: string): Promise<HerdrTerminal>
   rm?(terminal: string): Promise<void>
+  send?(
+    terminal: string,
+    text: string,
+    opts?: HerdrSendOptions,
+  ): Promise<HerdrSendResult>
+  keys?(terminal: string, keys: string[]): Promise<HerdrKeysResult>
+  readScreen?(
+    terminal: string,
+    opts?: { styled?: boolean },
+  ): Promise<HerdrReadResult>
+  attach?(
+    opts: HerdrAttachOptions,
+    handlers: { onData: (data: Uint8Array) => void },
+  ): Promise<HerdrAttachHandle>
 }
 
 export type LaunchMainOptions = {
@@ -144,22 +165,6 @@ export type LaunchWorkerThreadResult = {
   bootstrapContext: ProjectLaunchBootstrapContext
 }
 
-export type AdoptTerminalOptions = {
-  title?: string
-  threadId?: string
-  engine?: ProjectEngineId
-  repoId?: string
-  pinned?: boolean
-}
-
-export type AdoptTerminalResult = {
-  project: ProjectRecord
-  thread: ProjectThreadRef
-  terminal: HerdrTerminal
-  worktreeInspection: HerdrWorktreeInspection | null
-  resolvedIdentity: ProjectTerminalSessionIdentity | null
-}
-
 export type ProjectLauncherDeps = {
   store: ProjectStore
   libraryService: ProjectLibraryService
@@ -170,7 +175,9 @@ export type ProjectLauncherDeps = {
   herdrClient: ProjectHerdrClient
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   remoteApiProvider?: ProjectRemoteApiProvider | null
+  resolveActiveBinding?: ProjectSessionBindingLookup | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
+  persistedSessionLabels?: Set<string>
   idGenerator?: () => string
   now?: () => number
 }
@@ -186,7 +193,9 @@ export class ProjectLauncher {
   private readonly herdrClient: ProjectHerdrClient
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   private remoteApiProvider: ProjectRemoteApiProvider | null
+  private readonly resolveActiveBinding: ProjectSessionBindingLookup | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
+  private readonly persistedSessionLabels?: Set<string>
   private readonly adoptingAddresses = new Set<string>()
   private readonly idGenerator: () => string
   private readonly now: () => number
@@ -198,7 +207,9 @@ export class ProjectLauncher {
     this.herdrClient = deps.herdrClient
     this.launchOptions = deps.launchOptions
     this.remoteApiProvider = deps.remoteApiProvider ?? null
+    this.resolveActiveBinding = deps.resolveActiveBinding ?? null
     this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
+    this.persistedSessionLabels = deps.persistedSessionLabels
     this.idGenerator =
       deps.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = deps.now ?? Date.now
@@ -287,10 +298,10 @@ export class ProjectLauncher {
       mode: PRIVATE_DIR_MODE,
     })
 
-    const target: ProjectEngineTarget = {
-      ...project.engineDefaults.coordinator,
-      ...options.engineOverride,
-    }
+    const target = mergeProjectEngineTarget(
+      project.engineDefaults.coordinator,
+      options.engineOverride,
+    )
     const threadId = options.threadId
       ? assertNonEmptyString(options.threadId, 'threadId')
       : `main_${this.idGenerator()}`
@@ -411,10 +422,10 @@ export class ProjectLauncher {
     const layout = this.store.layoutFor(project.slug)
     const title = assertNonEmptyString(input.title, 'thread title')
     const repo = resolveWorkerRepoTarget(project, input)
-    const target: ProjectEngineTarget = {
-      ...project.engineDefaults.defaultThread,
-      ...input.engineOverride,
-    }
+    const target = mergeProjectEngineTarget(
+      project.engineDefaults.defaultThread,
+      input.engineOverride,
+    )
     const threadId = input.threadId
       ? assertNonEmptyString(input.threadId, 'threadId')
       : `thr_${this.idGenerator()}`
@@ -597,183 +608,23 @@ export class ProjectLauncher {
     }
     this.adoptingAddresses.add(address)
     try {
-      return await this.adoptTerminalLocked(slug, address, options)
+      const project = await this.requireActiveProject(slug)
+      return await adoptProjectTerminal({
+        project,
+        address,
+        options,
+        store: this.store,
+        worktreeService: this.worktreeService,
+        herdrClient: this.herdrClient,
+        resolveActiveBinding: this.resolveActiveBinding,
+        resolveSessionIdentity: this.resolveSessionIdentity,
+        persistedSessionLabels: this.persistedSessionLabels,
+        insertUniqueThread: (s, t) => this.insertUniqueThread(s, t),
+        idGenerator: this.idGenerator,
+        now: this.now,
+      })
     } finally {
       this.adoptingAddresses.delete(address)
-    }
-  }
-
-  private async adoptTerminalLocked(
-    slug: string,
-    address: string,
-    options: AdoptTerminalOptions,
-  ): Promise<AdoptTerminalResult> {
-    const project = await this.requireActiveProject(slug)
-    const terminal = await this.herdrClient.get(address)
-
-    const existingProjectLabel = terminal.labels[PROJECT_LABEL_KEY]?.trim()
-    if (existingProjectLabel && existingProjectLabel !== project.slug) {
-      throw new Error(
-        `Terminal "${terminal.address}" already belongs to project "${existingProjectLabel}".`,
-      )
-    }
-    if (
-      existingProjectLabel === project.slug &&
-      terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main'
-    ) {
-      throw new Error(
-        `Terminal "${terminal.address}" is already the Main Coordinator for project "${project.slug}".`,
-      )
-    }
-
-    const allProjects = await this.store.listProjects({ includeArchived: true })
-    for (const candidate of allProjects) {
-      if (candidate.mainTerminalAddress === terminal.address) {
-        throw new Error(
-          `Terminal "${terminal.address}" is already the Main Coordinator for project "${candidate.slug}".`,
-        )
-      }
-      const threads = await this.store.listThreads(candidate.slug)
-      const duplicate = threads.find(
-        (t) => t.terminalAddress === terminal.address,
-      )
-      if (duplicate) {
-        throw new Error(
-          candidate.slug === project.slug
-            ? `Terminal "${terminal.address}" is already adopted as thread "${duplicate.id}" in project "${project.slug}".`
-            : `Terminal "${terminal.address}" already belongs to project "${candidate.slug}" (thread "${duplicate.id}").`,
-        )
-      }
-    }
-
-    const resolvedIdentity = this.resolveSessionIdentity
-      ? await this.resolveSessionIdentity(terminal)
-      : parseSessionLabelIdentity(terminal.labels[VELA_SESSION_LABEL_KEY])
-
-    const detectedEngine =
-      options.engine ??
-      resolvedIdentity?.engine ??
-      detectProjectEngineFromTerminal(terminal)
-    if (!detectedEngine) {
-      throw new Error(
-        `Cannot adopt terminal "${terminal.address}": unable to detect a supported agent engine (claude, codex, agy, pi, vela). Pass options.engine explicitly if adopting a custom wrapper.`,
-      )
-    }
-
-    const effectiveCwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-    const worktreeInspection = effectiveCwd
-      ? await this.worktreeService
-          .inspectWorktree({
-            machine: terminal.machine,
-            worktreePath: effectiveCwd,
-          })
-          .catch(() => null)
-      : null
-
-    const threadId = options.threadId
-      ? assertNonEmptyString(options.threadId, 'threadId')
-      : terminal.labels[PROJECT_THREAD_LABEL_KEY]?.trim() ||
-        `thr_${this.idGenerator()}`
-    const projectThreads = await this.store.listThreads(project.slug)
-    if (projectThreads.some((item) => item.id === threadId)) {
-      throw new Error(
-        `Thread "${threadId}" already exists in project "${project.slug}".`,
-      )
-    }
-    const snapshot = this.herdrClient.getSnapshot()
-    const rawTitle =
-      options.title?.trim() ||
-      displayTitleOf(terminal, snapshot) ||
-      terminal.address
-    const title = sanitizeHerdrTitle(rawTitle) || terminal.address
-    const branch =
-      worktreeInspection?.branchName?.trim() ||
-      terminal.labels[PROJECT_GIT_BRANCH_LABEL_KEY]?.trim() ||
-      undefined
-    const worktreePath =
-      worktreeInspection?.isWorktree && worktreeInspection.worktreePath
-        ? worktreeInspection.worktreePath
-        : undefined
-    const baseRef = worktreeInspection?.defaultBranch?.trim() || undefined
-    if (
-      options.repoId !== undefined &&
-      !project.repos.some((r) => r.id === options.repoId)
-    ) {
-      throw new Error(
-        `Repository "${options.repoId}" is not configured in project "${project.slug}".`,
-      )
-    }
-    const repoId =
-      options.repoId ??
-      matchProjectRepoId(
-        project,
-        worktreeInspection?.repoRoot ?? null,
-        terminal.machine,
-      )
-
-    const sessionLabel = resolvedIdentity
-      ? resolvedIdentity.sessionLabel?.trim() ||
-        `${resolvedIdentity.engine}:id:${resolvedIdentity.sessionId}`
-      : undefined
-    const nextLabels: Record<string, string> = {
-      [PROJECT_LABEL_KEY]: project.slug,
-      [PROJECT_ROLE_LABEL_KEY]: 'thread',
-      [PROJECT_THREAD_LABEL_KEY]: threadId,
-      [PROJECT_ID_LABEL_KEY]: project.id,
-      ...(branch ? { [PROJECT_GIT_BRANCH_LABEL_KEY]: branch } : {}),
-      ...(options.title?.trim() ? { [HERDR_TITLE_LABEL]: title } : {}),
-      ...(sessionLabel &&
-      terminal.labels[VELA_SESSION_LABEL_KEY]?.trim() !== sessionLabel
-        ? { [VELA_SESSION_LABEL_KEY]: sessionLabel }
-        : {}),
-    }
-
-    const rollbackLabels: Record<string, string> = {}
-    for (const key of Object.keys(nextLabels)) {
-      rollbackLabels[key] = terminal.labels[key] ?? ''
-    }
-
-    const labeledTerminal = await this.herdrClient.label(
-      terminal.address,
-      nextLabels,
-    )
-
-    const now = this.now()
-    const derived = deriveProjectThreadStatus(labeledTerminal)
-    const thread: ProjectThreadRef = {
-      id: threadId,
-      title,
-      terminalAddress: labeledTerminal.address,
-      machine: labeledTerminal.machine,
-      engine: detectedEngine,
-      ...(repoId ? { repoId } : {}),
-      ...(worktreePath ? { worktreePath } : {}),
-      ...(branch ? { branch } : {}),
-      ...(baseRef ? { baseRef } : {}),
-      status: derived.status,
-      pinned: options.pinned ?? false,
-      createdAt:
-        labeledTerminal.created_ms > 0
-          ? Math.trunc(labeledTerminal.created_ms)
-          : now,
-      updatedAt: now,
-    }
-
-    try {
-      await this.insertUniqueThread(project.slug, thread)
-    } catch (error) {
-      await this.herdrClient
-        .label(terminal.address, rollbackLabels)
-        .catch(() => {})
-      throw error
-    }
-
-    return {
-      project,
-      thread,
-      terminal: labeledTerminal,
-      worktreeInspection,
-      resolvedIdentity,
     }
   }
 }

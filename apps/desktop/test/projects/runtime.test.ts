@@ -806,4 +806,200 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     await rt2.dispose()
     expect(existsSync(rt2.root.agentDir)).toBe(true)
   }, 25_000)
+
+  test('composes C2 orchestration end-to-end (propose/startAll, batched Main wakes, Ask 409, Handoff Main, silent routine, Auto-Sleep wake)', async () => {
+    const agentDir = makeTempDir('vela-rt-c2-agent-')
+    const fakeHome = makeTempDir('vela-rt-c2-home-')
+    const repo = initGitRepo('rt-c2')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const sentToMain: Array<{ terminal: string; text: string }> = []
+    controllable.host.client.send = async (terminal, text) => {
+      sentToMain.push({ terminal, text })
+      return { turn: 1, started: true, status: 'working' }
+    }
+    controllable.host.client.rm = async (address) => {
+      controllable.terminals.delete(address)
+    }
+
+    const runtime = new ProjectRuntime({
+      herdr: {
+        ...controllable.host,
+        approval: {
+          async getApproval(address) {
+            const t = controllable.terminals.get(address)
+            if (t?.status?.state !== 'blocked') return null
+            return {
+              address,
+              foregroundPid: t.pid,
+              turn: t.turn,
+              statusKind: 'permission',
+              observedAtMs: Date.now(),
+              promptKey: `pk:${t.status.msg ?? 'ask'}`,
+              parsed: {
+                kind: 'permission',
+                mode: 'numbered',
+                title: t.status.msg ?? 'Approve command?',
+                screen: `${t.status.msg ?? 'Approve command?'}\n1. Allow\n2. Deny`,
+                options: [
+                  { label: 'Allow', number: '1', keys: ['1', 'enter'] },
+                  { label: 'Deny', number: '2', keys: ['2', 'enter'] },
+                ],
+              },
+            }
+          },
+          async resolveApproval() {
+            return { ok: true, via: 'automatic_input' }
+          },
+        },
+      },
+      paths: { agentDir, env: {} },
+      controllerOwner: 'c2-e2e',
+      launchOptions: { home: fakeHome, env: {} },
+      wakeBatchWindowMs: 35,
+      notificationOptions: { coalesceWindowMs: 25 },
+      routinePollIntervalMs: 0,
+      sleepPolicyOptions: { sweepIntervalMs: 0, doneIdleMs: 0 },
+    })
+
+    const events: ProjectRuntimeEvent[] = []
+    runtime.subscribe((ev) => events.push(ev))
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'C2 Integrated',
+      goal: 'End-to-end orchestration check',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    await runtime.store.writeInstructions(proj.slug, 'Never skip tests.')
+    const main = await runtime.launchMain(proj.slug)
+
+    // Propose & batch-start 2 threads in parallel
+    const prop = await runtime.proposeThreads(proj.slug, [
+      { title: 'Backend Slice', repoId: 'r1' },
+      { title: 'Tests Slice', repoId: 'r1' },
+    ])
+    const batch = await runtime.startAllProposedThreads(proj.slug, prop.id, {
+      runSetupScript: false,
+    })
+    for (const launched of batch.started) {
+      cleanupCallbacks.push(async () => {
+        await controllable.host.worktreeService
+          .removeWorktree({
+            machine: null,
+            worktreePath: launched.worktree.worktreePath,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {})
+      })
+    }
+    expect(batch.started).toHaveLength(2)
+
+    const [tA, tB] = batch.started
+    // Trigger waiting_human + completed concurrently -> coalesced into 1 Main wake + 1 Project notification!
+    controllable.updateTerminal(tA!.terminal.address, {
+      status: { state: 'blocked', msg: 'Run bun test?' },
+    })
+    controllable.updateTerminal(tB!.terminal.address, {
+      state: 'finished',
+      exit_code: 0,
+      status: { state: 'done', msg: 'PR #1234 opened' },
+    })
+
+    const deadline = Date.now() + 2_000
+    while (
+      (sentToMain.length === 0 ||
+        !events.some((e) => e.type === 'project_notification')) &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(15)
+    }
+
+    expect(sentToMain).toHaveLength(1)
+    expect(sentToMain[0]!.terminal).toBe(main.terminal.address)
+    expect(sentToMain[0]!.text).toContain(`[[thread:${tA!.thread.id}]]`)
+    expect(sentToMain[0]!.text).toContain(`[[thread:${tB!.thread.id}]]`)
+    expect(
+      events.some(
+        (e) => e.type === 'project_notification' && e.notification.count === 2,
+      ),
+    ).toBe(true)
+
+    // Ask 409 lock rejects stale fingerprint then succeeds on fresh fingerprint
+    const approval = await runtime.getThreadApproval(proj.slug, tA!.thread.id)
+    expect(approval).not.toBeNull()
+    await expect(
+      runtime.resolveThreadApproval(proj.slug, tA!.thread.id, {
+        expectedVersion: approval!.version,
+        promptFingerprint: 'sha256:stale-fingerprint',
+        action: { kind: 'select', optionIndex: 0 },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+    const approved = await runtime.resolveThreadApproval(
+      proj.slug,
+      tA!.thread.id,
+      {
+        expectedVersion: approval!.version,
+        promptFingerprint: approval!.promptFingerprint,
+        action: { kind: 'select', optionIndex: 0 },
+      },
+    )
+    expect(approved.ok).toBe(true)
+
+    // Handoff Main switches engine and archives previous Main read-only
+    const handedOff = await runtime.handoffMain(proj.slug, {
+      engine: 'codex',
+      reason: 'Context compaction handoff',
+    })
+    expect(handedOff.launched.engine).toBe('codex')
+    expect(handedOff.previousMain?.readOnly).toBe(true)
+    expect(handedOff.bootstrapMessage).toContain('Never skip tests.')
+    expect(handedOff.bootstrapMessage).toContain('## Active work')
+
+    // Routine `(no output)` stays completely silent
+    await runtime.store.upsertRoutine(proj.slug, {
+      id: 'rtn_quiet',
+      name: 'Quiet Check',
+      prompt: 'Check status',
+      enabled: true,
+      trigger: { kind: 'webhook', event: 'push', repo: 'glows777/Vela' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    runtime.setRoutineExecutor(async () => '(no output)')
+    const sentBeforeRoutine = sentToMain.length
+    const runs = await runtime.handleGitHubWebhook({
+      event: 'push',
+      repo: 'glows777/Vela',
+    })
+    expect(runs).toHaveLength(1)
+    expect(runs[0]!.silent).toBe(true)
+    await runtime.flushPendingWakes(proj.slug)
+    expect(sentToMain.length).toBe(sentBeforeRoutine)
+
+    // Resolve thread + 0-PTY reclaim + O(1) wake via persisted H2 vela.session
+    const sessId = '99999999-aaaa-4bbb-8ccc-dddddddddddd'
+    await controllable.host.client.label(tB!.terminal.address, {
+      'vela.session': `claude:id:${sessId}`,
+    })
+    await runtime.resolveThread(proj.slug, tB!.thread.id)
+    const slept = await runtime.sleepThread(proj.slug, tB!.thread.id, {
+      manual: true,
+      reclaimZeroPty: true,
+    })
+    expect(slept.slept).toBe(true)
+    expect(controllable.terminals.has(tB!.terminal.address)).toBe(false)
+
+    const woken = await runtime.wakeThread(proj.slug, tB!.thread.id)
+    expect(woken.woken).toBe(true)
+    if (woken.woken) {
+      expect(woken.mode).toBe('zero_pty_resume')
+      expect(woken.terminal.argv[0]).toBe('claude')
+      expect(woken.terminal.argv.slice(-2)).toEqual(['--resume', sessId])
+    }
+
+    await runtime.dispose()
+  })
 })
