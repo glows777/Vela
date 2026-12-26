@@ -55,6 +55,7 @@ export type ProjectLayout = {
   projectDir: string
   projectLockFile: string
   memoryLockFile: string
+  libraryLockFile: string
   projectFile: string
   instructionsFile: string
   activeWorkFile: string
@@ -473,6 +474,10 @@ export function resolveProjectLayout(
     memoryLockFile: resolveContainedPath(
       layout.projectsRoot,
       `.memory-${safeSlug}.lock`,
+    ),
+    libraryLockFile: resolveContainedPath(
+      layout.projectsRoot,
+      `.library-${safeSlug}.lock`,
     ),
     projectFile: resolveContainedPath(projectDir, 'project.json'),
     instructionsFile: resolveContainedPath(projectDir, 'instructions.md'),
