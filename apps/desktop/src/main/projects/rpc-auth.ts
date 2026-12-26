@@ -306,6 +306,25 @@ export class ProjectRpcAuthService {
     return removed
   }
 
+  revokeProjectRoleTokens(
+    projectSlug: string,
+    role: ProjectRole,
+    exceptThreadId?: string,
+  ): number {
+    let removed = 0
+    for (const [id, entry] of this.tokensById) {
+      if (
+        entry.claims.projectSlug === projectSlug &&
+        entry.claims.role === role &&
+        entry.claims.threadId !== exceptThreadId
+      ) {
+        this.tokensById.delete(id)
+        removed++
+      }
+    }
+    return removed
+  }
+
   revokeAll(): number {
     const count = this.tokensById.size
     this.tokensById.clear()
@@ -354,6 +373,22 @@ export class ProjectRpcAuthService {
         throw new ProjectRpcAuthError(
           403,
           'Scoped project tokens cannot pass arbitrary repoPath; specify a configured repoId.',
+        )
+      }
+      if (request.bypassPermissions === true) {
+        throw new ProjectRpcAuthError(
+          403,
+          'Scoped project tokens cannot pass bypassPermissions: true on spawn.',
+        )
+      }
+      return
+    }
+
+    if (method === 'steer') {
+      if (request.force === true) {
+        throw new ProjectRpcAuthError(
+          403,
+          'Scoped project tokens cannot pass force: true on steer.',
         )
       }
       return
@@ -465,6 +500,18 @@ export class ProjectRpcAuthService {
         403,
         `Scoped project tokens cannot pass host sourcePath on "projects.library.${action}"; send inline content instead.`,
       )
+    }
+    if (action === 'removeEntry') {
+      const target =
+        typeof request.targetPath === 'string'
+          ? request.targetPath.trim().toLowerCase()
+          : ''
+      if (target === '@linked' || target.startsWith('@linked/')) {
+        throw new ProjectRpcAuthError(
+          403,
+          'Scoped project tokens cannot unlink or remove @linked host folders.',
+        )
+      }
     }
   }
 

@@ -159,6 +159,9 @@ export function createProjectRuntimeSubsystems(input: {
     memoryService,
     launcher,
     herdrClient: herdr.client,
+    onMainRolledBack: ({ projectSlug, threadId }) => {
+      rpcAuth.revokeThreadTokens(projectSlug, threadId)
+    },
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
@@ -482,11 +485,34 @@ export async function steerProjectThread(input: {
     wokeThread = woken.mode !== 'already_live'
   }
 
+  const refreshedSnap = input.herdr.client.getSnapshot()
+  const activeTerm = refreshedSnap.terminals.find(
+    (t) => t.address === targetAddress,
+  )
+  if (input.force !== true && activeTerm?.status?.state === 'blocked') {
+    throw new Error(
+      `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
+    )
+  }
+
   const outcome = await sendWithSettlingRetry({
     send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
     address: targetAddress,
     text: input.text,
     opts: input.force !== undefined ? { force: input.force } : undefined,
+    beforeAttempt: () => {
+      if (input.force !== true) {
+        const cur = input.herdr.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === targetAddress)
+        if (cur?.status?.state === 'blocked') {
+          throw new Error(
+            `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
+          )
+        }
+      }
+      return { ok: true, address: targetAddress }
+    },
   })
   if (!outcome.ok) {
     throw outcome.error
@@ -543,6 +569,15 @@ export async function executeRuntimeReconcilePass(ctx: {
   for (const diff of result.projects) {
     for (const missing of diff.disappearedThreads) {
       ctx.rpcAuth.revokeThreadTokens(diff.projectSlug, missing.id)
+    }
+  }
+  for (const term of ctx.snapshot.terminals) {
+    if (term.state === 'finished' && !ctx.snapshot.sleeping?.[term.address]) {
+      const slug = term.labels[PROJECT_LABEL_KEY]?.trim()
+      const threadId = term.labels['vela.thread']?.trim()
+      if (slug && threadId) {
+        ctx.rpcAuth.revokeThreadTokens(slug, threadId)
+      }
     }
   }
   for (const slug of changedSlugs) {

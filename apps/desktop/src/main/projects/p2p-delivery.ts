@@ -111,15 +111,32 @@ function formatP2PDeliveryMessage(input: {
   return lines.join('\n')
 }
 
+type CorrelationHopRecord = {
+  id: number
+  fromSlug: string
+  toSlug: string
+  hop: number
+  committed: boolean
+}
+
 type CorrelationChain = {
-  visited: string[]
-  hopCount: number
+  hops: CorrelationHopRecord[]
   updatedAt: number
 }
 
-/** Tracks delivered cross-project correlation chains for `hop <= 3` and cycle detection. */
+export type P2PLoopReservation = {
+  readonly hop: number
+  commit(): void
+  release(): void
+}
+
+/**
+ * Tracks committed AND in-flight cross-project correlation chains for atomic
+ * `hop <= 3` and cycle detection even under concurrent fan-out.
+ */
 export class P2PLoopGuard {
   private readonly chains = new Map<string, CorrelationChain>()
+  private nextReservationId = 1
 
   constructor(private readonly now: () => number) {}
 
@@ -129,7 +146,10 @@ export class P2PLoopGuard {
 
   private prune(nowMs: number): void {
     for (const [id, chain] of this.chains) {
-      if (nowMs - chain.updatedAt > CORRELATION_CHAIN_TTL_MS) {
+      if (
+        chain.hops.every((h) => h.committed) &&
+        nowMs - chain.updatedAt > CORRELATION_CHAIN_TTL_MS
+      ) {
         this.chains.delete(id)
       }
     }
@@ -140,13 +160,30 @@ export class P2PLoopGuard {
     }
   }
 
+  private summarizeChain(chain: CorrelationChain | undefined): {
+    visited: string[]
+    maxHop: number
+  } {
+    if (!chain || chain.hops.length === 0) return { visited: [], maxHop: 0 }
+    const visited: string[] = []
+    let maxHop = 0
+    for (const entry of chain.hops) {
+      if (!visited.includes(entry.fromSlug)) visited.push(entry.fromSlug)
+      if (!visited.includes(entry.toSlug)) visited.push(entry.toSlug)
+      if (entry.hop > maxHop) maxHop = entry.hop
+    }
+    return { visited, maxHop }
+  }
+
   evaluate(input: {
     toSlug: string
     correlationId: string
     requestedHop?: number
   }): number {
     this.prune(this.now())
-    const chain = this.chains.get(input.correlationId)
+    const { visited, maxHop } = this.summarizeChain(
+      this.chains.get(input.correlationId),
+    )
     if (
       input.requestedHop !== undefined &&
       (!Number.isInteger(input.requestedHop) || input.requestedHop < 1)
@@ -157,9 +194,10 @@ export class P2PLoopGuard {
         { correlationId: input.correlationId },
       )
     }
-    const effectiveHop = chain
-      ? Math.max(input.requestedHop ?? 1, chain.hopCount + 1)
-      : (input.requestedHop ?? 1)
+    const effectiveHop =
+      maxHop > 0
+        ? Math.max(input.requestedHop ?? 1, maxHop + 1)
+        : (input.requestedHop ?? 1)
     if (effectiveHop > P2P_MAX_HOPS) {
       throw new ProjectP2PError(
         'loop_detected',
@@ -167,8 +205,8 @@ export class P2PLoopGuard {
         { correlationId: input.correlationId },
       )
     }
-    if (chain?.visited.includes(input.toSlug)) {
-      const trail = [...chain.visited, input.toSlug].join(' -> ')
+    if (visited.includes(input.toSlug)) {
+      const trail = [...visited, input.toSlug].join(' -> ')
       throw new ProjectP2PError(
         'loop_detected',
         `Cross-project message cycle detected on correlationId "${input.correlationId}": ${trail}.`,
@@ -178,31 +216,63 @@ export class P2PLoopGuard {
     return effectiveHop
   }
 
-  commit(
-    correlationId: string,
-    fromSlug: string,
-    toSlug: string,
-    hop: number,
-  ): void {
+  /**
+   * Atomically evaluates AND reserves an in-flight hop before async wake/send
+   * so concurrent same-`correlationId` sends cannot bypass `hop <= 3` or cycle checks.
+   */
+  reserve(input: {
+    fromSlug: string
+    toSlug: string
+    correlationId: string
+    requestedHop?: number
+  }): P2PLoopReservation {
+    const hop = this.evaluate({
+      toSlug: input.toSlug,
+      correlationId: input.correlationId,
+      requestedHop: input.requestedHop,
+    })
     const nowMs = this.now()
-    this.prune(nowMs)
-    const prev = this.chains.get(correlationId)
-    if (!prev) {
-      this.chains.set(correlationId, {
-        visited: [fromSlug, toSlug],
-        hopCount: hop,
+    const id = this.nextReservationId++
+    const entry: CorrelationHopRecord = {
+      id,
+      fromSlug: input.fromSlug,
+      toSlug: input.toSlug,
+      hop,
+      committed: false,
+    }
+    const existing = this.chains.get(input.correlationId)
+    if (existing) {
+      existing.hops.push(entry)
+      existing.updatedAt = nowMs
+    } else {
+      this.chains.set(input.correlationId, {
+        hops: [entry],
         updatedAt: nowMs,
       })
-      return
     }
-    const visited = [...prev.visited]
-    if (!visited.includes(fromSlug)) visited.push(fromSlug)
-    visited.push(toSlug)
-    this.chains.set(correlationId, {
-      visited,
-      hopCount: Math.max(prev.hopCount + 1, hop),
-      updatedAt: nowMs,
-    })
+
+    let settled = false
+    return {
+      hop,
+      commit: () => {
+        if (settled) return
+        settled = true
+        entry.committed = true
+        const chain = this.chains.get(input.correlationId)
+        if (chain) chain.updatedAt = this.now()
+      },
+      release: () => {
+        if (settled) return
+        settled = true
+        const chain = this.chains.get(input.correlationId)
+        if (!chain) return
+        const idx = chain.hops.findIndex((h) => h.id === id)
+        if (idx >= 0) chain.hops.splice(idx, 1)
+        if (chain.hops.length === 0) {
+          this.chains.delete(input.correlationId)
+        }
+      },
+    }
   }
 }
 
@@ -324,9 +394,9 @@ export async function deliverP2PMessageToMain(deps: {
   sleepPolicy: ProjectSleepPolicy | null
   launchMain: (slug: string) => Promise<LaunchMainResult>
   wakingMainBySlug: Map<string, Promise<TargetMainReadyResult>>
-  loopGuard: P2PLoopGuard
   sendRetryDelaysMs?: readonly number[]
   isDisposed: () => boolean
+  assertCanStillDeliver?: () => Promise<void>
   now: () => number
   input: {
     fromProject: ProjectRecord
@@ -355,12 +425,35 @@ export async function deliverP2PMessageToMain(deps: {
     wakingMainBySlug: deps.wakingMainBySlug,
     targetSlug: input.toProject.slug,
   })
+
   const sendOutcome = await sendWithSettlingRetry({
     send: (addr, text, opts) => deps.herdrClient.send!(addr, text, opts),
     address: ready.terminalAddress,
     text: formatP2PDeliveryMessage(input),
     retryDelaysMs: deps.sendRetryDelaysMs,
     isAborted: deps.isDisposed,
+    beforeAttempt: async () => {
+      if (deps.isDisposed()) {
+        throw new ProjectP2PError(
+          'disposed',
+          'ProjectP2PGateway is disposed.',
+          {
+            correlationId: input.correlationId,
+          },
+        )
+      }
+      // Re-verify bilateral master switch & approval validity right before send
+      // so mid-wake disable/revocation/expiry can NEVER still deliver.
+      await validateP2PProjectsPair(
+        deps.store,
+        input.fromProject.slug,
+        input.toProject.slug,
+      )
+      if (deps.assertCanStillDeliver) {
+        await deps.assertCanStillDeliver()
+      }
+      return { ok: true, address: ready.terminalAddress }
+    },
   })
   if (!sendOutcome.ok) {
     throw new ProjectP2PError(
@@ -370,12 +463,6 @@ export async function deliverP2PMessageToMain(deps: {
     )
   }
 
-  deps.loopGuard.commit(
-    input.correlationId,
-    input.fromProject.slug,
-    input.toProject.slug,
-    input.hop,
-  )
   deps.sleepPolicy?.touchActivity(ready.terminalAddress, deps.now())
 
   return {

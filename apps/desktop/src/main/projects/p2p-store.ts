@@ -240,7 +240,7 @@ async function readPendingTable(
   return table ?? emptyPendingTable()
 }
 
-export async function mutateP2PPendingTable<R>(
+async function mutateP2PPendingTable<R>(
   root: VelaProjectsRootLayout,
   mutate: (requests: Record<string, P2PApprovalRequest>) => {
     next?: Record<string, P2PApprovalRequest>
@@ -305,4 +305,90 @@ export async function listPendingP2PApprovalsInStore(
           req.toProjectSlug === filterSlug),
     )
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+}
+
+export async function insertPendingP2PApproval(
+  root: VelaProjectsRootLayout,
+  record: P2PApprovalRequest,
+  now: () => number,
+): Promise<void> {
+  await mutateP2PPendingTable(
+    root,
+    (requests) => {
+      requests[record.id] = record
+      return { next: requests, result: undefined }
+    },
+    { ensureRoot: true, now },
+  )
+}
+
+/**
+ * Conditionally transitions a `pending` approval record without EVER
+ * overwriting an already `revoked`, `expired`, `denied`, or resolved state.
+ */
+export async function transitionPendingP2PApproval(
+  root: VelaProjectsRootLayout,
+  approvalId: string,
+  patch: {
+    status: Exclude<P2PApprovalStatus, 'pending'>
+    decision?: P2PApprovalDecision
+  },
+  now: () => number,
+): Promise<{ transitioned: boolean; record: P2PApprovalRequest | null }> {
+  return await mutateP2PPendingTable<{
+    transitioned: boolean
+    record: P2PApprovalRequest | null
+  }>(
+    root,
+    (requests) => {
+      const cur = requests[approvalId]
+      if (!cur) return { result: { transitioned: false, record: null } }
+      if (cur.status !== 'pending') {
+        return { result: { transitioned: false, record: cur } }
+      }
+      const next: P2PApprovalRequest = {
+        ...cur,
+        status: patch.status,
+        ...(patch.decision !== undefined ? { decision: patch.decision } : {}),
+        resolvedAt: now(),
+      }
+      requests[approvalId] = next
+      return { next: requests, result: { transitioned: true, record: next } }
+    },
+    { ensureRoot: true, now },
+  )
+}
+
+export async function revokePendingP2PApprovalsFor(
+  root: VelaProjectsRootLayout,
+  safeSlug: string,
+  now: () => number,
+): Promise<P2PApprovalRequest[]> {
+  const revokedAt = now()
+  return await mutateP2PPendingTable<P2PApprovalRequest[]>(
+    root,
+    (requests) => {
+      const changed: P2PApprovalRequest[] = []
+      for (const req of Object.values(requests)) {
+        if (req.status !== 'pending') continue
+        if (
+          req.fromProjectSlug !== safeSlug &&
+          req.toProjectSlug !== safeSlug
+        ) {
+          continue
+        }
+        const updated: P2PApprovalRequest = {
+          ...req,
+          status: 'revoked',
+          resolvedAt: revokedAt,
+        }
+        requests[req.id] = updated
+        changed.push(updated)
+      }
+      return changed.length > 0
+        ? { next: requests, result: changed }
+        : { result: changed }
+    },
+    { now },
+  )
 }

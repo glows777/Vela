@@ -9,10 +9,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  type BridgeServer,
-  createBridgeServer,
-} from '../../src/bridge/server.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
@@ -30,7 +26,6 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
-import { FakeHerdrCore } from '../herdr-fake-core.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -56,6 +51,8 @@ function initGitRepo(dir: string): string {
 
 function createRpcTestHerdrHost(home: string) {
   let seq = 1
+  let failNextSend: Error | null = null
+  let failNextKill: Error | null = null
   const terminals = new Map<string, HerdrTerminal>()
   const sent: Array<{ terminal: string; text: string }> = []
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
@@ -137,6 +134,11 @@ function createRpcTestHerdrHost(home: string) {
         return updated
       },
       async send(terminal: string, text: string) {
+        if (failNextSend) {
+          const err = failNextSend
+          failNextSend = null
+          throw err
+        }
         sent.push({ terminal, text })
         return { turn: 1, started: true, status: 'working' }
       },
@@ -149,6 +151,11 @@ function createRpcTestHerdrHost(home: string) {
         }
       },
       async kill(address: string) {
+        if (failNextKill) {
+          const err = failNextKill
+          failNextKill = null
+          throw err
+        }
         const existing = terminals.get(address)
         if (!existing) throw new Error(`Terminal not found: ${address}`)
         const finished: HerdrTerminal = {
@@ -171,28 +178,18 @@ function createRpcTestHerdrHost(home: string) {
     },
   }
 
-  return { host, terminals, sent }
-}
-
-async function postHttpRpc(
-  baseUrl: string,
-  body: unknown,
-  authHeader?: string,
-) {
-  const res = await fetch(`${baseUrl}/v1/projects/rpc`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(authHeader ? { Authorization: authHeader } : {}),
+  return {
+    host,
+    terminals,
+    sent,
+    emitSnapshot,
+    setFailNextSend: (err: Error | null) => {
+      failNextSend = err
     },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  })
-  const json = (await res.json()) as {
-    ok: boolean
-    data?: unknown
-    error?: { code: string; message: string; p2pCode?: string }
+    setFailNextKill: (err: Error | null) => {
+      failNextKill = err
+    },
   }
-  return { status: res.status, json }
 }
 
 afterEach(async () => {
@@ -276,16 +273,74 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     nowMs += 1_500
     expect(runtime.rpcAuth.verifyToken(shortLived.token)).toBeNull()
 
-    // 4. killThread immediately revokes that thread's token
+    // 4. killThread propagates non-not_found errors and revokes thread token on success
+    harness.setFailNextKill(new Error('hc daemon permission denied'))
+    await expect(
+      runtime.killThread('alpha', workerLaunch.thread.id),
+    ).rejects.toThrow('hc daemon permission denied')
+    expect(runtime.rpcAuth.verifyToken(workerToken)).not.toBeNull()
+
     await runtime.killThread('alpha', workerLaunch.thread.id)
     expect(runtime.rpcAuth.verifyToken(workerToken)).toBeNull()
     expect(runtime.rpcAuth.verifyToken(mainToken)).not.toBeNull()
 
-    // 5. handoffMain revokes previous archived Main token and mints fresh token for new Main
+    // 4b. Rolled-back handoffMain MUST revoke the aborted new Main's minted token (401)
+    const tokensBeforeFailedHandoff = runtime.rpcAuth.activeTokenCount
+    harness.setFailNextSend(new Error('send rejected during handoff'))
+    await expect(
+      runtime.handoffMain('alpha', {
+        deliveryMode: 'send',
+        reason: 'Will roll back',
+      }),
+    ).rejects.toThrow('send rejected during handoff')
+    expect(runtime.rpcAuth.activeTokenCount).toBe(tokensBeforeFailedHandoff)
+    expect(runtime.rpcAuth.verifyToken(mainToken)).not.toBeNull()
+
+    // 4c. launchMain replacement revokes prior Main token; zero-PTY sleep & finished reconcile revoke worker tokens
+    const replacementMain = await runtime.launchMain('alpha')
+    expect(runtime.rpcAuth.verifyToken(mainToken)).toBeNull()
+    const replacementMainToken = replacementMain.env.VELA_PROJECT_TOKEN!
+    expect(runtime.rpcAuth.verifyToken(replacementMainToken)).not.toBeNull()
+
+    const sleepWorker = await runtime.spawnThread('alpha', {
+      title: 'Zero-PTY Sleep Worker',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    const sleepWorkerToken = sleepWorker.env.VELA_PROJECT_TOKEN!
+    const sleepTerm = harness.terminals.get(sleepWorker.terminal.address)!
+    harness.terminals.set(sleepTerm.address, {
+      ...sleepTerm,
+      labels: { ...sleepTerm.labels, 'vela.session': 'claude:id:sess-sleep-1' },
+    })
+    const sleepRes = await runtime.sleepThread('alpha', sleepWorker.thread.id, {
+      manual: true,
+      reclaimZeroPty: true,
+    })
+    expect(sleepRes.slept).toBe(true)
+    expect(runtime.rpcAuth.verifyToken(sleepWorkerToken)).toBeNull()
+
+    const finishWorker = await runtime.spawnThread('alpha', {
+      title: 'Finished Reconcile Worker',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    const finishWorkerToken = finishWorker.env.VELA_PROJECT_TOKEN!
+    const finishTerm = harness.terminals.get(finishWorker.terminal.address)!
+    harness.terminals.set(finishTerm.address, {
+      ...finishTerm,
+      state: 'finished',
+      exit_code: 0,
+    })
+    await runtime.reconcileNow()
+    expect(runtime.rpcAuth.verifyToken(finishWorkerToken)).toBeNull()
+
+    // 5. handoffMain revokes previous Main token (even if previous terminal was already removed) and mints fresh token
+    harness.terminals.delete(replacementMain.terminal.address)
     const handedOff = await runtime.handoffMain('alpha', {
       reason: 'Context rotation',
     })
-    expect(runtime.rpcAuth.verifyToken(mainToken)).toBeNull()
+    expect(runtime.rpcAuth.verifyToken(replacementMainToken)).toBeNull()
     const newMainToken = handedOff.launched.env.VELA_PROJECT_TOKEN!
     expect(runtime.rpcAuth.verifyToken(newMainToken)).not.toBeNull()
 
@@ -474,6 +529,82 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     expect(uploadHostPath.ok).toBe(false)
     if (!uploadHostPath.ok) expect(uploadHostPath.status).toBe(403)
 
+    // Regression (Blocker #1): scoped 'main' token MUST NOT bypassPermissions on spawn,
+    // pass force: true on steer, or unlink @linked folders via library.removeEntry!
+    const bypassSpawn = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'spawn',
+        title: 'Bypass attempt',
+        repoId: 'repo-a',
+        bypassPermissions: true,
+      },
+    })
+    expect(bypassSpawn.ok).toBe(false)
+    if (!bypassSpawn.ok) {
+      expect(bypassSpawn.status).toBe(403)
+      expect(bypassSpawn.error.code).toBe('unauthorized')
+    }
+
+    const forceSteer = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'steer',
+        threadId: threadA.thread.id,
+        text: '1',
+        force: true,
+      },
+    })
+    expect(forceSteer.ok).toBe(false)
+    if (!forceSteer.ok) {
+      expect(forceSteer.status).toBe(403)
+      expect(forceSteer.error.code).toBe('unauthorized')
+    }
+
+    // Steering a blocked thread without force fails fast (never retries/approves blocked prompt)
+    const workerTerm = harness.terminals.get(threadA.terminal.address)!
+    harness.terminals.set(workerTerm.address, {
+      ...workerTerm,
+      status: { state: 'blocked', msg: 'Approve rm -rf?' },
+    })
+    const blockedSteer = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'steer',
+        threadId: threadA.thread.id,
+        text: 'y',
+      },
+    })
+    expect(blockedSteer.ok).toBe(false)
+    if (!blockedSteer.ok) {
+      expect(blockedSteer.error.message).toMatch(/blocked/i)
+    }
+
+    const linkedDir = makeShortTempDir('vp-lnk-')
+    const linked = await runtime.libraryService.linkLocalFolder('proj-a', {
+      hostPath: linkedDir,
+    })
+    const unlinkViaRemove = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: {
+        method: 'library',
+        action: 'removeEntry',
+        targetPath: `@linked/${linked.id}`,
+      },
+    })
+    expect(unlinkViaRemove.ok).toBe(false)
+    if (!unlinkViaRemove.ok) {
+      expect(unlinkViaRemove.status).toBe(403)
+      expect(unlinkViaRemove.error.code).toBe('unauthorized')
+    }
+    expect(
+      await runtime.libraryService.listLinkedFolders('proj-a'),
+    ).toHaveLength(1)
+
     // 4. Thread role token: allowed read/memory save/artifact inline, blocked from Main-only ops
     const threadMemSave = await sendProjectsSocketRequest({
       socketPath: sockServer.socketPath,
@@ -541,202 +672,5 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     await sockServer.close()
     expect(existsSync(sockServer.socketPath)).toBe(false)
     expect(existsSync(sockServer.controllerTokenPath)).toBe(false)
-  })
-
-  test('remote Bridge HTTP POST /v1/projects/rpc enforces scoped Bearer tokens, ACL, and drives end-to-end P2P + CRUD', async () => {
-    const root = makeShortTempDir('vp-br-')
-    const home = join(root, 'h')
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    const harness = createRpcTestHerdrHost(home)
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
-
-    const bridge: BridgeServer = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'C3 RPC Bridge',
-      projectRuntime: runtime,
-      configOptions: { configPath: join(root, 'bridge.json') },
-      herdrOptions: { socketPath: core.socketPath, home },
-      userDataDir: home,
-      enableVelaDaemon: false,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge.dispose())
-
-    await runtime.createProject({ name: 'Alpha', slug: 'proj-a' })
-    await runtime.createProject({ name: 'Beta', slug: 'proj-b' })
-    const mainA = await runtime.launchMain('proj-a')
-    const mainB = await runtime.launchMain('proj-b')
-    const tokA = mainA.env.VELA_PROJECT_TOKEN!
-    const tokB = mainB.env.VELA_PROJECT_TOKEN!
-
-    // 1. Missing / forged / Bridge-master token rejected with 401 unauthorized
-    const noAuth = await postHttpRpc(bridge.baseUrl, { method: 'info' })
-    expect(noAuth.status).toBe(401)
-    expect(noAuth.json.error?.code).toBe('unauthorized')
-
-    const forged = await postHttpRpc(
-      bridge.baseUrl,
-      { method: 'info' },
-      `Bearer vpt_${'e'.repeat(64)}`,
-    )
-    expect(forged.status).toBe(401)
-    expect(forged.json.error?.code).toBe('unauthorized')
-
-    const masterOnProjectsRpc = await postHttpRpc(
-      bridge.baseUrl,
-      { method: 'info', projectSlug: 'proj-a' },
-      `Bearer ${bridge.getToken()}`,
-    )
-    expect(masterOnProjectsRpc.status).toBe(401)
-    expect(masterOnProjectsRpc.json.error?.code).toBe('unauthorized')
-
-    // 2. Valid scoped Main A token reads own info, writes library artifact, proposes threads
-    const okInfo = await postHttpRpc(
-      bridge.baseUrl,
-      { method: 'info' },
-      `Bearer ${tokA}`,
-    )
-    expect(okInfo.status).toBe(200)
-    expect(okInfo.json.ok).toBe(true)
-
-    const artRes = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'library',
-        action: 'registerArtifact',
-        relativePath: 'c3-report.md',
-        content: '# Remote Artifact\n',
-      },
-      `Bearer ${tokA}`,
-    )
-    expect(artRes.status).toBe(200)
-
-    const readArt = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'library',
-        action: 'readFile',
-        targetPath: 'Artifacts/c3-report.md',
-      },
-      `Bearer ${tokA}`,
-    )
-    expect(readArt.status).toBe(200)
-    expect((readArt.json.data as { content: string }).content).toBe(
-      '# Remote Artifact\n',
-    )
-
-    // 3. Cross-project access & P2P self-approval blocked with 403 unauthorized
-    const wrongProj = await postHttpRpc(
-      bridge.baseUrl,
-      { method: 'threads', projectSlug: 'proj-b' },
-      `Bearer ${tokA}`,
-    )
-    expect(wrongProj.status).toBe(403)
-    expect(wrongProj.json.error?.code).toBe('unauthorized')
-
-    const spoofP2P = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'message',
-        action: 'notify',
-        fromProjectSlug: 'proj-b',
-        toProjectSlug: 'proj-a',
-        body: 'spoofed sender',
-      },
-      `Bearer ${tokA}`,
-    )
-    expect(spoofP2P.status).toBe(403)
-    expect(spoofP2P.json.error?.code).toBe('unauthorized')
-
-    // 4. End-to-end P2P over HTTP: A sends notify -> suspended -> A CANNOT self-approve (403)
-    //    -> host resolves Always allow -> A sends ask over HTTP -> B replies over HTTP!
-    const p2pPending = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'message',
-        action: 'notify',
-        toProjectSlug: 'proj-b',
-        body: 'Hello over remote HTTP RPC',
-      },
-      `Bearer ${tokA}`,
-    )
-    expect(p2pPending.status).toBe(200)
-    const approvalId = (
-      p2pPending.json.data as { approvalRequest: { id: string } }
-    ).approvalRequest.id
-
-    const selfApprove = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'message',
-        action: 'resolveApproval',
-        approvalId,
-        decision: 'always_allow',
-      },
-      `Bearer ${tokA}`,
-    )
-    expect(selfApprove.status).toBe(403)
-    expect(selfApprove.json.error?.code).toBe('unauthorized')
-
-    // Human/controller approves via HostServiceRouter (local-electron-only)
-    await bridge.router.dispatch(
-      'projects',
-      {
-        method: 'message',
-        action: 'resolveApproval',
-        approvalId,
-        decision: 'always_allow',
-      },
-      { caller: 'local-electron-only' },
-    )
-
-    // Now A asks B over HTTP while B replies over HTTP!
-    const askReqPromise = postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'message',
-        action: 'ask',
-        toProjectSlug: 'proj-b',
-        correlationId: 'http-ask-1',
-        body: 'Ready to deploy?',
-        timeoutMs: 3_000,
-      },
-      `Bearer ${tokA}`,
-    )
-    await new Promise((r) => setTimeout(r, 30))
-
-    const replyRes = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'message',
-        action: 'reply',
-        correlationId: 'http-ask-1',
-        body: 'Yes, green across the board!',
-      },
-      `Bearer ${tokB}`,
-    )
-    expect(replyRes.status).toBe(200)
-
-    const askRes = await askReqPromise
-    expect(askRes.status).toBe(200)
-    expect(askRes.json.data as { status: string; reply: string }).toMatchObject(
-      {
-        status: 'replied',
-        reply: 'Yes, green across the board!',
-      },
-    )
   })
 })

@@ -3,7 +3,8 @@
  *
  * Enforces bilateral master switch, canonical undirected `p2p-grants.json`,
  * 3-button approval workflow (`allow_once` | `always_allow` | `deny`),
- * `notify`/`ask`/`reply`, auto-wake/cold-start, and `hop <= 3` + cycle guard.
+ * `notify`/`ask`/`reply` (including multi-hop chained `ask`), auto-wake/cold-start,
+ * and atomic in-flight `hop <= 3` + cycle protection.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -27,9 +28,11 @@ import {
   validateP2PProjectsPair,
 } from './p2p-delivery.ts'
 import {
+  insertPendingP2PApproval,
   listPendingP2PApprovalsInStore,
-  mutateP2PPendingTable,
   readP2PApprovalRequest,
+  revokePendingP2PApprovalsFor,
+  transitionPendingP2PApproval,
 } from './p2p-store.ts'
 import { assertValidProjectSlug } from './paths.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
@@ -85,6 +88,7 @@ export type ProjectP2PGatewayOptions = {
 }
 
 type PendingAskWaiter = {
+  key: string
   correlationId: string
   fromProjectSlug: string
   toProjectSlug: string
@@ -98,6 +102,10 @@ type PendingAskWaiter = {
   timer: ReturnType<typeof setTimeout>
   resolve: (receipt: P2PDeliveryReceipt) => void
   reject: (error: Error) => void
+}
+
+function askWaiterKey(correlationId: string, toProjectSlug: string): string {
+  return `${correlationId}\0${toProjectSlug}`
 }
 
 export class ProjectP2PGateway {
@@ -143,7 +151,7 @@ export class ProjectP2PGateway {
     this.disposed = true
     for (const waiter of [...this.pendingAsks.values()]) {
       this.rejectPendingAsk(
-        waiter.correlationId,
+        waiter.key,
         undefined,
         new ProjectP2PError('disposed', 'ProjectP2PGateway was disposed.', {
           correlationId: waiter.correlationId,
@@ -162,24 +170,27 @@ export class ProjectP2PGateway {
     }
   }
 
-  private async deliverToTargetMain(input: {
-    fromProject: ProjectRecord
-    toProject: ProjectRecord
-    mode: P2PMessageMode
-    body: string
-    correlationId: string
-    hop: number
-    fromThreadId?: string
-  }): Promise<P2PDeliveryReceipt> {
+  private async deliverToTargetMain(
+    input: {
+      fromProject: ProjectRecord
+      toProject: ProjectRecord
+      mode: P2PMessageMode
+      body: string
+      correlationId: string
+      hop: number
+      fromThreadId?: string
+    },
+    assertCanStillDeliver?: () => Promise<void>,
+  ): Promise<P2PDeliveryReceipt> {
     const receipt = await deliverP2PMessageToMain({
       store: this.store,
       herdrClient: this.herdrClient,
       sleepPolicy: this.sleepPolicy,
       launchMain: this.launchMain,
       wakingMainBySlug: this.wakingMainBySlug,
-      loopGuard: this.loopGuard,
       sendRetryDelaysMs: this.sendRetryDelaysMs,
       isDisposed: () => this.disposed,
+      assertCanStillDeliver,
       now: this.now,
       input,
     })
@@ -187,24 +198,35 @@ export class ProjectP2PGateway {
     return receipt
   }
 
-  private async saveApprovalRecord(record: P2PApprovalRequest): Promise<void> {
-    await mutateP2PPendingTable(
+  private async insertPendingApproval(
+    record: P2PApprovalRequest,
+  ): Promise<void> {
+    await insertPendingP2PApproval(this.store.root, record, this.now)
+  }
+
+  private async transitionPendingApproval(
+    approvalId: string,
+    patch: {
+      status: Exclude<P2PApprovalRequest['status'], 'pending'>
+      decision?: P2PApprovalDecision
+    },
+  ): Promise<{ transitioned: boolean; record: P2PApprovalRequest | null }> {
+    return await transitionPendingP2PApproval(
       this.store.root,
-      (requests) => {
-        requests[record.id] = record
-        return { next: requests, result: undefined }
-      },
-      { ensureRoot: true, now: this.now },
+      approvalId,
+      patch,
+      this.now,
     )
   }
 
-  private attachDeliveryToWaiter(
-    correlationId: string,
+  private markWaiterDelivered(
+    key: string,
     approvalId: string | undefined,
     delivery: P2PDeliveryReceipt,
   ): void {
-    const waiter = this.pendingAsks.get(correlationId)
+    const waiter = this.pendingAsks.get(key)
     if (!waiter || (approvalId && waiter.approvalId !== approvalId)) return
+    waiter.approved = true
     waiter.deliveredAt = delivery.deliveredAt
     waiter.targetMainTerminalAddress = delivery.targetMainTerminalAddress
     waiter.wokeTargetMain = delivery.wokeTargetMain
@@ -212,14 +234,14 @@ export class ProjectP2PGateway {
   }
 
   private rejectPendingAsk(
-    correlationId: string,
+    key: string,
     approvalId: string | undefined,
     error: Error,
   ): void {
-    const waiter = this.pendingAsks.get(correlationId)
+    const waiter = this.pendingAsks.get(key)
     if (!waiter || (approvalId && waiter.approvalId !== approvalId)) return
     clearTimeout(waiter.timer)
-    this.pendingAsks.delete(correlationId)
+    this.pendingAsks.delete(key)
     waiter.reject(error)
   }
 
@@ -231,60 +253,54 @@ export class ProjectP2PGateway {
     timeoutMs: number
     approved: boolean
     approvalId?: string
-  }): Promise<P2PDeliveryReceipt> {
-    if (this.pendingAsks.has(input.correlationId)) {
+  }): { key: string; promise: Promise<P2PDeliveryReceipt> } {
+    const key = askWaiterKey(input.correlationId, input.toProjectSlug)
+    if (this.pendingAsks.has(key)) {
       throw new ProjectP2PError(
         'invalid_request',
-        `An active P2P ask is already pending for correlationId "${input.correlationId}".`,
+        `An active P2P ask to "${input.toProjectSlug}" is already pending for correlationId "${input.correlationId}".`,
         { correlationId: input.correlationId },
       )
     }
-    return new Promise<P2PDeliveryReceipt>((resolveWait, rejectWait) => {
-      const timer = setTimeout(() => {
-        const entry = this.pendingAsks.get(input.correlationId)
-        if (!entry) return
-        this.pendingAsks.delete(input.correlationId)
-        if (entry.approvalId) {
-          void mutateP2PPendingTable(
-            this.store.root,
-            (requests) => {
-              const req = requests[entry.approvalId!]
-              if (req?.status !== 'pending') return { result: undefined }
-              requests[req.id] = {
-                ...req,
-                status: 'expired',
-                resolvedAt: this.now(),
-              }
-              return { next: requests, result: undefined }
-            },
-            { now: this.now },
-          ).catch(() => {})
-        }
-        rejectWait(
-          new ProjectP2PError(
-            'ask_timeout',
-            `Cross-project ask from "${input.fromProjectSlug}" to "${input.toProjectSlug}" timed out after ${input.timeoutMs}ms (correlationId="${input.correlationId}").`,
-            {
-              correlationId: input.correlationId,
-              approvalId: entry.approvalId,
-            },
-          ),
-        )
-      }, input.timeoutMs)
-      timer.unref?.()
+    const promise = new Promise<P2PDeliveryReceipt>(
+      (resolveWait, rejectWait) => {
+        const timer = setTimeout(() => {
+          const entry = this.pendingAsks.get(key)
+          if (!entry) return
+          this.pendingAsks.delete(key)
+          if (entry.approvalId) {
+            void this.transitionPendingApproval(entry.approvalId, {
+              status: 'expired',
+            }).catch(() => {})
+          }
+          rejectWait(
+            new ProjectP2PError(
+              'ask_timeout',
+              `Cross-project ask from "${input.fromProjectSlug}" to "${input.toProjectSlug}" timed out after ${input.timeoutMs}ms (correlationId="${input.correlationId}").`,
+              {
+                correlationId: input.correlationId,
+                approvalId: entry.approvalId,
+              },
+            ),
+          )
+        }, input.timeoutMs)
+        timer.unref?.()
 
-      this.pendingAsks.set(input.correlationId, {
-        correlationId: input.correlationId,
-        fromProjectSlug: input.fromProjectSlug,
-        toProjectSlug: input.toProjectSlug,
-        approvalId: input.approvalId,
-        approved: input.approved,
-        hop: input.hop,
-        timer,
-        resolve: resolveWait,
-        reject: rejectWait,
-      })
-    })
+        this.pendingAsks.set(key, {
+          key,
+          correlationId: input.correlationId,
+          fromProjectSlug: input.fromProjectSlug,
+          toProjectSlug: input.toProjectSlug,
+          approvalId: input.approvalId,
+          approved: input.approved,
+          hop: input.hop,
+          timer,
+          resolve: resolveWait,
+          reject: rejectWait,
+        })
+      },
+    )
+    return { key, promise }
   }
 
   async sendMessage(input: SendP2PMessageInput): Promise<P2PDeliveryReceipt> {
@@ -320,40 +336,60 @@ export class ProjectP2PGateway {
       input.fromProjectSlug,
       input.toProjectSlug,
     )
-    const effectiveHop = this.loopGuard.evaluate({
-      toSlug: toProject.slug,
-      correlationId,
-      requestedHop: input.hop,
-    })
 
     if (await this.store.hasP2PGrant(fromProject.slug, toProject.slug)) {
+      const reservation = this.loopGuard.reserve({
+        fromSlug: fromProject.slug,
+        toSlug: toProject.slug,
+        correlationId,
+        requestedHop: input.hop,
+      })
       const payload = {
         fromProject,
         toProject,
         mode,
         body,
         correlationId,
-        hop: effectiveHop,
+        hop: reservation.hop,
         fromThreadId,
       }
-      if (mode === 'notify') return await this.deliverToTargetMain(payload)
+      if (mode === 'notify') {
+        try {
+          const receipt = await this.deliverToTargetMain(payload)
+          reservation.commit()
+          return receipt
+        } catch (error) {
+          reservation.release()
+          throw error
+        }
+      }
 
-      const askPromise = this.createAskWaiter({
+      const { key, promise: askPromise } = this.createAskWaiter({
         correlationId,
         fromProjectSlug: fromProject.slug,
         toProjectSlug: toProject.slug,
-        hop: effectiveHop,
+        hop: reservation.hop,
         timeoutMs,
-        approved: true,
+        approved: false,
       })
       try {
-        const delivery = await this.deliverToTargetMain(payload)
-        this.attachDeliveryToWaiter(correlationId, undefined, delivery)
+        const delivery = await this.deliverToTargetMain(payload, async () => {
+          if (!this.pendingAsks.has(key)) {
+            throw new ProjectP2PError(
+              'ask_timeout',
+              `Cross-project ask "${correlationId}" expired before delivery completed.`,
+              { correlationId },
+            )
+          }
+        })
+        reservation.commit()
+        this.markWaiterDelivered(key, undefined, delivery)
       } catch (error) {
-        const waiter = this.pendingAsks.get(correlationId)
+        reservation.release()
+        const waiter = this.pendingAsks.get(key)
         if (waiter) {
           clearTimeout(waiter.timer)
-          this.pendingAsks.delete(correlationId)
+          this.pendingAsks.delete(key)
         }
         askPromise.catch(() => {})
         throw error
@@ -361,6 +397,11 @@ export class ProjectP2PGateway {
       return await askPromise
     }
 
+    const effectiveHop = this.loopGuard.evaluate({
+      toSlug: toProject.slug,
+      correlationId,
+      requestedHop: input.hop,
+    })
     const approvalRequest: P2PApprovalRequest = {
       id: `p2p_req_${this.idGenerator()}`,
       fromProjectSlug: fromProject.slug,
@@ -373,7 +414,7 @@ export class ProjectP2PGateway {
       createdAt: this.now(),
       status: 'pending',
     }
-    await this.saveApprovalRecord(approvalRequest)
+    await this.insertPendingApproval(approvalRequest)
     this.onEvent?.({ type: 'p2p_approval_requested', request: approvalRequest })
 
     if (mode === 'notify') {
@@ -395,7 +436,7 @@ export class ProjectP2PGateway {
       timeoutMs,
       approved: false,
       approvalId: approvalRequest.id,
-    })
+    }).promise
   }
 
   async resolveApproval(
@@ -441,26 +482,35 @@ export class ProjectP2PGateway {
         )
       }
 
+      const askKey = askWaiterKey(
+        existing.correlationId,
+        existing.toProjectSlug,
+      )
+
       if (decision === 'deny') {
-        const denied: P2PApprovalRequest = {
-          ...existing,
-          status: 'denied',
-          decision: 'deny',
-          resolvedAt: this.now(),
+        const { transitioned, record } = await this.transitionPendingApproval(
+          existing.id,
+          { status: 'denied', decision: 'deny' },
+        )
+        if (!transitioned || !record) {
+          throw new ProjectP2PError(
+            'approval_already_resolved',
+            `P2P approval request "${cleanId}" is already "${record?.status ?? 'missing'}".`,
+            { approvalId: cleanId, correlationId: existing.correlationId },
+          )
         }
-        await this.saveApprovalRecord(denied)
         this.rejectPendingAsk(
-          existing.correlationId,
-          denied.id,
+          askKey,
+          record.id,
           new ProjectP2PError(
             'denied',
             `Cross-project ask from "${existing.fromProjectSlug}" to "${existing.toProjectSlug}" was denied by user.`,
-            { approvalId: denied.id, correlationId: existing.correlationId },
+            { approvalId: record.id, correlationId: existing.correlationId },
           ),
         )
-        this.onEvent?.({ type: 'p2p_approval_resolved', request: denied })
+        this.onEvent?.({ type: 'p2p_approval_resolved', request: record })
         return {
-          approval: denied,
+          approval: record,
           delivery: {
             status: 'denied',
             mode: existing.mode,
@@ -468,7 +518,7 @@ export class ProjectP2PGateway {
             toProjectSlug: existing.toProjectSlug,
             correlationId: existing.correlationId,
             hop: existing.hop,
-            approvalRequest: denied,
+            approvalRequest: record,
           },
         }
       }
@@ -478,11 +528,66 @@ export class ProjectP2PGateway {
         existing.fromProjectSlug,
         existing.toProjectSlug,
       )
-      const effectiveHop = this.loopGuard.evaluate({
+      const reservation = this.loopGuard.reserve({
+        fromSlug: fromProject.slug,
         toSlug: toProject.slug,
         correlationId: existing.correlationId,
         requestedHop: existing.hop,
       })
+
+      let delivery: P2PDeliveryReceipt
+      try {
+        delivery = await this.deliverToTargetMain(
+          {
+            fromProject,
+            toProject,
+            mode: existing.mode,
+            body: existing.body,
+            correlationId: existing.correlationId,
+            hop: reservation.hop,
+            fromThreadId: existing.fromThreadId,
+          },
+          async () => {
+            const latest = await readP2PApprovalRequest(
+              this.store.root,
+              existing.id,
+            )
+            if (latest?.status !== 'pending') {
+              throw new ProjectP2PError(
+                latest?.status === 'revoked'
+                  ? 'p2p_disabled'
+                  : 'approval_already_resolved',
+                `P2P approval request "${existing.id}" is no longer pending (${latest?.status ?? 'missing'}).`,
+                {
+                  approvalId: existing.id,
+                  correlationId: existing.correlationId,
+                },
+              )
+            }
+          },
+        )
+        reservation.commit()
+      } catch (error) {
+        reservation.release()
+        if (existing.mode === 'ask') {
+          const nextStatus =
+            error instanceof ProjectP2PError && error.code === 'p2p_disabled'
+              ? 'revoked'
+              : 'expired'
+          await this.transitionPendingApproval(existing.id, {
+            status: nextStatus,
+          }).catch(() => {})
+        }
+        this.rejectPendingAsk(
+          askKey,
+          existing.id,
+          error instanceof Error ? error : new Error(String(error)),
+        )
+        throw error
+      }
+
+      // Persist bilateral `Always allow` grant ONLY after delivery succeeded and
+      // bilateral `p2pEnabled` still holds.
       const grant =
         decision === 'always_allow'
           ? await this.store.grantP2PAlwaysAllow(
@@ -491,48 +596,30 @@ export class ProjectP2PGateway {
             )
           : undefined
 
-      const waiterBefore = this.pendingAsks.get(existing.correlationId)
-      if (waiterBefore && waiterBefore.approvalId === existing.id) {
-        waiterBefore.approved = true
+      const { record: resolvedRecord } = await this.transitionPendingApproval(
+        existing.id,
+        {
+          status:
+            decision === 'always_allow' ? 'always_allowed' : 'allowed_once',
+          decision,
+        },
+      )
+      const finalApproval = resolvedRecord ?? existing
+      if (
+        finalApproval.status === 'always_allowed' ||
+        finalApproval.status === 'allowed_once'
+      ) {
+        this.markWaiterDelivered(askKey, existing.id, delivery)
       }
-
-      let delivery: P2PDeliveryReceipt
-      try {
-        delivery = await this.deliverToTargetMain({
-          fromProject,
-          toProject,
-          mode: existing.mode,
-          body: existing.body,
-          correlationId: existing.correlationId,
-          hop: effectiveHop,
-          fromThreadId: existing.fromThreadId,
-        })
-      } catch (error) {
-        this.rejectPendingAsk(
-          existing.correlationId,
-          existing.id,
-          error instanceof Error ? error : new Error(String(error)),
-        )
-        throw error
-      }
-
-      this.attachDeliveryToWaiter(existing.correlationId, existing.id, delivery)
-      const resolved: P2PApprovalRequest = {
-        ...existing,
-        status: decision === 'always_allow' ? 'always_allowed' : 'allowed_once',
-        decision,
-        resolvedAt: this.now(),
-      }
-      await this.saveApprovalRecord(resolved)
       this.onEvent?.({
         type: 'p2p_approval_resolved',
-        request: resolved,
+        request: finalApproval,
         ...(grant ? { grant } : {}),
       })
       return {
-        approval: resolved,
+        approval: finalApproval,
         ...(grant ? { grant } : {}),
-        delivery: { ...delivery, approvalRequest: resolved },
+        delivery: { ...delivery, approvalRequest: finalApproval },
       }
     } finally {
       this.resolvingApprovalIds.delete(cleanId)
@@ -555,8 +642,18 @@ export class ProjectP2PGateway {
       )
     }
 
-    const waiter = this.pendingAsks.get(correlationId)
+    const key = askWaiterKey(correlationId, fromSlug)
+    const waiter = this.pendingAsks.get(key)
     if (!waiter) {
+      for (const other of this.pendingAsks.values()) {
+        if (other.correlationId === correlationId) {
+          throw new ProjectP2PError(
+            'unauthorized',
+            `Project "${fromSlug}" is not authorized to reply to ask "${correlationId}" addressed to "${other.toProjectSlug}".`,
+            { correlationId },
+          )
+        }
+      }
       throw new ProjectP2PError(
         'ask_not_found',
         `No pending cross-project ask found for correlationId "${correlationId}".`,
@@ -566,15 +663,8 @@ export class ProjectP2PGateway {
     if (!waiter.approved) {
       throw new ProjectP2PError(
         'unauthorized',
-        `Cross-project ask "${correlationId}" has not been approved for delivery yet.`,
+        `Cross-project ask "${correlationId}" has not been approved and delivered yet.`,
         { correlationId, approvalId: waiter.approvalId },
-      )
-    }
-    if (waiter.toProjectSlug !== fromSlug) {
-      throw new ProjectP2PError(
-        'unauthorized',
-        `Project "${fromSlug}" is not authorized to reply to ask "${correlationId}" addressed to "${waiter.toProjectSlug}".`,
-        { correlationId },
       )
     }
 
@@ -585,7 +675,7 @@ export class ProjectP2PGateway {
     )
     const repliedAt = this.now()
     clearTimeout(waiter.timer)
-    this.pendingAsks.delete(correlationId)
+    this.pendingAsks.delete(key)
     const repliedByThreadId = input.fromThreadId?.trim() || undefined
 
     waiter.resolve({
@@ -633,33 +723,10 @@ export class ProjectP2PGateway {
   async onProjectP2PDisabled(projectSlug: string): Promise<number> {
     const safeSlug = assertValidProjectSlug(projectSlug)
     const removedGrants = await this.store.revokeAllP2PGrantsFor(safeSlug)
-    const revokedAt = this.now()
-
-    const revokedRequests = await mutateP2PPendingTable(
+    const revokedRequests = await revokePendingP2PApprovalsFor(
       this.store.root,
-      (requests) => {
-        const changed: P2PApprovalRequest[] = []
-        for (const req of Object.values(requests)) {
-          if (req.status !== 'pending') continue
-          if (
-            req.fromProjectSlug !== safeSlug &&
-            req.toProjectSlug !== safeSlug
-          ) {
-            continue
-          }
-          const updated: P2PApprovalRequest = {
-            ...req,
-            status: 'revoked',
-            resolvedAt: revokedAt,
-          }
-          requests[req.id] = updated
-          changed.push(updated)
-        }
-        return changed.length > 0
-          ? { next: requests, result: changed }
-          : { result: changed }
-      },
-      { now: this.now },
+      safeSlug,
+      this.now,
     )
 
     for (const waiter of [...this.pendingAsks.values()]) {
@@ -670,7 +737,7 @@ export class ProjectP2PGateway {
         continue
       }
       this.rejectPendingAsk(
-        waiter.correlationId,
+        waiter.key,
         undefined,
         new ProjectP2PError(
           'p2p_disabled',

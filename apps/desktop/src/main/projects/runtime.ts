@@ -65,6 +65,7 @@ import {
   readProjectThreadView,
   steerProjectThread,
 } from './runtime-wiring.ts'
+import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import {
   acquireProjectsControllerLock,
@@ -458,6 +459,7 @@ export class ProjectRuntime {
   launchMain(slug: string, opts?: LaunchMainOptions) {
     return this.runSerialized(async () => {
       const result = await this.launcher.launchMain(slug, opts)
+      this.rpcAuth.revokeProjectRoleTokens(slug, 'main', result.threadId)
       this.emit({ type: 'main_launched', result })
       return result
     })
@@ -466,9 +468,11 @@ export class ProjectRuntime {
   handoffMain(slug: string, opts?: HandoffMainOptions) {
     return this.runSerialized(async () => {
       const result = await this.handoff.handoffMain(slug, opts)
-      if (result.previousMain) {
-        this.rpcAuth.revokeThreadTokens(slug, result.previousMain.id)
-      }
+      this.rpcAuth.revokeProjectRoleTokens(
+        slug,
+        'main',
+        result.launched.threadId,
+      )
       this.emit({ type: 'main_handed_off', result })
       return result
     })
@@ -585,9 +589,13 @@ export class ProjectRuntime {
     threadId: string,
     opts?: { manual?: boolean; reclaimZeroPty?: boolean },
   ) {
-    return this.runSerialized(() =>
-      this.sleepPolicy.sleepThread(slug, threadId, opts),
-    )
+    return this.runSerialized(async () => {
+      const res = await this.sleepPolicy.sleepThread(slug, threadId, opts)
+      if (res.slept && res.mode === 'zero_pty') {
+        this.rpcAuth.revokeThreadTokens(slug, threadId)
+      }
+      return res
+    })
   }
 
   sweepIdleThreads() {
@@ -662,15 +670,22 @@ export class ProjectRuntime {
     })
   }
 
-  async killThread(slug: string, threadId: string): Promise<boolean> {
-    this.assertUsable()
-    const thread = (await this.store.listThreads(slug)).find(
-      (t) => t.id === threadId,
-    )
-    if (!thread) return false
-    await this.herdr.client.kill?.(thread.terminalAddress).catch(() => {})
-    this.rpcAuth.revokeThreadTokens(slug, threadId)
-    return true
+  killThread(slug: string, threadId: string): Promise<boolean> {
+    return this.runSerialized(async () => {
+      const thread = (await this.store.listThreads(slug)).find(
+        (t) => t.id === threadId,
+      )
+      if (!thread) return false
+      if (this.herdr.client.kill) {
+        try {
+          await this.herdr.client.kill(thread.terminalAddress)
+        } catch (cause) {
+          if (!isTerminalNotFoundError(cause)) throw cause
+        }
+      }
+      this.rpcAuth.revokeThreadTokens(slug, threadId)
+      return true
+    })
   }
 
   // --- Cross-Project P2P Gateway ---

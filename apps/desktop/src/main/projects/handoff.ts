@@ -91,6 +91,10 @@ export type ProjectHandoffServiceDeps = {
   memoryService: ProjectMemoryService
   launcher: ProjectLauncher
   herdrClient: ProjectHerdrClient
+  onMainRolledBack?: (context: {
+    projectSlug: string
+    threadId: string
+  }) => void
   resolveActiveBinding?: ProjectSessionBindingLookup | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   persistedSessionLabels?: Set<string>
@@ -288,6 +292,10 @@ export class ProjectHandoffService {
   private readonly memoryService: ProjectMemoryService
   private readonly launcher: ProjectLauncher
   private readonly herdrClient: ProjectHerdrClient
+  private readonly onMainRolledBack?: (context: {
+    projectSlug: string
+    threadId: string
+  }) => void
   private readonly resolveActiveBinding: ProjectSessionBindingLookup | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private readonly persistedSessionLabels?: Set<string>
@@ -300,6 +308,7 @@ export class ProjectHandoffService {
     this.memoryService = deps.memoryService
     this.launcher = deps.launcher
     this.herdrClient = deps.herdrClient
+    this.onMainRolledBack = deps.onMainRolledBack
     this.resolveActiveBinding = deps.resolveActiveBinding ?? null
     this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
     this.persistedSessionLabels = deps.persistedSessionLabels
@@ -532,6 +541,10 @@ export class ProjectHandoffService {
           })
           .catch(() => {})
       }
+      this.onMainRolledBack?.({
+        projectSlug: project.slug,
+        threadId: launched.threadId,
+      })
       await this.rollbackLaunchedMain(
         project.slug,
         launched.terminal.address,
