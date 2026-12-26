@@ -258,28 +258,35 @@ export async function startProjectsRpcSocketServer(
       return
     }
     activeSockets.add(socket)
-    let buffer = ''
+    // Accumulate raw UTF-8 bytes up to `0x0a` (`\n`) before decoding so
+    // multibyte CJK/accented/emoji sequences split across chunks stay intact.
+    let buffer: Buffer = Buffer.alloc(0)
+
+    const failOversizedFrame = () => {
+      writeSocketError(
+        socket,
+        null,
+        new BridgeRpcError(
+          'invalid_request',
+          `Socket RPC frame exceeds ${BRIDGE_MAX_JSON_BYTES}-byte limit.`,
+        ),
+        413,
+      )
+      socket.destroy()
+    }
 
     socket.on('data', (chunk: Buffer) => {
       if (closed) return
-      buffer += chunk.toString('utf8')
-      if (Buffer.byteLength(buffer, 'utf8') > BRIDGE_MAX_JSON_BYTES) {
-        writeSocketError(
-          socket,
-          null,
-          new BridgeRpcError(
-            'invalid_request',
-            `Socket RPC frame exceeds ${BRIDGE_MAX_JSON_BYTES}-byte limit.`,
-          ),
-          413,
-        )
-        socket.destroy()
-        return
-      }
-      let newlineIdx = buffer.indexOf('\n')
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk])
+      let newlineIdx = buffer.indexOf(0x0a)
       while (newlineIdx >= 0) {
-        const line = buffer.slice(0, newlineIdx).trim()
-        buffer = buffer.slice(newlineIdx + 1)
+        const frameBuf = buffer.subarray(0, newlineIdx)
+        buffer = buffer.subarray(newlineIdx + 1)
+        if (frameBuf.length > BRIDGE_MAX_JSON_BYTES) {
+          failOversizedFrame()
+          return
+        }
+        const line = frameBuf.toString('utf8').trim()
         if (line) {
           const task = handleLine(socket, line).catch((cause) => {
             options.onError?.(
@@ -291,7 +298,10 @@ export async function startProjectsRpcSocketServer(
             inFlightHandlers.delete(task)
           })
         }
-        newlineIdx = buffer.indexOf('\n')
+        newlineIdx = buffer.indexOf(0x0a)
+      }
+      if (buffer.length > BRIDGE_MAX_JSON_BYTES) {
+        failOversizedFrame()
       }
     })
 
@@ -379,7 +389,7 @@ export function sendProjectsSocketRequest(input: {
   const id = input.id ?? `sock_${randomBytes(6).toString('hex')}`
   return new Promise<ProjectsRpcResponseEnvelope>((resolveReq, rejectReq) => {
     const socket = createConnection(input.socketPath)
-    let buffer = ''
+    let buffer: Buffer = Buffer.alloc(0)
     let settled = false
 
     const finish = (fn: () => void) => {
@@ -411,17 +421,45 @@ export function sendProjectsSocketRequest(input: {
     })
 
     socket.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString('utf8')
-      const nl = buffer.indexOf('\n')
-      if (nl < 0) return
-      const line = buffer.slice(0, nl).trim()
-      if (!line) return
-      try {
-        const parsed = JSON.parse(line) as ProjectsRpcResponseEnvelope
-        finish(() => resolveReq(parsed))
-      } catch (error) {
+      if (settled) return
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk])
+      let nl = buffer.indexOf(0x0a)
+      while (nl >= 0) {
+        const frameBuf = buffer.subarray(0, nl)
+        buffer = buffer.subarray(nl + 1)
+        if (frameBuf.length > BRIDGE_MAX_JSON_BYTES) {
+          finish(() =>
+            rejectReq(
+              new Error(
+                `Projects socket RPC response exceeds ${BRIDGE_MAX_JSON_BYTES}-byte limit.`,
+              ),
+            ),
+          )
+          return
+        }
+        const line = frameBuf.toString('utf8').trim()
+        if (line) {
+          try {
+            const parsed = JSON.parse(line) as ProjectsRpcResponseEnvelope
+            finish(() => resolveReq(parsed))
+          } catch (error) {
+            finish(() =>
+              rejectReq(
+                error instanceof Error ? error : new Error(String(error)),
+              ),
+            )
+          }
+          return
+        }
+        nl = buffer.indexOf(0x0a)
+      }
+      if (buffer.length > BRIDGE_MAX_JSON_BYTES) {
         finish(() =>
-          rejectReq(error instanceof Error ? error : new Error(String(error))),
+          rejectReq(
+            new Error(
+              `Projects socket RPC response exceeds ${BRIDGE_MAX_JSON_BYTES}-byte limit.`,
+            ),
+          ),
         )
       }
     })

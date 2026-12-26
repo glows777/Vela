@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import {
+  insertPendingP2PApproval,
+  listPendingP2PApprovalsInStore,
+  readP2PApprovalRequest,
+  transitionPendingP2PApproval,
+} from '../../src/main/projects/p2p-store.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeHerdrHost,
@@ -497,5 +503,176 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     } finally {
       process.off('unhandledRejection', onUnhandled)
     }
+  })
+
+  test('revoking bilateral grant mid-wake aborts queued grant-backed notify/ask without sending while allow_once remains independent', async () => {
+    const { runtime, sentMessages, setRunGate } = await createGatedRuntime([
+      'proj-a',
+      'proj-b',
+      'proj-c',
+      'proj-d',
+    ])
+    await runtime.launchMain('proj-a')
+
+    // 1. Grant-backed notify paused while proj-b launches -> revokeGrant mid-wake MUST abort without send
+    await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-b')
+    let releaseLaunchB!: () => void
+    const launchBEntered = new Promise<void>((resolveEntered) => {
+      setRunGate(async () => {
+        resolveEntered()
+        await new Promise<void>((r) => {
+          releaseLaunchB = r
+        })
+      })
+    })
+    const sentBeforeB = sentMessages.length
+    const notifyRevoked = runtime.sendP2PMessage({
+      fromProjectSlug: 'proj-a',
+      toProjectSlug: 'proj-b',
+      mode: 'notify',
+      correlationId: 'revoke-mid-notify',
+      body: 'Must not deliver after revokeGrant',
+    })
+    try {
+      await launchBEntered
+      expect(await runtime.revokeP2PGrant('proj-a', 'proj-b')).toBe(true)
+    } finally {
+      setRunGate(null)
+      releaseLaunchB?.()
+    }
+    await expect(notifyRevoked).rejects.toMatchObject({
+      code: 'unauthorized',
+      statusCode: 403,
+    })
+    expect(sentMessages.length).toBe(sentBeforeB)
+
+    // 2. Grant-backed ask paused while proj-c launches -> revokeGrant mid-wake MUST abort without send
+    await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-c')
+    let releaseLaunchC!: () => void
+    const launchCEntered = new Promise<void>((resolveEntered) => {
+      setRunGate(async () => {
+        resolveEntered()
+        await new Promise<void>((r) => {
+          releaseLaunchC = r
+        })
+      })
+    })
+    const sentBeforeC = sentMessages.length
+    const askRevoked = runtime.sendP2PMessage({
+      fromProjectSlug: 'proj-a',
+      toProjectSlug: 'proj-c',
+      mode: 'ask',
+      correlationId: 'revoke-mid-ask',
+      body: 'Ask must not deliver after revokeGrant',
+      timeoutMs: 5_000,
+    })
+    try {
+      await launchCEntered
+      expect(await runtime.revokeP2PGrant('proj-a', 'proj-c')).toBe(true)
+    } finally {
+      setRunGate(null)
+      releaseLaunchC?.()
+    }
+    await expect(askRevoked).rejects.toMatchObject({
+      code: 'unauthorized',
+      statusCode: 403,
+    })
+    expect(sentMessages.length).toBe(sentBeforeC)
+
+    // 3. Explicit allow_once (no bilateral grant) still launches and delivers cleanly
+    const pendingOnce = await runtime.sendP2PMessage({
+      fromProjectSlug: 'proj-a',
+      toProjectSlug: 'proj-d',
+      mode: 'notify',
+      correlationId: 'allow-once-ok',
+      body: 'Explicit allow once works without grant',
+    })
+    expect(pendingOnce.status).toBe('pending_approval')
+    const resolvedOnce = await runtime.resolveP2PApproval(
+      pendingOnce.approvalRequest!.id,
+      'allow_once',
+    )
+    expect(resolvedOnce.delivery?.status).toBe('delivered')
+    expect(sentMessages.length).toBe(sentBeforeC + 1)
+  })
+
+  test('p2p-pending.json prunes resolved history by 4 MiB serialized byte budget and rejects overflow pending writes without bricking store', async () => {
+    const { runtime } = await createGatedRuntime(['proj-a', 'proj-b'])
+    const maxBytes = 4 * 1024 * 1024
+    const pendingPath = join(runtime.root.projectsRoot, 'p2p-pending.json')
+    const largeBody = 'x'.repeat(32_000)
+    let tick = 1_700_000_000_000
+    const nextNow = () => ++tick
+
+    // 1. Insert & resolve 140 large (32 KiB) records (~4.5 MiB raw, < 200 count limit).
+    //    Store MUST prune oldest resolved history by byte size so file stays <= 4 MiB and readable.
+    for (let i = 0; i < 140; i++) {
+      const id = `p2p_req_hist_${String(i).padStart(3, '0')}`
+      await insertPendingP2PApproval(
+        runtime.root,
+        {
+          id,
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-b',
+          mode: 'notify',
+          body: largeBody,
+          correlationId: `corr-hist-${i}`,
+          hop: 1,
+          createdAt: nextNow(),
+          status: 'pending',
+        },
+        nextNow,
+      )
+      await transitionPendingP2PApproval(
+        runtime.root,
+        id,
+        { status: 'denied', decision: 'deny' },
+        nextNow,
+      )
+    }
+    expect(statSync(pendingPath).size).toBeLessThanOrEqual(maxBytes)
+    expect(
+      await readP2PApprovalRequest(runtime.root, 'p2p_req_hist_000'),
+    ).toBeNull()
+    expect(
+      (await readP2PApprovalRequest(runtime.root, 'p2p_req_hist_139'))?.status,
+    ).toBe('denied')
+
+    // 2. Fill active pending records until the 4 MiB cap -> next pending insert MUST reject
+    //    loudly BEFORE writing an unreadable table, leaving all prior pending entries intact.
+    let overflowRejected = false
+    let insertedPending = 0
+    for (let i = 0; i < 160; i++) {
+      const id = `p2p_req_pend_${String(i).padStart(3, '0')}`
+      try {
+        await insertPendingP2PApproval(
+          runtime.root,
+          {
+            id,
+            fromProjectSlug: 'proj-a',
+            toProjectSlug: 'proj-b',
+            mode: 'notify',
+            body: largeBody,
+            correlationId: `corr-pend-${i}`,
+            hop: 1,
+            createdAt: nextNow(),
+            status: 'pending',
+          },
+          nextNow,
+        )
+        insertedPending++
+      } catch (error) {
+        expect(error).toMatchObject({
+          code: 'invalid_request',
+          statusCode: 400,
+        })
+        overflowRejected = true
+        break
+      }
+    }
+    expect(overflowRejected).toBe(true)
+    expect(statSync(pendingPath).size).toBeLessThanOrEqual(maxBytes)
+    const readablePending = await listPendingP2PApprovalsInStore(runtime.root)
+    expect(readablePending).toHaveLength(insertedPending)
   })
 })

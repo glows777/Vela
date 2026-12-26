@@ -20,6 +20,7 @@ import {
   withFileLock,
   writeJsonAtomic,
 } from './atomic-fs.ts'
+import { ProjectP2PError } from './p2p-delivery.ts'
 import {
   assertContainedPath,
   assertValidProjectSlug,
@@ -208,25 +209,62 @@ function validatePendingTable(raw: unknown, filePath: string): P2PPendingTable {
   return { schemaVersion: 1, updatedAt, requests }
 }
 
-function pruneResolvedHistory(
+function serializedTableByteLength(table: P2PPendingTable): number {
+  return Buffer.byteLength(`${JSON.stringify(table, null, 2)}\n`, 'utf8')
+}
+
+function fitPendingTableToByteLimit(
+  updatedAt: number,
   requests: Record<string, P2PApprovalRequest>,
-): Record<string, P2PApprovalRequest> {
+): P2PPendingTable {
   const pending: P2PApprovalRequest[] = []
   const resolved: P2PApprovalRequest[] = []
   for (const item of Object.values(requests)) {
     if (item.status === 'pending') pending.push(item)
     else resolved.push(item)
   }
-  if (resolved.length <= MAX_RESOLVED_HISTORY) return requests
   resolved.sort(
     (a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt),
   )
-  const kept: Record<string, P2PApprovalRequest> = {}
-  for (const item of pending) kept[item.id] = item
-  for (const item of resolved.slice(0, MAX_RESOLVED_HISTORY)) {
-    kept[item.id] = item
+  const cappedResolved = resolved.slice(0, MAX_RESOLVED_HISTORY)
+
+  const buildCandidate = (resolvedCount: number): P2PPendingTable => {
+    const kept: Record<string, P2PApprovalRequest> = {}
+    for (const item of pending) kept[item.id] = item
+    for (let i = 0; i < resolvedCount; i++) {
+      const item = cappedResolved[i]!
+      kept[item.id] = item
+    }
+    return { schemaVersion: 1, updatedAt, requests: kept }
   }
-  return kept
+
+  const fullCandidate = buildCandidate(cappedResolved.length)
+  if (serializedTableByteLength(fullCandidate) <= MAX_P2P_PENDING_BYTES) {
+    return fullCandidate
+  }
+
+  const pendingOnly = buildCandidate(0)
+  if (serializedTableByteLength(pendingOnly) > MAX_P2P_PENDING_BYTES) {
+    throw new ProjectP2PError(
+      'invalid_request',
+      `P2P pending approval table exceeds the ${MAX_P2P_PENDING_BYTES}-byte storage limit; resolve or revoke pending approvals before queuing more.`,
+    )
+  }
+
+  let lo = 0
+  let hi = cappedResolved.length - 1
+  let best = pendingOnly
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const candidate = buildCandidate(mid)
+    if (serializedTableByteLength(candidate) <= MAX_P2P_PENDING_BYTES) {
+      best = candidate
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best
 }
 
 async function readPendingTable(
@@ -264,11 +302,10 @@ async function mutateP2PPendingTable<R>(
       const outcome = mutate({ ...table.requests })
       if (outcome.next !== undefined) {
         const now = options?.now ? options.now() : Date.now()
-        const nextTable: P2PPendingTable = {
-          schemaVersion: 1,
-          updatedAt: Math.max(now, table.updatedAt + 1),
-          requests: pruneResolvedHistory(outcome.next),
-        }
+        const nextTable = fitPendingTableToByteLimit(
+          Math.max(now, table.updatedAt + 1),
+          outcome.next,
+        )
         await writeJsonAtomic(pendingFileOf(root), nextTable, {
           rootBoundary: root.projectsRoot,
           mode: PRIVATE_FILE_MODE,

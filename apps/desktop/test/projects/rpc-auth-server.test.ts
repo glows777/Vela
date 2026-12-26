@@ -7,6 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
@@ -672,5 +673,113 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     await sockServer.close()
     expect(existsSync(sockServer.socketPath)).toBe(false)
     expect(existsSync(sockServer.controllerTokenPath)).toBe(false)
+  })
+
+  test('preserves multibyte UTF-8 characters split across Unix socket chunks in both server and client readers', async () => {
+    const root = makeShortTempDir('vp-utf8-')
+    const home = join(root, 'h')
+    const runtime = new ProjectRuntime({
+      herdr: createRpcTestHerdrHost(home).host,
+      paths: { agentDir: join(root, 'a') },
+      launchOptions: { home, env: {} },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupFns.push(() => runtime.dispose())
+    await runtime.start()
+    await runtime.createProject({ name: 'UTF8', slug: 'proj-u8' })
+
+    const router = createHostServiceRouter()
+    const sockServer = await startProjectsRpcSocketServer({ runtime, router })
+    cleanupFns.push(() => sockServer.close())
+
+    // 2-byte Latin-1, 3-byte CJK, and 4-byte emoji via Unicode escapes
+    const multibytePayload =
+      'Cafe\u0301 \u00e9\u00f1\u00fc \u4e2d\u6587\u6d4b\u8bd5\u6570\u636e \u{1f680}\u{1f389}\u{1f9ea}'
+
+    // 1. Client -> Server: stream the NDJSON frame 1 byte per chunk to split every multibyte sequence
+    const rawReqBytes = Buffer.from(
+      `${JSON.stringify({
+        id: 'utf8-req',
+        token: sockServer.controllerToken,
+        request: {
+          method: 'instructions',
+          action: 'write',
+          projectSlug: 'proj-u8',
+          content: multibytePayload,
+        },
+      })}\n`,
+      'utf8',
+    )
+    const serverReply = await new Promise<string>(
+      (resolveReply, rejectReply) => {
+        const conn = createConnection(sockServer.socketPath)
+        const chunks: Buffer[] = []
+        conn.on('connect', () => {
+          void (async () => {
+            for (let i = 0; i < rawReqBytes.length; i++) {
+              conn.write(rawReqBytes.subarray(i, i + 1))
+              if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1))
+            }
+          })()
+        })
+        conn.on('data', (chunk: Buffer) => {
+          chunks.push(chunk)
+          const combined = Buffer.concat(chunks)
+          const nl = combined.indexOf(0x0a)
+          if (nl >= 0) {
+            conn.destroy()
+            resolveReply(combined.subarray(0, nl).toString('utf8'))
+          }
+        })
+        conn.on('error', rejectReply)
+      },
+    )
+    expect(JSON.parse(serverReply)).toMatchObject({
+      id: 'utf8-req',
+      ok: true,
+      data: { projectSlug: 'proj-u8', saved: true },
+    })
+    expect(await runtime.store.readInstructions('proj-u8')).toBe(
+      multibytePayload,
+    )
+
+    // 2. Server -> Client (`sendProjectsSocketRequest`): stream response 1 byte per chunk
+    const splitSockPath = join(root, 'split.sock')
+    const rawRespBytes = Buffer.from(
+      `${JSON.stringify({
+        id: 'utf8-resp',
+        ok: true,
+        data: { text: multibytePayload },
+      })}\n`,
+      'utf8',
+    )
+    const splitServer = createServer((conn) => {
+      conn.once('data', () => {
+        void (async () => {
+          for (let i = 0; i < rawRespBytes.length; i++) {
+            if (conn.destroyed) break
+            conn.write(rawRespBytes.subarray(i, i + 1))
+            if (i % 8 === 0) await new Promise((r) => setTimeout(r, 1))
+          }
+        })()
+      })
+    })
+    await new Promise<void>((r) => splitServer.listen(splitSockPath, r))
+    cleanupFns.push(
+      () => new Promise<void>((r) => splitServer.close(() => r())),
+    )
+
+    const clientRes = await sendProjectsSocketRequest({
+      socketPath: splitSockPath,
+      id: 'utf8-resp',
+      token: 'unused',
+      request: { method: 'info' },
+    })
+    expect(clientRes.ok).toBe(true)
+    if (clientRes.ok) {
+      expect((clientRes.data as { text: string }).text).toBe(multibytePayload)
+      expect((clientRes.data as { text: string }).text).not.toContain('\uFFFD')
+    }
   })
 })

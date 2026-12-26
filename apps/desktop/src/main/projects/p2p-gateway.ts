@@ -109,15 +109,11 @@ function askWaiterKey(correlationId: string, toProjectSlug: string): string {
 }
 
 export class ProjectP2PGateway {
+  private readonly opts: ProjectP2PGatewayOptions
   private readonly store: ProjectStore
-  private readonly herdrClient: ProjectHerdrClient
-  private readonly sleepPolicy: ProjectSleepPolicy | null
-  private readonly launchMain: (slug: string) => Promise<LaunchMainResult>
   private readonly defaultAskTimeoutMs: number
-  private readonly sendRetryDelaysMs?: readonly number[]
   private readonly idGenerator: () => string
   private readonly now: () => number
-  private readonly onEvent?: (event: ProjectP2PGatewayEvent) => void
   private readonly loopGuard: P2PLoopGuard
 
   private readonly pendingAsks = new Map<string, PendingAskWaiter>()
@@ -129,20 +125,16 @@ export class ProjectP2PGateway {
   private disposed = false
 
   constructor(options: ProjectP2PGatewayOptions) {
+    this.opts = options
     this.store = options.store
-    this.herdrClient = options.herdrClient
-    this.sleepPolicy = options.sleepPolicy ?? null
-    this.launchMain = options.launchMain
     this.defaultAskTimeoutMs = Math.max(
       50,
       options.defaultAskTimeoutMs ?? P2P_DEFAULT_ASK_TIMEOUT_MS,
     )
-    this.sendRetryDelaysMs = options.sendRetryDelaysMs
     this.idGenerator =
       options.idGenerator ??
       (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = options.now ?? Date.now
-    this.onEvent = options.onEvent
     this.loopGuard = new P2PLoopGuard(this.now)
   }
 
@@ -190,11 +182,11 @@ export class ProjectP2PGateway {
     const approvalId = hooks?.approvalId
     const receipt = await deliverP2PMessageToMain({
       store: this.store,
-      herdrClient: this.herdrClient,
-      sleepPolicy: this.sleepPolicy,
-      launchMain: this.launchMain,
+      herdrClient: this.opts.herdrClient,
+      sleepPolicy: this.opts.sleepPolicy ?? null,
+      launchMain: this.opts.launchMain,
       wakingMainBySlug: this.wakingMainBySlug,
-      sendRetryDelaysMs: this.sendRetryDelaysMs,
+      sendRetryDelaysMs: this.opts.sendRetryDelaysMs,
       isDisposed: () => this.disposed,
       assertCanStillDeliver: hooks?.assertCanStillDeliver,
       onSendDispatch: askKey
@@ -218,7 +210,7 @@ export class ProjectP2PGateway {
       now: this.now,
       input,
     })
-    this.onEvent?.({ type: 'p2p_message_delivered', receipt })
+    this.opts.onEvent?.({ type: 'p2p_message_delivered', receipt })
     return receipt
   }
 
@@ -350,6 +342,15 @@ export class ProjectP2PGateway {
     )
 
     if (await this.store.hasP2PGrant(fromProject.slug, toProject.slug)) {
+      const assertGrantStillActive = async (): Promise<void> => {
+        if (!(await this.store.hasP2PGrant(fromProject.slug, toProject.slug))) {
+          throw new ProjectP2PError(
+            'unauthorized',
+            `Cross-project grant between "${fromProject.slug}" and "${toProject.slug}" was revoked before delivery.`,
+            { correlationId },
+          )
+        }
+      }
       const reservation = this.loopGuard.reserve({
         fromSlug: fromProject.slug,
         toSlug: toProject.slug,
@@ -367,7 +368,9 @@ export class ProjectP2PGateway {
       }
       if (mode === 'notify') {
         try {
-          const receipt = await this.deliverToTargetMain(payload)
+          const receipt = await this.deliverToTargetMain(payload, {
+            assertCanStillDeliver: assertGrantStillActive,
+          })
           reservation.commit()
           return receipt
         } catch (error) {
@@ -392,6 +395,7 @@ export class ProjectP2PGateway {
         const delivery = await this.deliverToTargetMain(payload, {
           askKey: key,
           assertCanStillDeliver: async () => {
+            await assertGrantStillActive()
             if (!this.pendingAsks.has(key)) {
               throw new ProjectP2PError(
                 'ask_timeout',
@@ -433,7 +437,10 @@ export class ProjectP2PGateway {
       status: 'pending',
     }
     await insertPendingP2PApproval(this.store.root, approvalRequest, this.now)
-    this.onEvent?.({ type: 'p2p_approval_requested', request: approvalRequest })
+    this.opts.onEvent?.({
+      type: 'p2p_approval_requested',
+      request: approvalRequest,
+    })
 
     if (mode === 'notify') {
       return {
@@ -528,7 +535,7 @@ export class ProjectP2PGateway {
             { approvalId: record.id, correlationId: existing.correlationId },
           ),
         )
-        this.onEvent?.({ type: 'p2p_approval_resolved', request: record })
+        this.opts.onEvent?.({ type: 'p2p_approval_resolved', request: record })
         return {
           approval: record,
           delivery: {
@@ -640,7 +647,7 @@ export class ProjectP2PGateway {
       ) {
         this.markWaiterDelivered(askKey, existing.id, delivery)
       }
-      this.onEvent?.({
+      this.opts.onEvent?.({
         type: 'p2p_approval_resolved',
         request: finalApproval,
         ...(grant ? { grant } : {}),
@@ -780,9 +787,9 @@ export class ProjectP2PGateway {
     }
 
     for (const req of revokedRequests) {
-      this.onEvent?.({ type: 'p2p_approval_resolved', request: req })
+      this.opts.onEvent?.({ type: 'p2p_approval_resolved', request: req })
     }
-    this.onEvent?.({
+    this.opts.onEvent?.({
       type: 'p2p_grants_revoked',
       projectSlug: safeSlug,
       removedGrants,
