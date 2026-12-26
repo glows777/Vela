@@ -6,7 +6,11 @@
  */
 
 import { z } from 'zod'
-import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
+import {
+  CanonicalDisplaySegmentSchema,
+  CanonicalTurnSchema,
+  ChatMessageSchema,
+} from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
 import {
   HerdrArchivedChatSchema,
@@ -420,6 +424,8 @@ export const HerdrLivePreviewSchema = z
     baseLastMessageId: z.string().nullable(),
     turn: z.number().int(),
     updatedAt: z.number().int(),
+    displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
+    plainPreview: z.string().optional(),
   })
   .meta({ id: 'HerdrLivePreview' })
 
@@ -430,6 +436,8 @@ const CanonicalLiveTurnSchema = z
     text: z.string().nullable().optional(),
     thinking: z.string().nullable().optional(),
     showHeader: z.boolean(),
+    displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
+    plainPreview: z.string().optional(),
   })
   .meta({ id: 'CanonicalLiveTurn' })
 

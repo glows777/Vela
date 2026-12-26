@@ -3,26 +3,353 @@
 
 import Foundation
 public extension GeneratedProtocol {
+    struct CanonicalDisplayArtifactCard: Codable, Sendable, Equatable {
+        public var artifactId: String
+        public var kind: CanonicalDisplayArtifactKind
+        public var title: String
+        public var language: String?
+        public var lineCount: Int
+        public var byteLength: Int
+        public var isStreaming: Bool?
+        public var previewRef: String?
+        public var sourcePath: String?
+        public var url: String?
+        public var inlineSource: String?
+        public var inlineSourceTruncated: Bool?
+        public var mcpServer: String?
+        public var mcpTool: String?
+        public var resourceUri: String?
+
+        public init(
+            artifactId: String,
+            kind: CanonicalDisplayArtifactKind,
+            title: String,
+            language: String? = nil,
+            lineCount: Int,
+            byteLength: Int,
+            isStreaming: Bool? = nil,
+            previewRef: String? = nil,
+            sourcePath: String? = nil,
+            url: String? = nil,
+            inlineSource: String? = nil,
+            inlineSourceTruncated: Bool? = nil,
+            mcpServer: String? = nil,
+            mcpTool: String? = nil,
+            resourceUri: String? = nil
+        ) {
+            self.artifactId = artifactId
+            self.kind = kind
+            self.title = title
+            self.language = language
+            self.lineCount = lineCount
+            self.byteLength = byteLength
+            self.isStreaming = isStreaming
+            self.previewRef = previewRef
+            self.sourcePath = sourcePath
+            self.url = url
+            self.inlineSource = inlineSource
+            self.inlineSourceTruncated = inlineSourceTruncated
+            self.mcpServer = mcpServer
+            self.mcpTool = mcpTool
+            self.resourceUri = resourceUri
+        }
+    }
+
+    enum CanonicalDisplayArtifactKind: String, Codable, Sendable, Equatable {
+        case html
+        case svg
+        case jsx
+        case tsx
+        case mermaid
+        case markdown
+        case image
+        case pdf
+        case spreadsheet
+        case document
+        case presentation
+        case archive
+        case openArtifacts = "open-artifacts"
+        case mcpApp = "mcp-app"
+        case code
+    }
+
+    enum CanonicalDisplayMdxMode: String, Codable, Sendable, Equatable {
+        case mdx
+        case fenced
+    }
+
+    enum CanonicalDisplaySegment: Codable, Sendable, Equatable {
+        case prose(id: String, markdown: String, hasMath: Bool?)
+        case code(id: String, lang: String, code: String, isClosed: Bool)
+        case mdx(id: String, source: String, mode: CanonicalDisplayMdxMode, isClosed: Bool)
+        case artifactCard(id: String, card: CanonicalDisplayArtifactCard)
+        case projectInline(id: String, inline: CanonicalProjectInline)
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case id
+            case markdown
+            case hasMath
+            case lang
+            case code
+            case isClosed
+            case source
+            case mode
+            case card
+            case inline
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(String.self, forKey: .kind)
+            switch kind {
+            case "prose":
+                self = .prose(
+                    id: try container.decode(String.self, forKey: .id),
+                    markdown: try container.decode(String.self, forKey: .markdown),
+                    hasMath: try container.decodeIfPresent(Bool.self, forKey: .hasMath)
+                )
+            case "code":
+                self = .code(
+                    id: try container.decode(String.self, forKey: .id),
+                    lang: try container.decode(String.self, forKey: .lang),
+                    code: try container.decode(String.self, forKey: .code),
+                    isClosed: try container.decode(Bool.self, forKey: .isClosed)
+                )
+            case "mdx":
+                self = .mdx(
+                    id: try container.decode(String.self, forKey: .id),
+                    source: try container.decode(String.self, forKey: .source),
+                    mode: try container.decode(CanonicalDisplayMdxMode.self, forKey: .mode),
+                    isClosed: try container.decode(Bool.self, forKey: .isClosed)
+                )
+            case "artifact_card":
+                self = .artifactCard(
+                    id: try container.decode(String.self, forKey: .id),
+                    card: try container.decode(CanonicalDisplayArtifactCard.self, forKey: .card)
+                )
+            case "project_inline":
+                self = .projectInline(
+                    id: try container.decode(String.self, forKey: .id),
+                    inline: try container.decode(CanonicalProjectInline.self, forKey: .inline)
+                )
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind,
+                    in: container,
+                    debugDescription: "Unknown CanonicalDisplaySegment kind '\(kind)'"
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .prose(let id, let markdown, let hasMath):
+                try container.encode("prose", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(markdown, forKey: .markdown)
+                try container.encodeIfPresent(hasMath, forKey: .hasMath)
+            case .code(let id, let lang, let code, let isClosed):
+                try container.encode("code", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(lang, forKey: .lang)
+                try container.encode(code, forKey: .code)
+                try container.encode(isClosed, forKey: .isClosed)
+            case .mdx(let id, let source, let mode, let isClosed):
+                try container.encode("mdx", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(source, forKey: .source)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(isClosed, forKey: .isClosed)
+            case .artifactCard(let id, let card):
+                try container.encode("artifact_card", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(card, forKey: .card)
+            case .projectInline(let id, let inline):
+                try container.encode("project_inline", forKey: .kind)
+                try container.encode(id, forKey: .id)
+                try container.encode(inline, forKey: .inline)
+            }
+        }
+    }
+
     struct CanonicalLiveTurn: Codable, Sendable, Equatable {
         public var turn: Int
         public var phase: HerdrLivePreviewPhase
         public var text: String?
         public var thinking: String?
         public var showHeader: Bool
+        public var displaySegments: [CanonicalDisplaySegment]?
+        public var plainPreview: String?
 
         public init(
             turn: Int,
             phase: HerdrLivePreviewPhase,
             text: String? = nil,
             thinking: String? = nil,
-            showHeader: Bool
+            showHeader: Bool,
+            displaySegments: [CanonicalDisplaySegment]? = nil,
+            plainPreview: String? = nil
         ) {
             self.turn = turn
             self.phase = phase
             self.text = text
             self.thinking = thinking
             self.showHeader = showHeader
+            self.displaySegments = displaySegments
+            self.plainPreview = plainPreview
         }
+    }
+
+    enum CanonicalProjectInline: Codable, Sendable, Equatable {
+        case threadPill(threadId: String, label: String?, status: String?, raw: String)
+        case proposeThreadsCard(proposalId: String, projectSlug: String?, title: String?, status: CanonicalProjectProposalStatus?, items: [CanonicalProjectThreadProposalItem])
+        case p2pApprovalCard(requestId: String, fromProject: String, toProject: String, mode: CanonicalProjectP2PMode, messageBody: String, correlationId: String?, hop: Int?, status: CanonicalProjectP2PApprovalStatus?)
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case threadId
+            case label
+            case status
+            case raw
+            case proposalId
+            case projectSlug
+            case title
+            case items
+            case requestId
+            case fromProject
+            case toProject
+            case mode
+            case messageBody
+            case correlationId
+            case hop
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(String.self, forKey: .kind)
+            switch kind {
+            case "thread_pill":
+                self = .threadPill(
+                    threadId: try container.decode(String.self, forKey: .threadId),
+                    label: try container.decodeIfPresent(String.self, forKey: .label),
+                    status: try container.decodeIfPresent(String.self, forKey: .status),
+                    raw: try container.decode(String.self, forKey: .raw)
+                )
+            case "propose_threads_card":
+                self = .proposeThreadsCard(
+                    proposalId: try container.decode(String.self, forKey: .proposalId),
+                    projectSlug: try container.decodeIfPresent(String.self, forKey: .projectSlug),
+                    title: try container.decodeIfPresent(String.self, forKey: .title),
+                    status: try container.decodeIfPresent(CanonicalProjectProposalStatus.self, forKey: .status),
+                    items: try container.decode([CanonicalProjectThreadProposalItem].self, forKey: .items)
+                )
+            case "p2p_approval_card":
+                self = .p2pApprovalCard(
+                    requestId: try container.decode(String.self, forKey: .requestId),
+                    fromProject: try container.decode(String.self, forKey: .fromProject),
+                    toProject: try container.decode(String.self, forKey: .toProject),
+                    mode: try container.decode(CanonicalProjectP2PMode.self, forKey: .mode),
+                    messageBody: try container.decode(String.self, forKey: .messageBody),
+                    correlationId: try container.decodeIfPresent(String.self, forKey: .correlationId),
+                    hop: try container.decodeIfPresent(Int.self, forKey: .hop),
+                    status: try container.decodeIfPresent(CanonicalProjectP2PApprovalStatus.self, forKey: .status)
+                )
+            default:
+                throw DecodingError.dataCorruptedError(
+                    forKey: .kind,
+                    in: container,
+                    debugDescription: "Unknown CanonicalProjectInline kind '\(kind)'"
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .threadPill(let threadId, let label, let status, let raw):
+                try container.encode("thread_pill", forKey: .kind)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encodeIfPresent(label, forKey: .label)
+                try container.encodeIfPresent(status, forKey: .status)
+                try container.encode(raw, forKey: .raw)
+            case .proposeThreadsCard(let proposalId, let projectSlug, let title, let status, let items):
+                try container.encode("propose_threads_card", forKey: .kind)
+                try container.encode(proposalId, forKey: .proposalId)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(title, forKey: .title)
+                try container.encodeIfPresent(status, forKey: .status)
+                try container.encode(items, forKey: .items)
+            case .p2pApprovalCard(let requestId, let fromProject, let toProject, let mode, let messageBody, let correlationId, let hop, let status):
+                try container.encode("p2p_approval_card", forKey: .kind)
+                try container.encode(requestId, forKey: .requestId)
+                try container.encode(fromProject, forKey: .fromProject)
+                try container.encode(toProject, forKey: .toProject)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(messageBody, forKey: .messageBody)
+                try container.encodeIfPresent(correlationId, forKey: .correlationId)
+                try container.encodeIfPresent(hop, forKey: .hop)
+                try container.encodeIfPresent(status, forKey: .status)
+            }
+        }
+    }
+
+    enum CanonicalProjectP2PApprovalStatus: String, Codable, Sendable, Equatable {
+        case pending
+        case allowedOnce = "allowed_once"
+        case alwaysAllowed = "always_allowed"
+        case denied
+        case expired
+    }
+
+    enum CanonicalProjectP2PMode: String, Codable, Sendable, Equatable {
+        case notify
+        case ask
+    }
+
+    enum CanonicalProjectProposalStatus: String, Codable, Sendable, Equatable {
+        case pending
+        case started
+        case dismissed
+        case partial
+    }
+
+    struct CanonicalProjectThreadProposalItem: Codable, Sendable, Equatable {
+        public var itemId: String
+        public var title: String
+        public var prompt: String
+        public var engine: String?
+        public var repoId: String?
+        public var branch: String?
+        public var status: CanonicalProjectThreadProposalItemStatus?
+        public var threadId: String?
+
+        public init(
+            itemId: String,
+            title: String,
+            prompt: String,
+            engine: String? = nil,
+            repoId: String? = nil,
+            branch: String? = nil,
+            status: CanonicalProjectThreadProposalItemStatus? = nil,
+            threadId: String? = nil
+        ) {
+            self.itemId = itemId
+            self.title = title
+            self.prompt = prompt
+            self.engine = engine
+            self.repoId = repoId
+            self.branch = branch
+            self.status = status
+            self.threadId = threadId
+        }
+    }
+
+    enum CanonicalProjectThreadProposalItemStatus: String, Codable, Sendable, Equatable {
+        case pending
+        case started
+        case dismissed
     }
 
     enum CanonicalStepItem: Codable, Sendable, Equatable {
@@ -89,17 +416,26 @@ public extension GeneratedProtocol {
         public var message: ChatMessage
         public var mergedMessageIds: [String]
         public var segments: [CanonicalTurnSegment]
+        public var displayText: String?
+        public var displaySegments: [CanonicalDisplaySegment]?
+        public var plainPreview: String?
 
         public init(
             id: String,
             message: ChatMessage,
             mergedMessageIds: [String],
-            segments: [CanonicalTurnSegment]
+            segments: [CanonicalTurnSegment],
+            displayText: String? = nil,
+            displaySegments: [CanonicalDisplaySegment]? = nil,
+            plainPreview: String? = nil
         ) {
             self.id = id
             self.message = message
             self.mergedMessageIds = mergedMessageIds
             self.segments = segments
+            self.displayText = displayText
+            self.displaySegments = displaySegments
+            self.plainPreview = plainPreview
         }
     }
 
@@ -1102,6 +1438,8 @@ public extension GeneratedProtocol {
         public var baseLastMessageId: String?
         public var turn: Int
         public var updatedAt: Int64
+        public var displaySegments: [CanonicalDisplaySegment]?
+        public var plainPreview: String?
 
         public init(
             terminal: String,
@@ -1113,7 +1451,9 @@ public extension GeneratedProtocol {
             baseTotalLines: Int,
             baseLastMessageId: String? = nil,
             turn: Int,
-            updatedAt: Int64
+            updatedAt: Int64,
+            displaySegments: [CanonicalDisplaySegment]? = nil,
+            plainPreview: String? = nil
         ) {
             self.terminal = terminal
             self.engine = engine
@@ -1125,6 +1465,8 @@ public extension GeneratedProtocol {
             self.baseLastMessageId = baseLastMessageId
             self.turn = turn
             self.updatedAt = updatedAt
+            self.displaySegments = displaySegments
+            self.plainPreview = plainPreview
         }
 
         enum CodingKeys: String, CodingKey {
@@ -1138,6 +1480,8 @@ public extension GeneratedProtocol {
             case baseLastMessageId
             case turn
             case updatedAt
+            case displaySegments
+            case plainPreview
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -1152,6 +1496,8 @@ public extension GeneratedProtocol {
             try container.encode(baseLastMessageId, forKey: .baseLastMessageId)
             try container.encode(turn, forKey: .turn)
             try container.encode(updatedAt, forKey: .updatedAt)
+            try container.encodeIfPresent(displaySegments, forKey: .displaySegments)
+            try container.encodeIfPresent(plainPreview, forKey: .plainPreview)
         }
     }
 

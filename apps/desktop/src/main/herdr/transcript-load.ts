@@ -38,6 +38,7 @@ import {
   type HerdrSlashEchoTracker,
 } from './slash-echo.ts'
 import { sanitizeTranscriptError } from './transcript-byte-io.ts'
+import { projectTranscriptStateForTerminal } from './transcript-projection.ts'
 import {
   createTranscriptTailReader,
   type TranscriptTailReader,
@@ -158,7 +159,12 @@ export function createServiceSlashEchoTracker(input: {
       const cached = input.getCached(address)
       if (input.isActive() && cached) {
         input.emit(
-          tracker.applyToState(address, cached.bindingKey, cached.state),
+          tracker.applyToState(
+            address,
+            cached.bindingKey,
+            cached.state,
+            cached.workspaceCwd,
+          ),
         )
       }
     },
@@ -171,6 +177,7 @@ export type TranscriptCacheEntry = {
   bindingKey: string
   bindingSig: string
   manualKey: string | null
+  workspaceCwd?: string
   binding: SessionBinding
   reader?: TranscriptTailReader
   prevCursor?: string
@@ -203,7 +210,12 @@ async function loadFileTranscriptState(input: {
       ? await reader.tail()
       : await reader.open()
     return {
-      state: parsedToTranscriptState(input.address, input.binding, parsed),
+      state: parsedToTranscriptState(
+        input.address,
+        input.binding,
+        parsed,
+        input.terminal.cwd,
+      ),
       reader,
     }
   } catch (error) {
@@ -258,6 +270,7 @@ export async function loadTranscriptForBinding(input: {
         bindingKey: key,
         bindingSig,
         manualKey,
+        ...(terminal.cwd ? { workspaceCwd: terminal.cwd } : {}),
         binding,
         ...extra,
         state: enriched,
@@ -686,7 +699,12 @@ export async function executeLoadEarlier(input: {
     let failed = false
     try {
       const parsed = await cached.reader.loadEarlier()
-      const base = parsedToTranscriptState(address, cached.binding, parsed)
+      const base = parsedToTranscriptState(
+        address,
+        cached.binding,
+        parsed,
+        terminal?.cwd,
+      )
       state = cached.state.sessionTitle
         ? { ...base, sessionTitle: cached.state.sessionTitle }
         : base
@@ -742,10 +760,14 @@ export async function executeLoadEarlier(input: {
         pendingRemoteToolRows: current.pendingRemoteToolRows,
         page,
       })
+      const projectedState = projectTranscriptStateForTerminal(
+        merged.state,
+        terminal,
+      )
       current.prevCursor = merged.prevCursor
       current.pendingRemoteToolRows = merged.pendingRemoteToolRows
-      current.state = merged.state
-      return { committed: true, entry: current, state: merged.state }
+      current.state = projectedState
+      return { committed: true, entry: current, state: projectedState }
     } catch (error) {
       const current = getCurrent()
       if (

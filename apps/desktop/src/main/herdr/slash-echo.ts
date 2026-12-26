@@ -15,7 +15,6 @@ import type {
   HerdrReadResult,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
 import {
   buildSlashEchoMessage,
   HERDR_SLASH_ECHO_PREFIX,
@@ -23,6 +22,7 @@ import {
   SLASH_ECHO_WAIT_MS,
 } from '../../shared/herdr-slash-echo.ts'
 import { stripAnsi } from './ansi.ts'
+import { projectTranscriptStateForTerminal } from './transcript-projection.ts'
 
 export { SLASH_ECHO_WAIT_MS }
 
@@ -402,15 +402,19 @@ export class HerdrSlashEchoTracker {
     address: string,
     bindingKey: string,
     state: HerdrTranscriptState<Message>,
+    workspaceCwd?: string,
   ): HerdrTranscriptState<Message> {
     const list = this.echoes.get(address)
     if (!list || list.length === 0) return state
     const merged = this.mergeMessages(address, bindingKey, state.messages)
     if (merged.length === state.messages.length) return state
-    return withCanonicalTurns({
-      ...state,
-      messages: merged,
-    })
+    return projectTranscriptStateForTerminal(
+      {
+        ...state,
+        messages: merged,
+      },
+      workspaceCwd ? { cwd: workspaceCwd } : undefined,
+    )
   }
 
   clearTerminal(address: string): void {

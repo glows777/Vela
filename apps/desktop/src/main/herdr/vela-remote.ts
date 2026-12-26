@@ -580,18 +580,22 @@ export async function loadVelaRpcState(input: {
           prevCursor: page.prevCursor,
           pendingRemoteToolRows: page.unmatchedToolRows,
         }
+    const workspaceCwd = terminal.cwd?.trim() || undefined
     return {
-      state: withCanonicalTurns({
-        terminal: address,
-        binding,
-        messages: merged.messages,
-        ...(page.model ? { model: page.model } : {}),
-        ...(page.effort ? { effort: page.effort } : {}),
-        ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
-        ...(page.title ? { sessionTitle: page.title } : {}),
-        hasEarlier: Boolean(merged.prevCursor),
-        totalLines: merged.messages.length,
-      }),
+      state: withCanonicalTurns(
+        {
+          terminal: address,
+          binding,
+          messages: merged.messages,
+          ...(page.model ? { model: page.model } : {}),
+          ...(page.effort ? { effort: page.effort } : {}),
+          ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
+          ...(page.title ? { sessionTitle: page.title } : {}),
+          hasEarlier: Boolean(merged.prevCursor),
+          totalLines: merged.messages.length,
+        },
+        workspaceCwd ? { workspaceCwd } : undefined,
+      ),
       prevCursor: merged.prevCursor,
       pendingRemoteToolRows: merged.pendingRemoteToolRows,
     }
@@ -679,8 +683,12 @@ export async function loadVelaRpcEarlierState(input: {
     pendingRemoteToolRows: input.pendingRemoteToolRows,
     page,
   })
+  const workspaceCwd = input.terminal.cwd?.trim() || undefined
   return {
     ...applied,
-    state: withCanonicalTurns(applied.state),
+    state: withCanonicalTurns(
+      applied.state,
+      workspaceCwd ? { workspaceCwd } : undefined,
+    ),
   }
 }

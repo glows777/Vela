@@ -5,6 +5,10 @@
  */
 
 import type { Message, MessageToolCall, ReplyBlock } from '../bridge.ts'
+import {
+  type ProjectMessageDisplayOptions,
+  projectMessageDisplayTurn,
+} from '../display-projection/index.ts'
 import type { HerdrTranscriptState } from '../herdr.ts'
 import type {
   CanonicalStepItem,
@@ -453,20 +457,34 @@ function projectCanonicalTurnSegments(msg: Message): CanonicalTurnSegment[] {
 
 export function projectCanonicalTurns(
   messages: readonly Message[],
+  options?: ProjectMessageDisplayOptions,
 ): CanonicalTurn[] {
-  return mergeCanonicalDisplayMessages(messages).map((msg) => ({
-    id: msg.id,
-    message: msg,
-    mergedMessageIds: msg.mergedMessageIds ?? [msg.id],
-    segments: msg.role === 'assistant' ? projectCanonicalTurnSegments(msg) : [],
-  }))
+  return mergeCanonicalDisplayMessages(messages).map((msg) => {
+    const segments =
+      msg.role === 'assistant' ? projectCanonicalTurnSegments(msg) : []
+    const display = projectMessageDisplayTurn(msg, segments, options)
+    return {
+      id: msg.id,
+      message: msg,
+      mergedMessageIds: msg.mergedMessageIds ?? [msg.id],
+      segments,
+      ...(display.displayText !== undefined
+        ? { displayText: display.displayText }
+        : {}),
+      ...(display.displaySegments !== undefined
+        ? { displaySegments: display.displaySegments }
+        : {}),
+      plainPreview: display.plainPreview,
+    }
+  })
 }
 
 export function withCanonicalTurns(
   state: HerdrTranscriptState<Message>,
+  options?: ProjectMessageDisplayOptions,
 ): HerdrTranscriptState<Message> {
   return {
     ...state,
-    canonicalTurns: projectCanonicalTurns(state.messages),
+    canonicalTurns: projectCanonicalTurns(state.messages, options),
   }
 }

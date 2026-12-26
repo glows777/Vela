@@ -3,6 +3,7 @@
  */
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
+import type { CanonicalDisplaySegment } from './display-projection/types.ts'
 import type { OutputImage } from './images.ts'
 
 export type CanonicalStepItem<TTool = MessageToolCall> =
@@ -37,6 +38,9 @@ export type CanonicalTurn<
   message: TMessage
   mergedMessageIds: string[]
   segments: CanonicalTurnSegment<TTool, TImage>[]
+  displayText?: string
+  displaySegments?: CanonicalDisplaySegment[]
+  plainPreview?: string
 }
 
 export type CanonicalLiveTurn = {
@@ -45,6 +49,8 @@ export type CanonicalLiveTurn = {
   text?: string | null
   thinking?: string | null
   showHeader: boolean
+  displaySegments?: CanonicalDisplaySegment[]
+  plainPreview?: string
 }
 
 export type HerdrSidebarTerminalKind = 'agent' | 'process' | 'shell'

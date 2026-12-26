@@ -84,7 +84,7 @@ export function isMatchingFenceClose(
 }
 
 /** Finds the index right after a closed inline code span starting at `start`, or `-1` if unclosed. */
-function findCodeSpanEnd(line: string, start: number): number {
+export function findCodeSpanEnd(line: string, start: number): number {
   let ticks = 0
   while (start + ticks < line.length && line[start + ticks] === '`') ticks++
   let j = start + ticks
@@ -152,7 +152,7 @@ function normalizeRefLabel(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
-function parseRefDefLine(line: string): { key: string } | null {
+export function parseRefDefLine(line: string): { key: string } | null {
   let i = 0
   while (i < line.length && i < 3 && line[i] === ' ') i++
   if (line[i] !== '[' || line[i + 1] === '^') return null

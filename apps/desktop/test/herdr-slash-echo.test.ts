@@ -1,4 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
@@ -8,6 +17,7 @@ import {
   type HerdrIpcSender,
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
+import { encodePiCwd } from '../src/main/herdr/parsers/normalize.ts'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import {
   captureSlashEchoBeforeSend,
@@ -404,6 +414,164 @@ describe('HerdrSlashEchoTracker & HerdrTranscriptService 2.5s fallback', () => {
     expect(parsed?.output).toContain('Status: Connected')
 
     service.dispose()
+  })
+
+  test('preserves workspaceCwd and absolute-path workspace artifact cards when slash echo rebuilds canonical turns', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'vela-slash-cwd-'))
+    const homeDir = join(tmpRoot, 'home')
+    const workspaceDir = join(tmpRoot, 'repo')
+    const piDir = join(
+      homeDir,
+      '.pi',
+      'agent',
+      'sessions',
+      encodePiCwd(workspaceDir),
+    )
+    mkdirSync(piDir, { recursive: true })
+    const transcriptPath = join(
+      piDir,
+      '2026-12-26T00-00-00-000Z_pi-slash-cwd.jsonl',
+    )
+    const absReport = join(workspaceDir, 'reports', 'cost-report.html')
+    writeFileSync(
+      transcriptPath,
+      `${[
+        JSON.stringify({
+          type: 'session',
+          id: 'pi-slash-cwd',
+          cwd: workspaceDir,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'u1',
+          parentId: null,
+          timestamp: '2026-12-26T00:00:00.000Z',
+          message: { role: 'user', content: 'Generate report' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'a1',
+          parentId: 'u1',
+          timestamp: '2026-12-26T00:00:01.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'toolCall',
+                id: 'tc-1',
+                name: 'write_file',
+                arguments: { path: absReport, content: '<h1>Cost</h1>' },
+              },
+              { type: 'text', text: 'Wrote report.' },
+            ],
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    let screen = 'Welcome\n❯ \n'
+    const terminal = makeTerminal('pi-slash-1', {
+      cwd: workspaceDir,
+      labels: { 'pi.session_file': transcriptPath },
+      foreground: { pid: 202, name: 'pi', argv: ['pi'], cwd: workspaceDir },
+    })
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [terminal],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      send: async () => {
+        screen = 'Welcome\n❯ /cost\nSession cost: $0.04 (12k tokens)\n❯ \n'
+        return { turn: 1, started: true, status: 'idle' }
+      },
+      readScreen: async () => ({
+        text: screen,
+        complete: true,
+        how: 'screen',
+        why: null,
+      }),
+      fileRead: async ({ path: p }: { path: string }) => {
+        const text = readFileSync(p, 'utf8')
+        const lines = text.split('\n').filter(Boolean).length
+        return { text, first: 1, last: lines, lines }
+      },
+    } as unknown as HerdrClient
+    const io: TranscriptIO = {
+      homeDir,
+      isLocal: () => true,
+      readScreen: async () => screen,
+      readLines: async () => ({ text: '', first: 0, last: 0, lines: 0 }),
+      readLocalFile: async (p) => readFileSync(p, 'utf8'),
+      exec: async () => ({
+        code: 1,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+      }),
+    }
+
+    const service = new HerdrTranscriptService({
+      client,
+      io,
+      slashEchoWaitMs: 25,
+      pendingPollMs: 10_000,
+      sendNudgeDelaysMs: [10_000, 10_000],
+    })
+    const updates: HerdrTranscriptState<Message>[] = []
+    service.onUpdate((s) => updates.push(s))
+
+    try {
+      const initial = await service.getTranscript('pi-slash-1', true)
+      const hasReportCard = (state: HerdrTranscriptState<Message>) =>
+        Boolean(
+          state.canonicalTurns?.[1]?.displaySegments?.some(
+            (seg) =>
+              seg.kind === 'artifact_card' &&
+              seg.card.sourcePath === 'reports/cost-report.html' &&
+              seg.card.previewRef === 'workspace:reports/cost-report.html',
+          ),
+        )
+      expect(hasReportCard(initial)).toBe(true)
+
+      const sender: HerdrIpcSender = {
+        id: 1,
+        isDestroyed: () => false,
+        sendEvent: () => {},
+      }
+      await dispatchHerdrRequest(
+        client,
+        new SeenTracker(),
+        new HerdrAttachRegistry(),
+        sender,
+        { method: 'send', terminal: 'pi-slash-1', text: '/cost' },
+        service,
+      )
+
+      await new Promise((r) => setTimeout(r, 80))
+      const afterEcho = updates.at(-1)
+      expect(afterEcho).toBeDefined()
+      expect(afterEcho!.canonicalTurns?.length).toBeGreaterThanOrEqual(3)
+      expect(hasReportCard(afterEcho!)).toBe(true)
+
+      const cachedAfterEcho = await service.getTranscript('pi-slash-1', true)
+      expect(hasReportCard(cachedAfterEcho)).toBe(true)
+    } finally {
+      service.dispose()
+      rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 })
 
