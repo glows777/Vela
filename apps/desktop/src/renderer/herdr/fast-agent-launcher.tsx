@@ -122,7 +122,8 @@ export function FastAgentLauncher({
     machine: activeSpace?.machine ?? null,
     repoPath: activeSpace?.folder,
   })
-  const worktreeBlocked = effectiveWorktree && branchesState.isNotGitRepo
+  const worktreeBlocked =
+    effectiveWorktree && (branchesState.isNotGitRepo || branchesState.loading)
   const resolvedBaseRef = useMemo(
     () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
     [branchesState.result, worktreeBaseRef],

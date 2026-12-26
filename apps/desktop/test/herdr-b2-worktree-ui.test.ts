@@ -132,6 +132,12 @@ type B2UiHarness = {
   bumpTerminalTurn: (address: string) => void
   addTestTerminals: (terminals: HerdrTerminal[], spaceId?: string) => void
   navigateToTerminal: (address: string) => void
+  holdBranchList: (repoPath: string) => void
+  releaseBranchList: (repoPath: string) => void
+  holdInspect: (worktreePath: string) => void
+  releaseInspect: (worktreePath: string) => void
+  resetInspectStats: () => void
+  getInspectStats: () => { inFlight: number; maxConcurrent: number }
   lastContextMenuItems: ContextMenuItem[]
 }
 
@@ -246,6 +252,12 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             name: 'plain-notes',
             folder: '/fixture/plain-notes',
             tabs: [{ id: 'tab-nogit', name: 'Notes', terminals: [] }],
+          },
+          {
+            id: 'sp-slow-repo',
+            name: 'slow-repo',
+            folder: '/fixture/slow-repo',
+            tabs: [{ id: 'tab-slow-repo', name: 'Slow', terminals: [] }],
           },
         ],
       },
@@ -375,6 +387,16 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
       let liveSnap = structuredClone(snapshotArg)
       const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
       const navigateListeners = new Set<(address: string) => void>()
+      const branchGates = new Map<
+        string,
+        { promise: Promise<void>; resolve: () => void }
+      >()
+      const inspectGates = new Map<
+        string,
+        { promise: Promise<void>; resolve: () => void }
+      >()
+      let inFlightInspects = 0
+      let maxConcurrentInspects = 0
 
       const emitSnap = () => {
         const clone = structuredClone(liveSnap)
@@ -420,7 +442,8 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
         if (
           worktreePath === '/fixture/worktrees/vela-landed' ||
           worktreePath === '/fixture/worktrees/vela-slow' ||
-          worktreePath === '/fixture/worktrees/vela-finished'
+          worktreePath === '/fixture/worktrees/vela-finished' ||
+          worktreePath.startsWith('/fixture/worktrees/vela-queued-')
         ) {
           return {
             machine: null,
@@ -433,7 +456,9 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
                 ? 'feat/slow-probe'
                 : worktreePath === '/fixture/worktrees/vela-finished'
                   ? 'feat/finished-wt'
-                  : 'feat/landed-slice',
+                  : worktreePath.startsWith('/fixture/worktrees/vela-queued-')
+                    ? `feat/${worktreePath.slice('/fixture/worktrees/'.length)}`
+                    : 'feat/landed-slice',
             detached: false,
             defaultBranch: 'main',
             headSha: 'bbbb2222',
@@ -713,8 +738,34 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             machine: input.machine ?? null,
             repoPath: input.repoPath,
           })
+          const gate = branchGates.get(input.repoPath)
+          if (gate) await gate.promise
           if (input.repoPath === '/fixture/plain-notes') {
             throw new Error('Selected folder is not a Git repository')
+          }
+          if (input.repoPath === '/fixture/slow-repo') {
+            return {
+              repoRoot: '/fixture/slow-repo',
+              currentBranch: 'develop-slow',
+              defaultBranch: 'develop-slow',
+              branches: [
+                {
+                  name: 'develop-slow',
+                  kind: 'local',
+                  isCurrent: true,
+                  isDefault: true,
+                  commitSha: '9999',
+                },
+                {
+                  name: 'origin/develop-slow',
+                  kind: 'remote',
+                  isCurrent: false,
+                  isDefault: false,
+                  commitSha: '9999',
+                },
+              ],
+              worktrees: [],
+            }
           }
           if (input.machine === 'gpu-box') {
             return {
@@ -771,13 +822,23 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             machine: input.machine ?? null,
             worktreePath: input.worktreePath,
           })
-          if (input.worktreePath === '/fixture/worktrees/vela-broken') {
-            throw new Error('SSH host unreachable')
+          inFlightInspects += 1
+          if (inFlightInspects > maxConcurrentInspects) {
+            maxConcurrentInspects = inFlightInspects
           }
-          if (input.worktreePath === '/fixture/worktrees/vela-slow') {
-            await new Promise((resolve) => setTimeout(resolve, 60))
+          try {
+            const gate = inspectGates.get(input.worktreePath)
+            if (gate) await gate.promise
+            if (input.worktreePath === '/fixture/worktrees/vela-broken') {
+              throw new Error('SSH host unreachable')
+            }
+            if (input.worktreePath === '/fixture/worktrees/vela-slow') {
+              await new Promise((resolve) => setTimeout(resolve, 60))
+            }
+            return inspectionFor(input.machine ?? null, input.worktreePath)
+          } finally {
+            inFlightInspects -= 1
           }
-          return inspectionFor(input.machine ?? null, input.worktreePath)
         },
         removeWorktree: async (input: HerdrRemoveWorktreeInput) => {
           removeCalls.push(structuredClone(input))
@@ -1078,6 +1139,37 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
         navigateToTerminal: (address) => {
           for (const fn of navigateListeners) fn(address)
         },
+        holdBranchList: (repoPath) => {
+          let resolve!: () => void
+          const promise = new Promise<void>((res) => {
+            resolve = res
+          })
+          branchGates.set(repoPath, { promise, resolve })
+        },
+        releaseBranchList: (repoPath) => {
+          const gate = branchGates.get(repoPath)
+          branchGates.delete(repoPath)
+          gate?.resolve()
+        },
+        holdInspect: (worktreePath) => {
+          let resolve!: () => void
+          const promise = new Promise<void>((res) => {
+            resolve = res
+          })
+          inspectGates.set(worktreePath, { promise, resolve })
+        },
+        releaseInspect: (worktreePath) => {
+          const gate = inspectGates.get(worktreePath)
+          inspectGates.delete(worktreePath)
+          gate?.resolve()
+        },
+        resetInspectStats: () => {
+          maxConcurrentInspects = inFlightInspects
+        },
+        getInspectStats: () => ({
+          inFlight: inFlightInspects,
+          maxConcurrent: maxConcurrentInspects,
+        }),
         get lastContextMenuItems() {
           return lastContextMenuItems
         },
@@ -1193,7 +1285,7 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
   await fastLauncher.waitFor({ state: 'visible' })
   // Switch workspace to remote gpu-box space (`ml-gateway`)
   const spaceLabel = fastLauncher.locator('[data-fast-launcher-space]')
-  for (let step = 0; step < 4; step++) {
+  for (let step = 0; step < 6; step++) {
     if ((await spaceLabel.textContent())?.includes('ml-gateway')) break
     await page.keyboard.press('ArrowRight')
   }
@@ -1463,7 +1555,7 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
   )
   const fastNoGit = page.locator('[data-fast-agent-launcher="true"]')
   await fastNoGit.waitFor({ state: 'visible' })
-  for (let step = 0; step < 4; step++) {
+  for (let step = 0; step < 6; step++) {
     const label = await fastNoGit
       .locator('[data-fast-launcher-space]')
       .textContent()
@@ -1528,4 +1620,298 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
       () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
     ),
   ).toBe(intentsBeforeHomeBlocked)
-}, 40_000)
+
+  // 12. Codex P2 #1 regression: switching workspace clears stale branches immediately and
+  //     blocks worktree launch while branches are loading across NewAgentDialog, FastAgentLauncher, and Home.
+  // 12a. NewAgentDialog: switch from loaded `vela-app` (`main`) to gated `slow-repo` (`develop-slow`)
+  await page.evaluate(() => {
+    window.__herdrB2UiTest?.holdBranchList('/fixture/slow-repo')
+  })
+  await page
+    .locator('[data-space-id="sp-vela"] [data-space-row="true"]')
+    .hover()
+  await page
+    .locator('[data-space-id="sp-vela"] button[aria-label*="New agent"]')
+    .click()
+  const dialogCard = page.locator('[data-worktree-launch-card="true"]')
+  await dialogCard.waitFor({ state: 'visible' })
+  const dialogLaunchBtn = page.getByRole('button', { name: 'Launch agent' })
+  await page.waitForFunction(
+    () =>
+      !document
+        .querySelector('[data-worktree-launch-card="true"]')
+        ?.textContent?.includes('Loading branches'),
+  )
+  await page.locator('#new-agent-space').click()
+  await page.getByRole('option', { name: /slow-repo/ }).click()
+  await dialogCard.getByRole('switch').click()
+  // While `/fixture/slow-repo` is still loading, stale `main` must NOT be launchable.
+  expect(await dialogLaunchBtn.isDisabled()).toBe(true)
+  expect(await dialogCard.textContent()).not.toContain('origin/release')
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.releaseBranchList('/fixture/slow-repo'),
+  )
+  await page.waitForFunction(() => {
+    const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Launch agent'),
+    )
+    return Boolean(btn && !btn.disabled)
+  })
+  const intentsBeforeSlowDialog = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+  )
+  await dialogLaunchBtn.click()
+  await page.waitForFunction(
+    (prev) => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === prev + 1,
+    intentsBeforeSlowDialog,
+  )
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.at(-1)?.worktreeBaseRef,
+    ),
+  ).toBe('develop-slow')
+
+  // 12b. FastAgentLauncher: switching to gated `slow-repo` (persisted Worktree ON) blocks Enter while loading
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.holdBranchList('/fixture/slow-repo'),
+  )
+  await page.keyboard.press(
+    process.platform === 'darwin' ? 'Meta+n' : 'Control+n',
+  )
+  const fastSlow = page.locator('[data-fast-agent-launcher="true"]')
+  await fastSlow.waitFor({ state: 'visible' })
+  for (let step = 0; step < 6; step++) {
+    const label = await fastSlow
+      .locator('[data-fast-launcher-space]')
+      .textContent()
+    if (label?.includes('slow-repo')) break
+    await page.keyboard.press('ArrowRight')
+  }
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[data-fast-launcher-space]')
+      ?.textContent?.includes('slow-repo'),
+  )
+  const fastSlowRow = fastSlow.locator('[data-fast-launcher-row]').first()
+  expect(await fastSlowRow.isDisabled()).toBe(true)
+  const intentsBeforeSlowFast = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+  )
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(80)
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+    ),
+  ).toBe(intentsBeforeSlowFast)
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.releaseBranchList('/fixture/slow-repo'),
+  )
+  await page.waitForFunction(() => {
+    const btn = document.querySelector<HTMLButtonElement>(
+      '[data-fast-agent-launcher="true"] [data-fast-launcher-row]',
+    )
+    return Boolean(btn && !btn.disabled)
+  })
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(
+    (prev) => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === prev + 1,
+    intentsBeforeSlowFast,
+  )
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.at(-1)?.worktreeBaseRef,
+    ),
+  ).toBe('develop-slow')
+
+  // 12c. Home quick-launch: switching to gated `slow-repo` blocks submit while branches load
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.holdBranchList('/fixture/slow-repo'),
+  )
+  await page.getByRole('button', { name: 'Home' }).click()
+  const slowHomeProj = page.getByRole('combobox', { name: 'Project' })
+  await slowHomeProj.waitFor({ state: 'visible' })
+  await slowHomeProj.click()
+  await page.getByRole('option', { name: 'Claude Code · Herdr' }).click()
+  const slowHomeChip = page.locator('[data-home-worktree-chip]')
+  await slowHomeChip.waitFor({ state: 'visible' })
+  await slowHomeChip.click()
+  const slowHomePopover = page.locator('[data-home-worktree-popover="true"]')
+  await slowHomePopover.waitFor({ state: 'visible' })
+  await slowHomePopover.getByRole('combobox', { name: 'Workspace' }).click()
+  await page.getByRole('option', { name: /slow-repo/ }).click()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-home-worktree-chip]')
+        ?.getAttribute('data-home-worktree-loading') === 'true',
+  )
+  const intentsBeforeSlowHome = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+  )
+  const slowHomeBox = page.getByRole('textbox')
+  await slowHomeBox.fill('Wait for slow-repo branches')
+  await slowHomeBox.press('Enter')
+  await page.waitForTimeout(80)
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+    ),
+  ).toBe(intentsBeforeSlowHome)
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.releaseBranchList('/fixture/slow-repo'),
+  )
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-home-worktree-chip]')
+        ?.getAttribute('data-home-worktree-loading') === 'false',
+  )
+  await slowHomeBox.press('Enter')
+  await page.waitForFunction(
+    (prev) => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === prev + 1,
+    intentsBeforeSlowHome,
+  )
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.at(-1)?.worktreeBaseRef,
+    ),
+  ).toBe('develop-slow')
+
+  // 13. Codex P2 #2 regression: sidebar probe queue preserves `MAX_CONCURRENT_PROBES <= 2`,
+  //     never duplicates in-flight slow probes across `targetsKey` restarts, and commits settled results.
+  const q1 = makeTerminal('t-q1', {
+    title: 'Queued Probe 1',
+    cwd: '/fixture/worktrees/vela-queued-1',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Queued Probe 1',
+    },
+    foreground: {
+      pid: 501,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-queued-1',
+    },
+  })
+  const q2 = makeTerminal('t-q2', {
+    title: 'Queued Probe 2',
+    cwd: '/fixture/worktrees/vela-queued-2',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Queued Probe 2',
+    },
+    foreground: {
+      pid: 502,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-queued-2',
+    },
+  })
+  const q3 = makeTerminal('t-q3', {
+    title: 'Queued Probe 3',
+    cwd: '/fixture/worktrees/vela-queued-3',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Queued Probe 3',
+    },
+    foreground: {
+      pid: 503,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-queued-3',
+    },
+  })
+  await page.evaluate(
+    ([t1, t2]) => {
+      const h = window.__herdrB2UiTest
+      if (!h) return
+      h.holdInspect('/fixture/worktrees/vela-queued-1')
+      h.holdInspect('/fixture/worktrees/vela-queued-2')
+      h.holdInspect('/fixture/worktrees/vela-queued-3')
+      h.resetInspectStats()
+      h.addTestTerminals([t1, t2])
+    },
+    [q1, q2] as const,
+  )
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.getInspectStats().inFlight ?? 0) === 2,
+  )
+  // Trigger effect restarts while q1 & q2 are in flight: add q3 AND bump q1 turn.
+  await page.evaluate((t3) => {
+    const h = window.__herdrB2UiTest
+    h?.addTestTerminals([t3])
+    h?.bumpTerminalTurn('t-q1')
+  }, q3)
+  await page.waitForTimeout(60)
+  const midStats = await page.evaluate(() => {
+    const h = window.__herdrB2UiTest
+    const calls = h?.inspectCalls ?? []
+    return {
+      stats: h?.getInspectStats(),
+      q1: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-1',
+      ).length,
+      q2: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-2',
+      ).length,
+      q3: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-3',
+      ).length,
+    }
+  })
+  expect(midStats.stats?.maxConcurrent).toBe(2)
+  expect(midStats.q1).toBe(1)
+  expect(midStats.q2).toBe(1)
+  expect(midStats.q3).toBe(0)
+
+  // Release q1: its settled result MUST commit to UI (not discarded by effect restart!),
+  // and slot frees up for queued work while preserving maxConcurrent === 2.
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.releaseInspect('/fixture/worktrees/vela-queued-1'),
+  )
+  await page
+    .locator('[data-herdr-row="t-q1"] [data-sidebar-worktree-state="landed"]')
+    .waitFor({ state: 'visible' })
+  // Release q2 & q3 and verify every queued workspace renders cleanly with peak concurrency === 2.
+  await page.evaluate(() => {
+    window.__herdrB2UiTest?.releaseInspect('/fixture/worktrees/vela-queued-2')
+    window.__herdrB2UiTest?.releaseInspect('/fixture/worktrees/vela-queued-3')
+  })
+  await page
+    .locator('[data-herdr-row="t-q2"] [data-sidebar-worktree-state="landed"]')
+    .waitFor({ state: 'visible' })
+  await page
+    .locator('[data-herdr-row="t-q3"] [data-sidebar-worktree-state="landed"]')
+    .waitFor({ state: 'visible' })
+  await page.waitForFunction(
+    () =>
+      (window.__herdrB2UiTest?.inspectCalls ?? []).filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-1',
+      ).length === 2,
+  )
+  const finalStats = await page.evaluate(() => {
+    const h = window.__herdrB2UiTest
+    const calls = h?.inspectCalls ?? []
+    return {
+      stats: h?.getInspectStats(),
+      q1: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-1',
+      ).length,
+      q2: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-2',
+      ).length,
+      q3: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-queued-3',
+      ).length,
+    }
+  })
+  expect(finalStats.stats?.maxConcurrent).toBe(2)
+  expect(finalStats.q1).toBe(2)
+  expect(finalStats.q2).toBe(1)
+  expect(finalStats.q3).toBe(1)
+}, 50_000)

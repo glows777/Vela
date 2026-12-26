@@ -435,6 +435,7 @@ export function Home({
                         setLaunchError(t('herdr.worktree.notGitRepo'))
                       return false
                     }
+                    if (herdrWorktree?.loadingBranches) return false
                     const body = (
                       uiCmd.kind === 'expand' ? uiCmd.expandedText : text
                     ).trim()

@@ -5,7 +5,7 @@
  * disconnects, and exposes pure URL-safety and `Fix CI` prompt helpers.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   HerdrWorktreeInspection,
@@ -181,10 +181,22 @@ export function useSidebarWorktreeStatus(
     [targets],
   )
   const cacheRef = useRef<Map<string, CachedWorkspaceEntry>>(new Map())
+  const inFlightRef = useRef<Set<string>>(new Set())
+  const activeWorkersRef = useRef(0)
+  const mountedRef = useRef(true)
+  const connectedRef = useRef(snapshot.connection === 'connected')
+  connectedRef.current = snapshot.connection === 'connected'
   const [statusByAddress, setStatusByAddress] = useState<
     ReadonlyMap<string, SidebarWorktreeRowStatus>
   >(() => new Map())
   const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Prune stale workspaces that no longer have live agents.
   useEffect(() => {
@@ -224,112 +236,124 @@ export function useSidebarWorktreeStatus(
     }
   }, [snapshot.connection, hasTargets])
 
-  // Execute bounded-concurrency probes for new, changed, or TTL-expired targets.
-  // Depend strictly on `[snapshot.connection, targetsKey, tick]` (never `targets`
-  // array identity) so routine snapshot delta updates do not cancel in-flight probes.
-  useEffect(() => {
-    void targetsKey
-    void tick
-    const currentTargets = targetsRef.current
-    if (snapshot.connection !== 'connected' || currentTargets.length === 0) {
-      return
-    }
+  // Persistent bounded-concurrency queue: preserves `MAX_CONCURRENT_PROBES` and
+  // per-workspace in-flight dedup across `targetsKey` / `tick` restarts, and commits
+  // settled results to `cacheRef` unless the hook has unmounted.
+  const pump = useCallback(() => {
+    if (!mountedRef.current || !connectedRef.current) return
     const bridge = getHerdrBridge()
     const inspectWorktree = bridge?.inspectWorktree
     const getPrStatus = bridge?.getWorktreePrStatus
     if (!inspectWorktree && !getPrStatus) return
 
-    const now = Date.now()
-    const due = currentTargets.filter((target) => {
-      const cached = cacheRef.current.get(target.workspaceKey)
-      if (!cached) return true
-      if (cached.signature !== target.signature) return true
-      return now - cached.fetchedAtMs >= REFRESH_TTL_MS
-    })
-    if (due.length === 0) return
+    while (
+      mountedRef.current &&
+      connectedRef.current &&
+      activeWorkersRef.current < MAX_CONCURRENT_PROBES
+    ) {
+      const now = Date.now()
+      const nextTarget = targetsRef.current.find((target) => {
+        if (inFlightRef.current.has(target.workspaceKey)) return false
+        const cached = cacheRef.current.get(target.workspaceKey)
+        if (!cached) return true
+        if (cached.signature !== target.signature) return true
+        return now - cached.fetchedAtMs >= REFRESH_TTL_MS
+      })
+      if (!nextTarget) break
 
-    let cancelled = false
-    let cursor = 0
+      inFlightRef.current.add(nextTarget.workspaceKey)
+      activeWorkersRef.current += 1
 
-    const probeOne = async (target: ProbeTarget) => {
-      try {
-        const inspection = inspectWorktree
-          ? await inspectWorktree({
-              machine: target.machine,
-              worktreePath: target.cwd,
-            })
-          : null
-        if (cancelled) return
+      void (async (target: ProbeTarget) => {
+        try {
+          const inspection = inspectWorktree
+            ? await inspectWorktree({
+                machine: target.machine,
+                worktreePath: target.cwd,
+              })
+            : null
+          if (!mountedRef.current) return
 
-        let pr: HerdrWorktreePrInfo | null = null
-        if (
-          getPrStatus &&
-          (!inspection || shouldQueryPrForInspection(inspection))
-        ) {
-          try {
-            const prRes = await getPrStatus({
-              machine: target.machine,
-              repoPath: inspection?.worktreePath || target.cwd,
-              ...(inspection?.branchName
-                ? { branch: inspection.branchName }
-                : {}),
-            })
-            if (!cancelled && prRes.available) pr = prRes.pr
-          } catch {
-            // Keep inspection result even if PR lookup fails.
+          let pr: HerdrWorktreePrInfo | null = null
+          if (
+            getPrStatus &&
+            (!inspection || shouldQueryPrForInspection(inspection))
+          ) {
+            try {
+              const prRes = await getPrStatus({
+                machine: target.machine,
+                repoPath: inspection?.worktreePath || target.cwd,
+                ...(inspection?.branchName
+                  ? { branch: inspection.branchName }
+                  : {}),
+              })
+              if (mountedRef.current && prRes.available) pr = prRes.pr
+            } catch {
+              // Keep inspection result even if PR lookup fails.
+            }
+          }
+          if (!mountedRef.current) return
+
+          const stillActive = targetsRef.current.some(
+            (item) => item.workspaceKey === target.workspaceKey,
+          )
+          if (!stillActive) return
+
+          const status: SidebarWorktreeRowStatus = {
+            isGitRepo: inspection?.isGitRepo ?? Boolean(pr),
+            isWorktree: inspection?.isWorktree ?? false,
+            branchName: inspection?.branchName ?? pr?.headRefName ?? null,
+            defaultBranch:
+              inspection?.landedState.baseRef ??
+              inspection?.defaultBranch ??
+              null,
+            dirty: inspection?.dirty ?? false,
+            dirtyCount: inspection?.dirtyCount ?? 0,
+            unpushedCount: inspection?.unpushedCount ?? 0,
+            aheadOfDefaultCount: inspection?.aheadOfDefaultCount ?? 0,
+            landed: inspection?.landed ?? false,
+            pr,
+          }
+          cacheRef.current.set(target.workspaceKey, {
+            signature: target.signature,
+            fetchedAtMs: Date.now(),
+            status,
+          })
+          const next = buildAddressMap(targetsRef.current, cacheRef.current)
+          setStatusByAddress((prev) =>
+            sameAddressMap(prev, next) ? prev : next,
+          )
+        } catch {
+          if (!mountedRef.current) return
+          const stillActive = targetsRef.current.some(
+            (item) => item.workspaceKey === target.workspaceKey,
+          )
+          if (!stillActive) return
+          // Record TTL failure backoff so offline remotes or deleted directories
+          // are not re-probed on every unrelated sidebar change.
+          const existing = cacheRef.current.get(target.workspaceKey)
+          cacheRef.current.set(target.workspaceKey, {
+            signature: target.signature,
+            fetchedAtMs: Date.now(),
+            status: existing?.status ?? null,
+          })
+        } finally {
+          inFlightRef.current.delete(target.workspaceKey)
+          activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1)
+          if (mountedRef.current && connectedRef.current) {
+            pump()
           }
         }
-        if (cancelled) return
-
-        const status: SidebarWorktreeRowStatus = {
-          isGitRepo: inspection?.isGitRepo ?? Boolean(pr),
-          isWorktree: inspection?.isWorktree ?? false,
-          branchName: inspection?.branchName ?? pr?.headRefName ?? null,
-          defaultBranch:
-            inspection?.landedState.baseRef ??
-            inspection?.defaultBranch ??
-            null,
-          dirty: inspection?.dirty ?? false,
-          dirtyCount: inspection?.dirtyCount ?? 0,
-          unpushedCount: inspection?.unpushedCount ?? 0,
-          aheadOfDefaultCount: inspection?.aheadOfDefaultCount ?? 0,
-          landed: inspection?.landed ?? false,
-          pr,
-        }
-        cacheRef.current.set(target.workspaceKey, {
-          signature: target.signature,
-          fetchedAtMs: Date.now(),
-          status,
-        })
-        const next = buildAddressMap(targetsRef.current, cacheRef.current)
-        setStatusByAddress((prev) => (sameAddressMap(prev, next) ? prev : next))
-      } catch {
-        if (cancelled) return
-        // Record TTL failure backoff so offline remotes or deleted directories
-        // are not re-probed on every unrelated sidebar change.
-        const existing = cacheRef.current.get(target.workspaceKey)
-        cacheRef.current.set(target.workspaceKey, {
-          signature: target.signature,
-          fetchedAtMs: Date.now(),
-          status: existing?.status ?? null,
-        })
-      }
+      })(nextTarget)
     }
+  }, [])
 
-    const workerCount = Math.min(MAX_CONCURRENT_PROBES, due.length)
-    for (let i = 0; i < workerCount; i++) {
-      void (async () => {
-        while (!cancelled && cursor < due.length) {
-          const item = due[cursor++]!
-          await probeOne(item)
-        }
-      })()
-    }
-
-    return () => {
-      cancelled = true
-    }
-  }, [snapshot.connection, targetsKey, tick])
+  useEffect(() => {
+    void targetsKey
+    void tick
+    if (snapshot.connection !== 'connected') return
+    pump()
+  }, [snapshot.connection, targetsKey, tick, pump])
 
   return statusByAddress
 }

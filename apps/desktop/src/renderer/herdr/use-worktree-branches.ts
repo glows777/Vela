@@ -16,6 +16,17 @@ export type WorktreeBranchesState = {
   isNotGitRepo: boolean
 }
 
+type KeyedBranchesState = WorktreeBranchesState & {
+  targetKey: string
+}
+
+const EMPTY_STATE: WorktreeBranchesState = {
+  loading: false,
+  result: null,
+  error: null,
+  isNotGitRepo: false,
+}
+
 const NOT_GIT_REPO_RE =
   /not a git repository|does not exist|not a directory|must be run in a work tree/i
 
@@ -30,46 +41,38 @@ export function useWorktreeBranches({
   repoPath: string | null | undefined
   debounceMs?: number
 }): WorktreeBranchesState {
-  const [state, setState] = useState<WorktreeBranchesState>({
-    loading: false,
-    result: null,
-    error: null,
-    isNotGitRepo: false,
+  const [state, setState] = useState<KeyedBranchesState>({
+    targetKey: '',
+    ...EMPTY_STATE,
   })
   const seqRef = useRef(0)
 
   const trimmedPath = repoPath?.trim() ?? ''
   const targetMachine = machine?.trim() || null
+  const targetKey =
+    enabled && trimmedPath ? `${targetMachine ?? ''}::${trimmedPath}` : ''
+  const hasListBridge = Boolean(getHerdrBridge()?.listWorktreeBranches)
 
   useEffect(() => {
     const seq = ++seqRef.current
-    if (!enabled || !trimmedPath) {
-      setState({
-        loading: false,
-        result: null,
-        error: null,
-        isNotGitRepo: false,
-      })
+    if (!targetKey) {
+      setState({ targetKey: '', ...EMPTY_STATE })
       return
     }
     const listBranches = getHerdrBridge()?.listWorktreeBranches
     if (!listBranches) {
-      setState({
-        loading: false,
-        result: null,
-        error: null,
-        isNotGitRepo: false,
-      })
+      setState({ targetKey, ...EMPTY_STATE })
       return
     }
 
     let cancelled = false
-    setState((prev) => ({
-      ...prev,
+    setState({
+      targetKey,
       loading: true,
+      result: null,
       error: null,
       isNotGitRepo: false,
-    }))
+    })
 
     const run = () => {
       void listBranches({
@@ -79,6 +82,7 @@ export function useWorktreeBranches({
         (result) => {
           if (cancelled || seqRef.current !== seq) return
           setState({
+            targetKey,
             loading: false,
             result,
             error: null,
@@ -89,6 +93,7 @@ export function useWorktreeBranches({
           if (cancelled || seqRef.current !== seq) return
           const msg = errorMessage(cause)
           setState({
+            targetKey,
             loading: false,
             result: null,
             error: msg,
@@ -110,7 +115,21 @@ export function useWorktreeBranches({
     return () => {
       cancelled = true
     }
-  }, [enabled, targetMachine, trimmedPath, debounceMs])
+  }, [targetKey, targetMachine, trimmedPath, debounceMs])
 
-  return state
+  if (!targetKey) return EMPTY_STATE
+  if (state.targetKey !== targetKey) {
+    return {
+      loading: hasListBridge,
+      result: null,
+      error: null,
+      isNotGitRepo: false,
+    }
+  }
+  return {
+    loading: state.loading,
+    result: state.result,
+    error: state.error,
+    isNotGitRepo: state.isNotGitRepo,
+  }
 }

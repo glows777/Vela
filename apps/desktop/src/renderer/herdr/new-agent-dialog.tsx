@@ -389,7 +389,9 @@ export function NewAgentDialog({
     debounceMs: isCustomSpace ? 220 : 0,
   })
   const worktreeBlocked = Boolean(
-    worktree && effectiveFolder.trim() && branchesState.isNotGitRepo,
+    worktree &&
+      effectiveFolder.trim() &&
+      (branchesState.isNotGitRepo || branchesState.loading),
   )
   const resolvedWorktreeBaseRef = useMemo(
     () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
@@ -479,6 +481,11 @@ export function NewAgentDialog({
   const handleFolderChange = (nextFolder: string) => {
     setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
     setFolder(nextFolder)
+    const saved = loadWorktreeWorkspacePref(
+      effectiveMachine === LOCAL_MACHINE_VALUE ? null : effectiveMachine,
+      nextFolder,
+    )
+    setWorktreeBaseRef(saved?.baseRef ?? '')
   }
 
   const handleChooseFolder = async () => {

@@ -43,6 +43,7 @@ export type HomeHerdrWorktreeSelection = {
   worktree: boolean
   worktreeBaseRef?: string
   blockedNotGitRepo?: boolean
+  loadingBranches?: boolean
 }
 
 /** Builds grouped Local / Remote `<Select>` options from `listWorktreeBranches`. */
@@ -306,18 +307,15 @@ export function HomeHerdrWorktreeControl({
     const saved = loadWorktreeWorkspacePref(effectiveMachine, effectiveFolder)
     return saved?.baseRef ?? ''
   })
-  const lastWorkspaceKeyRef = useRef(
-    `${effectiveMachine ?? ''}::${effectiveFolder}`,
-  )
+  const workspaceKey = `${effectiveMachine ?? ''}::${effectiveFolder}`
+  const lastWorkspaceKeyRef = useRef(workspaceKey)
 
-  useEffect(() => {
-    const nextKey = `${effectiveMachine ?? ''}::${effectiveFolder}`
-    if (lastWorkspaceKeyRef.current === nextKey) return
-    lastWorkspaceKeyRef.current = nextKey
+  if (lastWorkspaceKeyRef.current !== workspaceKey) {
+    lastWorkspaceKeyRef.current = workspaceKey
     const saved = loadWorktreeWorkspacePref(effectiveMachine, effectiveFolder)
     setWorktree(saved?.enabled ?? false)
     setBaseRef(saved?.baseRef ?? '')
-  }, [effectiveMachine, effectiveFolder])
+  }
 
   const branchesState = useWorktreeBranches({
     enabled: Boolean((open || worktree) && effectiveFolder),
@@ -332,6 +330,7 @@ export function HomeHerdrWorktreeControl({
 
   const effectiveWorktree = worktree && Boolean(effectiveFolder)
   const blockedNotGitRepo = effectiveWorktree && branchesState.isNotGitRepo
+  const loadingBranches = effectiveWorktree && branchesState.loading
 
   useEffect(() => {
     onChange({
@@ -345,6 +344,7 @@ export function HomeHerdrWorktreeControl({
         ? { worktreeBaseRef: resolvedBaseRef }
         : {}),
       ...(blockedNotGitRepo ? { blockedNotGitRepo: true } : {}),
+      ...(loadingBranches ? { loadingBranches: true } : {}),
     })
   }, [
     onChange,
@@ -354,6 +354,7 @@ export function HomeHerdrWorktreeControl({
     effectiveWorktree,
     resolvedBaseRef,
     blockedNotGitRepo,
+    loadingBranches,
   ])
 
   const workspaceOptions = useMemo<SelectOption<string>[]>(() => {
@@ -428,6 +429,7 @@ export function HomeHerdrWorktreeControl({
         aria-expanded={open}
         aria-haspopup="dialog"
         data-home-worktree-chip={effectiveWorktree ? 'on' : 'off'}
+        data-home-worktree-loading={loadingBranches ? 'true' : 'false'}
         title={t('nav.home.herdrWorktree.chipTitle')}
         onClick={() => setOpen((cur) => !cur)}
         className={cn(
