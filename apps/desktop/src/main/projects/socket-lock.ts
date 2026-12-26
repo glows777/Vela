@@ -32,7 +32,7 @@ const PROJECTS_CONTROLLER_ACQUIRE_LOCK_FILENAME =
 const LOCK_PAYLOAD_MAX_BYTES = 8 * 1024
 const DEFAULT_STALE_CORRUPT_MS = 3_000
 const DEFAULT_CONTENTION_WAIT_MS = 500
-const MAX_ACQUIRE_ATTEMPTS = 8
+const MAX_RECLAIM_ATTEMPTS = 16
 
 export type ProjectsControllerLockInfo = {
   pid: number
@@ -299,13 +299,10 @@ export async function acquireProjectsControllerLock(
     acquireGuardPath,
     async () => {
       const contentionDeadline = Date.now() + contentionWaitMs
+      let reclaimAttempts = 0
       let acquired = false
 
-      for (
-        let attempt = 0;
-        attempt < MAX_ACQUIRE_ATTEMPTS && !acquired;
-        attempt++
-      ) {
+      while (!acquired) {
         let handle: Awaited<ReturnType<typeof open>> | undefined
         let created = false
         try {
@@ -338,13 +335,17 @@ export async function acquireProjectsControllerLock(
             root.agentDir,
             isPidAlive,
           )
-          if (!existing.exists) continue
+          if (!existing.exists) {
+            if (++reclaimAttempts >= MAX_RECLAIM_ATTEMPTS) break
+            continue
+          }
 
           if (existing.info !== null) {
             if (existing.alive) {
               throw buildLiveContentionError(lockPath, existing.info)
             }
             // Dead PID: reclaim safely under the acquire guard + inode verification.
+            if (++reclaimAttempts > MAX_RECLAIM_ATTEMPTS) break
             if (existing.ino !== null && existing.mtimeMs !== null) {
               await reclaimStaleLockByInode(
                 lockPath,
@@ -361,6 +362,7 @@ export async function acquireProjectsControllerLock(
               ? Math.max(0, Date.now() - existing.mtimeMs)
               : 0
           if (ageMs >= staleCorruptMs) {
+            if (++reclaimAttempts > MAX_RECLAIM_ATTEMPTS) break
             if (existing.ino !== null && existing.mtimeMs !== null) {
               await reclaimStaleLockByInode(
                 lockPath,
@@ -395,7 +397,7 @@ export async function acquireProjectsControllerLock(
         }
         throw new ProjectsControllerLockError(
           'LOCK_CORRUPT',
-          `Failed to acquire Projects controller lock at ${lockPath} after ${MAX_ACQUIRE_ATTEMPTS} attempts due to concurrent contention.`,
+          `Failed to acquire Projects controller lock at ${lockPath} after ${MAX_RECLAIM_ATTEMPTS} reclaim attempts due to concurrent contention.`,
           lockPath,
           finalState.info,
         )
@@ -405,35 +407,44 @@ export async function acquireProjectsControllerLock(
   )
 
   let held = true
+  let releasePromise: Promise<boolean> | null = null
   return {
     lockPath,
     info,
     isHeld: () => held,
     async release(): Promise<boolean> {
+      if (releasePromise) {
+        await releasePromise
+        return false
+      }
       if (!held) return false
-      held = false
-      return await withFileLock(
+      releasePromise = withFileLock(
         acquireGuardPath,
         async () => {
-          const currentRaw = await readFileNoFollow(lockPath, {
-            rootBoundary: root.agentDir,
-            maxBytes: LOCK_PAYLOAD_MAX_BYTES,
-          }).catch(() => null)
-          const current = currentRaw
-            ? parseControllerLockInfo(currentRaw)
-            : null
-          if (!current || current.token !== token) {
-            return false
-          }
-          await unlink(lockPath).catch((error: unknown) => {
-            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-              throw error
+          try {
+            const currentRaw = await readFileNoFollow(lockPath, {
+              rootBoundary: root.agentDir,
+              maxBytes: LOCK_PAYLOAD_MAX_BYTES,
+            }).catch(() => null)
+            const current = currentRaw
+              ? parseControllerLockInfo(currentRaw)
+              : null
+            if (!current || current.token !== token) {
+              return false
             }
-          })
-          return true
+            await unlink(lockPath).catch((error: unknown) => {
+              if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                throw error
+              }
+            })
+            return true
+          } finally {
+            held = false
+          }
         },
         { rootBoundary: root.agentDir, timeoutMs: 5_000 },
       )
+      return await releasePromise
     },
   }
 }

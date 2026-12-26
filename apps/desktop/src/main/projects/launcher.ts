@@ -31,7 +31,6 @@ import {
   type ProjectEngineId,
   type ProjectEngineTarget,
   type ProjectRecord,
-  type ProjectRepo,
   type ProjectRole,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
@@ -47,6 +46,7 @@ import type {
 } from '../herdr/worktree-service.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
 import {
+  buildBootstrapContext,
   buildProjectEngineArgv,
   buildProjectEnv,
   buildWorktreeBranchSuggestion,
@@ -55,19 +55,20 @@ import {
   matchProjectRepoId,
   mergeProjectLabels,
   normalizeProjectTerminalAddress,
+  type ProjectLaunchBootstrapContext,
   type ProjectRemoteApiCredentials,
   resolveWorkerRepoTarget,
 } from './launcher-argv.ts'
 import type { ProjectLibraryService } from './library-service.ts'
+import type { ProjectStore } from './store.ts'
+import { assertNonEmptyString } from './store-schemas.ts'
 import {
   deriveProjectThreadStatus,
   detectProjectEngineFromTerminal,
   type ProjectSessionIdentityResolver,
   type ProjectTerminalSessionIdentity,
   parseSessionLabelIdentity,
-} from './reconciler.ts'
-import type { ProjectStore } from './store.ts'
-import { assertNonEmptyString } from './store-schemas.ts'
+} from './thread-status.ts'
 
 export {
   buildProjectEngineArgv,
@@ -91,53 +92,7 @@ export type ProjectRemoteApiProvider = (context: {
 export type ProjectHerdrClient = Omit<HerdrLaunchClient, 'getSnapshot'> & {
   getSnapshot(): HerdrSnapshot
   kill?(terminal: string): Promise<HerdrTerminal>
-}
-
-type ProjectLaunchBootstrapContext = {
-  role: ProjectRole
-  projectId: string
-  projectSlug: string
-  projectName: string
-  projectDir: string
-  instructionsFile: string
-  activeWorkFile: string
-  memoryDir: string
-  libraryDir: string
-  /** Directories mounted natively via CLI `--add-dir` flags. */
-  nativeMountedDirs: string[]
-  /**
-   * Mutable context directories carried in the initial bootstrap message
-   * (for `pi`/`vela` without `--add-dir`, or cross-machine remote SSH repos).
-   */
-  bootstrapContextDirs: {
-    repos: ProjectRepo[]
-    linkedFolders: Array<{ id: string; name: string; hostPath: string }>
-    projectDir?: string
-  }
-}
-
-function buildBootstrapContext(input: {
-  role: ProjectRole
-  project: ProjectRecord
-  layout: ReturnType<ProjectStore['layoutFor']>
-  nativeMountedDirs: string[]
-  bootstrapContextDirs: ProjectLaunchBootstrapContext['bootstrapContextDirs']
-}): ProjectLaunchBootstrapContext {
-  const { role, project, layout, nativeMountedDirs, bootstrapContextDirs } =
-    input
-  return {
-    role,
-    projectId: project.id,
-    projectSlug: project.slug,
-    projectName: project.name,
-    projectDir: layout.projectDir,
-    instructionsFile: layout.instructionsFile,
-    activeWorkFile: layout.activeWorkFile,
-    memoryDir: layout.memoryDir,
-    libraryDir: layout.libraryDir,
-    nativeMountedDirs,
-    bootstrapContextDirs,
-  }
+  rm?(terminal: string): Promise<void>
 }
 
 export type LaunchMainOptions = {
@@ -231,6 +186,7 @@ export class ProjectLauncher {
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   private remoteApiProvider: ProjectRemoteApiProvider | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
+  private readonly adoptingAddresses = new Set<string>()
   private readonly idGenerator: () => string
   private readonly now: () => number
 
@@ -266,6 +222,42 @@ export class ProjectLauncher {
       )
     }
     return project
+  }
+
+  private async cleanupRolledBackTerminal(address: string): Promise<void> {
+    await this.herdrClient
+      .label(address, {
+        [PROJECT_LABEL_KEY]: '',
+        [PROJECT_ROLE_LABEL_KEY]: '',
+        [PROJECT_THREAD_LABEL_KEY]: '',
+        [PROJECT_ID_LABEL_KEY]: '',
+      })
+      .catch(() => {})
+    await this.herdrClient.kill?.(address).catch(() => {})
+    await this.herdrClient.rm?.(address).catch(() => {})
+  }
+
+  private async insertUniqueThread(
+    slug: string,
+    thread: ProjectThreadRef,
+  ): Promise<void> {
+    await this.store.mutateThreads(slug, (existing) => {
+      const sameId = existing.find((item) => item.id === thread.id)
+      if (sameId) {
+        throw new Error(
+          `Thread "${thread.id}" already exists in project "${slug}".`,
+        )
+      }
+      const sameAddr = existing.find(
+        (item) => item.terminalAddress === thread.terminalAddress,
+      )
+      if (sameAddr) {
+        throw new Error(
+          `Terminal "${thread.terminalAddress}" is already adopted as thread "${sameAddr.id}" in project "${slug}".`,
+        )
+      }
+      return { next: [...existing, thread], result: undefined }
+    })
   }
 
   private async resolveRemoteApi(
@@ -376,7 +368,7 @@ export class ProjectLauncher {
         mainTerminalAddress: terminal.address,
       })
     } catch (error) {
-      await this.herdrClient.kill?.(terminal.address).catch(() => {})
+      await this.cleanupRolledBackTerminal(terminal.address)
       throw error
     }
 
@@ -424,6 +416,12 @@ export class ProjectLauncher {
     const threadId = input.threadId
       ? assertNonEmptyString(input.threadId, 'threadId')
       : `thr_${this.idGenerator()}`
+    const existingThreads = await this.store.listThreads(project.slug)
+    if (existingThreads.some((item) => item.id === threadId)) {
+      throw new Error(
+        `Thread "${threadId}" already exists in project "${project.slug}".`,
+      )
+    }
     const suffix = this.idGenerator().slice(0, 6)
     const branchName =
       input.branchName?.trim() ||
@@ -539,9 +537,9 @@ export class ProjectLauncher {
     }
 
     try {
-      await this.store.upsertThread(project.slug, thread)
+      await this.insertUniqueThread(project.slug, thread)
     } catch (error) {
-      await this.herdrClient.kill?.(terminal.address).catch(() => {})
+      await this.cleanupRolledBackTerminal(terminal.address)
       await this.worktreeService
         .removeWorktree({
           machine: worktree.machine,
@@ -586,8 +584,24 @@ export class ProjectLauncher {
     rawTerminalAddress: string,
     options: AdoptTerminalOptions = {},
   ): Promise<AdoptTerminalResult> {
-    const project = await this.requireActiveProject(slug)
     const address = normalizeProjectTerminalAddress(rawTerminalAddress)
+    if (this.adoptingAddresses.has(address)) {
+      throw new Error(`Terminal "${address}" adoption is already in progress.`)
+    }
+    this.adoptingAddresses.add(address)
+    try {
+      return await this.adoptTerminalLocked(slug, address, options)
+    } finally {
+      this.adoptingAddresses.delete(address)
+    }
+  }
+
+  private async adoptTerminalLocked(
+    slug: string,
+    address: string,
+    options: AdoptTerminalOptions,
+  ): Promise<AdoptTerminalResult> {
+    const project = await this.requireActiveProject(slug)
     const terminal = await this.herdrClient.get(address)
 
     const existingProjectLabel = terminal.labels[PROJECT_LABEL_KEY]?.trim()
@@ -653,6 +667,12 @@ export class ProjectLauncher {
       ? assertNonEmptyString(options.threadId, 'threadId')
       : terminal.labels[PROJECT_THREAD_LABEL_KEY]?.trim() ||
         `thr_${this.idGenerator()}`
+    const projectThreads = await this.store.listThreads(project.slug)
+    if (projectThreads.some((item) => item.id === threadId)) {
+      throw new Error(
+        `Thread "${threadId}" already exists in project "${project.slug}".`,
+      )
+    }
     const snapshot = this.herdrClient.getSnapshot()
     const rawTitle =
       options.title?.trim() ||
@@ -733,7 +753,7 @@ export class ProjectLauncher {
     }
 
     try {
-      await this.store.upsertThread(project.slug, thread)
+      await this.insertUniqueThread(project.slug, thread)
     } catch (error) {
       await this.herdrClient
         .label(terminal.address, rollbackLabels)

@@ -14,10 +14,11 @@ import type {
   ProjectEngineId,
   ProjectEngineTarget,
   ProjectRecord,
+  ProjectRepo,
   ProjectRole,
 } from '../../shared/projects.ts'
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
-import { physicalPath } from './paths.ts'
+import { type ProjectLayout, physicalPath } from './paths.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in CLI flags and paths
@@ -330,6 +331,53 @@ export function resolveWorkerRepoTarget(
   throw new Error(
     `Project "${project.slug}" has ${project.repos.length} repositories; specify repoId to choose which repository the worker thread should use.`,
   )
+}
+
+export type ProjectLaunchBootstrapContext = {
+  role: ProjectRole
+  projectId: string
+  projectSlug: string
+  projectName: string
+  projectDir: string
+  instructionsFile: string
+  activeWorkFile: string
+  memoryDir: string
+  libraryDir: string
+  /** Directories mounted natively via CLI `--add-dir` flags. */
+  nativeMountedDirs: string[]
+  /**
+   * Mutable context directories carried in the initial bootstrap message
+   * (for `pi`/`vela` without `--add-dir`, or cross-machine remote SSH repos).
+   */
+  bootstrapContextDirs: {
+    repos: ProjectRepo[]
+    linkedFolders: Array<{ id: string; name: string; hostPath: string }>
+    projectDir?: string
+  }
+}
+
+export function buildBootstrapContext(input: {
+  role: ProjectRole
+  project: ProjectRecord
+  layout: ProjectLayout
+  nativeMountedDirs: string[]
+  bootstrapContextDirs: ProjectLaunchBootstrapContext['bootstrapContextDirs']
+}): ProjectLaunchBootstrapContext {
+  const { role, project, layout, nativeMountedDirs, bootstrapContextDirs } =
+    input
+  return {
+    role,
+    projectId: project.id,
+    projectSlug: project.slug,
+    projectName: project.name,
+    projectDir: layout.projectDir,
+    instructionsFile: layout.instructionsFile,
+    activeWorkFile: layout.activeWorkFile,
+    memoryDir: layout.memoryDir,
+    libraryDir: layout.libraryDir,
+    nativeMountedDirs,
+    bootstrapContextDirs,
+  }
 }
 
 export function buildWorktreeBranchSuggestion(

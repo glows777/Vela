@@ -88,6 +88,7 @@ export type ProjectRuntimeEvent =
   | { type: 'thread_launched'; result: LaunchWorkerThreadResult }
   | { type: 'thread_adopted'; result: AdoptTerminalResult }
   | { type: 'reconciled'; result: ReconcileResult }
+  | { type: 'reconcile_error'; error: Error }
   | { type: 'wake_events'; events: ReconcileWakeEvent[] }
   | {
       type: 'thread_todo_updated'
@@ -117,6 +118,7 @@ export type ProjectRuntimeOptions = {
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   remoteApiProvider?: ProjectRemoteApiProvider | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
+  onError?: (error: Error) => void
   idGenerator?: () => string
   now?: () => number
 }
@@ -218,6 +220,7 @@ export class ProjectRuntime {
 
   private readonly controllerOwner: string
   private readonly lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
+  private readonly onError?: (error: Error) => void
   private readonly now: () => number
   private readonly listeners = new Set<(event: ProjectRuntimeEvent) => void>()
   private readonly todoByAddress = new Map<
@@ -233,9 +236,9 @@ export class ProjectRuntime {
   private lastConnection: HerdrConnectionState = 'disconnected'
   private lastTriggerSig: string | null = null
   private lastReconcile: ReconcileResult | null = null
-  private reconcileQueue: Promise<ReconcileResult | null> =
-    Promise.resolve(null)
+  private opQueue: Promise<unknown> = Promise.resolve()
   private startPromise: Promise<ReconcileResult | null> | null = null
+  private disposePromise: Promise<void> | null = null
   private started = false
   private disposed = false
 
@@ -260,6 +263,7 @@ export class ProjectRuntime {
       })
     this.controllerOwner = options.controllerOwner?.trim() || 'vela-projects'
     this.lockOptions = options.lockOptions
+    this.onError = options.onError
     this.now = options.now ?? Date.now
     this.resolveSessionIdentity = options.resolveSessionIdentity ?? null
     this.launcher = new ProjectLauncher({
@@ -369,9 +373,16 @@ export class ProjectRuntime {
     return null
   }
 
-  /** Stops subscriptions, drains pending reconciliation, and releases the controller PID lock. */
+  /** Stops subscriptions, awaits in-flight start/operations, and releases the controller PID lock. */
   async dispose(): Promise<void> {
-    if (this.disposed) return
+    if (this.disposePromise) {
+      return await this.disposePromise
+    }
+    this.disposePromise = this.performDispose()
+    return await this.disposePromise
+  }
+
+  private async performDispose(): Promise<void> {
     this.disposed = true
     this.started = false
     this.unsubscribeSnapshot?.()
@@ -379,7 +390,8 @@ export class ProjectRuntime {
     this.unsubscribeTranscript?.()
     this.unsubscribeTranscript = null
 
-    await this.reconcileQueue.catch(() => {})
+    await this.startPromise?.catch(() => {})
+    await this.opQueue.catch(() => {})
 
     const heldLock = this.lock
     this.lock = null
@@ -391,6 +403,31 @@ export class ProjectRuntime {
     this.listeners.clear()
     this.todoByAddress.clear()
     this.emittedWakeKeys.clear()
+  }
+
+  private reportBackgroundError(cause: unknown): void {
+    if (this.disposed) return
+    const error = cause instanceof Error ? cause : new Error(String(cause))
+    this.onError?.(error)
+    this.emit({ type: 'reconcile_error', error })
+  }
+
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opQueue.then(fn)
+    this.opQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  private syncTriggerSignatureFromCurrentSnapshot(): void {
+    const snapshot = this.herdr.client.getSnapshot()
+    this.lastConnection = snapshot.connection
+    this.lastTriggerSig =
+      snapshot.connection === 'connected'
+        ? buildReconcileTriggerSignature(snapshot)
+        : null
   }
 
   private assertUsable(): void {
@@ -425,48 +462,45 @@ export class ProjectRuntime {
       // Allow offline catch-up wake events after an `hc` restart or reconnect.
       this.emittedWakeKeys.clear()
     }
-    void this.enqueueReconcile(snapshot, { catchUpAttention: reconnected })
+    this.enqueueReconcile(snapshot, { catchUpAttention: reconnected }).catch(
+      (error) => this.reportBackgroundError(error),
+    )
   }
 
   private enqueueReconcile(
     snapshot: HerdrSnapshot,
     options?: ReconcileProjectsOptions,
   ): Promise<ReconcileResult | null> {
-    const run = this.reconcileQueue
-      .catch(() => null)
-      .then(async () => {
-        if (this.disposed) return null
-        const result = await reconcileProjects(this.store, snapshot, {
-          now: this.now,
-          resolveSessionIdentity: this.resolveSessionIdentity ?? undefined,
-          labelTerminal: (addr, labels) =>
-            this.herdr.client.label(addr, labels),
-          ...options,
-        })
-        if (this.disposed) return result
-        this.lastReconcile = result
-        this.emit({ type: 'reconciled', result })
-
-        const terminalByAddr = new Map(
-          snapshot.terminals.map((t) => [t.address, t]),
-        )
-        const freshWakes: ReconcileWakeEvent[] = []
-        for (const event of result.wakeEvents) {
-          const key = wakeDedupKey(
-            event,
-            terminalByAddr.get(event.terminalAddress),
-          )
-          if (this.emittedWakeKeys.has(key)) continue
-          this.emittedWakeKeys.add(key)
-          freshWakes.push(event)
-        }
-        if (freshWakes.length > 0) {
-          this.emit({ type: 'wake_events', events: freshWakes })
-        }
-        return result
+    return this.enqueueOp(async () => {
+      if (this.disposed) return null
+      const result = await reconcileProjects(this.store, snapshot, {
+        now: this.now,
+        resolveSessionIdentity: this.resolveSessionIdentity ?? undefined,
+        labelTerminal: (addr, labels) => this.herdr.client.label(addr, labels),
+        ...options,
       })
-    this.reconcileQueue = run
-    return run
+      if (this.disposed) return result
+      this.lastReconcile = result
+      this.emit({ type: 'reconciled', result })
+
+      const terminalByAddr = new Map(
+        snapshot.terminals.map((t) => [t.address, t]),
+      )
+      const freshWakes: ReconcileWakeEvent[] = []
+      for (const event of result.wakeEvents) {
+        const key = wakeDedupKey(
+          event,
+          terminalByAddr.get(event.terminalAddress),
+        )
+        if (this.emittedWakeKeys.has(key)) continue
+        this.emittedWakeKeys.add(key)
+        freshWakes.push(event)
+      }
+      if (freshWakes.length > 0) {
+        this.emit({ type: 'wake_events', events: freshWakes })
+      }
+      return result
+    })
   }
 
   /** Explicitly runs reconciliation against `snapshot` (or the current `HerdrClient` snapshot). */
@@ -550,9 +584,13 @@ export class ProjectRuntime {
     options?: LaunchMainOptions,
   ): Promise<LaunchMainResult> {
     this.assertUsable()
-    const result = await this.launcher.launchMain(slug, options)
-    this.emit({ type: 'main_launched', result })
-    return result
+    return await this.enqueueOp(async () => {
+      this.assertUsable()
+      const result = await this.launcher.launchMain(slug, options)
+      this.syncTriggerSignatureFromCurrentSnapshot()
+      this.emit({ type: 'main_launched', result })
+      return result
+    })
   }
 
   async launchWorkerThread(
@@ -560,9 +598,13 @@ export class ProjectRuntime {
     input: LaunchWorkerThreadInput,
   ): Promise<LaunchWorkerThreadResult> {
     this.assertUsable()
-    const result = await this.launcher.launchWorkerThread(slug, input)
-    this.emit({ type: 'thread_launched', result })
-    return result
+    return await this.enqueueOp(async () => {
+      this.assertUsable()
+      const result = await this.launcher.launchWorkerThread(slug, input)
+      this.syncTriggerSignatureFromCurrentSnapshot()
+      this.emit({ type: 'thread_launched', result })
+      return result
+    })
   }
 
   async adoptTerminal(
@@ -571,13 +613,17 @@ export class ProjectRuntime {
     options?: AdoptTerminalOptions,
   ): Promise<AdoptTerminalResult> {
     this.assertUsable()
-    const result = await this.launcher.adoptTerminal(
-      slug,
-      terminalAddress,
-      options,
-    )
-    this.emit({ type: 'thread_adopted', result })
-    return result
+    return await this.enqueueOp(async () => {
+      this.assertUsable()
+      const result = await this.launcher.adoptTerminal(
+        slug,
+        terminalAddress,
+        options,
+      )
+      this.syncTriggerSignatureFromCurrentSnapshot()
+      this.emit({ type: 'thread_adopted', result })
+      return result
+    })
   }
 
   // --- Passive native Todo/Plan projection (ZERO custom Todo) ---

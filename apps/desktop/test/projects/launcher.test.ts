@@ -63,6 +63,7 @@ function makeFakeHerdrClient() {
     labels: Record<string, string>
   }> = []
   const killCalls: string[] = []
+  const rmCalls: string[] = []
   let failNextRun: Error | null = null
 
   const getSnapshot = (): HerdrSnapshot => ({
@@ -152,6 +153,10 @@ function makeFakeHerdrClient() {
       terminals.set(terminal, updated)
       return updated
     },
+    async rm(terminal: string): Promise<void> {
+      rmCalls.push(terminal)
+      terminals.delete(terminal)
+    },
   }
 
   return {
@@ -160,6 +165,7 @@ function makeFakeHerdrClient() {
     runCalls,
     labelCalls,
     killCalls,
+    rmCalls,
     setFailNextRun: (err: Error) => {
       failNextRun = err
     },
@@ -707,6 +713,93 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     await worktreeService.removeWorktree({
       machine: null,
       worktreePath: wt.worktreePath,
+      deleteBranch: true,
+      force: true,
+    })
+    worktreeService.dispose()
+  })
+
+  test('rejects duplicate explicit threadId and cleans up --keep labels+rm on post-launch persistence rollback', async () => {
+    const agentDir = makeTempDir('vela-rb-agent-')
+    const fakeHome = makeTempDir('vela-rb-home-')
+    const repo = initGitRepo('rollback')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const libraryService = new ProjectLibraryService({ store })
+    const worktreeService = new GitWorktreeService({ home: fakeHome })
+    const herdr = makeFakeHerdrClient()
+
+    const launcher = new ProjectLauncher({
+      store,
+      libraryService,
+      worktreeService,
+      herdrClient: herdr.client,
+      launchOptions: { home: fakeHome, env: {} },
+    })
+
+    const proj = await store.createProject({
+      name: 'Rollback Guard',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+
+    // First worker with explicit threadId succeeds
+    const first = await launcher.launchWorkerThread(proj.slug, {
+      title: 'First worker',
+      repoId: 'r1',
+      threadId: 'thr_unique_1',
+      runSetupScript: false,
+    })
+
+    // Blocker #1: duplicate explicit threadId fails fast without creating a worktree or overwriting
+    await expect(
+      launcher.launchWorkerThread(proj.slug, {
+        title: 'Colliding worker',
+        repoId: 'r1',
+        threadId: 'thr_unique_1',
+        runSetupScript: false,
+      }),
+    ).rejects.toThrow(/already exists/i)
+
+    // Blocker #3: if persistence fails after `--keep` launch, rollback clears labels, kills, and rm's terminal
+    const origMutateThreads = store.mutateThreads.bind(store)
+    store.mutateThreads = async () => {
+      throw new Error('disk full during persist')
+    }
+    await expect(
+      launcher.launchWorkerThread(proj.slug, {
+        title: 'Failed persist worker',
+        repoId: 'r1',
+        threadId: 'thr_fail_persist',
+        runSetupScript: false,
+      }),
+    ).rejects.toThrow(/disk full during persist/)
+    store.mutateThreads = origMutateThreads
+
+    // Rolled-back terminal was cleared of project labels, killed, and removed from hc!
+    expect(herdr.rmCalls.length).toBe(1)
+    expect(herdr.killCalls.length).toBe(1)
+    const clearedLabelCall = herdr.labelCalls.find(
+      (c) =>
+        c.terminal === herdr.rmCalls[0] &&
+        c.labels[PROJECT_LABEL_KEY] === '' &&
+        c.labels[PROJECT_ROLE_LABEL_KEY] === '',
+    )
+    expect(clearedLabelCall).toBeDefined()
+    expect(herdr.terminals.has(herdr.rmCalls[0]!)).toBe(false)
+
+    // Same rollback hygiene for launchMain when updateProject fails
+    const origUpdateProject = store.updateProject.bind(store)
+    store.updateProject = async () => {
+      throw new Error('main persist failed')
+    }
+    await expect(launcher.launchMain(proj.slug)).rejects.toThrow(
+      /main persist failed/,
+    )
+    store.updateProject = origUpdateProject
+    expect(herdr.rmCalls.length).toBe(2)
+
+    await worktreeService.removeWorktree({
+      machine: null,
+      worktreePath: first.worktree.worktreePath,
       deleteBranch: true,
       force: true,
     })

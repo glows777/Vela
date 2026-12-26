@@ -232,4 +232,47 @@ describe('Projects single-controller PID lock (socket-lock)', () => {
     await fulfilled[0]!.value.release()
     expect(readdirSync(root.agentDir)).toEqual([])
   })
+
+  test('concurrent release() callers wait for unlink and mid-init wait honors full contentionWaitMs past 160ms', async () => {
+    const root = makeRoot()
+    const lock = await acquireProjectsControllerLock(root, { owner: 'desktop' })
+
+    // Concurrent release() callers MUST both wait until the lockfile is actually unlinked.
+    const [r1, r2] = await Promise.all([lock.release(), lock.release()])
+    expect([r1, r2].sort()).toEqual([false, true])
+    expect(existsSync(lock.lockPath)).toBe(false)
+    expect(lock.isHeld()).toBe(false)
+
+    // Mid-init empty/corrupt lock waits past 160ms (would have cut off early at 8*20ms before fix)
+    // and succeeds cleanly if the file disappears at 200ms within contentionWaitMs=400ms.
+    const lockPath = resolveProjectsControllerLockPath(root)
+    writeFileSync(lockPath, '{', { mode: 0o600 })
+    const timer = setTimeout(() => {
+      rmSync(lockPath, { force: true })
+    }, 200)
+    try {
+      const acquired = await acquireProjectsControllerLock(root, {
+        owner: 'bridge',
+        staleCorruptMs: 5_000,
+        contentionWaitMs: 450,
+      })
+      expect(acquired.info.owner).toBe('bridge')
+      await acquired.release()
+    } finally {
+      clearTimeout(timer)
+    }
+
+    // If still unreadable after full contentionWaitMs, throws LOCK_CORRUPT with mid-initialization detail.
+    writeFileSync(lockPath, '{', { mode: 0o600 })
+    const started = Date.now()
+    await expect(
+      acquireProjectsControllerLock(root, {
+        owner: 'bridge',
+        staleCorruptMs: 5_000,
+        contentionWaitMs: 220,
+      }),
+    ).rejects.toThrow(/unreadable or mid-initialization/i)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190)
+    rmSync(lockPath, { force: true })
+  })
 })

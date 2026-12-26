@@ -372,6 +372,145 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     await nextRuntime.dispose()
   })
 
+  test('preserves worktreePath/repoId/baseRef under live snapshot events, handles background errors safely, and serializes concurrent dispose/start', async () => {
+    const agentDir = makeTempDir('vela-rt-race-agent-')
+    const fakeHome = makeTempDir('vela-rt-race-home-')
+    const repo = initGitRepo('rt-race')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const reportedErrors: Error[] = []
+    const runtime = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      controllerOwner: 'desktop',
+      launchOptions: { home: fakeHome, env: {} },
+      onError: (err) => reportedErrors.push(err),
+    })
+    const events: ProjectRuntimeEvent[] = []
+    runtime.subscribe((ev) => events.push(ev))
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Metadata Safe',
+      repos: [
+        { id: 'repo-1', path: repo, machine: null, defaultBranch: 'main' },
+      ],
+    })
+
+    // Blocker #1: Controllable host emits snapshot synchronously inside `client.run()` BEFORE
+    // `launcher.ts` persists `threads.json`. Verify `worktreePath`, `repoId`, and `baseRef`
+    // survive BOTH launchWorkerThread AND subsequent live snapshot reconciliations!
+    const worker = await runtime.launchWorkerThread(proj.slug, {
+      title: 'Race protected worker',
+      repoId: 'repo-1',
+      runSetupScript: false,
+    })
+    cleanupCallbacks.push(async () => {
+      await controllable.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: worker.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {})
+    })
+
+    // Trigger another live snapshot transition right away
+    controllable.updateTerminal(worker.terminal.address, {
+      turn: 1,
+      status: { state: 'done' },
+    })
+    await runtime.reconcileNow()
+
+    const persistedAfterLaunch = (await runtime.listThreads(proj.slug)).find(
+      (t) => t.id === worker.thread.id,
+    )!
+    expect(persistedAfterLaunch.worktreePath).toBe(worker.worktree.worktreePath)
+    expect(persistedAfterLaunch.repoId).toBe('repo-1')
+    expect(persistedAfterLaunch.baseRef).toBe('main')
+    expect(persistedAfterLaunch.status).toBe('ready_for_review')
+
+    // Blocker #1 for adoptTerminal: `client.label()` emits snapshot synchronously BEFORE persistence!
+    const adoptedWt = await controllable.host.worktreeService.createWorktree({
+      machine: null,
+      repoPath: repo,
+      branchName: 'feat/adopt-race',
+      baseRef: 'main',
+      runSetupScript: false,
+    })
+    cleanupCallbacks.push(async () => {
+      await controllable.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: adoptedWt.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {})
+    })
+    const standalone = await controllable.host.client.run({
+      argv: ['claude'],
+      cwd: adoptedWt.worktreePath,
+      keep: true,
+    })
+    const adopted = await runtime.adoptTerminal(proj.slug, standalone.address)
+    await runtime.reconcileNow()
+    const persistedAdopted = (await runtime.listThreads(proj.slug)).find(
+      (t) => t.id === adopted.thread.id,
+    )!
+    expect(persistedAdopted.worktreePath).toBe(
+      physicalPath(adoptedWt.worktreePath),
+    )
+    expect(persistedAdopted.repoId).toBe('repo-1')
+    expect(persistedAdopted.baseRef).toBe('main')
+
+    // Blocker #2: Background reconcile failure surfaces via onError + reconcile_error event (zero unhandled rejection),
+    // while explicit reconcileNow() still rejects loudly to its caller.
+    writeFileSync(
+      runtime.store.layoutFor(proj.slug).threadsFile,
+      '{broken-json',
+    )
+    controllable.updateTerminal(worker.terminal.address, {
+      status: { state: 'error', msg: 'boom' },
+    })
+    await Bun.sleep(40)
+    expect(reportedErrors.length).toBeGreaterThanOrEqual(1)
+    expect(events.some((e) => e.type === 'reconcile_error')).toBe(true)
+    await expect(runtime.reconcileNow()).rejects.toThrow(
+      /Failed to reconcile project\(s\)/,
+    )
+
+    // Restore valid threads.json and test Blocker #5: concurrent dispose() during in-flight start()
+    writeFileSync(runtime.store.layoutFor(proj.slug).threadsFile, '[]\n')
+    await runtime.dispose()
+
+    const racingRt = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      controllerOwner: 'racing-desktop',
+    })
+    const startP = racingRt.start().catch(() => null)
+    const [d1, d2] = await Promise.all([racingRt.dispose(), racingRt.dispose()])
+    expect(d1).toBeUndefined()
+    expect(d2).toBeUndefined()
+    await startP
+
+    // Immediately after dispose() resolves, lock MUST be unlinked so a fresh controller starts cleanly!
+    expect((await inspectProjectsControllerLock(racingRt.root)).state).toBe(
+      'free',
+    )
+    const cleanFollowUp = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      controllerOwner: 'clean-followup',
+    })
+    await cleanFollowUp.start()
+    expect(cleanFollowUp.getState().lock?.owner).toBe('clean-followup')
+    await cleanFollowUp.dispose()
+  })
+
   test('integrates end-to-end against a real isolated hc daemon (launch, labels, env, --keep exit, and restart reconciliation)', async () => {
     const hcBin = findHcBinary()
     if (!hcBin) return

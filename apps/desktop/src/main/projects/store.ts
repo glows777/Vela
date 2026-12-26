@@ -580,6 +580,29 @@ export class ProjectStore {
     )
   }
 
+  /** Atomically transforms `threads.json` under `.project-<slug>.lock` with schema validation. */
+  async mutateThreads<R>(
+    slug: string,
+    mutate: (existing: readonly ProjectThreadRef[]) => {
+      next?: ProjectThreadRef[]
+      result: R
+    },
+  ): Promise<R> {
+    return await this.mutateCollection(
+      slug,
+      (layout) => layout.threadsFile,
+      validateThreadsList,
+      (existing, filePath) => {
+        const outcome = mutate(existing)
+        if (outcome.next === undefined) return { result: outcome.result }
+        const validated = outcome.next.map((item, idx) =>
+          validateThreadRef(item, idx, filePath),
+        )
+        return { next: validated, result: outcome.result }
+      },
+    )
+  }
+
   async removeThread(slug: string, threadId: string): Promise<boolean> {
     const safeId = assertNonEmptyString(threadId, 'threadId')
     return await this.mutateCollection(

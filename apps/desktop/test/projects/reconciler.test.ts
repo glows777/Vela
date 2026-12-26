@@ -334,5 +334,157 @@ describe('reconciler (startup & hc reconnect)', () => {
         { isSleeping: true },
       ),
     ).toEqual({ status: 'ready_for_review', wakeKind: null })
+
+    // Blocker #4b: waiting_human -> live idle at turn 0 stays working (never premature ready_for_review)
+    expect(
+      deriveProjectThreadStatus(
+        makeTerminal({ state: 'live', status: null, turn: 0 }),
+        'waiting_human',
+      ),
+    ).toEqual({ status: 'working', wakeKind: null })
+    expect(
+      deriveProjectThreadStatus(
+        makeTerminal({ state: 'live', status: null, turn: 1 }),
+        'waiting_human',
+      ),
+    ).toEqual({ status: 'ready_for_review', wakeKind: 'completed' })
+  })
+
+  test('prevents disappeared wake spam, skips concurrently deleted projects, and finishes healthy projects on error', async () => {
+    const store = makeStore()
+    const healthy = await store.createProject({ name: 'Healthy' })
+    const doomed = await store.createProject({ name: 'Doomed' })
+    const corrupt = await store.createProject({ name: 'Corrupt' })
+
+    const makeRef = (
+      id: string,
+      address: string,
+      status: ProjectThreadRef['status'],
+    ): ProjectThreadRef => ({
+      id,
+      title: id,
+      terminalAddress: address,
+      machine: null,
+      engine: 'claude',
+      status,
+      pinned: false,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    })
+
+    // Blocker #4a: ready_for_review missing thread NEVER emits disappeared wake;
+    // waiting_human missing thread emits ONLY when catchUpAttention is true.
+    await store.upsertThread(
+      healthy.slug,
+      makeRef('thr_rfr', 't-rfr', 'ready_for_review'),
+    )
+    await store.upsertThread(
+      healthy.slug,
+      makeRef('thr_wh', 't-wh', 'waiting_human'),
+    )
+    await store.upsertThread(
+      healthy.slug,
+      makeRef('thr_wrk', 't-wrk', 'working'),
+    )
+
+    const steady = await reconcileProjects(
+      store,
+      makeSnapshot({ terminals: [] }),
+      {
+        catchUpAttention: false,
+        now: () => 10_000,
+      },
+    )
+    const steadyHealthy = steady.projects.find(
+      (p) => p.projectSlug === healthy.slug,
+    )!
+    expect(steadyHealthy.disappearedThreads.map((t) => t.id).sort()).toEqual([
+      'thr_rfr',
+      'thr_wh',
+      'thr_wrk',
+    ])
+    // Only the working -> waiting_human transition emits disappeared in steady state!
+    expect(steadyHealthy.wakeEvents.map((w) => w.threadId)).toEqual(['thr_wrk'])
+
+    // A second steady reconcile emits ZERO disappeared wake events (no spam!).
+    const steady2 = await reconcileProjects(
+      store,
+      makeSnapshot({ terminals: [] }),
+      {
+        catchUpAttention: false,
+        now: () => 11_000,
+      },
+    )
+    const steady2Healthy = steady2.projects.find(
+      (p) => p.projectSlug === healthy.slug,
+    )!
+    expect(steady2Healthy.wakeEvents).toEqual([])
+
+    // On reconnect (catchUpAttention: true), waiting_human threads catch up, while ready_for_review stays silent.
+    const catchUp = await reconcileProjects(
+      store,
+      makeSnapshot({ terminals: [] }),
+      {
+        catchUpAttention: true,
+        now: () => 12_000,
+      },
+    )
+    const catchUpHealthy = catchUp.projects.find(
+      (p) => p.projectSlug === healthy.slug,
+    )!
+    expect(catchUpHealthy.wakeEvents.map((w) => w.threadId).sort()).toEqual([
+      'thr_wh',
+      'thr_wrk',
+    ])
+
+    // Blocker #2: concurrent deleteProject skips deleted project cleanly without aborting others.
+    const origListThreads = store.listThreads.bind(store)
+    store.listThreads = async (slug: string) => {
+      if (slug === doomed.slug) {
+        await store.deleteProject(doomed.slug)
+      }
+      return await origListThreads(slug)
+    }
+    const afterDelete = await reconcileProjects(
+      store,
+      makeSnapshot({ terminals: [] }),
+    )
+    expect(afterDelete.projects.map((p) => p.projectSlug).sort()).toEqual([
+      corrupt.slug,
+      healthy.slug,
+    ])
+    store.listThreads = origListThreads
+
+    // Blocker #2: corrupt JSON in one project still reconciles healthy sibling before throwing.
+    await store.upsertThread(
+      healthy.slug,
+      makeRef('thr_live', 't-live', 'working'),
+    )
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(store.layoutFor(corrupt.slug).threadsFile, '{corrupt')
+    await expect(
+      reconcileProjects(
+        store,
+        makeSnapshot({
+          terminals: [
+            makeTerminal({
+              address: 't-live',
+              state: 'finished',
+              exit_code: 0,
+              labels: {
+                [PROJECT_LABEL_KEY]: healthy.slug,
+                [PROJECT_ROLE_LABEL_KEY]: 'thread',
+                [PROJECT_THREAD_LABEL_KEY]: 'thr_live',
+              },
+            }),
+          ],
+        }),
+      ),
+    ).rejects.toThrow(/Failed to reconcile project\(s\): corrupt/)
+    // Healthy sibling WAS still reconciled despite corrupt sibling!
+    const healthyThreads = await store.listThreads(healthy.slug)
+    expect(healthyThreads.find((t) => t.id === 'thr_live')?.status).toBe(
+      'ready_for_review',
+    )
   })
 })
