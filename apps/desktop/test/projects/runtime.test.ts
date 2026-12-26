@@ -528,7 +528,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     const hcEnv = {
       ...process.env,
       HOME: fakeHome,
+      TERM: 'xterm-256color',
       HC_SOCKET: sock,
+      VELA_DIR: agentDir,
       VELA_MODEL: 'mock',
       VELA_OFFLINE: '1',
       VELA_SKIP_VERSION_CHECK: '1',
@@ -700,7 +702,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       (w) => w.threadId === worker.thread.id,
     )
     expect(workerWake).toBeDefined()
-    expect(['error', 'completed']).toContain(workerWake!.kind)
+    expect(workerWake!.kind).toBe('error')
 
     await rt2.dispose()
     expect(existsSync(rt2.root.agentDir)).toBe(true)

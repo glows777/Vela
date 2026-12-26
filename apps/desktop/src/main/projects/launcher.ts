@@ -316,6 +316,7 @@ export class ProjectLauncher {
       target,
       mountDirs: localMountCandidates,
       initialPrompt: options.initialPrompt,
+      bypassPermissions: options.bypassPermissions,
     })
     const supportsNativeMount =
       ENGINE_CLI_CAPABILITIES[target.engine].supportsAddDir
@@ -458,6 +459,7 @@ export class ProjectLauncher {
         target,
         mountDirs: localMountCandidates,
         initialPrompt: input.initialPrompt,
+        bypassPermissions: input.bypassPermissions,
       })
       argv = built.argv
       nativeMountedDirs = built.nativeMountedDirs

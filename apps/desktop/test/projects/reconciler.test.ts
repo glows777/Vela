@@ -335,6 +335,35 @@ describe('reconciler (startup & hc reconnect)', () => {
       ),
     ).toEqual({ status: 'ready_for_review', wakeKind: null })
 
+    // Live-verifier regression: `hc kill` on engines like `pi` that trap SIGHUP/SIGTERM and exit 0
+    // reports `{ state: 'finished', exit_code: 0, signal: null, reason: 'killed' }` -> MUST be error/waiting_human!
+    expect(
+      deriveProjectThreadStatus(
+        makeTerminal({
+          state: 'finished',
+          exit_code: 0,
+          signal: null,
+          reason: 'killed',
+          status: null,
+        }),
+        'working',
+      ),
+    ).toEqual({ status: 'waiting_human', wakeKind: 'error' })
+
+    // Normal clean exit (`reason: 'exited'`, `exit_code: 0`) remains completed / ready_for_review.
+    expect(
+      deriveProjectThreadStatus(
+        makeTerminal({
+          state: 'finished',
+          exit_code: 0,
+          signal: null,
+          reason: 'exited',
+          status: null,
+        }),
+        'working',
+      ),
+    ).toEqual({ status: 'ready_for_review', wakeKind: 'completed' })
+
     // Blocker #4b: waiting_human -> live idle at turn 0 stays working (never premature ready_for_review)
     expect(
       deriveProjectThreadStatus(

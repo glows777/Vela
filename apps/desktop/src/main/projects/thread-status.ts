@@ -140,10 +140,23 @@ export function detectProjectEngineFromTerminal(
   return null
 }
 
+const ABNORMAL_FINISH_REASONS = new Set([
+  'killed',
+  'lost',
+  'error',
+  'failed',
+  'crashed',
+  'timeout',
+  'timed_out',
+  'aborted',
+])
+
 function isErroredFinishedTerminal(terminal: HerdrTerminal): boolean {
   if (terminal.status?.state === 'error') return true
   if (terminal.signal !== null) return true
   if (terminal.exit_code !== null && terminal.exit_code !== 0) return true
+  const reason = terminal.reason?.trim().toLowerCase()
+  if (reason && ABNORMAL_FINISH_REASONS.has(reason)) return true
   return false
 }
 

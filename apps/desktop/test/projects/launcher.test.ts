@@ -215,7 +215,7 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       unmountedDirs: [],
     })
 
-    // Codex: -m, -c model_reasoning_effort="...", repeatable --add-dir
+    // Codex: -m, -c model_reasoning_effort="...", -s workspace-write when mounting --add-dir without bypassPermissions
     expect(
       buildProjectEngineArgv({
         target: { engine: 'codex', model: 'gpt-5.4', effort: 'xhigh' },
@@ -228,12 +228,31 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
         'gpt-5.4',
         '-c',
         'model_reasoning_effort="xhigh"',
+        '-s',
+        'workspace-write',
         '--add-dir',
         '/repo-a',
       ],
       nativeMountedDirs: ['/repo-a'],
       unmountedDirs: [],
     })
+
+    // Codex with bypassPermissions=true omits -s workspace-write so prepareCodexLaunch applies bypass flag cleanly
+    expect(
+      buildProjectEngineArgv({
+        target: { engine: 'codex' },
+        mountDirs: ['/repo-a'],
+        bypassPermissions: true,
+      }).argv,
+    ).toEqual(['codex', '--add-dir', '/repo-a'])
+
+    // Codex with no mountDirs omits -s workspace-write
+    expect(
+      buildProjectEngineArgv({
+        target: { engine: 'codex' },
+        mountDirs: [],
+      }).argv,
+    ).toEqual(['codex'])
 
     // AGY: repeatable --add-dir, --model, --effort, --prompt-interactive=...
     expect(

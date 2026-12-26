@@ -130,6 +130,7 @@ export function buildProjectEngineArgv(input: {
   target: ProjectEngineTarget
   mountDirs: readonly string[]
   initialPrompt?: string
+  bypassPermissions?: boolean
 }): {
   argv: string[]
   nativeMountedDirs: string[]
@@ -158,15 +159,28 @@ export function buildProjectEngineArgv(input: {
 
   const nativeMountedDirs: string[] = []
   const unmountedDirs: string[] = []
+  const mountArgs: string[] = []
   for (const dir of input.mountDirs) {
     const safeDir = assertSafeCliValue(dir, 'mount directory')
     if (capability.supportsAddDir && capability.addDirFlag) {
-      argv.push(capability.addDirFlag, safeDir)
+      mountArgs.push(capability.addDirFlag, safeDir)
       nativeMountedDirs.push(safeDir)
     } else {
       unmountedDirs.push(safeDir)
     }
   }
+
+  // Codex rejects `--add-dir` with exit code 1 under its default read-only sandbox;
+  // pass `-s workspace-write` unless `bypassPermissions` is enabled (in which case
+  // `prepareCodexLaunch` supplies `--dangerously-bypass-approvals-and-sandbox`).
+  if (
+    target.engine === 'codex' &&
+    nativeMountedDirs.length > 0 &&
+    input.bypassPermissions !== true
+  ) {
+    argv.push('-s', 'workspace-write')
+  }
+  argv.push(...mountArgs)
 
   const prompt = input.initialPrompt?.trim()
   if (prompt) {
