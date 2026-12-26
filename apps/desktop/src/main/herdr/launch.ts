@@ -47,6 +47,7 @@ import {
 } from './open-herdr.ts'
 import { resolveHerdrSocket } from './socket.ts'
 import { createHerdrLaunchWorktree, type GitCommandRunner } from './worktree.ts'
+import type { GitWorktreeService } from './worktree-service.ts'
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 5_000
 const DEFAULT_REMOTE_LAUNCH_TIMEOUT_MS = 15_000
@@ -68,6 +69,7 @@ export type HerdrLaunchOptions = FindHerdrAppOptions & {
   userRuntimeDir?: string | null
   piTelemetryExtensionPath?: string
   runGit?: GitCommandRunner
+  worktreeService?: Pick<GitWorktreeService, 'createWorktree'>
 }
 
 export type HerdrLaunchClient = {
@@ -370,12 +372,21 @@ function isValidHerdrTemplateCommand(
   )
 }
 
+function isHeadlessBackgroundLaunch(input: HerdrRunInput): boolean {
+  return (
+    input.background === true || Boolean(input.labels?.['vela.project']?.trim())
+  )
+}
+
 function canLaunchViaHerdrApp(
   input: HerdrRunInput,
   preparedArgv: readonly string[] | undefined,
   isTemplate: boolean,
 ): boolean {
   if (!preparedArgv || preparedArgv.length === 0) return false
+  // Project threads (`vela.project`) and explicit background launches MUST stay
+  // headless on `herdr-core` so they never pop visible tabs in `Herdr.app`.
+  if (isHeadlessBackgroundLaunch(input)) return false
   // `herdr-core` only expands templates when raw `argv[0]` is the template name;
   // `Herdr.app` shell-wraps `argv` (`zsh -lic` / `sh -c`), which breaks templates.
   if (isTemplate) return false
@@ -457,19 +468,29 @@ export async function launchHerdrTerminal(
   const machine = input.on?.trim() || null
   let worktreeInput = input
   if (input.worktree) {
-    if (machine) {
-      throw new Error(
-        'Git worktree launch is currently supported only for local workspaces',
-      )
-    }
     if (!input.cwd?.trim()) {
       throw new Error('Cannot create a Git worktree without a workspace folder')
     }
     const agentHint = input.argv?.[0] || 'agent'
-    const created = await createHerdrLaunchWorktree(input.cwd, agentHint, {
-      home: options.home,
-      runGit: options.runGit,
-    })
+    const created = options.worktreeService
+      ? await options.worktreeService.createWorktree({
+          machine,
+          repoPath: input.cwd,
+          baseRef: input.worktreeBaseRef,
+          agentHint,
+          runSetupScript: true,
+        })
+      : await createHerdrLaunchWorktree(input.cwd, agentHint, {
+          machine,
+          baseRef: input.worktreeBaseRef,
+          runSetupScript: true,
+          home: options.home,
+          env: options.env,
+          runGit: options.runGit,
+          machineExec: client.machineExec
+            ? (execOpts) => client.machineExec!(execOpts)
+            : undefined,
+        })
     worktreeInput = {
       ...input,
       cwd: created.worktreePath,
@@ -580,6 +601,8 @@ export async function launchHerdrTerminal(
     bypassPermissions: _omittedBypass,
     injectHostContext: _omittedInjectHostContext,
     worktree: _omittedWorktree,
+    worktreeBaseRef: _omittedWorktreeBaseRef,
+    background: _omittedBackground,
     argv: _omittedArgv,
     ...restInput
   } = worktreeInput
@@ -587,7 +610,9 @@ export async function launchHerdrTerminal(
     preparedArgv && isBareDefaultShellArgv(preparedArgv),
   )
   const fallbackLabels: Record<string, string> = {
-    ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
+    ...(!isHeadlessBackgroundLaunch(input) &&
+    targetSpace.localSpaceId &&
+    !input.labels?.[HERDR_SPACE_LABEL]
       ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }
       : {}),
     ...preparedLabels,

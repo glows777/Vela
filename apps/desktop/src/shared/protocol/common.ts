@@ -15,6 +15,25 @@ export function isPlainRecord(
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+export function isValidGitRef(raw: string): boolean {
+  const trimmed = raw.trim()
+  return !(
+    !trimmed ||
+    trimmed.length > 256 ||
+    PROTOCOL_CONTROL_CHARS_RE.test(trimmed) ||
+    /\s/.test(trimmed) ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('.') ||
+    trimmed.includes('..') ||
+    trimmed.includes('//') ||
+    trimmed.includes('@{') ||
+    /[~^:?*[\\]/.test(trimmed) ||
+    trimmed.split('/').some((seg) => seg === '.' || seg.endsWith('.lock'))
+  )
+}
+
 export const HerdrConnectionStateSchema = z
   .enum(HERDR_CONNECTION_STATES)
   .meta({ id: 'HerdrConnectionState' })

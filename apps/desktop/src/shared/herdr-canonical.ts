@@ -117,4 +117,5 @@ export type HerdrLaunchAgentIntent = {
   bypassPermissions?: boolean
   injectHostContext?: boolean
   worktree?: boolean
+  worktreeBaseRef?: string
 }

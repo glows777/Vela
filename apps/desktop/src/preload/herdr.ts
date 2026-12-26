@@ -297,5 +297,11 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     getPermissionState: (terminal) =>
       ask({ method: 'getPermissionState', terminal }),
     setPermissionMode: (input) => ask({ method: 'setPermissionMode', input }),
+    listWorktreeBranches: (input) =>
+      ask({ method: 'listWorktreeBranches', input }),
+    inspectWorktree: (input) => ask({ method: 'inspectWorktree', input }),
+    removeWorktree: (input) => ask({ method: 'removeWorktree', input }),
+    getWorktreePrStatus: (input) =>
+      ask({ method: 'getWorktreePrStatus', input }),
   }
 }

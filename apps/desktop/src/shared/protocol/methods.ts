@@ -110,6 +110,10 @@ export const HERDR_METHODS = [
   'searchTranscripts',
   'getPermissionState',
   'setPermissionMode',
+  'listWorktreeBranches',
+  'inspectWorktree',
+  'removeWorktree',
+  'getWorktreePrStatus',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [

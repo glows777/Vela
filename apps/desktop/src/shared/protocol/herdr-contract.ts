@@ -114,6 +114,10 @@ import {
   HerdrTransportRetryStateSchema,
   HerdrWakeTerminalResultSchema,
 } from './herdr-wire-schemas.ts'
+import {
+  HERDR_WORKTREE_METHODS,
+  HERDR_WORKTREE_MODELS,
+} from './herdr-worktree-schemas.ts'
 import { HERDR_REQUEST } from './methods.ts'
 
 const UTF8_ENCODER = new TextEncoder()
@@ -717,6 +721,7 @@ export const herdrRpcContract = defineRpcContract({
       result: z.boolean(),
     },
     ...HERDR_SEARCH_PERM_METHODS,
+    ...HERDR_WORKTREE_METHODS,
   },
   models: {
     HerdrRunInput: HerdrRunInputSchema,
@@ -786,5 +791,6 @@ export const herdrRpcContract = defineRpcContract({
     HerdrSetScheduledSendInput: HerdrSetScheduledSendInputSchema,
     HerdrArchivedChat: HerdrArchivedChatSchema,
     ...HERDR_SEARCH_PERM_MODELS,
+    ...HERDR_WORKTREE_MODELS,
   },
 })

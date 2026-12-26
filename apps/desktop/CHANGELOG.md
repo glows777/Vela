@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Unified local & remote Herdr Git worktree backend (`GitWorktreeService`, Slice B1)**: added stateless Electron-free local (`execFile`) and remote SSH (`herdr-core` `machine.exec` / `hc exec --on`) Git worktree listing, branch discovery (`origin/HEAD` default-branch detection), creation with explicit `worktreeBaseRef`, optional regular-file `.vela/worktree-setup.sh` execution (with symlink guards, timeout, and automatic worktree/branch rollback on failure), dirty/unpushed/landed inspection backed by a persistent `0600` `(headSha, baseSha)` JSON cache (`git merge-tree --write-tree` squash-merge detection with `git cherry` fallback), safe removal guards, throttled `gh pr` status & CI rollup queries with backoff, headless `vela.project` / `background` `Herdr.app` bypass, and typed Herdr worktree IPC (`listWorktreeBranches`, `inspectWorktree`, `removeWorktree`, `getWorktreePrStatus`). [#1239](https://github.com/glows777/Vela/issues/1239)
+
 ## [0.14.29] - 2026-12-26
 
 ### Fixed
