@@ -239,6 +239,17 @@ function classifyGhFailure(result: WorktreeCommandExecResult): {
     return { reason: 'error', error: 'Timed out querying GitHub PR status' }
   }
   if (
+    lower.includes('not a git repository') ||
+    lower.includes('no git remotes') ||
+    lower.includes('none of the git remotes') ||
+    lower.includes('could not determine base repository')
+  ) {
+    return {
+      reason: 'not_github',
+      error: stderr || 'Repository has no configured GitHub remote',
+    }
+  }
+  if (
     lower.includes('not logged into any github hosts') ||
     lower.includes('gh auth login') ||
     lower.includes('authentication required') ||
@@ -259,17 +270,6 @@ function classifyGhFailure(result: WorktreeCommandExecResult): {
     return {
       reason: 'rate_limited',
       error: stderr || 'GitHub API rate limit exceeded',
-    }
-  }
-  if (
-    lower.includes('not a git repository') ||
-    lower.includes('no git remotes') ||
-    lower.includes('none of the git remotes') ||
-    lower.includes('could not determine base repository')
-  ) {
-    return {
-      reason: 'not_github',
-      error: stderr || 'Repository has no configured GitHub remote',
     }
   }
   return {
@@ -300,7 +300,10 @@ export class WorktreePrService {
     { untilMs: number; error: string }
   >()
   private activeCount = 0
-  private readonly waitQueue: Array<() => void> = []
+  private readonly waitQueue: Array<{
+    resolve: () => void
+    reject: (error: Error) => void
+  }> = []
   private disposed = false
 
   constructor(options: WorktreePrServiceOptions) {
@@ -327,18 +330,26 @@ export class WorktreePrService {
   }
 
   private async withSlot<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.activeCount >= this.maxConcurrency) {
-      await new Promise<void>((resolve) => {
-        this.waitQueue.push(resolve)
+    if (this.disposed) {
+      throw new Error('WorktreePrService is disposed')
+    }
+    while (this.activeCount >= this.maxConcurrency) {
+      await new Promise<void>((resolve, reject) => {
+        this.waitQueue.push({ resolve, reject })
       })
+      if (this.disposed) {
+        throw new Error('WorktreePrService is disposed')
+      }
     }
     this.activeCount++
     try {
       return await fn()
     } finally {
       this.activeCount--
-      const next = this.waitQueue.shift()
-      if (next) next()
+      if (!this.disposed) {
+        const next = this.waitQueue.shift()
+        if (next) next.resolve()
+      }
     }
   }
 
@@ -463,6 +474,9 @@ export class WorktreePrService {
         timeoutMs: this.commandTimeoutMs,
       })
     } catch (error) {
+      if (this.disposed) {
+        throw new Error('WorktreePrService is disposed')
+      }
       const message = error instanceof Error ? error.message : String(error)
       const lower = message.toLowerCase()
       const missingBinary =
@@ -477,6 +491,10 @@ export class WorktreePrService {
         timedOut: lower.includes('timed out') || lower.includes('timeout'),
         ...(missingBinary ? { spawnErrorCode: 'ENOENT' } : {}),
       }
+    }
+
+    if (this.disposed) {
+      throw new Error('WorktreePrService is disposed')
     }
 
     const checkedAtMs = this.now()
@@ -573,8 +591,9 @@ export class WorktreePrService {
     this.disposed = true
     this.clearCache()
     this.inFlight.clear()
+    const error = new Error('WorktreePrService is disposed')
     while (this.waitQueue.length > 0) {
-      this.waitQueue.shift()?.()
+      this.waitQueue.shift()?.reject(error)
     }
   }
 }

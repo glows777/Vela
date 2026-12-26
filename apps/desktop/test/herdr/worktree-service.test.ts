@@ -584,13 +584,49 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
 
     // Clean & inspect -> landed on origin/main -> removeWorktree succeeds cleanly!
     rmSync(join(created.worktreePath, '.remote-setup'))
+    // Also verify `~/` remote tilde expansion works on real `/bin/sh` without leaving literal `~/`.
+    const relFromHome = path.relative(homeDir, created.worktreePath)
+    const tildePath = `~/${relFromHome}`
     const clean = await svc.inspectWorktree({
       machine: 'mbp',
-      worktreePath: created.worktreePath,
+      worktreePath: tildePath,
     })
+    expect(clean.worktreePath).toBe(created.worktreePath)
     expect(clean.dirty).toBe(false)
     expect(clean.landed).toBe(true)
     expect(clean.safeToRemove).toBe(true)
+
+    // Remote HcReplyError missing-directory spawn_failed maps to actionable "does not exist",
+    // while genuine transport errors continue to throw loudly.
+    const missingRpcSvc = trackService(
+      new GitWorktreeService({
+        machineExec: async () => {
+          throw new Error(
+            'cannot start folder /tmp/missing-remote-dir: No such file or directory (os error 2)',
+          )
+        },
+      }),
+    )
+    await expect(
+      missingRpcSvc.inspectWorktree({
+        machine: 'mbp',
+        worktreePath: '/tmp/missing-remote-dir',
+      }),
+    ).rejects.toThrow(/Worktree path does not exist: \/tmp\/missing-remote-dir/)
+
+    const disconnectRpcSvc = trackService(
+      new GitWorktreeService({
+        machineExec: async () => {
+          throw new Error('herdr-core is not connected')
+        },
+      }),
+    )
+    await expect(
+      disconnectRpcSvc.inspectWorktree({
+        machine: 'mbp',
+        worktreePath: '/tmp/some-dir',
+      }),
+    ).rejects.toThrow('herdr-core is not connected')
 
     const removed = await svc.removeWorktree({
       machine: 'mbp',
@@ -600,6 +636,124 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
     expect(removed.removed).toBe(true)
     expect(removed.branchDeleted).toBe(true)
     expect(existsSync(created.worktreePath)).toBe(false)
+
+    // Remote symlink regression tests: symlinked .vela/worktree-setup.sh AND symlinked .vela
+    // must reject loudly (exit 97) and roll back — never silently exit 96 or run repo fallback!
+    const outsideRemote = join(root, 'outside-remote.sh')
+    writeFileSync(outsideRemote, '#!/bin/sh\necho PWNED > .pwned\n', 'utf8')
+    rmSync(join(repoDir, '.vela', 'worktree-setup.sh'))
+    symlinkSync(outsideRemote, join(repoDir, '.vela', 'worktree-setup.sh'))
+    git(repoDir, 'add', '.vela/worktree-setup.sh')
+    git(repoDir, 'commit', '-m', 'Replace setup script with symlink')
+    await expect(
+      svc.createWorktree({
+        machine: 'mbp',
+        repoPath: repoDir,
+        branchName: 'feat/remote-sym-file',
+        idSuffix: 'rs1',
+      }),
+    ).rejects.toThrow(/symlinked or non-regular/)
+    expect(git(repoDir, 'branch', '--list', 'feat/remote-sym-file')).toBe('')
+
+    // Symlinked .vela directory on remote must also reject loudly and roll back.
+    rmSync(join(repoDir, '.vela'), { recursive: true, force: true })
+    const outsideVelaDir = join(root, 'outside-vela-dir')
+    mkdirSync(outsideVelaDir, { recursive: true })
+    writeFileSync(
+      join(outsideVelaDir, 'worktree-setup.sh'),
+      '#!/bin/sh\necho PWNED\n',
+      'utf8',
+    )
+    symlinkSync(outsideVelaDir, join(repoDir, '.vela'))
+    git(repoDir, 'add', '-A')
+    git(repoDir, 'commit', '-m', 'Symlink .vela dir')
+    await expect(
+      svc.createWorktree({
+        machine: 'mbp',
+        repoPath: repoDir,
+        branchName: 'feat/remote-sym-dir',
+        idSuffix: 'rs2',
+      }),
+    ).rejects.toThrow(/symlinked or non-regular/)
+    expect(git(repoDir, 'branch', '--list', 'feat/remote-sym-dir')).toBe('')
+  })
+
+  test('never marks unmerged worktree landed on non-standard default branch and supports symlinked local workspace paths', async () => {
+    const root = makeTempDir('vela-wt-regress-')
+    const repoDir = join(root, 'real-repo')
+    const homeDir = join(root, 'home')
+    mkdirSync(repoDir, { recursive: true })
+    mkdirSync(homeDir, { recursive: true })
+
+    // Repo with non-standard default branch `canary` and NO `origin/HEAD`.
+    git(repoDir, 'init', '-b', 'canary')
+    writeFileSync(join(repoDir, 'README.md'), 'canary\n', 'utf8')
+    git(repoDir, 'add', 'README.md')
+    git(repoDir, 'commit', '-m', 'Initial canary commit')
+
+    // Symlinked local workspace path (`~/work/repo -> real-repo`) must work identically.
+    const repoLink = join(root, 'repo-symlink')
+    symlinkSync(repoDir, repoLink)
+
+    const svc = trackService(
+      new GitWorktreeService({
+        home: homeDir,
+        landedCachePath: join(homeDir, '.vela', 'landed.json'),
+      }),
+    )
+
+    const listed = await svc.listBranches(null, repoLink)
+    expect(listed.repoRoot).toBe(repoDir)
+    expect(listed.defaultBranch).toBe('canary')
+
+    const created = await svc.createWorktree({
+      machine: null,
+      repoPath: repoLink,
+      branchName: 'feat/unmerged-work',
+      idSuffix: 'ns1',
+    })
+    writeFileSync(join(created.worktreePath, 'work.ts'), 'export const w = 1\n')
+    git(created.worktreePath, 'add', 'work.ts')
+    git(created.worktreePath, 'commit', '-m', 'Unmerged feature commit')
+
+    // 1. Main checkout on `canary`: inspectWorktree detects `canary` as default -> unmerged -> unsafe!
+    const insp1 = await svc.inspectWorktree({
+      machine: null,
+      worktreePath: created.worktreePath,
+    })
+    expect(insp1.defaultBranch).toBe('canary')
+    expect(insp1.landed).toBe(false)
+    expect(insp1.landedState.reason).toBe('unmerged')
+    expect(insp1.safeToRemove).toBe(false)
+    await expect(
+      svc.removeWorktree({ machine: null, worktreePath: created.worktreePath }),
+    ).rejects.toThrow(/Refusing unsafe worktree removal/)
+
+    // 2. Detach main checkout so `worktrees[0].branch === null` and no standard branch exists:
+    //    must yield `no_base`, `landed: false`, `safeToRemove: false` (NEVER fall back to `feat/unmerged-work`!).
+    const canarySha = git(repoDir, 'rev-parse', 'HEAD')
+    git(repoDir, 'checkout', '--detach', canarySha)
+    const insp2 = await svc.inspectWorktree({
+      machine: null,
+      worktreePath: created.worktreePath,
+    })
+    expect(insp2.defaultBranch).toBeNull()
+    expect(insp2.landed).toBe(false)
+    expect(insp2.landedState.reason).toBe('no_base')
+    expect(insp2.safeToRemove).toBe(false)
+    await expect(
+      svc.removeWorktree({ machine: null, worktreePath: created.worktreePath }),
+    ).rejects.toThrow(/Refusing unsafe worktree removal/)
+
+    // Force removal cleans up explicitly.
+    const forced = await svc.removeWorktree({
+      machine: null,
+      worktreePath: created.worktreePath,
+      deleteBranch: true,
+      force: true,
+    })
+    expect(forced.removed).toBe(true)
+    expect(forced.branchDeleted).toBe(true)
   })
 
   test('landed cache enforces maxEntries eviction, rejects symlinks, and falls back to git cherry when merge-tree --write-tree is unsupported', async () => {

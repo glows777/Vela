@@ -405,6 +405,126 @@ describe('WorktreePrService parsing, CI rollup, throttling, TTL cache, and backo
     )
     expect(rm2.cached).toBe(true)
     expect(remoteThrowCalls).toBe(1)
+
+    // 7. dispose() rejects queued waiters without invoking exec and prevents post-disposal cache mutation.
+    let releaseFirst!: () => void
+    let disposedExecCalls = 0
+    const disposeSvc = new WorktreePrService({
+      exec: async () => {
+        disposedExecCalls++
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 55,
+              url: 'https://github.com/glows777/Vela/pull/55',
+              title: 'Late',
+              state: 'OPEN',
+              isDraft: false,
+              headRefName: 'feat/d1',
+              baseRefName: 'main',
+              statusCheckRollup: [],
+            },
+          ]),
+          stderr: '',
+          code: 0,
+          timedOut: false,
+        }
+      },
+      maxConcurrency: 1,
+      now: () => clock,
+    })
+    const p1 = disposeSvc
+      .getPrStatus(
+        { repoPath: '/repo', branch: 'feat/d1' },
+        { machine: null, repoRoot: '/repo', branch: 'feat/d1' },
+      )
+      .then(
+        () => 'resolved',
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      )
+    const p2 = disposeSvc
+      .getPrStatus(
+        { repoPath: '/repo', branch: 'feat/d2' },
+        { machine: null, repoRoot: '/repo', branch: 'feat/d2' },
+      )
+      .then(
+        () => 'resolved',
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      )
+    const p3 = disposeSvc
+      .getPrStatus(
+        { repoPath: '/repo', branch: 'feat/d3' },
+        { machine: null, repoRoot: '/repo', branch: 'feat/d3' },
+      )
+      .then(
+        () => 'resolved',
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      )
+    disposeSvc.dispose()
+    expect(await Promise.all([p2, p3])).toEqual([
+      'WorktreePrService is disposed',
+      'WorktreePrService is disposed',
+    ])
+    releaseFirst()
+    expect(await p1).toBe('WorktreePrService is disposed')
+    expect(disposedExecCalls).toBe(1)
+
+    // 8. Real `gh` non-GitHub remote stderr mentioning `gh auth login` classifies as `not_github`
+    //    (repo-scoped) and NEVER poisons subsequent GitHub repos on the same machine as `unauthenticated`.
+    const mixedSvc = new WorktreePrService({
+      exec: async (input) => {
+        if (input.cwd === '/scratch/local-only') {
+          return {
+            stdout: '',
+            stderr:
+              'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`',
+            code: 1,
+            timedOut: false,
+          }
+        }
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 1241,
+              url: 'https://github.com/glows777/Vela/pull/1241',
+              title: 'Slice B1',
+              state: 'OPEN',
+              isDraft: true,
+              headRefName: 'projects-v2/b1',
+              baseRefName: 'main',
+              statusCheckRollup: [
+                { status: 'COMPLETED', conclusion: 'SUCCESS' },
+              ],
+            },
+          ]),
+          stderr: '',
+          code: 0,
+          timedOut: false,
+        }
+      },
+      now: () => clock,
+    })
+    disposables.push(mixedSvc)
+    const nonGh = await mixedSvc.getPrStatus(
+      { repoPath: '/scratch/local-only', branch: 'main' },
+      { machine: null, repoRoot: '/scratch/local-only', branch: 'main' },
+    )
+    expect(nonGh.available).toBe(false)
+    expect(nonGh.reason).toBe('not_github')
+
+    const realGh = await mixedSvc.getPrStatus(
+      { repoPath: '/repos/Vela', branch: 'projects-v2/b1' },
+      { machine: null, repoRoot: '/repos/Vela', branch: 'projects-v2/b1' },
+    )
+    expect(realGh.available).toBe(true)
+    expect(realGh.pr?.number).toBe(1241)
+    expect(realGh.pr?.ci).toBe('passing')
   })
 })
 
@@ -446,9 +566,10 @@ describe('launch.ts remote worktree, worktreeBaseRef, and vela.project/backgroun
     expect(cProject.runCalls).toHaveLength(1)
     expect(cProject.runCalls[0]!.labels?.['vela.project']).toBe('proj-alpha')
     expect(cProject.runCalls[0]!.labels?.['vela.role']).toBe('worker')
+    expect(cProject.runCalls[0]!.labels?.['herdr.space']).toBeUndefined()
     expect(cProject.runCalls[0]!.keep).toBe(true)
 
-    // 2. `background: true` bypasses Herdr.app and strips `background` before client.run.
+    // 2. `background: true` bypasses Herdr.app, omits `herdr.space` auto-tag, and strips `background` before client.run.
     const cBg = makeFakeLaunchClient({ docs })
     await launchHerdrTerminal(
       cBg.client,
@@ -471,6 +592,7 @@ describe('launch.ts remote worktree, worktreeBaseRef, and vela.project/backgroun
     expect(herdrAppCalled).toBe(false)
     expect(cBg.runCalls).toHaveLength(1)
     expect('background' in cBg.runCalls[0]!).toBe(false)
+    expect(cBg.runCalls[0]!.labels?.['herdr.space']).toBeUndefined()
   })
 
   test('supports remote worktree launch with worktreeBaseRef and .vela/worktree-setup.sh over machineExec', async () => {

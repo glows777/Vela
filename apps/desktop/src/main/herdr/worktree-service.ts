@@ -8,7 +8,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { lstatSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import path from 'node:path'
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import type {
@@ -134,7 +134,7 @@ export class GitWorktreeService {
 
   private assertLocalDirectoryExists(dirPath: string, label: string): void {
     if (this.execCtx.execOverride || this.execCtx.localGitOverride) return
-    const st = lstatSync(dirPath, { throwIfNoEntry: false })
+    const st = statSync(dirPath, { throwIfNoEntry: false })
     if (!st) {
       throw new Error(`${label} does not exist: ${dirPath}`)
     }
@@ -204,13 +204,14 @@ export class GitWorktreeService {
       throw new Error(`Timed out inspecting Git repository at ${effective}`)
     }
     if (res.code !== 0) {
+      if (isMissingPathError(res)) {
+        throw new Error(`Workspace folder does not exist: ${effective}`)
+      }
       const detail = res.stderr.trim() || `exit code ${res.code ?? 1}`
       throw new Error(`Selected folder is not a Git repository (${detail})`)
     }
     const top = res.stdout.trim()
-    if (!top) {
-      throw new Error('Selected folder is not a Git repository')
-    }
+    if (!top) throw new Error('Selected folder is not a Git repository')
     return top
   }
 
@@ -562,10 +563,16 @@ export class GitWorktreeService {
         : null
     const detached = headSha !== null && branchName === null
 
+    const mainBranch = worktrees[0]?.branch ?? null
+    const defaultBranchFallback = isWorktree
+      ? mainBranch && mainBranch !== branchName
+        ? mainBranch
+        : null
+      : branchName
     const { defaultBranch, baseRef } = await this.detectDefaultBranch(
       machine,
       worktreePath,
-      branchName,
+      defaultBranchFallback,
     )
     let baseSha: string | null = null
     if (baseRef) {

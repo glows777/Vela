@@ -52,10 +52,11 @@ const REMOTE_WORKTREES_ROOT_SCRIPT = [
 const REMOTE_EXPAND_TILDE_SCRIPT = [
   'set -eu',
   'raw="$1"',
+  "prefix='~/'",
   'case "$raw" in',
   '  "~") printf "%s\\n" "$HOME" ;;',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX shell parameter expansion
-  '  "~/"*) printf "%s/%s\\n" "$HOME" "${raw#~/}" ;;',
+  '  "~/"*) printf "%s/%s\\n" "$HOME" "${raw#"$prefix"}" ;;',
   '  *) printf "%s\\n" "$raw" ;;',
   'esac',
 ].join('\n')
@@ -68,7 +69,11 @@ const REMOTE_SETUP_SCRIPT = [
   '  dir="$1"',
   '  if [ -L "$dir/.vela" ] || [ -L "$dir/.vela/worktree-setup.sh" ]; then',
   '    printf "SYMLINK_REJECTED:%s/.vela/worktree-setup.sh\\n" "$dir" >&2',
-  '    exit 97',
+  '    return 97',
+  '  fi',
+  '  if [ -e "$dir/.vela/worktree-setup.sh" ] && [ ! -f "$dir/.vela/worktree-setup.sh" ]; then',
+  '    printf "NON_REGULAR_REJECTED:%s/.vela/worktree-setup.sh\\n" "$dir" >&2',
+  '    return 97',
   '  fi',
   '  if [ -f "$dir/.vela/worktree-setup.sh" ]; then',
   '    printf "%s\\n" "$dir/.vela/worktree-setup.sh"',
@@ -77,12 +82,14 @@ const REMOTE_SETUP_SCRIPT = [
   '  return 1',
   '}',
   'script=""',
-  'if script="$(pick_script "$wt")"; then',
-  '  :',
-  'elif script="$(pick_script "$repo")"; then',
-  '  :',
-  'else',
-  '  exit 96',
+  'rc=0',
+  'script="$(pick_script "$wt")" || rc=$?',
+  'if [ "$rc" -eq 97 ]; then exit 97; fi',
+  'if [ "$rc" -ne 0 ]; then',
+  '  rc=0',
+  '  script="$(pick_script "$repo")" || rc=$?',
+  '  if [ "$rc" -eq 97 ]; then exit 97; fi',
+  '  if [ "$rc" -ne 0 ]; then exit 96; fi',
   'fi',
   'cd "$wt"',
   'if [ -x "$script" ]; then',
@@ -290,18 +297,40 @@ export async function execWorktreeCommand(
 
   const timeoutSec = Math.max(1, Math.min(600, Math.ceil(timeoutMs / 1000)))
   if (ctx.machineExec) {
-    const res = await ctx.machineExec({
-      on: machine,
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-      argv: [...input.argv],
-      ...(input.env ? { env: input.env } : {}),
-      timeout: timeoutSec,
-    })
-    return {
-      stdout: res.stdout,
-      stderr: res.stderr,
-      code: res.code,
-      timedOut: res.timed_out,
+    try {
+      const res = await ctx.machineExec({
+        on: machine,
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        argv: [...input.argv],
+        ...(input.env ? { env: input.env } : {}),
+        timeout: timeoutSec,
+      })
+      return {
+        stdout: res.stdout,
+        stderr: res.stderr,
+        code: res.code,
+        timedOut: res.timed_out,
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const lower = message.toLowerCase()
+      const isMissingCwd =
+        Boolean(input.cwd) &&
+        (lower.includes('cannot start folder') || lower.includes('chdir')) &&
+        (lower.includes('no such file or directory') ||
+          lower.includes('not a directory') ||
+          lower.includes('os error 2') ||
+          lower.includes('os error 20'))
+      if (isMissingCwd) {
+        return {
+          stdout: '',
+          stderr: message,
+          code: null,
+          timedOut: false,
+          spawnErrorCode: 'ENOENT',
+        }
+      }
+      throw error
     }
   }
 
@@ -477,7 +506,7 @@ export async function runWorktreeSetupScript(
   if (res.code === 96) return { ran: false }
   if (res.code === 97) {
     throw new Error(
-      `Refusing to execute symlinked remote worktree setup script on "${input.machine}": ${res.stderr.trim()}`,
+      `Refusing to execute symlinked or non-regular remote worktree setup script on "${input.machine}": ${res.stderr.trim()}`,
     )
   }
   if (res.timedOut) {

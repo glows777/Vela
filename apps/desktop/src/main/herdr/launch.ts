@@ -372,6 +372,12 @@ function isValidHerdrTemplateCommand(
   )
 }
 
+function isHeadlessBackgroundLaunch(input: HerdrRunInput): boolean {
+  return (
+    input.background === true || Boolean(input.labels?.['vela.project']?.trim())
+  )
+}
+
 function canLaunchViaHerdrApp(
   input: HerdrRunInput,
   preparedArgv: readonly string[] | undefined,
@@ -380,8 +386,7 @@ function canLaunchViaHerdrApp(
   if (!preparedArgv || preparedArgv.length === 0) return false
   // Project threads (`vela.project`) and explicit background launches MUST stay
   // headless on `herdr-core` so they never pop visible tabs in `Herdr.app`.
-  if (input.background === true) return false
-  if (input.labels?.['vela.project']?.trim()) return false
+  if (isHeadlessBackgroundLaunch(input)) return false
   // `herdr-core` only expands templates when raw `argv[0]` is the template name;
   // `Herdr.app` shell-wraps `argv` (`zsh -lic` / `sh -c`), which breaks templates.
   if (isTemplate) return false
@@ -605,7 +610,9 @@ export async function launchHerdrTerminal(
     preparedArgv && isBareDefaultShellArgv(preparedArgv),
   )
   const fallbackLabels: Record<string, string> = {
-    ...(targetSpace.localSpaceId && !input.labels?.[HERDR_SPACE_LABEL]
+    ...(!isHeadlessBackgroundLaunch(input) &&
+    targetSpace.localSpaceId &&
+    !input.labels?.[HERDR_SPACE_LABEL]
       ? { [HERDR_SPACE_LABEL]: targetSpace.localSpaceId }
       : {}),
     ...preparedLabels,
