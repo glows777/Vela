@@ -433,8 +433,8 @@ export class ProjectStore {
     if (!(await this.pathExistsNoFollow(layout.projectDir))) {
       return false
     }
-    // Acquire locks in strict DAG order (.projects -> .project-<slug> -> .memory-<slug>)
-    // so pending store or memory mutations finish before removal and never resurrect the dir.
+    // Acquire locks in strict DAG order (.projects -> .project-<slug> -> .memory-<slug> -> .library-<slug>)
+    // so pending store, memory, or library mutations finish before removal and never resurrect the dir.
     const existed = await withFileLock(
       this.projectsLockFile,
       () =>
@@ -443,25 +443,38 @@ export class ProjectStore {
           () =>
             withFileLock(
               layout.memoryLockFile,
-              async () => {
-                const info = await lstat(layout.projectDir).catch(
-                  (error: unknown) => {
-                    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-                      return null
+              () =>
+                withFileLock(
+                  layout.libraryLockFile,
+                  async () => {
+                    const info = await lstat(layout.projectDir).catch(
+                      (error: unknown) => {
+                        if (
+                          (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+                        ) {
+                          return null
+                        }
+                        throw error
+                      },
+                    )
+                    if (!info) return false
+                    if (info.isSymbolicLink() || !info.isDirectory()) {
+                      throw new Error(
+                        `Refusing to delete non-directory project path ${layout.projectDir}.`,
+                      )
                     }
-                    throw error
+                    assertContainedPath(
+                      this.root.projectsRoot,
+                      layout.projectDir,
+                    )
+                    await rm(layout.projectDir, {
+                      recursive: true,
+                      force: false,
+                    })
+                    return true
                   },
-                )
-                if (!info) return false
-                if (info.isSymbolicLink() || !info.isDirectory()) {
-                  throw new Error(
-                    `Refusing to delete non-directory project path ${layout.projectDir}.`,
-                  )
-                }
-                assertContainedPath(this.root.projectsRoot, layout.projectDir)
-                await rm(layout.projectDir, { recursive: true, force: false })
-                return true
-              },
+                  { rootBoundary: this.root.projectsRoot },
+                ),
               { rootBoundary: this.root.projectsRoot },
             ),
           { rootBoundary: this.root.projectsRoot },

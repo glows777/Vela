@@ -34,7 +34,7 @@ const VALID_THREAD_STATUSES = new Set<ProjectThreadStatus>([
   'done',
 ])
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
@@ -56,7 +56,7 @@ export function assertNonEmptyString(
   return value.trim()
 }
 
-function assertFiniteTimestamp(
+export function assertFiniteTimestamp(
   value: unknown,
   label: string,
   filePath: string,

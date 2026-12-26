@@ -13,6 +13,7 @@ import {
   assertContainedPath,
   assertNotSymlinkOrHardlink,
   assertValidProjectSlug,
+  hasLinuxDeletedSegment,
   isPathInsideOrEqual,
   isPathStrictlyInside,
   physicalPath,
@@ -271,6 +272,42 @@ describe('projects paths and isolation', () => {
     )
     expect(projectLayout.artifactsDir).toBe(
       join(rootLayout.projectsRoot, 'demo-proj', 'library', 'Artifacts'),
+    )
+    expect(projectLayout.libraryLockFile).toBe(
+      join(rootLayout.projectsRoot, '.library-demo-proj.lock'),
+    )
+
+    // Detects Linux /proc/self/fd "(deleted)" realpath segments without false positives on real folders
+    expect(
+      hasLinuxDeletedSegment(
+        '/tmp/p/toctou-lib-12',
+        '/tmp/p/toctou-lib-12 (deleted)',
+      ),
+    ).toBe(true)
+    expect(
+      hasLinuxDeletedSegment(
+        '/tmp/p/toctou-lib-12/instructions.md',
+        '/tmp/p/toctou-lib-12 (deleted)/instructions.md',
+      ),
+    ).toBe(true)
+    expect(
+      hasLinuxDeletedSegment(
+        '/tmp/p/notes (deleted)/a.md',
+        '/tmp/p/notes (deleted)/a.md',
+      ),
+    ).toBe(false)
+    expect(
+      hasLinuxDeletedSegment(
+        '/tmp/p/normal/a.md',
+        '/private/tmp/p/normal/a.md',
+      ),
+    ).toBe(false)
+
+    // A legitimate directory literally named "archive (deleted)" stays cleanly contained
+    const literalDeletedDir = join(root, 'archive (deleted)')
+    mkdirSync(literalDeletedDir, { recursive: true })
+    expect(resolveContainedPath(root, 'archive (deleted)', 'doc.md')).toBe(
+      physicalPath(join(literalDeletedDir, 'doc.md')),
     )
   })
 })

@@ -11,6 +11,13 @@ export const PROJECT_MEMORY_INDEX_FILE = 'MEMORY.md'
 export const PROJECT_MEMORY_MAX_INDEX_LINES = 200
 export const PROJECT_MEMORY_MAX_NOTE_CHARS = 16_000
 export const DEFAULT_WORKTREE_SETUP_SCRIPT = '.vela/worktree-setup.sh'
+export const LIBRARY_ARTIFACTS_DIR = 'Artifacts'
+export const LIBRARY_MANIFEST_FILE = '.manifest.json'
+export const LIBRARY_LINKED_PATH_PREFIX = '@linked'
+export const LIBRARY_MAX_FILE_BYTES = 50 * 1024 * 1024
+export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
+export const LIBRARY_DEFAULT_READ_CHUNK_BYTES = 256 * 1024
+export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 
 export type ProjectEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 
@@ -148,17 +155,37 @@ export type ProjectMemoryLintReport = {
 
 export type LibraryNodeKind = 'directory' | 'file' | 'linked_folder'
 
+export type LibraryFileCategory =
+  | 'markdown'
+  | 'json'
+  | 'code'
+  | 'image'
+  | 'other'
+
+export type LibraryFileTypeFilter = 'all' | 'folders' | LibraryFileCategory
+
+export type LibrarySortField = 'name' | 'modifiedAt' | 'size'
+
+export type LibrarySortDirection = 'asc' | 'desc'
+
 export type LibraryNode = {
-  /** Relative POSIX path inside `library/` (e.g. `Artifacts/report.md`). */
+  /** Relative POSIX path inside `library/` (e.g. `Artifacts/report.md` or `@linked/<id>/spec.md`). */
   path: string
   name: string
   kind: LibraryNodeKind
   sizeBytes: number
   updatedAt: number
   mimeType?: string
+  fileCategory?: LibraryFileCategory
   linkedHostPath?: string
+  linkedFolderId?: string
+  readOnly?: boolean
+  broken?: boolean
+  brokenReason?: string
   sourceThreadId?: string
   sourceThreadTitle?: string
+  description?: string
+  createdAt?: number
   children?: LibraryNode[]
 }
 
@@ -169,10 +196,16 @@ export type LibraryLinkedFolder = {
   addedAt: number
 }
 
+export type LibraryLinkedFolderStatus = LibraryLinkedFolder & {
+  exists: boolean
+  brokenReason?: string
+}
+
 export type LibraryArtifactProvenance = {
   relativePath: string
   sourceThreadId: string
   sourceThreadTitle?: string
+  description?: string
   createdAt: number
 }
 
@@ -181,6 +214,47 @@ export type LibraryManifest = {
   updatedAt: number
   linkedFolders: LibraryLinkedFolder[]
   artifacts: Record<string, LibraryArtifactProvenance>
+}
+
+export type LibraryTreeOptions = {
+  type?: LibraryFileTypeFilter
+  sortBy?: LibrarySortField
+  sortDir?: LibrarySortDirection
+  /** When false, returns linked folder root metadata without expanding nested entries (default `true`). */
+  includeLinkedContents?: boolean
+  /** Maximum recursion depth for directory traversal (default `10`). */
+  maxDepth?: number
+}
+
+export type LibraryTreeResult = {
+  rootPath: string
+  totalFiles: number
+  totalFolders: number
+  linkedFolderCount: number
+  brokenLinkedFolders: number
+  nodes: LibraryNode[]
+}
+
+export type LibraryReadFileResult = {
+  path: string
+  name: string
+  source: 'managed' | 'linked'
+  linkedFolderId?: string
+  mimeType: string
+  isBinary: boolean
+  encoding: 'utf8' | 'base64'
+  content: string
+  offset: number
+  bytesRead: number
+  totalBytes: number
+  nextOffset: number
+  hasMore: boolean
+  truncated: boolean
+  updatedAt: number
+  sourceThreadId?: string
+  sourceThreadTitle?: string
+  description?: string
+  createdAt?: number
 }
 
 export type ProjectRoutineTrigger =
