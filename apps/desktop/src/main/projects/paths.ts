@@ -60,6 +60,7 @@ export type ProjectLayout = {
   instructionsFile: string
   activeWorkFile: string
   threadsFile: string
+  proposalsFile: string
   routinesFile: string
   memoryDir: string
   memoryIndexFile: string
@@ -539,6 +540,7 @@ export function resolveProjectLayout(
     instructionsFile: resolveContainedPath(projectDir, 'instructions.md'),
     activeWorkFile: resolveContainedPath(projectDir, 'active-work.md'),
     threadsFile: resolveContainedPath(projectDir, 'threads.json'),
+    proposalsFile: resolveContainedPath(projectDir, 'proposals.json'),
     routinesFile: resolveContainedPath(projectDir, 'routines.json'),
     memoryDir,
     memoryIndexFile: resolveContainedPath(memoryDir, PROJECT_MEMORY_INDEX_FILE),

@@ -12,11 +12,12 @@ import {
   DEFAULT_WORKTREE_SETUP_SCRIPT,
   type LibraryManifest,
   type P2PGrant,
-  type P2PGrantTable,
   type ProjectEngineDefaults,
+  type ProjectMainSessionRecord,
   type ProjectRecord,
   type ProjectRepo,
   type ProjectRoutine,
+  type ProjectThreadProposal,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import {
@@ -40,12 +41,23 @@ import {
   type VelaProjectsRootLayout,
 } from './paths.ts'
 import {
+  grantP2PAlwaysAllowInStore,
+  hasP2PGrantInStore,
+  listP2PGrantsInStore,
+  revokeAllP2PGrantsForInStore,
+  revokeP2PGrantInStore,
+} from './store-p2p.ts'
+import {
+  validateProposal,
+  validateProposalsList,
+} from './store-proposal-schemas.ts'
+import {
   assertGoalWithinLimit,
   assertInstructionsWithinLimit,
   assertNonEmptyString,
   canonicalP2PKey,
   validateEngineDefaults,
-  validateP2PGrantTable,
+  validateMainSessionRecords,
   validateProjectRecord,
   validateRepos,
   validateRoutine,
@@ -89,10 +101,7 @@ export type UpdateProjectInput = {
   pinned?: boolean
   archived?: boolean
   mainTerminalAddress?: string | null
-}
-
-function createEmptyP2PGrantTable(now = Date.now()): P2PGrantTable {
-  return { schemaVersion: 1, updatedAt: now, grants: {} }
+  previousMainSessions?: ProjectMainSessionRecord[]
 }
 
 function createEmptyLibraryManifest(now = Date.now()): LibraryManifest {
@@ -120,14 +129,7 @@ export class ProjectStore {
     )
   }
 
-  private get p2pLockFile(): string {
-    return assertContainedPath(
-      this.root.projectsRoot,
-      join(this.root.projectsRoot, '.p2p-grants.lock'),
-    )
-  }
-
-  private async withProjectLock<T>(
+  async withProjectLock<T>(
     slug: string,
     fn: (layout: ProjectLayout, current: ProjectRecord) => Promise<T>,
   ): Promise<T> {
@@ -387,6 +389,13 @@ export class ProjectStore {
           )
         }
         if (patch.p2pEnabled === false) revokeGrants = true
+        const nextPreviousMainSessions =
+          patch.previousMainSessions !== undefined
+            ? validateMainSessionRecords(
+                patch.previousMainSessions,
+                layout.projectFile,
+              )
+            : current.previousMainSessions
         const next: ProjectRecord = {
           ...current,
           name: nextName,
@@ -404,6 +413,9 @@ export class ProjectStore {
             patch.mainTerminalAddress !== undefined
               ? patch.mainTerminalAddress
               : current.mainTerminalAddress,
+          ...(nextPreviousMainSessions !== undefined
+            ? { previousMainSessions: nextPreviousMainSessions }
+            : {}),
           updatedAt: Math.max(Date.now(), current.updatedAt + 1),
         }
         await writeJsonAtomic(layout.projectFile, next, {
@@ -580,6 +592,28 @@ export class ProjectStore {
     )
   }
 
+  private async mutateValidatedList<T extends { id: string }, R>(
+    slug: string,
+    selectFile: (layout: ProjectLayout) => string,
+    validateList: (raw: unknown, filePath: string) => T[],
+    validateItem: (raw: unknown, idx: number, filePath: string) => T,
+    mutate: (existing: readonly T[]) => { next?: T[]; result: R },
+  ): Promise<R> {
+    return await this.mutateCollection(
+      slug,
+      selectFile,
+      validateList,
+      (existing, filePath) => {
+        const outcome = mutate(existing)
+        if (outcome.next === undefined) return { result: outcome.result }
+        const validated = outcome.next.map((item, idx) =>
+          validateItem(item, idx, filePath),
+        )
+        return { next: validated, result: outcome.result }
+      },
+    )
+  }
+
   /** Atomically transforms `threads.json` under `.project-<slug>.lock` with schema validation. */
   async mutateThreads<R>(
     slug: string,
@@ -588,33 +622,70 @@ export class ProjectStore {
       result: R
     },
   ): Promise<R> {
-    return await this.mutateCollection(
+    return await this.mutateValidatedList(
       slug,
       (layout) => layout.threadsFile,
       validateThreadsList,
-      (existing, filePath) => {
-        const outcome = mutate(existing)
-        if (outcome.next === undefined) return { result: outcome.result }
-        const validated = outcome.next.map((item, idx) =>
-          validateThreadRef(item, idx, filePath),
-        )
-        return { next: validated, result: outcome.result }
+      validateThreadRef,
+      mutate,
+    )
+  }
+
+  private async removeFromCollection<T extends { id: string }>(
+    slug: string,
+    id: string,
+    label: string,
+    selectFile: (layout: ProjectLayout) => string,
+    validateList: (raw: unknown, filePath: string) => T[],
+  ): Promise<boolean> {
+    const safeId = assertNonEmptyString(id, label)
+    return await this.mutateCollection(
+      slug,
+      selectFile,
+      validateList,
+      (list) => {
+        const next = list.filter((entry) => entry.id !== safeId)
+        return next.length === list.length
+          ? { result: false }
+          : { next, result: true }
       },
     )
   }
 
   async removeThread(slug: string, threadId: string): Promise<boolean> {
-    const safeId = assertNonEmptyString(threadId, 'threadId')
-    return await this.mutateCollection(
+    return await this.removeFromCollection(
       slug,
+      threadId,
+      'threadId',
       (layout) => layout.threadsFile,
       validateThreadsList,
-      (existing) => {
-        const next = existing.filter((entry) => entry.id !== safeId)
-        return next.length === existing.length
-          ? { result: false }
-          : { next, result: true }
-      },
+    )
+  }
+
+  async listProposals(slug: string): Promise<ProjectThreadProposal[]> {
+    const { layout } = await this.requireProject(slug)
+    return (
+      (await readJsonStrict(layout.proposalsFile, validateProposalsList, {
+        rootBoundary: layout.projectDir,
+        maxBytes: MAX_JSON_BYTES,
+      })) ?? []
+    )
+  }
+
+  /** Atomically transforms `proposals.json` under `.project-<slug>.lock` with schema validation. */
+  async mutateProposals<R>(
+    slug: string,
+    mutate: (existing: readonly ProjectThreadProposal[]) => {
+      next?: ProjectThreadProposal[]
+      result: R
+    },
+  ): Promise<R> {
+    return await this.mutateValidatedList(
+      slug,
+      (layout) => layout.proposalsFile,
+      validateProposalsList,
+      validateProposal,
+      mutate,
     )
   }
 
@@ -645,143 +716,55 @@ export class ProjectStore {
     )
   }
 
-  async removeRoutine(slug: string, routineId: string): Promise<boolean> {
-    const safeId = assertNonEmptyString(routineId, 'routineId')
-    return await this.mutateCollection(
+  /** Atomically transforms `routines.json` under `.project-<slug>.lock` with schema validation. */
+  async mutateRoutines<R>(
+    slug: string,
+    mutate: (existing: readonly ProjectRoutine[]) => {
+      next?: ProjectRoutine[]
+      result: R
+    },
+  ): Promise<R> {
+    return await this.mutateValidatedList(
       slug,
       (layout) => layout.routinesFile,
       validateRoutinesList,
-      (existing) => {
-        const next = existing.filter((entry) => entry.id !== safeId)
-        return next.length === existing.length
-          ? { result: false }
-          : { next, result: true }
-      },
+      validateRoutine,
+      mutate,
     )
   }
 
-  private async readP2PTable(): Promise<P2PGrantTable> {
-    const table = await readJsonStrict(
-      this.root.p2pGrantsFile,
-      validateP2PGrantTable,
-      { rootBoundary: this.root.projectsRoot, maxBytes: MAX_JSON_BYTES },
-    )
-    return table ?? createEmptyP2PGrantTable()
-  }
-
-  private async mutateP2PTable<R>(
-    mutate: (table: P2PGrantTable) =>
-      | Promise<{
-          grants?: Record<string, P2PGrant>
-          result: R
-        }>
-      | {
-          grants?: Record<string, P2PGrant>
-          result: R
-        },
-    ensureRoot = false,
-  ): Promise<R> {
-    if (ensureRoot) {
-      await ensurePrivateDir(this.root.agentDir, { mode: PRIVATE_DIR_MODE })
-      await ensurePrivateDir(this.root.projectsRoot, {
-        rootBoundary: this.root.agentDir,
-        mode: PRIVATE_DIR_MODE,
-      })
-    }
-    return await withFileLock(
-      this.p2pLockFile,
-      async () => {
-        const table = await this.readP2PTable()
-        const { grants, result } = await mutate(table)
-        if (grants !== undefined) {
-          const nextTable: P2PGrantTable = {
-            schemaVersion: 1,
-            updatedAt: Math.max(Date.now(), table.updatedAt + 1),
-            grants,
-          }
-          await writeJsonAtomic(this.root.p2pGrantsFile, nextTable, {
-            rootBoundary: this.root.projectsRoot,
-            mode: PRIVATE_FILE_MODE,
-          })
-        }
-        return result
-      },
-      { rootBoundary: this.root.projectsRoot },
+  async removeRoutine(slug: string, routineId: string): Promise<boolean> {
+    return await this.removeFromCollection(
+      slug,
+      routineId,
+      'routineId',
+      (layout) => layout.routinesFile,
+      validateRoutinesList,
     )
   }
 
   async listP2PGrants(slug?: string): Promise<P2PGrant[]> {
-    const filterSlug = slug ? assertValidProjectSlug(slug) : undefined
-    const table = await this.readP2PTable()
-    return Object.values(table.grants)
-      .filter((grant) =>
-        filterSlug ? grant.projects.includes(filterSlug) : true,
-      )
-      .sort((a, b) => a.key.localeCompare(b.key))
+    return await listP2PGrantsInStore(this.root, slug)
   }
 
   async hasP2PGrant(slugA: string, slugB: string): Promise<boolean> {
-    const { key } = canonicalP2PKey(slugA, slugB)
-    const table = await this.readP2PTable()
-    return Object.hasOwn(table.grants, key)
+    return await hasP2PGrantInStore(this.root, slugA, slugB)
   }
 
   async grantP2PAlwaysAllow(slugA: string, slugB: string): Promise<P2PGrant> {
-    const { key, projects } = canonicalP2PKey(slugA, slugB)
-    return await this.mutateP2PTable(async (table) => {
-      // Validate inside p2pLockFile so concurrent p2pEnabled=false + revoke cannot race.
-      for (const member of projects) {
-        const record = await this.getProject(member)
-        if (!record) {
-          throw new Error(
-            `Cannot grant cross-project messaging: project "${member}" does not exist.`,
-          )
-        }
-        if (!record.p2pEnabled) {
-          throw new Error(
-            `Cannot grant cross-project messaging for "${member}" because p2pEnabled is false.`,
-          )
-        }
-      }
-      const existing = table.grants[key]
-      if (existing) return { result: existing }
-      const grant: P2PGrant = {
-        key,
-        projects,
-        grantedAt: Math.max(Date.now(), table.updatedAt + 1),
-        grantedBy: 'user',
-      }
-      return {
-        grants: { ...table.grants, [key]: grant },
-        result: grant,
-      }
-    }, true)
+    return await grantP2PAlwaysAllowInStore(
+      this.root,
+      (slug) => this.getProject(slug),
+      slugA,
+      slugB,
+    )
   }
 
   async revokeP2PGrant(slugA: string, slugB: string): Promise<boolean> {
-    const { key } = canonicalP2PKey(slugA, slugB)
-    if (!(await this.pathExistsNoFollow(this.root.projectsRoot))) return false
-    return await this.mutateP2PTable((table) => {
-      if (!Object.hasOwn(table.grants, key)) return { result: false }
-      const nextGrants = { ...table.grants }
-      delete nextGrants[key]
-      return { grants: nextGrants, result: true }
-    })
+    return await revokeP2PGrantInStore(this.root, slugA, slugB)
   }
 
   async revokeAllP2PGrantsFor(slug: string): Promise<number> {
-    const safeSlug = assertValidProjectSlug(slug)
-    if (!(await this.pathExistsNoFollow(this.root.projectsRoot))) return 0
-    return await this.mutateP2PTable((table) => {
-      const nextGrants: Record<string, P2PGrant> = {}
-      let removed = 0
-      for (const [key, grant] of Object.entries(table.grants)) {
-        if (grant.projects.includes(safeSlug)) removed++
-        else nextGrants[key] = grant
-      }
-      return removed === 0
-        ? { result: 0 }
-        : { grants: nextGrants, result: removed }
-    })
+    return await revokeAllP2PGrantsForInStore(this.root, slug)
   }
 }

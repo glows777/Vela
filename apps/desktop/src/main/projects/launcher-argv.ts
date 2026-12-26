@@ -412,6 +412,32 @@ export function resolveWorktreeRunSetupScript(
   )
 }
 
+export function mergeProjectEngineTarget(
+  base: ProjectEngineTarget,
+  override?: Partial<ProjectEngineTarget>,
+): ProjectEngineTarget {
+  if (!override) return { ...base }
+  const nextEngine = override.engine ?? base.engine
+  const sameEngine = nextEngine === base.engine
+  const model =
+    override.model !== undefined
+      ? override.model
+      : sameEngine
+        ? base.model
+        : undefined
+  const effort =
+    override.effort !== undefined
+      ? override.effort
+      : sameEngine
+        ? base.effort
+        : undefined
+  return {
+    engine: nextEngine,
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  }
+}
+
 export function buildWorktreeBranchSuggestion(
   projectSlug: string,
   title: string,
