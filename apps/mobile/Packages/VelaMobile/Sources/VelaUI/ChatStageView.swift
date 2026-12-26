@@ -29,6 +29,7 @@ public struct ChatStageView: View {
     @State private var isPinnedToBottom = true
     @State private var hasUserScrolled = false
     @State private var lastDistanceFromBottom: CGFloat = 0
+    @State private var bottomPinTask: Task<Void, Never>?
 
     private struct ScrollViewportMetrics: Equatable {
         let distanceFromBottom: CGFloat
@@ -165,14 +166,22 @@ public struct ChatStageView: View {
                                         )
                                     } else {
                                         let isLiveTurn = isWorking && turn.id == turns.last?.id
+                                        let workspaceRoot: String? = {
+                                            if let fgCwd = terminal.foreground?.cwd, !fgCwd.isEmpty {
+                                                return fgCwd
+                                            }
+                                            return terminal.cwd.isEmpty ? nil : terminal.cwd
+                                        }()
                                         ChatAssistantTurnView(
                                             display: turn,
                                             terminalAddress: terminal.address,
+                                            workspaceRoot: workspaceRoot,
                                             engine: engine,
                                             textSize: session.chatTextSize,
                                             highlighted: isMatch,
                                             isLiveTurn: isLiveTurn,
                                             isLatestAssistantTurn: turn.id == lastAssistantTurnId,
+                                            mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
                                             session: session,
                                             onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                                         )
@@ -208,6 +217,7 @@ public struct ChatStageView: View {
                         scrollPhase = newPhase
                         if newPhase == .tracking || newPhase == .interacting {
                             hasUserScrolled = true
+                            bottomPinTask?.cancel()
                         }
                         if newPhase == .idle && oldPhase != .idle && !controller.isLoadingEarlier {
                             isPinnedToBottom = lastDistanceFromBottom <= 64
@@ -237,13 +247,26 @@ public struct ChatStageView: View {
                             newValue.distanceFromBottom > 8,
                             (viewportShrank || contentGrew)
                         {
-                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            // Yield out of the scroll geometry commit before scrolling so SwiftUI
+                            // never re-enters `onScrollGeometryChange` multiple times in one frame.
+                            bottomPinTask?.cancel()
+                            bottomPinTask = Task { @MainActor in
+                                await Task.yield()
+                                guard !Task.isCancelled,
+                                    !showFindBar,
+                                    scrollPhase == .idle,
+                                    isPinnedToBottom,
+                                    !controller.isLoadingEarlier
+                                else { return }
+                                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            }
                         }
                     }
                     .refreshable {
                         await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
                     }
                     .onChange(of: scrollIdentity) { _, _ in
+                        bottomPinTask?.cancel()
                         scrollPhase = .idle
                         isPinnedToBottom = true
                         hasUserScrolled = false
@@ -334,6 +357,7 @@ public struct ChatStageView: View {
             await controller.loadSlashCommands(terminal: terminal, session: session)
         }
         .onChange(of: terminal.address) { _, newAddress in
+            bottomPinTask?.cancel()
             scrollPhase = .idle
             isPinnedToBottom = true
             hasUserScrolled = false
@@ -346,6 +370,7 @@ public struct ChatStageView: View {
             pendingDraftInsertion = nil
         }
         .onDisappear {
+            bottomPinTask?.cancel()
             controller.teardown(address: terminal.address, session: session)
         }
         .sheet(isPresented: $showModelSheet) {

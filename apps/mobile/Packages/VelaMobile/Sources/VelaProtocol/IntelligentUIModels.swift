@@ -197,8 +197,12 @@ public enum VelaUiPropValue: Sendable, Equatable, Codable {
     }
 
     public var intValue: Int? {
-        guard let value = doubleValue else { return nil }
-        return Int(value.rounded(.towardZero))
+        guard let value = doubleValue, value.isFinite else { return nil }
+        let truncated = value.rounded(.towardZero)
+        guard truncated >= -9_007_199_254_740_991.0, truncated <= 9_007_199_254_740_991.0 else {
+            return nil
+        }
+        return Int(truncated)
     }
 
     public var boolValue: Bool? {

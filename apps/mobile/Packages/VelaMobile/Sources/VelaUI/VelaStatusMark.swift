@@ -81,28 +81,32 @@ private struct WorkingArcMark: View {
     let size: CGFloat
     let reduced: Bool
 
-    @State private var spinning = false
-
     var body: some View {
-        ZStack {
+        if reduced {
+            arcView(degrees: 0)
+        } else {
+            TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { context in
+                let cycle = context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 0.9)
+                let normalized = cycle >= 0 ? cycle : cycle + 0.9
+                arcView(degrees: (normalized / 0.9) * 360.0)
+            }
+        }
+    }
+
+    private func arcView(degrees: Double) -> some View {
+        let inner = max(4, size - 2)
+        return ZStack {
             Circle()
                 .stroke(color.opacity(0.22), lineWidth: 1.5)
+                .frame(width: inner, height: inner)
             Circle()
                 .trim(from: 0, to: 0.34)
                 .stroke(color, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
-                .rotationEffect(.degrees(spinning && !reduced ? 360 : 0))
-                .animation(
-                    reduced ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false),
-                    value: spinning
-                )
+                .frame(width: inner, height: inner)
+                .rotationEffect(.degrees(degrees), anchor: .center)
         }
-        .padding(1)
-        .onAppear {
-            if !reduced { spinning = true }
-        }
-        .onChange(of: reduced) { _, isReduced in
-            spinning = !isReduced
-        }
+        .frame(width: size, height: size)
     }
 }
 
