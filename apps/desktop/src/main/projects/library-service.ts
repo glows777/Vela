@@ -18,6 +18,7 @@ import {
   LIBRARY_DEFAULT_READ_CHUNK_BYTES,
   LIBRARY_MAX_FILE_BYTES,
   LIBRARY_MAX_READ_CHUNK_BYTES,
+  LIBRARY_MIN_READ_CHUNK_BYTES,
   type LibraryArtifactProvenance,
   type LibraryLinkedFolder,
   type LibraryLinkedFolderStatus,
@@ -706,11 +707,11 @@ export class ProjectLibraryService {
     const maxBytes = options?.maxBytes ?? LIBRARY_DEFAULT_READ_CHUNK_BYTES
     if (
       !Number.isInteger(maxBytes) ||
-      maxBytes <= 0 ||
+      maxBytes < LIBRARY_MIN_READ_CHUNK_BYTES ||
       maxBytes > LIBRARY_MAX_READ_CHUNK_BYTES
     ) {
       throw new Error(
-        `Invalid maxBytes ${String(maxBytes)}: expected an integer between 1 and ${LIBRARY_MAX_READ_CHUNK_BYTES}.`,
+        `Invalid maxBytes ${String(maxBytes)}: expected an integer between ${LIBRARY_MIN_READ_CHUNK_BYTES} and ${LIBRARY_MAX_READ_CHUNK_BYTES}.`,
       )
     }
 

@@ -15,6 +15,7 @@ export const LIBRARY_ARTIFACTS_DIR = 'Artifacts'
 export const LIBRARY_MANIFEST_FILE = '.manifest.json'
 export const LIBRARY_LINKED_PATH_PREFIX = '@linked'
 export const LIBRARY_MAX_FILE_BYTES = 50 * 1024 * 1024
+export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_DEFAULT_READ_CHUNK_BYTES = 256 * 1024
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 

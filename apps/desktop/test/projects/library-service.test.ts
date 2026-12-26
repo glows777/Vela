@@ -20,7 +20,10 @@ import {
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import { LIBRARY_ARTIFACTS_DIR } from '../../src/shared/projects.ts'
+import {
+  LIBRARY_ARTIFACTS_DIR,
+  LIBRARY_MIN_READ_CHUNK_BYTES,
+} from '../../src/shared/projects.ts'
 
 const scratchDirs: string[] = []
 const chmodRestorePaths: string[] = []
@@ -571,6 +574,61 @@ describe('ProjectLibraryService tree, mutations, linked folders, and chunked rea
       Buffer.from(binPage2.content, 'base64'),
     ])
     expect(mergedBin.equals(rawBinary)).toBe(true)
+
+    // Regression: file-level binary header probe classifies ABCD\0E consistently on page 1 AND page 2 even with maxBytes: 4
+    const delayedNul = Buffer.from([0x41, 0x42, 0x43, 0x44, 0x00, 0x45])
+    await library.writeFile(proj.slug, {
+      relativePath: 'delayed-nul.dat',
+      content: delayedNul,
+    })
+    const dnPage1 = await library.readFile(proj.slug, 'delayed-nul.dat', {
+      offset: 0,
+      maxBytes: 4,
+    })
+    expect(dnPage1.isBinary).toBe(true)
+    expect(dnPage1.encoding).toBe('base64')
+    expect(dnPage1.mimeType).toBe('application/octet-stream')
+    expect(dnPage1.hasMore).toBe(true)
+    const dnPage2 = await library.readFile(proj.slug, 'delayed-nul.dat', {
+      offset: dnPage1.nextOffset,
+      maxBytes: 4,
+    })
+    expect(dnPage2.isBinary).toBe(true)
+    expect(dnPage2.encoding).toBe('base64')
+    expect(dnPage2.hasMore).toBe(false)
+    expect(
+      Buffer.concat([
+        Buffer.from(dnPage1.content, 'base64'),
+        Buffer.from(dnPage2.content, 'base64'),
+      ]).equals(delayedNul),
+    ).toBe(true)
+
+    // Regression: 4-byte emoji at minimum maxBytes (4) paginates losslessly; maxBytes < 4 fails loudly
+    for (const sample of ['🚀x', 'a🚀x']) {
+      await library.writeFile(proj.slug, {
+        relativePath: 'emoji.txt',
+        content: sample,
+      })
+      for (const tooSmall of [0, 1, 2, 3]) {
+        await expect(
+          library.readFile(proj.slug, 'emoji.txt', { maxBytes: tooSmall }),
+        ).rejects.toThrow(/maxBytes/i)
+      }
+      let emojiOffset = 0
+      let emojiOut = ''
+      while (true) {
+        const page = await library.readFile(proj.slug, 'emoji.txt', {
+          offset: emojiOffset,
+          maxBytes: LIBRARY_MIN_READ_CHUNK_BYTES,
+        })
+        expect(page.bytesRead).toBeLessThanOrEqual(LIBRARY_MIN_READ_CHUNK_BYTES)
+        expect(page.content).not.toContain('\uFFFD')
+        emojiOut += page.content
+        if (!page.hasMore) break
+        emojiOffset = page.nextOffset
+      }
+      expect(emojiOut).toBe(sample)
+    }
 
     // Empty file and offset past EOF
     await library.writeFile(proj.slug, {

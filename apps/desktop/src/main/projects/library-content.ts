@@ -13,7 +13,7 @@ import type {
 } from '../../shared/projects.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
 
-const HEADER_PROBE_BYTES = 4096
+const HEADER_PROBE_BYTES = 8192
 
 const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx'])
 const JSON_EXTS = new Set(['.json', '.jsonl', '.ndjson', '.jsonc'])
@@ -371,19 +371,13 @@ export async function readLibraryFileChunk(params: {
     const classified = classifyLibraryFile(fileName)
 
     let isBinary = classified.binaryByExtension
-    if (!isBinary) {
-      if (offset === 0) {
-        isBinary = detectBinaryContent(rawChunk, false)
-      } else {
-        const header = await readExactRange(
-          handle,
-          0,
-          Math.min(HEADER_PROBE_BYTES, totalBytes),
-        )
-        isBinary =
-          detectBinaryContent(header, false) ||
-          detectBinaryContent(rawChunk, false)
-      }
+    if (!isBinary && totalBytes > 0) {
+      const probeLen = Math.min(HEADER_PROBE_BYTES, totalBytes)
+      const header =
+        offset === 0 && rawChunk.length >= probeLen
+          ? rawChunk.subarray(0, probeLen)
+          : await readExactRange(handle, 0, probeLen)
+      isBinary = detectBinaryContent(header, false)
     }
 
     const rawHasMore = offset + rawChunk.length < totalBytes
