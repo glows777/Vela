@@ -59,6 +59,28 @@ test('every main push runs the full offline command and PRs select it by runner 
     expect(part.flags).not.toContain('--parallel=4')
     expect(part.explicit).toBe(true)
   }
+  const prevCi = process.env.CI
+  try {
+    delete process.env.CI
+    const desktopLocal = await testArgs('desktop', [])
+    expect(desktopLocal.flags).toContain('--parallel=4')
+    process.env.CI = 'true'
+    const desktopCi = await testArgs('desktop', [])
+    expect(desktopCi.flags).toContain(
+      process.platform === 'darwin' ? '--parallel=2' : '--parallel=4',
+    )
+    const desktopSharded = await testArgs('desktop', ['--shard=2/3'])
+    expect(desktopSharded.flags).toContain('--isolate')
+    const desktopExplicitParallel = await testArgs('desktop', [
+      '--shard=1/3',
+      '--parallel=2',
+    ])
+    expect(desktopExplicitParallel.flags).toContain('--parallel=2')
+    expect(desktopExplicitParallel.flags).not.toContain('--isolate')
+  } finally {
+    if (prevCi === undefined) delete process.env.CI
+    else process.env.CI = prevCi
+  }
 })
 
 test('offline accounting includes launch skew, nested cases and skipped tests', () => {

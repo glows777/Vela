@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Supersedes the unpublished `desktop-v0.14.27` and `desktop-v0.14.28` tags (carrying Waves A–C Herdr experience parity `#1214`, `#1213`, `#1212`, the unified `Settings › Integrations` hub `#1229`, `#939`, and `#1208`): reduced unsharded 3-vCPU macOS release CI `desktop:check` concurrency from `--parallel=3` to `--parallel=2` to leave vCPU headroom for Chromium/WindowServer, waited for the async Integrations panel load after switching to `zh-Hans` in `integrations-e2e.test.ts`, and raised the live `sysctl` test timeout in `herdr-pty-retry-grace.test.ts`.
+
 ## [0.14.28] - 2026-12-25
 
 ### Added
