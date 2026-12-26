@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod'
-import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import { isValidGitRef, PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
 
 export const MAX_TERMINAL_LENGTH = 256
 export const MAX_STREAM_ID_LENGTH = 128
@@ -146,6 +146,21 @@ export const validatedAddressSchema = z
     }
   })
 
+export function safeGitRefSchema(field: string) {
+  return boundedString(field, 256).superRefine((raw, ctx) => {
+    if (!raw.trim()) {
+      ctx.addIssue({ code: 'custom', message: `${field} must not be empty` })
+      return
+    }
+    if (!isValidGitRef(raw)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `${field} is not a valid Git ref`,
+      })
+    }
+  })
+}
+
 export const HerdrRunInputSchema = z
   .object({
     argv: z
@@ -190,6 +205,8 @@ export const HerdrRunInputSchema = z
       .boolean({ error: 'injectHostContext must be a boolean' })
       .optional(),
     worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
+    worktreeBaseRef: safeGitRefSchema('worktreeBaseRef').optional(),
+    background: z.boolean({ error: 'background must be a boolean' }).optional(),
   })
   .meta({ id: 'HerdrRunInput' })
 
@@ -245,6 +262,7 @@ export const HerdrLaunchAgentIntentSchema = z
       .boolean({ error: 'injectHostContext must be a boolean' })
       .optional(),
     worktree: z.boolean({ error: 'worktree must be a boolean' }).optional(),
+    worktreeBaseRef: safeGitRefSchema('worktreeBaseRef').optional(),
   })
   .meta({ id: 'HerdrLaunchAgentIntent' })
 

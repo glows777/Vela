@@ -893,6 +893,38 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrGetWorktreePrStatusInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var repoPath: String
+        public var branch: String?
+        public var refresh: Bool?
+
+        public init(
+            machine: String? = nil,
+            repoPath: String,
+            branch: String? = nil,
+            refresh: Bool? = nil
+        ) {
+            self.machine = machine
+            self.repoPath = repoPath
+            self.branch = branch
+            self.refresh = refresh
+        }
+    }
+
+    struct HerdrInspectWorktreeInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var worktreePath: String
+
+        public init(
+            machine: String? = nil,
+            worktreePath: String
+        ) {
+            self.machine = machine
+            self.worktreePath = worktreePath
+        }
+    }
+
     struct HerdrInterruptResult: Codable, Sendable, Equatable {
         public var outcome: String
         public var key: String
@@ -940,6 +972,7 @@ public extension GeneratedProtocol {
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
         public var worktree: Bool?
+        public var worktreeBaseRef: String?
 
         public init(
             agent: String,
@@ -950,7 +983,8 @@ public extension GeneratedProtocol {
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
             injectHostContext: Bool? = nil,
-            worktree: Bool? = nil
+            worktree: Bool? = nil,
+            worktreeBaseRef: String? = nil
         ) {
             self.agent = agent
             self.machine = machine
@@ -961,6 +995,7 @@ public extension GeneratedProtocol {
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
             self.worktree = worktree
+            self.worktreeBaseRef = worktreeBaseRef
         }
     }
 
@@ -1001,6 +1036,58 @@ public extension GeneratedProtocol {
             try container.encode(oldLine, forKey: .oldLine)
             try container.encode(newLine, forKey: .newLine)
             try container.encode(text, forKey: .text)
+        }
+    }
+
+    struct HerdrListWorktreeBranchesInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var repoPath: String
+
+        public init(
+            machine: String? = nil,
+            repoPath: String
+        ) {
+            self.machine = machine
+            self.repoPath = repoPath
+        }
+    }
+
+    struct HerdrListWorktreeBranchesResult: Codable, Sendable, Equatable {
+        public var repoRoot: String
+        public var currentBranch: String?
+        public var defaultBranch: String?
+        public var branches: [HerdrWorktreeBranch]
+        public var worktrees: [HerdrWorktreeEntry]
+
+        public init(
+            repoRoot: String,
+            currentBranch: String? = nil,
+            defaultBranch: String? = nil,
+            branches: [HerdrWorktreeBranch],
+            worktrees: [HerdrWorktreeEntry]
+        ) {
+            self.repoRoot = repoRoot
+            self.currentBranch = currentBranch
+            self.defaultBranch = defaultBranch
+            self.branches = branches
+            self.worktrees = worktrees
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case repoRoot
+            case currentBranch
+            case defaultBranch
+            case branches
+            case worktrees
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(repoRoot, forKey: .repoRoot)
+            try container.encode(currentBranch, forKey: .currentBranch)
+            try container.encode(defaultBranch, forKey: .defaultBranch)
+            try container.encode(branches, forKey: .branches)
+            try container.encode(worktrees, forKey: .worktrees)
         }
     }
 
@@ -1669,6 +1756,64 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrRemoveWorktreeInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var worktreePath: String
+        public var deleteBranch: Bool?
+        public var force: Bool?
+
+        public init(
+            machine: String? = nil,
+            worktreePath: String,
+            deleteBranch: Bool? = nil,
+            force: Bool? = nil
+        ) {
+            self.machine = machine
+            self.worktreePath = worktreePath
+            self.deleteBranch = deleteBranch
+            self.force = force
+        }
+    }
+
+    struct HerdrRemoveWorktreeResult: Codable, Sendable, Equatable {
+        public var removed: Bool
+        public var worktreePath: String
+        public var branchDeleted: Bool
+        public var deletedBranch: String?
+        public var inspection: HerdrWorktreeInspection
+
+        public init(
+            removed: Bool,
+            worktreePath: String,
+            branchDeleted: Bool,
+            deletedBranch: String? = nil,
+            inspection: HerdrWorktreeInspection
+        ) {
+            self.removed = removed
+            self.worktreePath = worktreePath
+            self.branchDeleted = branchDeleted
+            self.deletedBranch = deletedBranch
+            self.inspection = inspection
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case removed
+            case worktreePath
+            case branchDeleted
+            case deletedBranch
+            case inspection
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(removed, forKey: .removed)
+            try container.encode(worktreePath, forKey: .worktreePath)
+            try container.encode(branchDeleted, forKey: .branchDeleted)
+            try container.encode(deletedBranch, forKey: .deletedBranch)
+            try container.encode(inspection, forKey: .inspection)
+        }
+    }
+
     struct HerdrResolveApprovalInput: Codable, Sendable, Equatable {
         public var terminal: String
         public var expectedForegroundPid: Int?
@@ -2122,6 +2267,8 @@ public extension GeneratedProtocol {
         public var bypassPermissions: Bool?
         public var injectHostContext: Bool?
         public var worktree: Bool?
+        public var worktreeBaseRef: String?
+        public var background: Bool?
 
         public init(
             argv: [String]? = nil,
@@ -2140,7 +2287,9 @@ public extension GeneratedProtocol {
             spaceId: String? = nil,
             bypassPermissions: Bool? = nil,
             injectHostContext: Bool? = nil,
-            worktree: Bool? = nil
+            worktree: Bool? = nil,
+            worktreeBaseRef: String? = nil,
+            background: Bool? = nil
         ) {
             self.argv = argv
             self.line = line
@@ -2159,6 +2308,8 @@ public extension GeneratedProtocol {
             self.bypassPermissions = bypassPermissions
             self.injectHostContext = injectHostContext
             self.worktree = worktree
+            self.worktreeBaseRef = worktreeBaseRef
+            self.background = background
         }
     }
 
@@ -3621,6 +3772,390 @@ public extension GeneratedProtocol {
                 try container.encode(false, forKey: .woken)
                 try container.encode(reason, forKey: .reason)
             }
+        }
+    }
+
+    struct HerdrWorktreeBranch: Codable, Sendable, Equatable {
+        public var name: String
+        public var kind: HerdrWorktreeBranchKind
+        public var isCurrent: Bool
+        public var isDefault: Bool
+        public var commitSha: String?
+
+        public init(
+            name: String,
+            kind: HerdrWorktreeBranchKind,
+            isCurrent: Bool,
+            isDefault: Bool,
+            commitSha: String? = nil
+        ) {
+            self.name = name
+            self.kind = kind
+            self.isCurrent = isCurrent
+            self.isDefault = isDefault
+            self.commitSha = commitSha
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case kind
+            case isCurrent
+            case isDefault
+            case commitSha
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(name, forKey: .name)
+            try container.encode(kind, forKey: .kind)
+            try container.encode(isCurrent, forKey: .isCurrent)
+            try container.encode(isDefault, forKey: .isDefault)
+            try container.encode(commitSha, forKey: .commitSha)
+        }
+    }
+
+    enum HerdrWorktreeBranchKind: String, Codable, Sendable, Equatable {
+        case local
+        case remote
+    }
+
+    enum HerdrWorktreeCiState: String, Codable, Sendable, Equatable {
+        case passing
+        case failing
+        case pending
+        case none
+    }
+
+    struct HerdrWorktreeEntry: Codable, Sendable, Equatable {
+        public var path: String
+        public var head: String?
+        public var branch: String?
+        public var bare: Bool
+        public var detached: Bool
+        public var locked: Bool
+        public var lockReason: String?
+        public var prunable: Bool
+        public var pruneReason: String?
+        public var isMain: Bool
+
+        public init(
+            path: String,
+            head: String? = nil,
+            branch: String? = nil,
+            bare: Bool,
+            detached: Bool,
+            locked: Bool,
+            lockReason: String? = nil,
+            prunable: Bool,
+            pruneReason: String? = nil,
+            isMain: Bool
+        ) {
+            self.path = path
+            self.head = head
+            self.branch = branch
+            self.bare = bare
+            self.detached = detached
+            self.locked = locked
+            self.lockReason = lockReason
+            self.prunable = prunable
+            self.pruneReason = pruneReason
+            self.isMain = isMain
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case path
+            case head
+            case branch
+            case bare
+            case detached
+            case locked
+            case lockReason
+            case prunable
+            case pruneReason
+            case isMain
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encode(head, forKey: .head)
+            try container.encode(branch, forKey: .branch)
+            try container.encode(bare, forKey: .bare)
+            try container.encode(detached, forKey: .detached)
+            try container.encode(locked, forKey: .locked)
+            try container.encodeIfPresent(lockReason, forKey: .lockReason)
+            try container.encode(prunable, forKey: .prunable)
+            try container.encodeIfPresent(pruneReason, forKey: .pruneReason)
+            try container.encode(isMain, forKey: .isMain)
+        }
+    }
+
+    struct HerdrWorktreeInspection: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var isGitRepo: Bool
+        public var isWorktree: Bool
+        public var repoRoot: String?
+        public var worktreePath: String
+        public var branchName: String?
+        public var detached: Bool
+        public var defaultBranch: String?
+        public var headSha: String?
+        public var dirty: Bool
+        public var dirtyCount: Int
+        public var stagedCount: Int
+        public var unstagedCount: Int
+        public var untrackedCount: Int
+        public var dirtyFiles: [String]
+        public var unpushedCount: Int
+        public var aheadOfDefaultCount: Int
+        public var landed: Bool
+        public var landedState: HerdrWorktreeLandedState
+        public var safeToRemove: Bool
+        public var warnings: [String]
+
+        public init(
+            machine: String? = nil,
+            isGitRepo: Bool,
+            isWorktree: Bool,
+            repoRoot: String? = nil,
+            worktreePath: String,
+            branchName: String? = nil,
+            detached: Bool,
+            defaultBranch: String? = nil,
+            headSha: String? = nil,
+            dirty: Bool,
+            dirtyCount: Int,
+            stagedCount: Int,
+            unstagedCount: Int,
+            untrackedCount: Int,
+            dirtyFiles: [String],
+            unpushedCount: Int,
+            aheadOfDefaultCount: Int,
+            landed: Bool,
+            landedState: HerdrWorktreeLandedState,
+            safeToRemove: Bool,
+            warnings: [String]
+        ) {
+            self.machine = machine
+            self.isGitRepo = isGitRepo
+            self.isWorktree = isWorktree
+            self.repoRoot = repoRoot
+            self.worktreePath = worktreePath
+            self.branchName = branchName
+            self.detached = detached
+            self.defaultBranch = defaultBranch
+            self.headSha = headSha
+            self.dirty = dirty
+            self.dirtyCount = dirtyCount
+            self.stagedCount = stagedCount
+            self.unstagedCount = unstagedCount
+            self.untrackedCount = untrackedCount
+            self.dirtyFiles = dirtyFiles
+            self.unpushedCount = unpushedCount
+            self.aheadOfDefaultCount = aheadOfDefaultCount
+            self.landed = landed
+            self.landedState = landedState
+            self.safeToRemove = safeToRemove
+            self.warnings = warnings
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case machine
+            case isGitRepo
+            case isWorktree
+            case repoRoot
+            case worktreePath
+            case branchName
+            case detached
+            case defaultBranch
+            case headSha
+            case dirty
+            case dirtyCount
+            case stagedCount
+            case unstagedCount
+            case untrackedCount
+            case dirtyFiles
+            case unpushedCount
+            case aheadOfDefaultCount
+            case landed
+            case landedState
+            case safeToRemove
+            case warnings
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(isGitRepo, forKey: .isGitRepo)
+            try container.encode(isWorktree, forKey: .isWorktree)
+            try container.encode(repoRoot, forKey: .repoRoot)
+            try container.encode(worktreePath, forKey: .worktreePath)
+            try container.encode(branchName, forKey: .branchName)
+            try container.encode(detached, forKey: .detached)
+            try container.encode(defaultBranch, forKey: .defaultBranch)
+            try container.encode(headSha, forKey: .headSha)
+            try container.encode(dirty, forKey: .dirty)
+            try container.encode(dirtyCount, forKey: .dirtyCount)
+            try container.encode(stagedCount, forKey: .stagedCount)
+            try container.encode(unstagedCount, forKey: .unstagedCount)
+            try container.encode(untrackedCount, forKey: .untrackedCount)
+            try container.encode(dirtyFiles, forKey: .dirtyFiles)
+            try container.encode(unpushedCount, forKey: .unpushedCount)
+            try container.encode(aheadOfDefaultCount, forKey: .aheadOfDefaultCount)
+            try container.encode(landed, forKey: .landed)
+            try container.encode(landedState, forKey: .landedState)
+            try container.encode(safeToRemove, forKey: .safeToRemove)
+            try container.encode(warnings, forKey: .warnings)
+        }
+    }
+
+    enum HerdrWorktreeLandedReason: String, Codable, Sendable, Equatable {
+        case sameCommit = "same_commit"
+        case ancestor
+        case patchEquivalent = "patch_equivalent"
+        case dirty
+        case unmerged
+        case noBase = "no_base"
+        case unknown
+    }
+
+    struct HerdrWorktreeLandedState: Codable, Sendable, Equatable {
+        public var landed: Bool
+        public var reason: HerdrWorktreeLandedReason
+        public var headSha: String?
+        public var baseRef: String?
+        public var baseSha: String?
+        public var cached: Bool
+
+        public init(
+            landed: Bool,
+            reason: HerdrWorktreeLandedReason,
+            headSha: String? = nil,
+            baseRef: String? = nil,
+            baseSha: String? = nil,
+            cached: Bool
+        ) {
+            self.landed = landed
+            self.reason = reason
+            self.headSha = headSha
+            self.baseRef = baseRef
+            self.baseSha = baseSha
+            self.cached = cached
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case landed
+            case reason
+            case headSha
+            case baseRef
+            case baseSha
+            case cached
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(landed, forKey: .landed)
+            try container.encode(reason, forKey: .reason)
+            try container.encode(headSha, forKey: .headSha)
+            try container.encode(baseRef, forKey: .baseRef)
+            try container.encode(baseSha, forKey: .baseSha)
+            try container.encode(cached, forKey: .cached)
+        }
+    }
+
+    struct HerdrWorktreePrInfo: Codable, Sendable, Equatable {
+        public var number: Int
+        public var url: String
+        public var title: String
+        public var state: HerdrWorktreePrState
+        public var isDraft: Bool
+        public var ci: HerdrWorktreeCiState
+        public var headRefName: String?
+        public var baseRefName: String?
+
+        public init(
+            number: Int,
+            url: String,
+            title: String,
+            state: HerdrWorktreePrState,
+            isDraft: Bool,
+            ci: HerdrWorktreeCiState,
+            headRefName: String? = nil,
+            baseRefName: String? = nil
+        ) {
+            self.number = number
+            self.url = url
+            self.title = title
+            self.state = state
+            self.isDraft = isDraft
+            self.ci = ci
+            self.headRefName = headRefName
+            self.baseRefName = baseRefName
+        }
+    }
+
+    enum HerdrWorktreePrReason: String, Codable, Sendable, Equatable {
+        case noPr = "no_pr"
+        case ghUnavailable = "gh_unavailable"
+        case unauthenticated
+        case rateLimited = "rate_limited"
+        case notGithub = "not_github"
+        case detached
+        case error
+    }
+
+    enum HerdrWorktreePrState: String, Codable, Sendable, Equatable {
+        case oPEN = "OPEN"
+        case mERGED = "MERGED"
+        case cLOSED = "CLOSED"
+    }
+
+    struct HerdrWorktreePrStatus: Codable, Sendable, Equatable {
+        public var available: Bool
+        public var reason: HerdrWorktreePrReason?
+        public var error: String?
+        public var branch: String?
+        public var pr: HerdrWorktreePrInfo?
+        public var checkedAtMs: Int64
+        public var cached: Bool
+
+        public init(
+            available: Bool,
+            reason: HerdrWorktreePrReason? = nil,
+            error: String? = nil,
+            branch: String? = nil,
+            pr: HerdrWorktreePrInfo? = nil,
+            checkedAtMs: Int64,
+            cached: Bool
+        ) {
+            self.available = available
+            self.reason = reason
+            self.error = error
+            self.branch = branch
+            self.pr = pr
+            self.checkedAtMs = checkedAtMs
+            self.cached = cached
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case available
+            case reason
+            case error
+            case branch
+            case pr
+            case checkedAtMs
+            case cached
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(available, forKey: .available)
+            try container.encodeIfPresent(reason, forKey: .reason)
+            try container.encodeIfPresent(error, forKey: .error)
+            try container.encode(branch, forKey: .branch)
+            try container.encode(pr, forKey: .pr)
+            try container.encode(checkedAtMs, forKey: .checkedAtMs)
+            try container.encode(cached, forKey: .cached)
         }
     }
 

@@ -278,14 +278,12 @@ export type HerdrRunInput = {
   noNotify?: boolean
   rm?: boolean
   size?: { cols: number; rows: number }
-  /** Optional target `Herdr.app` space ID (unqualified or `<machine>/<spaceId>`). */
   spaceId?: string
-  /** Optional per-launch override for bypassing tool/sandbox permission prompts (`claude`, `codex`, `agy`). */
   bypassPermissions?: boolean
-  /** Optional per-launch opt-in override for injecting Vela Desktop host context (`claude`, `codex`, `pi`, `vela`). */
   injectHostContext?: boolean
-  /** Optional local-only flag: launch the agent inside a freshly created Git worktree of `cwd`. */
   worktree?: boolean
+  worktreeBaseRef?: string
+  background?: boolean
 }
 
 export type HerdrSendOptions = {

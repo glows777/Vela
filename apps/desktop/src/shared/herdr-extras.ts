@@ -8,8 +8,13 @@ import type {
   HerdrSearchPermBridge,
   HerdrSearchPermRequest,
 } from './herdr-search-perm.ts'
+import type {
+  HerdrWorktreeBridge,
+  HerdrWorktreeRequest,
+} from './herdr-worktree.ts'
 
 export type * from './herdr-search-perm.ts'
+export type * from './herdr-worktree.ts'
 
 export type HerdrScheduledSend = {
   terminal: string
@@ -54,12 +59,14 @@ export type HerdrExtrasRequest =
   | { method: 'reopenArchivedChat'; archiveId: string }
   | { method: 'forgetArchivedChat'; archiveId: string }
   | HerdrSearchPermRequest
+  | HerdrWorktreeRequest
 
 export interface HerdrExtrasBridge<
   TTranscript = unknown,
   TResume = unknown,
   TTerminal = unknown,
-> extends HerdrSearchPermBridge<TTerminal> {
+> extends HerdrSearchPermBridge<TTerminal>,
+    HerdrWorktreeBridge {
   setScheduledSend?(
     input: HerdrSetScheduledSendInput,
   ): Promise<HerdrScheduledSend>

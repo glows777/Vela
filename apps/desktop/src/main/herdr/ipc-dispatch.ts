@@ -73,6 +73,10 @@ import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
+import {
+  dispatchHerdrWorktreeRequest,
+  type HerdrWorktreeServiceLike,
+} from './worktree-ipc.ts'
 
 export { closeMention }
 
@@ -96,6 +100,7 @@ export type HerdrDispatchExtras = {
   archiveService?: HerdrArchiveServiceLike
   transcriptSearchService?: HerdrTranscriptSearchServiceLike
   permissionService?: HerdrPermissionServiceLike
+  worktreeService?: HerdrWorktreeServiceLike
   attachmentImageReader?: HerdrAttachmentImageReader
   assistantImageReader?: HerdrAssistantImageReader
   launchOptions?: HerdrLaunchOptions
@@ -344,6 +349,9 @@ export async function dispatchHerdrRequest(
           : {}),
         ...(adapter ? { injectHostContext } : {}),
         ...(intent.worktree ? { worktree: true } : {}),
+        ...(intent.worktreeBaseRef
+          ? { worktreeBaseRef: intent.worktreeBaseRef }
+          : {}),
       })
     }
     case 'resumeTerminal': {
@@ -735,6 +743,15 @@ export async function dispatchHerdrRequest(
     case 'setPermissionMode':
       return dispatchHerdrPermissionRequest(
         extras?.permissionService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+    case 'listWorktreeBranches':
+    case 'inspectWorktree':
+    case 'removeWorktree':
+    case 'getWorktreePrStatus':
+      return dispatchHerdrWorktreeRequest(
+        extras?.worktreeService,
         req.method,
         req as unknown as Record<string, unknown>,
       )

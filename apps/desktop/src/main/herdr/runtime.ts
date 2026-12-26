@@ -78,6 +78,7 @@ import {
   HerdrTransportRetryService,
   type TransportRetryDeps,
 } from './transport-retry.ts'
+import { GitWorktreeService } from './worktree-service.ts'
 
 type HerdrRuntimeNotificationOptions = Omit<
   HerdrNotificationControllerOptions,
@@ -139,6 +140,7 @@ export type HerdrRuntime = {
   readonly archiveService: HerdrArchiveService
   readonly transcriptSearchService: HerdrTranscriptSearchService
   readonly permissionService: HerdrPermissionService
+  readonly worktreeService: GitWorktreeService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
@@ -251,9 +253,16 @@ export function createHerdrRuntime(
   const checkpointStore = new HerdrCheckpointStore({
     baseDir: checkpointBaseDir,
   })
+  const worktreeService = new GitWorktreeService({
+    machineExec: (execOpts) => client.machineExec(execOpts),
+    home: options?.home,
+    env: options?.env,
+    userDataDir: extras?.userDataDir,
+  })
   const launchOptions = {
     home: options?.home,
     env: options?.env,
+    worktreeService,
   }
   const scheduledSendService = new HerdrScheduledSendService({
     client,
@@ -538,6 +547,7 @@ export function createHerdrRuntime(
     archiveService,
     transcriptSearchService,
     permissionService,
+    worktreeService,
     attachmentImageReader,
     assistantImageReader,
     launchOptions,
@@ -646,6 +656,7 @@ export function createHerdrRuntime(
     archiveService,
     transcriptSearchService,
     permissionService,
+    worktreeService,
     handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown> {
       if (disposed) {
         return Promise.reject(new Error('Herdr runtime is disposed'))
@@ -764,6 +775,7 @@ export function createHerdrRuntime(
       archiveService.dispose()
       transcriptSearchService.dispose()
       permissionService.dispose()
+      worktreeService.dispose()
       transcriptMetaCache.clear()
       attachmentImageReader.clear()
       assistantImageReader.clear()
