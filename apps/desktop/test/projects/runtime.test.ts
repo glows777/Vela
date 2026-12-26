@@ -196,9 +196,9 @@ function createControllableHerdrHost(home: string) {
   }
 }
 
-function findHcBinary(): string | null {
+function findBinary(name: string): string | null {
   try {
-    const out = execFileSync('which', ['hc'], { encoding: 'utf8' }).trim()
+    const out = execFileSync('which', [name], { encoding: 'utf8' }).trim()
     return out || null
   } catch {
     return null
@@ -512,8 +512,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
   })
 
   test('integrates end-to-end against a real isolated hc daemon (launch, labels, env, --keep exit, and restart reconciliation)', async () => {
-    const hcBin = findHcBinary()
-    if (!hcBin) return
+    const hcBin = findBinary('hc')
+    const velaBin = findBinary('vela')
+    if (!hcBin || !velaBin) return
 
     // Keep temp socket path short (<100 bytes on macOS).
     const isoRoot = mkdtempSync(join('/tmp', 'vhc-'))
@@ -521,25 +522,34 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     const sock = join(isoRoot, 'hc.sock')
     const agentDir = join(isoRoot, 'agent')
     const fakeHome = join(isoRoot, 'home')
-    mkdirSync(join(isoRoot, 'tmp'), { recursive: true })
+    const isoTmp = join(isoRoot, 'tmp')
+    mkdirSync(isoTmp, { recursive: true })
     mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(agentDir, { recursive: true })
+    const realIsoRoot = physicalPath(isoRoot)
+    const realHome = physicalPath(fakeHome)
+    const realAgentDir = physicalPath(agentDir)
+    const realTmp = physicalPath(isoTmp)
     const repo = initGitRepo('hc-live')
 
-    const hcEnv = {
+    const hcEnv: Record<string, string | undefined> = {
       ...process.env,
-      HOME: fakeHome,
+      HOME: realHome,
       TERM: 'xterm-256color',
       HC_SOCKET: sock,
-      VELA_DIR: agentDir,
+      VELA_TEST_ROOT: realIsoRoot,
+      VELA_DIR: realAgentDir,
+      VELA_AGENT_DIR: realAgentDir,
       VELA_MODEL: 'mock',
       VELA_OFFLINE: '1',
       VELA_SKIP_VERSION_CHECK: '1',
-      TMPDIR: join(isoRoot, 'tmp'),
-      XDG_CONFIG_HOME: join(isoRoot, 'cfg'),
-      XDG_STATE_HOME: join(isoRoot, 'state'),
-      XDG_DATA_HOME: join(isoRoot, 'data'),
-      XDG_RUNTIME_DIR: join(isoRoot, 'run'),
+      TMPDIR: realTmp,
+      XDG_CONFIG_HOME: join(realIsoRoot, 'cfg'),
+      XDG_STATE_HOME: join(realIsoRoot, 'state'),
+      XDG_DATA_HOME: join(realIsoRoot, 'data'),
+      XDG_RUNTIME_DIR: join(realIsoRoot, 'run'),
     }
+    delete hcEnv.VELA_HERDR_SOCKET
 
     execFileSync(hcBin, ['server', 'start'], { env: hcEnv, encoding: 'utf8' })
     cleanupCallbacks.push(() => {
@@ -557,11 +567,11 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     const client = new HerdrClient({
       socketPath: sock,
       env: hcEnv,
-      home: fakeHome,
+      home: realHome,
     })
     const worktreeService = new GitWorktreeService({
       machineExec: (opts) => client.machineExec(opts),
-      home: fakeHome,
+      home: realHome,
       env: hcEnv,
     })
     cleanupCallbacks.push(() => {
@@ -587,9 +597,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
 
     const rt1 = new ProjectRuntime({
       herdr: herdrHost,
-      paths: { agentDir, env: {} },
+      paths: { agentDir: realAgentDir, env: {} },
       controllerOwner: 'desktop-test',
-      launchOptions: { home: fakeHome, env: hcEnv },
+      launchOptions: { home: realHome, env: hcEnv },
     })
     await rt1.start()
 
@@ -684,12 +694,15 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
         .terminals.find((t) => t.address === worker.terminal.address)?.state,
     ).toBe('finished')
 
+    // Give spawned `vela` Main enough time to complete startup so any env/isolation crash would surface.
+    await Bun.sleep(900)
+
     // Second controller starts up, re-acquires lock, and reconciles the offline kill cleanly!
     const rt2 = new ProjectRuntime({
       herdr: herdrHost,
-      paths: { agentDir, env: {} },
+      paths: { agentDir: realAgentDir, env: {} },
       controllerOwner: 'bridge-test',
-      launchOptions: { home: fakeHome, env: hcEnv },
+      launchOptions: { home: realHome, env: hcEnv },
     })
     const startupReconcile = await rt2.start()
     expect(startupReconcile).not.toBeNull()
