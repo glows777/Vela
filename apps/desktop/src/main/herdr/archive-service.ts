@@ -33,11 +33,6 @@ import {
   displayTitleOf,
   pathBasename,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
-import {
-  extractCodexOsc7577RefFromTerminal,
-  extractStaticSessionRef,
-  toStaticResumeTarget,
-} from '../../shared/herdr-resume.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
@@ -54,6 +49,7 @@ import {
   type ResumeTerminalOptions,
   resumeHerdrTerminal,
 } from './resume-terminal.ts'
+import { resolveTerminalSessionIdentity } from './session-identity.ts'
 import {
   executeLoadEarlier,
   loadTranscriptForBinding,
@@ -360,36 +356,22 @@ export class HerdrArchiveService {
       }
     }
 
-    const staticRef =
-      extractCodexOsc7577RefFromTerminal(terminal) ??
-      toStaticResumeTarget(extractStaticSessionRef(terminal))
+    const identity = resolveTerminalSessionIdentity({
+      terminal,
+      activeBinding: binding,
+    })
+    const confirmed = identity && !identity.pending ? identity : null
 
-    let engine =
-      (binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
-        ? binding.engine
-        : undefined) ??
-      staticRef?.engine ??
+    const engine =
+      confirmed?.engine ??
       (() => {
         const detected = detectTerminalEngine(toBindingTerminal(terminal))
         return detected !== 'unknown'
           ? detected
           : (normalizeHerdrEngine(terminal.engine) ?? 'agent')
       })()
-
-    let sessionId: string | undefined
-    let transcriptPath: string | undefined
-    if (binding?.kind === 'file') {
-      engine = binding.engine
-      sessionId = binding.sessionId
-      transcriptPath = binding.path
-    } else if (binding?.kind === 'vela-rpc') {
-      engine = 'vela'
-      sessionId = binding.sessionId
-    } else if (staticRef) {
-      engine = staticRef.engine
-      sessionId = staticRef.sessionId
-      transcriptPath = staticRef.path
-    }
+    const sessionId = confirmed?.sessionId
+    const transcriptPath = confirmed?.path
 
     const docEntry = findHerdrDocEntry(
       terminal.address,

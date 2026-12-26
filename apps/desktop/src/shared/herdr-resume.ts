@@ -27,7 +27,9 @@ type SessionTerminalLike = {
   labels: Readonly<Record<string, string>>
   foreground?: { name: string; argv: readonly string[] } | null
   status?: { app?: string; state?: string } | null
-  records?: Readonly<Record<string, { msg?: string }>>
+  records?: Readonly<Record<string, { readonly msg?: string }>>
+  resumeCommand?: string
+  resume_command?: string
 }
 
 const RESUMABLE_ENGINES = new Set<string>([
@@ -299,6 +301,8 @@ export function extractCodexOsc7577RefFromTerminal(
     terminal.labels['herdr.resume'],
     terminal.labels['hc.resume'],
     terminal.labels['vela.keep_resume'],
+    terminal.resumeCommand,
+    terminal.resume_command,
     terminal.records?.['7577']?.msg,
   ]) {
     if (!raw) continue
@@ -325,7 +329,7 @@ export function toStaticResumeTarget(
   }
 }
 
-function extractArgvSessionRef(
+export function extractArgvSessionRef(
   argv: readonly string[],
   fallbackEngine?: ResumableEngineId | null,
 ): StaticSessionRef | null {
@@ -384,27 +388,15 @@ function extractArgvSessionRef(
 
 /**
  * Synchronously extracts an explicit resumable session reference from a
- * terminal's labels, OSC 7577 keep-resume records, or unwrapped argv.
- * Codex OSC 7577 records take precedence over non-manual persisted
- * `vela.session` labels for both live and finished terminals, and live
- * explicit `codex resume` argv also precedes stale `vela.session` labels.
+ * terminal's OSC 7577 keep-resume records, persisted labels, or unwrapped argv,
+ * following the canonical `P1 (OSC 7577) > P3 (persisted labels) > P4 (launch argv)` order.
  */
-export function extractStaticSessionRef(
+function extractStaticSessionRef(
   terminal: SessionTerminalLike,
 ): StaticSessionRef | null {
   const engine = detectCandidateEngine(terminal)
-  const isLive = terminal.state === 'live'
   const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
   if (oscRef) return oscRef
-
-  const fgRef = terminal.foreground?.argv.length
-    ? extractArgvSessionRef(terminal.foreground.argv, engine)
-    : null
-  const argvRef = extractArgvSessionRef(terminal.argv, engine)
-  if (isLive && engine === 'codex') {
-    if (fgRef?.engine === 'codex') return fgRef
-    if (argvRef?.engine === 'codex') return argvRef
-  }
 
   const labelChecks: Array<[string | undefined, string | null, boolean]> = [
     [terminal.labels['vela.session'], engine, false],
@@ -421,6 +413,10 @@ export function extractStaticSessionRef(
     if (parsed) return parsed
   }
 
+  const fgRef = terminal.foreground?.argv.length
+    ? extractArgvSessionRef(terminal.foreground.argv, engine)
+    : null
+  const argvRef = extractArgvSessionRef(terminal.argv, engine)
   return fgRef ?? argvRef
 }
 

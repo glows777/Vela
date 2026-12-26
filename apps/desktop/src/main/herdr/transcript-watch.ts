@@ -116,6 +116,7 @@ export function toBindingTerminal(terminal: HerdrTerminal): BindingTerminal {
     foreground: terminal.foreground,
     labels: terminal.labels,
     status: terminal.status,
+    records: terminal.records,
     turn: terminal.turn,
   }
 }
@@ -170,6 +171,10 @@ export function terminalBindingSignature(terminal: HerdrTerminal): string {
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] ?? null,
     terminal.labels['alma.session'] ?? null,
     terminal.labels['pi.session_file'] ?? null,
+    terminal.labels['herdr.resume'] ?? null,
+    terminal.labels['hc.resume'] ?? null,
+    terminal.labels['vela.keep_resume'] ?? null,
+    terminal.records?.['7577']?.msg ?? null,
   ])
 }
 
@@ -336,6 +341,12 @@ export function invalidateCachedPrefetches(
   for (const entry of entries) {
     entry.reader?.invalidatePrefetch()
   }
+}
+
+export function clearCollections(
+  collections: readonly { clear(): void }[],
+): void {
+  for (const item of collections) item.clear()
 }
 
 export function syncWatchedEntry(input: {

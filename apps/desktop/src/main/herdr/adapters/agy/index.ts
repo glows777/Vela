@@ -8,7 +8,6 @@ import { findAgyPresenceLock } from '../../agy-lock.ts'
 import { parseAgyTranscript, stripAgyUserEnvelope } from '../../parsers/agy.ts'
 import {
   allowedRootRelative,
-  isValidPid,
   isValidSessionId,
   UUID_RE,
 } from '../../parsers/normalize.ts'
@@ -18,11 +17,12 @@ import { sideChatFail } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   boundTranscriptPath,
+  collectLiveAndArgvClaims,
   extractArgvFlagValue,
   extractTitleFromJsonlHead,
   listEngineFileCandidates,
   makeFileBinding,
-  makePendingBinding,
+  resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -140,15 +140,19 @@ export const agyAdapter: HerdrEngineAdapter = {
     return buildAgyFileBinding(sessionId, source, on, io)
   },
 
-  async resolveBinding(ctx) {
-    if (isValidPid(ctx.probePid)) {
-      const lock = await findAgyPresenceLock({
-        pid: ctx.probePid,
-        on: ctx.on,
-        io: ctx.io,
-        remoteLook: ctx.remoteLook,
-      })
-      if (lock && UUID_RE.test(lock.sessionId)) {
+  async collectIdentityClaims(ctx) {
+    return collectLiveAndArgvClaims({
+      phase: ctx.claimPhase,
+      isLive: ctx.isLive,
+      probePid: ctx.probePid,
+      collectLive: async (pid) => {
+        const lock = await findAgyPresenceLock({
+          pid,
+          on: ctx.on,
+          io: ctx.io,
+          remoteLook: ctx.remoteLook,
+        })
+        if (!lock || !UUID_RE.test(lock.sessionId)) return null
         const compact = ctx.io.isLocal(ctx.on)
           ? join(lock.dataDir, 'brain', lock.sessionId, AGY_LOG_SUFFIX)
           : undefined
@@ -159,26 +163,45 @@ export const agyAdapter: HerdrEngineAdapter = {
           ctx.io,
           compact,
         )
-        if (bound) return bound
-      }
-    }
+        return bound
+          ? {
+              engine: 'agy',
+              sessionId: bound.sessionId,
+              tier: 'P2',
+              source: 'live_lock',
+              path: bound.path,
+              ...(bound.fullPath ? { fullPath: bound.fullPath } : {}),
+              binding: bound,
+            }
+          : null
+      },
+      collectArgv: async () => {
+        const hint = agyAdapter.argvHint?.(ctx.argv)
+        if (!hint?.sessionId) return null
+        const bound = await agyAdapter.resolveById?.(
+          hint.sessionId,
+          ctx.cwd,
+          'argv',
+          ctx.on,
+          ctx.io,
+        )
+        return bound
+          ? {
+              engine: 'agy',
+              sessionId: bound.sessionId,
+              tier: 'P4',
+              source: 'launch_argv',
+              path: bound.path,
+              ...(bound.fullPath ? { fullPath: bound.fullPath } : {}),
+              binding: bound,
+            }
+          : null
+      },
+    })
+  },
 
-    const hint = agyAdapter.argvHint?.(ctx.argv)
-    if (hint?.sessionId) {
-      const bound = await agyAdapter.resolveById?.(
-        hint.sessionId,
-        ctx.cwd,
-        'argv',
-        ctx.on,
-        ctx.io,
-      )
-      if (bound) return bound
-    }
-
-    if (ctx.isGuiLaunch && ctx.isLive) {
-      return makePendingBinding('agy')
-    }
-    return { kind: 'unbound', engine: 'agy', reason: 'no_session_proof' }
+  async resolveBinding(ctx) {
+    return resolveAdapterClaimsBinding(agyAdapter, ctx)
   },
 
   parseTranscript: parseAgyTranscript,

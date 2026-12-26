@@ -74,6 +74,7 @@ export type BindingTerminal = {
     title?: string
     msg?: string
   } | null
+  records?: Readonly<Record<string, { readonly msg?: string }>>
   turn: number
 }
 

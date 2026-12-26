@@ -1,4 +1,3 @@
-import { lstatSync } from 'node:fs'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   unwrapHerdrShellArgv,
@@ -20,7 +19,6 @@ import {
 import type {
   BindingTerminal,
   NormalizedEngine,
-  PendingSessionBinding,
   SessionBinding,
   SessionCandidate,
   TranscriptEngine,
@@ -31,6 +29,15 @@ import {
   getRemoteMachineLook,
   type RemoteMachineLook,
 } from './remote-look.ts'
+import {
+  collectStaticIdentityClaims,
+  extractOsc7577Claim,
+  type IdentityClaim,
+  identityClaimFromBinding,
+  identityToSessionBinding,
+  type ResolvedSessionIdentity,
+  resolveSessionIdentity,
+} from './session-identity.ts'
 
 export type { LocalVelaCandidatesLister }
 
@@ -41,6 +48,8 @@ type LabelRef = {
   sessionId?: string
   path?: string
 }
+
+type PersistedLabelKey = 'vela.session' | 'pi.session_file' | 'alma.session'
 
 function parseLabelValue(
   raw: string,
@@ -99,30 +108,239 @@ async function resolveRef(
   return null
 }
 
-const LIVE_RUNTIME_FIRST_ENGINES = new Set<NormalizedEngine>(['codex', 'agy'])
-
-function isVerifiedLiveRuntimeProof(binding: SessionBinding): boolean {
-  return (
-    binding.kind === 'file' &&
-    (binding.source === 'pid' || binding.source === 'lock')
-  )
-}
-
-function localFileExists(filePath: string): boolean {
-  return lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === true
+function hasConfirmedClaim(claims: readonly IdentityClaim[]): boolean {
+  return claims.some((claim) => !claim.pending)
 }
 
 /**
- * Strictly resolve a terminal's bound transcript without guessing by `cwd + mtime`.
- * Priority:
- * - Manual override always wins.
- * - Live `codex` / `agy` terminals (which have no SessionStart hook to update `vela.session`
- *   on in-TUI `/resume`) check live runtime proof (OSC 7577 / FD / presence lock) before
- *   falling back to persisted `vela.session` labels.
- * - Other engines (and finished terminals) check explicit labels -> live runtime proof ->
- *   argv hint -> pending (GUI launch) -> unbound; for live `claude`, if a label points to a
- *   not-yet-created file while `.claude/sessions/<pid>.json` resolves an existing transcript
- *   for a different session (e.g. in-TUI `/resume` without hook), the live PID file wins.
+ * Resolves a terminal's canonical `ResolvedSessionIdentity` and wire `SessionBinding`
+ * through the single monotonic `resolveSessionIdentity` arbiter (`P0 > P1 > P2 > P3 > P4`),
+ * without guessing by `cwd + mtime`.
+ */
+export async function resolveSessionIdentityWithBinding(input: {
+  terminal: BindingTerminal
+  io: TranscriptIO
+  manual?: {
+    engine: TranscriptEngine | 'vela'
+    sessionId: string
+    path?: string
+  } | null
+}): Promise<{
+  identity: ResolvedSessionIdentity | null
+  binding: SessionBinding
+}> {
+  const { terminal, io, manual } = input
+  const on = terminal.machine
+  const cwd = terminal.foreground?.cwd || terminal.cwd
+  const detectedEngine = detectTerminalEngine(terminal)
+  const isLive = (terminal.state ?? 'live') === 'live'
+  const isGuiLaunch = terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1'
+  const currentVelaSessionLabel = terminal.labels['vela.session']
+
+  // P0: Manual override always wins, and invalid manual bindings fail closed.
+  if (manual) {
+    const manualBound = await resolveRef(manual, cwd, 'manual', on, io, false)
+    if (!manualBound) {
+      return {
+        identity: null,
+        binding: {
+          kind: 'unbound',
+          engine: manual.engine,
+          reason: 'invalid_manual_binding',
+        },
+      }
+    }
+    const manualClaim = identityClaimFromBinding(terminal, manualBound)
+    const identity = manualClaim
+      ? resolveSessionIdentity([manualClaim], { currentVelaSessionLabel })
+      : null
+    return { identity, binding: manualBound }
+  }
+
+  // On a finished shell-wrapped terminal (`sh -lc "codex resume ..."` or `/bin/zsh -l`
+  // with persisted `vela.session` / OSC 7577), infer the agent engine from static claims.
+  let engine: NormalizedEngine = detectedEngine
+  if (engine === 'shell') {
+    const finishedStatic = !isLive
+      ? resolveSessionIdentity(collectStaticIdentityClaims(terminal), {
+          currentVelaSessionLabel,
+        })
+      : null
+    if (!finishedStatic) {
+      return {
+        identity: null,
+        binding: { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' },
+      }
+    }
+    engine = finishedStatic.engine
+  }
+
+  const adapter = getHerdrEngineAdapter(engine)
+  const argv = unwrapHerdrShellArgv(
+    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
+  )
+  const probePid =
+    terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
+
+  const labelChecks: Array<
+    [PersistedLabelKey, string | undefined, NormalizedEngine, boolean]
+  > = [
+    ['vela.session', terminal.labels['vela.session'], engine, false],
+    ...(engine === 'pi' || terminal.labels['pi.session_file']
+      ? ([
+          ['pi.session_file', terminal.labels['pi.session_file'], 'pi', true],
+          ['alma.session', terminal.labels['alma.session'], 'pi', false],
+        ] as Array<
+          [PersistedLabelKey, string | undefined, NormalizedEngine, boolean]
+        >)
+      : []),
+  ]
+
+  const hasLiveRuntimeProbe =
+    isLive && (engine === 'claude' || engine === 'codex' || engine === 'agy')
+  const hasDirectOsc7577 = Boolean(extractOsc7577Claim(terminal))
+  const hasDirectStaticLabel = labelChecks.some(
+    ([, raw, fallback, fileOnly]) => {
+      const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
+      return Boolean(ref && (ref.engine === 'vela' || ref.path))
+    },
+  )
+  const needsRemoteLook =
+    on !== null &&
+    !io.isLocal(on) &&
+    engine !== 'vela' &&
+    engine !== 'unknown' &&
+    !(hasDirectOsc7577 || (!hasLiveRuntimeProbe && hasDirectStaticLabel))
+  const remoteLook = needsRemoteLook
+    ? ((await getRemoteMachineLook(
+        on,
+        io,
+        collectRemoteLookRequestForTerminal(terminal),
+      )) ?? undefined)
+    : undefined
+
+  const adapterCtx = {
+    terminal,
+    cwd,
+    on,
+    io,
+    isLive,
+    isGuiLaunch,
+    argv,
+    probePid,
+    remoteLook,
+  }
+
+  const claims: IdentityClaim[] = []
+
+  // P1 & P2: Real-time OSC 7577 / telemetry hooks & verified live process proofs.
+  if (adapter) {
+    const liveClaims = await adapter.collectIdentityClaims({
+      ...adapterCtx,
+      claimPhase: 'live',
+    })
+    claims.push(...liveClaims)
+  } else {
+    const oscClaim = extractOsc7577Claim(terminal)
+    if (oscClaim) {
+      const oscAdapter = getHerdrEngineAdapter(oscClaim.engine)
+      const bound = await oscAdapter?.resolveById?.(
+        oscClaim.sessionId,
+        cwd,
+        'argv',
+        on,
+        io,
+        remoteLook,
+      )
+      if (bound) {
+        claims.push({
+          ...oscClaim,
+          path: bound.path,
+          binding: bound,
+        })
+      }
+    }
+  }
+
+  // P3: Persisted `hc` labels (`vela.session`, `pi.session_file`, `alma.session`).
+  // Skip disk/remote lookup only when a strictly higher-tier confirmed P1/P2 claim already won.
+  if (!hasConfirmedClaim(claims)) {
+    for (const [labelKey, raw, fallback, fileOnly] of labelChecks) {
+      const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
+      if (!ref) continue
+      const bound = await resolveRef(
+        ref,
+        cwd,
+        'label',
+        on,
+        io,
+        isLive,
+        remoteLook,
+      )
+      if (!bound) continue
+      if (bound.kind === 'pending') {
+        if (bound.sessionId) {
+          claims.push({
+            engine: ref.engine,
+            sessionId: bound.sessionId,
+            tier: 'P3',
+            source: 'persisted_hc_label',
+            labelKey,
+            pending: true,
+            binding: bound,
+          })
+        }
+        continue
+      }
+      if (bound.kind === 'file' || bound.kind === 'vela-rpc') {
+        claims.push({
+          engine: bound.engine,
+          sessionId: bound.sessionId,
+          tier: 'P3',
+          source: 'persisted_hc_label',
+          labelKey,
+          ...(bound.kind === 'file'
+            ? {
+                path: bound.path,
+                ...(bound.fullPath ? { fullPath: bound.fullPath } : {}),
+              }
+            : {}),
+          binding: bound,
+        })
+        break
+      }
+    }
+  }
+
+  // P4: Launch argv resume/session hints & finished-terminal exit screen banners.
+  if (adapter && !hasConfirmedClaim(claims)) {
+    const fallbackClaims = await adapter.collectIdentityClaims({
+      ...adapterCtx,
+      claimPhase: 'fallback',
+    })
+    claims.push(...fallbackClaims)
+  }
+
+  const identity = resolveSessionIdentity(claims, {
+    currentVelaSessionLabel,
+  })
+  const unboundReason = !adapter
+    ? 'unknown_engine'
+    : engine === 'vela'
+      ? 'missing_vela_session_label'
+      : 'no_session_proof'
+  const binding = identityToSessionBinding(identity, {
+    engine,
+    isLive,
+    isGuiLaunch,
+    unboundReason,
+  })
+  return { identity, binding }
+}
+
+/**
+ * Strictly resolve a terminal's bound transcript without guessing by `cwd + mtime`,
+ * delegating 100% of priority decisions to `session-identity.ts` (`P0 > P1 > P2 > P3 > P4`).
  */
 export async function resolveSessionBinding(input: {
   terminal: BindingTerminal
@@ -133,135 +351,8 @@ export async function resolveSessionBinding(input: {
     path?: string
   } | null
 }): Promise<SessionBinding> {
-  const { terminal, io, manual } = input
-  const on = terminal.machine
-  const cwd = terminal.foreground?.cwd || terminal.cwd
-  const engine = detectTerminalEngine(terminal)
-  const isLive = (terminal.state ?? 'live') === 'live'
-  const isGuiLaunch = terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1'
-
-  if (manual) {
-    return (
-      (await resolveRef(manual, cwd, 'manual', on, io, false)) ?? {
-        kind: 'unbound',
-        engine: manual.engine,
-        reason: 'invalid_manual_binding',
-      }
-    )
-  }
-
-  if (engine === 'shell') {
-    return { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' }
-  }
-
-  const adapter = getHerdrEngineAdapter(engine)
-  const argv = unwrapHerdrShellArgv(
-    terminal.foreground?.argv.length ? terminal.foreground.argv : terminal.argv,
-  )
-  const probePid =
-    terminal.foreground?.pid ?? (isLive ? terminal.pid : null) ?? null
-
-  const labelChecks: [string | undefined, NormalizedEngine, boolean][] = [
-    [terminal.labels['vela.session'], engine, false],
-    ...(engine === 'pi' || terminal.labels['pi.session_file']
-      ? ([
-          [terminal.labels['pi.session_file'], 'pi', true],
-          [terminal.labels['alma.session'], 'pi', false],
-        ] as [string | undefined, NormalizedEngine, boolean][])
-      : []),
-  ]
-
-  // Check if a direct file-path or vela label resolves synchronously without needing remote LookScript.
-  const canTryDirectLabelFirst = !(
-    isLive && LIVE_RUNTIME_FIRST_ENGINES.has(engine)
-  )
-  const needsRemoteLook =
-    on !== null &&
-    !io.isLocal(on) &&
-    engine !== 'vela' &&
-    engine !== 'unknown' &&
-    !(
-      canTryDirectLabelFirst &&
-      labelChecks.some(([raw, fallback, fileOnly]) => {
-        const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
-        return Boolean(ref && (ref.engine === 'vela' || ref.path))
-      })
-    )
-  const remoteLook = needsRemoteLook
-    ? ((await getRemoteMachineLook(
-        on,
-        io,
-        collectRemoteLookRequestForTerminal(terminal),
-      )) ?? undefined)
-    : undefined
-
-  const resolveRuntimeBinding = async (): Promise<SessionBinding> => {
-    if (!adapter) {
-      return { kind: 'unbound', engine, reason: 'unknown_engine' }
-    }
-    return (
-      (await adapter.resolveBinding({
-        terminal,
-        cwd,
-        on,
-        io,
-        isLive,
-        isGuiLaunch,
-        argv,
-        probePid,
-        remoteLook,
-      })) ?? { kind: 'unbound', engine, reason: 'no_session_proof' }
-    )
-  }
-
-  let runtimeBinding: SessionBinding | null = null
-  if (isLive && LIVE_RUNTIME_FIRST_ENGINES.has(engine) && adapter) {
-    runtimeBinding = await resolveRuntimeBinding()
-    if (isVerifiedLiveRuntimeProof(runtimeBinding)) {
-      return runtimeBinding
-    }
-  }
-
-  let labelBound: SessionBinding | null = null
-  let pendingFromLabel: PendingSessionBinding | null = null
-  for (const [raw, fallback, fileOnly] of labelChecks) {
-    const ref = raw ? parseLabelValue(raw, fallback, fileOnly) : null
-    const bound = ref
-      ? await resolveRef(ref, cwd, 'label', on, io, isLive, remoteLook)
-      : null
-    if (bound?.kind === 'pending') {
-      pendingFromLabel ??= bound
-      continue
-    }
-    if (bound) {
-      labelBound = bound
-      break
-    }
-  }
-
-  if (
-    isLive &&
-    engine === 'claude' &&
-    labelBound?.kind === 'file' &&
-    io.isLocal(on) &&
-    !localFileExists(labelBound.path) &&
-    adapter
-  ) {
-    runtimeBinding = await resolveRuntimeBinding()
-    if (
-      runtimeBinding.kind === 'file' &&
-      runtimeBinding.source === 'pid' &&
-      runtimeBinding.sessionId !== labelBound.sessionId &&
-      localFileExists(runtimeBinding.path)
-    ) {
-      return runtimeBinding
-    }
-  }
-
-  if (labelBound) return labelBound
-  if (pendingFromLabel) return pendingFromLabel
-
-  return runtimeBinding ?? resolveRuntimeBinding()
+  const { binding } = await resolveSessionIdentityWithBinding(input)
+  return binding
 }
 
 /** List up to `limit` recent candidate transcript sessions for the `Bind transcript` picker. */

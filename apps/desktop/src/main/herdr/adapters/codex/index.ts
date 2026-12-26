@@ -18,6 +18,10 @@ import {
   isValidSessionId,
 } from '../../parsers/normalize.ts'
 import type { BindingTerminal } from '../../parsers/types.ts'
+import {
+  extractOsc7577Claim,
+  type IdentityClaim,
+} from '../../session-identity.ts'
 import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildCodexEnv,
@@ -40,6 +44,7 @@ import {
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
+  resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -100,28 +105,10 @@ export function parseCodexOsc7577ResumeCommand(raw: string): string | null {
   return extractCodexOsc7577ResumeId(raw)
 }
 
-function extractCodexKeepResumeSessionId(
+function extractCodexArgvResumeId(
   terminal: BindingTerminal,
   argv: readonly string[],
 ): string | null {
-  const recordExtras = terminal as BindingTerminal & {
-    records?: Record<string, { msg?: unknown }>
-    resumeCommand?: unknown
-    resume_command?: unknown
-  }
-  const keepSources: unknown[] = [
-    terminal.labels['herdr.resume'],
-    terminal.labels['hc.resume'],
-    terminal.labels['vela.keep_resume'],
-    recordExtras.resumeCommand,
-    recordExtras.resume_command,
-    recordExtras.records?.['7577']?.msg,
-  ]
-  for (const src of keepSources) {
-    if (typeof src !== 'string') continue
-    const parsed = parseCodexOsc7577ResumeCommand(src)
-    if (parsed) return parsed
-  }
   return (
     extractCodexResumeIdFromArgv(argv) ??
     extractCodexResumeIdFromArgv(terminal.argv)
@@ -268,112 +255,195 @@ export const codexAdapter: HerdrEngineAdapter = {
       : null
   },
 
-  async resolveBinding(ctx) {
-    const persistedSessionId = extractPersistedCodexSessionId(
-      ctx.terminal.labels['vela.session'],
-    )
-    const resolveFromOpenFd = async () => {
-      if (!isValidPid(ctx.probePid)) return null
-      const open = await findCodexOpenSession({
-        pid: ctx.probePid,
-        title: ctx.terminal.title,
-        cwd: ctx.cwd,
-        argv: ctx.argv,
-        persistedSessionId,
-        on: ctx.on,
-        io: ctx.io,
-        remoteLook: ctx.remoteLook,
-      })
-      if (open?.kind === 'rollout') {
-        if (
-          !isStaleUncorroboratedCodexLaunch({
-            open,
-            isGuiLaunch: ctx.isGuiLaunch,
-            createdMs: ctx.terminal.created_ms,
-            argv: ctx.argv,
-            local: ctx.io.isLocal(ctx.on),
-            title: ctx.terminal.title,
-            cwd: ctx.cwd,
-          })
-        ) {
-          const abs = validateTranscriptPath('codex', open.path, ctx.on, ctx.io)
-          if (abs) {
-            return makeFileBinding(
-              'codex',
-              open.sessionId,
-              abs,
-              'pid',
-              ctx.on,
-              ctx.io,
-            )
-          }
-        }
-      } else if (open?.kind === 'lock') {
+  async collectIdentityClaims(ctx) {
+    const phase = ctx.claimPhase ?? 'all'
+    const claims: IdentityClaim[] = []
+    let hasConfirmedLiveClaim = false
+
+    if (phase === 'all' || phase === 'live') {
+      // P1: Real-time OSC 7577 / keep-resume telemetry.
+      const oscClaim = extractOsc7577Claim(ctx.terminal)
+      if (oscClaim) {
         const bound = await codexAdapter.resolveById?.(
-          open.sessionId,
-          ctx.cwd,
-          'lock',
-          ctx.on,
-          ctx.io,
-          ctx.remoteLook,
-        )
-        if (bound) return bound
-        if (ctx.isLive) return makePendingBinding('codex', open.sessionId)
-      }
-      return null
-    }
-
-    const hasPersistedLabel = Boolean(persistedSessionId)
-    if (ctx.isLive && hasPersistedLabel) {
-      const fdBound = await resolveFromOpenFd()
-      if (fdBound) return fdBound
-    }
-
-    // Tier 1: OSC 7577 / terminal.keep resume command & explicit argv hints BEFORE codex-fd.ts fallback.
-    const keepSessionId = extractCodexKeepResumeSessionId(
-      ctx.terminal,
-      ctx.argv,
-    )
-    if (keepSessionId) {
-      const bound = await codexAdapter.resolveById?.(
-        keepSessionId,
-        ctx.cwd,
-        'argv',
-        ctx.on,
-        ctx.io,
-        ctx.remoteLook,
-      )
-      if (bound) return bound
-      if (ctx.isLive) return makePendingBinding('codex', keepSessionId)
-    }
-
-    if (!ctx.isLive || !hasPersistedLabel) {
-      const fdBound = await resolveFromOpenFd()
-      if (fdBound) return fdBound
-    }
-
-    if (!ctx.isLive && ctx.io.readScreen) {
-      const screen = await ctx.io.readScreen(ctx.terminal.address)
-      const screenSessionId = screen
-        ? extractCodexScreenResumeSessionId(screen)
-        : null
-      if (screenSessionId) {
-        const bound = await codexAdapter.resolveById?.(
-          screenSessionId,
+          oscClaim.sessionId,
           ctx.cwd,
           'argv',
           ctx.on,
           ctx.io,
           ctx.remoteLook,
         )
-        if (bound) return bound
+        if (bound) {
+          claims.push({
+            ...oscClaim,
+            path: bound.path,
+            binding: bound,
+          })
+          return claims
+        }
+        if (ctx.isLive) {
+          claims.push({
+            ...oscClaim,
+            pending: true,
+            binding: makePendingBinding('codex', oscClaim.sessionId),
+          })
+        }
+      }
+
+      // P2: Verified live writable rollout FD or writer lock.
+      if (ctx.isLive && isValidPid(ctx.probePid)) {
+        const persistedSessionId = extractPersistedCodexSessionId(
+          ctx.terminal.labels['vela.session'],
+        )
+        const open = await findCodexOpenSession({
+          pid: ctx.probePid,
+          title: ctx.terminal.title,
+          cwd: ctx.cwd,
+          argv: ctx.argv,
+          persistedSessionId,
+          on: ctx.on,
+          io: ctx.io,
+          remoteLook: ctx.remoteLook,
+        })
+        if (open?.kind === 'rollout') {
+          if (
+            !isStaleUncorroboratedCodexLaunch({
+              open,
+              isGuiLaunch: ctx.isGuiLaunch,
+              createdMs: ctx.terminal.created_ms,
+              argv: ctx.argv,
+              local: ctx.io.isLocal(ctx.on),
+              title: ctx.terminal.title,
+              cwd: ctx.cwd,
+            })
+          ) {
+            const abs = validateTranscriptPath(
+              'codex',
+              open.path,
+              ctx.on,
+              ctx.io,
+            )
+            if (abs) {
+              const bound = makeFileBinding(
+                'codex',
+                open.sessionId,
+                abs,
+                'pid',
+                ctx.on,
+                ctx.io,
+              )
+              claims.push({
+                engine: 'codex',
+                sessionId: open.sessionId,
+                tier: 'P2',
+                source: 'live_writable_fd',
+                path: bound.path,
+                binding: bound,
+              })
+              hasConfirmedLiveClaim = true
+            }
+          }
+        } else if (open?.kind === 'lock') {
+          const bound = await codexAdapter.resolveById?.(
+            open.sessionId,
+            ctx.cwd,
+            'lock',
+            ctx.on,
+            ctx.io,
+            ctx.remoteLook,
+          )
+          if (bound) {
+            claims.push({
+              engine: 'codex',
+              sessionId: open.sessionId,
+              tier: 'P2',
+              source: 'live_lock',
+              path: bound.path,
+              binding: bound,
+            })
+            hasConfirmedLiveClaim = true
+          } else {
+            claims.push({
+              engine: 'codex',
+              sessionId: open.sessionId,
+              tier: 'P2',
+              source: 'live_lock',
+              pending: true,
+              binding: makePendingBinding('codex', open.sessionId),
+            })
+          }
+        }
       }
     }
 
-    if (ctx.isGuiLaunch && ctx.isLive) {
-      return makePendingBinding('codex')
+    if ((phase === 'all' || phase === 'fallback') && !hasConfirmedLiveClaim) {
+      // P4: Explicit launch argv (`codex resume <uuid>`).
+      const argvSessionId = extractCodexArgvResumeId(ctx.terminal, ctx.argv)
+      if (argvSessionId) {
+        const bound = await codexAdapter.resolveById?.(
+          argvSessionId,
+          ctx.cwd,
+          'argv',
+          ctx.on,
+          ctx.io,
+          ctx.remoteLook,
+        )
+        if (bound) {
+          claims.push({
+            engine: 'codex',
+            sessionId: argvSessionId,
+            tier: 'P4',
+            source: 'launch_argv',
+            path: bound.path,
+            binding: bound,
+          })
+          return claims
+        }
+        if (ctx.isLive) {
+          claims.push({
+            engine: 'codex',
+            sessionId: argvSessionId,
+            tier: 'P4',
+            source: 'launch_argv',
+            pending: true,
+            binding: makePendingBinding('codex', argvSessionId),
+          })
+        }
+      }
+
+      // P4: Clean finished-terminal exit screen banner.
+      if (!ctx.isLive && ctx.io.readScreen) {
+        const screen = await ctx.io.readScreen(ctx.terminal.address)
+        const screenSessionId = screen
+          ? extractCodexScreenResumeSessionId(screen)
+          : null
+        if (screenSessionId) {
+          const bound = await codexAdapter.resolveById?.(
+            screenSessionId,
+            ctx.cwd,
+            'argv',
+            ctx.on,
+            ctx.io,
+            ctx.remoteLook,
+          )
+          if (bound) {
+            claims.push({
+              engine: 'codex',
+              sessionId: screenSessionId,
+              tier: 'P4',
+              source: 'exit_screen_banner',
+              path: bound.path,
+              binding: bound,
+            })
+          }
+        }
+      }
     }
-    return { kind: 'unbound', engine: 'codex', reason: 'no_session_proof' }
+
+    return claims
+  },
+
+  async resolveBinding(ctx) {
+    return resolveAdapterClaimsBinding(codexAdapter, ctx)
   },
 
   parseTranscript: parseCodexTranscript,

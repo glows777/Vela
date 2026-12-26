@@ -290,7 +290,7 @@ describe('strict session binding (2A)', () => {
     })
   })
 
-  test('enforces priority: manual > label > pid/lock > argv', async () => {
+  test('enforces canonical priority: P0 manual > P2 live pid > P3 label > P4 argv', async () => {
     const home = makeTempHome()
     mkdirSync(join(home, '.claude', 'sessions'), { recursive: true })
     writeFileSync(
@@ -308,7 +308,7 @@ describe('strict session binding (2A)', () => {
       },
     })
 
-    // PID beats argv.
+    // P2 live PID beats P4 argv.
     const byPid = await resolveSessionBinding({ terminal: baseTerminal, io })
     expect(byPid).toMatchObject({
       kind: 'file',
@@ -316,10 +316,27 @@ describe('strict session binding (2A)', () => {
       source: 'pid',
     })
 
-    // Label beats PID.
+    // P2 live PID beats stale P3 persisted label (so live in-TUI /resume never gets trapped).
+    const livePidOverLabel = await resolveSessionBinding({
+      terminal: {
+        ...baseTerminal,
+        labels: { 'vela.session': `claude:id:${UUID_B}` },
+      },
+      io,
+    })
+    expect(livePidOverLabel).toMatchObject({
+      kind: 'file',
+      sessionId: UUID_A,
+      source: 'pid',
+    })
+
+    // P3 persisted label beats P4 argv when no live PID proof exists (e.g. finished terminal).
     const byLabel = await resolveSessionBinding({
       terminal: {
         ...baseTerminal,
+        state: 'finished',
+        foreground: null,
+        argv: ['claude', '--resume', UUID_A],
         labels: { 'vela.session': `claude:id:${UUID_B}` },
       },
       io,
@@ -330,18 +347,18 @@ describe('strict session binding (2A)', () => {
       source: 'label',
     })
 
-    // Manual beats label.
+    // P0 manual beats live P2 PID and P3 label.
     const byManual = await resolveSessionBinding({
       terminal: {
         ...baseTerminal,
         labels: { 'vela.session': `claude:id:${UUID_B}` },
       },
-      manual: { engine: 'claude', sessionId: UUID_A },
+      manual: { engine: 'claude', sessionId: UUID_B },
       io,
     })
     expect(byManual).toMatchObject({
       kind: 'file',
-      sessionId: UUID_A,
+      sessionId: UUID_B,
       source: 'manual',
     })
 
@@ -1983,7 +2000,26 @@ describe('strict session binding (2A)', () => {
       source: 'argv',
     })
 
-    // 2. Shell-wrapped terminal.argv resume command also resolves BEFORE codex-fd.ts even if foreground.argv is bare ['codex'].
+    // 2. Shell-wrapped terminal.argv resume command (P4) resolves cleanly without probing FD on finished terminals,
+    // and falls back cleanly after P2 live FD miss on live terminals so in-TUI `/resume` is never masked by launch argv.
+    const boundFinishedFromArgv = await resolveSessionBinding({
+      terminal: makeTerminal({
+        machine: 'devbox',
+        state: 'finished',
+        argv: ['sh', '-lc', `codex resume ${UUID_A}`],
+        foreground: null,
+      }),
+      io: remoteIo,
+    })
+    expect(fdProbeInvoked).toBe(false)
+    expect(boundFinishedFromArgv).toEqual({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_A,
+      path: `.codex/sessions/2026/12/21/rollout-2026-12-21T10-00-00-${UUID_A}.jsonl`,
+      source: 'argv',
+    })
+
     const boundFromTerminalArgv = await resolveSessionBinding({
       terminal: makeTerminal({
         machine: 'devbox',
@@ -1997,7 +2033,7 @@ describe('strict session binding (2A)', () => {
       }),
       io: remoteIo,
     })
-    expect(fdProbeInvoked).toBe(false)
+    expect(fdProbeInvoked).toBe(true)
     expect(boundFromTerminalArgv).toEqual({
       kind: 'file',
       engine: 'codex',

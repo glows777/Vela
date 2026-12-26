@@ -563,19 +563,40 @@ describe('resumeHerdrTerminal deduplication, launch, and security guards', () =>
       reused: true,
     })
 
-    // Live Codex explicit resume argv also beats stale vela.session.
-    const liveArgv = makeTerminal('t-live-argv', {
+    // Canonical P3 > P4: persisted vela.session beats stale launch argv, while unlabeled live argv still deduplicates via P4.
+    const liveWithPersistedAndArgv = makeTerminal('t-live-persisted', {
       engine: 'codex',
       state: 'live',
       argv: ['codex', 'resume', UUID_ALT],
       labels: { 'vela.session': `codex:id:${UUID_CODEX}` },
     })
-    const argvClient = makeFakeClient(makeSnapshot([finOld, finNew, liveArgv]))
+    const persistedArgvClient = makeFakeClient(
+      makeSnapshot([finOld, finNew, liveWithPersistedAndArgv]),
+    )
+    expect(
+      await resumeHerdrTerminal(persistedArgvClient.client, 't-fin-old', {
+        launchOptions: { home: makeTempHome(), env: {} },
+      }),
+    ).toEqual({
+      resumed: true,
+      terminal: liveWithPersistedAndArgv,
+      reused: true,
+    })
+
+    const liveArgvOnly = makeTerminal('t-live-argv', {
+      engine: 'codex',
+      state: 'live',
+      argv: ['codex', 'resume', UUID_ALT],
+      labels: {},
+    })
+    const argvClient = makeFakeClient(
+      makeSnapshot([finOld, finNew, liveArgvOnly]),
+    )
     expect(
       await resumeHerdrTerminal(argvClient.client, 't-fin-new', {
         launchOptions: { home: makeTempHome(), env: {} },
       }),
-    ).toEqual({ resumed: true, terminal: liveArgv, reused: true })
+    ).toEqual({ resumed: true, terminal: liveArgvOnly, reused: true })
 
     // Stale Codex OSC 7577 record on a terminal now running another CLI must be ignored.
     const liveSwitched = makeTerminal('t-live-claude', {
@@ -1354,12 +1375,13 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
       writeFileSync(oscarLock, '')
 
       let t12State: 'live' | 'finished' = 'live'
+      const persistedLabelsByAddr = new Map<string, Record<string, string>>()
       const getTerminals = (): HerdrTerminal[] => [
         makeTerminal('t10', {
           state: 'finished',
           engine: 'codex',
           argv: ['codex', '--no-alt-screen'],
-          labels: {},
+          labels: { ...(persistedLabelsByAddr.get('t10') ?? {}) },
           title: '',
           pid: null,
         }),
@@ -1367,7 +1389,10 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           state: t12State,
           engine: 'codex',
           argv: ['codex', '--no-daemon', '--no-alt-screen'],
-          labels: t12State === 'live' ? {} : { 'herdr.seen': '1' },
+          labels: {
+            ...(t12State === 'live' ? {} : { 'herdr.seen': '1' }),
+            ...(persistedLabelsByAddr.get('t12') ?? {}),
+          },
           title: t12State === 'live' ? 'Say MARKER_OSCAR | work' : '',
           pid: t12State === 'live' ? process.pid : null,
         }),
@@ -1375,7 +1400,7 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           state: 'finished',
           engine: 'codex',
           argv: ['codex'],
-          labels: {},
+          labels: { ...(persistedLabelsByAddr.get('t-bogus') ?? {}) },
           title: '',
           pid: null,
         }),
@@ -1434,51 +1459,64 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
         async get(addr: string) {
           return makeTerminal(addr, { state: 'live', engine: 'codex' })
         },
-        async label() {},
+        async label(addr: string, labels: Record<string, string>) {
+          persistedLabelsByAddr.set(addr, {
+            ...(persistedLabelsByAddr.get(addr) ?? {}),
+            ...labels,
+          })
+        },
       }
       const service = new HerdrTranscriptService({ client, homeDir: home })
       try {
-        // Palette includes resume keywords for finished unlabeled Codex agents.
-        const paletteItems = buildAppPaletteItems({
-          locale: 'en',
-          projects: [],
-          sessions: {},
-          herdrSnapshot: client.getSnapshot(),
-          hasSessionsRail: false,
-          panelOpen: false,
-          sidebarCollapsed: false,
-          canInspect: false,
-          inspectorOpen: false,
-          mod: 'Ctrl+',
-          shiftMod: 'Ctrl+Shift+',
-          openProjectPage: () => {},
-          openSession: () => {},
-          openAgent: () => {},
-          resumeAgent: () => {},
-          newSession: () => {},
-          openNewProject: () => {},
-          goHome: () => {},
-          goRoutines: () => {},
-          goMemory: () => {},
-          toggleSidebar: () => {},
-          togglePanel: () => {},
-          toggleInspector: () => {},
-          openProjectSettings: () => {},
-          openGeneralSettings: () => {},
-          openSettingsSection: () => {},
-          setTheme: () => {},
-        })
-        expect(
-          paletteItems.find((item) => item.id === 'agent:t10')?.keywords,
-        ).toContain('resume')
+        const makePalette = () =>
+          buildAppPaletteItems({
+            locale: 'en',
+            projects: [],
+            sessions: {},
+            herdrSnapshot: client.getSnapshot(),
+            hasSessionsRail: false,
+            panelOpen: false,
+            sidebarCollapsed: false,
+            canInspect: false,
+            inspectorOpen: false,
+            mod: 'Ctrl+',
+            shiftMod: 'Ctrl+Shift+',
+            openProjectPage: () => {},
+            openSession: () => {},
+            openAgent: () => {},
+            resumeAgent: () => {},
+            newSession: () => {},
+            openNewProject: () => {},
+            goHome: () => {},
+            goRoutines: () => {},
+            goMemory: () => {},
+            toggleSidebar: () => {},
+            togglePanel: () => {},
+            toggleInspector: () => {},
+            openProjectSettings: () => {},
+            openGeneralSettings: () => {},
+            openSettingsSection: () => {},
+            setTheme: () => {},
+          })
 
-        // Unwatched t10 binds from screen hint -> finished page has Resume session AND Ctrl+K resumes it.
+        // Zero Codex UI hardcoding: unlabeled finished Codex agents do NOT falsely show resume keywords before persistence.
+        expect(
+          makePalette().find((item) => item.id === 'agent:t-bogus')?.keywords,
+        ).not.toContain('resume')
+
+        // Unwatched t10 binds from P4 exit screen banner -> unconditionally persists vela.session -> palette gets resume cleanly!
         const t10Transcript = await service.getTranscript('t10')
         expect(t10Transcript.binding).toMatchObject({
           kind: 'file',
           engine: 'codex',
           sessionId: olderId,
         })
+        expect(persistedLabelsByAddr.get('t10')?.['vela.session']).toBe(
+          `codex:id:${olderId}`,
+        )
+        expect(
+          makePalette().find((item) => item.id === 'agent:t10')?.keywords,
+        ).toContain('resume')
         const t10Bar = renderToStaticMarkup(
           createElement(HerdrFinishedBar, {
             terminal: getTerminals()[0]!,

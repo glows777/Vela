@@ -20,6 +20,7 @@ import type {
   TranscriptIO,
 } from '../parsers/types.ts'
 import type { RemoteMachineLook } from '../remote-look.ts'
+import type { IdentityClaim } from '../session-identity.ts'
 import type { AgyRunnerHost } from '../side-chat-agy.ts'
 import type { SideChatCleanupRecord } from '../side-chat-cleanup.ts'
 import type { SideChatExchangeSummary } from '../side-chat-engines.ts'
@@ -54,6 +55,8 @@ type AdapterBindingContext = {
   readonly argv: readonly string[]
   readonly probePid: number | null
   readonly remoteLook?: RemoteMachineLook
+  /** Optional collection phase hint (`'live'` = P1/P2 telemetry & runtime proofs, `'fallback'` = P4 argv/exit banner, `'all'` = both). */
+  readonly claimPhase?: 'live' | 'fallback' | 'all'
 }
 
 type AdapterCandidateContext = {
@@ -144,6 +147,7 @@ export type HerdrEngineAdapter = {
   buildResumeArgv?(ref: { sessionId: string; path?: string }): string[]
   prepareLaunch?(input: AdapterLaunchPrepInput): AdapterLaunchPrepResult
   buildCommandScanSpecs(homeDir: string, cwd: string): AdapterCommandScanSpec[]
+  collectIdentityClaims(ctx: AdapterBindingContext): Promise<IdentityClaim[]>
   resolveBinding(ctx: AdapterBindingContext): Promise<SessionBinding | null>
   resolveById?(
     sessionId: string,
