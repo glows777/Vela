@@ -133,6 +133,18 @@ export type ProjectSleepPolicyOptions = {
   onEvent?: (event: ProjectSleepPolicyEvent) => void
 }
 
+function isTerminalNotFoundError(cause: unknown): boolean {
+  const msg = (
+    cause instanceof Error ? cause.message : String(cause)
+  ).toLowerCase()
+  return (
+    msg.includes('not found') ||
+    msg.includes('terminal_not_found') ||
+    msg.includes('no such terminal') ||
+    msg.includes('missing terminal')
+  )
+}
+
 function buildThreadLabels(
   project: ProjectRecord,
   thread: ProjectThreadRef,
@@ -433,10 +445,27 @@ export class ProjectSleepPolicy {
           reason: 'sleep_service_unavailable',
         }
       }
-      await this.herdrClient.kill?.(addr).catch(() => {})
-      await this.herdrClient.rm?.(addr).catch(() => {})
+      const reclaimErr = await this.reclaimTerminalZeroPty(addr, true)
+      if (reclaimErr) {
+        return {
+          slept: false,
+          projectSlug: project.slug,
+          threadId,
+          terminalAddress: addr,
+          reason: reclaimErr,
+        }
+      }
     } else if (terminal && options?.reclaimZeroPty) {
-      await this.herdrClient.rm?.(addr).catch(() => {})
+      const reclaimErr = await this.reclaimTerminalZeroPty(addr, false)
+      if (reclaimErr) {
+        return {
+          slept: false,
+          projectSlug: project.slug,
+          threadId,
+          terminalAddress: addr,
+          reason: reclaimErr,
+        }
+      }
     }
 
     const sleptResult: Extract<ProjectSleepThreadResult, { slept: true }> = {
@@ -636,9 +665,19 @@ export class ProjectSleepPolicy {
       projectsSockFile: this.store.root.projectsSockFile,
       remoteApi,
     })
+    const matchedRepoPath = thread.repoId
+      ? project.repos.find((r) => r.id === thread.repoId)?.path
+      : undefined
+    const wakeCwd =
+      thread.worktreePath?.trim() ||
+      thread.cwd?.trim() ||
+      currentTerm?.foreground?.cwd?.trim() ||
+      currentTerm?.cwd?.trim() ||
+      matchedRepoPath?.trim() ||
+      layout.projectDir
     const runInput: HerdrRunInput = {
       argv: resumeArgv,
-      cwd: thread.worktreePath ?? layout.projectDir,
+      cwd: wakeCwd,
       ...(thread.machine ? { on: thread.machine } : {}),
       env,
       labels: buildThreadLabels(project, thread, sessionLabel),
@@ -695,6 +734,28 @@ export class ProjectSleepPolicy {
     }
     this.touchActivity(nextAddr)
     return nextAddr
+  }
+
+  private async reclaimTerminalZeroPty(
+    addr: string,
+    isLive: boolean,
+  ): Promise<string | null> {
+    if ((isLive && !this.herdrClient.kill) || !this.herdrClient.rm) {
+      return 'reclaim_unavailable'
+    }
+    if (isLive) {
+      try {
+        await this.herdrClient.kill!(addr)
+      } catch (cause) {
+        if (!isTerminalNotFoundError(cause)) return 'kill_failed'
+      }
+    }
+    try {
+      await this.herdrClient.rm(addr)
+    } catch (cause) {
+      if (!isTerminalNotFoundError(cause)) return 'rm_failed'
+    }
+    return null
   }
 
   private async updateThreadAddress(

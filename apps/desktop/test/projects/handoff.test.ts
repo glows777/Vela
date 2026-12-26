@@ -65,6 +65,8 @@ function createHandoffHarness() {
   let seq = 1
   const terminals = new Map<string, HerdrTerminal>()
   const sentMessages: Array<{ terminal: string; text: string }> = []
+  let sendFailure: Error | null = null
+  let disableSend = false
 
   const getSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -133,29 +135,46 @@ function createHandoffHarness() {
       return updated
     },
     async send(terminal: string, text: string) {
+      if (sendFailure) throw sendFailure
       sentMessages.push({ terminal, text })
       return { turn: 1, started: true, status: 'working' }
     },
+    async kill(address: string) {
+      const found = terminals.get(address)
+      if (!found) throw new Error(`Terminal not found: ${address}`)
+      const finished = { ...found, state: 'finished', exit_code: 0 }
+      terminals.set(address, finished)
+      return finished
+    },
+    async rm(address: string) {
+      terminals.delete(address)
+    },
   }
+  const clientProxy = new Proxy(herdrClient, {
+    get(target, prop, receiver) {
+      if (prop === 'send' && disableSend) return undefined
+      return Reflect.get(target, prop, receiver)
+    },
+  })
 
   const launcher = new ProjectLauncher({
     store,
     libraryService,
     worktreeService,
-    herdrClient,
+    herdrClient: clientProxy,
     launchOptions: { home: fakeHome, env: {} },
   })
   const handoff = new ProjectHandoffService({
     store,
     memoryService,
     launcher,
-    herdrClient,
+    herdrClient: clientProxy,
   })
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
     handoff,
-    herdrClient,
+    herdrClient: clientProxy,
   })
   cleanupCallbacks.push(() => orchestrator.dispose())
 
@@ -170,6 +189,12 @@ function createHandoffHarness() {
     terminals,
     sentMessages,
     getSnapshot,
+    setSendFailure(err: Error | null) {
+      sendFailure = err
+    },
+    setDisableSend(disabled: boolean) {
+      disableSend = disabled
+    },
   }
 }
 
@@ -366,5 +391,49 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     expect(h.sentMessages[0]!.terminal).toBe(
       sendHandoff.launched.terminal.address,
     )
+  })
+
+  test('rolls back newly launched Main and restores mainTerminalAddress when deliveryMode send fails or is unavailable', async () => {
+    const h = createHandoffHarness()
+    const proj = await h.store.createProject({
+      name: 'Rollback Handoff',
+      repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
+    })
+    const originalMain = await h.launcher.launchMain(proj.slug)
+    const beforeCount = h.terminals.size
+
+    // 1. Missing send() rejects BEFORE launching any terminal
+    h.setDisableSend(true)
+    await expect(
+      h.handoff.handoffMain(proj.slug, {
+        engine: 'codex',
+        deliveryMode: 'send',
+      }),
+    ).rejects.toThrow(/requires herdrClient\.send/i)
+    expect(h.terminals.size).toBe(beforeCount)
+    expect((await h.store.getProject(proj.slug))?.mainTerminalAddress).toBe(
+      originalMain.terminal.address,
+    )
+
+    // 2. Failing send() after launch rolls back new terminal and restores old Main + project.json
+    h.setDisableSend(false)
+    h.setSendFailure(new Error('socket write EPIPE'))
+    await expect(
+      h.handoff.handoffMain(proj.slug, {
+        engine: 'codex',
+        deliveryMode: 'send',
+      }),
+    ).rejects.toThrow(/EPIPE/)
+
+    expect(h.terminals.size).toBe(beforeCount)
+    expect(h.terminals.has(originalMain.terminal.address)).toBe(true)
+    expect(
+      h.terminals.get(originalMain.terminal.address)!.labels[
+        PROJECT_ROLE_LABEL_KEY
+      ],
+    ).toBe('main')
+    const restored = (await h.store.getProject(proj.slug))!
+    expect(restored.mainTerminalAddress).toBe(originalMain.terminal.address)
+    expect(restored.previousMainSessions).toBeUndefined()
   })
 })

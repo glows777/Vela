@@ -409,6 +409,7 @@ export function validateThreadRef(
   const sessionLabel = opt('sessionLabel')
   const repoId = opt('repoId')
   const worktreePath = opt('worktreePath')
+  const cwd = opt('cwd')
   const branch = opt('branch')
   const baseRef = opt('baseRef')
   const archivedAt =
@@ -424,6 +425,7 @@ export function validateThreadRef(
     ...(sessionLabel !== undefined ? { sessionLabel } : {}),
     ...(repoId !== undefined ? { repoId } : {}),
     ...(worktreePath !== undefined ? { worktreePath } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(baseRef !== undefined ? { baseRef } : {}),
     status: raw.status as ProjectThreadStatus,

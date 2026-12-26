@@ -135,6 +135,7 @@ function terminalHasChanges(a: ProjectThreadRef, b: ProjectThreadRef): boolean {
     a.sessionLabel !== b.sessionLabel ||
     a.repoId !== b.repoId ||
     a.worktreePath !== b.worktreePath ||
+    a.cwd !== b.cwd ||
     a.branch !== b.branch ||
     a.baseRef !== b.baseRef ||
     a.status !== b.status ||
@@ -447,10 +448,6 @@ async function reconcileSingleProject(ctx: {
       activeTerminal,
       options,
     )
-    const derived = deriveProjectThreadStatus(activeTerminal, stored.status, {
-      isSleeping,
-      catchUpAttention: options.catchUpAttention,
-    })
     const detectedEngine =
       resolvedIdentity?.engine ??
       detectProjectEngineFromTerminal(activeTerminal) ??
@@ -461,14 +458,18 @@ async function reconcileSingleProject(ctx: {
       activeTerminal.labels,
       HERDR_PINNED_LABEL,
     )
-    const nextPinned = hasPinnedLabel
-      ? isPinnedOf(activeTerminal)
-      : stored.pinned
 
     const merged = await store.mutateThreads(project.slug, (current) => {
       const idx = current.findIndex((item) => item.id === stored.id)
       if (idx < 0) return { result: null }
       const cur = current[idx]!
+      const derived = deriveProjectThreadStatus(activeTerminal, cur.status, {
+        isSleeping,
+        catchUpAttention: options.catchUpAttention,
+      })
+      const nextPinned = hasPinnedLabel
+        ? isPinnedOf(activeTerminal)
+        : cur.pinned
       const nextSessionLabel =
         resolvedIdentity?.sessionLabel ?? cur.sessionLabel
       const candidate: ProjectThreadRef = {
@@ -482,19 +483,23 @@ async function reconcileSingleProject(ctx: {
         updatedAt: Math.max(now, cur.updatedAt + 1),
       }
       if (!terminalHasChanges(cur, candidate)) {
-        return { result: { changed: false, prev: cur, next: cur } }
+        return { result: { changed: false, prev: cur, next: cur, derived } }
       }
       const next = [...current]
       next[idx] = candidate
-      return { next, result: { changed: true, prev: cur, next: candidate } }
+      return {
+        next,
+        result: { changed: true, prev: cur, next: candidate, derived },
+      }
     })
 
-    const effectiveThread = merged?.next ?? stored
-    if (merged?.changed) {
+    if (!merged) continue
+    const effectiveThread = merged.next
+    if (merged.changed) {
       updatedThreads.push({ previous: merged.prev, next: merged.next })
     }
 
-    if (derived.wakeKind) {
+    if (merged.derived.wakeKind) {
       projectWakeEvents.push({
         projectSlug: project.slug,
         projectId: project.id,
@@ -503,8 +508,8 @@ async function reconcileSingleProject(ctx: {
         terminalAddress: effectiveThread.terminalAddress,
         machine: effectiveThread.machine,
         engine: effectiveThread.engine,
-        kind: derived.wakeKind,
-        previousStatus: stored.status,
+        kind: merged.derived.wakeKind,
+        previousStatus: merged.prev.status,
         nextStatus: effectiveThread.status,
         ...(activeTerminal.exit_code !== null
           ? { exitCode: activeTerminal.exit_code }
@@ -513,8 +518,8 @@ async function reconcileSingleProject(ctx: {
           ? { signal: activeTerminal.signal }
           : {}),
         ...(activeTerminal.reason ? { reason: activeTerminal.reason } : {}),
-        ...(derived.statusMessage
-          ? { statusMessage: derived.statusMessage }
+        ...(merged.derived.statusMessage
+          ? { statusMessage: merged.derived.statusMessage }
           : {}),
         observedAt: now,
       })

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -279,5 +279,105 @@ describe('ProjectRoutinesService scheduling, webhook dispatch, and silent suppre
     expect(recorded).toHaveLength(2)
 
     await service.dispose()
+  })
+
+  test('preserves concurrent routine edits, survives mid-run deletion, prevents overlapping cron runs, and isolates corrupt projects', async () => {
+    const store = makeStore()
+    const brokenProj = await store.createProject({ name: 'Broken Routines' })
+    const healthyProj = await store.createProject({ name: 'Healthy Routines' })
+    const now = Date.parse('2026-12-28T10:00:00Z')
+
+    // Corrupt brokenProj/routines.json
+    writeFileSync(store.layoutFor(brokenProj.slug).routinesFile, '{corrupt')
+
+    const editRoutine: ProjectRoutine = {
+      id: 'rtn_edit',
+      name: 'Slow Editable Check',
+      prompt: 'Original prompt',
+      enabled: true,
+      trigger: { kind: 'cron', expression: '* * * * *', timezone: 'UTC' },
+      createdAt: now,
+      updatedAt: now,
+    }
+    const deleteRoutine: ProjectRoutine = {
+      id: 'rtn_del',
+      name: 'Deleted Mid Run',
+      prompt: 'Will be deleted mid-run',
+      enabled: true,
+      trigger: { kind: 'webhook', event: 'push' },
+      createdAt: now,
+      updatedAt: now,
+    }
+    await store.upsertRoutine(healthyProj.slug, editRoutine)
+    await store.upsertRoutine(healthyProj.slug, deleteRoutine)
+
+    let releaseSlow!: () => void
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve
+    })
+    let slowExecCount = 0
+    const errors: Error[] = []
+
+    const service = new ProjectRoutinesService({
+      store,
+      pollIntervalMs: 0,
+      now: () => now,
+      onError: (err) => errors.push(err),
+      executor: async ({ routine }) => {
+        if (routine.id === 'rtn_edit') {
+          slowExecCount++
+          // While running, simulate concurrent user edit disabling routine & changing prompt
+          if (slowExecCount === 1) {
+            await store.upsertRoutine(healthyProj.slug, {
+              ...routine,
+              enabled: false,
+              prompt: 'Updated prompt',
+              updatedAt: now + 50,
+            })
+            await slowGate
+          }
+          return 'Found 1 alert'
+        }
+        if (routine.id === 'rtn_del') {
+          await store.removeRoutine(healthyProj.slug, routine.id)
+          return '(no output)'
+        }
+        return '(no output)'
+      },
+    })
+    cleanupCallbacks.push(() => service.dispose())
+
+    // Start tick for minute 10:00 -> brokenProj reported to onError, healthyProj still runs!
+    const tick1P = service.tick(new Date('2026-12-28T10:00:00Z'))
+    while (slowExecCount === 0) await Bun.sleep(5)
+
+    // Overlapping tick for next minute (10:01) while rtn_edit is STILL running MUST NOT double-fire!
+    const tick2 = await service.tick(new Date('2026-12-28T10:01:00Z'))
+    expect(tick2).toHaveLength(0)
+    expect(slowExecCount).toBe(1)
+
+    releaseSlow()
+    const tick1 = await tick1P
+    expect(tick1).toHaveLength(1)
+    expect(errors.length).toBeGreaterThanOrEqual(1)
+
+    // Concurrent edit (enabled: false, prompt: 'Updated prompt') MUST be preserved alongside lastRun metadata!
+    const latestEdit = (await store.listRoutines(healthyProj.slug)).find(
+      (r) => r.id === 'rtn_edit',
+    )!
+    expect(latestEdit.enabled).toBe(false)
+    expect(latestEdit.prompt).toBe('Updated prompt')
+    expect(latestEdit.lastRunStatus).toBe('ok')
+    expect(latestEdit.lastRunSummary).toContain('Found 1 alert')
+
+    // Mid-run deletion finishes cleanly without crashing handleGitHubWebhook()
+    const webhookRes = await service.handleGitHubWebhook({ event: 'push' })
+    expect(webhookRes).toHaveLength(1)
+    expect(webhookRes[0]!.silent).toBe(true)
+    expect(
+      (await store.listRoutines(healthyProj.slug)).some(
+        (r) => r.id === 'rtn_del',
+      ),
+    ).toBe(false)
   })
 })

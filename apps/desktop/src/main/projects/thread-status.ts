@@ -10,6 +10,10 @@ import {
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import {
+  parseHerdrSessionLabel,
+  toStaticResumeTarget,
+} from '../../shared/herdr-resume.ts'
 import type {
   ProjectEngineId,
   ProjectThreadStatus,
@@ -96,14 +100,16 @@ export function parseSessionLabelIdentity(
 ): ProjectTerminalSessionIdentity | null {
   const trimmed = rawLabel?.trim()
   if (!trimmed) return null
-  const colon = trimmed.indexOf(':')
-  if (colon <= 0) return null
-  const engine = asProjectEngine(trimmed.slice(0, colon))
-  if (!engine) return null
-  const rest = trimmed.slice(colon + 1)
-  const sessionId = rest.startsWith('id:') ? rest.slice(3).trim() : rest.trim()
-  if (!sessionId) return null
-  return { engine, sessionId, sessionLabel: trimmed }
+  const target = toStaticResumeTarget(
+    parseHerdrSessionLabel(trimmed, null, false),
+  )
+  if (!target) return null
+  return {
+    engine: target.engine,
+    sessionId: target.sessionId,
+    sessionLabel: trimmed,
+    ...(target.path ? { path: target.path } : {}),
+  }
 }
 
 function toProjectIdentity(

@@ -223,7 +223,7 @@ export class ProjectRuntime {
     }
     if (initialSnapshot.connection !== 'connected') return null
     this.lastTriggerSig = buildReconcileTriggerSignature(initialSnapshot)
-    return await this.enqueueReconcile(initialSnapshot, {
+    return await this.enqueueReconcile(undefined, {
       catchUpAttention: true,
     })
   }
@@ -294,6 +294,7 @@ export class ProjectRuntime {
   private handleSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed) return
     this.sleepPolicy.observeSnapshot(snapshot)
+    this.orchestrator.observeSnapshot(snapshot)
     const prevConnection = this.lastConnection
     this.lastConnection = snapshot.connection
     if (snapshot.connection !== 'connected') {
@@ -306,20 +307,22 @@ export class ProjectRuntime {
     this.lastTriggerSig = nextSig
     if (reconnected) this.activeWakeKeyByThread.clear()
     this.enqueueReconcile(
-      snapshot,
+      undefined,
       { catchUpAttention: reconnected },
       false,
     ).catch((error) => this.reportBackgroundError(error))
   }
 
   private enqueueReconcile(
-    snapshot: HerdrSnapshot,
+    explicitSnapshot: HerdrSnapshot | undefined,
     options?: ReconcileProjectsOptions,
     throwOnProjectErrors = true,
   ) {
     return this.enqueueOp(() =>
       executeRuntimeReconcilePass({
-        snapshot,
+        // Always read the freshest live snapshot when queued behind launches so a stale
+        // mid-launch snapshot can never falsely flag a just-spawned thread as disappeared.
+        snapshot: explicitSnapshot ?? this.herdr.client.getSnapshot(),
         options,
         throwOnProjectErrors,
         isDisposed: () => this.disposed,
@@ -344,8 +347,7 @@ export class ProjectRuntime {
     options?: ReconcileProjectsOptions & { snapshot?: HerdrSnapshot },
   ): Promise<ReconcileResult> {
     this.assertUsable()
-    const snapshot = options?.snapshot ?? this.herdr.client.getSnapshot()
-    const result = await this.enqueueReconcile(snapshot, options)
+    const result = await this.enqueueReconcile(options?.snapshot, options)
     if (!result) {
       throw new Error(
         'ProjectRuntime was disposed before reconciliation completed.',
@@ -490,8 +492,9 @@ export class ProjectRuntime {
   }
 
   resolveThread(slug: string, threadId: string) {
-    this.assertUsable()
-    return this.orchestrator.resolveThread(slug, threadId)
+    return this.runSerialized(() =>
+      this.orchestrator.resolveThread(slug, threadId),
+    )
   }
 
   getThreadApproval(
@@ -532,8 +535,9 @@ export class ProjectRuntime {
     threadId: string,
     opts?: { manual?: boolean; reclaimZeroPty?: boolean },
   ) {
-    this.assertUsable()
-    return this.sleepPolicy.sleepThread(slug, threadId, opts)
+    return this.runSerialized(() =>
+      this.sleepPolicy.sleepThread(slug, threadId, opts),
+    )
   }
 
   sweepIdleThreads() {
@@ -542,8 +546,7 @@ export class ProjectRuntime {
   }
 
   wakeThread(slug: string, threadId: string) {
-    this.assertUsable()
-    return this.sleepPolicy.wakeThread(slug, threadId)
+    return this.runSerialized(() => this.sleepPolicy.wakeThread(slug, threadId))
   }
 
   adoptTerminal(

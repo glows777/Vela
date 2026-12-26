@@ -119,6 +119,8 @@ export type ProjectThreadRef = {
   sessionLabel?: string
   repoId?: string
   worktreePath?: string
+  /** Original checkout working directory when adopted without a dedicated git worktree. */
+  cwd?: string
   branch?: string
   baseRef?: string
   status: ProjectThreadStatus

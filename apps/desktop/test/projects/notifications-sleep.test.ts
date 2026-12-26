@@ -12,7 +12,10 @@ import {
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
-import { reconcileProjects } from '../../src/main/projects/reconciler.ts'
+import {
+  parseSessionLabelIdentity,
+  reconcileProjects,
+} from '../../src/main/projects/reconciler.ts'
 import {
   ProjectSleepPolicy,
   type ProjectSleepServiceAdapter,
@@ -293,6 +296,16 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     const threadsAfter = await store.listThreads(proj.slug)
     expect(threadsAfter[0]!.sessionLabel).toBe(`codex:id:${resumedId}`)
     expect(threadsAfter[0]!.engine).toBe('codex')
+
+    // Regression (Blocker #4c): parseSessionLabelIdentity delegates to H2 parseHerdrSessionLabel + toStaticResumeTarget
+    const piUuid = '11111111-2222-4333-8444-555555555555'
+    const piFile = `/tmp/pi-sessions/2026-12-26_${piUuid}.jsonl`
+    expect(parseSessionLabelIdentity(`pi:file:${piFile}`)).toEqual({
+      engine: 'pi',
+      sessionId: piUuid,
+      sessionLabel: `pi:file:${piFile}`,
+      path: piFile,
+    })
   })
 
   test('Auto-Sleep reclaims idle/Done threads via real HerdrSleepService + restores project labels & recovers O(1) across 0-PTY restart', async () => {
@@ -579,6 +592,82 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
         `claude:id:${sessionUuid}`,
       )
       expect(physicalPath(zeroPtyWoke.terminal.cwd)).toBe(physicalPath(repo))
+    }
+
+    // Regression (Blocker #4a & #4b): adopted non-worktree thread preserves original checkout cwd across 0-PTY wake,
+    // and failing/missing kill/rm during live reclaimZeroPty reports failure loudly instead of claiming slept: true.
+    const adoptedRepo = initGitRepo('adopted-non-wt')
+    const adoptedId = '33333333-4444-4555-8666-777777777777'
+    const adoptedTerm = makeTerminal({
+      address: 't-adopted-checkout',
+      engine: 'claude',
+      argv: ['claude', '--resume', adoptedId],
+      cwd: adoptedRepo,
+      foreground: {
+        pid: 9200,
+        name: 'claude',
+        argv: ['claude', '--resume', adoptedId],
+        cwd: adoptedRepo,
+      },
+      labels: {},
+    })
+    terminals.set(adoptedTerm.address, adoptedTerm)
+
+    const libraryService = new ProjectLibraryService({ store })
+    const launcher = new ProjectLauncher({
+      store,
+      libraryService,
+      worktreeService,
+      herdrClient,
+      launchOptions: { home: fakeHome, env: {} },
+    })
+    const adopted = await launcher.adoptTerminal(
+      enabledProj.slug,
+      adoptedTerm.address,
+    )
+    expect(adopted.thread.worktreePath).toBeUndefined()
+    expect(adopted.thread.cwd).toBe(adoptedRepo)
+
+    // Failing kill() under reclaimZeroPty MUST return slept: false (kill_failed), not lie slept: true!
+    const failingPolicy = new ProjectSleepPolicy({
+      store,
+      herdrClient: {
+        ...herdrClient,
+        async kill() {
+          throw new Error('EPERM: cannot kill PTY')
+        },
+      },
+      worktreeService,
+      sleepService: null,
+      launchOptions: { home: fakeHome, env: {} },
+      sweepIntervalMs: 0,
+    })
+    cleanupCallbacks.push(() => failingPolicy.dispose())
+    const failSleep = await failingPolicy.sleepThread(
+      enabledProj.slug,
+      adopted.thread.id,
+      { manual: true, reclaimZeroPty: true },
+    )
+    expect(failSleep.slept).toBe(false)
+    if (!failSleep.slept) {
+      expect(failSleep.reason).toBe('kill_failed')
+    }
+
+    // Now simulate full 0-PTY disappearance -> wakeThread MUST restore exact adopted checkout cwd (NOT projectDir)!
+    terminals.delete(adoptedTerm.address)
+    const adoptedWoke = await policy.wakeThread(
+      enabledProj.slug,
+      adopted.thread.id,
+    )
+    expect(adoptedWoke.woken).toBe(true)
+    if (adoptedWoke.woken) {
+      expect(adoptedWoke.mode).toBe('zero_pty_resume')
+      expect(physicalPath(adoptedWoke.terminal.cwd)).toBe(
+        physicalPath(adoptedRepo),
+      )
+      expect(physicalPath(adoptedWoke.terminal.cwd)).not.toBe(
+        physicalPath(store.layoutFor(enabledProj.slug).projectDir),
+      )
     }
   })
 })

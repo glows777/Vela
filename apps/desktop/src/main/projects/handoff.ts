@@ -15,6 +15,8 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  PROJECT_ID_LABEL_KEY,
+  PROJECT_LABEL_KEY,
   PROJECT_MAIN_ARCHIVE_ROLE,
   PROJECT_READONLY_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
@@ -413,6 +415,12 @@ export class ProjectHandoffService {
     )
 
     const deliveryMode = options.deliveryMode ?? 'initial_prompt'
+    if (deliveryMode === 'send' && !this.herdrClient.send) {
+      throw new Error(
+        'Handoff deliveryMode "send" requires herdrClient.send to be available.',
+      )
+    }
+
     const bootstrapMessage = buildMainHandoffBootstrapMessage({
       project,
       instructions,
@@ -436,15 +444,6 @@ export class ProjectHandoffService {
       remoteApi: options.remoteApi,
     })
 
-    if (deliveryMode === 'send') {
-      if (!this.herdrClient.send) {
-        throw new Error(
-          'Handoff deliveryMode "send" requires herdrClient.send to be available.',
-        )
-      }
-      await this.herdrClient.send(launched.terminal.address, bootstrapMessage)
-    }
-
     const existingHistory = project.previousMainSessions ?? []
     const nextHistory = previousMain
       ? [
@@ -455,14 +454,33 @@ export class ProjectHandoffService {
         ]
       : existingHistory
 
-    const updatedProject = await this.store.updateProject(project.slug, {
-      mainTerminalAddress: launched.terminal.address,
-      engineDefaults: {
-        ...project.engineDefaults,
-        coordinator: nextTarget,
-      },
-      ...(nextHistory.length > 0 ? { previousMainSessions: nextHistory } : {}),
-    })
+    let updatedProject: ProjectRecord
+    try {
+      if (deliveryMode === 'send') {
+        await this.herdrClient.send!(
+          launched.terminal.address,
+          bootstrapMessage,
+        )
+      }
+
+      updatedProject = await this.store.updateProject(project.slug, {
+        mainTerminalAddress: launched.terminal.address,
+        engineDefaults: {
+          ...project.engineDefaults,
+          coordinator: nextTarget,
+        },
+        ...(nextHistory.length > 0
+          ? { previousMainSessions: nextHistory }
+          : {}),
+      })
+    } catch (error) {
+      await this.rollbackLaunchedMain(
+        project.slug,
+        launched.terminal.address,
+        prevAddr,
+      )
+      throw error
+    }
 
     if (prevAddr && prevAddr !== launched.terminal.address) {
       await this.herdrClient
@@ -480,5 +498,25 @@ export class ProjectHandoffService {
       bootstrapMessage,
       activeWorkMarkdown,
     }
+  }
+
+  private async rollbackLaunchedMain(
+    slug: string,
+    newMainAddress: string,
+    previousMainAddress: string | null,
+  ): Promise<void> {
+    await this.herdrClient
+      .label(newMainAddress, {
+        [PROJECT_LABEL_KEY]: '',
+        [PROJECT_ROLE_LABEL_KEY]: '',
+        [PROJECT_THREAD_LABEL_KEY]: '',
+        [PROJECT_ID_LABEL_KEY]: '',
+      })
+      .catch(() => {})
+    await this.herdrClient.kill?.(newMainAddress).catch(() => {})
+    await this.herdrClient.rm?.(newMainAddress).catch(() => {})
+    await this.store
+      .updateProject(slug, { mainTerminalAddress: previousMainAddress })
+      .catch(() => {})
   }
 }

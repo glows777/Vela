@@ -123,6 +123,7 @@ export type ResolveThreadApprovalResult = {
 type ApprovalLockEntry = {
   version: number
   fingerprint: string
+  terminalAddress: string
   consumed: boolean
 }
 
@@ -248,16 +249,33 @@ export class ProjectApprovalLockManager {
     this.locks.delete(`${slug}:${threadId}`)
   }
 
+  /**
+   * Clears the `consumed` guard for any lock whose terminal is no longer
+   * actively `blocked` while keeping `version` monotonic, so an identical
+   * follow-up prompt in the same turn is never deadlocked.
+   */
+  syncBlockedTerminals(liveBlockedAddresses: ReadonlySet<string>): void {
+    for (const [key, entry] of this.locks) {
+      if (entry.consumed && !liveBlockedAddresses.has(entry.terminalAddress)) {
+        this.locks.set(key, {
+          ...entry,
+          fingerprint: '',
+          consumed: false,
+        })
+      }
+    }
+  }
+
   clearAll(): void {
     this.locks.clear()
     this.mutexes.clear()
   }
 
-  async getThreadApproval(
+  private async readLiveApproval(
     slug: string,
     threadId: string,
-    options?: { probeUnreported?: boolean },
-  ): Promise<ProjectThreadApproval | null> {
+    options?: { probeUnreported?: boolean; hideConsumed?: boolean },
+  ): Promise<{ approval: ProjectThreadApproval | null; consumed: boolean }> {
     const threads = await this.store.listThreads(slug)
     const thread = threads.find((t) => t.id === threadId)
     if (!thread) {
@@ -271,35 +289,66 @@ export class ProjectApprovalLockManager {
       )
     }
 
+    const lockKey = `${slug}:${threadId}`
     const snapshot = await this.adapter.getApproval(
       thread.terminalAddress,
       options,
     )
-    if (!snapshot) return null
+    if (!snapshot) {
+      const prev = this.locks.get(lockKey)
+      if (prev?.consumed) {
+        this.locks.set(lockKey, {
+          ...prev,
+          fingerprint: '',
+          consumed: false,
+        })
+      }
+      return { approval: null, consumed: false }
+    }
 
     const promptFingerprint = computeApprovalFingerprint(snapshot)
-    const lockKey = `${slug}:${threadId}`
     const prev = this.locks.get(lockKey)
     let version: number
+    let consumed = false
     if (!prev || prev.fingerprint !== promptFingerprint) {
       version = (prev?.version ?? 0) + 1
       this.locks.set(lockKey, {
         version,
         fingerprint: promptFingerprint,
+        terminalAddress: thread.terminalAddress,
         consumed: false,
       })
     } else {
       version = prev.version
+      consumed = prev.consumed
+      if (consumed && options?.hideConsumed) {
+        return { approval: null, consumed: true }
+      }
     }
 
     return {
-      projectSlug: slug,
-      threadId,
-      terminalAddress: thread.terminalAddress,
-      version,
-      promptFingerprint,
-      snapshot,
+      approval: {
+        projectSlug: slug,
+        threadId,
+        terminalAddress: thread.terminalAddress,
+        version,
+        promptFingerprint,
+        snapshot,
+      },
+      consumed,
     }
+  }
+
+  async getThreadApproval(
+    slug: string,
+    threadId: string,
+    options?: { probeUnreported?: boolean },
+  ): Promise<ProjectThreadApproval | null> {
+    const { approval } = await this.readLiveApproval(slug, threadId, {
+      ...options,
+      hideConsumed: true,
+    })
+    return approval
   }
 
   async resolveThreadApproval(
@@ -323,9 +372,11 @@ export class ProjectApprovalLockManager {
 
     const lockKey = `${slug}:${threadId}`
     return await this.withMutex(lockKey, async () => {
-      const live = await this.getThreadApproval(slug, threadId, {
-        probeUnreported: input.allowUnreported,
-      })
+      const { approval: live, consumed } = await this.readLiveApproval(
+        slug,
+        threadId,
+        { probeUnreported: input.allowUnreported, hideConsumed: false },
+      )
       if (!live) {
         throw new ProjectConflictError({
           code: 'approval_expired',
@@ -349,8 +400,7 @@ export class ProjectApprovalLockManager {
           actualFingerprint: live.promptFingerprint,
         })
 
-      const entry = this.locks.get(lockKey)
-      if (entry?.consumed) throw conflictOf('already_resolved', entry.version)
+      if (consumed) throw conflictOf('already_resolved', live.version)
       if (
         input.promptFingerprint !== undefined &&
         input.promptFingerprint !== live.promptFingerprint
@@ -362,6 +412,12 @@ export class ProjectApprovalLockManager {
         input.expectedVersion !== live.version
       ) {
         throw conflictOf('version_mismatch')
+      }
+      if (
+        input.expectedPromptKey !== undefined &&
+        input.expectedPromptKey !== live.snapshot.promptKey
+      ) {
+        throw conflictOf('prompt_key_mismatch')
       }
       if (
         input.expectedTurn !== undefined &&
@@ -397,6 +453,7 @@ export class ProjectApprovalLockManager {
         this.locks.set(lockKey, {
           version: live.version + 1,
           fingerprint: live.promptFingerprint,
+          terminalAddress: live.terminalAddress,
           consumed: true,
         })
       }

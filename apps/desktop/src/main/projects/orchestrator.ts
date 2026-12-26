@@ -10,12 +10,13 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Message } from '../../shared/bridge-messages.ts'
-import type { HerdrTranscriptState } from '../../shared/herdr.ts'
-import type {
-  ProjectEngineTarget,
-  ProjectThreadProposal,
-  ProjectThreadProposalItem,
-  ProjectThreadRef,
+import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
+import {
+  PROJECT_LABEL_KEY,
+  type ProjectEngineTarget,
+  type ProjectThreadProposal,
+  type ProjectThreadProposalItem,
+  type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import {
   computeApprovalFingerprint,
@@ -194,6 +195,19 @@ export class ProjectOrchestrator {
     await this.wakeBatcher.dispose()
     this.approvalLock.clearAll()
     this.launchingProposalItems.clear()
+  }
+
+  /** Clears consumed approval locks when live project terminals leave `blocked` or exit. */
+  observeSnapshot(snapshot: HerdrSnapshot): void {
+    if (snapshot.connection !== 'connected') return
+    const liveBlocked = new Set<string>()
+    for (const term of snapshot.terminals) {
+      if (!term.labels[PROJECT_LABEL_KEY]?.trim()) continue
+      if (term.state === 'live' && term.status?.state === 'blocked') {
+        liveBlocked.add(term.address)
+      }
+    }
+    this.approvalLock.syncBlockedTerminals(liveBlocked)
   }
 
   async listProposals(

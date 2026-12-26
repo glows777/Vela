@@ -237,6 +237,7 @@ export async function adoptProjectTerminal(ctx: {
     ...(sessionLabel ? { sessionLabel } : {}),
     ...(repoId ? { repoId } : {}),
     ...(worktreePath ? { worktreePath } : {}),
+    ...(!worktreePath && effectiveCwd ? { cwd: effectiveCwd } : {}),
     ...(branch ? { branch } : {}),
     ...(baseRef ? { baseRef } : {}),
     status: derived.status,

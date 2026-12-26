@@ -716,6 +716,23 @@ export class ProjectStore {
     )
   }
 
+  /** Atomically transforms `routines.json` under `.project-<slug>.lock` with schema validation. */
+  async mutateRoutines<R>(
+    slug: string,
+    mutate: (existing: readonly ProjectRoutine[]) => {
+      next?: ProjectRoutine[]
+      result: R
+    },
+  ): Promise<R> {
+    return await this.mutateValidatedList(
+      slug,
+      (layout) => layout.routinesFile,
+      validateRoutinesList,
+      validateRoutine,
+      mutate,
+    )
+  }
+
   async removeRoutine(slug: string, routineId: string): Promise<boolean> {
     return await this.removeFromCollection(
       slug,

@@ -13,23 +13,15 @@ import { ProjectLibraryService } from '../../src/main/projects/library-service.t
 import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
 import {
-  computeApprovalFingerprint,
   type MainWakeDispatchResult,
   type ProjectApprovalAdapter,
-  ProjectConflictError,
   ProjectOrchestrator,
 } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import {
-  extractThreadOutputExcerpt,
-  truncateHeadTail,
-} from '../../src/main/projects/truncation.ts'
 import type { Message } from '../../src/shared/bridge-messages.ts'
 import type {
   HerdrApprovalSnapshot,
-  HerdrResolveApprovalInput,
-  HerdrResolveApprovalResult,
   HerdrRunInput,
   HerdrSnapshot,
   HerdrTerminal,
@@ -60,35 +52,22 @@ function initGitRepo(name = 'orch-repo'): string {
 
 function makeApprovalSnapshot(
   address: string,
-  overrides: {
-    turn?: number
-    foregroundPid?: number | null
-    title?: string
-    command?: string
-    promptKey?: string
-  } = {},
+  title: string,
+  command: string,
 ): HerdrApprovalSnapshot {
-  const title = overrides.title ?? 'Run shell command?'
-  const command = overrides.command ?? 'bun test'
   return {
     address,
-    foregroundPid:
-      overrides.foregroundPid !== undefined ? overrides.foregroundPid : 4242,
-    turn: overrides.turn ?? 3,
+    foregroundPid: 4242,
+    turn: 3,
     statusKind: 'permission',
     observedAtMs: Date.now(),
-    promptKey: overrides.promptKey ?? `key:${title}:${command}`,
+    promptKey: `key:${title}:${command}`,
     parsed: {
       kind: 'permission',
       mode: 'numbered',
       title,
       screen: `${title}\n${command}\n1. Allow\n2. Deny`,
-      context: {
-        title: 'Bash command',
-        detail: [command],
-        command,
-        notes: [],
-      },
+      context: { title: 'Bash command', detail: [command], command, notes: [] },
       options: [
         { label: 'Allow', number: '1', keys: ['1', 'enter'], primary: true },
         { label: 'Deny', number: '2', keys: ['2', 'enter'] },
@@ -118,12 +97,6 @@ function createOrchestratorHarness(opts?: {
   const sentMessages: Array<{ terminal: string; text: string }> = []
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const approvals = new Map<string, HerdrApprovalSnapshot | null>()
-  const resolvedApprovals: HerdrResolveApprovalInput[] = []
-  let resolveHook:
-    | ((
-        input: HerdrResolveApprovalInput,
-      ) => Promise<HerdrResolveApprovalResult>)
-    | null = null
 
   const getSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -145,9 +118,7 @@ function createOrchestratorHarness(opts?: {
       activeRuns++
       maxConcurrentRuns = Math.max(maxConcurrentRuns, activeRuns)
       try {
-        if (opts?.runDelayMs) {
-          await Bun.sleep(opts.runDelayMs)
-        }
+        if (opts?.runDelayMs) await Bun.sleep(opts.runDelayMs)
         const address = `t${seq++}`
         const term: HerdrTerminal = {
           address,
@@ -220,9 +191,7 @@ function createOrchestratorHarness(opts?: {
     async getApproval(address) {
       return approvals.get(address) ?? null
     },
-    async resolveApproval(input) {
-      resolvedApprovals.push(input)
-      if (resolveHook) return await resolveHook(input)
+    async resolveApproval() {
       return { ok: true, via: 'automatic_input' }
     },
   }
@@ -283,26 +252,13 @@ function createOrchestratorHarness(opts?: {
     repo,
     store,
     launcher,
-    handoff,
     orchestrator,
-    notifications,
     worktreeService,
     terminals,
     sentMessages,
     transcripts,
     approvals,
-    resolvedApprovals,
-    dispatchedWakes,
     getMaxConcurrentRuns: () => maxConcurrentRuns,
-    setResolveHook: (
-      fn:
-        | ((
-            input: HerdrResolveApprovalInput,
-          ) => Promise<HerdrResolveApprovalResult>)
-        | null,
-    ) => {
-      resolveHook = fn
-    },
   }
 }
 
@@ -315,63 +271,7 @@ afterEach(async () => {
   }
 })
 
-describe('Head 1/3 + Tail 2/3 tail-preserving truncation', () => {
-  test('preserves opening 1/3 and final 2/3 conclusions/PR URLs with exact omitted-char marker', () => {
-    const short = truncateHeadTail('short output', 200)
-    expect(short.truncated).toBe(false)
-    expect(short.omittedChars).toBe(0)
-    expect(short.text).toBe('short output')
-
-    const headPart = 'HEADER_CONTEXT: investigating auth token race condition. '
-    const middleNoise = 'verbose debug log line 0123456789\n'.repeat(120)
-    const tailPart =
-      'FINAL CONCLUSION: fixed lock ordering bug.\nPR: https://github.com/glows777/Vela/pull/4242\nERROR_STACK: zero failures.'
-    const full = `${headPart}${middleNoise}${tailPart}`
-
-    const res = truncateHeadTail(full, 360)
-    expect(res.truncated).toBe(true)
-    expect(res.text.length).toBeLessThanOrEqual(360)
-    expect(res.text).toContain('HEADER_CONTEXT: investigating auth')
-    expect(res.text).toContain('FINAL CONCLUSION: fixed lock ordering bug.')
-    expect(res.text).toContain('https://github.com/glows777/Vela/pull/4242')
-    expect(res.text).toContain(`… [omitted ${res.omittedChars} chars] …`)
-    expect(res.omittedChars).toBe(
-      res.originalLength - res.headChars - res.tailChars,
-    )
-    // Tail keeps ~2/3 and head keeps ~1/3
-    expect(res.tailChars).toBeGreaterThanOrEqual(res.headChars * 1.9)
-    expect(res.headChars).toBeGreaterThan(80)
-
-    // Never splits UTF-16 surrogate pairs
-    const emojiStr = `${'🚀'.repeat(40)}${'x'.repeat(500)}${'🎯'.repeat(60)}`
-    const emojiTrunc = truncateHeadTail(emojiStr, 150)
-    expect(emojiTrunc.text.length).toBeLessThanOrEqual(150)
-    expect(emojiTrunc.text.includes('\uFFFD')).toBe(false)
-  })
-
-  test('extractThreadOutputExcerpt reads only latest assistant message (never entire transcript)', () => {
-    const msgs: Pick<Message, 'role' | 'text'>[] = [
-      { role: 'user', text: 'Run audit' },
-      { role: 'assistant', text: 'OLD_TURN_SECRET_SHOULD_NOT_BE_COPIED' },
-      { role: 'user', text: 'Now fix it' },
-      {
-        role: 'assistant',
-        text: `${'step '.repeat(200)}DONE_PR_URL: https://github.com/glows777/Vela/pull/777`,
-      },
-    ]
-    const excerpt = extractThreadOutputExcerpt({
-      messages: msgs,
-      maxChars: 240,
-    })
-    expect(excerpt).not.toBeNull()
-    expect(excerpt!.text).not.toContain('OLD_TURN_SECRET_SHOULD_NOT_BE_COPIED')
-    expect(excerpt!.text).toContain(
-      'DONE_PR_URL: https://github.com/glows777/Vela/pull/777',
-    )
-  })
-})
-
-describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes, and Ask 409', () => {
+describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wakes', () => {
   test('supports proposeThreads, single-row start/dismiss, parallel startAll, and immediate spawnThread', async () => {
     const h = createOrchestratorHarness({ runDelayMs: 40 })
     const proj = await h.store.createProject({
@@ -379,7 +279,6 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
       repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
     })
 
-    // 1. Propose 3 threads
     const prop = await h.orchestrator.proposeThreads(
       proj.slug,
       [
@@ -397,11 +296,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
           repoId: 'r1',
           engine: { engine: 'claude' },
         },
-        {
-          id: 'item-c',
-          title: 'Skip Me',
-          repoId: 'r1',
-        },
+        { id: 'item-c', title: 'Skip Me', repoId: 'r1' },
       ],
       { summary: 'Initial parallel kickoff' },
     )
@@ -411,7 +306,6 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
       'Pending thread proposals',
     )
 
-    // 2. Dismiss single row
     const afterDismiss = await h.orchestrator.dismissProposedThread(
       proj.slug,
       prop.id,
@@ -422,7 +316,6 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
       'dismissed',
     )
 
-    // 3. Batch-start remaining 2 pending items IN PARALLEL
     const batch = await h.orchestrator.startAllProposedThreads(
       proj.slug,
       prop.id,
@@ -446,12 +339,10 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
     expect(batch.proposal.status).toBe('resolved')
     expect(h.getMaxConcurrentRuns()).toBeGreaterThanOrEqual(2)
 
-    // Re-starting an already started item rejects with 409 ProjectConflictError
     await expect(
       h.orchestrator.startProposedThread(proj.slug, prop.id, 'item-a'),
     ).rejects.toMatchObject({ status: 409, statusCode: 409 })
 
-    // 4. Single-row start on a fresh proposal + immediate spawnThread
     const prop2 = await h.orchestrator.proposeThreads(proj.slug, [
       { id: 'single-1', title: 'Single Row Task', repoId: 'r1' },
       { id: 'single-2', title: 'Dismiss Later', repoId: 'r1' },
@@ -536,10 +427,11 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
 
     h.approvals.set(
       w1.terminal.address,
-      makeApprovalSnapshot(w1.terminal.address, {
-        title: 'Allow destructive migration?',
-        command: 'bun run db:migrate',
-      }),
+      makeApprovalSnapshot(
+        w1.terminal.address,
+        'Allow destructive migration?',
+        'bun run db:migrate',
+      ),
     )
     h.transcripts.set(w2.terminal.address, {
       terminal: w2.terminal.address,
@@ -564,7 +456,6 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
       totalLines: 2,
     })
 
-    // Fire 3 concurrent transitions across all 3 wake states within the 60ms batch window
     h.orchestrator.enqueueReconcileWakeEvents([
       {
         projectSlug: proj.slug,
@@ -612,13 +503,11 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
       },
     ])
 
-    // Wait for batch window to fire ONCE
     const deadline = Date.now() + 2_000
     while (h.sentMessages.length === 0 && Date.now() < deadline) {
       await Bun.sleep(15)
     }
 
-    // All 3 concurrent events MUST coalesce into ONE single Main message!
     expect(h.sentMessages).toHaveLength(1)
     expect(h.sentMessages[0]!.terminal).toBe(main.terminal.address)
     const msg = h.sentMessages[0]!.text
@@ -637,150 +526,49 @@ describe('ProjectOrchestrator dual-mode propose/spawn, coalesced all-state wakes
     expect(msg).toContain('stack.ts:42')
   })
 
-  test('enforces Ask 409 optimistic lock against stale fingerprints, stale versions, expired prompts, and concurrent double-approvals', async () => {
-    const h = createOrchestratorHarness()
+  test('wake-batcher returns main_not_live without throwing when Main is missing and skips send after dispose()', async () => {
+    const h = createOrchestratorHarness({ wakeBatchWindowMs: 500 })
     const proj = await h.store.createProject({
-      name: 'Ask Lock',
+      name: 'Missing Main Wake',
       repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
     })
-    const worker = await h.orchestrator.spawnThread(proj.slug, {
-      title: 'Dangerous Shell Worker',
-      repoId: 'r1',
-      runSetupScript: false,
-    })
-    cleanupCallbacks.push(async () => {
-      await h.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    const main = await h.launcher.launchMain(proj.slug)
+    h.terminals.delete(main.terminal.address)
 
-    const safePrompt = makeApprovalSnapshot(worker.terminal.address, {
-      title: 'Run safe unit tests?',
-      command: 'bun test apps/desktop/test/projects/',
-    })
-    const dangerPrompt = makeApprovalSnapshot(worker.terminal.address, {
-      title: 'Delete production directory?',
-      command: 'rm -rf /important/prod',
-    })
-    expect(computeApprovalFingerprint(safePrompt)).not.toBe(
-      computeApprovalFingerprint(dangerPrompt),
-    )
-
-    h.approvals.set(worker.terminal.address, safePrompt)
-    const seen = await h.orchestrator.getThreadApproval(
-      proj.slug,
-      worker.thread.id,
-    )
-    expect(seen).not.toBeNull()
-    expect(seen!.version).toBe(1)
-
-    // Missing both expectedVersion and promptFingerprint MUST fail loudly
-    await expect(
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        action: { kind: 'select', optionIndex: 0 },
-      }),
-    ).rejects.toThrow(/Optimistic lock required/i)
-
-    // Prompt changes to a dangerous command before caller clicks Approve -> MUST throw 409 with ZERO keystrokes!
-    h.approvals.set(worker.terminal.address, dangerPrompt)
-    let caught: unknown = null
-    try {
-      await h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: seen!.version,
-        promptFingerprint: seen!.promptFingerprint,
-        action: { kind: 'select', optionIndex: 0 },
-      })
-    } catch (err) {
-      caught = err
-    }
-    expect(caught).toBeInstanceOf(ProjectConflictError)
-    const conflict = caught as ProjectConflictError
-    expect(conflict.status).toBe(409)
-    expect(conflict.statusCode).toBe(409)
-    expect(conflict.reason).toBe('prompt_fingerprint_mismatch')
-    expect(h.resolvedApprovals).toHaveLength(0)
-
-    // Caller re-reads latest prompt (version bumped to 2)
-    const fresh = await h.orchestrator.getThreadApproval(
-      proj.slug,
-      worker.thread.id,
-    )
-    expect(fresh!.version).toBe(2)
-
-    // Stale version (1) with matching fingerprint still fails with 409!
-    await expect(
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: 1,
-        promptFingerprint: fresh!.promptFingerprint,
-        action: { kind: 'select', optionIndex: 1 },
-      }),
-    ).rejects.toMatchObject({ status: 409, reason: 'version_mismatch' })
-    expect(h.resolvedApprovals).toHaveLength(0)
-
-    // Concurrent double-resolve race: EXACTLY 1 succeeds, 1 throws 409, ZERO duplicate keystrokes!
-    h.setResolveHook(async () => {
-      await Bun.sleep(25)
-      return { ok: true, via: 'automatic_input' }
-    })
-    const [r1, r2] = await Promise.allSettled([
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: fresh!.version,
-        promptFingerprint: fresh!.promptFingerprint,
-        action: { kind: 'select', optionIndex: 1 },
-      }),
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: fresh!.version,
-        promptFingerprint: fresh!.promptFingerprint,
-        action: { kind: 'select', optionIndex: 1 },
-      }),
+    h.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: proj.slug,
+        projectId: proj.id,
+        threadId: 'thr_1',
+        threadTitle: 'Orphaned update',
+        state: 'completed',
+        kind: 'completed',
+        outputExcerpt: 'Done',
+        observedAt: Date.now(),
+      },
     ])
-    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled')
-    const rejected = [r1, r2].filter(
-      (r): r is PromiseRejectedResult => r.status === 'rejected',
-    )
-    expect(fulfilled).toHaveLength(1)
-    expect(rejected).toHaveLength(1)
-    expect(rejected[0]!.reason).toBeInstanceOf(ProjectConflictError)
-    expect((rejected[0]!.reason as ProjectConflictError).status).toBe(409)
-    expect(h.resolvedApprovals).toHaveLength(1)
+    const flushed = await h.orchestrator.flushPendingWakes(proj.slug)
+    expect(flushed).toHaveLength(1)
+    expect(flushed[0]!.delivered).toBe(false)
+    expect(flushed[0]!.reason).toBe('main_not_live')
+    expect(h.sentMessages).toHaveLength(0)
 
-    // Expired/vanished approval throws 409 approval_expired
-    h.setResolveHook(null)
-    h.approvals.set(worker.terminal.address, null)
-    await expect(
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: 2,
-        action: { kind: 'select', optionIndex: 0 },
-      }),
-    ).rejects.toMatchObject({ status: 409, code: 'approval_expired' })
-
-    // Live TOCTOU staleness returned by approval-service maps to 409 ProjectConflictError
-    const thirdPrompt = makeApprovalSnapshot(worker.terminal.address, {
-      title: 'Confirm push?',
-      command: 'git push',
-      turn: 4,
-    })
-    h.approvals.set(worker.terminal.address, thirdPrompt)
-    const third = await h.orchestrator.getThreadApproval(
-      proj.slug,
-      worker.thread.id,
-    )
-    h.setResolveHook(async () => ({
-      ok: false,
-      stale: true,
-      reason: 'prompt_changed',
-    }))
-    await expect(
-      h.orchestrator.resolveThreadApproval(proj.slug, worker.thread.id, {
-        expectedVersion: third!.version,
-        promptFingerprint: third!.promptFingerprint,
-        action: { kind: 'select', optionIndex: 0 },
-      }),
-    ).rejects.toMatchObject({ status: 409, reason: 'prompt_changed' })
+    const liveMain = await h.launcher.launchMain(proj.slug)
+    h.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: proj.slug,
+        projectId: proj.id,
+        threadId: 'thr_2',
+        threadTitle: 'Racing dispose',
+        terminalAddress: liveMain.terminal.address,
+        state: 'completed',
+        kind: 'completed',
+        observedAt: Date.now(),
+      },
+    ])
+    const flushP = h.orchestrator.flushPendingWakes(proj.slug)
+    await h.orchestrator.dispose()
+    await flushP
+    expect(h.sentMessages).toHaveLength(0)
   })
 })

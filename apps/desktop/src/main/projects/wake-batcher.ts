@@ -270,16 +270,20 @@ export class ProjectWakeBatcher {
     const enriched = await Promise.all(
       bucket.items.map((item) => this.enrichItem(item)),
     )
+    if (this.disposed) return null
     const message = this.formatCoalescedMessage(enriched)
 
     await this.handoff.syncActiveWork(projectSlug).catch(() => {})
+    if (this.disposed) return null
 
     const project = await this.store.getProject(projectSlug)
+    if (this.disposed) return null
     let mainAddr = project?.mainTerminalAddress ?? null
     if (mainAddr && this.sleepPolicy) {
       mainAddr =
         (await this.sleepPolicy.ensureMainAwake(projectSlug)) ?? mainAddr
     }
+    if (this.disposed) return null
 
     let delivered = false
     let reason: string | undefined
@@ -288,13 +292,15 @@ export class ProjectWakeBatcher {
     } else if (!this.herdrClient.send) {
       reason = 'send_unavailable'
     } else {
-      const mainTerm = this.herdrClient
-        .getSnapshot()
-        .terminals.find((t) => t.address === mainAddr)
-      if (mainTerm && mainTerm.state !== 'live') {
+      const snap = this.herdrClient.getSnapshot()
+      const mainTerm = snap.terminals.find((t) => t.address === mainAddr)
+      if (snap.connection !== 'connected') {
+        reason = 'herdr_disconnected'
+      } else if (mainTerm?.state !== 'live') {
         reason = 'main_not_live'
       } else {
         await this.herdrClient.send(mainAddr, message)
+        if (this.disposed) return null
         delivered = true
       }
     }
