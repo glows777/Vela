@@ -122,6 +122,21 @@ function resolveHomeDir(options?: ProjectPathsOptions): string {
 }
 
 /**
+ * Detects Linux `/proc/self/fd` `realpath` responses where an unlinked path segment
+ * gains a trailing `" (deleted)"` suffix not present in the original path.
+ */
+export function hasLinuxDeletedSegment(
+  originalPath: string,
+  resolvedPath: string,
+): boolean {
+  if (!resolvedPath.includes(' (deleted)')) return false
+  const origSegments = new Set(originalPath.split(sep))
+  return resolvedPath
+    .split(sep)
+    .some((seg) => seg.endsWith(' (deleted)') && !origSegments.has(seg))
+}
+
+/**
  * Resolves `targetPath` by canonicalizing its deepest existing ancestor via `realpathSync`,
  * preserving non-existent trailing segments. Rejects dangling symlinks cleanly.
  */
@@ -133,8 +148,18 @@ export function physicalPath(targetPath: string): string {
     if (stat.isSymbolicLink()) {
       // Throw a clear error if a symlink is dangling instead of returning an uncanonicalized path.
       try {
-        return realpathSync(full)
+        const resolvedLink = realpathSync(full)
+        if (hasLinuxDeletedSegment(full, resolvedLink)) {
+          throw new Error(`Cannot resolve symbolic link at ${full} (deleted).`)
+        }
+        return resolvedLink
       } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith('Cannot resolve symbolic link at ')
+        ) {
+          throw error
+        }
         const code = (error as NodeJS.ErrnoException)?.code
         throw new Error(
           `Cannot resolve symbolic link at ${full}${code ? ` (${code})` : ''}.`,
@@ -142,7 +167,15 @@ export function physicalPath(targetPath: string): string {
       }
     }
     try {
-      return realpathSync(full)
+      const resolved = realpathSync(full)
+      if (!hasLinuxDeletedSegment(full, resolved)) {
+        return resolved
+      }
+      // On Linux, /proc/self/fd realpath returns "<path> (deleted)" when unlinked concurrently.
+      const after = lstatSync(full, { throwIfNoEntry: false })
+      if (after?.isSymbolicLink()) {
+        return resolved
+      }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
@@ -258,6 +291,13 @@ export function assertContainedPath(
           break
         }
         throw error
+      }
+      if (hasLinuxDeletedSegment(cur, realCur)) {
+        const after = lstatSync(cur, { throwIfNoEntry: false })
+        if (!after?.isSymbolicLink()) {
+          // Linux /proc/self/fd realpath returns "<path> (deleted)" when unlinked concurrently.
+          break
+        }
       }
       if (!isPathStrictlyInside(realRoot, realCur)) {
         throw new Error(

@@ -33,6 +33,7 @@ import {
 } from './library-manifest.ts'
 import {
   assertContainedPath,
+  hasLinuxDeletedSegment,
   isPathStrictlyInside,
   type ProjectLayout,
   resolveContainedPath,
@@ -242,6 +243,12 @@ async function resolveLinkedFileContained(
       }
       throw new Error(
         `Refusing dangling or unresolvable symbolic link inside linked folder "${folder.name}": "${subpath}"${code ? ` (${code})` : ''}.`,
+      )
+    }
+    if (!info.isSymbolicLink() && hasLinuxDeletedSegment(next, resolved)) {
+      throw makeErrnoError(
+        `Library file not found in linked folder "${folder.name}": "${subpath}".`,
+        'ENOENT',
       )
     }
     if (!isPathStrictlyInside(canonicalRoot, resolved)) {
