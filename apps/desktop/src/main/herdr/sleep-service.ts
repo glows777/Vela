@@ -442,12 +442,15 @@ export class HerdrSleepService {
     }
   }
 
-  async wakeTerminal(address: string): Promise<HerdrWakeTerminalResult> {
+  async wakeTerminal(
+    address: string,
+    options?: { env?: Record<string, string> },
+  ): Promise<HerdrWakeTerminalResult> {
     if (this.disposed) return { woken: false, reason: 'disposed' }
     const existingWake = this.wakeOps.get(address)
     if (existingWake) return existingWake
 
-    const task = this.runWake(address)
+    const task = this.runWake(address, options)
     this.wakeOps.set(address, task)
     try {
       return await task
@@ -678,7 +681,10 @@ export class HerdrSleepService {
     }
   }
 
-  private async runWake(address: string): Promise<HerdrWakeTerminalResult> {
+  private async runWake(
+    address: string,
+    options?: { env?: Record<string, string> },
+  ): Promise<HerdrWakeTerminalResult> {
     const pendingSleep = this.sleepOps.get(address)
     if (pendingSleep) await pendingSleep
 
@@ -745,6 +751,7 @@ export class HerdrSleepService {
       labels,
       ...(rec.cwd ? { cwd: rec.cwd } : {}),
       ...(rec.spaceId ? { spaceId: rec.spaceId } : {}),
+      ...(options?.env ? { env: options.env } : {}),
       ...(injectHostContext !== undefined ? { injectHostContext } : {}),
     })
 

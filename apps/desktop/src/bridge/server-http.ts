@@ -14,6 +14,8 @@ import type { Duplex } from 'node:stream'
 import type { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
+import { handleProjectsRpcHttpRequest } from '../main/projects/rpc-http.ts'
+import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import { verifyBearerHeader } from './auth.ts'
 import type { BridgeHealthResponse } from './protocol.ts'
 import type { BridgeRouterSession } from './server-router.ts'
@@ -113,6 +115,7 @@ export async function bootstrapBridgeRuntime(options: {
 export function createBridgeHttpServer(params: {
   wss: WebSocketServer
   runtime: HerdrRuntime
+  projectRuntime?: ProjectRuntime
   clients: Map<number, ConnectedBridgeClient>
   routerSession: BridgeRouterSession
   isDisposed: () => boolean
@@ -127,6 +130,7 @@ export function createBridgeHttpServer(params: {
   const {
     wss,
     runtime,
+    projectRuntime,
     clients,
     routerSession,
     isDisposed,
@@ -158,6 +162,30 @@ export function createBridgeHttpServer(params: {
           return
         }
         sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
+        return
+      }
+      if (req.method === 'POST' && pathname === '/v1/projects/rpc') {
+        void handleProjectsRpcHttpRequest({
+          req,
+          res,
+          router: routerSession.router,
+          runtime: projectRuntime,
+        }).catch((error) => {
+          onError?.('http:projects-rpc', error)
+          if (!res.headersSent) {
+            sendJsonResponse(
+              res,
+              500,
+              JSON.stringify({
+                ok: false,
+                error: {
+                  code: 'internal_error',
+                  message: 'Internal projects RPC error.',
+                },
+              }),
+            )
+          }
+        })
         return
       }
       sendJsonResponse(res, 404, NOT_FOUND_BODY)

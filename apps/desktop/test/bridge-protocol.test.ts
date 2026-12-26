@@ -62,6 +62,7 @@ import {
   BRIDGE_METHODS,
   HERDR_METHODS,
   INTEGRATIONS_METHODS,
+  PROJECTS_METHODS,
   UI_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
@@ -515,6 +516,9 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.integrations.methods)).toEqual([
       ...INTEGRATIONS_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.projects.methods)).toEqual([
+      ...PROJECTS_METHODS,
     ])
     for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
       for (const schema of Object.values(contract.models)) {

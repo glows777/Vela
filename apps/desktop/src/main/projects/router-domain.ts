@@ -1,0 +1,359 @@
+/**
+ * Mounts the `projects` Control Plane domain (`projectsRpcContract`) onto the
+ * shared Electron-free `HostServiceRouter` (Slice C3).
+ */
+
+import {
+  BridgeRpcError,
+  type RpcCallerContext,
+} from '../../shared/protocol/methods.ts'
+import {
+  type ProjectsContractRequest,
+  projectsRpcContract,
+} from '../../shared/protocol/projects-contract.ts'
+import type {
+  HostDomainHandle,
+  HostServiceRouter,
+} from '../protocol-router/router.ts'
+import {
+  handleProjectsLibraryRpc,
+  handleProjectsMemoryRpc,
+  handleProjectsRoutinesRpc,
+  resolveScopedProjectSlug,
+} from './router-domain-resources.ts'
+import {
+  ProjectRpcAuthError,
+  type ProjectScopedTokenClaims,
+} from './rpc-auth.ts'
+import type { ProjectRuntime } from './runtime.ts'
+
+function extractClaims(
+  caller: RpcCallerContext,
+  sender: unknown,
+): ProjectScopedTokenClaims | null {
+  if (caller !== 'project-token') return null
+  if (
+    !sender ||
+    typeof sender !== 'object' ||
+    typeof (sender as ProjectScopedTokenClaims).projectSlug !== 'string' ||
+    typeof (sender as ProjectScopedTokenClaims).projectId !== 'string' ||
+    typeof (sender as ProjectScopedTokenClaims).threadId !== 'string'
+  ) {
+    throw new ProjectRpcAuthError(
+      401,
+      'Missing verified scoped project token claims.',
+    )
+  }
+  return sender as ProjectScopedTokenClaims
+}
+
+async function handleMessageRpc(
+  runtime: ProjectRuntime,
+  req: Extract<ProjectsContractRequest, { method: 'message' }>,
+  claims: ProjectScopedTokenClaims | null,
+): Promise<unknown> {
+  switch (req.action) {
+    case 'notify': {
+      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      return await runtime.sendP2PMessage({
+        fromProjectSlug: fromSlug,
+        toProjectSlug: req.toProjectSlug,
+        mode: 'notify',
+        body: req.body,
+        correlationId: req.correlationId,
+        hop: req.hop,
+        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+      })
+    }
+    case 'ask': {
+      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      return await runtime.sendP2PMessage({
+        fromProjectSlug: fromSlug,
+        toProjectSlug: req.toProjectSlug,
+        mode: 'ask',
+        body: req.body,
+        correlationId: req.correlationId,
+        hop: req.hop,
+        timeoutMs: req.timeoutMs,
+        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+      })
+    }
+    case 'reply': {
+      const fromSlug = resolveScopedProjectSlug(req.fromProjectSlug, claims)
+      return await runtime.replyP2PMessage({
+        fromProjectSlug: fromSlug,
+        correlationId: req.correlationId,
+        body: req.body,
+        fromThreadId: claims ? claims.threadId : req.fromThreadId,
+      })
+    }
+    case 'listPendingApprovals': {
+      const slug = claims
+        ? resolveScopedProjectSlug(req.projectSlug, claims)
+        : req.projectSlug
+      return await runtime.listPendingP2PApprovals(slug)
+    }
+    case 'resolveApproval':
+      return await runtime.resolveP2PApproval(req.approvalId, req.decision)
+    case 'listGrants': {
+      const slug = claims
+        ? resolveScopedProjectSlug(req.projectSlug, claims)
+        : req.projectSlug
+      return await runtime.listP2PGrants(slug)
+    }
+    case 'revokeGrant':
+      return {
+        revoked: await runtime.revokeP2PGrant(
+          req.projectSlugA,
+          req.projectSlugB,
+        ),
+      }
+  }
+}
+
+async function dispatchProjectsRequest(
+  runtime: ProjectRuntime,
+  req: ProjectsContractRequest,
+  claims: ProjectScopedTokenClaims | null,
+): Promise<unknown> {
+  switch (req.method) {
+    case 'info': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const project = await runtime.getProject(slug)
+      if (!project) {
+        throw new BridgeRpcError(
+          'invalid_request',
+          `Project "${slug}" does not exist.`,
+        )
+      }
+      const [
+        instructions,
+        activeWork,
+        threads,
+        pendingProposals,
+        pendingP2PApprovals,
+        p2pGrants,
+      ] = await Promise.all([
+        runtime.store.readInstructions(slug),
+        runtime.store.readActiveWork(slug),
+        runtime.listThreads(slug),
+        runtime.listProposals(slug, { pendingOnly: true }),
+        runtime.listPendingP2PApprovals(slug),
+        runtime.listP2PGrants(slug),
+      ])
+      return {
+        project,
+        instructions,
+        activeWork,
+        threads,
+        pendingProposals,
+        pendingP2PApprovals,
+        p2pGrants,
+      }
+    }
+    case 'listProjects':
+      return await runtime.listProjects({
+        includeArchived: req.includeArchived,
+      })
+    case 'createProject':
+      return await runtime.createProject({
+        name: req.name,
+        slug: req.slug,
+        goal: req.goal,
+        repos: req.repos,
+        engineDefaults: req.engineDefaults,
+        useAccountMemory: req.useAccountMemory,
+        p2pEnabled: req.p2pEnabled,
+        autoSleepIdleThreads: req.autoSleepIdleThreads,
+        worktreeSetupScript: req.worktreeSetupScript,
+        pinned: req.pinned,
+      })
+    case 'updateProject':
+      return await runtime.updateProject(req.projectSlug, req.patch)
+    case 'archiveProject':
+      return await runtime.archiveProject(req.projectSlug)
+    case 'unarchiveProject':
+      return await runtime.unarchiveProject(req.projectSlug)
+    case 'deleteProject':
+      return { deleted: await runtime.deleteProject(req.projectSlug) }
+    case 'launchMain':
+      return await runtime.launchMain(req.projectSlug, {
+        title: req.title,
+        engineOverride: req.engineOverride,
+        initialPrompt: req.initialPrompt,
+        bypassPermissions: req.bypassPermissions,
+      })
+    case 'threads': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      const threads = await runtime.listThreads(slug)
+      if (!req.includeProposals) return threads
+      const proposals = await runtime.listProposals(slug)
+      return { projectSlug: slug, threads, proposals }
+    }
+    case 'propose': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.proposeThreads(slug, req.proposals, {
+        summary: req.summary,
+        createdByThreadId: claims ? claims.threadId : req.createdByThreadId,
+      })
+    }
+    case 'startProposedThread':
+      return await runtime.startProposedThread(
+        req.projectSlug,
+        req.proposalId,
+        req.itemId,
+        req.overrides,
+      )
+    case 'dismissProposedThread':
+      return await runtime.dismissProposedThread(
+        req.projectSlug,
+        req.proposalId,
+        req.itemId,
+      )
+    case 'startAllProposedThreads':
+      return await runtime.startAllProposedThreads(
+        req.projectSlug,
+        req.proposalId,
+        req.overrides,
+      )
+    case 'spawn': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.spawnThread(slug, {
+        title: req.title,
+        repoId: req.repoId,
+        repoPath: req.repoPath,
+        machine: req.machine,
+        branchName: req.branchName,
+        baseRef: req.baseRef,
+        engineOverride: req.engineOverride,
+        initialPrompt: req.initialPrompt,
+        runSetupScript: req.runSetupScript,
+        bypassPermissions: req.bypassPermissions,
+      })
+    }
+    case 'read': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.readThread(slug, req.threadId, {
+        limit: req.limit,
+        includeScreen: req.includeScreen,
+        fresh: req.fresh,
+      })
+    }
+    case 'steer': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.steerThread(slug, req.threadId, {
+        text: req.text,
+        force: req.force,
+        wakeIfSleeping: req.wakeIfSleeping,
+      })
+    }
+    case 'resolve': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.resolveThread(slug, req.threadId)
+    }
+    case 'getApproval': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.getThreadApproval(slug, req.threadId, {
+        probeUnreported: req.probeUnreported,
+      })
+    }
+    case 'resolveApproval':
+      return await runtime.resolveThreadApproval(
+        req.projectSlug,
+        req.threadId,
+        {
+          expectedVersion: req.expectedVersion,
+          promptFingerprint: req.promptFingerprint,
+          expectedForegroundPid: req.expectedForegroundPid,
+          expectedTurn: req.expectedTurn,
+          expectedPromptKey: req.expectedPromptKey,
+          action: req.action,
+          allowUnreported: req.allowUnreported,
+        },
+      )
+    case 'adoptTerminal':
+      return await runtime.adoptTerminal(req.projectSlug, req.terminalAddress, {
+        title: req.title,
+        repoId: req.repoId,
+      })
+    case 'sleepThread': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.sleepThread(slug, req.threadId, {
+        manual: req.manual,
+        reclaimZeroPty: req.reclaimZeroPty,
+      })
+    }
+    case 'wakeThread': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.wakeThread(slug, req.threadId)
+    }
+    case 'memory':
+      return await handleProjectsMemoryRpc(runtime, req, claims)
+    case 'library':
+      return await handleProjectsLibraryRpc(runtime, req, claims)
+    case 'message':
+      return await handleMessageRpc(runtime, req, claims)
+    case 'routines':
+      return await handleProjectsRoutinesRpc(runtime, req, claims)
+    case 'handoff': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.handoffMain(slug, {
+        engine: req.engine,
+        model: req.model,
+        effort: req.effort,
+        reason: req.reason,
+        title: req.title,
+        deliveryMode: req.deliveryMode,
+      })
+    }
+    case 'instructions': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      if (req.action === 'read') {
+        return {
+          projectSlug: slug,
+          content: await runtime.store.readInstructions(slug),
+        }
+      }
+      await runtime.store.writeInstructions(slug, req.content)
+      return { projectSlug: slug, saved: true, length: req.content.length }
+    }
+  }
+}
+
+const REDACTED_RPC_ENV_KEYS = new Set(['VELA_PROJECT_TOKEN'])
+
+/**
+ * Defense-in-depth boundary sanitizer: strips secret per-process bearer tokens
+ * (`VELA_PROJECT_TOKEN`) from all serialized RPC responses so spawned Worker
+ * or handed-off Main credentials can never leak into caller tool output or transcripts.
+ */
+function redactProjectRpcSecrets(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(redactProjectRpcSecrets)
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value
+  const sanitized: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (REDACTED_RPC_ENV_KEYS.has(key)) continue
+    sanitized[key] = redactProjectRpcSecrets(entry)
+  }
+  return sanitized
+}
+
+export function registerProjectsDomain(
+  router: HostServiceRouter,
+  runtime: ProjectRuntime,
+  options?: { replace?: boolean },
+): HostDomainHandle {
+  return router.registerDomain(
+    {
+      contract: projectsRpcContract,
+      handler: async (req, ctx) => {
+        const claims = extractClaims(ctx.caller, ctx.sender)
+        return redactProjectRpcSecrets(
+          await dispatchProjectsRequest(runtime, req, claims),
+        )
+      },
+    },
+    options,
+  )
+}

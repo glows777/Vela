@@ -69,7 +69,7 @@ export const ENGINE_CLI_CAPABILITIES: Readonly<
 }
 
 export type ProjectRemoteApiCredentials = {
-  apiUrl: string
+  apiUrl?: string
   token?: string
 }
 
@@ -219,15 +219,15 @@ export function buildProjectEnv(input: {
       )
     }
     env.VELA_PROJECT_API = apiUrl
-    const token = input.remoteApi?.token?.trim()
-    if (token) {
-      if (CONTROL_CHARS_RE.test(token)) {
-        throw new Error(
-          'Invalid VELA_PROJECT_TOKEN: control characters rejected.',
-        )
-      }
-      env.VELA_PROJECT_TOKEN = token
+  }
+  const token = input.remoteApi?.token?.trim()
+  if (token) {
+    if (CONTROL_CHARS_RE.test(token)) {
+      throw new Error(
+        'Invalid VELA_PROJECT_TOKEN: control characters rejected.',
+      )
     }
+    env.VELA_PROJECT_TOKEN = token
   }
   return env
 }
