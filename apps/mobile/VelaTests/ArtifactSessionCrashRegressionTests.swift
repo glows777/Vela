@@ -225,8 +225,51 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         XCTAssertTrue(path.boundingRect.origin.y.isFinite)
     }
 
+    /// Measures how many sampled pixels in the body area below the navigation bar differ
+    /// from the corner background color, catching any blank/unrendered ScrollView regression.
+    private func countNonBackgroundBodyPixels(in window: UIWindow) -> Int {
+        window.layoutIfNeeded()
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let image = renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        guard let cg = image.cgImage,
+            let data = cg.dataProvider?.data,
+            let bytes = CFDataGetBytePtr(data)
+        else { return 0 }
+
+        let width = cg.width
+        let height = cg.height
+        let bpp = max(4, cg.bitsPerPixel / 8)
+        let bpr = cg.bytesPerRow
+        guard width > 20, height > 200 else { return 0 }
+
+        // Sample background reference near bottom-left safe area.
+        let bgY = height - 8
+        let bgX = 8
+        let bgOff = bgY * bpr + bgX * bpp
+        let bgR = Int(bytes[bgOff])
+        let bgG = Int(bytes[bgOff + 1])
+        let bgB = Int(bytes[bgOff + 2])
+
+        // Scan body viewport (y in 20%..80% of height, x in 5%..95% of width) with stride 6.
+        var nonBg = 0
+        for y in stride(from: height / 5, to: (height * 4) / 5, by: 6) {
+            for x in stride(from: width / 20, to: (width * 19) / 20, by: 6) {
+                let off = y * bpr + x * bpp
+                let dr = abs(Int(bytes[off]) - bgR)
+                let dg = abs(Int(bytes[off + 1]) - bgG)
+                let db = abs(Int(bytes[off + 2]) - bgB)
+                if dr + dg + db > 24 {
+                    nonBg += 1
+                }
+            }
+        }
+        return nonBg
+    }
+
     /// End-to-end real `ChatStageView` + loopback Bridge + `ArtifactDetailSheetView` verification
-    /// across all Artifact kinds in both Light and OLED Dark appearances.
+    /// across all Artifact kinds AND the 4,000-token dense inline run in both Light and OLED Dark.
     func testRealChatStageViewOpensMultiArtifactSessionWithoutCrash() async throws {
         let token = "f1-artifacts-session-token"
         let server = try Slice5LoopbackServer(expectedToken: token)
@@ -235,6 +278,7 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         let largeHtml = makeRealisticHtmlArtifact(cardCount: 220)
         let largeSvg = makeLargeSvgArtifact(nodeCount: 180)
         let largeJsx = makeLargeJsxArtifact(itemCount: 180)
+        let denseRuns = (0..<4_000).map { "`tok\($0)`" }.joined(separator: " ")
 
         let turn1Text = """
         Here is the interactive dashboard prototype and Open Artifacts link [Q4 Launch Deck](open-artifacts://artifact/art_q4deck01):
@@ -252,7 +296,7 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         """
 
         let turn2Text = """
-        Here are the vector diagram and React component:
+        Here are the vector diagram, React component, and dense inline token stress test:
 
         ```svg
         \(largeSvg)
@@ -261,6 +305,8 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         ```jsx
         \(largeJsx)
         ```
+
+        \(denseRuns)
         """
 
         let msg1: [String: Any] = [
@@ -353,6 +399,7 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         )
 
         for style in [UIUserInterfaceStyle.dark, UIUserInterfaceStyle.light] {
+            let beforeCount = server.callCount(for: "getTranscript")
             let host = UIHostingController(
                 rootView: ChatStageView(
                     session: session,
@@ -364,6 +411,8 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
                     onNewAgentHere: { _ in },
                     onRemovedFinished: {}
                 )
+                .environment(\.scenePhase, .active)
+                .environment(\.locale, Locale(identifier: "en"))
                 .preferredColorScheme(style == .dark ? .dark : .light)
             )
             let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -373,7 +422,20 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
             window.rootViewController = host
             window.makeKeyAndVisible()
 
-            _ = await server.waitForMethods(["getTranscript"], timeout: 3.0)
+            let received = await server.waitForMethods(["getTranscript"], timeout: 3.0)
+            XCTAssertTrue(
+                received.contains("getTranscript"),
+                "ChatStageView must request getTranscript when scenePhase is .active"
+            )
+            let waitStart = Date()
+            while server.callCount(for: "getTranscript") <= beforeCount && Date().timeIntervalSince(waitStart) < 3.0 {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertGreaterThan(
+                server.callCount(for: "getTranscript"),
+                beforeCount,
+                "Expected a fresh getTranscript call for style=\(style.rawValue)"
+            )
 
             // Push a live streaming partial HTML artifact fence while viewing the session.
             server.pushEvent([
@@ -387,11 +449,17 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
             ])
 
             try await Task.sleep(for: .milliseconds(900))
+            let paintedPixels = countNonBackgroundBodyPixels(in: window)
+            XCTAssertGreaterThan(
+                paintedPixels,
+                40,
+                "ChatStageView viewport must render visible content (not blank) on multi-artifact + 4,000-token dense turn (style=\(style.rawValue), painted=\(paintedPixels))"
+            )
             window.isHidden = true
             window.rootViewController = nil
         }
 
-        // Also mount ArtifactDetailSheetView directly on the 100KB+ HTML card to verify safe inspection sheet.
+        // Also mount ArtifactDetailSheetView and streaming ArtifactCardView with explicit locale overrides.
         let card = CanonicalArtifactCard(
             artifactId: "sheet-test-html",
             kind: .html,
@@ -399,13 +467,34 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
             language: "html",
             lineCount: 1_560,
             byteLength: largeHtml.utf8.count,
-            source: largeHtml
+            source: largeHtml,
+            isStreaming: true
         )
         renderInWindow(
-            ArtifactDetailSheetView(card: card, terminalAddress: "t-art", session: session),
+            VStack(spacing: 12) {
+                ArtifactCardView(card: card, terminalAddress: "t-art", session: session)
+                    .environment(\.locale, Locale(identifier: "en"))
+                ArtifactCardView(card: card, terminalAddress: "t-art", session: session)
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
+            }
+            .padding(16),
+            style: .dark,
+            pumpSeconds: 0.6
+        )
+        renderInWindow(
+            ArtifactDetailSheetView(card: card, terminalAddress: "t-art", session: session)
+                .environment(\.locale, Locale(identifier: "en")),
             style: .dark,
             pumpSeconds: 1.0
         )
+
+        // Verify explicit locale resolution in compiled iOS Bundle.module (no mixed en/zh-Hans strings).
+        let en = Locale(identifier: "en")
+        let zh = Locale(identifier: "zh-Hans")
+        XCTAssertEqual(VelaL10n.artifactKindLabel(.html, locale: en), "Interactive Preview")
+        XCTAssertEqual(VelaL10n.artifactKindLabel(.html, locale: zh), "交互预览")
+        XCTAssertTrue(VelaL10n.artifactMetricsSummary(lineCount: 958, byteLength: 127_000, locale: en).contains("958 lines"))
+        XCTAssertTrue(VelaL10n.artifactMetricsSummary(lineCount: 958, byteLength: 127_000, locale: zh).contains("958 行"))
     }
 }
 #endif

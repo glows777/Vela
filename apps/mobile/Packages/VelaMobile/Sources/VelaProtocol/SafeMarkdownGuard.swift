@@ -23,6 +23,10 @@ public enum SafeMarkdownGuard {
     public static let maxEstimatedInlineRuns = 120
     /// Maximum UTF-16/characters per fallback plain `Text` chunk.
     public static let maxPlainTextChunkChars = 2_000
+    /// Maximum characters rendered inline as plain `Text` fallback inside chat before
+    /// offloading the oversized dense/unformatted payload into a compact native Artifact Card.
+    /// Prevents multi-thousand-point eager `VStack` cells from overflowing `LazyVStack` scroll geometry.
+    public static let maxInlinePlainTextChars = 1_600
     /// Maximum `$` markers allowed before disabling `.math` pattern expansion on a chunk.
     public static let maxMathDelimitersPerChunk = 24
 
@@ -40,6 +44,8 @@ public enum SafeMarkdownGuard {
 
         let artifactParts = ArtifactContentSplitter.split(raw, baseId: baseId, isStreaming: false)
         var out: [SafeMarkdownSegment] = []
+        var textCardOrdinal = 0
+        var inlinePlainCharsUsed = 0
 
         for part in artifactParts {
             switch part {
@@ -47,7 +53,13 @@ public enum SafeMarkdownGuard {
                 out.append(.artifactCard(card))
             case .markdown(let md):
                 let sanitized = sanitizeUnsafeImageSchemes(md)
-                appendSafeMarkdownChunks(sanitized, into: &out)
+                appendSafeMarkdownChunks(
+                    sanitized,
+                    baseId: baseId,
+                    textCardOrdinal: &textCardOrdinal,
+                    inlinePlainCharsUsed: &inlinePlainCharsUsed,
+                    into: &out
+                )
             }
         }
 
@@ -151,7 +163,13 @@ public enum SafeMarkdownGuard {
 
     // MARK: - Chunking Helpers
 
-    private static func appendSafeMarkdownChunks(_ markdown: String, into out: inout [SafeMarkdownSegment]) {
+    private static func appendSafeMarkdownChunks(
+        _ markdown: String,
+        baseId: String,
+        textCardOrdinal: inout Int,
+        inlinePlainCharsUsed: inout Int,
+        into out: inout [SafeMarkdownSegment]
+    ) {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         // Fast path: typical messages fit comfortably in a single StructuredText block.
@@ -185,9 +203,15 @@ public enum SafeMarkdownGuard {
 
             if blockBytes > maxRichChunkBytes || blockRuns > maxEstimatedInlineRuns {
                 flushPendingRich()
-                // Try splitting on single lines if multi-line; fall back to flat plainText chunks
-                // for any individual line/block that still exceeds the run or byte ceiling.
-                appendOversizedBlock(block, into: &out)
+                // Try splitting on single lines if multi-line; offload any oversized dense/plain
+                // fallback exceeding `maxInlinePlainTextChars` to a compact native Artifact Card.
+                appendOversizedBlock(
+                    block,
+                    baseId: baseId,
+                    textCardOrdinal: &textCardOrdinal,
+                    inlinePlainCharsUsed: &inlinePlainCharsUsed,
+                    into: &out
+                )
                 continue
             }
 
@@ -211,7 +235,13 @@ public enum SafeMarkdownGuard {
         flushPendingRich()
     }
 
-    private static func appendOversizedBlock(_ block: String, into out: inout [SafeMarkdownSegment]) {
+    private static func appendOversizedBlock(
+        _ block: String,
+        baseId: String,
+        textCardOrdinal: inout Int,
+        inlinePlainCharsUsed: inout Int,
+        into out: inout [SafeMarkdownSegment]
+    ) {
         let lines = block.components(separatedBy: "\n")
         if lines.count > 1 {
             var lineGroup = ""
@@ -236,7 +266,13 @@ public enum SafeMarkdownGuard {
                 let lr = estimateInlineRunCount(line)
                 if lb > maxRichChunkBytes || lr > maxEstimatedInlineRuns {
                     flushGroup()
-                    appendPlainTextChunks(line, into: &out)
+                    appendPlainTextOrCard(
+                        line,
+                        baseId: baseId,
+                        textCardOrdinal: &textCardOrdinal,
+                        inlinePlainCharsUsed: &inlinePlainCharsUsed,
+                        into: &out
+                    )
                     continue
                 }
                 if !lineGroup.isEmpty
@@ -258,29 +294,43 @@ public enum SafeMarkdownGuard {
             return
         }
 
-        appendPlainTextChunks(block, into: &out)
+        appendPlainTextOrCard(
+            block,
+            baseId: baseId,
+            textCardOrdinal: &textCardOrdinal,
+            inlinePlainCharsUsed: &inlinePlainCharsUsed,
+            into: &out
+        )
     }
 
-    private static func appendPlainTextChunks(_ text: String, into out: inout [SafeMarkdownSegment]) {
-        guard !text.isEmpty else { return }
-        var start = text.startIndex
-        while start < text.endIndex {
-            let maxEnd = text.index(start, offsetBy: maxPlainTextChunkChars, limitedBy: text.endIndex) ?? text.endIndex
-            var splitAt = maxEnd
-            if maxEnd < text.endIndex {
-                // Prefer breaking at whitespace so words are not split mid-token.
-                if let ws = text[start..<maxEnd].lastIndex(where: { $0 == " " || $0 == "\n" || $0 == "\t" }),
-                    ws > start
-                {
-                    splitAt = text.index(after: ws)
-                }
-            }
-            let chunk = String(text[start..<splitAt])
-            if !chunk.isEmpty {
-                out.append(.plainText(chunk))
-            }
-            start = splitAt
+    private static func appendPlainTextOrCard(
+        _ text: String,
+        baseId: String,
+        textCardOrdinal: inout Int,
+        inlinePlainCharsUsed: inout Int,
+        into out: inout [SafeMarkdownSegment]
+    ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if inlinePlainCharsUsed + trimmed.count <= maxInlinePlainTextChars {
+            inlinePlainCharsUsed += trimmed.count
+            out.append(.plainText(text))
+            return
         }
+
+        let stats = ArtifactContentSplitter.measureSource(trimmed)
+        let card = CanonicalArtifactCard(
+            artifactId: "\(baseId):text:\(textCardOrdinal)",
+            kind: .code,
+            title: "Large Text Output",
+            language: "text",
+            lineCount: stats.lineCount,
+            byteLength: stats.byteLength,
+            source: trimmed
+        )
+        textCardOrdinal += 1
+        out.append(.artifactCard(card))
     }
 
     private static func splitTopLevelBlocks(_ markdown: String) -> [String] {

@@ -254,6 +254,19 @@ struct LocalizationTests {
             #expect(VelaL10n.stepGroupSummary(group, locale: en, bundle: bundle) == "1 thought · 2 commands")
             #expect(VelaL10n.stepGroupSummary(group, locale: zh, bundle: bundle) == "1 条思考 · 2 条命令")
 
+            #expect(VelaL10n.artifactKindLabel(.html, locale: en, bundle: bundle) == "Interactive Preview")
+            #expect(VelaL10n.artifactKindLabel(.html, locale: zh, bundle: bundle) == "交互预览")
+            #expect(VelaL10n.artifactKindLabel(.mermaid, locale: en, bundle: bundle) == "Diagram")
+            #expect(VelaL10n.artifactKindLabel(.mermaid, locale: zh, bundle: bundle) == "示意图")
+            #expect(VelaL10n.artifactKindLabel(.openArtifacts, locale: en, bundle: bundle) == "Interactive Artifact")
+            #expect(VelaL10n.artifactKindLabel(.openArtifacts, locale: zh, bundle: bundle) == "交互 Artifact")
+            let metricsEn = VelaL10n.artifactMetricsSummary(lineCount: 42, byteLength: 2_048, locale: en, bundle: bundle)
+            let metricsZh = VelaL10n.artifactMetricsSummary(lineCount: 42, byteLength: 2_048, locale: zh, bundle: bundle)
+            #expect(metricsEn.contains("42 lines"))
+            #expect(!metricsEn.contains("行"))
+            #expect(metricsZh.contains("42 行"))
+            #expect(!metricsZh.contains("lines"))
+
             let timeoutSummary = VelaUiErrorPresentation.describe(
                 VelaUiError(code: .timeout, message: "JavaScriptCore timeout"),
                 locale: zh,

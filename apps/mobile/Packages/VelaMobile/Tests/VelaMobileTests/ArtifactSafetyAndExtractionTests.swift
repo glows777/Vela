@@ -298,19 +298,29 @@ struct ArtifactSafetyAndExtractionTests {
         #expect(!hasSlideFragment)
     }
 
-    @Test("SafeMarkdownGuard chunks high-run prose to plainText and neutralizes unsafe image/link schemes while preserving https images")
+    @Test("SafeMarkdownGuard offloads huge high-run prose to compact ArtifactCard, keeps small high-run prose inline, and neutralizes unsafe image/link schemes")
     func safeMarkdownGuardProtectsTextualFromStackOverflowAndUnsafeSchemes() {
-        // 1. Dense 4,000 inline-code runs on one line -> MUST fall back to bounded .plainText (0 .rich segments)
+        // 1a. Dense 4,000 inline-code runs (~35 KB) -> MUST offload to compact .artifactCard (0 .rich, 0 huge inline stack)
         let denseRuns = (0..<4_000).map { "`t\($0)`" }.joined(separator: " ")
-        let denseSegs = SafeMarkdownGuard.prepare(denseRuns)
-        #expect(!denseSegs.isEmpty)
-        for seg in denseSegs {
-            if case .rich = seg {
-                Issue.record("Expected dense 4,000-run single line to fall back to .plainText, not .rich")
-            }
-            if case .plainText(let chunk) = seg {
-                #expect(chunk.count <= SafeMarkdownGuard.maxPlainTextChunkChars)
-            }
+        let denseSegs = SafeMarkdownGuard.prepare(denseRuns, baseId: "dense-turn")
+        #expect(denseSegs.count == 1)
+        if case .artifactCard(let card)? = denseSegs.first {
+            #expect(card.kind == .code)
+            #expect(card.language == "text")
+            #expect(card.source == denseRuns)
+            #expect(card.byteLength == denseRuns.utf8.count)
+        } else {
+            Issue.record("Expected 4,000-run single line to offload into a compact .artifactCard")
+        }
+
+        // 1b. Small dense-run line (<= 1,600 chars, > 120 runs) -> safe inline .plainText (0 .rich)
+        let smallDense = (0..<150).map { "`a\($0)`" }.joined(separator: " ")
+        let smallDenseSegs = SafeMarkdownGuard.prepare(smallDense)
+        #expect(smallDenseSegs.count == 1)
+        if case .plainText(let chunk)? = smallDenseSegs.first {
+            #expect(chunk.count <= SafeMarkdownGuard.maxInlinePlainTextChars)
+        } else {
+            Issue.record("Expected compact high-run line to render as bounded .plainText")
         }
 
         // 2. Unsafe image schemes neutralized; https preserved

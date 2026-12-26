@@ -98,6 +98,7 @@ public struct ArtifactDetailSheetView: View {
     public var session: BridgeSessionModel?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
     @State private var activeTab: DisplayTab = .code
@@ -218,7 +219,7 @@ public struct ArtifactDetailSheetView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(colors.inkSecondary)
 
-            Text(verbatim: VelaL10n.artifactKindLabel(card.kind))
+            Text(verbatim: VelaL10n.artifactKindLabel(card.kind, locale: locale))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(colors.ink)
 
@@ -234,7 +235,13 @@ public struct ArtifactDetailSheetView: View {
             Spacer()
 
             if card.lineCount > 0 || card.byteLength > 0 {
-                Text(verbatim: VelaL10n.artifactMetricsSummary(lineCount: card.lineCount, byteLength: card.byteLength))
+                Text(
+                    verbatim: VelaL10n.artifactMetricsSummary(
+                        lineCount: card.lineCount,
+                        byteLength: card.byteLength,
+                        locale: locale
+                    )
+                )
                     .font(.caption2.monospaced())
                     .monospacedDigit()
                     .foregroundStyle(colors.inkTertiary)

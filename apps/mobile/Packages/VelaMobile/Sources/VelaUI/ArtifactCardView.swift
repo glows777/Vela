@@ -13,6 +13,7 @@ public struct ArtifactCardView: View {
     public var session: BridgeSessionModel?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @State private var showInspector = false
     @State private var copied = false
 
@@ -164,21 +165,23 @@ public struct ArtifactCardView: View {
     }
 
     private var metadataSubtitle: String {
-        let kindLabel = VelaL10n.artifactKindLabel(card.kind)
+        let kindLabel = VelaL10n.artifactKindLabel(card.kind, locale: locale)
         if card.isStreaming {
             if card.lineCount > 0 {
                 let stats = VelaL10n.artifactMetricsSummary(
                     lineCount: card.lineCount,
-                    byteLength: card.byteLength
+                    byteLength: card.byteLength,
+                    locale: locale
                 )
-                return "\(kindLabel) · \(stats) · \(VelaL10n.tr("Streaming…"))"
+                return "\(kindLabel) · \(stats) · \(VelaL10n.tr("Streaming…", locale: locale))"
             }
-            return "\(kindLabel) · \(VelaL10n.tr("Streaming…"))"
+            return "\(kindLabel) · \(VelaL10n.tr("Streaming…", locale: locale))"
         }
         if card.lineCount > 0 || card.byteLength > 0 {
             let stats = VelaL10n.artifactMetricsSummary(
                 lineCount: card.lineCount,
-                byteLength: card.byteLength
+                byteLength: card.byteLength,
+                locale: locale
             )
             return "\(kindLabel) · \(stats)"
         }
@@ -191,7 +194,7 @@ public struct ArtifactCardView: View {
         if let tool = card.mcpTool, !tool.isEmpty {
             return "\(kindLabel) · \(tool)"
         }
-        return "\(kindLabel) · \(VelaL10n.tr("Tap to inspect"))"
+        return "\(kindLabel) · \(VelaL10n.tr("Tap to inspect", locale: locale))"
     }
 
     private var copyAccessibilityLabel: LocalizedStringResource {

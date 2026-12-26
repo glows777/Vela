@@ -15,6 +15,10 @@ public struct VelaMarkdownView: View {
     public var foreground: Color?
     /// Optional body point size override (defaults to `textSize.pointSize`).
     public var pointSize: CGFloat?
+    /// Stable per-block identifier used for extracted inline artifact/fallback cards.
+    public var baseId: String
+    public var terminalAddress: String?
+    public var session: BridgeSessionModel?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -22,17 +26,23 @@ public struct VelaMarkdownView: View {
         markdown: String,
         textSize: ChatTextSize = .default,
         foreground: Color? = nil,
-        pointSize: CGFloat? = nil
+        pointSize: CGFloat? = nil,
+        baseId: String = "md",
+        terminalAddress: String? = nil,
+        session: BridgeSessionModel? = nil
     ) {
         self.markdown = markdown
         self.textSize = textSize
         self.foreground = foreground
         self.pointSize = pointSize
+        self.baseId = baseId
+        self.terminalAddress = terminalAddress
+        self.session = session
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let segments = SafeMarkdownGuard.prepare(markdown)
+        let segments = SafeMarkdownGuard.prepare(markdown, baseId: baseId)
 
         if segments.count == 1, case .rich(let chunk, let enableMath) = segments[0] {
             structuredTextBlock(chunk, enableMath: enableMath, colors: colors)
@@ -50,7 +60,11 @@ public struct VelaMarkdownView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case .artifactCard(let card):
-                        ArtifactCardView(card: card)
+                        ArtifactCardView(
+                            card: card,
+                            terminalAddress: terminalAddress,
+                            session: session
+                        )
                     }
                 }
             }

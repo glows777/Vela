@@ -133,8 +133,14 @@ struct ChatAssistantTurnView: View {
                 switch segment {
                 case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
-                case .markdown(_, let text):
-                    VelaMarkdownView(markdown: text, textSize: textSize)
+                case .markdown(let segId, let text):
+                    VelaMarkdownView(
+                        markdown: text,
+                        textSize: textSize,
+                        baseId: segId,
+                        terminalAddress: terminalAddress,
+                        session: session
+                    )
                 case .artifactCard(_, let card):
                     ArtifactCardView(
                         card: card,
@@ -360,7 +366,13 @@ struct ChatLivePreviewView: View {
                 switch entry.part {
                 case .markdown(let md):
                     let isLast = entry.id == parts.last?.id
-                    VelaMarkdownView(markdown: md, textSize: textSize)
+                    VelaMarkdownView(
+                        markdown: md,
+                        textSize: textSize,
+                        baseId: entry.id,
+                        terminalAddress: preview.terminal,
+                        session: session
+                    )
                         .overlay(alignment: .bottom) {
                             if isLast && !reduced && preview.phase == .streaming {
                                 LinearGradient(
