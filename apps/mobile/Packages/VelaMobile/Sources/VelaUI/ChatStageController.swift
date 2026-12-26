@@ -36,11 +36,22 @@ public final class ChatStageController {
     public private(set) var isLoadingCandidates = false
     public private(set) var candidatesError: String?
 
+    struct StagedTerminalCarryover {
+        let targetAddress: String
+        let draft: String
+        let attachments: [PendingChatAttachment]
+        let composerError: String?
+    }
+
     public var draft = ""
     var attachments: [PendingChatAttachment] = []
     public private(set) var isSending = false
     public var composerError: String?
-    public private(set) var optimisticMessages: [ChatMessage] = []
+    public internal(set) var optimisticMessages: [ChatMessage] = []
+    public internal(set) var isWakingTerminal = false
+    public internal(set) var isScheduledActionInFlight = false
+    var pendingCarryover: StagedTerminalCarryover?
+    var approvalFollowUpTask: Task<Void, Never>?
 
     var sideCards: [SideChatCardItem] = []
 
@@ -146,6 +157,18 @@ public final class ChatStageController {
         isSending = false
         composerError = nil
         optimisticMessages = []
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
+        if let carryover = pendingCarryover, let newAddress, carryover.targetAddress == newAddress {
+            pendingCarryover = nil
+            draft = carryover.draft
+            attachments = carryover.attachments
+            composerError = carryover.composerError
+        } else {
+            pendingCarryover = nil
+        }
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
 
         let oldCards = sideCards
         sideCards = []
@@ -157,6 +180,11 @@ public final class ChatStageController {
         terminalGeneration &+= 1
         activeTerminalAddress = nil
         activeWatchToken = nil
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
+        pendingCarryover = nil
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
@@ -193,7 +221,9 @@ public final class ChatStageController {
                     self.pruneConfirmedOptimistic(against: incoming.messages)
                     self.transcriptError = incoming.error
                 case .livePreview(let preview) where preview.terminal == address:
-                    let hasContent = (preview.text?.isEmpty == false) || (preview.thinking?.isEmpty == false)
+                    let hasContent = (preview.displaySegments?.isEmpty == false)
+                        || (preview.text?.isEmpty == false)
+                        || (preview.thinking?.isEmpty == false)
                     self.livePreview = hasContent ? preview : nil
                 default:
                     break
@@ -354,7 +384,7 @@ public final class ChatStageController {
         do {
             let next = try await session.getApproval(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
-            approvalSnapshot = next
+            approvalSnapshot = HerdrApprovalHelpers.mergeSnapshot(previous: approvalSnapshot, incoming: next)
             if !preserveError {
                 approvalError = nil
             }
@@ -367,6 +397,10 @@ public final class ChatStageController {
     }
 
     public func clearApproval() {
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
         approvalSnapshot = nil
         approvalError = nil
     }
@@ -392,6 +426,8 @@ public final class ChatStageController {
                     terminal: address,
                     expectedForegroundPid: snap.foregroundPid,
                     expectedTurn: snap.turn,
+                    expectedPromptKey: snap.promptKey,
+                    allowUnreported: snap.unreported == true ? true : nil,
                     action: action
                 )
             )
@@ -399,7 +435,14 @@ public final class ChatStageController {
             switch result {
             case .ok:
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                approvalSnapshot = nil
+                let staysOpenForFollowUp: Bool = switch action {
+                case .toggle, .cycle, .scroll: true
+                case .keys, .text, .select, .inlineText, .submit, .cancel: false
+                }
+                if !staysOpenForFollowUp {
+                    approvalSnapshot = nil
+                }
+                scheduleApprovalFollowUpRefresh(terminal: terminal, generation: generation, session: session)
             case .rejected(let stale, let reason):
                 approvalError = reason
                 if stale {
@@ -549,13 +592,25 @@ public final class ChatStageController {
     public func submitComposer(
         terminal: HerdrTerminal,
         session: BridgeSessionModel,
-        onSwitchToTerminal: @escaping () -> Void
+        onSwitchToTerminal: @escaping () -> Void,
+        onOpenRewind: (() -> Void)? = nil,
+        onTerminalRelaunched: ((String) -> Void)? = nil
     ) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         composerError = nil
+
+        if let slash = HerdrSlashCommandHelper.parseLeadingSlashCommand(trimmed),
+            slash.name == "rewind",
+            slash.args.isEmpty,
+            let onOpenRewind
+        {
+            draft = ""
+            onOpenRewind()
+            return
+        }
 
         if let parsedBtw = HerdrSlashCommandHelper.parseBtwQuestion(trimmed) {
             if !attachments.isEmpty {
@@ -587,10 +642,24 @@ public final class ChatStageController {
 
         var uploadedPaths: [String] = []
         var optimisticId: String?
+        var relaunchedAddress: String?
         do {
+            // Wake first without triggering UI navigation yet: calling `onTerminalRelaunched`
+            // mid-submission would invoke `syncActiveTerminal` and invalidate `generation`
+            // before `putAttachment` / `sendMessage` finish.
+            let targetAddress = try await wakeTerminalIfSleeping(
+                address: address,
+                generation: generation,
+                session: session
+            )
+            guard isCurrent(generation: generation, address: address) else { return }
+            if targetAddress != address {
+                relaunchedAddress = targetAddress
+            }
+
             for att in outgoingAttachments {
                 let putRes = try await session.putAttachment(
-                    terminal: address,
+                    terminal: targetAddress,
                     name: HerdrChatHelpers.sanitizePutFilename(att.name),
                     data: att.data
                 )
@@ -617,7 +686,7 @@ public final class ChatStageController {
                 optimisticMessages.append(
                     ChatMessage(
                         id: id,
-                        sessionId: address,
+                        sessionId: targetAddress,
                         role: .user,
                         text: finalText,
                         createdAt: ISO8601DateFormatter().string(from: Date())
@@ -625,8 +694,19 @@ public final class ChatStageController {
                 )
             }
 
-            _ = try await session.sendMessage(terminal: address, text: finalText)
+            _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
+            if let nextAddress = relaunchedAddress {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: nextAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
+                onTerminalRelaunched?(nextAddress)
+            }
             if isTui {
                 onSwitchToTerminal()
             }
@@ -634,75 +714,24 @@ public final class ChatStageController {
             return
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                draft = submittedDraft
-            }
-            if !outgoingAttachments.isEmpty {
-                attachments = outgoingAttachments + attachments
-            }
+            let restoredDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? submittedDraft : draft
+            let restoredAttachments = outgoingAttachments.isEmpty ? attachments : (outgoingAttachments + attachments)
+            let errorText = error.localizedDescription
             if let optimisticId {
                 optimisticMessages.removeAll { $0.id == optimisticId }
             }
-        }
-    }
-
-    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
-    /// any in-progress composer draft or pending attachments.
-    public func sendIntelligentUiMessage(
-        _ text: String,
-        terminal: HerdrTerminal,
-        session: BridgeSessionModel,
-        onSwitchToTerminal: @escaping () -> Void
-    ) async {
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
-        composerError = nil
-
-        let engine = resolvedEngine(for: terminal)
-        let isTui = HerdrSlashCommandHelper.isTuiCommand(
-            text: trimmed,
-            engine: engine,
-            loaded: commandsLoaded,
-            tuiCommandNames: tuiCommandNames
-        )
-        let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
-            text: trimmed,
-            engine: engine
-        )
-
-        var optimisticId: String?
-        if !isTui && !skipOptimistic {
-            let id = "opt-\(UUID().uuidString)"
-            optimisticId = id
-            optimisticMessages.append(
-                ChatMessage(
-                    id: id,
-                    sessionId: address,
-                    role: .user,
-                    text: trimmed,
-                    createdAt: ISO8601DateFormatter().string(from: Date())
+            if let nextAddress = relaunchedAddress {
+                stageCarryoverForTerminalSwitch(
+                    targetAddress: nextAddress,
+                    draft: restoredDraft,
+                    attachments: restoredAttachments,
+                    composerError: errorText
                 )
-            )
-        }
-
-        do {
-            _ = try await session.sendMessage(terminal: address, text: trimmed)
-            guard isCurrent(generation: generation, address: address) else { return }
-            if isTui {
-                onSwitchToTerminal()
-            }
-        } catch is CancellationError {
-            if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
-            }
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
-            if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                onTerminalRelaunched?(nextAddress)
+            } else {
+                composerError = errorText
+                draft = restoredDraft
+                attachments = restoredAttachments
             }
         }
     }

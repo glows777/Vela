@@ -3,28 +3,34 @@ import SwiftUI
 import VelaProtocol
 
 /// Full structured Chat stage for any live or finished Herdr agent (`claude`, `codex`, `pi`, `agy`, `vela`).
-/// Hosts full-bleed `Textual` Markdown, flat collapsible `Thought + Commands` blocks, live streaming
-/// preview, upward-scroll `loadEarlierTranscript`, `<hc>` sub-agent jumps, in-chat Find, manual
-/// `Bind transcript`, truth-driven `blocked` Approval Card, `/btw` side-chat stack,
-/// Model/Effort/Mode concentric sheet, and floating Liquid Glass composer.
+/// Renders directly from host-projected `CanonicalDisplaySegment`, integrates `AlignPrompt`,
+/// Rewind & Branch, Scheduled Send, Subagent Live Pill, Turn Changes Summary, Auto-Sleep Wake,
+/// `ByWord` Smooth Streaming Reveal, `/btw` side chat, and floating Liquid Glass composer.
 public struct ChatStageView: View {
     @Bindable private var session: BridgeSessionModel
     private let terminal: HerdrTerminal
     @Binding private var showFindBar: Bool
     @Binding private var showBindSheet: Bool
+    @Binding private var showRewindSheet: Bool
+    @Binding private var showScheduleSheet: Bool
     @Binding private var pendingDraftInsertion: String?
+    private let initialSearchQuery: String?
     private let onSwitchToTerminal: () -> Void
     private let onJumpToTerminal: (String) -> Void
     private let onNewAgentHere: (NewAgentSpacePrefill) -> Void
     private let onRemovedFinished: () -> Void
+    private let onOpenWorkspaceInspector: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var controller = ChatStageController()
     @State private var showModelSheet = false
+    @State private var showSubagentSheet = false
+    @State private var rewindTargetMessageId: String?
     @State private var findQuery = ""
     @State private var activeMatchIndex = 0
+    @State private var didApplyInitialSearch = false
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var isPinnedToBottom = true
     @State private var hasUserScrolled = false
@@ -42,21 +48,29 @@ public struct ChatStageView: View {
         terminal: HerdrTerminal,
         showFindBar: Binding<Bool>,
         showBindSheet: Binding<Bool>,
+        showRewindSheet: Binding<Bool> = .constant(false),
+        showScheduleSheet: Binding<Bool> = .constant(false),
         pendingDraftInsertion: Binding<String?> = .constant(nil),
+        initialSearchQuery: String? = nil,
         onSwitchToTerminal: @escaping () -> Void,
         onJumpToTerminal: @escaping (String) -> Void,
         onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void,
-        onRemovedFinished: @escaping () -> Void
+        onRemovedFinished: @escaping () -> Void,
+        onOpenWorkspaceInspector: (() -> Void)? = nil
     ) {
         self.session = session
         self.terminal = terminal
         _showFindBar = showFindBar
         _showBindSheet = showBindSheet
+        _showRewindSheet = showRewindSheet
+        _showScheduleSheet = showScheduleSheet
         _pendingDraftInsertion = pendingDraftInsertion
+        self.initialSearchQuery = initialSearchQuery
         self.onSwitchToTerminal = onSwitchToTerminal
         self.onJumpToTerminal = onJumpToTerminal
         self.onNewAgentHere = onNewAgentHere
         self.onRemovedFinished = onRemovedFinished
+        self.onOpenWorkspaceInspector = onOpenWorkspaceInspector
     }
 
     private var isTranscriptForCurrentTerminal: Bool {
@@ -75,7 +89,9 @@ public struct ChatStageView: View {
     private var activeLivePreview: HerdrLivePreview? {
         guard let preview = controller.livePreview,
             preview.terminal == terminal.address,
-            preview.text?.isEmpty == false || preview.thinking?.isEmpty == false
+            preview.displaySegments?.isEmpty == false
+                || preview.text?.isEmpty == false
+                || preview.thinking?.isEmpty == false
         else { return nil }
         return preview
     }
@@ -95,6 +111,19 @@ public struct ChatStageView: View {
         terminal.isLive && terminal.status?.state == "working"
     }
 
+    private var activeSubagents: [HerdrSubagentItem] {
+        HerdrSubagentExtractor.extract(
+            from: currentTurns,
+            isWorking: isWorking,
+            snapshot: session.snapshot,
+            parentAddress: terminal.address
+        )
+    }
+
+    private var hasActiveFindQuery: Bool {
+        showFindBar && !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var sendIntelligentUiHandler: (String) -> Void {
         { text in
             Task {
@@ -102,23 +131,26 @@ public struct ChatStageView: View {
                     text,
                     terminal: terminal,
                     session: session,
-                    onSwitchToTerminal: onSwitchToTerminal
+                    onSwitchToTerminal: onSwitchToTerminal,
+                    onTerminalRelaunched: { nextAddress in
+                        onJumpToTerminal(nextAddress)
+                    }
                 )
             }
         }
     }
 
-    /// Changes whenever a new turn arrives, the active turn streams additional text/blocks/tools,
-    /// or `livePreview` grows, without firing when earlier pages are prepended at the top.
     private var streamFollowKey: String {
         let lastTurn = currentTurns.last
         let lastId = lastTurn?.id ?? ""
         let lastTextLen = lastTurn?.message.text.count ?? 0
+        let lastSegCount = lastTurn?.displaySegments?.count ?? 0
         let lastBlockCount = lastTurn?.message.blocks?.count ?? 0
         let lastToolCount = lastTurn?.message.tools?.count ?? 0
         let previewTextLen = activeLivePreview?.text?.count ?? 0
+        let previewSegCount = activeLivePreview?.displaySegments?.count ?? 0
         let previewThinkLen = activeLivePreview?.thinking?.count ?? 0
-        return "\(lastId)::\(lastTextLen)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewThinkLen)"
+        return "\(lastId)::\(lastTextLen)::\(lastSegCount)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewSegCount)::\(previewThinkLen)"
     }
 
     public var body: some View {
@@ -129,209 +161,55 @@ public struct ChatStageView: View {
         let hasEarlier = isTranscriptForCurrentTerminal && controller.transcriptState?.hasEarlier == true
         let hasMessages = !turns.isEmpty || preview != nil
         let scrollIdentity = "chat-scroll-\(terminal.address)-\(isTranscriptForCurrentTerminal ? 1 : 0)"
+        let isSleeping = session.isTerminalSleeping(terminal.address)
 
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if showFindBar {
-                    findBar(colors: colors)
+                    ChatStageFindBar(
+                        findQuery: $findQuery,
+                        activeMatchIndex: $activeMatchIndex,
+                        showFindBar: $showFindBar,
+                        matchCount: matchingTurnIDs.count
+                    )
                 }
 
                 if hasMessages {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            if !terminal.isLive {
-                                finishedSessionBanner(colors: colors)
-                            }
-
-                            if hasEarlier {
-                                loadEarlierHeader(colors: colors, proxy: proxy)
-                            }
-
-                            if let transcriptError = controller.transcriptError {
-                                inlineErrorBanner(transcriptError, colors: colors) {
-                                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
-                                }
-                            }
-
-                            let lastAssistantTurnId = turns.last(where: { $0.message.role == .assistant })?.id
-                            ForEach(turns) { turn in
-                                let isMatch = turn.id == currentHighlightedTurnID
-                                Group {
-                                    if turn.message.role == .user {
-                                        ChatUserTurnView(
-                                            display: turn,
-                                            textSize: session.chatTextSize,
-                                            highlighted: isMatch,
-                                            onJumpToSubagent: onJumpToTerminal
-                                        )
-                                    } else {
-                                        let isLiveTurn = isWorking && turn.id == turns.last?.id
-                                        let workspaceRoot: String? = {
-                                            if let fgCwd = terminal.foreground?.cwd, !fgCwd.isEmpty {
-                                                return fgCwd
-                                            }
-                                            return terminal.cwd.isEmpty ? nil : terminal.cwd
-                                        }()
-                                        ChatAssistantTurnView(
-                                            display: turn,
-                                            terminalAddress: terminal.address,
-                                            workspaceRoot: workspaceRoot,
-                                            engine: engine,
-                                            textSize: session.chatTextSize,
-                                            highlighted: isMatch,
-                                            isLiveTurn: isLiveTurn,
-                                            isLatestAssistantTurn: turn.id == lastAssistantTurnId,
-                                            mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
-                                            session: session,
-                                            onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
-                                        )
-                                    }
-                                }
-                                .id(turn.id)
-                            }
-
-                            if let preview {
-                                ChatLivePreviewView(
-                                    preview: preview,
-                                    engine: engine,
-                                    textSize: session.chatTextSize,
-                                    session: session,
-                                    onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
-                                )
-                                .id("chat-live-preview")
-                            }
-
-                            Color.clear
-                                .frame(height: 1)
-                                .id("chat-bottom-anchor")
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 16)
-                    }
-                    .id(scrollIdentity)
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollEdgeEffectStyle(.soft, for: .all)
-                    .onScrollPhaseChange { oldPhase, newPhase in
-                        scrollPhase = newPhase
-                        if newPhase == .tracking || newPhase == .interacting {
-                            hasUserScrolled = true
-                            bottomPinTask?.cancel()
-                        }
-                        if newPhase == .idle && oldPhase != .idle && !controller.isLoadingEarlier {
-                            isPinnedToBottom = lastDistanceFromBottom <= 64
-                        }
-                    }
-                    .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geo in
-                        let maxY = geo.contentSize.height + geo.contentInsets.bottom
-                        return ScrollViewportMetrics(
-                            distanceFromBottom: max(0, maxY - geo.visibleRect.maxY),
-                            containerHeight: geo.containerSize.height,
-                            contentHeight: geo.contentSize.height
-                        )
-                    } action: { oldValue, newValue in
-                        lastDistanceFromBottom = newValue.distanceFromBottom
-                        let isUserScrollPhase =
-                            scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
-                        if isUserScrollPhase {
-                            isPinnedToBottom = newValue.distanceFromBottom <= 64
-                            return
-                        }
-                        let viewportShrank = newValue.containerHeight < oldValue.containerHeight - 1
-                        let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
-                        if !showFindBar,
-                            scrollPhase == .idle,
-                            isPinnedToBottom,
-                            !controller.isLoadingEarlier,
-                            newValue.distanceFromBottom > 8,
-                            (viewportShrank || contentGrew)
-                        {
-                            // Yield out of the scroll geometry commit before scrolling so SwiftUI
-                            // never re-enters `onScrollGeometryChange` multiple times in one frame.
-                            bottomPinTask?.cancel()
-                            bottomPinTask = Task { @MainActor in
-                                await Task.yield()
-                                guard !Task.isCancelled,
-                                    !showFindBar,
-                                    scrollPhase == .idle,
-                                    isPinnedToBottom,
-                                    !controller.isLoadingEarlier
-                                else { return }
-                                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                            }
-                        }
-                    }
-                    .refreshable {
-                        await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
-                    }
-                    .onChange(of: scrollIdentity) { _, _ in
-                        bottomPinTask?.cancel()
-                        scrollPhase = .idle
-                        isPinnedToBottom = true
-                        hasUserScrolled = false
-                        lastDistanceFromBottom = 0
-                    }
-                    .onChange(of: streamFollowKey) { _, _ in
-                        guard !showFindBar, isPinnedToBottom else { return }
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                        }
-                    }
+                    transcriptScrollView(
+                        turns: turns,
+                        preview: preview,
+                        engine: engine,
+                        hasEarlier: hasEarlier,
+                        isSleeping: isSleeping,
+                        scrollIdentity: scrollIdentity,
+                        colors: colors,
+                        proxy: proxy
+                    )
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            if !terminal.isLive {
-                                finishedSessionBanner(colors: colors)
-                            }
-
-                            if hasEarlier {
-                                loadEarlierHeader(colors: colors, proxy: proxy)
-                            }
-
-                            if let transcriptError = controller.transcriptError {
-                                inlineErrorBanner(transcriptError, colors: colors) {
-                                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
-                                }
-                            }
-
-                            if controller.isLoadingTranscript {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                    Text(VelaL10n.r("Loading transcript…"))
-                                        .font(.subheadline)
-                                        .foregroundStyle(colors.inkSecondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 40)
-                            } else {
-                                emptyOrUnboundCard(engine: engine, colors: colors)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 16)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollEdgeEffectStyle(.soft, for: .all)
-                    .refreshable {
-                        await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
-                    }
+                    emptyTranscriptScrollView(
+                        engine: engine,
+                        hasEarlier: hasEarlier,
+                        isSleeping: isSleeping,
+                        colors: colors,
+                        proxy: proxy
+                    )
                 }
 
                 if terminal.isLive {
                     bottomDockedStack(colors: colors)
                 }
             }
-            .onChange(of: currentHighlightedTurnID) { _, matchId in
-                guard let matchId else { return }
-                isPinnedToBottom = false
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(matchId, anchor: .center)
-                }
-            }
         }
         .background(colors.canvas.ignoresSafeArea())
+        .onAppear {
+            if !didApplyInitialSearch, let query = initialSearchQuery, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                didApplyInitialSearch = true
+                findQuery = query
+                activeMatchIndex = 0
+                isPinnedToBottom = false
+                showFindBar = true
+            }
+        }
         .task(id: "\(terminal.address)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard scenePhase == .active else {
                 await session.unwatchTranscript(terminal: terminal.address)
@@ -408,26 +286,360 @@ public struct ChatStageView: View {
                 await controller.loadCandidates(terminal: terminal, session: session)
             }
         }
+        .sheet(isPresented: $showRewindSheet, onDismiss: { rewindTargetMessageId = nil }) {
+            ChatRewindSheetView(
+                session: session,
+                terminalAddress: terminal.address,
+                initialMessageId: rewindTargetMessageId,
+                onRewound: { nextTerminal, _, restoredDraft in
+                    if nextTerminal.address != terminal.address {
+                        if let restoredDraft, !restoredDraft.isEmpty {
+                            controller.stageDraftForTerminalSwitch(restoredDraft, targetAddress: nextTerminal.address)
+                        }
+                        onJumpToTerminal(nextTerminal.address)
+                    } else {
+                        if let restoredDraft, !restoredDraft.isEmpty {
+                            controller.draft = restoredDraft
+                        }
+                        Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+                    }
+                },
+                onBranched: { branched in
+                    onJumpToTerminal(branched.address)
+                }
+            )
+        }
+        .sheet(isPresented: $showScheduleSheet) {
+            ChatScheduledSendSheetView(
+                session: session,
+                terminalAddress: terminal.address,
+                existing: controller.activeScheduledSend(for: terminal.address, session: session),
+                initialDraft: controller.draft,
+                onSaved: { _, consumedDraft in
+                    if consumedDraft {
+                        controller.draft = ""
+                    }
+                }
+            )
+        }
+        .sheet(isPresented: $showSubagentSheet) {
+            ChatSubagentSheetView(
+                subagents: activeSubagents,
+                session: session,
+                onRefreshTranscript: {
+                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+                },
+                onOpenTerminal: onJumpToTerminal
+            )
+        }
     }
 
     // MARK: - Subviews
 
+    @ViewBuilder
+    private func transcriptScrollView(
+        turns: [CanonicalTurn],
+        preview: HerdrLivePreview?,
+        engine: String?,
+        hasEarlier: Bool,
+        isSleeping: Bool,
+        scrollIdentity: String,
+        colors: VelaMonoColors,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        let lastAssistantTurnId = turns.last(where: { $0.message.role == .assistant })?.id
+        let lastTurnId = turns.last?.id
+        let workspaceRoot: String? = {
+            if let fgCwd = terminal.foreground?.cwd, !fgCwd.isEmpty {
+                return fgCwd
+            }
+            return terminal.cwd.isEmpty ? nil : terminal.cwd
+        }()
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                stageStatusHeader(isSleeping: isSleeping, hasEarlier: hasEarlier, colors: colors, proxy: proxy)
+
+                ForEach(turns) { turn in
+                    turnRow(
+                        turn: turn,
+                        engine: engine,
+                        workspaceRoot: workspaceRoot,
+                        isMatch: turn.id == currentHighlightedTurnID,
+                        isLiveTurn: isWorking && turn.id == lastTurnId,
+                        isLatestAssistantTurn: turn.id == lastAssistantTurnId
+                    )
+                    .id(turn.id)
+                }
+
+                if let preview {
+                    ChatLivePreviewView(
+                        preview: preview,
+                        engine: engine,
+                        textSize: session.chatTextSize,
+                        session: session,
+                        onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
+                    )
+                    .id("chat-live-preview")
+                }
+
+                Color.clear
+                    .frame(height: 1)
+                    .id("chat-bottom-anchor")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+        }
+        .id(scrollIdentity)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .onScrollPhaseChange { oldPhase, newPhase in
+            scrollPhase = newPhase
+            if newPhase == .tracking || newPhase == .interacting {
+                hasUserScrolled = true
+                bottomPinTask?.cancel()
+            }
+            if newPhase == .idle && oldPhase != .idle && !controller.isLoadingEarlier {
+                isPinnedToBottom = lastDistanceFromBottom <= 64
+            }
+        }
+        .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geo in
+            let maxY = geo.contentSize.height + geo.contentInsets.bottom
+            return ScrollViewportMetrics(
+                distanceFromBottom: max(0, maxY - geo.visibleRect.maxY),
+                containerHeight: geo.containerSize.height,
+                contentHeight: geo.contentSize.height
+            )
+        } action: { oldValue, newValue in
+            lastDistanceFromBottom = newValue.distanceFromBottom
+            let isUserScrollPhase =
+                scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
+            if isUserScrollPhase {
+                isPinnedToBottom = newValue.distanceFromBottom <= 64
+                return
+            }
+            let viewportShrank = newValue.containerHeight < oldValue.containerHeight - 1
+            let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
+            if !showFindBar,
+                scrollPhase == .idle,
+                isPinnedToBottom,
+                !controller.isLoadingEarlier,
+                newValue.distanceFromBottom > 8,
+                (viewportShrank || contentGrew)
+            {
+                bottomPinTask?.cancel()
+                bottomPinTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled,
+                        !showFindBar,
+                        scrollPhase == .idle,
+                        isPinnedToBottom,
+                        !controller.isLoadingEarlier
+                    else { return }
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            }
+        }
+        .refreshable {
+            await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
+        }
+        .onChange(of: scrollIdentity) { _, _ in
+            bottomPinTask?.cancel()
+            scrollPhase = .idle
+            isPinnedToBottom = !hasActiveFindQuery && currentHighlightedTurnID == nil
+            hasUserScrolled = false
+            lastDistanceFromBottom = 0
+        }
+        .task(id: "\(scrollIdentity)::\(currentHighlightedTurnID ?? "")") {
+            guard let matchId = currentHighlightedTurnID else { return }
+            bottomPinTask?.cancel()
+            isPinnedToBottom = false
+            await Task.yield()
+            guard !Task.isCancelled, currentHighlightedTurnID == matchId else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(matchId, anchor: .center)
+            }
+        }
+        .onChange(of: streamFollowKey) { _, _ in
+            guard !showFindBar, isPinnedToBottom else { return }
+            withAnimation(.easeOut(duration: 0.16)) {
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func emptyTranscriptScrollView(
+        engine: String?,
+        hasEarlier: Bool,
+        isSleeping: Bool,
+        colors: VelaMonoColors,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                stageStatusHeader(isSleeping: isSleeping, hasEarlier: hasEarlier, colors: colors, proxy: proxy)
+
+                if controller.isLoadingTranscript {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(VelaL10n.r("Loading transcript…"))
+                            .font(.subheadline)
+                            .foregroundStyle(colors.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 40)
+                } else {
+                    let isUnbound: Bool = {
+                        if case .unbound = controller.transcriptState?.binding { return true }
+                        return false
+                    }()
+                    ChatEmptyOrUnboundCard(
+                        terminal: terminal,
+                        engine: engine,
+                        isUnbound: isUnbound,
+                        onSwitchToTerminal: onSwitchToTerminal,
+                        onOpenBindSheet: { showBindSheet = true }
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .refreshable {
+            await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
+        }
+    }
+
+    @ViewBuilder
+    private func stageStatusHeader(
+        isSleeping: Bool,
+        hasEarlier: Bool,
+        colors: VelaMonoColors,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        if !terminal.isLive {
+            ChatFinishedSessionBanner(
+                terminal: terminal,
+                session: session,
+                onNewAgentHere: onNewAgentHere,
+                onRemovedFinished: onRemovedFinished,
+                onError: { controller.transcriptError = $0 }
+            )
+        } else if isSleeping || controller.isWakingTerminal {
+            ChatSleepStatusBanner(
+                isWaking: controller.isWakingTerminal,
+                onWakeNow: { wakeTerminalManually() }
+            )
+        }
+
+        if hasEarlier {
+            ChatLoadEarlierHeader(
+                isLoadingEarlier: controller.isLoadingEarlier,
+                hasUserScrolled: hasUserScrolled,
+                isPinnedToBottom: isPinnedToBottom,
+                onManualLoad: { triggerLoadEarlier(proxy: proxy, manual: true) },
+                onAutoLoad: { triggerLoadEarlier(proxy: proxy, manual: false) }
+            )
+        }
+
+        if let transcriptError = controller.transcriptError {
+            ChatInlineErrorBanner(message: transcriptError) {
+                Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func turnRow(
+        turn: CanonicalTurn,
+        engine: String?,
+        workspaceRoot: String?,
+        isMatch: Bool,
+        isLiveTurn: Bool,
+        isLatestAssistantTurn: Bool
+    ) -> some View {
+        if turn.message.role == .user {
+            ChatUserTurnView(
+                display: turn,
+                textSize: session.chatTextSize,
+                highlighted: isMatch,
+                onJumpToSubagent: onJumpToTerminal,
+                onRewindHere: terminal.isLive ? {
+                    rewindTargetMessageId = turn.id
+                    showRewindSheet = true
+                } : nil,
+                onBranchHere: terminal.isLive ? {
+                    Task {
+                        await controller.branchFromMessage(
+                            messageId: turn.id,
+                            terminal: terminal,
+                            session: session,
+                            onBranched: { branched in
+                                onJumpToTerminal(branched.address)
+                            }
+                        )
+                    }
+                } : nil
+            )
+        } else {
+            ChatAssistantTurnView(
+                display: turn,
+                terminalAddress: terminal.address,
+                workspaceRoot: workspaceRoot,
+                engine: engine,
+                textSize: session.chatTextSize,
+                highlighted: isMatch,
+                isLiveTurn: isLiveTurn,
+                isLatestAssistantTurn: isLatestAssistantTurn,
+                mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
+                session: session,
+                onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil,
+                onOpenWorkspaceInspector: onOpenWorkspaceInspector
+            )
+        }
+    }
+
     private func bottomDockedStack(colors: VelaMonoColors) -> some View {
-        VStack(spacing: 8) {
+        let scheduled = controller.activeScheduledSend(for: terminal.address, session: session)
+
+        return VStack(spacing: 8) {
             if let approvalSnapshot = controller.approvalSnapshot {
                 ChatApprovalCardView(
                     snapshot: approvalSnapshot,
                     isResolving: controller.isResolvingApproval,
                     errorMessage: controller.approvalError,
-                    onSelectKeys: { keys in
-                        Task { await controller.resolveApproval(action: .keys(keys), terminal: terminal, session: session) }
-                    },
-                    onSubmitText: { text in
-                        Task { await controller.resolveApproval(action: .text(text), terminal: terminal, session: session) }
+                    onAction: { action in
+                        Task { await controller.resolveApproval(action: action, terminal: terminal, session: session) }
                     },
                     onOpenTerminal: onSwitchToTerminal,
                     onRefresh: {
                         Task { await controller.refreshApproval(terminal: terminal, session: session) }
+                    }
+                )
+            }
+
+            if !activeSubagents.isEmpty {
+                ChatSubagentPillView(subagents: activeSubagents) {
+                    showSubagentSheet = true
+                }
+            }
+
+            if let scheduled {
+                ChatScheduledSendBanner(
+                    scheduled: scheduled,
+                    isBusy: controller.isScheduledActionInFlight,
+                    onEdit: { showScheduleSheet = true },
+                    onSendNow: {
+                        Task { await controller.sendScheduledNow(terminal: terminal, session: session) }
+                    },
+                    onCancel: {
+                        Task { await controller.cancelScheduledSend(terminal: terminal, session: session) }
                     }
                 )
             }
@@ -467,12 +679,20 @@ public struct ChatStageView: View {
                 modeLabel: controller.resolvedModeLabel,
                 contextUsage: controller.transcriptState?.contextUsage,
                 composerError: controller.composerError,
+                hasScheduledSend: scheduled != nil,
                 onSend: {
                     Task {
                         await controller.submitComposer(
                             terminal: terminal,
                             session: session,
-                            onSwitchToTerminal: onSwitchToTerminal
+                            onSwitchToTerminal: onSwitchToTerminal,
+                            onOpenRewind: {
+                                rewindTargetMessageId = nil
+                                showRewindSheet = true
+                            },
+                            onTerminalRelaunched: { nextAddress in
+                                onJumpToTerminal(nextAddress)
+                            }
                         )
                     }
                 },
@@ -482,6 +702,9 @@ public struct ChatStageView: View {
                 onOpenModelSheet: {
                     showModelSheet = true
                     Task { await controller.loadModelControl(terminal: terminal, refresh: false, session: session) }
+                },
+                onOpenScheduleSheet: {
+                    showScheduleSheet = true
                 },
                 onSelectSlashItem: { item in
                     controller.handleSlashSelection(
@@ -510,57 +733,16 @@ public struct ChatStageView: View {
         .background(colors.canvas)
     }
 
-    private func findBar(colors: VelaMonoColors) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(colors.inkTertiary)
-            TextField(VelaL10n.r("Find in conversation…"), text: $findQuery)
-                .font(.callout)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("chatFindInput")
-                .onChange(of: findQuery) { _, _ in
-                    activeMatchIndex = 0
+    private func wakeTerminalManually() {
+        Task {
+            await controller.wakeTerminal(
+                terminal: terminal,
+                session: session,
+                onTerminalRelaunched: { woken in
+                    onJumpToTerminal(woken)
                 }
-
-            if !findQuery.isEmpty {
-                Text(verbatim: matchingTurnIDs.isEmpty ? "0/0" : "\(activeMatchIndex + 1)/\(matchingTurnIDs.count)")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .foregroundStyle(colors.inkSecondary)
-
-                Button {
-                    guard !matchingTurnIDs.isEmpty else { return }
-                    activeMatchIndex = (activeMatchIndex - 1 + matchingTurnIDs.count) % matchingTurnIDs.count
-                } label: {
-                    Image(systemName: "chevron.up").font(.caption.weight(.bold))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    guard !matchingTurnIDs.isEmpty else { return }
-                    activeMatchIndex = (activeMatchIndex + 1) % matchingTurnIDs.count
-                } label: {
-                    Image(systemName: "chevron.down").font(.caption.weight(.bold))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Button(VelaL10n.r("Done")) {
-                findQuery = ""
-                showFindBar = false
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(colors.ink)
-            .buttonStyle(.plain)
+            )
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(colors.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(colors.hairline).frame(height: 0.5)
-        }
-        .accessibilityIdentifier("chatFindBar")
     }
 
     private var approvalTaskKey: String {
@@ -588,151 +770,6 @@ public struct ChatStageView: View {
                 proxy.scrollTo(anchorId, anchor: .top)
             }
         }
-    }
-
-    private func loadEarlierHeader(colors: VelaMonoColors, proxy: ScrollViewProxy) -> some View {
-        HStack {
-            Spacer()
-            Button {
-                triggerLoadEarlier(proxy: proxy, manual: true)
-            } label: {
-                HStack(spacing: 6) {
-                    if controller.isLoadingEarlier {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.up.circle")
-                            .font(.caption.weight(.semibold))
-                    }
-                    Text(controller.isLoadingEarlier ? VelaL10n.r("Loading earlier…") : VelaL10n.r("Load earlier messages"))
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(colors.inkSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
-            }
-            .buttonStyle(.plain)
-            .disabled(controller.isLoadingEarlier)
-            .accessibilityIdentifier("loadEarlierButton")
-            .onAppear {
-                guard hasUserScrolled, !isPinnedToBottom, !controller.isLoadingEarlier else { return }
-                triggerLoadEarlier(proxy: proxy, manual: false)
-            }
-            Spacer()
-        }
-    }
-
-    private func finishedSessionBanner(colors: VelaMonoColors) -> some View {
-        let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .foregroundStyle(colors.inkSecondary)
-                Text(VelaL10n.r("Finished Session (Read-Only)"))
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-            }
-            HStack(spacing: 10) {
-                Button {
-                    onNewAgentHere(
-                        NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId)
-                    )
-                } label: {
-                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(colors.onProminent)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(colors.prominentFill)
-
-                Button(role: .destructive) {
-                    Task {
-                        do {
-                            try await session.removeTerminal(terminal.address)
-                            onRemovedFinished()
-                        } catch {
-                            controller.transcriptError = error.localizedDescription
-                        }
-                    }
-                } label: {
-                    Label(VelaL10n.r("Remove"), systemImage: "trash")
-                        .font(.footnote.weight(.semibold))
-                }
-                .buttonStyle(.glass)
-            }
-        }
-        .padding(14)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
-    }
-
-    private func emptyOrUnboundCard(engine: String?, colors: VelaMonoColors) -> some View {
-        let isUnbound: Bool = {
-            if case .unbound = controller.transcriptState?.binding { return true }
-            return false
-        }()
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                EngineIcon(engine: engine, size: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isUnbound ? VelaL10n.r("Transcript Not Bound Yet") : VelaL10n.r("Ready for Your First Message"))
-                        .font(.headline)
-                    Text(
-                        isUnbound
-                            ? VelaL10n.r("Open the interactive terminal first, or bind an existing session transcript manually.")
-                            : VelaL10n.r("Send a prompt below or open the interactive terminal for direct TUI control.")
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(colors.inkSecondary)
-                }
-            }
-            if terminal.isLive {
-                HStack(spacing: 10) {
-                    Button(action: onSwitchToTerminal) {
-                        Label(VelaL10n.r("Terminal (>_)"), systemImage: "terminal")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(colors.onProminent)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .tint(colors.prominentFill)
-                    .accessibilityIdentifier("openLiveTerminalCTA")
-
-                    Button {
-                        showBindSheet = true
-                    } label: {
-                        Label(VelaL10n.r("Bind Transcript"), systemImage: "link")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("bindTranscriptCTA")
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
-    }
-
-    private func inlineErrorBanner(_ message: String, colors: VelaMonoColors, retry: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Text(message)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.blocked)
-            Spacer()
-            Button(VelaL10n.r("Retry"), action: retry)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(colors.ink)
-        }
-        .padding(10)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 #endif

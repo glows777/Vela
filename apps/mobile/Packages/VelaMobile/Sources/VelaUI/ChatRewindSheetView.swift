@@ -1,0 +1,579 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import VelaProtocol
+
+/// Native iOS 26 Mono + Liquid Glass Rewind & Branch sheet.
+/// Wires `listRewindPoints`, `previewRewind`, `executeRewind`, and `branchSession`.
+public struct ChatRewindSheetView: View {
+    private static let allModes: [HerdrRewindMode] = [.both, .conversation, .code]
+
+    let session: BridgeSessionModel
+    let terminalAddress: String
+    let initialMessageId: String?
+    let onRewound: (_ terminal: HerdrTerminal, _ replacedTerminal: String?, _ restoredDraft: String?) -> Void
+    let onBranched: (_ terminal: HerdrTerminal) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isLoadingPoints = true
+    @State private var info: HerdrRewindInfo?
+    @State private var loadError: String?
+
+    @State private var selectedPoint: HerdrRewindPoint?
+    @State private var selectedMode: HerdrRewindMode?
+    @State private var preview: HerdrRewindPreview?
+    @State private var isLoadingPreview = false
+    @State private var expandedFiles: Set<String> = []
+    @State private var confirmCodeChanges = false
+
+    @State private var isSubmitting = false
+    @State private var isBranching = false
+    @State private var submitError: String?
+
+    public init(
+        session: BridgeSessionModel,
+        terminalAddress: String,
+        initialMessageId: String? = nil,
+        onRewound: @escaping (_ terminal: HerdrTerminal, _ replacedTerminal: String?, _ restoredDraft: String?) -> Void,
+        onBranched: @escaping (_ terminal: HerdrTerminal) -> Void
+    ) {
+        self.session = session
+        self.terminalAddress = terminalAddress
+        self.initialMessageId = initialMessageId
+        self.onRewound = onRewound
+        self.onBranched = onBranched
+    }
+
+    private var newestFirstPoints: [HerdrRewindPoint] {
+        (info?.points ?? []).reversed()
+    }
+
+    private var touchesCode: Bool {
+        selectedMode == .both || selectedMode == .code
+    }
+
+    private var codeFilesChanged: Int {
+        touchesCode ? (preview?.filesChanged ?? 0) : 0
+    }
+
+    private var needsCodeConfirm: Bool {
+        touchesCode && codeFilesChanged > 0
+    }
+
+    private var previewBlocked: Bool {
+        touchesCode && (isLoadingPreview || preview == nil || preview?.available != true || preview?.error != nil)
+    }
+
+    private var canExecuteRewind: Bool {
+        guard !isSubmitting, !isBranching, !isLoadingPoints, loadError == nil,
+            let point = selectedPoint,
+            let mode = selectedMode,
+            point.modes.contains(mode),
+            !previewBlocked
+        else { return false }
+        return !needsCodeConfirm || confirmCodeChanges
+    }
+
+    public var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if isLoadingPoints {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(VelaL10n.r("Loading checkpoints…"))
+                                .font(.subheadline)
+                                .foregroundStyle(colors.inkSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 36)
+                    } else if let loadError {
+                        errorNoticeCard(loadError, colors: colors)
+                    } else if let point = selectedPoint {
+                        selectedPointDetail(point, colors: colors)
+                    } else {
+                        checkpointPicker(colors: colors)
+                    }
+
+                    if let submitError {
+                        errorNoticeCard(submitError, colors: colors)
+                    }
+                }
+                .padding(16)
+            }
+            .background(colors.canvas.ignoresSafeArea())
+            .navigationTitle(VelaL10n.r("Rewind & Branch"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if selectedPoint != nil && newestFirstPoints.count > 1 && initialMessageId == nil {
+                        Button(VelaL10n.r("Back")) {
+                            selectedPoint = nil
+                            preview = nil
+                            confirmCodeChanges = false
+                            submitError = nil
+                        }
+                        .disabled(isSubmitting || isBranching)
+                    } else {
+                        Button(VelaL10n.r("Cancel")) {
+                            dismiss()
+                        }
+                        .disabled(isSubmitting || isBranching)
+                    }
+                }
+
+                if let point = selectedPoint {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await performRewind(point: point) }
+                        } label: {
+                            if isSubmitting {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text(VelaL10n.r("Rewind"))
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .disabled(!canExecuteRewind)
+                        .accessibilityIdentifier("rewindExecuteButton")
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationCornerRadius(36)
+        .task {
+            await loadPoints()
+        }
+        .accessibilityIdentifier("chatRewindSheet")
+    }
+
+    // MARK: - Step 1: Checkpoint Picker
+
+    @ViewBuilder
+    private func checkpointPicker(colors: VelaMonoColors) -> some View {
+        if newestFirstPoints.isEmpty {
+            ContentUnavailableView(
+                VelaL10n.r("No Checkpoints Yet"),
+                systemImage: "arrow.counterclockwise",
+                description: Text(VelaL10n.r("Send at least one message before rewinding or branching this session."))
+            )
+            .padding(.vertical, 24)
+        } else {
+            Text(VelaL10n.r("Choose a prompt to rewind conversation or workspace files, or branch into a parallel session."))
+                .font(.footnote)
+                .foregroundStyle(colors.inkSecondary)
+
+            VStack(spacing: 0) {
+                ForEach(Array(newestFirstPoints.enumerated()), id: \.element.id) { idx, point in
+                    Button {
+                        selectPoint(point)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(colors.inkSecondary)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: summarizePrompt(point.text))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(colors.ink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+
+                                HStack(spacing: 6) {
+                                    Text(point.canRestoreCode ? VelaL10n.r("Code + Chat") : VelaL10n.r("Chat only"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(point.canRestoreCode ? colors.live : colors.inkTertiary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(point.canRestoreCode ? colors.liveSoft : colors.surfaceSubtle, in: Capsule())
+
+                                    if let time = point.time, !time.isEmpty {
+                                        Text(verbatim: time)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(colors.inkTertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(colors.inkTertiary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("rewindPoint_\(point.id)")
+
+                    if idx < newestFirstPoints.count - 1 {
+                        Divider().padding(.leading, 38)
+                    }
+                }
+            }
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(colors.hairline, lineWidth: 0.75)
+            )
+        }
+    }
+
+    // MARK: - Step 2: Mode, Diff Preview & Branch
+
+    private func selectedPointDetail(_ point: HerdrRewindPoint, colors: VelaMonoColors) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(VelaL10n.r("Target Prompt"))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(colors.inkTertiary)
+                Text(verbatim: point.text)
+                    .font(.footnote)
+                    .foregroundStyle(colors.ink)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(colors.hairline, lineWidth: 0.75)
+            )
+
+            VStack(spacing: 8) {
+                ForEach(Self.allModes, id: \.rawValue) { mode in
+                    let available = point.modes.contains(mode)
+                    let selected = selectedMode == mode
+                    Button {
+                        guard available, !isSubmitting else { return }
+                        selectedMode = mode
+                        confirmCodeChanges = false
+                        submitError = nil
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                .font(.subheadline)
+                                .foregroundStyle(selected ? colors.ink : colors.inkTertiary)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: VelaL10n.rewindModeTitle(mode, locale: locale))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(available ? colors.ink : colors.inkTertiary)
+                                Text(verbatim: VelaL10n.rewindModeSubtitle(mode, available: available, locale: locale))
+                                    .font(.caption)
+                                    .foregroundStyle(colors.inkSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(selected ? colors.ink : colors.hairline, lineWidth: selected ? 1.2 : 0.75)
+                        )
+                        .opacity(available ? 1 : 0.55)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!available || isSubmitting)
+                    .accessibilityIdentifier("rewindMode_\(mode.rawValue)")
+                }
+            }
+
+            if touchesCode {
+                codePreviewCard(point: point, colors: colors)
+            }
+
+            if needsCodeConfirm {
+                Toggle(isOn: $confirmCodeChanges) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(VelaL10n.r("Restore \(codeFilesChanged) workspace files"))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(colors.ink)
+                        Text(VelaL10n.r("This overwrites current edits in those files to match the selected checkpoint."))
+                            .font(.caption)
+                            .foregroundStyle(colors.inkSecondary)
+                    }
+                }
+                .tint(colors.blocked)
+                .padding(12)
+                .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(colors.blockedRing, lineWidth: 0.75)
+                )
+                .accessibilityIdentifier("rewindConfirmCodeToggle")
+            }
+
+            Button {
+                Task { await performBranch(point: point) }
+            } label: {
+                HStack(spacing: 8) {
+                    if isBranching {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text(VelaL10n.r("Branch into New Session"))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(colors.ink)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSubmitting || isBranching)
+            .accessibilityIdentifier("rewindBranchButton")
+        }
+    }
+
+    private func codePreviewCard(point: HerdrRewindPoint, colors: VelaMonoColors) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if isLoadingPreview {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text(VelaL10n.r("Computing workspace diff…"))
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                }
+            } else if let preview, preview.available, preview.error == nil {
+                if preview.filesChanged == 0 {
+                    Text(VelaL10n.r("No workspace file changes to restore for this checkpoint."))
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                } else {
+                    HStack(spacing: 8) {
+                        Text(VelaL10n.r("\(preview.filesChanged) files changed"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(colors.ink)
+                        Spacer()
+                        if preview.insertions > 0 {
+                            Text(verbatim: "+\(preview.insertions)")
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundStyle(colors.live)
+                        }
+                        if preview.deletions > 0 {
+                            Text(verbatim: "−\(preview.deletions)")
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundStyle(colors.blocked)
+                        }
+                    }
+
+                    ForEach(preview.files) { file in
+                        let isExpanded = expandedFiles.contains(file.path)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    if isExpanded { expandedFiles.remove(file.path) }
+                                    else { expandedFiles.insert(file.path) }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(colors.inkTertiary)
+                                    Text(verbatim: file.path)
+                                        .font(.caption.monospaced().weight(.medium))
+                                        .foregroundStyle(colors.ink)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    if file.added > 0 {
+                                        Text(verbatim: "+\(file.added)")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(colors.live)
+                                    }
+                                    if file.removed > 0 {
+                                        Text(verbatim: "−\(file.removed)")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(colors.blocked)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if isExpanded && !file.rows.isEmpty {
+                                Divider()
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        ForEach(Array(file.rows.prefix(60).enumerated()), id: \.offset) { _, row in
+                                            let prefix = row.op == .add ? "+" : (row.op == .remove ? "-" : " ")
+                                            let tint = row.op == .add ? colors.live : (row.op == .remove ? colors.blocked : colors.inkSecondary)
+                                            Text(verbatim: "\(prefix)\(row.text)")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(tint)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+                                    }
+                                    .padding(8)
+                                }
+                                .background(colors.surfaceSubtle)
+                            }
+                        }
+                        .background(colors.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(colors.hairline, lineWidth: 0.75)
+                        )
+                    }
+                }
+            } else {
+                Text(verbatim: preview?.error ?? VelaL10n.tr("No code checkpoint available for this turn.", locale: locale))
+                    .font(.caption)
+                    .foregroundStyle(colors.blocked)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(colors.hairline, lineWidth: 0.75)
+        )
+    }
+
+    private func errorNoticeCard(_ message: String, colors: VelaMonoColors) -> some View {
+        Text(verbatim: message)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(colors.blocked)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - Actions
+
+    private func summarizePrompt(_ raw: String) -> String {
+        let single = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return single.isEmpty ? VelaL10n.tr("Checkpoint", locale: locale) : single
+    }
+
+    private func loadPoints() async {
+        isLoadingPoints = true
+        loadError = nil
+        do {
+            let fetched = try await session.listRewindPoints(terminal: terminalAddress)
+            info = fetched
+            isLoadingPoints = false
+            if !fetched.supported {
+                loadError = fetched.reason ?? VelaL10n.tr("Rewind is not supported for this session.", locale: locale)
+                return
+            }
+            if let initialMessageId, let hit = fetched.points.first(where: { $0.id == initialMessageId }) {
+                selectPoint(hit)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            isLoadingPoints = false
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func selectPoint(_ point: HerdrRewindPoint) {
+        selectedPoint = point
+        selectedMode = point.modes.first
+        confirmCodeChanges = false
+        submitError = nil
+        preview = nil
+        expandedFiles = []
+        guard point.canRestoreCode else {
+            isLoadingPreview = false
+            return
+        }
+        isLoadingPreview = true
+        Task {
+            do {
+                let res = try await session.previewRewind(terminal: terminalAddress, messageId: point.id)
+                guard selectedPoint?.id == point.id else { return }
+                preview = res
+                if let firstPath = res.files.first?.path {
+                    expandedFiles = [firstPath]
+                }
+                isLoadingPreview = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard selectedPoint?.id == point.id else { return }
+                preview = HerdrRewindPreview(
+                    available: false,
+                    filesChanged: 0,
+                    insertions: 0,
+                    deletions: 0,
+                    files: [],
+                    error: error.localizedDescription
+                )
+                isLoadingPreview = false
+            }
+        }
+    }
+
+    private func performRewind(point: HerdrRewindPoint) async {
+        guard canExecuteRewind, let mode = selectedMode else { return }
+        isSubmitting = true
+        submitError = nil
+        defer { isSubmitting = false }
+        do {
+            let result = try await session.executeRewind(
+                HerdrRewindInput(terminal: terminalAddress, messageId: point.id, mode: mode)
+            )
+            switch result {
+            case .ok(let appliedMode, let terminal, let replacedTerminal, _, let text, _):
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+                let restoredDraft = (appliedMode == .both || appliedMode == .conversation) ? text : nil
+                onRewound(terminal, replacedTerminal, restoredDraft)
+            case .error(_, let message):
+                submitError = message
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            submitError = error.localizedDescription
+        }
+    }
+
+    private func performBranch(point: HerdrRewindPoint) async {
+        guard !isSubmitting, !isBranching else { return }
+        isBranching = true
+        submitError = nil
+        defer { isBranching = false }
+        do {
+            let result = try await session.branchSession(
+                HerdrBranchInput(terminal: terminalAddress, messageId: point.id, mode: .after)
+            )
+            switch result {
+            case .ok(let terminal, _, _):
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                dismiss()
+                onBranched(terminal)
+            case .error(_, let message):
+                submitError = message
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            submitError = error.localizedDescription
+        }
+    }
+}
+#endif

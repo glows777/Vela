@@ -50,7 +50,8 @@ public final class BridgeSessionModel {
     public private(set) var signingExpiryError: String?
     public private(set) var credentialStoreError: String?
     public private(set) var rootStage: RootPresentationStage = .welcome
-    private var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
+    internal var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
+    internal var optimisticScheduledSends: [String: HerdrScheduledSend] = [:]
     private var transcriptWatchGeneration: [String: UInt64] = [:]
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
     public internal(set) var cachedIntelligentUiRuntime: String?
@@ -274,6 +275,7 @@ public final class BridgeSessionModel {
         connectionStatus = .disconnected
         snapshot = nil
         recentlyCreatedTerminals.removeAll()
+        optimisticScheduledSends.removeAll()
         cachedIntelligentUiRuntime = nil
         intelligentUiHandoff.disposeAll()
         lastHealth = nil
@@ -565,10 +567,13 @@ public final class BridgeSessionModel {
         )
     }
 
-    public func getApproval(terminal: String) async throws -> HerdrApprovalSnapshot? {
+    public func getApproval(
+        terminal: String,
+        probeUnreported: Bool? = nil
+    ) async throws -> HerdrApprovalSnapshot? {
         try await client.sendRequest(
             scope: .herdr,
-            payload: HerdrScopeRequest.getApproval(terminal: terminal),
+            payload: HerdrScopeRequest.getApproval(terminal: terminal, probeUnreported: probeUnreported),
             as: HerdrApprovalSnapshot?.self
         )
     }
@@ -718,6 +723,10 @@ public final class BridgeSessionModel {
             for terminal in incoming.terminals {
                 recentlyCreatedTerminals.removeValue(forKey: terminal.address)
             }
+            // Any host snapshot received after an optimistic scheduled-send write is authoritative:
+            // if the schedule is still active, `incoming.scheduledSends` contains it; if dispatched
+            // or cancelled remotely, removing the optimistic entry prevents stale resurrection.
+            optimisticScheduledSends.removeAll()
             lastWireError = nil
         case .wireError(let detail):
             guard credentials != nil else { return }

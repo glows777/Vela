@@ -195,6 +195,47 @@ public struct TerminalContextMenuItems: View {
                 }
             }
 
+            if session.isTerminalSleeping(terminal.address) {
+                Button {
+                    Task {
+                        do {
+                            _ = try await session.wakeTerminal(terminal.address)
+                        } catch {
+                            actions.actionError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(VelaL10n.r("Wake Session"), systemImage: "sun.max")
+                }
+            } else {
+                Button {
+                    Task {
+                        do {
+                            let res = try await session.sleepTerminal(terminal.address)
+                            if case .false(let reason) = res {
+                                actions.actionError = reason
+                            }
+                        } catch {
+                            actions.actionError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(VelaL10n.r("Sleep Session"), systemImage: "moon.zzz")
+                }
+            }
+
+            Button {
+                Task {
+                    do {
+                        _ = try await session.archiveTerminal(terminal.address)
+                    } catch {
+                        actions.actionError = error.localizedDescription
+                    }
+                }
+            } label: {
+                Label(VelaL10n.r("Archive Chat"), systemImage: "archivebox")
+            }
+
             Divider()
 
             Button(role: .destructive) {

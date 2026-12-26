@@ -17,6 +17,11 @@ public struct VelaMarkdownView: View {
     public var pointSize: CGFloat?
     /// Stable per-block identifier used for extracted inline artifact/fallback cards.
     public var baseId: String
+    /// When true, `markdown` came from a host-projected `.prose` `CanonicalDisplaySegment`
+    /// so client-side artifact/fence splitting is skipped while chunk/scheme guards remain active.
+    public var isHostProjectedProse: Bool
+    /// Optional host-projected `hasMath` flag from `CanonicalDisplaySegment.prose`.
+    public var hostHasMath: Bool?
     public var terminalAddress: String?
     public var session: BridgeSessionModel?
 
@@ -28,6 +33,8 @@ public struct VelaMarkdownView: View {
         foreground: Color? = nil,
         pointSize: CGFloat? = nil,
         baseId: String = "md",
+        isHostProjectedProse: Bool = false,
+        hostHasMath: Bool? = nil,
         terminalAddress: String? = nil,
         session: BridgeSessionModel? = nil
     ) {
@@ -36,13 +43,17 @@ public struct VelaMarkdownView: View {
         self.foreground = foreground
         self.pointSize = pointSize
         self.baseId = baseId
+        self.isHostProjectedProse = isHostProjectedProse
+        self.hostHasMath = hostHasMath
         self.terminalAddress = terminalAddress
         self.session = session
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let segments = SafeMarkdownGuard.prepare(markdown, baseId: baseId)
+        let segments = isHostProjectedProse
+            ? SafeMarkdownGuard.prepareHostProse(markdown, hasMath: hostHasMath, baseId: baseId)
+            : SafeMarkdownGuard.prepare(markdown, baseId: baseId)
 
         if segments.count == 1, case .rich(let chunk, let enableMath) = segments[0] {
             structuredTextBlock(chunk, enableMath: enableMath, colors: colors)
@@ -94,6 +105,96 @@ public struct VelaMarkdownView: View {
     }
 }
 
+/// Native Mono code block view rendering host-projected `.code` `CanonicalDisplaySegment`s
+/// directly without `Textual` recursion, with bounded preview slicing and one-tap Copy.
+public struct VelaCodeSegmentView: View {
+    public let lang: String
+    public let code: String
+    public let isClosed: Bool
+    public let textSize: ChatTextSize
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copied = false
+
+    public init(lang: String, code: String, isClosed: Bool, textSize: ChatTextSize = .default) {
+        self.lang = lang
+        self.code = code
+        self.isClosed = isClosed
+        self.textSize = textSize
+    }
+
+    private var languageLabel: String {
+        let trimmed = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "code" : trimmed.lowercased()
+    }
+
+    public var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        let slice = ArtifactSourcePreviewSlice.slice(
+            code,
+            maxDisplayLines: 120,
+            maxLineChars: 600,
+            maxDisplayBytes: 32 * 1024
+        )
+        let displayCode = slice.lines.joined(separator: "\n")
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(verbatim: languageLabel)
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(colors.inkSecondary)
+                if !isClosed {
+                    VelaStatusMark(state: .working, size: 10)
+                }
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(1400))
+                        await MainActor.run { copied = false }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(copied ? VelaL10n.r("Copied") : VelaL10n.r("Copy"))
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(copied ? colors.live : colors.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(colors.surface, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(colors.surfaceSubtle)
+
+            Divider()
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(verbatim: displayCode)
+                    .font(.system(size: max(11, textSize.pointSize * 0.86), design: .monospaced))
+                    .foregroundStyle(colors.ink)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(12)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.surface)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(colors.hairline, lineWidth: 0.75)
+        )
+    }
+}
+
 /// Mono code card with subtle language badge, horizontal scroll overflow, and one-tap Copy.
 private struct VelaMonoCodeBlockStyle: StructuredText.CodeBlockStyle {
     let colors: VelaMonoColors
@@ -112,7 +213,7 @@ private struct VelaMonoCodeBlockView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(languageLabel)
+                Text(verbatim: languageLabel)
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
                 Spacer()

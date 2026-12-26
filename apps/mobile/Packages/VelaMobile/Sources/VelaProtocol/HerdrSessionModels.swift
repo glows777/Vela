@@ -74,26 +74,56 @@ extension CanonicalTurn: Identifiable {}
 
 public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
     case steps(id: String, group: CanonicalTurnStepGroup)
-    case markdown(id: String, text: String)
+    case prose(id: String, markdown: String, hasMath: Bool? = nil)
+    case code(id: String, lang: String, code: String, isClosed: Bool)
     case intelligentUi(id: String, source: String, isClosed: Bool, mode: VelaUiCompileMode = .fenced)
     case artifactCard(id: String, card: CanonicalArtifactCard)
+    case projectInline(id: String, inline: CanonicalProjectInline)
     case image(id: String, image: OutputImage)
 
     public var id: String {
         switch self {
         case .steps(let id, _),
-             .markdown(let id, _),
+             .prose(let id, _, _),
+             .code(let id, _, _, _),
              .intelligentUi(let id, _, _, _),
              .artifactCard(let id, _),
+             .projectInline(let id, _),
              .image(let id, _):
             id
+        }
+    }
+
+    public static func fromHostSegment(_ segment: CanonicalDisplaySegment) -> CanonicalTurnRenderSegment {
+        switch segment {
+        case .prose(let id, let markdown, let hasMath):
+            return .prose(id: id, markdown: markdown, hasMath: hasMath)
+        case .code(let id, let lang, let code, let isClosed):
+            return .code(id: id, lang: lang, code: code, isClosed: isClosed)
+        case .mdx(let id, let source, let mode, let isClosed):
+            return .intelligentUi(
+                id: id,
+                source: source,
+                isClosed: isClosed,
+                mode: mode == .mdx ? .mdx : .fenced
+            )
+        case .artifactCard(let id, let wireCard):
+            return .artifactCard(id: id, card: CanonicalArtifactCard(from: wireCard))
+        case .projectInline(let id, let inline):
+            return .projectInline(id: id, inline: inline)
         }
     }
 }
 
 public extension CanonicalTurn {
-    /// Expands host-projected `.markdown` segments into full-message MDX or interleaved
-    /// `.markdown`, `.intelligentUi`, and safe native `.artifactCard` segments with stable per-turn IDs.
+    /// Clean host-projected display text (e.g. stripped of single-turn UI contracts on user turns),
+    /// gracefully falling back to `message.text` for legacy/offline turns.
+    var resolvedDisplayText: String {
+        displayText ?? message.text
+    }
+
+    /// Renders directly from host-projected `displaySegments` interleaved with `.steps` and `.image`,
+    /// or gracefully falls back to plain prose for legacy/offline turns without duplicating host lexers.
     var renderSegments: [CanonicalTurnRenderSegment] {
         renderSegments(isStreaming: false)
     }
@@ -102,54 +132,80 @@ public extension CanonicalTurn {
         isStreaming: Bool,
         mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
     ) -> [CanonicalTurnRenderSegment] {
+        _ = isStreaming
+        if let hostDisplaySegments = displaySegments {
+            return interleaveHostDisplaySegments(hostDisplaySegments)
+        }
+
+        // Legacy/offline fallback when the host did not attach `displaySegments`:
+        // preserve steps, images, and raw markdown prose without duplicating MDX/fence lexers.
         var result: [CanonicalTurnRenderSegment] = []
-        var mdIndex = 0
-        var iuiIndex = 0
-        var artifactIndex = 0
         for segment in segments {
             switch segment {
             case .steps(let segId, let group):
                 result.append(.steps(id: segId, group: group))
             case .image(let segId, let image):
                 result.append(.image(id: segId, image: image))
-            case .markdown(_, let text):
-                for part in VelaUiFenceSplitter.split(text, isStreaming: isStreaming) {
-                    switch part {
-                    case .markdown(let md):
-                        for contentPart in ArtifactContentSplitter.split(
-                            md,
-                            baseId: "\(id):md:\(mdIndex)",
-                            isStreaming: isStreaming
-                        ) {
-                            switch contentPart {
-                            case .markdown(let safeMd):
-                                result.append(.markdown(id: "\(id):md:\(mdIndex)", text: safeMd))
-                                mdIndex += 1
-                            case .artifactCard(let card):
-                                let cardId = "\(id):art:\(artifactIndex)"
-                                artifactIndex += 1
-                                result.append(.artifactCard(id: cardId, card: card))
-                            }
-                        }
-                    case .intelligentUi(let source, let isClosed, let mode):
-                        result.append(
-                            .intelligentUi(
-                                id: "\(id):iui:\(iuiIndex)",
-                                source: source,
-                                isClosed: isClosed,
-                                mode: mode
-                            )
-                        )
-                        iuiIndex += 1
+            case .markdown(let segId, let text):
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                result.append(.prose(id: segId, markdown: text, hasMath: nil))
+            }
+        }
+        if result.isEmpty {
+            let fallbackText = resolvedDisplayText
+            if !fallbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result.append(.prose(id: "\(id):prose:0", markdown: fallbackText, hasMath: nil))
+            }
+        }
+        for card in ArtifactSessionExtractor.extractTurnArtifacts(from: self, mcpAppsByToolId: mcpAppsByToolId) {
+            result.append(.artifactCard(id: card.artifactId, card: card))
+        }
+        return result
+    }
+
+    private func interleaveHostDisplaySegments(
+        _ hostSegments: [CanonicalDisplaySegment]
+    ) -> [CanonicalTurnRenderSegment] {
+        var result: [CanonicalTurnRenderSegment] = []
+        var consumed = Array(repeating: false, count: hostSegments.count)
+
+        for segment in segments {
+            switch segment {
+            case .steps(let segId, let group):
+                result.append(.steps(id: segId, group: group))
+            case .image(let segId, let image):
+                result.append(.image(id: segId, image: image))
+            case .markdown(let segId, _):
+                let directPrefix = "\(segId):"
+                let oaPrefix = "oa:\(segId):"
+                for idx in hostSegments.indices where !consumed[idx] {
+                    let seg = hostSegments[idx]
+                    if seg.id.hasPrefix(directPrefix) || seg.id.hasPrefix(oaPrefix) {
+                        consumed[idx] = true
+                        result.append(.fromHostSegment(seg))
                     }
                 }
             }
         }
 
-        for card in ArtifactSessionExtractor.extractTurnArtifacts(from: self, mcpAppsByToolId: mcpAppsByToolId) {
-            result.append(.artifactCard(id: card.artifactId, card: card))
+        for idx in hostSegments.indices where !consumed[idx] {
+            result.append(.fromHostSegment(hostSegments[idx]))
         }
         return result
+    }
+}
+
+public extension HerdrLivePreview {
+    /// Renders directly from host-projected `displaySegments` when present, or falls back
+    /// to plain prose without duplicating host MDX or code-fence lexers.
+    var renderSegments: [CanonicalTurnRenderSegment] {
+        if let hostSegments = displaySegments {
+            return hostSegments.map { .fromHostSegment($0) }
+        }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        return [.prose(id: "live:\(terminal):\(turn):prose:0", markdown: text, hasMath: nil)]
     }
 }
 
@@ -307,9 +363,52 @@ extension HerdrTranscriptState: Equatable where Message: Equatable {}
 
 public typealias HerdrApprovalKind = GeneratedProtocol.HerdrApprovalKind
 public typealias HerdrApprovalMode = GeneratedProtocol.HerdrApprovalMode
+public typealias HerdrApprovalContext = GeneratedProtocol.HerdrApprovalContext
+public typealias HerdrApprovalSubmit = GeneratedProtocol.HerdrApprovalSubmit
 public typealias HerdrApprovalOption = GeneratedProtocol.HerdrApprovalOption
 public typealias HerdrParsedApproval = GeneratedProtocol.HerdrParsedApproval
 public typealias HerdrApprovalSnapshot = GeneratedProtocol.HerdrApprovalSnapshot
+
+// MARK: - Wave A/B/C Parity Wire Typealiases (Rewind, Branch, Scheduled Send, Archive, Sleep, Search)
+
+public typealias HerdrReadResult = GeneratedProtocol.HerdrReadResult
+public typealias HerdrKeysResult = GeneratedProtocol.HerdrKeysResult
+public typealias HerdrSleepState = GeneratedProtocol.HerdrSleepState
+public typealias HerdrSleepTerminalResult = GeneratedProtocol.HerdrSleepTerminalResult
+public typealias HerdrWakeTerminalResult = GeneratedProtocol.HerdrWakeTerminalResult
+public typealias HerdrResumeTerminalResult = GeneratedProtocol.HerdrResumeTerminalResult
+public typealias HerdrScheduledSend = GeneratedProtocol.HerdrScheduledSend
+public typealias HerdrSetScheduledSendInput = GeneratedProtocol.HerdrSetScheduledSendInput
+public typealias HerdrArchivedChat = GeneratedProtocol.HerdrArchivedChat
+public typealias HerdrRewindMode = GeneratedProtocol.HerdrRewindMode
+public typealias HerdrRewindCheckpointSource = GeneratedProtocol.HerdrRewindCheckpointSource
+public typealias HerdrRewindFileStatus = GeneratedProtocol.HerdrRewindFileStatus
+public typealias HerdrLineDiffOp = GeneratedProtocol.HerdrLineDiffOp
+public typealias HerdrLineDiffRow = GeneratedProtocol.HerdrLineDiffRow
+public typealias HerdrRewindFilePreview = GeneratedProtocol.HerdrRewindFilePreview
+public typealias HerdrRewindPoint = GeneratedProtocol.HerdrRewindPoint
+public typealias HerdrRewindInfo = GeneratedProtocol.HerdrRewindInfo
+public typealias HerdrRewindPreview = GeneratedProtocol.HerdrRewindPreview
+public typealias HerdrRewindInput = GeneratedProtocol.HerdrRewindInput
+public typealias HerdrRewindErrorCode = GeneratedProtocol.HerdrRewindErrorCode
+public typealias HerdrRewindResult = GeneratedProtocol.HerdrRewindResult
+public typealias HerdrBranchMode = GeneratedProtocol.HerdrBranchMode
+public typealias HerdrBranchInput = GeneratedProtocol.HerdrBranchInput
+public typealias HerdrBranchErrorCode = GeneratedProtocol.HerdrBranchErrorCode
+public typealias HerdrBranchResult = GeneratedProtocol.HerdrBranchResult
+public typealias HerdrTranscriptSearchRole = GeneratedProtocol.HerdrTranscriptSearchRole
+public typealias HerdrTranscriptSearchInput = GeneratedProtocol.HerdrTranscriptSearchInput
+public typealias HerdrTranscriptSearchHit = GeneratedProtocol.HerdrTranscriptSearchHit
+public typealias HerdrTranscriptSearchResult = GeneratedProtocol.HerdrTranscriptSearchResult
+
+extension HerdrArchivedChat: Identifiable {}
+extension HerdrRewindPoint: Identifiable {}
+extension HerdrRewindFilePreview: Identifiable {
+    public var id: String { path }
+}
+extension HerdrTranscriptSearchHit: Identifiable {
+    public var id: String { "\(terminal)::\(role.rawValue)::\(updatedAt)::\(snippet.prefix(32))" }
+}
 
 // MARK: - Side Chat (/btw)
 

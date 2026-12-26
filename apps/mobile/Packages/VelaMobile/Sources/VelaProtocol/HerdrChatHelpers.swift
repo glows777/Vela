@@ -121,8 +121,32 @@ public enum HerdrChatSearchMatcher {
         let needle = trimmed.lowercased()
         return turns.compactMap { turn in
             let msg = turn.message
+            if let displayText = turn.displayText, displayText.lowercased().contains(needle) { return turn.id }
+            if let preview = turn.plainPreview, preview.lowercased().contains(needle) { return turn.id }
             if msg.text.lowercased().contains(needle) { return turn.id }
             if let thinking = msg.thinking, thinking.lowercased().contains(needle) { return turn.id }
+            for seg in turn.displaySegments ?? [] {
+                switch seg {
+                case .prose(_, let md, _):
+                    if md.lowercased().contains(needle) { return turn.id }
+                case .code(_, _, let code, _):
+                    if code.lowercased().contains(needle) { return turn.id }
+                case .mdx(_, let source, _, _):
+                    if source.lowercased().contains(needle) { return turn.id }
+                case .artifactCard(_, let card):
+                    if card.title.lowercased().contains(needle) { return turn.id }
+                case .projectInline(_, let inline):
+                    switch inline {
+                    case .threadPill(let tid, let label, _, _):
+                        if tid.lowercased().contains(needle) || (label?.lowercased().contains(needle) ?? false) { return turn.id }
+                    case .proposeThreadsCard(_, _, let title, _, let items):
+                        if title?.lowercased().contains(needle) ?? false { return turn.id }
+                        if items.contains(where: { $0.title.lowercased().contains(needle) }) { return turn.id }
+                    case .p2pApprovalCard(_, let from, let to, _, let body, _, _, _):
+                        if from.lowercased().contains(needle) || to.lowercased().contains(needle) || body.lowercased().contains(needle) { return turn.id }
+                    }
+                }
+            }
             for block in msg.blocks ?? [] {
                 switch block {
                 case .text(let t, _, _), .thinking(let t, _, _):

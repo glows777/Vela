@@ -1,0 +1,277 @@
+#if os(iOS)
+import Foundation
+import UIKit
+import VelaProtocol
+
+// MARK: - Wave A/B/C Parity Actions on ChatStageController (Auto-Sleep Wake, Scheduled Send, Branch, Follow-Up Approvals)
+
+extension ChatStageController {
+    func scheduleApprovalFollowUpRefresh(
+        terminal: HerdrTerminal,
+        generation: UInt64,
+        session: BridgeSessionModel
+    ) {
+        let address = terminal.address
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = Task { @MainActor [weak self] in
+            for delayMs in [200, 520] {
+                do {
+                    try await Task.sleep(for: .milliseconds(delayMs))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self,
+                    self.isCurrent(generation: generation, address: address)
+                else { return }
+                await self.refreshApproval(terminal: terminal, preserveError: true, session: session)
+            }
+        }
+    }
+
+    /// Stages a restored prompt draft so it survives the `resetForTerminalSwitch` triggered
+    /// when a rewind or relaunch replaces the active terminal address.
+    public func stageDraftForTerminalSwitch(_ text: String, targetAddress: String) {
+        stageCarryoverForTerminalSwitch(
+            targetAddress: targetAddress,
+            draft: text,
+            attachments: [],
+            composerError: nil
+        )
+    }
+
+    func stageCarryoverForTerminalSwitch(
+        targetAddress: String,
+        draft: String,
+        attachments: [PendingChatAttachment],
+        composerError: String?
+    ) {
+        pendingCarryover = StagedTerminalCarryover(
+            targetAddress: targetAddress,
+            draft: draft,
+            attachments: attachments,
+            composerError: composerError
+        )
+    }
+
+    func wakeTerminalIfSleeping(
+        address: String,
+        generation: UInt64,
+        session: BridgeSessionModel
+    ) async throws -> String {
+        guard session.isTerminalSleeping(address) else { return address }
+        isWakingTerminal = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isWakingTerminal = false
+            }
+        }
+        return try await session.wakeTerminalIfNeeded(address)
+    }
+
+    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
+    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY
+    /// terminals and defers terminal navigation until the send settles.
+    public func sendIntelligentUiMessage(
+        _ text: String,
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onSwitchToTerminal: @escaping () -> Void,
+        onTerminalRelaunched: ((String) -> Void)? = nil
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
+        composerError = nil
+
+        var optimisticId: String?
+        var relaunchedAddress: String?
+        do {
+            let targetAddress = try await wakeTerminalIfSleeping(
+                address: address,
+                generation: generation,
+                session: session
+            )
+            guard isCurrent(generation: generation, address: address) else { return }
+            if targetAddress != address {
+                relaunchedAddress = targetAddress
+            }
+
+            let engine = resolvedEngine(for: terminal)
+            let isTui = HerdrSlashCommandHelper.isTuiCommand(
+                text: trimmed,
+                engine: engine,
+                loaded: commandsLoaded,
+                tuiCommandNames: tuiCommandNames
+            )
+            let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
+                text: trimmed,
+                engine: engine
+            )
+
+            if !isTui && !skipOptimistic {
+                let id = "opt-\(UUID().uuidString)"
+                optimisticId = id
+                optimisticMessages.append(
+                    ChatMessage(
+                        id: id,
+                        sessionId: targetAddress,
+                        role: .user,
+                        text: trimmed,
+                        createdAt: ISO8601DateFormatter().string(from: Date())
+                    )
+                )
+            }
+
+            _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
+            guard isCurrent(generation: generation, address: address) else { return }
+            if let nextAddress = relaunchedAddress {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: nextAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
+                onTerminalRelaunched?(nextAddress)
+            }
+            if isTui {
+                onSwitchToTerminal()
+            }
+        } catch is CancellationError {
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+            if let nextAddress = relaunchedAddress {
+                stageCarryoverForTerminalSwitch(
+                    targetAddress: nextAddress,
+                    draft: draft,
+                    attachments: attachments,
+                    composerError: error.localizedDescription
+                )
+                onTerminalRelaunched?(nextAddress)
+            } else {
+                composerError = error.localizedDescription
+            }
+        }
+    }
+
+    public func wakeTerminal(
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onTerminalRelaunched: ((String) -> Void)? = nil
+    ) async {
+        guard !isWakingTerminal else { return }
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        composerError = nil
+        isWakingTerminal = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isWakingTerminal = false
+            }
+        }
+        do {
+            let wokenAddress = try await session.wakeTerminalIfNeeded(address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            if wokenAddress != address {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: wokenAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
+                onTerminalRelaunched?(wokenAddress)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+
+    public func activeScheduledSend(for address: String, session: BridgeSessionModel) -> HerdrScheduledSend? {
+        session.scheduledSend(for: address)
+    }
+
+    public func sendScheduledNow(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        guard !isScheduledActionInFlight else { return }
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        isScheduledActionInFlight = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isScheduledActionInFlight = false
+            }
+        }
+        do {
+            _ = try await session.sendScheduledNow(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+
+    public func cancelScheduledSend(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        guard !isScheduledActionInFlight else { return }
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        isScheduledActionInFlight = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isScheduledActionInFlight = false
+            }
+        }
+        do {
+            _ = try await session.cancelScheduledSend(terminal: address)
+            guard isCurrent(generation: generation, address: address) else { return }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+
+    public func branchFromMessage(
+        messageId: String,
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onBranched: @escaping (HerdrTerminal) -> Void
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        do {
+            let result = try await session.branchSession(
+                HerdrBranchInput(terminal: address, messageId: messageId, mode: .after)
+            )
+            guard isCurrent(generation: generation, address: address) else { return }
+            switch result {
+            case .ok(let branched, _, _):
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onBranched(branched)
+            case .error(_, let message):
+                composerError = message
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+}
+#endif

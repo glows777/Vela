@@ -2,21 +2,26 @@
 import SwiftUI
 import VelaProtocol
 
-/// Right-aligned Mono user turn bubble with `<hc from="...">` clickable sub-agent report jump cards.
+/// Right-aligned Mono user turn bubble consuming host-projected `displayText` (stripped of
+/// single-turn UI contracts), `<hc from="...">` clickable sub-agent report cards, and
+/// context-menu actions for Rewind & Branch.
 struct ChatUserTurnView: View {
     let display: CanonicalTurn
     let textSize: ChatTextSize
     let highlighted: Bool
     let onJumpToSubagent: (String) -> Void
+    var onRewindHere: (() -> Void)? = nil
+    var onBranchHere: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let reports = HerdrHcParser.extractReports(from: display.message.text)
+        let sourceText = display.resolvedDisplayText
+        let reports = HerdrHcParser.extractReports(from: sourceText)
         let bodyText = reports.isEmpty
-            ? display.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            : HerdrHcParser.strippingHcReports(from: display.message.text)
+            ? sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            : HerdrHcParser.strippingHcReports(from: sourceText)
 
         VStack(alignment: .trailing, spacing: 8) {
             ForEach(reports) { report in
@@ -38,7 +43,7 @@ struct ChatUserTurnView: View {
                                 .foregroundStyle(colors.inkTertiary)
                         }
                         if !report.body.isEmpty {
-                            Text(report.body)
+                            Text(verbatim: report.body)
                                 .font(.system(size: max(12, textSize.pointSize - 1)))
                                 .foregroundStyle(colors.inkSecondary)
                                 .lineLimit(4)
@@ -59,7 +64,7 @@ struct ChatUserTurnView: View {
 
             if !bodyText.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(bodyText)
+                    Text(verbatim: bodyText)
                         .font(.system(size: textSize.pointSize))
                         .foregroundStyle(colors.ink)
                         .textSelection(.enabled)
@@ -89,14 +94,27 @@ struct ChatUserTurnView: View {
                         .stroke(highlighted ? colors.live : colors.hairline, lineWidth: highlighted ? 1.5 : 0.75)
                 )
                 .frame(maxWidth: 320, alignment: .trailing)
+                .contextMenu {
+                    if let onRewindHere {
+                        Button(action: onRewindHere) {
+                            Label(VelaL10n.r("Rewind to Here…"), systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                    if let onBranchHere {
+                        Button(action: onBranchHere) {
+                            Label(VelaL10n.r("Branch from Here"), systemImage: "arrow.triangle.branch")
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 
-/// Full-bleed Mono assistant turn with real brand engine icon, collapsible flat
-/// `Thought + Commands` step blocks, rich `Textual` Markdown, and output image chips.
+/// Full-bleed Mono assistant turn consuming host-projected `CanonicalDisplaySegment` directly
+/// (`prose`, `code`, `mdx`, `artifact_card`, `project_inline`) alongside collapsible step blocks
+/// and settled per-turn changed-file summary pills.
 struct ChatAssistantTurnView: View {
     let display: CanonicalTurn
     let terminalAddress: String
@@ -109,17 +127,25 @@ struct ChatAssistantTurnView: View {
     let mcpAppsByToolId: [String: McpAppToolMetadata]
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
+    var onOpenWorkspaceInspector: (() -> Void)? = nil
+    var onSelectProjectThread: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let speaker = HerdrChatHelpers.assistantLabel(for: engine)
+        let isHostProjected = display.displaySegments != nil
+        let renderSegs = display.renderSegments(isStreaming: isLiveTurn, mcpAppsByToolId: mcpAppsByToolId)
+        let firstIuiId = renderSegs.first {
+            if case .intelligentUi = $0 { return true }
+            return false
+        }?.id
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 EngineIcon(engine: engine, size: 16)
-                Text(speaker)
+                Text(verbatim: speaker)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.ink)
                 if let duration = VelaL10n.formatDuration(ms: display.message.durationMs) {
@@ -130,18 +156,22 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(display.renderSegments(isStreaming: isLiveTurn, mcpAppsByToolId: mcpAppsByToolId)) { segment in
+            ForEach(renderSegs) { segment in
                 switch segment {
                 case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
-                case .markdown(let segId, let text):
+                case .prose(let segId, let text, let hasMath):
                     VelaMarkdownView(
                         markdown: text,
                         textSize: textSize,
                         baseId: segId,
+                        isHostProjectedProse: isHostProjected,
+                        hostHasMath: hasMath,
                         terminalAddress: terminalAddress,
                         session: session
                     )
+                case .code(_, let lang, let code, let isClosed):
+                    VelaCodeSegmentView(lang: lang, code: code, isClosed: isClosed, textSize: textSize)
                 case .artifactCard(_, let card):
                     ArtifactCardView(
                         card: card,
@@ -149,10 +179,15 @@ struct ChatAssistantTurnView: View {
                         workspaceRoot: workspaceRoot,
                         session: session
                     )
+                case .projectInline(_, let inline):
+                    ProjectInlineSegmentView(
+                        inline: inline,
+                        onSelectThread: onSelectProjectThread
+                    )
                 case .intelligentUi(let id, let source, let isClosed, let mode):
-                    let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
+                    let effectiveClosed = mode == .mdx ? (!isLiveTurn && isClosed) : isClosed
                     let handoffRole: IntelligentUISandboxHandoffRole =
-                        (isLatestAssistantTurn && id.hasSuffix(":iui:0"))
+                        (isLatestAssistantTurn && id == firstIuiId)
                         ? .committedTurn(terminal: terminalAddress, mode: mode)
                         : .none
                     IntelligentUIBlockView(
@@ -172,7 +207,7 @@ struct ChatAssistantTurnView: View {
                         Image(systemName: "photo")
                             .font(.caption)
                             .foregroundStyle(colors.inkSecondary)
-                        Text(image.name)
+                        Text(verbatim: image.name)
                             .font(.caption.monospaced())
                             .foregroundStyle(colors.ink)
                     }
@@ -182,6 +217,17 @@ struct ChatAssistantTurnView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(colors.hairline, lineWidth: 0.75)
+                    )
+                }
+            }
+
+            if !isLiveTurn {
+                let turnChanges = HerdrTurnChangesExtractor.collect(from: display)
+                if !turnChanges.isEmpty {
+                    ChatTurnChangesPillView(
+                        summary: turnChanges,
+                        workspaceRoot: workspaceRoot,
+                        onOpenWorkspaceInspector: onOpenWorkspaceInspector
                     )
                 }
             }
@@ -221,7 +267,7 @@ struct ChatStepGroupCard: View {
                         VelaStatusMark(state: .thought, size: 13)
                     }
 
-                    Text(VelaL10n.stepGroupSummary(group))
+                    Text(verbatim: VelaL10n.stepGroupSummary(group))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                         .lineLimit(1)
@@ -245,7 +291,7 @@ struct ChatStepGroupCard: View {
                     ForEach(group.items) { item in
                         switch item {
                         case .thought(_, let text), .commentary(_, let text):
-                            Text(text)
+                            Text(verbatim: text)
                                 .font(.system(size: max(11.5, textSize.pointSize - 1.5)))
                                 .foregroundStyle(colors.inkSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -274,12 +320,12 @@ struct ChatStepGroupCard: View {
                 } else {
                     VelaStatusMark(state: .done, size: 11)
                 }
-                Text(call.name)
+                Text(verbatim: call.name)
                     .font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(colors.ink)
                     .lineLimit(1)
                 if let argSummary = toolInputSummary(call.input) {
-                    Text(argSummary)
+                    Text(verbatim: argSummary)
                         .font(.caption2.monospaced())
                         .foregroundStyle(colors.inkTertiary)
                         .lineLimit(1)
@@ -292,7 +338,7 @@ struct ChatStepGroupCard: View {
                 }
             }
             if let output = call.output?.trimmingCharacters(in: .whitespacesAndNewlines), !output.isEmpty {
-                Text(output.prefix(240))
+                Text(verbatim: String(output.prefix(240)))
                     .font(.caption2.monospaced())
                     .foregroundStyle(call.isError == true ? colors.blocked : colors.inkSecondary)
                     .lineLimit(4)
@@ -314,44 +360,150 @@ struct ChatStepGroupCard: View {
     }
 }
 
-/// Live streaming `HerdrLivePreview` prose/thinking surface with ~3.5-line soft glow,
-/// interleaved interactive `vela-ui` blocks, and Reduce Motion / instant-snap support.
+/// Drives smooth 60fps `ByWord` reveal pacing for the trailing host-projected prose segment
+/// in `ChatLivePreviewView`, snapping instantly under Reduce Motion or settling phase.
+@MainActor
+@Observable
+final class StreamingRevealDriver {
+    private var pacer = StreamingRevealPacer()
+    private var activeSegmentId: String?
+    private var loopTask: Task<Void, Never>?
+    private var lastTickUptime: TimeInterval = 0
+
+    public private(set) var visibleText: String = ""
+    public private(set) var syncedSegmentId: String?
+
+    func sync(segmentId: String?, targetText: String, streaming: Bool, reduceMotion: Bool) {
+        guard let segmentId else {
+            stop()
+            activeSegmentId = nil
+            syncedSegmentId = nil
+            visibleText = ""
+            pacer.reset("")
+            return
+        }
+
+        let nowMs = ProcessInfo.processInfo.systemUptime * 1000
+        if activeSegmentId != segmentId {
+            activeSegmentId = segmentId
+            pacer.reset("", nowMs: nowMs, streaming: streaming)
+        }
+
+        let shouldSnap = reduceMotion || !streaming
+        pacer.setTarget(targetText, snap: shouldSnap, streaming: streaming, nowMs: nowMs)
+        syncedSegmentId = segmentId
+        visibleText = pacer.currentText
+
+        if shouldSnap || !pacer.isAnimating {
+            stop()
+        } else {
+            startLoopIfNeeded()
+        }
+    }
+
+    func stop() {
+        loopTask?.cancel()
+        loopTask = nil
+    }
+
+    private func startLoopIfNeeded() {
+        guard loopTask == nil else { return }
+        lastTickUptime = ProcessInfo.processInfo.systemUptime
+        loopTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(16))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let dtMs = max(1, (now - self.lastTickUptime) * 1000)
+                self.lastTickUptime = now
+                let step = self.pacer.step(dtMs: dtMs)
+                self.visibleText = step.text
+                if step.done {
+                    self.loopTask = nil
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// Live streaming `HerdrLivePreview` surface rendering directly from host-projected
+/// `displaySegments` with `ByWord` smooth reveal pacing, soft edge gradient, and Reduce Motion snap.
 struct ChatLivePreviewView: View {
     let preview: HerdrLivePreview
     let engine: String?
     let textSize: ChatTextSize
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
+    var onSelectProjectThread: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var revealDriver = StreamingRevealDriver()
+
+    private struct RevealSyncKey: Equatable {
+        let terminal: String
+        let turn: Int
+        let phase: HerdrLivePreviewPhase
+        let reduceMotion: Bool
+        let segmentId: String?
+        let markdown: String
+    }
+
+    private var trailingProseTarget: (id: String, markdown: String)? {
+        guard let last = preview.renderSegments.last,
+            case .prose(let id, let md, _) = last
+        else { return nil }
+        return (id, md)
+    }
+
+    private var revealSyncKey: RevealSyncKey {
+        let target = trailingProseTarget
+        return RevealSyncKey(
+            terminal: preview.terminal,
+            turn: preview.turn,
+            phase: preview.phase,
+            reduceMotion: reduced,
+            segmentId: target?.id,
+            markdown: target?.markdown ?? ""
+        )
+    }
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let speaker = HerdrChatHelpers.assistantLabel(for: engine ?? preview.engine)
         let thinking = preview.thinking?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let prose = preview.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let parts = prose.isEmpty ? [] : indexedLiveParts(from: prose)
+        let segments = preview.renderSegments
+        let isHostProjected = preview.displaySegments != nil
+        let hasProseOrSegments = !segments.isEmpty
+        let firstIuiId = segments.first {
+            if case .intelligentUi = $0 { return true }
+            return false
+        }?.id
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 EngineIcon(engine: engine ?? preview.engine, size: 16)
-                Text(speaker)
+                Text(verbatim: speaker)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(colors.ink)
-                VelaStatusMark(state: prose.isEmpty ? .thinking : .working, size: 12)
+                VelaStatusMark(state: hasProseOrSegments ? .working : .thinking, size: 12)
                 Text(
                     preview.phase == .settling
                         ? VelaL10n.r("Settling…")
-                        : (prose.isEmpty ? VelaL10n.r("Thinking…") : VelaL10n.r("Streaming…"))
+                        : (!hasProseOrSegments ? VelaL10n.r("Thinking…") : VelaL10n.r("Streaming…"))
                 )
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(colors.inkSecondary)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(colors.inkSecondary)
                 Spacer()
             }
 
             if !thinking.isEmpty {
-                Text(thinking)
+                Text(verbatim: thinking)
                     .font(.system(size: max(11.5, textSize.pointSize - 1.5)))
                     .foregroundStyle(colors.inkSecondary)
                     .lineLimit(4)
@@ -364,17 +516,31 @@ struct ChatLivePreviewView: View {
                     )
             }
 
-            ForEach(parts) { entry in
-                switch entry.part {
-                case .markdown(let md):
-                    let isLast = entry.id == parts.last?.id
-                    VelaMarkdownView(
-                        markdown: md,
-                        textSize: textSize,
-                        baseId: entry.id,
-                        terminalAddress: preview.terminal,
-                        session: session
-                    )
+            ForEach(segments) { segment in
+                switch segment {
+                case .steps(_, let group):
+                    ChatStepGroupCard(group: group, textSize: textSize)
+                case .prose(let segId, let md, let hasMath):
+                    let isLast = segId == segments.last?.id
+                    let renderedMd: String = {
+                        guard isLast && !reduced && preview.phase == .streaming else {
+                            return md
+                        }
+                        if revealDriver.syncedSegmentId == segId {
+                            return revealDriver.visibleText
+                        }
+                        return ""
+                    }()
+                    if !renderedMd.isEmpty {
+                        VelaMarkdownView(
+                            markdown: renderedMd,
+                            textSize: textSize,
+                            baseId: segId,
+                            isHostProjectedProse: isHostProjected,
+                            hostHasMath: hasMath,
+                            terminalAddress: preview.terminal,
+                            session: session
+                        )
                         .overlay(alignment: .bottom) {
                             if isLast && !reduced && preview.phase == .streaming {
                                 LinearGradient(
@@ -386,19 +552,27 @@ struct ChatLivePreviewView: View {
                                 .allowsHitTesting(false)
                             }
                         }
-                case .artifactCard(let card):
+                    }
+                case .code(_, let lang, let code, let isClosed):
+                    VelaCodeSegmentView(lang: lang, code: code, isClosed: isClosed, textSize: textSize)
+                case .artifactCard(_, let card):
                     ArtifactCardView(
                         card: card,
                         terminalAddress: preview.terminal,
                         session: session
                     )
-                case .intelligentUi(let source, let isClosed, let mode):
+                case .projectInline(_, let inline):
+                    ProjectInlineSegmentView(
+                        inline: inline,
+                        onSelectThread: onSelectProjectThread
+                    )
+                case .intelligentUi(let id, let source, let isClosed, let mode):
                     let handoffRole: IntelligentUISandboxHandoffRole =
-                        entry.id.hasSuffix(":0")
+                        (id == firstIuiId)
                         ? .livePreview(terminal: preview.terminal, mode: mode)
                         : .none
                     IntelligentUIBlockView(
-                        blockId: entry.id,
+                        blockId: id,
                         source: source,
                         isClosed: mode == .mdx ? false : isClosed,
                         isLiveStreaming: true,
@@ -409,59 +583,25 @@ struct ChatLivePreviewView: View {
                         textSize: textSize,
                         onSendToAgent: onSendToAgent
                     )
+                case .image:
+                    EmptyView()
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityIdentifier("chatLivePreview")
-    }
-
-    private enum LiveRenderPart {
-        case markdown(String)
-        case artifactCard(CanonicalArtifactCard)
-        case intelligentUi(source: String, isClosed: Bool, mode: VelaUiCompileMode)
-    }
-
-    private struct IndexedLivePart: Identifiable {
-        let id: String
-        let part: LiveRenderPart
-    }
-
-    private func indexedLiveParts(from prose: String) -> [IndexedLivePart] {
-        let raw = VelaUiFenceSplitter.split(prose, isStreaming: true)
-        var mdIdx = 0
-        var artIdx = 0
-        var iuiIdx = 0
-        var out: [IndexedLivePart] = []
-        for part in raw {
-            switch part {
-            case .markdown(let md):
-                for piece in ArtifactContentSplitter.split(
-                    md,
-                    baseId: "live:\(preview.terminal):md:\(mdIdx)",
-                    isStreaming: true
-                ) {
-                    switch piece {
-                    case .markdown(let safeMd):
-                        out.append(IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: .markdown(safeMd)))
-                        mdIdx += 1
-                    case .artifactCard(let card):
-                        out.append(IndexedLivePart(id: "live:\(preview.terminal):art:\(artIdx)", part: .artifactCard(card)))
-                        artIdx += 1
-                    }
-                }
-            case .intelligentUi(let source, let isClosed, let mode):
-                let kind = mode == .mdx ? "mdx" : "iui"
-                out.append(
-                    IndexedLivePart(
-                        id: "live:\(preview.terminal):\(kind):\(iuiIdx)",
-                        part: .intelligentUi(source: source, isClosed: isClosed, mode: mode)
-                    )
-                )
-                iuiIdx += 1
-            }
+        .onChange(of: revealSyncKey, initial: true) { _, _ in
+            let target = trailingProseTarget
+            revealDriver.sync(
+                segmentId: target?.id,
+                targetText: target?.markdown ?? "",
+                streaming: preview.phase == .streaming,
+                reduceMotion: reduced
+            )
         }
-        return out
+        .onDisappear {
+            revealDriver.stop()
+        }
+        .accessibilityIdentifier("chatLivePreview")
     }
 }
 #endif
