@@ -211,6 +211,7 @@ const HerdrWorktreePrStatusSchema = z
 
 export const HERDR_WORKTREE_METHODS = {
   listWorktreeBranches: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('listWorktreeBranches'),
       input: HerdrListWorktreeBranchesInputSchema,
@@ -218,6 +219,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrListWorktreeBranchesResultSchema,
   },
   inspectWorktree: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('inspectWorktree'),
       input: HerdrInspectWorktreeInputSchema,
@@ -225,6 +227,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrWorktreeInspectionSchema,
   },
   removeWorktree: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('removeWorktree'),
       input: HerdrRemoveWorktreeInputSchema,
@@ -232,6 +235,7 @@ export const HERDR_WORKTREE_METHODS = {
     result: HerdrRemoveWorktreeResultSchema,
   },
   getWorktreePrStatus: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('getWorktreePrStatus'),
       input: HerdrGetWorktreePrStatusInputSchema,

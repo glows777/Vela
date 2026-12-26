@@ -454,4 +454,21 @@ public extension GeneratedProtocol {
             self.summary = summary
         }
     }
+
+    enum WorkspaceRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case gitStatus
+        case gitDiff
+        case gitBranchDiff
+        case stage
+        case unstage
+        case discard
+        case commit
+        case push
+        case gitLog
+        case gitCommitDetail
+        case gitCommitDiff
+        case listDir
+        case searchFiles
+        case readFile
+    }
 }

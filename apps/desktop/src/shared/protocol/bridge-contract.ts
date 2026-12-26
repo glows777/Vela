@@ -9,8 +9,12 @@ import {
   isPlainRecord,
   PROTOCOL_CONTROL_CHARS_RE,
 } from './common.ts'
-import { defineRpcContract } from './contract.ts'
-import { type BridgeRequestScope, BridgeRpcError } from './methods.ts'
+import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
+import {
+  type BridgeRequestScope,
+  BridgeRpcError,
+  LOCAL_ONLY_HOST_SCOPES,
+} from './methods.ts'
 
 export const BRIDGE_DEFAULT_HOST = '127.0.0.1'
 export const BRIDGE_DEFAULT_PORT = 4747
@@ -335,6 +339,15 @@ export function parseBridgeClientFrameFromRaw(raw: string): BridgeClientFrame {
       return { type: 'attachControl', payload: result.data.payload }
     }
     case 'req': {
+      if (
+        typeof parsed.scope === 'string' &&
+        (LOCAL_ONLY_HOST_SCOPES as readonly string[]).includes(parsed.scope)
+      ) {
+        throw new BridgeRpcError(
+          'unauthorized',
+          `Scope '${parsed.scope}' is restricted to local-electron-only`,
+        )
+      }
       const result = BridgeClientReqFrameSchema.safeParse(parsed)
       if (!result.success) {
         const first = result.error.issues[0]
@@ -423,14 +436,17 @@ export const bridgeRpcContract = defineRpcContract({
   label: 'bridge',
   methods: {
     getBridgeInfo: {
+      exposure: 'bridge' as const,
       params: z.object({ method: z.literal('getBridgeInfo') }),
       result: BridgeInfoSchema,
     },
     getNotificationSettings: {
+      exposure: 'bridge' as const,
       params: z.object({ method: z.literal('getNotificationSettings') }),
       result: BridgeNotificationSettingsSchema,
     },
     saveNotificationSettings: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('saveNotificationSettings'),
         patch: z.unknown().transform((val, ctx) => {
@@ -448,6 +464,7 @@ export const bridgeRpcContract = defineRpcContract({
       result: BridgeNotificationSettingsSchema,
     },
     testNotification: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('testNotification'),
         channel: z
@@ -480,3 +497,7 @@ export const bridgeRpcContract = defineRpcContract({
     BridgeRequestScope: BridgeRequestScopeSchema,
   },
 })
+
+export type BridgeContractRequest = InferContractParamsUnion<
+  typeof bridgeRpcContract.methods
+>

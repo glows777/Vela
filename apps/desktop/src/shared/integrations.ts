@@ -16,9 +16,10 @@ import type {
   OpenArtifactsAgentIntegrationsSnapshot,
   OpenArtifactsInstallableAgentId,
 } from './open-artifacts.ts'
+import type { IntegrationsContractRequest } from './protocol/integrations-contract.ts'
 import type { TerminalAction, TerminalStatus } from './terminal.ts'
 
-export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
+export { INTEGRATIONS_REQUEST } from './protocol/methods.ts'
 
 export type IntelligentUiEngineId = 'vela' | 'codex' | 'claude' | 'agy' | 'pi'
 export type IntelligentUiSkillTarget = 'shared' | IntelligentUiEngineId
@@ -173,26 +174,8 @@ export type IntegrationsUpdateAllResult = {
   snapshot: IntegrationsSnapshot
 }
 
-export type IntegrationsRequest =
-  | { method: 'getBadge' }
-  | { method: 'getSnapshot' }
-  | {
-      method: 'manageSkill'
-      target: IntelligentUiSkillTarget
-      action: IntelligentUiSkillAction
-    }
-  | {
-      method: 'manageHook'
-      id: DesktopEngineHookId
-      action: DesktopEngineHookAction
-    }
-  | {
-      method: 'manageOpenArtifacts'
-      id: OpenArtifactsInstallableAgentId
-      action: OpenArtifactsAgentAction
-    }
-  | { method: 'manageCliLauncher'; action: TerminalAction }
-  | { method: 'updateAll' }
+/** Single source of truth: derived via `z.infer` from `shared/protocol/integrations-contract.ts`. */
+export type IntegrationsRequest = IntegrationsContractRequest
 
 export interface IntegrationsBridge {
   getBadge(): Promise<IntegrationsBadgeSummary>

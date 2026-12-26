@@ -1,7 +1,8 @@
 /**
- * Static host protocol channel names, method lists, and shared RPC error types.
- * Kept strictly free of runtime `zod` imports so `preload` and `renderer` can
- * import these constants and types safely without bundling `zod`.
+ * Static host protocol channel names, method lists, exposure policy helpers,
+ * and shared RPC error types. Kept strictly free of runtime `zod` imports so
+ * `preload` and `renderer` can import these constants and types safely without
+ * bundling `zod`.
  */
 
 export const WORKSPACE_INSPECTOR_REQUEST = 'vela:workspace-inspector:request'
@@ -30,6 +31,20 @@ export const BRIDGE_METHODS = [
   'testNotification',
 ] as const
 
+export const UI_METHODS = ['compile'] as const
+
+export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
+
+export const INTEGRATIONS_METHODS = [
+  'getBadge',
+  'getSnapshot',
+  'manageSkill',
+  'manageHook',
+  'manageOpenArtifacts',
+  'manageCliLauncher',
+  'updateAll',
+] as const
+
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_HOST_CONTEXT_HOOK = 'vela:herdr-host-context-hook'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -40,14 +55,17 @@ export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
 export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
 export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
+/** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
+export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
+export const HERDR_MAX_QUEUE_ITEMS = 20
+export const HERDR_MAX_QUEUE_ATTACHMENTS = 16
+
 export const HERDR_METHODS = [
+  // Core terminal lifecycle, IO, machines, spaces, attach, settings
   'getSnapshot',
   'reconnect',
   'run',
   'launchAgent',
-  'resumeTerminal',
-  'sleepTerminal',
-  'wakeTerminal',
   'get',
   'kill',
   'rm',
@@ -71,6 +89,11 @@ export const HERDR_METHODS = [
   'machineRm',
   'attach',
   'detach',
+  'setActiveTerminal',
+  'setDraftTerminals',
+  'getSettings',
+  'saveSettings',
+  // Transcript, approvals, side-chat, slash commands
   'getTranscript',
   'unwatchTranscript',
   'loadEarlierTranscript',
@@ -78,16 +101,17 @@ export const HERDR_METHODS = [
   'bindTranscript',
   'getApproval',
   'resolveApproval',
-  'setActiveTerminal',
-  'setDraftTerminals',
-  'getSettings',
-  'saveSettings',
   'askSideChat',
   'cancelSideChat',
   'closeSideChat',
+  'listCommands',
+  // Model / effort / mode control
   'getModelControl',
   'applyModelChange',
-  'listCommands',
+  // Operations (resume/sleep/wake), follow-up queue, rewind/branch, scheduled send, archive
+  'resumeTerminal',
+  'sleepTerminal',
+  'wakeTerminal',
   'enqueueMessage',
   'steerMessage',
   'sendQueuedNow',
@@ -108,9 +132,11 @@ export const HERDR_METHODS = [
   'loadEarlierArchivedTranscript',
   'reopenArchivedChat',
   'forgetArchivedChat',
+  // Cross-host transcript search & live permission tier
   'searchTranscripts',
   'getPermissionState',
   'setPermissionMode',
+  // Unified local + remote Git worktrees
   'listWorktreeBranches',
   'inspectWorktree',
   'removeWorktree',
@@ -124,6 +150,32 @@ export const HERDR_CONNECTION_STATES = [
   'disabled',
 ] as const
 
+type RpcExposure = 'bridge' | 'local-electron-only' | 'project-token'
+
+export type RpcMethodExposure = RpcExposure | readonly RpcExposure[]
+
+export type RpcCallerContext = RpcExposure
+
+export function isExposureAllowed(
+  exposure: RpcMethodExposure,
+  caller: RpcCallerContext,
+): boolean {
+  if (caller === 'local-electron-only') return true
+  const list = typeof exposure === 'string' ? [exposure] : exposure
+  if (caller === 'bridge') {
+    return list.includes('bridge') || list.includes('project-token')
+  }
+  return list.includes('project-token')
+}
+
+export function isBridgeExposed(exposure: RpcMethodExposure): boolean {
+  return isExposureAllowed(exposure, 'bridge')
+}
+
+export function isLocalElectronOnly(exposure: RpcMethodExposure): boolean {
+  return !isBridgeExposed(exposure)
+}
+
 export type BridgeErrorCode =
   | 'unauthorized'
   | 'invalid_request'
@@ -132,6 +184,15 @@ export type BridgeErrorCode =
   | 'internal_error'
 
 export type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge' | 'ui'
+
+export const LOCAL_ONLY_HOST_SCOPES = ['integrations'] as const
+
+type LocalOnlyHostScope = (typeof LOCAL_ONLY_HOST_SCOPES)[number]
+
+export type HostServiceScope =
+  | BridgeRequestScope
+  | LocalOnlyHostScope
+  | 'projects'
 
 export class BridgeRpcError extends Error {
   readonly code: BridgeErrorCode

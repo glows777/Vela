@@ -6,7 +6,7 @@
 
 import { z } from 'zod'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
-import { defineRpcContract } from './contract.ts'
+import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
 import { safeGitRefSchema } from './herdr-input-schemas.ts'
 import { WORKSPACE_INSPECTOR_REQUEST } from './methods.ts'
 
@@ -367,6 +367,7 @@ export const workspaceRpcContract = defineRpcContract({
   label: 'Workspace Inspector IPC',
   methods: {
     gitStatus: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitStatus'),
         target: WorkspaceInspectorTargetSchema,
@@ -374,6 +375,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceGitStatusSchema,
     },
     gitDiff: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitDiff'),
         target: WorkspaceInspectorTargetSchema,
@@ -382,6 +384,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceDiffPatchSchema,
     },
     gitBranchDiff: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitBranchDiff'),
         target: WorkspaceInspectorTargetSchema,
@@ -390,6 +393,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceBranchDiffSchema,
     },
     stage: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('stage'),
         target: WorkspaceInspectorTargetSchema,
@@ -398,6 +402,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceGitStatusSchema,
     },
     unstage: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('unstage'),
         target: WorkspaceInspectorTargetSchema,
@@ -406,6 +411,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceGitStatusSchema,
     },
     discard: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('discard'),
         target: WorkspaceInspectorTargetSchema,
@@ -417,6 +423,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceGitStatusSchema,
     },
     commit: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('commit'),
         target: WorkspaceInspectorTargetSchema,
@@ -426,6 +433,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceCommitResultSchema,
     },
     push: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('push'),
         target: WorkspaceInspectorTargetSchema,
@@ -433,6 +441,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspacePushResultSchema,
     },
     gitLog: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitLog'),
         target: WorkspaceInspectorTargetSchema,
@@ -452,6 +461,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceCommitLogSchema,
     },
     gitCommitDetail: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitCommitDetail'),
         target: WorkspaceInspectorTargetSchema,
@@ -460,6 +470,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceCommitDetailSchema,
     },
     gitCommitDiff: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('gitCommitDiff'),
         target: WorkspaceInspectorTargetSchema,
@@ -469,6 +480,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceDiffPatchSchema,
     },
     listDir: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('listDir'),
         target: WorkspaceInspectorTargetSchema,
@@ -477,6 +489,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceDirListingSchema,
     },
     searchFiles: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('searchFiles'),
         target: WorkspaceInspectorTargetSchema,
@@ -485,6 +498,7 @@ export const workspaceRpcContract = defineRpcContract({
       result: WorkspaceFileSearchResultSchema,
     },
     readFile: {
+      exposure: 'bridge' as const,
       params: z.object({
         method: z.literal('readFile'),
         target: WorkspaceInspectorTargetSchema,
@@ -516,3 +530,7 @@ export const workspaceRpcContract = defineRpcContract({
     WorkspaceBranchDiff: WorkspaceBranchDiffSchema,
   },
 })
+
+export type WorkspaceContractRequest = InferContractParamsUnion<
+  typeof workspaceRpcContract.methods
+>

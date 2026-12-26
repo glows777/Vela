@@ -1,13 +1,19 @@
 /**
  * Declarative Zod v4 RPC contract registry and request validator.
- * Imported only by `main/`, `bridge/`, and `scripts/generate-host-protocol.ts`.
+ * Imported only by `main/`, `bridge/`, `shared/protocol/`, and
+ * `scripts/generate-host-protocol.ts` (type-only imports are safe in `shared/`).
  */
 
 import type { z } from 'zod'
 import { isPlainRecord } from './common.ts'
-import { type BridgeRequestScope, BridgeRpcError } from './methods.ts'
+import {
+  BridgeRpcError,
+  type HostServiceScope,
+  type RpcMethodExposure,
+} from './methods.ts'
 
 type RpcMethodSpec<TParams = unknown, TResult = unknown> = {
+  readonly exposure: RpcMethodExposure
   readonly params: z.ZodType<TParams>
   readonly result: z.ZodType<TResult>
 }
@@ -19,7 +25,7 @@ export type RpcEventMap = Record<string, z.ZodType>
 export type RpcModelMap = Record<string, z.ZodType>
 
 export type RpcContract<
-  TScope extends BridgeRequestScope = BridgeRequestScope,
+  TScope extends string = HostServiceScope,
   TChannel extends string = string,
   TMethods extends RpcMethodMap = RpcMethodMap,
   TEvents extends RpcEventMap = RpcEventMap,
@@ -33,12 +39,12 @@ export type RpcContract<
   readonly models: TModels
 }
 
-type InferContractParamsUnion<TMethods extends RpcMethodMap> = {
+export type InferContractParamsUnion<TMethods extends RpcMethodMap> = {
   [K in keyof TMethods]: z.infer<TMethods[K]['params']>
 }[keyof TMethods]
 
 export function defineRpcContract<
-  TScope extends BridgeRequestScope,
+  TScope extends string,
   TChannel extends string,
   TMethods extends RpcMethodMap,
   TEvents extends RpcEventMap = Record<never, z.ZodType>,
@@ -74,10 +80,13 @@ function formatZodIssue(issue: z.core.$ZodIssue): string {
   return path ? `${path}: ${issue.message}` : issue.message
 }
 
-export function parseContractRequest<TMethods extends RpcMethodMap>(
-  contract: RpcContract<BridgeRequestScope, string, TMethods>,
+export function resolveContractMethodSpec<TMethods extends RpcMethodMap>(
+  contract: RpcContract<string, string, TMethods>,
   raw: unknown,
-): InferContractParamsUnion<TMethods> {
+): {
+  method: keyof TMethods & string
+  spec: TMethods[keyof TMethods & string]
+} {
   if (!isPlainRecord(raw) || typeof raw.method !== 'string') {
     throw new BridgeRpcError(
       'invalid_request',
@@ -91,7 +100,17 @@ export function parseContractRequest<TMethods extends RpcMethodMap>(
       `Unsupported ${contract.label} method: ${method}`,
     )
   }
-  const spec = contract.methods[method]!
+  return {
+    method: method as keyof TMethods & string,
+    spec: contract.methods[method]! as TMethods[keyof TMethods & string],
+  }
+}
+
+export function parseContractRequest<TMethods extends RpcMethodMap>(
+  contract: RpcContract<string, string, TMethods>,
+  raw: unknown,
+): InferContractParamsUnion<TMethods> {
+  const { method, spec } = resolveContractMethodSpec(contract, raw)
   const parsed = spec.params.safeParse(raw)
   if (!parsed.success) {
     const first = parsed.error.issues[0]

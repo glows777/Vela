@@ -145,24 +145,6 @@ export type HerdrWorktreePrStatus = {
   cached: boolean
 }
 
-export type HerdrWorktreeRequest =
-  | {
-      method: 'listWorktreeBranches'
-      input: HerdrListWorktreeBranchesInput
-    }
-  | {
-      method: 'inspectWorktree'
-      input: HerdrInspectWorktreeInput
-    }
-  | {
-      method: 'removeWorktree'
-      input: HerdrRemoveWorktreeInput
-    }
-  | {
-      method: 'getWorktreePrStatus'
-      input: HerdrGetWorktreePrStatusInput
-    }
-
 export interface HerdrWorktreeBridge {
   listWorktreeBranches?(
     input: HerdrListWorktreeBranchesInput,

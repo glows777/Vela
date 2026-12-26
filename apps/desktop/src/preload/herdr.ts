@@ -23,12 +23,129 @@ import {
   createSnapshotDeltaReceiver,
   type HerdrSnapshotDeltaFrame,
 } from '../shared/herdr-snapshot-delta.ts'
-import { createContractInvoker } from './contract-proxy.ts'
+import {
+  type ContractMethodSpec,
+  createContractMethodProxy,
+} from './contract-proxy.ts'
 
-const ask = createContractInvoker<HerdrRequest>(HERDR_REQUEST)
+const ask = <TResult = unknown>(request: HerdrRequest): Promise<TResult> =>
+  ipcRenderer.invoke(HERDR_REQUEST, request) as Promise<TResult>
 
 const sendControl = (control: HerdrAttachControl) => {
   ipcRenderer.send(HERDR_ATTACH_CONTROL, control)
+}
+
+type HerdrCustomBridgeKey =
+  | 'getSnapshot'
+  | 'onSnapshot'
+  | 'attach'
+  | 'onTranscriptUpdate'
+  | 'onLivePreview'
+  | 'onNavigateTerminal'
+  | 'getHostContextHookStatus'
+  | 'manageHostContextHook'
+
+type HerdrProxiedBridge = Required<
+  Omit<HerdrBridge<Message>, HerdrCustomBridgeKey>
+>
+
+const imageOptionsBuilder = (
+  terminal: unknown,
+  path: unknown,
+  options: unknown,
+): Record<string, unknown> => {
+  const thumb = (options as { thumbnail?: boolean } | undefined)?.thumbnail
+  return {
+    terminal,
+    path,
+    ...(thumb !== undefined ? { thumbnail: thumb } : {}),
+  }
+}
+
+const HERDR_PROXY_METHODS: Readonly<
+  Record<keyof HerdrProxiedBridge & HerdrRequest['method'], ContractMethodSpec>
+> = {
+  reconnect: [],
+  run: ['input'],
+  launchAgent: ['intent'],
+  resumeTerminal: ['terminal'],
+  sleepTerminal: ['terminal'],
+  wakeTerminal: ['terminal'],
+  get: ['terminal'],
+  kill: ['terminal'],
+  rm: ['terminal'],
+  label: ['terminal', 'labels'],
+  rename: ['terminal', 'title'],
+  markSeen: ['terminal', 'again'],
+  markUnread: ['terminal'],
+  setPinned: ['terminal', 'pinned'],
+  send: ['terminal', 'text', 'opts'],
+  keys: ['terminal', 'keys'],
+  interrupt: ['terminal', 'timeout'],
+  put: ['terminal', 'name', 'dataBase64'],
+  readAttachmentImage: imageOptionsBuilder,
+  readAssistantImage: imageOptionsBuilder,
+  readScreen: (terminal, opts) => {
+    const styled = (opts as { styled?: boolean } | undefined)?.styled
+    return { terminal, ...(styled !== undefined ? { styled } : {}) }
+  },
+  openInHerdr: ['terminal'],
+  renameSpace: ['input'],
+  machineConnect: ['machine'],
+  machineAdd: ['input'],
+  machineRename: ['input'],
+  machineRm: ['machine'],
+  getTranscript: ['terminal', 'watch'],
+  unwatchTranscript: ['terminal'],
+  loadEarlierTranscript: ['terminal'],
+  listTranscriptCandidates: ['terminal'],
+  bindTranscript: ['terminal', 'sessionId', 'path'],
+  getApproval: (terminal, opts) => {
+    const probe = (opts as { probeUnreported?: boolean } | undefined)
+      ?.probeUnreported
+    return {
+      terminal,
+      ...(probe !== undefined ? { probeUnreported: probe } : {}),
+    }
+  },
+  resolveApproval: ['input'],
+  setActiveTerminal: ['terminal'],
+  setDraftTerminals: ['terminals'],
+  getSettings: [],
+  saveSettings: ['patch'],
+  askSideChat: ['input'],
+  cancelSideChat: ['input'],
+  closeSideChat: ['input'],
+  getModelControl: ['terminal', 'refresh'],
+  applyModelChange: ['input'],
+  listCommands: ['terminal'],
+  enqueueMessage: ['input'],
+  steerMessage: ['input'],
+  sendQueuedNow: ['input'],
+  takeQueuedMessage: ['input'],
+  removeQueuedMessage: ['input'],
+  clearQueue: ['terminal'],
+  listRewindPoints: ['terminal'],
+  previewRewind: ['terminal', 'messageId'],
+  executeRewind: ['input'],
+  rewindForResend: ['input'],
+  branchSession: ['input'],
+  setScheduledSend: ['input'],
+  cancelScheduledSend: ['terminal'],
+  sendScheduledNow: ['terminal'],
+  archiveTerminal: ['terminal'],
+  listArchivedChats: [],
+  getArchivedTranscript: ['archiveId'],
+  loadEarlierArchivedTranscript: ['archiveId'],
+  reopenArchivedChat: ['archiveId'],
+  forgetArchivedChat: ['archiveId'],
+  searchTranscripts: ['input'],
+  getPermissionState: ['terminal'],
+  setPermissionMode: ['input'],
+  listWorktreeBranches: ['input'],
+  inspectWorktree: ['input'],
+  removeWorktree: ['input'],
+  getWorktreePrStatus: ['input'],
 }
 
 type StreamSlot = {
@@ -89,6 +206,10 @@ export function createHerdrBridge(): HerdrBridge<Message> {
   }
 
   return {
+    ...createContractMethodProxy<HerdrProxiedBridge, HerdrRequest>(
+      ask,
+      HERDR_PROXY_METHODS,
+    ),
     getSnapshot: () => snapshotReceiver.getSnapshot(),
     onSnapshot(listener) {
       if (snapshotListeners.size === 0) {
@@ -105,58 +226,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         }
       }
     },
-    reconnect: () => ask({ method: 'reconnect' }),
-    run: (input) => ask({ method: 'run', input }),
-    launchAgent: (intent) => ask({ method: 'launchAgent', intent }),
-    resumeTerminal: (terminal) => ask({ method: 'resumeTerminal', terminal }),
-    sleepTerminal: (terminal) => ask({ method: 'sleepTerminal', terminal }),
-    wakeTerminal: (terminal) => ask({ method: 'wakeTerminal', terminal }),
-    get: (terminal) => ask({ method: 'get', terminal }),
-    kill: (terminal) => ask({ method: 'kill', terminal }),
-    rm: (terminal) => ask({ method: 'rm', terminal }),
-    label: (terminal, labels) => ask({ method: 'label', terminal, labels }),
-    rename: (terminal, title) => ask({ method: 'rename', terminal, title }),
-    markSeen: (terminal, again) => ask({ method: 'markSeen', terminal, again }),
-    markUnread: (terminal) => ask({ method: 'markUnread', terminal }),
-    setPinned: (terminal, pinned) =>
-      ask({ method: 'setPinned', terminal, pinned }),
-    send: (terminal, text, opts) =>
-      ask({ method: 'send', terminal, text, opts }),
-    keys: (terminal, keys) => ask({ method: 'keys', terminal, keys }),
-    interrupt: (terminal, timeout) =>
-      ask({ method: 'interrupt', terminal, timeout }),
-    put: (terminal, name, dataBase64) =>
-      ask({ method: 'put', terminal, name, dataBase64 }),
-    readAttachmentImage: (terminal, path, options) =>
-      ask({
-        method: 'readAttachmentImage',
-        terminal,
-        path,
-        ...(options?.thumbnail !== undefined
-          ? { thumbnail: options.thumbnail }
-          : {}),
-      }),
-    readAssistantImage: (terminal, path, options) =>
-      ask({
-        method: 'readAssistantImage',
-        terminal,
-        path,
-        ...(options?.thumbnail !== undefined
-          ? { thumbnail: options.thumbnail }
-          : {}),
-      }),
-    readScreen: (terminal, opts) =>
-      ask({
-        method: 'readScreen',
-        terminal,
-        ...(opts?.styled !== undefined ? { styled: opts.styled } : {}),
-      }),
-    openInHerdr: (terminal) => ask({ method: 'openInHerdr', terminal }),
-    renameSpace: (input) => ask({ method: 'renameSpace', input }),
-    machineConnect: (machine) => ask({ method: 'machineConnect', machine }),
-    machineAdd: (input) => ask({ method: 'machineAdd', input }),
-    machineRename: (input) => ask({ method: 'machineRename', input }),
-    machineRm: (machine) => ask({ method: 'machineRm', machine }),
     attach(opts, onEvent) {
       const streamId = `hs-${nextStreamId++}`
       const slot: StreamSlot = { listener: onEvent, ready: false, queued: [] }
@@ -197,16 +266,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         )
       })
     },
-    getTranscript: (terminal, watch) =>
-      ask({ method: 'getTranscript', terminal, watch }),
-    unwatchTranscript: (terminal) =>
-      ask({ method: 'unwatchTranscript', terminal }),
-    loadEarlierTranscript: (terminal) =>
-      ask({ method: 'loadEarlierTranscript', terminal }),
-    listTranscriptCandidates: (terminal) =>
-      ask({ method: 'listTranscriptCandidates', terminal }),
-    bindTranscript: (terminal, sessionId, path) =>
-      ask({ method: 'bindTranscript', terminal, sessionId, path }),
     onTranscriptUpdate(listener) {
       const wrapped = (
         _event: Electron.IpcRendererEvent,
@@ -227,19 +286,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         ipcRenderer.off(HERDR_LIVE_PREVIEW, wrapped)
       }
     },
-    getApproval: (terminal, opts) =>
-      ask({
-        method: 'getApproval',
-        terminal,
-        ...(opts?.probeUnreported !== undefined
-          ? { probeUnreported: opts.probeUnreported }
-          : {}),
-      }),
-    resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
-    setActiveTerminal: (terminal) =>
-      ask({ method: 'setActiveTerminal', terminal }),
-    setDraftTerminals: (terminals) =>
-      ask({ method: 'setDraftTerminals', terminals }),
     onNavigateTerminal(listener) {
       const wrapped = (_event: Electron.IpcRendererEvent, address: string) =>
         listener(address)
@@ -248,8 +294,6 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         ipcRenderer.off(HERDR_NAVIGATE_TERMINAL, wrapped)
       }
     },
-    getSettings: () => ask({ method: 'getSettings' }),
-    saveSettings: (patch) => ask({ method: 'saveSettings', patch }),
     getHostContextHookStatus: () =>
       ipcRenderer.invoke(HERDR_HOST_CONTEXT_HOOK, { method: 'getStatus' }),
     manageHostContextHook: (action) =>
@@ -257,51 +301,5 @@ export function createHerdrBridge(): HerdrBridge<Message> {
         method: 'manage',
         action,
       }),
-    askSideChat: (input) => ask({ method: 'askSideChat', input }),
-    cancelSideChat: (input) => ask({ method: 'cancelSideChat', input }),
-    closeSideChat: (input) => ask({ method: 'closeSideChat', input }),
-    getModelControl: (terminal, refresh) =>
-      ask({ method: 'getModelControl', terminal, refresh }),
-    applyModelChange: (input) => ask({ method: 'applyModelChange', input }),
-    listCommands: (terminal) => ask({ method: 'listCommands', terminal }),
-    enqueueMessage: (input) => ask({ method: 'enqueueMessage', input }),
-    steerMessage: (input) => ask({ method: 'steerMessage', input }),
-    sendQueuedNow: (input) => ask({ method: 'sendQueuedNow', input }),
-    takeQueuedMessage: (input) => ask({ method: 'takeQueuedMessage', input }),
-    removeQueuedMessage: (input) =>
-      ask({ method: 'removeQueuedMessage', input }),
-    clearQueue: (terminal) => ask({ method: 'clearQueue', terminal }),
-    listRewindPoints: (terminal) =>
-      ask({ method: 'listRewindPoints', terminal }),
-    previewRewind: (terminal, messageId) =>
-      ask({ method: 'previewRewind', terminal, messageId }),
-    executeRewind: (input) => ask({ method: 'executeRewind', input }),
-    rewindForResend: (input) => ask({ method: 'rewindForResend', input }),
-    branchSession: (input) => ask({ method: 'branchSession', input }),
-    setScheduledSend: (input) => ask({ method: 'setScheduledSend', input }),
-    cancelScheduledSend: (terminal) =>
-      ask({ method: 'cancelScheduledSend', terminal }),
-    sendScheduledNow: (terminal) =>
-      ask({ method: 'sendScheduledNow', terminal }),
-    archiveTerminal: (terminal) => ask({ method: 'archiveTerminal', terminal }),
-    listArchivedChats: () => ask({ method: 'listArchivedChats' }),
-    getArchivedTranscript: (archiveId) =>
-      ask({ method: 'getArchivedTranscript', archiveId }),
-    loadEarlierArchivedTranscript: (archiveId) =>
-      ask({ method: 'loadEarlierArchivedTranscript', archiveId }),
-    reopenArchivedChat: (archiveId) =>
-      ask({ method: 'reopenArchivedChat', archiveId }),
-    forgetArchivedChat: (archiveId) =>
-      ask({ method: 'forgetArchivedChat', archiveId }),
-    searchTranscripts: (input) => ask({ method: 'searchTranscripts', input }),
-    getPermissionState: (terminal) =>
-      ask({ method: 'getPermissionState', terminal }),
-    setPermissionMode: (input) => ask({ method: 'setPermissionMode', input }),
-    listWorktreeBranches: (input) =>
-      ask({ method: 'listWorktreeBranches', input }),
-    inspectWorktree: (input) => ask({ method: 'inspectWorktree', input }),
-    removeWorktree: (input) => ask({ method: 'removeWorktree', input }),
-    getWorktreePrStatus: (input) =>
-      ask({ method: 'getWorktreePrStatus', input }),
   }
 }

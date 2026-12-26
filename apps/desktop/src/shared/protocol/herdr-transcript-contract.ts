@@ -1,0 +1,134 @@
+/**
+ * Transcript, approvals, side-chat, and slash-command RPC contract subdomain for Herdr.
+ */
+
+import { z } from 'zod'
+import {
+  boundedString,
+  HerdrResolveApprovalInputSchema,
+  HerdrSideChatAskInputSchema,
+  HerdrSideChatCancelInputSchema,
+  HerdrSideChatCloseInputSchema,
+  identifierString,
+  terminalSchema,
+} from './herdr-input-schemas.ts'
+import {
+  HerdrApprovalSnapshotSchema,
+  HerdrLivePreviewSchema,
+  HerdrResolveApprovalResultSchema,
+  HerdrSideChatAskResultSchema,
+  HerdrSlashCommandSchema,
+  HerdrTranscriptCandidateSchema,
+  HerdrTranscriptStateSchema,
+} from './herdr-wire-schemas.ts'
+
+export const HERDR_TRANSCRIPT_METHODS = {
+  getTranscript: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('getTranscript'),
+      terminal: terminalSchema,
+      watch: z.boolean({ error: 'watch must be a boolean' }).optional(),
+    }),
+    result: HerdrTranscriptStateSchema,
+  },
+  unwatchTranscript: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('unwatchTranscript'),
+      terminal: terminalSchema,
+    }),
+    result: z.void(),
+  },
+  loadEarlierTranscript: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('loadEarlierTranscript'),
+      terminal: terminalSchema,
+    }),
+    result: HerdrTranscriptStateSchema,
+  },
+  listTranscriptCandidates: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('listTranscriptCandidates'),
+      terminal: terminalSchema,
+    }),
+    result: z.array(HerdrTranscriptCandidateSchema),
+  },
+  bindTranscript: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('bindTranscript'),
+      terminal: terminalSchema,
+      sessionId: identifierString('sessionId', 128),
+      path: boundedString('path', 4096),
+    }),
+    result: HerdrTranscriptStateSchema,
+  },
+  getApproval: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('getApproval'),
+      terminal: terminalSchema,
+      probeUnreported: z
+        .boolean({ error: 'probeUnreported must be a boolean' })
+        .optional(),
+    }),
+    result: HerdrApprovalSnapshotSchema.nullable(),
+  },
+  resolveApproval: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('resolveApproval'),
+      input: HerdrResolveApprovalInputSchema,
+    }),
+    result: HerdrResolveApprovalResultSchema,
+  },
+  askSideChat: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('askSideChat'),
+      input: HerdrSideChatAskInputSchema,
+    }),
+    result: HerdrSideChatAskResultSchema,
+  },
+  cancelSideChat: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('cancelSideChat'),
+      input: HerdrSideChatCancelInputSchema,
+    }),
+    result: z.void(),
+  },
+  closeSideChat: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('closeSideChat'),
+      input: HerdrSideChatCloseInputSchema,
+    }),
+    result: z.void(),
+  },
+  listCommands: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('listCommands'),
+      terminal: terminalSchema,
+    }),
+    result: z.array(HerdrSlashCommandSchema),
+  },
+}
+
+export const HERDR_TRANSCRIPT_MODELS = {
+  HerdrLivePreview: HerdrLivePreviewSchema,
+  HerdrTranscriptState: HerdrTranscriptStateSchema,
+  HerdrTranscriptCandidate: HerdrTranscriptCandidateSchema,
+  HerdrSlashCommand: HerdrSlashCommandSchema,
+  HerdrApprovalSnapshot: HerdrApprovalSnapshotSchema,
+  HerdrResolveApprovalInput: HerdrResolveApprovalInputSchema,
+  HerdrResolveApprovalResult: HerdrResolveApprovalResultSchema,
+  HerdrSideChatAskInput: HerdrSideChatAskInputSchema,
+  HerdrSideChatAskResult: HerdrSideChatAskResultSchema,
+  HerdrSideChatCancelInput: HerdrSideChatCancelInputSchema,
+  HerdrSideChatCloseInput: HerdrSideChatCloseInputSchema,
+}

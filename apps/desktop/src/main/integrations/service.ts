@@ -28,15 +28,18 @@ import type {
   IntelligentUiSkillAction,
   IntelligentUiSkillTarget,
 } from '../../shared/integrations.ts'
-import {
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
-  type OpenArtifactsAgentAction,
-  type OpenArtifactsAgentBridge,
-  type OpenArtifactsAgentIntegrationsSnapshot,
-  type OpenArtifactsInstallableAgentId,
+import type {
+  OpenArtifactsAgentAction,
+  OpenArtifactsAgentBridge,
+  OpenArtifactsAgentIntegrationsSnapshot,
+  OpenArtifactsInstallableAgentId,
 } from '../../shared/open-artifacts.ts'
+import { parseContractRequest } from '../../shared/protocol/contract.ts'
+import { integrationsRpcContract } from '../../shared/protocol/integrations-contract.ts'
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { KeyedSerialQueue } from '../artifacts/open-artifacts-runtime.ts'
+import { dispatchValidatedIntegrationsRequest } from '../protocol-router/integrations-domain.ts'
 import {
   collectHookBadgeItems,
   collectIntelligentUiBadgeItems,
@@ -411,133 +414,19 @@ export class IntegrationsService implements IntegrationsBridge {
   }
 }
 
-const VALID_SKILL_TARGETS = new Set<string>([
-  'shared',
-  'vela',
-  'codex',
-  'claude',
-  'agy',
-  'pi',
-])
-const VALID_SKILL_ACTIONS = new Set<string>([
-  'install',
-  'update',
-  'replace',
-  'remove',
-])
-const VALID_HOOK_IDS = new Set<string>(['agy', 'claude', 'codex'])
-const VALID_HOOK_ACTIONS = new Set<string>(['install', 'update', 'remove'])
-const VALID_OPEN_ARTIFACTS_IDS = new Set<string>(
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
-)
-const VALID_OPEN_ARTIFACTS_ACTIONS = new Set<string>([
-  'install',
-  'update',
-  'uninstall',
-])
-const VALID_TERMINAL_ACTIONS = new Set<string>(['status', 'install', 'remove'])
-
-function assertAllowed<T extends string>(
-  value: unknown,
-  allowed: ReadonlySet<string>,
-  label: string,
-): T {
-  if (typeof value !== 'string' || !allowed.has(value)) {
-    throw new TypeError(`Invalid integrations ${label}`)
-  }
-  return value as T
-}
-
-function validateIntegrationsRequest(request: unknown): IntegrationsRequest {
-  if (!request || typeof request !== 'object' || Array.isArray(request)) {
-    throw new TypeError('Invalid integrations IPC request')
-  }
-  const rec = request as Record<string, unknown>
-  switch (rec.method) {
-    case 'getBadge':
-      return { method: 'getBadge' }
-    case 'getSnapshot':
-      return { method: 'getSnapshot' }
-    case 'manageSkill':
-      return {
-        method: 'manageSkill',
-        target: assertAllowed<IntelligentUiSkillTarget>(
-          rec.target,
-          VALID_SKILL_TARGETS,
-          'skill target',
-        ),
-        action: assertAllowed<IntelligentUiSkillAction>(
-          rec.action,
-          VALID_SKILL_ACTIONS,
-          'skill action',
-        ),
-      }
-    case 'manageHook':
-      return {
-        method: 'manageHook',
-        id: assertAllowed<DesktopEngineHookId>(
-          rec.id,
-          VALID_HOOK_IDS,
-          'hook id',
-        ),
-        action: assertAllowed<DesktopEngineHookAction>(
-          rec.action,
-          VALID_HOOK_ACTIONS,
-          'hook action',
-        ),
-      }
-    case 'manageOpenArtifacts':
-      return {
-        method: 'manageOpenArtifacts',
-        id: assertAllowed<OpenArtifactsInstallableAgentId>(
-          rec.id,
-          VALID_OPEN_ARTIFACTS_IDS,
-          'open-artifacts agent id',
-        ),
-        action: assertAllowed<OpenArtifactsAgentAction>(
-          rec.action,
-          VALID_OPEN_ARTIFACTS_ACTIONS,
-          'open-artifacts action',
-        ),
-      }
-    case 'manageCliLauncher':
-      return {
-        method: 'manageCliLauncher',
-        action: assertAllowed<TerminalAction>(
-          rec.action,
-          VALID_TERMINAL_ACTIONS,
-          'CLI launcher action',
-        ),
-      }
-    case 'updateAll':
-      return { method: 'updateAll' }
-    default:
-      throw new TypeError(
-        `Unsupported integrations IPC method: ${String(rec.method)}`,
-      )
-  }
-}
-
 /** Validates and dispatches an IPC request against an `IntegrationsBridge`. */
 export function dispatchIntegrationsRequest(
   bridge: IntegrationsBridge,
   request: unknown,
 ): Promise<unknown> {
-  const valid = validateIntegrationsRequest(request)
-  switch (valid.method) {
-    case 'getBadge':
-      return bridge.getBadge()
-    case 'getSnapshot':
-      return bridge.getSnapshot()
-    case 'manageSkill':
-      return bridge.manageSkill(valid.target, valid.action)
-    case 'manageHook':
-      return bridge.manageHook(valid.id, valid.action)
-    case 'manageOpenArtifacts':
-      return bridge.manageOpenArtifacts(valid.id, valid.action)
-    case 'manageCliLauncher':
-      return bridge.manageCliLauncher(valid.action)
-    case 'updateAll':
-      return bridge.updateAll()
+  let valid: IntegrationsRequest
+  try {
+    valid = parseContractRequest(integrationsRpcContract, request)
+  } catch (error) {
+    if (error instanceof BridgeRpcError && error.code === 'invalid_request') {
+      throw new TypeError(error.message)
+    }
+    throw error
   }
+  return dispatchValidatedIntegrationsRequest(bridge, valid)
 }

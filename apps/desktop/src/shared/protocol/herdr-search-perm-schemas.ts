@@ -121,6 +121,7 @@ const HerdrSetPermissionModeResultSchema = z
 
 export const HERDR_SEARCH_PERM_METHODS = {
   searchTranscripts: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('searchTranscripts'),
       input: HerdrTranscriptSearchInputSchema,
@@ -128,6 +129,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
     result: HerdrTranscriptSearchResultSchema,
   },
   getPermissionState: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('getPermissionState'),
       terminal: terminalSchema,
@@ -135,6 +137,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
     result: HerdrPermissionStateSchema.nullable(),
   },
   setPermissionMode: {
+    exposure: 'bridge' as const,
     params: z.object({
       method: z.literal('setPermissionMode'),
       input: HerdrSetPermissionModeInputSchema,

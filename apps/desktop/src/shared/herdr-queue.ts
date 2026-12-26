@@ -1,7 +1,9 @@
 /** Serializable message queue and native mid-turn steer types for Herdr terminals. */
 
-export const HERDR_MAX_QUEUE_ITEMS = 20
-export const HERDR_MAX_QUEUE_ATTACHMENTS = 16
+export {
+  HERDR_MAX_QUEUE_ATTACHMENTS,
+  HERDR_MAX_QUEUE_ITEMS,
+} from './protocol/methods.ts'
 
 export type HerdrQueuePauseReason = 'interrupted' | 'blocked' | 'error'
 

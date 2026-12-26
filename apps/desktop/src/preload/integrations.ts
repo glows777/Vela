@@ -4,20 +4,34 @@ import {
   type IntegrationsBridge,
   type IntegrationsRequest,
 } from '../shared/integrations.ts'
+import {
+  type ContractMethodSpec,
+  createContractMethodProxy,
+} from './contract-proxy.ts'
 
-const ask = <T>(request: IntegrationsRequest) =>
-  ipcRenderer.invoke(INTEGRATIONS_REQUEST, request) as Promise<T>
+const ask = <TResult = unknown>(
+  request: IntegrationsRequest,
+): Promise<TResult> =>
+  ipcRenderer.invoke(INTEGRATIONS_REQUEST, request) as Promise<TResult>
+
+const INTEGRATIONS_PROXY_METHODS: Readonly<
+  Record<
+    keyof IntegrationsBridge & IntegrationsRequest['method'],
+    ContractMethodSpec
+  >
+> = {
+  getBadge: [],
+  getSnapshot: [],
+  manageSkill: ['target', 'action'],
+  manageHook: ['id', 'action'],
+  manageOpenArtifacts: ['id', 'action'],
+  manageCliLauncher: ['action'],
+  updateAll: [],
+}
 
 export function createIntegrationsBridge(): IntegrationsBridge {
-  return {
-    getBadge: () => ask({ method: 'getBadge' }),
-    getSnapshot: () => ask({ method: 'getSnapshot' }),
-    manageSkill: (target, action) =>
-      ask({ method: 'manageSkill', target, action }),
-    manageHook: (id, action) => ask({ method: 'manageHook', id, action }),
-    manageOpenArtifacts: (id, action) =>
-      ask({ method: 'manageOpenArtifacts', id, action }),
-    manageCliLauncher: (action) => ask({ method: 'manageCliLauncher', action }),
-    updateAll: () => ask({ method: 'updateAll' }),
-  }
+  return createContractMethodProxy<IntegrationsBridge, IntegrationsRequest>(
+    ask,
+    INTEGRATIONS_PROXY_METHODS,
+  )
 }

@@ -3,6 +3,8 @@
  * supporting both Herdr terminals (local + remote) and Vela Project sessions.
  */
 
+import type { WorkspaceContractRequest } from './protocol/workspace-contract.ts'
+
 export { WORKSPACE_INSPECTOR_REQUEST } from './protocol/methods.ts'
 
 export type WorkspaceInspectorTarget =
@@ -139,56 +141,8 @@ export type WorkspaceBranchDiff = {
   patch?: WorkspaceDiffPatch
 }
 
-export type WorkspaceInspectorRequest =
-  | { method: 'gitStatus'; target: WorkspaceInspectorTarget }
-  | {
-      method: 'gitDiff'
-      target: WorkspaceInspectorTarget
-      options: WorkspaceDiffOptions
-    }
-  | {
-      method: 'gitBranchDiff'
-      target: WorkspaceInspectorTarget
-      options?: WorkspaceBranchDiffOptions
-    }
-  | {
-      method: 'stage'
-      target: WorkspaceInspectorTarget
-      paths: string[] | 'all'
-    }
-  | {
-      method: 'unstage'
-      target: WorkspaceInspectorTarget
-      paths: string[] | 'all'
-    }
-  | {
-      method: 'discard'
-      target: WorkspaceInspectorTarget
-      path: string
-      untracked?: boolean
-    }
-  | {
-      method: 'commit'
-      target: WorkspaceInspectorTarget
-      message: string
-      stageAll?: boolean
-    }
-  | { method: 'push'; target: WorkspaceInspectorTarget }
-  | { method: 'gitLog'; target: WorkspaceInspectorTarget; limit?: number }
-  | {
-      method: 'gitCommitDetail'
-      target: WorkspaceInspectorTarget
-      sha: string
-    }
-  | {
-      method: 'gitCommitDiff'
-      target: WorkspaceInspectorTarget
-      sha: string
-      path: string
-    }
-  | { method: 'listDir'; target: WorkspaceInspectorTarget; dir?: string }
-  | { method: 'searchFiles'; target: WorkspaceInspectorTarget; query: string }
-  | { method: 'readFile'; target: WorkspaceInspectorTarget; path: string }
+/** Single source of truth: derived via `z.infer` from `shared/protocol/workspace-contract.ts`. */
+export type WorkspaceInspectorRequest = WorkspaceContractRequest
 
 export interface WorkspaceInspectorBridge {
   gitStatus(target: WorkspaceInspectorTarget): Promise<WorkspaceGitStatus>

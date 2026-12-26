@@ -105,6 +105,7 @@ export function setupMobileBridgeIpc(options: {
 
   const controller = createMobileBridgeController({
     runtime: options.herdrController.runtime,
+    router: options.herdrController.router,
     workspaceResolver: options.workspaceResolver,
     bridgeVersion: app.getVersion(),
     userDataDir: options.userDataDir,
