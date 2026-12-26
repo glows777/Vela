@@ -366,6 +366,49 @@ export class WorktreePrService {
     this.cache.set(key, { status, expiresAtMs: this.now() + ttlMs })
   }
 
+  private readCachedOrBackoff(
+    input: HerdrGetWorktreePrStatusInput,
+    machineKey: string,
+    repoKey: string,
+    key: string,
+    branch: string,
+    now: number,
+  ): HerdrWorktreePrStatus | null {
+    const backoff = this.machineBackoff.get(machineKey)
+    if (backoff && backoff.untilMs > now) {
+      return {
+        available: false,
+        reason: backoff.reason,
+        error: backoff.error,
+        branch,
+        pr: null,
+        checkedAtMs: now,
+        cached: true,
+      }
+    }
+
+    const notGh = this.notGithubUntil.get(repoKey)
+    if (!input.refresh && notGh && notGh.untilMs > now) {
+      return {
+        available: false,
+        reason: 'not_github',
+        error: notGh.error,
+        branch,
+        pr: null,
+        checkedAtMs: now,
+        cached: true,
+      }
+    }
+
+    if (!input.refresh) {
+      const cached = this.cache.get(key)
+      if (cached && cached.expiresAtMs > now) {
+        return { ...cached.status, cached: true }
+      }
+    }
+    return null
+  }
+
   async getPrStatus(
     input: HerdrGetWorktreePrStatusInput,
     resolved: {
@@ -391,47 +434,40 @@ export class WorktreePrService {
     }
 
     const machineKey = machine ?? ''
-    const backoff = this.machineBackoff.get(machineKey)
-    if (backoff && backoff.untilMs > now) {
-      return {
-        available: false,
-        reason: backoff.reason,
-        error: backoff.error,
-        branch,
-        pr: null,
-        checkedAtMs: now,
-        cached: true,
-      }
-    }
-
     const repoKey = `${machineKey}\0${repoRoot}`
-    const notGh = this.notGithubUntil.get(repoKey)
-    if (!input.refresh && notGh && notGh.untilMs > now) {
-      return {
-        available: false,
-        reason: 'not_github',
-        error: notGh.error,
-        branch,
-        pr: null,
-        checkedAtMs: now,
-        cached: true,
-      }
-    }
-
     const key = `${repoKey}\0${branch}`
-    if (!input.refresh) {
-      const cached = this.cache.get(key)
-      if (cached && cached.expiresAtMs > now) {
-        return { ...cached.status, cached: true }
-      }
-    }
+    const immediate = this.readCachedOrBackoff(
+      input,
+      machineKey,
+      repoKey,
+      key,
+      branch,
+      now,
+    )
+    if (immediate) return immediate
 
     const existingFlight = this.inFlight.get(key)
     if (existingFlight) return existingFlight
 
-    const promise = this.withSlot(() =>
-      this.fetchPrStatus(machine, machineKey, repoRoot, repoKey, key, branch),
-    ).finally(() => {
+    const promise = this.withSlot(async () => {
+      const rechecked = this.readCachedOrBackoff(
+        input,
+        machineKey,
+        repoKey,
+        key,
+        branch,
+        this.now(),
+      )
+      if (rechecked) return rechecked
+      return this.fetchPrStatus(
+        machine,
+        machineKey,
+        repoRoot,
+        repoKey,
+        key,
+        branch,
+      )
+    }).finally(() => {
       if (this.inFlight.get(key) === promise) {
         this.inFlight.delete(key)
       }

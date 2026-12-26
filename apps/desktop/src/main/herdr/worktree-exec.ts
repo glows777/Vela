@@ -61,6 +61,9 @@ const REMOTE_EXPAND_TILDE_SCRIPT = [
   'esac',
 ].join('\n')
 
+const REMOTE_SETUP_MISSING_SENTINEL = '__VELA_WORKTREE_SETUP_MISSING_96__'
+const REMOTE_SETUP_SYMLINK_SENTINEL = '__VELA_WORKTREE_SETUP_SYMLINK_97__'
+
 const REMOTE_SETUP_SCRIPT = [
   'set -eu',
   'wt="$1"',
@@ -68,11 +71,11 @@ const REMOTE_SETUP_SCRIPT = [
   'pick_script() {',
   '  dir="$1"',
   '  if [ -L "$dir/.vela" ] || [ -L "$dir/.vela/worktree-setup.sh" ]; then',
-  '    printf "SYMLINK_REJECTED:%s/.vela/worktree-setup.sh\\n" "$dir" >&2',
+  `    printf "${REMOTE_SETUP_SYMLINK_SENTINEL}:%s/.vela/worktree-setup.sh\\n" "$dir" >&2`,
   '    return 97',
   '  fi',
   '  if [ -e "$dir/.vela/worktree-setup.sh" ] && [ ! -f "$dir/.vela/worktree-setup.sh" ]; then',
-  '    printf "NON_REGULAR_REJECTED:%s/.vela/worktree-setup.sh\\n" "$dir" >&2',
+  `    printf "${REMOTE_SETUP_SYMLINK_SENTINEL}:%s/.vela/worktree-setup.sh\\n" "$dir" >&2`,
   '    return 97',
   '  fi',
   '  if [ -f "$dir/.vela/worktree-setup.sh" ]; then',
@@ -89,7 +92,7 @@ const REMOTE_SETUP_SCRIPT = [
   '  rc=0',
   '  script="$(pick_script "$repo")" || rc=$?',
   '  if [ "$rc" -eq 97 ]; then exit 97; fi',
-  '  if [ "$rc" -ne 0 ]; then exit 96; fi',
+  `  if [ "$rc" -ne 0 ]; then printf "${REMOTE_SETUP_MISSING_SENTINEL}\\n"; exit 96; fi`,
   'fi',
   'cd "$wt"',
   'if [ -x "$script" ]; then',
@@ -503,8 +506,14 @@ export async function runWorktreeSetupScript(
     env: setupEnv,
     timeoutMs: ctx.setupTimeoutMs,
   })
-  if (res.code === 96) return { ran: false }
-  if (res.code === 97) {
+  if (
+    res.code === 96 &&
+    res.stdout.trim() === REMOTE_SETUP_MISSING_SENTINEL &&
+    res.stderr.trim() === ''
+  ) {
+    return { ran: false }
+  }
+  if (res.code === 97 && res.stderr.includes(REMOTE_SETUP_SYMLINK_SENTINEL)) {
     throw new Error(
       `Refusing to execute symlinked or non-regular remote worktree setup script on "${input.machine}": ${res.stderr.trim()}`,
     )

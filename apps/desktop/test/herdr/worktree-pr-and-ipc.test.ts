@@ -525,6 +525,46 @@ describe('WorktreePrService parsing, CI rollup, throttling, TTL cache, and backo
     expect(realGh.available).toBe(true)
     expect(realGh.pr?.number).toBe(1241)
     expect(realGh.pr?.ci).toBe('passing')
+
+    // 9. Queued callers recheck backoff inside withSlot so a rate limit on call #1 prevents queued #2/#3 from calling gh.
+    let queuedRlExecs = 0
+    const queuedRlSvc = new WorktreePrService({
+      exec: async () => {
+        queuedRlExecs++
+        await Bun.sleep(10)
+        return {
+          stdout: '',
+          stderr: 'HTTP 429: secondary rate limit exceeded',
+          code: 1,
+          timedOut: false,
+        }
+      },
+      maxConcurrency: 1,
+      rateLimitBaseBackoffMs: 5_000,
+      now: () => clock,
+    })
+    disposables.push(queuedRlSvc)
+    const [q1, q2, q3] = await Promise.all([
+      queuedRlSvc.getPrStatus(
+        { repoPath: '/repos/Vela', branch: 'feat/q1' },
+        { machine: null, repoRoot: '/repos/Vela', branch: 'feat/q1' },
+      ),
+      queuedRlSvc.getPrStatus(
+        { repoPath: '/repos/Vela', branch: 'feat/q2' },
+        { machine: null, repoRoot: '/repos/Vela', branch: 'feat/q2' },
+      ),
+      queuedRlSvc.getPrStatus(
+        { repoPath: '/repos/Vela', branch: 'feat/q3' },
+        { machine: null, repoRoot: '/repos/Vela', branch: 'feat/q3' },
+      ),
+    ])
+    expect(queuedRlExecs).toBe(1)
+    expect(q1.reason).toBe('rate_limited')
+    expect(q1.cached).toBe(false)
+    expect(q2.reason).toBe('rate_limited')
+    expect(q2.cached).toBe(true)
+    expect(q3.reason).toBe('rate_limited')
+    expect(q3.cached).toBe(true)
   })
 })
 

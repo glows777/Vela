@@ -676,6 +676,26 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
       }),
     ).rejects.toThrow(/symlinked or non-regular/)
     expect(git(repoDir, 'branch', '--list', 'feat/remote-sym-dir')).toBe('')
+
+    // Real remote setup script exiting 96 must fail loudly and roll back (not be misclassified as missing!).
+    rmSync(join(repoDir, '.vela'), { recursive: true, force: true })
+    mkdirSync(join(repoDir, '.vela'), { recursive: true })
+    writeFileSync(
+      join(repoDir, '.vela', 'worktree-setup.sh'),
+      '#!/bin/sh\necho "custom failure 96" >&2\nexit 96\n',
+      'utf8',
+    )
+    git(repoDir, 'add', '-A')
+    git(repoDir, 'commit', '-m', 'Setup script exiting 96')
+    await expect(
+      svc.createWorktree({
+        machine: 'mbp',
+        repoPath: repoDir,
+        branchName: 'feat/remote-exit-96',
+        idSuffix: 'rs3',
+      }),
+    ).rejects.toThrow(/failed with exit code 96.*custom failure 96/)
+    expect(git(repoDir, 'branch', '--list', 'feat/remote-exit-96')).toBe('')
   })
 
   test('never marks unmerged worktree landed on non-standard default branch and supports symlinked local workspace paths', async () => {
