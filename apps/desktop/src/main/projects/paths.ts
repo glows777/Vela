@@ -141,7 +141,13 @@ export function physicalPath(targetPath: string): string {
         )
       }
     }
-    return realpathSync(full)
+    try {
+      return realpathSync(full)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+      // Non-symlink path vanished concurrently (e.g. racing deleteProject): fall through to ancestor resolution.
+    }
   }
   const parent = dirname(full)
   if (parent === full) {
@@ -242,7 +248,17 @@ export function assertContainedPath(
           `Refusing hard-linked file inside boundary ${resolvedRoot}: ${cur}`,
         )
       }
-      const realCur = realpathSync(cur)
+      let realCur: string
+      try {
+        realCur = realpathSync(cur)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          // Non-symlink tail vanished concurrently (e.g. racing deleteProject); treat as non-existent tail.
+          break
+        }
+        throw error
+      }
       if (!isPathStrictlyInside(realRoot, realCur)) {
         throw new Error(
           `Resolved path escapes boundary ${realRoot}: ${cur} -> ${realCur}`,

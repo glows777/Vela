@@ -186,18 +186,13 @@ for (let i = 0; i < count; i++) {
     ).toEqual([])
   })
 
-  test('deleteProject racing concurrent library mutations across OS processes never resurrects a ghost directory', async () => {
+  test('deleteProject racing concurrent library mutations across OS processes never resurrects a ghost directory or crashes with raw ENOENT', async () => {
     const agentDir = makeTempDir('vela-mp-lib-del-')
     const scriptDir = makeTempDir('vela-mp-lib-del-script-')
     const extDir = makeTempDir('vela-mp-lib-del-ext-')
     writeFileSync(join(extDir, 'doc.md'), 'host doc')
 
     const store = new ProjectStore({ agentDir, env: {} })
-    const proj = await store.createProject({
-      name: 'Doomed Library',
-      slug: 'doomed-lib',
-    })
-
     const storePath = resolve(DESKTOP_ROOT, 'src/main/projects/store.ts')
     const libPath = resolve(
       DESKTOP_ROOT,
@@ -209,9 +204,10 @@ for (let i = 0; i < count; i++) {
     writeFileSync(
       mutatorScript,
       `
+import { writeFileSync } from 'node:fs'
 import { ProjectLibraryService } from ${JSON.stringify(libPath)}
 
-const [agentDir, slug, extDir, idx] = process.argv.slice(2)
+const [agentDir, slug, extDir, readyFile, idx] = process.argv.slice(2)
 const library = new ProjectLibraryService({ agentDir, env: {} })
 
 const allowMissing = (error: unknown) => {
@@ -219,7 +215,9 @@ const allowMissing = (error: unknown) => {
   if (!msg.includes('does not exist')) throw error
 }
 
-for (let i = 0; i < 4; i++) {
+writeFileSync(readyFile, 'ready')
+
+for (let i = 0; i < 12; i++) {
   await library.createFolder(slug, \`dir-\${idx}-\${i}\`).catch(allowMissing)
   await library.writeFile(slug, {
     relativePath: \`dir-\${idx}-\${i}/file.md\`,
@@ -238,42 +236,89 @@ for (let i = 0; i < 4; i++) {
     writeFileSync(
       deleterScript,
       `
+import { existsSync } from 'node:fs'
 import { ProjectStore } from ${JSON.stringify(storePath)}
-const [agentDir, slug] = process.argv.slice(2)
+const [agentDir, slug, ...readyFiles] = process.argv.slice(2)
 const store = new ProjectStore({ agentDir, env: {} })
-await new Promise((r) => setTimeout(r, 15))
+const deadline = Date.now() + 5_000
+while (Date.now() < deadline && !readyFiles.every((f) => existsSync(f))) {
+  await new Promise((r) => setTimeout(r, 2))
+}
+await new Promise((r) => setTimeout(r, 8))
 await store.deleteProject(slug)
 `,
     )
 
-    const results = await Promise.all([
-      runBunWorker(deleterScript, [agentDir, proj.slug]),
-      ...Array.from({ length: 4 }, (_, idx) =>
-        runBunWorker(mutatorScript, [agentDir, proj.slug, extDir, String(idx)]),
-      ),
-    ])
-    for (const res of results) {
-      if (res.code !== 0) {
-        throw new Error(
-          `Delete-vs-library race worker failed (exit ${res.code}): ${res.stderr}`,
-        )
+    // Run 3 back-to-back synchronized delete-vs-5-mutator rounds to reliably exercise the lstat->realpath race window.
+    for (let round = 0; round < 3; round++) {
+      const slug = `doomed-lib-${round}`
+      await store.createProject({ name: `Doomed Library ${round}`, slug })
+      const readyFiles = Array.from({ length: 5 }, (_, idx) =>
+        join(scriptDir, `ready-${round}-${idx}`),
+      )
+
+      const results = await Promise.all([
+        runBunWorker(deleterScript, [agentDir, slug, ...readyFiles]),
+        ...readyFiles.map((readyFile, idx) =>
+          runBunWorker(mutatorScript, [
+            agentDir,
+            slug,
+            extDir,
+            readyFile,
+            String(idx),
+          ]),
+        ),
+      ])
+      for (const res of results) {
+        if (res.code !== 0) {
+          throw new Error(
+            `Delete-vs-library race worker failed in round ${round} (exit ${res.code}): ${res.stderr}`,
+          )
+        }
       }
+
+      // Project directory must be completely gone (zero ghost resurrection), zero locks, host extDir untouched
+      expect(existsSync(store.layoutFor(slug).projectDir)).toBe(false)
+      expect(await store.getProject(slug)).toBeNull()
+      expect(existsSync(join(extDir, 'doc.md'))).toBe(true)
+      expect(
+        readdirSync(store.root.projectsRoot).filter(
+          (f) => f.includes('.tmp.') || f.endsWith('.lock'),
+        ),
+      ).toEqual([])
+      const recreated = await store.createProject({
+        name: `Doomed Reborn ${round}`,
+        slug,
+      })
+      expect(recreated.slug).toBe(slug)
     }
 
-    // Project directory must be completely gone (zero ghost resurrection), zero locks, host extDir untouched
-    expect(existsSync(store.layoutFor(proj.slug).projectDir)).toBe(false)
-    expect(await store.getProject(proj.slug)).toBeNull()
-    expect(existsSync(join(extDir, 'doc.md'))).toBe(true)
-    expect(
-      readdirSync(store.root.projectsRoot).filter(
-        (f) => f.includes('.tmp.') || f.endsWith('.lock'),
-      ),
-    ).toEqual([])
-    const recreated = await store.createProject({
-      name: 'Doomed Reborn',
-      slug: proj.slug,
-    })
-    expect(recreated.slug).toBe(proj.slug)
+    // Tight lstatSync->realpathSync TOCTOU regression: hammering getProject/listTree/writeFile during deleteProject never throws raw ENOENT
+    for (let round = 0; round < 20; round++) {
+      const slug = `toctou-lib-${round}`
+      await store.createProject({ name: `TOCTOU ${round}`, slug })
+      for (let f = 0; f < 6; f++) {
+        await new ProjectLibraryService({ agentDir, env: {}, store }).writeFile(
+          slug,
+          { relativePath: `d${f}/file.txt`, content: 'payload' },
+        )
+      }
+      const lib = new ProjectLibraryService({ agentDir, env: {}, store })
+      const delPromise = store.deleteProject(slug)
+      for (let i = 0; i < 60; i++) {
+        const proj = await store.getProject(slug)
+        if (!proj) break
+        try {
+          await lib.listTree(slug)
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error)
+          if (!msg.includes('does not exist')) throw error
+          break
+        }
+      }
+      await delPromise
+      expect(existsSync(store.layoutFor(slug).projectDir)).toBe(false)
+    }
   })
 
   test('concurrent removeEntry during listTree never throws unhandled ENOENT', async () => {

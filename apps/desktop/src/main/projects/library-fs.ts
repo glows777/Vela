@@ -234,6 +234,12 @@ async function resolveLinkedFileContained(
       resolved = await realpath(next)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
+      if (!info.isSymbolicLink() && code === 'ENOENT') {
+        throw makeErrnoError(
+          `Library file not found in linked folder "${folder.name}": "${subpath}".`,
+          'ENOENT',
+        )
+      }
       throw new Error(
         `Refusing dangling or unresolvable symbolic link inside linked folder "${folder.name}": "${subpath}"${code ? ` (${code})` : ''}.`,
       )
