@@ -37,6 +37,12 @@
     "other": "有 {countWord} 项待你确认"
   },
   "nav.home.herdrStartHint": "通过 herdr-core 启动 {name}",
+  "nav.home.herdrStartHintWorktree": "通过 herdr-core 在新的 Git Worktree 中启动 {name}",
+  "nav.home.herdrWorktree.chipOff": "Worktree",
+  "nav.home.herdrWorktree.chipTitle": "工作区与 Git Worktree 选项",
+  "nav.home.herdrWorktree.heading": "工作区与 Worktree",
+  "nav.home.herdrWorktree.homeFolder": "主目录",
+  "nav.home.herdrWorktree.workspaceLabel": "工作区",
   "nav.home.herdrTarget.agyPlaceholder": "开始一个 Antigravity 会话…",
   "nav.home.herdrTarget.claudePlaceholder": "开始一个 Claude Code 会话…",
   "nav.home.herdrTarget.codexPlaceholder": "开始一个 Codex 会话…",

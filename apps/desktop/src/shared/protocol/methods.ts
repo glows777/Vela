@@ -9,6 +9,7 @@ export const WORKSPACE_INSPECTOR_REQUEST = 'vela:workspace-inspector:request'
 export const WORKSPACE_INSPECTOR_METHODS = [
   'gitStatus',
   'gitDiff',
+  'gitBranchDiff',
   'stage',
   'unstage',
   'discard',

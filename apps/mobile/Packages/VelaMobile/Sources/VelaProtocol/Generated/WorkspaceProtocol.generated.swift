@@ -3,6 +3,74 @@
 
 import Foundation
 public extension GeneratedProtocol {
+    struct WorkspaceBranchDiff: Codable, Sendable, Equatable {
+        public var baseRef: String
+        public var files: [WorkspaceBranchDiffFile]
+        public var patch: WorkspaceDiffPatch?
+
+        public init(
+            baseRef: String,
+            files: [WorkspaceBranchDiffFile],
+            patch: WorkspaceDiffPatch? = nil
+        ) {
+            self.baseRef = baseRef
+            self.files = files
+            self.patch = patch
+        }
+    }
+
+    struct WorkspaceBranchDiffFile: Codable, Sendable, Equatable {
+        public var path: String
+        public var status: WorkspaceFileStatusCode
+        public var additions: Int?
+        public var deletions: Int?
+        public var binary: Bool
+
+        public init(
+            path: String,
+            status: WorkspaceFileStatusCode,
+            additions: Int? = nil,
+            deletions: Int? = nil,
+            binary: Bool
+        ) {
+            self.path = path
+            self.status = status
+            self.additions = additions
+            self.deletions = deletions
+            self.binary = binary
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case path
+            case status
+            case additions
+            case deletions
+            case binary
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(path, forKey: .path)
+            try container.encode(status, forKey: .status)
+            try container.encode(additions, forKey: .additions)
+            try container.encode(deletions, forKey: .deletions)
+            try container.encode(binary, forKey: .binary)
+        }
+    }
+
+    struct WorkspaceBranchDiffOptions: Codable, Sendable, Equatable {
+        public var baseRef: String?
+        public var path: String?
+
+        public init(
+            baseRef: String? = nil,
+            path: String? = nil
+        ) {
+            self.baseRef = baseRef
+            self.path = path
+        }
+    }
+
     struct WorkspaceChangedFile: Codable, Sendable, Equatable {
         public var path: String
         public var origPath: String?

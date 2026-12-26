@@ -81,6 +81,17 @@ export const agentSidebarStyles = {
   trailingSlot: 'relative z-[1] inline-flex flex-none items-center gap-[5px]',
   trailingHideOnHover:
     'group-hover/row:opacity-0 group-focus-within/row:opacity-0 [transition:opacity_100ms_var(--vela-ease-standard)]',
+  prBadge:
+    'inline-flex flex-none items-center gap-[3.5px] h-[16px] px-[5px] rounded-[var(--vela-radius-pill)] bg-fill-quiet text-muted font-mono text-[10px] font-medium leading-none tabular-nums group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  prBadgeFailing: 'bg-accent-soft text-accent-ink',
+  prCiDot: 'size-[5px] flex-none rounded-[var(--vela-radius-round)]',
+  prCiPassing: 'bg-live-dot',
+  prCiFailing: 'bg-accent',
+  prCiPending: 'bg-subtle',
+  worktreeLanded:
+    'inline-flex flex-none items-center h-[16px] px-[5px] rounded-[var(--vela-radius-pill)] bg-fill-quiet text-subtle text-[10px] font-medium leading-none group-aria-[current=page]/nav-row:text-on-nav-selected-hint',
+  worktreeDirtyDot:
+    'size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-accent',
   jumpBadge:
     'relative z-[1] inline-flex flex-none items-center justify-center min-w-[17px] h-[17px] px-[4px] rounded-[5px] border border-hairline bg-paper font-mono text-[10px] font-semibold leading-none tabular-nums text-muted shadow-[0_1px_1px_rgba(0,0,0,0.04)]',
   rowHoverActions:

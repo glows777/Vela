@@ -105,10 +105,11 @@ export function stepSpaceIndex(
   return (((current + delta) % total) + total) % total
 }
 
+/** Supports Git worktrees on both local and remote SSH spaces with a known folder. */
 export function canUseFastLauncherWorktree(
   space: FastLauncherSpace | undefined,
 ): boolean {
-  return Boolean(space && space.machine === null && space.folder?.trim())
+  return Boolean(space?.folder?.trim())
 }
 
 /** Resolves the default target space & launch request for direct `Cmd+N` or Fast Launcher selection. */
@@ -116,17 +117,23 @@ export function buildFastLauncherRequest({
   agent,
   space,
   worktree = false,
+  worktreeBaseRef,
   bypassPermissions,
 }: {
   agent: string
   space?: FastLauncherSpace
   worktree?: boolean
+  worktreeBaseRef?: string
   bypassPermissions?: boolean
 }): HerdrLaunchRequest {
   const machine = space?.machine ?? null
   const folder = space?.folder?.trim() ?? ''
   const spaceId = space?.realSpaceId
   const useWorktree = Boolean(worktree && canUseFastLauncherWorktree(space))
+  const trimmedBaseRef =
+    useWorktree && worktreeBaseRef?.trim() && worktreeBaseRef.trim() !== 'HEAD'
+      ? worktreeBaseRef.trim()
+      : undefined
   const isShell = agent === 'zsh'
   const engineLabel = herdrEngineDisplayName(agent)
   const title =
@@ -142,6 +149,7 @@ export function buildFastLauncherRequest({
     ...(spaceId && !spaceId.startsWith('folder:') ? { spaceId } : {}),
     ...(includeBypass ? { bypassPermissions } : {}),
     ...(useWorktree ? { worktree: true } : {}),
+    ...(trimmedBaseRef ? { worktreeBaseRef: trimmedBaseRef } : {}),
   }
   const input = buildHerdrRunInput({
     machine: targetMachine,
@@ -152,6 +160,7 @@ export function buildFastLauncherRequest({
     ...(spaceId ? { spaceId } : {}),
     ...(includeBypass ? { bypassPermissions } : {}),
     ...(useWorktree ? { worktree: true } : {}),
+    ...(trimmedBaseRef ? { worktreeBaseRef: trimmedBaseRef } : {}),
   })
   return {
     intent,

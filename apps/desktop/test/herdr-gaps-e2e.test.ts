@@ -733,6 +733,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
     )
     expect(spaceMenuIds).toEqual([
       'new-agent',
+      'new-agent-worktree',
       'new-terminal',
       'rename-space',
       'mute-space',

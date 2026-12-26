@@ -7,6 +7,7 @@
 import { z } from 'zod'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
 import { defineRpcContract } from './contract.ts'
+import { safeGitRefSchema } from './herdr-input-schemas.ts'
 import { WORKSPACE_INSPECTOR_REQUEST } from './methods.ts'
 
 const MAX_IDENTIFIER_LENGTH = 256
@@ -335,6 +336,31 @@ const WorkspaceDiffOptionsSchema = z
   })
   .meta({ id: 'WorkspaceDiffOptions' })
 
+const WorkspaceBranchDiffOptionsSchema = z
+  .object({
+    baseRef: safeGitRefSchema('options.baseRef').optional(),
+    path: relativePathSchema('options.path').optional(),
+  })
+  .meta({ id: 'WorkspaceBranchDiffOptions' })
+
+const WorkspaceBranchDiffFileSchema = z
+  .object({
+    path: z.string(),
+    status: WorkspaceFileStatusCodeSchema,
+    additions: z.number().int().nullable(),
+    deletions: z.number().int().nullable(),
+    binary: z.boolean(),
+  })
+  .meta({ id: 'WorkspaceBranchDiffFile' })
+
+const WorkspaceBranchDiffSchema = z
+  .object({
+    baseRef: z.string(),
+    files: z.array(WorkspaceBranchDiffFileSchema),
+    patch: WorkspaceDiffPatchSchema.optional(),
+  })
+  .meta({ id: 'WorkspaceBranchDiff' })
+
 export const workspaceRpcContract = defineRpcContract({
   scope: 'workspace',
   channel: WORKSPACE_INSPECTOR_REQUEST,
@@ -354,6 +380,14 @@ export const workspaceRpcContract = defineRpcContract({
         options: WorkspaceDiffOptionsSchema,
       }),
       result: WorkspaceDiffPatchSchema,
+    },
+    gitBranchDiff: {
+      params: z.object({
+        method: z.literal('gitBranchDiff'),
+        target: WorkspaceInspectorTargetSchema,
+        options: WorkspaceBranchDiffOptionsSchema.optional(),
+      }),
+      result: WorkspaceBranchDiffSchema,
     },
     stage: {
       params: z.object({
@@ -477,5 +511,8 @@ export const workspaceRpcContract = defineRpcContract({
     WorkspaceCommitResult: WorkspaceCommitResultSchema,
     WorkspacePushResult: WorkspacePushResultSchema,
     WorkspaceDiffOptions: WorkspaceDiffOptionsSchema,
+    WorkspaceBranchDiffOptions: WorkspaceBranchDiffOptionsSchema,
+    WorkspaceBranchDiffFile: WorkspaceBranchDiffFileSchema,
+    WorkspaceBranchDiff: WorkspaceBranchDiffSchema,
   },
 })

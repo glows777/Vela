@@ -27,7 +27,14 @@ import {
   resolveInitialSpaceSelection,
 } from './new-agent-spaces.ts'
 import type { HerdrLaunchRequest } from './use-herdr-launch.ts'
+import { useWorktreeBranches } from './use-worktree-branches.ts'
 import { pathBasename } from './view-helpers.ts'
+import { WorktreeLaunchCard } from './worktree-launch-controls.tsx'
+import {
+  loadWorktreeWorkspacePref,
+  resolveDefaultWorktreeBaseRef,
+  saveWorktreeWorkspacePref,
+} from './worktree-prefs.ts'
 
 export type NewAgentPrefill = {
   machine?: string | null
@@ -35,6 +42,8 @@ export type NewAgentPrefill = {
   spaceId?: string
   agent?: string
   firstMessage?: string
+  worktree?: boolean
+  worktreeBaseRef?: string
 }
 
 const TEMPLATE_PREFIX = 'template:'
@@ -106,6 +115,7 @@ export function buildHerdrRunInput({
   spaceId,
   bypassPermissions,
   worktree,
+  worktreeBaseRef,
 }: {
   machine: string
   agent: string
@@ -115,6 +125,7 @@ export function buildHerdrRunInput({
   spaceId?: string
   bypassPermissions?: boolean
   worktree?: boolean
+  worktreeBaseRef?: string
 }): HerdrRunInput {
   const isTemplate = agent.startsWith(TEMPLATE_PREFIX)
   const command = isTemplate ? agent.slice(TEMPLATE_PREFIX.length) : agent
@@ -152,6 +163,9 @@ export function buildHerdrRunInput({
       ? { bypassPermissions }
       : {}),
     ...(worktree ? { worktree: true } : {}),
+    ...(worktree && worktreeBaseRef?.trim()
+      ? { worktreeBaseRef: worktreeBaseRef.trim() }
+      : {}),
   }
 }
 
@@ -189,6 +203,8 @@ export function NewAgentDialog({
   const [name, setName] = useState('')
   const [firstMessage, setFirstMessage] = useState('')
   const [bypassPermissions, setBypassPermissions] = useState(false)
+  const [worktree, setWorktree] = useState(false)
+  const [worktreeBaseRef, setWorktreeBaseRef] = useState('')
   const [error, setError] = useState('')
   const submittedRef = useRef(false)
   const wasOpenRef = useRef(false)
@@ -232,6 +248,14 @@ export function NewAgentDialog({
     setName('')
     setFirstMessage(prefill?.firstMessage ?? '')
     setBypassPermissions(false)
+    const initialMachineOrNull =
+      initial.machine === LOCAL_MACHINE_VALUE ? null : initial.machine
+    const savedPref = loadWorktreeWorkspacePref(
+      initialMachineOrNull,
+      initial.folder,
+    )
+    setWorktree(prefill?.worktree ?? savedPref?.enabled ?? false)
+    setWorktreeBaseRef(prefill?.worktreeBaseRef ?? savedPref?.baseRef ?? '')
     setError('')
   }, [open, prefill])
 
@@ -351,10 +375,28 @@ export function NewAgentDialog({
   }, [snapshot.templates, t])
 
   const isLocal = effectiveMachine === LOCAL_MACHINE_VALUE
+  const effectiveMachineOrNull = isLocal ? null : effectiveMachine
+  const effectiveFolder = selectedSpace ? (selectedSpace.folder ?? '') : folder
   const isShell = agent === 'zsh'
   const connected = snapshot.connection === 'connected'
   const showBypassControl = supportsHerdrBypassPermissions(agent)
   const bypassFlag = showBypassControl ? bypassPermissionsFlagFor(agent) : null
+
+  const branchesState = useWorktreeBranches({
+    enabled: open && worktree && effectiveFolder.trim().length > 0,
+    machine: effectiveMachineOrNull,
+    repoPath: effectiveFolder,
+    debounceMs: isCustomSpace ? 220 : 0,
+  })
+  const worktreeBlocked = Boolean(
+    worktree &&
+      effectiveFolder.trim() &&
+      (branchesState.isNotGitRepo || branchesState.loading),
+  )
+  const resolvedWorktreeBaseRef = useMemo(
+    () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
+    [branchesState.result, worktreeBaseRef],
+  )
 
   const spaceNote = useMemo(() => {
     if (!selectedSpace) return undefined
@@ -394,6 +436,18 @@ export function NewAgentDialog({
       : t('herdr.newAgent.spaceNoteFolderLocal')
   }, [selectedSpace, homeDir, t])
 
+  const syncWorktreePrefForTarget = (
+    targetMachine: string,
+    targetFolder: string,
+  ) => {
+    const saved = loadWorktreeWorkspacePref(
+      targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine,
+      targetFolder,
+    )
+    setWorktree(saved?.enabled ?? false)
+    setWorktreeBaseRef(saved?.baseRef ?? '')
+  }
+
   const handleSpaceChange = (nextKey: string) => {
     if (nextKey === CUSTOM_SPACE_VALUE) {
       if (!selectedSpace) {
@@ -403,13 +457,17 @@ export function NewAgentDialog({
       setMachine(effectiveMachine)
       setFolder('')
       setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
+      syncWorktreePrefForTarget(effectiveMachine, '')
       return
     }
     const target = spaces.find((item) => item.key === nextKey)
     if (!target) return
+    const nextMachine = target.machine ?? LOCAL_MACHINE_VALUE
+    const nextFolder = target.folder ?? ''
     setSelectedSpaceKey(target.key)
-    setMachine(target.machine ?? LOCAL_MACHINE_VALUE)
-    setFolder(target.folder ?? '')
+    setMachine(nextMachine)
+    setFolder(nextFolder)
+    syncWorktreePrefForTarget(nextMachine, nextFolder)
   }
 
   const handleMachineChange = (nextMachine: string) => {
@@ -417,11 +475,17 @@ export function NewAgentDialog({
     if (nextMachine === machine) return
     setMachine(nextMachine)
     setFolder('')
+    syncWorktreePrefForTarget(nextMachine, '')
   }
 
   const handleFolderChange = (nextFolder: string) => {
     setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
     setFolder(nextFolder)
+    const saved = loadWorktreeWorkspacePref(
+      effectiveMachine === LOCAL_MACHINE_VALUE ? null : effectiveMachine,
+      nextFolder,
+    )
+    setWorktreeBaseRef(saved?.baseRef ?? '')
   }
 
   const handleChooseFolder = async () => {
@@ -430,6 +494,7 @@ export function NewAgentDialog({
       if (picked) {
         setSelectedSpaceKey(CUSTOM_SPACE_VALUE)
         setFolder(picked)
+        syncWorktreePrefForTarget(LOCAL_MACHINE_VALUE, picked)
       }
     } catch (cause) {
       setError(errorMessage(cause))
@@ -437,7 +502,7 @@ export function NewAgentDialog({
   }
 
   const handleSubmit = () => {
-    if (!open || !connected || submittedRef.current) return
+    if (!open || !connected || worktreeBlocked || submittedRef.current) return
     submittedRef.current = true
     const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
     const targetMachine = effectiveMachine
@@ -448,9 +513,22 @@ export function NewAgentDialog({
       (bypassTouchedRef.current || bypassLoadedRef.current)
     const trimmedFolder = targetFolder.trim()
     const trimmedName = name.trim()
+    const targetMachineOrNull =
+      targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine
+    const useWorktree = Boolean(worktree && trimmedFolder)
+    const effectiveBaseRef =
+      useWorktree && resolvedWorktreeBaseRef !== 'HEAD'
+        ? resolvedWorktreeBaseRef
+        : undefined
+    if (trimmedFolder) {
+      saveWorktreeWorkspacePref(targetMachineOrNull, trimmedFolder, {
+        enabled: useWorktree,
+        ...(effectiveBaseRef ? { baseRef: effectiveBaseRef } : {}),
+      })
+    }
     const intent = {
       agent,
-      machine: targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine,
+      machine: targetMachineOrNull,
       ...(trimmedFolder ? { folder: trimmedFolder } : {}),
       ...(trimmedName ? { name: trimmedName } : {}),
       ...(trimmedFirstMessage ? { firstMessage: trimmedFirstMessage } : {}),
@@ -458,6 +536,8 @@ export function NewAgentDialog({
         ? { spaceId: targetSpaceId }
         : {}),
       ...(shouldSendBypass ? { bypassPermissions } : {}),
+      ...(useWorktree ? { worktree: true } : {}),
+      ...(effectiveBaseRef ? { worktreeBaseRef: effectiveBaseRef } : {}),
     }
     const input = buildHerdrRunInput({
       machine: targetMachine,
@@ -467,6 +547,8 @@ export function NewAgentDialog({
       firstMessage: trimmedFirstMessage,
       ...(targetSpaceId ? { spaceId: targetSpaceId } : {}),
       ...(shouldSendBypass ? { bypassPermissions } : {}),
+      ...(useWorktree ? { worktree: true } : {}),
+      ...(effectiveBaseRef ? { worktreeBaseRef: effectiveBaseRef } : {}),
     })
     const engineLabel = herdrEngineDisplayName(agent)
     const title =
@@ -593,6 +675,42 @@ export function NewAgentDialog({
             />
           </Field>
 
+          <WorktreeLaunchCard
+            enabled={worktree}
+            baseRef={resolvedWorktreeBaseRef}
+            machine={effectiveMachineOrNull}
+            folder={effectiveFolder}
+            branchesState={branchesState}
+            onEnabledChange={(next) => {
+              setWorktree(next)
+              if (effectiveFolder.trim()) {
+                saveWorktreeWorkspacePref(
+                  effectiveMachineOrNull,
+                  effectiveFolder,
+                  {
+                    enabled: next,
+                    ...(resolvedWorktreeBaseRef !== 'HEAD'
+                      ? { baseRef: resolvedWorktreeBaseRef }
+                      : {}),
+                  },
+                )
+              }
+            }}
+            onBaseRefChange={(nextRef) => {
+              setWorktreeBaseRef(nextRef)
+              if (effectiveFolder.trim()) {
+                saveWorktreeWorkspacePref(
+                  effectiveMachineOrNull,
+                  effectiveFolder,
+                  {
+                    enabled: worktree,
+                    ...(nextRef !== 'HEAD' ? { baseRef: nextRef } : {}),
+                  },
+                )
+              }
+            }}
+          />
+
           {showBypassControl ? (
             <div className={bypassBoxClass}>
               <Switch
@@ -662,7 +780,11 @@ export function NewAgentDialog({
                 {t('common.action.cancel')}
               </Button>
             </DialogClose>
-            <Button type="submit" variant="primary" disabled={!connected}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!connected || worktreeBlocked}
+            >
               {t('herdr.newAgent.launchButton')}
             </Button>
           </footer>

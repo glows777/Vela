@@ -6,7 +6,9 @@ import { herdrTerminalTone } from '../herdr/herdr-sidebar-model.ts'
 import {
   buildHerdrRunInput,
   herdrEngineDisplayName,
+  supportsHerdrBypassPermissions,
 } from '../herdr/new-agent-dialog.tsx'
+import { LOCAL_MACHINE_VALUE } from '../herdr/new-agent-spaces.ts'
 import { classifyHerdrTerminal, pathBasename } from '../herdr/view-helpers.ts'
 import type { Snapshot } from '../store.ts'
 
@@ -135,34 +137,68 @@ export function herdrAgentStatusLabel(
   return t('common.status.idle')
 }
 
+export type HomeHerdrLaunchPayload = {
+  agent: string
+  text: string
+  machine?: string | null
+  cwd?: string
+  spaceId?: string
+  bypassPermissions?: boolean
+  worktree?: boolean
+  worktreeBaseRef?: string
+}
+
 export function buildHomeHerdrLaunch({
   agent,
   text,
+  machine = null,
   cwd,
+  spaceId,
   bypassPermissions,
-}: {
-  agent: string
-  text: string
-  cwd?: string
-  bypassPermissions?: boolean
-}) {
+  worktree,
+  worktreeBaseRef,
+}: HomeHerdrLaunchPayload) {
   const trimmedFirst = text.trim()
   const displayFirst = stripUiTurnContract(trimmedFirst)
   const trimmedCwd = cwd?.trim() ?? ''
+  const trimmedSpaceId = spaceId?.trim()
+  const targetMachine = machine?.trim() || null
+  const useWorktree = Boolean(worktree && trimmedCwd)
+  const trimmedBaseRef =
+    useWorktree && worktreeBaseRef?.trim() && worktreeBaseRef.trim() !== 'HEAD'
+      ? worktreeBaseRef.trim()
+      : undefined
+  const includeBypass =
+    supportsHerdrBypassPermissions(agent) && bypassPermissions !== undefined
   const engineLabel = herdrEngineDisplayName(agent)
   return {
+    intent: {
+      agent,
+      machine: targetMachine,
+      ...(trimmedCwd ? { folder: trimmedCwd } : {}),
+      ...(trimmedFirst ? { firstMessage: trimmedFirst } : {}),
+      ...(trimmedSpaceId && !trimmedSpaceId.startsWith('folder:')
+        ? { spaceId: trimmedSpaceId }
+        : {}),
+      ...(includeBypass ? { bypassPermissions } : {}),
+      ...(useWorktree ? { worktree: true } : {}),
+      ...(trimmedBaseRef ? { worktreeBaseRef: trimmedBaseRef } : {}),
+    },
     input: buildHerdrRunInput({
-      machine: '',
+      machine: targetMachine ?? LOCAL_MACHINE_VALUE,
       agent,
       folder: trimmedCwd,
       name: '',
       firstMessage: trimmedFirst,
-      ...(bypassPermissions !== undefined ? { bypassPermissions } : {}),
+      ...(trimmedSpaceId ? { spaceId: trimmedSpaceId } : {}),
+      ...(includeBypass ? { bypassPermissions } : {}),
+      ...(useWorktree ? { worktree: true } : {}),
+      ...(trimmedBaseRef ? { worktreeBaseRef: trimmedBaseRef } : {}),
     }),
     engineLabel,
     title: (trimmedCwd ? pathBasename(trimmedCwd) : '') || engineLabel,
     cwd: trimmedCwd,
-    machine: null,
+    machine: targetMachine,
     ...(displayFirst ? { firstMessage: displayFirst } : {}),
     isShell: agent === 'zsh',
   }

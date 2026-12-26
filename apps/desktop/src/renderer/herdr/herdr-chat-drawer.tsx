@@ -23,6 +23,7 @@ import type {
   WorkspaceGitStatus,
   WorkspaceInspectorTarget,
 } from '../../shared/workspace-inspector.ts'
+import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { ArtifactsPanel } from '../artifacts/artifacts-panel.tsx'
 import {
@@ -35,8 +36,13 @@ import { CommitPanel } from '../inspector/commit-panel.tsx'
 import { FilesPanel } from '../inspector/files-panel.tsx'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { vela } from '../vela.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
+import {
+  HerdrDrawerWorktreeStrip,
+  useHerdrWorktreeInspection,
+} from './herdr-drawer-worktree.tsx'
 import { formatHerdrDrawerMeta } from './herdr-inspector-state.ts'
 import {
   clampHerdrDrawerWidth,
@@ -134,10 +140,12 @@ export function HerdrChatDrawer({
   const [commitInitialSha, setCommitInitialSha] = useState<string | undefined>()
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const activeAddressRef = useRef(terminal.address)
+  const prevDirtyCountRef = useRef<number | null>(null)
   activeAddressRef.current = terminal.address
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
+    prevDirtyCountRef.current = null
     setRefreshSeq(0)
     setChangeInitialPath(undefined)
     setFilesInitialPath(undefined)
@@ -185,6 +193,40 @@ export function HerdrChatDrawer({
     () => ({ kind: 'herdr', address: terminal.address }),
     [terminal.address],
   )
+  const worktreeInspection = useHerdrWorktreeInspection({
+    enabled: Boolean(drawer && drawer !== 'artifacts'),
+    machine: terminal.machine,
+    cwd,
+    diffRevision,
+    refreshSeq,
+  })
+  const isWorktree = Boolean(worktreeInspection?.isWorktree)
+  const worktreeBaseRef =
+    worktreeInspection?.landedState.baseRef ??
+    worktreeInspection?.defaultBranch ??
+    undefined
+  const loadBranchDiff = useMemo<
+    ((options: SessionDiffOptions) => Promise<SessionDiff>) | undefined
+  >(() => {
+    const gitBranchDiff = vela?.workspaceInspector?.gitBranchDiff
+    if (!isWorktree || !gitBranchDiff) return undefined
+    return async (options) => {
+      const res = await gitBranchDiff(target, {
+        ...(worktreeBaseRef ? { baseRef: worktreeBaseRef } : {}),
+        ...(options.path ? { path: options.path } : {}),
+      })
+      return {
+        files: res.files.map((file) => ({
+          path: file.path,
+          untracked: file.status === '?',
+          additions: file.additions,
+          deletions: file.deletions,
+          binary: file.binary,
+        })),
+        ...(res.patch ? { patch: res.patch } : {}),
+      }
+    }
+  }, [isWorktree, target, worktreeBaseRef])
 
   const handleOpenFile = useCallback(
     (relPath: string) => {
@@ -330,6 +372,7 @@ export function HerdrChatDrawer({
                   </button>
                 </div>
               </div>
+              <HerdrDrawerWorktreeStrip inspection={worktreeInspection} />
               <div className={styles.drawerBody}>
                 {drawer === 'change' ? (
                   <ChangePanel
@@ -338,11 +381,20 @@ export function HerdrChatDrawer({
                     revision={panelRevision}
                     wide={isWide}
                     initialPath={changeInitialPath}
-                    hasWorktree={false}
+                    hasWorktree={isWorktree}
+                    loadBranchDiff={loadBranchDiff}
                     onOpenFile={handleOpenFile}
-                    onStatusChange={(next) =>
+                    onStatusChange={(next) => {
                       onStatusChange(terminal.address, next)
-                    }
+                      const nextCount = next.files.length
+                      if (
+                        prevDirtyCountRef.current !== null &&
+                        prevDirtyCountRef.current !== nextCount
+                      ) {
+                        setRefreshSeq((n) => n + 1)
+                      }
+                      prevDirtyCountRef.current = nextCount
+                    }}
                     onCommitted={(sha) =>
                       handleCommitted(terminal.address, sha)
                     }
