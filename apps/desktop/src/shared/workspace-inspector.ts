@@ -120,12 +120,36 @@ export type WorkspaceDiffOptions = {
   untracked?: boolean
 }
 
+export type WorkspaceBranchDiffOptions = {
+  baseRef?: string
+  path?: string
+}
+
+export type WorkspaceBranchDiffFile = {
+  path: string
+  status: WorkspaceFileStatusCode
+  additions: number | null
+  deletions: number | null
+  binary: boolean
+}
+
+export type WorkspaceBranchDiff = {
+  baseRef: string
+  files: WorkspaceBranchDiffFile[]
+  patch?: WorkspaceDiffPatch
+}
+
 export type WorkspaceInspectorRequest =
   | { method: 'gitStatus'; target: WorkspaceInspectorTarget }
   | {
       method: 'gitDiff'
       target: WorkspaceInspectorTarget
       options: WorkspaceDiffOptions
+    }
+  | {
+      method: 'gitBranchDiff'
+      target: WorkspaceInspectorTarget
+      options?: WorkspaceBranchDiffOptions
     }
   | {
       method: 'stage'
@@ -172,6 +196,10 @@ export interface WorkspaceInspectorBridge {
     target: WorkspaceInspectorTarget,
     options: WorkspaceDiffOptions,
   ): Promise<WorkspaceDiffPatch>
+  gitBranchDiff?(
+    target: WorkspaceInspectorTarget,
+    options?: WorkspaceBranchDiffOptions,
+  ): Promise<WorkspaceBranchDiff>
   stage(
     target: WorkspaceInspectorTarget,
     paths: string[] | 'all',

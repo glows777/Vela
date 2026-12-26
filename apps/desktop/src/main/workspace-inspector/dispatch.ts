@@ -22,6 +22,7 @@ import {
   stageWorkspacePaths,
   unstageWorkspacePaths,
 } from './git.ts'
+import { readWorkspaceBranchDiff } from './git-branch-diff.ts'
 import {
   resolveWorkspaceTarget,
   type WorkspaceResolverDeps,
@@ -40,6 +41,8 @@ export async function dispatchWorkspaceInspectorRequest(
         return await readWorkspaceGitStatus(resolved)
       case 'gitDiff':
         return await readWorkspaceGitDiff(resolved, req.options)
+      case 'gitBranchDiff':
+        return await readWorkspaceBranchDiff(resolved, req.options)
       case 'stage':
         return await stageWorkspacePaths(resolved, req.paths)
       case 'unstage':

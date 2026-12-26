@@ -1,0 +1,1195 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import type { Page } from 'playwright'
+import tokensJson from '../design/tokens.json'
+import type {
+  ContextMenuItem,
+  DesktopBridge,
+  SettingsState,
+} from '../src/shared/bridge.ts'
+import type {
+  HerdrLaunchAgentIntent,
+  HerdrRunInput,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
+import type {
+  HerdrListWorktreeBranchesResult,
+  HerdrRemoveWorktreeInput,
+  HerdrWorktreeInspection,
+  HerdrWorktreePrStatus,
+} from '../src/shared/herdr-worktree.ts'
+import {
+  initialSettings,
+  setupRendererHarness,
+} from './renderer-test-harness.ts'
+
+function makeTerminal(
+  address: string,
+  overrides: Partial<HerdrTerminal> = {},
+): HerdrTerminal {
+  const slash = address.indexOf('/')
+  return {
+    address,
+    machine: slash > 0 ? address.slice(0, slash) : null,
+    engine: 'claude',
+    name: null,
+    title: address,
+    labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
+    argv: ['claude'],
+    cwd: '/fixture/vela-app',
+    state: 'live',
+    created_ms: 1_700_000_000_000,
+    finished_ms: null,
+    pid: 100,
+    parent: null,
+    cols: 120,
+    rows: 36,
+    keep: true,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 2,
+    reported: true,
+    status: { state: 'idle', app: 'claude-code' },
+    status_ms: 1_700_000_050_000,
+    records: {},
+    foreground: {
+      pid: 101,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/vela-app',
+    },
+    first_message: null,
+    template: null,
+    identity: `id-${address}`,
+    ...overrides,
+  }
+}
+
+describe('Slice B2 static token & <=800-line ceiling guardrails', () => {
+  test('all new and modified B2 source files obey <=800 lines, tokens.json vars, and renderer isolation', () => {
+    const desktopRoot = resolve(import.meta.dir, '..')
+    const knownTokens = new Set(Object.keys(tokensJson.tokens))
+    const files = [
+      'src/main/workspace-inspector/git-branch-diff.ts',
+      'src/renderer/herdr/worktree-prefs.ts',
+      'src/renderer/herdr/use-worktree-branches.ts',
+      'src/renderer/herdr/worktree-launch-controls.tsx',
+      'src/renderer/herdr/herdr-drawer-worktree.tsx',
+      'src/renderer/herdr/use-sidebar-worktree-status.ts',
+      'src/renderer/herdr/herdr-agent-context-menu.ts',
+      'src/renderer/herdr/worktree-cleanup-dialog.tsx',
+      'src/renderer/herdr/new-agent-dialog.tsx',
+      'src/renderer/herdr/fast-agent-launcher.tsx',
+      'src/renderer/herdr/fast-agent-launcher-model.ts',
+      'src/renderer/herdr/herdr-space-menu.tsx',
+      'src/renderer/herdr/herdr-chat-drawer.tsx',
+      'src/renderer/herdr/sidebar-agent-row.tsx',
+      'src/renderer/herdr/sidebar-agents.tsx',
+      'src/renderer/herdr/herdr-finished-bar.tsx',
+      'src/renderer/home/home.tsx',
+      'src/renderer/home/home-helpers.ts',
+    ]
+    for (const rel of files) {
+      const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
+      const lineCount = src.endsWith('\n')
+        ? src.split('\n').length - 1
+        : src.split('\n').length
+      expect(lineCount).toBeLessThanOrEqual(800)
+      for (const match of src.matchAll(/var\(\s*(--[\w-]+)/g)) {
+        expect(knownTokens.has(match[1]!.slice(2))).toBe(true)
+      }
+      if (rel.startsWith('src/renderer/')) {
+        expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
+      }
+    }
+  })
+})
+
+type B2UiHarness = {
+  launchIntents: HerdrLaunchAgentIntent[]
+  runInputs: HerdrRunInput[]
+  branchListCalls: Array<{ machine: string | null; repoPath: string }>
+  inspectCalls: Array<{ machine: string | null; worktreePath: string }>
+  removeCalls: HerdrRemoveWorktreeInput[]
+  prStatusCalls: Array<{
+    machine: string | null
+    repoPath: string
+    branch?: string
+  }>
+  branchDiffCalls: Array<{ address: string; baseRef?: string; path?: string }>
+  openedUrls: string[]
+  sentPrompts: Array<{ address: string; text: string }>
+  killedAddresses: string[]
+  archivedAddresses: string[]
+  setNextContextMenuAction: (action: string | null) => void
+  lastContextMenuItems: ContextMenuItem[]
+}
+
+declare global {
+  interface Window {
+    __herdrB2UiTest?: B2UiHarness
+  }
+}
+
+let page: Page
+const { openRenderer } = setupRendererHarness((p) => {
+  page = p
+})
+
+test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer hasWorktree/Branch diff, sidebar PR/Landed badges & actions, and safe cleanup dialog', async () => {
+  const now = Date.UTC(2026, 11, 26, 9, 0, 0)
+  const dirtyWorktreeAgent = makeTerminal('t-dirty', {
+    title: 'Worktree Dirty PR',
+    cwd: '/fixture/worktrees/vela-dirty',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Worktree Dirty PR',
+      'git.branch': 'feat/worktree-ui',
+    },
+    foreground: {
+      pid: 201,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-dirty',
+    },
+    status_ms: now - 10_000,
+  })
+  const landedWorktreeAgent = makeTerminal('t-landed', {
+    title: 'Worktree Landed PR',
+    cwd: '/fixture/worktrees/vela-landed',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Worktree Landed PR',
+      'git.branch': 'feat/landed-slice',
+    },
+    foreground: {
+      pid: 202,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-landed',
+    },
+    status_ms: now - 20_000,
+  })
+  const mainRepoAgent = makeTerminal('gpu-box/t-remote', {
+    machine: 'gpu-box',
+    engine: 'codex',
+    argv: ['codex'],
+    title: 'Remote Main Checkout',
+    cwd: '/srv/ml-gateway',
+    labels: {
+      'herdr.space': 'sp-gpu',
+      'vela.gui': '1',
+      'vela.title': 'Remote Main Checkout',
+    },
+    foreground: {
+      pid: 301,
+      name: 'codex',
+      argv: ['codex'],
+      cwd: '/srv/ml-gateway',
+    },
+    status_ms: now - 30_000,
+  })
+
+  const herdrSnapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/herdr-b2-ui.sock',
+    version: '0.1.24',
+    coreName: 'herdr-b2',
+    features: ['automatic_input'],
+    terminals: [dirtyWorktreeAgent, landedWorktreeAgent, mainRepoAgent],
+    machines: [
+      {
+        name: 'gpu-box',
+        target: 'gpu-box',
+        id: 'm-gpu',
+        host: 'gpu-box.internal',
+        version: '0.1.24',
+        state: 'connected',
+        session: 'default',
+        temporary: false,
+        via: false,
+        since_ms: now - 60_000,
+        why: null,
+      },
+    ],
+    docs: {
+      '': {
+        machine: null,
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-vela',
+            name: 'vela-app',
+            folder: '/fixture/vela-app',
+            tabs: [
+              {
+                id: 'tab-local',
+                name: 'Local',
+                terminals: ['t-dirty', 't-landed'],
+              },
+            ],
+          },
+        ],
+      },
+      'gpu-box': {
+        machine: 'gpu-box',
+        version: 1,
+        spaces: [
+          {
+            id: 'sp-gpu',
+            name: 'ml-gateway',
+            folder: '/srv/ml-gateway',
+            tabs: [
+              {
+                id: 'tab-gpu',
+                name: 'GPU',
+                terminals: ['gpu-box/t-remote'],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+  }
+
+  const transcripts: Record<string, HerdrTranscriptState> = {
+    't-dirty': {
+      terminal: 't-dirty',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        source: 'label',
+      },
+      messages: [
+        {
+          id: 'm-1',
+          role: 'assistant',
+          text: 'Working on worktree UI changes.',
+          at: new Date(now - 10_000).toISOString(),
+        },
+      ],
+      totalLines: 1,
+      hasEarlier: false,
+    },
+    't-landed': {
+      terminal: 't-landed',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: '22222222-2222-4222-8222-222222222222',
+        source: 'label',
+      },
+      messages: [
+        {
+          id: 'm-2',
+          role: 'assistant',
+          text: 'PR merged and landed on main.',
+          at: new Date(now - 20_000).toISOString(),
+        },
+      ],
+      totalLines: 1,
+      hasEarlier: false,
+    },
+    'gpu-box/t-remote': {
+      terminal: 'gpu-box/t-remote',
+      binding: {
+        kind: 'file',
+        engine: 'codex',
+        sessionId: '33333333-3333-4333-8333-333333333333',
+        source: 'label',
+      },
+      messages: [
+        {
+          id: 'm-3',
+          role: 'assistant',
+          text: 'Running on main checkout on gpu-box.',
+          at: new Date(now - 30_000).toISOString(),
+        },
+      ],
+      totalLines: 1,
+      hasEarlier: false,
+    },
+  }
+
+  await page.addInitScript(
+    ({
+      initialSettings: settingsArg,
+      snapshotArg,
+      transcriptsArg,
+    }: {
+      initialSettings: SettingsState
+      snapshotArg: HerdrSnapshot
+      transcriptsArg: Record<string, HerdrTranscriptState>
+    }) => {
+      const launchIntents: HerdrLaunchAgentIntent[] = []
+      const runInputs: HerdrRunInput[] = []
+      const branchListCalls: Array<{
+        machine: string | null
+        repoPath: string
+      }> = []
+      const inspectCalls: Array<{
+        machine: string | null
+        worktreePath: string
+      }> = []
+      const removeCalls: HerdrRemoveWorktreeInput[] = []
+      const prStatusCalls: Array<{
+        machine: string | null
+        repoPath: string
+        branch?: string
+      }> = []
+      const branchDiffCalls: Array<{
+        address: string
+        baseRef?: string
+        path?: string
+      }> = []
+      const openedUrls: string[] = []
+      const sentPrompts: Array<{ address: string; text: string }> = []
+      const killedAddresses: string[] = []
+      const archivedAddresses: string[] = []
+      let nextContextMenuAction: string | null = null
+      let lastContextMenuItems: ContextMenuItem[] = []
+      let liveSnap = structuredClone(snapshotArg)
+      const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
+
+      const emitSnap = () => {
+        const clone = structuredClone(liveSnap)
+        for (const fn of snapListeners) fn(clone)
+      }
+
+      const inspectionFor = (
+        machine: string | null,
+        worktreePath: string,
+      ): HerdrWorktreeInspection => {
+        if (worktreePath === '/fixture/worktrees/vela-dirty') {
+          return {
+            machine: null,
+            isGitRepo: true,
+            isWorktree: true,
+            repoRoot: '/fixture/vela-app',
+            worktreePath,
+            branchName: 'feat/worktree-ui',
+            detached: false,
+            defaultBranch: 'main',
+            headSha: 'aaaa1111',
+            dirty: true,
+            dirtyCount: 2,
+            stagedCount: 0,
+            unstagedCount: 1,
+            untrackedCount: 1,
+            dirtyFiles: ['src/ui.tsx', 'notes.md'],
+            unpushedCount: 1,
+            aheadOfDefaultCount: 2,
+            landed: false,
+            landedState: {
+              landed: false,
+              reason: 'dirty',
+              headSha: 'aaaa1111',
+              baseRef: 'origin/main',
+              baseSha: '00001111',
+              cached: false,
+            },
+            safeToRemove: false,
+            warnings: ['2 uncommitted changes', '1 unpushed commit'],
+          }
+        }
+        if (worktreePath === '/fixture/worktrees/vela-landed') {
+          return {
+            machine: null,
+            isGitRepo: true,
+            isWorktree: true,
+            repoRoot: '/fixture/vela-app',
+            worktreePath,
+            branchName: 'feat/landed-slice',
+            detached: false,
+            defaultBranch: 'main',
+            headSha: 'bbbb2222',
+            dirty: false,
+            dirtyCount: 0,
+            stagedCount: 0,
+            unstagedCount: 0,
+            untrackedCount: 0,
+            dirtyFiles: [],
+            unpushedCount: 0,
+            aheadOfDefaultCount: 0,
+            landed: true,
+            landedState: {
+              landed: true,
+              reason: 'patch_equivalent',
+              headSha: 'bbbb2222',
+              baseRef: 'origin/main',
+              baseSha: 'cccc3333',
+              cached: true,
+            },
+            safeToRemove: true,
+            warnings: [],
+          }
+        }
+        return {
+          machine,
+          isGitRepo: true,
+          isWorktree: false,
+          repoRoot: worktreePath,
+          worktreePath,
+          branchName: 'main',
+          detached: false,
+          defaultBranch: 'main',
+          headSha: '00001111',
+          dirty: false,
+          dirtyCount: 0,
+          stagedCount: 0,
+          unstagedCount: 0,
+          untrackedCount: 0,
+          dirtyFiles: [],
+          unpushedCount: 0,
+          aheadOfDefaultCount: 0,
+          landed: true,
+          landedState: {
+            landed: true,
+            reason: 'same_commit',
+            headSha: '00001111',
+            baseRef: 'origin/main',
+            baseSha: '00001111',
+            cached: true,
+          },
+          safeToRemove: false,
+          warnings: [],
+        }
+      }
+
+      const prStatusFor = (
+        repoPath: string,
+        branch?: string,
+      ): HerdrWorktreePrStatus => {
+        if (repoPath === '/fixture/worktrees/vela-dirty') {
+          return {
+            available: true,
+            branch: branch ?? 'feat/worktree-ui',
+            pr: {
+              number: 42,
+              url: 'https://github.com/glows777/Vela/pull/42',
+              title: 'Worktree UI',
+              state: 'OPEN',
+              isDraft: false,
+              ci: 'failing',
+              headRefName: 'feat/worktree-ui',
+              baseRefName: 'main',
+            },
+            checkedAtMs: Date.now(),
+            cached: false,
+          }
+        }
+        if (repoPath === '/fixture/worktrees/vela-landed') {
+          return {
+            available: true,
+            branch: branch ?? 'feat/landed-slice',
+            pr: {
+              number: 43,
+              url: 'https://github.com/glows777/Vela/pull/43',
+              title: 'Landed Slice',
+              state: 'MERGED',
+              isDraft: false,
+              ci: 'passing',
+              headRefName: 'feat/landed-slice',
+              baseRefName: 'main',
+            },
+            checkedAtMs: Date.now(),
+            cached: true,
+          }
+        }
+        return {
+          available: true,
+          reason: 'no_pr',
+          branch: branch ?? 'main',
+          pr: null,
+          checkedAtMs: Date.now(),
+          cached: false,
+        }
+      }
+
+      const herdr = {
+        getSnapshot: async () => structuredClone(liveSnap),
+        onSnapshot: (listener: (s: HerdrSnapshot) => void) => {
+          snapListeners.add(listener)
+          return () => snapListeners.delete(listener)
+        },
+        reconnect: async () => {},
+        run: async (input: HerdrRunInput) => {
+          runInputs.push(structuredClone(input))
+          const addr = input.on
+            ? `${input.on}/t-run-${runInputs.length}`
+            : `t-run-${runInputs.length}`
+          const created = structuredClone(snapshotArg.terminals[0]!)
+          created.address = addr
+          created.machine = input.on ?? null
+          created.cwd = input.cwd ?? '/fixture/vela-app'
+          return created
+        },
+        launchAgent: async (intent: HerdrLaunchAgentIntent) => {
+          launchIntents.push(structuredClone(intent))
+          const addr = intent.machine
+            ? `${intent.machine}/t-new-${launchIntents.length}`
+            : `t-new-${launchIntents.length}`
+          const created = structuredClone(snapshotArg.terminals[0]!)
+          created.address = addr
+          created.machine = intent.machine ?? null
+          created.cwd = intent.folder ?? '/fixture/vela-app'
+          created.title = intent.name || `Launched ${launchIntents.length}`
+          created.labels = { 'vela.gui': '1' }
+          transcriptsArg[addr] = {
+            terminal: addr,
+            binding: {
+              kind: 'file',
+              engine: 'claude',
+              sessionId: `00000000-0000-4000-8000-00000000000${launchIntents.length}`,
+              source: 'label',
+            },
+            messages: [],
+            totalLines: 0,
+            hasEarlier: false,
+          }
+          liveSnap = {
+            ...liveSnap,
+            terminals: [...liveSnap.terminals, created],
+          }
+          emitSnap()
+          return created
+        },
+        get: async (addr: string) =>
+          liveSnap.terminals.find((t) => t.address === addr) ??
+          liveSnap.terminals[0]!,
+        kill: async (addr: string) => {
+          killedAddresses.push(addr)
+          const target = liveSnap.terminals.find((t) => t.address === addr)
+          liveSnap = {
+            ...liveSnap,
+            terminals: liveSnap.terminals.filter((t) => t.address !== addr),
+          }
+          emitSnap()
+          return target ?? snapshotArg.terminals[0]!
+        },
+        rm: async () => {},
+        archiveTerminal: async (addr: string) => {
+          archivedAddresses.push(addr)
+          liveSnap = {
+            ...liveSnap,
+            terminals: liveSnap.terminals.filter((t) => t.address !== addr),
+          }
+          emitSnap()
+          return { archived: true }
+        },
+        label: async (addr: string) =>
+          liveSnap.terminals.find((t) => t.address === addr) ??
+          liveSnap.terminals[0]!,
+        rename: async (addr: string) =>
+          liveSnap.terminals.find((t) => t.address === addr) ??
+          liveSnap.terminals[0]!,
+        markSeen: async () => {},
+        markUnread: async () => {},
+        setPinned: async (addr: string) =>
+          liveSnap.terminals.find((t) => t.address === addr) ??
+          liveSnap.terminals[0]!,
+        send: async (addr: string, text: string) => {
+          sentPrompts.push({ address: addr, text })
+          return { turn: 3, started: true, status: 'working' }
+        },
+        keys: async () => ({ turn: 1, status: null }),
+        interrupt: async () => ({ outcome: 'ok', key: 'ctrl+c' }),
+        put: async () => ({ path: '/tmp/p', bytes: 1 }),
+        readAttachmentImage: async () => undefined,
+        readScreen: async () => ({
+          text: '',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        openInHerdr: async () => {},
+        renameSpace: async () => {},
+        machineConnect: async () => liveSnap.machines[0]!,
+        machineAdd: async () => liveSnap.machines[0]!,
+        machineRename: async () => liveSnap.machines[0]!,
+        machineRm: async () => {},
+        attach: async () => {
+          throw new Error('attach not needed')
+        },
+        getTranscript: async (addr: string) =>
+          transcriptsArg[addr] ?? {
+            terminal: addr,
+            binding: { kind: 'unbound', engine: 'claude', reason: 'none' },
+            messages: [],
+            totalLines: 0,
+            hasEarlier: false,
+          },
+        unwatchTranscript: async () => {},
+        loadEarlierTranscript: async (addr: string) => transcriptsArg[addr]!,
+        listTranscriptCandidates: async () => [],
+        bindTranscript: async (addr: string) => transcriptsArg[addr]!,
+        onTranscriptUpdate: () => () => {},
+        onLivePreview: () => () => {},
+        getApproval: async () => null,
+        resolveApproval: async () => ({ ok: true as const }),
+        setActiveTerminal: async () => {},
+        setDraftTerminals: async () => {},
+        onNavigateTerminal: () => () => {},
+        getSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: false,
+          injectHostContext: false,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
+        }),
+        saveSettings: async () => ({
+          suppressWhenHerdrFrontmost: true,
+          bypassPermissionsByDefault: false,
+          injectHostContext: false,
+          notifyOnTurnComplete: true,
+          mutedTerminals: [],
+          mutedSpaces: [],
+        }),
+        askSideChat: async () => ({
+          ok: true as const,
+          answer: 'ok',
+          via: 'fork' as const,
+          thread: null,
+        }),
+        cancelSideChat: async () => {},
+        closeSideChat: async () => {},
+        getModelControl: async () => null,
+        applyModelChange: async () => ({
+          ok: false as const,
+          code: 'unsupported' as const,
+          message: 'none',
+        }),
+        listCommands: async () => [],
+        listWorktreeBranches: async (input: {
+          machine?: string | null
+          repoPath: string
+        }): Promise<HerdrListWorktreeBranchesResult> => {
+          branchListCalls.push({
+            machine: input.machine ?? null,
+            repoPath: input.repoPath,
+          })
+          if (input.machine === 'gpu-box') {
+            return {
+              repoRoot: '/srv/ml-gateway',
+              currentBranch: 'main',
+              defaultBranch: 'main',
+              branches: [
+                {
+                  name: 'main',
+                  kind: 'local',
+                  isCurrent: true,
+                  isDefault: true,
+                  commitSha: '1111',
+                },
+                {
+                  name: 'origin/release-gpu',
+                  kind: 'remote',
+                  isCurrent: false,
+                  isDefault: false,
+                  commitSha: '2222',
+                },
+              ],
+              worktrees: [],
+            }
+          }
+          return {
+            repoRoot: '/fixture/vela-app',
+            currentBranch: 'main',
+            defaultBranch: 'main',
+            branches: [
+              {
+                name: 'main',
+                kind: 'local',
+                isCurrent: true,
+                isDefault: true,
+                commitSha: 'aaaa',
+              },
+              {
+                name: 'origin/release',
+                kind: 'remote',
+                isCurrent: false,
+                isDefault: false,
+                commitSha: 'bbbb',
+              },
+            ],
+            worktrees: [],
+          }
+        },
+        inspectWorktree: async (input: {
+          machine?: string | null
+          worktreePath: string
+        }): Promise<HerdrWorktreeInspection> => {
+          inspectCalls.push({
+            machine: input.machine ?? null,
+            worktreePath: input.worktreePath,
+          })
+          return inspectionFor(input.machine ?? null, input.worktreePath)
+        },
+        removeWorktree: async (input: HerdrRemoveWorktreeInput) => {
+          removeCalls.push(structuredClone(input))
+          const inspection = inspectionFor(
+            input.machine ?? null,
+            input.worktreePath,
+          )
+          return {
+            removed: true,
+            worktreePath: input.worktreePath,
+            branchDeleted: Boolean(input.deleteBranch),
+            deletedBranch: input.deleteBranch ? inspection.branchName : null,
+            inspection,
+          }
+        },
+        getWorktreePrStatus: async (input: {
+          machine?: string | null
+          repoPath: string
+          branch?: string
+        }): Promise<HerdrWorktreePrStatus> => {
+          prStatusCalls.push({
+            machine: input.machine ?? null,
+            repoPath: input.repoPath,
+            branch: input.branch,
+          })
+          return prStatusFor(input.repoPath, input.branch)
+        },
+      }
+
+      const workspaceInspector = {
+        gitStatus: async () => ({
+          isRepo: true,
+          branch: 'feat/worktree-ui',
+          ahead: 1,
+          behind: 0,
+          files: [
+            {
+              path: 'src/ui.tsx',
+              status: 'M' as const,
+              staged: false,
+              additions: 12,
+              deletions: 3,
+              binary: false,
+            },
+          ],
+          totalAdditions: 12,
+          totalDeletions: 3,
+        }),
+        gitDiff: async (_target: unknown, opts: { path: string }) => ({
+          path: opts.path,
+          text: '@@ -1 +1 @@\n-old\n+new\n',
+          binary: false,
+          truncated: false,
+        }),
+        gitBranchDiff: async (
+          target: { kind: string; address?: string },
+          opts?: { baseRef?: string; path?: string },
+        ) => {
+          branchDiffCalls.push({
+            address: target.address ?? '',
+            baseRef: opts?.baseRef,
+            path: opts?.path,
+          })
+          if (opts?.path) {
+            return {
+              baseRef: opts.baseRef ?? 'origin/main',
+              files: [],
+              patch: {
+                path: opts.path,
+                text: '@@ -1 +1 @@\n-branchOld\n+branchNew\n',
+                binary: false,
+                truncated: false,
+              },
+            }
+          }
+          return {
+            baseRef: opts?.baseRef ?? 'origin/main',
+            files: [
+              {
+                path: 'src/worktree-branch-change.tsx',
+                status: 'A' as const,
+                additions: 24,
+                deletions: 0,
+                binary: false,
+              },
+            ],
+          }
+        },
+        stage: async () => ({
+          isRepo: true,
+          branch: 'feat/worktree-ui',
+          ahead: 1,
+          behind: 0,
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+        }),
+        unstage: async () => ({
+          isRepo: true,
+          branch: 'feat/worktree-ui',
+          ahead: 1,
+          behind: 0,
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+        }),
+        discard: async () => ({
+          isRepo: true,
+          branch: 'feat/worktree-ui',
+          ahead: 1,
+          behind: 0,
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+        }),
+        commit: async () => ({
+          sha: 'abc',
+          status: {
+            isRepo: true,
+            branch: 'feat/worktree-ui',
+            ahead: 2,
+            behind: 0,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+          },
+        }),
+        push: async () => ({ summary: 'ok' }),
+        gitLog: async () => ({
+          isRepo: true,
+          branch: 'feat/worktree-ui',
+          ahead: 1,
+          behind: 0,
+          commits: [],
+        }),
+        gitCommitDetail: async () => {
+          throw new Error('unused')
+        },
+        gitCommitDiff: async () => {
+          throw new Error('unused')
+        },
+        listDir: async () => ({
+          rootName: 'vela-app',
+          dir: '',
+          entries: [],
+          truncated: false,
+        }),
+        searchFiles: async () => ({
+          rootName: 'vela-app',
+          entries: [],
+          truncated: false,
+        }),
+        readFile: async () => ({
+          path: 'README.md',
+          content: '# Vela',
+          size: 6,
+          binary: false,
+          truncated: false,
+          lineCount: 1,
+        }),
+      }
+
+      const bridge: Partial<DesktopBridge> = {
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async (channel) => ({
+          connected: channel === 'local',
+        }),
+        projects: async () => [
+          {
+            channel: 'local',
+            id: 'proj-vela',
+            name: 'Vela',
+            cwd: '/fixture/vela-app',
+            hubSessionId: 'hub-1',
+          },
+        ],
+        sessions: async () => [],
+        messages: async () => ({ messages: [] }),
+        listApprovals: async () => [],
+        settings: async () => ({ ...settingsArg, homeDir: '/fixture/home' }),
+        savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
+        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
+        listMemory: async () => [],
+        listDrivers: async () => [
+          { id: 'vela', label: 'Vela', available: true },
+        ],
+        driverModels: async () => ({
+          driver: 'vela',
+          models: [{ id: 'test-provider/original', name: 'Original' }],
+          thinkingLevels: ['off', 'medium', 'high'],
+        }),
+        listEnvironments: async () => [],
+        searchMessages: async () => [],
+        showContextMenu: async (items: ContextMenuItem[]) => {
+          lastContextMenuItems = structuredClone(items)
+          const action = nextContextMenuAction
+          nextContextMenuAction = null
+          return action
+        },
+        openMessageLink: async (url: string) => {
+          openedUrls.push(url)
+        },
+        copyMessageCode: async () => {},
+        onEvent: () => () => {},
+        herdr: herdr as unknown as DesktopBridge['herdr'],
+        workspaceInspector:
+          workspaceInspector as unknown as DesktopBridge['workspaceInspector'],
+      }
+
+      ;(window as unknown as { vela: DesktopBridge }).vela = {
+        ...(window as unknown as { vela?: DesktopBridge }).vela,
+        ...bridge,
+      } as DesktopBridge
+      localStorage.removeItem('vela:herdr-sidebar-collapsed')
+      localStorage.removeItem('vela:herdr-worktree-prefs')
+      localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
+      window.__herdrB2UiTest = {
+        launchIntents,
+        runInputs,
+        branchListCalls,
+        inspectCalls,
+        removeCalls,
+        prStatusCalls,
+        branchDiffCalls,
+        openedUrls,
+        sentPrompts,
+        killedAddresses,
+        archivedAddresses,
+        setNextContextMenuAction: (action) => {
+          nextContextMenuAction = action
+        },
+        get lastContextMenuItems() {
+          return lastContextMenuItems
+        },
+      }
+    },
+    {
+      initialSettings,
+      snapshotArg: herdrSnapshot,
+      transcriptsArg: transcripts,
+    },
+  )
+
+  await openRenderer()
+
+  // 1. Sidebar PR badges (#42 failing, #43 passing) + Landed / dirty indicators
+  const dirtyRow = page.locator('[data-herdr-row="t-dirty"]')
+  const landedRow = page.locator('[data-herdr-row="t-landed"]')
+  await dirtyRow.waitFor({ state: 'visible' })
+  await landedRow.waitFor({ state: 'visible' })
+
+  await dirtyRow
+    .locator('[data-sidebar-pr-badge="42"][data-sidebar-pr-ci="failing"]')
+    .waitFor({ state: 'visible' })
+  await dirtyRow
+    .locator('[data-sidebar-worktree-state="dirty"]')
+    .waitFor({ state: 'visible' })
+  await landedRow
+    .locator('[data-sidebar-pr-badge="43"][data-sidebar-pr-ci="passing"]')
+    .waitFor({ state: 'visible' })
+  await landedRow
+    .locator('[data-sidebar-worktree-state="landed"]')
+    .waitFor({ state: 'visible' })
+
+  // 2. Context menu: Open PR & Fix CI on #42
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.setNextContextMenuAction('open-pr'),
+  )
+  await dirtyRow.locator('button').first().click({ button: 'right' })
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.openedUrls.length ?? 0) === 1,
+  )
+  const openedUrls = await page.evaluate(
+    () => window.__herdrB2UiTest?.openedUrls ?? [],
+  )
+  expect(openedUrls).toEqual(['https://github.com/glows777/Vela/pull/42'])
+
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.setNextContextMenuAction('fix-ci'),
+  )
+  await dirtyRow.locator('button').first().click({ button: 'right' })
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.sentPrompts.length ?? 0) === 1,
+  )
+  const sentPrompts = await page.evaluate(
+    () => window.__herdrB2UiTest?.sentPrompts ?? [],
+  )
+  expect(sentPrompts[0]?.address).toBe('t-dirty')
+  expect(sentPrompts[0]?.text).toContain('PR #42')
+
+  // 3. Real `hasWorktree` wiring in HerdrChatDrawer + Branch diff + PM-463 route switch
+  await page.locator('[data-inspector-trigger="change"]').click()
+  const wtStrip = page.locator('[data-herdr-drawer-worktree="true"]')
+  await wtStrip.waitFor({ state: 'visible' })
+  expect(await wtStrip.textContent()).toContain('feat/worktree-ui')
+  expect(await wtStrip.textContent()).toContain('2 dirty')
+  expect(await wtStrip.textContent()).toContain('1 unpushed')
+
+  const branchToggle = page.locator('label', { hasText: 'Branch' })
+  await branchToggle.waitFor({ state: 'visible' })
+  await branchToggle.click()
+  await page
+    .getByText('src/worktree-branch-change.tsx', { exact: true })
+    .waitFor({ state: 'visible' })
+
+  // Switch to non-worktree remote terminal -> hasWorktree is false
+  await page
+    .locator('[data-herdr-row="gpu-box/t-remote"] button')
+    .first()
+    .click()
+  await page.waitForFunction(
+    () => !document.querySelector('[data-herdr-drawer-worktree="true"]'),
+  )
+  expect(await page.getByRole('radio', { name: 'Branch' }).count()).toBe(0)
+
+  // 4. NewAgentDialog via Space '+' -> Worktree toggle + base branch + persisted preference
+  await page
+    .locator('[data-space-id="sp-vela"] [data-space-row="true"]')
+    .hover()
+  await page
+    .locator('[data-space-id="sp-vela"] button[aria-label*="New agent"]')
+    .click()
+  const wtCard = page.locator('[data-worktree-launch-card="true"]')
+  await wtCard.waitFor({ state: 'visible' })
+  await wtCard.getByRole('switch').click()
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.branchListCalls.length ?? 0) >= 1,
+  )
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === 1,
+  )
+  const firstIntent = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents[0],
+  )
+  expect(firstIntent?.worktree).toBe(true)
+  expect(firstIntent?.worktreeBaseRef).toBe('main')
+
+  // 5. Fast Cmd+N launcher on REMOTE SSH space -> Tab enables worktree + loads remote branches
+  await page.keyboard.press(
+    process.platform === 'darwin' ? 'Meta+n' : 'Control+n',
+  )
+  const fastLauncher = page.locator('[data-fast-agent-launcher="true"]')
+  await fastLauncher.waitFor({ state: 'visible' })
+  // Switch workspace to remote gpu-box space (`ml-gateway`)
+  const spaceLabel = fastLauncher.locator('[data-fast-launcher-space]')
+  if (!(await spaceLabel.textContent())?.includes('ml-gateway')) {
+    await page.keyboard.press('ArrowRight')
+  }
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[data-fast-launcher-space]')
+      ?.textContent?.includes('ml-gateway'),
+  )
+  await page.keyboard.press('Tab')
+  await fastLauncher
+    .locator('[data-fast-launcher-worktree="on"]')
+    .waitFor({ state: 'visible' })
+  await fastLauncher
+    .locator('[data-fast-launcher-branch-bar="true"]')
+    .waitFor({ state: 'visible' })
+  await page.waitForFunction(() =>
+    (window.__herdrB2UiTest?.branchListCalls ?? []).some(
+      (c) => c.machine === 'gpu-box' && c.repoPath === '/srv/ml-gateway',
+    ),
+  )
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === 2,
+  )
+  const remoteFastIntent = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents[1],
+  )
+  expect(remoteFastIntent?.machine).toBe('gpu-box')
+  expect(remoteFastIntent?.worktree).toBe(true)
+  expect(remoteFastIntent?.worktreeBaseRef).toBe('main')
+
+  // 6. Home quick-launch Worktree popover chip + submit with worktreeBaseRef
+  await page.getByRole('button', { name: 'Home' }).click()
+  const inspectCountAfterHomeNav = await page.evaluate(
+    () => window.__herdrB2UiTest?.inspectCalls.length ?? 0,
+  )
+  await page.waitForTimeout(150)
+  // PM-463: Drawer worktree inspection must stop cleanly after switching routes to Home.
+  expect(
+    await page.evaluate(() => window.__herdrB2UiTest?.inspectCalls.length ?? 0),
+  ).toBe(inspectCountAfterHomeNav)
+
+  const projectSelect = page.getByRole('combobox', { name: 'Project' })
+  await projectSelect.waitFor({ state: 'visible' })
+  await projectSelect.click()
+  await page.getByRole('option', { name: 'Claude Code · Herdr' }).click()
+  const homeWtChip = page.locator('[data-home-worktree-chip]')
+  await homeWtChip.waitFor({ state: 'visible' })
+  expect(await homeWtChip.getAttribute('data-home-worktree-chip')).toBe('on')
+  const homeComposer = page.getByRole('textbox')
+  await homeComposer.fill('Verify worktree launch from Home')
+  await homeComposer.press('Enter')
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.launchIntents.length ?? 0) === 3,
+  )
+  const homeIntent = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents[2],
+  )
+  expect(homeIntent?.worktree).toBe(true)
+  expect(homeIntent?.worktreeBaseRef).toBe('main')
+  expect(homeIntent?.firstMessage).toBe('Verify worktree launch from Home')
+
+  // 7. WorktreeCleanupDialog on Archive (landed -> clean safe removal without force)
+  await landedRow.hover()
+  await landedRow.locator('[data-row-action="archive"]').click()
+  const archiveDialog = page.locator('[data-worktree-cleanup-dialog="archive"]')
+  await archiveDialog.waitFor({ state: 'visible' })
+  await archiveDialog
+    .locator('[data-cleanup-landed="true"]')
+    .waitFor({ state: 'visible' })
+  await archiveDialog.getByText('Remove Git worktree').click()
+  await archiveDialog.locator('[data-worktree-cleanup-confirm="true"]').click()
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.removeCalls.length ?? 0) === 1,
+  )
+  const safeRemoval = await page.evaluate(
+    () => window.__herdrB2UiTest?.removeCalls[0],
+  )
+  expect(safeRemoval?.worktreePath).toBe('/fixture/worktrees/vela-landed')
+  expect(safeRemoval?.deleteBranch).toBe(true)
+  expect(safeRemoval?.force).toBeUndefined()
+
+  // 8. WorktreeCleanupDialog on Close/Kill (dirty -> blocks confirm until explicit force opt-in)
+  await dirtyRow.hover()
+  await dirtyRow.locator('[data-row-action="close"]').click()
+  const killDialog = page.locator('[data-worktree-cleanup-dialog="kill"]')
+  await killDialog.waitFor({ state: 'visible' })
+  await killDialog
+    .locator('[data-cleanup-landed="false"]')
+    .waitFor({ state: 'visible' })
+  await killDialog.getByText('Remove Git worktree').click()
+  await killDialog
+    .locator('[data-worktree-force-warning="true"]')
+    .waitFor({ state: 'visible' })
+  const confirmBtn = killDialog.locator(
+    '[data-worktree-cleanup-confirm="true"]',
+  )
+  expect(await confirmBtn.isDisabled()).toBe(true)
+  await killDialog.getByText('Discard uncommitted or unmerged changes').click()
+  expect(await confirmBtn.isDisabled()).toBe(false)
+  await confirmBtn.click()
+  await page.waitForFunction(
+    () => (window.__herdrB2UiTest?.removeCalls.length ?? 0) === 2,
+  )
+  const forcedRemoval = await page.evaluate(
+    () => window.__herdrB2UiTest?.removeCalls[1],
+  )
+  expect(forcedRemoval?.worktreePath).toBe('/fixture/worktrees/vela-dirty')
+  expect(forcedRemoval?.deleteBranch).toBe(true)
+  expect(forcedRemoval?.force).toBe(true)
+}, 30_000)

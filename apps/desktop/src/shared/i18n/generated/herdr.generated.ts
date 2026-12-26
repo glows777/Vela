@@ -99,18 +99,21 @@ export type SimpleMessageKey =
   | "herdr.scheduledSend.sendNow" | "herdr.scheduledSend.timeAria" | "herdr.scheduledSend.whenLabel"
   | "herdr.sidebar.agents" | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
   | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.archive"
-  | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill"
-  | "herdr.sidebar.menu.markUnread" | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr"
-  | "herdr.sidebar.menu.pin" | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute"
-  | "herdr.sidebar.menu.unpin" | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents"
-  | "herdr.sidebar.notificationsMuted" | "herdr.sidebar.offlineHintPrefix"
-  | "herdr.sidebar.offlineHintSuffix" | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other"
-  | "herdr.sidebar.pinned" | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
+  | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.fixCi" | "herdr.sidebar.menu.interrupt"
+  | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread" | "herdr.sidebar.menu.mute"
+  | "herdr.sidebar.menu.openHerdr" | "herdr.sidebar.menu.pin" | "herdr.sidebar.menu.rename"
+  | "herdr.sidebar.menu.unmute" | "herdr.sidebar.menu.unpin" | "herdr.sidebar.newAgent"
+  | "herdr.sidebar.noLiveAgents" | "herdr.sidebar.notificationsMuted"
+  | "herdr.sidebar.offlineHintPrefix" | "herdr.sidebar.offlineHintSuffix"
+  | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other" | "herdr.sidebar.pinned"
+  | "herdr.sidebar.prCi.failing" | "herdr.sidebar.prCi.none" | "herdr.sidebar.prCi.passing"
+  | "herdr.sidebar.prCi.pending" | "herdr.sidebar.prState.CLOSED" | "herdr.sidebar.prState.MERGED"
+  | "herdr.sidebar.prState.OPEN" | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.done"
   | "herdr.sidebar.statusSr.thinking" | "herdr.sidebar.statusSr.working" | "herdr.sidebar.terminals"
   | "herdr.sidebar.unreadEmpty" | "herdr.sidebar.unreadShowAll" | "herdr.sidebar.unsentDraft"
-  | "herdr.sideChat.addToMessage" | "herdr.sideChat.addToMessageTitle"
-  | "herdr.sideChat.buttonLabel" | "herdr.sideChat.cancelled" | "herdr.sideChat.closeAria"
-  | "herdr.sideChat.copiedAnswer" | "herdr.sideChat.copyAnswer"
+  | "herdr.sidebar.worktreeLanded" | "herdr.sideChat.addToMessage"
+  | "herdr.sideChat.addToMessageTitle" | "herdr.sideChat.buttonLabel" | "herdr.sideChat.cancelled"
+  | "herdr.sideChat.closeAria" | "herdr.sideChat.copiedAnswer" | "herdr.sideChat.copyAnswer"
   | "herdr.sideChat.error.bridgeUnavailable" | "herdr.sideChat.error.emptyQuestion"
   | "herdr.sideChat.error.noAttachments" | "herdr.sideChat.failedFallback" | "herdr.sideChat.fold"
   | "herdr.sideChat.foldAria" | "herdr.sideChat.followUpAria" | "herdr.sideChat.followUpPlaceholder"
@@ -125,32 +128,52 @@ export type SimpleMessageKey =
   | "herdr.sort.short.space" | "herdr.sort.short.status" | "herdr.sort.short.time"
   | "herdr.sort.status.idle" | "herdr.sort.status.running" | "herdr.sort.status.unread"
   | "herdr.sort.status.waiting" | "herdr.sort.time.now" | "herdr.spaceMenu.copyFolderPath"
-  | "herdr.spaceMenu.newAgent" | "herdr.spaceMenu.newTerminal" | "herdr.spaceMenu.renameFieldLabel"
-  | "herdr.spaceMenu.renameFieldNote" | "herdr.spaceMenu.renamePlaceholder"
-  | "herdr.spaceMenu.renameSpace" | "herdr.spaceMenu.renameTitle" | "herdr.stage.loadingTranscript"
-  | "herdr.startup.cardAria" | "herdr.startup.dismiss" | "herdr.startup.escapeHint"
-  | "herdr.startup.headline.opening" | "herdr.startup.headline.sending"
-  | "herdr.startup.openTerminal" | "herdr.startup.showSidebar" | "herdr.startup.step.opening"
-  | "herdr.startup.step.sending" | "herdr.subagent.back" | "herdr.subagent.closeAria"
-  | "herdr.subagent.copiedLog" | "herdr.subagent.copyLog" | "herdr.subagent.listAria"
-  | "herdr.subagent.openTerminal" | "herdr.subagent.promptLabel" | "herdr.subagent.statusDone"
-  | "herdr.subagent.statusError" | "herdr.subagent.statusRunning" | "herdr.subagent.waitingOutput"
-  | "herdr.terminal.connecting" | "herdr.terminal.controlsAria" | "herdr.terminal.decreaseFontAria"
-  | "herdr.terminal.decreaseFontTitle" | "herdr.terminal.disconnected"
-  | "herdr.terminal.dismissLinkErrorAria" | "herdr.terminal.increaseFontAria"
-  | "herdr.terminal.increaseFontTitle" | "herdr.terminal.paneAria" | "herdr.terminal.reconnect"
-  | "herdr.terminal.widthMode.original" | "herdr.terminal.widthMode.shrink"
-  | "herdr.terminal.widthMode.wrap" | "herdr.terminal.widthModeMenuAria"
-  | "herdr.terminalFind.ariaLabel" | "herdr.terminalFind.closeAria"
-  | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria" | "herdr.terminalFind.nextTitle"
-  | "herdr.terminalFind.placeholder" | "herdr.terminalFind.previousAria"
-  | "herdr.terminalFind.previousTitle" | "herdr.terminalTabs.confirmCloseTitle"
-  | "herdr.terminalTabs.dismiss" | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria"
-  | "herdr.topbar.bgTasksAria" | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle"
-  | "herdr.topbar.modeChat" | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions"
-  | "herdr.topbar.openInHerdr" | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal"
-  | "herdr.topbar.tabPanesAria" | "herdr.topbar.viewModeAria" | "herdr.usageLimit.aria"
-  | "herdr.usageLimit.dismissAria" | "herdr.usageLimit.title"
+  | "herdr.spaceMenu.newAgent" | "herdr.spaceMenu.newAgentWorktree" | "herdr.spaceMenu.newTerminal"
+  | "herdr.spaceMenu.renameFieldLabel" | "herdr.spaceMenu.renameFieldNote"
+  | "herdr.spaceMenu.renamePlaceholder" | "herdr.spaceMenu.renameSpace"
+  | "herdr.spaceMenu.renameTitle" | "herdr.stage.loadingTranscript" | "herdr.startup.cardAria"
+  | "herdr.startup.dismiss" | "herdr.startup.escapeHint" | "herdr.startup.headline.opening"
+  | "herdr.startup.headline.sending" | "herdr.startup.openTerminal" | "herdr.startup.showSidebar"
+  | "herdr.startup.step.opening" | "herdr.startup.step.sending" | "herdr.subagent.back"
+  | "herdr.subagent.closeAria" | "herdr.subagent.copiedLog" | "herdr.subagent.copyLog"
+  | "herdr.subagent.listAria" | "herdr.subagent.openTerminal" | "herdr.subagent.promptLabel"
+  | "herdr.subagent.statusDone" | "herdr.subagent.statusError" | "herdr.subagent.statusRunning"
+  | "herdr.subagent.waitingOutput" | "herdr.terminal.connecting" | "herdr.terminal.controlsAria"
+  | "herdr.terminal.decreaseFontAria" | "herdr.terminal.decreaseFontTitle"
+  | "herdr.terminal.disconnected" | "herdr.terminal.dismissLinkErrorAria"
+  | "herdr.terminal.increaseFontAria" | "herdr.terminal.increaseFontTitle"
+  | "herdr.terminal.paneAria" | "herdr.terminal.reconnect" | "herdr.terminal.widthMode.original"
+  | "herdr.terminal.widthMode.shrink" | "herdr.terminal.widthMode.wrap"
+  | "herdr.terminal.widthModeMenuAria" | "herdr.terminalFind.ariaLabel"
+  | "herdr.terminalFind.closeAria" | "herdr.terminalFind.closeTitle" | "herdr.terminalFind.nextAria"
+  | "herdr.terminalFind.nextTitle" | "herdr.terminalFind.placeholder"
+  | "herdr.terminalFind.previousAria" | "herdr.terminalFind.previousTitle"
+  | "herdr.terminalTabs.confirmCloseTitle" | "herdr.terminalTabs.dismiss"
+  | "herdr.terminalTabs.listAria" | "herdr.terminalTabs.newAria" | "herdr.topbar.bgTasksAria"
+  | "herdr.topbar.copyTerminalAddress" | "herdr.topbar.finishedTitle" | "herdr.topbar.modeChat"
+  | "herdr.topbar.modeTerminal" | "herdr.topbar.moreActions" | "herdr.topbar.openInHerdr"
+  | "herdr.topbar.renameAgent" | "herdr.topbar.switchChatTerminal" | "herdr.topbar.tabPanesAria"
+  | "herdr.topbar.viewModeAria" | "herdr.usageLimit.aria" | "herdr.usageLimit.dismissAria"
+  | "herdr.usageLimit.title" | "herdr.worktree.baseBranchCurrent"
+  | "herdr.worktree.baseBranchDefault" | "herdr.worktree.baseBranchGroupLocal"
+  | "herdr.worktree.baseBranchGroupRemote" | "herdr.worktree.baseBranchHeadFallback"
+  | "herdr.worktree.baseBranchLabel" | "herdr.worktree.baseBranchLoading"
+  | "herdr.worktree.branchesUnavailable" | "herdr.worktree.cleanup.actionCleanArchive"
+  | "herdr.worktree.cleanup.actionCleanKill" | "herdr.worktree.cleanup.actionCleanRm"
+  | "herdr.worktree.cleanup.actionKeepArchive" | "herdr.worktree.cleanup.actionKeepKill"
+  | "herdr.worktree.cleanup.actionKeepRm" | "herdr.worktree.cleanup.allPushed"
+  | "herdr.worktree.cleanup.branchLabel" | "herdr.worktree.cleanup.checking"
+  | "herdr.worktree.cleanup.cleanFiles" | "herdr.worktree.cleanup.confirmForceDesc"
+  | "herdr.worktree.cleanup.confirmForceTitle" | "herdr.worktree.cleanup.deleteBranchTitle"
+  | "herdr.worktree.cleanup.pathLabel" | "herdr.worktree.cleanup.removeCheckboxDescSafe"
+  | "herdr.worktree.cleanup.removeCheckboxDescUnsafe" | "herdr.worktree.cleanup.removeCheckboxTitle"
+  | "herdr.worktree.cleanup.statusDirty" | "herdr.worktree.cleanup.statusLanded"
+  | "herdr.worktree.cleanup.statusUnmerged" | "herdr.worktree.cleanup.titleArchive"
+  | "herdr.worktree.cleanup.titleKill" | "herdr.worktree.cleanup.titleRm"
+  | "herdr.worktree.cleanup.unsafeWarning" | "herdr.worktree.drawer.aria"
+  | "herdr.worktree.drawer.clean" | "herdr.worktree.drawer.detached"
+  | "herdr.worktree.drawer.landed" | "herdr.worktree.fastLauncherBase" | "herdr.worktree.noteLocal"
+  | "herdr.worktree.noteNeedFolder" | "herdr.worktree.notGitRepo" | "herdr.worktree.toggleLabel"
 
 export interface ParameterizedMessageParams {
   readonly "herdr.approval.cycleNextAria": { readonly label: string | number }
@@ -226,13 +249,20 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.closeAgentDescCount": { readonly address: string | number; readonly count: number; readonly title: string | number }
   readonly "herdr.sidebar.collapseSpaceAria": { readonly space: string | number }
   readonly "herdr.sidebar.expandSpaceAria": { readonly space: string | number }
+  readonly "herdr.sidebar.fixCiPrompt": { readonly number: string | number; readonly url: string | number }
+  readonly "herdr.sidebar.fixCiPromptNoUrl": { readonly number: string | number }
   readonly "herdr.sidebar.footer.hostsSummary": { readonly count: number; readonly live: string | number }
+  readonly "herdr.sidebar.menu.openPr": { readonly number: string | number }
   readonly "herdr.sidebar.newAgentInSpace": { readonly space: string | number }
+  readonly "herdr.sidebar.prBadgeTitle": { readonly ci: string | number; readonly number: string | number; readonly state: string | number }
   readonly "herdr.sidebar.spaceMutedAria": { readonly space: string | number }
   readonly "herdr.sidebar.terminalsCount": { readonly count: string | number }
   readonly "herdr.sidebar.terminalsInSpace": { readonly space: string | number }
   readonly "herdr.sidebar.terminalsInSpaceCount": { readonly count: string | number; readonly space: string | number }
   readonly "herdr.sidebar.unreadFilterAria": { readonly count: string | number }
+  readonly "herdr.sidebar.worktreeDirtyTitle": { readonly branch: string | number; readonly count: number }
+  readonly "herdr.sidebar.worktreeLandedTitle": { readonly base: string | number; readonly branch: string | number }
+  readonly "herdr.sidebar.worktreeUnmergedTitle": { readonly branch: string | number }
   readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
   readonly "herdr.sort.buttonLabel": { readonly mode: string | number }
   readonly "herdr.sort.time.days": { readonly count: string | number }
@@ -284,4 +314,19 @@ export interface ParameterizedMessageParams {
   readonly "herdr.workedDivider.durMinutesSeconds": { readonly minutes: string | number; readonly seconds: string | number }
   readonly "herdr.workedDivider.durSeconds": { readonly seconds: string | number }
   readonly "herdr.workedDivider.label": { readonly duration: string | number }
+  readonly "herdr.worktree.cleanup.cleanupErrorPrefix": { readonly error: string | number }
+  readonly "herdr.worktree.cleanup.deleteBranchDesc": { readonly branch: string | number }
+  readonly "herdr.worktree.cleanup.descArchive": { readonly address: string | number; readonly title: string | number }
+  readonly "herdr.worktree.cleanup.descRm": { readonly address: string | number; readonly title: string | number }
+  readonly "herdr.worktree.cleanup.dirtyCount": { readonly count: number }
+  readonly "herdr.worktree.cleanup.inspectError": { readonly error: string | number }
+  readonly "herdr.worktree.cleanup.landedOnBase": { readonly base: string | number }
+  readonly "herdr.worktree.cleanup.moreFiles": { readonly count: string | number }
+  readonly "herdr.worktree.cleanup.notLandedOnBase": { readonly base: string | number }
+  readonly "herdr.worktree.cleanup.unpushedCount": { readonly count: number }
+  readonly "herdr.worktree.drawer.ahead": { readonly count: number }
+  readonly "herdr.worktree.drawer.dirty": { readonly count: number }
+  readonly "herdr.worktree.drawer.landedTitle": { readonly baseRef: string | number }
+  readonly "herdr.worktree.drawer.unpushed": { readonly count: string | number }
+  readonly "herdr.worktree.noteRemote": { readonly machine: string | number }
 }

@@ -30,7 +30,14 @@ import { vela } from '../vela.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { buildNewAgentPrefillForTerminal } from './use-herdr-shortcuts.ts'
-import { detectHerdrTerminalEngine } from './view-helpers.ts'
+import {
+  detectHerdrTerminalEngine,
+  herdrTerminalTitle,
+} from './view-helpers.ts'
+import {
+  useHerdrWorktreeCleanup,
+  WorktreeCleanupDialog,
+} from './worktree-cleanup-dialog.tsx'
 
 const RELAUNCHABLE_ENGINES = new Set([
   'claude',
@@ -172,11 +179,19 @@ export function HerdrFinishedBar({
 }) {
   const { t } = useI18n()
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
-  const [removing, setRemoving] = useState(false)
   const [resuming, setResuming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const latestAddressRef = useRef(terminal.address)
   latestAddressRef.current = terminal.address
+  const cleanup = useHerdrWorktreeCleanup({
+    onError: (msg) => {
+      if (latestAddressRef.current === terminal.address) setError(msg)
+    },
+    onCompleted: (_action, addr) => {
+      if (latestAddressRef.current === addr) onRemoved?.()
+    },
+  })
+  const removing = cleanup.probingAddress === terminal.address
 
   useEffect(() => {
     return () => {
@@ -186,7 +201,6 @@ export function HerdrFinishedBar({
 
   if (trackedAddress !== terminal.address) {
     setTrackedAddress(terminal.address)
-    setRemoving(false)
     setResuming(false)
     setError(null)
   }
@@ -219,23 +233,15 @@ export function HerdrFinishedBar({
     }
   }
 
-  const handleRemove = async () => {
-    const bridge = getHerdrBridge()
-    if (!bridge || removing || resuming) return
-    const targetAddress = terminal.address
-    setRemoving(true)
+  const handleRemove = (trigger: HTMLButtonElement) => {
+    if (removing || resuming) return
     setError(null)
-    try {
-      await bridge.rm(targetAddress)
-      if (latestAddressRef.current === targetAddress) {
-        onRemoved?.()
-      }
-    } catch (cause) {
-      if (latestAddressRef.current === targetAddress) {
-        setError(errorMessage(cause))
-        setRemoving(false)
-      }
-    }
+    void cleanup.requestAction({
+      action: 'rm',
+      terminal,
+      title: herdrTerminalTitle(terminal, snapshot),
+      trigger,
+    })
   }
 
   return (
@@ -297,7 +303,7 @@ export function HerdrFinishedBar({
             size="sm"
             loading={removing}
             disabled={removing || resuming}
-            onClick={() => void handleRemove()}
+            onClick={(event) => handleRemove(event.currentTarget)}
           >
             <Trash2 size={13} aria-hidden="true" />
             <span>{t('common.action.remove')}</span>
@@ -312,6 +318,16 @@ export function HerdrFinishedBar({
           {error}
         </p>
       ) : null}
+      <WorktreeCleanupDialog
+        state={cleanup.active}
+        onCancel={cleanup.cancel}
+        onError={(msg) => {
+          if (latestAddressRef.current === terminal.address) setError(msg)
+        }}
+        onCompleted={(_action, addr) => {
+          if (latestAddressRef.current === addr) onRemoved?.()
+        }}
+      />
     </div>
   )
 }

@@ -17,14 +17,14 @@ export interface LocaleCoverageSnapshot {
 
 export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSnapshot>> = {
   "en": {
-    translated: 2610,
-    total: 2610,
+    translated: 2689,
+    total: 2689,
     percent: 100,
     domains: {
       common: { translated: 74, total: 74, percent: 100 },
-      nav: { translated: 249, total: 249, percent: 100 },
+      nav: { translated: 255, total: 255, percent: 100 },
       chat: { translated: 481, total: 481, percent: 100 },
-      herdr: { translated: 530, total: 530, percent: 100 },
+      herdr: { translated: 603, total: 603, percent: 100 },
       inspector: { translated: 90, total: 90, percent: 100 },
       artifacts: { translated: 151, total: 151, percent: 100 },
       projects: { translated: 308, total: 308, percent: 100 },
@@ -33,14 +33,14 @@ export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSna
     },
   },
   "zh-Hans": {
-    translated: 2610,
-    total: 2610,
+    translated: 2689,
+    total: 2689,
     percent: 100,
     domains: {
       common: { translated: 74, total: 74, percent: 100 },
-      nav: { translated: 249, total: 249, percent: 100 },
+      nav: { translated: 255, total: 255, percent: 100 },
       chat: { translated: 481, total: 481, percent: 100 },
-      herdr: { translated: 530, total: 530, percent: 100 },
+      herdr: { translated: 603, total: 603, percent: 100 },
       inspector: { translated: 90, total: 90, percent: 100 },
       artifacts: { translated: 151, total: 151, percent: 100 },
       projects: { translated: 308, total: 308, percent: 100 },

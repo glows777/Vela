@@ -38,6 +38,12 @@
     "other": "{countWord} things need you"
   },
   "nav.home.herdrStartHint": "Starts {name} via herdr-core",
+  "nav.home.herdrStartHintWorktree": "Starts {name} in a new Git worktree via herdr-core",
+  "nav.home.herdrWorktree.chipOff": "Worktree",
+  "nav.home.herdrWorktree.chipTitle": "Workspace & Git worktree options",
+  "nav.home.herdrWorktree.heading": "Workspace & Worktree",
+  "nav.home.herdrWorktree.homeFolder": "Home folder",
+  "nav.home.herdrWorktree.workspaceLabel": "Workspace",
   "nav.home.herdrTarget.agyPlaceholder": "Start an Antigravity session…",
   "nav.home.herdrTarget.claudePlaceholder": "Start a Claude Code session…",
   "nav.home.herdrTarget.codexPlaceholder": "Start a Codex session…",

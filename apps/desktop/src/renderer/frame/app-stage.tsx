@@ -21,6 +21,7 @@ import type {
   useHerdrLaunch,
 } from '../herdr/use-herdr-launch.ts'
 import { Home } from '../home/home.tsx'
+import type { HomeHerdrLaunchPayload } from '../home/home-helpers.ts'
 import type { MemoryScopeFilter } from '../memory/memory-model.ts'
 import { MemoryPage } from '../memory/memory-page.tsx'
 import type { Panel } from '../panel.ts'
@@ -109,12 +110,7 @@ export function AppStage({
   onOpenAgent: (address: string) => void
   onOpenNewProject: () => void
   onOpenNewAgent: (prefill?: NewAgentPrefill) => void
-  onLaunchHerdrAgent: (payload: {
-    agent: string
-    text: string
-    cwd?: string
-    bypassPermissions?: boolean
-  }) => Promise<boolean>
+  onLaunchHerdrAgent: (payload: HomeHerdrLaunchPayload) => Promise<boolean>
   onOpenPalette: () => void
   onOpenModelsSettings: () => void
   onOpenLarkSettings: () => void

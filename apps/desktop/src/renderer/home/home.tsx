@@ -48,6 +48,10 @@ import {
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
+import {
+  HomeHerdrWorktreeControl,
+  type HomeHerdrWorktreeSelection,
+} from '../herdr/worktree-launch-controls.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
   resolveUiSlashSubmission,
@@ -59,6 +63,7 @@ import { Select } from '../ui/select.tsx'
 import {
   HERDR_HOME_TARGETS,
   HERDR_PICK_PREFIX,
+  type HomeHerdrLaunchPayload,
   herdrAgentStatusLabel,
   herdrTargetPlaceholder,
   homeHeadline,
@@ -100,12 +105,7 @@ export function Home({
   onOpenAgent?: (address: string) => void
   onNewProject?: () => void
   onNewAgent?: (prefill?: NewAgentPrefill) => void
-  onLaunchHerdrAgent?: (input: {
-    agent: string
-    text: string
-    cwd?: string
-    bypassPermissions?: boolean
-  }) => Promise<boolean>
+  onLaunchHerdrAgent?: (input: HomeHerdrLaunchPayload) => Promise<boolean>
   onOpenPalette?: () => void
   onOpenModelsSettings?: () => void
   onOpenLarkSettings?: () => void
@@ -183,6 +183,8 @@ export function Home({
   const herdrSettings = useHerdrSettings()
   const [herdrPermOverride, setHerdrPermOverride] =
     useState<HerdrPermissionTier | null>(null)
+  const [herdrWorktree, setHerdrWorktree] =
+    useState<HomeHerdrWorktreeSelection | null>(null)
   const herdrPermissionTier: HerdrPermissionTier =
     herdrPermOverride ??
     (herdrSettings.bypassPermissionsByDefault ? 'bypass' : 'ask')
@@ -289,6 +291,21 @@ export function Home({
   const herdrPlaceholder = herdrTargetAgent
     ? herdrTargetPlaceholder(herdrTargetAgent, t)
     : undefined
+  const herdrTargetName =
+    HERDR_HOME_TARGETS.find((item) => item.value === activePick)?.displayName ??
+    herdrTargetAgent ??
+    ''
+  const composerHint = herdrTargetAgent
+    ? t(
+        herdrWorktree?.worktree
+          ? 'nav.home.herdrStartHintWorktree'
+          : 'nav.home.herdrStartHint',
+        { name: herdrTargetName },
+      )
+    : project?.channel === 'lark'
+      ? larkStartHint(projectName(project, locale), locale)
+      : (setup?.hint ??
+        (!project ? t('nav.home.createProjectHint') : undefined))
 
   return (
     <div className={styles.page}>
@@ -324,21 +341,7 @@ export function Home({
                 label={herdrPlaceholder ?? t('nav.home.composerLabel')}
                 draftKey={`home:${activePick}`}
                 focusSignal={focusSignal}
-                hint={
-                  herdrTargetAgent
-                    ? t('nav.home.herdrStartHint', {
-                        name:
-                          HERDR_HOME_TARGETS.find(
-                            (item) => item.value === activePick,
-                          )?.displayName ?? herdrTargetAgent,
-                      })
-                    : project?.channel === 'lark'
-                      ? larkStartHint(projectName(project, locale), locale)
-                      : (setup?.hint ??
-                        (!project
-                          ? t('nav.home.createProjectHint')
-                          : undefined))
-                }
+                hint={composerHint}
                 slashCommands={slashCommands}
                 onSlashCommand={
                   isHerdrTarget
@@ -388,6 +391,15 @@ export function Home({
                         }}
                       />
                     }
+                    worktreeControl={
+                      herdrTargetAgent ? (
+                        <HomeHerdrWorktreeControl
+                          herdrSnapshot={herdrSnapshot}
+                          homeDir={snapshot.settings?.homeDir}
+                          onChange={setHerdrWorktree}
+                        />
+                      ) : undefined
+                    }
                     extraControl={
                       herdrTargetAgent ? (
                         <HerdrLazyPermissionChip
@@ -426,8 +438,12 @@ export function Home({
                       return await onLaunchHerdrAgent({
                         agent: herdrTargetAgent,
                         text: body,
-                        cwd: snapshot.settings?.homeDir,
+                        machine: herdrWorktree?.machine ?? null,
+                        cwd: herdrWorktree?.cwd || snapshot.settings?.homeDir,
+                        spaceId: herdrWorktree?.spaceId,
                         bypassPermissions: herdrPermissionTier === 'bypass',
+                        worktree: herdrWorktree?.worktree,
+                        worktreeBaseRef: herdrWorktree?.worktreeBaseRef,
                       })
                     } catch (cause) {
                       if (isCurrent()) {

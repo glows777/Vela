@@ -44,6 +44,7 @@ import {
 } from './herdr-space-menu.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
+import type { SidebarWorktreeRowStatus } from './use-sidebar-worktree-status.ts'
 
 const PILL_ID = 'sidebar-nav-pill'
 
@@ -72,6 +73,118 @@ export function isSettledAgentRow(item: HerdrSidebarItem): boolean {
   )
 }
 
+function prCiLabel(
+  ci: NonNullable<SidebarWorktreeRowStatus['pr']>['ci'],
+  t: TranslateFn,
+): string {
+  switch (ci) {
+    case 'passing':
+      return t('herdr.sidebar.prCi.passing')
+    case 'failing':
+      return t('herdr.sidebar.prCi.failing')
+    case 'pending':
+      return t('herdr.sidebar.prCi.pending')
+    case 'none':
+      return t('herdr.sidebar.prCi.none')
+  }
+}
+
+function prStateLabel(
+  state: NonNullable<SidebarWorktreeRowStatus['pr']>['state'],
+  t: TranslateFn,
+): string {
+  switch (state) {
+    case 'OPEN':
+      return t('herdr.sidebar.prState.OPEN')
+    case 'MERGED':
+      return t('herdr.sidebar.prState.MERGED')
+    case 'CLOSED':
+      return t('herdr.sidebar.prState.CLOSED')
+  }
+}
+
+function SidebarRowWorktreeBadges({
+  status,
+  t,
+}: {
+  status?: SidebarWorktreeRowStatus
+  t: TranslateFn
+}) {
+  if (!status) return null
+  const pr = status.pr
+  const showWorktreeIndicator = status.isWorktree
+  if (!pr && !showWorktreeIndicator) return null
+
+  const branchName = status.branchName || t('herdr.worktree.drawer.detached')
+  const baseName = status.defaultBranch || 'main'
+  const prDotClass =
+    pr?.ci === 'failing'
+      ? styles.prCiFailing
+      : pr?.ci === 'passing' || pr?.state === 'MERGED'
+        ? styles.prCiPassing
+        : pr?.ci === 'pending'
+          ? styles.prCiPending
+          : null
+
+  return (
+    <>
+      {pr ? (
+        <span
+          className={cn(
+            styles.prBadge,
+            pr.ci === 'failing' && styles.prBadgeFailing,
+          )}
+          data-sidebar-pr-badge={pr.number}
+          data-sidebar-pr-ci={pr.ci}
+          data-sidebar-pr-state={pr.state}
+          title={t('herdr.sidebar.prBadgeTitle', {
+            number: pr.number,
+            state: prStateLabel(pr.state, t),
+            ci: prCiLabel(pr.ci, t),
+          })}
+        >
+          {prDotClass ? (
+            <span
+              className={cn(styles.prCiDot, prDotClass)}
+              aria-hidden="true"
+            />
+          ) : null}
+          <span>#{pr.number}</span>
+        </span>
+      ) : null}
+      {showWorktreeIndicator ? (
+        status.landed ? (
+          <span
+            className={styles.worktreeLanded}
+            data-sidebar-worktree-state="landed"
+            title={t('herdr.sidebar.worktreeLandedTitle', {
+              branch: branchName,
+              base: baseName,
+            })}
+          >
+            {t('herdr.sidebar.worktreeLanded')}
+          </span>
+        ) : (
+          <span
+            className={styles.worktreeDirtyDot}
+            data-sidebar-worktree-state={status.dirty ? 'dirty' : 'unmerged'}
+            title={
+              status.dirty
+                ? t('herdr.sidebar.worktreeDirtyTitle', {
+                    branch: branchName,
+                    count: status.dirtyCount,
+                  })
+                : t('herdr.sidebar.worktreeUnmergedTitle', {
+                    branch: branchName,
+                  })
+            }
+          />
+        )
+      ) : null}
+    </>
+  )
+}
+
 export function SidebarAgentRow({
   item,
   nextItem,
@@ -80,6 +193,7 @@ export function SidebarAgentRow({
   hasDraft,
   jumpIndex,
   showJumpBadges,
+  worktreeStatus,
   meta,
   onSelect,
   onContextMenu,
@@ -93,6 +207,7 @@ export function SidebarAgentRow({
   hasDraft: boolean
   jumpIndex?: number
   showJumpBadges: boolean
+  worktreeStatus?: SidebarWorktreeRowStatus
   meta?: SidebarRowMeta
   onSelect: (address: string) => void
   onContextMenu: (item: HerdrSidebarItem, trigger: HTMLButtonElement) => void
@@ -215,6 +330,9 @@ export function SidebarAgentRow({
               showHoverActions && styles.trailingHideOnHover,
             )}
           >
+            {isAgent ? (
+              <SidebarRowWorktreeBadges status={worktreeStatus} t={t} />
+            ) : null}
             {meta?.label && (
               <span className={styles.statusMeta}>{meta.label}</span>
             )}

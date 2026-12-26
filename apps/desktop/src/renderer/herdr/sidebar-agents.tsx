@@ -29,15 +29,9 @@ import { styles as sidebarStyles } from '../frame/sidebar-styles.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { vela } from '../vela.ts'
+import { runHerdrAgentContextMenu } from './herdr-agent-context-menu.ts'
 import { HerdrArchivedShelf } from './herdr-archived-preview.tsx'
-import {
-  getHerdrSettingsSnapshot,
-  toggleMutedEntry,
-  updateHerdrSettings,
-  useHerdrSettings,
-} from './herdr-settings-store.ts'
+import { useHerdrSettings } from './herdr-settings-store.ts'
 import {
   buildHerdrSidebarModel,
   countHerdrUnreadAgents,
@@ -65,7 +59,6 @@ import {
   sortHerdrSidebarModel,
 } from './herdr-sidebar-sort.ts'
 import {
-  buildHerdrAgentContextMenuItems,
   ConfirmCloseSpaceDialog,
   type ConfirmCloseSpaceTarget,
   HerdrGroupedSidebarList,
@@ -81,13 +74,14 @@ import {
 } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
-import {
-  isSettledAgentRow,
-  SidebarAgentRow,
-  SidebarAgentSpace,
-} from './sidebar-agent-row.tsx'
+import { SidebarAgentRow, SidebarAgentSpace } from './sidebar-agent-row.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 import { SidebarTerminalsPopover } from './sidebar-terminals-popover.tsx'
+import { useSidebarWorktreeStatus } from './use-sidebar-worktree-status.ts'
+import {
+  useHerdrWorktreeCleanup,
+  WorktreeCleanupDialog,
+} from './worktree-cleanup-dialog.tsx'
 
 const COLLAPSED_KEY = 'vela:herdr-sidebar-collapsed'
 const COLLAPSIBLE_PROPS = {
@@ -175,15 +169,16 @@ export function SidebarAgents(props: {
   const [nowMs, setNowMs] = useState(Date.now)
   const [openPopover, setOpenPopover] = useState<OpenPopover | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [confirmKill, setConfirmKill] = useState<
-    { terminal: HerdrTerminal; trigger: HTMLButtonElement } | undefined
-  >()
   const [confirmCloseSpace, setConfirmCloseSpace] = useState<
     ConfirmCloseSpaceTarget | undefined
   >()
   const [renameTarget, setRenameTarget] = useState<HerdrTerminal | null>(null)
   const [renameSpaceTarget, setRenameSpaceTarget] =
     useState<RenameSpaceTarget | null>(null)
+  const worktreeStatusByAddress = useSidebarWorktreeStatus(snapshot)
+  const cleanup = useHerdrWorktreeCleanup({
+    onError: setActionError,
+  })
   const lastAutoExpandedRef = useRef('')
   const workingPinRef = useRef<HerdrWorkingPinState>({
     address: '',
@@ -438,64 +433,49 @@ export function SidebarAgents(props: {
   }
 
   const handleArchiveItem = (item: HerdrSidebarItem) => {
-    const bridge = getHerdrBridge()
-    if (!bridge?.archiveTerminal) return
-    void runAction(() => bridge.archiveTerminal!(item.terminal.address))
+    if (!getHerdrBridge()?.archiveTerminal) return
+    setActionError(null)
+    void cleanup.requestAction({
+      action: 'archive',
+      terminal: item.terminal,
+      title: herdrDisplayTitle(item.terminal, snapshot),
+    })
   }
 
   const handleCloseItem = (
     item: HerdrSidebarItem,
     trigger: HTMLButtonElement,
   ) => {
-    setConfirmKill({ terminal: item.terminal, trigger })
+    setActionError(null)
+    void cleanup.requestAction({
+      action: 'kill',
+      terminal: item.terminal,
+      title: herdrDisplayTitle(item.terminal, snapshot),
+      dependentChildCount: herdrDependentChildCount(
+        snapshot,
+        item.terminal.address,
+      ),
+      trigger,
+    })
   }
 
-  const handleContextMenu = async (
+  const handleContextMenu = (
     item: HerdrSidebarItem,
     trigger: HTMLButtonElement,
     popover?: { close: () => void; fallback: HTMLButtonElement | null },
-  ) => {
-    const bridge = getHerdrBridge()
-    if (!bridge) return
-    const { terminal, pinned } = item
-    const addr = terminal.address
-    const isMuted = getHerdrSettingsSnapshot().mutedTerminals.includes(addr)
-    const items = buildHerdrAgentContextMenuItems({
-      herdrAppAvailable: snapshot.herdrAppAvailable,
-      pinned,
-      isMuted,
-      canMarkUnread: terminal.turn > 0,
-      canArchive: isSettledAgentRow(item) && Boolean(bridge.archiveTerminal),
+  ) =>
+    runHerdrAgentContextMenu({
+      item,
+      trigger,
+      snapshot,
+      pr: worktreeStatusByAddress.get(item.terminal.address)?.pr ?? null,
       t,
+      popover,
+      onSelectAgent,
+      onRename: setRenameTarget,
+      onRequestCleanup: cleanup.requestAction,
+      onRunAction: runAction,
     })
-    const action = await vela.showContextMenu(items)
-    if (!action) return
-    if (
-      action === 'open-herdr' ||
-      action === 'rename' ||
-      action === 'archive' ||
-      action === 'kill'
-    )
-      popover?.close()
-    await runAction(async () => {
-      if (action === 'open-herdr') await bridge.openInHerdr(addr)
-      else if (action === 'rename') setRenameTarget(terminal)
-      else if (action === 'pin') await bridge.setPinned(addr, !pinned)
-      else if (action === 'mute') {
-        const latest = getHerdrSettingsSnapshot()
-        await updateHerdrSettings({
-          mutedTerminals: toggleMutedEntry(latest.mutedTerminals, addr),
-        })
-      } else if (action === 'mark-unread' && terminal.turn > 0)
-        await bridge.markUnread(addr)
-      else if (action === 'copy-address') await vela.copyMessageCode(addr)
-      else if (action === 'interrupt') await bridge.interrupt(addr)
-      else if (action === 'archive' && bridge.archiveTerminal)
-        await bridge.archiveTerminal(addr)
-      else if (action === 'kill')
-        setConfirmKill({ terminal, trigger: popover?.fallback ?? trigger })
-    })
-  }
 
   // Reference `draftPresenceRevision` so React re-evaluates draft presence on flip.
   void draftPresenceRevision
@@ -519,6 +499,7 @@ export function SidebarAgents(props: {
         hasDraft={hasDraft}
         jumpIndex={jumpIndexByAddress.get(addr)}
         showJumpBadges={jumpCtx.showBadges}
+        worktreeStatus={worktreeStatusByAddress.get(addr)}
         meta={meta}
         onSelect={onSelectAgent}
         onContextMenu={(target, trigger) => {
@@ -563,9 +544,6 @@ export function SidebarAgents(props: {
     )
   }
 
-  const killChildren = confirmKill
-    ? herdrDependentChildCount(snapshot, confirmKill.terminal.address)
-    : 0
   const liveRename = renameTarget
     ? (snapshot.terminals.find((t) => t.address === renameTarget.address) ??
       renameTarget)
@@ -749,30 +727,11 @@ export function SidebarAgents(props: {
         }
       />
 
-      {confirmKill && (
-        <ConfirmDialog
-          title={t('herdr.sidebar.closeAgentTitle')}
-          description={
-            killChildren > 0
-              ? t('herdr.sidebar.closeAgentDescCount', {
-                  title: herdrDisplayTitle(confirmKill.terminal, snapshot),
-                  address: confirmKill.terminal.address,
-                  count: killChildren,
-                })
-              : t('herdr.sidebar.closeAgentDescAny', {
-                  title: herdrDisplayTitle(confirmKill.terminal, snapshot),
-                  address: confirmKill.terminal.address,
-                })
-          }
-          trigger={confirmKill.trigger}
-          onCancel={() => setConfirmKill(undefined)}
-          onConfirm={() => {
-            const addr = confirmKill.terminal.address
-            setConfirmKill(undefined)
-            void runAction(async () => getHerdrBridge()?.kill(addr))
-          }}
-        />
-      )}
+      <WorktreeCleanupDialog
+        state={cleanup.active}
+        onCancel={cleanup.cancel}
+        onError={setActionError}
+      />
 
       <ConfirmCloseSpaceDialog
         target={confirmCloseSpace}

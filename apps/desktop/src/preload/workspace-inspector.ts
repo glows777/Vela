@@ -13,6 +13,8 @@ export function createWorkspaceInspectorBridge(): WorkspaceInspectorBridge {
   return {
     gitStatus: (target) => ask({ method: 'gitStatus', target }),
     gitDiff: (target, options) => ask({ method: 'gitDiff', target, options }),
+    gitBranchDiff: (target, options) =>
+      ask({ method: 'gitBranchDiff', target, options }),
     stage: (target, paths) => ask({ method: 'stage', target, paths }),
     unstage: (target, paths) => ask({ method: 'unstage', target, paths }),
     discard: (target, path, untracked) =>

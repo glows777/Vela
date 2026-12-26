@@ -23,6 +23,7 @@ import {
 import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
+import type { HerdrWorktreePrInfo } from '../../shared/herdr-worktree.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
@@ -61,6 +62,7 @@ import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameFieldDialog } from './rename-field-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
+import { isSafeHttpUrl } from './use-sidebar-worktree-status.ts'
 
 export type SidebarSpaceRef =
   HerdrSidebarModel['machines'][number]['spaces'][number]
@@ -82,6 +84,8 @@ export function buildHerdrAgentContextMenuItems({
   isMuted,
   canMarkUnread,
   canArchive = false,
+  pr = null,
+  canFixCi = false,
   t = createTranslator(getLocaleState().locale),
 }: {
   herdrAppAvailable: boolean
@@ -89,12 +93,32 @@ export function buildHerdrAgentContextMenuItems({
   isMuted: boolean
   canMarkUnread: boolean
   canArchive?: boolean
+  pr?: HerdrWorktreePrInfo | null
+  canFixCi?: boolean
   t?: TranslateFn
 }): ContextMenuItem[] {
+  const hasOpenablePr = Boolean(pr && isSafeHttpUrl(pr.url))
+  const prItems: ContextMenuItem[] = pr
+    ? [
+        ...(hasOpenablePr
+          ? [
+              {
+                id: 'open-pr',
+                label: t('herdr.sidebar.menu.openPr', { number: pr.number }),
+              },
+            ]
+          : []),
+        ...(canFixCi
+          ? [{ id: 'fix-ci', label: t('herdr.sidebar.menu.fixCi') }]
+          : []),
+      ]
+    : []
+
   return [
     ...(herdrAppAvailable
       ? [{ id: 'open-herdr', label: t('herdr.sidebar.menu.openHerdr') }]
       : []),
+    ...(prItems.length > 0 ? [...prItems, { type: 'separator' as const }] : []),
     { id: 'rename', label: t('herdr.sidebar.menu.rename') },
     {
       id: 'pin',
@@ -168,6 +192,14 @@ export async function handleHerdrSpaceContextMenu({
 
   const items: ContextMenuItem[] = [
     { id: 'new-agent', label: t('herdr.spaceMenu.newAgent') },
+    ...(space.folder
+      ? [
+          {
+            id: 'new-agent-worktree',
+            label: t('herdr.spaceMenu.newAgentWorktree'),
+          },
+        ]
+      : []),
     { id: 'new-terminal', label: t('herdr.spaceMenu.newTerminal') },
     ...(canRename
       ? [{ id: 'rename-space', label: t('herdr.spaceMenu.renameSpace') }]
@@ -216,6 +248,13 @@ export async function handleHerdrSpaceContextMenu({
         machine,
         cwd: space.folder ?? undefined,
         ...(space.realSpaceId ? { spaceId: space.realSpaceId } : {}),
+      })
+    } else if (action === 'new-agent-worktree' && space.folder) {
+      onLaunch({
+        machine,
+        cwd: space.folder,
+        ...(space.realSpaceId ? { spaceId: space.realSpaceId } : {}),
+        worktree: true,
       })
     } else if (action === 'new-terminal') {
       const created = await bridge.run(

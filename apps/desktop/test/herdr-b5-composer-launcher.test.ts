@@ -328,24 +328,47 @@ describe('Fast Keyboard Cmd+N Launcher and Claude suggestion parser', () => {
       machine: 'box',
       folder: '/srv',
     }
+    const folderlessSpace = {
+      key: 'remote:box:nofolder',
+      name: 'empty',
+      machine: 'box',
+      folder: null,
+    }
     expect(canUseFastLauncherWorktree(localSpace)).toBe(true)
-    expect(canUseFastLauncherWorktree(remoteSpace)).toBe(false)
+    expect(canUseFastLauncherWorktree(remoteSpace)).toBe(true)
+    expect(canUseFastLauncherWorktree(folderlessSpace)).toBe(false)
 
     const wtReq = buildFastLauncherRequest({
       agent: 'claude',
       space: localSpace,
       worktree: true,
+      worktreeBaseRef: 'origin/main',
       bypassPermissions: true,
     })
     expect(wtReq.intent.worktree).toBe(true)
+    expect(wtReq.intent.worktreeBaseRef).toBe('origin/main')
     expect(wtReq.input.worktree).toBe(true)
+    expect(wtReq.input.worktreeBaseRef).toBe('origin/main')
 
     const remoteReq = buildFastLauncherRequest({
       agent: 'claude',
       space: remoteSpace,
       worktree: true,
+      worktreeBaseRef: 'release/v2',
     })
-    expect(remoteReq.intent.worktree).toBeUndefined()
+    expect(remoteReq.intent.worktree).toBe(true)
+    expect(remoteReq.intent.worktreeBaseRef).toBe('release/v2')
+    expect(remoteReq.input.worktree).toBe(true)
+    expect(remoteReq.input.worktreeBaseRef).toBe('release/v2')
+
+    const folderlessReq = buildFastLauncherRequest({
+      agent: 'claude',
+      space: folderlessSpace,
+      worktree: true,
+      worktreeBaseRef: 'main',
+    })
+    expect(folderlessReq.intent.worktree).toBeUndefined()
+    expect(folderlessReq.intent.worktreeBaseRef).toBeUndefined()
 
     expect(
       resolveDefaultDirectLaunchRequest({

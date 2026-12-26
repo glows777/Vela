@@ -3,8 +3,8 @@
  * - `1–9`: instant launch
  * - `ArrowUp`/`ArrowDown` (`Ctrl+P`/`Ctrl+N`, `Home`/`End`) + `Enter`: launch selected engine
  * - `ArrowLeft`/`ArrowRight`: switch workspace/Space
- * - `Tab`: toggle Git Worktree on/off (for local workspaces)
- * - Remembers last-picked engine and offers `"More options…"` (`⇧⌘N`) for full `NewAgentDialog`
+ * - `Tab`: toggle Git Worktree on/off (for local and remote SSH workspaces)
+ * - Remembers last-picked engine & per-workspace Worktree/base-branch preference
  */
 
 import {
@@ -36,6 +36,13 @@ import {
   resolveInitialSpaceSelection,
 } from './new-agent-spaces.ts'
 import type { HerdrLaunchRequest } from './use-herdr-launch.ts'
+import { useWorktreeBranches } from './use-worktree-branches.ts'
+import { WorktreeBaseBranchSelect } from './worktree-launch-controls.tsx'
+import {
+  loadWorktreeWorkspacePref,
+  resolveDefaultWorktreeBaseRef,
+  saveWorktreeWorkspacePref,
+} from './worktree-prefs.ts'
 
 export function FastAgentLauncher({
   open,
@@ -73,8 +80,9 @@ export function FastAgentLauncher({
   const [selectedRow, setSelectedRow] = useState(0)
   const [spaceIndex, setSpaceIndex] = useState(0)
   const [worktree, setWorktree] = useState(false)
+  const [worktreeBaseRef, setWorktreeBaseRef] = useState('')
 
-  // Reset initial workspace + remembered engine cleanly each time the launcher opens.
+  // Reset initial workspace + remembered engine & per-workspace worktree pref on open.
   if (open && !wasOpenRef.current) {
     wasOpenRef.current = true
     pointerPosRef.current = null
@@ -84,11 +92,18 @@ export function FastAgentLauncher({
       activeAgentAddress,
     })
     const initialIdx = spaces.findIndex((s) => s.key === initial.spaceKey)
-    setSpaceIndex(initialIdx >= 0 ? initialIdx : 0)
+    const resolvedIdx = initialIdx >= 0 ? initialIdx : 0
+    setSpaceIndex(resolvedIdx)
     const lastEngine = loadLastFastLauncherEngine()
     const rowIdx = rows.findIndex((r) => r.value === lastEngine)
     setSelectedRow(rowIdx >= 0 ? rowIdx : 0)
-    setWorktree(false)
+    const initialSpace = spaces[resolvedIdx]
+    const savedPref = loadWorktreeWorkspacePref(
+      initialSpace?.machine ?? null,
+      initialSpace?.folder,
+    )
+    setWorktree(savedPref?.enabled ?? false)
+    setWorktreeBaseRef(savedPref?.baseRef ?? '')
   } else if (!open && wasOpenRef.current) {
     wasOpenRef.current = false
   }
@@ -102,6 +117,54 @@ export function FastAgentLauncher({
   const activeSpace = spaces[safeSpaceIndex]
   const canWorktree = canUseFastLauncherWorktree(activeSpace)
   const effectiveWorktree = canWorktree && worktree
+  const branchesState = useWorktreeBranches({
+    enabled: open && effectiveWorktree,
+    machine: activeSpace?.machine ?? null,
+    repoPath: activeSpace?.folder,
+  })
+  const resolvedBaseRef = useMemo(
+    () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
+    [branchesState.result, worktreeBaseRef],
+  )
+
+  const selectSpaceIndex = useCallback(
+    (nextIndex: number) => {
+      setSpaceIndex(nextIndex)
+      const nextSpace = spaces[nextIndex]
+      const saved = loadWorktreeWorkspacePref(
+        nextSpace?.machine ?? null,
+        nextSpace?.folder,
+      )
+      setWorktree(saved?.enabled ?? false)
+      setWorktreeBaseRef(saved?.baseRef ?? '')
+    },
+    [spaces],
+  )
+
+  const toggleWorktree = useCallback(() => {
+    if (!canWorktree || !activeSpace) return
+    setWorktree((cur) => {
+      const next = !cur
+      saveWorktreeWorkspacePref(activeSpace.machine, activeSpace.folder, {
+        enabled: next,
+        ...(resolvedBaseRef !== 'HEAD' ? { baseRef: resolvedBaseRef } : {}),
+      })
+      return next
+    })
+  }, [canWorktree, activeSpace, resolvedBaseRef])
+
+  const handleBaseRefChange = useCallback(
+    (nextRef: string) => {
+      setWorktreeBaseRef(nextRef)
+      if (activeSpace) {
+        saveWorktreeWorkspacePref(activeSpace.machine, activeSpace.folder, {
+          enabled: effectiveWorktree,
+          ...(nextRef !== 'HEAD' ? { baseRef: nextRef } : {}),
+        })
+      }
+    },
+    [activeSpace, effectiveWorktree],
+  )
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange])
 
@@ -117,10 +180,20 @@ export function FastAgentLauncher({
     (agentValue: string) => {
       if (snapshot.connection !== 'connected') return
       saveLastFastLauncherEngine(agentValue)
+      const useWorktree = effectiveWorktree && !branchesState.isNotGitRepo
+      const chosenBaseRef =
+        useWorktree && resolvedBaseRef !== 'HEAD' ? resolvedBaseRef : undefined
+      if (activeSpace?.folder) {
+        saveWorktreeWorkspacePref(activeSpace.machine, activeSpace.folder, {
+          enabled: useWorktree,
+          ...(chosenBaseRef ? { baseRef: chosenBaseRef } : {}),
+        })
+      }
       const request = buildFastLauncherRequest({
         agent: agentValue,
         space: activeSpace,
-        worktree: effectiveWorktree,
+        worktree: useWorktree,
+        worktreeBaseRef: chosenBaseRef,
         bypassPermissions: herdrSettings.bypassPermissionsByDefault,
       })
       onOpenChange(false)
@@ -130,6 +203,8 @@ export function FastAgentLauncher({
       snapshot.connection,
       activeSpace,
       effectiveWorktree,
+      branchesState.isNotGitRepo,
+      resolvedBaseRef,
       herdrSettings.bypassPermissionsByDefault,
       onOpenChange,
       onLaunch,
@@ -150,8 +225,20 @@ export function FastAgentLauncher({
           }
         : {}),
       ...(picked ? { agent: picked.value } : {}),
+      ...(effectiveWorktree ? { worktree: true } : {}),
+      ...(effectiveWorktree && resolvedBaseRef !== 'HEAD'
+        ? { worktreeBaseRef: resolvedBaseRef }
+        : {}),
     })
-  }, [rows, safeRowIndex, activeSpace, onOpenChange, onOpenFullDialog])
+  }, [
+    rows,
+    safeRowIndex,
+    activeSpace,
+    effectiveWorktree,
+    resolvedBaseRef,
+    onOpenChange,
+    onOpenFullDialog,
+  ])
 
   useEffect(() => {
     if (!open) return
@@ -181,6 +268,10 @@ export function FastAgentLauncher({
         return
       }
 
+      if (panelRef.current?.querySelector(':popover-open')) {
+        return
+      }
+
       if (
         event.key === 'Tab' &&
         !event.metaKey &&
@@ -189,7 +280,7 @@ export function FastAgentLauncher({
       ) {
         event.preventDefault()
         event.stopPropagation()
-        if (canWorktree) setWorktree((cur) => !cur)
+        toggleWorktree()
         return
       }
 
@@ -229,7 +320,7 @@ export function FastAgentLauncher({
         spaces.length > 1
       ) {
         event.preventDefault()
-        setSpaceIndex((idx) => stepSpaceIndex(idx, spaces.length, 1))
+        selectSpaceIndex(stepSpaceIndex(safeSpaceIndex, spaces.length, 1))
         return
       }
       if (
@@ -240,7 +331,7 @@ export function FastAgentLauncher({
         spaces.length > 1
       ) {
         event.preventDefault()
-        setSpaceIndex((idx) => stepSpaceIndex(idx, spaces.length, -1))
+        selectSpaceIndex(stepSpaceIndex(safeSpaceIndex, spaces.length, -1))
         return
       }
       if (event.key === 'Enter' && !event.shiftKey) {
@@ -272,7 +363,9 @@ export function FastAgentLauncher({
     rows,
     spaces.length,
     safeRowIndex,
-    canWorktree,
+    safeSpaceIndex,
+    selectSpaceIndex,
+    toggleWorktree,
     close,
     launchAgent,
     openMoreOptions,
@@ -323,7 +416,7 @@ export function FastAgentLauncher({
               aria-checked={effectiveWorktree}
               data-fast-launcher-worktree={effectiveWorktree ? 'on' : 'off'}
               title={t('herdr.fastLauncher.worktreeHint')}
-              onClick={() => setWorktree((cur) => !cur)}
+              onClick={toggleWorktree}
               className={cn(
                 'inline-flex h-6 flex-none items-center gap-1.5 rounded-[var(--vela-radius-pill)] border px-2 text-[11px] font-medium cursor-default transition-colors duration-micro ease-standard',
                 effectiveWorktree
@@ -346,8 +439,8 @@ export function FastAgentLauncher({
                   type="button"
                   aria-label={t('herdr.fastLauncher.prevWorkspace')}
                   onClick={() =>
-                    setSpaceIndex((idx) =>
-                      stepSpaceIndex(idx, spaces.length, -1),
+                    selectSpaceIndex(
+                      stepSpaceIndex(safeSpaceIndex, spaces.length, -1),
                     )
                   }
                   className="grid size-5 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-muted cursor-default hover:bg-fill-quiet hover:text-ink"
@@ -357,9 +450,24 @@ export function FastAgentLauncher({
               ) : null}
               <span
                 className="inline-flex min-w-0 items-center gap-1 text-[11.5px] text-muted"
-                title={activeSpace.folder ?? activeSpace.name}
+                title={
+                  activeSpace.machine
+                    ? `${activeSpace.machine}:${activeSpace.folder ?? activeSpace.name}`
+                    : (activeSpace.folder ?? activeSpace.name)
+                }
               >
-                <Folder size={11.5} className="flex-none" aria-hidden="true" />
+                {activeSpace.machine !== null ? (
+                  <span
+                    className="size-[5px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Folder
+                    size={11.5}
+                    className="flex-none"
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="truncate">{activeSpace.name}</span>
               </span>
               {spaces.length > 1 ? (
@@ -367,8 +475,8 @@ export function FastAgentLauncher({
                   type="button"
                   aria-label={t('herdr.fastLauncher.nextWorkspace')}
                   onClick={() =>
-                    setSpaceIndex((idx) =>
-                      stepSpaceIndex(idx, spaces.length, 1),
+                    selectSpaceIndex(
+                      stepSpaceIndex(safeSpaceIndex, spaces.length, 1),
                     )
                   }
                   className="grid size-5 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-muted cursor-default hover:bg-fill-quiet hover:text-ink"
@@ -379,6 +487,35 @@ export function FastAgentLauncher({
             </div>
           ) : null}
         </div>
+
+        {/* Worktree base branch sub-bar (visible only when Worktree is active) */}
+        {effectiveWorktree ? (
+          <div
+            className="flex items-center justify-between gap-2 border-b border-b-hairline bg-canvas/70 px-3.5 py-1.5 text-[11.5px]"
+            data-fast-launcher-branch-bar="true"
+          >
+            <span className="flex-none text-muted">
+              {t('herdr.worktree.fastLauncherBase')}
+            </span>
+            {branchesState.isNotGitRepo ? (
+              <span
+                className="truncate text-[11px] text-accent-ink"
+                data-fast-launcher-not-git="true"
+              >
+                {t('herdr.worktree.notGitRepo')}
+              </span>
+            ) : (
+              <div className="min-w-0 max-w-[260px]">
+                <WorktreeBaseBranchSelect
+                  compact
+                  value={resolvedBaseRef}
+                  branchesState={branchesState}
+                  onChange={handleBaseRefChange}
+                />
+              </div>
+            )}
+          </div>
+        ) : null}
 
         {/* Engine rows */}
         <div
