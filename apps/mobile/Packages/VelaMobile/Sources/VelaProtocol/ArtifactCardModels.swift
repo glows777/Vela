@@ -289,6 +289,7 @@ public enum ArtifactContentSplitter {
         let lines = splitLinesPreservingEndings(text)
         var parts: [ArtifactContentPart] = []
         var proseBuf = ""
+        var activeFence: ActiveFence? = nil
         var i = 0
 
         func flushProse() {
@@ -301,6 +302,24 @@ public enum ArtifactContentSplitter {
         }
 
         while i < lines.count {
+            if let fence = activeFence {
+                proseBuf.append(contentsOf: lines[i].content)
+                proseBuf.append(contentsOf: lines[i].lineBreak)
+                if isClosingFence(lines[i].content, marker: fence.marker, minCount: fence.count) {
+                    activeFence = nil
+                }
+                i += 1
+                continue
+            }
+
+            if let opening = parseOpeningFence(lines[i].content, lineBreak: lines[i].lineBreak) {
+                activeFence = opening
+                proseBuf.append(contentsOf: lines[i].content)
+                proseBuf.append(contentsOf: lines[i].lineBreak)
+                i += 1
+                continue
+            }
+
             let trimmed = lines[i].content.trimmingCharacters(in: .whitespaces).lowercased()
             let detectedKind: ArtifactCardKind?
             let closeTag: String

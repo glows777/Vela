@@ -397,4 +397,125 @@ struct ArtifactSafetyAndExtractionTests {
         #expect(VelaL10n.formatDuration(ms: .nan) == nil)
         #expect(VelaL10n.formatDuration(ms: 2_500) != nil)
     }
+
+    @Test("SafeMarkdownGuard scans 8,000 repeated unclosed ![ markers in linear O(N) time")
+    func unclosedImageMarkersStayStrictlyLinear() {
+        let repeated = String(repeating: "![", count: 8_000)
+        let start = ContinuousClock.now
+        let out = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(repeated)
+        let elapsed = ContinuousClock.now - start
+        #expect(out == repeated)
+        #expect(elapsed < .milliseconds(500), "Expected O(N) scan <500ms, got \(elapsed)")
+
+        // Mixed unclosed prefix before a real unsafe image still neutralizes the real image.
+        let mixed = String(repeating: "![ ", count: 2_000) + "![secret](file:///etc/passwd)"
+        let sanitizedMixed = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(mixed)
+        #expect(!sanitizedMixed.contains("file:///etc/passwd"))
+        #expect(sanitizedMixed.hasSuffix("secret"))
+
+        // Repeated unclosed `![a](<x` and `![a](https://x` stay O(N) as well.
+        let repeatedAngle = String(repeating: "![a](<x", count: 4_000)
+        let start2 = ContinuousClock.now
+        _ = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(repeatedAngle)
+        #expect((ContinuousClock.now - start2) < .milliseconds(500))
+    }
+
+    @Test("SafeMarkdownGuard preserves reference-link definitions across split rich-text chunks")
+    func referenceLinkDefinitionsSurviveRichChunkSplitting() {
+        let filler = String(repeating: "This is a detailed paragraph explaining architecture tradeoffs and rollout steps. ", count: 22)
+        let md = """
+        Intro section referencing [the documentation][docs] and [shortcut] plus [Case Ref][API-Spec].
+
+        \(filler)
+
+        \(filler)
+
+        \(filler)
+
+        Closing section referencing [only docs][docs].
+
+        [docs]: https://example.com/docs "Documentation"
+        [shortcut]: https://example.com/shortcut
+        [api-spec]: https://example.com/api
+        """
+
+        let segments = SafeMarkdownGuard.prepare(md, baseId: "ref-test")
+        let richChunks = segments.compactMap { seg -> String? in
+            if case .rich(let text, _) = seg { return text }
+            return nil
+        }
+        #expect(richChunks.count >= 2, "Expected long report to split across multiple .rich chunks")
+
+        // First chunk must carry all 3 definitions it references.
+        let first = richChunks[0]
+        #expect(first.contains("[the documentation][docs]"))
+        #expect(first.contains("[docs]: https://example.com/docs"))
+        #expect(first.contains("[shortcut]: https://example.com/shortcut"))
+        #expect(first.contains("[api-spec]: https://example.com/api"))
+
+        // Last prose chunk must carry [docs] without pulling unrelated [shortcut] or [api-spec].
+        let last = richChunks[richChunks.count - 1]
+        #expect(last.contains("[only docs][docs]"))
+        #expect(last.contains("[docs]: https://example.com/docs"))
+        #expect(!last.contains("[shortcut]: https://example.com/shortcut"))
+        #expect(!last.contains("[api-spec]: https://example.com/api"))
+    }
+
+    @Test("ArtifactContentSplitter keeps retained small code fences intact when scanning for raw HTML/SVG")
+    func retainedCodeFenceContainingHtmlIsNotSplitMidFence() {
+        let md = """
+        Example snippet:
+
+        ```text
+        <html>
+        <body>
+          <p>tiny demo</p>
+        </body>
+        </html>
+        ```
+
+        Normal follow-up prose after the code block.
+        """
+
+        let parts = ArtifactContentSplitter.split(md, baseId: "fence-safe")
+        #expect(parts.count == 1)
+        if case .markdown(let intact)? = parts.first {
+            #expect(intact.contains("```text"))
+            #expect(intact.contains("</html>"))
+            #expect(intact.contains("Normal follow-up prose after the code block."))
+        } else {
+            Issue.record("Expected retained small text fence with HTML inside to remain a single .markdown part")
+        }
+    }
+
+    @Test("ArtifactWorkspacePathResolver converts in-root absolute paths to relative and rejects escapes")
+    func workspaceRelativePathResolutionMatchesHostRules() {
+        #expect(
+            ArtifactWorkspacePathResolver.resolveRelativePath("/workspace/demo/board.html", workspaceRoot: "/workspace")
+                == "demo/board.html"
+        )
+        #expect(
+            ArtifactWorkspacePathResolver.resolveRelativePath("/workspace/demo/board.html", workspaceRoot: "/workspace/")
+                == "demo/board.html"
+        )
+        #expect(
+            ArtifactWorkspacePathResolver.resolveRelativePath("/private/tmp/repo/docs/guide.md", workspaceRoot: "/tmp/repo")
+                == "docs/guide.md"
+        )
+        #expect(
+            ArtifactWorkspacePathResolver.resolveRelativePath("./demo/board.html", workspaceRoot: "/workspace")
+                == "demo/board.html"
+        )
+        #expect(
+            ArtifactWorkspacePathResolver.resolveRelativePath("demo/board.html", workspaceRoot: nil)
+                == "demo/board.html"
+        )
+        // Sibling prefix, traversal, out-of-root, root-itself, and missing root for absolute path must all return nil.
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/workspace-other/demo/board.html", workspaceRoot: "/workspace") == nil)
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/workspace/../etc/passwd", workspaceRoot: "/workspace") == nil)
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/Users/me/.gemini/brain/1/plan.md", workspaceRoot: "/workspace") == nil)
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/workspace", workspaceRoot: "/workspace") == nil)
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("/workspace/demo/board.html", workspaceRoot: nil) == nil)
+        #expect(ArtifactWorkspacePathResolver.resolveRelativePath("../escape.html", workspaceRoot: "/workspace") == nil)
+    }
 }

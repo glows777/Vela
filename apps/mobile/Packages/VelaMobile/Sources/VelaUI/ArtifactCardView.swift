@@ -10,6 +10,7 @@ import VelaProtocol
 public struct ArtifactCardView: View {
     public let card: CanonicalArtifactCard
     public var terminalAddress: String?
+    public var workspaceRoot: String?
     public var session: BridgeSessionModel?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -20,10 +21,12 @@ public struct ArtifactCardView: View {
     public init(
         card: CanonicalArtifactCard,
         terminalAddress: String? = nil,
+        workspaceRoot: String? = nil,
         session: BridgeSessionModel? = nil
     ) {
         self.card = card
         self.terminalAddress = terminalAddress
+        self.workspaceRoot = workspaceRoot
         self.session = session
     }
 
@@ -131,6 +134,7 @@ public struct ArtifactCardView: View {
             ArtifactDetailSheetView(
                 card: card,
                 terminalAddress: terminalAddress,
+                workspaceRoot: workspaceRoot,
                 session: session
             )
         }

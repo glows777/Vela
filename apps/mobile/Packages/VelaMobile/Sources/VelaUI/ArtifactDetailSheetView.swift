@@ -95,6 +95,7 @@ public struct ArtifactDetailSheetView: View {
 
     public let card: CanonicalArtifactCard
     public var terminalAddress: String?
+    public var workspaceRoot: String?
     public var session: BridgeSessionModel?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -110,12 +111,36 @@ public struct ArtifactDetailSheetView: View {
     public init(
         card: CanonicalArtifactCard,
         terminalAddress: String? = nil,
+        workspaceRoot: String? = nil,
         session: BridgeSessionModel? = nil
     ) {
         self.card = card
         self.terminalAddress = terminalAddress
+        self.workspaceRoot = workspaceRoot
         self.session = session
         _activeTab = State(initialValue: card.kind == .markdown ? .preview : .code)
+    }
+
+    private var effectiveWorkspaceRoot: String? {
+        if let workspaceRoot {
+            let trimmed = workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        guard let terminalAddress, let terminal = session?.terminal(for: terminalAddress) else {
+            return nil
+        }
+        if let fgCwd = terminal.foreground?.cwd.trimmingCharacters(in: .whitespacesAndNewlines),
+            !fgCwd.isEmpty
+        {
+            return fgCwd
+        }
+        let cwd = terminal.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cwd.isEmpty ? nil : cwd
+    }
+
+    private var resolvedWorkspaceRelativePath: String? {
+        guard let path = card.workspacePath, !path.isEmpty else { return nil }
+        return ArtifactWorkspacePathResolver.resolveRelativePath(path, workspaceRoot: effectiveWorkspaceRoot)
     }
 
     private var effectiveSource: String? {
@@ -135,8 +160,7 @@ public struct ArtifactDetailSheetView: View {
 
     private var canFetchWorkspaceText: Bool {
         guard card.source == nil,
-            let path = card.workspacePath,
-            !path.isEmpty,
+            resolvedWorkspaceRelativePath != nil,
             terminalAddress != nil,
             let session,
             session.connectionStatus.isConnected
@@ -404,7 +428,7 @@ public struct ArtifactDetailSheetView: View {
 
     private func loadWorkspaceFileIfNeeded() async {
         guard canFetchWorkspaceText,
-            let path = card.workspacePath,
+            let relativePath = resolvedWorkspaceRelativePath,
             let terminalAddress,
             let session
         else { return }
@@ -414,7 +438,7 @@ public struct ArtifactDetailSheetView: View {
         do {
             let preview = try await session.workspaceReadFile(
                 target: .herdr(address: terminalAddress),
-                path: path
+                path: relativePath
             )
             if !preview.binary, !preview.content.isEmpty {
                 loadedWorkspaceText = preview.content

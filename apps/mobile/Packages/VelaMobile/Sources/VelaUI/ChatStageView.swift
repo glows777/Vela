@@ -166,9 +166,16 @@ public struct ChatStageView: View {
                                         )
                                     } else {
                                         let isLiveTurn = isWorking && turn.id == turns.last?.id
+                                        let workspaceRoot: String? = {
+                                            if let fgCwd = terminal.foreground?.cwd, !fgCwd.isEmpty {
+                                                return fgCwd
+                                            }
+                                            return terminal.cwd.isEmpty ? nil : terminal.cwd
+                                        }()
                                         ChatAssistantTurnView(
                                             display: turn,
                                             terminalAddress: terminal.address,
+                                            workspaceRoot: workspaceRoot,
                                             engine: engine,
                                             textSize: session.chatTextSize,
                                             highlighted: isMatch,

@@ -100,6 +100,7 @@ struct ChatUserTurnView: View {
 struct ChatAssistantTurnView: View {
     let display: CanonicalTurn
     let terminalAddress: String
+    let workspaceRoot: String?
     let engine: String?
     let textSize: ChatTextSize
     let highlighted: Bool
@@ -145,6 +146,7 @@ struct ChatAssistantTurnView: View {
                     ArtifactCardView(
                         card: card,
                         terminalAddress: terminalAddress,
+                        workspaceRoot: workspaceRoot,
                         session: session
                     )
                 case .intelligentUi(let id, let source, let isClosed, let mode):

@@ -1,4 +1,5 @@
 #if os(iOS)
+import os
 import SwiftUI
 import UIKit
 import VelaProtocol
@@ -495,6 +496,65 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         XCTAssertEqual(VelaL10n.artifactKindLabel(.html, locale: zh), "交互预览")
         XCTAssertTrue(VelaL10n.artifactMetricsSummary(lineCount: 958, byteLength: 127_000, locale: en).contains("958 lines"))
         XCTAssertTrue(VelaL10n.artifactMetricsSummary(lineCount: 958, byteLength: 127_000, locale: zh).contains("958 行"))
+
+        // Verify ArtifactDetailSheetView converts in-workspace absolute paths to workspace-relative
+        // before calling `readFile`, and blocks out-of-workspace absolute paths without RPC error.
+        let capturedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let previewResponse = try JSONSerialization.data(withJSONObject: [
+            "path": "demo/board.html",
+            "content": "<!doctype html><h1>Loaded Board</h1>",
+            "size": 36,
+            "binary": false,
+            "truncated": false,
+        ])
+        server.setHandler("readFile") { payload in
+            if let path = payload["path"] as? String {
+                capturedPaths.withLock { $0.append(path) }
+            }
+            return previewResponse
+        }
+
+        let inRootCard = CanonicalArtifactCard(
+            artifactId: "ws-abs-in-root",
+            kind: .html,
+            title: "board.html",
+            language: "html",
+            lineCount: 0,
+            byteLength: 0,
+            workspacePath: "/tmp/repo/demo/board.html"
+        )
+        renderInWindow(
+            ArtifactDetailSheetView(
+                card: inRootCard,
+                terminalAddress: "t-art",
+                workspaceRoot: "/tmp/repo",
+                session: session
+            ),
+            style: .dark,
+            pumpSeconds: 0.6
+        )
+        XCTAssertEqual(capturedPaths.withLock { $0 }, ["demo/board.html"])
+
+        let outOfRootCard = CanonicalArtifactCard(
+            artifactId: "ws-abs-outside",
+            kind: .html,
+            title: "outside.html",
+            language: "html",
+            lineCount: 0,
+            byteLength: 0,
+            workspacePath: "/Users/other/outside.html"
+        )
+        renderInWindow(
+            ArtifactDetailSheetView(
+                card: outOfRootCard,
+                terminalAddress: "t-art",
+                workspaceRoot: "/tmp/repo",
+                session: session
+            ),
+            style: .dark,
+            pumpSeconds: 0.4
+        )
+        XCTAssertEqual(capturedPaths.withLock { $0 }, ["demo/board.html"], "Out-of-workspace paths must not invoke readFile")
     }
 }
 #endif
