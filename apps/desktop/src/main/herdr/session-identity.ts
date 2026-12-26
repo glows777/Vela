@@ -248,15 +248,13 @@ function extractPersistedLabelClaims(
     if (!target || !isValidIdentitySessionId(target.engine, target.sessionId)) {
       continue
     }
-    const resolvedPath =
-      target.path ?? (target.engine === 'pi' ? piFilePath : undefined)
     claims.push({
       engine: target.engine,
       sessionId: target.sessionId,
       tier: 'P3',
       source: 'persisted_hc_label',
       labelKey,
-      ...(resolvedPath ? { path: resolvedPath } : {}),
+      ...(target.path ? { path: target.path } : {}),
     })
   }
   return claims

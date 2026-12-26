@@ -930,6 +930,234 @@ describe('Hardening Slice H2: Single Session Identity Arbiter (session-identity.
     })
   })
 
+  test('resume dedup keeps pending/unbound cached bindings on the live-probe path instead of reusing stale vela.session', async () => {
+    const home = makeTempDir('vela-h2-cache-probe-')
+    const finA = makeTerminal({
+      address: 't-fin-a',
+      engine: 'codex',
+      state: 'finished',
+      argv: ['codex', '--no-daemon'],
+      labels: { 'vela.session': `codex:id:${UUID_1}` },
+      foreground: null,
+      pid: null,
+      status: null,
+    })
+    const finB = makeTerminal({
+      address: 't-fin-b',
+      engine: 'codex',
+      state: 'finished',
+      argv: ['codex', '--no-daemon'],
+      labels: { 'vela.session': `codex:id:${UUID_2}` },
+      foreground: null,
+      pid: null,
+      status: null,
+    })
+    // Live Codex terminal still carries stale `vela.session=UUID_1`, cached binding is pending/unbound,
+    // and live runtime proof is `UUID_2`.
+    const liveCodex = makeTerminal({
+      address: 't-live-codex',
+      engine: 'codex',
+      state: 'live',
+      argv: ['codex', '--no-daemon'],
+      foreground: {
+        pid: 4200,
+        name: 'codex',
+        argv: ['codex', '--no-daemon'],
+        cwd: '/workspace/app',
+      },
+      status: { state: 'idle', app: 'codex' },
+      labels: { 'vela.session': `codex:id:${UUID_1}` },
+    })
+
+    for (const unresolvedCache of [
+      {
+        kind: 'pending' as const,
+        engine: 'codex',
+        reason: 'awaiting_transcript' as const,
+      },
+      {
+        kind: 'unbound' as const,
+        engine: 'codex',
+        reason: 'no_session_proof',
+      },
+    ]) {
+      const probed: string[] = []
+      const runCalls: Array<{ argv: string[] }> = []
+      const ts = {
+        getCachedBinding: (addr: string) =>
+          addr === 't-live-codex' ? unresolvedCache : null,
+        resolveActiveBinding: async (addr: string) => {
+          if (addr === 't-live-codex') {
+            probed.push(addr)
+            return {
+              terminal: liveCodex,
+              binding: {
+                kind: 'file' as const,
+                engine: 'codex' as const,
+                sessionId: UUID_2,
+                path: `/tmp/rollout-${UUID_2}.jsonl`,
+                source: 'pid' as const,
+              },
+              homeDir: home,
+            }
+          }
+          return null
+        },
+      }
+      const client = {
+        getSnapshot: () => makeSnapshot([finA, finB, liveCodex]),
+        run: async (opts: { argv: string[] }) => {
+          runCalls.push(opts)
+          return { address: 't-spawned-a' }
+        },
+        get: async (addr: string) =>
+          makeTerminal({ address: addr, engine: 'codex', state: 'live' }),
+        label: async () => {},
+      }
+
+      // Resuming A MUST probe liveCodex, see live UUID_2, and spawn a fresh tab for A (NOT reuse liveCodex).
+      const resA = await resumeHerdrTerminal(client, 't-fin-a', {
+        transcriptService: ts,
+        launchOptions: { home, env: {} },
+      })
+      expect(probed).toEqual(['t-live-codex'])
+      expect(resA.resumed).toBe(true)
+      if (resA.resumed) expect(resA.reused).toBe(false)
+      expect(runCalls).toHaveLength(1)
+      expect(runCalls[0]?.argv).toContain(UUID_1)
+
+      // Resuming B MUST reuse liveCodex (matched live UUID_2).
+      const resB = await resumeHerdrTerminal(client, 't-fin-b', {
+        transcriptService: ts,
+        launchOptions: { home, env: {} },
+      })
+      expect(resB).toEqual({
+        resumed: true,
+        terminal: liveCodex,
+        reused: true,
+      })
+    }
+
+    // Also verify when resolveActiveBinding returns `pending` for liveCodex, dedup does NOT fall back to stale label A.
+    const spawnOnPending: Array<{ argv: string[] }> = []
+    const resPending = await resumeHerdrTerminal(
+      {
+        getSnapshot: () => makeSnapshot([finA, liveCodex]),
+        run: async (opts: { argv: string[] }) => {
+          spawnOnPending.push(opts)
+          return { address: 't-spawned-pending' }
+        },
+        get: async (addr: string) =>
+          makeTerminal({ address: addr, engine: 'codex', state: 'live' }),
+        label: async () => {},
+      },
+      't-fin-a',
+      {
+        transcriptService: {
+          getCachedBinding: () => null,
+          resolveActiveBinding: async (addr: string) =>
+            addr === 't-live-codex'
+              ? {
+                  terminal: liveCodex,
+                  binding: {
+                    kind: 'pending' as const,
+                    engine: 'codex',
+                    sessionId: UUID_2,
+                    reason: 'awaiting_transcript' as const,
+                  },
+                  homeDir: home,
+                }
+              : null,
+        },
+        launchOptions: { home, env: {} },
+      },
+    )
+    expect(resPending.resumed).toBe(true)
+    if (resPending.resumed) expect(resPending.reused).toBe(false)
+    expect(spawnOnPending).toHaveLength(1)
+  })
+
+  test('pi.session_file only enriches a winning pi identity when its embedded session ID matches', async () => {
+    const home = makeTempDir('vela-h2-pi-mismatch-')
+    const piDir = join(home, '.pi', 'agent', 'sessions', '--repo--')
+    mkdirSync(piDir, { recursive: true })
+    const fileA = join(piDir, `2026-12-26T10-00-00_${UUID_1}.jsonl`)
+    const fileB = join(piDir, `2026-12-26T10-05-00_${UUID_2}.jsonl`)
+    writeFileSync(fileA, '{"type":"session"}\n')
+    writeFileSync(fileB, '{"type":"session"}\n')
+
+    // Mismatched stale `pi.session_file` (UUID_1) with updated `vela.session` (UUID_2):
+    // MUST NOT attach UUID_1's file path to UUID_2!
+    const mismatchedPi = makeTerminal({
+      address: 't-pi-switch',
+      engine: 'pi',
+      state: 'finished',
+      argv: ['pi'],
+      foreground: null,
+      pid: null,
+      status: null,
+      labels: {
+        'vela.session': `pi:id:${UUID_2}`,
+        'pi.session_file': fileA,
+      },
+    })
+    const mismatchedId = resolveTerminalSessionIdentity({
+      terminal: mismatchedPi,
+    })
+    expect(mismatchedId).toMatchObject({
+      engine: 'pi',
+      sessionId: UUID_2,
+      tier: 'P3',
+    })
+    expect(mismatchedId?.path).toBeUndefined()
+
+    const sleepRef = await resolveSleepSessionRef(mismatchedPi)
+    expect(sleepRef).toEqual({ engine: 'pi', sessionId: UUID_2 })
+
+    const runCalls: Array<{ argv: string[]; labels?: Record<string, string> }> =
+      []
+    const resumed = await resumeHerdrTerminal(
+      {
+        getSnapshot: () => makeSnapshot([mismatchedPi]),
+        run: async (opts) => {
+          runCalls.push({ argv: opts.argv, labels: opts.labels })
+          return { address: 't-pi-resumed' }
+        },
+        get: async (addr) =>
+          makeTerminal({ address: addr, engine: 'pi', state: 'live' }),
+        label: async () => {},
+      },
+      't-pi-switch',
+      { launchOptions: { home, env: {} } },
+    )
+    expect(resumed.resumed).toBe(true)
+    expect(runCalls[0]?.argv).toContain(UUID_2)
+    expect(runCalls[0]?.argv).not.toContain(fileA)
+    expect(runCalls[0]?.labels?.['vela.session']).toBe(`pi:id:${UUID_2}`)
+
+    // Matching `pi.session_file` (UUID_2) with `vela.session` (UUID_2) DOES enrich path cleanly.
+    const matchedPi = makeTerminal({
+      ...mismatchedPi,
+      labels: {
+        'vela.session': `pi:id:${UUID_2}`,
+        'pi.session_file': fileB,
+      },
+    })
+    expect(
+      resolveTerminalSessionIdentity({ terminal: matchedPi }),
+    ).toMatchObject({
+      engine: 'pi',
+      sessionId: UUID_2,
+      tier: 'P3',
+      path: fileB,
+    })
+    expect(await resolveSleepSessionRef(matchedPi)).toEqual({
+      engine: 'pi',
+      sessionId: UUID_2,
+      path: fileB,
+    })
+  })
+
   test('real isolated hc daemon: external non-GUI `hc run` writes through vela.session across /resume and recovers O(1) after exit', async () => {
     const hcBin = Bun.which('hc')
     if (!hcBin) return

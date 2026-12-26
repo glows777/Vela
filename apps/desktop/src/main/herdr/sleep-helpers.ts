@@ -278,15 +278,10 @@ export async function resolveSleepSessionRef(
     })
   }
 
-  const piLabelPath =
-    identity.engine === 'pi' && !identity.path
-      ? terminal.labels['pi.session_file']?.trim() || undefined
-      : undefined
-  const path = identity.path ?? piLabelPath
   return {
     engine: identity.engine,
     sessionId: identity.sessionId,
-    ...(path ? { path } : {}),
+    ...(identity.path ? { path: identity.path } : {}),
   }
 }
 

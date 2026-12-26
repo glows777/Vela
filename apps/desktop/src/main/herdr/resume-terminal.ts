@@ -181,7 +181,10 @@ async function resolveLiveCandidateRef(
   }
 
   const cachedBinding = transcriptService?.getCachedBinding?.(candidate.address)
-  if (cachedBinding) {
+  if (
+    cachedBinding &&
+    (cachedBinding.kind === 'file' || cachedBinding.kind === 'vela-rpc')
+  ) {
     const fromCache = identityToResumeRef(
       resolveTerminalSessionIdentity({ terminal: candidate, cachedBinding }),
     )
@@ -196,6 +199,12 @@ async function resolveLiveCandidateRef(
         candidate.address,
       )
       if (resolved !== null) {
+        if (
+          resolved.binding.kind !== 'file' &&
+          resolved.binding.kind !== 'vela-rpc'
+        ) {
+          return null
+        }
         return identityToResumeRef(
           resolveTerminalSessionIdentity({
             terminal: candidate,
