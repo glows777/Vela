@@ -1,4 +1,5 @@
 #if os(iOS)
+import os
 import SwiftUI
 import UIKit
 import VelaProtocol
@@ -621,6 +622,87 @@ final class SliceF3ParityAndSegmentsTests: XCTestCase {
             locale: Locale(identifier: "zh-Hans"),
             pumpSeconds: 0.4
         )
+    }
+
+    func testReviewRegressionsAutoWakeIuiSearchJumpRevealAndScheduledGuard() async throws {
+        let token = "f3-review-regressions-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        let sendScheduledNowCalls = OSAllocatedUnfairLock(initialState: 0)
+        server.setHandler("wakeTerminal") { _ in
+            try! JSONSerialization.data(withJSONObject: [
+                "woken": true,
+                "terminal": ["address": "t-woken-iui", "title": "Slept IUI", "state": "live", "labels": [:], "argv": ["pi"], "cwd": "/tmp", "created_ms": 5, "cols": 80, "rows": 24, "keep": true, "turn": 1, "reported": false, "records": [:], "identity": "id5"],
+            ])
+        }
+        server.setHandler("send") { _ in
+            try! JSONSerialization.data(withJSONObject: ["turn": 3, "started": true])
+        }
+        server.setHandler("sendScheduledNow") { _ in
+            sendScheduledNowCalls.withLock { $0 += 1 }
+            Thread.sleep(forTimeInterval: 0.15)
+            return Data("true".utf8)
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let sleepingTerm = HerdrTerminal(
+            address: "t-slept-iui",
+            engine: "pi",
+            title: "Slept IUI",
+            cwd: "/tmp",
+            state: "live"
+        )
+        session.apply(
+            .snapshot(
+                HerdrSnapshot(
+                    connection: .connected,
+                    terminals: [sleepingTerm],
+                    sleeping: [
+                        "t-slept-iui": HerdrSleepState(agent: "pi", sessionId: "s-iui", sleptAtMs: 1_766_200_000_000, resting: true),
+                    ]
+                )
+            )
+        )
+
+        // 1. Intelligent UI sendToAgent auto-wakes sleeping 0-PTY terminal and sends to relaunched address.
+        let controller = ChatStageController()
+        var iuiRelaunchedTo: String?
+        await controller.sendIntelligentUiMessage(
+            "{\"action\":\"apply\"}",
+            terminal: sleepingTerm,
+            session: session,
+            onSwitchToTerminal: {},
+            onTerminalRelaunched: { iuiRelaunchedTo = $0 }
+        )
+        XCTAssertEqual(iuiRelaunchedTo, "t-woken-iui")
+        XCTAssertEqual(server.lastPayloadString(for: "wakeTerminal", key: "terminal"), "t-slept-iui")
+        XCTAssertEqual(server.lastPayloadString(for: "send", key: "terminal"), "t-woken-iui")
+        XCTAssertFalse(controller.isWakingTerminal)
+
+        // 2. Manual wake respects generation guard when switching terminals cleanly.
+        await controller.wakeTerminal(terminal: sleepingTerm, session: session, onTerminalRelaunched: nil)
+        XCTAssertFalse(controller.isWakingTerminal)
+
+        // 3. Scheduled send in-flight guard blocks concurrent duplicate RPC dispatches.
+        let liveTerm = HerdrTerminal(address: "t-woken-iui", engine: "pi", title: "Live", cwd: "/tmp", state: "live")
+        async let firstSend: Void = controller.sendScheduledNow(terminal: liveTerm, session: session)
+        async let secondSend: Void = controller.sendScheduledNow(terminal: liveTerm, session: session)
+        _ = await (firstSend, secondSend)
+        XCTAssertEqual(sendScheduledNowCalls.withLock { $0 }, 1, "Concurrent taps on Send now must dispatch only 1 RPC")
+        XCTAssertFalse(controller.isScheduledActionInFlight)
+
+        // 4. StreamingRevealDriver tracks syncedSegmentId cleanly and reflects same-length streaming edits without full flash.
+        let driver = StreamingRevealDriver()
+        XCTAssertNil(driver.syncedSegmentId)
+        driver.sync(segmentId: "seg-1", targetText: "alpha beta gamma", streaming: true, reduceMotion: false)
+        XCTAssertEqual(driver.syncedSegmentId, "seg-1")
+        XCTAssertNotEqual(driver.visibleText, "alpha beta gamma", "Initial sync during streaming must not flash full un-paced text")
+        driver.sync(segmentId: "seg-1", targetText: "bravo delta omega", streaming: false, reduceMotion: false)
+        XCTAssertEqual(driver.visibleText, "bravo delta omega")
+        driver.stop()
     }
 }
 #endif

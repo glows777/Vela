@@ -243,11 +243,19 @@ public struct AgentDetailShellView: View {
             }
             guard session.connectionStatus.isConnected else { return }
             if session.isTerminalSleeping(activeAddress) {
-                if let wokenAddress = try? await session.wakeTerminalIfNeeded(activeAddress),
-                    wokenAddress != activeAddress
-                {
-                    activeAddress = wokenAddress
+                let targetAddress = activeAddress
+                do {
+                    let wokenAddress = try await session.wakeTerminalIfNeeded(targetAddress)
+                    guard !Task.isCancelled, activeAddress == targetAddress else { return }
+                    if wokenAddress != targetAddress {
+                        activeAddress = wokenAddress
+                        return
+                    }
+                } catch is CancellationError {
                     return
+                } catch {
+                    guard !Task.isCancelled, activeAddress == targetAddress else { return }
+                    actions.actionError = error.localizedDescription
                 }
             }
             await session.setActiveTerminal(activeAddress)

@@ -6,13 +6,13 @@ import VelaProtocol
 /// Quiet Mono banner shown above the composer whenever a terminal has a pending Scheduled Send.
 struct ChatScheduledSendBanner: View {
     let scheduled: HerdrScheduledSend
+    let isBusy: Bool
     let onEdit: () -> Void
     let onSendNow: () -> Void
     let onCancel: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-    @State private var isBusy = false
 
     private var formattedTime: String {
         let date = Date(timeIntervalSince1970: Double(scheduled.sendAt) / 1000.0)
@@ -50,23 +50,31 @@ struct ChatScheduledSendBanner: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isBusy)
 
             Button {
+                guard !isBusy else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onSendNow()
             } label: {
-                Text(VelaL10n.r("Send now"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(colors.ink)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(colors.surfaceSubtle, in: Capsule())
+                HStack(spacing: 4) {
+                    if isBusy {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(VelaL10n.r("Send now"))
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(colors.ink)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(colors.surfaceSubtle, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(isBusy)
             .accessibilityIdentifier("scheduledSendNowButton")
 
             Button {
+                guard !isBusy else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onCancel()
             } label: {

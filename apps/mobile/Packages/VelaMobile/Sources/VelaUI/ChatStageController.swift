@@ -41,7 +41,8 @@ public final class ChatStageController {
     public private(set) var isSending = false
     public var composerError: String?
     public private(set) var optimisticMessages: [ChatMessage] = []
-    public var isWakingTerminal = false
+    public internal(set) var isWakingTerminal = false
+    public internal(set) var isScheduledActionInFlight = false
     public var localScheduledSend: HerdrScheduledSend?
     var approvalFollowUpTask: Task<Void, Never>?
 
@@ -150,9 +151,12 @@ public final class ChatStageController {
         composerError = nil
         optimisticMessages = []
         isWakingTerminal = false
+        isScheduledActionInFlight = false
         localScheduledSend = nil
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = nil
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
 
         let oldCards = sideCards
         sideCards = []
@@ -166,6 +170,8 @@ public final class ChatStageController {
         activeWatchToken = nil
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = nil
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
@@ -380,6 +386,8 @@ public final class ChatStageController {
     public func clearApproval() {
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = nil
+        isWakingTerminal = false
+        isScheduledActionInFlight = false
         approvalSnapshot = nil
         approvalError = nil
     }
@@ -688,12 +696,13 @@ public final class ChatStageController {
     }
 
     /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
-    /// any in-progress composer draft or pending attachments.
+    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY terminals.
     public func sendIntelligentUiMessage(
         _ text: String,
         terminal: HerdrTerminal,
         session: BridgeSessionModel,
-        onSwitchToTerminal: @escaping () -> Void
+        onSwitchToTerminal: @escaping () -> Void,
+        onTerminalRelaunched: ((String) -> Void)? = nil
     ) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
@@ -701,35 +710,43 @@ public final class ChatStageController {
         guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
         composerError = nil
 
-        let engine = resolvedEngine(for: terminal)
-        let isTui = HerdrSlashCommandHelper.isTuiCommand(
-            text: trimmed,
-            engine: engine,
-            loaded: commandsLoaded,
-            tuiCommandNames: tuiCommandNames
-        )
-        let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
-            text: trimmed,
-            engine: engine
-        )
-
         var optimisticId: String?
-        if !isTui && !skipOptimistic {
-            let id = "opt-\(UUID().uuidString)"
-            optimisticId = id
-            optimisticMessages.append(
-                ChatMessage(
-                    id: id,
-                    sessionId: address,
-                    role: .user,
-                    text: trimmed,
-                    createdAt: ISO8601DateFormatter().string(from: Date())
-                )
-            )
-        }
-
         do {
-            _ = try await session.sendMessage(terminal: address, text: trimmed)
+            let targetAddress = try await wakeTerminalIfSleeping(
+                address: address,
+                generation: generation,
+                session: session,
+                onTerminalRelaunched: onTerminalRelaunched
+            )
+            guard isCurrent(generation: generation, address: address) else { return }
+
+            let engine = resolvedEngine(for: terminal)
+            let isTui = HerdrSlashCommandHelper.isTuiCommand(
+                text: trimmed,
+                engine: engine,
+                loaded: commandsLoaded,
+                tuiCommandNames: tuiCommandNames
+            )
+            let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
+                text: trimmed,
+                engine: engine
+            )
+
+            if !isTui && !skipOptimistic {
+                let id = "opt-\(UUID().uuidString)"
+                optimisticId = id
+                optimisticMessages.append(
+                    ChatMessage(
+                        id: id,
+                        sessionId: targetAddress,
+                        role: .user,
+                        text: trimmed,
+                        createdAt: ISO8601DateFormatter().string(from: Date())
+                    )
+                )
+            }
+
+            _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
             guard isCurrent(generation: generation, address: address) else { return }
             if isTui {
                 onSwitchToTerminal()

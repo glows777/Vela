@@ -366,4 +366,42 @@ struct HerdrParityWaveTests {
             Issue.record("Expected sanitized .rich host prose chunk")
         }
     }
+
+    @Test("SafeMarkdownGuard.prepareHostProse stays strictly O(N) on pathological angle-image tails and preserves inline code & container-nested fences")
+    func hostProseSanitizerLinearTimeAndParity() {
+        // 1. Pathological `![a](<` x 16,000 + `)>` must run in O(N) without quadratic freeze.
+        let adversarial = String(repeating: "![a](<", count: 16_000) + ")>"
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let sanitized = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(adversarial)
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        #expect(sanitized == adversarial)
+        #expect(elapsedMs < 500.0, "Expected linear-time image sanitizer (<500ms), got \(elapsedMs)ms")
+
+        // 2. Inline code spans are preserved byte-for-byte while real unsafe images outside code are neutralized.
+        let inlineCode = "Run `![img](file:///etc/passwd)` in tests."
+        let inlineSegs = SafeMarkdownGuard.prepareHostProse(inlineCode, hasMath: false)
+        #expect(inlineSegs == [.rich(inlineCode, enableMath: false)])
+
+        let mixed = "Keep ``![safe](file:///a)`` and drop ![bad](file:///b)."
+        let mixedSanitized = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(mixed)
+        #expect(mixedSanitized == "Keep ``![safe](file:///a)`` and drop bad.")
+
+        // 3. Container-nested blockquote & list code fences are preserved verbatim (matching H1 prose-guard).
+        let quotedFence = "> ```md\n> ![img](file:///etc/passwd)\n> ```"
+        #expect(SafeMarkdownGuard.prepareHostProse(quotedFence, hasMath: false) == [.rich(quotedFence, enableMath: false)])
+
+        let listFence = "- ```md\n  ![img](file:///etc/passwd)\n  ```"
+        #expect(SafeMarkdownGuard.prepareHostProse(listFence, hasMath: false) == [.rich(listFence, enableMath: false)])
+
+        // 4. After closing the blockquote fence, subsequent unfenced unsafe images are still sanitized.
+        let afterQuoteFence = "> ```md\n> ![inside](file:///keep)\n> ```\n\n![outside](file:///drop)"
+        let afterSanitized = SafeMarkdownGuard.sanitizeUnsafeImageSchemes(afterQuoteFence)
+        #expect(afterSanitized.contains("![inside](file:///keep)"))
+        #expect(!afterSanitized.contains("file:///drop"))
+        #expect(afterSanitized.hasSuffix("\n\noutside"))
+
+        // 5. Angle-bracketed unsafe vs safe images still sanitize properly.
+        #expect(SafeMarkdownGuard.sanitizeUnsafeImageSchemes("![x](<file:///etc/passwd>)") == "x")
+        #expect(SafeMarkdownGuard.sanitizeUnsafeImageSchemes("![ok](<https://example.com/a.png>)") == "![ok](<https://example.com/a.png>)")
+    }
 }

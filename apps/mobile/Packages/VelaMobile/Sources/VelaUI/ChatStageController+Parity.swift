@@ -49,6 +49,35 @@ extension ChatStageController {
         return wokenAddress
     }
 
+    public func wakeTerminal(
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onTerminalRelaunched: ((String) -> Void)? = nil
+    ) async {
+        guard !isWakingTerminal else { return }
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        composerError = nil
+        isWakingTerminal = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isWakingTerminal = false
+            }
+        }
+        do {
+            let wokenAddress = try await session.wakeTerminalIfNeeded(address)
+            guard isCurrent(generation: generation, address: address) else { return }
+            if wokenAddress != address {
+                onTerminalRelaunched?(wokenAddress)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            composerError = error.localizedDescription
+        }
+    }
+
     public func activeScheduledSend(for address: String, session: BridgeSessionModel) -> HerdrScheduledSend? {
         if let fromSnapshot = session.scheduledSend(for: address) {
             return fromSnapshot
@@ -60,8 +89,15 @@ extension ChatStageController {
     }
 
     public func sendScheduledNow(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        guard !isScheduledActionInFlight else { return }
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
+        isScheduledActionInFlight = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isScheduledActionInFlight = false
+            }
+        }
         do {
             _ = try await session.sendScheduledNow(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
@@ -76,8 +112,15 @@ extension ChatStageController {
     }
 
     public func cancelScheduledSend(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        guard !isScheduledActionInFlight else { return }
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
+        isScheduledActionInFlight = true
+        defer {
+            if isCurrent(generation: generation, address: address) {
+                isScheduledActionInFlight = false
+            }
+        }
         do {
             _ = try await session.cancelScheduledSend(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }

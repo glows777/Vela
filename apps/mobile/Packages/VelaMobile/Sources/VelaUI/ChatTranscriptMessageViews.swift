@@ -371,11 +371,13 @@ final class StreamingRevealDriver {
     private var lastTickUptime: TimeInterval = 0
 
     public private(set) var visibleText: String = ""
+    public private(set) var syncedSegmentId: String?
 
     func sync(segmentId: String?, targetText: String, streaming: Bool, reduceMotion: Bool) {
         guard let segmentId else {
             stop()
             activeSegmentId = nil
+            syncedSegmentId = nil
             visibleText = ""
             pacer.reset("")
             return
@@ -389,6 +391,7 @@ final class StreamingRevealDriver {
 
         let shouldSnap = reduceMotion || !streaming
         pacer.setTarget(targetText, snap: shouldSnap, streaming: streaming, nowMs: nowMs)
+        syncedSegmentId = segmentId
         visibleText = pacer.currentText
 
         if shouldSnap || !pacer.isAnimating {
@@ -442,6 +445,15 @@ struct ChatLivePreviewView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var revealDriver = StreamingRevealDriver()
 
+    private struct RevealSyncKey: Equatable {
+        let terminal: String
+        let turn: Int
+        let phase: HerdrLivePreviewPhase
+        let reduceMotion: Bool
+        let segmentId: String?
+        let markdown: String
+    }
+
     private var trailingProseTarget: (id: String, markdown: String)? {
         guard let last = preview.renderSegments.last,
             case .prose(let id, let md, _) = last
@@ -449,9 +461,16 @@ struct ChatLivePreviewView: View {
         return (id, md)
     }
 
-    private var revealSyncKey: String {
+    private var revealSyncKey: RevealSyncKey {
         let target = trailingProseTarget
-        return "\(preview.terminal)::\(preview.turn)::\(preview.phase.rawValue)::\(reduced ? 1 : 0)::\(target?.id ?? "")::\(target?.markdown.count ?? 0)"
+        return RevealSyncKey(
+            terminal: preview.terminal,
+            turn: preview.turn,
+            phase: preview.phase,
+            reduceMotion: reduced,
+            segmentId: target?.id,
+            markdown: target?.markdown ?? ""
+        )
     }
 
     var body: some View {
@@ -504,29 +523,34 @@ struct ChatLivePreviewView: View {
                 case .prose(let segId, let md, let hasMath):
                     let isLast = segId == segments.last?.id
                     let renderedMd: String = {
-                        if isLast && !reduced && preview.phase == .streaming && !revealDriver.visibleText.isEmpty {
+                        guard isLast && !reduced && preview.phase == .streaming else {
+                            return md
+                        }
+                        if revealDriver.syncedSegmentId == segId {
                             return revealDriver.visibleText
                         }
-                        return md
+                        return ""
                     }()
-                    VelaMarkdownView(
-                        markdown: renderedMd,
-                        textSize: textSize,
-                        baseId: segId,
-                        isHostProjectedProse: isHostProjected,
-                        hostHasMath: hasMath,
-                        terminalAddress: preview.terminal,
-                        session: session
-                    )
-                    .overlay(alignment: .bottom) {
-                        if isLast && !reduced && preview.phase == .streaming {
-                            LinearGradient(
-                                colors: [colors.canvas.opacity(0), colors.canvas.opacity(0.65)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: textSize.pointSize * 3.5)
-                            .allowsHitTesting(false)
+                    if !renderedMd.isEmpty {
+                        VelaMarkdownView(
+                            markdown: renderedMd,
+                            textSize: textSize,
+                            baseId: segId,
+                            isHostProjectedProse: isHostProjected,
+                            hostHasMath: hasMath,
+                            terminalAddress: preview.terminal,
+                            session: session
+                        )
+                        .overlay(alignment: .bottom) {
+                            if isLast && !reduced && preview.phase == .streaming {
+                                LinearGradient(
+                                    colors: [colors.canvas.opacity(0), colors.canvas.opacity(0.65)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: textSize.pointSize * 3.5)
+                                .allowsHitTesting(false)
+                            }
                         }
                     }
                 case .code(_, let lang, let code, let isClosed):

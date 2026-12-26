@@ -120,6 +120,10 @@ public struct ChatStageView: View {
         )
     }
 
+    private var hasActiveFindQuery: Bool {
+        showFindBar && !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var sendIntelligentUiHandler: (String) -> Void {
         { text in
             Task {
@@ -127,7 +131,10 @@ public struct ChatStageView: View {
                     text,
                     terminal: terminal,
                     session: session,
-                    onSwitchToTerminal: onSwitchToTerminal
+                    onSwitchToTerminal: onSwitchToTerminal,
+                    onTerminalRelaunched: { nextAddress in
+                        onJumpToTerminal(nextAddress)
+                    }
                 )
             }
         }
@@ -192,13 +199,6 @@ public struct ChatStageView: View {
                     bottomDockedStack(colors: colors)
                 }
             }
-            .onChange(of: currentHighlightedTurnID) { _, matchId in
-                guard let matchId else { return }
-                isPinnedToBottom = false
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(matchId, anchor: .center)
-                }
-            }
         }
         .background(colors.canvas.ignoresSafeArea())
         .onAppear {
@@ -206,6 +206,7 @@ public struct ChatStageView: View {
                 didApplyInitialSearch = true
                 findQuery = query
                 activeMatchIndex = 0
+                isPinnedToBottom = false
                 showFindBar = true
             }
         }
@@ -445,9 +446,19 @@ public struct ChatStageView: View {
         .onChange(of: scrollIdentity) { _, _ in
             bottomPinTask?.cancel()
             scrollPhase = .idle
-            isPinnedToBottom = true
+            isPinnedToBottom = !hasActiveFindQuery && currentHighlightedTurnID == nil
             hasUserScrolled = false
             lastDistanceFromBottom = 0
+        }
+        .task(id: "\(scrollIdentity)::\(currentHighlightedTurnID ?? "")") {
+            guard let matchId = currentHighlightedTurnID else { return }
+            bottomPinTask?.cancel()
+            isPinnedToBottom = false
+            await Task.yield()
+            guard !Task.isCancelled, currentHighlightedTurnID == matchId else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                proxy.scrollTo(matchId, anchor: .center)
+            }
         }
         .onChange(of: streamFollowKey) { _, _ in
             guard !showFindBar, isPinnedToBottom else { return }
@@ -620,6 +631,7 @@ public struct ChatStageView: View {
             if let scheduled {
                 ChatScheduledSendBanner(
                     scheduled: scheduled,
+                    isBusy: controller.isScheduledActionInFlight,
                     onEdit: { showScheduleSheet = true },
                     onSendNow: {
                         Task { await controller.sendScheduledNow(terminal: terminal, session: session) }
@@ -721,16 +733,13 @@ public struct ChatStageView: View {
 
     private func wakeTerminalManually() {
         Task {
-            controller.isWakingTerminal = true
-            defer { controller.isWakingTerminal = false }
-            do {
-                let woken = try await session.wakeTerminalIfNeeded(terminal.address)
-                if woken != terminal.address {
+            await controller.wakeTerminal(
+                terminal: terminal,
+                session: session,
+                onTerminalRelaunched: { woken in
                     onJumpToTerminal(woken)
                 }
-            } catch {
-                controller.composerError = error.localizedDescription
-            }
+            )
         }
     }
 

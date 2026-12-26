@@ -30,8 +30,6 @@ public enum SafeMarkdownGuard {
     /// Maximum `$` markers allowed before disabling `.math` pattern expansion on a chunk.
     public static let maxMathDelimitersPerChunk = 24
 
-    private static let allowedImageSchemes: Set<String> = ["http", "https"]
-
     /// Prepares arbitrary Markdown for safe native iOS 26 rendering:
     /// 1. Extracts substantial inline artifacts (`html`/`svg`/`jsx`/`tsx`/`mermaid`) and oversized
     ///    code blocks into `.artifactCard` so they never reach `Textual`'s Prism + `TextBuilder`.
@@ -106,29 +104,9 @@ public enum SafeMarkdownGuard {
     /// Neutralizes Markdown image syntax targeting unsupported or dangerous schemes
     /// (`vela-artifact:`, `open-artifacts:`, `file:`, `javascript:`, huge `data:`) so
     /// `Textual`'s `URLAttachmentLoader` never fetches them or decodes giant base64 blobs.
-    /// Preserves `http:` / `https:` image URLs untouched.
+    /// Preserves `http:` / `https:` image URLs, inline code spans, and top-level / container-nested fences.
     public static func sanitizeUnsafeImageSchemes(_ markdown: String) -> String {
-        guard markdown.contains("![") else { return markdown }
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
-        var output: [String] = []
-        var activeFence: (marker: Character, count: Int)? = nil
-
-        for line in lines {
-            if let fence = activeFence {
-                output.append(String(line))
-                if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
-                    activeFence = nil
-                }
-            } else if let opened = openingFenceLine(line) {
-                activeFence = opened
-                output.append(String(line))
-            } else if line.contains("![") {
-                output.append(replaceUnsafeImages(in: String(line)))
-            } else {
-                output.append(String(line))
-            }
-        }
-        return output.joined(separator: "\n")
+        SafeMarkdownImageSanitizer.sanitizeUnsafeImageSchemes(markdown)
     }
 
     /// Estimates the number of distinct `AttributedString` runs `Textual` / Foundation Markdown
@@ -605,191 +583,11 @@ public enum SafeMarkdownGuard {
         return blocks
     }
 
-    /// Strictly O(N) linear-time scanner neutralizing unsafe `![alt](dest)` schemes.
-    /// Precomputes matching `[...]` and `(...)` indices in one forward pass so repeated
-    /// malformed/unclosed `![` or `![alt](` markers never degrade into O(N^2) suffix rescans.
-    private static func replaceUnsafeImages(in line: String) -> String {
-        let bytes = Array(line.utf8)
-        let n = bytes.count
-        guard n >= 4 else { return line }
-
-        // Pass 1 (O(N)): match balanced unescaped `[` -> `]` and `(` -> `)`, plus track rightmost `)`.
-        var matchingBracket = [Int: Int]()
-        var matchingParen = [Int: Int]()
-        var bracketStack: [Int] = []
-        var parenStack: [Int] = []
-        var lastCloseParen = -1
-
-        var scan = 0
-        while scan < n {
-            let b = bytes[scan]
-            if b == 0x5C { // '\'
-                scan += 2
-                continue
-            }
-            if b == 0x5B { // '['
-                bracketStack.append(scan)
-            } else if b == 0x5D { // ']'
-                if let open = bracketStack.popLast() {
-                    matchingBracket[open] = scan
-                }
-            } else if b == 0x28 { // '('
-                parenStack.append(scan)
-            } else if b == 0x29 { // ')'
-                lastCloseParen = scan
-                if let open = parenStack.popLast() {
-                    matchingParen[open] = scan
-                }
-            }
-            scan += 1
-        }
-
-        // Fast exit: if there is no `]` and no `(` anywhere on the line, no image syntax can exist.
-        guard !matchingBracket.isEmpty else { return line }
-
-        // Pass 2 (O(N)): walk forward, resolving every `![` via O(1) matching-index lookups.
-        var outBytes: [UInt8] = []
-        outBytes.reserveCapacity(n)
-        var i = 0
-        var noAngleCloseFrom = n
-
-        while i < n {
-            guard bytes[i] == 0x21, // '!'
-                i + 1 < n,
-                bytes[i + 1] == 0x5B, // '['
-                let altEnd = matchingBracket[i + 1],
-                altEnd + 1 < n,
-                bytes[altEnd + 1] == 0x28 // '('
-            else {
-                outBytes.append(bytes[i])
-                i += 1
-                continue
-            }
-
-            let altStart = i + 2
-            let openParen = altEnd + 1
-            var k = openParen + 1
-            while k < n && (bytes[k] == 0x20 || bytes[k] == 0x09) {
-                k += 1
-            }
-
-            if k < n && bytes[k] == 0x3C { // '<'
-                // Angle-bracketed destination `<...>` up to `>` then `)`.
-                if k < noAngleCloseFrom && k <= lastCloseParen {
-                    let innerStart = k + 1
-                    var gt = innerStart
-                    while gt < n && bytes[gt] != 0x3E && bytes[gt] != 0x0A { // '>' / '\n'
-                        gt += 1
-                    }
-                    if gt < n && bytes[gt] == 0x3E {
-                        var cp = gt + 1
-                        while cp < n && bytes[cp] != 0x29 { // ')'
-                            cp += 1
-                        }
-                        if cp < n {
-                            let dest = utf8Slice(bytes, innerStart..<gt).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if isSafeImageDestination(dest) {
-                                outBytes.append(contentsOf: bytes[i...cp])
-                            } else {
-                                appendAltFallback(bytes: bytes, altStart: altStart, altEnd: altEnd, into: &outBytes)
-                            }
-                            i = cp + 1
-                            continue
-                        }
-                    } else {
-                        noAngleCloseFrom = min(noAngleCloseFrom, k)
-                    }
-                }
-                outBytes.append(bytes[i])
-                i += 1
-                continue
-            }
-
-            if let closeParen = matchingParen[openParen] {
-                var destEnd = k
-                var parenDepth = 0
-                while destEnd < closeParen {
-                    let b = bytes[destEnd]
-                    if b == 0x5C {
-                        destEnd = min(destEnd + 2, closeParen)
-                        continue
-                    }
-                    if b == 0x28 { parenDepth += 1 }
-                    else if b == 0x29 && parenDepth > 0 { parenDepth -= 1 }
-                    else if (b == 0x20 || b == 0x09) && parenDepth == 0 { break }
-                    destEnd += 1
-                }
-                let dest = utf8Slice(bytes, k..<destEnd).trimmingCharacters(in: .whitespacesAndNewlines)
-                if isSafeImageDestination(dest) {
-                    outBytes.append(contentsOf: bytes[i...closeParen])
-                } else {
-                    appendAltFallback(bytes: bytes, altStart: altStart, altEnd: altEnd, into: &outBytes)
-                }
-                i = closeParen + 1
-                continue
-            }
-
-            // Unclosed `![alt](dest...` — inspect only the bounded scheme prefix (O(1)).
-            let probeEnd = min(k + 32, n)
-            var destPrefixEnd = k
-            while destPrefixEnd < probeEnd && bytes[destPrefixEnd] != 0x20 && bytes[destPrefixEnd] != 0x09 {
-                destPrefixEnd += 1
-            }
-            let destPrefix = utf8Slice(bytes, k..<destPrefixEnd).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !destPrefix.isEmpty && !isSafeImageDestination(destPrefix) && destPrefix.contains(":") {
-                // Truncated/unclosed unsafe scheme (e.g. streaming base64 `data:` URI): neutralize to alt.
-                appendAltFallback(bytes: bytes, altStart: altStart, altEnd: altEnd, into: &outBytes)
-                break
-            }
-
-            outBytes.append(bytes[i])
-            i += 1
-        }
-
-        return String(decoding: outBytes, as: UTF8.self)
-    }
-
-    private static func utf8Slice(_ bytes: [UInt8], _ range: Range<Int>) -> String {
-        guard range.lowerBound < range.upperBound else { return "" }
-        return String(decoding: bytes[range], as: UTF8.self)
-    }
-
-    private static func appendAltFallback(
-        bytes: [UInt8],
-        altStart: Int,
-        altEnd: Int,
-        into outBytes: inout [UInt8]
-    ) {
-        if altStart < altEnd {
-            outBytes.append(contentsOf: bytes[altStart..<altEnd])
-        } else {
-            outBytes.append(contentsOf: "[image]".utf8)
-        }
-    }
-
-    private static func isSafeImageDestination(_ dest: String) -> Bool {
-        guard let colon = dest.firstIndex(of: ":") else { return false }
-        let scheme = String(dest[..<colon]).lowercased()
-        return allowedImageSchemes.contains(scheme)
-    }
-
     private static func openingFenceLine(_ line: Substring) -> (marker: Character, count: Int)? {
-        let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count <= 3,
-            let marker = trimmed.first,
-            marker == "`" || marker == "~"
-        else { return nil }
-        let count = trimmed.prefix { $0 == marker }.count
-        guard count >= 3 else { return nil }
-        if marker == "`", trimmed.dropFirst(count).contains("`") { return nil }
-        return (marker, count)
+        SafeMarkdownImageSanitizer.openingFenceLine(line)
     }
 
     private static func isClosingFenceLine(_ line: Substring, marker: Character, minCount: Int) -> Bool {
-        let trimmed = line.drop { $0 == " " }
-        guard line.count - trimmed.count <= 3 else { return false }
-        let count = trimmed.prefix { $0 == marker }.count
-        guard count >= minCount else { return false }
-        return trimmed.dropFirst(count).allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" }
+        SafeMarkdownImageSanitizer.isClosingFenceLine(line, marker: marker, minCount: minCount)
     }
 }
