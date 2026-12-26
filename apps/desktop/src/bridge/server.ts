@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net'
 import { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
+import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import type { HostServiceRouter } from '../main/protocol-router/index.ts'
 import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
 import {
@@ -63,6 +64,8 @@ export type BridgeServerOptions = {
   serverName?: string
   bridgeVersion?: string
   runtime?: HerdrRuntime
+  /** Optional `ProjectRuntime` mounted on `HostServiceRouter` + `POST /v1/projects/rpc`. */
+  projectRuntime?: ProjectRuntime
   /** Optional shared `HostServiceRouter` instance (reused by Electron main + Bridge). */
   router?: HostServiceRouter
   workspaceResolver?: BridgeWorkspaceResolver
@@ -243,6 +246,7 @@ export async function createBridgeServer(
   const routerSession = mountBridgeRouterSession({
     router: options.router,
     runtime,
+    projectRuntime: options.projectRuntime,
     workspaceResolver,
     uiCompiler,
     syncConfigFromDisk,
@@ -298,6 +302,7 @@ export async function createBridgeServer(
   const httpServer = createBridgeHttpServer({
     wss,
     runtime,
+    projectRuntime: options.projectRuntime,
     clients,
     routerSession,
     isDisposed: () => disposed,

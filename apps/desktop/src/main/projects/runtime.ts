@@ -10,6 +10,7 @@
 
 import type { HerdrConnectionState, HerdrSnapshot } from '../../shared/herdr.ts'
 import type {
+  P2PApprovalDecision,
   ProjectGitHubWebhookEvent,
   ProjectRecord,
 } from '../../shared/projects.ts'
@@ -32,6 +33,11 @@ import type {
   ResolveThreadApprovalInput,
   StartProposedThreadOverrides,
 } from './orchestrator.ts'
+import type {
+  ProjectP2PGateway,
+  ReplyP2PMessageInput,
+  SendP2PMessageInput,
+} from './p2p-gateway.ts'
 import type { VelaProjectsRootLayout } from './paths.ts'
 import type {
   ProjectSessionIdentityResolver,
@@ -42,6 +48,7 @@ import type {
   ProjectRoutineExecutor,
   ProjectRoutinesService,
 } from './routines-service.ts'
+import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
   buildReconcileTriggerSignature,
   type ProjectRuntimeEvent,
@@ -55,6 +62,8 @@ import {
   disposeRuntimeSubsystems,
   executeRuntimeReconcilePass,
   ProjectTodoTracker,
+  readProjectThreadView,
+  steerProjectThread,
 } from './runtime-wiring.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import {
@@ -81,12 +90,20 @@ export class ProjectRuntime {
   readonly libraryService: ProjectLibraryService
   readonly worktreeService: GitWorktreeService
   readonly herdr: ProjectRuntimeHerdrHost
+  readonly rpcAuth: ProjectRpcAuthService
   readonly launcher: ProjectLauncher
   readonly handoff: ProjectHandoffService
   readonly notifications: ProjectNotificationCoalescer
   readonly sleepPolicy: ProjectSleepPolicy
   readonly orchestrator: ProjectOrchestrator
   readonly routines: ProjectRoutinesService
+  readonly p2pGateway: ProjectP2PGateway
+
+  private readonly setCustomRemoteApiProvider: (
+    provider: ProjectRemoteApiProvider | null,
+  ) => void
+  private readonly updateRemoteApiBaseUrl: (url: string | null) => void
+  private readonly readRemoteApiBaseUrl: () => string | null
 
   private readonly controllerOwner: string
   private readonly lockOptions?: ProjectRuntimeOptions['lockOptions']
@@ -123,6 +140,7 @@ export class ProjectRuntime {
       options,
       now: this.now,
       persistedSessionLabels: this.persistedSessionLabels,
+      launchMain: (slug) => this.launchMain(slug),
       emit: (event) => this.emit(event),
       reportBackgroundError: (cause) => this.reportBackgroundError(cause),
     })
@@ -130,12 +148,17 @@ export class ProjectRuntime {
     this.root = s.store.root
     this.memoryService = s.memoryService
     this.libraryService = s.libraryService
+    this.rpcAuth = s.rpcAuth
     this.launcher = s.launcher
     this.notifications = s.notifications
     this.handoff = s.handoff
     this.sleepPolicy = s.sleepPolicy
     this.orchestrator = s.orchestrator
     this.routines = s.routines
+    this.p2pGateway = s.p2pGateway
+    this.setCustomRemoteApiProvider = s.setRemoteApiProvider
+    this.updateRemoteApiBaseUrl = s.setRemoteApiBaseUrl
+    this.readRemoteApiBaseUrl = s.getRemoteApiBaseUrl
     this.todoTracker = new ProjectTodoTracker({
       store: this.store,
       herdr: this.herdr,
@@ -161,8 +184,15 @@ export class ProjectRuntime {
   }
 
   setRemoteApiProvider(provider: ProjectRemoteApiProvider | null): void {
-    this.launcher.setRemoteApiProvider(provider)
-    this.sleepPolicy.setRemoteApiProvider(provider)
+    this.setCustomRemoteApiProvider(provider)
+  }
+
+  setRemoteApiBaseUrl(url: string | null): void {
+    this.updateRemoteApiBaseUrl(url)
+  }
+
+  getRemoteApiBaseUrl(): string | null {
+    return this.readRemoteApiBaseUrl()
   }
 
   setSessionIdentityResolver(
@@ -330,6 +360,7 @@ export class ProjectRuntime {
         herdr: this.herdr,
         handoff: this.handoff,
         orchestrator: this.orchestrator,
+        rpcAuth: this.rpcAuth,
         now: this.now,
         resolveSessionIdentity: this.resolveSessionIdentity,
         persistedSessionLabels: this.persistedSessionLabels,
@@ -382,12 +413,24 @@ export class ProjectRuntime {
     return this.store.listProjects(options)
   }
 
-  updateProject(slug: string, patch: UpdateProjectInput) {
-    return this.mutateProject(this.store.updateProject(slug, patch))
+  async updateProject(slug: string, patch: UpdateProjectInput) {
+    const project = await this.mutateProject(
+      this.store.updateProject(slug, patch),
+    )
+    if (patch.p2pEnabled === false || patch.archived === true) {
+      await this.p2pGateway.onProjectP2PDisabled(project.slug)
+    }
+    if (patch.archived === true) {
+      this.rpcAuth.revokeProjectTokens(project.slug)
+    }
+    return project
   }
 
-  archiveProject(slug: string) {
-    return this.mutateProject(this.store.archiveProject(slug))
+  async archiveProject(slug: string) {
+    const project = await this.mutateProject(this.store.archiveProject(slug))
+    this.rpcAuth.revokeProjectTokens(project.slug)
+    await this.p2pGateway.onProjectP2PDisabled(project.slug)
+    return project
   }
 
   unarchiveProject(slug: string) {
@@ -397,7 +440,11 @@ export class ProjectRuntime {
   async deleteProject(slug: string) {
     this.assertUsable()
     const deleted = await this.store.deleteProject(slug)
-    if (deleted) this.emit({ type: 'project_deleted', slug })
+    if (deleted) {
+      this.rpcAuth.revokeProjectTokens(slug)
+      await this.p2pGateway.onProjectP2PDisabled(slug)
+      this.emit({ type: 'project_deleted', slug })
+    }
     return deleted
   }
 
@@ -419,6 +466,9 @@ export class ProjectRuntime {
   handoffMain(slug: string, opts?: HandoffMainOptions) {
     return this.runSerialized(async () => {
       const result = await this.handoff.handoffMain(slug, opts)
+      if (result.previousMain) {
+        this.rpcAuth.revokeThreadTokens(slug, result.previousMain.id)
+      }
       this.emit({ type: 'main_handed_off', result })
       return result
     })
@@ -577,5 +627,81 @@ export class ProjectRuntime {
   ) {
     this.assertUsable()
     return this.todoTracker.getForThread(slug, threadId, opts)
+  }
+
+  readThread(
+    slug: string,
+    threadId: string,
+    opts?: { limit?: number; includeScreen?: boolean; fresh?: boolean },
+  ) {
+    this.assertUsable()
+    return readProjectThreadView({
+      store: this.store,
+      herdr: this.herdr,
+      todoTracker: this.todoTracker,
+      slug,
+      threadId,
+      ...opts,
+    })
+  }
+
+  steerThread(
+    slug: string,
+    threadId: string,
+    input: { text: string; force?: boolean; wakeIfSleeping?: boolean },
+  ) {
+    this.assertUsable()
+    return steerProjectThread({
+      store: this.store,
+      herdr: this.herdr,
+      sleepPolicy: this.sleepPolicy,
+      wakeThread: (s, id) => this.wakeThread(s, id),
+      slug,
+      threadId,
+      ...input,
+    })
+  }
+
+  async killThread(slug: string, threadId: string): Promise<boolean> {
+    this.assertUsable()
+    const thread = (await this.store.listThreads(slug)).find(
+      (t) => t.id === threadId,
+    )
+    if (!thread) return false
+    await this.herdr.client.kill?.(thread.terminalAddress).catch(() => {})
+    this.rpcAuth.revokeThreadTokens(slug, threadId)
+    return true
+  }
+
+  // --- Cross-Project P2P Gateway ---
+
+  sendP2PMessage(input: SendP2PMessageInput) {
+    this.assertUsable()
+    return this.p2pGateway.sendMessage(input)
+  }
+
+  replyP2PMessage(input: ReplyP2PMessageInput) {
+    this.assertUsable()
+    return this.p2pGateway.replyMessage(input)
+  }
+
+  listPendingP2PApprovals(projectSlug?: string) {
+    this.assertUsable()
+    return this.p2pGateway.listPendingApprovals(projectSlug)
+  }
+
+  resolveP2PApproval(approvalId: string, decision: P2PApprovalDecision) {
+    this.assertUsable()
+    return this.p2pGateway.resolveApproval(approvalId, decision)
+  }
+
+  listP2PGrants(projectSlug?: string) {
+    this.assertUsable()
+    return this.p2pGateway.listGrants(projectSlug)
+  }
+
+  revokeP2PGrant(slugA: string, slugB: string) {
+    this.assertUsable()
+    return this.p2pGateway.revokeGrant(slugA, slugB)
   }
 }

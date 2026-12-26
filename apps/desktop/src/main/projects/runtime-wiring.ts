@@ -11,11 +11,16 @@ import {
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { ProjectHandoffService } from './handoff.ts'
-import { ProjectLauncher } from './launcher.ts'
+import {
+  type LaunchMainResult,
+  ProjectLauncher,
+  type ProjectRemoteApiProvider,
+} from './launcher.ts'
 import { ProjectLibraryService } from './library-service.ts'
 import { ProjectMemoryService } from './memory-service.ts'
 import { ProjectNotificationCoalescer } from './notifications.ts'
 import { ProjectOrchestrator } from './orchestrator.ts'
+import { ProjectP2PGateway } from './p2p-gateway.ts'
 import {
   type ProjectSessionIdentityResolver,
   type ReconcileProjectsOptions,
@@ -23,6 +28,7 @@ import {
   reconcileProjects,
 } from './reconciler.ts'
 import { ProjectRoutinesService } from './routines-service.ts'
+import { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
   filterFreshReconcileWakes,
   type ProjectRuntimeEvent,
@@ -31,6 +37,7 @@ import {
   type ProjectTodoSource,
   todoSummariesEqual,
 } from './runtime-helpers.ts'
+import { sendWithSettlingRetry } from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
 import {
@@ -42,23 +49,35 @@ export type ProjectRuntimeSubsystems = {
   store: ProjectStore
   memoryService: ProjectMemoryService
   libraryService: ProjectLibraryService
+  rpcAuth: ProjectRpcAuthService
   launcher: ProjectLauncher
   notifications: ProjectNotificationCoalescer
   handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
   orchestrator: ProjectOrchestrator
   routines: ProjectRoutinesService
+  p2pGateway: ProjectP2PGateway
+  setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
+  setRemoteApiBaseUrl: (url: string | null) => void
+  getRemoteApiBaseUrl: () => string | null
 }
 
 export function createProjectRuntimeSubsystems(input: {
   options: ProjectRuntimeOptions
   now: () => number
   persistedSessionLabels: Set<string>
+  launchMain: (slug: string) => Promise<LaunchMainResult>
   emit: (event: ProjectRuntimeEvent) => void
   reportBackgroundError: (cause: unknown) => void
 }): ProjectRuntimeSubsystems {
-  const { options, now, persistedSessionLabels, emit, reportBackgroundError } =
-    input
+  const {
+    options,
+    now,
+    persistedSessionLabels,
+    launchMain,
+    emit,
+    reportBackgroundError,
+  } = input
   const herdr = options.herdr
   const store = options.store ?? new ProjectStore(options.paths)
   const memoryService =
@@ -75,6 +94,36 @@ export function createProjectRuntimeSubsystems(input: {
       ...options.libraryOptions,
       store,
     })
+  const rpcAuth = options.rpcAuth ?? new ProjectRpcAuthService({ now })
+
+  let customRemoteApiProvider: ProjectRemoteApiProvider | null =
+    options.remoteApiProvider ?? null
+  let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
+
+  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
+    if (customRemoteApiProvider) {
+      const custom = await customRemoteApiProvider(ctx)
+      if (custom === null) return null
+      if (custom.token?.trim()) return custom
+      const minted = rpcAuth.mintToken({
+        projectId: ctx.project.id,
+        projectSlug: ctx.project.slug,
+        threadId: ctx.threadId,
+        role: ctx.role,
+      })
+      return { ...custom, token: minted.token }
+    }
+    const minted = rpcAuth.mintToken({
+      projectId: ctx.project.id,
+      projectSlug: ctx.project.slug,
+      threadId: ctx.threadId,
+      role: ctx.role,
+    })
+    return {
+      ...(remoteApiBaseUrl ? { apiUrl: remoteApiBaseUrl } : {}),
+      token: minted.token,
+    }
+  }
 
   const resolveActiveBinding = herdr.transcriptService?.resolveActiveBinding
     ? (addr: string) => herdr.transcriptService!.resolveActiveBinding!(addr)
@@ -86,7 +135,10 @@ export function createProjectRuntimeSubsystems(input: {
     worktreeService: herdr.worktreeService,
     herdrClient: herdr.client,
     launchOptions: options.launchOptions,
-    remoteApiProvider: options.remoteApiProvider ?? null,
+    remoteApiProvider: effectiveRemoteApiProvider,
+    onLaunchRolledBack: ({ projectSlug, threadId }) => {
+      rpcAuth.revokeThreadTokens(projectSlug, threadId)
+    },
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
@@ -120,7 +172,7 @@ export function createProjectRuntimeSubsystems(input: {
     worktreeService: herdr.worktreeService,
     sleepService: herdr.sleepService ?? null,
     launchOptions: options.launchOptions,
-    remoteApiProvider: options.remoteApiProvider ?? null,
+    remoteApiProvider: effectiveRemoteApiProvider,
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
@@ -170,16 +222,36 @@ export function createProjectRuntimeSubsystems(input: {
     onError: reportBackgroundError,
   })
 
+  const p2pGateway = new ProjectP2PGateway({
+    store,
+    herdrClient: herdr.client,
+    sleepPolicy,
+    launchMain,
+    ...options.p2pOptions,
+    idGenerator: options.idGenerator,
+    now,
+    onEvent: (event) => emit(event),
+  })
+
   return {
     store,
     memoryService,
     libraryService,
+    rpcAuth,
     launcher,
     notifications,
     handoff,
     sleepPolicy,
     orchestrator,
     routines,
+    p2pGateway,
+    setRemoteApiProvider: (provider) => {
+      customRemoteApiProvider = provider
+    },
+    setRemoteApiBaseUrl: (url) => {
+      remoteApiBaseUrl = url?.trim() || null
+    },
+    getRemoteApiBaseUrl: () => remoteApiBaseUrl,
   }
 }
 
@@ -273,13 +345,160 @@ export class ProjectTodoTracker {
 export async function disposeRuntimeSubsystems(
   subsystems: Pick<
     ProjectRuntimeSubsystems,
-    'routines' | 'orchestrator' | 'sleepPolicy' | 'notifications'
+    | 'routines'
+    | 'orchestrator'
+    | 'sleepPolicy'
+    | 'notifications'
+    | 'p2pGateway'
+    | 'rpcAuth'
   >,
 ): Promise<void> {
+  await subsystems.p2pGateway.dispose()
   await subsystems.routines.dispose()
   await subsystems.orchestrator.dispose()
   subsystems.sleepPolicy.dispose()
   subsystems.notifications.dispose()
+  subsystems.rpcAuth.revokeAll()
+}
+
+export async function readProjectThreadView(input: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  todoTracker: ProjectTodoTracker
+  slug: string
+  threadId: string
+  limit?: number
+  includeScreen?: boolean
+  fresh?: boolean
+}) {
+  const threads = await input.store.listThreads(input.slug)
+  const thread = threads.find((t) => t.id === input.threadId)
+  if (!thread) {
+    throw new Error(
+      `Thread "${input.threadId}" does not exist in project "${input.slug}".`,
+    )
+  }
+  const snap = input.herdr.client.getSnapshot()
+  const terminal =
+    snap.terminals.find((t) => t.address === thread.terminalAddress) ??
+    (await input.herdr.client.get(thread.terminalAddress).catch(() => null))
+
+  const limit = Math.min(200, Math.max(1, input.limit ?? 20))
+  let messages: Message[] = []
+  let todo: ProjectThreadTodoSummary | null = null
+  if (input.herdr.transcriptService) {
+    const transcript = await input.herdr.transcriptService
+      .getTranscript(thread.terminalAddress, false, input.fresh ?? false)
+      .catch(() => null)
+    if (transcript) {
+      messages = transcript.messages.slice(-limit)
+      todo = input.todoTracker.project(transcript)
+    }
+  }
+
+  let screen: string | null = null
+  if (
+    (input.includeScreen || messages.length === 0) &&
+    terminal?.state === 'live' &&
+    input.herdr.client.readScreen
+  ) {
+    const read = await input.herdr.client
+      .readScreen(thread.terminalAddress)
+      .catch(() => null)
+    screen = read?.text ?? null
+  }
+
+  return {
+    projectSlug: input.slug,
+    thread,
+    terminal: terminal
+      ? {
+          address: terminal.address,
+          state: terminal.state,
+          status: terminal.status,
+          turn: terminal.turn,
+          exitCode: terminal.exit_code,
+          signal: terminal.signal,
+        }
+      : null,
+    todo,
+    messages,
+    ...(screen !== null ? { screen } : {}),
+  }
+}
+
+export async function steerProjectThread(input: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  sleepPolicy: ProjectSleepPolicy
+  wakeThread: (
+    slug: string,
+    threadId: string,
+  ) => Promise<{
+    woken: boolean
+    mode?: string
+    thread?: { terminalAddress: string }
+    reason?: string
+  }>
+  slug: string
+  threadId: string
+  text: string
+  force?: boolean
+  wakeIfSleeping?: boolean
+}) {
+  const project = await input.store.getProject(input.slug)
+  if (!project) throw new Error(`Project "${input.slug}" does not exist.`)
+  if (project.archived) {
+    throw new Error(
+      `Project "${project.slug}" is archived. Unarchive it before steering threads.`,
+    )
+  }
+  const thread = (await input.store.listThreads(project.slug)).find(
+    (t) => t.id === input.threadId,
+  )
+  if (!thread) {
+    throw new Error(
+      `Thread "${input.threadId}" does not exist in project "${project.slug}".`,
+    )
+  }
+  if (!input.herdr.client.send) {
+    throw new Error('Cannot steer thread: herdrClient.send is unavailable.')
+  }
+
+  let targetAddress = thread.terminalAddress
+  let wokeThread = false
+  const snap = input.herdr.client.getSnapshot()
+  const liveTerm = snap.terminals.find((t) => t.address === targetAddress)
+  const needsWake =
+    Boolean(snap.sleeping?.[targetAddress]) || liveTerm?.state !== 'live'
+  if (needsWake && input.wakeIfSleeping !== false) {
+    const woken = await input.wakeThread(project.slug, thread.id)
+    if (!woken.woken || !woken.thread) {
+      throw new Error(
+        `Cannot steer thread "${thread.id}": failed to wake terminal (${woken.reason ?? 'unknown'}).`,
+      )
+    }
+    targetAddress = woken.thread.terminalAddress
+    wokeThread = woken.mode !== 'already_live'
+  }
+
+  const outcome = await sendWithSettlingRetry({
+    send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
+    address: targetAddress,
+    text: input.text,
+    opts: input.force !== undefined ? { force: input.force } : undefined,
+  })
+  if (!outcome.ok) {
+    throw outcome.error
+  }
+  input.sleepPolicy.touchActivity(targetAddress)
+  return {
+    projectSlug: project.slug,
+    threadId: thread.id,
+    terminalAddress: targetAddress,
+    sent: true as const,
+    wokeThread,
+  }
 }
 
 export async function executeRuntimeReconcilePass(ctx: {
@@ -291,6 +510,7 @@ export async function executeRuntimeReconcilePass(ctx: {
   herdr: ProjectRuntimeHerdrHost
   handoff: ProjectHandoffService
   orchestrator: ProjectOrchestrator
+  rpcAuth: ProjectRpcAuthService
   now: () => number
   resolveSessionIdentity: ProjectSessionIdentityResolver | null
   persistedSessionLabels: Set<string>
@@ -320,6 +540,11 @@ export async function executeRuntimeReconcilePass(ctx: {
     ctx.snapshot,
     ctx.activeWakeKeyByThread,
   )
+  for (const diff of result.projects) {
+    for (const missing of diff.disappearedThreads) {
+      ctx.rpcAuth.revokeThreadTokens(diff.projectSlug, missing.id)
+    }
+  }
   for (const slug of changedSlugs) {
     await ctx.handoff.syncActiveWork(slug).catch(() => {})
   }

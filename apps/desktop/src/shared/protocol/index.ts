@@ -8,6 +8,7 @@ import { bridgeRpcContract } from './bridge-contract.ts'
 import { CANONICAL_PROTOCOL_MODELS } from './canonical-models.ts'
 import { herdrRpcContract } from './herdr-contract.ts'
 import { integrationsRpcContract } from './integrations-contract.ts'
+import { projectsRpcContract } from './projects-contract.ts'
 import { uiRpcContract } from './ui-contract.ts'
 import { workspaceRpcContract } from './workspace-contract.ts'
 
@@ -17,6 +18,7 @@ export const HOST_PROTOCOL_CONTRACTS = {
   herdr: herdrRpcContract,
   ui: uiRpcContract,
   integrations: integrationsRpcContract,
+  projects: projectsRpcContract,
 } as const
 
 export { CANONICAL_PROTOCOL_MODELS }

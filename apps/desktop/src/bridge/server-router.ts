@@ -6,6 +6,8 @@
 
 import { isRecord } from '../main/herdr/model.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
+import { registerProjectsDomain } from '../main/projects/router-domain.ts'
+import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import {
   type BridgeDomainHandlers,
   createHostServiceRouter,
@@ -35,6 +37,7 @@ export type BridgeRouterSession = {
 export function mountBridgeRouterSession(params: {
   router?: HostServiceRouter
   runtime: HerdrRuntime
+  projectRuntime?: ProjectRuntime
   workspaceResolver: WorkspaceResolverSource
   bridgeHandlers: BridgeDomainHandlers
   uiCompiler: BridgeUiCompiler
@@ -44,6 +47,7 @@ export function mountBridgeRouterSession(params: {
 }): BridgeRouterSession {
   const {
     runtime,
+    projectRuntime,
     workspaceResolver,
     bridgeHandlers,
     uiCompiler,
@@ -59,6 +63,9 @@ export function mountBridgeRouterSession(params: {
   }
   if (!router.hasDomain('workspace')) {
     ownedHandles.push(registerWorkspaceDomain(router, workspaceResolver))
+  }
+  if (projectRuntime && !router.hasDomain('projects')) {
+    ownedHandles.push(registerProjectsDomain(router, projectRuntime))
   }
   ownedHandles.push(
     registerBridgeDomain(router, bridgeHandlers, { replace: true }),

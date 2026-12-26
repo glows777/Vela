@@ -15,6 +15,8 @@ import { z } from 'zod'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
 import { generateSwiftFiles } from '../../../scripts/generate-host-protocol.ts'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
+import { ProjectRuntime } from '../src/main/projects/runtime.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
@@ -26,6 +28,7 @@ import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
 import {
   BridgeRpcError,
   isBridgeExposed,
+  isExposureAllowed,
   isLocalElectronOnly,
 } from '../src/shared/protocol/methods.ts'
 import {
@@ -309,6 +312,15 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/bridge/server-events.ts',
       'src/bridge/server-http.ts',
       'src/preload/contract-proxy.ts',
+      'src/shared/protocol/projects-contract.ts',
+      'src/shared/protocol/projects-schemas.ts',
+      'src/main/projects/p2p-store.ts',
+      'src/main/projects/p2p-delivery.ts',
+      'src/main/projects/rpc-auth.ts',
+      'src/main/projects/rpc-http.ts',
+      'src/main/projects/rpc-server.ts',
+      'src/main/projects/router-domain.ts',
+      'src/main/projects/router-domain-resources.ts',
     ]
     for (const rel of [...permanentHubs, ...splitFiles]) {
       const lines = countFileLines(resolve(DESKTOP_ROOT, rel))
@@ -333,6 +345,14 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/bridge/server-events.ts',
       'src/bridge/server-http.ts',
       'src/bridge/intelligent-ui.ts',
+      'src/main/projects/p2p-gateway.ts',
+      'src/main/projects/p2p-store.ts',
+      'src/main/projects/p2p-delivery.ts',
+      'src/main/projects/rpc-auth.ts',
+      'src/main/projects/rpc-http.ts',
+      'src/main/projects/rpc-server.ts',
+      'src/main/projects/router-domain.ts',
+      'src/main/projects/router-domain-resources.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectTransitiveElectronImports(electronFreeEntries)).toEqual([])
 
@@ -374,11 +394,46 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       integrationsService,
     )
 
+    const projectRuntime = new ProjectRuntime({
+      herdr: {
+        worktreeService: new GitWorktreeService({ home: homeDir }),
+        client: {
+          getSnapshot: () => ({
+            connection: 'disconnected',
+            socketPath: core.socketPath,
+            version: '0.1.23',
+            coreName: 'local',
+            features: [],
+            terminals: [],
+            machines: [],
+            docs: {},
+            templates: [],
+            herdrAppAvailable: false,
+            sessionTitles: {},
+          }),
+          run: async () => {
+            throw new Error('unused in coverage test')
+          },
+          get: async () => {
+            throw new Error('unused in coverage test')
+          },
+          label: async () => {
+            throw new Error('unused in coverage test')
+          },
+        },
+        subscribeSnapshot: () => () => {},
+      },
+      paths: { agentDir: join(homeDir, 'vela-projects-cov') },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+
     const bridge = await createBridgeServer({
       host: '127.0.0.1',
       port: 0,
       serverName: 'H3 Coverage Host',
       router: sharedRouter,
+      projectRuntime,
       configOptions: { configPath: join(homeDir, 'mobile-bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home: homeDir },
       userDataDir: homeDir,
@@ -434,6 +489,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     }
 
     const bridgeExposedCount = { total: 0 }
+    const projectTokenOnlyCount = { total: 0 }
     const localOnlyCount = { total: 0 }
 
     for (const [scope, contract] of Object.entries(HOST_PROTOCOL_CONTRACTS)) {
@@ -482,6 +538,19 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
             swiftByScope[scope]?.has(method),
             `${scope}.${method} must be emitted in Swift generated protocol`,
           ).toBe(true)
+        } else if (isExposureAllowed(spec.exposure, 'project-token')) {
+          projectTokenOnlyCount.total++
+
+          // Exposed to local-electron-only & project-token, NOT Mobile Bridge WS yet (F2).
+          expect(sharedRouter.canInvoke(scope, method, 'project-token')).toBe(
+            true,
+          )
+          expect(sharedRouter.canInvoke(scope, method, 'bridge')).toBe(false)
+          expect(routerBridgeMethods.has(method)).toBe(false)
+          await expect(
+            sharedRouter.dispatch(scope, { method }, { caller: 'bridge' }),
+          ).rejects.toMatchObject({ code: 'unauthorized' })
+          expect(swiftByScope[scope]?.has(method) ?? false).toBe(false)
         } else {
           expect(isLocalElectronOnly(spec.exposure)).toBe(true)
           localOnlyCount.total++
@@ -498,17 +567,19 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
             sharedRouter.dispatch(scope, { method }, { caller: 'bridge' }),
           ).rejects.toMatchObject({ code: 'unauthorized' })
 
-          // Explicitly REJECTED by Mobile Bridge WS with code: 'unauthorized'.
-          const wsRes = await client.request(scope, {
-            method,
-            ...(scope === 'herdr' ? { terminal: 't1' } : {}),
-          })
-          expect(wsRes.ok).toBe(false)
-          if (!wsRes.ok) {
-            expect(
-              wsRes.error.code,
-              `local-electron-only ${scope}.${method} must be rejected with unauthorized over Bridge WS`,
-            ).toBe('unauthorized')
+          // Explicitly REJECTED by Mobile Bridge WS with code: 'unauthorized' (except non-bridge scopes).
+          if (scope !== 'projects') {
+            const wsRes = await client.request(scope, {
+              method,
+              ...(scope === 'herdr' ? { terminal: 't1' } : {}),
+            })
+            expect(wsRes.ok).toBe(false)
+            if (!wsRes.ok) {
+              expect(
+                wsRes.error.code,
+                `local-electron-only ${scope}.${method} must be rejected with unauthorized over Bridge WS`,
+              ).toBe('unauthorized')
+            }
           }
 
           // Absent from Swift generated RPC method enums.
@@ -518,6 +589,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     }
 
     expect(bridgeExposedCount.total).toBeGreaterThanOrEqual(90)
+    expect(projectTokenOnlyCount.total).toBeGreaterThanOrEqual(16)
     expect(localOnlyCount.total).toBeGreaterThanOrEqual(8)
 
     // Verify local-electron-only methods SUCCEED through the exact same shared router when called locally.
@@ -580,6 +652,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     expect(infoRes.ok).toBe(true)
 
     await client.close()
+    await projectRuntime.dispose()
     integrationsHandle.dispose()
   })
 
