@@ -565,10 +565,13 @@ public final class BridgeSessionModel {
         )
     }
 
-    public func getApproval(terminal: String) async throws -> HerdrApprovalSnapshot? {
+    public func getApproval(
+        terminal: String,
+        probeUnreported: Bool? = nil
+    ) async throws -> HerdrApprovalSnapshot? {
         try await client.sendRequest(
             scope: .herdr,
-            payload: HerdrScopeRequest.getApproval(terminal: terminal),
+            payload: HerdrScopeRequest.getApproval(terminal: terminal, probeUnreported: probeUnreported),
             as: HerdrApprovalSnapshot?.self
         )
     }

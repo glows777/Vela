@@ -12,6 +12,7 @@ public struct QuickSwitcherView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText: String = ""
+    @State private var transcriptSearch = CrossMachineSearchController()
     @State private var actions = TerminalActionState()
 
     public init(
@@ -41,9 +42,11 @@ public struct QuickSwitcherView: View {
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
+        let hasTranscriptSearch = HerdrTranscriptSearchHelpers.shouldSearch(searchText)
+
         NavigationStack(path: $path) {
             List {
-                if matchingLive.isEmpty && matchingFinished.isEmpty {
+                if matchingLive.isEmpty && matchingFinished.isEmpty && transcriptSearch.hits.isEmpty && !transcriptSearch.isSearching {
                     ContentUnavailableView(
                         normalizedQuery.isEmpty ? VelaL10n.r("Quick Switcher Ready") : VelaL10n.r("No Matching Sessions"),
                         systemImage: "magnifyingglass",
@@ -54,6 +57,33 @@ public struct QuickSwitcherView: View {
                         )
                     )
                 } else {
+                    if hasTranscriptSearch && (transcriptSearch.isSearching || !transcriptSearch.hits.isEmpty) {
+                        Section(
+                            transcriptSearch.isSearching && transcriptSearch.hits.isEmpty
+                                ? VelaL10n.r("In Agent Chats")
+                                : VelaL10n.r("In Agent Chats (\(transcriptSearch.hits.count))")
+                        ) {
+                            if transcriptSearch.isSearching && transcriptSearch.hits.isEmpty {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(VelaL10n.r("Searching transcripts across hosts…"))
+                                        .font(.caption)
+                                        .foregroundStyle(colors.inkSecondary)
+                                }
+                            } else {
+                                ForEach(transcriptSearch.hits) { hit in
+                                    Button {
+                                        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        path.append(TerminalNavRoute(address: hit.terminal, initialSearchQuery: trimmed))
+                                    } label: {
+                                        TranscriptSearchHitRow(hit: hit, query: searchText)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
                     if !matchingLive.isEmpty {
                         Section(VelaL10n.r("Live (\(matchingLive.count))")) {
                             ForEach(matchingLive) { terminal in
@@ -130,8 +160,15 @@ public struct QuickSwitcherView: View {
                 AgentDetailShellView(
                     session: session,
                     address: route.address,
+                    initialSearchQuery: route.initialSearchQuery,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
+            }
+            .onChange(of: searchText) { _, next in
+                transcriptSearch.updateQuery(next, session: session, includeFinished: true)
+            }
+            .onDisappear {
+                transcriptSearch.cancel()
             }
         }
         .terminalActionDialogs(state: actions, session: session)
@@ -173,6 +210,13 @@ public struct QuickSwitcherView: View {
             }
 
             Spacer(minLength: 6)
+
+            if !isFinished && session.isTerminalSleeping(terminal.address) {
+                Image(systemName: "moon.zzz")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(colors.inkTertiary)
+                    .accessibilityLabel(VelaL10n.r("Sleeping"))
+            }
 
             if let mark {
                 VelaStatusMark(state: mark.statusMarkState, size: 13)

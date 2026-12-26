@@ -1,0 +1,369 @@
+import Foundation
+import Testing
+@testable import VelaProtocol
+@testable import VelaUI
+
+@Suite("Slice F3: Host Display Segments, Deleted Swift Lexers & Wave A/B/C Herdr Parity")
+struct HerdrParityWaveTests {
+    private static var mobileRootURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VelaMobileTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VelaMobile
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // apps/mobile
+    }
+
+    // MARK: - Hard Exit Gate: 0 Swift MDX Lexers & 0 WebKit/WKWebView Imports
+
+    @Test("Deleted 1,144L Swift MDX byte-lexer files stay absent and apps/mobile has 0 WebKit/WKWebView imports")
+    func deletedLexersAndZeroWebKitGuard() throws {
+        let protocolDir = Self.mobileRootURL.appendingPathComponent("Packages/VelaMobile/Sources/VelaProtocol")
+        let forbiddenFiles = [
+            "IntelligentUIMdxDetector.swift",
+            "IntelligentUIMdxExpr.swift",
+            "IntelligentUIMdxStreamMask.swift",
+        ]
+        for name in forbiddenFiles {
+            let path = protocolDir.appendingPathComponent(name).path
+            #expect(!FileManager.default.fileExists(atPath: path), "Forbidden Swift MDX lexer file still exists: \(name)")
+        }
+
+        // Verify IntelligentUIValidation.swift no longer contains VelaUiFenceSplitter.
+        let validationSrc = try String(
+            contentsOf: protocolDir.appendingPathComponent("IntelligentUIValidation.swift"),
+            encoding: .utf8
+        )
+        #expect(!validationSrc.contains("VelaUiFenceSplitter"))
+        #expect(!validationSrc.contains("hasVelaMdxSignal"))
+        #expect(!validationSrc.contains("maskStreamingPreMdxText"))
+
+        // Verify strictly 0 WebKit / WKWebView imports across all mobile Swift sources.
+        let sourceRoots = [
+            Self.mobileRootURL.appendingPathComponent("Packages/VelaMobile/Sources"),
+            Self.mobileRootURL.appendingPathComponent("Vela"),
+        ]
+        for root in sourceRoots {
+            let enumerator = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+                let src = try String(contentsOf: fileURL, encoding: .utf8)
+                for line in src.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("//") { continue }
+                    #expect(!trimmed.hasPrefix("import WebKit"), "Forbidden WebKit import in \(fileURL.lastPathComponent)")
+                    #expect(!trimmed.contains("WKWebView("), "Forbidden WKWebView usage in \(fileURL.lastPathComponent)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Wave A/B/C HerdrScopeRequest RPC Encoding
+
+    @Test("Encodes all Wave A/B/C HerdrScopeRequest methods matching host Zod contracts")
+    func waveRpcEncoding() throws {
+        let encoder = JSONEncoder()
+
+        func encodeDict(_ req: HerdrScopeRequest) throws -> [String: Any] {
+            let data = try encoder.encode(req)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let rewindList = try encodeDict(.listRewindPoints(terminal: "t-1"))
+        #expect(rewindList["method"] as? String == "listRewindPoints")
+        #expect(rewindList["terminal"] as? String == "t-1")
+
+        let rewindPrev = try encodeDict(.previewRewind(terminal: "t-1", messageId: "m-2"))
+        #expect(rewindPrev["method"] as? String == "previewRewind")
+        #expect(rewindPrev["messageId"] as? String == "m-2")
+
+        let rewindExec = try encodeDict(.executeRewind(input: HerdrRewindInput(terminal: "t-1", messageId: "m-2", mode: .both)))
+        #expect(rewindExec["method"] as? String == "executeRewind")
+        let execInput = try #require(rewindExec["input"] as? [String: Any])
+        #expect(execInput["mode"] as? String == "both")
+
+        let branch = try encodeDict(.branchSession(input: HerdrBranchInput(terminal: "t-1", messageId: "m-2", mode: .after)))
+        #expect(branch["method"] as? String == "branchSession")
+
+        let sched = try encodeDict(.setScheduledSend(input: HerdrSetScheduledSendInput(terminal: "t-1", text: "Continue", sendAt: 1_766_300_000_000)))
+        #expect(sched["method"] as? String == "setScheduledSend")
+        let schedInput = try #require(sched["input"] as? [String: Any])
+        #expect(schedInput["text"] as? String == "Continue")
+
+        #expect(try encodeDict(.cancelScheduledSend(terminal: "t-1"))["method"] as? String == "cancelScheduledSend")
+        #expect(try encodeDict(.sendScheduledNow(terminal: "t-1"))["method"] as? String == "sendScheduledNow")
+
+        #expect(try encodeDict(.archiveTerminal(terminal: "t-1"))["method"] as? String == "archiveTerminal")
+        #expect(try encodeDict(.listArchivedChats)["method"] as? String == "listArchivedChats")
+        let archTranscript = try encodeDict(.getArchivedTranscript(archiveId: "arc-1"))
+        #expect(archTranscript["method"] as? String == "getArchivedTranscript")
+        #expect(archTranscript["archiveId"] as? String == "arc-1")
+        #expect(try encodeDict(.loadEarlierArchivedTranscript(archiveId: "arc-1"))["method"] as? String == "loadEarlierArchivedTranscript")
+        #expect(try encodeDict(.reopenArchivedChat(archiveId: "arc-1"))["method"] as? String == "reopenArchivedChat")
+        #expect(try encodeDict(.forgetArchivedChat(archiveId: "arc-1"))["method"] as? String == "forgetArchivedChat")
+
+        let search = try encodeDict(.searchTranscripts(input: HerdrTranscriptSearchInput(query: "tailscale", limit: 25, includeFinished: true)))
+        #expect(search["method"] as? String == "searchTranscripts")
+        let searchInput = try #require(search["input"] as? [String: Any])
+        #expect(searchInput["query"] as? String == "tailscale")
+        #expect(searchInput["limit"] as? Int == 25)
+
+        #expect(try encodeDict(.sleepTerminal(terminal: "t-1"))["method"] as? String == "sleepTerminal")
+        #expect(try encodeDict(.wakeTerminal(terminal: "t-1"))["method"] as? String == "wakeTerminal")
+        #expect(try encodeDict(.resumeTerminal(terminal: "t-1"))["method"] as? String == "resumeTerminal")
+
+        let readScreen = try encodeDict(.readScreen(terminal: "t-sub", styled: false))
+        #expect(readScreen["method"] as? String == "readScreen")
+        #expect(readScreen["terminal"] as? String == "t-sub")
+        #expect(readScreen["styled"] as? Bool == false)
+    }
+
+    // MARK: - AlignPrompt Helpers
+
+    @Test("HerdrApprovalHelpers merges scrolled numbered windows, folds long commands, and encodes promptKey")
+    func alignPromptHelpers() {
+        let prev = HerdrParsedApproval(
+            kind: .question,
+            mode: .numbered,
+            title: "Select model",
+            screen: "",
+            options: [
+                HerdrApprovalOption(label: "Sonnet", keys: ["1"], number: "1", selected: true),
+                HerdrApprovalOption(label: "Opus", keys: ["2"], number: "2", selected: false),
+            ],
+            moreBelow: 2
+        )
+        let next = HerdrParsedApproval(
+            kind: .question,
+            mode: .numbered,
+            title: "Select model",
+            screen: "",
+            options: [
+                HerdrApprovalOption(label: "Opus", keys: ["2"], number: "2", selected: false),
+                HerdrApprovalOption(label: "Haiku", keys: ["3"], number: "3", selected: true),
+                HerdrApprovalOption(label: "Codex", keys: ["4"], number: "4", selected: false),
+            ],
+            moreAbove: 1
+        )
+
+        let merged = HerdrApprovalHelpers.mergeScrolledApproval(previous: prev, current: next)
+        #expect(merged?.options?.count == 4)
+        #expect(merged?.options?.map(\.label) == ["Sonnet", "Opus", "Haiku", "Codex"])
+        #expect(merged?.moreAbove == nil)
+        #expect(merged?.moreBelow == nil)
+        #expect(merged?.cursor == 2)
+
+        let longCmd = (0..<20).map { "echo step-\($0)" }.joined(separator: "\n")
+        let ctx = HerdrApprovalContext(title: "Bash", detail: ["Run deploy"], command: longCmd, notes: [], clipped: true)
+        let formatted = HerdrApprovalHelpers.formattedCommandText(for: ctx)
+        #expect(formatted?.hasPrefix("⋯\n") == true)
+        #expect(HerdrApprovalHelpers.countCommandDisplayRows(formatted ?? "") > HerdrApprovalHelpers.commandFoldLineThreshold)
+
+        let key = HerdrApprovalHelpers.encodeApprovalPromptKey(merged!)
+        #expect(key.contains("Select model"))
+        #expect(key.contains("Codex"))
+    }
+
+    // MARK: - Subagents & Turn Changes Extraction
+
+    @Test("HerdrSubagentExtractor discovers tool & child-terminal subagents and strips ANSI escapes")
+    func subagentExtractionAndAnsiStrip() {
+        let toolCall = MessageToolCall(
+            id: "sub-1",
+            name: "mcp__tools:invoke_subagent",
+            input: .object([
+                "description": .string("Audit Bridge RPCs"),
+                "subagent_type": .string("reviewer"),
+                "prompt": .string("Inspect all 92 Bridge RPCs"),
+            ]),
+            output: "All 92 verified.",
+            durationMs: 4_200,
+            status: .done
+        )
+        let turn = CanonicalTurn(
+            id: "a-1",
+            message: ChatMessage(
+                id: "a-1",
+                sessionId: "t-parent",
+                role: .assistant,
+                text: "Delegated.",
+                createdAt: "2026-12-26T10:00:00.000Z",
+                tools: [toolCall]
+            ),
+            mergedMessageIds: ["a-1"],
+            segments: []
+        )
+        let childTerm = HerdrTerminal(
+            address: "t-child",
+            engine: "codex",
+            title: "Subagent Worker",
+            state: "live",
+            parent: "t-parent",
+            status: HerdrStatus(state: "working", app: "codex")
+        )
+        let snapshot = HerdrSnapshot(connection: .connected, terminals: [childTerm])
+
+        let extracted = HerdrSubagentExtractor.extract(
+            from: [turn],
+            isWorking: true,
+            snapshot: snapshot,
+            parentAddress: "t-parent"
+        )
+        #expect(extracted.count == 2)
+        #expect(extracted[0].title == "Audit Bridge RPCs")
+        #expect(extracted[0].agentKind == "reviewer")
+        #expect(extracted[0].status == .done)
+        #expect(extracted[1].childTerminalAddress == "t-child")
+        #expect(extracted[1].status == .running)
+
+        let rawAnsi = "\u{001B}[32mPASS\u{001B}[0m \u{001B}]0;title\u{0007}ok"
+        #expect(HerdrSubagentExtractor.stripAnsi(rawAnsi) == "PASS ok")
+    }
+
+    @Test("HerdrTurnChangesExtractor aggregates edit, write, and apply_patch hunks accurately")
+    func turnChangesAggregation() {
+        let editTool = MessageToolCall(
+            id: "e-1",
+            name: "edit_file",
+            input: .object([
+                "path": .string("/repo/src/app.swift"),
+                "old_string": .string("let a = 1\nlet b = 2"),
+                "new_string": .string("let a = 1\nlet b = 20\nlet c = 30"),
+            ]),
+            status: .done
+        )
+        let patchTool = MessageToolCall(
+            id: "p-1",
+            name: "apply_patch",
+            input: .string("""
+            *** Begin Patch
+            *** Update File: /repo/src/util.swift
+            @@
+             let x = 1
+            -let y = 2
+            +let y = 3
+            +let z = 4
+            *** End Patch
+            """),
+            status: .done
+        )
+        let writeTool = MessageToolCall(
+            id: "w-1",
+            name: "write_file",
+            input: .object([
+                "file_path": .string("/repo/README.md"),
+                "content": .string("# Title\nBody"),
+            ]),
+            status: .done
+        )
+        let turn = CanonicalTurn(
+            id: "a-changes",
+            message: ChatMessage(
+                id: "a-changes",
+                sessionId: "t-1",
+                role: .assistant,
+                text: "Updated files.",
+                createdAt: "",
+                tools: [editTool, patchTool, writeTool]
+            ),
+            mergedMessageIds: ["a-changes"],
+            segments: []
+        )
+
+        let summary = HerdrTurnChangesExtractor.collect(from: turn)
+        #expect(summary.files.count == 3)
+        #expect(summary.totalAdded == 6) // 2 + 2 + 2
+        #expect(summary.totalRemoved == 2) // 1 + 1 + 0
+
+        let rel = HerdrTurnChangesExtractor.relativeDisplayPath("/repo/src/app.swift", workspaceRoot: "/repo")
+        #expect(rel.rel == "src/app.swift")
+        #expect(rel.dir == "src")
+        #expect(rel.base == "app.swift")
+
+        let diffLines = HerdrTurnChangesExtractor.previewLines(for: summary.files[0].hunks[0])
+        #expect(diffLines.contains(where: { $0.kind == .remove && $0.text == "let b = 2" }))
+        #expect(diffLines.contains(where: { $0.kind == .add && $0.text == "let c = 30" }))
+    }
+
+    // MARK: - ByWord Smooth Streaming Reveal & Cross-Machine Search Spans
+
+    @Test("StreamingRevealPacer snaps on Latin words, standalone CJK, inline links, and Reduce Motion instant snap")
+    func byWordStreamingRevealPacer() {
+        var pacer = StreamingRevealPacer()
+        let text = "Hello world 你好世界 see [Vela](https://vela.example) now"
+        pacer.setTarget(text, snap: false, streaming: true, nowMs: 0)
+
+        // Initial word paint reveals complete first word + trailing space.
+        #expect(pacer.currentText == "Hello ")
+        #expect(pacer.isAnimating)
+
+        // Advance frame by frame; never split a Latin word or flash a half-open `](https://...` link.
+        var steps = 0
+        while pacer.isAnimating && steps < 200 {
+            let res = pacer.step(dtMs: 16)
+            #expect(!res.text.contains("](https://vela.ex") || res.text.contains("](https://vela.example)"))
+            steps += 1
+        }
+        #expect(pacer.currentText == text)
+        #expect(!pacer.isAnimating)
+
+        // Reduce Motion / snap=true reveals 100% immediately in 0 ticks.
+        var reducedPacer = StreamingRevealPacer()
+        reducedPacer.setTarget(text, snap: true, streaming: true, nowMs: 0)
+        #expect(reducedPacer.currentText == text)
+        #expect(!reducedPacer.isAnimating)
+
+        // Standalone CJK unit boundary test.
+        let cjk = "你好世界"
+        let firstUnitEnd = StreamingRevealPacer.snapWordRevealBoundary(in: cjk, targetIndex: 1)
+        #expect(firstUnitEnd == 1)
+    }
+
+    @Test("HerdrTranscriptSearchHelpers triggers on 2+ Latin or 1+ CJK chars and splits case/diacritic-insensitive highlights")
+    func crossMachineSearchHelpers() {
+        #expect(!HerdrTranscriptSearchHelpers.shouldSearch(""))
+        #expect(!HerdrTranscriptSearchHelpers.shouldSearch("a"))
+        #expect(HerdrTranscriptSearchHelpers.shouldSearch("ab"))
+        #expect(HerdrTranscriptSearchHelpers.shouldSearch("中"))
+
+        let spans = HerdrTranscriptSearchHelpers.splitHighlightSpans(
+            text: "Deploy Café Bridge over Tailscale",
+            query: "cafe tailscale"
+        )
+        let matched = spans.filter(\.isMatch).map(\.text)
+        #expect(matched == ["Café", "Tailscale"])
+    }
+
+    @Test("Host-projected user displayText and plainPreview integrate with HerdrChatSearchMatcher and SafeMarkdownGuard.prepareHostProse")
+    func hostDisplayTextAndPlainPreviewSearch() {
+        let userTurn = CanonicalTurn(
+            id: "u-1",
+            message: ChatMessage(
+                id: "u-1",
+                sessionId: "t-1",
+                role: .user,
+                text: "Run benchmark\n\n[For this turn only: use intelligent-ui]",
+                createdAt: ""
+            ),
+            mergedMessageIds: ["u-1"],
+            segments: [],
+            displayText: "Run benchmark",
+            plainPreview: "Run benchmark"
+        )
+        #expect(userTurn.resolvedDisplayText == "Run benchmark")
+        #expect(HerdrChatSearchMatcher.matchingTurnIDs(in: [userTurn], query: "benchmark") == ["u-1"])
+
+        // prepareHostProse keeps math enabled when host reports hasMath == true and protects unsafe schemes.
+        let hostProse = SafeMarkdownGuard.prepareHostProse(
+            "Area $A = \\pi r^2$ and ![bad](file:///etc/passwd)",
+            hasMath: true,
+            baseId: "h-prose"
+        )
+        #expect(hostProse.count == 1)
+        if case .rich(let md, let enableMath) = hostProse[0] {
+            #expect(enableMath == true)
+            #expect(!md.contains("file:///etc/passwd"))
+        } else {
+            Issue.record("Expected sanitized .rich host prose chunk")
+        }
+    }
+}

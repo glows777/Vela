@@ -88,11 +88,29 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case loadEarlierTranscript(terminal: String)
     case listTranscriptCandidates(terminal: String)
     case bindTranscript(terminal: String, sessionId: String, path: String)
-    case getApproval(terminal: String)
+    case getApproval(terminal: String, probeUnreported: Bool? = nil)
     case resolveApproval(input: HerdrResolveApprovalInput)
     case getModelControl(terminal: String, refresh: Bool = false)
     case applyModelChange(input: HerdrModelChangeInput)
     case listCommands(terminal: String)
+    case readScreen(terminal: String, styled: Bool? = nil)
+    case resumeTerminal(terminal: String)
+    case sleepTerminal(terminal: String)
+    case wakeTerminal(terminal: String)
+    case listRewindPoints(terminal: String)
+    case previewRewind(terminal: String, messageId: String)
+    case executeRewind(input: HerdrRewindInput)
+    case branchSession(input: HerdrBranchInput)
+    case setScheduledSend(input: HerdrSetScheduledSendInput)
+    case cancelScheduledSend(terminal: String)
+    case sendScheduledNow(terminal: String)
+    case archiveTerminal(terminal: String)
+    case listArchivedChats
+    case getArchivedTranscript(archiveId: String)
+    case loadEarlierArchivedTranscript(archiveId: String)
+    case reopenArchivedChat(archiveId: String)
+    case forgetArchivedChat(archiveId: String)
+    case searchTranscripts(input: HerdrTranscriptSearchInput)
     case askSideChat(input: HerdrSideChatAskInput)
     case cancelSideChat(input: HerdrSideChatCancelInput)
     case closeSideChat(input: HerdrSideChatCloseInput)
@@ -123,6 +141,10 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case sessionId
         case path
         case refresh
+        case probeUnreported
+        case styled
+        case messageId
+        case archiveId
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -205,9 +227,10 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
             try container.encode(sessionId, forKey: .sessionId)
             try container.encode(path, forKey: .path)
-        case .getApproval(let terminal):
+        case .getApproval(let terminal, let probeUnreported):
             try container.encode("getApproval", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
+            try container.encodeIfPresent(probeUnreported, forKey: .probeUnreported)
         case .resolveApproval(let input):
             try container.encode("resolveApproval", forKey: .method)
             try container.encode(input, forKey: .input)
@@ -223,6 +246,61 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case .listCommands(let terminal):
             try container.encode("listCommands", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
+        case .readScreen(let terminal, let styled):
+            try container.encode("readScreen", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encodeIfPresent(styled, forKey: .styled)
+        case .resumeTerminal(let terminal):
+            try container.encode("resumeTerminal", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .sleepTerminal(let terminal):
+            try container.encode("sleepTerminal", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .wakeTerminal(let terminal):
+            try container.encode("wakeTerminal", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .listRewindPoints(let terminal):
+            try container.encode("listRewindPoints", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .previewRewind(let terminal, let messageId):
+            try container.encode("previewRewind", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(messageId, forKey: .messageId)
+        case .executeRewind(let input):
+            try container.encode("executeRewind", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .branchSession(let input):
+            try container.encode("branchSession", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .setScheduledSend(let input):
+            try container.encode("setScheduledSend", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .cancelScheduledSend(let terminal):
+            try container.encode("cancelScheduledSend", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .sendScheduledNow(let terminal):
+            try container.encode("sendScheduledNow", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .archiveTerminal(let terminal):
+            try container.encode("archiveTerminal", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .listArchivedChats:
+            try container.encode("listArchivedChats", forKey: .method)
+        case .getArchivedTranscript(let archiveId):
+            try container.encode("getArchivedTranscript", forKey: .method)
+            try container.encode(archiveId, forKey: .archiveId)
+        case .loadEarlierArchivedTranscript(let archiveId):
+            try container.encode("loadEarlierArchivedTranscript", forKey: .method)
+            try container.encode(archiveId, forKey: .archiveId)
+        case .reopenArchivedChat(let archiveId):
+            try container.encode("reopenArchivedChat", forKey: .method)
+            try container.encode(archiveId, forKey: .archiveId)
+        case .forgetArchivedChat(let archiveId):
+            try container.encode("forgetArchivedChat", forKey: .method)
+            try container.encode(archiveId, forKey: .archiveId)
+        case .searchTranscripts(let input):
+            try container.encode("searchTranscripts", forKey: .method)
+            try container.encode(input, forKey: .input)
         case .askSideChat(let input):
             try container.encode("askSideChat", forKey: .method)
             try container.encode(input, forKey: .input)

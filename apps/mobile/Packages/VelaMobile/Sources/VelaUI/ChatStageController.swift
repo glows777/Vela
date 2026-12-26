@@ -41,6 +41,9 @@ public final class ChatStageController {
     public private(set) var isSending = false
     public var composerError: String?
     public private(set) var optimisticMessages: [ChatMessage] = []
+    public var isWakingTerminal = false
+    public var localScheduledSend: HerdrScheduledSend?
+    var approvalFollowUpTask: Task<Void, Never>?
 
     var sideCards: [SideChatCardItem] = []
 
@@ -146,6 +149,10 @@ public final class ChatStageController {
         isSending = false
         composerError = nil
         optimisticMessages = []
+        isWakingTerminal = false
+        localScheduledSend = nil
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
 
         let oldCards = sideCards
         sideCards = []
@@ -157,6 +164,8 @@ public final class ChatStageController {
         terminalGeneration &+= 1
         activeTerminalAddress = nil
         activeWatchToken = nil
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
@@ -193,7 +202,9 @@ public final class ChatStageController {
                     self.pruneConfirmedOptimistic(against: incoming.messages)
                     self.transcriptError = incoming.error
                 case .livePreview(let preview) where preview.terminal == address:
-                    let hasContent = (preview.text?.isEmpty == false) || (preview.thinking?.isEmpty == false)
+                    let hasContent = (preview.displaySegments?.isEmpty == false)
+                        || (preview.text?.isEmpty == false)
+                        || (preview.thinking?.isEmpty == false)
                     self.livePreview = hasContent ? preview : nil
                 default:
                     break
@@ -354,7 +365,7 @@ public final class ChatStageController {
         do {
             let next = try await session.getApproval(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
-            approvalSnapshot = next
+            approvalSnapshot = HerdrApprovalHelpers.mergeSnapshot(previous: approvalSnapshot, incoming: next)
             if !preserveError {
                 approvalError = nil
             }
@@ -367,6 +378,8 @@ public final class ChatStageController {
     }
 
     public func clearApproval() {
+        approvalFollowUpTask?.cancel()
+        approvalFollowUpTask = nil
         approvalSnapshot = nil
         approvalError = nil
     }
@@ -392,6 +405,8 @@ public final class ChatStageController {
                     terminal: address,
                     expectedForegroundPid: snap.foregroundPid,
                     expectedTurn: snap.turn,
+                    expectedPromptKey: snap.promptKey,
+                    allowUnreported: snap.unreported == true ? true : nil,
                     action: action
                 )
             )
@@ -399,7 +414,14 @@ public final class ChatStageController {
             switch result {
             case .ok:
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                approvalSnapshot = nil
+                let staysOpenForFollowUp: Bool = switch action {
+                case .toggle, .cycle, .scroll: true
+                case .keys, .text, .select, .inlineText, .submit, .cancel: false
+                }
+                if !staysOpenForFollowUp {
+                    approvalSnapshot = nil
+                }
+                scheduleApprovalFollowUpRefresh(terminal: terminal, generation: generation, session: session)
             case .rejected(let stale, let reason):
                 approvalError = reason
                 if stale {
@@ -549,13 +571,25 @@ public final class ChatStageController {
     public func submitComposer(
         terminal: HerdrTerminal,
         session: BridgeSessionModel,
-        onSwitchToTerminal: @escaping () -> Void
+        onSwitchToTerminal: @escaping () -> Void,
+        onOpenRewind: (() -> Void)? = nil,
+        onTerminalRelaunched: ((String) -> Void)? = nil
     ) async {
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         composerError = nil
+
+        if let slash = HerdrSlashCommandHelper.parseLeadingSlashCommand(trimmed),
+            slash.name == "rewind",
+            slash.args.isEmpty,
+            let onOpenRewind
+        {
+            draft = ""
+            onOpenRewind()
+            return
+        }
 
         if let parsedBtw = HerdrSlashCommandHelper.parseBtwQuestion(trimmed) {
             if !attachments.isEmpty {
@@ -588,9 +622,15 @@ public final class ChatStageController {
         var uploadedPaths: [String] = []
         var optimisticId: String?
         do {
+            let targetAddress = try await wakeTerminalIfSleeping(
+                address: address,
+                generation: generation,
+                session: session,
+                onTerminalRelaunched: onTerminalRelaunched
+            )
             for att in outgoingAttachments {
                 let putRes = try await session.putAttachment(
-                    terminal: address,
+                    terminal: targetAddress,
                     name: HerdrChatHelpers.sanitizePutFilename(att.name),
                     data: att.data
                 )
@@ -617,7 +657,7 @@ public final class ChatStageController {
                 optimisticMessages.append(
                     ChatMessage(
                         id: id,
-                        sessionId: address,
+                        sessionId: targetAddress,
                         role: .user,
                         text: finalText,
                         createdAt: ISO8601DateFormatter().string(from: Date())
@@ -625,7 +665,7 @@ public final class ChatStageController {
                 )
             }
 
-            _ = try await session.sendMessage(terminal: address, text: finalText)
+            _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
             if isTui {
                 onSwitchToTerminal()

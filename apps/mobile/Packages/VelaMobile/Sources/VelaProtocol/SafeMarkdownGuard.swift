@@ -66,6 +66,37 @@ public enum SafeMarkdownGuard {
         return out
     }
 
+    /// Prepares a host-projected `.prose` segment for `VelaMarkdownView` without re-running
+    /// client-side artifact/fence splitting (the host projector already extracted code/artifact/mdx
+    /// segments), while keeping unsafe image-scheme sanitization and `Textual` stack-safety chunking.
+    public static func prepareHostProse(
+        _ markdown: String,
+        hasMath: Bool? = nil,
+        baseId: String = "prose"
+    ) -> [SafeMarkdownSegment] {
+        guard !markdown.isEmpty else { return [] }
+        let sanitized = sanitizeUnsafeImageSchemes(markdown)
+        var out: [SafeMarkdownSegment] = []
+        var textCardOrdinal = 0
+        var inlinePlainCharsUsed = 0
+        appendSafeMarkdownChunks(
+            sanitized,
+            baseId: baseId,
+            textCardOrdinal: &textCardOrdinal,
+            inlinePlainCharsUsed: &inlinePlainCharsUsed,
+            into: &out
+        )
+        guard let hasMath else { return out }
+        return out.map { segment in
+            switch segment {
+            case .rich(let chunk, let detectedMath):
+                return .rich(chunk, enableMath: hasMath && detectedMath)
+            case .plainText, .artifactCard:
+                return segment
+            }
+        }
+    }
+
     /// Returns true when a URL scheme is safe to open externally from chat Markdown.
     public static func isAllowedExternalURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }

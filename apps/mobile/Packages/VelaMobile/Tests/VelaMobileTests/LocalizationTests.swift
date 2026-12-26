@@ -274,6 +274,21 @@ struct LocalizationTests {
             )
             #expect(timeoutSummary.title.contains("超出执行时间上限"))
             #expect(timeoutSummary.badge == "已中断")
+
+            // Slice F3 Wave A/B/C parity strings & plurals in en + zh-Hans
+            #expect(VelaL10n.tr("Rewind & Branch", locale: en, bundle: bundle) == "Rewind & Branch")
+            #expect(VelaL10n.tr("Rewind & Branch", locale: zh, bundle: bundle) == "回退与分支")
+            #expect(VelaL10n.tr("Schedule Send", locale: zh, bundle: bundle) == "定时发送")
+            #expect(VelaL10n.tr("Archived Chats", locale: zh, bundle: bundle) == "已归档对话")
+            #expect(VelaL10n.tr("Turn Changes", locale: zh, bundle: bundle) == "本轮文件变更")
+            #expect(VelaL10n.tr("Subagents", locale: zh, bundle: bundle) == "子代理")
+            #expect(VelaL10n.tr("\(1) files", locale: en, bundle: bundle) == "1 file")
+            #expect(VelaL10n.tr("\(3) files", locale: en, bundle: bundle) == "3 files")
+            #expect(VelaL10n.tr("\(3) files", locale: zh, bundle: bundle) == "3 个文件")
+            #expect(VelaL10n.tr("\(1) subagents running", locale: en, bundle: bundle) == "1 subagent running")
+            #expect(VelaL10n.tr("\(2) subagents running", locale: zh, bundle: bundle) == "2 个子代理运行中")
+            #expect(VelaL10n.rewindModeTitle(.both, locale: zh, bundle: bundle) == "对话与代码")
+            #expect(VelaL10n.projectP2PStatusLabel(.allowedOnce, locale: zh, bundle: bundle) == "仅本次允许")
         }
     }
 

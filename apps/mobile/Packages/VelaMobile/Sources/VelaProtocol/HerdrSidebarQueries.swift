@@ -94,6 +94,22 @@ public enum HerdrSidebarQueries {
         return !raw.isEmpty && raw != "0" && raw != "false"
     }
 
+    public static func sleepState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrSleepState? {
+        snapshot?.sleeping?[address]
+    }
+
+    public static func isSleeping(_ address: String, in snapshot: HerdrSnapshot?) -> Bool {
+        snapshot?.sleeping?[address] != nil
+    }
+
+    public static func scheduledSend(for address: String, in snapshot: HerdrSnapshot?) -> HerdrScheduledSend? {
+        snapshot?.scheduledSends?[address]
+    }
+
+    public static func archivedChats(in snapshot: HerdrSnapshot?) -> [HerdrArchivedChat] {
+        snapshot?.archivedChats ?? []
+    }
+
     public static func needsYou(from snapshot: HerdrSnapshot) -> [HerdrSidebarTreeItem] {
         let items = allItems(in: snapshot)
         return items

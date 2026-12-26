@@ -323,4 +323,99 @@ public enum VelaL10n {
         }
         return parts.joined(separator: " · ")
     }
+
+    public static func rewindModeTitle(
+        _ mode: HerdrRewindMode,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch mode {
+        case .both: return tr("Conversation & Code", locale: locale, bundle: bundle)
+        case .conversation: return tr("Conversation Only", locale: locale, bundle: bundle)
+        case .code: return tr("Code Only", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func rewindModeSubtitle(
+        _ mode: HerdrRewindMode,
+        available: Bool,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        if !available {
+            return mode == .conversation
+                ? tr("Conversation rewind is unavailable for this checkpoint.", locale: locale, bundle: bundle)
+                : tr("No code checkpoint recorded for this turn.", locale: locale, bundle: bundle)
+        }
+        switch mode {
+        case .both:
+            return tr("Restore both chat history and workspace files to this prompt.", locale: locale, bundle: bundle)
+        case .conversation:
+            return tr("Rewind chat history while keeping current workspace files.", locale: locale, bundle: bundle)
+        case .code:
+            return tr("Restore workspace files while keeping the current conversation.", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func scheduleOffsetLabel(
+        minutes: Int,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        if minutes < 60 {
+            return tr("+\(minutes)m", locale: locale, bundle: bundle)
+        }
+        let hours = minutes / 60
+        return tr("+\(hours)h", locale: locale, bundle: bundle)
+    }
+
+    public static func projectProposalStatusLabel(
+        _ status: CanonicalProjectProposalStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .pending: return tr("Pending", locale: locale, bundle: bundle)
+        case .started: return tr("Started", locale: locale, bundle: bundle)
+        case .dismissed: return tr("Dismissed", locale: locale, bundle: bundle)
+        case .partial: return tr("Partial", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectProposalItemStatusLabel(
+        _ status: CanonicalProjectThreadProposalItemStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .pending: return tr("Pending", locale: locale, bundle: bundle)
+        case .started: return tr("Started", locale: locale, bundle: bundle)
+        case .dismissed: return tr("Dismissed", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectP2PModeLabel(
+        _ mode: CanonicalProjectP2PMode,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch mode {
+        case .ask: return tr("Ask", locale: locale, bundle: bundle)
+        case .notify: return tr("Notify", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectP2PStatusLabel(
+        _ status: CanonicalProjectP2PApprovalStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .pending: return tr("Pending", locale: locale, bundle: bundle)
+        case .allowedOnce: return tr("Allowed once", locale: locale, bundle: bundle)
+        case .alwaysAllowed: return tr("Always allowed", locale: locale, bundle: bundle)
+        case .denied: return tr("Denied", locale: locale, bundle: bundle)
+        case .expired: return tr("Expired", locale: locale, bundle: bundle)
+        }
+    }
 }

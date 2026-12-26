@@ -13,6 +13,9 @@ public struct AgentsTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedSpaceTerminals: Set<String> = []
     @State private var collapsedSpaces: Set<String> = []
+    @State private var showTranscriptSearch = false
+    @State private var showArchivedSheet = false
+    @State private var selectedArchivedChat: HerdrArchivedChat?
     @State private var actions = TerminalActionState()
 
     public init(
@@ -63,6 +66,40 @@ public struct AgentsTabView: View {
                             )
                         }
                     }
+
+                    if !session.archivedChats.isEmpty {
+                        ArchivedChatsShelfCard(
+                            archivedChats: session.archivedChats,
+                            onPreview: { chat in
+                                selectedArchivedChat = chat
+                                showArchivedSheet = true
+                            },
+                            onReopen: { chat in
+                                Task {
+                                    do {
+                                        let result = try await session.reopenArchivedChat(archiveId: chat.id)
+                                        switch result {
+                                        case .true(let terminal, _):
+                                            path.append(TerminalNavRoute(address: terminal.address))
+                                        case .false(let reason):
+                                            actions.actionError = reason
+                                        }
+                                    } catch {
+                                        actions.actionError = error.localizedDescription
+                                    }
+                                }
+                            },
+                            onForget: { chat in
+                                Task {
+                                    do {
+                                        _ = try await session.forgetArchivedChat(archiveId: chat.id)
+                                    } catch {
+                                        actions.actionError = error.localizedDescription
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -99,7 +136,26 @@ public struct AgentsTabView: View {
                     .accessibilityIdentifier("agentsSortMenu")
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showTranscriptSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .fontWeight(.semibold)
+                    }
+                    .accessibilityLabel(VelaL10n.r("Search transcripts"))
+                    .accessibilityIdentifier("agentsSearchTranscripts")
+
+                    Button {
+                        selectedArchivedChat = nil
+                        showArchivedSheet = true
+                    } label: {
+                        Image(systemName: "archivebox")
+                            .fontWeight(.semibold)
+                    }
+                    .accessibilityLabel(VelaL10n.r("Archived chats"))
+                    .accessibilityIdentifier("agentsArchivedChats")
+
                     Button {
                         onTapNewAgent(nil)
                     } label: {
@@ -114,9 +170,24 @@ public struct AgentsTabView: View {
                 AgentDetailShellView(
                     session: session,
                     address: route.address,
+                    initialSearchQuery: route.initialSearchQuery,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
             }
+        }
+        .sheet(isPresented: $showTranscriptSearch) {
+            CrossMachineSearchSheetView(session: session) { terminalAddress, query in
+                path.append(TerminalNavRoute(address: terminalAddress, initialSearchQuery: query))
+            }
+        }
+        .sheet(isPresented: $showArchivedSheet, onDismiss: { selectedArchivedChat = nil }) {
+            ArchivedChatsSheetView(
+                session: session,
+                initialChat: selectedArchivedChat,
+                onReopened: { terminal in
+                    path.append(TerminalNavRoute(address: terminal.address))
+                }
+            )
         }
         .terminalActionDialogs(state: actions, session: session)
     }
@@ -407,6 +478,18 @@ public struct AgentsTabView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 7) {
+                    if session.isTerminalSleeping(item.terminal.address) {
+                        Image(systemName: "moon.zzz")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(colors.inkTertiary)
+                            .accessibilityLabel(VelaL10n.r("Sleeping"))
+                    }
+                    if session.scheduledSend(for: item.terminal.address) != nil {
+                        Image(systemName: "clock")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(colors.live)
+                            .accessibilityLabel(VelaL10n.r("Scheduled send"))
+                    }
                     if let paneIndex, panes.count > 1 {
                         Text(verbatim: "P\(paneIndex)")
                             .font(.caption2.monospaced().weight(.bold))

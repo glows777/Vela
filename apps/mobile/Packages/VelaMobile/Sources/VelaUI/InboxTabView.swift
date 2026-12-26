@@ -177,6 +177,7 @@ public struct InboxTabView: View {
                 AgentDetailShellView(
                     session: session,
                     address: route.address,
+                    initialSearchQuery: route.initialSearchQuery,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
             }
@@ -266,6 +267,18 @@ public struct InboxTabView: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
+                if session.isTerminalSleeping(item.terminal.address) {
+                    Image(systemName: "moon.zzz")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(colors.inkTertiary)
+                        .accessibilityLabel(VelaL10n.r("Sleeping"))
+                }
+                if session.scheduledSend(for: item.terminal.address) != nil {
+                    Image(systemName: "clock")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(colors.live)
+                        .accessibilityLabel(VelaL10n.r("Scheduled send"))
+                }
                 if let statusMark = item.statusMark {
                     VelaStatusMark(state: statusMark.statusMarkState, size: 14)
                 }

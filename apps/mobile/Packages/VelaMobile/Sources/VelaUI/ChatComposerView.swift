@@ -28,9 +28,11 @@ struct ChatComposerView: View {
     let modeLabel: String?
     let contextUsage: HerdrContextUsage?
     let composerError: String?
+    var hasScheduledSend: Bool = false
     let onSend: () -> Void
     let onInterrupt: () -> Void
     let onOpenModelSheet: () -> Void
+    var onOpenScheduleSheet: (() -> Void)? = nil
     let onSelectSlashItem: (HerdrSlashMenuItem) -> Void
     let onTapBtw: () -> Void
     let onAttachmentError: (String) -> Void
@@ -283,6 +285,22 @@ struct ChatComposerView: View {
             }
 
             Spacer(minLength: 2)
+
+            if let onOpenScheduleSheet {
+                Button(action: onOpenScheduleSheet) {
+                    Image(systemName: hasScheduledSend ? "clock.fill" : "clock")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(hasScheduledSend ? colors.live : colors.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(hasScheduledSend ? colors.liveSoft : colors.surfaceSubtle, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+                .accessibilityLabel(VelaL10n.r("Schedule send"))
+                .accessibilityIdentifier("composerScheduleChip")
+            }
 
             if supportsSideChat {
                 Button(action: onTapBtw) {

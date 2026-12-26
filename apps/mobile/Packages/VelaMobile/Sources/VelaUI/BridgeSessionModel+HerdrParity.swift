@@ -1,0 +1,214 @@
+#if os(iOS)
+import Foundation
+import VelaProtocol
+
+// MARK: - Wave A/B/C Herdr Parity RPCs (Rewind, Branch, Scheduled Send, Archive, Sleep/Wake, Search, Screen)
+
+extension BridgeSessionModel {
+    private static let rewindTimeoutSeconds: Double = 45
+    private static let wakeTimeoutSeconds: Double = 30
+
+    // MARK: Sleep / Wake / Resume
+
+    public func sleepState(for address: String) -> HerdrSleepState? {
+        HerdrSidebarQueries.sleepState(for: address, in: snapshot)
+    }
+
+    public func isTerminalSleeping(_ address: String) -> Bool {
+        HerdrSidebarQueries.isSleeping(address, in: snapshot)
+    }
+
+    public func scheduledSend(for address: String) -> HerdrScheduledSend? {
+        HerdrSidebarQueries.scheduledSend(for: address, in: snapshot)
+    }
+
+    public var archivedChats: [HerdrArchivedChat] {
+        HerdrSidebarQueries.archivedChats(in: snapshot)
+    }
+
+    public func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.readScreen(terminal: terminal, styled: styled),
+            as: HerdrReadResult.self
+        )
+    }
+
+    public func resumeTerminal(_ terminal: String) async throws -> HerdrResumeTerminalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.resumeTerminal(terminal: terminal),
+            as: HerdrResumeTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    public func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.sleepTerminal(terminal: terminal),
+            as: HerdrSleepTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    public func wakeTerminal(_ terminal: String) async throws -> HerdrWakeTerminalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.wakeTerminal(terminal: terminal),
+            as: HerdrWakeTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    /// Ensures a slept 0-PTY terminal is awake before viewing or sending, returning the
+    /// live terminal address (which may be a newly relaunched address after wake).
+    public func wakeTerminalIfNeeded(_ address: String) async throws -> String {
+        guard isTerminalSleeping(address) else { return address }
+        let result = try await wakeTerminal(address)
+        switch result {
+        case .true(let woken):
+            return woken.address
+        case .false(let reason):
+            throw BridgeClientError.rpcError(code: "wake_failed", message: reason)
+        }
+    }
+
+    // MARK: Rewind & Branch
+
+    public func listRewindPoints(terminal: String) async throws -> HerdrRewindInfo {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listRewindPoints(terminal: terminal),
+            as: HerdrRewindInfo.self
+        )
+    }
+
+    public func previewRewind(terminal: String, messageId: String) async throws -> HerdrRewindPreview {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.previewRewind(terminal: terminal, messageId: messageId),
+            as: HerdrRewindPreview.self,
+            timeoutSeconds: Self.rewindTimeoutSeconds
+        )
+    }
+
+    public func executeRewind(_ input: HerdrRewindInput) async throws -> HerdrRewindResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.executeRewind(input: input),
+            as: HerdrRewindResult.self,
+            timeoutSeconds: Self.rewindTimeoutSeconds
+        )
+    }
+
+    public func branchSession(_ input: HerdrBranchInput) async throws -> HerdrBranchResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.branchSession(input: input),
+            as: HerdrBranchResult.self,
+            timeoutSeconds: Self.rewindTimeoutSeconds
+        )
+    }
+
+    // MARK: Scheduled Send
+
+    public func setScheduledSend(_ input: HerdrSetScheduledSendInput) async throws -> HerdrScheduledSend {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.setScheduledSend(input: input),
+            as: HerdrScheduledSend.self
+        )
+    }
+
+    @discardableResult
+    public func cancelScheduledSend(terminal: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.cancelScheduledSend(terminal: terminal),
+            as: Bool.self
+        )
+    }
+
+    @discardableResult
+    public func sendScheduledNow(terminal: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.sendScheduledNow(terminal: terminal),
+            as: Bool.self
+        )
+    }
+
+    // MARK: Archived Chats
+
+    public func archiveTerminal(_ terminal: String) async throws -> HerdrArchivedChat {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.archiveTerminal(terminal: terminal),
+            as: HerdrArchivedChat.self
+        )
+    }
+
+    public func listArchivedChats() async throws -> [HerdrArchivedChat] {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.listArchivedChats,
+            as: [HerdrArchivedChat].self
+        )
+    }
+
+    public func getArchivedTranscript(archiveId: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getArchivedTranscript(archiveId: archiveId),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func loadEarlierArchivedTranscript(archiveId: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.loadEarlierArchivedTranscript(archiveId: archiveId),
+            as: HerdrTranscriptState<ChatMessage>.self
+        )
+    }
+
+    public func reopenArchivedChat(archiveId: String) async throws -> HerdrResumeTerminalResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.reopenArchivedChat(archiveId: archiveId),
+            as: HerdrResumeTerminalResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    @discardableResult
+    public func forgetArchivedChat(archiveId: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.forgetArchivedChat(archiveId: archiveId),
+            as: Bool.self
+        )
+    }
+
+    // MARK: Cross-Machine Transcript Search
+
+    public func searchTranscripts(
+        query: String,
+        limit: Int? = 25,
+        includeFinished: Bool? = true
+    ) async throws -> HerdrTranscriptSearchResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.searchTranscripts(
+                input: HerdrTranscriptSearchInput(
+                    query: query,
+                    limit: limit,
+                    includeFinished: includeFinished
+                )
+            ),
+            as: HerdrTranscriptSearchResult.self
+        )
+    }
+}
+#endif

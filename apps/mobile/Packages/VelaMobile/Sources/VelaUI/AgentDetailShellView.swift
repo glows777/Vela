@@ -7,10 +7,12 @@ import VelaProtocol
 public struct TerminalNavRoute: Hashable, Sendable {
     public let id: UUID
     public let address: String
+    public let initialSearchQuery: String?
 
-    public init(address: String, id: UUID = UUID()) {
+    public init(address: String, initialSearchQuery: String? = nil, id: UUID = UUID()) {
         self.id = id
         self.address = address
+        self.initialSearchQuery = initialSearchQuery
     }
 }
 
@@ -27,6 +29,7 @@ public enum AgentStageMode: String, CaseIterable, Sendable, Identifiable {
 public struct AgentDetailShellView: View {
     @Bindable private var session: BridgeSessionModel
     private let initialAddress: String
+    private let initialSearchQuery: String?
     private let onNewAgentHere: (NewAgentSpacePrefill) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -38,6 +41,8 @@ public struct AgentDetailShellView: View {
     @State private var hasInitializedMode: Bool = false
     @State private var showFindBar: Bool = false
     @State private var showBindSheet: Bool = false
+    @State private var showRewindSheet: Bool = false
+    @State private var showScheduleSheet: Bool = false
     @State private var showWorkspaceInspector: Bool = false
     @State private var workspaceDirtyCount: Int = 0
     @State private var pendingDraftInsertion: String? = nil
@@ -46,10 +51,12 @@ public struct AgentDetailShellView: View {
     public init(
         session: BridgeSessionModel,
         address: String,
+        initialSearchQuery: String? = nil,
         onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void
     ) {
         self.session = session
         self.initialAddress = address
+        self.initialSearchQuery = initialSearchQuery
         self.onNewAgentHere = onNewAgentHere
         _activeAddress = State(initialValue: address)
     }
@@ -101,7 +108,10 @@ public struct AgentDetailShellView: View {
                             terminal: terminal,
                             showFindBar: $showFindBar,
                             showBindSheet: $showBindSheet,
+                            showRewindSheet: $showRewindSheet,
+                            showScheduleSheet: $showScheduleSheet,
                             pendingDraftInsertion: $pendingDraftInsertion,
+                            initialSearchQuery: initialSearchQuery,
                             onSwitchToTerminal: {
                                 stageMode = .terminal
                             },
@@ -111,6 +121,9 @@ public struct AgentDetailShellView: View {
                             onNewAgentHere: onNewAgentHere,
                             onRemovedFinished: {
                                 dismiss()
+                            },
+                            onOpenWorkspaceInspector: {
+                                showWorkspaceInspector = true
                             }
                         )
                     }
@@ -185,6 +198,16 @@ public struct AgentDetailShellView: View {
                             }
                             if terminal.isLive {
                                 Button {
+                                    showRewindSheet = true
+                                } label: {
+                                    Label(VelaL10n.r("Rewind & Branch…"), systemImage: "arrow.counterclockwise")
+                                }
+                                Button {
+                                    showScheduleSheet = true
+                                } label: {
+                                    Label(VelaL10n.r("Schedule Send…"), systemImage: "clock")
+                                }
+                                Button {
                                     showBindSheet = true
                                 } label: {
                                     Label(VelaL10n.r("Bind Transcript…"), systemImage: "link")
@@ -219,6 +242,14 @@ public struct AgentDetailShellView: View {
                 return
             }
             guard session.connectionStatus.isConnected else { return }
+            if session.isTerminalSleeping(activeAddress) {
+                if let wokenAddress = try? await session.wakeTerminalIfNeeded(activeAddress),
+                    wokenAddress != activeAddress
+                {
+                    activeAddress = wokenAddress
+                    return
+                }
+            }
             await session.setActiveTerminal(activeAddress)
             if let terminal,
                 terminal.isLive,
