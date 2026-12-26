@@ -4,14 +4,8 @@
  * with zero circular dependencies.
  */
 
-import type {
-  HerdrSearchPermBridge,
-  HerdrSearchPermRequest,
-} from './herdr-search-perm.ts'
-import type {
-  HerdrWorktreeBridge,
-  HerdrWorktreeRequest,
-} from './herdr-worktree.ts'
+import type { HerdrSearchPermBridge } from './herdr-search-perm.ts'
+import type { HerdrWorktreeBridge } from './herdr-worktree.ts'
 
 export type * from './herdr-search-perm.ts'
 export type * from './herdr-worktree.ts'
@@ -47,19 +41,6 @@ export type HerdrArchivedChat = {
   archivedAt: number
   canReopen: boolean
 }
-
-export type HerdrExtrasRequest =
-  | { method: 'setScheduledSend'; input: HerdrSetScheduledSendInput }
-  | { method: 'cancelScheduledSend'; terminal: string }
-  | { method: 'sendScheduledNow'; terminal: string }
-  | { method: 'archiveTerminal'; terminal: string }
-  | { method: 'listArchivedChats' }
-  | { method: 'getArchivedTranscript'; archiveId: string }
-  | { method: 'loadEarlierArchivedTranscript'; archiveId: string }
-  | { method: 'reopenArchivedChat'; archiveId: string }
-  | { method: 'forgetArchivedChat'; archiveId: string }
-  | HerdrSearchPermRequest
-  | HerdrWorktreeRequest
 
 export interface HerdrExtrasBridge<
   TTranscript = unknown,

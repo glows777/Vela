@@ -13,8 +13,13 @@ import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { getAppInfo } from '../app-identity.ts'
 import { isArtifactPopoutWindow } from '../artifacts/popout-model.ts'
 import { isAuthorizedMainFrameSender } from '../contract-ipc.ts'
+import {
+  createHostServiceRouter,
+  type HostServiceRouter,
+} from '../protocol-router/index.ts'
+import { registerIntegrationsDomain } from '../protocol-router/integrations-domain.ts'
 import { handleTerminal } from '../terminal-request.ts'
-import { dispatchIntegrationsRequest, IntegrationsService } from './service.ts'
+import { IntegrationsService } from './service.ts'
 
 export type IntegrationsIpcController = {
   readonly service: IntegrationsService
@@ -32,6 +37,7 @@ export type SetupIntegrationsIpcOptions = {
   runTerminalAction?:
     | ((action: TerminalAction) => TerminalStatus | undefined)
     | null
+  router?: HostServiceRouter
 }
 
 function isAuthorizedIntegrationsSender(
@@ -63,6 +69,8 @@ export function setupIntegrationsIpc(
         : handleTerminal,
   })
 
+  const router = options.router ?? createHostServiceRouter()
+  const domain = registerIntegrationsDomain(router, service)
   let disposed = false
 
   ipcMain.handle(INTEGRATIONS_REQUEST, (event, request: unknown) => {
@@ -74,7 +82,9 @@ export function setupIntegrationsIpc(
     if (disposed) {
       throw new Error('Local Integrations IPC controller is shutting down')
     }
-    return dispatchIntegrationsRequest(service, request)
+    return router.dispatch('integrations', request, {
+      caller: 'local-electron-only',
+    })
   })
 
   return {
@@ -83,6 +93,7 @@ export function setupIntegrationsIpc(
       if (disposed) return
       disposed = true
       ipcMain.removeHandler(INTEGRATIONS_REQUEST)
+      domain.dispose()
     },
   }
 }

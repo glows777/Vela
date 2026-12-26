@@ -4,8 +4,6 @@
  */
 
 import { z } from 'zod'
-import { HERDR_MAX_PUT_BYTES } from '../herdr.ts'
-import { HERDR_MAX_QUEUE_ATTACHMENTS } from '../herdr-queue.ts'
 import {
   boundedString,
   identifierString,
@@ -13,6 +11,7 @@ import {
   putNameSchema,
   terminalSchema,
 } from './herdr-input-schemas.ts'
+import { HERDR_MAX_PUT_BYTES, HERDR_MAX_QUEUE_ATTACHMENTS } from './methods.ts'
 
 const MAX_QUEUE_ID_LENGTH = 64
 const MAX_MIME_LENGTH = 256

@@ -1,132 +1,47 @@
 /**
- * Electron-free Herdr runtime orchestrator shared by Desktop IPC and headless bridges.
- * Encapsulates all Herdr services, per-client transcript watch refcounting, per-client
- * active-terminal tracking, and lifecycle fan-out without importing `electron`.
+ * Electron-free Herdr runtime orchestrator shared by Desktop IPC,
+ * `HostServiceRouter`, and headless Mobile Bridge. Encapsulates client
+ * lifecycle, per-client transcript watch refcounting, active-terminal presence,
+ * snapshot/event fan-out, and pause/resume without importing `electron`.
  */
 
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import type { StreamDeltaEvent } from '@glows777/vela'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrLivePreview,
-  HerdrModelChoice,
-  HerdrRunInput,
   HerdrSettings,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import { DEFAULT_AUTO_SLEEP_MINUTES } from '../../shared/herdr-ops.ts'
-import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
-import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
-import { isGenericApprovalTitle } from './approval-parser.ts'
-import { getHerdrApproval } from './approval-service.ts'
-import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
-import { HerdrArchiveService } from './archive-service.ts'
-import { createHerdrAssistantImageReader } from './assistant-images.ts'
-import { createHerdrAttachmentImageReader } from './attachment-images.ts'
-import type { LocalVelaCandidatesLister } from './binding.ts'
-import {
-  createHerdrBranchService,
-  type LocalVelaSessionForker,
-} from './branch.ts'
-import { HerdrCheckpointStore, isCheckpointTurnEdge } from './checkpoints.ts'
+import type { HerdrContractRequest } from '../../shared/protocol/herdr-contract.ts'
+import type { HerdrArchiveService } from './archive-service.ts'
+import { isCheckpointTurnEdge } from './checkpoints.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrSnapshotDeltaUpdate } from './client-snapshot.ts'
-import { deliverTerminalPrompt } from './commands.ts'
 import {
   dispatchHerdrRequest,
+  dispatchValidatedHerdrRequest,
   HerdrAttachRegistry,
-  type HerdrDispatchExtras,
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
-import { launchHerdrTerminal } from './launch.ts'
-import { HerdrModelControlService } from './model-service.ts'
-import {
-  HerdrNotificationController,
-  type HerdrNotificationControllerOptions,
-} from './notifications.ts'
-import { HerdrPermissionService } from './permission-service.ts'
-import { loadHerdrSettings, saveHerdrSettings } from './preferences.ts'
-import { runWithPtyReclamation } from './pty-headroom.ts'
-import { HerdrQueueService } from './queue-service.ts'
+import type { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
-import { HerdrRewindService } from './rewind.ts'
-import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
-  HerdrSessionTitleService,
-  type VelaSessionTitleFetcher,
-} from './session-titles.ts'
-import { HerdrSideChatService } from './side-chat.ts'
-import { formatVelaTranscriptSummary } from './side-chat-vela.ts'
-import { HerdrSlashCommandService } from './slash-commands.ts'
-import {
-  HerdrSleepService,
-  type HerdrSleepServiceOptions,
-} from './sleep-service.ts'
-import { HerdrTranscriptSearchService } from './transcript-search.ts'
-import {
-  HerdrTranscriptService,
-  type HerdrTranscriptServiceOptions,
-  type VelaMessagesFetcher,
-} from './transcript-service.ts'
-import {
-  extractLatestAssistantErrorCandidate,
-  HerdrTransportRetryService,
-  type TransportRetryDeps,
-} from './transport-retry.ts'
-import { GitWorktreeService } from './worktree-service.ts'
+  createHerdrRuntimeServices,
+  type HerdrRuntimeExtras,
+} from './runtime-services.ts'
+import type { HerdrScheduledSendService } from './scheduled-send.ts'
+import type { HerdrSleepService } from './sleep-service.ts'
+import type { HerdrTranscriptSearchService } from './transcript-search.ts'
+import type { HerdrTranscriptService } from './transcript-service.ts'
+import type { HerdrTransportRetryService } from './transport-retry.ts'
+import type { GitWorktreeService } from './worktree-service.ts'
 
-type HerdrRuntimeNotificationOptions = Omit<
-  HerdrNotificationControllerOptions,
-  'getSettings' | 'isDedupEnabled'
->
-
-type HerdrRuntimeTranscriptOptions = Omit<
-  HerdrTranscriptServiceOptions,
-  | 'client'
-  | 'fetchVelaMessages'
-  | 'listLocalVelaCandidates'
-  | 'onBindingResolved'
-  | 'getSessionTitle'
->
-
-export type HerdrRuntimeExtras = {
-  fetchVelaMessages?: VelaMessagesFetcher
-  fetchVelaSessionTitle?: VelaSessionTitleFetcher
-  listVelaCandidates?: LocalVelaCandidatesLister
-  listLocalVelaModels?: () => Promise<HerdrModelChoice[]>
-  deleteLocalVelaSideSession?: (
-    id: string,
-    parentSessionId: string,
-  ) => Promise<boolean>
-  forkLocalVelaSession?: LocalVelaSessionForker
-  velaAgentDir?: string
-  userDataDir?: string
-  resizeAttachmentImage?: (bytes: Buffer, maxEdge: number) => string | undefined
-  renderMdxPreview?: MdxPreviewRenderer
-  notifications?: HerdrRuntimeNotificationOptions
-  transcriptOptions?: HerdrRuntimeTranscriptOptions
-  sleepOptions?: Partial<
-    Pick<
-      HerdrSleepServiceOptions,
-      | 'sweepIntervalMs'
-      | 'restIdleMs'
-      | 'restRecheckMs'
-      | 'restStaticWaitMs'
-      | 'quitGraceMs'
-      | 'wakeReadyTimeoutMs'
-      | 'pollMs'
-      | 'psRunner'
-      | 'readPtyUsage'
-      | 'killProcessGroup'
-    >
-  >
-  retryOptions?: Partial<Pick<TransportRetryDeps, 'delaysMs' | 'retryPrompt'>>
-}
+export type { HerdrRuntimeExtras }
 
 export type HerdrRuntime = {
   readonly client: HerdrClient
@@ -142,6 +57,10 @@ export type HerdrRuntime = {
   readonly permissionService: HerdrPermissionService
   readonly worktreeService: GitWorktreeService
   handleRequest(sender: HerdrIpcSender, request: unknown): Promise<unknown>
+  handleValidatedRequest(
+    sender: HerdrIpcSender,
+    request: HerdrContractRequest,
+  ): Promise<unknown>
   handleAttachControl(senderId: number, payload: unknown): void
   disconnectClient(senderId: number): void
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
@@ -209,212 +128,6 @@ export function createHerdrRuntime(
     client.label(terminal, labels),
   )
   const registry = new HerdrAttachRegistry()
-  const sessionTitleService = new HerdrSessionTitleService({
-    client,
-    fetchVelaSessionTitle: extras?.fetchVelaSessionTitle,
-    homeDir: options?.home,
-  })
-  const transcriptService = new HerdrTranscriptService({
-    ...extras?.transcriptOptions,
-    client,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    listLocalVelaCandidates: extras?.listVelaCandidates,
-    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
-    onBindingResolved: (terminal, binding) => {
-      sessionTitleService.notifyBinding(terminal, binding)
-    },
-    getSessionTitle: (address) => sessionTitleService.getTitle(address),
-  })
-  const sideChatService = new HerdrSideChatService({
-    client,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    velaAgentDir: extras?.velaAgentDir,
-    deleteLocalVelaSideSession: extras?.deleteLocalVelaSideSession,
-    readTranscriptSummary: async (address) => {
-      const state = await transcriptService.getTranscript(address, false, false)
-      return formatVelaTranscriptSummary(state.messages)
-    },
-    userDataDir: extras?.userDataDir,
-  })
-  const slashCommandService = new HerdrSlashCommandService({
-    homeDir: options?.home,
-  })
-  const queueService = new HerdrQueueService({
-    client,
-    notifySent: (address) => transcriptService.notifySent(address),
-  })
-  const checkpointBaseDir = extras?.userDataDir
-    ? join(extras.userDataDir, 'herdr-checkpoints')
-    : join(tmpdir(), 'vela-herdr-checkpoints')
-  const rewindBackupDir = extras?.userDataDir
-    ? join(extras.userDataDir, 'herdr-rewind-backups')
-    : join(tmpdir(), 'vela-herdr-rewind-backups')
-  const checkpointStore = new HerdrCheckpointStore({
-    baseDir: checkpointBaseDir,
-  })
-  const worktreeService = new GitWorktreeService({
-    machineExec: (execOpts) => client.machineExec(execOpts),
-    home: options?.home,
-    env: options?.env,
-    userDataDir: extras?.userDataDir,
-  })
-  const launchOptions = {
-    home: options?.home,
-    env: options?.env,
-    worktreeService,
-  }
-  const scheduledSendService = new HerdrScheduledSendService({
-    client,
-    userDataDir: extras?.userDataDir,
-    notifySent: (address) => transcriptService.notifySent(address),
-  })
-  const attachmentImageReader = createHerdrAttachmentImageReader({
-    client,
-    home: options?.home,
-    env: options?.env,
-    resizeImage: extras?.resizeAttachmentImage,
-  })
-  const assistantImageReader = createHerdrAssistantImageReader({
-    client,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    home: options?.home,
-    env: options?.env,
-    resizeImage: extras?.resizeAttachmentImage,
-  })
-  const modelControlService = new HerdrModelControlService({
-    client,
-    catalogOptions: {
-      listLocalVelaModels: extras?.listLocalVelaModels,
-    },
-    readTranscriptMeta: async (address, opts) => {
-      const state = await transcriptService.getTranscript(
-        address,
-        false,
-        opts?.fresh ?? false,
-      )
-      return {
-        model: state.model,
-        effort: state.effort,
-        permissionMode: state.permissionMode,
-      }
-    },
-  })
-  void sideChatService.sweepStale('local').catch(() => {})
-
-  let settings: HerdrSettings = loadHerdrSettings(extras?.userDataDir)
-  const getSettings = (): HerdrSettings => settings
-  const saveSettings = (patch: Partial<HerdrSettings>): HerdrSettings => {
-    settings = saveHerdrSettings(patch, extras?.userDataDir)
-    return settings
-  }
-  const archiveService = new HerdrArchiveService({
-    client,
-    transcriptService,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    getSettings,
-    launchOptions,
-    userDataDir: extras?.userDataDir,
-    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
-    agyDataDir: extras?.transcriptOptions?.agyDataDir,
-    io: extras?.transcriptOptions?.io,
-  })
-  const transcriptMetaCache = new Map<
-    string,
-    { permissionMode?: string; messageCount: number }
-  >()
-  const rememberTranscriptMeta = (
-    state: HerdrTranscriptState<Message>,
-  ): void => {
-    transcriptMetaCache.set(state.terminal, {
-      ...(state.permissionMode ? { permissionMode: state.permissionMode } : {}),
-      messageCount: state.messages.length,
-    })
-  }
-  const transcriptSearchService = new HerdrTranscriptSearchService({
-    client,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
-    getTranscript: (address, watch) =>
-      transcriptService.getTranscript(address, watch),
-    homeDir: extras?.transcriptOptions?.homeDir ?? options?.home,
-    agyDataDir: extras?.transcriptOptions?.agyDataDir,
-    io: extras?.transcriptOptions?.io,
-  })
-  const permissionService = new HerdrPermissionService({
-    client,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    getCachedTranscriptMeta: (address) =>
-      transcriptMetaCache.get(address) ?? null,
-    getSettings,
-    launchOptions: {
-      home: options?.home,
-      env: options?.env,
-    },
-  })
-
-  const rewindService = new HerdrRewindService({
-    client,
-    checkpoints: checkpointStore,
-    transcriptService,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    forkLocalVelaSession: extras?.forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    homeDir: options?.home,
-    backupDir: rewindBackupDir,
-    env: options?.env,
-  })
-  const branchService = createHerdrBranchService({
-    client,
-    transcriptService,
-    fetchVelaMessages: extras?.fetchVelaMessages,
-    forkLocalVelaSession: extras?.forkLocalVelaSession,
-    getSettings,
-    launchOptions,
-    homeDir: options?.home,
-  })
-
-  const resolveNotificationPreview: NonNullable<
-    HerdrNotificationControllerOptions['resolvePreview']
-  > = async (terminal, alertState) => {
-    if (alertState === 'done') {
-      const state = await transcriptService.getTranscript(
-        terminal.address,
-        false,
-        true,
-      )
-      return extractLatestAssistantPreviewAsync(
-        state.messages,
-        extras?.renderMdxPreview,
-      )
-    }
-    if (alertState === 'blocked') {
-      const approval = await getHerdrApproval(client, terminal.address, {
-        readPendingCalls: (address) =>
-          readPendingApprovalToolCalls(transcriptService, address),
-      })
-      if (!approval) return undefined
-      const parsedTitle = approval.parsed.title.trim()
-      if (parsedTitle && !isGenericApprovalTitle(parsedTitle))
-        return parsedTitle
-      return terminal.status?.msg?.trim() || parsedTitle || undefined
-    }
-    return undefined
-  }
-
-  const notificationController = extras?.notifications
-    ? new HerdrNotificationController({
-        resolvePreview: resolveNotificationPreview,
-        ...extras.notifications,
-        isDedupEnabled: () => settings.suppressWhenHerdrFrontmost,
-        getSettings,
-      })
-    : undefined
-
   const presence = new HerdrClientPresence()
   const snapshotListeners = new Set<(snapshot: HerdrSnapshot) => void>()
   const snapshotDeltaListeners = new Set<
@@ -425,74 +138,14 @@ export function createHerdrRuntime(
   >()
   const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
 
-  const syncNotificationActiveTerminals = () => {
-    notificationController?.setActiveTerminals(presence.activeTerminals())
-  }
-
-  const isViewedAddress = (address: string): boolean =>
-    presence.isViewed(address, (a) => registry.hasActiveAttach(a))
-
-  let sleepService!: HerdrSleepService
-  const withPtyReclamation = <T>(action: () => Promise<T>): Promise<T> =>
-    runWithPtyReclamation(action, {
-      reclaimForLaunch: (need, reason) =>
-        sleepService.reclaimIdleSleepingPtys(need, reason),
-      readUsage: extras?.sleepOptions?.readPtyUsage,
-      locale: extras?.notifications?.getLocale,
-    })
-  const launchTerminalWithReclamation = (
-    input: HerdrRunInput,
-  ): Promise<HerdrTerminal> =>
-    withPtyReclamation(() => launchHerdrTerminal(client, input, launchOptions))
-
-  sleepService = new HerdrSleepService({
-    client,
-    launchTerminal: launchTerminalWithReclamation,
-    resolveActiveBinding: (address) =>
-      transcriptService.resolveActiveBinding(address),
-    markTerminalClosed: (address) =>
-      transcriptService.markTerminalClosed(address),
-    isViewed: isViewedAddress,
-    hasDraftOrTyping: (address) =>
-      registry.hasActiveAttach(address, true) || presence.hasGuiDraft(address),
-    hasQueuedMessages: (address) =>
-      Boolean(queueService.getQueuesSnapshot()[address]?.items.length),
-    getAutoSleepMinutes: () =>
-      settings.autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
-    getInjectHostContext: () => settings.injectHostContext,
-    onRelaunched: (oldAddress, newAddress) => {
-      const res = presence.handleRelaunched(oldAddress, newAddress)
-      if (res.activeChanged) syncNotificationActiveTerminals()
-      if (res.wasViewed) {
-        extras?.notifications?.onNavigateTerminal?.(newAddress)
-      }
-    },
-    stateDir: extras?.userDataDir,
-    homeDir: options?.home,
-    ...extras?.sleepOptions,
-  })
-
-  const transportRetryService = new HerdrTransportRetryService({
-    getSnapshot: () => client.getSnapshot(),
-    setTransportRetries: (next) => client.setTransportRetries(next),
-    isEnabled: () => settings.autoRetryTransport !== false,
-    readLatestAssistantText: async (address) => {
-      const state = await transcriptService.getTranscript(address, false, true)
-      return extractLatestAssistantErrorCandidate(state.messages)
-    },
-    deliverRetryPrompt: async (address, prompt) => {
-      const target = await sleepService.ensureAwakeForSend(address)
-      await deliverTerminalPrompt(client, target, prompt)
-      transcriptService.notifySent(target)
-    },
-    ...extras?.retryOptions,
-  })
-
   let knownAddresses = new Set<string>()
   let paused = false
   let disposed = false
 
-  const unwatchAddress = (address: string) => transcriptService.unwatch(address)
+  let services!: ReturnType<typeof createHerdrRuntimeServices>
+
+  const unwatchAddress = (address: string) =>
+    services.transcriptService.unwatch(address)
 
   const unwatchTranscript = (clientId: number, address: string): void => {
     presence.unwatchTranscript(clientId, address, unwatchAddress)
@@ -503,58 +156,56 @@ export function createHerdrRuntime(
     address: string,
   ): Promise<HerdrTranscriptState<Message>> => {
     if (disposed) {
-      return transcriptService.getTranscript(address, false)
+      return services.transcriptService.getTranscript(address, false)
     }
     return presence.watchTranscript(
       clientId,
       address,
       async () => {
-        const state = await transcriptService.getTranscript(address, true)
-        rememberTranscriptMeta(state)
+        const state = await services.transcriptService.getTranscript(
+          address,
+          true,
+        )
+        services.rememberTranscriptMeta(state)
         return state
       },
       unwatchAddress,
     )
   }
 
-  const disconnectClient = (senderId: number): void => {
-    registry.closeSender(senderId)
-    transcriptSearchService.cancelClient(senderId)
-    if (presence.disconnectClient(senderId, unwatchAddress)) {
-      syncNotificationActiveTerminals()
-    }
-  }
-
-  const dispatchExtras: HerdrDispatchExtras = {
-    setActiveTerminal: (address, senderId) => {
-      presence.setActiveTerminal(senderId, address)
-      syncNotificationActiveTerminals()
-    },
-    setDraftTerminals: (terminals, senderId) => {
-      presence.setDraftTerminals(senderId, terminals)
-    },
+  services = createHerdrRuntimeServices({
+    client,
+    registry,
+    presence,
+    options,
+    extras,
     watchTranscript,
     unwatchTranscript,
-    getSettings,
-    saveSettings,
+  })
+
+  const {
+    sessionTitleService,
+    transcriptService,
     sideChatService,
-    modelControlService,
-    slashCommandService,
     queueService,
-    rewindService,
-    branchService,
+    checkpointStore,
+    sleepService,
+    transportRetryService,
     scheduledSendService,
     archiveService,
     transcriptSearchService,
     permissionService,
     worktreeService,
-    attachmentImageReader,
-    assistantImageReader,
-    launchOptions,
-    sleepService,
-    transportRetryService,
-    launchTerminal: launchTerminalWithReclamation,
-    withPtyReclamation,
+    notificationController,
+    dispatchExtras,
+  } = services
+
+  const disconnectClient = (senderId: number): void => {
+    registry.closeSender(senderId)
+    transcriptSearchService.cancelClient(senderId)
+    if (presence.disconnectClient(senderId, unwatchAddress)) {
+      services.syncNotificationActiveTerminals()
+    }
   }
 
   const emitSnapshot = (snapshot: HerdrSnapshot) => {
@@ -568,7 +219,7 @@ export function createHerdrRuntime(
   }
 
   const emitTranscript = (state: HerdrTranscriptState<Message>) => {
-    rememberTranscriptMeta(state)
+    services.rememberTranscriptMeta(state)
     if (disposed || paused) return
     for (const listener of transcriptListeners) listener(state)
   }
@@ -620,7 +271,7 @@ export function createHerdrRuntime(
     for (const address of knownAddresses) {
       if (!nextAddresses.has(address)) {
         seenTracker.forget(address)
-        transcriptMetaCache.delete(address)
+        services.forgetTranscriptMeta(address)
         lastStatusByAddress.delete(address)
       }
     }
@@ -630,7 +281,7 @@ export function createHerdrRuntime(
         (addr) => transcriptService.hasPendingMissGrace(addr),
         unwatchAddress,
       )
-      if (activeChanged) syncNotificationActiveTerminals()
+      if (activeChanged) services.syncNotificationActiveTerminals()
     }
     knownAddresses = nextAddresses
     sleepService.observeSnapshot(snapshot)
@@ -662,6 +313,23 @@ export function createHerdrRuntime(
         return Promise.reject(new Error('Herdr runtime is disposed'))
       }
       return dispatchHerdrRequest(
+        client,
+        seenTracker,
+        registry,
+        sender,
+        request,
+        transcriptService,
+        dispatchExtras,
+      )
+    },
+    handleValidatedRequest(
+      sender: HerdrIpcSender,
+      request: HerdrContractRequest,
+    ): Promise<unknown> {
+      if (disposed) {
+        return Promise.reject(new Error('Herdr runtime is disposed'))
+      }
+      return dispatchValidatedHerdrRequest(
         client,
         seenTracker,
         registry,
@@ -718,7 +386,7 @@ export function createHerdrRuntime(
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         presence.clearActive()
-        syncNotificationActiveTerminals()
+        services.syncNotificationActiveTerminals()
         return
       }
       const wasPaused = paused
@@ -750,8 +418,8 @@ export function createHerdrRuntime(
       if (disposed) return
       transcriptService.notifyVelaStreamDelta(delta)
     },
-    getSettings,
-    saveSettings,
+    getSettings: services.getSettings,
+    saveSettings: services.saveSettings,
     dispose(): void {
       if (disposed) return
       disposed = true
@@ -765,23 +433,7 @@ export function createHerdrRuntime(
       transcriptListeners.clear()
       livePreviewListeners.clear()
       presence.clearAll()
-      sleepService.dispose()
-      transportRetryService.dispose()
-      notificationController?.dispose()
-      modelControlService.dispose()
-      slashCommandService.clear()
-      queueService.dispose()
-      scheduledSendService.dispose()
-      archiveService.dispose()
-      transcriptSearchService.dispose()
-      permissionService.dispose()
-      worktreeService.dispose()
-      transcriptMetaCache.clear()
-      attachmentImageReader.clear()
-      assistantImageReader.clear()
-      sideChatService.dispose()
-      sessionTitleService.dispose()
-      transcriptService.dispose()
+      services.dispose()
       invalidateRemoteMachineLook(client)
       registry.closeAll()
       client.stop()

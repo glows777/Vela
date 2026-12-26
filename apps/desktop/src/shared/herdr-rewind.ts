@@ -148,13 +148,6 @@ export type HerdrBranchResultOf<TTerminal> =
       message: string
     }
 
-export type HerdrRewindRequest =
-  | { method: 'listRewindPoints'; terminal: string }
-  | { method: 'previewRewind'; terminal: string; messageId: string }
-  | { method: 'executeRewind'; input: HerdrRewindInput }
-  | { method: 'rewindForResend'; input: HerdrRewindForResendInput }
-  | { method: 'branchSession'; input: HerdrBranchInput }
-
 export interface HerdrRewindBridge<TTerminal> {
   listRewindPoints?(terminal: string): Promise<HerdrRewindInfo>
   previewRewind?(

@@ -40,11 +40,6 @@ export type HerdrWakeTerminalResult<TTerminal = unknown> =
   | { woken: true; terminal: TTerminal }
   | { woken: false; reason: string }
 
-export type HerdrOpsRequest =
-  | { method: 'sleepTerminal'; terminal: string }
-  | { method: 'wakeTerminal'; terminal: string }
-  | { method: 'setDraftTerminals'; terminals: string[] }
-
 export interface HerdrOpsBridge<TTerminal = unknown> {
   sleepTerminal?(terminal: string): Promise<HerdrSleepTerminalResult>
   wakeTerminal?(terminal: string): Promise<HerdrWakeTerminalResult<TTerminal>>

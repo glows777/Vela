@@ -61,6 +61,8 @@ import {
 import {
   BRIDGE_METHODS,
   HERDR_METHODS,
+  INTEGRATIONS_METHODS,
+  UI_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
 
@@ -123,6 +125,9 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       'notify-webhook.ts',
       'vela-daemon-bridge.ts',
       'server-ws.ts',
+      'server-events.ts',
+      'server-router.ts',
+      'server-http.ts',
       'server.ts',
       'pair-model.ts',
       'pair.ts',
@@ -504,6 +509,12 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.herdr.methods)).toEqual([
       ...HERDR_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.ui.methods)).toEqual([
+      ...UI_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.integrations.methods)).toEqual([
+      ...INTEGRATIONS_METHODS,
     ])
     for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
       for (const schema of Object.values(contract.models)) {

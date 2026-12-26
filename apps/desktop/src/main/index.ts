@@ -630,7 +630,8 @@ async function startDesktop() {
       : undefined,
   })
   workspaceInspectorController = setupWorkspaceInspectorIpc(
-    getWorkspaceResolver(),
+    getWorkspaceResolver,
+    { router: herdrController.router },
   )
   mobileBridgeController = setupMobileBridgeIpc({
     herdrController,
@@ -721,6 +722,7 @@ async function startDesktop() {
       hostController?.userDataDir ?? safeUserDataDir(environment.agentDir),
     openArtifactsAgents: openArtifactsController.agentManager,
     openArtifactsRuntimeVersion: openArtifactsController.runtimeVersion,
+    router: herdrController.router,
   })
   createWindow(hostError, hostController?.initialTheme())
   appIdentity = configureAppIdentity({

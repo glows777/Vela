@@ -4,7 +4,10 @@
  */
 
 import { parseContractRequest } from '../../shared/protocol/contract.ts'
-import { workspaceRpcContract } from '../../shared/protocol/workspace-contract.ts'
+import {
+  type WorkspaceContractRequest,
+  workspaceRpcContract,
+} from '../../shared/protocol/workspace-contract.ts'
 import {
   listWorkspaceDir,
   readWorkspaceFile,
@@ -28,12 +31,11 @@ import {
   type WorkspaceResolverDeps,
 } from './resolve.ts'
 
-/** Validates and executes a single Workspace Inspector request. */
-export async function dispatchWorkspaceInspectorRequest(
-  request: unknown,
+/** Executes an already Zod-validated Workspace Inspector request. */
+export async function dispatchValidatedWorkspaceInspectorRequest(
+  req: WorkspaceContractRequest,
   deps: WorkspaceResolverDeps,
 ): Promise<unknown> {
-  const req = parseContractRequest(workspaceRpcContract, request)
   const resolved = await resolveWorkspaceTarget(req.target, deps)
   try {
     switch (req.method) {
@@ -71,4 +73,13 @@ export async function dispatchWorkspaceInspectorRequest(
   } finally {
     await resolved.cleanup()
   }
+}
+
+/** Validates and executes a single Workspace Inspector request. */
+export async function dispatchWorkspaceInspectorRequest(
+  request: unknown,
+  deps: WorkspaceResolverDeps,
+): Promise<unknown> {
+  const req = parseContractRequest(workspaceRpcContract, request)
+  return dispatchValidatedWorkspaceInspectorRequest(req, deps)
 }

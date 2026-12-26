@@ -31,6 +31,11 @@ import {
 } from '../contract-ipc.ts'
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
+import {
+  createHostServiceRouter,
+  type HostServiceRouter,
+  registerHerdrDomain,
+} from '../protocol-router/index.ts'
 import { dispatchHerdrHostContextHookRequest } from './adapters/agy/host-context-hook.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrIpcSender } from './ipc-dispatch.ts'
@@ -44,6 +49,7 @@ import {
 export type HerdrIpcController = {
   readonly client: HerdrClient
   readonly runtime: HerdrRuntime
+  readonly router: HostServiceRouter
   notifyWindowVisibility(anyVisible: boolean): void
   notifyWindowFocused(): void
   setExternalActive(active: boolean): void
@@ -81,6 +87,7 @@ export function setupHerdrIpc(
     isNotificationsDisabled?: () => boolean
     getLocale?: () => SupportedLocale
     presentAlert?: DesktopAlertPresenter
+    router?: HostServiceRouter
   },
 ): HerdrIpcController {
   const getMainWindows = () => filterMainWindows(BrowserWindow.getAllWindows())
@@ -236,6 +243,9 @@ export function setupHerdrIpc(
   const unsubscribeLivePreview =
     runtime.subscribeLivePreview(broadcastLivePreview)
 
+  const router = extras?.router ?? createHostServiceRouter()
+  const herdrDomain = registerHerdrDomain(router, runtime)
+
   const requestHandler = registerContractIpcHandler({
     channel: HERDR_REQUEST,
     unauthorizedMessage: 'Rejected Herdr IPC request from unauthorized frame',
@@ -248,7 +258,10 @@ export function setupHerdrIpc(
       ) {
         snapshotSenders.get(sender.id)?.reset()
       }
-      return runtime.handleRequest(wrapSender(sender), request)
+      return router.dispatch('herdr', request, {
+        caller: 'local-electron-only',
+        sender: wrapSender(sender),
+      })
     },
   })
 
@@ -281,6 +294,7 @@ export function setupHerdrIpc(
   return {
     client: runtime.client,
     runtime,
+    router,
     notifyWindowVisibility(anyVisible: boolean) {
       if (disposed) return
       pauseState.setWindowsVisible(anyVisible)
@@ -310,6 +324,7 @@ export function setupHerdrIpc(
       unsubscribeTranscript()
       unsubscribeLivePreview()
       requestHandler.dispose()
+      herdrDomain.dispose()
       hostContextHookHandler.dispose()
       ipcMain.removeListener(HERDR_ATTACH_CONTROL, onControl)
       runtime.dispose()

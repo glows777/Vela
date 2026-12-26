@@ -12,6 +12,14 @@ import {
   CANONICAL_PROTOCOL_MODELS,
   HOST_PROTOCOL_CONTRACTS,
 } from '../apps/desktop/src/shared/protocol/index.ts'
+import { isBridgeExposed } from '../apps/desktop/src/shared/protocol/methods.ts'
+import {
+  ENUM_CASE_OVERRIDES,
+  STRUCT_INIT_DEFAULTS,
+  SWIFT_KEYWORDS,
+  TIMESTAMP_INT64_FIELDS,
+  UNLABELED_SINGLE_PAYLOAD_ENUMS,
+} from './host-protocol-swift-config.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
 const GENERATED_DIR = resolve(
@@ -43,154 +51,6 @@ type SwiftField = {
   isRequired: boolean
   defaultExpr?: string
 }
-
-const TIMESTAMP_INT64_FIELDS = new Set([
-  'created_ms',
-  'finished_ms',
-  'status_ms',
-  'since_ms',
-  'updatedAt',
-  'uptimeMs',
-  'observedAtMs',
-  'activityMs',
-  'sleptAtMs',
-  'nextRetryAtMs',
-  'checkedAtMs',
-])
-
-const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
-  WorkspaceFileStatusCode: {
-    M: 'modified',
-    A: 'added',
-    D: 'deleted',
-    R: 'renamed',
-    C: 'copied',
-    U: 'unmerged',
-    '?': 'untracked',
-  },
-  HerdrSideChatErrorCode: {
-    side_question_unsupported: 'unsupported',
-    side_question_no_conversation: 'noConversation',
-    side_question_busy: 'busy',
-    side_question_invalid: 'invalid',
-    side_question_gone: 'gone',
-    side_question_cancelled: 'cancelled',
-    side_question_timeout: 'timeout',
-    side_question_failed: 'failed',
-  },
-  HerdrTranscriptBinding: {
-    'vela-rpc': 'velaRPC',
-  },
-  HerdrResolveApprovalResult: {
-    true: 'ok',
-    false: 'rejected',
-  },
-  HerdrModelChangeResult: {
-    true: 'ok',
-    false: 'error',
-  },
-  HerdrSideChatAskResult: {
-    true: 'ok',
-    false: 'error',
-  },
-  HerdrSetPermissionModeResult: {
-    true: 'ok',
-    false: 'error',
-  },
-  HerdrRewindResult: {
-    true: 'ok',
-    false: 'error',
-  },
-  HerdrRewindForResendResult: {
-    true: 'ok',
-    false: 'error',
-  },
-  HerdrBranchResult: {
-    true: 'ok',
-    false: 'error',
-  },
-}
-
-const UNLABELED_SINGLE_PAYLOAD_ENUMS = new Set([
-  'HerdrApprovalAction',
-  'HerdrModelChange',
-])
-
-const STRUCT_INIT_DEFAULTS: Record<string, Record<string, string>> = {
-  HerdrTerminal: {
-    labels: '[:]',
-    argv: '[]',
-    cwd: '""',
-    state: '"live"',
-    created_ms: '0',
-    cols: '80',
-    rows: '24',
-    keep: 'false',
-    turn: '0',
-    reported: 'false',
-    records: '[:]',
-    identity: '""',
-  },
-  HerdrMachine: {
-    temporary: 'false',
-    via: 'false',
-  },
-  HerdrSpace: {
-    tabs: '[]',
-  },
-  HerdrSnapshot: {
-    features: '[]',
-    terminals: '[]',
-    machines: '[]',
-    docs: '[:]',
-    templates: '[]',
-    herdrAppAvailable: 'false',
-    sessionTitles: '[:]',
-  },
-  HerdrRunInput: {
-    keep: 'true',
-  },
-  HerdrAttachOptions: {
-    observe: 'false',
-    resizeNotifications: 'true',
-    resumed: 'true',
-  },
-  HerdrTranscriptState: {
-    hasEarlier: 'false',
-    totalLines: '0',
-  },
-  HerdrModelState: {
-    defaultEffort: 'nil',
-  },
-}
-
-const SWIFT_KEYWORDS = new Set([
-  'if',
-  'in',
-  'for',
-  'switch',
-  'case',
-  'default',
-  'class',
-  'struct',
-  'enum',
-  'protocol',
-  'extension',
-  'func',
-  'var',
-  'let',
-  'return',
-  'import',
-  'public',
-  'private',
-  'internal',
-  'static',
-  'self',
-  'Self',
-  'true',
-  'false',
-  'nil',
-])
 
 function escapeSwiftIdent(name: string): string {
   return SWIFT_KEYWORDS.has(name) ? `\`${name}\`` : name
@@ -680,7 +540,34 @@ function indentBlock(block: string, prefix = '    '): string {
     .join('\n')
 }
 
-function generateSwiftFiles(): Array<{ path: string; content: string }> {
+function renderRpcMethodEnum(
+  typeName: string,
+  methods: Record<
+    string,
+    { readonly exposure: Parameters<typeof isBridgeExposed>[0] }
+  >,
+  emitPublic: boolean,
+): string {
+  const exposed = Object.entries(methods)
+    .filter(([, spec]) => isBridgeExposed(spec.exposure))
+    .map(([name]) => name)
+  const access = emitPublic ? 'public ' : ''
+  const lines: string[] = [
+    `${access}enum ${typeName}: String, Codable, Sendable, Equatable, CaseIterable {`,
+  ]
+  for (const raw of exposed) {
+    const caseName = escapeSwiftIdent(toCamelCase(raw))
+    if (caseName === raw) {
+      lines.push(`    case ${caseName}`)
+    } else {
+      lines.push(`    case ${caseName} = "${raw}"`)
+    }
+  }
+  lines.push('}')
+  return lines.join('\n')
+}
+
+export function generateSwiftFiles(): Array<{ path: string; content: string }> {
   const combined = {
     ...HOST_PROTOCOL_CONTRACTS.bridge.models,
     ...HOST_PROTOCOL_CONTRACTS.workspace.models,
@@ -709,12 +596,17 @@ function generateSwiftFiles(): Array<{ path: string; content: string }> {
     '',
   ].join('\n')
 
-  const renderFile = (names: string[], declareNamespace: boolean): string => {
-    const body = names
-      .map((name) =>
+  const renderFile = (
+    names: string[],
+    extraBlocks: string[],
+    declareNamespace: boolean,
+  ): string => {
+    const body = [
+      ...names.map((name) =>
         indentBlock(renderDefinition(name, defs[name]!, declareNamespace)),
-      )
-      .join('\n\n')
+      ),
+      ...extraBlocks.map((block) => indentBlock(block)),
+    ].join('\n\n')
     const wrapperHeader = declareNamespace
       ? 'public enum GeneratedProtocol {\n'
       : 'public extension GeneratedProtocol {\n'
@@ -724,47 +616,84 @@ function generateSwiftFiles(): Array<{ path: string; content: string }> {
   return [
     {
       path: resolve(GENERATED_DIR, 'BridgeProtocol.generated.swift'),
-      content: renderFile(bridgeNames, true),
+      content: renderFile(
+        bridgeNames,
+        [
+          renderRpcMethodEnum(
+            'BridgeRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.bridge.methods,
+            true,
+          ),
+          renderRpcMethodEnum(
+            'UiRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.ui.methods,
+            true,
+          ),
+        ],
+        true,
+      ),
     },
     {
       path: resolve(GENERATED_DIR, 'WorkspaceProtocol.generated.swift'),
-      content: renderFile(workspaceNames, false),
+      content: renderFile(
+        workspaceNames,
+        [
+          renderRpcMethodEnum(
+            'WorkspaceRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.workspace.methods,
+            false,
+          ),
+        ],
+        false,
+      ),
     },
     {
       path: resolve(GENERATED_DIR, 'HerdrProtocol.generated.swift'),
-      content: renderFile(herdrNames, false),
+      content: renderFile(
+        herdrNames,
+        [
+          renderRpcMethodEnum(
+            'HerdrRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.herdr.methods,
+            false,
+          ),
+        ],
+        false,
+      ),
     },
   ]
 }
 
-const checkMode = process.argv.includes('--check')
-const files = generateSwiftFiles()
+if (import.meta.main) {
+  const checkMode = process.argv.includes('--check')
+  const files = generateSwiftFiles()
 
-if (checkMode) {
-  const drifted: string[] = []
-  for (const file of files) {
-    if (!existsSync(file.path)) {
-      drifted.push(`${file.path} (missing)`)
-      continue
+  if (checkMode) {
+    const drifted: string[] = []
+    for (const file of files) {
+      if (!existsSync(file.path)) {
+        drifted.push(`${file.path} (missing)`)
+        continue
+      }
+      const existing = readFileSync(file.path, 'utf8')
+      if (existing !== file.content) {
+        drifted.push(file.path)
+      }
     }
-    const existing = readFileSync(file.path, 'utf8')
-    if (existing !== file.content) {
-      drifted.push(file.path)
+    if (drifted.length > 0) {
+      console.error(
+        `Host protocol Swift codegen drift detected in:\n${drifted.map((p) => `  - ${p}`).join('\n')}\nRun \`bun run protocol:generate\` to update.`,
+      )
+      process.exit(1)
     }
-  }
-  if (drifted.length > 0) {
-    console.error(
-      `Host protocol Swift codegen drift detected in:\n${drifted.map((p) => `  - ${p}`).join('\n')}\nRun \`bun run protocol:generate\` to update.`,
+    console.log(
+      `Host protocol Swift codegen is up to date (${files.length} files verified).`,
     )
-    process.exit(1)
-  }
-  console.log(
-    `Host protocol Swift codegen is up to date (${files.length} files verified).`,
-  )
-} else {
-  for (const file of files) {
-    mkdirSync(dirname(file.path), { recursive: true })
-    writeFileSync(file.path, file.content, 'utf8')
-    console.log(`Generated ${file.path}`)
+  } else {
+    for (const file of files) {
+      mkdirSync(dirname(file.path), { recursive: true })
+      writeFileSync(file.path, file.content, 'utf8')
+      console.log(`Generated ${file.path}`)
+    }
   }
 }

@@ -4479,4 +4479,80 @@ public extension GeneratedProtocol {
             }
         }
     }
+
+    enum HerdrRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case getSnapshot
+        case reconnect
+        case run
+        case launchAgent
+        case get
+        case kill
+        case rm
+        case label
+        case rename
+        case markSeen
+        case markUnread
+        case setPinned
+        case send
+        case keys
+        case interrupt
+        case put
+        case readAttachmentImage
+        case readAssistantImage
+        case readScreen
+        case renameSpace
+        case machineConnect
+        case machineAdd
+        case machineRename
+        case machineRm
+        case attach
+        case detach
+        case setActiveTerminal
+        case setDraftTerminals
+        case getSettings
+        case saveSettings
+        case getTranscript
+        case unwatchTranscript
+        case loadEarlierTranscript
+        case listTranscriptCandidates
+        case bindTranscript
+        case getApproval
+        case resolveApproval
+        case askSideChat
+        case cancelSideChat
+        case closeSideChat
+        case listCommands
+        case getModelControl
+        case applyModelChange
+        case resumeTerminal
+        case sleepTerminal
+        case wakeTerminal
+        case enqueueMessage
+        case steerMessage
+        case sendQueuedNow
+        case takeQueuedMessage
+        case removeQueuedMessage
+        case clearQueue
+        case listRewindPoints
+        case previewRewind
+        case executeRewind
+        case rewindForResend
+        case branchSession
+        case setScheduledSend
+        case cancelScheduledSend
+        case sendScheduledNow
+        case archiveTerminal
+        case listArchivedChats
+        case getArchivedTranscript
+        case loadEarlierArchivedTranscript
+        case reopenArchivedChat
+        case forgetArchivedChat
+        case searchTranscripts
+        case getPermissionState
+        case setPermissionMode
+        case listWorktreeBranches
+        case inspectWorktree
+        case removeWorktree
+        case getWorktreePrStatus
+    }
 }

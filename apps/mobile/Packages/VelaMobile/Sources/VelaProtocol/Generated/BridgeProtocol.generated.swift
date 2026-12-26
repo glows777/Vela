@@ -232,4 +232,15 @@ public enum GeneratedProtocol {
         case lark
         case all
     }
+
+    public enum BridgeRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case getBridgeInfo
+        case getNotificationSettings
+        case saveNotificationSettings
+        case testNotification
+    }
+
+    public enum UiRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case compile
+    }
 }

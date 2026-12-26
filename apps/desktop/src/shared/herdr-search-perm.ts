@@ -83,11 +83,6 @@ export type HerdrSetPermissionModeResult<TTerminal = unknown> =
       message: string
     }
 
-export type HerdrSearchPermRequest =
-  | { method: 'searchTranscripts'; input: HerdrTranscriptSearchInput }
-  | { method: 'getPermissionState'; terminal: string }
-  | { method: 'setPermissionMode'; input: HerdrSetPermissionModeInput }
-
 export interface HerdrSearchPermBridge<TTerminal = unknown> {
   searchTranscripts?(
     input: HerdrTranscriptSearchInput,
