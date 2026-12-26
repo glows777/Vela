@@ -404,4 +404,98 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     const settled = await Promise.all(inFlight)
     expect(settled).toHaveLength(4)
   })
+
+  test('mid-delivery p2pEnabled=false and dispose() on granted ask reject cleanly with zero unhandled rejections', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const {
+        runtime,
+        getSendEnteredCount,
+        waitForSendEntered,
+        setSendGate,
+        setRunGate,
+      } = await createGatedRuntime(['proj-a', 'proj-b', 'proj-c'])
+      await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-b')
+      await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-c')
+      await runtime.launchMain('proj-a')
+      await runtime.launchMain('proj-b')
+
+      let releaseSend!: () => void
+      setSendGate(
+        () =>
+          new Promise<void>((r) => {
+            releaseSend = r
+          }),
+      )
+      const before = getSendEnteredCount()
+      const askDisableErr = runtime
+        .sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-b',
+          mode: 'ask',
+          correlationId: 'mid-deliv-disable',
+          body: 'In flight when B disables P2P',
+          timeoutMs: 5_000,
+        })
+        .then(
+          () => null,
+          (err) => err,
+        )
+      try {
+        await waitForSendEntered(before + 1)
+        await runtime.updateProject('proj-b', { p2pEnabled: false })
+        await new Promise((r) => setTimeout(r, 15))
+      } finally {
+        setSendGate(null)
+        releaseSend?.()
+      }
+      expect(await askDisableErr).toMatchObject({
+        code: 'p2p_disabled',
+        statusCode: 403,
+      })
+
+      let releaseLaunch!: () => void
+      const launchEntered = new Promise<void>((resolveEntered) => {
+        setRunGate(async () => {
+          resolveEntered()
+          await new Promise<void>((r) => {
+            releaseLaunch = r
+          })
+        })
+      })
+      const askDisposeErr = runtime
+        .sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-c',
+          mode: 'ask',
+          correlationId: 'mid-wake-dispose',
+          body: 'In flight when runtime disposes',
+          timeoutMs: 5_000,
+        })
+        .then(
+          () => null,
+          (err) => err,
+        )
+      let disposePromise: Promise<void> | null = null
+      try {
+        await launchEntered
+        // Kick off dispose while `launchMain` is still blocked on `runGate`,
+        // then release the gate so `opTail` drains cleanly.
+        disposePromise = runtime.dispose()
+        await new Promise((r) => setTimeout(r, 15))
+      } finally {
+        setRunGate(null)
+        releaseLaunch?.()
+      }
+      await disposePromise
+      expect(await askDisposeErr).toMatchObject({ code: 'disposed' })
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })

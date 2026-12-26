@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -30,10 +31,12 @@ function makeShortTempDir(prefix: string): string {
 function createSimpleHerdrHost(home: string): {
   host: ProjectRuntimeHerdrHost
   sentMessages: Array<{ terminal: string; text: string }>
+  runEnvs: Array<{ address: string; env: Record<string, string> }>
 } {
   let seq = 1
   const terminals = new Map<string, HerdrTerminal>()
   const sentMessages: Array<{ terminal: string; text: string }> = []
+  const runEnvs: Array<{ address: string; env: Record<string, string> }> = []
   const worktreeService = new GitWorktreeService({ home })
   const buildSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -86,6 +89,7 @@ function createSimpleHerdrHost(home: string): {
           identity: '',
         }
         terminals.set(address, term)
+        runEnvs.push({ address, env: { ...(input.env ?? {}) } })
         return term
       },
       async get(address: string) {
@@ -113,7 +117,7 @@ function createSimpleHerdrHost(home: string): {
     },
     subscribeSnapshot: () => () => {},
   }
-  return { host, sentMessages }
+  return { host, sentMessages, runEnvs }
 }
 
 async function postHttpRpc(
@@ -340,5 +344,161 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
         reply: 'Yes, green across the board!',
       },
     )
+  })
+
+  test('redacts VELA_PROJECT_TOKEN from every RPC response (launchMain, spawn, startProposedThread, startAllProposedThreads, handoff)', async () => {
+    const root = makeShortTempDir('vp-red-')
+    const home = join(root, 'h')
+    const core = new FakeHerdrCore()
+    cleanupFns.push(() => core.close())
+    await core.listen()
+
+    const harness = createSimpleHerdrHost(home)
+    const runtime = new ProjectRuntime({
+      herdr: harness.host,
+      paths: { agentDir: join(root, 'a') },
+      launchOptions: { home, env: {} },
+      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      routinePollIntervalMs: 0,
+    })
+    cleanupFns.push(() => runtime.dispose())
+    await runtime.start()
+
+    const bridge: BridgeServer = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'C3 Redaction Bridge',
+      projectRuntime: runtime,
+      configOptions: { configPath: join(root, 'bridge.json') },
+      herdrOptions: { socketPath: core.socketPath, home },
+      userDataDir: home,
+      enableVelaDaemon: false,
+      heartbeatIntervalMs: 0,
+    })
+    cleanupFns.push(() => bridge.dispose())
+
+    const repoDir = join(root, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+    })
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    writeFileSync(join(repoDir, 'README.md'), '# redaction test\n')
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+
+    await runtime.createProject({
+      name: 'Redacted',
+      slug: 'proj-red',
+      repos: [
+        {
+          id: 'repo-red',
+          name: 'repo',
+          path: repoDir,
+          machine: null,
+          defaultBranch: 'main',
+        },
+      ],
+    })
+
+    // 1. launchMain via router (local controller)
+    const launchRpc = await bridge.router.dispatch(
+      'projects',
+      { method: 'launchMain', projectSlug: 'proj-red' },
+      { caller: 'local-electron-only' },
+    )
+    expect(JSON.stringify(launchRpc)).not.toContain('VELA_PROJECT_TOKEN')
+    expect(JSON.stringify(launchRpc)).not.toContain('vpt_')
+    const mainEnv = harness.runEnvs.at(-1)!.env
+    expect(mainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
+    const tokMain = mainEnv.VELA_PROJECT_TOKEN!
+
+    // 2. spawn via HTTP POST /v1/projects/rpc (Main calling spawn)
+    const spawnRes = await postHttpRpc(
+      bridge.baseUrl,
+      { method: 'spawn', title: 'Secret worker' },
+      `Bearer ${tokMain}`,
+    )
+    expect(spawnRes.status).toBe(200)
+    expect(JSON.stringify(spawnRes.json)).not.toContain('VELA_PROJECT_TOKEN')
+    expect(JSON.stringify(spawnRes.json)).not.toContain('vpt_')
+    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
+      /^vpt_[0-9a-f]{64}$/,
+    )
+
+    // 3. propose + startProposedThread + startAllProposedThreads via router
+    const propRes = await postHttpRpc(
+      bridge.baseUrl,
+      {
+        method: 'propose',
+        proposals: [{ title: 'Item 1' }, { title: 'Item 2' }],
+      },
+      `Bearer ${tokMain}`,
+    )
+    expect(propRes.status).toBe(200)
+    const proposal = propRes.json.data as {
+      id: string
+      items: Array<{ id: string }>
+    }
+
+    const startOne = await bridge.router.dispatch(
+      'projects',
+      {
+        method: 'startProposedThread',
+        projectSlug: 'proj-red',
+        proposalId: proposal.id,
+        itemId: proposal.items[0]!.id,
+      },
+      { caller: 'local-electron-only' },
+    )
+    expect(JSON.stringify(startOne)).not.toContain('VELA_PROJECT_TOKEN')
+    expect(JSON.stringify(startOne)).not.toContain('vpt_')
+    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
+      /^vpt_[0-9a-f]{64}$/,
+    )
+
+    const startAll = await bridge.router.dispatch(
+      'projects',
+      {
+        method: 'startAllProposedThreads',
+        projectSlug: 'proj-red',
+        proposalId: proposal.id,
+      },
+      { caller: 'local-electron-only' },
+    )
+    expect(JSON.stringify(startAll)).not.toContain('VELA_PROJECT_TOKEN')
+    expect(JSON.stringify(startAll)).not.toContain('vpt_')
+    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
+      /^vpt_[0-9a-f]{64}$/,
+    )
+
+    // 4. handoff via HTTP POST /v1/projects/rpc -> dying old Main MUST NOT receive new Main's token!
+    const handoffRes = await postHttpRpc(
+      bridge.baseUrl,
+      { method: 'handoff', reason: 'rotate context' },
+      `Bearer ${tokMain}`,
+    )
+    expect(handoffRes.status).toBe(200)
+    expect(JSON.stringify(handoffRes.json)).not.toContain('VELA_PROJECT_TOKEN')
+    expect(JSON.stringify(handoffRes.json)).not.toContain('vpt_')
+    const newMainToken = harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN!
+    expect(newMainToken).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(newMainToken).not.toBe(tokMain)
+
+    // Dying old Main token is immediately revoked while new Main token works
+    const oldAfterHandoff = await postHttpRpc(
+      bridge.baseUrl,
+      { method: 'info' },
+      `Bearer ${tokMain}`,
+    )
+    expect(oldAfterHandoff.status).toBe(401)
+    const newAfterHandoff = await postHttpRpc(
+      bridge.baseUrl,
+      { method: 'info' },
+      `Bearer ${newMainToken}`,
+    )
+    expect(newAfterHandoff.status).toBe(200)
   })
 })

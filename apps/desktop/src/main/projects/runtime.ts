@@ -589,13 +589,9 @@ export class ProjectRuntime {
     threadId: string,
     opts?: { manual?: boolean; reclaimZeroPty?: boolean },
   ) {
-    return this.runSerialized(async () => {
-      const res = await this.sleepPolicy.sleepThread(slug, threadId, opts)
-      if (res.slept && res.mode === 'zero_pty') {
-        this.rpcAuth.revokeThreadTokens(slug, threadId)
-      }
-      return res
-    })
+    return this.runSerialized(() =>
+      this.sleepPolicy.sleepThread(slug, threadId, opts),
+    )
   }
 
   sweepIdleThreads() {

@@ -354,21 +354,36 @@ async function ensureP2PTargetMainReady(deps: {
     const prevAddr = project.mainTerminalAddress
     if (prevAddr) {
       const snap = deps.herdrClient.getSnapshot()
-      const isSleeping = Boolean(snap.sleeping?.[prevAddr])
+      const isSleeping = Boolean(
+        deps.sleepPolicy?.isTerminalSleeping(prevAddr) ||
+          snap.sleeping?.[prevAddr],
+      )
       const awakeAddr = deps.sleepPolicy
         ? await deps.sleepPolicy.ensureMainAwake(deps.targetSlug)
         : prevAddr
       const candidateAddr = awakeAddr ?? prevAddr
-      const refreshedSnap = deps.herdrClient.getSnapshot()
-      const liveTerm =
-        refreshedSnap.terminals.find((t) => t.address === candidateAddr) ??
-        (await deps.herdrClient.get(candidateAddr).catch(() => null))
+      const wokeViaSleep = isSleeping || candidateAddr !== prevAddr
+      // Fetch authoritative terminal state after wake so an immediately exited
+      // resumed process (e.g. missing session file) falls through to cold launch.
+      const liveTerm = wokeViaSleep
+        ? ((await deps.herdrClient.get(candidateAddr).catch(() => null)) ??
+          deps.herdrClient
+            .getSnapshot()
+            .terminals.find((t) => t.address === candidateAddr) ??
+          null)
+        : (deps.herdrClient
+            .getSnapshot()
+            .terminals.find((t) => t.address === candidateAddr) ??
+          (await deps.herdrClient.get(candidateAddr).catch(() => null)))
       if (liveTerm?.state === 'live') {
         return {
           terminalAddress: liveTerm.address,
-          wokeTargetMain: isSleeping || candidateAddr !== prevAddr,
+          wokeTargetMain: wokeViaSleep,
           launchedTargetMain: false,
         }
+      }
+      if (wokeViaSleep && candidateAddr !== prevAddr) {
+        await deps.herdrClient.rm?.(candidateAddr).catch(() => {})
       }
     }
 
@@ -424,7 +439,7 @@ export async function deliverP2PMessageToMain(deps: {
     )
   }
 
-  const ready = await ensureP2PTargetMainReady({
+  let ready = await ensureP2PTargetMainReady({
     store: deps.store,
     herdrClient: deps.herdrClient,
     sleepPolicy: deps.sleepPolicy,
@@ -433,49 +448,76 @@ export async function deliverP2PMessageToMain(deps: {
     targetSlug: input.toProject.slug,
   })
 
-  const sendOutcome = await sendWithSettlingRetry({
-    send: async (addr, text, opts) => {
-      deps.onSendDispatch?.({
-        terminalAddress: addr,
-        wokeTargetMain: ready.wokeTargetMain,
-        launchedTargetMain: ready.launchedTargetMain,
-        dispatchedAt: deps.now(),
+  const verifyStillAuthorized = async (): Promise<void> => {
+    if (deps.isDisposed()) {
+      throw new ProjectP2PError('disposed', 'ProjectP2PGateway is disposed.', {
+        correlationId: input.correlationId,
       })
-      try {
-        return await deps.herdrClient.send!(addr, text, opts)
-      } catch (err) {
-        deps.onSendAttemptFailed?.()
-        throw err
+    }
+    await validateP2PProjectsPair(
+      deps.store,
+      input.fromProject.slug,
+      input.toProject.slug,
+    )
+    await deps.assertCanStillDeliver?.()
+  }
+
+  const formattedText = formatP2PDeliveryMessage(input)
+  const attemptSend = (target: TargetMainReadyResult) =>
+    sendWithSettlingRetry({
+      send: async (addr, text, opts) => {
+        deps.onSendDispatch?.({
+          terminalAddress: addr,
+          wokeTargetMain: target.wokeTargetMain,
+          launchedTargetMain: target.launchedTargetMain,
+          dispatchedAt: deps.now(),
+        })
+        try {
+          return await deps.herdrClient.send!(addr, text, opts)
+        } catch (err) {
+          deps.onSendAttemptFailed?.()
+          throw err
+        }
+      },
+      address: target.terminalAddress,
+      text: formattedText,
+      retryDelaysMs: deps.sendRetryDelaysMs,
+      isAborted: deps.isDisposed,
+      beforeAttempt: async () => {
+        await verifyStillAuthorized()
+        return { ok: true, address: target.terminalAddress }
+      },
+    })
+
+  let sendOutcome = await attemptSend(ready)
+  if (
+    !sendOutcome.ok &&
+    sendOutcome.kind === 'not_found' &&
+    ready.wokeTargetMain &&
+    !ready.launchedTargetMain
+  ) {
+    const recheck = await deps.herdrClient
+      .get(ready.terminalAddress)
+      .catch(() => null)
+    if (recheck?.state !== 'live') {
+      await verifyStillAuthorized()
+      await deps.herdrClient.rm?.(ready.terminalAddress).catch(() => {})
+      const launched = await deps.launchMain(input.toProject.slug)
+      ready = {
+        terminalAddress: launched.terminal.address,
+        wokeTargetMain: true,
+        launchedTargetMain: true,
       }
-    },
-    address: ready.terminalAddress,
-    text: formatP2PDeliveryMessage(input),
-    retryDelaysMs: deps.sendRetryDelaysMs,
-    isAborted: deps.isDisposed,
-    beforeAttempt: async () => {
-      if (deps.isDisposed()) {
-        throw new ProjectP2PError(
-          'disposed',
-          'ProjectP2PGateway is disposed.',
-          {
-            correlationId: input.correlationId,
-          },
-        )
-      }
-      // Re-verify bilateral master switch & approval validity right before send
-      // so mid-wake disable/revocation/expiry can NEVER still deliver.
-      await validateP2PProjectsPair(
-        deps.store,
-        input.fromProject.slug,
-        input.toProject.slug,
-      )
-      if (deps.assertCanStillDeliver) {
-        await deps.assertCanStillDeliver()
-      }
-      return { ok: true, address: ready.terminalAddress }
-    },
-  })
+      sendOutcome = await attemptSend(ready)
+    }
+  }
+
   if (!sendOutcome.ok) {
+    if (sendOutcome.aborted || deps.isDisposed()) {
+      throw new ProjectP2PError('disposed', 'ProjectP2PGateway is disposed.', {
+        correlationId: input.correlationId,
+      })
+    }
     throw new ProjectP2PError(
       'delivery_failed',
       `Failed to deliver cross-project message from "${input.fromProject.slug}" to "${input.toProject.slug}" (terminal "${ready.terminalAddress}"): ${sendOutcome.error.message}`,

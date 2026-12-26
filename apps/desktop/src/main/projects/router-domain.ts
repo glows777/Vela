@@ -320,6 +320,25 @@ async function dispatchProjectsRequest(
   }
 }
 
+const REDACTED_RPC_ENV_KEYS = new Set(['VELA_PROJECT_TOKEN'])
+
+/**
+ * Defense-in-depth boundary sanitizer: strips secret per-process bearer tokens
+ * (`VELA_PROJECT_TOKEN`) from all serialized RPC responses so spawned Worker
+ * or handed-off Main credentials can never leak into caller tool output or transcripts.
+ */
+function redactProjectRpcSecrets(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(redactProjectRpcSecrets)
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value
+  const sanitized: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (REDACTED_RPC_ENV_KEYS.has(key)) continue
+    sanitized[key] = redactProjectRpcSecrets(entry)
+  }
+  return sanitized
+}
+
 export function registerProjectsDomain(
   router: HostServiceRouter,
   runtime: ProjectRuntime,
@@ -328,9 +347,11 @@ export function registerProjectsDomain(
   return router.registerDomain(
     {
       contract: projectsRpcContract,
-      handler: (req, ctx) => {
+      handler: async (req, ctx) => {
         const claims = extractClaims(ctx.caller, ctx.sender)
-        return dispatchProjectsRequest(runtime, req, claims)
+        return redactProjectRpcSecrets(
+          await dispatchProjectsRequest(runtime, req, claims),
+        )
       },
     },
     options,

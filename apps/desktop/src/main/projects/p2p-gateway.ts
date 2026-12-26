@@ -384,6 +384,10 @@ export class ProjectP2PGateway {
         timeoutMs,
         approved: false,
       })
+      // Attach rejection sink immediately so mid-delivery `p2pEnabled=false`,
+      // `dispose()`, or `ask_timeout` never causes an unhandled rejection before
+      // `return await askPromise` runs.
+      askPromise.catch(() => {})
       try {
         const delivery = await this.deliverToTargetMain(payload, {
           askKey: key,
@@ -406,7 +410,6 @@ export class ProjectP2PGateway {
           clearTimeout(waiter.timer)
           this.pendingAsks.delete(key)
         }
-        askPromise.catch(() => {})
         throw error
       }
       return await askPromise

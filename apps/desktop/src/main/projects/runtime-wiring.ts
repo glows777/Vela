@@ -176,6 +176,12 @@ export function createProjectRuntimeSubsystems(input: {
     sleepService: herdr.sleepService ?? null,
     launchOptions: options.launchOptions,
     remoteApiProvider: effectiveRemoteApiProvider,
+    onRevokeThreadTokens: (projectSlug, threadId) => {
+      rpcAuth.revokeThreadTokens(projectSlug, threadId)
+    },
+    onRevokeMainTokens: (projectSlug) => {
+      rpcAuth.revokeProjectRoleTokens(projectSlug, 'main')
+    },
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
