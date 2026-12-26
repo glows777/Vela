@@ -28,6 +28,8 @@ public struct SVGPathShape: Shape, Sendable {
 }
 
 enum SVGPathBuilder {
+    private static let maxCommands = 4_096
+
     static func build(pathData: String) -> Path {
         var scanner = Scanner(pathData)
         var path = Path()
@@ -36,11 +38,13 @@ enum SVGPathBuilder {
         var lastCubicControl: CGPoint?
         var lastQuadControl: CGPoint?
         var command: Character?
+        var commandCount = 0
 
-        parseLoop: while true {
+        parseLoop: while commandCount < Self.maxCommands {
             scanner.skipSeparators()
             if scanner.isAtEnd { break parseLoop }
             let loopStart = scanner.position
+            commandCount += 1
 
             if let nextCommand = scanner.readCommand() {
                 command = nextCommand
@@ -196,6 +200,9 @@ enum SVGPathBuilder {
         sweep: Bool
     ) {
         if start == end { return }
+        guard start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite,
+            inputRx.isFinite, inputRy.isFinite, xAxisRotationDegrees.isFinite
+        else { return }
         guard inputRx > 0, inputRy > 0 else {
             path.addLine(to: end)
             return
@@ -213,6 +220,10 @@ enum SVGPathBuilder {
         var rx = inputRx
         var ry = inputRy
         let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+        guard lambda.isFinite else {
+            path.addLine(to: end)
+            return
+        }
         if lambda > 1.0 {
             let root = sqrt(lambda)
             rx *= root
@@ -223,9 +234,17 @@ enum SVGPathBuilder {
         let ry2 = ry * ry
         let x1p2 = x1p * x1p
         let y1p2 = y1p * y1p
+        guard rx2.isFinite, ry2.isFinite, x1p2.isFinite, y1p2.isFinite else {
+            path.addLine(to: end)
+            return
+        }
 
         let numerator = max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
         let denominator = rx2 * y1p2 + ry2 * x1p2
+        guard numerator.isFinite, denominator.isFinite else {
+            path.addLine(to: end)
+            return
+        }
         let factor = denominator == 0 ? 0 : sqrt(numerator / denominator) * (largeArc == sweep ? -1.0 : 1.0)
 
         let cxp = factor * (rx * y1p / ry)
@@ -233,13 +252,18 @@ enum SVGPathBuilder {
 
         let cx = cosPhi * cxp - sinPhi * cyp + (start.x + end.x) * 0.5
         let cy = sinPhi * cxp + cosPhi * cyp + (start.y + end.y) * 0.5
+        guard cxp.isFinite, cyp.isFinite, cx.isFinite, cy.isFinite else {
+            path.addLine(to: end)
+            return
+        }
 
         func vectorAngle(ux: CGFloat, uy: CGFloat, vx: CGFloat, vy: CGFloat) -> CGFloat {
             let dot = ux * vx + uy * vy
             let mag = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
-            guard mag > 0 else { return 0 }
+            guard dot.isFinite, mag.isFinite, mag > 0 else { return 0 }
             let clamped = max(-1.0, min(1.0, dot / mag))
             let angle = acos(clamped)
+            guard angle.isFinite else { return 0 }
             return (ux * vy - uy * vx) < 0 ? -angle : angle
         }
 
@@ -257,9 +281,22 @@ enum SVGPathBuilder {
             deltaAngle += 2 * .pi
         }
 
-        let segments = max(1, Int(ceil(abs(deltaAngle) / (.pi * 0.5))))
+        guard startAngle.isFinite, deltaAngle.isFinite else {
+            path.addLine(to: end)
+            return
+        }
+        let rawSegments = ceil(abs(deltaAngle) / (.pi * 0.5))
+        guard rawSegments.isFinite else {
+            path.addLine(to: end)
+            return
+        }
+        let segments = max(1, min(64, Int(rawSegments)))
         let step = deltaAngle / CGFloat(segments)
         let alpha = (4.0 / 3.0) * tan(step * 0.25)
+        guard step.isFinite, alpha.isFinite else {
+            path.addLine(to: end)
+            return
+        }
 
         var angle = startAngle
         for _ in 0..<segments {
@@ -381,7 +418,7 @@ enum SVGPathBuilder {
                 index = start
                 return nil
             }
-            guard let parsed = Double(String(chars[start..<index])) else {
+            guard let parsed = Double(String(chars[start..<index])), parsed.isFinite, abs(parsed) <= 1e9 else {
                 return nil
             }
             return CGFloat(parsed)

@@ -105,6 +105,7 @@ struct ChatAssistantTurnView: View {
     let highlighted: Bool
     let isLiveTurn: Bool
     let isLatestAssistantTurn: Bool
+    let mcpAppsByToolId: [String: McpAppToolMetadata]
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
 
@@ -128,12 +129,18 @@ struct ChatAssistantTurnView: View {
                 Spacer()
             }
 
-            ForEach(display.renderSegments(isStreaming: isLiveTurn)) { segment in
+            ForEach(display.renderSegments(isStreaming: isLiveTurn, mcpAppsByToolId: mcpAppsByToolId)) { segment in
                 switch segment {
                 case .steps(_, let group):
                     ChatStepGroupCard(group: group, textSize: textSize)
                 case .markdown(_, let text):
                     VelaMarkdownView(markdown: text, textSize: textSize)
+                case .artifactCard(_, let card):
+                    ArtifactCardView(
+                        card: card,
+                        terminalAddress: terminalAddress,
+                        session: session
+                    )
                 case .intelligentUi(let id, let source, let isClosed, let mode):
                     let effectiveClosed = mode == .mdx ? !isLiveTurn : isClosed
                     let handoffRole: IntelligentUISandboxHandoffRole =
@@ -365,6 +372,12 @@ struct ChatLivePreviewView: View {
                                 .allowsHitTesting(false)
                             }
                         }
+                case .artifactCard(let card):
+                    ArtifactCardView(
+                        card: card,
+                        terminalAddress: preview.terminal,
+                        session: session
+                    )
                 case .intelligentUi(let source, let isClosed, let mode):
                     let handoffRole: IntelligentUISandboxHandoffRole =
                         entry.id.hasSuffix(":0")
@@ -389,26 +402,52 @@ struct ChatLivePreviewView: View {
         .accessibilityIdentifier("chatLivePreview")
     }
 
+    private enum LiveRenderPart {
+        case markdown(String)
+        case artifactCard(CanonicalArtifactCard)
+        case intelligentUi(source: String, isClosed: Bool, mode: VelaUiCompileMode)
+    }
+
     private struct IndexedLivePart: Identifiable {
         let id: String
-        let part: VelaUiMarkdownPart
+        let part: LiveRenderPart
     }
 
     private func indexedLiveParts(from prose: String) -> [IndexedLivePart] {
         let raw = VelaUiFenceSplitter.split(prose, isStreaming: true)
         var mdIdx = 0
+        var artIdx = 0
         var iuiIdx = 0
-        return raw.map { part in
+        var out: [IndexedLivePart] = []
+        for part in raw {
             switch part {
-            case .markdown:
-                defer { mdIdx += 1 }
-                return IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: part)
-            case .intelligentUi(_, _, let mode):
-                defer { iuiIdx += 1 }
+            case .markdown(let md):
+                for piece in ArtifactContentSplitter.split(
+                    md,
+                    baseId: "live:\(preview.terminal):md:\(mdIdx)",
+                    isStreaming: true
+                ) {
+                    switch piece {
+                    case .markdown(let safeMd):
+                        out.append(IndexedLivePart(id: "live:\(preview.terminal):md:\(mdIdx)", part: .markdown(safeMd)))
+                        mdIdx += 1
+                    case .artifactCard(let card):
+                        out.append(IndexedLivePart(id: "live:\(preview.terminal):art:\(artIdx)", part: .artifactCard(card)))
+                        artIdx += 1
+                    }
+                }
+            case .intelligentUi(let source, let isClosed, let mode):
                 let kind = mode == .mdx ? "mdx" : "iui"
-                return IndexedLivePart(id: "live:\(preview.terminal):\(kind):\(iuiIdx)", part: part)
+                out.append(
+                    IndexedLivePart(
+                        id: "live:\(preview.terminal):\(kind):\(iuiIdx)",
+                        part: .intelligentUi(source: source, isClosed: isClosed, mode: mode)
+                    )
+                )
+                iuiIdx += 1
             }
         }
+        return out
     }
 }
 #endif

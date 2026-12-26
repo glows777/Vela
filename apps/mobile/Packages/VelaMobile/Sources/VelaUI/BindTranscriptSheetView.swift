@@ -78,7 +78,10 @@ struct BindTranscriptSheetView: View {
                                                 .lineLimit(1)
                                         }
                                         Spacer(minLength: 8)
-                                        if let updatedMs = candidate.updatedAtMs {
+                                        if let updatedMs = candidate.updatedAtMs,
+                                            updatedMs.isFinite,
+                                            abs(updatedMs) < 9_007_199_254_740_991.0
+                                        {
                                             Text(VelaL10n.formatRelativeTime(timestampMs: Int64(updatedMs)))
                                                 .font(.caption2.monospaced())
                                                 .foregroundStyle(colors.inkTertiary)

@@ -49,6 +49,7 @@ public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
     case steps(id: String, group: CanonicalTurnStepGroup)
     case markdown(id: String, text: String)
     case intelligentUi(id: String, source: String, isClosed: Bool, mode: VelaUiCompileMode = .fenced)
+    case artifactCard(id: String, card: CanonicalArtifactCard)
     case image(id: String, image: OutputImage)
 
     public var id: String {
@@ -56,6 +57,7 @@ public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
         case .steps(let id, _),
              .markdown(let id, _),
              .intelligentUi(let id, _, _, _),
+             .artifactCard(let id, _),
              .image(let id, _):
             id
         }
@@ -64,15 +66,19 @@ public enum CanonicalTurnRenderSegment: Sendable, Equatable, Identifiable {
 
 public extension CanonicalTurn {
     /// Expands host-projected `.markdown` segments into full-message MDX or interleaved
-    /// `.markdown` and `.intelligentUi` render segments with stable per-turn IDs (`\(id):iui:\(index)`).
+    /// `.markdown`, `.intelligentUi`, and safe native `.artifactCard` segments with stable per-turn IDs.
     var renderSegments: [CanonicalTurnRenderSegment] {
         renderSegments(isStreaming: false)
     }
 
-    func renderSegments(isStreaming: Bool) -> [CanonicalTurnRenderSegment] {
+    func renderSegments(
+        isStreaming: Bool,
+        mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
+    ) -> [CanonicalTurnRenderSegment] {
         var result: [CanonicalTurnRenderSegment] = []
         var mdIndex = 0
         var iuiIndex = 0
+        var artifactIndex = 0
         for segment in segments {
             switch segment {
             case .steps(let segId, let group):
@@ -83,8 +89,21 @@ public extension CanonicalTurn {
                 for part in VelaUiFenceSplitter.split(text, isStreaming: isStreaming) {
                     switch part {
                     case .markdown(let md):
-                        result.append(.markdown(id: "\(id):md:\(mdIndex)", text: md))
-                        mdIndex += 1
+                        for contentPart in ArtifactContentSplitter.split(
+                            md,
+                            baseId: "\(id):md:\(mdIndex)",
+                            isStreaming: isStreaming
+                        ) {
+                            switch contentPart {
+                            case .markdown(let safeMd):
+                                result.append(.markdown(id: "\(id):md:\(mdIndex)", text: safeMd))
+                                mdIndex += 1
+                            case .artifactCard(let card):
+                                let cardId = "\(id):art:\(artifactIndex)"
+                                artifactIndex += 1
+                                result.append(.artifactCard(id: cardId, card: card))
+                            }
+                        }
                     case .intelligentUi(let source, let isClosed, let mode):
                         result.append(
                             .intelligentUi(
@@ -98,6 +117,10 @@ public extension CanonicalTurn {
                     }
                 }
             }
+        }
+
+        for card in ArtifactSessionExtractor.extractTurnArtifacts(from: self, mcpAppsByToolId: mcpAppsByToolId) {
+            result.append(.artifactCard(id: card.artifactId, card: card))
         }
         return result
     }
@@ -123,6 +146,52 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
     public var totalLines: Int
     public var backgroundRefresh: Bool?
     public var error: String?
+    /// Best-effort SEP-1865 MCP App metadata extracted from wire `tools[].mcpApp` fields
+    /// without mutating generated `HerdrProtocol.generated.swift`.
+    public var mcpAppsByToolId: [String: McpAppToolMetadata]
+
+    private enum CodingKeys: String, CodingKey {
+        case terminal
+        case binding
+        case messages
+        case canonicalTurns
+        case liveTurn
+        case model
+        case sessionTitle
+        case effort
+        case permissionMode
+        case contextUsage
+        case hasEarlier
+        case totalLines
+        case backgroundRefresh
+        case error
+    }
+
+    private struct RawToolMcpProbe: Decodable {
+        let id: String?
+        let mcpApp: McpAppToolMetadata?
+    }
+
+    private struct RawMessageToolsProbe: Decodable {
+        let tools: [RawToolMcpProbe]?
+    }
+
+    private struct RawStepItemProbe: Decodable {
+        let tool: RawToolMcpProbe?
+    }
+
+    private struct RawStepGroupProbe: Decodable {
+        let items: [RawStepItemProbe]?
+    }
+
+    private struct RawSegmentProbe: Decodable {
+        let group: RawStepGroupProbe?
+    }
+
+    private struct RawCanonicalTurnProbe: Decodable {
+        let message: RawMessageToolsProbe?
+        let segments: [RawSegmentProbe]?
+    }
 
     public init(
         terminal: String,
@@ -138,7 +207,8 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         hasEarlier: Bool = false,
         totalLines: Int = 0,
         backgroundRefresh: Bool? = nil,
-        error: String? = nil
+        error: String? = nil,
+        mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
     ) {
         self.terminal = terminal
         self.binding = binding
@@ -154,6 +224,53 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         self.totalLines = totalLines
         self.backgroundRefresh = backgroundRefresh
         self.error = error
+        self.mcpAppsByToolId = mcpAppsByToolId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.terminal = try container.decode(String.self, forKey: .terminal)
+        self.binding = try container.decode(HerdrTranscriptBinding.self, forKey: .binding)
+        self.messages = try container.decode([Message].self, forKey: .messages)
+        self.canonicalTurns = try container.decodeIfPresent([CanonicalTurn].self, forKey: .canonicalTurns)
+        self.liveTurn = try container.decodeIfPresent(CanonicalLiveTurn.self, forKey: .liveTurn)
+        self.model = try container.decodeIfPresent(String.self, forKey: .model)
+        self.sessionTitle = try container.decodeIfPresent(String.self, forKey: .sessionTitle)
+        self.effort = try container.decodeIfPresent(String.self, forKey: .effort)
+        self.permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
+        self.contextUsage = try container.decodeIfPresent(HerdrContextUsage.self, forKey: .contextUsage)
+        self.hasEarlier = try container.decodeIfPresent(Bool.self, forKey: .hasEarlier) ?? false
+        self.totalLines = try container.decodeIfPresent(Int.self, forKey: .totalLines) ?? 0
+        self.backgroundRefresh = try container.decodeIfPresent(Bool.self, forKey: .backgroundRefresh)
+        self.error = try container.decodeIfPresent(String.self, forKey: .error)
+
+        var discoveredMcpApps: [String: McpAppToolMetadata] = [:]
+        if let rawMsgs = try? container.decodeIfPresent([RawMessageToolsProbe].self, forKey: .messages) {
+            for msg in rawMsgs {
+                for tool in msg.tools ?? [] {
+                    if let id = tool.id, let meta = tool.mcpApp {
+                        discoveredMcpApps[id] = meta
+                    }
+                }
+            }
+        }
+        if let rawTurns = try? container.decodeIfPresent([RawCanonicalTurnProbe].self, forKey: .canonicalTurns) {
+            for turn in rawTurns {
+                for tool in turn.message?.tools ?? [] {
+                    if let id = tool.id, let meta = tool.mcpApp {
+                        discoveredMcpApps[id] = meta
+                    }
+                }
+                for seg in turn.segments ?? [] {
+                    for item in seg.group?.items ?? [] {
+                        if let tool = item.tool, let id = tool.id, let meta = tool.mcpApp {
+                            discoveredMcpApps[id] = meta
+                        }
+                    }
+                }
+            }
+        }
+        self.mcpAppsByToolId = discoveredMcpApps
     }
 }
 

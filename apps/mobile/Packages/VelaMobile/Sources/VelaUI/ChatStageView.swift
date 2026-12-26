@@ -173,6 +173,7 @@ public struct ChatStageView: View {
                                             highlighted: isMatch,
                                             isLiveTurn: isLiveTurn,
                                             isLatestAssistantTurn: turn.id == lastAssistantTurnId,
+                                            mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
                                             session: session,
                                             onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
                                         )

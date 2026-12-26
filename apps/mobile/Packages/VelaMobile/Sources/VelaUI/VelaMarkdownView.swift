@@ -2,10 +2,12 @@
 import SwiftUI
 import Textual
 import UIKit
+import VelaProtocol
 
 /// Native iOS 26 Markdown renderer powered by `Textual` (`StructuredText`) styled for
 /// Vela Mono Light / OLED Dark with 4-tier `ChatTextSize`, math support, text selection,
-/// and copyable syntax code cards.
+/// copyable syntax code cards, and defense-in-depth `SafeMarkdownGuard` protection against
+/// `Textual` `TextBuilder` stack overflow on large artifacts or dense inline runs.
 public struct VelaMarkdownView: View {
     public let markdown: String
     public var textSize: ChatTextSize
@@ -30,14 +32,51 @@ public struct VelaMarkdownView: View {
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        StructuredText(markdown: markdown, syntaxExtensions: [.math])
-            .font(.system(size: pointSize ?? textSize.pointSize))
-            .foregroundStyle(foreground ?? colors.ink)
-            // Innermost `.environment(\.codeBlockStyle)` wins over `.structuredTextStyle(.gitHub)`.
-            .textual.codeBlockStyle(VelaMonoCodeBlockStyle(colors: colors))
-            .textual.structuredTextStyle(.gitHub)
-            .textual.overflowMode(.scroll)
-            .textual.textSelection(.enabled)
+        let segments = SafeMarkdownGuard.prepare(markdown)
+
+        if segments.count == 1, case .rich(let chunk, let enableMath) = segments[0] {
+            structuredTextBlock(chunk, enableMath: enableMath, colors: colors)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .rich(let chunk, let enableMath):
+                        structuredTextBlock(chunk, enableMath: enableMath, colors: colors)
+                    case .plainText(let text):
+                        Text(verbatim: text)
+                            .font(.system(size: pointSize ?? textSize.pointSize))
+                            .foregroundStyle(foreground ?? colors.ink)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .artifactCard(let card):
+                        ArtifactCardView(card: card)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func structuredTextBlock(
+        _ chunk: String,
+        enableMath: Bool,
+        colors: VelaMonoColors
+    ) -> some View {
+        StructuredText(
+            markdown: chunk,
+            syntaxExtensions: enableMath ? [.math] : []
+        )
+        .font(.system(size: pointSize ?? textSize.pointSize))
+        .foregroundStyle(foreground ?? colors.ink)
+        // Innermost `.environment(\.codeBlockStyle)` wins over `.structuredTextStyle(.gitHub)`.
+        .textual.codeBlockStyle(VelaMonoCodeBlockStyle(colors: colors))
+        .textual.structuredTextStyle(.gitHub)
+        .textual.overflowMode(.scroll)
+        .textual.textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            SafeMarkdownGuard.isAllowedExternalURL(url) ? .systemAction : .discarded
+        })
     }
 }
 

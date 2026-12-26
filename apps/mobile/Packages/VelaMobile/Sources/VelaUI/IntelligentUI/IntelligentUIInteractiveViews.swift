@@ -228,10 +228,22 @@ struct VelaUiSliderView: View {
     @State private var isDragging = false
     @State private var pendingEchoes: [Double] = []
 
-    private var minVal: Double { node.props["min"]?.doubleValue ?? 0 }
-    private var maxVal: Double { max(minVal + 0.001, node.props["max"]?.doubleValue ?? 100) }
+    private var minVal: Double {
+        let raw = node.props["min"]?.doubleValue ?? 0
+        return raw.isFinite ? min(1e12, max(-1e12, raw)) : 0
+    }
+    private var maxVal: Double {
+        let raw = node.props["max"]?.doubleValue ?? 100
+        let clamped = raw.isFinite ? min(1e12, max(-1e12, raw)) : 100
+        let minSpan = max(0.001, abs(minVal) * 1e-6)
+        return max(minVal + minSpan, clamped)
+    }
     private var stepVal: Double? {
-        guard let step = node.props["step"]?.doubleValue, step > 0 else { return nil }
+        guard let step = node.props["step"]?.doubleValue,
+            step.isFinite,
+            step > 0,
+            step <= (maxVal - minVal)
+        else { return nil }
         return step
     }
     private var propValue: Double {
@@ -326,11 +338,15 @@ struct VelaUiSliderView: View {
     }
 
     private func formattedNumber(_ value: Double) -> String {
-        if let stepVal, stepVal >= 1, value.rounded() == value {
+        guard value.isFinite else { return "0" }
+        if let stepVal, stepVal >= 1, value.rounded() == value, abs(value) < 1e15 {
             return String(Int64(value))
         }
         if value.rounded(.towardZero) == value, abs(value) < 1e12 {
             return String(Int64(value))
+        }
+        if abs(value) >= 1e12 {
+            return String(format: "%.2g", value)
         }
         return String(format: "%.2f", value)
             .replacingOccurrences(of: #"(\.\d*?[1-9])0+$"#, with: "$1", options: .regularExpression)

@@ -96,6 +96,7 @@ public enum VelaL10n {
                 .locale(locale)
             )
         }
+        guard seconds < 1e12 else { return nil }
         let wholeSeconds = Int(seconds)
         return Duration.seconds(wholeSeconds).formatted(
             .units(allowed: [.minutes, .seconds], width: .narrow)
@@ -283,5 +284,43 @@ public enum VelaL10n {
         case "acceptedits", "accept_edits", "accept-edits": return tr("Accept Edits", locale: locale)
         default: return fallback
         }
+    }
+
+    public static func artifactKindLabel(
+        _ kind: ArtifactCardKind,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch kind {
+        case .html: return tr("Interactive Preview", locale: locale, bundle: bundle)
+        case .svg: return tr("Vector Graphic", locale: locale, bundle: bundle)
+        case .jsx, .tsx: return tr("Interactive Component", locale: locale, bundle: bundle)
+        case .mermaid: return tr("Diagram", locale: locale, bundle: bundle)
+        case .markdown, .document: return tr("Document", locale: locale, bundle: bundle)
+        case .image: return tr("Image", locale: locale, bundle: bundle)
+        case .pdf: return tr("PDF Document", locale: locale, bundle: bundle)
+        case .spreadsheet: return tr("Spreadsheet", locale: locale, bundle: bundle)
+        case .presentation: return tr("Presentation", locale: locale, bundle: bundle)
+        case .archive: return tr("Archive", locale: locale, bundle: bundle)
+        case .openArtifacts: return tr("Interactive Artifact", locale: locale, bundle: bundle)
+        case .mcpApp: return tr("Interactive App", locale: locale, bundle: bundle)
+        case .code: return tr("Code Snippet", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func artifactMetricsSummary(
+        lineCount: Int,
+        byteLength: Int,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        var parts: [String] = []
+        if lineCount > 0 {
+            parts.append(tr("\(lineCount) lines", locale: locale, bundle: bundle))
+        }
+        if byteLength > 0 {
+            parts.append(formatByteSize(byteLength, locale: locale))
+        }
+        return parts.joined(separator: " · ")
     }
 }
