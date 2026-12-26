@@ -352,6 +352,38 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Atomically reclaims a stale regular lockfile only if its inode and mtime still
+ * match the previously inspected stat snapshot (preventing TOCTOU theft).
+ */
+export async function reclaimStaleLockByInode(
+  lockPath: string,
+  expectedIno: number,
+  expectedMtimeMs: number,
+): Promise<boolean> {
+  const confirm = await lstat(lockPath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  })
+  if (!confirm) return true
+  if (confirm.isSymbolicLink() || !confirm.isFile()) {
+    throw new Error(`Refusing invalid lockfile at ${lockPath}.`)
+  }
+  if (confirm.ino !== expectedIno || confirm.mtimeMs !== expectedMtimeMs) {
+    return false
+  }
+  const stalePath = `${lockPath}.stale.${process.pid}.${randomUUID()}`
+  try {
+    await rename(lockPath, stalePath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return true
+    return false
+  }
+  await unlink(stalePath).catch(() => {})
+  return true
+}
+
 async function tryReclaimStaleLock(
   lockPath: string,
   staleMs: number,
@@ -382,25 +414,7 @@ async function tryReclaimStaleLock(
     return false
   }
 
-  // Re-verify the exact file inode before renaming away so a newly created lock is never stolen.
-  const confirm = await lstat(lockPath).catch(() => null)
-  if (
-    !confirm ||
-    confirm.ino !== info.ino ||
-    confirm.mtimeMs !== info.mtimeMs
-  ) {
-    return false
-  }
-  const stalePath = `${lockPath}.stale.${process.pid}.${randomUUID()}`
-  try {
-    await rename(lockPath, stalePath)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code
-    if (code === 'ENOENT') return true
-    return false
-  }
-  await unlink(stalePath).catch(() => {})
-  return true
+  return await reclaimStaleLockByInode(lockPath, info.ino, info.mtimeMs)
 }
 
 export type FileLockOptions = {

@@ -1,0 +1,348 @@
+/**
+ * Pure CLI flag, `--add-dir`, environment, label, and repository resolution
+ * helpers for `ProjectLauncher`.
+ *
+ * Verified against local installed CLI `--help` + offline arg parsing:
+ * - `claude`, `codex`, `agy`: repeatable `--add-dir <dir>` supported.
+ * - `pi`, `vela`: no `--add-dir`; mutable paths travel in the initial bootstrap
+ *   message so system-prompt prefixes stay invariant for Prompt Caching.
+ */
+
+import { homedir } from 'node:os'
+import { isAbsolute, posix, resolve } from 'node:path'
+import type {
+  ProjectEngineId,
+  ProjectEngineTarget,
+  ProjectRecord,
+  ProjectRole,
+} from '../../shared/projects.ts'
+import { validateHerdrAddress } from '../herdr/open-herdr.ts'
+import { physicalPath } from './paths.ts'
+import { assertNonEmptyString } from './store-schemas.ts'
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars in CLI flags and paths
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const SAFE_EFFORT_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i
+
+export type EngineCliCapability = {
+  readonly supportsAddDir: boolean
+  readonly addDirFlag: '--add-dir' | null
+  readonly modelFlag: '--model' | '-m'
+  readonly effortFlag: '--effort' | '--thinking' | 'codex-config'
+}
+
+export const ENGINE_CLI_CAPABILITIES: Readonly<
+  Record<ProjectEngineId, EngineCliCapability>
+> = {
+  claude: {
+    supportsAddDir: true,
+    addDirFlag: '--add-dir',
+    modelFlag: '--model',
+    effortFlag: '--effort',
+  },
+  codex: {
+    supportsAddDir: true,
+    addDirFlag: '--add-dir',
+    modelFlag: '-m',
+    effortFlag: 'codex-config',
+  },
+  agy: {
+    supportsAddDir: true,
+    addDirFlag: '--add-dir',
+    modelFlag: '--model',
+    effortFlag: '--effort',
+  },
+  pi: {
+    supportsAddDir: false,
+    addDirFlag: null,
+    modelFlag: '--model',
+    effortFlag: '--thinking',
+  },
+  vela: {
+    supportsAddDir: false,
+    addDirFlag: null,
+    modelFlag: '--model',
+    effortFlag: '--thinking',
+  },
+}
+
+export type ProjectRemoteApiCredentials = {
+  apiUrl: string
+  token?: string
+}
+
+function assertSafeCliValue(raw: string, label: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error(`Invalid ${label}: expected a non-empty value.`)
+  }
+  if (CONTROL_CHARS_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: control characters are not allowed.`)
+  }
+  if (trimmed.startsWith('-')) {
+    throw new Error(`Invalid ${label}: value must not start with "-".`)
+  }
+  return trimmed
+}
+
+export function dedupeLocalPaths(
+  paths: readonly string[],
+  excludePath?: string,
+  homeDir?: string,
+): string[] {
+  const effectiveHome = homeDir?.trim() || homedir()
+  const seen = new Set<string>()
+  if (excludePath) {
+    try {
+      seen.add(physicalPath(excludePath))
+    } catch {
+      seen.add(resolve(excludePath))
+    }
+  }
+  const out: string[] = []
+  for (const raw of paths) {
+    const trimmed = raw.trim()
+    if (!trimmed || CONTROL_CHARS_RE.test(trimmed) || trimmed.startsWith('-')) {
+      continue
+    }
+    const expanded = trimmed.replace(/^~(?=[/\\]|$)/, () => effectiveHome)
+    const resolved = isAbsolute(expanded) ? resolve(expanded) : expanded
+    let canonical = resolved
+    try {
+      canonical = physicalPath(resolved)
+    } catch {
+      canonical = resolved
+    }
+    if (seen.has(canonical)) continue
+    seen.add(canonical)
+    out.push(canonical)
+  }
+  return out
+}
+
+/**
+ * Builds verified engine CLI `argv` for a Project Main or Worker session.
+ * Never mutates `--system-prompt` / `--append-system-prompt` with mutable project
+ * directories so Prompt Cache prefixes stay invariant across turns.
+ */
+export function buildProjectEngineArgv(input: {
+  target: ProjectEngineTarget
+  mountDirs: readonly string[]
+  initialPrompt?: string
+}): {
+  argv: string[]
+  nativeMountedDirs: string[]
+  unmountedDirs: string[]
+} {
+  const { target } = input
+  const capability = ENGINE_CLI_CAPABILITIES[target.engine]
+  const argv: string[] = [target.engine]
+
+  if (target.model?.trim()) {
+    const model = assertSafeCliValue(target.model, 'engine model')
+    argv.push(capability.modelFlag, model)
+  }
+
+  if (target.effort?.trim()) {
+    const effort = target.effort.trim()
+    if (!SAFE_EFFORT_RE.test(effort)) {
+      throw new Error(`Invalid engine effort "${effort}".`)
+    }
+    if (capability.effortFlag === 'codex-config') {
+      argv.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`)
+    } else {
+      argv.push(capability.effortFlag, effort)
+    }
+  }
+
+  const nativeMountedDirs: string[] = []
+  const unmountedDirs: string[] = []
+  for (const dir of input.mountDirs) {
+    const safeDir = assertSafeCliValue(dir, 'mount directory')
+    if (capability.supportsAddDir && capability.addDirFlag) {
+      argv.push(capability.addDirFlag, safeDir)
+      nativeMountedDirs.push(safeDir)
+    } else {
+      unmountedDirs.push(safeDir)
+    }
+  }
+
+  const prompt = input.initialPrompt?.trim()
+  if (prompt) {
+    if (target.engine === 'agy') {
+      argv.push(`--prompt-interactive=${prompt}`)
+    } else {
+      // Terminate options with `--` so Claude's variadic `--add-dir <dirs...>`
+      // can never consume the prompt as a directory argument.
+      argv.push('--', prompt)
+    }
+  }
+
+  return { argv, nativeMountedDirs, unmountedDirs }
+}
+
+export function buildProjectEnv(input: {
+  project: ProjectRecord
+  threadId: string
+  role: ProjectRole
+  projectsSockFile: string
+  remoteApi?: ProjectRemoteApiCredentials | null
+}): Record<string, string> {
+  const env: Record<string, string> = {
+    VELA_PROJECT_ID: input.project.id,
+    VELA_PROJECT_SLUG: input.project.slug,
+    VELA_THREAD_ID: input.threadId,
+    VELA_PROJECT_ROLE: input.role,
+    VELA_PROJECT_SOCK: input.projectsSockFile,
+  }
+  const apiUrl = input.remoteApi?.apiUrl?.trim()
+  if (apiUrl) {
+    if (CONTROL_CHARS_RE.test(apiUrl)) {
+      throw new Error(
+        'Invalid VELA_PROJECT_API URL: control characters rejected.',
+      )
+    }
+    env.VELA_PROJECT_API = apiUrl
+    const token = input.remoteApi?.token?.trim()
+    if (token) {
+      if (CONTROL_CHARS_RE.test(token)) {
+        throw new Error(
+          'Invalid VELA_PROJECT_TOKEN: control characters rejected.',
+        )
+      }
+      env.VELA_PROJECT_TOKEN = token
+    }
+  }
+  return env
+}
+
+export function mergeProjectLabels(
+  extraLabels: Readonly<Record<string, string>> | undefined,
+  requiredLabels: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (extraLabels) {
+    for (const [k, v] of Object.entries(extraLabels)) {
+      if (typeof v === 'string') out[k] = v
+    }
+  }
+  return { ...out, ...requiredLabels }
+}
+
+/** Normalizes a terminal address, stripping an optional `herdr:` URI prefix. */
+export function normalizeProjectTerminalAddress(rawAddress: string): string {
+  const trimmed = rawAddress.trim()
+  const withoutScheme = trimmed.startsWith('herdr:')
+    ? trimmed.slice('herdr:'.length).trim()
+    : trimmed
+  return validateHerdrAddress(withoutScheme)
+}
+
+function normalizePathForRepoMatch(
+  rawPath: string,
+  machine: string | null,
+): string {
+  const trimmed = rawPath.trim().replace(/\/+$/, '') || '/'
+  if (machine === null) {
+    try {
+      return physicalPath(trimmed)
+    } catch {
+      return resolve(trimmed)
+    }
+  }
+  return posix.normalize(trimmed).replace(/\/+$/, '') || '/'
+}
+
+export function matchProjectRepoId(
+  project: ProjectRecord,
+  repoRoot: string | null,
+  machine: string | null,
+): string | undefined {
+  if (!repoRoot) return undefined
+  const normalizedRoot = normalizePathForRepoMatch(repoRoot, machine)
+  for (const repo of project.repos) {
+    if (repo.machine !== machine) continue
+    if (normalizePathForRepoMatch(repo.path, machine) === normalizedRoot) {
+      return repo.id
+    }
+  }
+  return undefined
+}
+
+export function resolveWorkerRepoTarget(
+  project: ProjectRecord,
+  input: {
+    repoId?: string
+    repoPath?: string
+    machine?: string | null
+    baseRef?: string
+  },
+): {
+  repoId?: string
+  repoPath: string
+  machine: string | null
+  defaultBranch: string
+} {
+  if (input.repoId !== undefined) {
+    const found = project.repos.find((r) => r.id === input.repoId)
+    if (!found) {
+      throw new Error(
+        `Repository "${input.repoId}" is not configured in project "${project.slug}".`,
+      )
+    }
+    return {
+      repoId: found.id,
+      repoPath: found.path,
+      machine: found.machine,
+      defaultBranch: found.defaultBranch,
+    }
+  }
+  if (input.repoPath !== undefined) {
+    const repoPath = assertNonEmptyString(input.repoPath, 'repoPath')
+    const machine = input.machine?.trim() || null
+    const matched = project.repos.find(
+      (r) =>
+        r.machine === machine &&
+        normalizePathForRepoMatch(r.path, machine) ===
+          normalizePathForRepoMatch(repoPath, machine),
+    )
+    return {
+      ...(matched ? { repoId: matched.id } : {}),
+      repoPath,
+      machine,
+      defaultBranch: input.baseRef?.trim() || matched?.defaultBranch || 'HEAD',
+    }
+  }
+  if (project.repos.length === 1) {
+    const only = project.repos[0]!
+    return {
+      repoId: only.id,
+      repoPath: only.path,
+      machine: only.machine,
+      defaultBranch: only.defaultBranch,
+    }
+  }
+  if (project.repos.length === 0) {
+    throw new Error(
+      `Project "${project.slug}" has no connected repositories. Add a repository or pass repoPath before launching a worker thread.`,
+    )
+  }
+  throw new Error(
+    `Project "${project.slug}" has ${project.repos.length} repositories; specify repoId to choose which repository the worker thread should use.`,
+  )
+}
+
+export function buildWorktreeBranchSuggestion(
+  projectSlug: string,
+  title: string,
+  suffix: string,
+): string {
+  const titleSlug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28)
+    .replace(/-+$/g, '')
+  const seg = titleSlug || 'thread'
+  return `vela/${projectSlug}/${seg}-${suffix}`
+}

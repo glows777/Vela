@@ -19,6 +19,14 @@ export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_DEFAULT_READ_CHUNK_BYTES = 256 * 1024
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 
+export const PROJECT_LABEL_KEY = 'vela.project'
+export const PROJECT_ROLE_LABEL_KEY = 'vela.role'
+export const PROJECT_THREAD_LABEL_KEY = 'vela.thread'
+export const PROJECT_ID_LABEL_KEY = 'vela.project.id'
+export const PROJECT_GIT_BRANCH_LABEL_KEY = 'git.branch'
+
+export type ProjectRole = 'main' | 'thread'
+
 export type ProjectEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 
 export type ProjectEngineTarget = {
@@ -65,6 +73,21 @@ export type ProjectThreadStatus =
   | 'working'
   | 'ready_for_review'
   | 'done'
+
+export type ProjectThreadTodoStatus = 'pending' | 'in_progress' | 'completed'
+
+export type ProjectThreadTodoItem = {
+  id?: string
+  text: string
+  status: ProjectThreadTodoStatus
+  activeForm?: string
+}
+
+export type ProjectThreadTodoSummary = {
+  completed: number
+  total: number
+  items: ProjectThreadTodoItem[]
+}
 
 export type ProjectThreadRef = {
   id: string
