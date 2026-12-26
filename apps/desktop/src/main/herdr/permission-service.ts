@@ -29,12 +29,7 @@ import {
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
-import {
-  extractCodexOsc7577RefFromTerminal,
-  extractStaticSessionRef,
-  type ResumableEngineId,
-  toStaticResumeTarget,
-} from '../../shared/herdr-resume.ts'
+import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { hasPiTelemetryExtensionArg } from './adapters/pi/launch.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
@@ -43,14 +38,11 @@ import {
   type HerdrLaunchOptions,
   launchHerdrTerminal,
 } from './launch.ts'
-import {
-  detectTerminalEngine,
-  isValidSessionId,
-  isValidVelaSessionId,
-} from './parsers/normalize.ts'
+import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { validateSafeLocalPiPath } from './resume-terminal.ts'
+import { resolveTerminalSessionIdentity } from './session-identity.ts'
 import { createKeyedLock } from './side-chat-io.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
@@ -371,16 +363,6 @@ function resolveSpaceId(
   return docId ?? cleanSpaceId(terminal.labels[HERDR_SPACE_LABEL])
 }
 
-function isValidResumeId(
-  engine: ResumableEngineId,
-  sessionId: string | undefined,
-): sessionId is string {
-  if (!sessionId || sessionId.startsWith('-')) return false
-  return engine === 'vela'
-    ? isValidVelaSessionId(sessionId)
-    : isValidSessionId(sessionId)
-}
-
 export class HerdrPermissionService implements HerdrPermissionServiceLike {
   private readonly client: HerdrPermissionClient
   private readonly resolveActiveBinding?: HerdrPermissionServiceOptions['resolveActiveBinding']
@@ -543,20 +525,18 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
       }
     }
 
-    const staticRef =
-      extractCodexOsc7577RefFromTerminal(live) ??
-      toStaticResumeTarget(extractStaticSessionRef(live))
+    const identity = resolveTerminalSessionIdentity({
+      terminal: live,
+      activeBinding: binding,
+    })
     const boundRef =
-      binding?.kind === 'file' &&
-      isValidResumeId(binding.engine, binding.sessionId)
+      identity && !identity.pending && identity.engine === engine
         ? {
-            engine: binding.engine,
-            sessionId: binding.sessionId,
-            path: binding.path,
+            engine: identity.engine,
+            sessionId: identity.sessionId,
+            ...(identity.path ? { path: identity.path } : {}),
           }
-        : staticRef && staticRef.engine === engine
-          ? staticRef
-          : null
+        : null
 
     const isFreshEmpty =
       live.turn === 0 &&

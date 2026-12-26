@@ -75,6 +75,7 @@ type HerdrSleepClient = {
   rm(address: string): Promise<void>
   keys(address: string, keys: string[]): Promise<HerdrKeysResult>
   readScreen(address: string): Promise<HerdrReadResult>
+  label?(address: string, labels: Record<string, string>): Promise<unknown>
   attach(
     opts: HerdrAttachOptions,
     handlers: { onData: (data: Uint8Array) => void },
@@ -350,6 +351,7 @@ export class HerdrSleepService {
     const ref = await resolveSleepSessionRef(
       terminal,
       this.opts.resolveActiveBinding,
+      this.opts.client.label?.bind(this.opts.client),
     )
     if (!ref) return { slept: false, reason: 'no_session' }
 

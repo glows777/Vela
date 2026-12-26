@@ -5,13 +5,14 @@
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { getMainTranslator } from '../../../i18n.ts'
 import { isValidVelaSessionId } from '../../parsers/normalize.ts'
+import type { IdentityClaim } from '../../session-identity.ts'
 import { runVelaFirstTurn, runVelaFollowUpTurn } from '../../side-chat-vela.ts'
 import { listRemoteVelaCandidates } from '../../vela-remote.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
   builtinCommand as builtin,
   extractArgvFlagValue,
-  makePendingBinding,
+  resolveAdapterClaimsBinding,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
 import {
@@ -91,24 +92,32 @@ export const velaAdapter: HerdrEngineAdapter = {
     return val && isValidVelaSessionId(val) ? { sessionId: val } : null
   },
 
-  async resolveBinding(ctx) {
+  async collectIdentityClaims(ctx) {
+    const phase = ctx.claimPhase ?? 'all'
+    if (phase === 'live') return []
     const hint = velaAdapter.argvHint?.(ctx.argv)
-    if (hint?.sessionId) {
-      return {
+    if (!hint?.sessionId) return []
+    const claim: IdentityClaim = {
+      engine: 'vela',
+      sessionId: hint.sessionId,
+      tier: 'P4',
+      source: 'launch_argv',
+      binding: {
         kind: 'vela-rpc',
         engine: 'vela',
         sessionId: hint.sessionId,
         source: 'argv',
-      }
+      },
     }
-    if (ctx.isGuiLaunch && ctx.isLive) {
-      return makePendingBinding('vela')
-    }
-    return {
-      kind: 'unbound',
-      engine: 'vela',
-      reason: 'missing_vela_session_label',
-    }
+    return [claim]
+  },
+
+  async resolveBinding(ctx) {
+    return resolveAdapterClaimsBinding(
+      velaAdapter,
+      ctx,
+      'missing_vela_session_label',
+    )
   },
 
   async listCandidates(ctx) {

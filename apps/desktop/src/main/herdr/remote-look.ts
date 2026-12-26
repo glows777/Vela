@@ -8,7 +8,6 @@ import { posix } from 'node:path'
 import { type HerdrSnapshot, unwrapHerdrShellArgv } from '../../shared/herdr.ts'
 import {
   extractCodexOsc7577RefFromTerminal,
-  extractCodexResumeIdFromArgv,
   parseHerdrSessionLabel,
 } from '../../shared/herdr-resume.ts'
 import {
@@ -146,19 +145,11 @@ export function collectRemoteLookRequestForTerminal(
   if (engine === 'claude' && isValidPid(probePid)) {
     req.claudePids = [probePid]
   } else if (engine === 'codex' && isValidPid(probePid)) {
-    const argv = unwrapHerdrShellArgv(
-      terminal.foreground?.argv.length
-        ? terminal.foreground.argv
-        : terminal.argv,
-    )
-    const hasKeepResume =
-      !terminal.labels['vela.session'] &&
-      Boolean(
-        extractCodexOsc7577RefFromTerminal(terminal) ||
-          extractCodexResumeIdFromArgv(argv) ||
-          extractCodexResumeIdFromArgv(terminal.argv),
-      )
-    if (!hasKeepResume) req.codexPids = [probePid]
+    // Only skip remote FD/lock probing when P1 OSC 7577 telemetry is already present;
+    // P4 launch argv never suppresses live P2 FD discovery.
+    if (!extractCodexOsc7577RefFromTerminal(terminal)) {
+      req.codexPids = [probePid]
+    }
   } else if (engine === 'agy' && isValidPid(probePid)) {
     req.agyPids = [probePid]
   } else if (engine === 'pi') {

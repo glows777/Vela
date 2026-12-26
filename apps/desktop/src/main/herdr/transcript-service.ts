@@ -45,7 +45,6 @@ import {
   type HerdrTranscriptServiceOptions,
   type InFlightEarlierEntry,
   loadTranscriptForBinding,
-  persistAutoSessionLabel,
   resolveActiveTerminalBinding,
   resolveBindingForLoad,
   resolveTranscriptTimingOptions,
@@ -62,6 +61,7 @@ import {
   runWatchedTranscriptRefresh,
 } from './transcript-miss-grace.ts'
 import {
+  clearCollections,
   closeWatchEntry,
   createClientIO,
   invalidateCachedPrefetches,
@@ -93,6 +93,7 @@ type LivePreviewListener = (p: HerdrLivePreview) => void
 
 export class HerdrTranscriptService {
   private readonly client: HerdrTranscriptServiceOptions['client']
+  private readonly labelFn?: HerdrTranscriptServiceOptions['client']['label']
   private readonly fetchVelaMessages?: VelaMessagesFetcher
   private readonly listLocalVelaCandidates?: LocalVelaCandidatesLister
   private readonly io: TranscriptIO
@@ -125,6 +126,7 @@ export class HerdrTranscriptService {
 
   constructor(options: HerdrTranscriptServiceOptions) {
     this.client = options.client
+    this.labelFn = options.client.label?.bind(options.client)
     this.fetchVelaMessages = options.fetchVelaMessages
     this.listLocalVelaCandidates = options.listLocalVelaCandidates
     this.pageSize = options.pageSize
@@ -293,6 +295,8 @@ export class HerdrTranscriptService {
       watchMode,
       forceRebind,
       io: this.io,
+      labelFn: this.labelFn,
+      persisted: this.persistedSessionLabels,
     })
     if (!reused) this.onBindingResolved?.(terminal, binding)
 
@@ -305,12 +309,6 @@ export class HerdrTranscriptService {
       missGrace: this.missGrace,
       restoreCached: (cached) => this.touchCache(address, cached),
       onExpireRefresh: () => this.refreshIfWatched(address, true),
-    })
-    persistAutoSessionLabel({
-      terminal,
-      binding,
-      labelFn: this.client.label?.bind(this.client),
-      persisted: this.persistedSessionLabels,
     })
     const stillDesired = this.isWatchStillDesired(address, expectedWatchGen)
     if (
@@ -392,6 +390,8 @@ export class HerdrTranscriptService {
       cached: this.cache.get(address),
       manual: this.manualBindings.get(address),
       io: this.io,
+      labelFn: this.labelFn,
+      persisted: this.persistedSessionLabels,
     })
   }
 
@@ -447,17 +447,20 @@ export class HerdrTranscriptService {
     })
   }
 
+  private velaDispatchBase() {
+    return {
+      watchedAddresses: this.watched.keys(),
+      getCached: (a: string) => this.cache.get(a),
+      findTerminal: (a: string) => this.findTerminal(a),
+      isLocal: (m: string | null) => this.io.isLocal(m),
+      hub: this.liveStreamHub,
+    }
+  }
+
   /** Pipes live local `vela daemon` stream deltas into `HERDR_LIVE_PREVIEW` for watched terminals. */
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void {
     if (this.disposed || this.paused) return
-    dispatchLocalVelaStreamDelta({
-      delta,
-      watchedAddresses: this.watched.keys(),
-      getCached: (a) => this.cache.get(a),
-      findTerminal: (a) => this.findTerminal(a),
-      isLocal: (m) => this.io.isLocal(m),
-      hub: this.liveStreamHub,
-    })
+    dispatchLocalVelaStreamDelta({ delta, ...this.velaDispatchBase() })
   }
 
   /** Triggers a debounced refresh for any watched local `vela-rpc` terminal bound to `sessionId`. */
@@ -465,11 +468,7 @@ export class HerdrTranscriptService {
     if (this.disposed || this.paused || !sessionId) return
     dispatchLocalVelaSessionChanged({
       sessionId,
-      watchedAddresses: this.watched.keys(),
-      getCached: (a) => this.cache.get(a),
-      findTerminal: (a) => this.findTerminal(a),
-      isLocal: (m) => this.io.isLocal(m),
-      hub: this.liveStreamHub,
+      ...this.velaDispatchBase(),
       onRefresh: (a) => this.scheduleLocalRefresh(a),
     })
   }
@@ -541,7 +540,7 @@ export class HerdrTranscriptService {
     this.slashEcho.dispose()
     this.unwatchAll()
     invalidateCachedPrefetches(this.cache.values())
-    for (const c of [
+    clearCollections([
       this.watchGen,
       this.cache,
       this.manualBindings,
@@ -555,9 +554,7 @@ export class HerdrTranscriptService {
       this.remoteProcessSig,
       this.livePreviewListeners,
       this.listeners,
-    ]) {
-      c.clear()
-    }
+    ])
   }
 
   private bumpWatchGen(address: string): number {
@@ -590,7 +587,7 @@ export class HerdrTranscriptService {
         isStopped: () => this.disposed || this.paused,
         hasInFlightRefresh: (a) => this.inFlightRefreshes.has(a),
         missGrace: this.missGrace,
-        labelFn: this.client.label?.bind(this.client),
+        labelFn: this.labelFn,
         persistedSessionLabels: this.persistedSessionLabels,
         onBindingResolved: this.onBindingResolved,
         onClearLivePreview: (a) => {
@@ -741,9 +738,7 @@ export class HerdrTranscriptService {
       throttleMs: this.timing.remoteWorkingPollMs,
       allowImmediate,
       markCompleted,
-      onRefresh: () => {
-        void this.refreshWatched(address)
-      },
+      onRefresh: () => void this.refreshWatched(address),
     })
   }
 
@@ -768,8 +763,10 @@ export class HerdrTranscriptService {
     if (this.lastEmittedSig.get(state.terminal) === sig) return
     this.lastEmittedSig.set(state.terminal, sig)
     this.emit(state)
-    const committed = buildCommittedTranscriptMeta(state)
-    this.liveStreamHub.notifyTranscriptCommitted(state.terminal, committed)
+    this.liveStreamHub.notifyTranscriptCommitted(
+      state.terminal,
+      buildCommittedTranscriptMeta(state),
+    )
   }
 
   private touchCache(address: string, entry: TranscriptCacheEntry): void {

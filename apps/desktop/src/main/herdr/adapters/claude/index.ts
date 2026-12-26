@@ -38,6 +38,7 @@ import {
 } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
 import {
+  collectLiveAndArgvClaims,
   extractArgvFlagValue,
   extractTitleFromJsonlHead,
   findUniqueEngineFile,
@@ -45,7 +46,7 @@ import {
   jsonlStem,
   listEngineFileCandidates,
   makeFileBinding,
-  makePendingBinding,
+  resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -258,32 +259,56 @@ export const claudeAdapter: HerdrEngineAdapter = {
       : null
   },
 
+  async collectIdentityClaims(ctx) {
+    return collectLiveAndArgvClaims({
+      phase: ctx.claimPhase,
+      isLive: ctx.isLive,
+      probePid: ctx.probePid,
+      collectLive: async (pid) => {
+        const pidBound = await resolveClaudePid(
+          pid,
+          ctx.on,
+          ctx.io,
+          ctx.remoteLook,
+        )
+        return pidBound
+          ? {
+              engine: 'claude',
+              sessionId: pidBound.sessionId,
+              tier: 'P2',
+              source: 'live_pid_session',
+              path: pidBound.path,
+              binding: pidBound,
+            }
+          : null
+      },
+      collectArgv: async () => {
+        const hint = claudeAdapter.argvHint?.(ctx.argv)
+        if (!hint?.sessionId) return null
+        const bound = await claudeAdapter.resolveById?.(
+          hint.sessionId,
+          ctx.cwd,
+          'argv',
+          ctx.on,
+          ctx.io,
+          ctx.remoteLook,
+        )
+        return bound
+          ? {
+              engine: 'claude',
+              sessionId: bound.sessionId,
+              tier: 'P4',
+              source: 'launch_argv',
+              path: bound.path,
+              binding: bound,
+            }
+          : null
+      },
+    })
+  },
+
   async resolveBinding(ctx) {
-    if (isValidPid(ctx.probePid)) {
-      const pidBound = await resolveClaudePid(
-        ctx.probePid,
-        ctx.on,
-        ctx.io,
-        ctx.remoteLook,
-      )
-      if (pidBound) return pidBound
-    }
-    const hint = claudeAdapter.argvHint?.(ctx.argv)
-    if (hint?.sessionId) {
-      const bound = await claudeAdapter.resolveById?.(
-        hint.sessionId,
-        ctx.cwd,
-        'argv',
-        ctx.on,
-        ctx.io,
-        ctx.remoteLook,
-      )
-      if (bound) return bound
-    }
-    if (ctx.isGuiLaunch && ctx.isLive) {
-      return makePendingBinding('claude')
-    }
-    return { kind: 'unbound', engine: 'claude', reason: 'no_session_proof' }
+    return resolveAdapterClaimsBinding(claudeAdapter, ctx)
   },
 
   parseTranscript: parseClaudeTranscript,

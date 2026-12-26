@@ -21,6 +21,7 @@ import {
 import type {
   FileSessionBinding,
   PendingSessionBinding,
+  SessionBinding,
   SessionCandidate,
   TranscriptEngine,
   TranscriptIO,
@@ -30,6 +31,11 @@ import {
   type RemoteMachineLook,
 } from '../remote-look.ts'
 import { readLocalBoundedNoFollow } from '../safe-fs.ts'
+import {
+  type IdentityClaim,
+  identityToSessionBinding,
+  resolveSessionIdentity,
+} from '../session-identity.ts'
 import { extractSessionTitleForBinding } from '../session-title-extract.ts'
 
 const FIND_TIMEOUT_SEC = 5
@@ -471,4 +477,72 @@ export function builtinCommand(
 
 export function isValidUuidStem(stem: string | null): string | null {
   return stem && isValidSessionId(stem) ? stem : null
+}
+
+/** Shared claim collection for adapters with a P2 live proof and P4 argv hint. */
+export async function collectLiveAndArgvClaims(input: {
+  readonly phase?: 'live' | 'fallback' | 'all'
+  readonly isLive: boolean
+  readonly probePid: number | null
+  readonly collectLive: (pid: number) => Promise<IdentityClaim | null>
+  readonly collectArgv: () => Promise<IdentityClaim | null>
+}): Promise<IdentityClaim[]> {
+  const phase = input.phase ?? 'all'
+  const claims: IdentityClaim[] = []
+  let hasConfirmedLive = false
+
+  if (
+    (phase === 'all' || phase === 'live') &&
+    input.isLive &&
+    typeof input.probePid === 'number' &&
+    Number.isInteger(input.probePid) &&
+    input.probePid > 0
+  ) {
+    const liveClaim = await input.collectLive(input.probePid)
+    if (liveClaim) {
+      claims.push(liveClaim)
+      if (!liveClaim.pending) hasConfirmedLive = true
+    }
+  }
+
+  if ((phase === 'all' || phase === 'fallback') && !hasConfirmedLive) {
+    const argvClaim = await input.collectArgv()
+    if (argvClaim) claims.push(argvClaim)
+  }
+
+  return claims
+}
+
+/**
+ * Resolves a single adapter's factual `IdentityClaim`s through the canonical
+ * `resolveSessionIdentity` arbiter so adapters never implement divergent priority logic.
+ */
+export async function resolveAdapterClaimsBinding<
+  TCtx extends {
+    readonly terminal: { readonly labels: Readonly<Record<string, string>> }
+    readonly isLive: boolean
+    readonly isGuiLaunch: boolean
+    readonly claimPhase?: 'live' | 'fallback' | 'all'
+  },
+>(
+  adapter: {
+    readonly id: string
+    collectIdentityClaims(ctx: TCtx): Promise<IdentityClaim[]>
+  },
+  ctx: TCtx,
+  unboundReason?: string,
+): Promise<SessionBinding> {
+  const claims = await adapter.collectIdentityClaims({
+    ...ctx,
+    claimPhase: ctx.claimPhase ?? 'all',
+  })
+  const identity = resolveSessionIdentity(claims, {
+    currentVelaSessionLabel: ctx.terminal.labels['vela.session'],
+  })
+  return identityToSessionBinding(identity, {
+    engine: adapter.id,
+    isLive: ctx.isLive,
+    isGuiLaunch: ctx.isGuiLaunch,
+    unboundReason,
+  })
 }

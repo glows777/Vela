@@ -11,6 +11,7 @@ import {
   isValidSessionId,
 } from '../../parsers/normalize.ts'
 import { parsePiTranscript } from '../../parsers/pi.ts'
+import type { IdentityClaim } from '../../session-identity.ts'
 import type { SideChatCleanupRecord } from '../../side-chat-cleanup.ts'
 import {
   buildPiEnv,
@@ -39,6 +40,7 @@ import {
   listEngineFileCandidates,
   makeFileBinding,
   makePendingBinding,
+  resolveAdapterClaimsBinding,
   validateTranscriptPath,
 } from '../shared.ts'
 import type { HerdrEngineAdapter } from '../types.ts'
@@ -149,13 +151,25 @@ export const piAdapter: HerdrEngineAdapter = {
       : null
   },
 
-  async resolveBinding(ctx) {
+  async collectIdentityClaims(ctx) {
+    const phase = ctx.claimPhase ?? 'all'
+    if (phase === 'live') return []
+    const claims: IdentityClaim[] = []
     const hint = piAdapter.argvHint?.(ctx.argv)
     if (hint?.path) {
       const abs = validateTranscriptPath('pi', hint.path, ctx.on, ctx.io)
       const id = abs ? piIdFromPath(abs) : null
-      if (abs && id)
-        return makeFileBinding('pi', id, abs, 'argv', ctx.on, ctx.io)
+      if (abs && id) {
+        const bound = makeFileBinding('pi', id, abs, 'argv', ctx.on, ctx.io)
+        claims.push({
+          engine: 'pi',
+          sessionId: id,
+          tier: 'P4',
+          source: 'launch_argv',
+          path: bound.path,
+          binding: bound,
+        })
+      }
     } else if (hint?.sessionId) {
       const bound = await piAdapter.resolveById?.(
         hint.sessionId,
@@ -165,13 +179,31 @@ export const piAdapter: HerdrEngineAdapter = {
         ctx.io,
         ctx.remoteLook,
       )
-      if (bound) return bound
-      if (ctx.isLive) return makePendingBinding('pi', hint.sessionId)
+      if (bound) {
+        claims.push({
+          engine: 'pi',
+          sessionId: bound.sessionId,
+          tier: 'P4',
+          source: 'launch_argv',
+          path: bound.path,
+          binding: bound,
+        })
+      } else if (ctx.isLive) {
+        claims.push({
+          engine: 'pi',
+          sessionId: hint.sessionId,
+          tier: 'P4',
+          source: 'launch_argv',
+          pending: true,
+          binding: makePendingBinding('pi', hint.sessionId),
+        })
+      }
     }
-    if (ctx.isGuiLaunch && ctx.isLive) {
-      return makePendingBinding('pi')
-    }
-    return { kind: 'unbound', engine: 'pi', reason: 'no_session_proof' }
+    return claims
+  },
+
+  async resolveBinding(ctx) {
+    return resolveAdapterClaimsBinding(piAdapter, ctx)
   },
 
   parseTranscript: parsePiTranscript,

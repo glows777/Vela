@@ -19,15 +19,16 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import { extractAllowedLaunchFlags } from '../../shared/herdr-ops.ts'
-import {
-  extractCodexOsc7577RefFromTerminal,
-  extractStaticSessionRef,
-  type ResumableEngineId,
-  toStaticResumeTarget,
-} from '../../shared/herdr-resume.ts'
+import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { isValidSessionId, isValidVelaSessionId } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { validateSafeLocalPiPath } from './resume-terminal.ts'
+import {
+  ensurePersistedSessionIdentity,
+  formatVelaSessionLabel,
+  type ResolvedSessionIdentity,
+  resolveTerminalSessionIdentity,
+} from './session-identity.ts'
 import {
   isRestingTerminal,
   posixShellQuote,
@@ -185,7 +186,7 @@ export function buildRelaunchLabels(
   safePiPath?: string,
 ): Record<string, string> {
   return {
-    'vela.session': `${rec.agent}:id:${rec.sessionId}`,
+    'vela.session': formatVelaSessionLabel(rec.agent, rec.sessionId),
     ...(rec.title ? { [HERDR_TITLE_LABEL]: rec.title } : {}),
     ...(rec.pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
     ...(rec.agent === 'pi' && safePiPath
@@ -233,54 +234,60 @@ export function savePersistedSleepRecords(
   }
 }
 
+/**
+ * Resolves the canonical sleep session identity via `resolveTerminalSessionIdentity`
+ * (`P0 > P1 > P2 > P3 > P4`) and unconditionally writes through `vela.session` onto
+ * `hc` before the process is put to sleep so recovery remains `O(1)` regardless of
+ * launch origin.
+ */
 export async function resolveSleepSessionRef(
   terminal: HerdrTerminal,
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>,
+  labelFn?: (
+    terminal: string,
+    labels: Record<string, string>,
+  ) => Promise<unknown>,
 ): Promise<{
   engine: ResumableEngineId
   sessionId: string
   path?: string
 } | null> {
-  const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
-  if (oscRef) return oscRef
-
+  let activeBinding: SessionBinding | null = null
   if (resolveActiveBinding) {
     try {
-      const resolved = await resolveActiveBinding(terminal.address)
-      const binding = resolved?.binding
-      if (
-        binding?.kind === 'vela-rpc' &&
-        isValidResumeId('vela', binding.sessionId)
-      ) {
-        return { engine: 'vela', sessionId: binding.sessionId }
-      }
-      if (
-        binding?.kind === 'file' &&
-        isResumableEngineId(binding.engine) &&
-        isValidResumeId(binding.engine, binding.sessionId)
-      ) {
-        return {
-          engine: binding.engine,
-          sessionId: binding.sessionId,
-          path: binding.path,
-        }
-      }
+      activeBinding =
+        (await resolveActiveBinding(terminal.address))?.binding ?? null
     } catch {
-      // Fall through to static session ref.
+      activeBinding = null
     }
+  }
+  const identity: ResolvedSessionIdentity | null =
+    resolveTerminalSessionIdentity({
+      terminal,
+      activeBinding,
+    })
+  if (!identity || identity.pending) return null
+
+  if (identity.shouldPersistLabel && labelFn) {
+    await ensurePersistedSessionIdentity({
+      terminal,
+      identity,
+      labelFn,
+    })
   }
 
-  const staticRef = toStaticResumeTarget(extractStaticSessionRef(terminal))
-  if (staticRef && isValidResumeId(staticRef.engine, staticRef.sessionId)) {
-    if (staticRef.engine === 'pi' && !staticRef.path) {
-      const piLabelPath = terminal.labels['pi.session_file']?.trim()
-      if (piLabelPath) return { ...staticRef, path: piLabelPath }
-    }
-    return staticRef
+  const piLabelPath =
+    identity.engine === 'pi' && !identity.path
+      ? terminal.labels['pi.session_file']?.trim() || undefined
+      : undefined
+  const path = identity.path ?? piLabelPath
+  return {
+    engine: identity.engine,
+    sessionId: identity.sessionId,
+    ...(path ? { path } : {}),
   }
-  return null
 }
 
 function signalProcessGroup(

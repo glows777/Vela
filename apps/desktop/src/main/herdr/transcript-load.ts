@@ -4,11 +4,7 @@
  */
 
 import type { Message } from '../../shared/bridge.ts'
-import {
-  HERDR_GUI_LAUNCH_LABEL,
-  type HerdrTerminal,
-  type HerdrTranscriptState,
-} from '../../shared/herdr.ts'
+import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
 import { HERDR_SLASH_ECHO_PREFIX } from '../../shared/herdr-slash-echo.ts'
 import {
   type LocalVelaCandidatesLister,
@@ -31,6 +27,12 @@ import type {
   SessionBinding,
   TranscriptIO,
 } from './parsers/types.ts'
+import {
+  ensurePersistedSessionIdentity,
+  identityClaimFromBinding,
+  resolveSessionIdentity,
+  shouldUpgradeSessionIdentity,
+} from './session-identity.ts'
 import {
   createTranscriptSlashEchoTracker,
   type HerdrSlashEchoTracker,
@@ -301,7 +303,8 @@ export async function loadTranscriptForBinding(input: {
 
 /**
  * Re-checks live runtime proofs during a background cache refresh so in-TUI `/resume`
- * switches rebind cleanly without downgrading live proof back to a stale `vela.session` label.
+ * switches rebind cleanly through the canonical `shouldUpgradeSessionIdentity` arbiter
+ * without downgrading live proof back to a stale `vela.session` label.
  */
 async function resolveLiveBackgroundBinding(input: {
   terminal: HerdrTerminal
@@ -323,19 +326,26 @@ async function resolveLiveBackgroundBinding(input: {
           manual: null,
         })
       : cached.binding
-  const isStaleLabelDowngrade =
-    cached.binding.kind !== 'unbound' &&
-    cached.binding.kind !== 'pending' &&
-    cached.binding.source !== 'label' &&
-    cached.binding.source !== 'manual' &&
+  const currentClaim = identityClaimFromBinding(terminal, cached.binding)
+  const candidateClaim = identityClaimFromBinding(terminal, resolved)
+  const currentIdentity = currentClaim
+    ? resolveSessionIdentity([currentClaim], {
+        currentVelaSessionLabel: terminal.labels['vela.session'],
+      })
+    : null
+  const candidateIdentity = candidateClaim
+    ? resolveSessionIdentity([candidateClaim], {
+        currentVelaSessionLabel: terminal.labels['vela.session'],
+      })
+    : null
+  const canUpgrade =
     (resolved.kind === 'file' || resolved.kind === 'vela-rpc') &&
-    resolved.source === 'label' &&
-    terminalBindingSignature(terminal) === cached.bindingSig
-  const binding =
-    (resolved.kind === 'file' || resolved.kind === 'vela-rpc') &&
-    !isStaleLabelDowngrade
-      ? resolved
-      : cached.binding
+    shouldUpgradeSessionIdentity(currentIdentity, candidateIdentity, {
+      bindingSignatureChanged:
+        terminalBindingSignature(terminal) !== cached.bindingSig,
+      isLive: terminal.state === 'live',
+    })
+  const binding = canUpgrade ? resolved : cached.binding
   const bindingKey = bindingKeyOf(binding)
   return {
     binding,
@@ -382,6 +392,7 @@ export async function executeBackgroundRefresh(input: {
     getCurrentCached,
   } = input
   if (
+    isAborted() ||
     !terminal ||
     !cached ||
     cached.bindingKey !== expectedBindingKey ||
@@ -390,13 +401,32 @@ export async function executeBackgroundRefresh(input: {
   ) {
     return null
   }
+  const guardedIo: TranscriptIO = {
+    ...io,
+    readLines: (req) =>
+      isAborted()
+        ? Promise.resolve({ text: '', first: 1, last: 0, lines: 0 })
+        : io.readLines(req),
+    readLocalFile: (path, maxBytes) =>
+      isAborted() ? Promise.resolve(null) : io.readLocalFile(path, maxBytes),
+    exec: (req) =>
+      isAborted()
+        ? Promise.resolve({ code: 1, stdout: '', stderr: '' })
+        : io.exec(req),
+    ...(io.readScreen
+      ? {
+          readScreen: (addr) =>
+            isAborted() ? Promise.resolve(null) : io.readScreen!(addr),
+        }
+      : {}),
+  }
   const { binding, bindingKey, bindingChanged } =
     await resolveLiveBackgroundBinding({
       terminal,
       cached,
       manual,
       allowRebind,
-      io,
+      io: guardedIo,
     })
   if (isAborted() || getCurrentCached() !== cached) {
     return null
@@ -407,7 +437,7 @@ export async function executeBackgroundRefresh(input: {
     cached,
     getCached: getCurrentCached,
     manualKey: manualBindingKeyOf(manual),
-    io,
+    io: guardedIo,
     pageSize,
     fetchVelaMessages,
     getSessionTitle,
@@ -437,7 +467,15 @@ function preserveFinishedCachedBinding(
     (cached.binding.kind === 'file' || cached.binding.kind === 'vela-rpc') &&
     cached.binding.engine === resolved.engine
   ) {
-    return cached.binding
+    const currentClaim = identityClaimFromBinding(terminal, cached.binding)
+    const currentIdentity = currentClaim
+      ? resolveSessionIdentity([currentClaim], {
+          currentVelaSessionLabel: terminal.labels['vela.session'],
+        })
+      : null
+    if (!shouldUpgradeSessionIdentity(currentIdentity, null)) {
+      return cached.binding
+    }
   }
   return resolved
 }
@@ -450,8 +488,19 @@ export async function resolveBindingForLoad(input: {
   watchMode: 'start' | 'refresh' | 'none'
   forceRebind: boolean
   io: TranscriptIO
+  labelFn?: HerdrClient['label']
+  persisted?: Set<string>
 }): Promise<{ binding: SessionBinding; reused: boolean }> {
-  const { terminal, cached, manual, watchMode, forceRebind, io } = input
+  const {
+    terminal,
+    cached,
+    manual,
+    watchMode,
+    forceRebind,
+    io,
+    labelFn,
+    persisted,
+  } = input
   const reused =
     (watchMode === 'refresh' || watchMode === 'none') &&
     !forceRebind &&
@@ -468,6 +517,15 @@ export async function resolveBindingForLoad(input: {
         cached,
         manual,
       )
+  if (labelFn) {
+    persistAutoSessionLabel({
+      terminal,
+      binding,
+      labelFn,
+      persisted: persisted ?? new Set(),
+      hasManualOverride: Boolean(manual),
+    })
+  }
   return { binding, reused }
 }
 
@@ -477,8 +535,10 @@ export async function resolveActiveTerminalBinding(input: {
   cached: TranscriptCacheEntry | undefined
   manual: ManualBinding | undefined
   io: TranscriptIO
+  labelFn?: HerdrClient['label']
+  persisted?: Set<string>
 }): Promise<ResolvedActiveBinding> {
-  const { terminal, cached, manual, io } = input
+  const { terminal, cached, manual, io, labelFn, persisted } = input
   const reuse =
     (cached?.binding.kind === 'file' || cached?.binding.kind === 'vela-rpc') &&
     cached.bindingSig === terminalBindingSignature(terminal) &&
@@ -495,6 +555,14 @@ export async function resolveActiveTerminalBinding(input: {
         cached,
         manual,
       )
+  if (labelFn && !manual) {
+    persistAutoSessionLabel({
+      terminal,
+      binding,
+      labelFn,
+      persisted: persisted ?? new Set(),
+    })
+  }
   return {
     terminal,
     binding,
@@ -504,45 +572,31 @@ export async function resolveActiveTerminalBinding(input: {
 }
 
 /**
- * Best-effort persist or sync `vela.session` when a GUI-launched `codex`/`agy`/`claude`
- * terminal binds (or re-binds after an in-TUI `/resume`) via live runtime proof.
+ * Best-effort unconditional write-through of `vela.session=<engine>:id:<sessionId>`
+ * for ANY terminal launch origin (Vela GUI, ProjectRuntime `--bg --keep`, Herdr.app,
+ * or external `hc run`) whenever a confirmed P1 / P2 / P4 identity is resolved or
+ * switched via in-TUI `/resume`.
  */
 export function persistAutoSessionLabel(input: {
   terminal: HerdrTerminal
   binding: SessionBinding
   labelFn?: HerdrClient['label']
   persisted: Set<string>
+  hasManualOverride?: boolean
 }): void {
-  const { terminal, binding, labelFn, persisted } = input
-  if (
-    terminal.labels[HERDR_GUI_LAUNCH_LABEL] !== '1' ||
-    binding.kind !== 'file' ||
-    (binding.engine !== 'codex' &&
-      binding.engine !== 'agy' &&
-      binding.engine !== 'claude') ||
-    (binding.source !== 'pid' && binding.source !== 'lock') ||
-    typeof labelFn !== 'function'
-  ) {
-    return
-  }
-  const desired = `${binding.engine}:id:${binding.sessionId}`
-  const prefix = `${terminal.address}:`
-  const key = `${prefix}${binding.engine}:${binding.sessionId}`
-  if (terminal.labels['vela.session'] === desired) {
-    for (const existing of [...persisted]) {
-      if (existing.startsWith(prefix)) persisted.delete(existing)
-    }
-    return
-  }
-  if (persisted.has(key)) return
-  for (const existing of [...persisted]) {
-    if (existing.startsWith(prefix)) persisted.delete(existing)
-  }
-  persisted.add(key)
-  void labelFn(terminal.address, {
-    'vela.session': desired,
-  }).catch(() => {
-    persisted.delete(key)
+  const { terminal, binding, labelFn, persisted, hasManualOverride } = input
+  const claim = identityClaimFromBinding(terminal, binding)
+  const identity = claim
+    ? resolveSessionIdentity([claim], {
+        currentVelaSessionLabel: terminal.labels['vela.session'],
+      })
+    : null
+  void ensurePersistedSessionIdentity({
+    terminal,
+    identity,
+    hasManualOverride,
+    labelFn,
+    persisted,
   })
 }
 

@@ -19,23 +19,23 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
-import {
-  extractCodexOsc7577RefFromTerminal,
-  extractStaticSessionRef,
-  type ResumableEngineId,
-  toStaticResumeTarget,
-} from '../../shared/herdr-resume.ts'
+import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
 import {
   assertUnderAllowedRoot,
   detectTerminalEngine,
-  isValidSessionId,
-  isValidVelaSessionId,
-  UUID_RE,
 } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import {
+  ensurePersistedSessionIdentity,
+  extractOsc7577Claim,
+  formatVelaSessionLabel,
+  normalizeIdentitySessionId,
+  type ResolvedSessionIdentity,
+  resolveTerminalSessionIdentity,
+} from './session-identity.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
@@ -47,20 +47,11 @@ const inFlightByClient = new WeakMap<
   Map<string, Promise<HerdrResumeTerminalResult>>
 >()
 
-function normalizeSessionIdForMatch(
-  engine: ResumableEngineId,
-  sessionId: string,
-): string {
-  return engine !== 'vela' && UUID_RE.test(sessionId)
-    ? sessionId.toLowerCase()
-    : sessionId
-}
-
 function resumeDedupKey(
   machine: string | null,
   ref: ResolvedResumeRef,
 ): string {
-  return `${machine ?? ''}:${ref.engine}:${normalizeSessionIdForMatch(ref.engine, ref.sessionId)}`
+  return `${machine ?? ''}:${ref.engine}:${normalizeIdentitySessionId(ref.engine, ref.sessionId)}`
 }
 
 type ResolvedResumeRef = {
@@ -88,43 +79,15 @@ export type ResumeTerminalOptions = {
   launchOptions?: HerdrLaunchOptions
 }
 
-function isValidResumeSessionId(
-  engine: ResumableEngineId,
-  sessionId: string | undefined,
-): sessionId is string {
-  if (!sessionId || sessionId.startsWith('-')) return false
-  return engine === 'vela'
-    ? isValidVelaSessionId(sessionId)
-    : isValidSessionId(sessionId)
-}
-
-function bindingToResumeRef(
-  binding: SessionBinding | null | undefined,
+function identityToResumeRef(
+  identity: ResolvedSessionIdentity | null,
 ): ResolvedResumeRef | null {
-  if (!binding) return null
-  if (binding.kind === 'vela-rpc') {
-    return isValidResumeSessionId('vela', binding.sessionId)
-      ? { engine: 'vela', sessionId: binding.sessionId }
-      : null
+  if (!identity || identity.pending) return null
+  return {
+    engine: identity.engine,
+    sessionId: identity.sessionId,
+    ...(identity.path ? { path: identity.path } : {}),
   }
-  if (binding.kind === 'file') {
-    return isValidResumeSessionId(binding.engine, binding.sessionId)
-      ? {
-          engine: binding.engine,
-          sessionId: binding.sessionId,
-          path: binding.path,
-        }
-      : null
-  }
-  return null
-}
-
-function staticRefToResumeRef(
-  terminal: HerdrTerminal,
-): ResolvedResumeRef | null {
-  const target = toStaticResumeTarget(extractStaticSessionRef(terminal))
-  if (!target) return null
-  return isValidResumeSessionId(target.engine, target.sessionId) ? target : null
 }
 
 export function validateSafeLocalPiPath(
@@ -191,7 +154,11 @@ export function resolveExplicitSpaceIdForTerminal(
   return undefined
 }
 
-const LIVE_RUNTIME_DEDUP_ENGINES = new Set<ResumableEngineId>(['agy', 'codex'])
+const LIVE_RUNTIME_PROBE_ENGINES = new Set<ResumableEngineId>([
+  'agy',
+  'claude',
+  'codex',
+])
 
 function candidateEngineOf(candidate: HerdrTerminal): string | null {
   const detected = detectTerminalEngine(toBindingTerminal(candidate))
@@ -205,33 +172,46 @@ async function resolveLiveCandidateRef(
   targetEngine: ResumableEngineId,
   transcriptService?: ResumeTerminalOptions['transcriptService'],
 ): Promise<ResolvedResumeRef | null> {
-  // Live Codex OSC 7577 records override stale persisted labels and pre-/resume caches.
-  const oscRef = extractCodexOsc7577RefFromTerminal(candidate)
-  if (oscRef) return oscRef
+  // Fast path: P1 OSC 7577 telemetry beats cached/live probes and stale labels.
+  const oscClaim = extractOsc7577Claim(candidate)
+  if (oscClaim) {
+    return identityToResumeRef(
+      resolveTerminalSessionIdentity({ terminal: candidate }),
+    )
+  }
 
-  const cachedRef = bindingToResumeRef(
-    transcriptService?.getCachedBinding?.(candidate.address),
-  )
-  if (cachedRef) return cachedRef
+  const cachedBinding = transcriptService?.getCachedBinding?.(candidate.address)
+  if (cachedBinding) {
+    const fromCache = identityToResumeRef(
+      resolveTerminalSessionIdentity({ terminal: candidate, cachedBinding }),
+    )
+    if (fromCache) return fromCache
+  }
 
-  // Unwatched live agy/codex terminals have no SessionStart hook to update vela.session
-  // after an in-TUI /resume, so resolve their live runtime proof before checking labels.
-  if (LIVE_RUNTIME_DEDUP_ENGINES.has(targetEngine) && transcriptService) {
+  // Unwatched live processes with runtime proof probes (FD/lock/PID) resolve via the
+  // canonical arbiter before falling back to static labels so in-TUI `/resume` stays exact.
+  if (LIVE_RUNTIME_PROBE_ENGINES.has(targetEngine) && transcriptService) {
     try {
       const resolved = await transcriptService.resolveActiveBinding(
         candidate.address,
       )
       if (resolved !== null) {
-        return bindingToResumeRef(resolved.binding)
+        return identityToResumeRef(
+          resolveTerminalSessionIdentity({
+            terminal: candidate,
+            activeBinding: resolved.binding,
+          }),
+        )
       }
     } catch {
-      // Skip this candidate on runtime probe failure rather than crashing dedup
-      // or falsely reusing a potentially stale persisted vela.session label.
+      // Fail closed on runtime probe error instead of reusing a potentially stale label.
       return null
     }
   }
 
-  return staticRefToResumeRef(candidate)
+  return identityToResumeRef(
+    resolveTerminalSessionIdentity({ terminal: candidate }),
+  )
 }
 
 async function findExistingLiveTerminal(
@@ -240,7 +220,7 @@ async function findExistingLiveTerminal(
   ref: ResolvedResumeRef,
   transcriptService?: ResumeTerminalOptions['transcriptService'],
 ): Promise<HerdrTerminal | null> {
-  const targetId = normalizeSessionIdForMatch(ref.engine, ref.sessionId)
+  const targetId = normalizeIdentitySessionId(ref.engine, ref.sessionId)
   for (const candidate of snapshot.terminals) {
     if (candidate.state !== 'live' || candidate.machine !== machine) continue
     if (candidateEngineOf(candidate) !== ref.engine) continue
@@ -252,7 +232,7 @@ async function findExistingLiveTerminal(
     if (
       liveRef &&
       liveRef.engine === ref.engine &&
-      normalizeSessionIdForMatch(liveRef.engine, liveRef.sessionId) === targetId
+      normalizeIdentitySessionId(liveRef.engine, liveRef.sessionId) === targetId
     ) {
       return candidate
     }
@@ -290,16 +270,20 @@ export async function resumeHerdrTerminal(
       activeBinding = null
     }
   }
-  const activeRef = bindingToResumeRef(activeBinding)
-  const isManual =
-    (activeBinding?.kind === 'file' || activeBinding?.kind === 'vela-rpc') &&
-    activeBinding.source === 'manual'
-  const oscRef = extractCodexOsc7577RefFromTerminal(terminal)
-  const ref =
-    isManual && activeRef
-      ? activeRef
-      : (oscRef ?? activeRef ?? staticRefToResumeRef(terminal))
+  const identity = resolveTerminalSessionIdentity({
+    terminal,
+    activeBinding,
+  })
+  const ref = identityToResumeRef(identity)
   if (!ref) return { resumed: false, reason: 'no_session' }
+
+  if (identity?.shouldPersistLabel) {
+    await ensurePersistedSessionIdentity({
+      terminal,
+      identity,
+      labelFn: client.label.bind(client),
+    })
+  }
 
   const adapter = getHerdrEngineAdapter(ref.engine)
   if (!adapter?.buildResumeArgv) {
@@ -339,7 +323,7 @@ export async function resumeHerdrTerminal(
     const spaceId = resolveExplicitSpaceIdForTerminal(terminal, latestSnapshot)
     const customTitle = terminal.labels[HERDR_TITLE_LABEL]?.trim()
     const labels: Record<string, string> = {
-      'vela.session': `${ref.engine}:id:${ref.sessionId}`,
+      'vela.session': formatVelaSessionLabel(ref.engine, ref.sessionId),
       ...(customTitle ? { [HERDR_TITLE_LABEL]: customTitle } : {}),
     }
     const settings = options.getSettings?.()
