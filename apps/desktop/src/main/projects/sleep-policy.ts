@@ -38,6 +38,7 @@ import type {
   ProjectRemoteApiProvider,
 } from './launcher.ts'
 import { buildProjectEnv } from './launcher-argv.ts'
+import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
   type ProjectSessionBindingLookup,
@@ -131,18 +132,6 @@ export type ProjectSleepPolicyOptions = {
   maxSleepPerSweep?: number
   now?: () => number
   onEvent?: (event: ProjectSleepPolicyEvent) => void
-}
-
-function isTerminalNotFoundError(cause: unknown): boolean {
-  const msg = (
-    cause instanceof Error ? cause.message : String(cause)
-  ).toLowerCase()
-  return (
-    msg.includes('not found') ||
-    msg.includes('terminal_not_found') ||
-    msg.includes('no such terminal') ||
-    msg.includes('missing terminal')
-  )
 }
 
 function buildThreadLabels(

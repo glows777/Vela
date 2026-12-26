@@ -5,7 +5,7 @@
  */
 
 import type { Message } from '../../shared/bridge-messages.ts'
-import type { HerdrTranscriptState } from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
 import {
   PROJECT_DEFAULT_WAKE_BATCH_MS,
   PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS,
@@ -62,6 +62,7 @@ type PendingWakeBucket = {
   items: ProjectWakeBatchItem[]
   timer: ReturnType<typeof setTimeout> | null
   requeueCount: number
+  deferredOnDisconnect: boolean
 }
 
 function normalizeWakeState(
@@ -246,10 +247,12 @@ export class ProjectWakeBatcher {
           items: [],
           timer: null,
           requeueCount: 0,
+          deferredOnDisconnect: false,
         }
         this.pending.set(item.projectSlug, bucket)
       } else {
         bucket.requeueCount = 0
+        bucket.deferredOnDisconnect = false
       }
       const existingIdx = item.threadId
         ? bucket.items.findIndex((cur) => cur.threadId === item.threadId)
@@ -264,15 +267,28 @@ export class ProjectWakeBatcher {
 
     for (const slug of touchedProjects) {
       const bucket = this.pending.get(slug)
-      if (!bucket) continue
-      if (this.wakeBatchWindowMs === 0) {
+      if (bucket) this.armBatchTimer(slug, bucket)
+    }
+  }
+
+  /** Schedules deferred wake batches once `herdr-core` reconnects. */
+  observeSnapshot(snapshot: HerdrSnapshot): void {
+    if (this.disposed || snapshot.connection !== 'connected') return
+    for (const [slug, bucket] of this.pending) {
+      if (!bucket.deferredOnDisconnect || bucket.items.length === 0) continue
+      bucket.deferredOnDisconnect = false
+      this.armBatchTimer(slug, bucket)
+    }
+  }
+
+  private armBatchTimer(slug: string, bucket: PendingWakeBucket): void {
+    if (this.wakeBatchWindowMs === 0) {
+      this.scheduleFlush(slug)
+    } else if (!bucket.timer) {
+      bucket.timer = setTimeout(() => {
         this.scheduleFlush(slug)
-      } else if (!bucket.timer) {
-        bucket.timer = setTimeout(() => {
-          this.scheduleFlush(slug)
-        }, this.wakeBatchWindowMs)
-        bucket.timer.unref?.()
-      }
+      }, this.wakeBatchWindowMs)
+      bucket.timer.unref?.()
     }
   }
 
@@ -378,9 +394,17 @@ export class ProjectWakeBatcher {
         delivered = true
       } else {
         reason = mapSendFailureReason(outcome.kind)
-        if (outcome.retryable) {
+        if (outcome.kind === 'disconnected') {
+          this.requeueItems(projectSlug, rawItems, priorRequeues, {
+            scheduleTimer: false,
+            deferredOnDisconnect: true,
+          })
+        } else if (outcome.retryable) {
           if (priorRequeues < this.maxRequeueAttempts) {
-            this.requeueItems(projectSlug, rawItems, priorRequeues + 1)
+            this.requeueItems(projectSlug, rawItems, priorRequeues + 1, {
+              scheduleTimer: true,
+              deferredOnDisconnect: false,
+            })
           } else {
             this.onError?.(outcome.error)
           }
@@ -429,6 +453,7 @@ export class ProjectWakeBatcher {
     projectSlug: string,
     items: readonly ProjectWakeBatchItem[],
     nextRequeueCount: number,
+    opts: { scheduleTimer: boolean; deferredOnDisconnect: boolean },
   ): void {
     if (this.disposed || items.length === 0) return
     let bucket = this.pending.get(projectSlug)
@@ -438,10 +463,14 @@ export class ProjectWakeBatcher {
         items: [],
         timer: null,
         requeueCount: nextRequeueCount,
+        deferredOnDisconnect: opts.deferredOnDisconnect,
       }
       this.pending.set(projectSlug, bucket)
     } else {
       bucket.requeueCount = Math.max(bucket.requeueCount, nextRequeueCount)
+      if (opts.deferredOnDisconnect) {
+        bucket.deferredOnDisconnect = true
+      }
     }
 
     const newerThreadIds = new Set(
@@ -456,7 +485,7 @@ export class ProjectWakeBatcher {
       bucket.items = [...preserved, ...bucket.items]
     }
 
-    if (!bucket.timer && this.requeueDelayMs > 0) {
+    if (opts.scheduleTimer && !bucket.timer && this.requeueDelayMs > 0) {
       bucket.timer = setTimeout(() => {
         this.scheduleFlush(projectSlug)
       }, this.requeueDelayMs)

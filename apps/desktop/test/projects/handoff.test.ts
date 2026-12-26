@@ -69,6 +69,9 @@ function createHandoffHarness() {
   let sendFailure: Error | null = null
   let disableSend = false
   let transientUnavailableLeft = 0
+  let labelFailureHook:
+    | ((address: string, labels: Record<string, string>) => Error | null)
+    | null = null
 
   const getSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -130,6 +133,8 @@ function createHandoffHarness() {
       address: string,
       labels: Record<string, string>,
     ): Promise<HerdrTerminal> {
+      const injected = labelFailureHook?.(address, labels)
+      if (injected) throw injected
       const found = terminals.get(address)
       if (!found) throw new Error(`Terminal not found: ${address}`)
       const updated = { ...found, labels: { ...found.labels, ...labels } }
@@ -208,6 +213,13 @@ function createHandoffHarness() {
     },
     setTransientUnavailableCount(count: number) {
       transientUnavailableLeft = count
+    },
+    setLabelFailureHook(
+      hook:
+        | ((address: string, labels: Record<string, string>) => Error | null)
+        | null,
+    ) {
+      labelFailureHook = hook
     },
   }
 }
@@ -451,5 +463,90 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     const restored = (await h.store.getProject(proj.slug))!
     expect(restored.mainTerminalAddress).toBe(originalMain.terminal.address)
     expect(restored.previousMainSessions).toBeUndefined()
+  })
+
+  test('surfaces previous-Main archive relabel failures with rollback, tolerates missing old Main, prevents reconciler reattachment, and serializes overlapping syncActiveWork calls', async () => {
+    const h = createHandoffHarness()
+    const proj = await h.store.createProject({
+      name: 'Archive Failure & Sync Lock',
+      repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
+    })
+    const originalMain = await h.launcher.launchMain(proj.slug)
+    const beforeCount = h.terminals.size
+
+    // 1. Failing archive relabel on previous Main MUST surface error and roll back newly launched Main
+    h.setLabelFailureHook((addr, labels) =>
+      addr === originalMain.terminal.address &&
+      labels[PROJECT_ROLE_LABEL_KEY] === PROJECT_MAIN_ARCHIVE_ROLE
+        ? new Error('hc daemon RPC refused label write')
+        : null,
+    )
+    await expect(
+      h.handoff.handoffMain(proj.slug, { engine: 'codex' }),
+    ).rejects.toThrow(/refused label write/)
+
+    expect(h.terminals.size).toBe(beforeCount)
+    expect(
+      h.terminals.get(originalMain.terminal.address)!.labels[
+        PROJECT_ROLE_LABEL_KEY
+      ],
+    ).toBe('main')
+    const afterFailedArchive = (await h.store.getProject(proj.slug))!
+    expect(afterFailedArchive.mainTerminalAddress).toBe(
+      originalMain.terminal.address,
+    )
+    expect(afterFailedArchive.previousMainSessions).toBeUndefined()
+
+    // 2. If old Main was already removed (not_found), handoff succeeds cleanly
+    h.setLabelFailureHook(null)
+    h.terminals.delete(originalMain.terminal.address)
+    const afterMissingOld = await h.handoff.handoffMain(proj.slug, {
+      engine: 'codex',
+    })
+    expect(afterMissingOld.previousMain?.terminalAddress).toBe(
+      originalMain.terminal.address,
+    )
+    expect(afterMissingOld.project.mainTerminalAddress).toBe(
+      afterMissingOld.launched.terminal.address,
+    )
+
+    // 3. Defense-in-depth: reconciler never reattaches a terminal listed in previousMainSessions
+    //    even if its label still reads vela.role=main and the replacement Main finishes.
+    const staleOldMain = {
+      ...originalMain.terminal,
+      state: 'live',
+      labels: {
+        ...originalMain.terminal.labels,
+        [PROJECT_ROLE_LABEL_KEY]: 'main',
+      },
+    }
+    h.terminals.set(staleOldMain.address, staleOldMain)
+    const replacement = h.terminals.get(
+      afterMissingOld.launched.terminal.address,
+    )!
+    h.terminals.set(replacement.address, {
+      ...replacement,
+      state: 'finished',
+      exit_code: 0,
+    })
+    const rec = await reconcileProjects(h.store, h.getSnapshot())
+    const diff = rec.projects.find((p) => p.projectSlug === proj.slug)!
+    expect(diff.mainTerminalAddress).toBe(replacement.address)
+    expect(diff.addedThreads).toHaveLength(0)
+
+    // 4. Overlapping syncActiveWork() calls serialize read-render-write under project lock
+    //    so an earlier sync can never overwrite newer state written by a later sync.
+    const spawned = await h.orchestrator.spawnThread(proj.slug, {
+      title: 'Thread Alpha',
+    })
+    const syncA = h.handoff.syncActiveWork(proj.slug)
+    await h.orchestrator.resolveThread(proj.slug, spawned.thread.id)
+    const syncB = h.handoff.syncActiveWork(proj.slug)
+    await Promise.all([syncA, syncB])
+
+    const finalActiveWork = await h.store.readActiveWork(proj.slug)
+    expect(finalActiveWork).toContain('### Recently done')
+    expect(finalActiveWork).toContain('0 working · 0 ready for review · 1 done')
+    expect(finalActiveWork).toContain(spawned.thread.id)
   })
 })

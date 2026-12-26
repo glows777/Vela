@@ -28,6 +28,12 @@ import {
   type ProjectThreadProposal,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import {
+  PRIVATE_FILE_MODE,
+  readFileNoFollow,
+  readJsonStrict,
+  writeFileAtomic,
+} from './atomic-fs.ts'
 import type {
   LaunchMainResult,
   ProjectHerdrClient,
@@ -36,8 +42,10 @@ import type {
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
-import { sendWithSettlingRetry } from './send-retry.ts'
+import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
+import { validateProposalsList } from './store-proposal-schemas.ts'
+import { validateThreadsList } from './store-schemas.ts'
 import {
   detectProjectEngineFromTerminal,
   type ProjectSessionBindingLookup,
@@ -47,6 +55,8 @@ import {
 
 const MAX_RECENT_DONE_IN_ACTIVE_WORK = 10
 const DEFAULT_HANDOFF_MEMORY_INDEX_MAX_CHARS = 4_000
+const ACTIVE_WORK_JSON_MAX_BYTES = 4 * 1024 * 1024
+const ACTIVE_WORK_MD_MAX_BYTES = 2 * 1024 * 1024
 
 export type HandoffMainOptions = {
   engine?: ProjectEngineId
@@ -305,22 +315,34 @@ export class ProjectHandoffService {
     this.resolveSessionIdentity = resolver
   }
 
-  /** Regenerates and atomically writes `active-work.md` from current project state. */
+  /** Regenerates and atomically writes `active-work.md` serialized under the project lock. */
   async syncActiveWork(slug: string): Promise<string> {
-    const project = await this.store.getProject(slug)
-    if (!project) {
-      throw new Error(`Project "${slug}" does not exist.`)
-    }
-    const [threads, proposals] = await Promise.all([
-      this.store.listThreads(project.slug),
-      this.store.listProposals(project.slug),
-    ])
-    const markdown = renderActiveWorkMarkdown({ project, threads, proposals })
-    const existing = await this.store.readActiveWork(project.slug)
-    if (existing !== markdown) {
-      await this.store.writeActiveWork(project.slug, markdown)
-    }
-    return markdown
+    return await this.store.withProjectLock(slug, async (layout, project) => {
+      const jsonOpts = {
+        rootBoundary: layout.projectDir,
+        maxBytes: ACTIVE_WORK_JSON_MAX_BYTES,
+      }
+      const [threads, proposals, existing] = await Promise.all([
+        readJsonStrict(layout.threadsFile, validateThreadsList, jsonOpts),
+        readJsonStrict(layout.proposalsFile, validateProposalsList, jsonOpts),
+        readFileNoFollow(layout.activeWorkFile, {
+          rootBoundary: layout.projectDir,
+          maxBytes: ACTIVE_WORK_MD_MAX_BYTES,
+        }),
+      ])
+      const markdown = renderActiveWorkMarkdown({
+        project,
+        threads: threads ?? [],
+        proposals: proposals ?? [],
+      })
+      if ((existing ?? '') !== markdown) {
+        await writeFileAtomic(layout.activeWorkFile, markdown, {
+          rootBoundary: layout.projectDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+      }
+      return markdown
+    })
   }
 
   /**
@@ -459,6 +481,7 @@ export class ProjectHandoffService {
       : existingHistory
 
     let updatedProject: ProjectRecord
+    let prevMainArchived = false
     try {
       if (deliveryMode === 'send') {
         const sent = await sendWithSettlingRetry({
@@ -469,6 +492,20 @@ export class ProjectHandoffService {
         })
         if (!sent.ok) {
           throw sent.error
+        }
+      }
+
+      if (prevAddr && prevAddr !== launched.terminal.address) {
+        try {
+          await this.herdrClient.label(prevAddr, {
+            [PROJECT_ROLE_LABEL_KEY]: PROJECT_MAIN_ARCHIVE_ROLE,
+            [PROJECT_READONLY_LABEL_KEY]: '1',
+          })
+          prevMainArchived = true
+        } catch (archiveErr) {
+          if (!isTerminalNotFoundError(archiveErr)) {
+            throw archiveErr
+          }
         }
       }
 
@@ -483,21 +520,24 @@ export class ProjectHandoffService {
           : {}),
       })
     } catch (error) {
+      if (
+        prevMainArchived &&
+        prevAddr &&
+        prevAddr !== launched.terminal.address
+      ) {
+        await this.herdrClient
+          .label(prevAddr, {
+            [PROJECT_ROLE_LABEL_KEY]: 'main',
+            [PROJECT_READONLY_LABEL_KEY]: '',
+          })
+          .catch(() => {})
+      }
       await this.rollbackLaunchedMain(
         project.slug,
         launched.terminal.address,
         prevAddr,
       )
       throw error
-    }
-
-    if (prevAddr && prevAddr !== launched.terminal.address) {
-      await this.herdrClient
-        .label(prevAddr, {
-          [PROJECT_ROLE_LABEL_KEY]: PROJECT_MAIN_ARCHIVE_ROLE,
-          [PROJECT_READONLY_LABEL_KEY]: '1',
-        })
-        .catch(() => {})
     }
 
     return {

@@ -13,6 +13,23 @@ export const DEFAULT_HERDR_SEND_RETRY_DELAYS_MS: readonly number[] = [
   400, 800, 1_200, 2_000, 3_000, 4_000,
 ]
 
+export function isTerminalNotFoundError(cause: unknown): boolean {
+  const rawKind =
+    typeof (cause as { kind?: unknown })?.kind === 'string'
+      ? (cause as { kind: string }).kind.trim().toLowerCase()
+      : ''
+  if (rawKind === 'not_found') return true
+  const msg = (
+    cause instanceof Error ? cause.message : String(cause)
+  ).toLowerCase()
+  return (
+    msg.includes('not found') ||
+    msg.includes('terminal_not_found') ||
+    msg.includes('no such terminal') ||
+    msg.includes('missing terminal')
+  )
+}
+
 type HerdrSendFailureKind =
   | 'unavailable'
   | 'blocked'

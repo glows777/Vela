@@ -129,7 +129,7 @@ export class ProjectStore {
     )
   }
 
-  private async withProjectLock<T>(
+  async withProjectLock<T>(
     slug: string,
     fn: (layout: ProjectLayout, current: ProjectRecord) => Promise<T>,
   ): Promise<T> {

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectConflictError } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { reconcileProjects } from '../../src/main/projects/reconciler.ts'
 import {
@@ -43,7 +44,8 @@ function initGitRepo(name = 'rt-c2-repo'): string {
 
 function createControllableHerdrHost(home: string) {
   let seq = 1
-  const connection: HerdrSnapshot['connection'] = 'connected'
+  let connection: HerdrSnapshot['connection'] = 'connected'
+  let runGate: (() => Promise<void>) | null = null
   const terminals = new Map<string, HerdrTerminal>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
@@ -74,6 +76,7 @@ function createControllableHerdrHost(home: string) {
     client: {
       getSnapshot: buildSnapshot,
       async run(input: HerdrRunInput): Promise<HerdrTerminal> {
+        if (runGate) await runGate()
         const address = `t${seq++}`
         const term: HerdrTerminal = {
           address,
@@ -195,6 +198,13 @@ function createControllableHerdrHost(home: string) {
       if (!existing) throw new Error(`Missing terminal ${address}`)
       terminals.set(address, { ...existing, ...patch })
       emitSnapshot()
+    },
+    setConnection(next: HerdrSnapshot['connection']) {
+      connection = next
+      emitSnapshot()
+    },
+    setRunGate(gate: (() => Promise<void>) | null) {
+      runGate = gate
     },
     dispose() {
       worktreeService.dispose()
@@ -403,6 +413,128 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       expect(woken.terminal.argv[0]).toBe('claude')
       expect(woken.terminal.argv.slice(-2)).toEqual(['--resume', sessId])
     }
+
+    await runtime.dispose()
+  })
+
+  test('retains wake events across transient hc disconnects until reconnect and rejects proposal dismissal while launching', async () => {
+    const agentDir = makeTempDir('vela-rt-c2-disc-')
+    const fakeHome = makeTempDir('vela-rt-c2-disc-home-')
+    const repo = initGitRepo('rt-c2-disc')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      launchOptions: { home: fakeHome, env: {} },
+      wakeBatchWindowMs: 120,
+      notificationOptions: { coalesceWindowMs: 25 },
+    })
+    cleanupCallbacks.push(() => runtime.dispose())
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Disconnect & Proposal Race',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const main = await runtime.launchMain(proj.slug)
+    const worker = await runtime.spawnThread(proj.slug, {
+      title: 'Ready Worker',
+    })
+
+    // 1. Worker finishes -> reconcile enqueues ready_for_review wake -> hc disconnects
+    //    during batching window -> flush returns herdr_disconnected AND retains the wake!
+    controllable.updateTerminal(worker.terminal.address, {
+      state: 'finished',
+      exit_code: 0,
+      status: { state: 'idle' },
+    })
+    await runtime.reconcileNow()
+    controllable.setConnection('disconnected')
+    const offlineFlush = await runtime.flushPendingWakes(proj.slug)
+    expect(offlineFlush).toHaveLength(1)
+    expect(offlineFlush[0]!.delivered).toBe(false)
+    expect(offlineFlush[0]!.reason).toBe('herdr_disconnected')
+    expect(controllable.sentToMain).toHaveLength(0)
+
+    // Reconnect -> retained wake dispatches automatically to Main without losing the event!
+    controllable.setConnection('connected')
+    const deadline = Date.now() + 2_000
+    while (controllable.sentToMain.length === 0 && Date.now() < deadline) {
+      await Bun.sleep(15)
+    }
+    expect(controllable.sentToMain).toHaveLength(1)
+    expect(controllable.sentToMain[0]!.terminal).toBe(main.terminal.address)
+    expect(controllable.sentToMain[0]!.text).toContain(
+      `[[thread:${worker.thread.id}]]`,
+    )
+
+    // 2. Reject dismissing a proposal item (or whole proposal) while it is actively launching
+    const proposal = await runtime.proposeThreads(proj.slug, [
+      { title: 'Launching Item' },
+      { title: 'Sibling Pending Item' },
+    ])
+    const [launchingItem, siblingItem] = proposal.items
+
+    let releaseLaunch!: () => void
+    let markLaunchEntered!: () => void
+    const launchEntered = new Promise<void>((r) => {
+      markLaunchEntered = r
+    })
+    const launchBlocker = new Promise<void>((r) => {
+      releaseLaunch = r
+    })
+    controllable.setRunGate(async () => {
+      markLaunchEntered()
+      await launchBlocker
+    })
+
+    const startPromise = runtime.startProposedThread(
+      proj.slug,
+      proposal.id,
+      launchingItem!.id,
+    )
+    await launchEntered
+
+    // Single-item dismissal of launching row -> 409 proposal_item_already_launching
+    let singleErr: unknown = null
+    try {
+      await runtime.dismissProposedThread(
+        proj.slug,
+        proposal.id,
+        launchingItem!.id,
+      )
+    } catch (err) {
+      singleErr = err
+    }
+    expect(singleErr).toBeInstanceOf(ProjectConflictError)
+    expect((singleErr as ProjectConflictError).status).toBe(409)
+    expect((singleErr as ProjectConflictError).reason).toBe(
+      'proposal_item_already_launching',
+    )
+
+    // Whole-proposal dismissal while any item is launching -> 409 proposal_item_already_launching
+    await expect(
+      runtime.dismissProposedThread(proj.slug, proposal.id),
+    ).rejects.toThrow(ProjectConflictError)
+
+    // Dismissing an unrelated sibling row succeeds cleanly
+    const dismissedSibling = await runtime.dismissProposedThread(
+      proj.slug,
+      proposal.id,
+      siblingItem!.id,
+    )
+    expect(
+      dismissedSibling.items.find((i) => i.id === siblingItem!.id)?.status,
+    ).toBe('dismissed')
+
+    // Let launch finish and confirm launching row transitions cleanly to 'started'
+    controllable.setRunGate(null)
+    releaseLaunch()
+    const launchedRes = await startPromise
+    expect(launchedRes.item.status).toBe('started')
+    expect(launchedRes.item.threadId).toBe(launchedRes.launched.thread.id)
 
     await runtime.dispose()
   })

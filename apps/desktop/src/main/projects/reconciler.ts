@@ -344,16 +344,26 @@ async function reconcileSingleProject(ctx: {
     options,
   } = ctx
 
+  const archivedMainAddrs = new Set(
+    (project.previousMainSessions ?? []).map((entry) => entry.terminalAddress),
+  )
   const labeledMains = labeledTerminals.filter(
-    (t) => t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main',
+    (t) =>
+      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main' &&
+      !archivedMainAddrs.has(t.address),
   )
   const labeledArchivedMains = labeledTerminals.filter(
     (t) =>
-      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === PROJECT_MAIN_ARCHIVE_ROLE,
+      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === PROJECT_MAIN_ARCHIVE_ROLE ||
+      archivedMainAddrs.has(t.address),
   )
   const labeledWorkers = labeledTerminals.filter((t) => {
     const role = t.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-    return role !== 'main' && role !== PROJECT_MAIN_ARCHIVE_ROLE
+    return (
+      role !== 'main' &&
+      role !== PROJECT_MAIN_ARCHIVE_ROLE &&
+      !archivedMainAddrs.has(t.address)
+    )
   })
 
   const { mainStatus, nextMainAddress, shouldPersistMain } = resolveMainState(

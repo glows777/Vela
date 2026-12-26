@@ -203,8 +203,9 @@ export class ProjectOrchestrator {
     this.launchingProposalItems.clear()
   }
 
-  /** Clears consumed approval locks when live project terminals leave `blocked` or exit. */
+  /** Syncs approval locks & triggers deferred offline wake batches when live snapshots arrive. */
   observeSnapshot(snapshot: HerdrSnapshot): void {
+    this.wakeBatcher.observeSnapshot(snapshot)
     if (snapshot.connection !== 'connected') return
     const liveBlocked = new Set<string>()
     for (const term of snapshot.terminals) {
@@ -361,6 +362,30 @@ export class ProjectOrchestrator {
     proposalId: string,
     itemId?: string,
   ): Promise<ProjectThreadProposal> {
+    if (itemId !== undefined) {
+      const lockKey = `${slug}:${proposalId}:${itemId}`
+      if (this.launchingProposalItems.has(lockKey)) {
+        throw new ProjectConflictError({
+          code: 'proposal_conflict',
+          reason: 'proposal_item_already_launching',
+          projectSlug: slug,
+          message: `Proposal item "${itemId}" in "${proposalId}" is currently launching and cannot be dismissed.`,
+        })
+      }
+    } else {
+      const prefix = `${slug}:${proposalId}:`
+      for (const key of this.launchingProposalItems) {
+        if (key.startsWith(prefix)) {
+          throw new ProjectConflictError({
+            code: 'proposal_conflict',
+            reason: 'proposal_item_already_launching',
+            projectSlug: slug,
+            message: `Proposal "${proposalId}" has an item currently launching and cannot be dismissed.`,
+          })
+        }
+      }
+    }
+
     const timestamp = this.now()
     const updated = await this.mutateProposalById(
       slug,
@@ -370,6 +395,20 @@ export class ProjectOrchestrator {
           throw new Error(
             `Proposal item "${itemId}" does not exist in proposal "${proposalId}".`,
           )
+        }
+        for (const item of cur.items) {
+          if (item.status !== 'pending') continue
+          if (itemId !== undefined && item.id !== itemId) continue
+          if (
+            this.launchingProposalItems.has(`${slug}:${proposalId}:${item.id}`)
+          ) {
+            throw new ProjectConflictError({
+              code: 'proposal_conflict',
+              reason: 'proposal_item_already_launching',
+              projectSlug: slug,
+              message: `Proposal item "${item.id}" in "${proposalId}" is currently launching and cannot be dismissed.`,
+            })
+          }
         }
         return cur.items.map((item) => {
           if (item.status !== 'pending') return item
@@ -424,8 +463,27 @@ export class ProjectOrchestrator {
     }
 
     try {
+      // Re-verify after claiming locks so an item dismissed right before claim is not launched.
+      const freshProposal = (await this.store.listProposals(slug)).find(
+        (p) => p.id === proposalId,
+      )
+      const launchableItems = freshProposal
+        ? pendingItems.filter(
+            (item) =>
+              freshProposal.items.find((cur) => cur.id === item.id)?.status ===
+              'pending',
+          )
+        : []
+      if (launchableItems.length === 0) {
+        return {
+          proposal: freshProposal ?? proposal,
+          started: [],
+          failed: [],
+        }
+      }
+
       const outcomes = await Promise.allSettled(
-        pendingItems.map((item) =>
+        launchableItems.map((item) =>
           this.launcher.launchWorkerThread(
             slug,
             this.proposalItemToLaunchInput(item, overrides),
@@ -440,8 +498,8 @@ export class ProjectOrchestrator {
         | { itemId: string; status: 'failed'; error: string }
       > = []
 
-      for (let i = 0; i < pendingItems.length; i++) {
-        const item = pendingItems[i]!
+      for (let i = 0; i < launchableItems.length; i++) {
+        const item = launchableItems[i]!
         const outcome = outcomes[i]!
         if (outcome.status === 'fulfilled') {
           started.push(outcome.value)
