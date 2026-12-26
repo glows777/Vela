@@ -240,6 +240,20 @@ async function createRuntimeWithProjects(slugs: string[]) {
   return { runtime, harness, events, agentDir }
 }
 
+async function waitForPendingApprovals(
+  runtime: ProjectRuntime,
+  slug: string,
+  expectedCount = 1,
+) {
+  const deadline = Date.now() + 2_000
+  let pending = await runtime.listPendingP2PApprovals(slug)
+  while (pending.length < expectedCount && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10))
+    pending = await runtime.listPendingP2PApprovals(slug)
+  }
+  return pending
+}
+
 afterEach(async () => {
   for (const fn of cleanupFns.splice(0).reverse()) {
     await fn()
@@ -393,9 +407,8 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
       body: 'Should unblock immediately when disabled',
       timeoutMs: 5_000,
     })
-    // Wait briefly for pending approval persistence
-    await new Promise((r) => setTimeout(r, 25))
-    expect(await runtime.listPendingP2PApprovals('proj-a')).toHaveLength(1)
+    // Wait deterministically for pending approval persistence
+    expect(await waitForPendingApprovals(runtime, 'proj-a')).toHaveLength(1)
 
     // Turn off p2pEnabled on proj-a -> IMMEDIATELY revokes A<->B grant + rejects pending A->C ask!
     await runtime.updateProject('proj-a', { p2pEnabled: false })
@@ -452,8 +465,7 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
       body: 'Need approval first',
       timeoutMs: 5_000,
     })
-    await new Promise((r) => setTimeout(r, 25))
-    const pendingBeforeDeny = await runtime.listPendingP2PApprovals('proj-a')
+    const pendingBeforeDeny = await waitForPendingApprovals(runtime, 'proj-a')
     expect(pendingBeforeDeny).toHaveLength(1)
 
     await expect(
@@ -479,8 +491,7 @@ describe('Cross-Project P2P Gateway (Slice C3)', () => {
       body: 'What is the API schema version?',
       timeoutMs: 5_000,
     })
-    await new Promise((r) => setTimeout(r, 25))
-    const pendingOk = await runtime.listPendingP2PApprovals('proj-a')
+    const pendingOk = await waitForPendingApprovals(runtime, 'proj-a')
     expect(pendingOk).toHaveLength(1)
 
     await runtime.resolveP2PApproval(pendingOk[0]!.id, 'allow_once')

@@ -397,6 +397,13 @@ export async function deliverP2PMessageToMain(deps: {
   sendRetryDelaysMs?: readonly number[]
   isDisposed: () => boolean
   assertCanStillDeliver?: () => Promise<void>
+  onSendDispatch?: (meta: {
+    terminalAddress: string
+    wokeTargetMain: boolean
+    launchedTargetMain: boolean
+    dispatchedAt: number
+  }) => void
+  onSendAttemptFailed?: () => void
   now: () => number
   input: {
     fromProject: ProjectRecord
@@ -427,7 +434,20 @@ export async function deliverP2PMessageToMain(deps: {
   })
 
   const sendOutcome = await sendWithSettlingRetry({
-    send: (addr, text, opts) => deps.herdrClient.send!(addr, text, opts),
+    send: async (addr, text, opts) => {
+      deps.onSendDispatch?.({
+        terminalAddress: addr,
+        wokeTargetMain: ready.wokeTargetMain,
+        launchedTargetMain: ready.launchedTargetMain,
+        dispatchedAt: deps.now(),
+      })
+      try {
+        return await deps.herdrClient.send!(addr, text, opts)
+      } catch (err) {
+        deps.onSendAttemptFailed?.()
+        throw err
+      }
+    },
     address: ready.terminalAddress,
     text: formatP2PDeliveryMessage(input),
     retryDelaysMs: deps.sendRetryDelaysMs,

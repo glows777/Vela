@@ -27,9 +27,13 @@ function makeShortTempDir(prefix: string): string {
   return dir
 }
 
-function createSimpleHerdrHost(home: string): ProjectRuntimeHerdrHost {
+function createSimpleHerdrHost(home: string): {
+  host: ProjectRuntimeHerdrHost
+  sentMessages: Array<{ terminal: string; text: string }>
+} {
   let seq = 1
   const terminals = new Map<string, HerdrTerminal>()
+  const sentMessages: Array<{ terminal: string; text: string }> = []
   const worktreeService = new GitWorktreeService({ home })
   const buildSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -45,7 +49,7 @@ function createSimpleHerdrHost(home: string): ProjectRuntimeHerdrHost {
     sessionTitles: {},
   })
 
-  return {
+  const host: ProjectRuntimeHerdrHost = {
     worktreeService,
     client: {
       getSnapshot: buildSnapshot,
@@ -99,7 +103,8 @@ function createSimpleHerdrHost(home: string): ProjectRuntimeHerdrHost {
         terminals.set(address, updated)
         return updated
       },
-      async send() {
+      async send(terminal: string, text: string) {
+        sentMessages.push({ terminal, text })
         return { turn: 1, started: true, status: 'working' }
       },
       async rm(address: string) {
@@ -108,6 +113,7 @@ function createSimpleHerdrHost(home: string): ProjectRuntimeHerdrHost {
     },
     subscribeSnapshot: () => () => {},
   }
+  return { host, sentMessages }
 }
 
 async function postHttpRpc(
@@ -146,8 +152,9 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     cleanupFns.push(() => core.close())
     await core.listen()
 
+    const harness = createSimpleHerdrHost(home)
     const runtime = new ProjectRuntime({
-      herdr: createSimpleHerdrHost(home),
+      herdr: harness.host,
       paths: { agentDir: join(root, 'a') },
       launchOptions: { home, env: {} },
       p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
@@ -292,6 +299,7 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       { caller: 'local-electron-only' },
     )
 
+    const sentBeforeAsk = harness.sentMessages.length
     const askReqPromise = postHttpRpc(
       bridge.baseUrl,
       {
@@ -304,7 +312,13 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       },
       `Bearer ${tokA}`,
     )
-    await new Promise((r) => setTimeout(r, 30))
+    const askDeadline = Date.now() + 2_000
+    while (
+      harness.sentMessages.length <= sentBeforeAsk &&
+      Date.now() < askDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
 
     const replyRes = await postHttpRpc(
       bridge.baseUrl,

@@ -31,7 +31,22 @@ async function createGatedRuntime(slugs: string[]) {
   let failNextSend: Error | null = null
   const terminals = new Map<string, HerdrTerminal>()
   const sentMessages: Array<{ terminal: string; text: string }> = []
+  let sendEnteredCount = 0
+  const sendEnteredWaiters: Array<{ target: number; resolve: () => void }> = []
+  const sentWaiters: Array<{ target: number; resolve: () => void }> = []
   const worktreeService = new GitWorktreeService({ home })
+
+  const notifyWaiters = (
+    waiters: Array<{ target: number; resolve: () => void }>,
+    count: number,
+  ): void => {
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (count >= waiters[i]!.target) {
+        const [entry] = waiters.splice(i, 1)
+        entry!.resolve()
+      }
+    }
+  }
 
   const buildSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -103,6 +118,8 @@ async function createGatedRuntime(slugs: string[]) {
         return updated
       },
       async send(terminal: string, text: string) {
+        sendEnteredCount += 1
+        notifyWaiters(sendEnteredWaiters, sendEnteredCount)
         if (sendGate) await sendGate()
         if (failNextSend) {
           const err = failNextSend
@@ -110,6 +127,7 @@ async function createGatedRuntime(slugs: string[]) {
           throw err
         }
         sentMessages.push({ terminal, text })
+        notifyWaiters(sentWaiters, sentMessages.length)
         return { turn: 1, started: true, status: 'working' }
       },
       async rm(address: string) {
@@ -136,6 +154,19 @@ async function createGatedRuntime(slugs: string[]) {
   return {
     runtime,
     sentMessages,
+    getSendEnteredCount: () => sendEnteredCount,
+    waitForSendEntered: (target: number) =>
+      sendEnteredCount >= target
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            sendEnteredWaiters.push({ target, resolve })
+          }),
+    waitForSentCount: (target: number) =>
+      sentMessages.length >= target
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            sentWaiters.push({ target, resolve })
+          }),
     setRunGate: (g: (() => Promise<void>) | null) => {
       runGate = g
     },
@@ -175,8 +206,12 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
         () => null,
         (err) => err,
       )
-    await new Promise((r) => setTimeout(r, 25))
-    const pendingFail = await runtime.listPendingP2PApprovals('proj-a')
+    let pendingFail = await runtime.listPendingP2PApprovals('proj-a')
+    const waitDeadline = Date.now() + 2_000
+    while (pendingFail.length === 0 && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 10))
+      pendingFail = await runtime.listPendingP2PApprovals('proj-a')
+    }
     expect(pendingFail).toHaveLength(1)
 
     setFailNextSend(new Error('terminal_not_found: target exited'))
@@ -211,10 +246,13 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       pendingMidWake.approvalRequest!.id,
       'always_allow',
     )
-    await launchEntered
-    await runtime.updateProject('proj-c', { p2pEnabled: false })
-    setRunGate(null)
-    releaseLaunch()
+    try {
+      await launchEntered
+      await runtime.updateProject('proj-c', { p2pEnabled: false })
+    } finally {
+      setRunGate(null)
+      releaseLaunch?.()
+    }
 
     await expect(resolvePromise).rejects.toMatchObject({
       code: 'p2p_disabled',
@@ -226,7 +264,14 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
   })
 
   test('multi-hop chained ask A -> B -> C shares correlationId cleanly, and concurrent fan-out cannot bypass hop <= 3 or cycle guard', async () => {
-    const { runtime, setSendGate } = await createGatedRuntime([
+    const {
+      runtime,
+      sentMessages,
+      getSendEnteredCount,
+      waitForSendEntered,
+      waitForSentCount,
+      setSendGate,
+    } = await createGatedRuntime([
       'proj-a',
       'proj-b',
       'proj-c',
@@ -234,9 +279,10 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       'proj-e',
     ])
     await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-b')
+    await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-c')
+    await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-d')
+    await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-e')
     await runtime.store.grantP2PAlwaysAllow('proj-b', 'proj-c')
-    await runtime.store.grantP2PAlwaysAllow('proj-c', 'proj-d')
-    await runtime.store.grantP2PAlwaysAllow('proj-d', 'proj-e')
     for (const slug of ['proj-a', 'proj-b', 'proj-c', 'proj-d', 'proj-e']) {
       await runtime.launchMain(slug)
     }
@@ -250,7 +296,7 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       body: 'Ask B to check with C',
       timeoutMs: 5_000,
     })
-    await new Promise((r) => setTimeout(r, 25))
+    await waitForSentCount(1)
 
     const askBC = runtime.sendP2PMessage({
       fromProjectSlug: 'proj-b',
@@ -261,7 +307,7 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       body: 'Check status for A',
       timeoutMs: 5_000,
     })
-    await new Promise((r) => setTimeout(r, 25))
+    await waitForSentCount(2)
 
     await expect(
       runtime.replyP2PMessage({
@@ -284,6 +330,7 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       body: 'B relays: C says green',
     })
     expect((await askAB).reply).toBe('B relays: C says green')
+    expect(sentMessages).toHaveLength(2)
 
     let releaseSend!: () => void
     const sendBlocked = new Promise<void>((r) => {
@@ -291,53 +338,70 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     })
     setSendGate(() => sendBlocked)
 
-    const p1 = runtime.sendP2PMessage({
-      fromProjectSlug: 'proj-a',
-      toProjectSlug: 'proj-b',
-      correlationId: 'race-hop',
-      body: 'concurrent 1',
-    })
-    const p2 = runtime.sendP2PMessage({
-      fromProjectSlug: 'proj-b',
-      toProjectSlug: 'proj-c',
-      correlationId: 'race-hop',
-      body: 'concurrent 2',
-    })
-    const p3 = runtime.sendP2PMessage({
-      fromProjectSlug: 'proj-c',
-      toProjectSlug: 'proj-d',
-      correlationId: 'race-hop',
-      body: 'concurrent 3',
-    })
-    await new Promise((r) => setTimeout(r, 25))
-
-    await expect(
-      runtime.sendP2PMessage({
-        fromProjectSlug: 'proj-d',
-        toProjectSlug: 'proj-e',
+    const inFlight: Array<Promise<unknown>> = []
+    try {
+      // Launch 3 true concurrent fan-out sends from a shared root so async fs
+      // resolution order cannot cause order-dependent fromSlug/toSlug cycles,
+      // while all 3 still hold in-flight hop reservations (hops 1..3).
+      const beforeFanOut = getSendEnteredCount()
+      const p1 = runtime.sendP2PMessage({
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-b',
         correlationId: 'race-hop',
-        body: 'concurrent 4 must fail',
-      }),
-    ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
+        body: 'concurrent 1',
+      })
+      const p2 = runtime.sendP2PMessage({
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-c',
+        correlationId: 'race-hop',
+        body: 'concurrent 2',
+      })
+      const p3 = runtime.sendP2PMessage({
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-d',
+        correlationId: 'race-hop',
+        body: 'concurrent 3',
+      })
+      inFlight.push(p1, p2, p3)
+      await waitForSendEntered(beforeFanOut + 3)
 
-    const c1 = runtime.sendP2PMessage({
-      fromProjectSlug: 'proj-a',
-      toProjectSlug: 'proj-b',
-      correlationId: 'race-cycle',
-      body: 'cycle 1',
-    })
-    await new Promise((r) => setTimeout(r, 15))
-    await expect(
-      runtime.sendP2PMessage({
-        fromProjectSlug: 'proj-b',
-        toProjectSlug: 'proj-a',
+      // 4th send on the same correlationId MUST fail while hops 1..3 are still in-flight.
+      await expect(
+        runtime.sendP2PMessage({
+          fromProjectSlug: 'proj-a',
+          toProjectSlug: 'proj-e',
+          correlationId: 'race-hop',
+          body: 'concurrent 4 must fail',
+        }),
+      ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
+
+      // In-flight cycle check: wait deterministically until A -> B enters send()
+      // (holding the reservation) before asserting B -> A rejects immediately.
+      const beforeCycle = getSendEnteredCount()
+      const c1 = runtime.sendP2PMessage({
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-b',
         correlationId: 'race-cycle',
-        body: 'cycle bounce',
-      }),
-    ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
+        body: 'cycle 1',
+      })
+      inFlight.push(c1)
+      await waitForSendEntered(beforeCycle + 1)
 
-    setSendGate(null)
-    releaseSend()
-    await Promise.all([p1, p2, p3, c1])
+      await expect(
+        runtime.sendP2PMessage({
+          fromProjectSlug: 'proj-b',
+          toProjectSlug: 'proj-a',
+          correlationId: 'race-cycle',
+          body: 'cycle bounce',
+        }),
+      ).rejects.toMatchObject({ code: 'loop_detected', statusCode: 400 })
+    } finally {
+      setSendGate(null)
+      releaseSend()
+      await Promise.allSettled(inFlight)
+    }
+
+    const settled = await Promise.all(inFlight)
+    expect(settled).toHaveLength(4)
   })
 })
