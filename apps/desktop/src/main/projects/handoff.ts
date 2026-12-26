@@ -36,6 +36,7 @@ import type {
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
+import { sendWithSettlingRetry } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
   detectProjectEngineFromTerminal,
@@ -83,6 +84,7 @@ export type ProjectHandoffServiceDeps = {
   resolveActiveBinding?: ProjectSessionBindingLookup | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   persistedSessionLabels?: Set<string>
+  sendRetryDelaysMs?: readonly number[]
   idGenerator?: () => string
   now?: () => number
 }
@@ -279,6 +281,7 @@ export class ProjectHandoffService {
   private readonly resolveActiveBinding: ProjectSessionBindingLookup | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private readonly persistedSessionLabels?: Set<string>
+  private readonly sendRetryDelaysMs?: readonly number[]
   private readonly idGenerator: () => string
   private readonly now: () => number
 
@@ -290,6 +293,7 @@ export class ProjectHandoffService {
     this.resolveActiveBinding = deps.resolveActiveBinding ?? null
     this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
     this.persistedSessionLabels = deps.persistedSessionLabels
+    this.sendRetryDelaysMs = deps.sendRetryDelaysMs
     this.idGenerator =
       deps.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = deps.now ?? Date.now
@@ -457,10 +461,15 @@ export class ProjectHandoffService {
     let updatedProject: ProjectRecord
     try {
       if (deliveryMode === 'send') {
-        await this.herdrClient.send!(
-          launched.terminal.address,
-          bootstrapMessage,
-        )
+        const sent = await sendWithSettlingRetry({
+          send: (addr, text, opts) => this.herdrClient.send!(addr, text, opts),
+          address: launched.terminal.address,
+          text: bootstrapMessage,
+          retryDelaysMs: this.sendRetryDelaysMs,
+        })
+        if (!sent.ok) {
+          throw sent.error
+        }
       }
 
       updatedProject = await this.store.updateProject(project.slug, {

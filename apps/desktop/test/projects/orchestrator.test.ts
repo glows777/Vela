@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { HcReplyError } from '../../src/main/herdr/transport.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
@@ -79,7 +80,11 @@ function makeApprovalSnapshot(
 function createOrchestratorHarness(opts?: {
   wakeBatchWindowMs?: number
   wakeExcerptMaxChars?: number
+  wakeSendRetryDelaysMs?: readonly number[]
+  wakeRequeueDelayMs?: number
+  wakeMaxRequeueAttempts?: number
   runDelayMs?: number
+  onSend?: (terminal: string, text: string) => Promise<void> | void
 }) {
   const agentDir = makeTempDir('vela-orch-agent-')
   const fakeHome = makeTempDir('vela-orch-home-')
@@ -95,6 +100,7 @@ function createOrchestratorHarness(opts?: {
   let maxConcurrentRuns = 0
   const terminals = new Map<string, HerdrTerminal>()
   const sentMessages: Array<{ terminal: string; text: string }> = []
+  const errors: Error[] = []
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const approvals = new Map<string, HerdrApprovalSnapshot | null>()
 
@@ -172,6 +178,7 @@ function createOrchestratorHarness(opts?: {
       return updated
     },
     async send(terminal: string, text: string) {
+      if (opts?.onSend) await opts.onSend(terminal, text)
       sentMessages.push({ terminal, text })
       return { turn: 1, started: true, status: 'working' }
     },
@@ -236,10 +243,16 @@ function createOrchestratorHarness(opts?: {
     notifications,
     wakeBatchWindowMs: opts?.wakeBatchWindowMs ?? 40,
     wakeExcerptMaxChars: opts?.wakeExcerptMaxChars ?? 300,
+    wakeSendRetryDelaysMs: opts?.wakeSendRetryDelaysMs,
+    wakeRequeueDelayMs: opts?.wakeRequeueDelayMs,
+    wakeMaxRequeueAttempts: opts?.wakeMaxRequeueAttempts,
     onEvent: (ev) => {
       if (ev.type === 'main_wake_dispatched') {
         dispatchedWakes.push(ev.result)
       }
+    },
+    onError: (err) => {
+      errors.push(err)
     },
   })
 
@@ -256,6 +269,7 @@ function createOrchestratorHarness(opts?: {
     worktreeService,
     terminals,
     sentMessages,
+    errors,
     transcripts,
     approvals,
     getMaxConcurrentRuns: () => maxConcurrentRuns,
@@ -570,5 +584,183 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
     await h.orchestrator.dispose()
     await flushP
     expect(h.sentMessages).toHaveLength(0)
+  })
+
+  test('wake-batcher retries transient HcReplyError unavailable, re-queues on exhaustion without dropping wakes, isolates fatal errors, and cancels retry sleep on dispose()', async () => {
+    let failCount = 2
+    let sendAttempts = 0
+    const h = createOrchestratorHarness({
+      wakeBatchWindowMs: 500,
+      wakeSendRetryDelaysMs: [10, 15, 20],
+      wakeRequeueDelayMs: 5_000,
+      wakeMaxRequeueAttempts: 2,
+      onSend: () => {
+        sendAttempts++
+        if (failCount > 0) {
+          failCount--
+          throw new HcReplyError(
+            'unavailable',
+            't1 is still starting: its output has not settled',
+            'nothing was typed; check hc read t1, then retry',
+          )
+        }
+      },
+    })
+    const proj = await h.store.createProject({
+      name: 'Transient Unavailable Wake',
+      repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
+    })
+    const main = await h.launcher.launchMain(proj.slug)
+
+    // 1. Transient unavailable (2 rejections -> 3rd attempt delivers inside same flush)
+    h.orchestrator.enqueueRoutineWake({
+      projectSlug: proj.slug,
+      projectId: proj.id,
+      routineId: 'rtn_1',
+      routineName: 'Post-handoff check',
+      status: 'ok',
+      output: 'PR #1249 ready',
+      observedAt: Date.now(),
+    })
+    const recovered = await h.orchestrator.flushPendingWakes(proj.slug)
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]!.delivered).toBe(true)
+    expect(recovered[0]!.mainTerminalAddress).toBe(main.terminal.address)
+    expect(sendAttempts).toBe(3)
+    expect(h.sentMessages).toHaveLength(1)
+    expect(h.sentMessages[0]!.text).toContain('Post-handoff check')
+    expect(h.errors).toHaveLength(0)
+
+    // 2. Exhausted unavailable: returns { delivered: false, reason: 'main_unavailable' },
+    //    re-queues unsent items without dropping them, merges newer items, and delivers once settled!
+    failCount = 10
+    sendAttempts = 0
+    h.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: proj.slug,
+        projectId: proj.id,
+        threadId: 'thr_keep',
+        threadTitle: 'Unsent Worker',
+        state: 'completed',
+        kind: 'completed',
+        outputExcerpt: 'preserved across requeue',
+        observedAt: Date.now(),
+      },
+      {
+        projectSlug: proj.slug,
+        projectId: proj.id,
+        threadId: 'thr_update',
+        threadTitle: 'Older Snapshot',
+        state: 'waiting_human',
+        kind: 'waiting_human',
+        outputExcerpt: 'stale status',
+        observedAt: Date.now(),
+      },
+    ])
+    const exhausted = await h.orchestrator.flushPendingWakes(proj.slug)
+    expect(exhausted).toHaveLength(1)
+    expect(exhausted[0]!.delivered).toBe(false)
+    expect(exhausted[0]!.reason).toBe('main_unavailable')
+    expect(sendAttempts).toBe(4) // 1 initial + 3 retries
+    expect(h.sentMessages).toHaveLength(1)
+
+    // Newer update for thr_update arrives while Main finishes settling
+    h.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: proj.slug,
+        projectId: proj.id,
+        threadId: 'thr_update',
+        threadTitle: 'Fresh Snapshot',
+        state: 'completed',
+        kind: 'completed',
+        outputExcerpt: 'latest status wins',
+        observedAt: Date.now(),
+      },
+    ])
+    failCount = 0
+    const redelivered = await h.orchestrator.flushPendingWakes(proj.slug)
+    expect(redelivered).toHaveLength(1)
+    expect(redelivered[0]!.delivered).toBe(true)
+    expect(h.sentMessages).toHaveLength(2)
+    expect(h.sentMessages[1]!.text).toContain('[[thread:thr_keep]]')
+    expect(h.sentMessages[1]!.text).toContain('preserved across requeue')
+    expect(h.sentMessages[1]!.text).toContain('[[thread:thr_update]]')
+    expect(h.sentMessages[1]!.text).toContain('latest status wins')
+    expect(h.sentMessages[1]!.text).not.toContain('stale status')
+
+    // 3. Non-retryable fatal error: fails once (no double-typing), reports onError, never throws
+    let fatalCalls = 0
+    const hFatal = createOrchestratorHarness({
+      wakeBatchWindowMs: 500,
+      wakeSendRetryDelaysMs: [200, 200],
+      onSend: () => {
+        fatalCalls++
+        throw new Error('RPC timeout after write')
+      },
+    })
+    const pFatal = await hFatal.store.createProject({
+      name: 'Fatal Send Wake',
+      repos: [
+        { id: 'r1', path: hFatal.repo, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    await hFatal.launcher.launchMain(pFatal.slug)
+    hFatal.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: pFatal.slug,
+        projectId: pFatal.id,
+        threadId: 'thr_fatal',
+        threadTitle: 'Fatal Case',
+        state: 'failed',
+        kind: 'error',
+        outputExcerpt: 'boom',
+        observedAt: Date.now(),
+      },
+    ])
+    const fatalRes = await hFatal.orchestrator.flushPendingWakes(pFatal.slug)
+    expect(fatalRes).toHaveLength(1)
+    expect(fatalRes[0]!.delivered).toBe(false)
+    expect(fatalRes[0]!.reason).toBe('send_failed')
+    expect(fatalCalls).toBe(1)
+    expect(hFatal.errors).toHaveLength(1)
+
+    // 4. dispose() cancels long retry sleep immediately (< 500ms) with 0 leaked timers
+    const hDispose = createOrchestratorHarness({
+      wakeBatchWindowMs: 500,
+      wakeSendRetryDelaysMs: [10_000],
+      onSend: () => {
+        throw new HcReplyError(
+          'unavailable',
+          'still starting: its output has not settled',
+        )
+      },
+    })
+    const pDispose = await hDispose.store.createProject({
+      name: 'Dispose Mid Retry',
+      repos: [
+        { id: 'r1', path: hDispose.repo, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    await hDispose.launcher.launchMain(pDispose.slug)
+    hDispose.orchestrator.enqueueWakeItems([
+      {
+        projectSlug: pDispose.slug,
+        projectId: pDispose.id,
+        threadId: 'thr_disp',
+        threadTitle: 'Mid Retry',
+        state: 'completed',
+        kind: 'completed',
+        outputExcerpt: 'done',
+        observedAt: Date.now(),
+      },
+    ])
+    const startedAt = Date.now()
+    const inFlightFlush = hDispose.orchestrator.flushPendingWakes(pDispose.slug)
+    await Bun.sleep(20)
+    await hDispose.orchestrator.dispose()
+    const disposedRes = await inFlightFlush
+    expect(Date.now() - startedAt).toBeLessThan(500)
+    expect(disposedRes).toEqual([])
+    expect(hDispose.sentMessages).toHaveLength(0)
   })
 })

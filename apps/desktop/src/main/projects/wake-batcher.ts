@@ -17,9 +17,16 @@ import type { ProjectHandoffService } from './handoff.ts'
 import type { ProjectHerdrClient } from './launcher.ts'
 import type { ProjectNotificationCoalescer } from './notifications.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
+import {
+  DEFAULT_HERDR_SEND_RETRY_DELAYS_MS,
+  sendWithSettlingRetry,
+} from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { extractThreadOutputExcerpt, truncateHeadTail } from './truncation.ts'
+
+const DEFAULT_WAKE_MAX_REQUEUE_ATTEMPTS = 2
+const MIN_DEFAULT_WAKE_REQUEUE_DELAY_MS = 2_000
 
 export type ProjectWakeBatchItem = {
   projectSlug: string
@@ -54,6 +61,7 @@ type PendingWakeBucket = {
   projectSlug: string
   items: ProjectWakeBatchItem[]
   timer: ReturnType<typeof setTimeout> | null
+  requeueCount: number
 }
 
 function normalizeWakeState(
@@ -68,6 +76,16 @@ function stateBadgeOf(state: ProjectWakeState): string {
   if (state === 'waiting_human') return 'waiting for human input'
   if (state === 'completed') return 'completed'
   return 'failed'
+}
+
+function mapSendFailureReason(
+  kind: 'unavailable' | 'blocked' | 'not_found' | 'disconnected' | 'failed',
+): string {
+  if (kind === 'unavailable') return 'main_unavailable'
+  if (kind === 'blocked') return 'main_blocked'
+  if (kind === 'not_found') return 'main_not_live'
+  if (kind === 'disconnected') return 'herdr_disconnected'
+  return 'send_failed'
 }
 
 export class ProjectWakeBatcher {
@@ -86,11 +104,15 @@ export class ProjectWakeBatcher {
   private readonly sleepPolicy: ProjectSleepPolicy | null
   private readonly wakeBatchWindowMs: number
   private readonly wakeExcerptMaxChars: number
+  private readonly sendRetryDelaysMs: readonly number[]
+  private readonly requeueDelayMs: number
+  private readonly maxRequeueAttempts: number
   private readonly onDispatched?: (result: MainWakeDispatchResult) => void
   private readonly onError?: (error: Error) => void
 
   private readonly pending = new Map<string, PendingWakeBucket>()
   private readonly inFlight = new Set<Promise<unknown>>()
+  private readonly activeSleepCancels = new Set<() => void>()
   private disposed = false
 
   constructor(deps: {
@@ -109,6 +131,9 @@ export class ProjectWakeBatcher {
     sleepPolicy?: ProjectSleepPolicy | null
     wakeBatchWindowMs?: number
     wakeExcerptMaxChars?: number
+    sendRetryDelaysMs?: readonly number[]
+    requeueDelayMs?: number
+    maxRequeueAttempts?: number
     onDispatched?: (result: MainWakeDispatchResult) => void
     onError?: (error: Error) => void
   }) {
@@ -127,6 +152,17 @@ export class ProjectWakeBatcher {
       64,
       deps.wakeExcerptMaxChars ?? PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS,
     )
+    this.sendRetryDelaysMs =
+      deps.sendRetryDelaysMs ?? DEFAULT_HERDR_SEND_RETRY_DELAYS_MS
+    this.requeueDelayMs = Math.max(
+      0,
+      deps.requeueDelayMs ??
+        Math.max(this.wakeBatchWindowMs, MIN_DEFAULT_WAKE_REQUEUE_DELAY_MS),
+    )
+    this.maxRequeueAttempts = Math.max(
+      0,
+      deps.maxRequeueAttempts ?? DEFAULT_WAKE_MAX_REQUEUE_ATTEMPTS,
+    )
     this.onDispatched = deps.onDispatched
     this.onError = deps.onError
   }
@@ -137,6 +173,10 @@ export class ProjectWakeBatcher {
       if (bucket.timer) clearTimeout(bucket.timer)
     }
     this.pending.clear()
+    for (const cancel of [...this.activeSleepCancels]) {
+      cancel()
+    }
+    this.activeSleepCancels.clear()
     if (this.inFlight.size > 0) {
       await Promise.allSettled([...this.inFlight])
     }
@@ -201,8 +241,15 @@ export class ProjectWakeBatcher {
       touchedProjects.add(item.projectSlug)
       let bucket = this.pending.get(item.projectSlug)
       if (!bucket) {
-        bucket = { projectSlug: item.projectSlug, items: [], timer: null }
+        bucket = {
+          projectSlug: item.projectSlug,
+          items: [],
+          timer: null,
+          requeueCount: 0,
+        }
         this.pending.set(item.projectSlug, bucket)
+      } else {
+        bucket.requeueCount = 0
       }
       const existingIdx = item.threadId
         ? bucket.items.findIndex((cur) => cur.threadId === item.threadId)
@@ -265,10 +312,12 @@ export class ProjectWakeBatcher {
       bucket.timer = null
     }
     this.pending.delete(projectSlug)
-    if (bucket.items.length === 0 || this.disposed) return null
+    const rawItems = [...bucket.items]
+    const priorRequeues = bucket.requeueCount
+    if (rawItems.length === 0 || this.disposed) return null
 
     const enriched = await Promise.all(
-      bucket.items.map((item) => this.enrichItem(item)),
+      rawItems.map((item) => this.enrichItem(item)),
     )
     if (this.disposed) return null
     const message = this.formatCoalescedMessage(enriched)
@@ -292,16 +341,52 @@ export class ProjectWakeBatcher {
     } else if (!this.herdrClient.send) {
       reason = 'send_unavailable'
     } else {
-      const snap = this.herdrClient.getSnapshot()
-      const mainTerm = snap.terminals.find((t) => t.address === mainAddr)
-      if (snap.connection !== 'connected') {
-        reason = 'herdr_disconnected'
-      } else if (mainTerm?.state !== 'live') {
-        reason = 'main_not_live'
-      } else {
-        await this.herdrClient.send(mainAddr, message)
-        if (this.disposed) return null
+      const sendFn = this.herdrClient.send.bind(this.herdrClient)
+      const outcome = await sendWithSettlingRetry({
+        send: sendFn,
+        address: mainAddr,
+        text: message,
+        retryDelaysMs: this.sendRetryDelaysMs,
+        isAborted: () => this.disposed,
+        wait: (ms) => this.sleepWhileActive(ms),
+        beforeAttempt: async (attempt) => {
+          let activeAddr = mainAddr
+          if (attempt > 0) {
+            const latest = await this.store
+              .getProject(projectSlug)
+              .catch(() => null)
+            if (!latest?.mainTerminalAddress) {
+              return { ok: false, kind: 'not_found' }
+            }
+            activeAddr = latest.mainTerminalAddress
+            mainAddr = activeAddr
+          }
+          const snap = this.herdrClient.getSnapshot()
+          if (snap.connection !== 'connected') {
+            return { ok: false, kind: 'disconnected' }
+          }
+          const mainTerm = snap.terminals.find((t) => t.address === activeAddr)
+          if (mainTerm?.state !== 'live') {
+            return { ok: false, kind: 'not_found' }
+          }
+          return { ok: true, address: activeAddr ?? undefined }
+        },
+      })
+      if (this.disposed || (!outcome.ok && outcome.aborted)) return null
+
+      if (outcome.ok) {
         delivered = true
+      } else {
+        reason = mapSendFailureReason(outcome.kind)
+        if (outcome.retryable) {
+          if (priorRequeues < this.maxRequeueAttempts) {
+            this.requeueItems(projectSlug, rawItems, priorRequeues + 1)
+          } else {
+            this.onError?.(outcome.error)
+          }
+        } else if (outcome.kind === 'failed') {
+          this.onError?.(outcome.error)
+        }
       }
     }
 
@@ -315,6 +400,68 @@ export class ProjectWakeBatcher {
     }
     this.onDispatched?.(result)
     return result
+  }
+
+  private sleepWhileActive(ms: number): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
+    if (ms <= 0) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      let settled = false
+      const cancel = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.activeSleepCancels.delete(cancel)
+        resolve(false)
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        this.activeSleepCancels.delete(cancel)
+        resolve(!this.disposed)
+      }, ms)
+      timer.unref?.()
+      this.activeSleepCancels.add(cancel)
+    })
+  }
+
+  private requeueItems(
+    projectSlug: string,
+    items: readonly ProjectWakeBatchItem[],
+    nextRequeueCount: number,
+  ): void {
+    if (this.disposed || items.length === 0) return
+    let bucket = this.pending.get(projectSlug)
+    if (!bucket) {
+      bucket = {
+        projectSlug,
+        items: [],
+        timer: null,
+        requeueCount: nextRequeueCount,
+      }
+      this.pending.set(projectSlug, bucket)
+    } else {
+      bucket.requeueCount = Math.max(bucket.requeueCount, nextRequeueCount)
+    }
+
+    const newerThreadIds = new Set(
+      bucket.items
+        .map((cur) => cur.threadId)
+        .filter((id): id is string => Boolean(id)),
+    )
+    const preserved = items.filter(
+      (item) => !item.threadId || !newerThreadIds.has(item.threadId),
+    )
+    if (preserved.length > 0) {
+      bucket.items = [...preserved, ...bucket.items]
+    }
+
+    if (!bucket.timer && this.requeueDelayMs > 0) {
+      bucket.timer = setTimeout(() => {
+        this.scheduleFlush(projectSlug)
+      }, this.requeueDelayMs)
+      bucket.timer.unref?.()
+    }
   }
 
   private async enrichItem(

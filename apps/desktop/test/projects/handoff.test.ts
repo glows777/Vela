@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { HcReplyError } from '../../src/main/herdr/transport.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
   ProjectHandoffService,
@@ -67,6 +68,7 @@ function createHandoffHarness() {
   const sentMessages: Array<{ terminal: string; text: string }> = []
   let sendFailure: Error | null = null
   let disableSend = false
+  let transientUnavailableLeft = 0
 
   const getSnapshot = (): HerdrSnapshot => ({
     connection: 'connected',
@@ -135,6 +137,14 @@ function createHandoffHarness() {
       return updated
     },
     async send(terminal: string, text: string) {
+      if (transientUnavailableLeft > 0) {
+        transientUnavailableLeft--
+        throw new HcReplyError(
+          'unavailable',
+          `${terminal} is still starting: its output has not settled`,
+          'nothing was typed; retry',
+        )
+      }
       if (sendFailure) throw sendFailure
       sentMessages.push({ terminal, text })
       return { turn: 1, started: true, status: 'working' }
@@ -169,6 +179,7 @@ function createHandoffHarness() {
     memoryService,
     launcher,
     herdrClient: clientProxy,
+    sendRetryDelaysMs: [10, 15],
   })
   const orchestrator = new ProjectOrchestrator({
     store,
@@ -194,6 +205,9 @@ function createHandoffHarness() {
     },
     setDisableSend(disabled: boolean) {
       disableSend = disabled
+    },
+    setTransientUnavailableCount(count: number) {
+      transientUnavailableLeft = count
     },
   }
 }
@@ -380,7 +394,9 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     expect(diff.addedThreads).toHaveLength(0)
 
     // Disabling useAccountMemory omits Account Memory from handoff bootstrap
+    // and deliveryMode='send' rides out transient hc settling unavailable errors
     await h.store.updateProject(proj.slug, { useAccountMemory: false })
+    h.setTransientUnavailableCount(2)
     const sendHandoff = await h.handoff.handoffMain(proj.slug, {
       engine: 'claude',
       deliveryMode: 'send',

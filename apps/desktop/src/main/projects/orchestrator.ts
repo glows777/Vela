@@ -125,6 +125,9 @@ export type ProjectOrchestratorOptions = {
   sleepPolicy?: ProjectSleepPolicy | null
   wakeBatchWindowMs?: number
   wakeExcerptMaxChars?: number
+  wakeSendRetryDelaysMs?: readonly number[]
+  wakeRequeueDelayMs?: number
+  wakeMaxRequeueAttempts?: number
   idGenerator?: () => string
   now?: () => number
   onEvent?: (event: ProjectOrchestratorEvent) => void
@@ -185,6 +188,9 @@ export class ProjectOrchestrator {
       sleepPolicy: options.sleepPolicy,
       wakeBatchWindowMs: options.wakeBatchWindowMs,
       wakeExcerptMaxChars: options.wakeExcerptMaxChars,
+      sendRetryDelaysMs: options.wakeSendRetryDelaysMs,
+      requeueDelayMs: options.wakeRequeueDelayMs,
+      maxRequeueAttempts: options.wakeMaxRequeueAttempts,
       onDispatched: (result) =>
         this.onEvent?.({ type: 'main_wake_dispatched', result }),
       onError: options.onError,
