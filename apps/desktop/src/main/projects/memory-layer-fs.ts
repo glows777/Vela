@@ -41,6 +41,7 @@ export type MemoryLayerLocation = {
   memoryDir: string
   indexFile: string
   lockFile: string
+  lockBoundary: string
   boundary: string
 }
 
@@ -55,6 +56,7 @@ export function resolveMemoryLayerLocation(
       memoryDir,
       indexFile: root.accountMemoryIndexFile,
       lockFile: assertContainedPath(memoryDir, join(memoryDir, '.memory.lock')),
+      lockBoundary: memoryDir,
       boundary: root.agentDir,
     }
   }
@@ -63,18 +65,16 @@ export function resolveMemoryLayerLocation(
     layer: 'project',
     memoryDir: layout.memoryDir,
     indexFile: layout.memoryIndexFile,
-    lockFile: assertContainedPath(
-      layout.memoryDir,
-      join(layout.memoryDir, '.memory.lock'),
-    ),
+    lockFile: layout.memoryLockFile,
+    lockBoundary: layout.projectsRoot,
     boundary: layout.projectDir,
   }
 }
 
 /**
- * Ensures private `0700` directories exist for a memory layer prior to locking.
- * For project layers, the caller must verify the project exists first so missing
- * slugs never create ghost project directories.
+ * Ensures private `0700` directories exist for a memory layer.
+ * For project layers, MUST only be called after verifying `project.json` exists inside
+ * `loc.lockFile` so concurrent `deleteProject` never resurrects a deleted project dir.
  */
 export async function ensureMemoryLayerDirs(
   root: VelaProjectsRootLayout,

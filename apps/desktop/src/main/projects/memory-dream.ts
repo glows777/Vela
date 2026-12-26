@@ -41,6 +41,7 @@ export type MemoryDreamReport = {
   dryRun: boolean
   scannedCount: number
   mergedGroups: MemoryDreamMergeGroup[]
+  skippedOversizedGroups: number
   deletedFiles: string[]
   updatedFiles: string[]
   repairedIndex: boolean
@@ -73,7 +74,7 @@ function normalizeContentKey(content: string): string {
   return createHash('sha256').update(collapsed).digest('hex')
 }
 
-function mergeContentBlocks(contents: readonly string[]): string {
+function mergeContentBlocks(contents: readonly string[]): string | null {
   const blocks: string[] = []
   const seen = new Set<string>()
   for (const raw of contents) {
@@ -90,8 +91,8 @@ function mergeContentBlocks(contents: readonly string[]): string {
     }
   }
   const merged = blocks.join('\n\n')
-  if (merged.length <= PROJECT_MEMORY_MAX_NOTE_CHARS) return merged
-  return merged.slice(0, PROJECT_MEMORY_MAX_NOTE_CHARS).trimEnd()
+  if (merged.length > PROJECT_MEMORY_MAX_NOTE_CHARS) return null
+  return merged
 }
 
 function pickBestDescription(entries: readonly ProjectMemoryEntry[]): string {
@@ -172,6 +173,7 @@ export async function runMemoryDream(
       initialEntries.map((entry) => [entry.filename, entry]),
     )
     const mergedGroups: MemoryDreamMergeGroup[] = []
+    let skippedOversizedGroups = 0
     const deletedFiles = new Set<string>()
     const updatedFiles = new Set<string>()
 
@@ -189,11 +191,16 @@ export async function runMemoryDream(
       for (const group of buckets.values()) {
         if (group.length <= 1) continue
         const ordered = sortGroupNewestFirst(group)
-        const survivor = ordered[0]!
-        const duplicates = ordered.slice(1)
         const mergedContent = mergeContentBlocks(
           ordered.map((item) => item.content),
         )
+        if (mergedContent === null) {
+          // Never truncate and delete source notes when combined content exceeds the 16K note cap.
+          skippedOversizedGroups++
+          continue
+        }
+        const survivor = ordered[0]!
+        const duplicates = ordered.slice(1)
         const mergedDescription = pickBestDescription(ordered)
         const provenance = mergeGroupSources(ordered)
         const maxWriteAt = Math.max(
@@ -292,6 +299,7 @@ export async function runMemoryDream(
     return {
       scannedCount: initialEntries.length,
       mergedGroups,
+      skippedOversizedGroups,
       deletedFiles: Array.from(deletedFiles).sort(),
       updatedFiles: Array.from(updatedFiles).sort(),
       repairedIndex,

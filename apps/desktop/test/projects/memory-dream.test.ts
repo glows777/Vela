@@ -111,6 +111,46 @@ describe('ProjectMemoryDream', () => {
     expect(existsSync(store.layoutFor('ghost-dream').projectDir)).toBe(false)
   })
 
+  test('preserves all source notes without truncation when merged duplicate content exceeds 16,000 chars', async () => {
+    const { store, memory } = makeHarness()
+    const proj = await store.createProject({ name: 'Oversized Dream' })
+    const target = { layer: 'project' as const, slug: proj.slug }
+
+    const bodyA = `Section A: ${'a'.repeat(10_000)}`
+    const bodyB = `Section B: ${'b'.repeat(10_000)}`
+
+    await memory.save(target, {
+      name: 'Large Runbook',
+      description: 'Part A',
+      type: 'project',
+      content: bodyA,
+      filename: 'project_runbook-a.md',
+      sourceThreadId: 'thr_a',
+    })
+    await memory.save(target, {
+      name: 'large runbook',
+      description: 'Part B',
+      type: 'project',
+      content: bodyB,
+      filename: 'project_runbook-b.md',
+      sourceThreadId: 'thr_b',
+    })
+
+    const report = await runMemoryDream(memory, target)
+    expect(report.mergedGroups).toEqual([])
+    expect(report.deletedFiles).toEqual([])
+    expect(report.skippedOversizedGroups).toBe(1)
+
+    const entries = await memory.listLayerEntries(target)
+    expect(entries).toHaveLength(2)
+    expect((await memory.get(target, 'project_runbook-a.md'))?.content).toBe(
+      bodyA,
+    )
+    expect((await memory.get(target, 'project_runbook-b.md'))?.content).toBe(
+      bodyB,
+    )
+  })
+
   test('idle scheduler debounces, coalesces runNow, and disposes with zero leaked timers', async () => {
     const { store, memory } = makeHarness()
     const proj = await store.createProject({ name: 'Scheduler Space' })

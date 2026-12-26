@@ -171,21 +171,22 @@ describe('atomic-fs primitives', () => {
     expect(expiredResult).toBe('reclaimed-expired')
     expect(readdirSync(root)).toEqual([])
 
-    // Live lock owned by current PID times out cleanly
+    // Live lock owned by current PID is NEVER stolen even when mtime exceeds staleMs
     writeFileSync(
       lockPath,
       JSON.stringify({
         pid: process.pid,
         token: 'other-live',
-        createdAt: Date.now(),
+        createdAt: Date.now() - 60_000,
       }),
       { mode: 0o600 },
     )
+    utimesSync(lockPath, past, past)
     await expect(
       withFileLock(lockPath, async () => 'never', {
         rootBoundary: root,
         timeoutMs: 80,
-        staleMs: 60_000,
+        staleMs: 20,
       }),
     ).rejects.toThrow(/Timed out/i)
     rmSync(lockPath, { force: true })

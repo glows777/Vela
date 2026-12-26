@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawn } from 'node:child_process'
 import {
+  existsSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -404,5 +405,147 @@ await store.updateProject(alphaSlug, { p2pEnabled: false })
     ])
 
     expect(await memory.listLayerEntries(target)).toEqual([])
+  })
+
+  test('live OS process holding a lock past staleMs is never preempted by another OS process', async () => {
+    const dir = makeTempDir('vela-mp-live-lock-')
+    const scriptDir = makeTempDir('vela-mp-live-lock-script-')
+    const lockPath = join(dir, '.shared.lock')
+    const logPath = join(dir, 'events.log')
+    const atomicFsPath = resolve(DESKTOP_ROOT, 'src/main/projects/atomic-fs.ts')
+    const workerScript = join(scriptDir, 'holder.ts')
+    writeFileSync(
+      workerScript,
+      `
+import { appendFileSync } from 'node:fs'
+import { withFileLock } from ${JSON.stringify(atomicFsPath)}
+
+const [lockPath, logPath, label, holdMsStr, delayMsStr] = process.argv.slice(2)
+const holdMs = Number(holdMsStr)
+const delayMs = Number(delayMsStr)
+if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+
+await withFileLock(
+  lockPath,
+  async () => {
+    appendFileSync(logPath, \`\${label}:enter:\${Date.now()}\\n\`)
+    if (holdMs > 0) await new Promise((r) => setTimeout(r, holdMs))
+    appendFileSync(logPath, \`\${label}:exit:\${Date.now()}\\n\`)
+  },
+  { timeoutMs: 5000, staleMs: 40 },
+)
+`,
+    )
+
+    const [first, second] = await Promise.all([
+      runBunWorker(workerScript, [lockPath, logPath, 'w1', '180', '0']),
+      runBunWorker(workerScript, [lockPath, logPath, 'w2', '20', '30']),
+    ])
+    expect(first.code).toBe(0)
+    expect(second.code).toBe(0)
+
+    const events = (await Bun.file(logPath).text())
+      .trim()
+      .split('\n')
+      .map((line) => line.split(':').slice(0, 2).join(':'))
+    // Either w1 ran completely before w2 or w2 ran completely before w1 — never interleaved!
+    expect([
+      ['w1:enter', 'w1:exit', 'w2:enter', 'w2:exit'],
+      ['w2:enter', 'w2:exit', 'w1:enter', 'w1:exit'],
+    ]).toContainEqual(events)
+    expect(readdirSync(dir).filter((f) => f.endsWith('.lock'))).toEqual([])
+  })
+
+  test('deleteProject racing concurrent store and memory mutations across OS processes never resurrects a ghost directory', async () => {
+    const agentDir = makeTempDir('vela-mp-delete-race-')
+    const scriptDir = makeTempDir('vela-mp-delete-race-script-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const proj = await store.createProject({ name: 'Doomed', slug: 'doomed' })
+
+    const storePath = resolve(DESKTOP_ROOT, 'src/main/projects/store.ts')
+    const memPath = resolve(DESKTOP_ROOT, 'src/main/projects/memory-service.ts')
+    const mutatorScript = join(scriptDir, 'mutator.ts')
+    const deleterScript = join(scriptDir, 'deleter.ts')
+
+    writeFileSync(
+      mutatorScript,
+      `
+import { ProjectMemoryService } from ${JSON.stringify(memPath)}
+import { ProjectStore } from ${JSON.stringify(storePath)}
+
+const [agentDir, slug, idx] = process.argv.slice(2)
+const store = new ProjectStore({ agentDir, env: {} })
+const memory = new ProjectMemoryService({ agentDir, env: {}, store })
+
+const allowMissing = (error: unknown) => {
+  const msg = error instanceof Error ? error.message : String(error)
+  if (!msg.includes('does not exist')) throw error
+}
+
+for (let i = 0; i < 4; i++) {
+  await store.writeInstructions(slug, \`inst-\${idx}-\${i}\`).catch(allowMissing)
+  await store.writeActiveWork(slug, \`work-\${idx}-\${i}\`).catch(allowMissing)
+  await store.upsertThread(slug, {
+    id: \`thr_\${idx}_\${i}\`,
+    title: \`Thread \${idx}-\${i}\`,
+    terminalAddress: \`t\${idx}\`,
+    machine: null,
+    engine: 'claude',
+    status: 'working',
+    pinned: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }).catch(allowMissing)
+  await memory.save(
+    { layer: 'project', slug },
+    {
+      name: \`Note \${idx}-\${i}\`,
+      description: 'Race note',
+      type: 'project',
+      content: \`body \${idx}-\${i}\`,
+    },
+  ).catch(allowMissing)
+}
+`,
+    )
+
+    writeFileSync(
+      deleterScript,
+      `
+import { ProjectStore } from ${JSON.stringify(storePath)}
+const [agentDir, slug] = process.argv.slice(2)
+const store = new ProjectStore({ agentDir, env: {} })
+await new Promise((r) => setTimeout(r, 15))
+await store.deleteProject(slug)
+`,
+    )
+
+    const results = await Promise.all([
+      runBunWorker(deleterScript, [agentDir, proj.slug]),
+      ...Array.from({ length: 4 }, (_, idx) =>
+        runBunWorker(mutatorScript, [agentDir, proj.slug, String(idx)]),
+      ),
+    ])
+    for (const res of results) {
+      if (res.code !== 0) {
+        throw new Error(
+          `Delete race worker failed (exit ${res.code}): ${res.stderr}`,
+        )
+      }
+    }
+
+    // Project dir must be completely absent (never resurrected as a ghost dir) and slug immediately reusable
+    expect(existsSync(store.layoutFor(proj.slug).projectDir)).toBe(false)
+    expect(await store.getProject(proj.slug)).toBeNull()
+    expect(
+      readdirSync(store.root.projectsRoot).filter(
+        (f) => f.includes('.tmp.') || f.endsWith('.lock'),
+      ),
+    ).toEqual([])
+    const recreated = await store.createProject({
+      name: 'Doomed Reborn',
+      slug: proj.slug,
+    })
+    expect(recreated.slug).toBe(proj.slug)
   })
 })

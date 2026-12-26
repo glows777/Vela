@@ -164,20 +164,25 @@ export class ProjectMemoryService {
       }
     }
     const loc = this.resolveLayerLocation(target)
-    await ensureMemoryLayerDirs(this.root, loc)
+    if (target.layer === 'account') {
+      await ensureMemoryLayerDirs(this.root, loc)
+    }
     return await withFileLock(
       loc.lockFile,
       async () => {
         if (target.layer === 'project') {
+          // Re-verify inside the project memory lock before touching projectDir so
+          // a concurrent deleteProject can never be resurrected into a ghost directory.
           const project = await this.store.getProject(target.slug)
           if (!project) {
             throw new Error(`Project "${target.slug}" does not exist.`)
           }
+          await ensureMemoryLayerDirs(this.root, loc)
         }
         await ensureMemoryIndexLocked(loc)
         return await fn(loc)
       },
-      { rootBoundary: loc.memoryDir },
+      { rootBoundary: loc.lockBoundary },
     )
   }
 

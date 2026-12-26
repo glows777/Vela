@@ -374,10 +374,13 @@ async function tryReclaimStaleLock(
   }).catch(() => null)
   const payload = raw ? parseLockPayload(raw) : null
 
-  const deadOwner = payload !== null && !isProcessAlive(payload.pid)
-  const expired = ageMs >= staleMs
-
-  if (!deadOwner && !expired) return false
+  if (payload !== null) {
+    // Never steal a lock whose owning process is still alive, even if a slow critical section exceeds staleMs.
+    if (isProcessAlive(payload.pid)) return false
+  } else if (ageMs < staleMs) {
+    // Unparseable/empty lockfile may still be mid-creation; wait for staleMs before reclaiming.
+    return false
+  }
 
   // Re-verify the exact file inode before renaming away so a newly created lock is never stolen.
   const confirm = await lstat(lockPath).catch(() => null)

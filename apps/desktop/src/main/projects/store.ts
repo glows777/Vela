@@ -127,10 +127,27 @@ export class ProjectStore {
     )
   }
 
-  private projectLockFile(layout: ProjectLayout): string {
-    return assertContainedPath(
-      layout.projectDir,
-      join(layout.projectDir, '.project.lock'),
+  private async withProjectLock<T>(
+    slug: string,
+    fn: (layout: ProjectLayout, current: ProjectRecord) => Promise<T>,
+  ): Promise<T> {
+    // Pre-check before locking so missing slugs never touch disk or create projectsRoot.
+    const { layout } = await this.requireProject(slug)
+    return await withFileLock(
+      layout.projectLockFile,
+      async () => {
+        // Re-verify project.json inside the lock so a concurrent deleteProject cannot leave orphan files.
+        const current = await readJsonStrict(
+          layout.projectFile,
+          validateProjectRecord,
+          { rootBoundary: layout.projectDir, maxBytes: MAX_JSON_BYTES },
+        )
+        if (!current) {
+          throw new Error(`Project "${layout.slug}" does not exist.`)
+        }
+        return await fn(layout, current)
+      },
+      { rootBoundary: this.root.projectsRoot },
     )
   }
 
@@ -338,21 +355,10 @@ export class ProjectStore {
     slug: string,
     patch: UpdateProjectInput,
   ): Promise<ProjectRecord> {
-    // Verify the project exists before locking so a missing slug never creates a ghost directory.
-    const { layout } = await this.requireProject(slug)
     let revokeGrants = false
-
-    const updated = await withFileLock(
-      this.projectLockFile(layout),
-      async () => {
-        const current = await readJsonStrict(
-          layout.projectFile,
-          validateProjectRecord,
-          { rootBoundary: layout.projectDir, maxBytes: MAX_JSON_BYTES },
-        )
-        if (!current) {
-          throw new Error(`Project "${layout.slug}" does not exist.`)
-        }
+    const updated = await this.withProjectLock(
+      slug,
+      async (layout, current) => {
         const nextName =
           patch.name !== undefined
             ? assertNonEmptyString(patch.name, 'project name')
@@ -406,11 +412,10 @@ export class ProjectStore {
         })
         return next
       },
-      { rootBoundary: layout.projectDir },
     )
 
     if (revokeGrants) {
-      await this.revokeAllP2PGrantsFor(layout.slug)
+      await this.revokeAllP2PGrantsFor(updated.slug)
     }
     return updated
   }
@@ -428,23 +433,39 @@ export class ProjectStore {
     if (!(await this.pathExistsNoFollow(layout.projectDir))) {
       return false
     }
+    // Acquire locks in strict DAG order (.projects -> .project-<slug> -> .memory-<slug>)
+    // so pending store or memory mutations finish before removal and never resurrect the dir.
     const existed = await withFileLock(
       this.projectsLockFile,
-      async () => {
-        const info = await lstat(layout.projectDir).catch((error: unknown) => {
-          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-          throw error
-        })
-        if (!info) return false
-        if (info.isSymbolicLink() || !info.isDirectory()) {
-          throw new Error(
-            `Refusing to delete non-directory project path ${layout.projectDir}.`,
-          )
-        }
-        assertContainedPath(this.root.projectsRoot, layout.projectDir)
-        await rm(layout.projectDir, { recursive: true, force: false })
-        return true
-      },
+      () =>
+        withFileLock(
+          layout.projectLockFile,
+          () =>
+            withFileLock(
+              layout.memoryLockFile,
+              async () => {
+                const info = await lstat(layout.projectDir).catch(
+                  (error: unknown) => {
+                    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                      return null
+                    }
+                    throw error
+                  },
+                )
+                if (!info) return false
+                if (info.isSymbolicLink() || !info.isDirectory()) {
+                  throw new Error(
+                    `Refusing to delete non-directory project path ${layout.projectDir}.`,
+                  )
+                }
+                assertContainedPath(this.root.projectsRoot, layout.projectDir)
+                await rm(layout.projectDir, { recursive: true, force: false })
+                return true
+              },
+              { rootBoundary: this.root.projectsRoot },
+            ),
+          { rootBoundary: this.root.projectsRoot },
+        ),
       { rootBoundary: this.root.projectsRoot },
     )
     if (existed) {
@@ -465,15 +486,11 @@ export class ProjectStore {
 
   async writeInstructions(slug: string, content: string): Promise<void> {
     const validated = assertInstructionsWithinLimit(content)
-    const { layout } = await this.requireProject(slug)
-    await withFileLock(
-      this.projectLockFile(layout),
-      () =>
-        writeFileAtomic(layout.instructionsFile, validated, {
-          rootBoundary: layout.projectDir,
-          mode: PRIVATE_FILE_MODE,
-        }),
-      { rootBoundary: layout.projectDir },
+    await this.withProjectLock(slug, (layout) =>
+      writeFileAtomic(layout.instructionsFile, validated, {
+        rootBoundary: layout.projectDir,
+        mode: PRIVATE_FILE_MODE,
+      }),
     )
   }
 
@@ -491,15 +508,11 @@ export class ProjectStore {
     if (content.includes('\0')) {
       throw new Error('Invalid active-work content: NUL bytes are not allowed.')
     }
-    const { layout } = await this.requireProject(slug)
-    await withFileLock(
-      this.projectLockFile(layout),
-      () =>
-        writeFileAtomic(layout.activeWorkFile, content, {
-          rootBoundary: layout.projectDir,
-          mode: PRIVATE_FILE_MODE,
-        }),
-      { rootBoundary: layout.projectDir },
+    await this.withProjectLock(slug, (layout) =>
+      writeFileAtomic(layout.activeWorkFile, content, {
+        rootBoundary: layout.projectDir,
+        mode: PRIVATE_FILE_MODE,
+      }),
     )
   }
 
@@ -509,27 +522,22 @@ export class ProjectStore {
     validateList: (raw: unknown, filePath: string) => T[],
     mutate: (existing: T[], filePath: string) => { next?: T[]; result: R },
   ): Promise<R> {
-    const { layout } = await this.requireProject(slug)
-    const filePath = selectFile(layout)
-    return await withFileLock(
-      this.projectLockFile(layout),
-      async () => {
-        const existing =
-          (await readJsonStrict(filePath, validateList, {
-            rootBoundary: layout.projectDir,
-            maxBytes: MAX_JSON_BYTES,
-          })) ?? []
-        const { next, result } = mutate(existing, filePath)
-        if (next !== undefined) {
-          await writeJsonAtomic(filePath, next, {
-            rootBoundary: layout.projectDir,
-            mode: PRIVATE_FILE_MODE,
-          })
-        }
-        return result
-      },
-      { rootBoundary: layout.projectDir },
-    )
+    return await this.withProjectLock(slug, async (layout) => {
+      const filePath = selectFile(layout)
+      const existing =
+        (await readJsonStrict(filePath, validateList, {
+          rootBoundary: layout.projectDir,
+          maxBytes: MAX_JSON_BYTES,
+        })) ?? []
+      const { next, result } = mutate(existing, filePath)
+      if (next !== undefined) {
+        await writeJsonAtomic(filePath, next, {
+          rootBoundary: layout.projectDir,
+          mode: PRIVATE_FILE_MODE,
+        })
+      }
+      return result
+    })
   }
 
   async listThreads(slug: string): Promise<ProjectThreadRef[]> {
