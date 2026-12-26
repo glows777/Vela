@@ -654,4 +654,105 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
     const manual = withCanonicalTurns(transcript)
     expect(manual.canonicalTurns![1]!.plainPreview).toContain('th-h1')
   })
+
+  test('retains latest deliverable write and preserves ref-link defs across structural segment boundaries', () => {
+    // 1. Last-wins deduplication for repeated tool writes to the same deliverable path
+    const [latestTurn] = projectCanonicalTurns(
+      [
+        {
+          id: 'm-latest',
+          sessionId: 's-latest',
+          role: 'assistant',
+          text: 'Updated both deliverables.',
+          tools: [
+            {
+              id: 'w1',
+              name: 'write_file',
+              status: 'done',
+              input: { path: 'reports/out.html', content: '<h1>Old</h1>' },
+            },
+            {
+              id: 'w2',
+              name: 'write_file',
+              status: 'done',
+              input: {
+                path: '/Users/alice/.gemini/antigravity/brain/c1/plan.md',
+                content: '# Old Plan\nv1',
+              },
+            },
+            {
+              id: 'w3',
+              name: 'write_file',
+              status: 'done',
+              input: {
+                path: 'reports/out.html',
+                content: '<h1>Updated</h1>\n<p>Second line</p>',
+              },
+            },
+            {
+              id: 'w4',
+              name: 'write_file',
+              status: 'done',
+              input: {
+                path: '/Users/alice/.gemini/antigravity/brain/c1/plan.md',
+                content: '# Final Plan\nv2\nline3',
+              },
+            },
+          ],
+          createdAt: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+      { workspaceCwd: '/Users/alice/repo' },
+    )
+    const latestCards = (latestTurn!.displaySegments ?? [])
+      .filter(
+        (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
+          s.kind === 'artifact_card',
+      )
+      .map((s) => s.card)
+    expect(latestCards).toHaveLength(2)
+    expect(latestCards[0]).toMatchObject({
+      sourcePath: 'reports/out.html',
+      lineCount: 2,
+      inlineSource: '<h1>Updated</h1>\n<p>Second line</p>',
+    })
+    expect(latestCards[1]).toMatchObject({
+      sourcePath: 'brain/c1/plan.md',
+      title: 'Final Plan',
+      lineCount: 3,
+      inlineSource: '# Final Plan\nv2\nline3',
+    })
+
+    // 2. Reference-link definitions preserved across code fences, artifact cards, and [[thread:...]] pills
+    const crossBoundary = projectMarkdownDisplaySegments(
+      [
+        'See [Download][report] on [[thread:th-ref]] and check [Spec][spec].',
+        '',
+        '```ts',
+        'const x = 1',
+        '[fake]: https://evil.example/fake',
+        '```',
+        '',
+        '```mermaid',
+        'flowchart LR',
+        '  A --> B',
+        '```',
+        '',
+        '[report]: https://example.com/report',
+        '[spec]: https://example.com/spec',
+      ].join('\n'),
+      { baseId: 'ref-cross', streaming: false },
+    )
+    const refProse = crossBoundary.displaySegments.filter(
+      (s): s is Extract<CanonicalDisplaySegment, { kind: 'prose' }> =>
+        s.kind === 'prose',
+    )
+    expect(refProse).toHaveLength(2)
+    expect(refProse[0]!.markdown).toContain(
+      '[report]: https://example.com/report',
+    )
+    expect(refProse[0]!.markdown).not.toContain('https://example.com/spec')
+    expect(refProse[1]!.markdown).toContain('[spec]: https://example.com/spec')
+    expect(refProse[1]!.markdown).not.toContain('evil.example')
+  })
 })

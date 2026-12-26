@@ -260,9 +260,51 @@ function extractRefDefs(
   return defs
 }
 
-function isOnlyRefDefBlock(blockLines: readonly string[]): boolean {
+/**
+ * Collects top-level Markdown reference-link definitions across all non-fenced
+ * prose chunks of a message so links remain resolvable across structural
+ * segment boundaries (code fences, artifact cards, `[[thread:...]]` pills).
+ */
+export function collectMessageRefDefs(
+  chunks: readonly {
+    readonly kind: string
+    readonly text?: string
+    readonly fencedLines?: ReadonlySet<number>
+  }[],
+): readonly RefDef[] {
+  const defs: RefDef[] = []
+  const seen = new Set<string>()
+  let totalBytes = 0
+  for (const chunk of chunks) {
+    if (chunk.kind !== 'prose' || !chunk.text?.includes(']:')) continue
+    for (const def of extractRefDefs(
+      chunk.text.split('\n'),
+      chunk.fencedLines,
+    )) {
+      if (seen.has(def.normalizedLabel)) continue
+      const bytes = utf8ByteLength(def.rawLine) + 1
+      if (
+        defs.length >= MAX_COLLECTED_REF_DEFS ||
+        totalBytes + bytes > MAX_REF_DEFS_TOTAL_BYTES
+      ) {
+        return defs
+      }
+      seen.add(def.normalizedLabel)
+      defs.push(def)
+      totalBytes += bytes
+    }
+  }
+  return defs
+}
+
+function isOnlyRefDefBlock(
+  blockLines: readonly string[],
+  fencedLines?: ReadonlySet<number>,
+): boolean {
   let saw = false
-  for (const line of blockLines) {
+  for (let i = 0; i < blockLines.length; i++) {
+    if (fencedLines?.has(i)) return false
+    const line = blockLines[i]!
     if (!line.trim()) continue
     if (!parseReferenceDefinition(line)) return false
     saw = true
@@ -270,13 +312,20 @@ function isOnlyRefDefBlock(blockLines: readonly string[]): boolean {
   return saw
 }
 
-function attachNeededRefDefs(chunk: string, defs: readonly RefDef[]): string {
+function attachNeededRefDefs(
+  chunk: string,
+  defs: readonly RefDef[],
+  fencedLines?: ReadonlySet<number>,
+): string {
   if (defs.length === 0 || !chunk.includes('[')) return chunk
+  const lines = chunk.split('\n')
   const localDefined = new Set(
-    extractRefDefs(chunk.split('\n')).map((d) => d.normalizedLabel),
+    extractRefDefs(lines, fencedLines).map((d) => d.normalizedLabel),
   )
   const referenced = new Set<string>()
-  for (const line of chunk.split('\n')) {
+  for (let l = 0; l < lines.length; l++) {
+    if (fencedLines?.has(l)) continue
+    const line = lines[l]!
     if (parseReferenceDefinition(line)) continue
     for (let i = 0; i < line.length; i++) {
       if (line[i] === '\\') {
@@ -383,21 +432,40 @@ export function splitSafeProseAndDenseCards(
     maxInlineSourceBytes: number
     nextArtifactOrdinal: () => number
     fencedLines?: ReadonlySet<number>
+    messageRefDefs?: readonly RefDef[]
+    dropStandaloneRefDefs?: boolean
   },
 ): SafeProsePiece[] {
   if (!markdown.trim()) return []
   const sanitized = sanitizeUnsafeImageSchemes(markdown, options.fencedLines)
   const totalBytes = utf8ByteLength(sanitized)
   const totalRuns = estimateInlineRunCount(sanitized)
+  const lines = sanitized.split('\n')
+  const refDefs =
+    options.messageRefDefs && options.messageRefDefs.length > 0
+      ? options.messageRefDefs
+      : extractRefDefs(lines, options.fencedLines)
 
   if (
     totalBytes <= MAX_PROSE_CHUNK_BYTES &&
     totalRuns <= MAX_PROSE_INLINE_RUNS
   ) {
+    if (
+      options.dropStandaloneRefDefs &&
+      refDefs.length > 0 &&
+      isOnlyRefDefBlock(lines, options.fencedLines)
+    ) {
+      return []
+    }
+    const withDefs = attachNeededRefDefs(
+      sanitized,
+      refDefs,
+      options.fencedLines,
+    )
     return [
       {
         kind: 'prose',
-        markdown: sanitized,
+        markdown: withDefs,
         ...(options.fencedLines?.size
           ? { fencedLines: options.fencedLines }
           : {}),
@@ -405,8 +473,6 @@ export function splitSafeProseAndDenseCards(
     ]
   }
 
-  const lines = sanitized.split('\n')
-  const refDefs = extractRefDefs(lines, options.fencedLines)
   const blocks = splitIntoTopLevelBlocks(lines, options.fencedLines)
   const out: SafeProsePiece[] = []
 
@@ -417,14 +483,18 @@ export function splitSafeProseAndDenseCards(
 
   const flushPending = () => {
     if (pendingLines.length === 0) return
-    if (refDefs.length > 0 && isOnlyRefDefBlock(pendingLines)) {
+    if (refDefs.length > 0 && isOnlyRefDefBlock(pendingLines, pendingFenced)) {
       pendingLines = []
       pendingFenced = new Set<number>()
       pendingBytes = 0
       pendingRuns = 0
       return
     }
-    const text = attachNeededRefDefs(pendingLines.join('\n'), refDefs)
+    const text = attachNeededRefDefs(
+      pendingLines.join('\n'),
+      refDefs,
+      pendingFenced,
+    )
     if (text.trim()) {
       out.push({
         kind: 'prose',
@@ -461,7 +531,12 @@ export function splitSafeProseAndDenseCards(
   }
 
   for (const block of blocks) {
-    if (refDefs.length > 0 && isOnlyRefDefBlock(block.lines)) continue
+    if (
+      refDefs.length > 0 &&
+      isOnlyRefDefBlock(block.lines, block.fencedLocal)
+    ) {
+      continue
+    }
     const blockText = block.lines.join('\n')
     const blockBytes = utf8ByteLength(blockText)
     const blockRuns = estimateInlineRunCount(blockText)
@@ -493,7 +568,11 @@ export function splitSafeProseAndDenseCards(
       let groupRuns = 0
       const flushGroup = () => {
         if (lineGroup.length === 0) return
-        const joined = attachNeededRefDefs(lineGroup.join('\n'), refDefs)
+        const joined = attachNeededRefDefs(
+          lineGroup.join('\n'),
+          refDefs,
+          groupFenced,
+        )
         if (joined.trim()) {
           out.push({
             kind: 'prose',

@@ -601,7 +601,7 @@ export class HerdrTranscriptService {
           }
         },
         transformEmitState: (a, bindingKey, state) =>
-          this.slashEcho.applyToState(a, bindingKey, state),
+          this.applyEcho(a, { bindingKey }, state),
         onEmitIfChanged: (state) => this.emitIfChanged(state),
         onSyncLivePreview: (a) => this.liveStreamHub.sync(a),
         onExpireRefresh: () => this.refreshIfWatched(address, true),
@@ -641,10 +641,14 @@ export class HerdrTranscriptService {
 
   private applyEcho(
     address: string,
-    entry: TranscriptCacheEntry,
+    entry: Pick<TranscriptCacheEntry, 'bindingKey' | 'workspaceCwd'>,
     state: TranscriptState,
   ): TranscriptState {
-    return this.slashEcho.applyToState(address, entry.bindingKey, state)
+    const cwd =
+      entry.workspaceCwd ??
+      this.cache.get(address)?.workspaceCwd ??
+      this.findTerminal(address)?.cwd
+    return this.slashEcho.applyToState(address, entry.bindingKey, state, cwd)
   }
 
   private ensureWatched(

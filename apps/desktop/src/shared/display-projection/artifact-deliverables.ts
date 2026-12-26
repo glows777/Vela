@@ -441,6 +441,7 @@ export function extractToolArtifactCards(
   },
 ): CanonicalDisplayArtifactCard[] {
   const cards: CanonicalDisplayArtifactCard[] = []
+  const deliverableIndexByKey = new Map<string, number>()
 
   for (const tool of tools) {
     if (tool.status === 'error' || tool.isError) continue
@@ -497,8 +498,8 @@ export function extractToolArtifactCards(
       const dedupeKey = isOutOfWorkspaceBrain
         ? `brain:${effectivePath.toLowerCase()}`
         : `ws:${effectivePath.toLowerCase()}`
-      if (seenKeys.has(dedupeKey)) continue
-      seenKeys.add(dedupeKey)
+      const existingIdx = deliverableIndexByKey.get(dedupeKey)
+      if (existingIdx === undefined && seenKeys.has(dedupeKey)) continue
 
       const ext = extensionOf(effectivePath)
       const isBrainMd =
@@ -517,7 +518,7 @@ export function extractToolArtifactCards(
           ? titleFromMarkdown(candidate.inlineContent, effectivePath)
           : basenamePosix(effectivePath)
 
-      cards.push({
+      const nextCard: CanonicalDisplayArtifactCard = {
         artifactId: `${isOutOfWorkspaceBrain ? 'brain' : 'ws'}:${turnId}:${effectivePath}`,
         kind,
         title,
@@ -529,7 +530,14 @@ export function extractToolArtifactCards(
           : `workspace:${effectivePath}`,
         sourcePath: effectivePath,
         ...bounded,
-      })
+      }
+      if (existingIdx !== undefined) {
+        cards[existingIdx] = nextCard
+      } else {
+        seenKeys.add(dedupeKey)
+        deliverableIndexByKey.set(dedupeKey, cards.length)
+        cards.push(nextCard)
+      }
     }
   }
 

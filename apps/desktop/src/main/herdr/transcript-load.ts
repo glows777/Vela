@@ -159,7 +159,12 @@ export function createServiceSlashEchoTracker(input: {
       const cached = input.getCached(address)
       if (input.isActive() && cached) {
         input.emit(
-          tracker.applyToState(address, cached.bindingKey, cached.state),
+          tracker.applyToState(
+            address,
+            cached.bindingKey,
+            cached.state,
+            cached.workspaceCwd,
+          ),
         )
       }
     },
@@ -172,6 +177,7 @@ export type TranscriptCacheEntry = {
   bindingKey: string
   bindingSig: string
   manualKey: string | null
+  workspaceCwd?: string
   binding: SessionBinding
   reader?: TranscriptTailReader
   prevCursor?: string
@@ -264,6 +270,7 @@ export async function loadTranscriptForBinding(input: {
         bindingKey: key,
         bindingSig,
         manualKey,
+        ...(terminal.cwd ? { workspaceCwd: terminal.cwd } : {}),
         binding,
         ...extra,
         state: enriched,

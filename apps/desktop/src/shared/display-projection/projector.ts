@@ -44,7 +44,10 @@ import {
   parseProjectCardFence,
   splitProseWithThreadPills,
 } from './project-inline.ts'
-import { splitSafeProseAndDenseCards } from './prose-guard.ts'
+import {
+  collectMessageRefDefs,
+  splitSafeProseAndDenseCards,
+} from './prose-guard.ts'
 import type {
   CanonicalDisplaySegment,
   CanonicalProjectInline,
@@ -188,6 +191,7 @@ export function projectMarkdownDisplaySegments(
 
   // 2. Structural container-aware split into prose and fenced code chunks.
   const chunks = scanMarkdownChunks(working)
+  const messageRefDefs = collectMessageRefDefs(chunks)
   for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
     const chunk = chunks[cIdx]!
     if (chunk.kind === 'fence') {
@@ -312,6 +316,9 @@ export function projectMarkdownDisplaySegments(
           maxInlineSourceBytes,
           nextArtifactOrdinal: () => artIdx++,
           fencedLines: subFencedLines,
+          messageRefDefs,
+          dropStandaloneRefDefs:
+            chunks.length > 1 || rawPieces.length > 1 || pillPieces.length > 1,
         })
 
         for (const safe of guarded) {
