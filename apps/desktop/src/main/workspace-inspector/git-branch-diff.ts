@@ -114,10 +114,15 @@ export async function readWorkspaceBranchDiff(
     { cwd: repoRoot },
   )
   if (mergeBaseRes.code !== 0) {
-    if (isUnbornRepoError(mergeBaseRes.stderr)) {
+    if (
+      isUnbornRepoError(mergeBaseRes.stderr) ||
+      (mergeBaseRes.code === 1 && !mergeBaseRes.stderr.trim())
+    ) {
       return { baseRef: resolvedBase.baseRef, files: [] }
     }
-    return { baseRef: resolvedBase.baseRef, files: [] }
+    throw new Error(
+      `Git merge-base failed against ${resolvedBase.baseRef}: ${mergeBaseRes.stderr.trim() || `exit ${mergeBaseRes.code}`}`,
+    )
   }
   const mergeBase = mergeBaseRes.stdout.trim()
   if (!mergeBase) {

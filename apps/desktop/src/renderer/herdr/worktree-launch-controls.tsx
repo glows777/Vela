@@ -42,6 +42,7 @@ export type HomeHerdrWorktreeSelection = {
   spaceId?: string
   worktree: boolean
   worktreeBaseRef?: string
+  blockedNotGitRepo?: boolean
 }
 
 /** Builds grouped Local / Remote `<Select>` options from `listWorktreeBranches`. */
@@ -329,9 +330,8 @@ export function HomeHerdrWorktreeControl({
     [branchesState.result, baseRef],
   )
 
-  const canEnableWorktree =
-    Boolean(effectiveFolder) && !branchesState.isNotGitRepo
-  const effectiveWorktree = worktree && canEnableWorktree
+  const effectiveWorktree = worktree && Boolean(effectiveFolder)
+  const blockedNotGitRepo = effectiveWorktree && branchesState.isNotGitRepo
 
   useEffect(() => {
     onChange({
@@ -344,6 +344,7 @@ export function HomeHerdrWorktreeControl({
       ...(effectiveWorktree && resolvedBaseRef && resolvedBaseRef !== 'HEAD'
         ? { worktreeBaseRef: resolvedBaseRef }
         : {}),
+      ...(blockedNotGitRepo ? { blockedNotGitRepo: true } : {}),
     })
   }, [
     onChange,
@@ -352,6 +353,7 @@ export function HomeHerdrWorktreeControl({
     selectedSpace?.realSpaceId,
     effectiveWorktree,
     resolvedBaseRef,
+    blockedNotGitRepo,
   ])
 
   const workspaceOptions = useMemo<SelectOption<string>[]>(() => {
@@ -430,9 +432,11 @@ export function HomeHerdrWorktreeControl({
         onClick={() => setOpen((cur) => !cur)}
         className={cn(
           'inline-flex h-[25px] min-h-[25px] max-w-[168px] flex-none items-center gap-[5px] rounded-[var(--vela-radius-control)] border px-[7px] text-[length:var(--vela-text-xs)] leading-none cursor-default select-none transition-[background-color,color,border-color] duration-micro ease-standard',
-          effectiveWorktree
-            ? 'border-teal/35 bg-nav-selected text-on-nav-selected font-medium'
-            : 'border-transparent bg-transparent text-muted hover:bg-fill-quiet hover:text-ink',
+          blockedNotGitRepo
+            ? 'border-need-ring bg-need-soft text-accent-ink font-medium'
+            : effectiveWorktree
+              ? 'border-teal/35 bg-nav-selected text-on-nav-selected font-medium'
+              : 'border-transparent bg-transparent text-muted hover:bg-fill-quiet hover:text-ink',
         )}
       >
         <GitBranch size={12} className="flex-none" aria-hidden="true" />

@@ -122,6 +122,7 @@ export function FastAgentLauncher({
     machine: activeSpace?.machine ?? null,
     repoPath: activeSpace?.folder,
   })
+  const worktreeBlocked = effectiveWorktree && branchesState.isNotGitRepo
   const resolvedBaseRef = useMemo(
     () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
     [branchesState.result, worktreeBaseRef],
@@ -178,9 +179,9 @@ export function FastAgentLauncher({
 
   const launchAgent = useCallback(
     (agentValue: string) => {
-      if (snapshot.connection !== 'connected') return
+      if (snapshot.connection !== 'connected' || worktreeBlocked) return
       saveLastFastLauncherEngine(agentValue)
-      const useWorktree = effectiveWorktree && !branchesState.isNotGitRepo
+      const useWorktree = effectiveWorktree
       const chosenBaseRef =
         useWorktree && resolvedBaseRef !== 'HEAD' ? resolvedBaseRef : undefined
       if (activeSpace?.folder) {
@@ -201,9 +202,9 @@ export function FastAgentLauncher({
     },
     [
       snapshot.connection,
+      worktreeBlocked,
       activeSpace,
       effectiveWorktree,
-      branchesState.isNotGitRepo,
       resolvedBaseRef,
       herdrSettings.bypassPermissionsByDefault,
       onOpenChange,
@@ -539,10 +540,11 @@ export function FastAgentLauncher({
                   type="button"
                   role="option"
                   aria-selected={active}
+                  disabled={worktreeBlocked}
                   data-fast-launcher-row={row.value}
                   data-fast-launcher-digit={digit ?? undefined}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-[var(--vela-radius-md)] border-0 px-2.5 py-2 text-left text-[13px] cursor-default transition-colors duration-micro ease-standard',
+                    'flex w-full items-center gap-2.5 rounded-[var(--vela-radius-md)] border-0 px-2.5 py-2 text-left text-[13px] cursor-default transition-colors duration-micro ease-standard disabled:opacity-45',
                     active
                       ? 'bg-nav-selected text-on-nav-selected'
                       : 'bg-transparent text-ink hover:bg-fill-quiet',

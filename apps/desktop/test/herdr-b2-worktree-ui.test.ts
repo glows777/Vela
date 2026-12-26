@@ -124,8 +124,14 @@ type B2UiHarness = {
   openedUrls: string[]
   sentPrompts: Array<{ address: string; text: string }>
   killedAddresses: string[]
+  removedAddresses: string[]
   archivedAddresses: string[]
   setNextContextMenuAction: (action: string | null) => void
+  setNextRemoveError: (message: string | null) => void
+  emitNoopDelta: () => void
+  bumpTerminalTurn: (address: string) => void
+  addTestTerminals: (terminals: HerdrTerminal[], spaceId?: string) => void
+  navigateToTerminal: (address: string) => void
   lastContextMenuItems: ContextMenuItem[]
 }
 
@@ -234,6 +240,12 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
                 terminals: ['t-dirty', 't-landed'],
               },
             ],
+          },
+          {
+            id: 'sp-nogit',
+            name: 'plain-notes',
+            folder: '/fixture/plain-notes',
+            tabs: [{ id: 'tab-nogit', name: 'Notes', terminals: [] }],
           },
         ],
       },
@@ -355,11 +367,14 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
       const openedUrls: string[] = []
       const sentPrompts: Array<{ address: string; text: string }> = []
       const killedAddresses: string[] = []
+      const removedAddresses: string[] = []
       const archivedAddresses: string[] = []
       let nextContextMenuAction: string | null = null
+      let nextRemoveError: string | null = null
       let lastContextMenuItems: ContextMenuItem[] = []
       let liveSnap = structuredClone(snapshotArg)
       const snapListeners = new Set<(snap: HerdrSnapshot) => void>()
+      const navigateListeners = new Set<(address: string) => void>()
 
       const emitSnap = () => {
         const clone = structuredClone(liveSnap)
@@ -402,14 +417,23 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             warnings: ['2 uncommitted changes', '1 unpushed commit'],
           }
         }
-        if (worktreePath === '/fixture/worktrees/vela-landed') {
+        if (
+          worktreePath === '/fixture/worktrees/vela-landed' ||
+          worktreePath === '/fixture/worktrees/vela-slow' ||
+          worktreePath === '/fixture/worktrees/vela-finished'
+        ) {
           return {
             machine: null,
             isGitRepo: true,
             isWorktree: true,
             repoRoot: '/fixture/vela-app',
             worktreePath,
-            branchName: 'feat/landed-slice',
+            branchName:
+              worktreePath === '/fixture/worktrees/vela-slow'
+                ? 'feat/slow-probe'
+                : worktreePath === '/fixture/worktrees/vela-finished'
+                  ? 'feat/finished-wt'
+                  : 'feat/landed-slice',
             detached: false,
             defaultBranch: 'main',
             headSha: 'bbbb2222',
@@ -577,7 +601,14 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
           emitSnap()
           return target ?? snapshotArg.terminals[0]!
         },
-        rm: async () => {},
+        rm: async (addr: string) => {
+          removedAddresses.push(addr)
+          liveSnap = {
+            ...liveSnap,
+            terminals: liveSnap.terminals.filter((t) => t.address !== addr),
+          }
+          emitSnap()
+        },
         archiveTerminal: async (addr: string) => {
           archivedAddresses.push(addr)
           liveSnap = {
@@ -639,7 +670,10 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
         resolveApproval: async () => ({ ok: true as const }),
         setActiveTerminal: async () => {},
         setDraftTerminals: async () => {},
-        onNavigateTerminal: () => () => {},
+        onNavigateTerminal: (listener: (address: string) => void) => {
+          navigateListeners.add(listener)
+          return () => navigateListeners.delete(listener)
+        },
         getSettings: async () => ({
           suppressWhenHerdrFrontmost: true,
           bypassPermissionsByDefault: false,
@@ -679,6 +713,9 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             machine: input.machine ?? null,
             repoPath: input.repoPath,
           })
+          if (input.repoPath === '/fixture/plain-notes') {
+            throw new Error('Selected folder is not a Git repository')
+          }
           if (input.machine === 'gpu-box') {
             return {
               repoRoot: '/srv/ml-gateway',
@@ -734,10 +771,21 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
             machine: input.machine ?? null,
             worktreePath: input.worktreePath,
           })
+          if (input.worktreePath === '/fixture/worktrees/vela-broken') {
+            throw new Error('SSH host unreachable')
+          }
+          if (input.worktreePath === '/fixture/worktrees/vela-slow') {
+            await new Promise((resolve) => setTimeout(resolve, 60))
+          }
           return inspectionFor(input.machine ?? null, input.worktreePath)
         },
         removeWorktree: async (input: HerdrRemoveWorktreeInput) => {
           removeCalls.push(structuredClone(input))
+          if (nextRemoveError) {
+            const msg = nextRemoveError
+            nextRemoveError = null
+            throw new Error(msg)
+          }
           const inspection = inspectionFor(
             input.machine ?? null,
             input.worktreePath,
@@ -963,9 +1011,72 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
         openedUrls,
         sentPrompts,
         killedAddresses,
+        removedAddresses,
         archivedAddresses,
         setNextContextMenuAction: (action) => {
           nextContextMenuAction = action
+        },
+        setNextRemoveError: (message) => {
+          nextRemoveError = message
+        },
+        emitNoopDelta: () => {
+          liveSnap = {
+            ...liveSnap,
+            terminals: liveSnap.terminals.map((t) => ({
+              ...t,
+              status_ms: (t.status_ms ?? 0) + 1000,
+              cols: t.cols === 120 ? 121 : 120,
+            })),
+          }
+          emitSnap()
+        },
+        bumpTerminalTurn: (address) => {
+          liveSnap = {
+            ...liveSnap,
+            terminals: liveSnap.terminals.map((t) =>
+              t.address === address ? { ...t, turn: t.turn + 1 } : t,
+            ),
+          }
+          emitSnap()
+        },
+        addTestTerminals: (terminals, spaceId = 'sp-vela') => {
+          liveSnap = {
+            ...liveSnap,
+            terminals: [...liveSnap.terminals, ...structuredClone(terminals)],
+          }
+          const localDoc = liveSnap.docs['']
+          const space = localDoc?.spaces.find((s) => s.id === spaceId)
+          if (space?.tabs[0]) {
+            space.tabs[0].terminals = [
+              ...space.tabs[0].terminals,
+              ...terminals.map((t) => t.address),
+            ]
+          }
+          for (const t of terminals) {
+            transcriptsArg[t.address] = {
+              terminal: t.address,
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: `99999999-0000-4000-8000-${String(Math.floor(Math.random() * 1e12)).padStart(12, '0')}`,
+                source: 'label',
+              },
+              messages: [
+                {
+                  id: `m-${t.address}`,
+                  role: 'assistant',
+                  text: `Transcript for ${t.address}`,
+                  at: new Date().toISOString(),
+                },
+              ],
+              totalLines: 1,
+              hasEarlier: false,
+            }
+          }
+          emitSnap()
+        },
+        navigateToTerminal: (address) => {
+          for (const fn of navigateListeners) fn(address)
         },
         get lastContextMenuItems() {
           return lastContextMenuItems
@@ -1082,7 +1193,8 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
   await fastLauncher.waitFor({ state: 'visible' })
   // Switch workspace to remote gpu-box space (`ml-gateway`)
   const spaceLabel = fastLauncher.locator('[data-fast-launcher-space]')
-  if (!(await spaceLabel.textContent())?.includes('ml-gateway')) {
+  for (let step = 0; step < 4; step++) {
+    if ((await spaceLabel.textContent())?.includes('ml-gateway')) break
     await page.keyboard.press('ArrowRight')
   }
   await page.waitForFunction(() =>
@@ -1164,7 +1276,8 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
   expect(safeRemoval?.deleteBranch).toBe(true)
   expect(safeRemoval?.force).toBeUndefined()
 
-  // 8. WorktreeCleanupDialog on Close/Kill (dirty -> blocks confirm until explicit force opt-in)
+  // 8. WorktreeCleanupDialog on Close/Kill (dirty -> blocks confirm until explicit force opt-in,
+  //    and partial failure after `kill` retries ONLY `removeWorktree` without re-running `kill`)
   await dirtyRow.hover()
   await dirtyRow.locator('[data-row-action="close"]').click()
   const killDialog = page.locator('[data-worktree-cleanup-dialog="kill"]')
@@ -1182,14 +1295,237 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
   expect(await confirmBtn.isDisabled()).toBe(true)
   await killDialog.getByText('Discard uncommitted or unmerged changes').click()
   expect(await confirmBtn.isDisabled()).toBe(false)
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.setNextRemoveError('worktree locked by git index'),
+  )
   await confirmBtn.click()
-  await page.waitForFunction(
-    () => (window.__herdrB2UiTest?.removeCalls.length ?? 0) === 2,
-  )
-  const forcedRemoval = await page.evaluate(
-    () => window.__herdrB2UiTest?.removeCalls[1],
-  )
+  await killDialog
+    .getByRole('alert')
+    .filter({ hasText: 'worktree locked by git index' })
+    .waitFor({ state: 'visible' })
+  expect(
+    await page.evaluate(
+      () =>
+        (window.__herdrB2UiTest?.killedAddresses ?? []).filter(
+          (a) => a === 't-dirty',
+        ).length,
+    ),
+  ).toBe(1)
+  // Retry confirm: must NOT re-run `kill` and must complete `removeWorktree`.
+  await confirmBtn.click()
+  await killDialog.waitFor({ state: 'detached' })
+  const killRetries = await page.evaluate(() => ({
+    kills: (window.__herdrB2UiTest?.killedAddresses ?? []).filter(
+      (a) => a === 't-dirty',
+    ).length,
+    removes: window.__herdrB2UiTest?.removeCalls ?? [],
+  }))
+  expect(killRetries.kills).toBe(1)
+  const forcedRemoval = killRetries.removes.at(-1)
   expect(forcedRemoval?.worktreePath).toBe('/fixture/worktrees/vela-dirty')
   expect(forcedRemoval?.deleteBranch).toBe(true)
   expect(forcedRemoval?.force).toBe(true)
-}, 30_000)
+
+  // 9. Blocker 1 regression: routine snapshot deltas must NOT cancel in-flight sidebar probes,
+  //    and failed workspace probes record TTL backoff so unrelated changes do not re-probe them.
+  const slowAgent = makeTerminal('t-slow', {
+    title: 'Slow Probe Agent',
+    cwd: '/fixture/worktrees/vela-slow',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Slow Probe Agent',
+      'git.branch': 'feat/slow-probe',
+    },
+    foreground: {
+      pid: 401,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-slow',
+    },
+  })
+  const brokenAgent = makeTerminal('t-broken', {
+    title: 'Broken Probe Agent',
+    cwd: '/fixture/worktrees/vela-broken',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Broken Probe Agent',
+    },
+    foreground: {
+      pid: 402,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/worktrees/vela-broken',
+    },
+  })
+  await page.evaluate(
+    (items) => window.__herdrB2UiTest?.addTestTerminals(items),
+    [slowAgent, brokenAgent],
+  )
+  // Emit several routine status_ms/cols deltas while `t-slow` probe (60ms) is in flight.
+  for (let i = 0; i < 4; i++) {
+    await page.waitForTimeout(8)
+    await page.evaluate(() => window.__herdrB2UiTest?.emitNoopDelta())
+  }
+  await page
+    .locator('[data-herdr-row="t-slow"] [data-sidebar-worktree-state="landed"]')
+    .waitFor({ state: 'visible' })
+  // Now bump `t-slow` turn so `targetsKey` genuinely changes, forcing a re-run of the probe effect.
+  await page.evaluate(() => window.__herdrB2UiTest?.bumpTerminalTurn('t-slow'))
+  await page.waitForFunction(
+    () =>
+      (window.__herdrB2UiTest?.inspectCalls ?? []).filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-slow',
+      ).length === 2,
+  )
+  const probeCounts = await page.evaluate(() => {
+    const calls = window.__herdrB2UiTest?.inspectCalls ?? []
+    return {
+      slow: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-slow',
+      ).length,
+      broken: calls.filter(
+        (c) => c.worktreePath === '/fixture/worktrees/vela-broken',
+      ).length,
+    }
+  })
+  expect(probeCounts.slow).toBe(2)
+  expect(probeCounts.broken).toBe(1)
+
+  // 10. Blocker 2 regression: finished-bar `rm` runs `removeWorktree` FIRST so errors stay visible
+  //     in `WorktreeCleanupDialog` before `bridge.rm` drops the terminal from snapshot.
+  const finishedWtAgent = makeTerminal('t-finished-wt', {
+    title: 'Finished Worktree Agent',
+    state: 'finished',
+    exit_code: 0,
+    finished_ms: now - 5_000,
+    cwd: '/fixture/worktrees/vela-finished',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'vela.gui': '1',
+      'vela.title': 'Finished Worktree Agent',
+    },
+    foreground: null,
+  })
+  await page.evaluate((item) => {
+    window.__herdrB2UiTest?.addTestTerminals([item])
+    window.__herdrB2UiTest?.navigateToTerminal(item.address)
+  }, finishedWtAgent)
+  const finishedBar = page.locator('[data-herdr-finished-bar="t-finished-wt"]')
+  await finishedBar.waitFor({ state: 'visible' })
+  await finishedBar.getByRole('button', { name: 'Remove' }).click()
+  const rmDialog = page.locator('[data-worktree-cleanup-dialog="rm"]')
+  await rmDialog.waitFor({ state: 'visible' })
+  await rmDialog.getByText('Remove Git worktree').click()
+  await page.evaluate(() =>
+    window.__herdrB2UiTest?.setNextRemoveError('worktree directory busy'),
+  )
+  await rmDialog.locator('[data-worktree-cleanup-confirm="true"]').click()
+  await rmDialog
+    .getByRole('alert')
+    .filter({ hasText: 'worktree directory busy' })
+    .waitFor({ state: 'visible' })
+  // Terminal must NOT have been removed yet while `removeWorktree` failed.
+  expect(
+    await page.evaluate(() => window.__herdrB2UiTest?.removedAddresses ?? []),
+  ).toEqual([])
+  await rmDialog.locator('[data-worktree-cleanup-confirm="true"]').click()
+  await page.waitForFunction(() =>
+    (window.__herdrB2UiTest?.removedAddresses ?? []).includes('t-finished-wt'),
+  )
+
+  // 11. Blocker 4 regression: non-Git folder blocks launch while Worktree is ON across all entries.
+  // 11a. NewAgentDialog switched to non-Git space (`plain-notes`)
+  await page
+    .locator('[data-space-id="sp-vela"] [data-space-row="true"]')
+    .hover()
+  await page
+    .locator('[data-space-id="sp-vela"] button[aria-label*="New agent"]')
+    .click()
+  await page.locator('#new-agent-space').click()
+  await page.getByRole('option', { name: /plain-notes/ }).click()
+  const noGitCard = page.locator('[data-worktree-launch-card="true"]')
+  await noGitCard.waitFor({ state: 'visible' })
+  await noGitCard.getByRole('switch').click()
+  await noGitCard
+    .getByText('Not a Git repository.')
+    .waitFor({ state: 'visible' })
+  const launchAgentBtn = page.getByRole('button', { name: 'Launch agent' })
+  expect(await launchAgentBtn.isDisabled()).toBe(true)
+  await noGitCard.getByRole('switch').click()
+  expect(await launchAgentBtn.isDisabled()).toBe(false)
+  await page.keyboard.press('Escape')
+
+  // 11b. FastAgentLauncher on non-Git space (`plain-notes`)
+  await page.keyboard.press(
+    process.platform === 'darwin' ? 'Meta+n' : 'Control+n',
+  )
+  const fastNoGit = page.locator('[data-fast-agent-launcher="true"]')
+  await fastNoGit.waitFor({ state: 'visible' })
+  for (let step = 0; step < 4; step++) {
+    const label = await fastNoGit
+      .locator('[data-fast-launcher-space]')
+      .textContent()
+    if (label?.includes('plain-notes')) break
+    await page.keyboard.press('ArrowRight')
+  }
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[data-fast-launcher-space]')
+      ?.textContent?.includes('plain-notes'),
+  )
+  await page.keyboard.press('Tab')
+  await fastNoGit
+    .locator('[data-fast-launcher-not-git="true"]')
+    .waitFor({ state: 'visible' })
+  const firstFastRow = fastNoGit.locator('[data-fast-launcher-row]').first()
+  expect(await firstFastRow.isDisabled()).toBe(true)
+  const intentsBeforeFastBlocked = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+  )
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(80)
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+    ),
+  ).toBe(intentsBeforeFastBlocked)
+  await page.keyboard.press('Tab')
+  expect(await firstFastRow.isDisabled()).toBe(false)
+  await page.keyboard.press('Escape')
+
+  // 11c. Home quick-launch on non-Git space (`plain-notes`)
+  await page.getByRole('button', { name: 'Home' }).click()
+  const homeProjectSelect = page.getByRole('combobox', { name: 'Project' })
+  await homeProjectSelect.waitFor({ state: 'visible' })
+  await homeProjectSelect.click()
+  await page.getByRole('option', { name: 'Claude Code · Herdr' }).click()
+  const homeChip = page.locator('[data-home-worktree-chip]')
+  await homeChip.waitFor({ state: 'visible' })
+  await homeChip.click()
+  const homePopover = page.locator('[data-home-worktree-popover="true"]')
+  await homePopover.waitFor({ state: 'visible' })
+  await homePopover.getByRole('combobox', { name: 'Workspace' }).click()
+  await page.getByRole('option', { name: /plain-notes/ }).click()
+  await homePopover.getByRole('switch').click()
+  await homePopover
+    .locator('[data-home-worktree-not-git="true"]')
+    .waitFor({ state: 'visible' })
+  await page.keyboard.press('Escape')
+  const intentsBeforeHomeBlocked = await page.evaluate(
+    () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+  )
+  const homeBox = page.getByRole('textbox')
+  await homeBox.fill('Should block on non-Git worktree')
+  await homeBox.press('Enter')
+  await page
+    .getByRole('alert')
+    .filter({ hasText: 'Not a Git repository.' })
+    .waitFor({ state: 'visible' })
+  expect(
+    await page.evaluate(
+      () => window.__herdrB2UiTest?.launchIntents.length ?? 0,
+    ),
+  ).toBe(intentsBeforeHomeBlocked)
+}, 40_000)

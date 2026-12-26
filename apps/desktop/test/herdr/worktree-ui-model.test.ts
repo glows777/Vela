@@ -446,4 +446,76 @@ describe('workspaceInspector readWorkspaceBranchDiff on real Git worktree', () =
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('returns empty diff for clean unrelated histories and throws on fatal merge-base errors', async () => {
+    const tmp = realpathSync(
+      mkdtempSync(path.join(tmpdir(), 'vela-b2-orphan-')),
+    )
+    try {
+      const repoDir = path.join(tmp, 'repo')
+      git(tmp, 'init', '-b', 'main', repoDir)
+      writeFileSync(path.join(repoDir, 'main.txt'), 'root\n')
+      git(repoDir, 'add', 'main.txt')
+      git(repoDir, 'commit', '-m', 'main root')
+
+      git(repoDir, 'checkout', '--orphan', 'orphan-branch')
+      git(repoDir, 'rm', '-rf', '.')
+      writeFileSync(path.join(repoDir, 'orphan.txt'), 'separate\n')
+      git(repoDir, 'add', 'orphan.txt')
+      git(repoDir, 'commit', '-m', 'orphan root')
+
+      const resolved = makeLocalResolvedWorkspace(repoDir)
+      const unrelated = await readWorkspaceBranchDiff(resolved, {
+        baseRef: 'main',
+      })
+      expect(unrelated).toEqual({ baseRef: 'main', files: [] })
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+
+    const failingEnv: Pick<ExecutionEnv, 'id' | 'exec'> = {
+      id: 'node:stub',
+      exec: async (argv, opts) => {
+        const joined = argv.join(' ')
+        const emit = (text: string, stream: 'stdout' | 'stderr') =>
+          opts?.onOutput?.(text, new AbortController().signal, { stream })
+        if (joined.includes('--show-toplevel')) {
+          emit('/stub/repo\n', 'stdout')
+          return {
+            ok: true,
+            value: { exitCode: 0, timedOut: false, aborted: false },
+          }
+        }
+        if (joined.includes('--verify')) {
+          emit('deadbeef\n', 'stdout')
+          return {
+            ok: true,
+            value: { exitCode: 0, timedOut: false, aborted: false },
+          }
+        }
+        if (joined.includes('merge-base')) {
+          emit('fatal: object database corrupt\n', 'stderr')
+          return {
+            ok: true,
+            value: { exitCode: 128, timedOut: false, aborted: false },
+          }
+        }
+        return {
+          ok: true,
+          value: { exitCode: 0, timedOut: false, aborted: false },
+        }
+      },
+    }
+    const failingWorkspace: ResolvedWorkspace = {
+      root: '/stub/repo',
+      isRemote: false,
+      env: failingEnv as ExecutionEnv,
+      cleanup: async () => {},
+    }
+    await expect(
+      readWorkspaceBranchDiff(failingWorkspace, { baseRef: 'main' }),
+    ).rejects.toThrow(
+      'Git merge-base failed against main: fatal: object database corrupt',
+    )
+  })
 })

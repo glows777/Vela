@@ -430,6 +430,11 @@ export function Home({
                         setLaunchError(t('chat.slash.uiEmptyHint'))
                       return false
                     }
+                    if (herdrWorktree?.blockedNotGitRepo) {
+                      if (isCurrent())
+                        setLaunchError(t('herdr.worktree.notGitRepo'))
+                      return false
+                    }
                     const body = (
                       uiCmd.kind === 'expand' ? uiCmd.expandedText : text
                     ).trim()

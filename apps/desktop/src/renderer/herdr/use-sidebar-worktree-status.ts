@@ -81,7 +81,8 @@ type ProbeTarget = {
 type CachedWorkspaceEntry = {
   signature: string
   fetchedAtMs: number
-  status: SidebarWorktreeRowStatus
+  /** `null` records a failed probe backoff so offline remotes/missing dirs are not re-probed immediately. */
+  status: SidebarWorktreeRowStatus | null
 }
 
 function sameStatus(
@@ -145,7 +146,7 @@ function buildAddressMap(
   const map = new Map<string, SidebarWorktreeRowStatus>()
   for (const target of targets) {
     const cached = cache.get(target.workspaceKey)
-    if (!cached) continue
+    if (!cached?.status) continue
     for (const addr of target.addresses) {
       map.set(addr, cached.status)
     }
@@ -168,6 +169,9 @@ export function useSidebarWorktreeStatus(
   snapshot: HerdrSnapshot,
 ): ReadonlyMap<string, SidebarWorktreeRowStatus> {
   const targets = useMemo(() => collectProbeTargets(snapshot), [snapshot])
+  const targetsRef = useRef(targets)
+  targetsRef.current = targets
+  const hasTargets = targets.length > 0
   const targetsKey = useMemo(
     () =>
       targets
@@ -184,17 +188,19 @@ export function useSidebarWorktreeStatus(
 
   // Prune stale workspaces that no longer have live agents.
   useEffect(() => {
-    const activeKeys = new Set(targets.map((t) => t.workspaceKey))
+    void targetsKey
+    const currentTargets = targetsRef.current
+    const activeKeys = new Set(currentTargets.map((t) => t.workspaceKey))
     for (const key of cacheRef.current.keys()) {
       if (!activeKeys.has(key)) cacheRef.current.delete(key)
     }
-    const next = buildAddressMap(targets, cacheRef.current)
+    const next = buildAddressMap(currentTargets, cacheRef.current)
     setStatusByAddress((prev) => (sameAddressMap(prev, next) ? prev : next))
-  }, [targets])
+  }, [targetsKey])
 
   // Calm periodic refresh while visible and connected with live agents.
   useEffect(() => {
-    if (snapshot.connection !== 'connected' || targets.length === 0) return
+    if (snapshot.connection !== 'connected' || !hasTargets) return
     const timer = window.setInterval(() => {
       if (
         typeof document !== 'undefined' &&
@@ -216,20 +222,25 @@ export function useSidebarWorktreeStatus(
         document.removeEventListener('visibilitychange', onVisibility)
       }
     }
-  }, [snapshot.connection, targets.length])
+  }, [snapshot.connection, hasTargets])
 
   // Execute bounded-concurrency probes for new, changed, or TTL-expired targets.
+  // Depend strictly on `[snapshot.connection, targetsKey, tick]` (never `targets`
+  // array identity) so routine snapshot delta updates do not cancel in-flight probes.
   useEffect(() => {
     void targetsKey
     void tick
-    if (snapshot.connection !== 'connected' || targets.length === 0) return
+    const currentTargets = targetsRef.current
+    if (snapshot.connection !== 'connected' || currentTargets.length === 0) {
+      return
+    }
     const bridge = getHerdrBridge()
     const inspectWorktree = bridge?.inspectWorktree
     const getPrStatus = bridge?.getWorktreePrStatus
     if (!inspectWorktree && !getPrStatus) return
 
     const now = Date.now()
-    const due = targets.filter((target) => {
+    const due = currentTargets.filter((target) => {
       const cached = cacheRef.current.get(target.workspaceKey)
       if (!cached) return true
       if (cached.signature !== target.signature) return true
@@ -290,10 +301,18 @@ export function useSidebarWorktreeStatus(
           fetchedAtMs: Date.now(),
           status,
         })
-        const next = buildAddressMap(targets, cacheRef.current)
+        const next = buildAddressMap(targetsRef.current, cacheRef.current)
         setStatusByAddress((prev) => (sameAddressMap(prev, next) ? prev : next))
       } catch {
-        // Ignore transient inspection errors (offline remote, deleted folder, non-git).
+        if (cancelled) return
+        // Record TTL failure backoff so offline remotes or deleted directories
+        // are not re-probed on every unrelated sidebar change.
+        const existing = cacheRef.current.get(target.workspaceKey)
+        cacheRef.current.set(target.workspaceKey, {
+          signature: target.signature,
+          fetchedAtMs: Date.now(),
+          status: existing?.status ?? null,
+        })
       }
     }
 
@@ -310,7 +329,7 @@ export function useSidebarWorktreeStatus(
     return () => {
       cancelled = true
     }
-  }, [snapshot.connection, targets, targetsKey, tick])
+  }, [snapshot.connection, targetsKey, tick])
 
   return statusByAddress
 }

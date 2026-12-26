@@ -388,6 +388,9 @@ export function NewAgentDialog({
     repoPath: effectiveFolder,
     debounceMs: isCustomSpace ? 220 : 0,
   })
+  const worktreeBlocked = Boolean(
+    worktree && effectiveFolder.trim() && branchesState.isNotGitRepo,
+  )
   const resolvedWorktreeBaseRef = useMemo(
     () => resolveDefaultWorktreeBaseRef(branchesState.result, worktreeBaseRef),
     [branchesState.result, worktreeBaseRef],
@@ -492,7 +495,7 @@ export function NewAgentDialog({
   }
 
   const handleSubmit = () => {
-    if (!open || !connected || submittedRef.current) return
+    if (!open || !connected || worktreeBlocked || submittedRef.current) return
     submittedRef.current = true
     const trimmedFirstMessage = isShell ? '' : firstMessage.trim()
     const targetMachine = effectiveMachine
@@ -505,9 +508,7 @@ export function NewAgentDialog({
     const trimmedName = name.trim()
     const targetMachineOrNull =
       targetMachine === LOCAL_MACHINE_VALUE ? null : targetMachine
-    const useWorktree = Boolean(
-      worktree && trimmedFolder && !branchesState.isNotGitRepo,
-    )
+    const useWorktree = Boolean(worktree && trimmedFolder)
     const effectiveBaseRef =
       useWorktree && resolvedWorktreeBaseRef !== 'HEAD'
         ? resolvedWorktreeBaseRef
@@ -772,7 +773,11 @@ export function NewAgentDialog({
                 {t('common.action.cancel')}
               </Button>
             </DialogClose>
-            <Button type="submit" variant="primary" disabled={!connected}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!connected || worktreeBlocked}
+            >
               {t('herdr.newAgent.launchButton')}
             </Button>
           </footer>

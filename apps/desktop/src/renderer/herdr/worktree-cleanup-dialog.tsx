@@ -191,6 +191,8 @@ export function WorktreeCleanupDialog({
   const [removeWorktree, setRemoveWorktree] = useState(false)
   const [deleteBranch, setDeleteBranch] = useState(true)
   const [confirmForce, setConfirmForce] = useState(false)
+  const [lifecycleDone, setLifecycleDone] = useState(false)
+  const [worktreeRemoved, setWorktreeRemoved] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const stateKey = state ? `${state.action}:${state.terminal.address}` : ''
@@ -201,6 +203,8 @@ export function WorktreeCleanupDialog({
     setRemoveWorktree(false)
     setDeleteBranch(true)
     setConfirmForce(false)
+    setLifecycleDone(false)
+    setWorktreeRemoved(false)
     setSubmitting(false)
     setSubmitError(null)
   }
@@ -263,30 +267,86 @@ export function WorktreeCleanupDialog({
           ? t('herdr.worktree.cleanup.actionKeepRm')
           : t('herdr.worktree.cleanup.actionKeepKill')
 
+  const handleDismiss = () => {
+    if (submitting) return
+    const wasDone = lifecycleDone
+    const addr = terminal.address
+    onCancel()
+    if (wasDone) onCompleted?.(action, addr)
+  }
+
   const handleConfirm = async () => {
     if (confirmDisabled) return
     const bridge = getHerdrBridge()
     if (!bridge) return
+    const shouldRemoveWorktree = Boolean(
+      isWorktree && removeWorktree && inspection && bridge.removeWorktree,
+    )
     setSubmitting(true)
     setSubmitError(null)
-    try {
-      await executeTerminalLifecycleAction(action, terminal.address)
-    } catch (cause) {
-      const msg = errorMessage(cause)
-      setSubmitError(msg)
+
+    const runWorktreeRemoval = async () => {
+      if (!shouldRemoveWorktree || !inspection || !bridge.removeWorktree) {
+        return
+      }
+      await bridge.removeWorktree({
+        machine: inspection.machine,
+        worktreePath: inspection.worktreePath,
+        deleteBranch: Boolean(canDeleteBranch && deleteBranch),
+        ...(needsForce && confirmForce ? { force: true } : {}),
+      })
+    }
+
+    if (action === 'rm') {
+      // Finished terminal holds no live process in the worktree directory.
+      // Remove the worktree FIRST so any failure stays visible in this dialog
+      // before `bridge.rm` drops the terminal from snapshot and unmounts the view.
+      if (shouldRemoveWorktree && !worktreeRemoved) {
+        try {
+          await runWorktreeRemoval()
+          setWorktreeRemoved(true)
+        } catch (cause) {
+          const msg = errorMessage(cause)
+          setSubmitError(msg)
+          setSubmitting(false)
+          onError?.(msg)
+          return
+        }
+      }
+      try {
+        await executeTerminalLifecycleAction(action, terminal.address)
+      } catch (cause) {
+        const msg = errorMessage(cause)
+        setSubmitError(msg)
+        setSubmitting(false)
+        onError?.(msg)
+        return
+      }
       setSubmitting(false)
-      onError?.(msg)
+      onCancel()
+      onCompleted?.(action, terminal.address)
       return
     }
 
-    if (isWorktree && removeWorktree && inspection && bridge.removeWorktree) {
+    // For live `kill` / `archive`: stop the process first so no open CWD blocks
+    // worktree removal. Track `lifecycleDone` so retrying after a `removeWorktree`
+    // failure does not re-execute `kill`/`archive` on an already-closed terminal.
+    if (!lifecycleDone) {
       try {
-        await bridge.removeWorktree({
-          machine: inspection.machine,
-          worktreePath: inspection.worktreePath,
-          deleteBranch: Boolean(canDeleteBranch && deleteBranch),
-          ...(needsForce && confirmForce ? { force: true } : {}),
-        })
+        await executeTerminalLifecycleAction(action, terminal.address)
+        setLifecycleDone(true)
+      } catch (cause) {
+        const msg = errorMessage(cause)
+        setSubmitError(msg)
+        setSubmitting(false)
+        onError?.(msg)
+        return
+      }
+    }
+
+    if (shouldRemoveWorktree) {
+      try {
+        await runWorktreeRemoval()
       } catch (cause) {
         const msg = t('herdr.worktree.cleanup.cleanupErrorPrefix', {
           error: errorMessage(cause),
@@ -294,7 +354,6 @@ export function WorktreeCleanupDialog({
         setSubmitError(msg)
         setSubmitting(false)
         onError?.(msg)
-        onCompleted?.(action, terminal.address)
         return
       }
     }
@@ -319,7 +378,7 @@ export function WorktreeCleanupDialog({
   )
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !submitting && onCancel()}>
+    <Dialog open onOpenChange={(open) => !open && handleDismiss()}>
       <DialogContent
         title={dialogTitle}
         description={dialogDescription}
@@ -520,7 +579,7 @@ export function WorktreeCleanupDialog({
               type="button"
               variant="secondary"
               disabled={submitting}
-              onClick={onCancel}
+              onClick={handleDismiss}
             >
               {t('common.action.cancel')}
             </Button>
