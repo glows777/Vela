@@ -28,11 +28,35 @@ extension ChatStageController {
         }
     }
 
+    /// Stages a restored prompt draft so it survives the `resetForTerminalSwitch` triggered
+    /// when a rewind or relaunch replaces the active terminal address.
+    public func stageDraftForTerminalSwitch(_ text: String, targetAddress: String) {
+        stageCarryoverForTerminalSwitch(
+            targetAddress: targetAddress,
+            draft: text,
+            attachments: [],
+            composerError: nil
+        )
+    }
+
+    func stageCarryoverForTerminalSwitch(
+        targetAddress: String,
+        draft: String,
+        attachments: [PendingChatAttachment],
+        composerError: String?
+    ) {
+        pendingCarryover = StagedTerminalCarryover(
+            targetAddress: targetAddress,
+            draft: draft,
+            attachments: attachments,
+            composerError: composerError
+        )
+    }
+
     func wakeTerminalIfSleeping(
         address: String,
         generation: UInt64,
-        session: BridgeSessionModel,
-        onTerminalRelaunched: ((String) -> Void)?
+        session: BridgeSessionModel
     ) async throws -> String {
         guard session.isTerminalSleeping(address) else { return address }
         isWakingTerminal = true
@@ -41,12 +65,101 @@ extension ChatStageController {
                 isWakingTerminal = false
             }
         }
-        let wokenAddress = try await session.wakeTerminalIfNeeded(address)
-        guard isCurrent(generation: generation, address: address) else { return wokenAddress }
-        if wokenAddress != address {
-            onTerminalRelaunched?(wokenAddress)
+        return try await session.wakeTerminalIfNeeded(address)
+    }
+
+    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
+    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY
+    /// terminals and defers terminal navigation until the send settles.
+    public func sendIntelligentUiMessage(
+        _ text: String,
+        terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        onSwitchToTerminal: @escaping () -> Void,
+        onTerminalRelaunched: ((String) -> Void)? = nil
+    ) async {
+        let address = terminal.address
+        let generation = beginOperation(for: address, session: session)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
+        composerError = nil
+
+        var optimisticId: String?
+        var relaunchedAddress: String?
+        do {
+            let targetAddress = try await wakeTerminalIfSleeping(
+                address: address,
+                generation: generation,
+                session: session
+            )
+            guard isCurrent(generation: generation, address: address) else { return }
+            if targetAddress != address {
+                relaunchedAddress = targetAddress
+            }
+
+            let engine = resolvedEngine(for: terminal)
+            let isTui = HerdrSlashCommandHelper.isTuiCommand(
+                text: trimmed,
+                engine: engine,
+                loaded: commandsLoaded,
+                tuiCommandNames: tuiCommandNames
+            )
+            let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
+                text: trimmed,
+                engine: engine
+            )
+
+            if !isTui && !skipOptimistic {
+                let id = "opt-\(UUID().uuidString)"
+                optimisticId = id
+                optimisticMessages.append(
+                    ChatMessage(
+                        id: id,
+                        sessionId: targetAddress,
+                        role: .user,
+                        text: trimmed,
+                        createdAt: ISO8601DateFormatter().string(from: Date())
+                    )
+                )
+            }
+
+            _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
+            guard isCurrent(generation: generation, address: address) else { return }
+            if let nextAddress = relaunchedAddress {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: nextAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
+                onTerminalRelaunched?(nextAddress)
+            }
+            if isTui {
+                onSwitchToTerminal()
+            }
+        } catch is CancellationError {
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            if let optimisticId {
+                optimisticMessages.removeAll { $0.id == optimisticId }
+            }
+            if let nextAddress = relaunchedAddress {
+                stageCarryoverForTerminalSwitch(
+                    targetAddress: nextAddress,
+                    draft: draft,
+                    attachments: attachments,
+                    composerError: error.localizedDescription
+                )
+                onTerminalRelaunched?(nextAddress)
+            } else {
+                composerError = error.localizedDescription
+            }
         }
-        return wokenAddress
     }
 
     public func wakeTerminal(
@@ -68,6 +181,14 @@ extension ChatStageController {
             let wokenAddress = try await session.wakeTerminalIfNeeded(address)
             guard isCurrent(generation: generation, address: address) else { return }
             if wokenAddress != address {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: wokenAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
                 onTerminalRelaunched?(wokenAddress)
             }
         } catch is CancellationError {
@@ -79,13 +200,7 @@ extension ChatStageController {
     }
 
     public func activeScheduledSend(for address: String, session: BridgeSessionModel) -> HerdrScheduledSend? {
-        if let fromSnapshot = session.scheduledSend(for: address) {
-            return fromSnapshot
-        }
-        if let local = localScheduledSend, local.terminal == address {
-            return local
-        }
-        return nil
+        session.scheduledSend(for: address)
     }
 
     public func sendScheduledNow(terminal: HerdrTerminal, session: BridgeSessionModel) async {
@@ -101,7 +216,6 @@ extension ChatStageController {
         do {
             _ = try await session.sendScheduledNow(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
-            localScheduledSend = nil
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch is CancellationError {
             return
@@ -124,7 +238,6 @@ extension ChatStageController {
         do {
             _ = try await session.cancelScheduledSend(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
-            localScheduledSend = nil
         } catch is CancellationError {
             return
         } catch {

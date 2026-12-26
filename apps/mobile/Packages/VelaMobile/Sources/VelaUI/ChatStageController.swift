@@ -36,14 +36,21 @@ public final class ChatStageController {
     public private(set) var isLoadingCandidates = false
     public private(set) var candidatesError: String?
 
+    struct StagedTerminalCarryover {
+        let targetAddress: String
+        let draft: String
+        let attachments: [PendingChatAttachment]
+        let composerError: String?
+    }
+
     public var draft = ""
     var attachments: [PendingChatAttachment] = []
     public private(set) var isSending = false
     public var composerError: String?
-    public private(set) var optimisticMessages: [ChatMessage] = []
+    public internal(set) var optimisticMessages: [ChatMessage] = []
     public internal(set) var isWakingTerminal = false
     public internal(set) var isScheduledActionInFlight = false
-    public var localScheduledSend: HerdrScheduledSend?
+    var pendingCarryover: StagedTerminalCarryover?
     var approvalFollowUpTask: Task<Void, Never>?
 
     var sideCards: [SideChatCardItem] = []
@@ -152,11 +159,16 @@ public final class ChatStageController {
         optimisticMessages = []
         isWakingTerminal = false
         isScheduledActionInFlight = false
-        localScheduledSend = nil
+        if let carryover = pendingCarryover, let newAddress, carryover.targetAddress == newAddress {
+            pendingCarryover = nil
+            draft = carryover.draft
+            attachments = carryover.attachments
+            composerError = carryover.composerError
+        } else {
+            pendingCarryover = nil
+        }
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = nil
-        isWakingTerminal = false
-        isScheduledActionInFlight = false
 
         let oldCards = sideCards
         sideCards = []
@@ -170,6 +182,7 @@ public final class ChatStageController {
         activeWatchToken = nil
         approvalFollowUpTask?.cancel()
         approvalFollowUpTask = nil
+        pendingCarryover = nil
         isWakingTerminal = false
         isScheduledActionInFlight = false
         let openCards = sideCards
@@ -629,13 +642,21 @@ public final class ChatStageController {
 
         var uploadedPaths: [String] = []
         var optimisticId: String?
+        var relaunchedAddress: String?
         do {
+            // Wake first without triggering UI navigation yet: calling `onTerminalRelaunched`
+            // mid-submission would invoke `syncActiveTerminal` and invalidate `generation`
+            // before `putAttachment` / `sendMessage` finish.
             let targetAddress = try await wakeTerminalIfSleeping(
                 address: address,
                 generation: generation,
-                session: session,
-                onTerminalRelaunched: onTerminalRelaunched
+                session: session
             )
+            guard isCurrent(generation: generation, address: address) else { return }
+            if targetAddress != address {
+                relaunchedAddress = targetAddress
+            }
+
             for att in outgoingAttachments {
                 let putRes = try await session.putAttachment(
                     terminal: targetAddress,
@@ -675,6 +696,17 @@ public final class ChatStageController {
 
             _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
+            if let nextAddress = relaunchedAddress {
+                if !draft.isEmpty || !attachments.isEmpty {
+                    stageCarryoverForTerminalSwitch(
+                        targetAddress: nextAddress,
+                        draft: draft,
+                        attachments: attachments,
+                        composerError: nil
+                    )
+                }
+                onTerminalRelaunched?(nextAddress)
+            }
             if isTui {
                 onSwitchToTerminal()
             }
@@ -682,84 +714,24 @@ public final class ChatStageController {
             return
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                draft = submittedDraft
-            }
-            if !outgoingAttachments.isEmpty {
-                attachments = outgoingAttachments + attachments
-            }
+            let restoredDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? submittedDraft : draft
+            let restoredAttachments = outgoingAttachments.isEmpty ? attachments : (outgoingAttachments + attachments)
+            let errorText = error.localizedDescription
             if let optimisticId {
                 optimisticMessages.removeAll { $0.id == optimisticId }
             }
-        }
-    }
-
-    /// Directly sends a user-initiated Intelligent UI `sendToAgent` payload without disturbing
-    /// any in-progress composer draft or pending attachments. Automatically wakes sleeping 0-PTY terminals.
-    public func sendIntelligentUiMessage(
-        _ text: String,
-        terminal: HerdrTerminal,
-        session: BridgeSessionModel,
-        onSwitchToTerminal: @escaping () -> Void,
-        onTerminalRelaunched: ((String) -> Void)? = nil
-    ) async {
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.utf8.count <= VelaUiLimits.maxActionTextBytes else { return }
-        composerError = nil
-
-        var optimisticId: String?
-        do {
-            let targetAddress = try await wakeTerminalIfSleeping(
-                address: address,
-                generation: generation,
-                session: session,
-                onTerminalRelaunched: onTerminalRelaunched
-            )
-            guard isCurrent(generation: generation, address: address) else { return }
-
-            let engine = resolvedEngine(for: terminal)
-            let isTui = HerdrSlashCommandHelper.isTuiCommand(
-                text: trimmed,
-                engine: engine,
-                loaded: commandsLoaded,
-                tuiCommandNames: tuiCommandNames
-            )
-            let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
-                text: trimmed,
-                engine: engine
-            )
-
-            if !isTui && !skipOptimistic {
-                let id = "opt-\(UUID().uuidString)"
-                optimisticId = id
-                optimisticMessages.append(
-                    ChatMessage(
-                        id: id,
-                        sessionId: targetAddress,
-                        role: .user,
-                        text: trimmed,
-                        createdAt: ISO8601DateFormatter().string(from: Date())
-                    )
+            if let nextAddress = relaunchedAddress {
+                stageCarryoverForTerminalSwitch(
+                    targetAddress: nextAddress,
+                    draft: restoredDraft,
+                    attachments: restoredAttachments,
+                    composerError: errorText
                 )
-            }
-
-            _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
-            guard isCurrent(generation: generation, address: address) else { return }
-            if isTui {
-                onSwitchToTerminal()
-            }
-        } catch is CancellationError {
-            if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
-            }
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            composerError = error.localizedDescription
-            if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                onTerminalRelaunched?(nextAddress)
+            } else {
+                composerError = errorText
+                draft = restoredDraft
+                attachments = restoredAttachments
             }
         }
     }

@@ -292,12 +292,15 @@ public struct ChatStageView: View {
                 terminalAddress: terminal.address,
                 initialMessageId: rewindTargetMessageId,
                 onRewound: { nextTerminal, _, restoredDraft in
-                    if let restoredDraft, !restoredDraft.isEmpty {
-                        controller.draft = restoredDraft
-                    }
                     if nextTerminal.address != terminal.address {
+                        if let restoredDraft, !restoredDraft.isEmpty {
+                            controller.stageDraftForTerminalSwitch(restoredDraft, targetAddress: nextTerminal.address)
+                        }
                         onJumpToTerminal(nextTerminal.address)
                     } else {
+                        if let restoredDraft, !restoredDraft.isEmpty {
+                            controller.draft = restoredDraft
+                        }
                         Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
                     }
                 },
@@ -312,8 +315,7 @@ public struct ChatStageView: View {
                 terminalAddress: terminal.address,
                 existing: controller.activeScheduledSend(for: terminal.address, session: session),
                 initialDraft: controller.draft,
-                onSaved: { saved, consumedDraft in
-                    controller.localScheduledSend = saved
+                onSaved: { _, consumedDraft in
                     if consumedDraft {
                         controller.draft = ""
                     }
