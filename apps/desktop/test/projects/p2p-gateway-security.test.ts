@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
@@ -18,6 +18,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import type { P2PApprovalRequest } from '../../src/shared/projects.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -604,9 +605,39 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     let tick = 1_700_000_000_000
     const nextNow = () => ++tick
 
-    // 1. Insert & resolve 140 large (32 KiB) records (~4.5 MiB raw, < 200 count limit).
-    //    Store MUST prune oldest resolved history by byte size so file stays <= 4 MiB and readable.
-    for (let i = 0; i < 140; i++) {
+    const seedTable = (records: P2PApprovalRequest[]) => {
+      const requests: Record<string, P2PApprovalRequest> = {}
+      for (const rec of records) requests[rec.id] = rec
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify({ schemaVersion: 1, updatedAt: nextNow(), requests }, null, 2)}\n`,
+        { mode: 0o600 },
+      )
+    }
+
+    // 1. Seed 124 large (32 KiB) resolved records (~3.98 MiB, < 200 count limit) in one 0600 write,
+    //    then push 10 more real inserts+transitions across the 4 MiB pruning boundary.
+    const resolvedSeed: P2PApprovalRequest[] = []
+    for (let i = 0; i < 124; i++) {
+      const ts = nextNow()
+      resolvedSeed.push({
+        id: `p2p_req_hist_${String(i).padStart(3, '0')}`,
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-b',
+        mode: 'notify',
+        body: largeBody,
+        correlationId: `corr-hist-${i}`,
+        hop: 1,
+        createdAt: ts,
+        resolvedAt: ts + 1,
+        decision: 'deny',
+        status: 'denied',
+      })
+    }
+    seedTable(resolvedSeed)
+    expect(statSync(pendingPath).size).toBeLessThan(maxBytes)
+
+    for (let i = 124; i < 134; i++) {
       const id = `p2p_req_hist_${String(i).padStart(3, '0')}`
       await insertPendingP2PApproval(
         runtime.root,
@@ -635,14 +666,30 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
       await readP2PApprovalRequest(runtime.root, 'p2p_req_hist_000'),
     ).toBeNull()
     expect(
-      (await readP2PApprovalRequest(runtime.root, 'p2p_req_hist_139'))?.status,
+      (await readP2PApprovalRequest(runtime.root, 'p2p_req_hist_133'))?.status,
     ).toBe('denied')
 
-    // 2. Fill active pending records until the 4 MiB cap -> next pending insert MUST reject
-    //    loudly BEFORE writing an unreadable table, leaving all prior pending entries intact.
+    // 2. Seed 124 active pending 32 KiB records (~3.98 MiB) in one 0600 write, then run real
+    //    inserts across the 4 MiB pending-overflow boundary and verify resolving at cap still works.
+    const pendingSeed: P2PApprovalRequest[] = []
+    for (let i = 0; i < 124; i++) {
+      pendingSeed.push({
+        id: `p2p_req_pend_${String(i).padStart(3, '0')}`,
+        fromProjectSlug: 'proj-a',
+        toProjectSlug: 'proj-b',
+        mode: 'notify',
+        body: largeBody,
+        correlationId: `corr-pend-${i}`,
+        hop: 1,
+        createdAt: nextNow(),
+        status: 'pending',
+      })
+    }
+    seedTable(pendingSeed)
+
     let overflowRejected = false
-    let insertedPending = 0
-    for (let i = 0; i < 160; i++) {
+    let totalPending = pendingSeed.length
+    for (let i = 124; i < 140; i++) {
       const id = `p2p_req_pend_${String(i).padStart(3, '0')}`
       try {
         await insertPendingP2PApproval(
@@ -660,7 +707,7 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
           },
           nextNow,
         )
-        insertedPending++
+        totalPending++
       } catch (error) {
         expect(error).toMatchObject({
           code: 'invalid_request',
@@ -672,7 +719,21 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     }
     expect(overflowRejected).toBe(true)
     expect(statSync(pendingPath).size).toBeLessThanOrEqual(maxBytes)
-    const readablePending = await listPendingP2PApprovalsInStore(runtime.root)
-    expect(readablePending).toHaveLength(insertedPending)
+    expect(await listPendingP2PApprovalsInStore(runtime.root)).toHaveLength(
+      totalPending,
+    )
+
+    // Resolving one pending record right at the 4 MiB cap MUST succeed cleanly (frees pending slot)
+    const resolvedAtCap = await transitionPendingP2PApproval(
+      runtime.root,
+      'p2p_req_pend_000',
+      { status: 'denied', decision: 'deny' },
+      nextNow,
+    )
+    expect(resolvedAtCap.transitioned).toBe(true)
+    expect(statSync(pendingPath).size).toBeLessThanOrEqual(maxBytes)
+    expect(await listPendingP2PApprovalsInStore(runtime.root)).toHaveLength(
+      totalPending - 1,
+    )
   })
 })
