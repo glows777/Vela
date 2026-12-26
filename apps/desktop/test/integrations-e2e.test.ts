@@ -565,6 +565,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     .getByRole('button', { name: '集成' })
     .click()
   await panel.waitFor()
+  await panel.getByText('Intelligent UI 技能').waitFor()
   const zhText = await panel.innerText()
   expect(zhText).toContain('本地集成')
   expect(zhText).toContain('Intelligent UI 技能')

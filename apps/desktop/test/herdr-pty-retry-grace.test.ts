@@ -165,7 +165,7 @@ describe('Slice C3: macOS PTY Headroom Monitor & ENXIO/ENOSPC Reclamation', () =
       max: DEFAULT_MACOS_PTMX_MAX,
       headroom: computePtyHeadroom(450, DEFAULT_MACOS_PTMX_MAX),
     })
-  })
+  }, 15_000)
 
   test('detects ENXIO/ENOSPC errors and formats localized en & zh-Hans actionable messages', () => {
     expect(

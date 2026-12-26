@@ -91,14 +91,16 @@ export async function testArgs(scope: string, args: string[]) {
   )
   if (scope === 'all' && !hasParallel)
     flags.push(shard ? '--isolate' : '--parallel=4')
-  // Three concurrent Electron+Vite-free suites (shared prebuilt test-renderer bundle)
-  // run cleanly on 3-vCPU macOS CI runners; keep Linux and local at 4.
+  // Two concurrent workers leave 1 vCPU headroom for macOS WindowServer/Chromium
+  // on 3-vCPU CI runners (matching ci-desktop.yml shard 1/3 and core/cli darwin CI)
+  // while keeping worker-process isolation needed by in-process Bun.build plugins;
+  // keep Linux CI and local runs at 4.
   if (scope === 'desktop' && !hasParallel)
     flags.push(
       shard
         ? '--isolate'
         : process.env.CI && process.platform === 'darwin'
-          ? '--parallel=3'
+          ? '--parallel=2'
           : '--parallel=4',
     )
   if (scope === 'core' || scope === 'cli') {
