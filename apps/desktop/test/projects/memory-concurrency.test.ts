@@ -1,0 +1,267 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  ProjectMemoryService,
+  parseMemoryFrontmatter,
+} from '../../src/main/projects/memory-service.ts'
+import { ProjectStore } from '../../src/main/projects/store.ts'
+import {
+  PROJECT_MEMORY_INDEX_FILE,
+  PROJECT_MEMORY_MAX_INDEX_LINES,
+} from '../../src/shared/projects.ts'
+
+const scratchDirs: string[] = []
+const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  scratchDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (scratchDirs.length > 0) {
+    const dir = scratchDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function runBunWorker(
+  scriptPath: string,
+  args: string[],
+  timeoutMs = 20_000,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [scriptPath, ...args], {
+      cwd: DESKTOP_ROOT,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill('SIGKILL')
+      rejectPromise(
+        new Error(`Worker timed out after ${timeoutMs}ms: ${stderr}`),
+      )
+    }, timeoutMs)
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      rejectPromise(error)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolvePromise({ code: code ?? 1, stdout, stderr })
+    })
+  })
+}
+
+describe('multi-process OS concurrency stress tests', () => {
+  test('6 real OS processes concurrently writing distinct notes and appending to a shared note lose 0 updates', async () => {
+    const agentDir = makeTempDir('vela-mp-mem-')
+    const scriptDir = makeTempDir('vela-mp-script-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const memory = new ProjectMemoryService({ agentDir, env: {}, store })
+    const proj = await store.createProject({
+      name: 'Stress Project',
+      useAccountMemory: false,
+    })
+
+    const memoryServicePath = resolve(
+      DESKTOP_ROOT,
+      'src/main/projects/memory-service.ts',
+    )
+    const workerScript = join(scriptDir, 'worker.ts')
+    writeFileSync(
+      workerScript,
+      `
+import { ProjectMemoryService } from ${JSON.stringify(memoryServicePath)}
+
+const [agentDir, slug, workerIdx, uniqueCountStr, appendCountStr] = process.argv.slice(2)
+const uniqueCount = Number(uniqueCountStr)
+const appendCount = Number(appendCountStr)
+const service = new ProjectMemoryService({ agentDir, env: {} })
+const target = { layer: 'project' as const, slug }
+
+for (let i = 0; i < uniqueCount; i++) {
+  await service.save(target, {
+    name: \`Worker \${workerIdx} Note \${i}\`,
+    description: \`Concurrent write from worker \${workerIdx} item \${i}\`,
+    type: 'project',
+    content: \`Payload worker=\${workerIdx} seq=\${i}\`,
+    sourceThreadId: \`thr_w\${workerIdx}\`,
+  })
+}
+
+for (let i = 0; i < appendCount; i++) {
+  await service.appendNote(target, {
+    name: 'Shared Log',
+    description: 'Shared concurrent append target',
+    type: 'project',
+    addition: \`line-w\${workerIdx}-\${i}\`,
+    sourceThreadId: \`thr_w\${workerIdx}\`,
+  })
+}
+`,
+    )
+
+    const WORKERS = 6
+    const UNIQUE_PER_WORKER = 8
+    const APPENDS_PER_WORKER = 6
+
+    const results = await Promise.all(
+      Array.from({ length: WORKERS }, (_, idx) =>
+        runBunWorker(workerScript, [
+          agentDir,
+          proj.slug,
+          String(idx),
+          String(UNIQUE_PER_WORKER),
+          String(APPENDS_PER_WORKER),
+        ]),
+      ),
+    )
+
+    for (const res of results) {
+      if (res.code !== 0) {
+        throw new Error(`Worker failed (exit ${res.code}): ${res.stderr}`)
+      }
+    }
+
+    const expectedTotalEntries = WORKERS * UNIQUE_PER_WORKER + 1
+    const entries = await memory.listLayerEntries({
+      layer: 'project',
+      slug: proj.slug,
+    })
+    expect(entries).toHaveLength(expectedTotalEntries)
+
+    // Verify all 36 concurrent appends survived in Shared Log
+    const shared = entries.find((e) => e.name === 'Shared Log')
+    expect(shared).toBeDefined()
+    const sharedLines = shared!.content.split('\n').filter(Boolean)
+    expect(sharedLines).toHaveLength(WORKERS * APPENDS_PER_WORKER)
+    for (let w = 0; w < WORKERS; w++) {
+      for (let i = 0; i < APPENDS_PER_WORKER; i++) {
+        expect(sharedLines).toContain(`line-w${w}-${i}`)
+      }
+    }
+
+    // Verify MEMORY.md <= 200 lines, valid, 0 lint issues, 0600 files, 0700 dirs, 0 leftover temp/lock files
+    const memoryDir = store.layoutFor(proj.slug).memoryDir
+    expect(statSync(memoryDir).mode & 0o777).toBe(0o700)
+    const diskFiles = readdirSync(memoryDir)
+    expect(
+      diskFiles.filter((f) => f.includes('.tmp.') || f.endsWith('.lock')),
+    ).toEqual([])
+
+    for (const filename of diskFiles) {
+      const fullPath = join(memoryDir, filename)
+      expect(statSync(fullPath).mode & 0o777).toBe(0o600)
+      if (filename !== PROJECT_MEMORY_INDEX_FILE) {
+        const detail = await memory.readFile(
+          { layer: 'project', slug: proj.slug },
+          filename,
+        )
+        expect(detail?.entry).not.toBeNull()
+        const parsed = parseMemoryFrontmatter(detail!.rawContent)
+        expect(parsed.ok).toBe(true)
+      }
+    }
+
+    const indexDetail = await memory.readFile(
+      { layer: 'project', slug: proj.slug },
+      PROJECT_MEMORY_INDEX_FILE,
+    )
+    expect(indexDetail).not.toBeNull()
+    expect(indexDetail!.rawContent.split('\n').length).toBeLessThanOrEqual(
+      PROJECT_MEMORY_MAX_INDEX_LINES,
+    )
+    expect(await memory.lint(proj.slug)).toEqual([])
+  })
+
+  test('6 real OS processes concurrently mutating ProjectStore threads and P2P grants lose 0 updates', async () => {
+    const agentDir = makeTempDir('vela-mp-store-')
+    const scriptDir = makeTempDir('vela-mp-store-script-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const hub = await store.createProject({ name: 'Hub' })
+    const peers = await Promise.all(
+      Array.from({ length: 6 }, (_, idx) =>
+        store.createProject({ name: `Peer ${idx}` }),
+      ),
+    )
+
+    const storePath = resolve(DESKTOP_ROOT, 'src/main/projects/store.ts')
+    const workerScript = join(scriptDir, 'store-worker.ts')
+    writeFileSync(
+      workerScript,
+      `
+import { ProjectStore } from ${JSON.stringify(storePath)}
+
+const [agentDir, hubSlug, peerSlug, idx] = process.argv.slice(2)
+const store = new ProjectStore({ agentDir, env: {} })
+const now = Date.now()
+await store.upsertThread(hubSlug, {
+  id: \`thr_\${idx}\`,
+  title: \`Thread \${idx}\`,
+  terminalAddress: \`t\${idx}\`,
+  machine: null,
+  engine: 'claude',
+  status: 'working',
+  pinned: false,
+  createdAt: now,
+  updatedAt: now,
+})
+await store.grantP2PAlwaysAllow(hubSlug, peerSlug)
+`,
+    )
+
+    const results = await Promise.all(
+      peers.map((peer, idx) =>
+        runBunWorker(workerScript, [
+          agentDir,
+          hub.slug,
+          peer.slug,
+          String(idx),
+        ]),
+      ),
+    )
+    for (const res of results) {
+      if (res.code !== 0) {
+        throw new Error(`Store worker failed (exit ${res.code}): ${res.stderr}`)
+      }
+    }
+
+    const threads = await store.listThreads(hub.slug)
+    expect(threads).toHaveLength(6)
+    const grants = await store.listP2PGrants(hub.slug)
+    expect(grants).toHaveLength(6)
+    expect(statSync(store.root.p2pGrantsFile).mode & 0o777).toBe(0o600)
+    expect(
+      readdirSync(store.root.projectsRoot).filter(
+        (f) => f.includes('.tmp.') || f.endsWith('.lock'),
+      ),
+    ).toEqual([])
+  })
+})

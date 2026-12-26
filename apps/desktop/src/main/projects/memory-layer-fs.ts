@@ -1,0 +1,270 @@
+/**
+ * Single-layer filesystem primitives for `ProjectMemoryService`:
+ * directory initialization (`0700`/`0600`), symlink-safe topic scanning,
+ * collision-safe filename selection, and atomic topic + `MEMORY.md` writes.
+ */
+
+import { createHash } from 'node:crypto'
+import { chmod, lstat, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  PROJECT_MEMORY_INDEX_FILE,
+  type ProjectMemoryEntry,
+  type ProjectMemoryLayer,
+  type ProjectMemoryType,
+} from '../../shared/projects.ts'
+import {
+  ensurePrivateDir,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  readFileNoFollow,
+  writeFileAtomic,
+} from './atomic-fs.ts'
+import {
+  assertSafeMemoryFilename,
+  buildMemoryIndexContent,
+  memorySlug,
+  mergeSources,
+  parseMemoryFrontmatter,
+  serializeMemoryEntry,
+} from './memory-format.ts'
+import {
+  assertContainedPath,
+  resolveProjectLayout,
+  type VelaProjectsRootLayout,
+} from './paths.ts'
+
+export const MEMORY_MAX_READ_BYTES = 512 * 1024
+
+export type MemoryLayerLocation = {
+  layer: ProjectMemoryLayer
+  memoryDir: string
+  indexFile: string
+  lockFile: string
+  boundary: string
+}
+
+export function resolveMemoryLayerLocation(
+  root: VelaProjectsRootLayout,
+  target: { layer: 'project'; slug: string } | { layer: 'account' },
+): MemoryLayerLocation {
+  if (target.layer === 'account') {
+    const memoryDir = root.accountMemoryDir
+    return {
+      layer: 'account',
+      memoryDir,
+      indexFile: root.accountMemoryIndexFile,
+      lockFile: assertContainedPath(memoryDir, join(memoryDir, '.memory.lock')),
+      boundary: root.agentDir,
+    }
+  }
+  const layout = resolveProjectLayout(root, target.slug)
+  return {
+    layer: 'project',
+    memoryDir: layout.memoryDir,
+    indexFile: layout.memoryIndexFile,
+    lockFile: assertContainedPath(
+      layout.memoryDir,
+      join(layout.memoryDir, '.memory.lock'),
+    ),
+    boundary: layout.projectDir,
+  }
+}
+
+export async function ensureMemoryLayerInitialized(
+  root: VelaProjectsRootLayout,
+  loc: MemoryLayerLocation,
+): Promise<void> {
+  await ensurePrivateDir(root.agentDir, { mode: PRIVATE_DIR_MODE })
+  if (loc.layer === 'project') {
+    await ensurePrivateDir(root.projectsRoot, {
+      rootBoundary: root.agentDir,
+      mode: PRIVATE_DIR_MODE,
+    })
+    await ensurePrivateDir(loc.boundary, {
+      rootBoundary: root.projectsRoot,
+      mode: PRIVATE_DIR_MODE,
+    })
+  }
+  await ensurePrivateDir(loc.memoryDir, {
+    rootBoundary: loc.boundary,
+    mode: PRIVATE_DIR_MODE,
+  })
+  const indexStat = await lstat(loc.indexFile).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  })
+  if (!indexStat) {
+    await writeFileAtomic(loc.indexFile, '# Memory Index\n', {
+      rootBoundary: loc.memoryDir,
+      mode: PRIVATE_FILE_MODE,
+    })
+  } else if (indexStat.isSymbolicLink() || !indexStat.isFile()) {
+    throw new Error(`Refusing non-regular memory index at ${loc.indexFile}.`)
+  } else {
+    await chmod(loc.indexFile, PRIVATE_FILE_MODE)
+  }
+}
+
+export async function scanMemoryLayerTopicFiles(
+  loc: MemoryLayerLocation,
+): Promise<{
+  entries: ProjectMemoryEntry[]
+  malformed: Array<{ filename: string; filePath: string; error: string }>
+}> {
+  const dirEntries = await readdir(loc.memoryDir, {
+    withFileTypes: true,
+  }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  })
+  if (!dirEntries) return { entries: [], malformed: [] }
+
+  const entries: ProjectMemoryEntry[] = []
+  const malformed: Array<{
+    filename: string
+    filePath: string
+    error: string
+  }> = []
+  const sortedNames = dirEntries
+    .map((item) => item.name)
+    .sort((a, b) => a.localeCompare(b))
+
+  for (const filename of sortedNames) {
+    if (
+      filename.startsWith('.') ||
+      !filename.endsWith('.md') ||
+      filename.toLowerCase() === PROJECT_MEMORY_INDEX_FILE.toLowerCase()
+    ) {
+      continue
+    }
+    const filePath = assertContainedPath(
+      loc.memoryDir,
+      join(loc.memoryDir, filename),
+    )
+    const info = await lstat(filePath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw error
+    })
+    if (!info) continue
+    if (info.isSymbolicLink()) {
+      throw new Error(
+        `Refusing symbolic link inside memory directory: ${filePath}`,
+      )
+    }
+    if (!info.isFile()) continue
+    const raw = await readFileNoFollow(filePath, {
+      rootBoundary: loc.memoryDir,
+      maxBytes: MEMORY_MAX_READ_BYTES,
+    })
+    if (raw === null) continue
+    const parsed = parseMemoryFrontmatter(raw)
+    if (!parsed.ok) {
+      malformed.push({ filename, filePath, error: parsed.error })
+      continue
+    }
+    entries.push({ ...parsed.entry, filename, layer: loc.layer, filePath })
+  }
+
+  return { entries, malformed }
+}
+
+export async function resolveMemoryFilenameForSave(
+  loc: MemoryLayerLocation,
+  entries: readonly ProjectMemoryEntry[],
+  input: { name: string; type: ProjectMemoryType; filename?: string },
+): Promise<string> {
+  if (input.filename) return assertSafeMemoryFilename(input.filename)
+  const existingSame = entries.find(
+    (item) => item.type === input.type && item.name === input.name,
+  )
+  if (existingSame) return existingSame.filename
+
+  const slug = memorySlug(input.name)
+  const canonical = `${input.type}_${slug}.md`
+  if (!entries.some((item) => item.filename === canonical)) {
+    const canonicalPath = assertContainedPath(
+      loc.memoryDir,
+      join(loc.memoryDir, canonical),
+    )
+    const exists = await lstat(canonicalPath)
+      .then(() => true)
+      .catch(() => false)
+    if (!exists) return canonical
+  }
+
+  const hash = createHash('sha256').update(input.name).digest('hex').slice(0, 8)
+  const shortBase = slug.slice(0, 55).replace(/-+$/g, '') || 'note'
+  let candidate = `${input.type}_${shortBase}-${hash}.md`
+  let counter = 2
+  const occupiedNames = new Set(entries.map((item) => item.filename))
+  while (occupiedNames.has(candidate)) {
+    candidate = `${input.type}_${shortBase}-${hash}-${counter++}.md`
+  }
+  return assertSafeMemoryFilename(candidate)
+}
+
+export async function writeMemoryEntryAndRebuildIndex(
+  loc: MemoryLayerLocation,
+  entries: ProjectMemoryEntry[],
+  filename: string,
+  record: {
+    name: string
+    description: string
+    type: ProjectMemoryType
+    content: string
+    sourceThreadId?: string
+    sources?: readonly string[]
+    previous?: ProjectMemoryEntry
+  },
+): Promise<ProjectMemoryEntry> {
+  const filePath = assertContainedPath(
+    loc.memoryDir,
+    join(loc.memoryDir, filename),
+  )
+  const now = Math.max(Date.now(), (record.previous?.lastWriteAt ?? 0) + 1)
+  const sources = mergeSources(
+    record.previous?.sources,
+    record.sources,
+    record.sourceThreadId,
+  )
+  const sourceThreadId =
+    record.sourceThreadId?.trim() || record.previous?.sourceThreadId
+
+  await writeFileAtomic(
+    filePath,
+    serializeMemoryEntry({
+      name: record.name,
+      description: record.description,
+      type: record.type,
+      content: record.content,
+      lastWriteAt: now,
+      lastReadAt: now,
+      sourceThreadId,
+      sources,
+    }),
+    { rootBoundary: loc.memoryDir, mode: PRIVATE_FILE_MODE },
+  )
+
+  const saved: ProjectMemoryEntry = {
+    filename,
+    layer: loc.layer,
+    name: record.name,
+    description: record.description,
+    type: record.type,
+    content: record.content,
+    filePath,
+    lastWriteAt: now,
+    lastReadAt: now,
+    ...(sourceThreadId ? { sourceThreadId } : {}),
+    ...(sources ? { sources } : {}),
+  }
+
+  const nextEntries = entries.filter((item) => item.filename !== filename)
+  nextEntries.push(saved)
+  await writeFileAtomic(loc.indexFile, buildMemoryIndexContent(nextEntries), {
+    rootBoundary: loc.memoryDir,
+    mode: PRIVATE_FILE_MODE,
+  })
+  return saved
+}
