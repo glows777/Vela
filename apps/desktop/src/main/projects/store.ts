@@ -338,7 +338,8 @@ export class ProjectStore {
     slug: string,
     patch: UpdateProjectInput,
   ): Promise<ProjectRecord> {
-    const layout = this.layoutFor(slug)
+    // Verify the project exists before locking so a missing slug never creates a ghost directory.
+    const { layout } = await this.requireProject(slug)
     let revokeGrants = false
 
     const updated = await withFileLock(
@@ -424,6 +425,9 @@ export class ProjectStore {
 
   async deleteProject(slug: string): Promise<boolean> {
     const layout = this.layoutFor(slug)
+    if (!(await this.pathExistsNoFollow(layout.projectDir))) {
+      return false
+    }
     const existed = await withFileLock(
       this.projectsLockFile,
       async () => {
@@ -622,10 +626,15 @@ export class ProjectStore {
   }
 
   private async mutateP2PTable<R>(
-    mutate: (table: P2PGrantTable) => {
-      grants?: Record<string, P2PGrant>
-      result: R
-    },
+    mutate: (table: P2PGrantTable) =>
+      | Promise<{
+          grants?: Record<string, P2PGrant>
+          result: R
+        }>
+      | {
+          grants?: Record<string, P2PGrant>
+          result: R
+        },
     ensureRoot = false,
   ): Promise<R> {
     if (ensureRoot) {
@@ -639,7 +648,7 @@ export class ProjectStore {
       this.p2pLockFile,
       async () => {
         const table = await this.readP2PTable()
-        const { grants, result } = mutate(table)
+        const { grants, result } = await mutate(table)
         if (grants !== undefined) {
           const nextTable: P2PGrantTable = {
             schemaVersion: 1,
@@ -675,15 +684,21 @@ export class ProjectStore {
 
   async grantP2PAlwaysAllow(slugA: string, slugB: string): Promise<P2PGrant> {
     const { key, projects } = canonicalP2PKey(slugA, slugB)
-    for (const member of projects) {
-      const record = await this.getProject(member)
-      if (record && !record.p2pEnabled) {
-        throw new Error(
-          `Cannot grant cross-project messaging for "${member}" because p2pEnabled is false.`,
-        )
+    return await this.mutateP2PTable(async (table) => {
+      // Validate inside p2pLockFile so concurrent p2pEnabled=false + revoke cannot race.
+      for (const member of projects) {
+        const record = await this.getProject(member)
+        if (!record) {
+          throw new Error(
+            `Cannot grant cross-project messaging: project "${member}" does not exist.`,
+          )
+        }
+        if (!record.p2pEnabled) {
+          throw new Error(
+            `Cannot grant cross-project messaging for "${member}" because p2pEnabled is false.`,
+          )
+        }
       }
-    }
-    return await this.mutateP2PTable((table) => {
       const existing = table.grants[key]
       if (existing) return { result: existing }
       const grant: P2PGrant = {
@@ -701,7 +716,7 @@ export class ProjectStore {
 
   async revokeP2PGrant(slugA: string, slugB: string): Promise<boolean> {
     const { key } = canonicalP2PKey(slugA, slugB)
-    if (!(await this.pathExistsNoFollow(this.root.p2pGrantsFile))) return false
+    if (!(await this.pathExistsNoFollow(this.root.projectsRoot))) return false
     return await this.mutateP2PTable((table) => {
       if (!Object.hasOwn(table.grants, key)) return { result: false }
       const nextGrants = { ...table.grants }
@@ -712,7 +727,7 @@ export class ProjectStore {
 
   async revokeAllP2PGrantsFor(slug: string): Promise<number> {
     const safeSlug = assertValidProjectSlug(slug)
-    if (!(await this.pathExistsNoFollow(this.root.p2pGrantsFile))) return 0
+    if (!(await this.pathExistsNoFollow(this.root.projectsRoot))) return 0
     return await this.mutateP2PTable((table) => {
       const nextGrants: Record<string, P2PGrant> = {}
       let removed = 0

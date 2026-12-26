@@ -264,4 +264,145 @@ await store.grantP2PAlwaysAllow(hubSlug, peerSlug)
       ),
     ).toEqual([])
   })
+
+  test('fresh Account Memory layer initialized by 6 concurrent OS processes preserves all MEMORY.md entries', async () => {
+    const agentDir = makeTempDir('vela-mp-acct-')
+    const scriptDir = makeTempDir('vela-mp-acct-script-')
+    const memory = new ProjectMemoryService({ agentDir, env: {} })
+
+    const memoryServicePath = resolve(
+      DESKTOP_ROOT,
+      'src/main/projects/memory-service.ts',
+    )
+    const workerScript = join(scriptDir, 'acct-worker.ts')
+    writeFileSync(
+      workerScript,
+      `
+import { ProjectMemoryService } from ${JSON.stringify(memoryServicePath)}
+
+const [agentDir, workerIdx] = process.argv.slice(2)
+const service = new ProjectMemoryService({ agentDir, env: {} })
+await service.save(
+  { layer: 'account' },
+  {
+    name: \`Account Note \${workerIdx}\`,
+    description: \`Saved concurrently on fresh account layer by worker \${workerIdx}\`,
+    type: 'user',
+    content: \`Fresh layer payload \${workerIdx}\`,
+  },
+)
+`,
+    )
+
+    const WORKERS = 6
+    const results = await Promise.all(
+      Array.from({ length: WORKERS }, (_, idx) =>
+        runBunWorker(workerScript, [agentDir, String(idx)]),
+      ),
+    )
+    for (const res of results) {
+      if (res.code !== 0) {
+        throw new Error(
+          `Account worker failed (exit ${res.code}): ${res.stderr}`,
+        )
+      }
+    }
+
+    const entries = await memory.listLayerEntries({ layer: 'account' })
+    expect(entries).toHaveLength(WORKERS)
+    const indexDetail = await memory.readFile(
+      { layer: 'account' },
+      PROJECT_MEMORY_INDEX_FILE,
+    )
+    expect(indexDetail).not.toBeNull()
+    for (const entry of entries) {
+      expect(indexDetail!.rawContent).toContain(entry.filename)
+    }
+    expect(await memory.lintLayer({ layer: 'account' })).toEqual([])
+  })
+
+  test('concurrent p2pEnabled=false vs grantP2PAlwaysAllow across OS processes never leaves a stale grant', async () => {
+    const agentDir = makeTempDir('vela-mp-p2p-race-')
+    const scriptDir = makeTempDir('vela-mp-p2p-race-script-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const alpha = await store.createProject({ name: 'Alpha' })
+    const peers = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        store.createProject({ name: `Target ${idx}` }),
+      ),
+    )
+
+    const storePath = resolve(DESKTOP_ROOT, 'src/main/projects/store.ts')
+    const granterScript = join(scriptDir, 'granter.ts')
+    const disablerScript = join(scriptDir, 'disabler.ts')
+    writeFileSync(
+      granterScript,
+      `
+import { ProjectStore } from ${JSON.stringify(storePath)}
+const [agentDir, alphaSlug, peerSlug] = process.argv.slice(2)
+const store = new ProjectStore({ agentDir, env: {} })
+try {
+  await store.grantP2PAlwaysAllow(alphaSlug, peerSlug)
+} catch (error) {
+  const msg = error instanceof Error ? error.message : String(error)
+  if (!msg.includes('p2pEnabled is false')) throw error
+}
+`,
+    )
+    writeFileSync(
+      disablerScript,
+      `
+import { ProjectStore } from ${JSON.stringify(storePath)}
+const [agentDir, alphaSlug] = process.argv.slice(2)
+const store = new ProjectStore({ agentDir, env: {} })
+await store.updateProject(alphaSlug, { p2pEnabled: false })
+`,
+    )
+
+    const results = await Promise.all([
+      runBunWorker(disablerScript, [agentDir, alpha.slug]),
+      ...peers.map((peer) =>
+        runBunWorker(granterScript, [agentDir, alpha.slug, peer.slug]),
+      ),
+    ])
+    for (const res of results) {
+      if (res.code !== 0) {
+        throw new Error(
+          `P2P race worker failed (exit ${res.code}): ${res.stderr}`,
+        )
+      }
+    }
+
+    const updated = await store.getProject(alpha.slug)
+    expect(updated?.p2pEnabled).toBe(false)
+    expect(await store.listP2PGrants(alpha.slug)).toEqual([])
+  })
+
+  test('concurrent deleteEntry during listLayerFiles and readFile never throws unhandled ENOENT', async () => {
+    const agentDir = makeTempDir('vela-mp-del-race-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const memory = new ProjectMemoryService({ agentDir, env: {}, store })
+    const proj = await store.createProject({ name: 'Delete Race' })
+    const target = { layer: 'project' as const, slug: proj.slug }
+
+    const saved = await Promise.all(
+      Array.from({ length: 12 }, (_, idx) =>
+        memory.save(target, {
+          name: `Transient ${idx}`,
+          description: `Temp note ${idx}`,
+          type: 'project',
+          content: `Transient body ${idx}`,
+        }),
+      ),
+    )
+
+    await Promise.all([
+      ...saved.map((entry) => memory.deleteEntry(target, entry.filename)),
+      ...saved.map((entry) => memory.readFile(target, entry.filename)),
+      memory.listLayerFiles(target),
+      memory.listLayerFiles(target),
+    ])
+
+    expect(await memory.listLayerEntries(target)).toEqual([])
+  })
 })

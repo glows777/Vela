@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -112,6 +118,17 @@ describe('ProjectStore atomic CRUD', () => {
     expect(await store.deleteProject(alpha2.slug)).toBe(true)
     expect(await store.deleteProject(alpha2.slug)).toBe(false)
     expect(await store.getProject(alpha2.slug)).toBeNull()
+
+    // Updating a missing slug never leaves a ghost directory that blocks later createProject
+    await expect(
+      store.updateProject('ghost-slug', { name: 'Ghost' }),
+    ).rejects.toThrow(/does not exist/i)
+    expect(existsSync(store.layoutFor('ghost-slug').projectDir)).toBe(false)
+    const createdGhost = await store.createProject({
+      name: 'Ghost',
+      slug: 'ghost-slug',
+    })
+    expect(createdGhost.slug).toBe('ghost-slug')
   })
 
   test('enforces goal <= 8,000 chars and instructions.md <= 16,000 chars loudly', async () => {
@@ -219,6 +236,11 @@ describe('ProjectStore atomic CRUD', () => {
       'alpha:beta',
       'alpha:gamma',
     ])
+
+    // Non-existent project slug cannot receive Always allow grants
+    await expect(
+      store.grantP2PAlwaysAllow('alpha', 'nonexistent-peer'),
+    ).rejects.toThrow(/does not exist/i)
 
     // Disabling p2pEnabled immediately clears all Always allow grants for that project
     await store.updateProject('alpha', { p2pEnabled: false })

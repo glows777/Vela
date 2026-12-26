@@ -43,7 +43,8 @@ import {
   VALID_MEMORY_TYPES,
 } from './memory-format.ts'
 import {
-  ensureMemoryLayerInitialized,
+  ensureMemoryIndexLocked,
+  ensureMemoryLayerDirs,
   MEMORY_MAX_READ_BYTES,
   type MemoryLayerLocation,
   resolveMemoryFilenameForSave,
@@ -156,11 +157,28 @@ export class ProjectMemoryService {
     target: ProjectMemoryTarget,
     fn: (loc: MemoryLayerLocation) => Promise<T>,
   ): Promise<T> {
+    if (target.layer === 'project') {
+      const project = await this.store.getProject(target.slug)
+      if (!project) {
+        throw new Error(`Project "${target.slug}" does not exist.`)
+      }
+    }
     const loc = this.resolveLayerLocation(target)
-    await ensureMemoryLayerInitialized(this.root, loc)
-    return await withFileLock(loc.lockFile, () => fn(loc), {
-      rootBoundary: loc.memoryDir,
-    })
+    await ensureMemoryLayerDirs(this.root, loc)
+    return await withFileLock(
+      loc.lockFile,
+      async () => {
+        if (target.layer === 'project') {
+          const project = await this.store.getProject(target.slug)
+          if (!project) {
+            throw new Error(`Project "${target.slug}" does not exist.`)
+          }
+        }
+        await ensureMemoryIndexLocked(loc)
+        return await fn(loc)
+      },
+      { rootBoundary: loc.memoryDir },
+    )
   }
 
   /** Saves (creates or updates) a memory topic file and atomically updates `MEMORY.md`. */
@@ -492,7 +510,11 @@ export class ProjectMemoryService {
     }
 
     for (const entry of sortMemoryEntries(entries)) {
-      const info = await lstat(entry.filePath)
+      const info = await lstat(entry.filePath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+        throw error
+      })
+      if (!info) continue
       summaries.push({
         filename: entry.filename,
         layer: loc.layer,
@@ -548,7 +570,11 @@ export class ProjectMemoryService {
       maxBytes: MEMORY_MAX_READ_BYTES,
     })
     if (rawContent === null) return null
-    const info = await lstat(filePath)
+    const info = await lstat(filePath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw error
+    })
+    if (!info) return null
     if (isIndex) {
       return {
         filename: PROJECT_MEMORY_INDEX_FILE,
@@ -583,19 +609,22 @@ export class ProjectMemoryService {
         safeFilename,
         filePath,
       )
-      if (touched) {
-        const refreshedInfo = await lstat(filePath)
-        return {
-          filename: safeFilename,
-          layer: loc.layer,
-          kind: 'topic',
-          filePath,
-          rawContent: touched.rawContent,
-          entry: touched.entry,
-          sizeBytes: refreshedInfo.size,
-          updatedAt:
-            touched.entry.lastWriteAt ?? Math.round(refreshedInfo.mtimeMs),
-        }
+      if (!touched) return null
+      const refreshedInfo = await lstat(filePath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+        throw error
+      })
+      if (!refreshedInfo) return null
+      return {
+        filename: safeFilename,
+        layer: loc.layer,
+        kind: 'topic',
+        filePath,
+        rawContent: touched.rawContent,
+        entry: touched.entry,
+        sizeBytes: refreshedInfo.size,
+        updatedAt:
+          touched.entry.lastWriteAt ?? Math.round(refreshedInfo.mtimeMs),
       }
     }
 

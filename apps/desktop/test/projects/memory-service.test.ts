@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -244,6 +245,35 @@ describe('ProjectMemoryService', () => {
     expect(await memory.deleteEntry(target, quick.filename)).toBe(false)
     expect(await memory.get(target, quick.filename)).toBeNull()
     expect(await memory.loadIndex(target)).not.toContain(quick.filename)
+
+    // Missing project slug fails loudly on all project-layer mutations without creating ghost dirs
+    const ghostTarget = { layer: 'project' as const, slug: 'ghost-memory' }
+    await expect(
+      memory.save(ghostTarget, {
+        name: 'Ghost Note',
+        description: 'Should fail',
+        type: 'project',
+        content: 'nope',
+      }),
+    ).rejects.toThrow(/does not exist/i)
+    await expect(
+      memory.appendNote(ghostTarget, { name: 'Ghost', addition: 'nope' }),
+    ).rejects.toThrow(/does not exist/i)
+    await expect(
+      memory.quickAddNote(ghostTarget, { text: 'nope' }),
+    ).rejects.toThrow(/does not exist/i)
+    await expect(
+      memory.deleteEntry(ghostTarget, 'project_x.md'),
+    ).rejects.toThrow(/does not exist/i)
+    await expect(memory.rebuildIndex(ghostTarget)).rejects.toThrow(
+      /does not exist/i,
+    )
+    expect(existsSync(store.layoutFor('ghost-memory').projectDir)).toBe(false)
+    const createdLater = await store.createProject({
+      name: 'Ghost Memory',
+      slug: 'ghost-memory',
+    })
+    expect(createdLater.slug).toBe('ghost-memory')
   })
 
   test('strictly caps MEMORY.md at <= 200 lines even with > 200 entries on disk', async () => {

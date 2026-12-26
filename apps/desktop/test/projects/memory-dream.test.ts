@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -103,6 +103,12 @@ describe('ProjectMemoryDream', () => {
 
     const postLint = await memory.lintLayer(target)
     expect(postLint).toEqual([])
+
+    // Running dream on a non-existent project fails loudly without creating a ghost dir
+    await expect(
+      runMemoryDream(memory, { layer: 'project', slug: 'ghost-dream' }),
+    ).rejects.toThrow(/does not exist/i)
+    expect(existsSync(store.layoutFor('ghost-dream').projectDir)).toBe(false)
   })
 
   test('idle scheduler debounces, coalesces runNow, and disposes with zero leaked timers', async () => {
@@ -137,5 +143,6 @@ describe('ProjectMemoryDream', () => {
       await scheduler.dispose()
     }
     expect(scheduler.pendingCount()).toBe(0)
+    await expect(scheduler.runNow(target)).rejects.toThrow(/disposed/i)
   })
 })

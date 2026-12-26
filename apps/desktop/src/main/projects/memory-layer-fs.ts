@@ -71,25 +71,32 @@ export function resolveMemoryLayerLocation(
   }
 }
 
-export async function ensureMemoryLayerInitialized(
+/**
+ * Ensures private `0700` directories exist for a memory layer prior to locking.
+ * For project layers, the caller must verify the project exists first so missing
+ * slugs never create ghost project directories.
+ */
+export async function ensureMemoryLayerDirs(
   root: VelaProjectsRootLayout,
   loc: MemoryLayerLocation,
 ): Promise<void> {
-  await ensurePrivateDir(root.agentDir, { mode: PRIVATE_DIR_MODE })
-  if (loc.layer === 'project') {
-    await ensurePrivateDir(root.projectsRoot, {
-      rootBoundary: root.agentDir,
-      mode: PRIVATE_DIR_MODE,
-    })
-    await ensurePrivateDir(loc.boundary, {
-      rootBoundary: root.projectsRoot,
-      mode: PRIVATE_DIR_MODE,
-    })
+  if (loc.layer === 'account') {
+    await ensurePrivateDir(root.agentDir, { mode: PRIVATE_DIR_MODE })
   }
   await ensurePrivateDir(loc.memoryDir, {
     rootBoundary: loc.boundary,
     mode: PRIVATE_DIR_MODE,
   })
+}
+
+/**
+ * Ensures `MEMORY.md` exists and has strict `0600` permissions.
+ * MUST only be called while holding `loc.lockFile` to prevent concurrent
+ * writers from overwriting a populated `MEMORY.md` back to an empty header.
+ */
+export async function ensureMemoryIndexLocked(
+  loc: MemoryLayerLocation,
+): Promise<void> {
   const indexStat = await lstat(loc.indexFile).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
     throw error

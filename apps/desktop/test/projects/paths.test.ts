@@ -118,12 +118,37 @@ describe('projects paths and isolation', () => {
       resolveVelaDataRoot({ homeDir: fakeHome, env: {}, isDev: true }),
     ).toThrow(/isolated from ~\/\.vela/i)
 
-    // Dev/test mode refuses production ~/.vela
+    // Dev/test mode refuses production ~/.vela even when VELA_DIR / VELA_AGENT_DIR / agentDir point to it
     expect(() =>
       resolveVelaDataRoot({
         homeDir: fakeHome,
         env: {},
         isDev: true,
+        agentDir: join(fakeHome, '.vela'),
+      }),
+    ).toThrow(/production data directory/i)
+
+    expect(() =>
+      resolveVelaDataRoot({
+        homeDir: fakeHome,
+        env: { VELA_TEST_ROOT: testRoot, VELA_DIR: '~/.vela' },
+      }),
+    ).toThrow(/production data directory/i)
+
+    expect(() =>
+      resolveVelaDataRoot({
+        homeDir: fakeHome,
+        env: {
+          VELA_TEST_ROOT: testRoot,
+          VELA_AGENT_DIR: join(fakeHome, '.vela'),
+        },
+      }),
+    ).toThrow(/production data directory/i)
+
+    expect(() =>
+      resolveVelaDataRoot({
+        homeDir: fakeHome,
+        env: { VELA_TEST_ROOT: testRoot },
         agentDir: join(fakeHome, '.vela'),
       }),
     ).toThrow(/production data directory/i)

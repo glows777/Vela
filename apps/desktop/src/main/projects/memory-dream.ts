@@ -369,6 +369,9 @@ export class ProjectMemoryDreamScheduler {
     target: ProjectMemoryTarget,
     options?: MemoryDreamOptions,
   ): Promise<MemoryDreamReport> {
+    if (this.disposed) {
+      throw new Error('ProjectMemoryDreamScheduler is disposed.')
+    }
     this.cancel(target)
     const key = targetKey(target)
     const active = this.inFlight.get(key)

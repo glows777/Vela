@@ -385,12 +385,7 @@ export function resolveVelaDataRoot(options: ProjectPathsOptions = {}): string {
     Boolean(options.isDev) ||
     envName === 'Vela Dev' ||
     envName === 'Vela Test' ||
-    Boolean(
-      env.VELA_TEST_ROOT?.trim() &&
-        !options.agentDir &&
-        !env.VELA_AGENT_DIR &&
-        !env.VELA_DIR,
-    )
+    (Boolean(env.VELA_TEST_ROOT?.trim()) && envName !== 'Vela')
 
   if (isIsolatedMode && isPathInsideOrEqual(prodDir, candidate)) {
     throw new Error(
