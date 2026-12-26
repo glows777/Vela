@@ -532,4 +532,223 @@ describe('artifact_card extraction, dense 4000-token guard, and bounded inlineSo
     // Schema compliance!
     expect(CanonicalTurnSchema.parse(turn)).toBeDefined()
   })
+
+  test('blocks traversal/out-of-workspace paths, scans adversarial images in O(N), preserves inline code/quoted fences, and finds Open Artifacts past 32KB', () => {
+    const writeTool = (id: string, path: string, content?: string) => ({
+      id,
+      name: 'write_file',
+      status: 'done' as const,
+      input: content ? { path, content } : { path },
+    })
+
+    // 1. Path traversal & out-of-workspace host path rejection
+    const traversalTools: Message['tools'] = [
+      writeTool('bad-1', '../../etc/secret.html', '<h1>nope</h1>'),
+      writeTool('bad-2', 'sub/../../secret.pdf'),
+      writeTool('bad-3', 'foo/..'),
+      writeTool('bad-4', 'foo/./bar.html'),
+      writeTool('bad-5', '/Users/alice/.ssh/key.png'),
+      writeTool('bad-6', '/Users/alice/repo-evil/leak.html'),
+      writeTool('bad-7', 'reports/\u0000evil.html'),
+      writeTool('bad-8', 'reports/\nevil.html'),
+      writeTool('bad-9', '/Users/alice/../brain/c1/evil.md', '# No'),
+      writeTool('bad-10', '/tmp/brain/c1/no-inline.md'),
+      writeTool(
+        'good-1',
+        '/Users/alice/repo/reports/safe.html',
+        '<!DOCTYPE html><html><body>ok</body></html>',
+      ),
+      writeTool('good-2', './reports/rel.pdf'),
+      writeTool(
+        'good-3',
+        '/Users/alice/.gemini/antigravity/brain/conv-1/plan.md',
+        '# Architecture Plan\nDetails.',
+      ),
+    ]
+
+    const [secTurn] = projectCanonicalTurns(
+      [
+        {
+          id: 'm-sec',
+          sessionId: 's-sec',
+          role: 'assistant',
+          text: 'Done.',
+          tools: traversalTools,
+          createdAt: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+      { workspaceCwd: '/Users/alice/repo' },
+    )
+    const secCards = (secTurn!.displaySegments ?? [])
+      .filter(
+        (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
+          s.kind === 'artifact_card',
+      )
+      .map((s) => s.card)
+    expect(secCards.map((c) => [c.sourcePath, c.previewRef])).toEqual([
+      ['reports/safe.html', 'workspace:reports/safe.html'],
+      ['reports/rel.pdf', 'workspace:reports/rel.pdf'],
+      ['brain/conv-1/plan.md', 'inline:brain:brain/conv-1/plan.md'],
+    ])
+    for (const c of secCards) {
+      expect(c.sourcePath).not.toContain('..')
+      expect(c.sourcePath).not.toContain('/Users/alice')
+      expect(c.previewRef).not.toContain('/Users/alice')
+    }
+
+    // Without workspaceCwd, arbitrary absolute paths and traversals are still rejected.
+    const [noCwdTurn] = projectCanonicalTurns([
+      {
+        id: 'm-nocwd',
+        sessionId: 's-sec',
+        role: 'assistant',
+        text: 'Done.',
+        tools: [
+          writeTool('nc-1', '/etc/secret.html'),
+          writeTool('nc-2', '../escape.pdf'),
+          writeTool('nc-3', 'reports/ok.xlsx'),
+        ],
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
+    ])
+    const noCwdCards = (noCwdTurn!.displaySegments ?? [])
+      .filter(
+        (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
+          s.kind === 'artifact_card',
+      )
+      .map((s) => s.card)
+    expect(noCwdCards.map((c) => [c.sourcePath, c.previewRef])).toEqual([
+      ['reports/ok.xlsx', 'workspace:reports/ok.xlsx'],
+    ])
+
+    // 2. O(N) adversarial `![a](<` latency + inline backtick code span preservation
+    const inlineCodeCheck = projectMarkdownDisplaySegments(
+      'Do not write `![img](file:///etc/passwd)` in docs; see [ok](https://example.com) and ![bad](file:///etc/shadow).',
+      { baseId: 'img-code', streaming: false },
+    )
+    expect(inlineCodeCheck.displaySegments).toEqual([
+      {
+        kind: 'prose',
+        id: 'img-code:prose:0',
+        markdown:
+          'Do not write `![img](file:///etc/passwd)` in docs; see [ok](https://example.com) and bad.',
+      },
+    ])
+
+    const pathological = `${'![a](<'.repeat(20_000)})>`
+    const t0 = performance.now()
+    projectMarkdownDisplaySegments(pathological, {
+      baseId: 'img-perf',
+      streaming: false,
+    })
+    const elapsedMs = performance.now() - t0
+    expect(elapsedMs).toBeLessThan(100)
+
+    // 3. Large multi-line blockquote (> 3.2KB, < 12.8KB) keeps quoted shell fence atomic & preserves `$`
+    const bigQuoteLines = [
+      ...Array.from(
+        { length: 42 },
+        (_, i) =>
+          `> Paragraph note line ${i}: discussing shell environment variables and cost details cleanly.`,
+      ),
+      '> ```sh',
+      '> echo $HOME and $PATH and $100',
+      '> echo $USER and $5',
+      '> ```',
+      '> Trailing summary line.',
+    ].join('\n')
+    const bigQuote = projectMarkdownDisplaySegments(bigQuoteLines, {
+      baseId: 'big-quote',
+      streaming: false,
+    })
+    const quoteProse = bigQuote.displaySegments
+      .filter(
+        (s): s is Extract<CanonicalDisplaySegment, { kind: 'prose' }> =>
+          s.kind === 'prose',
+      )
+      .map((s) => s.markdown)
+    expect(quoteProse.length).toBeGreaterThanOrEqual(2)
+    const fenceChunk = quoteProse.find((m) => m.includes('> ```sh'))
+    expect(fenceChunk).toBeDefined()
+    expect(fenceChunk).toContain(
+      '> ```sh\n> echo $HOME and $PATH and $100\n> echo $USER and $5\n> ```',
+    )
+    expect(fenceChunk).not.toContain('\\$HOME')
+    expect(fenceChunk).not.toContain('\\$PATH')
+    expect(fenceChunk).not.toContain('\\$USER')
+
+    // 4. Streaming container-nested tilde fence (`> ~~~tsx`) is never corrupted by pre-MDX masking
+    const quotedTilde = projectMarkdownDisplaySegments(
+      '> ~~~tsx\n> Total: {total}\n> ~~~',
+      { baseId: 'q-tilde', streaming: true },
+    )
+    expect(quotedTilde.displaySegments).toEqual([
+      {
+        kind: 'prose',
+        id: 'q-tilde:prose:0',
+        markdown: '> ~~~tsx\n> Total: {total}\n> ~~~',
+      },
+    ])
+
+    const mixedQuotedTilde = projectMarkdownDisplaySegments(
+      '> Intro\n> ~~~tsx\n> Total: {total}\n> ~~~\n> Trailing **bold',
+      { baseId: 'q-tilde-mix', streaming: true },
+    )
+    expect(mixedQuotedTilde.displaySegments).toEqual([
+      {
+        kind: 'prose',
+        id: 'q-tilde-mix:prose:0',
+        markdown:
+          '> Intro\n> ~~~tsx\n> Total: {total}\n> ~~~\n> Trailing **bold**',
+      },
+    ])
+
+    // 5. Open Artifacts URLs past 32KB in prose AND tool output are extracted cleanly
+    const pad36k = `${'Summary paragraph content for testing offset past 32KB.\n\n'.repeat(650)}`
+    expect(pad36k.length).toBeGreaterThan(34_000)
+    const [oaTailTurn] = projectCanonicalTurns([
+      {
+        id: 'm-oa-tail',
+        sessionId: 's-oa',
+        role: 'assistant',
+        text: `${pad36k}Final links: open-artifacts://artifact/art_tail99 and [Tail Deck](http://127.0.0.1:4123/a/art_deck99).`,
+        tools: [
+          {
+            id: 't-oa-tail',
+            name: 'bash',
+            status: 'done',
+            output: `${pad36k}Created open-artifacts://artifact/art_tool99`,
+          },
+        ],
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
+    ])
+    const oaTailCards = (oaTailTurn!.displaySegments ?? [])
+      .filter(
+        (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
+          s.kind === 'artifact_card' && s.card.kind === 'open-artifacts',
+      )
+      .map((s) => ({
+        previewRef: s.card.previewRef,
+        title: s.card.title,
+        url: s.card.url,
+      }))
+    expect(oaTailCards).toEqual([
+      {
+        previewRef: 'open-artifacts:art_deck99',
+        title: 'Tail Deck',
+        url: 'http://127.0.0.1:4123/a/art_deck99',
+      },
+      {
+        previewRef: 'open-artifacts:art_tail99',
+        title: 'Interactive Artifact',
+        url: 'open-artifacts://artifact/art_tail99',
+      },
+      {
+        previewRef: 'open-artifacts:art_tool99',
+        title: 'Interactive Artifact',
+        url: 'open-artifacts://artifact/art_tool99',
+      },
+    ])
+  })
 })

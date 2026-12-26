@@ -52,6 +52,14 @@ const WORKSPACE_ARTIFACT_EXTS = new Set([
 ])
 
 export const AGY_BRAIN_MD_RE = /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i
+const AGY_BRAIN_SUFFIX_RE = /(?:^|\/)(brain\/[^/]+\/[^/]+\.md)$/i
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:(?:\/|$)/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject NUL and C0/DEL control chars in file paths
+const UNSAFE_PATH_CHAR_RE = /[\x00-\x1f\x7f]/
+const MAX_OPEN_ARTIFACT_CARDS_PER_SCAN = 64
+const OA_LOOPBACK_HOST_RE = /(?:127\.0\.0\.1|localhost)(?::\d+)?$/i
+const OA_WINDOW_BEFORE = 180
+const OA_WINDOW_AFTER = 320
 const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s+(.+)$/gm
 const OA_FRAGMENT_PATH_RE =
   /(?:^|\/)project\/(?:slides|artboards)\/[^/]+\.html?$/i
@@ -77,30 +85,41 @@ export function extensionOf(rawPath: string): string {
   return base.slice(dot + 1).toLowerCase()
 }
 
+function hasUnsafePathChars(posixPath: string): boolean {
+  return UNSAFE_PATH_CHAR_RE.test(posixPath)
+}
+
+function hasDotTraversalSegment(posixPath: string): boolean {
+  return posixPath.split('/').some((seg) => seg === '..' || seg === '.')
+}
+
+function toSafeAgyBrainRelativePath(normalized: string): string | null {
+  if (!normalized || hasUnsafePathChars(normalized)) return null
+  if (hasDotTraversalSegment(normalized)) return null
+  const match = AGY_BRAIN_SUFFIX_RE.exec(normalized)
+  return match?.[1] ?? null
+}
+
 export function toWorkspaceRelativePath(
   rawPath: string,
   workspaceCwd?: string,
 ): string | null {
   const normalized = normalizePosixPath(rawPath)
-  if (!normalized || normalized.includes('\0')) return null
+  if (!normalized || hasUnsafePathChars(normalized)) return null
   if (!normalized.startsWith('/')) {
+    if (WINDOWS_DRIVE_RE.test(normalized)) return null
     const stripped = normalized.replace(/^\.\//, '')
-    if (
-      !stripped ||
-      stripped === '..' ||
-      stripped.startsWith('../') ||
-      stripped.includes('/../')
-    ) {
+    if (!stripped || hasDotTraversalSegment(stripped)) {
       return null
     }
     return stripped
   }
   if (!workspaceCwd) return null
   const cleanCwd = normalizePosixPath(workspaceCwd).replace(/\/+$/, '')
-  if (!cleanCwd) return null
+  if (!cleanCwd || hasUnsafePathChars(cleanCwd)) return null
   if (normalized.startsWith(`${cleanCwd}/`)) {
     const rel = normalized.slice(cleanCwd.length + 1)
-    if (!rel || rel.split('/').some((seg) => seg === '..' || seg === '.')) {
+    if (!rel || hasDotTraversalSegment(rel)) {
       return null
     }
     return rel
@@ -229,18 +248,59 @@ function maskInlineCodeSpans(line: string): string {
   return out
 }
 
+function findOpenArtifactWindows(text: string): Array<[number, number]> {
+  const raw: Array<[number, number]> = []
+  const pushWindow = (pos: number) => {
+    raw.push([
+      Math.max(0, pos - OA_WINDOW_BEFORE),
+      Math.min(text.length, pos + OA_WINDOW_AFTER),
+    ])
+  }
+
+  let idx = text.indexOf('open-artifacts://')
+  while (idx >= 0) {
+    pushWindow(idx)
+    idx = text.indexOf('open-artifacts://', idx + 17)
+  }
+
+  idx = text.indexOf('/a/')
+  while (idx >= 0) {
+    const hostTail = text.slice(Math.max(0, idx - 32), idx)
+    if (OA_LOOPBACK_HOST_RE.test(hostTail)) {
+      pushWindow(idx)
+    }
+    idx = text.indexOf('/a/', idx + 3)
+  }
+
+  if (raw.length <= 1) return raw
+  raw.sort((a, b) => a[0] - b[0])
+  const merged: Array<[number, number]> = [raw[0]!]
+  for (let i = 1; i < raw.length; i++) {
+    const cur = raw[i]!
+    const prev = merged[merged.length - 1]!
+    if (cur[0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], cur[1])
+    } else {
+      merged.push(cur)
+    }
+  }
+  return merged
+}
+
 function scanOpenArtifactText(
   text: string,
   turnId: string,
   seenKeys: Set<string>,
 ): CanonicalDisplayArtifactCard[] {
   if (!text.includes('open-artifacts://') && !text.includes('/a/')) return []
-  const prefix = text.slice(0, 32_768)
+  const windows = findOpenArtifactWindows(text)
+  if (windows.length === 0) return []
   const cards: CanonicalDisplayArtifactCard[] = []
 
-  const addCard = (oaId: string, url: string, title: string) => {
+  const addCard = (oaId: string, url: string, title: string): boolean => {
+    if (cards.length >= MAX_OPEN_ARTIFACT_CARDS_PER_SCAN) return false
     const dedupeKey = `oa:${oaId}`
-    if (seenKeys.has(dedupeKey)) return
+    if (seenKeys.has(dedupeKey)) return true
     seenKeys.add(dedupeKey)
     cards.push({
       artifactId: `oa:${turnId}:${oaId}`,
@@ -252,20 +312,33 @@ function scanOpenArtifactText(
       previewRef: `open-artifacts:${oaId}`,
       url,
     })
+    return cards.length < MAX_OPEN_ARTIFACT_CARDS_PER_SCAN
   }
 
-  OA_MARKDOWN_LINK_RE.lastIndex = 0
-  let linkMatch = OA_MARKDOWN_LINK_RE.exec(prefix)
-  while (linkMatch) {
-    addCard(linkMatch[3]!, linkMatch[2]!.trim(), linkMatch[1]!.trim())
-    linkMatch = OA_MARKDOWN_LINK_RE.exec(prefix)
+  for (const [start, end] of windows) {
+    const slice = text.slice(start, end)
+    OA_MARKDOWN_LINK_RE.lastIndex = 0
+    let linkMatch = OA_MARKDOWN_LINK_RE.exec(slice)
+    while (linkMatch) {
+      if (!addCard(linkMatch[3]!, linkMatch[2]!.trim(), linkMatch[1]!.trim())) {
+        return cards
+      }
+      linkMatch = OA_MARKDOWN_LINK_RE.exec(slice)
+    }
   }
 
-  OA_BARE_URL_RE.lastIndex = 0
-  let bareMatch = OA_BARE_URL_RE.exec(prefix)
-  while (bareMatch) {
-    addCard(bareMatch[2]!, bareMatch[1]!.trim(), 'Interactive Artifact')
-    bareMatch = OA_BARE_URL_RE.exec(prefix)
+  for (const [start, end] of windows) {
+    const slice = text.slice(start, end)
+    OA_BARE_URL_RE.lastIndex = 0
+    let bareMatch = OA_BARE_URL_RE.exec(slice)
+    while (bareMatch) {
+      if (
+        !addCard(bareMatch[2]!, bareMatch[1]!.trim(), 'Interactive Artifact')
+      ) {
+        return cards
+      }
+      bareMatch = OA_BARE_URL_RE.exec(slice)
+    }
   }
 
   return cards
@@ -411,16 +484,25 @@ export function extractToolArtifactCards(
       if (!isPreviewableWorkspaceDeliverable(candidate.rawPath)) continue
       const normalized = normalizePosixPath(candidate.rawPath)
       const relPath = toWorkspaceRelativePath(normalized, options.workspaceCwd)
-      const effectivePath = relPath ?? normalized
+      const brainRelPath =
+        relPath === null && candidate.inlineContent
+          ? toSafeAgyBrainRelativePath(normalized)
+          : null
+      const effectivePath = relPath ?? brainRelPath
+      if (!effectivePath) continue
       if (isBareOpenArtifactsFragment(effectivePath, candidate.inlineContent)) {
         continue
       }
-      const dedupeKey = `ws:${effectivePath.toLowerCase()}`
+      const isOutOfWorkspaceBrain = relPath === null && brainRelPath !== null
+      const dedupeKey = isOutOfWorkspaceBrain
+        ? `brain:${effectivePath.toLowerCase()}`
+        : `ws:${effectivePath.toLowerCase()}`
       if (seenKeys.has(dedupeKey)) continue
       seenKeys.add(dedupeKey)
 
       const ext = extensionOf(effectivePath)
-      const isBrainMd = AGY_BRAIN_MD_RE.test(normalized)
+      const isBrainMd =
+        isOutOfWorkspaceBrain || AGY_BRAIN_MD_RE.test(effectivePath)
       const kind: CanonicalDisplayArtifactKind = isBrainMd
         ? 'markdown'
         : ((detectPreviewableKind(effectivePath) ??
@@ -436,13 +518,15 @@ export function extractToolArtifactCards(
           : basenamePosix(effectivePath)
 
       cards.push({
-        artifactId: `ws:${turnId}:${effectivePath}`,
+        artifactId: `${isOutOfWorkspaceBrain ? 'brain' : 'ws'}:${turnId}:${effectivePath}`,
         kind,
         title,
         language: ext || (isBrainMd ? 'md' : 'file'),
         lineCount: stats.lineCount,
         byteLength: stats.byteLength,
-        previewRef: `workspace:${effectivePath}`,
+        previewRef: isOutOfWorkspaceBrain
+          ? `inline:brain:${effectivePath}`
+          : `workspace:${effectivePath}`,
         sourcePath: effectivePath,
         ...bounded,
       })

@@ -11,7 +11,10 @@
  * Strictly Electron-free, DOM-free, and Node-free.
  */
 
-import { parseRefDefLine } from '../streaming-markdown-split.ts'
+import {
+  findCodeSpanEnd,
+  parseRefDefLine,
+} from '../streaming-markdown-split.ts'
 import { boundInlineSource, measureSourceStats } from './artifact-classify.ts'
 import type { CanonicalDisplayArtifactCard } from './types.ts'
 
@@ -63,11 +66,13 @@ function isSafeImageDestination(dest: string): boolean {
   return ALLOWED_IMAGE_SCHEMES.has(dest.slice(0, colon).toLowerCase())
 }
 
-/** O(N) single-line unsafe image sanitizer neutralizing non-HTTP(S) `![alt](dest)`. */
+/** O(N) single-line unsafe image sanitizer neutralizing non-HTTP(S) `![alt](dest)` outside inline code spans. */
 function replaceUnsafeImagesOnLine(line: string): string {
   const n = line.length
   if (n < 4 || !line.includes('![')) return line
 
+  const codeSpanEnd = new Map<number, number>()
+  const unclosedTickLens = new Set<number>()
   const matchingBracket = new Map<number, number>()
   const matchingParen = new Map<number, number>()
   const bracketStack: number[] = []
@@ -78,6 +83,21 @@ function replaceUnsafeImagesOnLine(line: string): string {
     const ch = line[i]!
     if (ch === '\\') {
       i++
+      continue
+    }
+    if (ch === '`') {
+      let ticks = 0
+      while (i + ticks < n && line[i + ticks] === '`') ticks++
+      if (!unclosedTickLens.has(ticks)) {
+        const end = findCodeSpanEnd(line, i)
+        if (end > 0) {
+          codeSpanEnd.set(i, end)
+          i = end - 1
+          continue
+        }
+        unclosedTickLens.add(ticks)
+      }
+      i += ticks - 1
       continue
     }
     if (ch === '[') bracketStack.push(i)
@@ -99,6 +119,17 @@ function replaceUnsafeImagesOnLine(line: string): string {
   let noAngleCloseFrom = n
 
   while (i < n) {
+    if (line[i] === '\\' && i + 1 < n) {
+      out.push(line.slice(i, i + 2))
+      i += 2
+      continue
+    }
+    const spanEnd = codeSpanEnd.get(i)
+    if (spanEnd !== undefined) {
+      out.push(line.slice(i, spanEnd))
+      i = spanEnd
+      continue
+    }
     if (line[i] === '!' && line[i + 1] === '[') {
       const altEnd = matchingBracket.get(i + 1)
       if (altEnd !== undefined && line[altEnd + 1] === '(') {
@@ -108,9 +139,9 @@ function replaceUnsafeImagesOnLine(line: string): string {
         while (k < n && (line[k] === ' ' || line[k] === '\t')) k++
 
         if (k < n && line[k] === '<') {
-          if (k < noAngleCloseFrom && k <= lastCloseParen) {
+          if (k < noAngleCloseFrom && k < lastCloseParen) {
             const gt = line.indexOf('>', k + 1)
-            if (gt > k && !line.slice(k + 1, gt).includes('\n')) {
+            if (gt > k && gt < lastCloseParen) {
               const cp = line.indexOf(')', gt + 1)
               if (cp > gt) {
                 const dest = line.slice(k + 1, gt).trim()
@@ -120,9 +151,8 @@ function replaceUnsafeImagesOnLine(line: string): string {
                 i = cp + 1
                 continue
               }
-            } else {
-              noAngleCloseFrom = Math.min(noAngleCloseFrom, k)
             }
+            noAngleCloseFrom = Math.min(noAngleCloseFrom, k)
           }
           out.push(line[i]!)
           i++
@@ -458,23 +488,78 @@ export function splitSafeProseAndDenseCards(
       }
 
       let lineGroup: string[] = []
+      let groupFenced = new Set<number>()
       let groupBytes = 0
       let groupRuns = 0
       const flushGroup = () => {
         if (lineGroup.length === 0) return
         const joined = attachNeededRefDefs(lineGroup.join('\n'), refDefs)
-        if (joined.trim()) out.push({ kind: 'prose', markdown: joined })
+        if (joined.trim()) {
+          out.push({
+            kind: 'prose',
+            markdown: joined,
+            ...(groupFenced.size > 0 ? { fencedLines: groupFenced } : {}),
+          })
+        }
         lineGroup = []
+        groupFenced = new Set<number>()
         groupBytes = 0
         groupRuns = 0
       }
 
-      for (const line of block.lines) {
+      let idx = 0
+      while (idx < block.lines.length) {
+        if (block.fencedLocal.has(idx)) {
+          let runEnd = idx
+          while (
+            runEnd + 1 < block.lines.length &&
+            block.fencedLocal.has(runEnd + 1)
+          ) {
+            runEnd++
+          }
+          const runLines = block.lines.slice(idx, runEnd + 1)
+          const runText = runLines.join('\n')
+          const rb = utf8ByteLength(runText)
+          const rr = estimateInlineRunCount(runText)
+          if (rb > MAX_PROSE_CHUNK_BYTES || rr > MAX_PROSE_INLINE_RUNS) {
+            flushGroup()
+            out.push({
+              kind: 'artifact_card',
+              card: makeLargeTextCard(
+                runText,
+                options.baseId,
+                options.maxInlineSourceBytes,
+                options.nextArtifactOrdinal,
+              ),
+            })
+            idx = runEnd + 1
+            continue
+          }
+          if (
+            lineGroup.length > 0 &&
+            (groupBytes + rb + 1 > MAX_PROSE_CHUNK_BYTES ||
+              groupRuns + rr > MAX_PROSE_INLINE_RUNS)
+          ) {
+            flushGroup()
+          }
+          const baseOffset = lineGroup.length
+          for (let k = 0; k < runLines.length; k++) {
+            groupFenced.add(baseOffset + k)
+          }
+          lineGroup.push(...runLines)
+          groupBytes += rb + (baseOffset > 0 ? 1 : 0)
+          groupRuns += rr
+          idx = runEnd + 1
+          continue
+        }
+
+        const line = block.lines[idx]!
         const lb = utf8ByteLength(line)
         const lr = estimateInlineRunCount(line)
         if (lb > MAX_PROSE_CHUNK_BYTES || lr > MAX_PROSE_INLINE_RUNS) {
           flushGroup()
           emitDenseLineOrOffload(line)
+          idx++
           continue
         }
         if (
@@ -487,6 +572,7 @@ export function splitSafeProseAndDenseCards(
         lineGroup.push(line)
         groupBytes += lb + (lineGroup.length > 1 ? 1 : 0)
         groupRuns += lr
+        idx++
       }
       flushGroup()
       continue

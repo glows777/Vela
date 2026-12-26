@@ -75,6 +75,56 @@ function projectCardDedupeKey(inline: CanonicalProjectInline): string | null {
 }
 
 /**
+ * Applies pre-signal MDX masking, streaming Markdown tail healing, and partial
+ * `[[thread:...` holdback to unfenced prose lines while preserving any
+ * container-nested fenced lines (`> ~~~tsx`, `- ```ts`) byte-for-byte intact.
+ */
+function applyStreamingMaskAndHeal(
+  text: string,
+  fencedLines: ReadonlySet<number>,
+): string {
+  if (fencedLines.size === 0) {
+    const masked = maskStreamingPreMdxText(text)
+    const healed = healStreamingMarkdownTail(masked).healedText
+    return holdbackPendingThreadPillTail(healed, fencedLines)
+  }
+
+  const lines = text.split('\n')
+  const runs: Array<{ fenced: boolean; lines: string[] }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const fenced = fencedLines.has(i)
+    const prev = runs[runs.length - 1]
+    if (prev && prev.fenced === fenced) {
+      prev.lines.push(lines[i]!)
+    } else {
+      runs.push({ fenced, lines: [lines[i]!] })
+    }
+  }
+
+  const transformed: string[] = []
+  for (let r = 0; r < runs.length; r++) {
+    const run = runs[r]!
+    const runText = run.lines.join('\n')
+    if (run.fenced) {
+      transformed.push(runText)
+      continue
+    }
+    const isLastRun = r === runs.length - 1
+    if (isLastRun) {
+      const masked = maskStreamingPreMdxText(runText)
+      const healed = healStreamingMarkdownTail(masked).healedText
+      transformed.push(holdbackPendingThreadPillTail(healed))
+    } else {
+      const maskedWithNl = maskStreamingPreMdxText(`${runText}\n`)
+      transformed.push(
+        maskedWithNl.endsWith('\n') ? maskedWithNl.slice(0, -1) : maskedWithNl,
+      )
+    }
+  }
+  return transformed.join('\n')
+}
+
+/**
  * Projects a Markdown string (finalized or live streaming) into structured,
  * crash-safe `CanonicalDisplaySegment[]` plus a compact `plainPreview`.
  */
@@ -226,9 +276,7 @@ export function projectMarkdownDisplaySegments(
           : collectContainerFencedLineIndices(text)
 
       if (isTailPiece) {
-        const masked = maskStreamingPreMdxText(text)
-        const healed = healStreamingMarkdownTail(masked).healedText
-        const held = holdbackPendingThreadPillTail(healed, activeFencedLines)
+        const held = applyStreamingMaskAndHeal(text, activeFencedLines)
         if (held !== text) {
           text = held
           activeFencedLines = collectContainerFencedLineIndices(text)
