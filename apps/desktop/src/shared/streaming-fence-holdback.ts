@@ -27,14 +27,50 @@ type Container =
 type ActiveFence = {
   readonly char: FenceChar
   readonly len: number
+  readonly containerDepth: number
 }
 type FenceState = ActiveFence | null
 
-type ScannerState = {
+export type ContainerFenceState = {
   containers: Container[]
   fence: FenceState
   afterBlank: boolean
   paragraphOpen: boolean
+}
+
+export type ScannedFenceLine =
+  | {
+      readonly kind: 'fence-open'
+      readonly char: '`' | '~'
+      readonly len: number
+      readonly info: string
+      readonly containerDepth: number
+      readonly inner: string
+    }
+  | {
+      readonly kind: 'fence-body'
+      readonly containerDepth: number
+      readonly inner: string
+    }
+  | {
+      readonly kind: 'fence-close'
+      readonly containerDepth: number
+      readonly inner: string
+    }
+  | {
+      readonly kind: 'prose'
+      readonly containerDepth: number
+      readonly inner: string
+      readonly closedPriorFence: boolean
+    }
+
+export function createContainerFenceState(): ContainerFenceState {
+  return {
+    containers: [],
+    fence: null,
+    afterBlank: false,
+    paragraphOpen: false,
+  }
 }
 
 type PrefixMatch = {
@@ -84,11 +120,15 @@ function isOpeningFence(match: RegExpExecArray): boolean {
 
 function matchRawOpeningFence(
   rest: string,
-): { char: FenceChar; len: number } | null {
+): { char: FenceChar; len: number; info: string } | null {
   const match = RAW_OPEN_RE.exec(rest)
   if (!match) return null
   return isOpeningFence(match)
-    ? { char: match[1]![0] as FenceChar, len: match[1]!.length }
+    ? {
+        char: match[1]![0] as FenceChar,
+        len: match[1]!.length,
+        info: (match[2] ?? '').trim(),
+      }
     : null
 }
 
@@ -262,7 +302,14 @@ function markHasContent(containers: Container[]): void {
   }
 }
 
-function advanceLine(state: ScannerState, rawLine: string): void {
+/**
+ * Advances container-aware CommonMark blockquote/list/tab/fence state by one line
+ * and classifies the line for both streaming holdback and structural splitting.
+ */
+export function stepContainerFenceLine(
+  state: ContainerFenceState,
+  rawLine: string,
+): ScannedFenceLine {
   const line = expandTabs(
     rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine,
   )
@@ -272,25 +319,31 @@ function advanceLine(state: ScannerState, rawLine: string): void {
     state.afterBlank,
     state.paragraphOpen,
   )
+  let closedPriorFence = false
   if (state.fence) {
     if (!match.lazy && match.matched.length === state.containers.length) {
       state.containers = match.matched
       const inner = line.slice(match.pos)
+      const depth = state.fence.containerDepth
       if (isBlank(inner)) {
         state.afterBlank = true
         state.paragraphOpen = false
-        return
+        return { kind: 'fence-body', containerDepth: depth, inner }
       }
       const lead = leadingSpaces(inner, 0)
       if (lead <= 3 && isClosingFence(state.fence, inner)) {
         state.fence = null
+        state.afterBlank = false
+        state.paragraphOpen = false
+        return { kind: 'fence-close', containerDepth: depth, inner }
       }
       state.afterBlank = false
       state.paragraphOpen = false
-      return
+      return { kind: 'fence-body', containerDepth: depth, inner }
     }
     // Container closed: the fenced block ends with its container.
     state.fence = null
+    closedPriorFence = true
   }
   if (match.lazy) {
     const lazyContainers = match.matched.slice()
@@ -298,7 +351,12 @@ function advanceLine(state: ScannerState, rawLine: string): void {
     state.containers = lazyContainers
     state.afterBlank = false
     state.paragraphOpen = true
-    return
+    return {
+      kind: 'prose',
+      containerDepth: lazyContainers.length,
+      inner: line.slice(match.pos),
+      closedPriorFence,
+    }
   }
   const parsed = parseNewContainers(line, match.pos)
   const containers = match.matched.concat(parsed.containers)
@@ -307,7 +365,12 @@ function advanceLine(state: ScannerState, rawLine: string): void {
     state.containers = containers
     state.afterBlank = true
     state.paragraphOpen = false
-    return
+    return {
+      kind: 'prose',
+      containerDepth: containers.length,
+      inner,
+      closedPriorFence,
+    }
   }
   markHasContent(containers)
   state.containers = containers
@@ -317,17 +380,39 @@ function advanceLine(state: ScannerState, rawLine: string): void {
     const rest = inner.slice(lead)
     const open = matchRawOpeningFence(rest)
     if (open) {
-      state.fence = open
+      state.fence = {
+        char: open.char,
+        len: open.len,
+        containerDepth: containers.length,
+      }
       state.paragraphOpen = false
-      return
+      return {
+        kind: 'fence-open',
+        char: open.char,
+        len: open.len,
+        info: open.info,
+        containerDepth: containers.length,
+        inner,
+      }
     }
     state.paragraphOpen = !isHeading(rest)
-    return
+    return {
+      kind: 'prose',
+      containerDepth: containers.length,
+      inner,
+      closedPriorFence,
+    }
   }
   state.paragraphOpen = !isHeading(inner.slice(lead))
+  return {
+    kind: 'prose',
+    containerDepth: containers.length,
+    inner,
+    closedPriorFence,
+  }
 }
 
-function shouldHoldLastLine(state: ScannerState, line: string): boolean {
+function shouldHoldLastLine(state: ContainerFenceState, line: string): boolean {
   const expanded = expandTabs(line)
   const match = matchFrames(
     expanded,
@@ -356,13 +441,8 @@ export function holdbackIncompleteFenceTail(text: string): string {
   const lines = text.split('\n')
   const lastLine = lines.pop() ?? ''
   const lastContent = lastLine.endsWith('\r') ? lastLine.slice(0, -1) : lastLine
-  const state: ScannerState = {
-    containers: [],
-    fence: null,
-    afterBlank: false,
-    paragraphOpen: false,
-  }
-  for (const line of lines) advanceLine(state, line)
+  const state = createContainerFenceState()
+  for (const line of lines) stepContainerFenceLine(state, line)
   if (!shouldHoldLastLine(state, lastContent)) return text
   // Drop the whole partial line (including container prefixes, indentation,
   // and any CR), which is a whitespace-only or partial-fence tail.

@@ -14,6 +14,16 @@ public typealias HerdrGeneratedTranscriptState = GeneratedProtocol.HerdrTranscri
 public typealias CanonicalStepItem = GeneratedProtocol.CanonicalStepItem
 public typealias CanonicalTurnStepGroup = GeneratedProtocol.CanonicalTurnStepGroup
 public typealias CanonicalTurnSegment = GeneratedProtocol.CanonicalTurnSegment
+public typealias CanonicalDisplayArtifactKind = GeneratedProtocol.CanonicalDisplayArtifactKind
+public typealias CanonicalDisplayMdxMode = GeneratedProtocol.CanonicalDisplayMdxMode
+public typealias CanonicalDisplayArtifactCard = GeneratedProtocol.CanonicalDisplayArtifactCard
+public typealias CanonicalProjectProposalStatus = GeneratedProtocol.CanonicalProjectProposalStatus
+public typealias CanonicalProjectThreadProposalItemStatus = GeneratedProtocol.CanonicalProjectThreadProposalItemStatus
+public typealias CanonicalProjectThreadProposalItem = GeneratedProtocol.CanonicalProjectThreadProposalItem
+public typealias CanonicalProjectP2PMode = GeneratedProtocol.CanonicalProjectP2PMode
+public typealias CanonicalProjectP2PApprovalStatus = GeneratedProtocol.CanonicalProjectP2PApprovalStatus
+public typealias CanonicalProjectInline = GeneratedProtocol.CanonicalProjectInline
+public typealias CanonicalDisplaySegment = GeneratedProtocol.CanonicalDisplaySegment
 public typealias CanonicalTurn = GeneratedProtocol.CanonicalTurn
 public typealias CanonicalLiveTurn = GeneratedProtocol.CanonicalLiveTurn
 
@@ -41,6 +51,23 @@ extension CanonicalTurnSegment: Identifiable {
             id
         }
     }
+}
+
+extension CanonicalDisplaySegment: Identifiable {
+    public var id: String {
+        switch self {
+        case .prose(let id, _, _),
+             .code(let id, _, _, _),
+             .mdx(let id, _, _, _),
+             .artifactCard(let id, _),
+             .projectInline(let id, _):
+            id
+        }
+    }
+}
+
+extension CanonicalDisplayArtifactCard: Identifiable {
+    public var id: String { artifactId }
 }
 
 extension CanonicalTurn: Identifiable {}

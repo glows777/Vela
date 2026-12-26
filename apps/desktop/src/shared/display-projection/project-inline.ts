@@ -1,0 +1,406 @@
+/**
+ * Pure Projects v2 inline token and structured card parser (`[[thread:<id>]]`,
+ * `propose_threads_card`, and `p2p_approval_card`) shared across Desktop E1/E2
+ * and iOS 26 F4 so no client ever writes duplicate regex parsers.
+ *
+ * Strictly Electron-free, DOM-free, and zero-throw.
+ */
+
+import type { MessageToolCall } from '../bridge-messages.ts'
+import { findCodeSpanEnd } from '../streaming-markdown-split.ts'
+import type {
+  CanonicalProjectInline,
+  CanonicalProjectP2PApprovalStatus,
+  CanonicalProjectP2PMode,
+  CanonicalProjectProposalStatus,
+  CanonicalProjectThreadProposalItem,
+  CanonicalProjectThreadProposalItemStatus,
+} from './types.ts'
+
+const THREAD_PILL_TOKEN_RE =
+  /\[\[thread:([A-Za-z0-9._:/-]{1,128})(?:\|([^\]\r\n]{1,120}))?\]\]/g
+
+const PENDING_THREAD_PILL_TAIL_RE =
+  /\[\[(?:t(?:h(?:r(?:e(?:a(?:d(?::[A-Za-z0-9._:/-]*(?:\|[^\]\r\n]*)?\]?)?)?)?)?)?)?)?$/
+
+const PROPOSE_CARD_FENCE_LANGS = new Set([
+  'vela-project-propose',
+  'vela-propose-threads',
+])
+
+const P2P_CARD_FENCE_LANGS = new Set(['vela-project-p2p', 'vela-p2p-approval'])
+
+const VALID_PROPOSAL_STATUSES = new Set<CanonicalProjectProposalStatus>([
+  'pending',
+  'started',
+  'dismissed',
+  'partial',
+])
+
+const VALID_ITEM_STATUSES = new Set<CanonicalProjectThreadProposalItemStatus>([
+  'pending',
+  'started',
+  'dismissed',
+])
+
+const VALID_P2P_MODES = new Set<CanonicalProjectP2PMode>(['notify', 'ask'])
+
+const VALID_P2P_STATUSES = new Set<CanonicalProjectP2PApprovalStatus>([
+  'pending',
+  'allowed_once',
+  'always_allowed',
+  'denied',
+  'expired',
+])
+
+export type ProseOrThreadPillPiece =
+  | { readonly kind: 'prose'; readonly text: string }
+  | {
+      readonly kind: 'thread_pill'
+      readonly inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
+    }
+
+function isEscaped(text: string, idx: number): boolean {
+  let count = 0
+  for (let i = idx - 1; i >= 0 && text[i] === '\\'; i--) count++
+  return (count & 1) === 1
+}
+
+/** Collects `[start, end)` ranges of closed inline backtick spans on a single line. */
+function collectInlineCodeRanges(
+  line: string,
+): Array<readonly [number, number]> {
+  if (!line.includes('`')) return []
+  const ranges: Array<readonly [number, number]> = []
+  let i = 0
+  while (i < line.length) {
+    if (line[i] === '\\') {
+      i += 2
+      continue
+    }
+    if (line[i] === '`') {
+      const end = findCodeSpanEnd(line, i)
+      if (end > 0) {
+        ranges.push([i, end])
+        i = end
+        continue
+      }
+      while (i < line.length && line[i] === '`') i++
+      continue
+    }
+    i++
+  }
+  return ranges
+}
+
+function overlapsAnyRange(
+  start: number,
+  end: number,
+  ranges: readonly (readonly [number, number])[],
+): boolean {
+  for (const [rStart, rEnd] of ranges) {
+    if (start < rEnd && end > rStart) return true
+  }
+  return false
+}
+
+/**
+ * Holds back an incomplete trailing `[[thread:...` token at the very end of a
+ * streaming prose chunk (outside inline code spans) so raw bracket syntax never flashes.
+ */
+export function holdbackPendingThreadPillTail(
+  markdown: string,
+  fencedLines?: ReadonlySet<number>,
+): string {
+  if (!markdown.includes('[')) return markdown
+  const lastNl = markdown.lastIndexOf('\n')
+  const lineIdx =
+    lastNl < 0 ? 0 : markdown.slice(0, lastNl + 1).split('\n').length - 1
+  if (fencedLines?.has(lineIdx)) return markdown
+
+  const lastLine = lastNl < 0 ? markdown : markdown.slice(lastNl + 1)
+  const match = PENDING_THREAD_PILL_TAIL_RE.exec(lastLine)
+  if (!match) return markdown
+  const localIdx = match.index
+  if (isEscaped(lastLine, localIdx)) return markdown
+  const codeRanges = collectInlineCodeRanges(lastLine)
+  if (overlapsAnyRange(localIdx, lastLine.length, codeRanges)) return markdown
+  const cutAt = (lastNl < 0 ? 0 : lastNl + 1) + localIdx
+  return markdown.slice(0, cutAt)
+}
+
+/**
+ * Splits a prose stretch around `[[thread:<id>]]` (or `[[thread:<id>|<label>]]`)
+ * occurrences strictly outside container-nested code fences and inline backtick code spans.
+ */
+export function splitProseWithThreadPills(
+  markdown: string,
+  fencedLines?: ReadonlySet<number>,
+): ProseOrThreadPillPiece[] {
+  if (!markdown.includes('[[thread:')) {
+    return markdown.trim() ? [{ kind: 'prose', text: markdown }] : []
+  }
+
+  const lines = markdown.split('\n')
+  const pieces: ProseOrThreadPillPiece[] = []
+  let proseBuf = ''
+
+  const flushProse = () => {
+    const trimmed = proseBuf.trim()
+    proseBuf = ''
+    if (trimmed) pieces.push({ kind: 'prose', text: trimmed })
+  }
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!
+    const lineSuffix = lineIdx < lines.length - 1 ? '\n' : ''
+
+    if (fencedLines?.has(lineIdx) || !line.includes('[[thread:')) {
+      proseBuf += line + lineSuffix
+      continue
+    }
+
+    const codeRanges = collectInlineCodeRanges(line)
+    THREAD_PILL_TOKEN_RE.lastIndex = 0
+    let cursor = 0
+    let matchedAnyOnLine = false
+    let m = THREAD_PILL_TOKEN_RE.exec(line)
+    while (m) {
+      const start = m.index
+      const end = start + m[0]!.length
+      if (
+        !isEscaped(line, start) &&
+        !overlapsAnyRange(start, end, codeRanges)
+      ) {
+        matchedAnyOnLine = true
+        if (start > cursor) {
+          proseBuf += line.slice(cursor, start)
+        }
+        flushProse()
+        const threadId = m[1]!
+        const label = m[2]?.trim()
+        pieces.push({
+          kind: 'thread_pill',
+          inline: {
+            kind: 'thread_pill',
+            threadId,
+            ...(label ? { label } : {}),
+            raw: m[0]!,
+          },
+        })
+        cursor = end
+      }
+      m = THREAD_PILL_TOKEN_RE.exec(line)
+    }
+
+    if (!matchedAnyOnLine) {
+      proseBuf += line + lineSuffix
+    } else {
+      const rest = line.slice(cursor)
+      if (rest) proseBuf += rest
+      if (lineSuffix && proseBuf) proseBuf += lineSuffix
+    }
+  }
+
+  flushProse()
+  return pieces
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function parseProposalItem(
+  raw: unknown,
+  idx: number,
+): CanonicalProjectThreadProposalItem | null {
+  const rec = asRecord(raw)
+  if (!rec) return null
+  const title = nonEmptyString(rec.title)
+  const prompt = nonEmptyString(rec.prompt)
+  if (!title || !prompt) return null
+  const itemId = nonEmptyString(rec.itemId ?? rec.id) ?? `item-${idx + 1}`
+  const engine = nonEmptyString(rec.engine)
+  const repoId = nonEmptyString(rec.repoId)
+  const branch = nonEmptyString(rec.branch)
+  const threadId = nonEmptyString(rec.threadId)
+  const rawStatus = nonEmptyString(rec.status)
+  const status =
+    rawStatus &&
+    VALID_ITEM_STATUSES.has(
+      rawStatus as CanonicalProjectThreadProposalItemStatus,
+    )
+      ? (rawStatus as CanonicalProjectThreadProposalItemStatus)
+      : undefined
+  return {
+    itemId,
+    title,
+    prompt,
+    ...(engine ? { engine } : {}),
+    ...(repoId ? { repoId } : {}),
+    ...(branch ? { branch } : {}),
+    ...(status ? { status } : {}),
+    ...(threadId ? { threadId } : {}),
+  }
+}
+
+function parseProposeThreadsPayload(
+  rec: Record<string, unknown>,
+): Extract<CanonicalProjectInline, { kind: 'propose_threads_card' }> | null {
+  const proposalId = nonEmptyString(rec.proposalId ?? rec.id)
+  const rawItems = Array.isArray(rec.items)
+    ? rec.items
+    : Array.isArray(rec.proposals)
+      ? rec.proposals
+      : null
+  if (!proposalId || !rawItems || rawItems.length === 0) return null
+  const items: CanonicalProjectThreadProposalItem[] = []
+  for (let i = 0; i < rawItems.length; i++) {
+    const parsed = parseProposalItem(rawItems[i], i)
+    if (parsed) items.push(parsed)
+  }
+  if (items.length === 0) return null
+  const projectSlug = nonEmptyString(rec.projectSlug ?? rec.project)
+  const title = nonEmptyString(rec.title)
+  const rawStatus = nonEmptyString(rec.status)
+  const status =
+    rawStatus &&
+    VALID_PROPOSAL_STATUSES.has(rawStatus as CanonicalProjectProposalStatus)
+      ? (rawStatus as CanonicalProjectProposalStatus)
+      : undefined
+  return {
+    kind: 'propose_threads_card',
+    proposalId,
+    ...(projectSlug ? { projectSlug } : {}),
+    ...(title ? { title } : {}),
+    ...(status ? { status } : {}),
+    items,
+  }
+}
+
+function parseP2PApprovalPayload(
+  rec: Record<string, unknown>,
+): Extract<CanonicalProjectInline, { kind: 'p2p_approval_card' }> | null {
+  const requestId = nonEmptyString(rec.requestId ?? rec.id)
+  const fromProject = nonEmptyString(rec.fromProject ?? rec.from)
+  const toProject = nonEmptyString(rec.toProject ?? rec.to)
+  const messageBody = nonEmptyString(rec.messageBody ?? rec.message ?? rec.body)
+  if (!requestId || !fromProject || !toProject || !messageBody) return null
+  const rawMode = nonEmptyString(rec.mode)
+  const mode: CanonicalProjectP2PMode =
+    rawMode && VALID_P2P_MODES.has(rawMode as CanonicalProjectP2PMode)
+      ? (rawMode as CanonicalProjectP2PMode)
+      : 'notify'
+  const correlationId = nonEmptyString(rec.correlationId)
+  const hop =
+    typeof rec.hop === 'number' && Number.isInteger(rec.hop) && rec.hop >= 0
+      ? rec.hop
+      : undefined
+  const rawStatus = nonEmptyString(rec.status)
+  const status =
+    rawStatus &&
+    VALID_P2P_STATUSES.has(rawStatus as CanonicalProjectP2PApprovalStatus)
+      ? (rawStatus as CanonicalProjectP2PApprovalStatus)
+      : undefined
+  return {
+    kind: 'p2p_approval_card',
+    requestId,
+    fromProject,
+    toProject,
+    mode,
+    messageBody,
+    ...(correlationId ? { correlationId } : {}),
+    ...(hop !== undefined ? { hop } : {}),
+    ...(status ? { status } : {}),
+  }
+}
+
+export function isProjectCardFenceLanguage(lang: string): boolean {
+  const lower = lang.trim().toLowerCase()
+  return PROPOSE_CARD_FENCE_LANGS.has(lower) || P2P_CARD_FENCE_LANGS.has(lower)
+}
+
+/** Parses a fenced `vela-project-propose` or `vela-project-p2p` JSON envelope without throwing. */
+export function parseProjectCardFence(
+  lang: string,
+  body: string,
+): CanonicalProjectInline | null {
+  const lower = lang.trim().toLowerCase()
+  if (!isProjectCardFenceLanguage(lower)) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return null
+  }
+  const rec = asRecord(parsed)
+  if (!rec) return null
+  if (PROPOSE_CARD_FENCE_LANGS.has(lower)) {
+    return parseProposeThreadsPayload(rec)
+  }
+  return parseP2PApprovalPayload(rec)
+}
+
+function parseProjectCardJsonRecord(
+  rec: Record<string, unknown>,
+): CanonicalProjectInline | null {
+  if (rec.kind === 'propose_threads_card') {
+    return parseProposeThreadsPayload(rec)
+  }
+  if (rec.kind === 'p2p_approval_card') {
+    return parseP2PApprovalPayload(rec)
+  }
+  return null
+}
+
+/**
+ * Extracts validated `propose_threads_card` and `p2p_approval_card` envelopes
+ * emitted in successful tool JSON outputs (e.g. `vela project propose --json` or
+ * `vela project message --json`).
+ */
+export function extractProjectCardsFromTools(
+  tools: readonly MessageToolCall[],
+  seenKeys: Set<string>,
+): CanonicalProjectInline[] {
+  const cards: CanonicalProjectInline[] = []
+  for (const tool of tools) {
+    if (tool.status === 'error' || tool.isError) continue
+    if (typeof tool.output !== 'string') continue
+    const trimmed = tool.output.trim()
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue
+    if (
+      !trimmed.includes('propose_threads_card') &&
+      !trimmed.includes('p2p_approval_card')
+    ) {
+      continue
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const rec = asRecord(parsed)
+    if (!rec) continue
+    const card = parseProjectCardJsonRecord(rec)
+    if (!card) continue
+    const dedupeKey =
+      card.kind === 'propose_threads_card'
+        ? `proj:propose:${card.proposalId}`
+        : card.kind === 'p2p_approval_card'
+          ? `proj:p2p:${card.requestId}`
+          : ''
+    if (dedupeKey && seenKeys.has(dedupeKey)) continue
+    if (dedupeKey) seenKeys.add(dedupeKey)
+    cards.push(card)
+  }
+  return cards
+}

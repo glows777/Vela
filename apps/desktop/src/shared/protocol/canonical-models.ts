@@ -222,12 +222,154 @@ const CanonicalTurnSegmentSchema = z
   ])
   .meta({ id: 'CanonicalTurnSegment' })
 
+const CanonicalDisplayArtifactKindSchema = z
+  .enum([
+    'html',
+    'svg',
+    'jsx',
+    'tsx',
+    'mermaid',
+    'markdown',
+    'image',
+    'pdf',
+    'spreadsheet',
+    'document',
+    'presentation',
+    'archive',
+    'open-artifacts',
+    'mcp-app',
+    'code',
+  ])
+  .meta({ id: 'CanonicalDisplayArtifactKind' })
+
+const CanonicalDisplayMdxModeSchema = z
+  .enum(['mdx', 'fenced'])
+  .meta({ id: 'CanonicalDisplayMdxMode' })
+
+const CanonicalDisplayArtifactCardSchema = z
+  .object({
+    artifactId: z.string(),
+    kind: CanonicalDisplayArtifactKindSchema,
+    title: z.string(),
+    language: z.string().optional(),
+    lineCount: z.number().int(),
+    byteLength: z.number().int(),
+    isStreaming: z.boolean().optional(),
+    previewRef: z.string().optional(),
+    sourcePath: z.string().optional(),
+    url: z.string().optional(),
+    inlineSource: z.string().optional(),
+    inlineSourceTruncated: z.boolean().optional(),
+    mcpServer: z.string().optional(),
+    mcpTool: z.string().optional(),
+    resourceUri: z.string().optional(),
+  })
+  .meta({ id: 'CanonicalDisplayArtifactCard' })
+
+const CanonicalProjectProposalStatusSchema = z
+  .enum(['pending', 'started', 'dismissed', 'partial'])
+  .meta({ id: 'CanonicalProjectProposalStatus' })
+
+const CanonicalProjectThreadProposalItemStatusSchema = z
+  .enum(['pending', 'started', 'dismissed'])
+  .meta({ id: 'CanonicalProjectThreadProposalItemStatus' })
+
+const CanonicalProjectThreadProposalItemSchema = z
+  .object({
+    itemId: z.string(),
+    title: z.string(),
+    prompt: z.string(),
+    engine: z.string().optional(),
+    repoId: z.string().optional(),
+    branch: z.string().optional(),
+    status: CanonicalProjectThreadProposalItemStatusSchema.optional(),
+    threadId: z.string().optional(),
+  })
+  .meta({ id: 'CanonicalProjectThreadProposalItem' })
+
+const CanonicalProjectP2PModeSchema = z
+  .enum(['notify', 'ask'])
+  .meta({ id: 'CanonicalProjectP2PMode' })
+
+const CanonicalProjectP2PApprovalStatusSchema = z
+  .enum(['pending', 'allowed_once', 'always_allowed', 'denied', 'expired'])
+  .meta({ id: 'CanonicalProjectP2PApprovalStatus' })
+
+const CanonicalProjectInlineSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('thread_pill'),
+      threadId: z.string(),
+      label: z.string().optional(),
+      status: z.string().optional(),
+      raw: z.string(),
+    }),
+    z.object({
+      kind: z.literal('propose_threads_card'),
+      proposalId: z.string(),
+      projectSlug: z.string().optional(),
+      title: z.string().optional(),
+      status: CanonicalProjectProposalStatusSchema.optional(),
+      items: z.array(CanonicalProjectThreadProposalItemSchema),
+    }),
+    z.object({
+      kind: z.literal('p2p_approval_card'),
+      requestId: z.string(),
+      fromProject: z.string(),
+      toProject: z.string(),
+      mode: CanonicalProjectP2PModeSchema,
+      messageBody: z.string(),
+      correlationId: z.string().optional(),
+      hop: z.number().int().optional(),
+      status: CanonicalProjectP2PApprovalStatusSchema.optional(),
+    }),
+  ])
+  .meta({ id: 'CanonicalProjectInline' })
+
+export const CanonicalDisplaySegmentSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('prose'),
+      id: z.string(),
+      markdown: z.string(),
+      hasMath: z.boolean().optional(),
+    }),
+    z.object({
+      kind: z.literal('code'),
+      id: z.string(),
+      lang: z.string(),
+      code: z.string(),
+      isClosed: z.boolean(),
+    }),
+    z.object({
+      kind: z.literal('mdx'),
+      id: z.string(),
+      source: z.string(),
+      mode: CanonicalDisplayMdxModeSchema,
+      isClosed: z.boolean(),
+    }),
+    z.object({
+      kind: z.literal('artifact_card'),
+      id: z.string(),
+      card: CanonicalDisplayArtifactCardSchema,
+    }),
+    z.object({
+      kind: z.literal('project_inline'),
+      id: z.string(),
+      inline: CanonicalProjectInlineSchema,
+    }),
+  ])
+  .meta({ id: 'CanonicalDisplaySegment' })
+
 export const CanonicalTurnSchema = z
   .object({
     id: z.string(),
     message: ChatMessageSchema,
     mergedMessageIds: z.array(z.string()),
     segments: z.array(CanonicalTurnSegmentSchema),
+    displayText: z.string().optional(),
+    displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
+    plainPreview: z.string().optional(),
   })
   .meta({ id: 'CanonicalTurn' })
 
@@ -246,5 +388,16 @@ export const CANONICAL_PROTOCOL_MODELS = {
   CanonicalStepItem: CanonicalStepItemSchema,
   CanonicalTurnStepGroup: CanonicalTurnStepGroupSchema,
   CanonicalTurnSegment: CanonicalTurnSegmentSchema,
+  CanonicalDisplayArtifactKind: CanonicalDisplayArtifactKindSchema,
+  CanonicalDisplayMdxMode: CanonicalDisplayMdxModeSchema,
+  CanonicalDisplayArtifactCard: CanonicalDisplayArtifactCardSchema,
+  CanonicalProjectProposalStatus: CanonicalProjectProposalStatusSchema,
+  CanonicalProjectThreadProposalItemStatus:
+    CanonicalProjectThreadProposalItemStatusSchema,
+  CanonicalProjectThreadProposalItem: CanonicalProjectThreadProposalItemSchema,
+  CanonicalProjectP2PMode: CanonicalProjectP2PModeSchema,
+  CanonicalProjectP2PApprovalStatus: CanonicalProjectP2PApprovalStatusSchema,
+  CanonicalProjectInline: CanonicalProjectInlineSchema,
+  CanonicalDisplaySegment: CanonicalDisplaySegmentSchema,
   CanonicalTurn: CanonicalTurnSchema,
 } as const

@@ -10,6 +10,7 @@
 import type { RuntimeEvent } from '@glows777/vela'
 import tokens from '../../design/tokens.json'
 import type { Message } from '../shared/bridge.ts'
+import { stripMarkdownToPlain } from '../shared/display-projection/plain-preview.ts'
 import { normalizeHerdrEngine } from '../shared/herdr.ts'
 import {
   createTranslator,
@@ -216,38 +217,7 @@ export function formatNotificationPreview(raw: string, maxChars = 320): string {
   let text = bounded.replace(/\r\n?/g, '\n')
   const mdxProse = extractMdxPreviewText(text)
   if (mdxProse !== null) text = mdxProse
-  // Strip fenced code delimiters while keeping brief code snippets legible.
-  text = text.replace(/^[ \t]*```[^\n]*$/gm, ' ')
-  text = text.replace(/^[ \t]*~~~[^\n]*$/gm, ' ')
-  // Remove HTML tags (e.g. <details>, <summary>, <br>, <img>) without mangling TypeScript generics like Array<T>.
-  text = text.replace(
-    /<\/[A-Za-z][A-Za-z0-9-]*\s*>|(?<![\w$])<[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?\/?>/g,
-    ' ',
-  )
-  // Convert markdown images ![alt](url) -> alt, links [label](url) -> label.
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-  // Strip horizontal rules, headings, blockquotes, and list bullets.
-  text = text.replace(/^[ \t]*([-*_])\1{2,}[ \t]*$/gm, ' ')
-  text = text.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
-  text = text.replace(/^[ \t]{0,3}(?:>[ \t]?)+/gm, '')
-  text = text.replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+/gm, '')
-  // Unwrap inline code and emphasis markers without corrupting snake_case words.
-  text = text.replace(/`([^`]+)`/g, '$1')
-  text = text.replace(/\*\*([^*]+)\*\*/g, '$1')
-  text = text.replace(/~~([^~]+)~~/g, '$1')
-  text = text.replace(/(^|[^\w])__([^_]+)__(?=$|[^\w])/g, '$1$2')
-  text = text.replace(/\*([^*\n]+)\*/g, '$1')
-  text = text.replace(/(^|[^\w])_([^_\n]+)_(?=$|[^\w])/g, '$1$2')
-  // Collapse whitespace into a single clean flow for 4-line clamping.
-  text = text.replace(/\s+/g, ' ').trim()
-  if (!text) return ''
-  const chars = Array.from(text)
-  if (chars.length <= maxChars) return text
-  return `${chars
-    .slice(0, Math.max(1, maxChars - 1))
-    .join('')
-    .trimEnd()}…`
+  return stripMarkdownToPlain(text, maxChars)
 }
 
 /**

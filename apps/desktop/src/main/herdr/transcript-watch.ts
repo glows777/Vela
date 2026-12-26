@@ -324,15 +324,19 @@ export function parsedToTranscriptState(
     hasEarlier: boolean
     totalLines: number
   },
+  workspaceCwd?: string,
 ): HerdrTranscriptState<Message> {
-  return withCanonicalTurns({
-    terminal: address,
-    binding: toPublicBinding(binding),
-    messages: parsed.messages,
-    ...pickTranscriptMeta(parsed),
-    hasEarlier: parsed.hasEarlier,
-    totalLines: parsed.totalLines,
-  })
+  return withCanonicalTurns(
+    {
+      terminal: address,
+      binding: toPublicBinding(binding),
+      messages: parsed.messages,
+      ...pickTranscriptMeta(parsed),
+      hasEarlier: parsed.hasEarlier,
+      totalLines: parsed.totalLines,
+    },
+    workspaceCwd ? { workspaceCwd } : undefined,
+  )
 }
 
 export function invalidateCachedPrefetches(

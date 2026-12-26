@@ -16,6 +16,22 @@ import {
   getArtifactMimeType,
 } from '../../shared/artifacts.ts'
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
+import {
+  basenamePosix,
+  deriveInlineArtifactTitle,
+  isSubstantialInlineArtifact,
+  normalizeInlineArtifactLanguage,
+  titleFromMarkdown,
+} from '../../shared/display-projection/artifact-classify.ts'
+import {
+  AGY_BRAIN_MD_RE,
+  extensionOf,
+  extractToolDeliverables,
+  formatMcpAppTitle,
+  isPreviewableWorkspaceDeliverable,
+  normalizePosixPath,
+  toWorkspaceRelativePath,
+} from '../../shared/display-projection/artifact-deliverables.ts'
 import type {
   OpenArtifactsArtifactCard,
   OpenArtifactsNativeBinding,
@@ -34,6 +50,8 @@ import {
   resolveSessionOpenArtifacts,
 } from './open-artifacts-filter.ts'
 
+export { isSubstantialInlineArtifact }
+
 type ExtractedCodeFence = {
   blockIndex: number
   language: string
@@ -42,41 +60,6 @@ type ExtractedCodeFence = {
 
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
-
-const WRITE_TOOL_NAMES = new Set([
-  'write',
-  'edit',
-  'multiedit',
-  'write_file',
-  'edit_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'filechange',
-  'apply_patch',
-  'create_file',
-])
-
-const WORKSPACE_ARTIFACT_EXTS = new Set([
-  'html',
-  'htm',
-  'svg',
-  'pdf',
-  'xlsx',
-  'docx',
-  'pptx',
-  'zip',
-  'mmd',
-  'mermaid',
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'gif',
-])
-
-const AGY_BRAIN_MD_RE = /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i
-const PATCH_FILE_RE = /^\*\*\*\s+(?:Add|Update)\s+File:\s+(.+)$/gm
 
 function collectOpenArtifactsExcludedRoots(
   messages: readonly Message[],
@@ -175,288 +158,6 @@ export function extractMarkdownCodeFences(text: string): ExtractedCodeFence[] {
   return fences
 }
 
-function normalizeInlineArtifactLanguage(
-  raw: string,
-): ArtifactInlineLanguage | null {
-  const lower = raw.trim().toLowerCase()
-  if (lower === 'html' || lower === 'htm') return 'html'
-  if (lower === 'svg') return 'svg'
-  if (lower === 'jsx') return 'jsx'
-  if (lower === 'tsx') return 'tsx'
-  if (lower === 'mermaid' || lower === 'mmd') return 'mermaid'
-  return null
-}
-
-/**
- * Determines whether a fenced `html` / `svg` / `jsx` / `tsx` block is substantial
- * enough to present as a standalone interactive/visual Artifact card rather than a short snippet.
- */
-export function isSubstantialInlineArtifact(
-  language: ArtifactInlineLanguage,
-  content: string,
-): boolean {
-  const trimmed = content.trim()
-  if (!trimmed) return false
-  if (language === 'mermaid') return trimmed.length >= 8
-
-  const nonEmptyLines = trimmed
-    .split('\n')
-    .filter((line) => line.trim().length > 0).length
-
-  if (language === 'svg') {
-    return /<svg\b/i.test(trimmed) && /<\/svg>/i.test(trimmed)
-  }
-
-  if (language === 'html') {
-    if (/<!doctype\s+html\b/i.test(trimmed) || /<html\b/i.test(trimmed)) {
-      return true
-    }
-    const hasRichTag =
-      /<(?:body|main|section|article|style|script|canvas|svg|form|table|header|nav|dialog)\b/i.test(
-        trimmed,
-      )
-    const hasAnyTag = /<[a-z][a-z0-9-]*(?:\s|>)/i.test(trimmed)
-    return (
-      hasAnyTag &&
-      ((hasRichTag && nonEmptyLines >= 4) ||
-        nonEmptyLines >= 8 ||
-        trimmed.length >= 220)
-    )
-  }
-
-  // jsx / tsx component artifact
-  const hasJsxTag = /<[A-Za-z][A-Za-z0-9.]*(?:\s|\/|>)/.test(trimmed)
-  const hasComponentShape =
-    /\b(?:export\s+default|function\s+[A-Z]|const\s+[A-Z][A-Za-z0-9]*\s*=|return\s*\()/.test(
-      trimmed,
-    )
-  return (
-    hasJsxTag &&
-    hasComponentShape &&
-    (nonEmptyLines >= 8 || trimmed.length >= 220)
-  )
-}
-
-function splitCamelTitle(raw: string): string {
-  return raw
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function titleFromHtml(content: string): string {
-  const titleMatch = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(content)
-  if (titleMatch?.[1]?.trim()) return titleMatch[1].trim()
-  const h1Match = /<h1[^>]*>([^<]{1,120})<\/h1>/i.exec(content)
-  if (h1Match?.[1]?.trim()) return h1Match[1].trim()
-  return 'Interactive Preview'
-}
-
-function titleFromSvg(content: string): string {
-  const titleMatch = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(content)
-  if (titleMatch?.[1]?.trim()) return titleMatch[1].trim()
-  const ariaMatch = /\baria-label=["']([^"']{1,120})["']/i.exec(content)
-  if (ariaMatch?.[1]?.trim()) return ariaMatch[1].trim()
-  return 'Vector Graphic'
-}
-
-function titleFromJsx(content: string): string {
-  const exportFn =
-    /export\s+default\s+function\s+([A-Z][A-Za-z0-9_]*)/.exec(content) ??
-    /function\s+([A-Z][A-Za-z0-9_]*)\s*\(/.exec(content) ??
-    /const\s+([A-Z][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:\(|async\s*\()/.exec(
-      content,
-    )
-  if (exportFn?.[1]) return splitCamelTitle(exportFn[1])
-  return 'Interactive Component'
-}
-
-function titleFromMermaid(content: string): string {
-  const commentTitle = /^\s*%%\s*title\s*:\s*(.+)$/im.exec(content)
-  if (commentTitle?.[1]?.trim()) return commentTitle[1].trim().slice(0, 80)
-  const directiveTitle = /^\s*title\s+(.+)$/im.exec(content)
-  if (directiveTitle?.[1]?.trim()) return directiveTitle[1].trim().slice(0, 80)
-  const first = content
-    .split('\n')
-    .map((line) => line.trim())
-    .find((line) => line && !line.startsWith('%%'))
-  if (!first) return 'Diagram'
-  if (/^(?:flowchart|graph)\b/i.test(first)) return 'Flowchart'
-  if (/^sequenceDiagram\b/i.test(first)) return 'Sequence Diagram'
-  if (/^classDiagram\b/i.test(first)) return 'Class Diagram'
-  if (/^stateDiagram\b/i.test(first)) return 'State Diagram'
-  if (/^erDiagram\b/i.test(first)) return 'Entity Diagram'
-  if (/^gantt\b/i.test(first)) return 'Timeline'
-  if (/^architecture\b/i.test(first)) return 'Architecture Diagram'
-  if (/^pie\b/i.test(first)) return 'Pie Chart'
-  if (/^mindmap\b/i.test(first)) return 'Mind Map'
-  if (/^gitGraph\b/i.test(first)) return 'Git Graph'
-  if (/^timeline\b/i.test(first)) return 'Timeline'
-  if (/^xychart/i.test(first)) return 'Chart'
-  return 'Diagram'
-}
-
-function titleFromMarkdown(content: string, fallbackPath?: string): string {
-  const heading = /^\s*#\s+(.+)$/m.exec(content)
-  if (heading?.[1]?.trim()) return heading[1].trim().slice(0, 100)
-  if (fallbackPath) return basenamePosix(fallbackPath)
-  return 'Document'
-}
-
-function deriveInlineTitle(
-  language: ArtifactInlineLanguage,
-  content: string,
-): string {
-  switch (language) {
-    case 'html':
-      return titleFromHtml(content)
-    case 'svg':
-      return titleFromSvg(content)
-    case 'jsx':
-    case 'tsx':
-      return titleFromJsx(content)
-    case 'mermaid':
-      return titleFromMermaid(content)
-  }
-}
-
-function basenamePosix(rawPath: string): string {
-  const clean = rawPath.replaceAll('\\', '/').replace(/\/+$/, '')
-  const slash = clean.lastIndexOf('/')
-  return slash >= 0 ? clean.slice(slash + 1) : clean
-}
-
-function extensionOf(rawPath: string): string {
-  const base = basenamePosix(rawPath)
-  const dot = base.lastIndexOf('.')
-  if (dot <= 0 || dot === base.length - 1) return ''
-  return base.slice(dot + 1).toLowerCase()
-}
-
-function normalizePosix(rawPath: string): string {
-  return rawPath.replaceAll('\\', '/').replace(/\/+/g, '/').trim()
-}
-
-function toWorkspaceRelativePath(
-  rawPath: string,
-  workspaceCwd?: string,
-): string | null {
-  const normalized = normalizePosix(rawPath)
-  if (!normalized || normalized.includes('\0')) return null
-  if (!normalized.startsWith('/')) {
-    const stripped = normalized.replace(/^\.\//, '')
-    if (
-      !stripped ||
-      stripped === '..' ||
-      stripped.startsWith('../') ||
-      stripped.includes('/../')
-    ) {
-      return null
-    }
-    return stripped
-  }
-  if (!workspaceCwd) return null
-  const cleanCwd = normalizePosix(workspaceCwd).replace(/\/+$/, '')
-  if (!cleanCwd) return null
-  if (normalized.startsWith(`${cleanCwd}/`)) {
-    const rel = normalized.slice(cleanCwd.length + 1)
-    if (!rel || rel.split('/').some((seg) => seg === '..' || seg === '.')) {
-      return null
-    }
-    return rel
-  }
-  return null
-}
-
-function isPreviewableWorkspaceDeliverable(rawPath: string): boolean {
-  const normalized = normalizePosix(rawPath)
-  if (AGY_BRAIN_MD_RE.test(normalized)) return true
-  const ext = extensionOf(normalized)
-  return WORKSPACE_ARTIFACT_EXTS.has(ext)
-}
-
-type ToolDeliverableCandidate = {
-  rawPath: string
-  inlineContent?: string
-}
-
-function extractToolInlineContent(
-  rec: Record<string, unknown>,
-): string | undefined {
-  for (const key of ['Content', 'CodeContent', 'content', 'text']) {
-    const val = rec[key]
-    if (typeof val === 'string' && val.trim().length > 0) return val
-  }
-  return undefined
-}
-
-function extractToolDeliverables(
-  tool: MessageToolCall,
-): ToolDeliverableCandidate[] {
-  if (tool.status === 'error' || tool.isError) return []
-  const lowerName = tool.name.trim().toLowerCase()
-  if (!WRITE_TOOL_NAMES.has(lowerName)) return []
-
-  const results: ToolDeliverableCandidate[] = []
-  const input = tool.input
-
-  if (typeof input === 'string') {
-    if (lowerName === 'apply_patch') {
-      PATCH_FILE_RE.lastIndex = 0
-      let m = PATCH_FILE_RE.exec(input)
-      while (m) {
-        if (m[1]?.trim()) results.push({ rawPath: m[1].trim() })
-        m = PATCH_FILE_RE.exec(input)
-      }
-    } else if (input.trim()) {
-      results.push({ rawPath: input.trim() })
-    }
-    return results
-  }
-
-  if (typeof input !== 'object' || input === null) return []
-  const rec = input as Record<string, unknown>
-
-  if (Array.isArray(rec.changes)) {
-    for (const item of rec.changes) {
-      if (typeof item === 'object' && item !== null) {
-        const pathVal = (item as Record<string, unknown>).path
-        if (typeof pathVal === 'string' && pathVal.trim()) {
-          results.push({ rawPath: pathVal.trim() })
-        }
-      }
-    }
-  }
-
-  if (typeof rec.patch === 'string') {
-    PATCH_FILE_RE.lastIndex = 0
-    let m = PATCH_FILE_RE.exec(rec.patch)
-    while (m) {
-      if (m[1]?.trim()) results.push({ rawPath: m[1].trim() })
-      m = PATCH_FILE_RE.exec(rec.patch)
-    }
-  }
-
-  const inlineContent = extractToolInlineContent(rec)
-  for (const key of [
-    'file_path',
-    'path',
-    'Path',
-    'TargetFile',
-    'AbsolutePath',
-    'filePath',
-  ]) {
-    const val = rec[key]
-    if (typeof val === 'string' && val.trim()) {
-      results.push({ rawPath: val.trim(), inlineContent })
-      break
-    }
-  }
-
-  return results
-}
-
 function messageMarkdownTexts(message: Message): string[] {
   if (message.blocks?.length) {
     const texts: string[] = []
@@ -511,21 +212,6 @@ export type DiscoverSessionArtifactsOptions = {
   openArtifactsNativeBinding?: OpenArtifactsNativeBinding
 }
 
-function formatMcpAppTitle(tool: string, resourceUri: string): string {
-  const cleanTool = tool
-    .replace(/^get[_-]/i, '')
-    .replace(/[_-]+/g, ' ')
-    .trim()
-  if (cleanTool.length > 0) {
-    return cleanTool.replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
-  }
-  const stem = basenamePosix(resourceUri.replace(/^ui:\/\//i, '')).replace(
-    /\.[a-z0-9]+$/i,
-    '',
-  )
-  return stem ? stem.replace(/[_-]+/g, ' ') : 'Interactive App'
-}
-
 /**
  * Discovers all session artifacts from chronological messages in a Herdr or Vela Project session.
  * Deduplicates repeat edits inside the same assistant message and tracks cross-turn version counts.
@@ -554,7 +240,7 @@ export function discoverSessionArtifacts(
         if (!lang) continue
         if (!isSubstantialInlineArtifact(lang, fence.content)) continue
         const kind = languageToKind(lang)
-        const title = deriveInlineTitle(lang, fence.content)
+        const title = deriveInlineArtifactTitle(lang, fence.content)
         const slug = normalizeTitleSlug(title) || kind
         const currentOrdinal = blockOrdinal++
         raw.push({
@@ -666,10 +352,10 @@ export function discoverSessionArtifacts(
         // Antigravity `brain/<id>/*.md` artifacts often live outside the repo cwd;
         // surface them cleanly when the tool call carries the markdown content.
         if (
-          AGY_BRAIN_MD_RE.test(normalizePosix(candidate.rawPath)) &&
+          AGY_BRAIN_MD_RE.test(normalizePosixPath(candidate.rawPath)) &&
           candidate.inlineContent
         ) {
-          const displayPath = normalizePosix(candidate.rawPath)
+          const displayPath = normalizePosixPath(candidate.rawPath)
           const key = `brain:${displayPath}`
           perMessageWorkspace.set(key, {
             id: `brain:${message.id}:${basenamePosix(displayPath)}`,

@@ -3,6 +3,7 @@
  * for `HerdrLiveStreamHub`. Cycle-free leaf module.
  */
 
+import { projectLivePreviewDisplay } from '../../shared/display-projection/index.ts'
 import type {
   HerdrLivePreview,
   HerdrLivePreviewPhase,
@@ -268,6 +269,11 @@ export function buildLivePreviewUpdate(
   phase: HerdrLivePreviewPhase,
   now: () => number,
 ): HerdrLivePreview {
+  const projected = projectLivePreviewDisplay(text, {
+    terminal,
+    turn: entry.turn,
+    streaming: phase === 'streaming' || entry.textTruncated,
+  })
   return {
     terminal,
     engine: entry.engine,
@@ -283,6 +289,12 @@ export function buildLivePreviewUpdate(
     baseLastMessageId: entry.baseLastMessageId,
     turn: entry.turn,
     updatedAt: now(),
+    ...(projected.displaySegments !== undefined
+      ? { displaySegments: projected.displaySegments }
+      : {}),
+    ...(projected.plainPreview !== undefined
+      ? { plainPreview: projected.plainPreview }
+      : {}),
   }
 }
 

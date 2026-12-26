@@ -114,6 +114,26 @@ public struct CanonicalArtifactCard: Codable, Sendable, Equatable, Identifiable 
         if let resourceUri, !resourceUri.isEmpty { return resourceUri }
         return nil
     }
+
+    /// Converts a host-projected `CanonicalDisplayArtifactCard` wire payload into a native `CanonicalArtifactCard`.
+    public init(from wire: CanonicalDisplayArtifactCard) {
+        let mappedKind = ArtifactCardKind(rawValue: wire.kind.rawValue) ?? .code
+        self.init(
+            artifactId: wire.artifactId,
+            kind: mappedKind,
+            title: wire.title,
+            language: wire.language ?? wire.kind.rawValue,
+            lineCount: wire.lineCount,
+            byteLength: wire.byteLength,
+            source: wire.inlineSource,
+            referenceUrl: wire.url,
+            workspacePath: wire.sourcePath,
+            mcpServer: wire.mcpServer,
+            mcpTool: wire.mcpTool,
+            resourceUri: wire.resourceUri,
+            isStreaming: wire.isStreaming ?? false
+        )
+    }
 }
 
 // MARK: - Inline Artifact & Oversized Code Fence Splitter
