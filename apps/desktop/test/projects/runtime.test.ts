@@ -196,6 +196,34 @@ function createControllableHerdrHost(home: string) {
   }
 }
 
+function waitForRuntimeEvent<T extends ProjectRuntimeEvent['type']>(
+  runtime: ProjectRuntime,
+  type: T,
+  predicate: (
+    event: Extract<ProjectRuntimeEvent, { type: T }>,
+  ) => boolean = () => true,
+  timeoutMs = 5_000,
+): Promise<Extract<ProjectRuntimeEvent, { type: T }>> {
+  return new Promise((resolveEvent, rejectEvent) => {
+    const timer = setTimeout(() => {
+      unsubscribe()
+      rejectEvent(
+        new Error(
+          `Timed out after ${timeoutMs}ms waiting for ProjectRuntime event "${type}".`,
+        ),
+      )
+    }, timeoutMs)
+    const unsubscribe = runtime.subscribe((event) => {
+      if (event.type !== type) return
+      const typed = event as Extract<ProjectRuntimeEvent, { type: T }>
+      if (!predicate(typed)) return
+      clearTimeout(timer)
+      unsubscribe()
+      resolveEvent(typed)
+    })
+  })
+}
+
 function findBinary(name: string): string | null {
   try {
     const out = execFileSync('which', [name], { encoding: 'utf8' }).trim()
@@ -313,9 +341,10 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       hasEarlier: false,
       totalLines: 1,
     }
+    const firstTodoEvent = waitForRuntimeEvent(runtime, 'thread_todo_updated')
     controllable.emitTranscript(todoTranscript)
     controllable.emitTranscript(todoTranscript)
-    await Bun.sleep(20)
+    await firstTodoEvent
 
     const todoEvents = events.filter((e) => e.type === 'thread_todo_updated')
     expect(todoEvents).toHaveLength(1)
@@ -466,16 +495,73 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     expect(persistedAdopted.repoId).toBe('repo-1')
     expect(persistedAdopted.baseRef).toBe('main')
 
-    // Blocker #2: Background reconcile failure surfaces via onError + reconcile_error event (zero unhandled rejection),
-    // while explicit reconcileNow() still rejects loudly to its caller.
+    // Codex P2 #2: Repeated waiting_human -> working -> waiting_human cycles within the SAME turn
+    // MUST reset wake dedup when resuming working so Main receives the second approval wake!
+    const firstApprovalWake = waitForRuntimeEvent(
+      runtime,
+      'wake_events',
+      (ev) =>
+        ev.events.some(
+          (w) => w.threadId === adopted.thread.id && w.kind === 'waiting_human',
+        ),
+    )
+    controllable.updateTerminal(adopted.terminal.address, {
+      turn: 0,
+      status: { state: 'blocked', msg: 'Approve command #1?' },
+    })
+    await firstApprovalWake
+
+    const resumedWorking = waitForRuntimeEvent(runtime, 'reconciled', (ev) =>
+      ev.result.projects.some((p) =>
+        p.updatedThreads.some(
+          (u) => u.next.id === adopted.thread.id && u.next.status === 'working',
+        ),
+      ),
+    )
+    controllable.updateTerminal(adopted.terminal.address, {
+      turn: 0,
+      status: { state: 'working' },
+    })
+    await resumedWorking
+
+    const secondApprovalWake = waitForRuntimeEvent(
+      runtime,
+      'wake_events',
+      (ev) =>
+        ev.events.some(
+          (w) => w.threadId === adopted.thread.id && w.kind === 'waiting_human',
+        ),
+    )
+    controllable.updateTerminal(adopted.terminal.address, {
+      turn: 0,
+      status: { state: 'blocked', msg: 'Approve command #2?' },
+    })
+    const secondWakeEvent = await secondApprovalWake
+    expect(
+      secondWakeEvent.events.find((w) => w.threadId === adopted.thread.id)
+        ?.statusMessage,
+    ).toBe('Approve command #2?')
+
+    // Blocker #2 & Codex P1/P2 #3: Corrupt sibling project does NOT drop healthy project's
+    // wake_events AND surfaces reconcile_error + onError cleanly (awaited via bounded event deadline).
+    const brokenProj = await runtime.createProject({ name: 'Broken Sibling' })
     writeFileSync(
-      runtime.store.layoutFor(proj.slug).threadsFile,
+      runtime.store.layoutFor(brokenProj.slug).threadsFile,
       '{broken-json',
     )
+    const healthyErrorWakeP = waitForRuntimeEvent(
+      runtime,
+      'wake_events',
+      (ev) =>
+        ev.events.some(
+          (w) => w.threadId === worker.thread.id && w.kind === 'error',
+        ),
+    )
+    const reconcileErrorP = waitForRuntimeEvent(runtime, 'reconcile_error')
     controllable.updateTerminal(worker.terminal.address, {
       status: { state: 'error', msg: 'boom' },
     })
-    await Bun.sleep(40)
+    await Promise.all([healthyErrorWakeP, reconcileErrorP])
     expect(reportedErrors.length).toBeGreaterThanOrEqual(1)
     expect(events.some((e) => e.type === 'reconcile_error')).toBe(true)
     await expect(runtime.reconcileNow()).rejects.toThrow(
@@ -483,7 +569,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     )
 
     // Restore valid threads.json and test Blocker #5: concurrent dispose() during in-flight start()
-    writeFileSync(runtime.store.layoutFor(proj.slug).threadsFile, '[]\n')
+    writeFileSync(runtime.store.layoutFor(brokenProj.slug).threadsFile, '[]\n')
     await runtime.dispose()
 
     const racingRt = new ProjectRuntime({

@@ -78,11 +78,17 @@ type ProjectReconcileDiff = {
   wakeEvents: ReconcileWakeEvent[]
 }
 
+type ReconcileProjectError = {
+  projectSlug: string
+  message: string
+}
+
 export type ReconcileResult = {
   reconciledAt: number
   connection: HerdrConnectionState
   projects: ProjectReconcileDiff[]
   wakeEvents: ReconcileWakeEvent[]
+  errors: ReconcileProjectError[]
   unmatchedTerminals: Array<{
     address: string
     projectSlug: string
@@ -237,6 +243,7 @@ export async function reconcileProjects(
       connection: snapshot.connection,
       projects: [],
       wakeEvents: [],
+      errors: [],
       unmatchedTerminals: [],
     }
   }
@@ -271,7 +278,7 @@ export async function reconcileProjects(
 
   const projectDiffs: ProjectReconcileDiff[] = []
   const allWakeEvents: ReconcileWakeEvent[] = []
-  const projectErrors: Array<{ projectSlug: string; error: Error }> = []
+  const projectErrors: ReconcileProjectError[] = []
 
   for (const project of projects) {
     try {
@@ -293,16 +300,9 @@ export async function reconcileProjects(
       }
       projectErrors.push({
         projectSlug: project.slug,
-        error: error instanceof Error ? error : new Error(String(error)),
+        message: error instanceof Error ? error.message : String(error),
       })
     }
-  }
-
-  if (projectErrors.length > 0) {
-    const summary = projectErrors
-      .map((entry) => `${entry.projectSlug}: ${entry.error.message}`)
-      .join('; ')
-    throw new Error(`Failed to reconcile project(s): ${summary}`)
   }
 
   return {
@@ -310,6 +310,7 @@ export async function reconcileProjects(
     connection: snapshot.connection,
     projects: projectDiffs,
     wakeEvents: allWakeEvents,
+    errors: projectErrors,
     unmatchedTerminals,
   }
 }

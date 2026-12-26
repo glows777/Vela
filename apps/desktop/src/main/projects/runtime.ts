@@ -227,7 +227,7 @@ export class ProjectRuntime {
     string,
     ProjectThreadTodoSummary | null
   >()
-  private readonly emittedWakeKeys = new Set<string>()
+  private readonly activeWakeKeyByThread = new Map<string, string>()
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -402,7 +402,7 @@ export class ProjectRuntime {
     this.emit({ type: 'disposed' })
     this.listeners.clear()
     this.todoByAddress.clear()
-    this.emittedWakeKeys.clear()
+    this.activeWakeKeyByThread.clear()
   }
 
   private reportBackgroundError(cause: unknown): void {
@@ -460,16 +460,19 @@ export class ProjectRuntime {
     this.lastTriggerSig = nextSig
     if (reconnected) {
       // Allow offline catch-up wake events after an `hc` restart or reconnect.
-      this.emittedWakeKeys.clear()
+      this.activeWakeKeyByThread.clear()
     }
-    this.enqueueReconcile(snapshot, { catchUpAttention: reconnected }).catch(
-      (error) => this.reportBackgroundError(error),
-    )
+    this.enqueueReconcile(
+      snapshot,
+      { catchUpAttention: reconnected },
+      false,
+    ).catch((error) => this.reportBackgroundError(error))
   }
 
   private enqueueReconcile(
     snapshot: HerdrSnapshot,
     options?: ReconcileProjectsOptions,
+    throwOnProjectErrors = true,
   ): Promise<ReconcileResult | null> {
     return this.enqueueOp(async () => {
       if (this.disposed) return null
@@ -483,21 +486,57 @@ export class ProjectRuntime {
       this.lastReconcile = result
       this.emit({ type: 'reconciled', result })
 
+      // Clear wake dedup entries whenever a thread resumes working or is resolved,
+      // so repeated waiting_human -> working -> waiting_human cycles within the same turn always wake Main.
+      for (const diff of result.projects) {
+        for (const change of diff.updatedThreads) {
+          if (
+            change.next.status === 'working' ||
+            change.next.status === 'done'
+          ) {
+            this.activeWakeKeyByThread.delete(
+              `${diff.projectSlug}:${change.next.id}`,
+            )
+          }
+        }
+      }
+      for (const terminal of snapshot.terminals) {
+        if (terminal.state === 'live' && terminal.status?.state === 'working') {
+          const slug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
+          const threadId = terminal.labels['vela.thread']?.trim()
+          if (slug && threadId) {
+            this.activeWakeKeyByThread.delete(`${slug}:${threadId}`)
+          }
+        }
+      }
+
       const terminalByAddr = new Map(
         snapshot.terminals.map((t) => [t.address, t]),
       )
       const freshWakes: ReconcileWakeEvent[] = []
       for (const event of result.wakeEvents) {
+        const threadKey = `${event.projectSlug}:${event.threadId}`
         const key = wakeDedupKey(
           event,
           terminalByAddr.get(event.terminalAddress),
         )
-        if (this.emittedWakeKeys.has(key)) continue
-        this.emittedWakeKeys.add(key)
+        if (this.activeWakeKeyByThread.get(threadKey) === key) continue
+        this.activeWakeKeyByThread.set(threadKey, key)
         freshWakes.push(event)
       }
       if (freshWakes.length > 0) {
         this.emit({ type: 'wake_events', events: freshWakes })
+      }
+
+      if (result.errors.length > 0) {
+        const summary = result.errors
+          .map((entry) => `${entry.projectSlug}: ${entry.message}`)
+          .join('; ')
+        const err = new Error(`Failed to reconcile project(s): ${summary}`)
+        if (throwOnProjectErrors) {
+          throw err
+        }
+        this.reportBackgroundError(err)
       }
       return result
     })

@@ -10,12 +10,13 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, posix, resolve } from 'node:path'
-import type {
-  ProjectEngineId,
-  ProjectEngineTarget,
-  ProjectRecord,
-  ProjectRepo,
-  ProjectRole,
+import {
+  DEFAULT_WORKTREE_SETUP_SCRIPT,
+  type ProjectEngineId,
+  type ProjectEngineTarget,
+  type ProjectRecord,
+  type ProjectRepo,
+  type ProjectRole,
 } from '../../shared/projects.ts'
 import { validateHerdrAddress } from '../herdr/open-herdr.ts'
 import { type ProjectLayout, physicalPath } from './paths.ts'
@@ -392,6 +393,23 @@ export function buildBootstrapContext(input: {
     nativeMountedDirs,
     bootstrapContextDirs,
   }
+}
+
+export function resolveWorktreeRunSetupScript(
+  configuredScript: string,
+  explicitOverride: boolean | undefined,
+): boolean {
+  if (explicitOverride === false) return false
+  const normalized = configuredScript.trim().replace(/^\.\//, '')
+  if (!normalized) {
+    return explicitOverride === true
+  }
+  if (normalized === DEFAULT_WORKTREE_SETUP_SCRIPT) {
+    return true
+  }
+  throw new Error(
+    `Custom worktreeSetupScript "${configuredScript}" is not supported by GitWorktreeService (only "${DEFAULT_WORKTREE_SETUP_SCRIPT}" or empty to disable is supported). Update project worktreeSetupScript or pass runSetupScript: false.`,
+  )
 }
 
 export function buildWorktreeBranchSuggestion(

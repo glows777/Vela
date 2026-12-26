@@ -484,33 +484,42 @@ describe('reconciler (startup & hc reconnect)', () => {
     ])
     store.listThreads = origListThreads
 
-    // Blocker #2: corrupt JSON in one project still reconciles healthy sibling before throwing.
+    // Blocker #2 & Codex P2: corrupt JSON in one project still preserves healthy sibling's
+    // diffs and wakeEvents while reporting the failed project in `result.errors`.
     await store.upsertThread(
       healthy.slug,
       makeRef('thr_live', 't-live', 'working'),
     )
     const { writeFileSync } = await import('node:fs')
     writeFileSync(store.layoutFor(corrupt.slug).threadsFile, '{corrupt')
-    await expect(
-      reconcileProjects(
-        store,
-        makeSnapshot({
-          terminals: [
-            makeTerminal({
-              address: 't-live',
-              state: 'finished',
-              exit_code: 0,
-              labels: {
-                [PROJECT_LABEL_KEY]: healthy.slug,
-                [PROJECT_ROLE_LABEL_KEY]: 'thread',
-                [PROJECT_THREAD_LABEL_KEY]: 'thr_live',
-              },
-            }),
-          ],
-        }),
+    const partial = await reconcileProjects(
+      store,
+      makeSnapshot({
+        terminals: [
+          makeTerminal({
+            address: 't-live',
+            state: 'finished',
+            exit_code: 0,
+            labels: {
+              [PROJECT_LABEL_KEY]: healthy.slug,
+              [PROJECT_ROLE_LABEL_KEY]: 'thread',
+              [PROJECT_THREAD_LABEL_KEY]: 'thr_live',
+            },
+          }),
+        ],
+      }),
+    )
+    expect(partial.errors).toHaveLength(1)
+    expect(partial.errors[0]!.projectSlug).toBe(corrupt.slug)
+    // Healthy sibling's diff AND wakeEvent are preserved intact!
+    expect(
+      partial.wakeEvents.some(
+        (w) =>
+          w.projectSlug === healthy.slug &&
+          w.threadId === 'thr_live' &&
+          w.kind === 'completed',
       ),
-    ).rejects.toThrow(/Failed to reconcile project\(s\): corrupt/)
-    // Healthy sibling WAS still reconciled despite corrupt sibling!
+    ).toBe(true)
     const healthyThreads = await store.listThreads(healthy.slug)
     expect(healthyThreads.find((t) => t.id === 'thr_live')?.status).toBe(
       'ready_for_review',

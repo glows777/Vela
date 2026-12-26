@@ -816,6 +816,19 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     store.updateProject = origUpdateProject
     expect(herdr.rmCalls.length).toBe(2)
 
+    // Codex P2: non-default custom worktreeSetupScript fails loudly instead of silently running .vela/worktree-setup.sh
+    const customScriptProj = await store.createProject({
+      name: 'Custom Setup Guard',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+      worktreeSetupScript: 'scripts/custom-setup.sh',
+    })
+    await expect(
+      launcher.launchWorkerThread(customScriptProj.slug, {
+        title: 'Should reject custom setup script',
+        repoId: 'r1',
+      }),
+    ).rejects.toThrow(/Custom worktreeSetupScript.*not supported/i)
+
     await worktreeService.removeWorktree({
       machine: null,
       worktreePath: first.worktree.worktreePath,

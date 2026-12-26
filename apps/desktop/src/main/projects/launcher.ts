@@ -58,6 +58,7 @@ import {
   type ProjectLaunchBootstrapContext,
   type ProjectRemoteApiCredentials,
   resolveWorkerRepoTarget,
+  resolveWorktreeRunSetupScript,
 } from './launcher-argv.ts'
 import type { ProjectLibraryService } from './library-service.ts'
 import type { ProjectStore } from './store.ts'
@@ -429,14 +430,18 @@ export class ProjectLauncher {
       buildWorktreeBranchSuggestion(project.slug, title, suffix)
     const baseRef = input.baseRef?.trim() || repo.defaultBranch || 'HEAD'
 
+    const runSetupScript = resolveWorktreeRunSetupScript(
+      project.worktreeSetupScript,
+      input.runSetupScript,
+    )
+
     const worktree = await this.worktreeService.createWorktree({
       machine: repo.machine,
       repoPath: repo.repoPath,
       branchName,
       baseRef,
       agentHint: `${project.slug}-${target.engine}`,
-      runSetupScript:
-        input.runSetupScript ?? Boolean(project.worktreeSetupScript.trim()),
+      runSetupScript,
       idSuffix: suffix,
     })
 
