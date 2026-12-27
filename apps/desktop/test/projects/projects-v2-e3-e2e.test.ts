@@ -311,7 +311,26 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
     await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
 
-    // Navigate back to Threads list, then re-emit the SAME (vela-core, th-1) HUD event -> must reopen th-1!
+    // Navigate back to Threads list, close Overview, switch to Home, then jump to (vela-core, th-1) -> MUST reopen Overview + th-1!
+    await page.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-overview-close="true"]').click()
+    await waitUntil(
+      async () =>
+        (await page.locator('[data-project-overview="true"]').count()) === 0,
+      'Overview closed on vela-core',
+    )
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Home' })
+      .click()
+    await page
+      .locator('[data-home-project-v2-waiting="vela-core:th-1"]')
+      .click()
+    await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-project-overview="true"]').waitFor()
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    // Repeat same (vela-core, th-1) jump after closing back to Threads list on same project
     await page.locator('[data-thread-drilldown-back="true"]').click()
     await waitUntil(
       async () =>

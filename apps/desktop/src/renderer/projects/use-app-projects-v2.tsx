@@ -83,6 +83,7 @@ export function useAppProjectsV2({
   const openProjectV2 = useCallback(
     (slug: string, threadId?: string) => {
       const seq = ++threadJumpSeqRef.current
+      if (threadId) setProjectOverviewOpen(slug, true)
       setInitialThreadBySlug((prev) => ({
         ...prev,
         [slug]: { threadId: threadId ?? null, seq },
