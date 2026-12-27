@@ -9,6 +9,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { applyDesktopPreferences } from '../src/main/desktop-maintenance.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
+  applyDesktopBridgeEvent,
+  applyDirectModelsConfig,
+  snapshot as desktopStoreSnapshot,
+} from '../src/renderer/desktop-store.ts'
+import {
   applyLocalePreference,
   applyStoredLocale,
   getLocaleState,
@@ -378,6 +383,123 @@ describe('renderer i18n hot-switching & quiet mode (1A)', () => {
       expect(fakeDoc.documentElement.lang).toBe('zh-Hans')
       expect(store.get(LOCALE_STORAGE_KEY)).toBe('zh-Hans')
       unsub()
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: origDocument,
+        configurable: true,
+      })
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: origStorage,
+        configurable: true,
+      })
+    }
+  })
+
+  test('desktop-store preserves zh-Hans across locale_changed followed by applyDirectModelsConfig', () => {
+    const origDocument = globalThis.document
+    const origStorage = globalThis.localStorage
+    const store = new Map<string, string>()
+    const fakeDoc = {
+      documentElement: {
+        lang: '',
+        dataset: {} as Record<string, string>,
+        style: {
+          setProperty() {},
+          removeProperty() {},
+        },
+        classList: {
+          add() {},
+          remove() {},
+        },
+      },
+    }
+    Object.defineProperty(globalThis, 'document', {
+      value: fakeDoc,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+      configurable: true,
+    })
+
+    const initialSettings: SettingsState = {
+      folder: '/tmp/vela',
+      files: {
+        config: '/tmp/vela/config.json',
+        auth: '/tmp/vela/auth.json',
+        models: '/tmp/vela/models.json',
+      },
+      setup: { state: 'ready' },
+      providers: [],
+      locale: 'en',
+      resolvedLocale: 'en',
+      theme: 'system',
+      chatTextSize: 'default',
+      reducedMotion: false,
+      sidebarCollapsed: false,
+      notificationsMuted: false,
+      notificationStyle: 'hud',
+      pinnedWorkspaces: [],
+      workspacePreferences: {},
+      homeDir: '/tmp',
+      appInfo: {
+        name: 'Vela',
+        version: '0.14.29',
+        sdkVersion: '0.14.29',
+        runtime: 'desktop',
+        packaged: false,
+        platform: 'darwin',
+        arch: 'arm64',
+        electron: '45.3.2',
+        node: '24.0.0',
+      },
+    }
+
+    try {
+      applyDesktopBridgeEvent({ type: 'settings', value: initialSettings })
+      expect(getLocaleState()).toEqual({ preference: 'en', locale: 'en' })
+      expect(fakeDoc.documentElement.lang).toBe('en')
+
+      applyDesktopBridgeEvent({
+        type: 'locale_changed',
+        locale: 'zh-Hans',
+        resolvedLocale: 'zh-Hans',
+      })
+      expect(desktopStoreSnapshot.settings?.locale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.resolvedLocale).toBe('zh-Hans')
+      expect(getLocaleState()).toEqual({
+        preference: 'zh-Hans',
+        locale: 'zh-Hans',
+      })
+      expect(fakeDoc.documentElement.lang).toBe('zh-Hans')
+
+      // Mounting Settings > Models merges direct config and must NOT snap locale back to 'en'.
+      applyDirectModelsConfig({
+        folder: '/tmp/vela',
+        files: initialSettings.files,
+        setup: { state: 'ready' },
+        model: {
+          provider: 'openai',
+          id: 'gpt-5',
+          label: 'openai/gpt-5',
+          thinking: true,
+          source: 'catalog',
+        },
+        thinkingLevel: 'medium',
+        providers: [],
+      })
+      expect(desktopStoreSnapshot.settings?.locale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.resolvedLocale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.model?.label).toBe('openai/gpt-5')
+      expect(getLocaleState()).toEqual({
+        preference: 'zh-Hans',
+        locale: 'zh-Hans',
+      })
+      expect(fakeDoc.documentElement.lang).toBe('zh-Hans')
     } finally {
       Object.defineProperty(globalThis, 'document', {
         value: origDocument,

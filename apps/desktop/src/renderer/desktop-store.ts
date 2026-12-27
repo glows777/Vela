@@ -1,6 +1,7 @@
 import { useRef, useSyncExternalStore } from 'react'
 import {
   type DesktopPreferences,
+  type Event,
   normalizeTerminalFontSize,
   type SettingsState,
 } from '../shared/bridge.ts'
@@ -215,18 +216,32 @@ export async function refresh(): Promise<void> {
   }
 }
 
+export function applyDesktopBridgeEvent(event: Event): void {
+  if (event.type === 'settings') {
+    publish({ settings: event.value })
+  } else if (event.type === 'locale_changed') {
+    if (snapshot.settings) {
+      publish({
+        settings: {
+          ...snapshot.settings,
+          locale: event.locale,
+          resolvedLocale: event.resolvedLocale,
+        },
+      })
+    } else {
+      applyLocalePreference(event.locale, event.resolvedLocale)
+    }
+  } else if (event.type === 'system_theme_changed' && snapshot.settings) {
+    applyAppearance(snapshot.settings)
+  } else if (event.type === 'error') {
+    publish({ error: event.value.message })
+  }
+}
+
 /** Subscribes once to main-process shell events and loads initial settings. */
 export async function start(): Promise<void> {
   starting ??= (async () => {
-    vela.onEvent((event) => {
-      if (event.type === 'settings') {
-        publish({ settings: event.value })
-      } else if (event.type === 'system_theme_changed' && snapshot.settings) {
-        applyAppearance(snapshot.settings)
-      } else if (event.type === 'error') {
-        publish({ error: event.value.message })
-      }
-    })
+    vela.onEvent(applyDesktopBridgeEvent)
     await refresh()
   })()
   return starting
