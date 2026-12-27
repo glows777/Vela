@@ -338,7 +338,8 @@ export class ProjectStore {
       const nextConfig =
         patch.config !== undefined ? patch.config : existing.config
       const worker = threadDriver(nextConfig)
-      if (worker) this.resolveDriver(worker)
+      if (worker && worker !== threadDriver(existing.config))
+        this.resolveDriver(worker)
       const nextConfigJson = nextConfig ? JSON.stringify(nextConfig) : null
       this.db.run(
         `UPDATE projects

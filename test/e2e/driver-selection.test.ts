@@ -139,9 +139,34 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
       db.run(
         "UPDATE sessions SET leaf_message_id = 'm1' WHERE id = 'legacy-codex'",
       )
+      db.run(
+        `INSERT INTO projects (id, name, cwd, default_driver, config_json, archived, created_at, updated_at)
+         VALUES ('legacy-proj', 'Legacy Project', NULL, 'codex', '{"threadDriver":"codex"}', 0, ?, ?)`,
+        now,
+        now,
+      )
     } finally {
       db.close()
     }
+
+    // Legacy projects with retired defaultDriver / config.threadDriver can still be renamed, migrated, or archived.
+    expect(
+      await rt.projects.update('legacy-proj', { name: 'Renamed Legacy' }),
+    ).toMatchObject({ name: 'Renamed Legacy', defaultDriver: 'codex' })
+    expect(
+      await rt.projects.update('legacy-proj', { defaultDriver: 'vela' }),
+    ).toMatchObject({ defaultDriver: 'vela' })
+    expect(
+      await rt.projects.update('legacy-proj', { archived: true }),
+    ).toMatchObject({ archived: true })
+    await expect(
+      rt.projects.update('legacy-proj', { config: { threadDriver: 'pi' } }),
+    ).rejects.toThrow(/Headless external driver "pi" was retired/)
+    expect(
+      await rt.projects.update('legacy-proj', {
+        config: { threadDriver: 'vela' },
+      }),
+    ).toMatchObject({ config: { threadDriver: 'vela' } })
 
     const legacy = await rt.sessions.get('legacy-codex')
     expect(legacy).toMatchObject({
