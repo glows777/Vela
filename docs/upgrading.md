@@ -1,5 +1,15 @@
 # Upgrading Vela
 
+## Retired headless external drivers
+
+Legacy headless external drivers (`claude-code`, `codex`, and `pi`) were retired from `@glows777/vela`:
+
+- Remove any top-level `"drivers"` launcher override block from `~/.vela/config.json`.
+- If `defaultDriver` in `~/.vela/config.json` is set to `"claude-code"`, `"codex"`, or `"pi"`, change it to `"vela"` (or a custom `AgentDriver` name registered via `createRuntime({ drivers })`). The terminal CLI continues to use the built-in `vela` driver.
+- Existing `~/.vela/vela.db` databases open without schema migration: historical sessions with `driver = 'claude-code' | 'codex' | 'pi'` remain readable via `sessions.list()`, `sessions.get()`, `sessions.messages()`, and `sessions.branchInfo()`, while starting turns on those retired drivers fails loudly with an actionable error.
+- SDK consumers should remove calls to `runtime.drivers.list()`, `runtime.drivers.models()`, `DriverInfo`, `DriverModelOptions`, and `RuntimePromptInput.steerRunId`.
+- To run and coordinate interactive `claude`, `codex`, `pi`, `agy`, and `vela` CLI sessions across machines, use Vela Desktop and its [Herdr client](desktop.md#herdr-client).
+
 ## MCP timeouts
 
 `mcpServers.<name>.timeout` now uses milliseconds for stdio, Streamable HTTP and legacy SSE. Multiply values previously set in seconds by 1000 in user and trusted project `config.json` files and any code that constructs `McpServerConfig` values. For example, change `"timeout": 30` to `"timeout": 30000`. Leave values already written in milliseconds by Magpie unchanged. Omitting `timeout` still gives 60 seconds. Vela reads the number as written and does not modify configuration files. See [MCP connections](mcp.md#connections) for timeout and cancellation behavior.

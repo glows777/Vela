@@ -6,12 +6,12 @@ import {
   ChannelBindingStore,
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
-import { externalDriverLocation } from './external-driver-location.ts'
 import { recordMainResetTipInTx } from './main-reset-tips.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
 import {
+  assertDriverLocation,
   assertProjectDriverLocations,
   type ProjectDefaultFields,
   reconcileProjectDefaultsInDb,
@@ -28,7 +28,11 @@ import type {
   SessionState,
   SessionStatusInfo,
 } from './domain-types.ts'
-import { assertSafePathSegment, isOwnerLive } from './driver.ts'
+import {
+  type AgentDriver,
+  assertSafePathSegment,
+  isOwnerLive,
+} from './driver.ts'
 import {
   cleanupProjectTimerTargetsInTx,
   cleanupSessionMetadataInTx,
@@ -186,6 +190,7 @@ export class ProjectStore {
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
     private readonly resolveDriver = (selected = 'vela') => selected,
+    private readonly getDriver?: (name: string) => AgentDriver | undefined,
   ) {}
 
   create(input: CreateProjectInput): ProjectRecord {
@@ -240,7 +245,7 @@ export class ProjectStore {
       assertProjectDriverLocations(
         this.db,
         input.defaultLocation,
-        resolvedDriver,
+        this.getDriver?.(resolvedDriver),
       )
       this.db.run(
         `INSERT INTO projects (
@@ -282,7 +287,12 @@ export class ProjectStore {
       const project = this.get(id)
       if (!project) return undefined
       return ensureProjectHubInTx(this.db, project, (hubId) => {
-        new SessionStoreControl(this.db, undefined, this.resolveDriver).create({
+        new SessionStoreControl(
+          this.db,
+          undefined,
+          this.resolveDriver,
+          this.getDriver,
+        ).create({
           id: hubId,
           projectId: id,
           kind: 'hub',
@@ -455,6 +465,7 @@ export class SessionStoreControl {
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
     private readonly resolveDriver = (selected = 'vela') => selected,
+    private readonly getDriver?: (name: string) => AgentDriver | undefined,
   ) {}
 
   defaults(input: CreateSessionInput) {
@@ -485,7 +496,12 @@ export class SessionStoreControl {
       thinkingLevel: inheritedThinking,
       location: inheritedLocation,
     } = this.defaults(input)
-    externalDriverLocation(this.db, driver, input.projectId, inheritedLocation)
+    assertDriverLocation(
+      this.db,
+      this.getDriver?.(driver),
+      input.projectId,
+      inheritedLocation,
+    )
     return this.db.transaction(() => {
       this.db.run(
         `INSERT INTO sessions (

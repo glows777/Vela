@@ -50,7 +50,6 @@
   },
   "files": [
     "dist",
-    "pi/runtime-control.mjs",
     "LICENSE",
     "README.md",
     "docs",

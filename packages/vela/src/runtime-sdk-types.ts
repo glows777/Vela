@@ -36,6 +36,7 @@ import type {
   ProviderDefinition,
   ThinkingLevel,
 } from './providers/models/index.ts'
+import type { SubmitRuntimePromptInput } from './runtime/control-inbox.ts'
 import type {
   AgentDriver,
   ApprovalRecord,
@@ -83,10 +84,6 @@ import type {
   SessionActivity,
   SessionActivityInput,
 } from './runtime/session-activity.ts'
-import type {
-  DriverInfo,
-  DriverModelOptions,
-} from './shared/external-drivers.ts'
 import type { VelaLimits } from './shared/limits.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { OAuthRegistration } from './shared/oauth-registration.ts'
@@ -183,28 +180,11 @@ export interface HostAssetCatalog {
   builtinTools: { name: string }[]
 }
 
-export interface RuntimePromptInput {
-  /** Offer this input to the named external run. A stale or declined steer stays queued. */
-  steerRunId?: string
+export interface RuntimePromptInput
+  extends Omit<SubmitRuntimePromptInput, 'sessionId'> {
   expectedLeafId?: string | null
   /** Attach an isolated checkout when submitting the first standalone prompt. */
   worktree?: boolean
-  text: string
-  /** Client correlation token persisted on the committed user message; not an idempotency key. */
-  clientMessageId?: string
-  dedupeKey?: string
-  source?: 'user' | 'handoff' | 'session'
-  wake?: boolean
-  passive?: boolean
-  attachments?: Array<{
-    blobId: string
-    name: string
-    mimeType?: string
-    inlineOnly?: boolean
-  }>
-  /** Name a new standalone conversation and suggest a title after its first reply. */
-  autoTitle?: boolean
-  metadata?: Record<string, unknown>
 }
 
 export interface RuntimeRecoverySummary {
@@ -222,13 +202,6 @@ export interface RuntimeRecoverySummary {
  * unsubscribe functions over the daemon stream, and `logout` supports `AbortSignal`.
  */
 export interface VelaRuntime {
-  readonly drivers: {
-    list(): Promise<DriverInfo[]>
-    models(
-      id: string,
-      options?: { sessionId?: string; refresh?: boolean },
-    ): Promise<DriverModelOptions>
-  }
   readonly worktrees: {
     list(options?: {
       projectId?: string | null

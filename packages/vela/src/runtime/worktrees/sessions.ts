@@ -9,9 +9,13 @@ import {
 } from '../../shared/execution.ts'
 import { requireBlankSession } from '../blank-session.ts'
 import type { CreateSessionInput, SessionStoreControl } from '../domain.ts'
-import { assertSafePathSegment, isOwnerLive } from '../driver.ts'
-import { externalDriverLocation } from '../external-driver-location.ts'
+import {
+  type AgentDriver,
+  assertSafePathSegment,
+  isOwnerLive,
+} from '../driver.ts'
 import { checkReopenSubscriptions } from '../pr-ownership.ts'
+import { assertDriverLocation } from '../project-reconcile.ts'
 import { projectWorkspace } from '../project-workspace.ts'
 import type { TurnAdmission } from '../turn-admission.ts'
 import { git } from './git-ops.ts'
@@ -59,6 +63,7 @@ export class WorktreeSessions {
       close: (id: string) => Promise<void>
       error: (message: string) => void
       notify: (id: string, message: string, level: 'error' | 'info') => void
+      getDriver?: (name: string) => AgentDriver | undefined
     },
   ) {}
 
@@ -494,7 +499,12 @@ export class WorktreeSessions {
         throw Error('A workspace location is required for a worktree')
       return publish(input)
     }
-    externalDriverLocation(this.db, driver, input.projectId, location)
+    assertDriverLocation(
+      this.db,
+      this.controls.getDriver?.(driver),
+      input.projectId,
+      location,
+    )
     const env = await this.resolveEnv(id, location)
     if (!(await inRepository(env))) {
       if (input.worktree)

@@ -67,7 +67,19 @@ test('reconnect checks the replacement session before restoring CLI overrides', 
   const client = new CliSessionClient(initial, id)
   try {
     await client.configure({ model: 'mock' })
-    await next.sessions.setDriver(id, 'pi')
+    next.registerDriver({
+      name: 'custom-other',
+      capabilities: {
+        approval: false,
+        steer: false,
+        recovery: 'turn',
+        executionEnv: 'self',
+      },
+      async runTurn() {
+        return { status: 'completed' }
+      },
+    })
+    await next.sessions.setDriver(id, 'custom-other')
     const configure = spyOn(next.sessions, 'configure')
     await expect(client.reattach(next)).rejects.toThrow(
       'unavailable in the CLI',

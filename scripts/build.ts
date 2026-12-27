@@ -7,7 +7,6 @@ import {
   builtCheckout,
   checkoutBuild,
 } from '../packages/vela/src/shared/environment.ts'
-import { buildAgents } from './build-agents.ts'
 import { buildDockerGuest } from './build-docker-guest.ts'
 
 const root = resolve(import.meta.dir, '..')
@@ -42,7 +41,6 @@ if (import.meta.main) {
   if (
     process.argv.includes('--if-needed') &&
     existsSync(join(root, 'packages/vela/dist/index.js')) &&
-    existsSync(join(root, 'packages/vela/dist/agents/claude-history.mjs')) &&
     existsSync(join(root, 'packages/vela/dist/docker/guest.cjs')) &&
     existsSync(join(root, 'packages/vela/README.md')) &&
     existsSync(join(root, 'packages/vela/docs')) &&
@@ -59,7 +57,6 @@ if (import.meta.main) {
     await copyPackageAssets(root, dir, name === 'vela')
     if (name === 'vela') {
       await chmod(join(dir, 'dist/cli/main.js'), 0o755)
-      await buildAgents(join(dir, 'dist/agents'))
     }
   }
   // Build into the clean package directory; development artifacts cannot enter the tarball.

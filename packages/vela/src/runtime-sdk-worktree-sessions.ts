@@ -1,6 +1,5 @@
 import { cliAdmission } from './daemon/cli-sessions.ts'
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
-import { externalInboxSteers } from './driver/external/steering.ts'
 import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
 import { isOwnerLive } from './runtime/driver.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
@@ -46,6 +45,7 @@ export function createWorktreeSessionControl(
         await driverControl(id)?.closeSession?.(id)
       },
       error: (message) => logger.error(message),
+      getDriver: (name) => engine.getDriver(name),
       notify: (sessionId, message, level) =>
         engine.eventBus.append({
           sessionId,
@@ -75,29 +75,7 @@ export function createWorktreeSessionControl(
     ) {
       if (typeof worktree !== 'boolean')
         throw Error('worktree must be a boolean')
-      const { steerRunId } = input
-      let delivery: Promise<boolean> | undefined
       const submit = () => {
-        const session = engine.sessions.get(id)
-        const driver = session && engine.getDriver(session.driver)
-        const steer = driver && externalInboxSteers.get(driver)
-        if (
-          steerRunId !== undefined &&
-          (!steer ||
-            typeof steerRunId !== 'string' ||
-            !steerRunId.trim() ||
-            worktree ||
-            input.expectedLeafId !== undefined ||
-            (input.source ?? 'user') !== 'user' ||
-            input.passive ||
-            input.wake === false ||
-            session?.archived ||
-            engine.admission.isStopping(id))
-        )
-          throw Error(
-            'Steering requires a user input for an available hosted external session',
-          )
-
         if (input.expectedLeafId !== undefined) {
           assertEditableSession(engine, id)
           if (branchBusy(engine, id))
@@ -107,11 +85,9 @@ export function createWorktreeSessionControl(
         }
         checkCliSession?.()
         const result = engine.submitPrompt({ ...input, sessionId: id })
-        if (result.inserted && steerRunId && steer)
-          delivery = steer(id, result.event.id, steerRunId)
         return { eventId: result.event.id, inserted: result.inserted }
       }
-      const receipt = await engine.admission.submitWithWorktree(
+      return engine.admission.submitWithWorktree(
         id,
         worktree,
         () =>
@@ -120,8 +96,6 @@ export function createWorktreeSessionControl(
           ),
         submit,
       )
-      await delivery
-      return receipt
     },
     worktrees: worktreeControl(
       engine.db,

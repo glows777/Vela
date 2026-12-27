@@ -1,17 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { $ } from 'bun'
-import { clientEnv } from '../test/support/loopback.ts'
 import {
   all,
   checkReport,
-  matchesVersion,
   required,
   type Suite,
   suites,
   verifyCases,
-  verifyRequests,
 } from './required-suites.ts'
 
 const [action, directory] = process.argv.slice(2)
@@ -28,56 +25,13 @@ const paths = base
       .filter(Boolean)
   : []
 const selected = required(paths)
-const clients = {
-  codex: ['@openai/codex', 'vendor/x86_64-unknown-linux-musl/bin/codex'],
-  claude: ['@anthropic-ai/claude-code-linux-x64', 'claude'],
-  pi: ['@earendil-works/pi-coding-agent', 'dist/bundle/cli.js'],
-} as const
-
-async function provision() {
-  mkdirSync(dir, { recursive: true })
-  const targets = selected.filter(
-    (id): id is Exclude<Suite, 'docker'> => id !== 'docker',
-  )
-  await Promise.all(
-    targets.map(async (id) => {
-      const [pkg] = clients[id]
-      const version = suites[id].version + (id === 'codex' ? '-linux-x64' : '')
-      const prefix = join(dir, id)
-      mkdirSync(prefix, { recursive: true })
-      const child = Bun.spawn(
-        [
-          'npm',
-          'install',
-          '--no-audit',
-          '--no-fund',
-          '--ignore-scripts',
-          '--prefix',
-          prefix,
-          `${pkg}@${version}`,
-        ],
-        {
-          cwd: prefix,
-          env: { HOME: prefix, PATH: process.env.PATH },
-          stdout: 'inherit',
-          stderr: 'inherit',
-        },
-      )
-      if (await child.exited) {
-        console.error(`Failed to install ${pkg}@${version}`)
-        process.exitCode = 1
-      }
-    }),
-  )
-}
 
 async function run(id: Suite) {
   const spec = suites[id]
-  const pin = 'version' in spec ? spec.version : null
   const report = {
     sha,
     id,
-    pin,
+    pin: null as string | null,
     actual: null as string | null,
     executed: [] as string[],
     requests: {} as Record<string, number>,
@@ -95,36 +49,17 @@ async function run(id: Suite) {
       HOME: temp,
       CI: process.env.CI,
     }
-    if (id === 'docker') {
-      for (const key of [
-        'VELA_TEST_DOCKER_IMAGE',
-        'VELA_TEST_DOCKER_VOLUME_IMAGE',
-      ]) {
-        if (!process.env[key]) throw Error(`Missing ${key}`)
-        env[key] = process.env[key]
-      }
-      report.actual = env.VELA_TEST_DOCKER_IMAGE!
-    } else {
-      const key = `VELA_TEST_${id.toUpperCase()}`
-      const [pkg, bin] = clients[id]
-      const path = process.env[key] ?? join(dir, id, 'node_modules', pkg, bin)
-      if (!isAbsolute(path) || !existsSync(path))
-        throw Error(`Missing ${key}: ${path}`)
-      env[key] = path
-      report.status = 'failed'
-      const version = Bun.spawnSync([path, '--version'], {
-        cwd: temp,
-        env: clientEnv(temp),
-        timeout: 15000,
-      })
-      report.actual = version.stdout.toString().trim()
-      if (!version.success || !matchesVersion(id, report.actual))
-        throw Error(`Expected ${id} ${pin}, got ${report.actual}`)
+    for (const key of [
+      'VELA_TEST_DOCKER_IMAGE',
+      'VELA_TEST_DOCKER_VOLUME_IMAGE',
+    ]) {
+      if (!process.env[key]) throw Error(`Missing ${key}`)
+      env[key] = process.env[key]
     }
+    report.actual = env.VELA_TEST_DOCKER_IMAGE!
     report.status = 'failed'
     const junit = join(temp, 'results.xml')
     const metrics = join(temp, 'metrics.json')
-    const requests = join(temp, 'requests.jsonl')
     const pattern = Object.values(spec.files)
       .flat()
       .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
@@ -143,7 +78,6 @@ async function run(id: Suite) {
         env: {
           ...env,
           VELA_TEST_METRICS: metrics,
-          VELA_TEST_REQUESTS: requests,
         },
         stdout: 'inherit',
         stderr: 'inherit',
@@ -160,8 +94,6 @@ async function run(id: Suite) {
       cleanup.junitHash !== Bun.SHA256.hash(xml, 'hex')
     )
       throw Error(`Failed or unverified managed run for ${id}`)
-    if (id !== 'docker')
-      report.requests = verifyRequests(id, await Bun.file(requests).text())
     report.status = 'passed'
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('skipped:'))
@@ -175,9 +107,11 @@ async function run(id: Suite) {
   }
 }
 
-if (action === 'install') await provision()
-else if (action === 'clients') {
-  await Promise.all(all.filter((id) => id !== 'docker').map((id) => run(id)))
+if (action === 'install') {
+  mkdirSync(dir, { recursive: true })
+} else if (action === 'clients') {
+  // Headless external CLI drivers were retired; client integration suites are no longer required.
+  mkdirSync(dir, { recursive: true })
 } else if (action === 'docker') {
   await run('docker')
 } else if (action === 'check') {

@@ -107,7 +107,6 @@ export function createRuntimeConfigController(params: {
   models: ModelRegistry
   credentials: CredentialStore
   registrations: OAuthRegistrationStore
-  driverCatalog: { reload(config: VelaSettings): void }
   reloadDriverConfig: (next: RuntimeReloadableConfig) => Promise<void>
   isDisposing: () => boolean
 }) {
@@ -123,7 +122,6 @@ export function createRuntimeConfigController(params: {
     models,
     credentials,
     registrations,
-    driverCatalog,
     reloadDriverConfig,
     isDisposing,
   } = params
@@ -193,7 +191,6 @@ export function createRuntimeConfigController(params: {
             updated.ownerConfig.environments,
           )
         }
-        driverCatalog.reload(updated.ownerConfig)
         defaultDriver = updated.ownerConfig.defaultDriver ?? 'vela'
         currentWebhookConfig = {
           webhooks: updated.ownerConfig.webhooks,

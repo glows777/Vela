@@ -65,7 +65,7 @@ async function expandHumanText(
   return text
 }
 
-export async function formatInboxItemText(
+async function formatInboxItemText(
   item: DriverInboxItem,
   options: {
     skills?: readonly SkillDefinition[]

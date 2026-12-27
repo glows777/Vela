@@ -101,18 +101,10 @@ function insertBlockSorted(
   blocks: LiveReplyBlock[],
   block: LiveReplyBlock,
   index: number | undefined,
-  driver: string | undefined,
 ): LiveReplyBlock[] {
-  const start =
-    driver === 'pi'
-      ? blocks.findLastIndex(
-          (b) => b.type === 'tool' && b.index === undefined,
-        ) + 1
-      : 0
   if (block.type !== 'tool') {
     const match = blocks.findIndex(
-      (b, i) =>
-        i >= start &&
+      (b) =>
         b.type === block.type &&
         b.index === index &&
         (block.type !== 'text' ||
@@ -128,9 +120,7 @@ function insertBlockSorted(
   const before =
     index === undefined
       ? -1
-      : blocks.findIndex(
-          (b, i) => i >= start && b.index !== undefined && b.index > index,
-        )
+      : blocks.findIndex((b) => b.index !== undefined && b.index > index)
   return before < 0 ? [...blocks, block] : blocks.toSpliced(before, 0, block)
 }
 
@@ -193,18 +183,6 @@ export class LiveTurnProjector {
     options?: { coalesceMs?: number },
   ) {
     this.coalesceMs = Math.max(0, options?.coalesceMs ?? DEFAULT_COALESCE_MS)
-  }
-
-  private getDriver(sessionId: string): string | undefined {
-    if (!this.db?.open) return undefined
-    try {
-      return this.db.get<{ driver: string }>(
-        'SELECT driver FROM sessions WHERE id = ?',
-        sessionId,
-      )?.driver
-    } catch {
-      return undefined
-    }
   }
 
   private rememberRetiredRevision(sessionId: string, revision: number): void {
@@ -287,10 +265,7 @@ export class LiveTurnProjector {
     }
   }
 
-  private frameToOp(
-    frame: StreamDeltaFrame,
-    replaceToolOutput: boolean,
-  ): LiveTurnDeltaOp | undefined {
+  private frameToOp(frame: StreamDeltaFrame): LiveTurnDeltaOp | undefined {
     switch (frame.type) {
       case 'reasoning_state':
         return { kind: 'reasoning_state', active: frame.active }
@@ -329,7 +304,7 @@ export class LiveTurnProjector {
           toolCallId: frame.toolCallId,
           toolName: frame.toolName,
           delta: parsed.text,
-          ...(replaceToolOutput || parsed.replace ? { replace: true } : {}),
+          ...(parsed.replace ? { replace: true } : {}),
         }
       }
       case 'bash_output_delta':
@@ -375,11 +350,7 @@ export class LiveTurnProjector {
     ops.push(op)
   }
 
-  private applyOp(
-    snapshot: LiveTurnSnapshot,
-    op: LiveTurnDeltaOp,
-    driver: string | undefined,
-  ): void {
+  private applyOp(snapshot: LiveTurnSnapshot, op: LiveTurnDeltaOp): void {
     snapshot.status = 'streaming'
     switch (op.kind) {
       case 'reasoning_state':
@@ -392,7 +363,6 @@ export class LiveTurnProjector {
           snapshot.blocks,
           { type: 'thinking', text: op.delta, index: op.contentIndex },
           op.contentIndex,
-          driver,
         )
         return
       case 'text_delta':
@@ -407,7 +377,6 @@ export class LiveTurnProjector {
             ...(op.commentary ? { commentary: true } : {}),
           },
           op.contentIndex,
-          driver,
         )
         return
       case 'toolcall_end':
@@ -423,7 +392,6 @@ export class LiveTurnProjector {
             snapshot.blocks,
             { type: 'tool', id: op.toolCallId, index: op.contentIndex },
             op.contentIndex,
-            driver,
           )
         }
         return
@@ -445,9 +413,9 @@ export class LiveTurnProjector {
     }
   }
 
-  onDelta(frame: StreamDeltaFrame, replaceToolOutput = false): void {
+  onDelta(frame: StreamDeltaFrame): void {
     if (this.disposed) return
-    const op = this.frameToOp(frame, replaceToolOutput)
+    const op = this.frameToOp(frame)
     if (!op) return
     const runId = frame.runId ?? ''
     const state = this.getOrCreateState(frame.sessionId)
@@ -490,8 +458,7 @@ export class LiveTurnProjector {
     ) {
       state.snapshot = emptySnapshot(sessionId, pending.runId, state)
     }
-    const driver = this.getDriver(sessionId)
-    for (const op of pending.ops) this.applyOp(state.snapshot, op, driver)
+    for (const op of pending.ops) this.applyOp(state.snapshot, op)
     this.emit(sessionId, state, {
       kind: 'deltas',
       runId: pending.runId,
@@ -572,7 +539,6 @@ export class LiveTurnProjector {
             state.snapshot.blocks,
             { type: 'tool', id: event.toolCallId, index: undefined },
             undefined,
-            this.getDriver(event.sessionId),
           )
         }
         this.emit(event.sessionId, state, {

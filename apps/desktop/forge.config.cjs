@@ -27,7 +27,7 @@ module.exports = {
       ...(release && { VelaUpdateSigning: signing, VelaUpdatePublicKey: pin }),
     },
     asar: {
-      unpackDir: '.vite/build/{agents,native}',
+      unpackDir: '.vite/build/native',
       // ASAR matches absolute filenames. Start ** below TMPDIR so it never
       // has to match a hidden component of the temp path.
       unpack: `${resolve(tmpdir())}/**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,quickjs-ng.wasm,intelligent-ui-worker.mjs,guest.cjs}`,

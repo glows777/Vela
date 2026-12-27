@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Retired the legacy headless external agent drivers (`claude-code`, `codex`, and `pi`) from `@glows777/vela`. Removed `VelaRuntime.drivers` (`drivers.list()`, `drivers.models()`), `DriverInfo`, `DriverModelOptions`, `RuntimePromptInput.steerRunId`, and top-level `drivers` launcher overrides in `config.json`. Existing `~/.vela/vela.db` databases open without schema changes so historical transcripts remain readable, while configuring `drivers` or executing turns against a retired external driver fails loudly with actionable guidance. Custom `AgentDriver` registration via `createRuntime({ drivers })` / `registerDriver()`, the `vela` CLI/TUI, native `vela` engine, and Lark channel remain intact; run interactive multi-engine CLIs through Vela Desktop / Herdr instead. See [Upgrading](docs/upgrading.md#retired-headless-external-drivers). [#1239](https://github.com/glows777/Vela/issues/1239)
+
 ## [0.13.5] - 2026-12-24
 
 ### Added

@@ -214,13 +214,37 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   expect(bB?.enabled).toBe(true)
   expect(fake.getStarts()).toBe(2)
 
+  handle.runtime.registerDriver({
+    name: 'custom-main',
+    capabilities: {
+      approval: false,
+      steer: false,
+      recovery: 'turn',
+      executionEnv: 'self',
+    },
+    async runTurn() {
+      return { status: 'completed' }
+    },
+  })
+  handle.runtime.registerDriver({
+    name: 'custom-worker',
+    capabilities: {
+      approval: false,
+      steer: false,
+      recovery: 'turn',
+      executionEnv: 'self',
+    },
+    async runTurn() {
+      return { status: 'completed' }
+    },
+  })
   const workerConfig = {
-    threadDriver: 'pi',
+    threadDriver: 'custom-worker',
     threadModel: 'worker',
     threadThinkingLevel: 'high',
   }
   await client.projects.update(bB!.projectId!, {
-    defaultDriver: 'codex',
+    defaultDriver: 'custom-main',
     defaultModel: 'main-native',
     defaultThinkingLevel: 'medium',
     config: workerConfig,
@@ -258,7 +282,7 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   ).toBe(true)
 
   expect(await client.projects.get(bB!.projectId!)).toMatchObject({
-    defaultDriver: 'codex',
+    defaultDriver: 'custom-main',
     defaultModel: 'main-native',
     defaultThinkingLevel: 'medium',
   })

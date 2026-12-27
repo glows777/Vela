@@ -1,5 +1,9 @@
 import type { VelaDatabase } from '../db/index.ts'
 import type { VelaLogger } from '../shared/logger.ts'
+import {
+  isRetiredExternalDriver,
+  retiredExternalDriverError,
+} from '../shared/retired-drivers.ts'
 import { prepareTurnAnnouncement } from './channel-control.ts'
 import type { ChannelAdapter } from './channels.ts'
 import {
@@ -9,8 +13,8 @@ import {
 } from './driver.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
-import { externalDriverLocation } from './external-driver-location.ts'
 import { requeueProcessingForRunInTx } from './inbox.ts'
+import { assertDriverLocation } from './project-reconcile.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
 import {
@@ -42,6 +46,8 @@ export async function executeRuntimeClaimedTurn(params: {
   let result: DriverTurnResult | undefined
   try {
     if (!driver) {
+      if (isRetiredExternalDriver(claimed.session.driver))
+        throw retiredExternalDriverError(claimed.session.driver)
       throw new Error(
         `No AgentDriver registered for "${claimed.session.driver}"`,
       )
@@ -123,9 +129,9 @@ export async function executeRuntimeClaimedTurn(params: {
         ? claimed
         : { ...claimed, inputs: announced.inputs }
 
-    externalDriverLocation(
+    assertDriverLocation(
       db,
-      claimed.session.driver,
+      driver,
       claimed.session.projectId,
       claimed.session.location,
     )
@@ -139,8 +145,7 @@ export async function executeRuntimeClaimedTurn(params: {
       recoverPending: effectiveClaimed.recoverPending,
       allowWaitingHuman: effectiveClaimed.allowWaitingHuman,
       abortSignal: abortController.signal,
-      onDelta: (delta) =>
-        eventBus.emitDelta(delta, effectiveClaimed.session.driver === 'codex'),
+      onDelta: (delta) => eventBus.emitDelta(delta),
       onEvent: (payload) => {
         if (
           db.get(

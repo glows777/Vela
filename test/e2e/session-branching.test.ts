@@ -187,7 +187,7 @@ test.concurrent('summarized navigation excludes shell execution and session rese
   expect((await s.reset(t.sessionId)).leafMessageId).toBeNull()
 })
 
-test.concurrent('branch info distinguishes message forks from other entries and pre-reset Pi turns', async () => {
+test.concurrent('branch info distinguishes message forks from other entries and keeps legacy retired driver rows read-only', async () => {
   const t = createTestVela({ responses: [fauxText('reply')] })
   await t.run('question')
   const s = t.runtime.sessions
@@ -220,28 +220,19 @@ test.concurrent('branch info distinguishes message forks from other entries and 
       "UPDATE sessions SET driver='pi',external_session_id='old' WHERE id=?",
       id,
     )
-    db.run(
-      `UPDATE vela_messages SET details_json='{"piEntryId":"native-user"}' WHERE session_id=? AND id=?`,
-      id,
-      user.id,
-    )
+    const legacy = await s.branchInfo(id)
+    expect(legacy.native).toBe(false)
+    expect(legacy.canClone).toBe(false)
     expect(
-      (await s.branchInfo(id)).entries.find((e) => e.id === user.id)
-        ?.forkPosition,
-    ).toBe('before')
-    await s.reset(id)
-    db.run("UPDATE sessions SET external_session_id='new' WHERE id=?", id)
-    expect(
-      (await s.branchInfo(id)).entries.find((e) => e.id === user.id)
-        ?.forkPosition,
+      legacy.entries.find((e) => e.id === user.id)?.forkPosition,
     ).toBeUndefined()
-    await expect(s.fork(id, user.id)).rejects.toThrow('active')
+    await expect(s.fork(id, user.id)).rejects.toThrow(/retired/i)
   } finally {
     db.close()
   }
 })
 
-test.concurrent('branch info preserves a verified native assistant point and excludes non-message entries', async () => {
+test.concurrent('branch info reads legacy external-driver history safely without allowing retired forks', async () => {
   const t = createTestVela()
   await t.ready()
   const id = t.sessionId
@@ -250,15 +241,6 @@ test.concurrent('branch info preserves a verified native assistant point and exc
     db.run(
       "UPDATE sessions SET driver='claude-code',external_session_id='native-session' WHERE id=?",
       id,
-    )
-    db.run(
-      'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,CURRENT_TIMESTAMP)',
-      `native-session:${id}`,
-      JSON.stringify({
-        nativeId: 'native-session',
-        history: 'confirmed',
-        fork: true,
-      }),
     )
     const details = JSON.stringify({
       nativeFork: { nativeId: 'native-session', point: 'after:reply' },
@@ -277,16 +259,8 @@ test.concurrent('branch info preserves a verified native assistant point and exc
       id,
     )
     db.run("UPDATE sessions SET leaf_message_id='shell' WHERE id=?", id)
-    const { entries } = await t.runtime.sessions.branchInfo(id)
-    expect(
-      entries.map(({ id, role, forkPosition }) => [id, role, forkPosition]),
-    ).toEqual([
-      ['reply', 'assistant', 'at'],
-      ['shell', 'bash_execution', undefined],
-    ])
-    // Without a matching native binding even an existing transcript stays read-only for forks.
-    db.run('DELETE FROM kv_meta WHERE key=?', `native-session:${id}`)
     const legacy = await t.runtime.sessions.branchInfo(id)
+    expect(legacy.native).toBe(false)
     expect(legacy.canClone).toBe(false)
     expect(legacy.entries.map((row) => row.forkPosition)).toEqual([
       undefined,

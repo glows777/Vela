@@ -1,17 +1,9 @@
 import { expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { connectRuntime, createRuntime, loadConfig } from '@glows777/vela'
-import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
+import { createRuntime, loadConfig } from '@glows777/vela'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 test('creation uses the live SDK driver registry for owner and project defaults', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-driver-default-'))
@@ -71,178 +63,107 @@ test('creation uses the live SDK driver registry for owner and project defaults'
   }
 })
 
-for (const mode of ['sdk', 'socket']) {
-  test(`${mode} discovers owner drivers and persists selection on new sessions`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'vela-drivers-'))
-    const file = join(dir, 'config.json')
-    const hostEnv = {
-      HOME: dir,
-      PATH: dir,
-      CLAUDE_CODE_OAUTH_TOKEN: 'fixture-local',
-      CLAUDE_CODE_USE_BEDROCK: '1',
-    }
-    const log = join(dir, 'launches.jsonl')
-    const fixture = join(import.meta.dir, '../fixtures/driver-models.mjs')
-    const drivers = Object.fromEntries(
-      ['claude-code', 'codex', 'pi'].map((id) => [
-        id,
-        { command: process.execPath, args: [fixture, id, log] },
-      ]),
-    )
-    writeFileSync(file, JSON.stringify({ defaultDriver: 'pi', drivers }))
-    const server =
-      mode === 'socket'
-        ? await startDaemonServer({
-            agentDir: dir,
-            hostEnv,
-            enableWebhooks: false,
-            enableLark: false,
-            registerSignalHandlers: false,
-          })
-        : undefined
-    const rt = server
-      ? await connectRuntime({ agentDir: dir, hostEnv, autoStart: false })
-      : createRuntime({ agentDir: dir, hostEnv })
-    try {
-      expect(await rt.drivers.list()).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: 'pi',
-            available: true,
-            registered: true,
-            protocol: 'pi-rpc',
-          }),
-          expect.objectContaining({
-            id: 'claude-code',
-            available: true,
-            registered: true,
-            protocol: 'claude-stream-json',
-          }),
-          expect.objectContaining({
-            id: 'codex',
-            available: true,
-            registered: true,
-            protocol: 'codex-app-server',
-          }),
-        ]),
-      )
-      const project = await rt.projects.create({ name: 'one', cwd: dir })
-      expect(project.defaultDriver).toBe('pi')
-      expect((await rt.sessions.get(project.hubSessionId!))?.driver).toBe('pi')
-      expect((await rt.sessions.create()).driver).toBe('pi')
-      expect(existsSync(log)).toBe(false)
-      const opts = { sessionId: project.hubSessionId! }
-      for (const id of ['pi', 'claude-code', 'codex']) {
-        const result = await rt.drivers.models(id, opts)
-        expect(result.models[0]?.id).toBe(id === 'pi' ? 'fixture/p' : 'a')
-        expect(result.thinkingLevels).toEqual(
-          id === 'pi' ? ['off', 'high'] : ['low'],
-        )
-        expect((await rt.drivers.models(id, opts)).source).toBe('cache')
-      }
-      await rt.bindings.upsert({
-        channel: 'fixture',
-        externalId: 'group',
-        kind: 'group',
-        projectId: project.id,
-      })
-      expect((await rt.drivers.models('claude-code', opts)).source).toBe('live')
-      const launches = () =>
-        readFileSync(log, 'utf8')
-          .trim()
-          .split('\n')
-          .map((line) => JSON.parse(line))
-      expect(launches()).toMatchObject([
-        { args: ['--mode', 'rpc', '--no-session'] },
-        {
-          args: expect.arrayContaining([
-            '--no-session-persistence',
-            'stream-json',
-          ]),
-          localToken: 'fixture-local',
-          cwd: realpathSync(dir),
-        },
-        { args: ['app-server', '--listen', 'stdio://'] },
-        {
-          args: expect.arrayContaining([
-            '--no-session-persistence',
-            'stream-json',
-          ]),
-          bedrock: '1',
-        },
-      ])
-      expect(launches()[3]).not.toHaveProperty('localToken')
-      await rt.projects.update(project.id, {
-        defaultLocation: { environment: 'container', cwd: '/workspace' },
-      })
-      await expect(rt.drivers.models('pi', opts)).rejects.toThrow(/docker/i)
-      await expect(
-        rt.sessions.create({
-          projectId: project.id,
-          kind: 'work',
-          driver: 'codex',
-          location: { environment: 'local', cwd: dir },
-        }),
-      ).rejects.toThrow(/docker/i)
-      expect(launches()).toHaveLength(4)
-      await rt.projects.update(project.id, { defaultLocation: null })
-      const workspace = join(dir, 'repo')
-      mkdirSync(join(workspace, '.vela'), { recursive: true })
-      writeFileSync(
-        join(workspace, '.vela', 'config.json'),
-        JSON.stringify({ drivers: 'invalid', defaultDriver: 'codex' }),
-      )
-      expect(
-        loadConfig({
-          agentDir: dir,
-          cwd: workspace,
-          trusted: true,
-          env: hostEnv,
-        }).settings.defaultDriver,
-      ).toBe('pi')
-      writeFileSync(file, '{}')
-      await rt.reloadConfig()
-      expect((await rt.sessions.create()).driver).toBe('vela')
-      expect((await rt.sessions.create({ projectId: project.id })).driver).toBe(
-        'pi',
-      )
-    } finally {
-      await rt.dispose()
-      await server?.close()
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-}
-
-test('failed probes keep their diagnosis on exit and retry after an external repair', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-probe-'))
-  const command = join(dir, 'launcher')
-  const fixture = join(import.meta.dir, '../fixtures/driver-models.mjs')
+test('retired headless external drivers fail loudly while legacy vela.db rows remain readable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-retired-drivers-'))
+  const file = join(dir, 'config.json')
   writeFileSync(
-    join(dir, 'config.json'),
+    file,
+    JSON.stringify({ drivers: { codex: { command: '/usr/local/bin/codex' } } }),
+  )
+  expect(() => loadConfig({ agentDir: dir, cwd: dir })).toThrow(
+    /top-level "drivers".*retired/i,
+  )
+
+  const projectDir = join(dir, 'project')
+  mkdirSync(join(projectDir, '.vela'), { recursive: true })
+  writeFileSync(file, JSON.stringify({ model: 'openai/gpt-5.5' }))
+  writeFileSync(
+    join(projectDir, '.vela', 'config.json'),
     JSON.stringify({
-      drivers: { codex: { command }, pi: { command } },
+      drivers: { pi: { command: '/usr/local/bin/pi' } },
+      thinkingLevel: 'low',
     }),
   )
-  writeFileSync(command, '#!/bin/sh\necho sensitive-output >&2\nexit 2\n', {
-    mode: 0o755,
-  })
-  const rt = createRuntime({
-    agentDir: dir,
-    hostEnv: { HOME: dir, PATH: '/usr/bin:/bin' },
-  })
+  expect(
+    loadConfig({ agentDir: dir, cwd: projectDir, trusted: true }).settings
+      .thinkingLevel,
+  ).toBe('low')
+
+  writeFileSync(file, JSON.stringify({ defaultDriver: 'codex' }))
+  const rt = createRuntime({ agentDir: dir })
   try {
-    await expect(rt.drivers.models('pi')).rejects.toThrow(
-      /^Could not load pi models\..*retry\.$/,
+    for (const retired of ['claude-code', 'codex', 'pi']) {
+      const pattern = new RegExp(
+        `Headless external driver "${retired}" was retired`,
+      )
+      await expect(rt.sessions.create({ driver: retired })).rejects.toThrow(
+        pattern,
+      )
+      await expect(
+        rt.projects.create({
+          name: `bad-${retired}`,
+          defaultDriver: retired,
+          hubSessionId: false,
+        }),
+      ).rejects.toThrow(pattern)
+    }
+    await expect(rt.sessions.create()).rejects.toThrow(
+      /Headless external driver "codex" was retired/,
     )
-    const launcher = (mode: string) =>
-      `#!/bin/sh\nexec "${process.execPath}" "${fixture}" ${mode} "${dir}/launch.log"\n`
-    writeFileSync(command, launcher('auth-required'))
-    await expect(rt.drivers.models('codex')).rejects.toThrow(
-      /^Authentication required\. Check codex credentials.*retry\.$/,
+
+    // Explicit `vela` sessions still create and run even when config.json has a retired defaultDriver.
+    const velaSession = await rt.sessions.create({
+      driver: 'vela',
+      name: 'native',
+    })
+    expect(velaSession.driver).toBe('vela')
+    await expect(rt.sessions.setDriver(velaSession.id, 'pi')).rejects.toThrow(
+      /Headless external driver "pi" was retired/,
     )
-    writeFileSync(command, launcher('codex'))
-    expect((await rt.drivers.models('codex')).models[0]?.id).toBe('a')
+
+    // Legacy rows in existing vela.db open cleanly for read/list/branchInfo, and fail loudly on turn execution.
+    const db = openDatabase({ path: join(dir, 'vela.db') })
+    try {
+      const now = new Date().toISOString()
+      db.run(
+        `INSERT INTO sessions (id, project_id, kind, driver, external_session_id, name, archived, state, created_at, updated_at)
+         VALUES ('legacy-codex', NULL, 'chat', 'codex', 'thr_legacy', 'Legacy Codex', 0, 'idle', ?, ?)`,
+        now,
+        now,
+      )
+      db.run(
+        `INSERT INTO vela_messages (session_id, id, seq, kind, role, content_json, created_at)
+         VALUES ('legacy-codex', 'm1', 1, 'message', 'user', '{"role":"user","content":"hello"}', ?)`,
+        now,
+      )
+      db.run(
+        "UPDATE sessions SET leaf_message_id = 'm1' WHERE id = 'legacy-codex'",
+      )
+    } finally {
+      db.close()
+    }
+
+    const legacy = await rt.sessions.get('legacy-codex')
+    expect(legacy).toMatchObject({
+      id: 'legacy-codex',
+      driver: 'codex',
+      externalSessionId: 'thr_legacy',
+    })
+    const info = await rt.sessions.branchInfo('legacy-codex')
+    expect(info.native).toBe(false)
+    expect(info.canClone).toBe(false)
+    expect(info.entries.map((entry) => entry.id)).toEqual(['m1'])
+    const page = await rt.sessions.messages({ sessionId: 'legacy-codex' })
+    expect(page.messages).toHaveLength(1)
+
+    await rt.prompt('legacy-codex', { text: 'try to continue' })
+    await rt.waitForIdle('legacy-codex')
+    const events = await rt.events.list({ sessionId: 'legacy-codex' })
+    const failed = events.find((e) => e.type === 'run_finished')
+    expect(failed?.type === 'run_finished' && failed.status).toBe('failed')
+    expect(failed?.type === 'run_finished' && failed.error).toContain(
+      'Headless external driver "codex" was retired',
+    )
   } finally {
     await rt.dispose()
     rmSync(dir, { recursive: true, force: true })

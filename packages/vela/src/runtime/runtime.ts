@@ -144,6 +144,7 @@ export class VelaRuntimeEngine {
       this.db,
       () => this.syncWakeTimer(),
       options.resolveDriver,
+      (name: string) => this.drivers.get(name),
     ] as const
     this.projects = new ProjectStore(...storeArgs)
     this.sessions = new SessionStoreControl(...storeArgs)

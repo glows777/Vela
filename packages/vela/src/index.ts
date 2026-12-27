@@ -258,9 +258,5 @@ export type {
   ForkCheckout,
   SessionBranchInfo,
 } from './shared/branching.ts'
-export type {
-  DriverInfo,
-  DriverModelOptions,
-} from './shared/external-drivers.ts'
 export type { OAuthRegistration } from './shared/oauth-registration.ts'
 export type { RoutineSchedule } from './shared/routine-time.ts'

@@ -15,7 +15,7 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 
 - [CLI](cli.md): options, run modes, keybindings and slash commands.
 - [Models](models.md): built-in providers, `providers` config, thinking levels and the offline demo model.
-- [Settings](settings.md): `config.json`, external drivers (`claude-code`, `codex`, `pi`), managed Git worktrees, the data directory, project trust, `AGENTS.md`, skills and prompt templates.
+- [Settings](settings.md): `config.json`, managed Git worktrees, the data directory, project trust, `AGENTS.md`, skills and prompt templates.
 - [Tools](tools.md): the built-in tools the model can call.
 - [Sessions and context](sessions.md): continuing sessions, standalone CLI workspace sessions, queued messages and compaction.
 - [Upgrading Vela](upgrading.md): v0.10.x to v0.11.0 notes and v0.9 breaking migration guide.
