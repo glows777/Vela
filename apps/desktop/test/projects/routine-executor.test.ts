@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { createHerdrRuntime } from '../../src/main/herdr/runtime.ts'
 import {
   createDesktopProjectsWiring,
@@ -14,6 +15,7 @@ import {
   waitFor,
 } from '../herdr-fake-core.ts'
 
+const execFileAsync = promisify(execFile)
 const activeWirings: DesktopProjectsWiring[] = []
 const activeRuntimes: Array<{ dispose(): void }> = []
 const activeCores: FakeHerdrCore[] = []
@@ -53,12 +55,14 @@ describe('Desktop routine executor (Codex #2)', () => {
     const rootDir = makeTempDir('vp-e3-rt-')
     const agentDir = join(rootDir, 'a')
     const repoDir = makeTempDir('vp-e3-rt-repo-')
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir })
-    execFileSync('git', ['config', 'user.email', 'test@vela.local'], {
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.email', 'test@vela.local'], {
       cwd: repoDir,
     })
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir })
-    execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], {
+    await execFileAsync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+    })
+    await execFileAsync('git', ['commit', '--allow-empty', '-m', 'init'], {
       cwd: repoDir,
     })
     const core = new FakeHerdrCore()
@@ -185,6 +189,13 @@ describe('Desktop routine executor (Codex #2)', () => {
       (addr) => addr !== 'live-main',
     )!
     emitEvent('created', worker1, core.terminals.get(worker1)!)
+    // Startup TUI-ready `idle` ping (`turn: 0`, fresh `status_ms`) must NOT resolve early
+    emitEvent('status', worker1, {
+      status: { state: 'idle', app: 'claude' },
+      status_ms: 90,
+    })
+    await Bun.sleep(20)
+    expect(settled).toBe(false)
     emitEvent('status', worker1, {
       status: { state: 'working', app: 'claude' },
       status_ms: 100,
@@ -241,17 +252,29 @@ describe('Desktop routine executor (Codex #2)', () => {
       },
     })) as { id: string }
 
-    const mainOkPromise = wiring.dispatchLocalRequest({
-      method: 'routines',
-      action: 'runNow',
-      projectSlug: mainProj.slug,
-      routineId: mainRoutine.id,
-    }) as Promise<{ status: string; silent: boolean; output?: string }>
+    let mainOkSettled = false
+    const mainOkPromise = (
+      wiring.dispatchLocalRequest({
+        method: 'routines',
+        action: 'runNow',
+        projectSlug: mainProj.slug,
+        routineId: mainRoutine.id,
+      }) as Promise<{ status: string; silent: boolean; output?: string }>
+    ).finally(() => {
+      mainOkSettled = true
+    })
     await waitFor(
       () => core.calls.filter((c) => c.method === 'terminal.send').length === 1,
       2_000,
       'first terminal.send on live-main',
     )
+    // Pre-work `idle` heartbeat on reused Main must NOT resolve before `working`
+    emitEvent('status', 'live-main', {
+      status: { state: 'idle', app: 'claude' },
+      status_ms: 340,
+    })
+    await Bun.sleep(20)
+    expect(mainOkSettled).toBe(false)
     emitEvent('status', 'live-main', {
       status: { state: 'working', app: 'claude' },
       status_ms: 350,

@@ -182,12 +182,10 @@ function waitForRoutineTerminalCompletion(options: {
       const statusAdvanced =
         term.status_ms !== null && term.status_ms !== baselineStatusMs
       const st = term.status?.state
-      if (
-        st === 'working' ||
-        st === 'thinking' ||
-        turnAdvanced ||
-        statusAdvanced
-      ) {
+      // Only real work or turn progression marks the routine active; a startup
+      // `idle` TUI-ready ping or idle heartbeat refreshing `status_ms` must not
+      // prematurely resolve before the agent actually runs.
+      if (st === 'working' || st === 'thinking' || turnAdvanced) {
         sawActive = true
       }
 
@@ -200,7 +198,7 @@ function waitForRoutineTerminalCompletion(options: {
         return
       }
 
-      if (st === 'error' && (!reusedMain || sawActive)) {
+      if (st === 'error' && (!reusedMain || sawActive || statusAdvanced)) {
         finish({
           error: new Error(
             term.status?.msg?.trim() ||
@@ -211,7 +209,7 @@ function waitForRoutineTerminalCompletion(options: {
       }
 
       if (
-        (st === 'done' && (!reusedMain || sawActive)) ||
+        (st === 'done' && (!reusedMain || sawActive || statusAdvanced)) ||
         (st === 'idle' && sawActive) ||
         (st === undefined && sawActive && turnAdvanced)
       ) {
