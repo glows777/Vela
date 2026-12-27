@@ -112,6 +112,13 @@ extension ProjectLibraryNode: Identifiable {
     public var id: String { path }
 }
 
-extension ProjectMemoryFileSummary: Identifiable {
+extension ProjectMemoryFileSummary: Identifiable, Hashable {
     public var id: String { "\(layer.rawValue):\(filename)" }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(layer)
+        hasher.combine(filename)
+        hasher.combine(kind)
+        hasher.combine(updatedAt)
+    }
 }

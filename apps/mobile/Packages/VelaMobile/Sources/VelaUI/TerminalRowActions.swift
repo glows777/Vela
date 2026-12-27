@@ -10,6 +10,7 @@ public final class TerminalActionState {
     public var renamingTerminal: HerdrTerminal?
     public var renameDraft: String = ""
     public var confirmingKill: HerdrTerminal?
+    public var movingToProjectTerminal: HerdrTerminal?
     public var actionError: String?
 
     public init() {}
@@ -30,7 +31,8 @@ public extension View {
     func terminalActionDialogs(
         state: TerminalActionState,
         session: BridgeSessionModel,
-        onKilled: ((String) -> Void)? = nil
+        onKilled: ((String) -> Void)? = nil,
+        onAdoptedToProject: ((ProjectAdoptTerminalResult) -> Void)? = nil
     ) -> some View {
         self
             .alert(
@@ -110,6 +112,18 @@ public extension View {
             } message: {
                 Text(verbatim: state.actionError ?? "")
             }
+            .sheet(
+                item: Binding(
+                    get: { state.movingToProjectTerminal },
+                    set: { state.movingToProjectTerminal = $0 }
+                )
+            ) { target in
+                MoveToProjectSheet(
+                    session: session,
+                    terminal: target,
+                    onAdopted: onAdoptedToProject
+                )
+            }
     }
 }
 
@@ -186,6 +200,14 @@ public struct TerminalContextMenuItems: View {
                 Label(VelaL10n.r("Interrupt (^C)"), systemImage: "stop.circle")
             }
 
+            if !terminal.isProjectTerminal {
+                Button {
+                    actions.movingToProjectTerminal = terminal
+                } label: {
+                    Label(VelaL10n.r("Move to Project…"), systemImage: "folder.badge.plus")
+                }
+            }
+
             if let onNewAgentHere {
                 Button {
                     let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
@@ -244,6 +266,14 @@ public struct TerminalContextMenuItems: View {
                 Label(VelaL10n.r("Kill Terminal"), systemImage: "xmark.circle")
             }
         } else {
+            if !terminal.isProjectTerminal {
+                Button {
+                    actions.movingToProjectTerminal = terminal
+                } label: {
+                    Label(VelaL10n.r("Move to Project…"), systemImage: "folder.badge.plus")
+                }
+            }
+
             if let onNewAgentHere {
                 Button {
                     let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)

@@ -56,6 +56,7 @@ public final class BridgeSessionModel {
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
     public internal(set) var cachedIntelligentUiRuntime: String?
     public let intelligentUiHandoff = IntelligentUISandboxHandoff()
+    public let projects = ProjectsSessionModel()
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -131,6 +132,7 @@ public final class BridgeSessionModel {
         }
 
         self.rootStage = self.credentials != nil ? .main : .welcome
+        self.projects.attach(session: self)
 
         startEventStream()
         if let credentials {
@@ -197,6 +199,7 @@ public final class BridgeSessionModel {
         self.credentials = newCredentials
         self.snapshot = nil
         self.recentlyCreatedTerminals.removeAll()
+        self.projects.reset()
         self.cachedIntelligentUiRuntime = nil
         self.intelligentUiHandoff.disposeAll()
         self.connectionStatus = .connecting
@@ -249,6 +252,7 @@ public final class BridgeSessionModel {
                         self.snapshot = refreshed
                         self.lastWireError = nil
                     }
+                    await self?.projects.refreshIfConnected()
                 }
             }
         }
@@ -276,6 +280,7 @@ public final class BridgeSessionModel {
         snapshot = nil
         recentlyCreatedTerminals.removeAll()
         optimisticScheduledSends.removeAll()
+        projects.reset()
         cachedIntelligentUiRuntime = nil
         intelligentUiHandoff.disposeAll()
         lastHealth = nil
@@ -716,7 +721,9 @@ public final class BridgeSessionModel {
     internal func apply(_ event: BridgePushEvent) {
         switch event {
         case .connectionChanged(let status):
-            connectionStatus = credentials == nil ? .disconnected : status
+            let effective: BridgeConnectionStatus = credentials == nil ? .disconnected : status
+            connectionStatus = effective
+            projects.handleConnectionStatusChanged(effective)
         case .snapshot(let incoming):
             guard credentials != nil else { return }
             snapshot = incoming
@@ -731,7 +738,10 @@ public final class BridgeSessionModel {
         case .wireError(let detail):
             guard credentials != nil else { return }
             lastWireError = detail
-        case .transcript, .livePreview, .attachEvent, .ptyFrame, .project:
+        case .project(let projectEvent):
+            guard credentials != nil else { return }
+            projects.apply(projectEvent)
+        case .transcript, .livePreview, .attachEvent, .ptyFrame:
             break
         }
     }

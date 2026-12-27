@@ -21,6 +21,13 @@ public typealias HerdrModelChangeResult = GeneratedProtocol.HerdrModelChangeResu
 public typealias HerdrSideChatAskInput = GeneratedProtocol.HerdrSideChatAskInput
 public typealias HerdrSideChatCancelInput = GeneratedProtocol.HerdrSideChatCancelInput
 public typealias HerdrSideChatCloseInput = GeneratedProtocol.HerdrSideChatCloseInput
+public typealias HerdrGetWorktreePrStatusInput = GeneratedProtocol.HerdrGetWorktreePrStatusInput
+public typealias HerdrWorktreePrStatus = GeneratedProtocol.HerdrWorktreePrStatus
+public typealias HerdrWorktreePrInfo = GeneratedProtocol.HerdrWorktreePrInfo
+public typealias HerdrWorktreeCiState = GeneratedProtocol.HerdrWorktreeCiState
+public typealias HerdrWorktreePrState = GeneratedProtocol.HerdrWorktreePrState
+public typealias HerdrWorktreePrReason = GeneratedProtocol.HerdrWorktreePrReason
+public typealias HerdrWorktreeInspection = GeneratedProtocol.HerdrWorktreeInspection
 
 public extension HerdrLaunchAgentIntent {
     private static let bypassPermissionEngines: Set<String> = ["claude", "codex", "agy"]
@@ -120,6 +127,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case machineRm(machine: String)
     case getSettings
     case saveSettings(patch: HerdrSettingsPatch)
+    case getWorktreePrStatus(input: HerdrGetWorktreePrStatusInput)
 
     enum CodingKeys: String, CodingKey {
         case method
@@ -327,6 +335,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case .saveSettings(let patch):
             try container.encode("saveSettings", forKey: .method)
             try container.encode(patch, forKey: .patch)
+        case .getWorktreePrStatus(let input):
+            try container.encode("getWorktreePrStatus", forKey: .method)
+            try container.encode(input, forKey: .input)
         }
     }
 }

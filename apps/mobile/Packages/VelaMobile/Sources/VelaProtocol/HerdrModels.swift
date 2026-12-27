@@ -10,6 +10,11 @@ public enum HerdrLabels {
     public static let pinned = "herdr.pinned"
     public static let guiLaunch = "vela.gui"
     public static let title = "vela.title"
+    public static let project = "vela.project"
+    public static let projectId = "vela.project.id"
+    public static let projectRole = "vela.role"
+    public static let projectThread = "vela.thread"
+    public static let projectReadOnly = "vela.readonly"
     public static let maxPutBytes = 8 * 1024 * 1024
 }
 
@@ -74,6 +79,20 @@ extension HerdrTerminal: Identifiable {
     /// Returns the normalized canonical engine identifier (`claude`, `codex`, `pi`, `agy`, `vela`, etc.).
     public var normalizedEngine: String? {
         HerdrEngine.normalize(engine ?? status?.app ?? foreground?.name)
+    }
+
+    /// Returns the `vela.project` slug when this terminal belongs to a Vela Project.
+    public var projectSlug: String? {
+        guard let raw = labels[HerdrLabels.project]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
+    /// Returns true when this terminal is managed by a Vela Project (`vela.project` label set)
+    /// and must stay hidden from standalone `AGENTS` lists.
+    public var isProjectTerminal: Bool {
+        projectSlug != nil
     }
 }
 

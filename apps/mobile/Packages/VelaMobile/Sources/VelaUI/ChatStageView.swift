@@ -20,6 +20,7 @@ public struct ChatStageView: View {
     private let onNewAgentHere: (NewAgentSpacePrefill) -> Void
     private let onRemovedFinished: () -> Void
     private let onOpenWorkspaceInspector: (() -> Void)?
+    private let projectInlineHandlers: ProjectInlineActionHandlers?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -56,7 +57,8 @@ public struct ChatStageView: View {
         onJumpToTerminal: @escaping (String) -> Void,
         onNewAgentHere: @escaping (NewAgentSpacePrefill) -> Void,
         onRemovedFinished: @escaping () -> Void,
-        onOpenWorkspaceInspector: (() -> Void)? = nil
+        onOpenWorkspaceInspector: (() -> Void)? = nil,
+        projectInlineHandlers: ProjectInlineActionHandlers? = nil
     ) {
         self.session = session
         self.terminal = terminal
@@ -71,6 +73,7 @@ public struct ChatStageView: View {
         self.onNewAgentHere = onNewAgentHere
         self.onRemovedFinished = onRemovedFinished
         self.onOpenWorkspaceInspector = onOpenWorkspaceInspector
+        self.projectInlineHandlers = projectInlineHandlers
     }
 
     private var isTranscriptForCurrentTerminal: Bool {
@@ -378,7 +381,8 @@ public struct ChatStageView: View {
                         engine: engine,
                         textSize: session.chatTextSize,
                         session: session,
-                        onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil
+                        onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil,
+                        projectInlineHandlers: projectInlineHandlers
                     )
                     .id("chat-live-preview")
                 }
@@ -600,7 +604,8 @@ public struct ChatStageView: View {
                 mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
                 session: session,
                 onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil,
-                onOpenWorkspaceInspector: onOpenWorkspaceInspector
+                onOpenWorkspaceInspector: onOpenWorkspaceInspector,
+                projectInlineHandlers: projectInlineHandlers
             )
         }
     }

@@ -289,6 +289,22 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("\(2) subagents running", locale: zh, bundle: bundle) == "2 个子代理运行中")
             #expect(VelaL10n.rewindModeTitle(.both, locale: zh, bundle: bundle) == "对话与代码")
             #expect(VelaL10n.projectP2PStatusLabel(.allowedOnce, locale: zh, bundle: bundle) == "仅本次允许")
+
+            // Slice F4 Projects v2 strings & plurals in en + zh-Hans
+            #expect(VelaL10n.tr("Projects", locale: en, bundle: bundle) == "Projects")
+            #expect(VelaL10n.tr("Projects", locale: zh, bundle: bundle) == "Projects")
+            #expect(VelaL10n.tr("Overview", locale: zh, bundle: bundle) == "概览")
+            #expect(VelaL10n.tr("Move to Project…", locale: zh, bundle: bundle) == "移入项目…")
+            #expect(VelaL10n.tr("Steer this thread…", locale: zh, bundle: bundle) == "引导此线程…")
+            #expect(VelaL10n.tr("Allow once", locale: zh, bundle: bundle) == "仅本次允许")
+            #expect(VelaL10n.tr("Always allow", locale: zh, bundle: bundle) == "始终允许")
+            #expect(VelaL10n.tr("Deny", locale: zh, bundle: bundle) == "拒绝")
+            #expect(VelaL10n.tr("Start \(1) threads", locale: en, bundle: bundle) == "Start 1 thread")
+            #expect(VelaL10n.tr("Start \(3) threads", locale: en, bundle: bundle) == "Start 3 threads")
+            #expect(VelaL10n.tr("Start \(3) threads", locale: zh, bundle: bundle) == "启动 3 个线程")
+            #expect(VelaL10n.projectThreadStatusGroupLabel(.waitingHuman, locale: zh, bundle: bundle) == "待你处理")
+            #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: en, bundle: bundle) == "(no output)")
+            #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: zh, bundle: bundle) == "（无输出）")
         }
     }
 

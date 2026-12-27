@@ -11,8 +11,10 @@ public struct InboxTabView: View {
     private let inboxRevealed: Bool
     private let onTapConnectionPill: () -> Void
     private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
+    private let onOpenProject: ((String, String?) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var showAllUrgent = false
     @State private var actions = TerminalActionState()
@@ -22,23 +24,33 @@ public struct InboxTabView: View {
         path: Binding<NavigationPath>,
         inboxRevealed: Bool,
         onTapConnectionPill: @escaping () -> Void,
-        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void
+        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void,
+        onOpenProject: ((String, String?) -> Void)? = nil
     ) {
         self.session = session
         _path = path
         self.inboxRevealed = inboxRevealed
         self.onTapConnectionPill = onTapConnectionPill
         self.onTapNewAgent = onTapNewAgent
+        self.onOpenProject = onOpenProject
     }
 
     private var needsYou: [HerdrSidebarTreeItem] {
         guard let snapshot = session.snapshot else { return [] }
-        return HerdrSidebarQueries.needsYou(from: snapshot)
+        return HerdrSidebarQueries.needsYou(from: snapshot, excludingProjectTerminals: true)
     }
 
     private var activeAgents: [HerdrSidebarTreeItem] {
         guard let snapshot = session.snapshot else { return [] }
-        return HerdrSidebarQueries.activeAgents(from: snapshot)
+        return HerdrSidebarQueries.activeAgents(from: snapshot, excludingProjectTerminals: true)
+    }
+
+    private var pendingP2PApprovals: [ProjectP2PApprovalRequest] {
+        session.projects.allPendingP2PApprovals
+    }
+
+    private var waitingProjects: [ProjectRecord] {
+        session.projects.activeProjects.filter { session.projects.waitingCount(for: $0.slug) > 0 }
     }
 
     private var visibleUrgent: [HerdrSidebarTreeItem] {
@@ -53,6 +65,63 @@ public struct InboxTabView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let expiry = session.signingExpiry, expiry.isExpiringSoon() {
                         signingBanner(expiry: expiry, colors: colors)
+                    }
+
+                    if !pendingP2PApprovals.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionHeader(
+                                VelaL10n.tr("Cross-Project Approvals", locale: locale),
+                                trailing: VelaL10n.tr("\(pendingP2PApprovals.count) pending", locale: locale),
+                                trailingColor: colors.blocked,
+                                colors: colors
+                            )
+                            ForEach(pendingP2PApprovals) { req in
+                                ProjectP2PApprovalCardView(
+                                    request: req,
+                                    isBusy: session.projects.busyP2PApprovalIds.contains(req.id),
+                                    onResolve: { decision in
+                                        Task {
+                                            await session.projects.resolveP2PApproval(
+                                                approvalId: req.id,
+                                                decision: decision
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if !waitingProjects.isEmpty, let onOpenProject {
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionHeader(
+                                VelaL10n.tr("Projects Waiting", locale: locale),
+                                trailing: VelaL10n.tr("\(waitingProjects.count) projects", locale: locale),
+                                trailingColor: colors.blocked,
+                                colors: colors
+                            )
+                            VStack(spacing: 0) {
+                                ForEach(Array(waitingProjects.enumerated()), id: \.element.id) { idx, project in
+                                    Button {
+                                        onOpenProject(project.slug, nil)
+                                    } label: {
+                                        ProjectListRow(
+                                            project: project,
+                                            indicator: session.projects.indicator(for: project.slug)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    if idx < waitingProjects.count - 1 {
+                                        Divider().padding(.leading, 46)
+                                    }
+                                }
+                            }
+                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .stroke(colors.blockedRing, lineWidth: 0.75)
+                            )
+                        }
                     }
 
                     if !needsYou.isEmpty {
@@ -182,7 +251,13 @@ public struct InboxTabView: View {
                 )
             }
         }
-        .terminalActionDialogs(state: actions, session: session)
+        .terminalActionDialogs(
+            state: actions,
+            session: session,
+            onAdoptedToProject: { adopted in
+                onOpenProject?(adopted.project.slug, adopted.thread.id)
+            }
+        )
     }
 
     private func connectionStatusPill(colors: VelaMonoColors) -> some View {
