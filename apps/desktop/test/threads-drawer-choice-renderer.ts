@@ -103,7 +103,7 @@ export async function verifyThreadsDrawerChoice(
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async (channel, projectId) =>
           sessionList.filter((s: Session) => {
             if (s.channel !== channel) return false

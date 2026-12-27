@@ -11,10 +11,15 @@ import {
   engines,
 } from '../../shared/engine.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import {
+  type DirectModelsConfigState,
+  mergeDirectModelsConfig,
+} from '../../shared/models-config.ts'
 import { errorMessage } from '../errors.ts'
 import { providerOf } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import { savePreferences } from '../store.ts'
+import { applyDirectModelsConfig } from '../store-snapshot.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
@@ -61,80 +66,56 @@ function formatThinkingLevel(level: string, t: TranslateFn): string {
   return level
 }
 
-/** The model Vela answers with, each row naming the file it writes. */
-export function Models({ settings }: { settings: SettingsState }) {
+export function ModelsActiveSection({
+  loadError,
+  onRetry,
+  effectiveSettings,
+  provider,
+  customProviders,
+  keySource,
+  hasDirectBridge,
+  removingProvider,
+  onRemoveProvider,
+}: {
+  loadError: string
+  onRetry: () => void
+  effectiveSettings: SettingsState
+  provider: SettingsState['providers'][number] | undefined
+  customProviders: SettingsState['providers']
+  keySource: string | undefined
+  hasDirectBridge: boolean
+  removingProvider: string | undefined
+  onRemoveProvider: (name: string) => void
+}) {
   const { t } = useI18n()
-  const [editing, setEditing] = useState(false)
-  const [drivers, setDrivers] = useState<EngineAvailability[]>()
-  const [driversError, setDriversError] = useState('')
-  const [driverSeq, setDriverSeq] = useState(0)
-  const [savingDriver, setSavingDriver] = useState<EngineId>()
-  const [saveError, setSaveError] = useState('')
-
-  useEffect(() => {
-    void driverSeq
-    let active = true
-    setDriversError('')
-    void vela
-      .listDrivers()
-      .then((rows) => {
-        if (active) setDrivers(rows)
-      })
-      .catch((cause) => {
-        if (active) setDriversError(errorMessage(cause))
-      })
-    return () => {
-      active = false
-    }
-  }, [driverSeq])
-
-  const provider = settings.providers.find(
-    (item) => item.name === providerOf(settings.model),
-  )
-  const keySource = provider?.credential
-  const activeDefault: EngineId = settings.defaultDriver ?? 'vela'
-  const byId = new Map((drivers ?? []).map((entry) => [entry.id, entry]))
-  const defaultEntry = byId.get(activeDefault)
-  const defaultUnavailable =
-    drivers !== undefined &&
-    activeDefault !== 'vela' &&
-    defaultEntry?.available !== true
-
-  const selectDefault = async (driver: EngineId) => {
-    if (savingDriver || driver === activeDefault) return
-    setSavingDriver(driver)
-    setSaveError('')
-    try {
-      await savePreferences({ defaultDriver: driver })
-    } catch (cause) {
-      setSaveError(errorMessage(cause))
-    } finally {
-      setSavingDriver(undefined)
-    }
+  if (loadError) {
+    return (
+      <div className={styles.card} data-models-load-error="true">
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <span className={styles.error} role="alert">
+              {loadError}
+            </span>
+          </div>
+          <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+            {t('common.action.retry')}
+          </Button>
+        </div>
+      </div>
+    )
   }
-
   return (
     <>
-      <div className={styles.panelHead}>
-        <div className={styles.heading}>
-          <h2 className={styles.title2}>{t('settings.models.title')}</h2>
-          <p className={styles.note}>{t('settings.models.note')}</p>
-        </div>
-        <Button variant="secondary" onClick={() => setEditing(true)}>
-          {t('settings.models.changeButton')}
-        </Button>
-      </div>
-      <p className={styles.groupLabel}>{t('settings.models.activeGroup')}</p>
       <dl className={styles.rows}>
         <Row
           label={t('settings.models.model')}
-          value={settings.model ?? t('settings.models.notSet')}
+          value={effectiveSettings.model ?? t('settings.models.notSet')}
           file="config.json"
         />
-        {settings.thinkingLevel ? (
+        {effectiveSettings.thinkingLevel ? (
           <Row
             label={t('settings.models.thinkingLevel')}
-            value={formatThinkingLevel(settings.thinkingLevel, t)}
+            value={formatThinkingLevel(effectiveSettings.thinkingLevel, t)}
             file="config.json"
           />
         ) : null}
@@ -156,6 +137,181 @@ export function Models({ settings }: { settings: SettingsState }) {
           />
         ) : null}
       </dl>
+
+      {customProviders.length > 0 && hasDirectBridge ? (
+        <div className={styles.card}>
+          {customProviders.map((item) => (
+            <div
+              key={item.name}
+              className={styles.cardRow}
+              data-custom-provider={item.name}
+            >
+              <div className={styles.cardMain}>
+                <div className={styles.cardTitle}>
+                  <span>{item.name}</span>
+                  <span className={styles.badge}>
+                    {t('settings.models.customProvider')}
+                  </span>
+                </div>
+                <div className={styles.cardSub}>
+                  {item.models.map((model) => model.id).join(', ')}
+                </div>
+              </div>
+              <div className={styles.rowActions}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={removingProvider !== undefined}
+                  onClick={() => onRemoveProvider(item.name)}
+                >
+                  {t('common.action.remove')}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** The model Vela answers with, backed directly by `~/.vela` config with zero daemon dependency. */
+export function Models({ settings }: { settings: SettingsState }) {
+  const { t } = useI18n()
+  const [directState, setDirectState] = useState<DirectModelsConfigState>()
+  const [directLoadError, setDirectLoadError] = useState('')
+  const [directLoadSeq, setDirectLoadSeq] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [drivers, setDrivers] = useState<EngineAvailability[]>()
+  const [driversError, setDriversError] = useState('')
+  const [driverSeq, setDriverSeq] = useState(0)
+  const [savingDriver, setSavingDriver] = useState<EngineId>()
+  const [removingProvider, setRemovingProvider] = useState<string>()
+  const [saveError, setSaveError] = useState('')
+
+  useEffect(() => {
+    void directLoadSeq
+    const directBridge = vela?.modelsConfig
+    if (!directBridge) return
+    let active = true
+    setDirectLoadError('')
+    void directBridge
+      .getState()
+      .then((next) => {
+        if (!active) return
+        setDirectLoadError('')
+        setDirectState(next)
+        applyDirectModelsConfig(next)
+      })
+      .catch((cause) => {
+        if (!active) return
+        setDirectState(undefined)
+        setDirectLoadError(errorMessage(cause))
+      })
+    return () => {
+      active = false
+    }
+  }, [directLoadSeq])
+
+  useEffect(() => {
+    void driverSeq
+    let active = true
+    setDriversError('')
+    const loadDrivers = vela?.modelsConfig
+      ? () => vela.modelsConfig.listDrivers()
+      : () => vela.listDrivers()
+    void loadDrivers()
+      .then((rows) => {
+        if (active) setDrivers(rows)
+      })
+      .catch((cause) => {
+        if (active) setDriversError(errorMessage(cause))
+      })
+    return () => {
+      active = false
+    }
+  }, [driverSeq])
+
+  const effectiveSettings = mergeDirectModelsConfig(settings, directState)
+  const provider = effectiveSettings.providers.find(
+    (item) => item.name === providerOf(effectiveSettings.model),
+  )
+  const customProviders = effectiveSettings.providers.filter(
+    (item) => item.custom,
+  )
+  const keySource = provider?.credential
+  const activeDefault: EngineId = effectiveSettings.defaultDriver ?? 'vela'
+  const byId = new Map((drivers ?? []).map((entry) => [entry.id, entry]))
+  const defaultEntry = byId.get(activeDefault)
+  const defaultUnavailable =
+    drivers !== undefined &&
+    activeDefault !== 'vela' &&
+    defaultEntry?.available !== true
+
+  const selectDefault = async (driver: EngineId) => {
+    if (savingDriver || driver === activeDefault) return
+    setSavingDriver(driver)
+    setSaveError('')
+    try {
+      if (vela?.modelsConfig) {
+        const next = await vela.modelsConfig.setDefaultDriver(driver)
+        setDirectState(next)
+        applyDirectModelsConfig(next)
+      } else {
+        await savePreferences({ defaultDriver: driver })
+      }
+    } catch (cause) {
+      setSaveError(errorMessage(cause))
+    } finally {
+      setSavingDriver(undefined)
+    }
+  }
+
+  const removeCustomProvider = async (name: string) => {
+    if (!vela?.modelsConfig || removingProvider) return
+    setRemovingProvider(name)
+    setSaveError('')
+    try {
+      const next = await vela.modelsConfig.removeProvider(name, {
+        removeCredential: true,
+      })
+      setDirectState(next)
+      applyDirectModelsConfig(next)
+    } catch (cause) {
+      setSaveError(errorMessage(cause))
+    } finally {
+      setRemovingProvider(undefined)
+    }
+  }
+
+  return (
+    <>
+      <div className={styles.panelHead}>
+        <div className={styles.heading}>
+          <h2 className={styles.title2}>{t('settings.models.title')}</h2>
+          <p className={styles.note}>{t('settings.models.note')}</p>
+        </div>
+        <Button
+          variant="secondary"
+          disabled={Boolean(directLoadError)}
+          onClick={() => setEditing(true)}
+        >
+          {t('settings.models.changeButton')}
+        </Button>
+      </div>
+      <p className={styles.groupLabel}>{t('settings.models.activeGroup')}</p>
+      <ModelsActiveSection
+        loadError={directLoadError}
+        onRetry={() => setDirectLoadSeq((seq) => seq + 1)}
+        effectiveSettings={effectiveSettings}
+        provider={provider}
+        customProviders={customProviders}
+        keySource={keySource}
+        hasDirectBridge={Boolean(vela?.modelsConfig)}
+        removingProvider={removingProvider}
+        onRemoveProvider={(name) => void removeCustomProvider(name)}
+      />
 
       <p className={styles.groupLabel}>{t('settings.models.enginesGroup')}</p>
       <p className={styles.note}>{t('settings.models.enginesNote')}</p>
@@ -209,7 +365,7 @@ export function Models({ settings }: { settings: SettingsState }) {
               isVela,
               loaded,
               available,
-              settings.model,
+              effectiveSettings.model,
               entry?.reason,
               t,
             )
@@ -261,8 +417,13 @@ export function Models({ settings }: { settings: SettingsState }) {
           description={t('settings.models.changeDialogDesc')}
         >
           <ModelForm
-            settings={settings}
+            settings={effectiveSettings}
             submitLabel={t('projects.setup.submitVerifySave')}
+            onSaved={(next) => {
+              setDirectLoadError('')
+              setDirectState(next)
+              applyDirectModelsConfig(next)
+            }}
             done={() => setEditing(false)}
           />
         </DialogContent>

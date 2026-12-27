@@ -590,7 +590,7 @@ test('Slice C4 end-to-end in real Electron: Cmd+K In Agent Chats -> pre-filled C
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [
+        legacyProjects: async () => [
           {
             channel: 'local',
             id: 'proj-vela',

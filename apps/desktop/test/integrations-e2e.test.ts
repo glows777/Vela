@@ -321,7 +321,7 @@ function installIntegrationsRendererBridge(seed: {
       currentSettings = { ...currentSettings, ...patch }
       return currentSettings
     },
-    projects: async () => [],
+    legacyProjects: async () => [],
     sessions: async () => [],
     connection: async () => ({ connected: true }),
     listApprovals: async () => [],

@@ -155,7 +155,7 @@ async function installFixture(
         channels: async () =>
           config.channels ?? [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [
+        legacyProjects: async () => [
           ...(config.projects ?? []),
           ...promoted.values(),
         ],

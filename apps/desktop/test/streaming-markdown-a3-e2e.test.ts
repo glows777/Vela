@@ -136,7 +136,7 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
           }
           return currentSettings
         },
-        projects: async () => [project],
+        legacyProjects: async () => [project],
         sessions: async () => [session],
         connection: async () => ({ connected: true }),
         messages: async () => ({ messages }),

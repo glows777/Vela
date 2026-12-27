@@ -860,7 +860,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         listApprovals: async () => [],

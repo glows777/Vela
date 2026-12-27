@@ -130,7 +130,7 @@ export async function verifyDaemonImages(
   const script = await page.addInitScript(
     ({ name, root, session }) => {
       const request = Reflect.get(window, name)
-      window.vela.projects = async () => [
+      window.vela.legacyProjects = async () => [
         {
           channel: 'local',
           id: 'proj-Alpha',

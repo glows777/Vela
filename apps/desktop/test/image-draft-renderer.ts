@@ -100,7 +100,7 @@ export function installImages(settings: SettingsState) {
   const bridge: Partial<DesktopBridge> = {
     settings: async () => settings,
     channels: async () => [{ name: 'local', description: 'Local' }],
-    projects: async () => projects,
+    legacyProjects: async () => projects,
     connection: async () => ({ connected: true }),
     sessions: async () => [session('Alpha'), session('Beta')],
     createSession: async () => session('Created'),

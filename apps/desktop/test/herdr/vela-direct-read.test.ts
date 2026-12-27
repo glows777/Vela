@@ -1,0 +1,511 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import ts from 'typescript'
+import { INITIAL_SCHEMA_SQL } from '../../../../packages/vela/src/db/schema.ts'
+import { isMissingTranscriptError } from '../../src/main/herdr/parsers/normalize.ts'
+import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
+import {
+  createDirectHerdrVelaAdapters,
+  fetchLocalVelaSessionDirect,
+  fetchLocalVelaTitleDirect,
+  listLocalVelaCandidatesDirect,
+} from '../../src/main/herdr/vela-direct-read.ts'
+import { applyVelaRpcEarlierPage } from '../../src/main/herdr/vela-rpc-merge.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
+
+const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
+const tempDirs: string[] = []
+const activeServices: HerdrTranscriptService[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  tempDirs.push(dir)
+  return dir
+}
+
+function collectTransitiveImports(entryPaths: string[]): {
+  electron: string[]
+  legacyRuntime: string[]
+} {
+  const visited = new Set<string>()
+  const electron: string[] = []
+  const legacyRuntime: string[] = []
+  const visit = (filePath: string) => {
+    const abs = resolve(filePath)
+    if (visited.has(abs)) return
+    visited.add(abs)
+    const { importedFiles } = ts.preProcessFile(
+      readFileSync(abs, 'utf8'),
+      true,
+      true,
+    )
+    for (const imported of importedFiles) {
+      const spec = imported.fileName
+      if (spec === 'electron' || spec.startsWith('electron/')) {
+        electron.push(`${abs} -> ${spec}`)
+        continue
+      }
+      if (!spec.startsWith('.')) continue
+      const base = resolve(dirname(abs), spec)
+      const target = [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        join(base, 'index.ts'),
+      ].find((candidate) => existsSync(candidate))
+      if (target) {
+        if (/[\\/]src[\\/]main[\\/]runtime-[^\\/]+\.ts$/.test(target)) {
+          legacyRuntime.push(`${abs} -> ${target}`)
+        }
+        visit(target)
+      }
+    }
+  }
+  for (const entry of entryPaths) visit(entry)
+  return { electron, legacyRuntime }
+}
+
+function createRealVelaDb(agentDir: string): {
+  dbPath: string
+  db: DatabaseSync
+} {
+  const dbPath = join(agentDir, 'vela.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+  db.exec(INITIAL_SCHEMA_SQL)
+  return { dbPath, db }
+}
+
+afterEach(() => {
+  for (const svc of activeServices.splice(0)) svc.dispose()
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 vela daemon)', () => {
+  test('herdr vela modules have zero imports from legacy main/runtime-*.ts and zero Electron imports', () => {
+    const entries = [
+      'src/main/herdr/vela-remote.ts',
+      'src/main/herdr/vela-rpc-merge.ts',
+      'src/main/herdr/vela-message-helpers.ts',
+      'src/main/herdr/vela-tool-input-clip.ts',
+      'src/main/herdr/vela-direct-read.ts',
+    ].map((rel) => resolve(DESKTOP_ROOT, rel))
+    const found = collectTransitiveImports(entries)
+    expect(found.legacyRuntime).toEqual([])
+    expect(found.electron).toEqual([])
+  })
+
+  test('reads active-branch messages, folds tool results, handles cross-page pagination, merges post-reset notices, and works on checkpointed WAL', async () => {
+    const agentDir = makeTempDir('vela-db-direct-')
+    const cwdA = makeTempDir('vela-cwd-a-')
+    const cwdB = makeTempDir('vela-cwd-b-')
+    const { dbPath, db } = createRealVelaDb(agentDir)
+
+    try {
+      db.prepare(
+        `INSERT INTO sessions (id, project_id, kind, driver, name, archived, model, thinking_level, location_json, leaf_message_id, state, created_at, updated_at)
+         VALUES (?, NULL, 'chat', 'vela', ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
+      ).run(
+        'sess-alpha-1',
+        'Direct Read Check',
+        'anthropic/claude-sonnet-4-6',
+        'high',
+        JSON.stringify({ environment: 'local', cwd: cwdA }),
+        'm4',
+        '2026-12-27T01:00:00.000Z',
+        '2026-12-27T01:05:00.000Z',
+      )
+
+      const insertMsg = db.prepare(
+        `INSERT INTO vela_messages (session_id, id, parent_id, seq, run_id, kind, role, content_json, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at)
+         VALUES (?, ?, ?, ?, ?, 'message', ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      // Active branch: m1 -> m2 (tool_call tc1) -> m3 (tool_result tc1) -> m4 (assistant final)
+      insertMsg.run(
+        'sess-alpha-1',
+        'm1',
+        null,
+        1,
+        'r1',
+        'user',
+        JSON.stringify({ role: 'user', content: 'Check package version' }),
+        null,
+        null,
+        null,
+        null,
+        '2026-12-27T01:00:01.000Z',
+      )
+      insertMsg.run(
+        'sess-alpha-1',
+        'm2',
+        'm1',
+        2,
+        'r1',
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [
+            { type: 'thinking', text: 'Inspecting package.json' },
+            {
+              type: 'tool_call',
+              toolCallId: 'tc1',
+              toolName: 'read_file',
+              input: { path: 'package.json' },
+            },
+          ],
+        }),
+        120,
+        40,
+        0,
+        0,
+        '2026-12-27T01:00:02.000Z',
+      )
+      // Off-branch abandoned node (must NOT appear in active branch output)
+      insertMsg.run(
+        'sess-alpha-1',
+        'm-abandoned',
+        'm1',
+        3,
+        'r0',
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Abandoned branch reply' }],
+        }),
+        null,
+        null,
+        null,
+        null,
+        '2026-12-27T01:00:02.500Z',
+      )
+      insertMsg.run(
+        'sess-alpha-1',
+        'm3',
+        'm2',
+        4,
+        'r1',
+        'tool',
+        JSON.stringify({
+          role: 'tool',
+          content: [
+            {
+              type: 'tool_result',
+              toolCallId: 'tc1',
+              toolName: 'read_file',
+              output: { type: 'text', value: '{"version":"0.14.29"}' },
+            },
+          ],
+        }),
+        null,
+        null,
+        null,
+        null,
+        '2026-12-27T01:00:03.000Z',
+      )
+      insertMsg.run(
+        'sess-alpha-1',
+        'm4',
+        'm3',
+        5,
+        'r1',
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Version is 0.14.29.' }],
+        }),
+        300,
+        50,
+        100,
+        0,
+        '2026-12-27T01:00:04.000Z',
+      )
+
+      // Pre-reset notice (must be ignored) + session_reset + post-reset notice (must merge)
+      const insertEvent = db.prepare(
+        `INSERT INTO events (session_id, type, payload_json, created_at) VALUES (?, ?, ?, ?)`,
+      )
+      insertEvent.run(
+        'sess-alpha-1',
+        'notify',
+        JSON.stringify({ level: 'info', message: 'Stale pre-reset notice' }),
+        '2026-12-27T00:59:00.000Z',
+      )
+      insertEvent.run(
+        'sess-alpha-1',
+        'session_reset',
+        JSON.stringify({}),
+        '2026-12-27T00:59:30.000Z',
+      )
+      insertEvent.run(
+        'sess-alpha-1',
+        'notify',
+        JSON.stringify({ level: 'info', message: 'Compaction completed' }),
+        '2026-12-27T01:00:03.500Z',
+      )
+
+      // Unnamed session in cwdB (tests first-user fallback title & cwd filter)
+      db.prepare(
+        `INSERT INTO sessions (id, project_id, kind, driver, name, archived, location_json, leaf_message_id, state, created_at, updated_at)
+         VALUES (?, NULL, 'chat', 'vela', NULL, 0, ?, ?, 'idle', ?, ?)`,
+      ).run(
+        'sess-beta-2',
+        JSON.stringify({ environment: 'local', cwd: cwdB }),
+        'b1',
+        '2026-12-27T01:01:00.000Z',
+        '2026-12-27T01:06:00.000Z',
+      )
+      insertMsg.run(
+        'sess-beta-2',
+        'b1',
+        null,
+        1,
+        'rb1',
+        'user',
+        JSON.stringify({
+          role: 'user',
+          content: 'Fix flaky websocket reconnect',
+        }),
+        null,
+        null,
+        null,
+        null,
+        '2026-12-27T01:01:01.000Z',
+      )
+
+      // Channel-bound Lark session & legacy channel session (both must be excluded from candidates)
+      db.prepare(
+        `INSERT INTO sessions (id, project_id, kind, driver, name, archived, location_json, state, created_at, updated_at)
+         VALUES ('sess-lark-3', NULL, 'chat', 'vela', 'Lark Chat', 0, ?, 'idle', '2026-12-27T01:02:00.000Z', '2026-12-27T01:07:00.000Z')`,
+      ).run(JSON.stringify({ environment: 'local', cwd: cwdA }))
+      db.prepare(
+        `INSERT INTO channel_bindings (id, channel, external_id, kind, session_id, enabled, created_at, updated_at)
+         VALUES ('cb1', 'lark', 'oc_123', 'group', 'sess-lark-3', 1, '2026-12-27T01:02:00.000Z', '2026-12-27T01:02:00.000Z')`,
+      ).run()
+
+      db.prepare(
+        `INSERT INTO sessions (id, project_id, kind, driver, name, archived, location_json, state, created_at, updated_at)
+         VALUES ('sess-legacy-4', NULL, 'chat', 'vela', 'Legacy Channel', 0, ?, 'idle', '2026-12-27T01:03:00.000Z', '2026-12-27T01:08:00.000Z')`,
+      ).run(JSON.stringify({ environment: 'local', cwd: cwdA }))
+      db.prepare(
+        `INSERT INTO kv_meta (key, value_json, updated_at) VALUES ('legacy_session_channel:sess-legacy-4', '"lark"', '2026-12-27T01:03:00.000Z')`,
+      ).run()
+
+      // 1. Full read of active branch
+      const full = await fetchLocalVelaSessionDirect(agentDir, {
+        sessionId: 'sess-alpha-1',
+        recent: true,
+        limit: 80,
+      })
+      expect(full.title).toBe('Direct Read Check')
+      expect(full.model).toBe('anthropic/claude-sonnet-4-6')
+      expect(full.effort).toBe('high')
+      expect(full.contextUsage?.usedTokens).toBe(450)
+      expect(full.prevCursor).toBeUndefined()
+      expect(full.messages.map((m) => m.id)).toEqual([
+        'm1',
+        'm2',
+        'notify:3',
+        'm4',
+      ])
+      expect(full.messages.some((m) => m.id === 'm-abandoned')).toBe(false)
+      expect(full.messages[1]?.thinking).toBe('Inspecting package.json')
+      expect(full.messages[1]?.tools?.[0]).toMatchObject({
+        id: 'tc1',
+        name: 'read_file',
+        status: 'done',
+        output: '{"version":"0.14.29"}',
+      })
+
+      // 2. Cross-page pagination splits tool_call (m2) and tool_result (m3)
+      const tail = await fetchLocalVelaSessionDirect(agentDir, {
+        sessionId: 'sess-alpha-1',
+        recent: true,
+        limit: 2, // returns m3 (tool) + m4 (assistant)
+      })
+      expect(tail.prevCursor).toBe('4')
+      expect(tail.unmatchedToolRows?.length).toBe(1)
+      // notify:3 (01:00:03.500Z) precedes m4 (01:00:04.000Z), so minCreatedAt filtering holds it back
+      expect(tail.messages.map((m) => m.id)).toEqual(['m4'])
+
+      const older = await fetchLocalVelaSessionDirect(agentDir, {
+        sessionId: 'sess-alpha-1',
+        before: tail.prevCursor,
+        limit: 2, // returns m1 + m2
+      })
+      expect(older.prevCursor).toBeUndefined()
+      const merged = applyVelaRpcEarlierPage({
+        address: 't1',
+        binding: {
+          kind: 'vela-rpc',
+          engine: 'vela',
+          sessionId: 'sess-alpha-1',
+          source: 'label',
+        },
+        cached: {
+          terminal: 't1',
+          binding: {
+            kind: 'vela-rpc',
+            engine: 'vela',
+            sessionId: 'sess-alpha-1',
+            source: 'label',
+          },
+          messages: tail.messages,
+          hasEarlier: true,
+          totalLines: tail.messages.length,
+        },
+        pendingRemoteToolRows: tail.unmatchedToolRows,
+        page: older,
+      })
+      const toolMsg = merged.state.messages.find((m) => m.id === 'm2')
+      expect(toolMsg?.tools?.[0]?.status).toBe('done')
+      expect(toolMsg?.tools?.[0]?.output).toBe('{"version":"0.14.29"}')
+
+      // 3. Title resolution (named + unnamed first-user fallback)
+      expect(await fetchLocalVelaTitleDirect(agentDir, 'sess-alpha-1')).toBe(
+        'Direct Read Check',
+      )
+      expect(await fetchLocalVelaTitleDirect(agentDir, 'sess-beta-2')).toBe(
+        'Fix flaky websocket reconnect',
+      )
+      expect(
+        await fetchLocalVelaTitleDirect(agentDir, 'sess-does-not-exist'),
+      ).toBeUndefined()
+
+      // 4. Candidate listing & cwd filtering & channel exclusion
+      const allCandidates = await listLocalVelaCandidatesDirect(
+        agentDir,
+        '',
+        20,
+      )
+      expect(allCandidates.map((c) => c.sessionId)).toEqual([
+        'sess-beta-2',
+        'sess-alpha-1',
+      ])
+      const cwdACandidates = await listLocalVelaCandidatesDirect(
+        agentDir,
+        cwdA,
+        20,
+      )
+      expect(cwdACandidates.map((c) => c.sessionId)).toEqual(['sess-alpha-1'])
+
+      // 5. Missing session throws ENOENT recognized by isMissingTranscriptError
+      let missingErr: unknown
+      try {
+        await fetchLocalVelaSessionDirect(agentDir, {
+          sessionId: 'sess-missing-99',
+          recent: true,
+        })
+      } catch (error) {
+        missingErr = error
+      }
+      expect(isMissingTranscriptError(missingErr)).toBe(true)
+
+      // 6. Cleanly checkpointed WAL database (no -wal/-shm sidecars) still opens read-only
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    } finally {
+      db.close()
+    }
+
+    // Remove checkpointed empty WAL sidecars to exercise the read-only `immutable=1` fallback
+    rmSync(`${dbPath}-wal`, { force: true })
+    rmSync(`${dbPath}-shm`, { force: true })
+    expect(existsSync(`${dbPath}-wal`)).toBe(false)
+    const afterClose = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 'sess-alpha-1',
+      recent: true,
+    })
+    expect(afterClose.messages.length).toBe(4)
+    expect(existsSync(`${dbPath}-wal`)).toBe(false)
+
+    // 7. End-to-end HerdrTranscriptService integration with ZERO vela daemon
+    const terminal: HerdrTerminal = {
+      address: 'vela-pane-1',
+      id: 'vela-pane-1',
+      machine: null,
+      cwd: cwdA,
+      argv: ['vela'],
+      labels: { 'vela.session': 'vela:id:sess-alpha-1' },
+      state: 'live',
+      turn: 2,
+      cols: 120,
+      rows: 40,
+      pid: 99999,
+      created_at: '2026-12-27T01:00:00.000Z',
+    }
+    const snapshot: HerdrSnapshot = {
+      connection: 'connected',
+      socketPath: '/tmp/unused.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [terminal],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+    }
+    const adapters = createDirectHerdrVelaAdapters({
+      getAgentDir: () => agentDir,
+      listLocalVelaModels: async () => [],
+    })
+    const svc = new HerdrTranscriptService({
+      client: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        fileRead: async () => {
+          throw new Error('unused')
+        },
+        machineExec: async () => {
+          throw new Error('unused')
+        },
+      },
+      fetchVelaMessages: adapters.fetchVelaMessages,
+      listLocalVelaCandidates: adapters.listVelaCandidates,
+      homeDir: agentDir,
+    })
+    activeServices.push(svc)
+
+    const loaded = await svc.getTranscript('vela-pane-1', false, true)
+    expect(loaded.binding).toMatchObject({
+      kind: 'vela-rpc',
+      engine: 'vela',
+      sessionId: 'sess-alpha-1',
+    })
+    expect(loaded.messages.map((m) => m.id)).toEqual([
+      'm1',
+      'm2',
+      'notify:3',
+      'm4',
+    ])
+    expect(loaded.model).toBe('anthropic/claude-sonnet-4-6')
+
+    const candidates = await svc.listCandidates('vela-pane-1')
+    expect(candidates.map((c) => c.sessionId)).toEqual(['sess-alpha-1'])
+  })
+
+  test('handles absent vela.db gracefully without creating a database file', async () => {
+    const emptyAgentDir = makeTempDir('vela-db-empty-')
+    expect(await listLocalVelaCandidatesDirect(emptyAgentDir, '', 10)).toEqual(
+      [],
+    )
+    expect(
+      await fetchLocalVelaTitleDirect(emptyAgentDir, 'sess-any-1'),
+    ).toBeUndefined()
+    await expect(
+      fetchLocalVelaSessionDirect(emptyAgentDir, { sessionId: 'sess-any-1' }),
+    ).rejects.toThrow(/not found/)
+    expect(existsSync(join(emptyAgentDir, 'vela.db'))).toBe(false)
+  })
+})

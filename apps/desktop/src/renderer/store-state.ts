@@ -278,12 +278,15 @@ function reloadAfterChannelReset(
 }
 
 export async function readDesktopFrame(
-  api: Pick<DesktopBridge, 'channels' | 'projects' | 'sessions' | 'connection'>,
+  api: Pick<
+    DesktopBridge,
+    'channels' | 'legacyProjects' | 'sessions' | 'connection'
+  >,
   formatError: (cause: unknown) => string,
 ) {
   const channels = await api.channels()
   const names = channels.map((channel) => channel.name)
-  const projects = await api.projects()
+  const projects = await api.legacyProjects()
   const sessions = [
     ...(names.includes('local') ? await api.sessions('local') : []),
     ...(names.includes('lark') ? await api.sessions('lark') : []),

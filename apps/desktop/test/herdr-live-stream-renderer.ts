@@ -429,7 +429,7 @@ export async function verifyHerdrLiveStream(
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [project],
+        legacyProjects: async () => [project],
         sessions: async (channel, projectId) =>
           [hubSession].filter((s) => {
             if (s.channel !== channel) return false

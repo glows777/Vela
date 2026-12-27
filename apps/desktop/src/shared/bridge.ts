@@ -322,7 +322,7 @@ export interface DesktopBridge
   discoverLarkGroup(): Promise<{ chatId: string; name?: string } | undefined>
   confirmLarkGroup(): Promise<void>
   cancelLarkSetup(): Promise<void>
-  projects(): Promise<Project[]>
+  legacyProjects(): Promise<Project[]>
   openProject(input: {
     cwd: string
     name?: string
@@ -440,6 +440,8 @@ export interface DesktopBridge
   trayState(): Promise<TraySnapshot>
   setActiveSessions?(sessionIds: readonly string[]): Promise<void>
   herdr: import('./herdr.ts').HerdrBridge<Message>
+  projects: import('./projects-bridge.ts').ProjectsBridge
+  modelsConfig: import('./models-config.ts').ModelsConfigBridge
   mobileBridge: import('./mobile-bridge.ts').MobileBridgeApi
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge

@@ -15,7 +15,7 @@ export async function verifyEnginePickerRefresh(
       ...window.vela,
       settings: async () => settings,
       channels: async () => [],
-      projects: async () => [],
+      legacyProjects: async () => [],
       listDrivers: async () => {
         catalog++
         return [

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { MAX_ATTACHMENT_BYTES } from './runtime-attachments.ts'
+import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-mime.ts'
 
 export function record(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'object' && value !== null && !Array.isArray(value))

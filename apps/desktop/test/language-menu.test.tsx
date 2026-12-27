@@ -170,7 +170,7 @@ async function installLanguageTestBridge(targetPage: Page) {
       settings: async () => ({ ...settings }),
       channels: async () => [{ name: 'local', description: 'Local' }],
       connection: async () => ({ connected: true }),
-      projects: async () => [
+      legacyProjects: async () => [
         {
           id: 'proj-local',
           channel: 'local',

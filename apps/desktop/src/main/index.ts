@@ -17,8 +17,16 @@ import {
   screen,
   session,
 } from 'electron'
-import { EVENT, type ThemeAppearance } from '../shared/bridge.ts'
-import { createTranslator, resolveLocale } from '../shared/i18n/index.ts'
+import {
+  type DesktopPreferences,
+  EVENT,
+  type ThemeAppearance,
+} from '../shared/bridge.ts'
+import {
+  createTranslator,
+  resolveLocale,
+  type SupportedLocale,
+} from '../shared/i18n/index.ts'
 import { createPoolMdxPreviewRenderer } from '../shared/intelligent-ui/mdx-preview.ts'
 import {
   type AppIdentityController,
@@ -58,7 +66,6 @@ import {
 } from './close-layer-coordinator.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { isAuthorizedMainFrameSender } from './contract-ipc.ts'
-import { type HerdrIpcController, setupHerdrIpc } from './herdr/ipc.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { getMainLocale, setMainLocale } from './i18n.ts'
 import {
@@ -75,15 +82,16 @@ import {
 } from './intelligent-ui/pool.ts'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
 import {
-  type MobileBridgeIpcController,
-  setupMobileBridgeIpc,
-} from './mobile-bridge/ipc.ts'
-import {
   createNotificationHudController,
   type NotificationHudController,
 } from './notification-hud.ts'
 import { filterMainWindows } from './notification-hud-model.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
+import { collectHerdrLocalRoots } from './projects/desktop-wiring.ts'
+import {
+  type SingleCoreDesktopSubsystems,
+  setupSingleCoreDesktopSubsystems,
+} from './projects/ipc.ts'
 import { safeUserDataDir } from './runtime-connection.ts'
 import { createShutdownController } from './shutdown.ts'
 import { setupUpdates } from './updates/controller.ts'
@@ -103,10 +111,6 @@ import {
   type ZoomDirection,
   zoomLevelToFactor,
 } from './window-zoom.ts'
-import {
-  setupWorkspaceInspectorIpc,
-  type WorkspaceInspectorIpcController,
-} from './workspace-inspector/ipc.ts'
 
 const environment = selectEnvironment(process.env)
 resolveDaemonPaths(environment.agentDir, undefined, process.env)
@@ -133,9 +137,7 @@ const mainDir = path.dirname(fileURLToPath(import.meta.url))
 let updates: ReturnType<typeof setupUpdates> | undefined
 let switching = false
 let hostController: DesktopHostController | undefined
-let herdrController: HerdrIpcController | undefined
-let workspaceInspectorController: WorkspaceInspectorIpcController | undefined
-let mobileBridgeController: MobileBridgeIpcController | undefined
+let singleCore: SingleCoreDesktopSubsystems | undefined
 let artifactRegistry: ArtifactRegistry | undefined
 let artifactPopoutController: ArtifactPopoutController | undefined
 let artifactProtocolController: ArtifactProtocolController | undefined
@@ -180,7 +182,7 @@ const applyWindowZoom = (direction: ZoomDirection) => {
   }
 }
 const syncHerdrVisibility = () => {
-  herdrController?.notifyWindowVisibility(
+  singleCore?.herdrController.notifyWindowVisibility(
     getMainWindows().some((win) => win.isVisible()),
   )
 }
@@ -205,9 +207,8 @@ const disposeDesktopSubsystems = async () => {
   artifactPopoutController?.dispose()
   artifactProtocolController?.dispose()
   artifactRegistry?.dispose()
-  await mobileBridgeController?.dispose()
-  workspaceInspectorController?.dispose()
-  herdrController?.dispose()
+  await singleCore?.dispose()
+  singleCore = undefined
 }
 
 const shutdown = createShutdownController({
@@ -372,14 +373,14 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
   window.on('focus', () => {
     notifyWindowFocus(true)
     hostController?.notifyWindowFocused()
-    herdrController?.notifyWindowFocused()
+    singleCore?.herdrController.notifyWindowFocused()
   })
   window.on('blur', () => notifyWindowFocus(false))
   window.on('show', () => {
     windowHider.cancel(window)
     hostController?.notifyWindowVisibilityChanged()
     syncHerdrVisibility()
-    mobileBridgeController?.notifyWindowShown()
+    singleCore?.mobileBridgeController.notifyWindowShown()
   })
   window.on('hide', () => {
     notifyWindowFocus(false)
@@ -503,58 +504,54 @@ async function startDesktop() {
       loadPreferences(hostController?.userDataDir).notificationStyle ?? 'hud',
     getLocale: getMainLocale,
   })
-  try {
-    hostController = await startHost({
-      onShowWindow: () => showOrCreateMainWindow(hostError),
-      onVelaSessionChanged: (sessionId) =>
-        herdrController?.notifyVelaSessionChanged(sessionId),
-      onVelaStreamDelta: (delta) =>
-        herdrController?.notifyVelaStreamDelta(delta),
-      presentAlert: notificationHud.presentAlert,
-      renderMdxPreview,
-      onLocaleChanged: (resolvedLocale) => {
-        appIdentity?.setLocale(resolvedLocale)
-        notificationHud?.updateLocale(resolvedLocale)
-        updates?.refreshLocale()
-      },
-      onPreferencesChanged: (saved) => {
-        notificationHud?.updateTheme(saved)
-        openArtifactsController?.updateTheme(saved)
-        if ((saved.notificationStyle ?? 'hud') !== 'hud') {
-          notificationHud?.dismissAll()
-        }
-      },
-      getHerdrLocalRoots: () => {
-        const snapshot = herdrController?.client.getSnapshot()
-        if (!snapshot) return []
-        const roots: string[] = []
-        for (const space of snapshot.docs['']?.spaces ?? []) {
-          if (space.folder) roots.push(space.folder)
-        }
-        for (const terminal of snapshot.terminals) {
-          if (terminal.machine !== null) continue
-          if (terminal.foreground?.cwd) roots.push(terminal.foreground.cwd)
-          if (terminal.cwd) roots.push(terminal.cwd)
-        }
-        return roots
-      },
-    })
-  } catch (error) {
-    hostError = true
-    console.error('Vela startup failed:', error)
-    if (
-      environment.name === 'Vela Dev' &&
-      error instanceof Error &&
-      error.message.startsWith('Vela Dev build ')
-    ) {
-      const t = createTranslator(getMainLocale())
-      void dialog.showMessageBox({
-        type: 'warning',
-        message: t('main.dialog.devStillWorking'),
-        detail: error.message,
-      })
+  const noDaemon = process.env.VELA_DESKTOP_NO_DAEMON === '1'
+  const handleLocaleChanged = (resolvedLocale: SupportedLocale) => {
+    appIdentity?.setLocale(resolvedLocale)
+    notificationHud?.updateLocale(resolvedLocale)
+    updates?.refreshLocale()
+  }
+  const handlePreferencesChanged = (saved: DesktopPreferences) => {
+    notificationHud?.updateTheme(saved)
+    openArtifactsController?.updateTheme(saved)
+    if ((saved.notificationStyle ?? 'hud') !== 'hud') {
+      notificationHud?.dismissAll()
     }
   }
+  if (!noDaemon) {
+    try {
+      hostController = await startHost({
+        onShowWindow: () => showOrCreateMainWindow(hostError),
+        onVelaSessionChanged: (sessionId) =>
+          singleCore?.herdrController.notifyVelaSessionChanged(sessionId),
+        onVelaStreamDelta: (delta) =>
+          singleCore?.herdrController.notifyVelaStreamDelta(delta),
+        presentAlert: notificationHud.presentAlert,
+        renderMdxPreview,
+        onLocaleChanged: handleLocaleChanged,
+        onPreferencesChanged: handlePreferencesChanged,
+        getHerdrLocalRoots: () =>
+          collectHerdrLocalRoots(singleCore?.herdrController.runtime),
+      })
+    } catch (error) {
+      hostError = true
+      console.error('Vela startup failed:', error)
+      if (
+        environment.name === 'Vela Dev' &&
+        error instanceof Error &&
+        error.message.startsWith('Vela Dev build ')
+      ) {
+        const t = createTranslator(getMainLocale())
+        void dialog.showMessageBox({
+          type: 'warning',
+          message: t('main.dialog.devStillWorking'),
+          detail: error.message,
+        })
+      }
+    }
+  }
+  const resolvedAgentDir = hostController?.agentDir ?? environment.agentDir
+  const resolvedUserDataDir =
+    hostController?.userDataDir ?? safeUserDataDir(environment.agentDir)
   notificationHud?.updateLocale(
     hostController?.currentLocale() ?? getMainLocale(),
   )
@@ -568,7 +565,7 @@ async function startDesktop() {
     (_contents, _permission, respond) => respond(false),
   )
   nativeTheme.on('updated', () => {
-    const prefs = loadPreferences(hostController?.userDataDir)
+    const prefs = loadPreferences(resolvedUserDataDir)
     const windows = getMainWindows()
     applyWindowTheme(windows, prefs.theme, {
       syncThemeSource: false,
@@ -583,7 +580,7 @@ async function startDesktop() {
   updates = setupUpdates({
     show: () => showOrCreateMainWindow(hostError),
     hostReady: !hostError,
-    agentDir: hostController?.agentDir,
+    agentDir: resolvedAgentDir,
     async quit() {
       await disposeDesktopSubsystems()
       await hostController?.dispose()
@@ -591,54 +588,19 @@ async function startDesktop() {
       setImmediate(() => app.quit())
     },
   })
-  herdrController = setupHerdrIpc(undefined, {
-    fetchVelaMessages: hostController
-      ? (input) => hostController!.fetchSessionMessages(input)
-      : undefined,
-    fetchVelaSessionTitle: hostController
-      ? (sessionId) => hostController!.fetchSessionTitle(sessionId)
-      : undefined,
-    listVelaCandidates: hostController
-      ? (cwd, limit) => hostController!.listVelaCandidates(cwd, limit)
-      : undefined,
-    listLocalVelaModels: hostController
-      ? () => hostController!.herdrVela.listModels()
-      : undefined,
-    deleteLocalVelaSideSession: hostController
-      ? (id, parentSessionId) =>
-          hostController!.herdrVela.deleteSideSession(id, parentSessionId)
-      : undefined,
-    forkLocalVelaSession: hostController
-      ? (input) => hostController!.herdrVela.forkSession(input)
-      : undefined,
-    velaAgentDir: hostController?.agentDir,
-    userDataDir: hostController?.userDataDir,
+  singleCore = await setupSingleCoreDesktopSubsystems({
+    agentDir: resolvedAgentDir,
+    userDataDir: resolvedUserDataDir,
+    hostController,
+    enableDaemonlessFallback: !hostController,
     onShowWindow: () => showOrCreateMainWindow(hostError),
-    isNotificationsMuted: () =>
-      loadPreferences(hostController?.userDataDir).notificationsMuted === true,
-    isNotificationsDisabled: () =>
-      loadPreferences(hostController?.userDataDir).notificationStyle === 'off',
     getLocale: getMainLocale,
     presentAlert: notificationHud.presentAlert,
     renderMdxPreview,
+    onPreferencesChanged: handlePreferencesChanged,
+    onLocaleChanged: handleLocaleChanged,
   })
-  const getWorkspaceResolver = () => ({
-    getHerdrClient: () => herdrController?.client,
-    resolveSessionCwd: hostController
-      ? (sessionId: string) =>
-          hostController!.resolveSessionWorkspaceCwd(sessionId)
-      : undefined,
-  })
-  workspaceInspectorController = setupWorkspaceInspectorIpc(
-    getWorkspaceResolver,
-    { router: herdrController.router },
-  )
-  mobileBridgeController = setupMobileBridgeIpc({
-    herdrController,
-    workspaceResolver: getWorkspaceResolver,
-    userDataDir: hostController?.userDataDir,
-    isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,
-  })
+  const { getWorkspaceResolver, herdrController } = singleCore
   artifactRegistry = createArtifactRegistry({
     onRevoke: (token) => {
       artifactPopoutController?.closeByToken(token)

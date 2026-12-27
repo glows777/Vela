@@ -301,7 +301,7 @@ async function installBridge(config: {
         settings: async () => currentSettings,
         channels: async () => channels,
         connection: async () => ({ connected: true }),
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async (channel, projectId) =>
           sessions.filter((session) => {
             if (session.channel !== channel) return false

@@ -71,7 +71,7 @@ export async function verifyImageRace(
       { name: 'local', description: 'Local' },
       { name: 'lark', description: 'Lark' },
     ]
-    vela.projects = async () => [
+    vela.legacyProjects = async () => [
       {
         id: 'group',
         channel: 'lark',

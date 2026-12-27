@@ -13,6 +13,11 @@ mock.module('../../src/main/updates/controller.ts', () => ({
 mock.module('../../src/main/integrations/ipc.ts', () => ({
   setupIntegrationsIpc: () => ({ dispose: () => {} }),
 }))
+mock.module('../../src/main/projects/ipc.ts', () => ({
+  setupSingleCoreDesktopSubsystems: async () => {
+    throw new Error('Unexpected setupSingleCoreDesktopSubsystems')
+  },
+}))
 mock.module('@glows777/vela/internal/daemon/paths', () => ({
   resolveDaemonPaths: () => ({}),
 }))
@@ -27,6 +32,10 @@ mock.module('@glows777/vela/internal/shared/environment', () => ({
   assertPrivateFile: () => {},
 }))
 mock.module('@glows777/vela/internal/shared/desktop-installation', () => ({
+  currentDesktopInstallation: () => undefined,
+  requireWritableDesktop: () => {},
+}))
+mock.module('@glows777/vela/internal/desktop-installation', () => ({
   currentDesktopInstallation: () => undefined,
   requireWritableDesktop: () => {},
 }))

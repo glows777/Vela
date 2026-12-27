@@ -555,7 +555,7 @@ async function installB2Fixture() {
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [project],
+        legacyProjects: async () => [project],
         sessions: async () => [hubSession],
         messages: async () => ({ messages: [] }),
         inspectSession: async (sessionId) => ({

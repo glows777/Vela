@@ -805,7 +805,7 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [proj],
+        legacyProjects: async () => [proj],
         sessions: async () => [sess],
         messages: async () => ({
           messages: [

@@ -854,7 +854,7 @@ test('HerdrModelControl supports claude, agy search+keyboard, pi, codex terminal
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         listApprovals: async () => [],

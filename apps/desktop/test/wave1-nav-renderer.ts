@@ -249,7 +249,7 @@ export async function verifyWave1Nav(
         }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async (_channel, projectId) =>
           liveSessions.filter((s) => {
             if (!projectId) return true

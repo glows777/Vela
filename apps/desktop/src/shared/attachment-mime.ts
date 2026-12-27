@@ -1,3 +1,5 @@
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
 const MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',

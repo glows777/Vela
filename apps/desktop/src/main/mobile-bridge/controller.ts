@@ -40,6 +40,7 @@ import type {
 } from '../../shared/mobile-bridge.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
+import type { ProjectRuntime } from '../projects/runtime.ts'
 import type { HostServiceRouter } from '../protocol-router/index.ts'
 import {
   DEFAULT_TAILSCALE_HTTPS_PORT,
@@ -50,6 +51,7 @@ import {
 
 export type MobileBridgeControllerOptions = {
   runtime: HerdrRuntime
+  projectRuntime?: ProjectRuntime
   router?: HostServiceRouter
   workspaceResolver: BridgeWorkspaceResolver
   bridgeVersion: string
@@ -323,6 +325,7 @@ export function createMobileBridgeController(
         port: configuredPort,
         bridgeVersion: options.bridgeVersion,
         runtime: options.runtime,
+        projectRuntime: options.projectRuntime,
         router: options.router,
         workspaceResolver: options.workspaceResolver,
         configOptions: options.configOptions,

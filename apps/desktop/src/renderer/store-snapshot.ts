@@ -1,4 +1,8 @@
 import { useRef, useSyncExternalStore } from 'react'
+import {
+  type DirectModelsConfigState,
+  mergeDirectModelsConfig,
+} from '../shared/models-config.ts'
 import { applyLocalePreference } from './i18n.tsx'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
 import { applyAppearance, applyChatTextSize } from './theme.ts'
@@ -29,6 +33,11 @@ export function publish(change: Partial<Snapshot>, batch = false) {
   // The callback never closes over a delta. A commit or reset supersedes the pending frame.
   if (batch) frame ??= requestAnimationFrame(notify)
   else notify()
+}
+
+export function applyDirectModelsConfig(direct: DirectModelsConfigState): void {
+  if (snapshot.settings)
+    publish({ settings: mergeDirectModelsConfig(snapshot.settings, direct) })
 }
 
 let terminalPrefSaveInFlight = 0

@@ -231,7 +231,7 @@ export async function verifyLarkSettings(
   await toggle.click()
   await connected.waitFor()
   assert.equal(
-    (await page.evaluate(() => window.vela.projects())).some(
+    (await page.evaluate(() => window.vela.legacyProjects())).some(
       (p) => p.channel === 'local' && p.cwd === project,
     ),
     true,

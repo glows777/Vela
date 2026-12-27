@@ -447,7 +447,7 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
       return currentSettings
     },
     pinWorkspace: async (cwd: string) => ({ cwd, settings: currentSettings }),
-    projects: async () => [project],
+    legacyProjects: async () => [project],
     openProject: async () => project,
     removeProject: async () => true,
     updateProject: async () => project,

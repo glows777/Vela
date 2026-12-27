@@ -166,7 +166,7 @@ export async function verifyPerfRegressions(
         { name: 'local', description: 'Local' },
         { name: 'lark', description: 'Lark' },
       ],
-      projects: async () => [project],
+      legacyProjects: async () => [project],
       connection: async () => ({ connected: true }),
       sessions: async (channel) => (channel === 'local' ? [session] : []),
       messages: async (input) =>

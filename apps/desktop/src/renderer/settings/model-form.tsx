@@ -6,12 +6,15 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from '../../shared/bridge.ts'
+import type { DirectModelsConfigState } from '../../shared/models-config.ts'
 import { Field, Input } from '../components/field.tsx'
 import { fileName, providerOf } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import { errorMessage, saveModel } from '../store.ts'
+import { applyDirectModelsConfig } from '../store-snapshot.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
+import { vela } from '../vela.ts'
 import { styles } from './model-form-styles.ts'
 
 /** The select value for a provider config.json doesn't define yet. */
@@ -52,10 +55,12 @@ function initialSelection(settings: SettingsState): {
 export function ModelForm({
   settings,
   submitLabel,
+  onSaved,
   done,
 }: {
   settings: SettingsState
   submitLabel: string
+  onSaved?: (next: DirectModelsConfigState) => void
   done?: () => void
 }) {
   const { t } = useI18n()
@@ -111,7 +116,13 @@ export function ModelForm({
       ...(custom ? { custom: { api, baseUrl: baseUrl.trim() } } : {}),
     }
     try {
-      await saveModel(input)
+      if (vela?.modelsConfig) {
+        const next = await vela.modelsConfig.saveModel(input)
+        applyDirectModelsConfig(next)
+        onSaved?.(next)
+      } else {
+        await saveModel(input)
+      }
       setKey('')
       done?.()
     } catch (cause) {

@@ -1011,7 +1011,7 @@ test('Slice B2 end-to-end in Electron: full-entry worktree launch, real Drawer h
         connection: async (channel) => ({
           connected: channel === 'local',
         }),
-        projects: async () => [
+        legacyProjects: async () => [
           {
             channel: 'local',
             id: 'proj-vela',
