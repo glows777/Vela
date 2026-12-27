@@ -206,11 +206,42 @@ struct ProjectsV2StateAndFilterTests {
     func liveStateEventReduction() {
         var state = ProjectsLiveState()
         let pAlpha = makeProject(slug: "alpha", name: "Alpha", pinned: true, updatedAt: 200)
-        let pBeta = makeProject(slug: "beta", name: "Beta", updatedAt: 100)
+        var pBeta = makeProject(slug: "beta", name: "Beta", updatedAt: 100)
+        pBeta.mainTerminalAddress = "t-beta-main"
         state.setProjects([pBeta, pAlpha])
 
         #expect(ProjectsHelpers.sortedProjects(state.projects).map(\.slug) == ["alpha", "beta"])
         #expect(state.indicator(for: "alpha", snapshot: nil) == .idle)
+
+        // Blocked Main Coordinator terminal surfaces waiting badge on Project row while keeping
+        // Overview thread waiting count scoped to child threads.
+        let blockedMain = HerdrTerminal(
+            address: "t-beta-main",
+            engine: "claude",
+            title: "Beta Main",
+            labels: [HerdrLabels.project: "beta", HerdrLabels.projectRole: "main"],
+            cwd: "/Users/dev/.vela/projects/beta",
+            state: "live",
+            status: HerdrStatus(state: "blocked", app: "claude", msg: "Approve action?", kind: "permission")
+        )
+        let blockedSnap = HerdrSnapshot(connection: .connected, terminals: [blockedMain], sidebarTree: nil)
+        #expect(state.waitingCount(for: "beta", snapshot: blockedSnap) == 1)
+        #expect(state.waitingThreadCount(for: "beta", snapshot: blockedSnap) == 0)
+        #expect(state.indicator(for: "beta", snapshot: blockedSnap) == .waiting(1))
+
+        let workingMain = HerdrTerminal(
+            address: "t-beta-main",
+            engine: "claude",
+            title: "Beta Main",
+            labels: [HerdrLabels.project: "beta", HerdrLabels.projectRole: "main"],
+            cwd: "/Users/dev/.vela/projects/beta",
+            state: "live",
+            status: HerdrStatus(state: "working", app: "claude")
+        )
+        let workingSnap = HerdrSnapshot(connection: .connected, terminals: [workingMain], sidebarTree: nil)
+        #expect(state.waitingCount(for: "beta", snapshot: workingSnap) == 0)
+        #expect(state.workingCount(for: "beta", snapshot: workingSnap) == 1)
+        #expect(state.indicator(for: "beta", snapshot: workingSnap) == .working)
 
         // Thread launched -> quiet green working dot
         let t1 = makeThread(id: "thr_1", title: "API Wire", address: "t1", status: .working)

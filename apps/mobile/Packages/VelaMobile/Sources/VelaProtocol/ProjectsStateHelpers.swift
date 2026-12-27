@@ -415,11 +415,48 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
     }
 
+    /// Total waiting count for a project row and Inbox aggregation: waiting child threads plus a
+    /// live blocked/errored Main Coordinator terminal (which is hidden from standalone Agents/Inbox).
+    public func waitingCount(for slug: String, snapshot: HerdrSnapshot?) -> Int {
+        var count = waitingThreadCount(for: slug, snapshot: snapshot)
+        if let main = liveMainTerminal(for: slug, snapshot: snapshot),
+            main.isBlocked || main.status?.state == "error"
+        {
+            count += 1
+        }
+        return count
+    }
+
+    /// Total working count for a project row: working child threads plus an actively working Main
+    /// Coordinator terminal so freshly launched projects still surface the quiet working dot.
+    public func workingCount(for slug: String, snapshot: HerdrSnapshot?) -> Int {
+        var count = workingThreadCount(for: slug, snapshot: snapshot)
+        if let main = liveMainTerminal(for: slug, snapshot: snapshot),
+            main.status?.state == "working"
+        {
+            count += 1
+        }
+        return count
+    }
+
     public func indicator(for slug: String, snapshot: HerdrSnapshot?) -> ProjectRowIndicator {
         ProjectsHelpers.indicator(
-            waitingCount: waitingThreadCount(for: slug, snapshot: snapshot),
-            workingCount: workingThreadCount(for: slug, snapshot: snapshot)
+            waitingCount: waitingCount(for: slug, snapshot: snapshot),
+            workingCount: workingCount(for: slug, snapshot: snapshot)
         )
+    }
+
+    private func liveMainTerminal(for slug: String, snapshot: HerdrSnapshot?) -> HerdrTerminal? {
+        let project = infoBySlug[slug]?.project ?? projects.first(where: { $0.slug == slug })
+        guard let mainAddress = project?.mainTerminalAddress, !mainAddress.isEmpty else {
+            return nil
+        }
+        let threadAddresses = Set((infoBySlug[slug]?.threads ?? []).map(\.terminalAddress))
+        guard !threadAddresses.contains(mainAddress) else { return nil }
+        guard let live = snapshot?.terminals.first(where: { $0.address == mainAddress }), live.isLive else {
+            return nil
+        }
+        return live
     }
 
     private mutating func upsertProject(_ project: ProjectRecord) {

@@ -176,12 +176,16 @@ public final class ProjectsSessionModel {
         prStatusByThreadId[threadId]?.pr
     }
 
-    public func waitingCount(for slug: String) -> Int {
+    public func waitingThreadCount(for slug: String) -> Int {
         liveState.waitingThreadCount(for: slug, snapshot: session?.snapshot)
     }
 
+    public func waitingCount(for slug: String) -> Int {
+        liveState.waitingCount(for: slug, snapshot: session?.snapshot)
+    }
+
     public func workingCount(for slug: String) -> Int {
-        liveState.workingThreadCount(for: slug, snapshot: session?.snapshot)
+        liveState.workingCount(for: slug, snapshot: session?.snapshot)
     }
 
     public func indicator(for slug: String) -> ProjectRowIndicator {

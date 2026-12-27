@@ -51,7 +51,9 @@ public struct VelaRootView: View {
         let standalone = session.snapshot.map {
             HerdrSidebarQueries.needsYou(from: $0, excludingProjectTerminals: true).count
         } ?? 0
-        return standalone + session.projects.allPendingP2PApprovals.count
+        return standalone
+            + session.projects.allPendingP2PApprovals.count
+            + session.projects.totalWaitingOnYouCount
     }
 
     private var projectsBadgeCount: Int {
