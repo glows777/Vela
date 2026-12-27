@@ -11,6 +11,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   listDirectDrivers,
   listLocalVelaModelsDirect,
@@ -20,6 +22,9 @@ import {
   setDirectDefaultDriver,
   upsertDirectProvider,
 } from '../src/main/settings/models-direct.ts'
+import { I18nProvider } from '../src/renderer/i18n.tsx'
+import { ModelsActiveSection } from '../src/renderer/settings/models.tsx'
+import type { SettingsState } from '../src/shared/bridge.ts'
 import { MODELS_CONFIG_REQUEST } from '../src/shared/models-config.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
@@ -97,7 +102,21 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
         }
         return Response.json({
           id: 'chatcmpl-ok',
-          choices: [{ message: { role: 'assistant', content: 'OK' } }],
+          object: 'chat.completion',
+          created: 1_700_000_000,
+          model: 'lab-mini',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'OK' },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: {
+            prompt_tokens: 4,
+            completion_tokens: 1,
+            total_tokens: 5,
+          },
         })
       },
     })
@@ -118,7 +137,7 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
           },
         },
       ),
-    ).rejects.toThrow(/401/)
+    ).rejects.toThrow(/401|Unauthorized/i)
     expect(readFileSync(join(agentDir, 'auth.json'), 'utf8')).not.toContain(
       'sk-wrong-key',
     )
@@ -163,14 +182,16 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     expect(authOnDisk.openai?.key).toBe('sk-existing-openai-secret')
     expect(authOnDisk['local-lab']?.key).toBe('sk-verified-lab-key')
 
-    // 3. Direct local Vela models list includes openai + local-lab only (credentialed providers)
+    // 3. Direct local Vela models list derives from the full @glows777/vela catalog
+    // (including built-in catalog models like openai/gpt-4.1, not a truncated list)
     const velaModels = listLocalVelaModelsDirect({
       agentDir,
       userDataDir,
       env: {},
     })
     expect(velaModels.some((m) => m.id === 'local-lab/lab-mini')).toBe(true)
-    expect(velaModels.some((m) => m.id === 'openai/gpt-5.5')).toBe(true)
+    expect(velaModels.some((m) => m.id === 'openai/gpt-5.4')).toBe(true)
+    expect(velaModels.some((m) => m.id === 'openai/gpt-4.1')).toBe(true)
     expect(velaModels.some((m) => m.id.startsWith('anthropic/'))).toBe(false)
 
     // 4. Upsert & remove custom provider cleanly updates config.json & auth.json
@@ -304,6 +325,216 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     )
     expect(existsSync(join(agentDir, 'config.json'))).toBe(false)
     expect(existsSync(join(agentDir, 'auth.json'))).toBe(false)
+  })
+
+  test('verifies OpenAI Sign in with ChatGPT OAuth using chatGPTRequests rules and persists refreshed OAuth tokens', async () => {
+    const agentDir = makeTempDir('vela-models-oauth-')
+    const userDataDir = makeTempDir('vela-models-oauth-ud-')
+
+    writeFileSync(
+      join(agentDir, 'auth.json'),
+      JSON.stringify(
+        {
+          openai: {
+            type: 'oauth',
+            access: 'expired-access-token',
+            refresh: 'old-refresh-token',
+            expires: Date.now() - 60_000,
+            clientId: 'client-chatgpt-1',
+            scopes: [
+              'openid',
+              'profile',
+              'email',
+              'offline_access',
+              'resource.invoke',
+              'chatgpt.tokens.use.direct',
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    )
+
+    const seenRequests: Array<{
+      url: string
+      auth: string | null
+      body: Record<string, unknown> | string
+    }> = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const headers = new Headers(init?.headers)
+      if (url === 'https://auth.openai.com/api/accounts/oauth/token') {
+        const bodyText = String(init?.body ?? '')
+        seenRequests.push({ url, auth: null, body: bodyText })
+        return Response.json({
+          access_token: 'rotated-access-token',
+          refresh_token: 'rotated-refresh-token',
+          expires_in: 3600,
+          scope:
+            'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
+        })
+      }
+      if (url === 'https://api.openai.com/v1/responses') {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+          string,
+          unknown
+        >
+        seenRequests.push({
+          url,
+          auth: headers.get('authorization'),
+          body: parsedBody,
+        })
+        const ssePayload = `data: ${JSON.stringify({
+          type: 'response.completed',
+          response: {
+            id: 'resp_oauth_1',
+            created_at: 1_700_000_000,
+            model: 'gpt-4.1',
+            output: [
+              {
+                type: 'message',
+                id: 'msg_oauth_1',
+                role: 'assistant',
+                status: 'completed',
+                content: [{ type: 'output_text', text: 'OK', annotations: [] }],
+              },
+            ],
+            usage: {
+              input_tokens: 4,
+              output_tokens: 1,
+              total_tokens: 5,
+            },
+          },
+        })}\n\n`
+        return new Response(ssePayload, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      throw new Error(`Unexpected fetch URL in OAuth test: ${url}`)
+    }) as typeof globalThis.fetch
+
+    try {
+      const saved = await saveDirectModelSetup(
+        { agentDir, userDataDir, env: {} },
+        { provider: 'openai', model: 'gpt-4.1' },
+      )
+      expect(saved.model).toBe('openai/gpt-4.1')
+      expect(saved.providers.find((p) => p.name === 'openai')?.credential).toBe(
+        'OAuth (auth.json)',
+      )
+
+      expect(seenRequests.length).toBe(2)
+      expect(seenRequests[0]?.url).toBe(
+        'https://auth.openai.com/api/accounts/oauth/token',
+      )
+      expect(String(seenRequests[0]?.body)).toContain(
+        'grant_type=refresh_token',
+      )
+
+      const responsesCall = seenRequests[1]
+      expect(responsesCall?.url).toBe('https://api.openai.com/v1/responses')
+      expect(responsesCall?.auth).toBe('Bearer rotated-access-token')
+      const reqBody = responsesCall?.body as Record<string, unknown>
+      expect(reqBody.store).toBe(false)
+      expect(reqBody.stream).toBe(true)
+      expect(reqBody.max_output_tokens).toBeUndefined()
+
+      const persistedAuth = JSON.parse(
+        readFileSync(join(agentDir, 'auth.json'), 'utf8'),
+      ) as Record<string, { access?: string; refresh?: string }>
+      expect(persistedAuth.openai?.access).toBe('rotated-access-token')
+      expect(persistedAuth.openai?.refresh).toBe('rotated-refresh-token')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test('ModelsActiveSection surfaces config load errors distinctly and hides stale active model rows', () => {
+    const agentDir = makeTempDir('vela-models-corrupt-')
+    writeFileSync(join(agentDir, 'config.json'), '{ invalid json', {
+      mode: 0o600,
+    })
+    let loadError = ''
+    try {
+      readDirectModelsConfig({ agentDir, env: {} })
+    } catch (error) {
+      loadError = error instanceof Error ? error.message : String(error)
+    }
+    expect(loadError).toMatch(/Invalid JSON in config\.json/)
+
+    const staleSettings: SettingsState = {
+      folder: agentDir,
+      logPath: join(agentDir, 'logs', 'daemon.log'),
+      files: {
+        config: join(agentDir, 'config.json'),
+        auth: join(agentDir, 'auth.json'),
+      },
+      model: 'openai/stale-model-should-hide',
+      setup: { required: false },
+      lark: {
+        appId: '',
+        appSecretSaved: false,
+        chats: [],
+        envExpression: false,
+        enabled: false,
+        loaded: false,
+      },
+      providers: [
+        {
+          name: 'openai',
+          credential: 'auth.json',
+          custom: false,
+          models: [{ id: 'stale-model-should-hide' }],
+        },
+      ],
+      theme: 'system',
+    }
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en' },
+        createElement(ModelsActiveSection, {
+          loadError,
+          onRetry: () => {},
+          effectiveSettings: staleSettings,
+          provider: staleSettings.providers[0],
+          customProviders: [],
+          keySource: 'auth.json',
+          hasDirectBridge: true,
+          removingProvider: undefined,
+          onRemoveProvider: () => {},
+        }),
+      ),
+    )
+    expect(errorHtml).toContain('data-models-load-error="true"')
+    expect(errorHtml).toContain('role="alert"')
+    expect(errorHtml).toContain('Invalid JSON in config.json')
+    expect(errorHtml).not.toContain('openai/stale-model-should-hide')
+
+    const okHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        { locale: 'en' },
+        createElement(ModelsActiveSection, {
+          loadError: '',
+          onRetry: () => {},
+          effectiveSettings: staleSettings,
+          provider: staleSettings.providers[0],
+          customProviders: [],
+          keySource: 'auth.json',
+          hasDirectBridge: true,
+          removingProvider: undefined,
+          onRemoveProvider: () => {},
+        }),
+      ),
+    )
+    expect(okHtml).not.toContain('data-models-load-error="true"')
+    expect(okHtml).toContain('openai/stale-model-should-hide')
   })
 
   test('preload modelsConfig proxy forwards all 7 methods over MODELS_CONFIG_REQUEST', async () => {

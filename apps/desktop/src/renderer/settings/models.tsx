@@ -66,10 +66,122 @@ function formatThinkingLevel(level: string, t: TranslateFn): string {
   return level
 }
 
+export function ModelsActiveSection({
+  loadError,
+  onRetry,
+  effectiveSettings,
+  provider,
+  customProviders,
+  keySource,
+  hasDirectBridge,
+  removingProvider,
+  onRemoveProvider,
+}: {
+  loadError: string
+  onRetry: () => void
+  effectiveSettings: SettingsState
+  provider: SettingsState['providers'][number] | undefined
+  customProviders: SettingsState['providers']
+  keySource: string | undefined
+  hasDirectBridge: boolean
+  removingProvider: string | undefined
+  onRemoveProvider: (name: string) => void
+}) {
+  const { t } = useI18n()
+  if (loadError) {
+    return (
+      <div className={styles.card} data-models-load-error="true">
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <span className={styles.error} role="alert">
+              {loadError}
+            </span>
+          </div>
+          <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+            {t('common.action.retry')}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <>
+      <dl className={styles.rows}>
+        <Row
+          label={t('settings.models.model')}
+          value={effectiveSettings.model ?? t('settings.models.notSet')}
+          file="config.json"
+        />
+        {effectiveSettings.thinkingLevel ? (
+          <Row
+            label={t('settings.models.thinkingLevel')}
+            value={formatThinkingLevel(effectiveSettings.thinkingLevel, t)}
+            file="config.json"
+          />
+        ) : null}
+        <Row
+          label={t('settings.models.apiKey')}
+          value={
+            keySource
+              ? t('settings.models.apiKeySaved')
+              : t('settings.models.apiKeyNotSaved')
+          }
+          // Where the credential actually comes from: a key Vela did not store is not in auth.json.
+          file={keySource ?? 'auth.json'}
+        />
+        {provider?.custom ? (
+          <Row
+            label={t('settings.models.customProvider')}
+            value={`${provider.name} · ${provider.models.map((item) => item.id).join(', ')}`}
+            file="config.json"
+          />
+        ) : null}
+      </dl>
+
+      {customProviders.length > 0 && hasDirectBridge ? (
+        <div className={styles.card}>
+          {customProviders.map((item) => (
+            <div
+              key={item.name}
+              className={styles.cardRow}
+              data-custom-provider={item.name}
+            >
+              <div className={styles.cardMain}>
+                <div className={styles.cardTitle}>
+                  <span>{item.name}</span>
+                  <span className={styles.badge}>
+                    {t('settings.models.customProvider')}
+                  </span>
+                </div>
+                <div className={styles.cardSub}>
+                  {item.models.map((model) => model.id).join(', ')}
+                </div>
+              </div>
+              <div className={styles.rowActions}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={removingProvider !== undefined}
+                  onClick={() => onRemoveProvider(item.name)}
+                >
+                  {t('common.action.remove')}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 /** The model Vela answers with, backed directly by `~/.vela` config with zero daemon dependency. */
 export function Models({ settings }: { settings: SettingsState }) {
   const { t } = useI18n()
   const [directState, setDirectState] = useState<DirectModelsConfigState>()
+  const [directLoadError, setDirectLoadError] = useState('')
+  const [directLoadSeq, setDirectLoadSeq] = useState(0)
   const [editing, setEditing] = useState(false)
   const [drivers, setDrivers] = useState<EngineAvailability[]>()
   const [driversError, setDriversError] = useState('')
@@ -79,21 +191,28 @@ export function Models({ settings }: { settings: SettingsState }) {
   const [saveError, setSaveError] = useState('')
 
   useEffect(() => {
+    void directLoadSeq
     const directBridge = vela?.modelsConfig
     if (!directBridge) return
     let active = true
+    setDirectLoadError('')
     void directBridge
       .getState()
       .then((next) => {
         if (!active) return
+        setDirectLoadError('')
         setDirectState(next)
         applyDirectModelsConfig(next)
       })
-      .catch(() => {})
+      .catch((cause) => {
+        if (!active) return
+        setDirectState(undefined)
+        setDirectLoadError(errorMessage(cause))
+      })
     return () => {
       active = false
     }
-  }, [])
+  }, [directLoadSeq])
 
   useEffect(() => {
     void driverSeq
@@ -173,77 +292,26 @@ export function Models({ settings }: { settings: SettingsState }) {
           <h2 className={styles.title2}>{t('settings.models.title')}</h2>
           <p className={styles.note}>{t('settings.models.note')}</p>
         </div>
-        <Button variant="secondary" onClick={() => setEditing(true)}>
+        <Button
+          variant="secondary"
+          disabled={Boolean(directLoadError)}
+          onClick={() => setEditing(true)}
+        >
           {t('settings.models.changeButton')}
         </Button>
       </div>
       <p className={styles.groupLabel}>{t('settings.models.activeGroup')}</p>
-      <dl className={styles.rows}>
-        <Row
-          label={t('settings.models.model')}
-          value={effectiveSettings.model ?? t('settings.models.notSet')}
-          file="config.json"
-        />
-        {effectiveSettings.thinkingLevel ? (
-          <Row
-            label={t('settings.models.thinkingLevel')}
-            value={formatThinkingLevel(effectiveSettings.thinkingLevel, t)}
-            file="config.json"
-          />
-        ) : null}
-        <Row
-          label={t('settings.models.apiKey')}
-          value={
-            keySource
-              ? t('settings.models.apiKeySaved')
-              : t('settings.models.apiKeyNotSaved')
-          }
-          // Where the credential actually comes from: a key Vela did not store is not in auth.json.
-          file={keySource ?? 'auth.json'}
-        />
-        {provider?.custom ? (
-          <Row
-            label={t('settings.models.customProvider')}
-            value={`${provider.name} · ${provider.models.map((item) => item.id).join(', ')}`}
-            file="config.json"
-          />
-        ) : null}
-      </dl>
-
-      {customProviders.length > 0 && vela?.modelsConfig ? (
-        <div className={styles.card}>
-          {customProviders.map((item) => (
-            <div
-              key={item.name}
-              className={styles.cardRow}
-              data-custom-provider={item.name}
-            >
-              <div className={styles.cardMain}>
-                <div className={styles.cardTitle}>
-                  <span>{item.name}</span>
-                  <span className={styles.badge}>
-                    {t('settings.models.customProvider')}
-                  </span>
-                </div>
-                <div className={styles.cardSub}>
-                  {item.models.map((model) => model.id).join(', ')}
-                </div>
-              </div>
-              <div className={styles.rowActions}>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={removingProvider !== undefined}
-                  onClick={() => void removeCustomProvider(item.name)}
-                >
-                  {t('common.action.remove')}
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      <ModelsActiveSection
+        loadError={directLoadError}
+        onRetry={() => setDirectLoadSeq((seq) => seq + 1)}
+        effectiveSettings={effectiveSettings}
+        provider={provider}
+        customProviders={customProviders}
+        keySource={keySource}
+        hasDirectBridge={Boolean(vela?.modelsConfig)}
+        removingProvider={removingProvider}
+        onRemoveProvider={(name) => void removeCustomProvider(name)}
+      />
 
       <p className={styles.groupLabel}>{t('settings.models.enginesGroup')}</p>
       <p className={styles.note}>{t('settings.models.enginesNote')}</p>
@@ -352,6 +420,7 @@ export function Models({ settings }: { settings: SettingsState }) {
             settings={effectiveSettings}
             submitLabel={t('projects.setup.submitVerifySave')}
             onSaved={(next) => {
+              setDirectLoadError('')
               setDirectState(next)
               applyDirectModelsConfig(next)
             }}

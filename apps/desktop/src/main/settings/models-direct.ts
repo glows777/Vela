@@ -2,10 +2,26 @@
  * Direct Electron-free `~/.vela` (`<agentDir>/config.json` + `auth.json` +
  * `desktop-preferences.json`) service for `Settings › Models` and local Herdr
  * 5th-engine `vela` model catalog — zero `vela daemon` dependency.
+ *
+ * Reuses `@glows777/vela`'s `loadModels`, `fileCredentialStore`, and
+ * `memoryCredentialStore` directly so built-in models come from the full
+ * catalog and verification preserves provider-specific adapters & OAuth
+ * refresh/rotation (including OpenAI Sign in with ChatGPT).
  */
 
 import { accessSync, constants as fsConstants } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import {
+  type Credential,
+  type CredentialStore,
+  fileCredentialStore,
+  loadModels,
+  memoryCredentialStore,
+  type OAuthCredential,
+  type OAuthLogin,
+  type ProviderConfig,
+  type ProviderDefinition,
+} from '@glows777/vela'
 import {
   type ModelSetup,
   type ProviderApi,
@@ -26,20 +42,18 @@ import type {
 } from '../../shared/models-config.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import {
-  BUILTIN_PROVIDERS,
   DIRECT_PROVIDER_APIS,
   interpolateEnv,
   isPlainObject,
-  mergeProviderModels,
-  type RawProviderEntry,
   readRawAuth,
   readRawConfig,
-  resolveCredentialSource,
   updateAuthJson,
   updateConfigJson,
 } from './models-direct-store.ts'
 
 const VERIFY_TIMEOUT_MS = 60_000
+const OAUTH_MIN_VALIDITY_MS = 5 * 60 * 1000
+const OAUTH_REFRESH_TIMEOUT_MS = 15_000
 const VELA_THINKING_LEVELS: readonly (ThinkingLevel | 'max')[] = [
   'off',
   'minimal',
@@ -49,18 +63,24 @@ const VELA_THINKING_LEVELS: readonly (ThinkingLevel | 'max')[] = [
   'xhigh',
   'max',
 ]
+const RESERVED_PROVIDER_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
 
 export type DirectModelsConfigOptions = {
   agentDir: string
   userDataDir?: string
   env?: Record<string, string | undefined>
-  fetchFn?: typeof fetch
+  /** Optional provider definitions merged for testing or host extensions. */
+  extraProviders?: Record<string, ProviderDefinition>
   verifyModelFn?: (input: {
     provider: string
     model: string
-    api: ProviderApi
-    baseUrl: string
-    apiKey: string
+    definition: ProviderDefinition
+    credentials: CredentialStore
+    signal: AbortSignal
   }) => Promise<void>
 }
 
@@ -80,12 +100,6 @@ function normalizeHttpBaseUrl(raw: string): string {
   }
   return url.href
 }
-
-const RESERVED_PROVIDER_NAMES = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-])
 
 function normalizeProviderName(raw: unknown): string {
   const name = typeof raw === 'string' ? raw.trim() : ''
@@ -141,84 +155,99 @@ function validateModelSetup(raw: unknown): ModelSetup {
   }
 }
 
-async function defaultVerifyModel(input: {
-  provider: string
-  model: string
-  api: ProviderApi
-  baseUrl: string
-  apiKey: string
-  fetchFn?: typeof fetch
-}): Promise<void> {
-  const fetchImpl = input.fetchFn ?? fetch
-  const base = input.baseUrl.replace(/\/+$/, '')
-  const signal = AbortSignal.timeout(VERIFY_TIMEOUT_MS)
-  let endpoint: string
-  let headers: Record<string, string>
-  let body: Record<string, unknown>
+function expiresSoon(credential: OAuthCredential): boolean {
+  return Date.now() + OAUTH_MIN_VALIDITY_MS >= credential.expires
+}
 
-  if (input.api === 'anthropic-messages') {
-    endpoint = `${base}/messages`
-    headers = {
-      'content-type': 'application/json',
-      'x-api-key': input.apiKey,
-      'anthropic-version': '2023-06-01',
-    }
-    body = {
-      model: input.model,
-      max_tokens: 16,
-      messages: [{ role: 'user', content: 'Reply OK.' }],
-    }
-  } else if (input.api === 'openai-responses') {
-    endpoint = `${base}/responses`
-    headers = {
-      'content-type': 'application/json',
-      authorization: `Bearer ${input.apiKey}`,
-    }
-    body = {
-      model: input.model,
-      input: 'Reply OK.',
-      max_output_tokens: 16,
-    }
-  } else {
-    endpoint = `${base}/chat/completions`
-    headers = {
-      'content-type': 'application/json',
-      authorization: `Bearer ${input.apiKey}`,
-    }
-    body = {
-      model: input.model,
-      max_tokens: 16,
-      messages: [{ role: 'user', content: 'Reply OK.' }],
-    }
+function rotatedOAuth(
+  stored: Credential | undefined,
+  checked: Credential | undefined,
+): Credential | undefined {
+  if (stored?.type !== 'oauth' || checked?.type !== 'oauth') return undefined
+  return checked.access === stored.access && checked.refresh === stored.refresh
+    ? undefined
+    : checked
+}
+
+async function resolveProviderCredential(
+  store: CredentialStore,
+  provider: string,
+  oauth: OAuthLogin | undefined,
+): Promise<Credential | undefined> {
+  const stored = store.get(provider)
+  if (stored?.type !== 'oauth' || !expiresSoon(stored)) return stored
+  if (!oauth?.refresh) {
+    throw new Error(
+      `The OAuth token for ${provider} has expired and the provider cannot refresh it; run /login ${provider} to sign in again`,
+    )
   }
-
-  let response: Response
+  const refresh = oauth.refresh.bind(oauth)
   try {
-    response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
+    return await store.modify(provider, async (current) => {
+      if (current?.type !== 'oauth' || !expiresSoon(current)) return undefined
+      return refresh(current, AbortSignal.timeout(OAUTH_REFRESH_TIMEOUT_MS))
     })
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.name === 'TimeoutError' || error.name === 'AbortError')
-    ) {
-      throw new Error('The provider did not answer within a minute')
-    }
     throw new Error(
-      `Could not reach ${input.provider}: ${error instanceof Error ? error.message : String(error)}`,
+      `Refreshing the OAuth token for ${provider} failed: ${error instanceof Error ? error.message : String(error)}. Run /login ${provider} to sign in again`,
+      { cause: error },
     )
   }
+}
 
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).trim().slice(0, 240)
+async function verifyProviderWithDefinition(input: {
+  provider: string
+  model: string
+  definition: ProviderDefinition
+  credentials: CredentialStore
+  signal: AbortSignal
+}): Promise<void> {
+  const { provider, model, definition, credentials, signal } = input
+  const resolved = definition.createModel(model, {
+    provider,
+    credential: () =>
+      resolveProviderCredential(credentials, provider, definition.oauth),
+    channel: () => undefined,
+  })
+  const verifiable = resolved as unknown as {
+    doGenerate?: (options: Record<string, unknown>) => Promise<unknown>
+  }
+  if (
+    typeof resolved !== 'object' ||
+    resolved === null ||
+    typeof verifiable.doGenerate !== 'function'
+  ) {
     throw new Error(
-      detail
-        ? `${input.provider} rejected the request (${response.status}): ${detail}`
-        : `${input.provider} rejected the request (${response.status})`,
+      `Provider ${provider} did not return a verifiable language model for ${model}`,
     )
+  }
+  await verifiable.doGenerate({
+    prompt: [
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Reply OK.' }],
+      },
+    ],
+    maxOutputTokens: 16,
+    abortSignal: signal,
+  })
+}
+
+function loadProviderDefinitions(
+  options: DirectModelsConfigOptions,
+  rawProviders: Record<string, ProviderConfig>,
+  overrides?: Record<string, ProviderConfig>,
+): Record<string, ProviderDefinition> {
+  const env = options.env ?? process.env
+  const loaded = loadModels({
+    agentDir: options.agentDir,
+    env,
+    providers: rawProviders,
+    ...(overrides ? { overrides } : {}),
+  })
+  return {
+    ...loaded,
+    ...(overrides ? {} : (options.extraProviders ?? {})),
   }
 }
 
@@ -230,29 +259,29 @@ export function readDirectModelsConfig(
   const config = readRawConfig(options.agentDir)
   const auth = readRawAuth(options.agentDir)
   const rawProviders = isPlainObject(config.providers)
-    ? (config.providers as Record<string, RawProviderEntry>)
+    ? (config.providers as Record<string, ProviderConfig>)
     : {}
-
-  const names = new Set([
-    ...Object.keys(BUILTIN_PROVIDERS),
-    ...Object.keys(rawProviders),
-  ])
+  const providersMap = loadProviderDefinitions(options, rawProviders)
 
   const providers: SettingsState['providers'] = []
   let hasAvailableModel = false
 
-  for (const name of names) {
-    const builtin = BUILTIN_PROVIDERS[name]
-    const own = isPlainObject(rawProviders[name])
-      ? (rawProviders[name] as RawProviderEntry)
+  for (const [name, definition] of Object.entries(providersMap)) {
+    const models = (definition.models ?? []).map((item) => ({
+      id: item.id,
+      ...(item.contextWindow !== undefined
+        ? { contextWindow: item.contextWindow }
+        : {}),
+      ...(item.reasoning !== undefined ? { reasoning: item.reasoning } : {}),
+    }))
+    const source = definition.authSource
+      ? definition.authSource(auth[name])
       : undefined
-    const models = mergeProviderModels(builtin?.models ?? [], own?.models)
-    const { source } = resolveCredentialSource(name, own, builtin, auth, env)
     if (source && models.length > 0) hasAvailableModel = true
     providers.push({
       name,
       ...(source ? { credential: source } : {}),
-      custom: own !== undefined,
+      custom: Object.hasOwn(rawProviders, name),
       models,
     })
   }
@@ -309,95 +338,111 @@ export function readDirectModelsConfig(
   }
 }
 
-/** Validates, optionally verifies, and atomically writes model/provider/key directly to `<agentDir>`. */
+/** Validates, verifies via provider-aware adapter (preserving OAuth refresh/rotation), and atomically writes to `<agentDir>`. */
 export async function saveDirectModelSetup(
   options: DirectModelsConfigOptions,
   rawInput: unknown,
   saveOptions?: { verify?: boolean },
 ): Promise<DirectModelsConfigState> {
-  const env = options.env ?? process.env
   const input = validateModelSetup(rawInput)
   const config = readRawConfig(options.agentDir)
   const auth = readRawAuth(options.agentDir)
   const rawProviders = isPlainObject(config.providers)
-    ? (config.providers as Record<string, RawProviderEntry>)
+    ? (config.providers as Record<string, ProviderConfig>)
     : {}
 
-  const existingBuiltin = BUILTIN_PROVIDERS[input.provider]
-  const existingCustom = isPlainObject(rawProviders[input.provider])
-    ? (rawProviders[input.provider] as RawProviderEntry)
-    : undefined
-
-  if (input.custom && (existingBuiltin || existingCustom)) {
+  const mergedBefore = loadProviderDefinitions(options, rawProviders)
+  if (input.custom && mergedBefore[input.provider]) {
     throw new Error(
       `A provider named ${input.provider} already exists. Pick it above to change its model or key.`,
     )
   }
-  if (!input.custom && !existingBuiltin && !existingCustom) {
+
+  const preset: ProviderConfig | undefined = input.custom
+    ? {
+        api: input.custom.api,
+        baseUrl: input.custom.baseUrl,
+        models: [{ id: input.model }],
+      }
+    : undefined
+  const providersMap = loadProviderDefinitions(
+    options,
+    rawProviders,
+    preset ? { [input.provider]: preset } : undefined,
+  )
+  const definition = providersMap[input.provider]
+  if (!definition) {
     throw new Error(`No provider named ${input.provider}`)
   }
 
-  const existingCred = resolveCredentialSource(
-    input.provider,
-    existingCustom,
-    existingBuiltin,
-    auth,
-    env,
-  )
-  const effectiveKey = input.key ?? existingCred.secret
   const authPath = join(options.agentDir, 'auth.json')
-  if (!effectiveKey) {
+  const activeCredStore = fileCredentialStore(authPath)
+  const stored = auth[input.provider]
+  const storedOrNew: Credential | undefined = input.key
+    ? { type: 'api_key', key: input.key }
+    : stored
+  const memory = memoryCredentialStore(
+    storedOrNew ? { [input.provider]: storedOrNew } : {},
+  )
+  const source = definition.authSource
+    ? definition.authSource(storedOrNew)
+    : 'configured'
+  if (!source) {
     throw new Error(
       `No API key for ${input.provider}. Enter one; it is saved in ${authPath}.`,
     )
   }
 
-  const api: ProviderApi =
-    input.custom?.api ??
-    (DIRECT_PROVIDER_APIS.includes(existingCustom?.api as ProviderApi)
-      ? (existingCustom!.api as ProviderApi)
-      : undefined) ??
-    existingBuiltin?.api ??
-    'openai-completions'
-
-  const rawBaseUrl =
-    input.custom?.baseUrl ??
-    (typeof existingCustom?.baseUrl === 'string' && existingCustom.baseUrl
-      ? interpolateEnv(existingCustom.baseUrl, env)
-      : undefined) ??
-    (input.provider === 'openai' && env.OPENAI_API_BASE_URL?.trim()
-      ? env.OPENAI_API_BASE_URL.trim()
-      : existingBuiltin?.baseUrl) ??
-    ''
-
   if (saveOptions?.verify !== false) {
-    if (options.verifyModelFn) {
-      await options.verifyModelFn({
+    const signal = AbortSignal.timeout(VERIFY_TIMEOUT_MS)
+    const verifyImpl = options.verifyModelFn ?? verifyProviderWithDefinition
+    try {
+      await verifyImpl({
         provider: input.provider,
         model: input.model,
-        api,
-        baseUrl: rawBaseUrl,
-        apiKey: effectiveKey,
+        definition,
+        credentials: memory,
+        signal,
       })
-    } else {
-      await defaultVerifyModel({
-        provider: input.provider,
-        model: input.model,
-        api,
-        baseUrl: rawBaseUrl,
-        apiKey: effectiveKey,
-        fetchFn: options.fetchFn,
-      })
+    } catch (error) {
+      const kept =
+        input.key === undefined
+          ? rotatedOAuth(stored, memory.get(input.provider))
+          : undefined
+      if (kept) {
+        await activeCredStore.modify(input.provider, async () => kept)
+      }
+      if (
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      ) {
+        throw new Error(
+          kept
+            ? 'The provider did not answer within a minute. The renewed sign-in was saved.'
+            : 'The provider did not answer within a minute',
+        )
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(
+        kept ? `${message}. The renewed sign-in was saved.` : message,
+      )
     }
   }
 
+  const rotated =
+    input.key === undefined
+      ? rotatedOAuth(stored, memory.get(input.provider))
+      : undefined
   if (input.key) {
     updateAuthJson(options.agentDir, (current) => ({
       ...current,
       [input.provider]: { type: 'api_key', key: input.key! },
     }))
+  } else if (rotated) {
+    await activeCredStore.modify(input.provider, async () => rotated)
   }
 
+  const existingCustom = Object.hasOwn(rawProviders, input.provider)
   const ref = `${input.provider}/${input.model}`
   updateConfigJson(options.agentDir, (current) => {
     const next: Record<string, unknown> = { ...current, model: ref }
@@ -524,6 +569,12 @@ export function removeDirectProvider(
   removeOptions?: { removeCredential?: boolean },
 ): DirectModelsConfigState {
   const name = normalizeProviderName(provider)
+  const builtins = loadModels({
+    agentDir: options.agentDir,
+    env: options.env ?? {},
+    providers: {},
+  })
+  const isBuiltin = Object.hasOwn(builtins, name)
 
   updateConfigJson(options.agentDir, (current) => {
     const next: Record<string, unknown> = { ...current }
@@ -536,7 +587,7 @@ export function removeDirectProvider(
       else delete next.providers
     }
     if (
-      !BUILTIN_PROVIDERS[name] &&
+      !isBuiltin &&
       typeof next.model === 'string' &&
       next.model.startsWith(`${name}/`)
     ) {

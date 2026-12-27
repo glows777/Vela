@@ -90,14 +90,29 @@ function isReadonlyShmError(error: unknown): boolean {
   )
 }
 
+function openImmutableVelaDb(dbPath: string): DatabaseSync {
+  const uri = pathToFileURL(resolve(dbPath))
+  uri.searchParams.set('mode', 'ro')
+  uri.searchParams.set('immutable', '1')
+  return new DatabaseSync(uri, { readOnly: true })
+}
+
 function withReadonlyVelaDb<T>(
   agentDir: string,
   fn: (db: DatabaseSync) => T,
 ): T | undefined {
   const dbPath = join(agentDir, 'vela.db')
   if (!existsSync(dbPath)) return undefined
+  const hasWalSidecars = () =>
+    existsSync(`${dbPath}-wal`) || existsSync(`${dbPath}-shm`)
   let db: DatabaseSync | undefined
   try {
+    if (!hasWalSidecars()) {
+      // Open cleanly checkpointed or rollback-journal DBs as immutable so SQLite
+      // never creates -wal/-shm sidecars on writable Linux/macOS filesystems.
+      db = openImmutableVelaDb(dbPath)
+      return fn(db)
+    }
     db = new DatabaseSync(dbPath, { readOnly: true })
     try {
       db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 1500;')
@@ -112,16 +127,8 @@ function withReadonlyVelaDb<T>(
       // Ignore close error on failed open.
     }
     db = undefined
-    if (
-      isReadonlyShmError(error) &&
-      existsSync(dbPath) &&
-      !existsSync(`${dbPath}-wal`) &&
-      !existsSync(`${dbPath}-shm`)
-    ) {
-      const uri = pathToFileURL(resolve(dbPath))
-      uri.searchParams.set('mode', 'ro')
-      uri.searchParams.set('immutable', '1')
-      db = new DatabaseSync(uri, { readOnly: true })
+    if (isReadonlyShmError(error) && existsSync(dbPath) && !hasWalSidecars()) {
+      db = openImmutableVelaDb(dbPath)
       return fn(db)
     }
     throw error

@@ -10,11 +10,11 @@
  */
 
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
-import { extractPendingToolCalls } from '../herdr/approval-prompt-align.ts'
 import {
   getHerdrApproval,
   resolveHerdrApproval,
 } from '../herdr/approval-service.ts'
+import { readPendingApprovalToolCalls } from '../herdr/approval-subagent-calls.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import {
   createHostServiceRouter,
@@ -235,12 +235,11 @@ export function createDesktopProjectsWiring(
   options: DesktopProjectsWiringOptions,
 ): DesktopProjectsWiring {
   const router = options.router ?? createHostServiceRouter()
-  const readPendingCalls = async (address: string) => {
-    const state = await options.herdrRuntime.transcriptService
-      .getTranscript(address, false, false)
-      .catch(() => null)
-    return state ? extractPendingToolCalls(state.messages) : []
-  }
+  const readPendingCalls = (address: string) =>
+    readPendingApprovalToolCalls(
+      options.herdrRuntime.transcriptService,
+      address,
+    )
   const runtime = new ProjectRuntime({
     herdr: {
       client: options.herdrRuntime.client,
