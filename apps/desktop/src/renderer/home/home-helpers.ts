@@ -1,6 +1,7 @@
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { SupportedLocale, TranslateFn } from '../../shared/i18n/index.ts'
 import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
+import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
 import { countWord, sessionProjectId } from '../format.ts'
 import { herdrTerminalTone } from '../herdr/herdr-sidebar-model.ts'
 import {
@@ -90,27 +91,34 @@ export function homeSummary(
   snapshot: Snapshot,
   t: TranslateFn,
   herdrSnapshot?: HerdrSnapshot,
+  projectsV2?: { projectCount: number; workingCount: number },
 ): string {
   const lark = snapshot.connections.lark
-  const running = Object.values(snapshot.sessions).filter(
+  const legacyRunning = Object.values(snapshot.sessions).filter(
     (session) =>
       !session.archived &&
       session.chatKind !== 'quick' &&
       sessionProjectId(session) !== null &&
       (session.state === 'running' || session.state === 'queued'),
   ).length
+  const running = legacyRunning + (projectsV2?.workingCount ?? 0)
+  const projectCount = projectsV2
+    ? projectsV2.projectCount + snapshot.projects.length
+    : snapshot.projects.length
   const herdrLive =
     herdrSnapshot?.connection === 'connected'
       ? herdrSnapshot.terminals.filter(
           (term) =>
-            term.state === 'live' && classifyHerdrTerminal(term) === 'agent',
+            term.state === 'live' &&
+            classifyHerdrTerminal(term) === 'agent' &&
+            (!projectsV2 || !term.labels[PROJECT_LABEL_KEY]?.trim()),
         ).length
       : 0
   return [
     running > 0
       ? t('nav.home.summarySessionsRunning', { count: running })
       : undefined,
-    t('nav.home.summaryProjects', { count: snapshot.projects.length }),
+    t('nav.home.summaryProjects', { count: projectCount }),
     herdrLive > 0
       ? t('nav.home.summaryAgentsLive', { count: herdrLive })
       : undefined,

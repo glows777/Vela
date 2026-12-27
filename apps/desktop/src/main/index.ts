@@ -530,7 +530,10 @@ async function startDesktop() {
         onLocaleChanged: handleLocaleChanged,
         onPreferencesChanged: handlePreferencesChanged,
         getHerdrLocalRoots: () =>
-          collectHerdrLocalRoots(singleCore?.herdrController.runtime),
+          collectHerdrLocalRoots(
+            singleCore?.herdrController.runtime,
+            singleCore?.projectsController.wiring,
+          ),
       })
     } catch (error) {
       hostError = true

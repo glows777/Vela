@@ -1,0 +1,356 @@
+import { expect, test } from 'bun:test'
+import type { Page } from 'playwright'
+import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
+import {
+  initialSettings,
+  setupRendererHarness,
+} from '../renderer-test-harness.ts'
+import { installProjectsV2E3Bridge } from './projects-v2-e3-e2e-fixture.ts'
+import { createE3FixtureSeed } from './projects-v2-e3-e2e-seed.ts'
+
+async function waitUntil(
+  check: () => Promise<boolean>,
+  label: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await Bun.sleep(40)
+  }
+  throw new Error(`Timed out waiting for: ${label}`)
+}
+
+let page: Page
+const { openRenderer } = setupRendererHarness((p) => {
+  page = p
+})
+
+test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines (no output) -> 3-Tab Borderless Project Settings -> Single-Core Home/Memory/Routines/⌘K/HUD navigate', async () => {
+  const now = Date.UTC(2026, 11, 27, 9, 30, 0)
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+
+  const script = await page.addInitScript(
+    installProjectsV2E3Bridge,
+    createE3FixtureSeed({
+      settingsArg: initialSettings,
+      nowMs: now,
+      projLabelKey: PROJECT_LABEL_KEY,
+    }),
+  )
+
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+
+  try {
+    await openRenderer()
+
+    // 1. Single-core Home aggregates Projects v2 waiting thread + inline P2P approval + standalone Herdr blocked
+    await page
+      .locator('[data-home-project-v2-waiting="vela-core:th-1"]')
+      .waitFor()
+    await page.locator('[data-home-p2p-approval="p2p-home-1"]').waitFor()
+    await page
+      .locator('[data-home-project-v2-recent="vela-core:th-2"]')
+      .waitFor()
+    await page.getByText('Confirm standalone run').waitFor()
+
+    // Resolve P2P approval inline on Home
+    await page
+      .locator(
+        '[data-home-p2p-approval="p2p-home-1"] [data-p2p-decision="allow_once"]',
+      )
+      .click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () => window.__e3Harness!.getState().p2pDecisions.length === 1,
+        ),
+      'Home P2P decision recorded',
+    )
+
+    // 2. Open Project v2 -> Overview › Library tree-table
+    await page.locator('[data-sidebar-project-v2="vela-core"]').click()
+    await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-overview-tab="library"]').click()
+    await page.locator('[data-overview-library="vela-core"]').waitFor()
+
+    // Verify Artifacts pinned first, linked badge, footer path, zero permanent dropzone
+    await page.locator('[data-library-row="Artifacts"]').waitFor()
+    await page
+      .locator('[data-library-linked-badge="@linked/design-kit"]')
+      .waitFor()
+    expect(
+      await page.locator('[data-library-drag-banner="true"]').count(),
+    ).toBe(0)
+    expect(
+      await page.locator('[data-library-footer="true"]').innerText(),
+    ).toContain('~/.vela/projects/vela-core/library')
+
+    // Grid / List toggle & Type filter
+    await page.locator('[data-library-view="grid"]').click()
+    await page.locator('[data-library-grid="true"]').waitFor()
+    await page.locator('[data-library-view="list"]').click()
+    await page.locator('[data-library-list="true"]').waitFor()
+
+    // + Add -> New folder, Upload from device, Link local folder
+    await page.locator('[data-library-add-btn="true"]').click()
+    await page.locator('[data-library-action="new-folder"]').click()
+    await page.locator('#lib-new-folder-name').fill('specs')
+    await page.locator('[data-library-new-folder-submit="true"]').click()
+    await page.locator('[data-library-row="specs"]').waitFor()
+
+    await page.locator('[data-library-add-btn="true"]').click()
+    await page.locator('[data-library-action="upload"]').click()
+    await page.locator('[data-library-row="roadmap.md"]').waitFor()
+
+    await page.locator('[data-library-add-btn="true"]').click()
+    await page.locator('[data-library-action="link-folder"]').click()
+    await page.getByText('linked-docs').waitFor()
+
+    // Expand linked folder -> preview linked JSON file (must NOT send both @linked/... and linkedFolderId!)
+    await page.locator('[data-library-activate="@linked/design-kit"]').click()
+    await page
+      .locator('[data-library-activate="@linked/design-kit/tokens.json"]')
+      .click()
+    await page
+      .locator('[data-library-preview-dialog="@linked/design-kit/tokens.json"]')
+      .waitFor()
+    await page.getByText('#fcfbfa').waitFor()
+    await page.locator('[data-library-preview-close="true"]').click()
+
+    // Expand Artifacts -> Preview thread artifact -> click Open <Thread> -> jumps to Thread!
+    await page.locator('[data-library-activate="Artifacts"]').click()
+    await page
+      .locator('[data-library-activate="Artifacts/auth-review.md"]')
+      .click()
+    await page
+      .locator('[data-library-preview-dialog="Artifacts/auth-review.md"]')
+      .waitFor()
+    await page
+      .getByText('All token rotation invariants verified cleanly.')
+      .waitFor()
+    await page.locator('[data-library-preview-open-thread="th-1"]').click()
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    // Back to Overview -> Routines tab
+    await page.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-overview-tab="routines"]').click()
+    await page.locator('[data-overview-routines="vela-core"]').waitFor()
+    await page
+      .locator(
+        '[data-routine-card="rt-cron-1"][data-routine-last-status="no_output"]',
+      )
+      .waitFor()
+    await page.locator('[data-routine-run="rt-cron-1"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__e3Harness!.getState().routineRuns.includes('rt-cron-1'),
+        ),
+      'routine runNow invoked',
+    )
+    await page.locator('[data-overview-add-routine="true"]').click()
+    await page.locator('#proj-v2-routine-name').fill('PR Webhook Triage')
+    await page.getByText('GitHub Webhook', { exact: true }).click()
+    await page.locator('#proj-v2-routine-prompt').fill('Triage incoming PR')
+    await page.locator('[data-project-routine-submit="true"]').click()
+    await page.getByText('PR Webhook Triage').waitFor()
+
+    // 3. Borderless 3-Tab Project Settings modal (General / Memory / Repositories)
+    await page.locator('[data-project-settings-btn="vela-core"]').click()
+    await page.locator('[data-project-settings-v2="vela-core"]').waitFor()
+    expect(await page.locator('[data-settings-v2-tab]').count()).toBe(3)
+
+    // General: active P2P grant pills -> turning off P2P revokes all grants
+    await page.locator('[data-settings-p2p-grants="true"]').waitFor()
+    await page.locator('[data-settings-p2p-toggle="true"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(() => {
+          const s = window.__e3Harness!.getState()
+          return s.p2pEnabled === false && s.grantCount === 0
+        }),
+      'P2P toggle revoked all grants',
+    )
+    expect(
+      await page.locator('[data-settings-p2p-grants="true"]').count(),
+    ).toBe(0)
+
+    // Delete project opens DeleteProjectV2Dialog with dirty worktree warning -> cancel
+    await page.locator('[data-settings-delete-btn="true"]').click()
+    await page.locator('[data-delete-worktree-warning="true"]').waitFor()
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-delete-worktree-warning="true"]')
+          .count()) === 0,
+      'Delete dialog closed',
+    )
+
+    // Memory tab: instructions.md dirty Save changes ⌘↵ + MEMORY.md drill-in + quick-add
+    await page.locator('[data-settings-v2-tab="memory"]').click()
+    await page.locator('[data-settings-tab-panel="memory"]').waitFor()
+    expect(
+      await page.locator('[data-settings-instructions-save="true"]').count(),
+    ).toBe(0)
+    const instrBox = page.locator('[data-settings-instructions-input="true"]')
+    await instrBox.fill('# Updated Rules\nShip clean.')
+    await page.locator('[data-settings-instructions-save="true"]').waitFor()
+    await instrBox.press(`${modKey}+Enter`)
+    await waitUntil(
+      () =>
+        page.evaluate(() =>
+          window.__e3Harness!.getState().instructions.includes('Updated Rules'),
+        ),
+      'instructions saved via Cmd/Ctrl+Enter',
+    )
+
+    // Drill into MEMORY.md -> inspect -> delete -> back to Memory
+    await page.locator('[data-settings-open-memory-file="MEMORY.md"]').click()
+    await page.locator('[data-settings-memory-drilldown="MEMORY.md"]').waitFor()
+    await page
+      .locator('[data-settings-memory-delete="architecture.md"]')
+      .click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () => window.__e3Harness!.getState().projectMemoryNames.length === 0,
+        ),
+      'memory entry deleted inside drill-in',
+    )
+    await page.locator('[data-settings-memory-back="true"]').click()
+    await page.locator('[data-settings-open-memory-file="MEMORY.md"]').waitFor()
+
+    // Fixed bottom quick-add note bar -> appends into MEMORY.md
+    await page
+      .locator('[data-settings-memory-quick-input="true"]')
+      .fill('Prefer single-core ProjectRuntime')
+    await page.locator('[data-settings-memory-quick-submit="true"]').click()
+    await waitUntil(
+      () =>
+        page.evaluate(
+          () => window.__e3Harness!.getState().projectMemoryNames.length === 1,
+        ),
+      'quick-add appended note into MEMORY.md',
+    )
+
+    // Repositories tab: add repo + setup script + auto-sleep
+    await page.locator('[data-settings-v2-tab="repositories"]').click()
+    await page.locator('[data-settings-tab-panel="repositories"]').waitFor()
+    await page.locator('[data-settings-add-repo-btn="true"]').click()
+    await page
+      .locator('[data-settings-add-repo-path="true"]')
+      .fill('/srv/vela-remote')
+    await page.locator('[data-settings-add-repo-submit="true"]').click()
+    await waitUntil(
+      () => page.evaluate(() => window.__e3Harness!.getState().repoCount === 2),
+      'repo added in Repositories tab',
+    )
+
+    // Clearing setup script stays empty instead of snapping back to default
+    const setupInput = page.locator('[data-settings-setup-script="true"]')
+    await setupInput.fill('')
+    await setupInput.blur()
+    await waitUntil(
+      () =>
+        page.evaluate(() => window.__e3Harness!.getState().setupScript === ''),
+      'cleared setup script persisted empty',
+    )
+    expect(await setupInput.inputValue()).toBe('')
+
+    // Close Settings modal
+    await page.locator('[data-settings-v2-close="true"]').click()
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-project-settings-v2="vela-core"]')
+          .count()) === 0,
+      'Project Settings closed',
+    )
+
+    // 4. Global Memory & Global Routines wired to ProjectRuntime
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Memory' })
+      .click()
+    await page.locator('[data-memory-page-v2="true"]').waitFor()
+    await page.getByText('Code style').first().waitFor()
+
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Routines' })
+      .click()
+    await page.locator('[data-routines-page-v2="true"]').waitFor()
+    await page.locator('[data-routines-v2-group="vela-core"]').waitFor()
+    await page.getByText('Nightly audit').waitFor()
+
+    // 5. ⌘K Command Palette -> jump to Project v2 + Handoff Main
+    await page.keyboard.press(`${modKey}+k`)
+    const paletteInput = page.getByRole('combobox', {
+      name: 'Command palette search',
+    })
+    await paletteInput.waitFor()
+    await paletteInput.fill('Vela Website')
+    await page
+      .getByRole('option', { name: /Vela Website/ })
+      .first()
+      .click()
+    await page.locator('[data-project-workspace="vela-website"]').waitFor()
+
+    // 6. Coalesced Notification HUD click event -> jumps straight to vela-core + th-1
+    await page.evaluate(() => {
+      window.__e3Harness!.emitProjectEvent({
+        type: 'navigate_project',
+        projectSlug: 'vela-core',
+        threadId: 'th-1',
+      })
+    })
+    await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    // Navigate back to Threads list, close Overview, switch to Home, then jump to (vela-core, th-1) -> MUST reopen Overview + th-1!
+    await page.locator('[data-thread-drilldown-back="true"]').click()
+    await page.locator('[data-overview-close="true"]').click()
+    await waitUntil(
+      async () =>
+        (await page.locator('[data-project-overview="true"]').count()) === 0,
+      'Overview closed on vela-core',
+    )
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Home' })
+      .click()
+    await page
+      .locator('[data-home-project-v2-waiting="vela-core:th-1"]')
+      .click()
+    await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-project-overview="true"]').waitFor()
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    // Repeat same (vela-core, th-1) jump after closing back to Threads list on same project
+    await page.locator('[data-thread-drilldown-back="true"]').click()
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-project-thread-drilldown="th-1"]')
+          .count()) === 0,
+      'back to Threads list before repeat HUD jump',
+    )
+    await page.evaluate(() => {
+      window.__e3Harness!.emitProjectEvent({
+        type: 'navigate_project',
+        projectSlug: 'vela-core',
+        threadId: 'th-1',
+      })
+    })
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 60_000)

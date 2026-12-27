@@ -249,7 +249,7 @@ const ABNORMAL_FINISH_REASONS = new Set([
   'aborted',
 ])
 
-function isErroredFinishedTerminal(terminal: HerdrTerminal): boolean {
+export function isErroredFinishedTerminal(terminal: HerdrTerminal): boolean {
   if (terminal.status?.state === 'error') return true
   if (terminal.signal !== null) return true
   if (terminal.exit_code !== null && terminal.exit_code !== 0) return true

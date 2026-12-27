@@ -12,6 +12,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
@@ -26,6 +27,8 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
+import { OverviewLibraryTab } from './overview-library.tsx'
+import { OverviewRoutinesTab } from './overview-routines.tsx'
 import {
   ProjectInlineContext,
   type ProjectInlineContextValue,
@@ -59,6 +62,7 @@ import { ThreadFullscreenDialog } from './thread-fullscreen-dialog.tsx'
 export function ProjectWorkspacePage({
   slug,
   initialThreadId = null,
+  initialThreadRequest = null,
   herdrSnapshot,
   sidebarCollapsed,
   isMac,
@@ -69,6 +73,7 @@ export function ProjectWorkspacePage({
 }: {
   slug: string
   initialThreadId?: string | null
+  initialThreadRequest?: { threadId: string | null; seq: number } | null
   herdrSnapshot?: HerdrSnapshot
   sidebarCollapsed: boolean
   isMac: boolean
@@ -94,10 +99,15 @@ export function ProjectWorkspacePage({
     shallowEqual,
   )
 
+  const effectiveInitialThreadId =
+    initialThreadRequest !== null
+      ? initialThreadRequest.threadId
+      : initialThreadId
   const [overviewTab, setOverviewTab] = useState<OverviewTabId>('threads')
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
-    initialThreadId,
+    effectiveInitialThreadId,
   )
+  const appliedJumpSeqRef = useRef<number>(initialThreadRequest?.seq ?? 0)
   const [fullscreenThreadId, setFullscreenThreadId] = useState<string | null>(
     null,
   )
@@ -111,7 +121,8 @@ export function ProjectWorkspacePage({
   if (trackedSlug !== slug) {
     setTrackedSlug(slug)
     setOverviewTab('threads')
-    setActiveThreadId(initialThreadId)
+    setActiveThreadId(effectiveInitialThreadId)
+    appliedJumpSeqRef.current = initialThreadRequest?.seq ?? 0
     setFullscreenThreadId(null)
     setNewThreadOpen(false)
     setPrevMainsOpen(false)
@@ -120,12 +131,22 @@ export function ProjectWorkspacePage({
   }
 
   useEffect(() => {
+    if (initialThreadRequest) {
+      if (initialThreadRequest.seq === appliedJumpSeqRef.current) return
+      appliedJumpSeqRef.current = initialThreadRequest.seq
+      if (initialThreadRequest.threadId) {
+        setActiveThreadId(initialThreadRequest.threadId)
+        setOverviewTab('threads')
+        setProjectOverviewOpen(slug, true)
+      }
+      return
+    }
     if (initialThreadId) {
       setActiveThreadId(initialThreadId)
       setOverviewTab('threads')
       setProjectOverviewOpen(slug, true)
     }
-  }, [slug, initialThreadId])
+  }, [slug, initialThreadId, initialThreadRequest])
 
   useEffect(() => {
     void loadProjectDetail(slug)
@@ -384,8 +405,18 @@ export function ProjectWorkspacePage({
           terminalsByAddress={terminalsByAddress}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
-          librarySlot={librarySlot}
-          routinesSlot={routinesSlot}
+          librarySlot={
+            librarySlot ?? (
+              <OverviewLibraryTab
+                project={project}
+                threads={threads}
+                onOpenThread={openThread}
+              />
+            )
+          }
+          routinesSlot={
+            routinesSlot ?? <OverviewRoutinesTab project={project} />
+          }
           onSelectThread={openThread}
           onBackToThreads={() => setActiveThreadId(null)}
           onOpenNewThread={() => setNewThreadOpen(true)}

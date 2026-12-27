@@ -128,33 +128,103 @@ export type SimpleMessageKey =
   | "projects.v2.delete.desc" | "projects.v2.delete.inspectingWorktrees"
   | "projects.v2.delete.unmerged" | "projects.v2.fullscreen.closeAria"
   | "projects.v2.fullscreen.unavailable" | "projects.v2.fullscreen.waking"
+  | "projects.v2.library.addButton" | "projects.v2.library.addMenuAria"
+  | "projects.v2.library.brokenLinked" | "projects.v2.library.collapseFolder"
+  | "projects.v2.library.colModified" | "projects.v2.library.colName"
+  | "projects.v2.library.colSize" | "projects.v2.library.dropHint" | "projects.v2.library.empty"
+  | "projects.v2.library.emptyFiltered" | "projects.v2.library.expandFolder"
+  | "projects.v2.library.filterAll" | "projects.v2.library.filterButton"
+  | "projects.v2.library.filterCode" | "projects.v2.library.filterFolders"
+  | "projects.v2.library.filterImages" | "projects.v2.library.filterJson"
+  | "projects.v2.library.filterMarkdown" | "projects.v2.library.filterOther"
+  | "projects.v2.library.gridView" | "projects.v2.library.linkedBadge"
+  | "projects.v2.library.linkedFolderLabel" | "projects.v2.library.linkLocalFolder"
+  | "projects.v2.library.listView" | "projects.v2.library.loading" | "projects.v2.library.newFolder"
+  | "projects.v2.library.newFolderCreate" | "projects.v2.library.newFolderDesc"
+  | "projects.v2.library.newFolderLabel" | "projects.v2.library.newFolderPlaceholder"
+  | "projects.v2.library.newFolderTitle" | "projects.v2.library.openSourceThread"
+  | "projects.v2.library.preview" | "projects.v2.library.previewCloseAria"
+  | "projects.v2.library.previewLoading" | "projects.v2.library.remove"
+  | "projects.v2.library.revealInFinder" | "projects.v2.library.unlink"
+  | "projects.v2.library.uploadFromDevice" | "projects.v2.library.viewModeAria"
   | "projects.v2.main.composerPlaceholder" | "projects.v2.main.emptySubtitle"
   | "projects.v2.main.startCoordinator" | "projects.v2.main.startHint"
-  | "projects.v2.moveToProject.noProjects" | "projects.v2.moveToProject.title"
-  | "projects.v2.newProject.addRepo" | "projects.v2.newProject.desc"
-  | "projects.v2.newProject.hostAria" | "projects.v2.newProject.hostLocal"
-  | "projects.v2.newProject.nameLabel" | "projects.v2.newProject.namePlaceholder"
-  | "projects.v2.newProject.removeRepoAria" | "projects.v2.newProject.repoPathPlaceholder"
-  | "projects.v2.newProject.repoRequired" | "projects.v2.newProject.reposLabel"
-  | "projects.v2.newProject.title" | "projects.v2.newThread.desc"
-  | "projects.v2.newThread.engineLabel" | "projects.v2.newThread.promptLabel"
-  | "projects.v2.newThread.promptPlaceholder" | "projects.v2.newThread.repoLabel"
-  | "projects.v2.newThread.startButton" | "projects.v2.newThread.title"
-  | "projects.v2.newThread.titleLabel" | "projects.v2.newThread.titlePlaceholder"
-  | "projects.v2.overview.aria" | "projects.v2.overview.closeAria"
-  | "projects.v2.overview.routinesSlotEmpty" | "projects.v2.overview.tabLibrary"
-  | "projects.v2.overview.tabRoutines" | "projects.v2.overview.tabsAria"
-  | "projects.v2.overview.tabThreads" | "projects.v2.p2p.allowOnce" | "projects.v2.p2p.alwaysAllow"
-  | "projects.v2.p2p.alwaysAllowHint" | "projects.v2.p2p.deny" | "projects.v2.p2p.heading"
-  | "projects.v2.p2p.settledDenied" | "projects.v2.p2pDialog.bodyLabel"
-  | "projects.v2.p2pDialog.bodyPlaceholder" | "projects.v2.p2pDialog.modeAsk"
-  | "projects.v2.p2pDialog.modeLabel" | "projects.v2.p2pDialog.modeNotify"
-  | "projects.v2.p2pDialog.sendButton" | "projects.v2.p2pDialog.targetLabel"
-  | "projects.v2.p2pDialog.title" | "projects.v2.previousMains.desc"
-  | "projects.v2.previousMains.empty" | "projects.v2.previousMains.title"
-  | "projects.v2.proposal.allStarted" | "projects.v2.proposal.autoWorktree"
-  | "projects.v2.proposal.dismiss" | "projects.v2.proposal.heading" | "projects.v2.proposal.open"
-  | "projects.v2.proposal.start" | "projects.v2.rename.fieldLabel" | "projects.v2.rename.title"
+  | "projects.v2.memory.accountLabel" | "projects.v2.memory.accountShort"
+  | "projects.v2.memory.scopeAccount" | "projects.v2.moveToProject.noProjects"
+  | "projects.v2.moveToProject.title" | "projects.v2.newProject.addRepo"
+  | "projects.v2.newProject.desc" | "projects.v2.newProject.hostAria"
+  | "projects.v2.newProject.hostLocal" | "projects.v2.newProject.nameLabel"
+  | "projects.v2.newProject.namePlaceholder" | "projects.v2.newProject.removeRepoAria"
+  | "projects.v2.newProject.repoPathPlaceholder" | "projects.v2.newProject.repoRequired"
+  | "projects.v2.newProject.reposLabel" | "projects.v2.newProject.title"
+  | "projects.v2.newThread.desc" | "projects.v2.newThread.engineLabel"
+  | "projects.v2.newThread.promptLabel" | "projects.v2.newThread.promptPlaceholder"
+  | "projects.v2.newThread.repoLabel" | "projects.v2.newThread.startButton"
+  | "projects.v2.newThread.title" | "projects.v2.newThread.titleLabel"
+  | "projects.v2.newThread.titlePlaceholder" | "projects.v2.overview.aria"
+  | "projects.v2.overview.closeAria" | "projects.v2.overview.routinesSlotEmpty"
+  | "projects.v2.overview.tabLibrary" | "projects.v2.overview.tabRoutines"
+  | "projects.v2.overview.tabsAria" | "projects.v2.overview.tabThreads"
+  | "projects.v2.p2p.allowOnce" | "projects.v2.p2p.alwaysAllow" | "projects.v2.p2p.alwaysAllowHint"
+  | "projects.v2.p2p.deny" | "projects.v2.p2p.heading" | "projects.v2.p2p.settledDenied"
+  | "projects.v2.p2pDialog.bodyLabel" | "projects.v2.p2pDialog.bodyPlaceholder"
+  | "projects.v2.p2pDialog.modeAsk" | "projects.v2.p2pDialog.modeLabel"
+  | "projects.v2.p2pDialog.modeNotify" | "projects.v2.p2pDialog.sendButton"
+  | "projects.v2.p2pDialog.targetLabel" | "projects.v2.p2pDialog.title"
+  | "projects.v2.previousMains.desc" | "projects.v2.previousMains.empty"
+  | "projects.v2.previousMains.title" | "projects.v2.proposal.allStarted"
+  | "projects.v2.proposal.autoWorktree" | "projects.v2.proposal.dismiss"
+  | "projects.v2.proposal.heading" | "projects.v2.proposal.open" | "projects.v2.proposal.start"
+  | "projects.v2.rename.fieldLabel" | "projects.v2.rename.title" | "projects.v2.routines.addButton"
+  | "projects.v2.routines.cronExprLabel" | "projects.v2.routines.cronExprPlaceholder"
+  | "projects.v2.routines.cronPresetDaily" | "projects.v2.routines.cronPresetHourly"
+  | "projects.v2.routines.cronPresetWeekdays" | "projects.v2.routines.cronPresetWeekly"
+  | "projects.v2.routines.cronTzLabel" | "projects.v2.routines.cronTzPlaceholder"
+  | "projects.v2.routines.dialogDesc" | "projects.v2.routines.disabled"
+  | "projects.v2.routines.editTitle" | "projects.v2.routines.empty"
+  | "projects.v2.routines.enabledLabel" | "projects.v2.routines.engineDefault"
+  | "projects.v2.routines.engineLabel" | "projects.v2.routines.globalMeta"
+  | "projects.v2.routines.heading" | "projects.v2.routines.nameLabel"
+  | "projects.v2.routines.namePlaceholder" | "projects.v2.routines.neverRun"
+  | "projects.v2.routines.newTitle" | "projects.v2.routines.noOutput"
+  | "projects.v2.routines.projectLabel" | "projects.v2.routines.promptHint"
+  | "projects.v2.routines.promptLabel" | "projects.v2.routines.promptPlaceholder"
+  | "projects.v2.routines.runNow" | "projects.v2.routines.saveButton"
+  | "projects.v2.routines.triggerCron" | "projects.v2.routines.triggerLabel"
+  | "projects.v2.routines.triggerWebhook" | "projects.v2.routines.webhookEventLabel"
+  | "projects.v2.routines.webhookEventPlaceholder" | "projects.v2.routines.webhookFilterLabel"
+  | "projects.v2.routines.webhookFilterPlaceholder" | "projects.v2.routines.webhookRepoLabel"
+  | "projects.v2.routines.webhookRepoPlaceholder" | "projects.v2.settings.archiveButton"
+  | "projects.v2.settings.archiveDesc" | "projects.v2.settings.archiveTitle"
+  | "projects.v2.settings.autoMemoryDesc" | "projects.v2.settings.autoMemoryTitle"
+  | "projects.v2.settings.autoSleepDesc" | "projects.v2.settings.autoSleepTitle"
+  | "projects.v2.settings.closeAria" | "projects.v2.settings.coordinatorDesc"
+  | "projects.v2.settings.coordinatorTitle" | "projects.v2.settings.defaultEffort"
+  | "projects.v2.settings.defaultModel" | "projects.v2.settings.defaultThreadDesc"
+  | "projects.v2.settings.defaultThreadTitle" | "projects.v2.settings.deleteButton"
+  | "projects.v2.settings.deleteDesc" | "projects.v2.settings.deleteTitle"
+  | "projects.v2.settings.discardChanges" | "projects.v2.settings.effortAria"
+  | "projects.v2.settings.engineAria" | "projects.v2.settings.goalDesc"
+  | "projects.v2.settings.goalPlaceholder" | "projects.v2.settings.goalTitle"
+  | "projects.v2.settings.instructionsDesc" | "projects.v2.settings.instructionsPlaceholder"
+  | "projects.v2.settings.instructionsTitle" | "projects.v2.settings.memoryBack"
+  | "projects.v2.settings.memoryDeleteEntry" | "projects.v2.settings.memoryEmptyEntries"
+  | "projects.v2.settings.memoryEmptyFiles" | "projects.v2.settings.memoryFilesLabel"
+  | "projects.v2.settings.memoryIndexSubtitle" | "projects.v2.settings.memoryQuickAddAria"
+  | "projects.v2.settings.memoryQuickAddPlaceholder"
+  | "projects.v2.settings.memoryQuickAddSubmitAria" | "projects.v2.settings.memoryReadEveryThread"
+  | "projects.v2.settings.modelCustomPlaceholder" | "projects.v2.settings.modelPickerAria"
+  | "projects.v2.settings.modelsTitle" | "projects.v2.settings.nameTitle"
+  | "projects.v2.settings.navGeneral" | "projects.v2.settings.navLabel"
+  | "projects.v2.settings.navMemory" | "projects.v2.settings.navRepositories"
+  | "projects.v2.settings.p2pDesc" | "projects.v2.settings.p2pTitle"
+  | "projects.v2.settings.p2pToggleTitle" | "projects.v2.settings.repoAddBranchLabel"
+  | "projects.v2.settings.repoAddButton" | "projects.v2.settings.repoAddConfirm"
+  | "projects.v2.settings.repoAddPathLabel" | "projects.v2.settings.repoEmpty"
+  | "projects.v2.settings.repoHostLocal" | "projects.v2.settings.reposDesc"
+  | "projects.v2.settings.reposTitle" | "projects.v2.settings.setupScriptDesc"
+  | "projects.v2.settings.setupScriptTitle" | "projects.v2.settings.useAccountMemoryDesc"
+  | "projects.v2.settings.useAccountMemoryTitle" | "projects.v2.settings.worktreeRuntimeTitle"
   | "projects.v2.sidebar.archive" | "projects.v2.sidebar.delete" | "projects.v2.sidebar.pin"
   | "projects.v2.sidebar.pinnedAria" | "projects.v2.sidebar.rename" | "projects.v2.sidebar.unpin"
   | "projects.v2.thread.emptyConversation" | "projects.v2.thread.forwardedPrompt"
@@ -231,7 +301,17 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.delete.inspectionFailed": { readonly count: number }
   readonly "projects.v2.delete.riskyWarning": { readonly count: number }
   readonly "projects.v2.delete.title": { readonly name: string | number }
+  readonly "projects.v2.library.binaryDesc": { readonly mime: string | number; readonly size: string | number }
+  readonly "projects.v2.library.fileCount": { readonly count: number }
+  readonly "projects.v2.library.fileTooLarge": { readonly limit: string | number; readonly name: string | number }
+  readonly "projects.v2.library.folderItemCount": { readonly count: number }
+  readonly "projects.v2.library.generatedBy": { readonly thread: string | number }
+  readonly "projects.v2.library.loadMore": { readonly loaded: string | number; readonly total: string | number }
+  readonly "projects.v2.library.previewOpenThread": { readonly thread: string | number }
+  readonly "projects.v2.library.rowActionsAria": { readonly name: string | number }
+  readonly "projects.v2.library.truncatedNotice": { readonly loaded: string | number; readonly total: string | number }
   readonly "projects.v2.main.sshRepoTag": { readonly machine: string | number }
+  readonly "projects.v2.memory.indexMeta": { readonly count: string | number }
   readonly "projects.v2.moveToProject.desc": { readonly name: string | number }
   readonly "projects.v2.newProject.repoPathAria": { readonly index: string | number }
   readonly "projects.v2.overview.librarySlotEmpty": { readonly slug: string | number }
@@ -241,5 +321,14 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.pill.openInOverview": { readonly title: string | number }
   readonly "projects.v2.proposal.dismissAria": { readonly title: string | number }
   readonly "projects.v2.proposal.startBatch": { readonly count: number }
+  readonly "projects.v2.routines.deleteAria": { readonly name: string | number }
+  readonly "projects.v2.routines.editAria": { readonly name: string | number }
+  readonly "projects.v2.routines.runNowAria": { readonly name: string | number }
+  readonly "projects.v2.routines.toggleAria": { readonly name: string | number }
+  readonly "projects.v2.settings.charCount": { readonly count: string | number; readonly max: string | number }
+  readonly "projects.v2.settings.p2pRevokeAria": { readonly project: string | number }
+  readonly "projects.v2.settings.repoDefaultBranch": { readonly branch: string | number }
+  readonly "projects.v2.settings.repoRemoveAria": { readonly path: string | number }
+  readonly "projects.v2.settings.saveChanges": { readonly shortcut: string | number }
   readonly "projects.v2.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
 }

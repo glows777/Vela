@@ -24,7 +24,11 @@ import {
   PROJECTS_REQUEST,
   type ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
-import { FakeHerdrCore, makeTerminalRecord } from '../herdr-fake-core.ts'
+import {
+  FakeHerdrCore,
+  makeTerminalRecord,
+  waitFor,
+} from '../herdr-fake-core.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
@@ -503,5 +507,144 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     expect(existsSync(sockHandle!.socketPath)).toBe(false)
     expect(existsSync(lockPath)).toBe(false)
     expect(existsSync(sockHandle!.controllerTokenPath)).toBe(false)
+  })
+
+  test('rebuilds cachedLocalRoots on unlink/repo-removal/delete and falls through to launchMain when mainTerminalAddress is dead', async () => {
+    const rootDir = makeTempDir('vp-e3-r1-')
+    const agentDir = join(rootDir, 'a')
+    const repoDir = makeTempDir('vp-e3-repo-')
+    const linkedDir = makeTempDir('vp-e3-lnk-')
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    core.terminals.set(
+      'dead-main',
+      makeTerminalRecord('dead-main', {
+        argv: ['claude'],
+        cwd: rootDir,
+        state: 'finished',
+      }),
+    )
+    await core.listen()
+
+    const herdrRuntime = createHerdrRuntime(
+      { socketPath: core.socketPath, home: rootDir },
+      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
+    )
+    activeRuntimes.push(herdrRuntime)
+    herdrRuntime.client.start()
+    const deadline = Date.now() + 2_000
+    while (
+      herdrRuntime.client.getSnapshot().connection !== 'connected' &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(10)
+    }
+    expect(herdrRuntime.client.getSnapshot().connection).toBe('connected')
+
+    const wiring = createDesktopProjectsWiring({
+      herdrRuntime,
+      agentDir,
+      runtimeOptions: {
+        sleepPolicyOptions: { sweepIntervalMs: 0 },
+        routinePollIntervalMs: 0,
+        routineExecutor: undefined,
+      },
+    })
+    activeWirings.push(wiring)
+    await wiring.start()
+
+    const proj = await wiring.runtime.createProject({
+      name: 'Roots Test',
+      repos: [
+        { id: 'r1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    const linked = (await wiring.dispatchLocalRequest({
+      method: 'library',
+      action: 'linkFolder',
+      projectSlug: proj.slug,
+      hostPath: linkedDir,
+    })) as { id: string }
+    expect(wiring.getLocalRoots()).toContain(repoDir)
+    expect(wiring.getLocalRoots()).toContain(linkedDir)
+
+    await wiring.dispatchLocalRequest({
+      method: 'library',
+      action: 'unlinkFolder',
+      projectSlug: proj.slug,
+      idOrTarget: linked.id,
+    })
+    expect(wiring.getLocalRoots()).not.toContain(linkedDir)
+
+    await wiring.dispatchLocalRequest({
+      method: 'updateProject',
+      projectSlug: proj.slug,
+      patch: { repos: [] },
+    })
+    await wiring.runtime.updateProject(proj.slug, {
+      mainTerminalAddress: 'dead-main',
+    })
+    expect(wiring.getLocalRoots()).not.toContain(repoDir)
+
+    const routine = (await wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'upsert',
+      projectSlug: proj.slug,
+      routine: {
+        name: 'Dead Main Recovery',
+        prompt: 'Check health',
+        enabled: true,
+        trigger: { kind: 'cron', expression: '0 9 * * *' },
+      },
+    })) as { id: string }
+    const runPromise = wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'runNow',
+      projectSlug: proj.slug,
+      routineId: routine.id,
+    }) as Promise<{ status: string; output?: string; terminalAddress?: string }>
+    await waitFor(
+      () => [...core.terminals.keys()].some((addr) => addr !== 'dead-main'),
+      2_000,
+      'dead-main recovery launch',
+    )
+    const launchedAddr = [...core.terminals.keys()].find(
+      (addr) => addr !== 'dead-main',
+    )!
+    const conn = core.latestConnection()
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'created',
+        terminal: launchedAddr,
+        data: core.terminals.get(launchedAddr),
+      },
+    })
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: launchedAddr,
+        data: { status: { state: 'working', app: 'claude' }, status_ms: 100 },
+      },
+    })
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: launchedAddr,
+        data: {
+          status: { state: 'done', app: 'claude', msg: 'Health OK' },
+          status_ms: 200,
+        },
+      },
+    })
+    const runRes = await runPromise
+    expect(runRes.status).toBe('ok')
+    expect(runRes.output).toBe('Health OK')
+    expect(runRes.terminalAddress).toBe(launchedAddr)
   })
 })

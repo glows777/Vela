@@ -29,6 +29,10 @@ import {
 } from '../../shared/i18n/index.ts'
 import type { NotificationHudEngine } from '../../shared/notification-hud.ts'
 import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+} from '../../shared/projects.ts'
+import {
   defaultHudStateLabel,
   formatNotificationPreview,
   HUD_PREVIEW_TIMEOUT_MS,
@@ -457,6 +461,11 @@ export class HerdrNotificationController {
 
     const seenAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
+      // Worker threads and archived mains are coalesced per-project by ProjectNotificationCoalescer;
+      // live project Main Coordinators (`vela.role === 'main'`) keep direct HUD alerts.
+      const projectSlug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
+      const projectRole = terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
+      if (projectSlug && projectRole !== 'main') continue
       seenAddresses.add(terminal.address)
       const currentState =
         terminal.state === 'live' ? (terminal.status?.state ?? '') : 'finished'

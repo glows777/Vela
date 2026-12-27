@@ -18,7 +18,6 @@ import type {
 import { PageHero } from '../components/page-hero.tsx'
 import { projectName } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
-import { lintMemoryNotes, listMemoryNotes } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
@@ -34,6 +33,11 @@ import {
 } from './memory-model.ts'
 import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import { styles } from './memory-page-styles.ts'
+import {
+  legacyMemoryBackend,
+  projectsV2MemoryBackend,
+  useProjectsV2MemoryTargets,
+} from './projects-v2-memory-backend.ts'
 import { useMemoryNoteEditor } from './use-memory-note-editor.tsx'
 
 const CATEGORY_IDS: readonly MemoryCategoryFilter[] = [
@@ -56,17 +60,24 @@ const isMac = navigator.platform.startsWith('Mac')
 /** Vela, eyes closed, hands together: holding on to something. */
 const RECALL_CROP = { x: 0.16, y: 0.16, width: 0.72, height: 0.43 }
 
-/** Warm-canvas Memory browser & flush editor wired to `runtime.memory.*`. */
+/** Warm-canvas Memory browser & flush editor wired to `ProjectRuntime` (v2) or legacy `runtime.memory.*`. */
 export function MemoryPage({
-  projects,
+  projects: legacyProjects,
+  projectsV2Enabled = false,
   requestedScope,
   navigationGuard,
 }: {
   projects: readonly Project[]
+  projectsV2Enabled?: boolean
   requestedScope?: { scope: MemoryScopeFilter; seq: number }
   navigationGuard?: RefObject<((proceed: () => void) => void) | undefined>
 }) {
   const { t } = useI18n()
+  const v2Projects = useProjectsV2MemoryTargets(projectsV2Enabled)
+  const projects = projectsV2Enabled ? v2Projects : legacyProjects
+  const backend = projectsV2Enabled
+    ? projectsV2MemoryBackend
+    : legacyMemoryBackend
   const [scope, setScope] = useState<MemoryScopeFilter>(
     () => requestedScope?.scope ?? 'all',
   )
@@ -93,8 +104,8 @@ export function MemoryPage({
       try {
         if (targetScope === 'global') {
           const [list, lint] = await Promise.all([
-            listMemoryNotes(null),
-            lintMemoryNotes(null),
+            backend.listNotes(null),
+            backend.lintNotes(null),
           ])
           if (!isCurrentLoad()) return
           setNotes(list)
@@ -103,8 +114,8 @@ export function MemoryPage({
         }
         if (targetScope !== 'all') {
           const [list, lint] = await Promise.all([
-            listMemoryNotes(targetScope),
-            lintMemoryNotes(targetScope),
+            backend.listNotes(targetScope),
+            backend.lintNotes(targetScope),
           ])
           if (!isCurrentLoad()) return
           setNotes(list)
@@ -116,11 +127,13 @@ export function MemoryPage({
           ...projects.map((p) => p.id),
         ]
         const [noteResults, lintResults] = await Promise.all([
-          Promise.allSettled(targets.map((id) => listMemoryNotes(id))),
-          Promise.allSettled(targets.map((id) => lintMemoryNotes(id))),
+          Promise.allSettled(targets.map((id) => backend.listNotes(id))),
+          Promise.allSettled(targets.map((id) => backend.lintNotes(id))),
         ])
         if (!isCurrentLoad()) return
-        const globalShort = t('projects.memory.scopeGlobalShort')
+        const globalShort = projectsV2Enabled
+          ? t('projects.v2.memory.accountShort')
+          : t('projects.memory.scopeGlobalShort')
         const combinedNotes = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
             scopeLabel: formatMemoryScopeLabel(id, projects, globalShort),
@@ -156,7 +169,7 @@ export function MemoryPage({
         }
       }
     },
-    [projects, t],
+    [backend, projects, projectsV2Enabled, t],
   )
 
   useEffect(() => {
@@ -197,6 +210,7 @@ export function MemoryPage({
       setLintReports((cur) =>
         cur.filter((report) => memoryNoteKey(report.entry) !== key),
       ),
+    backend,
   })
 
   useImperativeHandle(navigationGuard ?? null, () => guardDiscard, [
@@ -243,23 +257,28 @@ export function MemoryPage({
     [t],
   )
 
-  const globalShort = t('projects.memory.scopeGlobalShort')
+  const globalShort = projectsV2Enabled
+    ? t('projects.v2.memory.accountShort')
+    : t('projects.memory.scopeGlobalShort')
+  const globalAllLabel = projectsV2Enabled
+    ? t('projects.v2.memory.scopeAccount')
+    : t('projects.memory.scopeGlobalAll')
 
   const scopeOptions = useMemo(
     () => [
       { value: 'all', label: t('projects.memory.scopeAllProjects') },
-      { value: 'global', label: t('projects.memory.scopeGlobalAll') },
+      { value: 'global', label: globalAllLabel },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
-    [projects, t],
+    [globalAllLabel, projects, t],
   )
 
   const targetScopeOptions = useMemo(
     () => [
-      { value: '__global__', label: t('projects.memory.scopeGlobalAll') },
+      { value: '__global__', label: globalAllLabel },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
-    [projects, t],
+    [globalAllLabel, projects],
   )
 
   const empty = !loading && !error && notes.length === 0 && !draft
@@ -284,6 +303,7 @@ export function MemoryPage({
   return (
     <div
       className={styles.page}
+      data-memory-page-v2={projectsV2Enabled ? 'true' : undefined}
       data-update-blocked={dirty || saving || undefined}
     >
       <div className={styles.column}>

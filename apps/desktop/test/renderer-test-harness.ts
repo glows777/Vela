@@ -219,7 +219,8 @@ app.whenReady().then(() => {
     }
     await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
     await page
-      .getByRole('button', { name: 'Engine and model', exact: true })
+      .locator('form.vela-composer-anchor')
+      .first()
       .waitFor({ timeout: 12_000 })
   }
 

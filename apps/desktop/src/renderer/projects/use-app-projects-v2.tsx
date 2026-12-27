@@ -1,18 +1,32 @@
 /**
  * App-level Projects v2 integration hook extracted from `app.tsx` so `app.tsx`
  * stays strictly below 800 lines while cleanly wiring Projects v2 routing,
- * sidebar badges, `NewProjectV2Dialog`, and `Move to Project…` adoption.
+ * sidebar badges, `NewProjectV2Dialog`, `ProjectSettingsV2Dialog`,
+ * `Move to Project…` adoption, `⌘K` palette context, and coalesced HUD clicks.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
-import type { View } from '../frame/view-history.ts'
-import { useHerdrSelector } from '../herdr/herdr-store.ts'
 import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  type ProjectRecord,
+} from '../../shared/projects.ts'
+import { errorMessage } from '../errors.ts'
+import type { View } from '../frame/view-history.ts'
+import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
+import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
+import { handoffProjectMain } from './projects-actions.ts'
+import type { ProjectsV2PaletteContext } from './projects-palette.ts'
+import {
+  getProjectsBridge,
+  getProjectsStoreSnapshot,
   hasProjectsV2Bridge,
+  setProjectOverviewOpen,
   shallowEqual,
   startProjectsStore,
   totalProjectsWaitingCount,
+  updateProjectsStoreState,
   useProjectsSelector,
 } from './projects-store.ts'
 import { SidebarProjectsV2 } from './sidebar-projects.tsx'
@@ -29,13 +43,17 @@ export function useAppProjectsV2({
   const hasBridge = hasProjectsV2Bridge()
   const [creatingV2, setCreatingV2] = useState(false)
   const [initialThreadBySlug, setInitialThreadBySlug] = useState<
-    Record<string, string | null>
+    Record<string, { threadId: string | null; seq: number }>
   >({})
+  const threadJumpSeqRef = useRef(0)
   const [moveTerminalTarget, setMoveTerminalTarget] = useState<{
     terminal: HerdrTerminal
     title: string
   } | null>(null)
-  const [, setV2SettingsSlug] = useState<string | null>(null)
+  const [settingsTarget, setSettingsTarget] = useState<{
+    slug: string
+    tab: ProjectSettingsV2Tab
+  } | null>(null)
 
   useEffect(() => {
     if (hasBridge) startProjectsStore()
@@ -69,14 +87,32 @@ export function useAppProjectsV2({
 
   const openProjectV2 = useCallback(
     (slug: string, threadId?: string) => {
-      setInitialThreadBySlug((prev) => ({ ...prev, [slug]: threadId ?? null }))
+      const seq = ++threadJumpSeqRef.current
+      if (threadId) setProjectOverviewOpen(slug, true)
+      setInitialThreadBySlug((prev) => ({
+        ...prev,
+        [slug]: { threadId: threadId ?? null, seq },
+      }))
       navigate({ name: 'project-v2', slug })
     },
     [navigate],
   )
 
+  // Handle coalesced Desktop Notification HUD click -> jump straight to Project/Thread.
+  useEffect(() => {
+    if (!hasBridge) return
+    const bridge = getProjectsBridge()
+    if (!bridge) return
+    return bridge.onEvent((event) => {
+      if (event.type === 'navigate_project') {
+        openProjectV2(event.projectSlug, event.threadId)
+      }
+    })
+  }, [hasBridge, openProjectV2])
+
   const handleProjectV2Removed = useCallback(
     (slug: string) => {
+      setSettingsTarget((cur) => (cur?.slug === slug ? null : cur))
       if (view.name === 'project-v2' && view.slug === slug) {
         navigate({ name: 'home' })
       }
@@ -103,23 +139,92 @@ export function useAppProjectsV2({
     navigate,
   ])
 
-  const openV2Settings = useCallback((slug: string) => {
-    setV2SettingsSlug(slug)
+  const openV2Settings = useCallback(
+    (slug: string, tab: ProjectSettingsV2Tab = 'general') => {
+      setSettingsTarget({ slug, tab })
+    },
+    [],
+  )
+
+  const closeV2Settings = useCallback(() => setSettingsTarget(null), [])
+  const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
+
+  const handoffMain = useCallback((slug: string) => {
+    void handoffProjectMain(slug).catch((cause) => {
+      const msg = errorMessage(cause)
+      updateProjectsStoreState((prev) => {
+        const cur = prev.detailsBySlug[slug]
+        return {
+          ...prev,
+          detailErrorsBySlug: { ...prev.detailErrorsBySlug, [slug]: msg },
+          ...(cur
+            ? {
+                detailsBySlug: {
+                  ...prev.detailsBySlug,
+                  [slug]: { ...cur, error: msg },
+                },
+              }
+            : {}),
+        }
+      })
+    })
   }, [])
 
-  const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
+  const toggleOverview = useCallback((slug: string) => {
+    const cur = Boolean(getProjectsStoreSnapshot().overviewOpenBySlug[slug])
+    setProjectOverviewOpen(slug, !cur)
+  }, [])
+
+  const openTerminalIfProjectMain = useCallback(
+    (address: string): boolean => {
+      if (!enabled) return false
+      const slug = resolveProjectMainSlugForTerminal(
+        address,
+        getProjectsStoreSnapshot().projects,
+        getHerdrSnapshot().terminals,
+      )
+      if (!slug) return false
+      openProjectV2(slug)
+      return true
+    },
+    [enabled, openProjectV2],
+  )
+
+  const paletteContext = useMemo<ProjectsV2PaletteContext>(
+    () => ({
+      enabled,
+      projects: enabled ? projectsCore.projects : [],
+      activeSlug: view.name === 'project-v2' ? view.slug : undefined,
+      openProjectV2,
+      openProjectV2Settings: openV2Settings,
+      handoffProjectV2Main: handoffMain,
+    }),
+    [
+      enabled,
+      projectsCore.projects,
+      view,
+      openProjectV2,
+      openV2Settings,
+      handoffMain,
+    ],
+  )
 
   return {
     enabled,
     projects: enabled ? projectsCore.projects : [],
     waitingCount,
-    hasModalOpen: creatingV2 || Boolean(moveTerminalTarget),
+    hasModalOpen:
+      creatingV2 || Boolean(moveTerminalTarget) || Boolean(settingsTarget),
     openNewProjectV2: () => setCreatingV2(true),
-    initialThreadForView: (activeView: View) =>
+    openProjectV2,
+    initialThreadRequestForView: (activeView: View) =>
       activeView.name === 'project-v2'
         ? (initialThreadBySlug[activeView.slug] ?? null)
         : null,
     openV2Settings,
+    toggleOverview,
+    openTerminalIfProjectMain,
+    paletteContext,
     openMoveToProject: enabled
       ? (terminal: HerdrTerminal, title: string) =>
           setMoveTerminalTarget({ terminal, title })
@@ -149,8 +254,26 @@ export function useAppProjectsV2({
       moveTarget: moveTerminalTarget,
       onCloseMoveTarget: closeMoveToProject,
       onAdopted: openProjectV2,
+      settingsTarget,
+      onCloseSettings: closeV2Settings,
+      onProjectRemoved: handleProjectV2Removed,
     },
   }
+}
+
+export function resolveProjectMainSlugForTerminal(
+  address: string,
+  projects: readonly ProjectRecord[],
+  terminals: readonly HerdrTerminal[],
+): string | null {
+  const byMain = projects.find((p) => p.mainTerminalAddress === address)
+  if (byMain) return byMain.slug
+  const term = terminals.find((t) => t.address === address)
+  const slug = term?.labels[PROJECT_LABEL_KEY]?.trim()
+  if (slug && term?.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main') {
+    return slug
+  }
+  return null
 }
 
 export function sidebarCurrentForView(view: View): string {
@@ -166,11 +289,13 @@ export function needsHerdrForView(
   paletteOpen: boolean,
   creatingAgent: boolean,
   creatingFastAgent: boolean,
+  projectSettingsOpen = false,
 ): boolean {
   return (
     paletteOpen ||
     creatingAgent ||
     creatingFastAgent ||
+    projectSettingsOpen ||
     view.name === 'home' ||
     view.name === 'agent' ||
     view.name === 'archived-agent' ||

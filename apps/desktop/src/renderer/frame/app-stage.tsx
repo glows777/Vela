@@ -75,8 +75,10 @@ export function AppStage({
   onOpenModelsSettings,
   onOpenLarkSettings,
   onOpenProjectSettings,
+  projectsV2Enabled = false,
+  onOpenProjectV2,
   onOpenProjectV2Settings,
-  projectV2InitialThreadId,
+  projectV2InitialThreadRequest,
   onToggleSidebar,
   onFullViewSessionChange,
   onCloseInspector,
@@ -118,8 +120,13 @@ export function AppStage({
   onOpenModelsSettings: () => void
   onOpenLarkSettings: () => void
   onOpenProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
+  projectsV2Enabled?: boolean
+  onOpenProjectV2?: (slug: string, threadId?: string) => void
   onOpenProjectV2Settings?: (slug: string) => void
-  projectV2InitialThreadId?: string | null
+  projectV2InitialThreadRequest?: {
+    threadId: string | null
+    seq: number
+  } | null
   onToggleSidebar: () => void
   onFullViewSessionChange: (sessionId?: string) => void
   onCloseInspector: () => void
@@ -176,7 +183,7 @@ export function AppStage({
       ) : view.name === 'project-v2' ? (
         <ProjectWorkspacePage
           slug={view.slug}
-          initialThreadId={projectV2InitialThreadId}
+          initialThreadRequest={projectV2InitialThreadRequest}
           herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
@@ -210,10 +217,15 @@ export function AppStage({
           {headerBar}
           <main className={styles.content}>
             {view.name === 'routines' ? (
-              <RoutinesPage snapshot={snapshot} />
+              <RoutinesPage
+                snapshot={snapshot}
+                projectsV2Enabled={projectsV2Enabled}
+                onOpenProjectV2={onOpenProjectV2}
+              />
             ) : view.name === 'memory' ? (
               <MemoryPage
                 projects={snapshot.projects}
+                projectsV2Enabled={projectsV2Enabled}
                 requestedScope={memoryScopeRequest}
                 navigationGuard={memoryNavigationGuard}
               />
@@ -227,8 +239,10 @@ export function AppStage({
                 resumePick={resume?.homePick}
                 snapshot={snapshot}
                 herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
+                projectsV2Enabled={projectsV2Enabled}
                 focusSignal={focusSignal}
                 onOpenProject={onOpenProjectPage}
+                onOpenProjectV2={onOpenProjectV2}
                 onOpenSession={onOpenSession}
                 onOpenAgent={onOpenAgent}
                 onNewProject={onOpenNewProject}
