@@ -78,7 +78,7 @@ export function AppStage({
   projectsV2Enabled = false,
   onOpenProjectV2,
   onOpenProjectV2Settings,
-  projectV2InitialThreadId,
+  projectV2InitialThreadRequest,
   onToggleSidebar,
   onFullViewSessionChange,
   onCloseInspector,
@@ -123,7 +123,10 @@ export function AppStage({
   projectsV2Enabled?: boolean
   onOpenProjectV2?: (slug: string, threadId?: string) => void
   onOpenProjectV2Settings?: (slug: string) => void
-  projectV2InitialThreadId?: string | null
+  projectV2InitialThreadRequest?: {
+    threadId: string | null
+    seq: number
+  } | null
   onToggleSidebar: () => void
   onFullViewSessionChange: (sessionId?: string) => void
   onCloseInspector: () => void
@@ -180,7 +183,7 @@ export function AppStage({
       ) : view.name === 'project-v2' ? (
         <ProjectWorkspacePage
           slug={view.slug}
-          initialThreadId={projectV2InitialThreadId}
+          initialThreadRequest={projectV2InitialThreadRequest}
           herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}

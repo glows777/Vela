@@ -303,6 +303,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.delete.title": { readonly name: string | number }
   readonly "projects.v2.library.binaryDesc": { readonly mime: string | number; readonly size: string | number }
   readonly "projects.v2.library.fileCount": { readonly count: number }
+  readonly "projects.v2.library.fileTooLarge": { readonly limit: string | number; readonly name: string | number }
   readonly "projects.v2.library.folderItemCount": { readonly count: number }
   readonly "projects.v2.library.generatedBy": { readonly thread: string | number }
   readonly "projects.v2.library.loadMore": { readonly loaded: string | number; readonly total: string | number }

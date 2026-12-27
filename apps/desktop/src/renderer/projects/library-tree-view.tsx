@@ -157,7 +157,7 @@ export function LibraryTreeRows({
         const isArtifactsRoot =
           node.kind === 'directory' && node.path === LIBRARY_ARTIFACTS_DIR
         const canRemove =
-          !isArtifactsRoot && !(node.readOnly && node.kind === 'file')
+          !isArtifactsRoot && (!node.readOnly || node.kind === 'linked_folder')
         const revealPath = resolveLibraryRevealPath(rootPath, node)
         const srcThread = node.sourceThreadId
           ? threads.find((item) => item.id === node.sourceThreadId)

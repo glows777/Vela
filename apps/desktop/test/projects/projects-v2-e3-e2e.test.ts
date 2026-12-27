@@ -6,6 +6,7 @@ import {
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
 import { installProjectsV2E3Bridge } from './projects-v2-e3-e2e-fixture.ts'
+import { createE3FixtureSeed } from './projects-v2-e3-e2e-seed.ts'
 
 async function waitUntil(
   check: () => Promise<boolean>,
@@ -29,83 +30,14 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
   const now = Date.UTC(2026, 11, 27, 9, 30, 0)
   const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 
-  const script = await page.addInitScript(installProjectsV2E3Bridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude',
-      name: 'base',
-      title: 'base',
-      labels: {},
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-      state: 'live',
-      created_ms: now - 30_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle', app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/fixture/vela',
-      },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
-    },
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: true,
-      repoRoot: '/fixture/vela',
-      worktreePath: '/fixture/wt/vela-core/th-1',
-      branchName: 'feat/auth-refactor',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: true,
-      dirtyCount: 1,
-      stagedCount: 0,
-      unstagedCount: 1,
-      untrackedCount: 0,
-      dirtyFiles: ['src/auth.ts'],
-      unpushedCount: 1,
-      aheadOfDefaultCount: 1,
-      landed: false,
-      landedState: {
-        landed: false,
-        reason: 'dirty',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'def5678',
-        cached: false,
-      },
-      safeToRemove: false,
-      warnings: [],
-    },
-    prStatus: {
-      available: false,
-      branch: 'feat/auth-refactor',
-      pr: null,
-      checkedAtMs: now,
-      cached: false,
-    },
-  })
+  const script = await page.addInitScript(
+    installProjectsV2E3Bridge,
+    createE3FixtureSeed({
+      settingsArg: initialSettings,
+      nowMs: now,
+      projLabelKey: PROJECT_LABEL_KEY,
+    }),
+  )
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -176,6 +108,17 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-library-add-btn="true"]').click()
     await page.locator('[data-library-action="link-folder"]').click()
     await page.getByText('linked-docs').waitFor()
+
+    // Expand linked folder -> preview linked JSON file (must NOT send both @linked/... and linkedFolderId!)
+    await page.locator('[data-library-activate="@linked/design-kit"]').click()
+    await page
+      .locator('[data-library-activate="@linked/design-kit/tokens.json"]')
+      .click()
+    await page
+      .locator('[data-library-preview-dialog="@linked/design-kit/tokens.json"]')
+      .waitFor()
+    await page.getByText('#fcfbfa').waitFor()
+    await page.locator('[data-library-preview-close="true"]').click()
 
     // Expand Artifacts -> Preview thread artifact -> click Open <Thread> -> jumps to Thread!
     await page.locator('[data-library-activate="Artifacts"]').click()
@@ -307,6 +250,17 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       'repo added in Repositories tab',
     )
 
+    // Clearing setup script stays empty instead of snapping back to default
+    const setupInput = page.locator('[data-settings-setup-script="true"]')
+    await setupInput.fill('')
+    await setupInput.blur()
+    await waitUntil(
+      () =>
+        page.evaluate(() => window.__e3Harness!.getState().setupScript === ''),
+      'cleared setup script persisted empty',
+    )
+    expect(await setupInput.inputValue()).toBe('')
+
     // Close Settings modal
     await page.locator('[data-settings-v2-close="true"]').click()
     await waitUntil(
@@ -355,6 +309,24 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
       })
     })
     await page.locator('[data-project-workspace="vela-core"]').waitFor()
+    await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
+
+    // Navigate back to Threads list, then re-emit the SAME (vela-core, th-1) HUD event -> must reopen th-1!
+    await page.locator('[data-thread-drilldown-back="true"]').click()
+    await waitUntil(
+      async () =>
+        (await page
+          .locator('[data-project-thread-drilldown="th-1"]')
+          .count()) === 0,
+      'back to Threads list before repeat HUD jump',
+    )
+    await page.evaluate(() => {
+      window.__e3Harness!.emitProjectEvent({
+        type: 'navigate_project',
+        projectSlug: 'vela-core',
+        threadId: 'th-1',
+      })
+    })
     await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
 
     expect(pageErrors).toEqual([])

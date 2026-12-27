@@ -355,7 +355,8 @@ export function createDesktopProjectsWiring(
       options.herdrRuntime.transcriptService,
       address,
     )
-  const cachedLocalRoots = new Set<string>()
+  let cachedLocalRoots = new Set<string>()
+  let rootsRefreshGen = 0
 
   const defaultRoutineExecutor: ProjectRoutineExecutor = async (ctx) => {
     const snap = options.herdrRuntime.client.getSnapshot()
@@ -377,14 +378,17 @@ export function createDesktopProjectsWiring(
         terminalAddress: launched.terminal.address,
       }
     }
-    if (ctx.project.mainTerminalAddress && options.herdrRuntime.client.send) {
-      await options.herdrRuntime.client.send(
-        ctx.project.mainTerminalAddress,
-        prompt,
-      )
+    const mainAddr = ctx.project.mainTerminalAddress
+    const liveMain = mainAddr
+      ? snap.terminals.find(
+          (term) => term.address === mainAddr && term.state === 'live',
+        )
+      : undefined
+    if (liveMain && options.herdrRuntime.client.send) {
+      await options.herdrRuntime.client.send(liveMain.address, prompt)
       return {
         output: 'Dispatched to Main Coordinator',
-        terminalAddress: ctx.project.mainTerminalAddress,
+        terminalAddress: liveMain.address,
       }
     }
     const launchedMain = await runtime.launchMain(ctx.project.slug, {
@@ -398,6 +402,7 @@ export function createDesktopProjectsWiring(
   }
 
   const runtime = new ProjectRuntime({
+    ...options.runtimeOptions,
     herdr: {
       client: options.herdrRuntime.client,
       worktreeService: options.herdrRuntime.worktreeService,
@@ -424,20 +429,24 @@ export function createDesktopProjectsWiring(
         ? defaultRoutineExecutor
         : options.runtimeOptions.routineExecutor,
     onError: options.onError,
-    ...options.runtimeOptions,
   })
 
   const refreshProjectRootsCache = async () => {
+    const gen = ++rootsRefreshGen
     try {
       const list = await runtime.listProjects({ includeArchived: false })
+      const next = new Set<string>()
       for (const proj of list) {
-        recordProjectLocalRoots(proj, cachedLocalRoots)
+        recordProjectLocalRoots(proj, next)
         const linked = await runtime.libraryService
           .listLinkedFolders(proj.slug)
           .catch(() => [])
         for (const item of linked) {
-          if (item.hostPath) cachedLocalRoots.add(item.hostPath)
+          if (item.hostPath) next.add(item.hostPath)
         }
+      }
+      if (gen === rootsRefreshGen && !disposed) {
+        cachedLocalRoots = next
       }
     } catch {
       // Best-effort root discovery; never block runtime startup.
@@ -448,9 +457,10 @@ export function createDesktopProjectsWiring(
   const unsubscribeRuntime = runtime.subscribe((rawEvent) => {
     if (
       rawEvent.type === 'project_created' ||
-      rawEvent.type === 'project_updated'
+      rawEvent.type === 'project_updated' ||
+      rawEvent.type === 'project_deleted'
     ) {
-      recordProjectLocalRoots(rawEvent.project, cachedLocalRoots)
+      void refreshProjectRootsCache()
     }
     const projected = toProjectsBridgeEvent(rawEvent)
     if (!projected) return
@@ -564,18 +574,21 @@ export function createDesktopProjectsWiring(
       const result = await router.dispatch('projects', request, {
         caller: 'local-electron-only',
       })
-      if (
-        request &&
-        typeof request === 'object' &&
-        (request as { method?: unknown }).method === 'library'
-      ) {
+      if (request && typeof request === 'object') {
+        const method = (request as { method?: unknown }).method
         const action = (request as { action?: unknown }).action
-        if (action === 'linkFolder' && result && typeof result === 'object') {
-          const hostPath = (result as { hostPath?: unknown }).hostPath
-          if (typeof hostPath === 'string' && hostPath.trim()) {
-            cachedLocalRoots.add(hostPath.trim())
-          }
+        if (
+          method === 'updateProject' ||
+          method === 'archiveProject' ||
+          method === 'deleteProject' ||
+          (method === 'library' &&
+            (action === 'linkFolder' ||
+              action === 'unlinkFolder' ||
+              action === 'removeEntry'))
+        ) {
+          await refreshProjectRootsCache()
         } else if (
+          method === 'library' &&
           action === 'listTree' &&
           result &&
           typeof result === 'object' &&

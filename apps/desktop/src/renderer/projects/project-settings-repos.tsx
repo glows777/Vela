@@ -38,16 +38,12 @@ export function ProjectSettingsReposTab({
   const [newPath, setNewPath] = useState('')
   const [newMachine, setNewMachine] = useState('__local__')
   const [newBranch, setNewBranch] = useState('main')
-  const [setupScript, setSetupScript] = useState(
-    project.worktreeSetupScript || DEFAULT_WORKTREE_SETUP_SCRIPT,
-  )
+  const [setupScript, setSetupScript] = useState(project.worktreeSetupScript)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    setSetupScript(project.worktreeSetupScript || DEFAULT_WORKTREE_SETUP_SCRIPT)
-    setAdding(false)
-    setError(null)
+    setSetupScript(project.worktreeSetupScript)
   }, [project.worktreeSetupScript])
 
   const remoteMachines = machines.filter((m) => Boolean(m.name.trim()))
@@ -56,13 +52,17 @@ export function ProjectSettingsReposTab({
     ...remoteMachines.map((m) => ({ value: m.name, label: `ssh · ${m.name}` })),
   ]
 
-  const savePatch = async (patch: Parameters<typeof updateProjectV2>[1]) => {
+  const savePatch = async (
+    patch: Parameters<typeof updateProjectV2>[1],
+  ): Promise<boolean> => {
     setError(null)
     setBusy(true)
     try {
       await updateProjectV2(project.slug, patch)
+      return true
     } catch (cause) {
       setError(errorMessage(cause))
+      return false
     } finally {
       setBusy(false)
     }
@@ -89,7 +89,8 @@ export function ProjectSettingsReposTab({
       machine: newMachine === '__local__' ? null : newMachine,
       defaultBranch: newBranch.trim() || 'main',
     }
-    await savePatch({ repos: [...project.repos, nextRepo] })
+    const ok = await savePatch({ repos: [...project.repos, nextRepo] })
+    if (!ok) return
     setNewPath('')
     setNewMachine('__local__')
     setNewBranch('main')
@@ -289,6 +290,7 @@ export function ProjectSettingsReposTab({
             type="text"
             className={`${styles.setInput} font-mono text-[12px]`}
             value={setupScript}
+            placeholder={DEFAULT_WORKTREE_SETUP_SCRIPT}
             disabled={busy}
             spellCheck={false}
             data-settings-setup-script="true"

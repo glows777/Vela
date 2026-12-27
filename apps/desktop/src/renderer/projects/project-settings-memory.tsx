@@ -123,7 +123,7 @@ export function ProjectSettingsMemoryTab({
               layer: 'project',
               projectSlug: project.slug,
               filename: item.filename,
-            }).catch(() => null),
+            }),
           ),
         )
         setIndexEntries(
@@ -133,7 +133,7 @@ export function ProjectSettingsMemoryTab({
           layer: 'project',
           projectSlug: project.slug,
           filename: PROJECT_MEMORY_INDEX_FILE,
-        }).catch(() => null)
+        })
         setDetail(indexDoc)
       } else {
         const doc = await readProjectMemoryFile({
@@ -161,11 +161,12 @@ export function ProjectSettingsMemoryTab({
 
   const saveInstructions = async () => {
     if (!instDirty || savingInst) return
+    const submitted = instDraft
     setSavingInst(true)
     setError(null)
     try {
-      await writeProjectInstructions(project.slug, instDraft)
-      setSavedInst(instDraft)
+      await writeProjectInstructions(project.slug, submitted)
+      setSavedInst(submitted)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {

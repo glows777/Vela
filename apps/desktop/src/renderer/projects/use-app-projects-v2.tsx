@@ -5,8 +5,9 @@
  * `Move to Project…` adoption, `⌘K` palette context, and coalesced HUD clicks.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { errorMessage } from '../errors.ts'
 import type { View } from '../frame/view-history.ts'
 import { useHerdrSelector } from '../herdr/herdr-store.ts'
 import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
@@ -20,6 +21,7 @@ import {
   shallowEqual,
   startProjectsStore,
   totalProjectsWaitingCount,
+  updateProjectsStoreState,
   useProjectsSelector,
 } from './projects-store.ts'
 import { SidebarProjectsV2 } from './sidebar-projects.tsx'
@@ -36,8 +38,9 @@ export function useAppProjectsV2({
   const hasBridge = hasProjectsV2Bridge()
   const [creatingV2, setCreatingV2] = useState(false)
   const [initialThreadBySlug, setInitialThreadBySlug] = useState<
-    Record<string, string | null>
+    Record<string, { threadId: string | null; seq: number }>
   >({})
+  const threadJumpSeqRef = useRef(0)
   const [moveTerminalTarget, setMoveTerminalTarget] = useState<{
     terminal: HerdrTerminal
     title: string
@@ -79,7 +82,11 @@ export function useAppProjectsV2({
 
   const openProjectV2 = useCallback(
     (slug: string, threadId?: string) => {
-      setInitialThreadBySlug((prev) => ({ ...prev, [slug]: threadId ?? null }))
+      const seq = ++threadJumpSeqRef.current
+      setInitialThreadBySlug((prev) => ({
+        ...prev,
+        [slug]: { threadId: threadId ?? null, seq },
+      }))
       navigate({ name: 'project-v2', slug })
     },
     [navigate],
@@ -137,7 +144,24 @@ export function useAppProjectsV2({
   const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
 
   const handoffMain = useCallback((slug: string) => {
-    void handoffProjectMain(slug).catch(() => {})
+    void handoffProjectMain(slug).catch((cause) => {
+      const msg = errorMessage(cause)
+      updateProjectsStoreState((prev) => {
+        const cur = prev.detailsBySlug[slug]
+        return {
+          ...prev,
+          detailErrorsBySlug: { ...prev.detailErrorsBySlug, [slug]: msg },
+          ...(cur
+            ? {
+                detailsBySlug: {
+                  ...prev.detailsBySlug,
+                  [slug]: { ...cur, error: msg },
+                },
+              }
+            : {}),
+        }
+      })
+    })
   }, [])
 
   const toggleOverview = useCallback((slug: string) => {
@@ -172,7 +196,7 @@ export function useAppProjectsV2({
       creatingV2 || Boolean(moveTerminalTarget) || Boolean(settingsTarget),
     openNewProjectV2: () => setCreatingV2(true),
     openProjectV2,
-    initialThreadForView: (activeView: View) =>
+    initialThreadRequestForView: (activeView: View) =>
       activeView.name === 'project-v2'
         ? (initialThreadBySlug[activeView.slug] ?? null)
         : null,

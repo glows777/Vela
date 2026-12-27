@@ -7,11 +7,12 @@
  */
 
 import { ArrowRight, FileText, Loader2, Sparkles, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import type {
-  LibraryNode,
-  LibraryReadFileResult,
-  ProjectThreadRef,
+import { useEffect, useRef, useState } from 'react'
+import {
+  LIBRARY_MAX_READ_CHUNK_BYTES,
+  type LibraryNode,
+  type LibraryReadFileResult,
+  type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import { MarkdownArtifactStage } from '../artifacts/markdown-artifact-stage.tsx'
 import { MediaArtifactStage } from '../artifacts/media-artifact-stage.tsx'
@@ -91,9 +92,21 @@ export function LibraryPreviewDialog({
   })
 
   const nodePath = node?.path ?? null
-  const linkedFolderId = node?.linkedFolderId
+  const rawLinkedId = node?.linkedFolderId
+  const explicitLinkedId =
+    rawLinkedId && nodePath && !nodePath.startsWith('@linked/')
+      ? rawLinkedId
+      : undefined
+  const isLikelyMedia = Boolean(
+    node &&
+      (node.fileCategory === 'image' ||
+        /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(node.name)),
+  )
+  const activePathRef = useRef<string | null>(null)
+  activePathRef.current = nodePath
 
   useEffect(() => {
+    setLoadingMore(false)
     if (!nodePath) {
       setLoaded(null)
       setError(null)
@@ -106,7 +119,8 @@ export function LibraryPreviewDialog({
     setLoading(true)
     void readProjectLibraryFile(projectSlug, nodePath, {
       offset: 0,
-      ...(linkedFolderId ? { linkedFolderId } : {}),
+      ...(isLikelyMedia ? { maxBytes: LIBRARY_MAX_READ_CHUNK_BYTES } : {}),
+      ...(explicitLinkedId ? { linkedFolderId: explicitLinkedId } : {}),
     })
       .then((res) => {
         if (!cancelled) setLoaded(res)
@@ -120,7 +134,7 @@ export function LibraryPreviewDialog({
     return () => {
       cancelled = true
     }
-  }, [projectSlug, nodePath, linkedFolderId])
+  }, [projectSlug, nodePath, explicitLinkedId, isLikelyMedia])
 
   if (!node) return null
 
@@ -136,12 +150,14 @@ export function LibraryPreviewDialog({
 
   const handleLoadMore = async () => {
     if (!loaded?.hasMore || loadingMore) return
+    const requestPath = node.path
     setLoadingMore(true)
     try {
-      const next = await readProjectLibraryFile(projectSlug, node.path, {
+      const next = await readProjectLibraryFile(projectSlug, requestPath, {
         offset: loaded.nextOffset,
-        ...(node.linkedFolderId ? { linkedFolderId: node.linkedFolderId } : {}),
+        ...(explicitLinkedId ? { linkedFolderId: explicitLinkedId } : {}),
       })
+      if (activePathRef.current !== requestPath) return
       setLoaded((prev) =>
         prev
           ? {
@@ -155,9 +171,13 @@ export function LibraryPreviewDialog({
           : next,
       )
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (activePathRef.current === requestPath) {
+        setError(errorMessage(cause))
+      }
     } finally {
-      setLoadingMore(false)
+      if (activePathRef.current === requestPath) {
+        setLoadingMore(false)
+      }
     }
   }
 
@@ -178,6 +198,29 @@ export function LibraryPreviewDialog({
     if (file.encoding === 'base64') return `data:${mime};base64,${file.content}`
     return `data:${mime};charset=utf-8,${encodeURIComponent(file.content)}`
   }
+
+  const truncatedFooter = loaded?.hasMore ? (
+    <div className="flex flex-none items-center justify-between gap-2 px-6 py-2.5 border-t border-hairline text-[12px] text-subtle">
+      <span>
+        {t('projects.v2.library.truncatedNotice', {
+          loaded: formatLibraryBytes(loaded.bytesRead),
+          total: formatLibraryBytes(loaded.totalBytes),
+        })}
+      </span>
+      <button
+        type="button"
+        className={projectStyles.btnOutline}
+        disabled={loadingMore}
+        data-library-preview-load-more="true"
+        onClick={() => void handleLoadMore()}
+      >
+        {t('projects.v2.library.loadMore', {
+          loaded: formatLibraryBytes(loaded.bytesRead),
+          total: formatLibraryBytes(loaded.totalBytes),
+        })}
+      </button>
+    </div>
+  ) : null
 
   return (
     <div className={styles.modalBackdrop} data-library-preview-backdrop="true">
@@ -265,7 +308,7 @@ export function LibraryPreviewDialog({
               {error}
             </div>
           ) : loaded ? (
-            isImage ? (
+            isImage && !loaded.hasMore ? (
               <MediaArtifactStage
                 kind={isSvg ? 'svg' : 'image'}
                 src={buildImageSrc(loaded)}
@@ -277,7 +320,7 @@ export function LibraryPreviewDialog({
                 }
                 dataAttributes={{ 'data-library-preview-stage': 'media' }}
               />
-            ) : loaded.isBinary || loaded.encoding === 'base64' ? (
+            ) : isImage || loaded.isBinary || loaded.encoding === 'base64' ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
                 <FileText
                   size={28}
@@ -301,45 +344,30 @@ export function LibraryPreviewDialog({
                 ) : null}
               </div>
             ) : isMarkdown ? (
-              <MarkdownArtifactStage
-                source={loaded.content}
-                title={loaded.name}
-                artifactPath={loaded.path}
-                paddingClassName="px-6 py-5"
-                dataAttributes={{ 'data-library-preview-stage': 'markdown' }}
-              />
-            ) : (
-              <div
-                className="flex-1 min-h-0 overflow-y-auto p-5 flex flex-col gap-3"
-                data-library-preview-stage="code"
-              >
-                <StandardCodeBlock
-                  language={inferCodeLanguage(loaded.name, loaded.mimeType)}
+              <div className="flex flex-1 min-h-0 flex-col">
+                <MarkdownArtifactStage
                   source={loaded.content}
+                  title={loaded.name}
+                  artifactPath={loaded.path}
+                  paddingClassName="px-6 py-5"
+                  dataAttributes={{ 'data-library-preview-stage': 'markdown' }}
+                />
+                {truncatedFooter}
+              </div>
+            ) : (
+              <div className="flex flex-1 min-h-0 flex-col">
+                <div
+                  className="flex-1 min-h-0 overflow-y-auto p-5"
+                  data-library-preview-stage="code"
                 >
-                  <code>{loaded.content}</code>
-                </StandardCodeBlock>
-                {loaded.hasMore ? (
-                  <div className="flex items-center justify-between gap-2 text-[12px] text-subtle">
-                    <span>
-                      {t('projects.v2.library.truncatedNotice', {
-                        loaded: formatLibraryBytes(loaded.bytesRead),
-                        total: formatLibraryBytes(loaded.totalBytes),
-                      })}
-                    </span>
-                    <button
-                      type="button"
-                      className={projectStyles.btnOutline}
-                      disabled={loadingMore}
-                      onClick={() => void handleLoadMore()}
-                    >
-                      {t('projects.v2.library.loadMore', {
-                        loaded: formatLibraryBytes(loaded.bytesRead),
-                        total: formatLibraryBytes(loaded.totalBytes),
-                      })}
-                    </button>
-                  </div>
-                ) : null}
+                  <StandardCodeBlock
+                    language={inferCodeLanguage(loaded.name, loaded.mimeType)}
+                    source={loaded.content}
+                  >
+                    <code>{loaded.content}</code>
+                  </StandardCodeBlock>
+                </div>
+                {truncatedFooter}
               </div>
             )
           ) : null}

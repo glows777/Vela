@@ -218,7 +218,9 @@ export function Home({
     if (projectsV2Enabled && projectsV2Home.projects.length > 0) {
       return `${PROJECT_V2_PICK_PREFIX}${projectsV2Home.projects[0]!.slug}`
     }
-    if (herdrConnected) return HERDR_HOME_TARGETS[0]!.value
+    if (projectsV2Enabled && herdrConnected) {
+      return HERDR_HOME_TARGETS[0]!.value
+    }
     return ''
   }, [snapshot, projectsV2Enabled, projectsV2Home.projects, herdrConnected])
 

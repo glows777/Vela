@@ -504,4 +504,99 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     expect(existsSync(lockPath)).toBe(false)
     expect(existsSync(sockHandle!.controllerTokenPath)).toBe(false)
   })
+
+  test('rebuilds cachedLocalRoots on unlink/repo-removal/delete and falls through to launchMain when mainTerminalAddress is dead', async () => {
+    const rootDir = makeTempDir('vp-e3-r1-')
+    const agentDir = join(rootDir, 'a')
+    const repoDir = makeTempDir('vp-e3-repo-')
+    const linkedDir = makeTempDir('vp-e3-lnk-')
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    core.terminals.set(
+      'dead-main',
+      makeTerminalRecord('dead-main', {
+        argv: ['claude'],
+        cwd: rootDir,
+        state: 'finished',
+      }),
+    )
+    await core.listen()
+
+    const herdrRuntime = createHerdrRuntime(
+      { socketPath: core.socketPath, home: rootDir },
+      { userDataDir: rootDir, sleepOptions: { sweepIntervalMs: 0 } },
+    )
+    activeRuntimes.push(herdrRuntime)
+    herdrRuntime.client.start()
+    const deadline = Date.now() + 2_000
+    while (
+      herdrRuntime.client.getSnapshot().connection !== 'connected' &&
+      Date.now() < deadline
+    ) {
+      await Bun.sleep(10)
+    }
+    expect(herdrRuntime.client.getSnapshot().connection).toBe('connected')
+
+    const wiring = createDesktopProjectsWiring({
+      herdrRuntime,
+      agentDir,
+      runtimeOptions: {
+        sleepPolicyOptions: { sweepIntervalMs: 0 },
+        routinePollIntervalMs: 0,
+        routineExecutor: undefined,
+      },
+    })
+    activeWirings.push(wiring)
+    await wiring.start()
+
+    const proj = await wiring.runtime.createProject({
+      name: 'Roots Test',
+      repos: [
+        { id: 'r1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    const linked = (await wiring.dispatchLocalRequest({
+      method: 'library',
+      action: 'linkFolder',
+      projectSlug: proj.slug,
+      hostPath: linkedDir,
+    })) as { id: string }
+    expect(wiring.getLocalRoots()).toContain(repoDir)
+    expect(wiring.getLocalRoots()).toContain(linkedDir)
+
+    await wiring.dispatchLocalRequest({
+      method: 'library',
+      action: 'unlinkFolder',
+      projectSlug: proj.slug,
+      idOrTarget: linked.id,
+    })
+    expect(wiring.getLocalRoots()).not.toContain(linkedDir)
+
+    await wiring.dispatchLocalRequest({
+      method: 'updateProject',
+      projectSlug: proj.slug,
+      patch: { repos: [], mainTerminalAddress: 'dead-main' },
+    })
+    expect(wiring.getLocalRoots()).not.toContain(repoDir)
+
+    const routine = (await wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'upsert',
+      projectSlug: proj.slug,
+      routine: {
+        name: 'Dead Main Recovery',
+        prompt: 'Check health',
+        enabled: true,
+        trigger: { kind: 'cron', expression: '0 9 * * *' },
+      },
+    })) as { id: string }
+    const runRes = (await wiring.dispatchLocalRequest({
+      method: 'routines',
+      action: 'runNow',
+      projectSlug: proj.slug,
+      routineId: routine.id,
+    })) as { status: string; output?: string }
+    expect(runRes.status).toBe('ok')
+    expect(runRes.output).toContain('Started Main Coordinator')
+  })
 })

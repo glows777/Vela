@@ -4,7 +4,7 @@
  */
 
 import * as SwitchPrimitive from '@radix-ui/react-switch'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type {
   ProjectEngineId,
   ProjectRecord,
@@ -70,12 +70,29 @@ export function ProjectRoutineDialog({
   const [engine, setEngine] = useState<string>('__default__')
   const [enabled, setEnabled] = useState(true)
   const action = useProjectDialogAsync()
+  const initializedKeyRef = useRef<string | null>(null)
+  const latestPropsRef = useRef({ editing, projectSlug, projects })
+  latestPropsRef.current = { editing, projectSlug, projects }
+  const editingSlug = editing?.projectSlug ?? ''
+  const editingId = editing?.routine.id ?? ''
+  const sessionKey = open
+    ? `${editingSlug || projectSlug || ''}:${editingId || 'new'}`
+    : null
 
   useEffect(() => {
-    if (!open) return
-    const target = editing?.routine
+    if (!sessionKey) {
+      initializedKeyRef.current = null
+      return
+    }
+    if (initializedKeyRef.current === sessionKey) return
+    initializedKeyRef.current = sessionKey
+    const current = latestPropsRef.current
+    const target = current.editing?.routine
     setSelectedSlug(
-      editing?.projectSlug ?? projectSlug ?? projects?.[0]?.slug ?? '',
+      current.editing?.projectSlug ??
+        current.projectSlug ??
+        current.projects?.[0]?.slug ??
+        '',
     )
     setName(target?.name ?? '')
     setTriggerKind(target?.trigger.kind ?? 'cron')
@@ -100,7 +117,7 @@ export function ProjectRoutineDialog({
     setEngine(target?.engine?.engine ?? '__default__')
     setEnabled(target?.enabled ?? true)
     action.reset()
-  }, [open, editing, projectSlug, projects, action.reset])
+  }, [sessionKey, action.reset])
 
   const effectiveSlug = editing?.projectSlug ?? projectSlug ?? selectedSlug
   const triggerValid =

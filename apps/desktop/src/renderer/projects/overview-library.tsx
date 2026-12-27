@@ -25,14 +25,15 @@ import {
   useRef,
   useState,
 } from 'react'
-import type {
-  LibraryFileTypeFilter,
-  LibraryNode,
-  LibrarySortDirection,
-  LibrarySortField,
-  LibraryTreeResult,
-  ProjectRecord,
-  ProjectThreadRef,
+import {
+  LIBRARY_MAX_FILE_BYTES,
+  type LibraryFileTypeFilter,
+  type LibraryNode,
+  type LibrarySortDirection,
+  type LibrarySortField,
+  type LibraryTreeResult,
+  type ProjectRecord,
+  type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
@@ -51,6 +52,7 @@ import {
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
+  formatLibraryBytes,
   linkProjectLibraryFolder,
   listProjectLibraryTree,
   removeProjectLibraryEntry,
@@ -275,6 +277,14 @@ export function OverviewLibraryTab({
     setError(null)
     try {
       for (const file of dropped) {
+        if (file.size > LIBRARY_MAX_FILE_BYTES) {
+          throw new Error(
+            t('projects.v2.library.fileTooLarge', {
+              name: file.name,
+              limit: formatLibraryBytes(LIBRARY_MAX_FILE_BYTES),
+            }),
+          )
+        }
         const buffer = await file.arrayBuffer()
         await uploadProjectLibraryFile(project.slug, {
           relativePath: file.name,

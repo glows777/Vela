@@ -90,7 +90,7 @@ export const projectsV2MemoryBackend: MemoryPageBackend = {
           layer,
           ...(projectId ? { projectSlug: projectId } : {}),
           filename: file.filename,
-        }).catch(() => null),
+        }),
       ),
     )
     const out: MemoryNote[] = []
@@ -115,7 +115,7 @@ export const projectsV2MemoryBackend: MemoryPageBackend = {
     const reports = await lintProjectMemory({
       layer: projectId ? 'project' : 'account',
       ...(projectId ? { projectSlug: projectId, includeAccount: false } : {}),
-    }).catch(() => [])
+    })
     return mapLintReports(reports, projectId)
   },
 

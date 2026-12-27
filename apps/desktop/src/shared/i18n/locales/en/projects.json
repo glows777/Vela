@@ -368,6 +368,7 @@
     "one": "{count} file",
     "other": "{count} files"
   },
+  "projects.v2.library.fileTooLarge": "\"{name}\" exceeds the {limit} library file limit.",
   "projects.v2.library.filterAll": "All types",
   "projects.v2.library.filterButton": "Type",
   "projects.v2.library.filterCode": "Code",

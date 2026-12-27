@@ -357,6 +357,7 @@
   "projects.v2.library.fileCount": {
     "other": "{count} 个文件"
   },
+  "projects.v2.library.fileTooLarge": "“{name}” 超过 {limit} 的 Library 单文件大小上限。",
   "projects.v2.library.filterAll": "全部类型",
   "projects.v2.library.filterButton": "类型",
   "projects.v2.library.filterCode": "代码",

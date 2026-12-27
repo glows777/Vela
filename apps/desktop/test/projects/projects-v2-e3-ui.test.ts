@@ -209,6 +209,15 @@ describe('Slice E3 static guardrails (<=800L, H3 hubs <550L, tokens, 0 emojis, 0
       }
     }
 
+    // Every E3 test file also strictly <= 800 lines
+    const testProjectsDir = resolve(DESKTOP_ROOT, 'test/projects')
+    for (const file of readdirSync(testProjectsDir)) {
+      if (!file.startsWith('projects-v2-e3-')) continue
+      expect(countLines(resolve(testProjectsDir, file))).toBeLessThanOrEqual(
+        800,
+      )
+    }
+
     // desktop-wiring.ts remains 100% Electron-free
     expect(
       collectTransitiveElectronImports(
@@ -270,7 +279,18 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
         readOnly: true,
         linkedFolderId: 'docs-1',
         linkedHostPath: '/Users/dev/design-docs',
-        children: [],
+        children: [
+          {
+            path: '@linked/docs-1/nested',
+            name: 'nested',
+            kind: 'directory',
+            sizeBytes: 0,
+            updatedAt: now,
+            readOnly: true,
+            linkedFolderId: 'docs-1',
+            children: [],
+          },
+        ],
       },
       {
         path: 'notes.md',
@@ -318,6 +338,47 @@ describe('Slice E3 anti-regression & SSR rendering (Library, Routines, 3-Tab Pro
     expect(treeHtml).toContain('data-library-linked-badge="@linked/docs-1"')
     expect(treeHtml).toContain('linked')
     expect(treeHtml).toContain('2.0 KB')
+
+    // Read-only nested directory inside @linked/ must NOT expose Remove menu item
+    const nestedMenuHtml = renderToStaticMarkup(
+      createElement(LibraryTreeRows, {
+        nodes,
+        rootPath: '/Users/dev/.vela/projects/vela-core/library',
+        threads: [],
+        expandedPaths: { '@linked/docs-1': true },
+        rowMenuPath: '@linked/docs-1/nested',
+        rowMenuRef: { current: null },
+        onToggleFolder: () => {},
+        onPreviewFile: () => {},
+        onToggleRowMenu: () => {},
+        onOpenThread: () => {},
+        onRevealNode: () => {},
+        onRemoveNode: () => {},
+      }),
+    )
+    expect(nestedMenuHtml).not.toContain(
+      'data-library-menu-remove="@linked/docs-1/nested"',
+    )
+    // Linked root itself DOES expose Unlink
+    const linkedRootMenuHtml = renderToStaticMarkup(
+      createElement(LibraryTreeRows, {
+        nodes,
+        rootPath: '/Users/dev/.vela/projects/vela-core/library',
+        threads: [],
+        expandedPaths: {},
+        rowMenuPath: '@linked/docs-1',
+        rowMenuRef: { current: null },
+        onToggleFolder: () => {},
+        onPreviewFile: () => {},
+        onToggleRowMenu: () => {},
+        onOpenThread: () => {},
+        onRevealNode: () => {},
+        onRemoveNode: () => {},
+      }),
+    )
+    expect(linkedRootMenuHtml).toContain(
+      'data-library-menu-remove="@linked/docs-1"',
+    )
   })
 
   test('ProjectRoutineCard renders Cron, GitHub Webhook, and (no output) quiet state cleanly', () => {

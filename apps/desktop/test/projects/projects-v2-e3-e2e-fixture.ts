@@ -2,32 +2,21 @@ import type {
   ComposerAttachment,
   DesktopBridge,
   Message,
-  SettingsState,
 } from '../../src/shared/bridge.ts'
-import type {
-  HerdrSnapshot,
-  HerdrTerminal,
-  HerdrTranscriptState,
-} from '../../src/shared/herdr.ts'
-import type {
-  HerdrWorktreeInspection,
-  HerdrWorktreePrStatus,
-} from '../../src/shared/herdr-worktree.ts'
+import type { HerdrTranscriptState } from '../../src/shared/herdr.ts'
 import type {
   LibraryNode,
   P2PApprovalDecision,
-  P2PApprovalRequest,
-  P2PGrant,
   ProjectMemoryEntry,
   ProjectMemoryFileSummary,
   ProjectRecord,
   ProjectRoutine,
-  ProjectThreadRef,
 } from '../../src/shared/projects.ts'
 import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
+import type { E3FixtureSeed } from './projects-v2-e3-e2e-seed.ts'
 
 export type E3Harness = {
   emitProjectEvent: (ev: ProjectsBridgeEvent) => void
@@ -53,228 +42,22 @@ declare global {
   }
 }
 
-export function installProjectsV2E3Bridge({
-  settingsArg,
-  nowMs,
-  projLabelKey,
-  baseTerminal,
-  dirtyInspection,
-  prStatus,
-}: {
-  settingsArg: SettingsState
-  nowMs: number
-  projLabelKey: string
-  baseTerminal: HerdrTerminal
-  dirtyInspection: HerdrWorktreeInspection
-  prStatus: HerdrWorktreePrStatus
-}): void {
+export function installProjectsV2E3Bridge(seed: E3FixtureSeed): void {
   const noopUnsub = () => () => {}
   const noopAsync = async () => {}
-
-  let project: ProjectRecord = {
-    schemaVersion: 1,
-    id: 'proj-vela-core',
-    slug: 'vela-core',
-    name: 'Vela Core',
-    goal: 'Ship Projects v2 end to end',
-    repos: [
-      {
-        id: 'repo-1',
-        path: '/fixture/vela',
-        machine: null,
-        defaultBranch: 'main',
-      },
-    ],
-    engineDefaults: {
-      coordinator: { engine: 'claude', model: 'sonnet-4' },
-      defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-    },
-    p2pEnabled: true,
-    useAccountMemory: true,
-    autoSleepIdleThreads: true,
-    worktreeSetupScript: '.vela/worktree-setup.sh',
-    pinned: false,
-    archived: false,
-    mainTerminalAddress: 'local/proj-vela-core-main',
-    createdAt: nowMs - 120_000,
-    updatedAt: nowMs - 60_000,
-  }
-
-  const peerProject: ProjectRecord = {
-    ...structuredClone(project),
-    id: 'proj-vela-website',
-    slug: 'vela-website',
-    name: 'Vela Website',
-    goal: 'Keep docs synced',
-    repos: [
-      {
-        id: 'repo-web',
-        path: '/fixture/vela-website',
-        machine: null,
-        defaultBranch: 'main',
-      },
-    ],
-    mainTerminalAddress: null,
-  }
-
-  const projects: ProjectRecord[] = [project, peerProject]
-
-  const threads: ProjectThreadRef[] = [
-    {
-      id: 'th-1',
-      projectSlug: 'vela-core',
-      title: 'Auth Refactor',
-      terminalAddress: 'local/proj-vela-core-th-1',
-      machine: null,
-      engine: 'codex',
-      status: 'waiting_human',
-      pinned: false,
-      branch: 'feat/auth-refactor',
-      worktreePath: '/fixture/wt/vela-core/th-1',
-      createdAt: nowMs - 30_000,
-      updatedAt: nowMs - 10_000,
-    },
-    {
-      id: 'th-2',
-      projectSlug: 'vela-core',
-      title: 'Build Library UI',
-      terminalAddress: 'local/proj-vela-core-th-2',
-      machine: null,
-      engine: 'claude',
-      status: 'working',
-      pinned: false,
-      branch: 'feat/library-ui',
-      worktreePath: '/fixture/wt/vela-core/th-2',
-      createdAt: nowMs - 25_000,
-      updatedAt: nowMs - 5_000,
-    },
-  ]
-
+  const { settingsArg, nowMs, baseTerminal, dirtyInspection, prStatus } = seed
+  const projects = structuredClone(seed.projects)
+  let project = projects[0]!
+  const threads = structuredClone(seed.threads)
   let instructions = '# Project rules\nKeep diffs crisp.'
-  let p2pGrants: P2PGrant[] = [
-    {
-      key: 'vela-core:vela-website',
-      projects: ['vela-core', 'vela-website'],
-      grantedAt: nowMs - 50_000,
-      grantedBy: 'user',
-    },
-  ]
-  const pendingP2P: P2PApprovalRequest[] = [
-    {
-      id: 'p2p-home-1',
-      fromProjectSlug: 'vela-core',
-      toProjectSlug: 'vela-website',
-      mode: 'ask',
-      body: 'Publish Projects v2 changelog?',
-      status: 'pending',
-      createdAt: nowMs - 15_000,
-    },
-  ]
-
-  let libraryNodes: LibraryNode[] = [
-    {
-      path: 'Artifacts',
-      name: 'Artifacts',
-      kind: 'directory',
-      sizeBytes: 0,
-      updatedAt: nowMs - 20_000,
-      readOnly: false,
-      children: [
-        {
-          path: 'Artifacts/auth-review.md',
-          name: 'auth-review.md',
-          kind: 'file',
-          fileCategory: 'markdown',
-          sizeBytes: 1536,
-          updatedAt: nowMs - 12_000,
-          readOnly: false,
-          sourceThreadId: 'th-1',
-        },
-      ],
-    },
-    {
-      path: '@linked/design-kit',
-      name: 'design-kit',
-      kind: 'linked_folder',
-      sizeBytes: 0,
-      updatedAt: nowMs - 40_000,
-      readOnly: true,
-      linkedFolderId: 'design-kit',
-      linkedHostPath: '/fixture/design-kit',
-      children: [
-        {
-          path: '@linked/design-kit/tokens.json',
-          name: 'tokens.json',
-          kind: 'file',
-          fileCategory: 'json',
-          sizeBytes: 420,
-          updatedAt: nowMs - 40_000,
-          readOnly: true,
-          linkedFolderId: 'design-kit',
-        },
-      ],
-    },
-    {
-      path: 'projects-v2.md',
-      name: 'projects-v2.md',
-      kind: 'file',
-      fileCategory: 'markdown',
-      sizeBytes: 2400,
-      updatedAt: nowMs - 18_000,
-      readOnly: false,
-    },
-  ]
-
-  const fileContents = new Map<string, string>([
-    [
-      'Artifacts/auth-review.md',
-      '# Auth Review\n\nAll token rotation invariants verified cleanly.\n',
-    ],
-    ['@linked/design-kit/tokens.json', '{"paper": "#fcfbfa"}\n'],
-    ['projects-v2.md', '# Projects v2 Spec\n\nSingle-core architecture.\n'],
-  ])
-
-  let routines: ProjectRoutine[] = [
-    {
-      id: 'rt-cron-1',
-      name: 'Nightly audit',
-      prompt: 'Check CI status and summarize regressions.',
-      enabled: true,
-      trigger: { kind: 'cron', expression: '0 9 * * 1-5' },
-      lastRunAt: nowMs - 3_600_000,
-      lastRunStatus: 'no_output',
-      lastRunSummary: '(no output)',
-      createdAt: nowMs - 86_400_000,
-      updatedAt: nowMs - 3_600_000,
-    },
-  ]
-
-  let accountMemory: ProjectMemoryEntry[] = [
-    {
-      layer: 'account',
-      filename: 'style.md',
-      name: 'Code style',
-      description: 'Keep modules small',
-      type: 'feedback',
-      content: 'Prefer <= 800 lines per file.',
-      filePath: '/fixture/home/.vela/memory/style.md',
-      lastWriteAt: nowMs - 45_000,
-    },
-  ]
-
-  let projectMemory: ProjectMemoryEntry[] = [
-    {
-      layer: 'project',
-      projectSlug: 'vela-core',
-      filename: 'architecture.md',
-      name: 'Architecture notes',
-      description: 'Single-core runtime',
-      type: 'project',
-      content: 'Use ProjectRuntime + HerdrRuntime.',
-      filePath: '/fixture/home/.vela/projects/vela-core/memory/architecture.md',
-      lastWriteAt: nowMs - 25_000,
-    },
-  ]
+  let p2pGrants = structuredClone(seed.p2pGrants)
+  const pendingP2P = structuredClone(seed.pendingP2P)
+  let libraryNodes = structuredClone(seed.libraryNodes)
+  const fileContents = new Map<string, string>(seed.fileContents)
+  let routines = structuredClone(seed.routines)
+  let accountMemory = structuredClone(seed.accountMemory)
+  let projectMemory = structuredClone(seed.projectMemory)
+  const herdrSnap = structuredClone(seed.herdrSnap)
 
   const routineRuns: string[] = []
   const p2pDecisions: Array<{
@@ -289,93 +72,23 @@ export function installProjectsV2E3Bridge({
     for (const cb of projectListeners) cb(ev)
   }
 
-  const makeTerm = (
-    address: string,
-    overrides: Partial<HerdrTerminal> = {},
-  ): HerdrTerminal => ({
-    ...structuredClone(baseTerminal),
-    address,
-    name: address,
-    title: address,
-    identity: `id-${address}`,
-    ...overrides,
-  })
-
-  const herdrSnap: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr-e3.sock',
-    version: '0.1.24',
-    coreName: 'local',
-    features: ['automatic_input'],
-    terminals: [
-      makeTerm('local/proj-vela-core-main', {
-        engine: 'claude',
-        title: 'Vela Core Main',
-        labels: { 'herdr.space': 'sp-1', [projLabelKey]: 'vela-core' },
-        status: { state: 'idle', app: 'claude' },
-      }),
-      makeTerm('local/proj-vela-core-th-1', {
-        engine: 'codex',
-        title: 'Auth Refactor',
-        labels: { 'herdr.space': 'sp-1', [projLabelKey]: 'vela-core' },
-        status: { state: 'blocked', app: 'codex', msg: 'Approve schema diff' },
-      }),
-      makeTerm('local/proj-vela-core-th-2', {
-        engine: 'claude',
-        title: 'Build Library UI',
-        labels: { 'herdr.space': 'sp-1', [projLabelKey]: 'vela-core' },
-        status: { state: 'working', app: 'claude', msg: 'Editing tree rows' },
-      }),
-      makeTerm('standalone-blocked', {
-        engine: 'codex',
-        title: 'Standalone Codex',
-        labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-        status: {
-          state: 'blocked',
-          app: 'codex',
-          msg: 'Confirm standalone run',
-        },
-      }),
-    ],
-    machines: [
+  const transcripts = new Map<string, HerdrTranscriptState<Message>>(
+    seed.transcripts.map(([addr, messages]) => [
+      addr,
       {
-        name: 'buildbox',
-        host: 'buildbox.internal',
-        state: 'connected',
-        version: '0.1.24',
-      } as HerdrSnapshot['machines'][number],
-    ],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
-
-  const transcripts = new Map<string, HerdrTranscriptState<Message>>([
-    [
-      'local/proj-vela-core-th-1',
-      {
-        terminal: 'local/proj-vela-core-th-1',
+        terminal: addr,
         binding: {
           kind: 'file',
           engine: 'codex',
           sessionId: 'sess-th-1',
           source: 'label',
         },
-        messages: [
-          {
-            id: 'th-1-a1',
-            sessionId: 'local/proj-vela-core-th-1',
-            role: 'assistant',
-            text: 'Wrote Artifacts/auth-review.md for your review.',
-            createdAt: new Date(nowMs - 10_000).toISOString(),
-          },
-        ],
-        totalLines: 1,
+        messages: structuredClone(messages),
+        totalLines: messages.length,
         hasEarlier: false,
       },
-    ],
-  ])
+    ]),
+  )
 
   const countFiles = (nodes: readonly LibraryNode[]): number =>
     nodes.reduce(
@@ -474,10 +187,7 @@ export function installProjectsV2E3Bridge({
       action: 'read' | 'write'
       content?: string
     }) => {
-      if (input.action === 'write') {
-        instructions = input.content ?? ''
-        return { content: instructions, bytes: instructions.length }
-      }
+      if (input.action === 'write') instructions = input.content ?? ''
       return { content: instructions, bytes: instructions.length }
     },
     library: async (input: Record<string, unknown>) => {
@@ -506,7 +216,7 @@ export function installProjectsV2E3Bridge({
           children: [],
         }
         libraryNodes = [libraryNodes[0]!, folder, ...libraryNodes.slice(1)]
-        return { node: folder }
+        return folder
       }
       if (input.action === 'upload') {
         const rawPath = String(
@@ -524,7 +234,7 @@ export function installProjectsV2E3Bridge({
         }
         libraryNodes = [...libraryNodes, fileNode]
         fileContents.set(name, '# Uploaded File\n\nUploaded cleanly.\n')
-        return { node: fileNode }
+        return fileNode
       }
       if (input.action === 'linkFolder') {
         const hostPath = String(input.hostPath)
@@ -551,19 +261,30 @@ export function installProjectsV2E3Bridge({
       }
       if (input.action === 'readFile') {
         const target = String(input.targetPath)
+        if (
+          target.startsWith('@linked/') &&
+          input.linkedFolderId !== undefined
+        ) {
+          throw new Error(
+            `Pass either linkedFolderId or a "@linked/<id>/..." path, not both ("${target}").`,
+          )
+        }
         const content = fileContents.get(target) ?? '# File\n'
         return {
           path: target,
-          kind: 'text',
+          name: target.split('/').pop() ?? target,
           mimeType: target.endsWith('.md')
             ? 'text/markdown'
             : target.endsWith('.json')
               ? 'application/json'
               : 'text/plain',
+          encoding: 'utf8',
+          isBinary: false,
           content,
-          sizeBytes: content.length,
+          totalBytes: content.length,
           offset: 0,
           bytesRead: content.length,
+          nextOffset: content.length,
           hasMore: false,
         }
       }
@@ -662,7 +383,7 @@ export function installProjectsV2E3Bridge({
             layer,
             filename: 'MEMORY.md',
             kind: 'index',
-            filePath: `/fixture/memory/MEMORY.md`,
+            filePath: '/fixture/memory/MEMORY.md',
             rawContent,
             entry: null,
             sizeBytes: rawContent.length,

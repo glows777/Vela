@@ -45,6 +45,7 @@ export type HomeProjectV2ThreadEntry = {
   effectiveStatus: ProjectThreadStatus
   terminal?: HerdrTerminal
   timestampMs: number
+  isMain?: boolean
 }
 
 export function useHomeProjectsV2(
@@ -94,7 +95,9 @@ export function useHomeProjectsV2(
         }
       }
 
+      const seenAddresses = new Set<string>()
       for (const thread of detail.threads) {
+        seenAddresses.add(thread.terminalAddress)
         const terminal = byAddr.get(thread.terminalAddress)
         const effectiveStatus = resolveEffectiveThreadStatus(thread, terminal)
         const timestampMs =
@@ -113,6 +116,40 @@ export function useHomeProjectsV2(
           effectiveStatus === 'ready_for_review'
         ) {
           activeThreads.push(entry)
+        }
+      }
+
+      const mainAddr =
+        detail.project.mainTerminalAddress ?? project.mainTerminalAddress
+      if (mainAddr && !seenAddresses.has(mainAddr)) {
+        const mainTerm = byAddr.get(mainAddr)
+        if (mainTerm && mainTerm.state === 'live') {
+          const st = mainTerm.status?.state
+          const isWaiting = st === 'blocked' || st === 'error'
+          const isWorking = st === 'working' || st === 'thinking'
+          if (isWaiting || isWorking) {
+            const mainRef: ProjectThreadRef = {
+              id: '__main__',
+              title: project.name,
+              terminalAddress: mainAddr,
+              machine: mainTerm.machine,
+              engine: project.engineDefaults.coordinator.engine,
+              status: isWaiting ? 'waiting_human' : 'working',
+              pinned: false,
+              createdAt: mainTerm.created_ms,
+              updatedAt: mainTerm.status_ms ?? mainTerm.created_ms,
+            }
+            const mainEntry: HomeProjectV2ThreadEntry = {
+              project,
+              thread: mainRef,
+              effectiveStatus: mainRef.status,
+              terminal: mainTerm,
+              timestampMs: mainTerm.status_ms ?? mainTerm.created_ms,
+              isMain: true,
+            }
+            if (isWaiting) waitingThreads.push(mainEntry)
+            else activeThreads.push(mainEntry)
+          }
         }
       }
     }
@@ -204,57 +241,74 @@ export function HomeProjectsV2NeedsItems({
         </li>
       ))}
 
-      {waitingThreads.map(({ project, thread, terminal, timestampMs }) => {
-        const stampIso = timestampMs ? new Date(timestampMs).toISOString() : ''
-        const when = stampIso
-          ? formatApprovalAge(stampIso, undefined, locale)
-          : ''
-        const step =
-          terminal?.status?.msg?.trim() || t('projects.v2.threads.stepWaiting')
-        const meta = [
-          project.name,
-          agentDisplayName(thread.engine),
-          thread.machine ?? t('common.channel.local'),
-          t('projects.v2.threads.groupWaiting'),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-        return (
-          <li
-            key={`pv2:${project.slug}:${thread.id}`}
-            className={styles.groupItem}
-          >
-            <button
-              type="button"
-              className={styles.attention}
-              data-home-project-v2-waiting={`${project.slug}:${thread.id}`}
-              onClick={() => onOpenProjectV2?.(project.slug, thread.id)}
+      {waitingThreads.map(
+        ({ project, thread, terminal, timestampMs, isMain }) => {
+          const stampIso = timestampMs
+            ? new Date(timestampMs).toISOString()
+            : ''
+          const when = stampIso
+            ? formatApprovalAge(stampIso, undefined, locale)
+            : ''
+          const step =
+            terminal?.status?.msg?.trim() ||
+            t('projects.v2.threads.stepWaiting')
+          const title = isMain
+            ? `${project.name} · ${t('projects.v2.settings.coordinatorTitle')}`
+            : thread.title
+          const meta = [
+            project.name,
+            agentDisplayName(thread.engine),
+            thread.machine ?? t('common.channel.local'),
+            t('projects.v2.threads.groupWaiting'),
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          return (
+            <li
+              key={`pv2:${project.slug}:${thread.id}`}
+              className={styles.groupItem}
             >
-              <span className={styles.agentBadge} aria-hidden="true">
-                <AgentIcon engine={thread.engine} size={15} />
-              </span>
-              <span className={styles.what}>
-                <span className={styles.attentionTitle}>{thread.title}</span>
-                <span className={styles.attentionMeta}>
-                  {meta} · {step}
+              <button
+                type="button"
+                className={styles.attention}
+                data-home-project-v2-waiting={
+                  isMain
+                    ? `${project.slug}:main`
+                    : `${project.slug}:${thread.id}`
+                }
+                onClick={() =>
+                  onOpenProjectV2?.(
+                    project.slug,
+                    isMain ? undefined : thread.id,
+                  )
+                }
+              >
+                <span className={styles.agentBadge} aria-hidden="true">
+                  <AgentIcon engine={thread.engine} size={15} />
                 </span>
-              </span>
-              {when ? (
-                <time
-                  className={styles.time}
-                  dateTime={stampIso}
-                  title={formatFullTime(stampIso, locale)}
-                >
-                  {when}
-                </time>
-              ) : null}
-              <span className={styles.go}>
-                {t('nav.home.approvalActionReview')}
-              </span>
-            </button>
-          </li>
-        )
-      })}
+                <span className={styles.what}>
+                  <span className={styles.attentionTitle}>{title}</span>
+                  <span className={styles.attentionMeta}>
+                    {meta} · {step}
+                  </span>
+                </span>
+                {when ? (
+                  <time
+                    className={styles.time}
+                    dateTime={stampIso}
+                    title={formatFullTime(stampIso, locale)}
+                  >
+                    {when}
+                  </time>
+                ) : null}
+                <span className={styles.go}>
+                  {t('nav.home.approvalActionReview')}
+                </span>
+              </button>
+            </li>
+          )
+        },
+      )}
     </>
   )
 }
@@ -267,7 +321,8 @@ export function HomeProjectV2RecentRow({
   onOpenProjectV2?: (slug: string, threadId?: string) => void
 }) {
   const { locale, t } = useI18n()
-  const { project, thread, effectiveStatus, terminal, timestampMs } = entry
+  const { project, thread, effectiveStatus, terminal, timestampMs, isMain } =
+    entry
   const stampIso = timestampMs ? new Date(timestampMs).toISOString() : ''
   const when = stampIso ? formatShortTime(stampIso, undefined, locale) : ''
   const statusWord =
@@ -282,11 +337,19 @@ export function HomeProjectV2RecentRow({
     <HomeRecentRowItem
       tone={effectiveStatus === 'working' ? 'running' : 'unread'}
       icon={<AgentIcon engine={thread.engine} size={14} />}
-      title={thread.title}
+      title={
+        isMain
+          ? `${project.name} · ${t('projects.v2.settings.coordinatorTitle')}`
+          : thread.title
+      }
       meta={meta}
       when={when}
-      dataRecentKey={`${project.slug}:${thread.id}`}
-      onClick={() => onOpenProjectV2?.(project.slug, thread.id)}
+      dataRecentKey={
+        isMain ? `${project.slug}:main` : `${project.slug}:${thread.id}`
+      }
+      onClick={() =>
+        onOpenProjectV2?.(project.slug, isMain ? undefined : thread.id)
+      }
     />
   )
 }

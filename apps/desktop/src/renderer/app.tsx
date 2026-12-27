@@ -736,7 +736,9 @@ export function App({ resume }: { resume?: Resume }) {
           projectsV2Enabled={projectsV2.enabled}
           onOpenProjectV2={projectsV2.openProjectV2}
           onOpenProjectV2Settings={projectsV2.openV2Settings}
-          projectV2InitialThreadId={projectsV2.initialThreadForView(view)}
+          projectV2InitialThreadRequest={projectsV2.initialThreadRequestForView(
+            view,
+          )}
           onToggleSidebar={toggleSidebar}
           onFullViewSessionChange={setProjectFullViewSession}
           onCloseInspector={() => setInspectorOpen(false)}
