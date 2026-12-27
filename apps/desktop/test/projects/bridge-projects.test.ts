@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { createBridgeServer } from '../../src/bridge/server.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
@@ -27,16 +28,20 @@ function makeShortTempDir(prefix: string): string {
   return dir
 }
 
-function initGitRepo(repoDir: string): void {
+const execFileAsync = promisify(execFile)
+
+async function initGitRepo(repoDir: string): Promise<void> {
   mkdirSync(repoDir, { recursive: true })
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+  await execFileAsync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
+  await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
     cwd: repoDir,
   })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+  await execFileAsync('git', ['config', 'user.name', 'Test User'], {
+    cwd: repoDir,
+  })
   writeFileSync(join(repoDir, 'README.md'), '# bridge projects test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+  await execFileAsync('git', ['add', 'README.md'], { cwd: repoDir })
+  await execFileAsync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
 }
 
 function createFakeProjectHerdrHost(home: string) {
@@ -157,6 +162,9 @@ function createFakeProjectHerdrHost(home: string) {
     setApproval(snap: HerdrApprovalSnapshot | null) {
       activeApproval = snap
     },
+    dispose() {
+      worktreeService.dispose()
+    },
   }
 }
 
@@ -172,13 +180,14 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
     const root = makeShortTempDir('vp-f2-')
     const home = join(root, 'h')
     const repoDir = join(root, 'repo')
-    initGitRepo(repoDir)
+    await initGitRepo(repoDir)
 
     const core = new FakeHerdrCore()
     cleanupFns.push(() => core.close())
     await core.listen()
 
     const harness = createFakeProjectHerdrHost(home)
+    cleanupFns.push(() => harness.dispose())
     const projectRuntime = new ProjectRuntime({
       herdr: harness.host,
       paths: { agentDir: join(root, 'a') },
@@ -458,13 +467,14 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
     const root = makeShortTempDir('vp-f2-p2p-')
     const home = join(root, 'h')
     const repoDir = join(root, 'repo')
-    initGitRepo(repoDir)
+    await initGitRepo(repoDir)
 
     const core = new FakeHerdrCore()
     cleanupFns.push(() => core.close())
     await core.listen()
 
     const harness = createFakeProjectHerdrHost(home)
+    cleanupFns.push(() => harness.dispose())
     const projectRuntime = new ProjectRuntime({
       herdr: harness.host,
       paths: { agentDir: join(root, 'a') },

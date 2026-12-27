@@ -78,6 +78,7 @@ export async function openProjectsBridgeWs(
       () => rejectOpen(new Error('WS connect timeout')),
       5000,
     )
+    timer.unref?.()
     ws.addEventListener(
       'open',
       () => {
@@ -111,6 +112,7 @@ export async function openProjectsBridgeWs(
             new Error(`Timeout waiting for ${scope}.${String(payload.method)}`),
           )
         }, 5000)
+        timer.unref?.()
         pending.set(id, (res) => {
           clearTimeout(timer)
           resolveReq(res)
@@ -122,6 +124,7 @@ export async function openProjectsBridgeWs(
       if (ws.readyState === WebSocket.CLOSED) return
       await new Promise<void>((resolveClose) => {
         const timer = setTimeout(resolveClose, 1000)
+        timer.unref?.()
         ws.addEventListener(
           'close',
           () => {

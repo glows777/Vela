@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import {
   existsSync,
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import ts from 'typescript'
 import { z } from 'zod'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
@@ -40,6 +41,7 @@ const { IntegrationsService } = await import(
 )
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
+const execFileAsync = promisify(execFile)
 
 const activeBridges: BridgeServer[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -358,14 +360,16 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
   test('100% of non-local-electron-only methods are routable on HostServiceRouter + Mobile Bridge + Swift codegen, and 100% of local-electron-only methods are rejected by Bridge', async () => {
     const homeDir = makeTempDir('vela-h3-cov-home-')
     const repoDir = makeTempDir('vela-h3-cov-repo-')
-    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+    await execFileAsync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
       cwd: repoDir,
     })
-    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.name', 'Test User'], {
+      cwd: repoDir,
+    })
     writeFileSync(join(repoDir, 'hello.txt'), 'hello router\n', 'utf8')
-    execFileSync('git', ['add', 'hello.txt'], { cwd: repoDir })
-    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+    await execFileAsync('git', ['add', 'hello.txt'], { cwd: repoDir })
+    await execFileAsync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
 
     const core = new FakeHerdrCore()
     activeCores.push(core)
