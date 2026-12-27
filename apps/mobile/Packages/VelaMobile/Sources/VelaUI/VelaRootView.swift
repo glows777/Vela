@@ -9,9 +9,11 @@ public struct VelaRootView: View {
     private let onReplayPaperPress: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var selectedTab: RootTab = .inbox
     @State private var inboxPath = NavigationPath()
+    @State private var projectsPath = NavigationPath()
     @State private var agentsPath = NavigationPath()
     @State private var searchPath = NavigationPath()
     @State private var showingPairingSheet = false
@@ -21,6 +23,7 @@ public struct VelaRootView: View {
 
     public enum RootTab: Hashable, Sendable {
         case inbox
+        case projects
         case agents
         case settings
         case search
@@ -45,34 +48,61 @@ public struct VelaRootView: View {
     }
 
     private var needsYouCount: Int {
-        guard let snapshot = session.snapshot else { return 0 }
-        return HerdrSidebarQueries.needsYou(from: snapshot).count
+        let standalone = session.snapshot.map {
+            HerdrSidebarQueries.needsYou(from: $0, excludingProjectTerminals: true).count
+        } ?? 0
+        let activeSlugs = Set(session.projects.activeProjects.map(\.slug))
+        let uncountedP2P = session.projects.allPendingP2PApprovals.filter {
+            !activeSlugs.contains($0.fromProjectSlug)
+        }.count
+        return standalone
+            + session.projects.totalWaitingOnYouCount
+            + uncountedP2P
+    }
+
+    private var projectsBadgeCount: Int {
+        session.projects.totalWaitingOnYouCount
     }
 
     public var body: some View {
         let effectiveScheme = session.appearance.colorScheme ?? colorScheme
 
         TabView(selection: $selectedTab) {
-            Tab(VelaL10n.r("Inbox"), systemImage: "tray", value: RootTab.inbox) {
+            Tab(VelaL10n.r("Inbox", locale: locale), systemImage: "tray", value: RootTab.inbox) {
                 InboxTabView(
                     session: session,
                     path: $inboxPath,
                     inboxRevealed: inboxRevealed,
                     onTapConnectionPill: { showingPairingSheet = true },
-                    onTapNewAgent: { presentNewAgent(prefill: $0) }
+                    onTapNewAgent: { presentNewAgent(prefill: $0) },
+                    onOpenProject: { slug, threadId in
+                        openProject(slug: slug, threadId: threadId)
+                    }
                 )
             }
             .badge(needsYouCount)
 
-            Tab(VelaL10n.r("Agents"), systemImage: "cpu", value: RootTab.agents) {
-                AgentsTabView(
+            Tab(VelaL10n.r("Projects", locale: locale), systemImage: "folder", value: RootTab.projects) {
+                ProjectsTabView(
                     session: session,
-                    path: $agentsPath,
+                    path: $projectsPath,
                     onTapNewAgent: { presentNewAgent(prefill: $0) }
                 )
             }
+            .badge(projectsBadgeCount)
 
-            Tab(VelaL10n.r("Settings"), systemImage: "gearshape", value: RootTab.settings) {
+            Tab(VelaL10n.r("Agents", locale: locale), systemImage: "cpu", value: RootTab.agents) {
+                AgentsTabView(
+                    session: session,
+                    path: $agentsPath,
+                    onTapNewAgent: { presentNewAgent(prefill: $0) },
+                    onOpenProject: { slug, threadId in
+                        openProject(slug: slug, threadId: threadId)
+                    }
+                )
+            }
+
+            Tab(VelaL10n.r("Settings", locale: locale), systemImage: "gearshape", value: RootTab.settings) {
                 SettingsTabView(
                     session: session,
                     onRepairBridge: { showingPairingSheet = true },
@@ -85,7 +115,10 @@ public struct VelaRootView: View {
                 QuickSwitcherView(
                     session: session,
                     path: $searchPath,
-                    onTapNewAgent: { presentNewAgent(prefill: $0) }
+                    onTapNewAgent: { presentNewAgent(prefill: $0) },
+                    onOpenProject: { slug in
+                        openProject(slug: slug, threadId: nil)
+                    }
                 )
             }
         }
@@ -189,12 +222,23 @@ public struct VelaRootView: View {
         newAgentPrefill = NewAgentSheetRequest(prefill: prefill)
     }
 
+    private func openProject(slug: String, threadId: String?) {
+        selectedTab = .projects
+        var routes: [ProjectNavRoute] = [.projectMain(slug: slug)]
+        if let threadId {
+            routes.append(.projectThread(projectSlug: slug, threadId: threadId))
+        }
+        projectsPath = NavigationPath(routes)
+    }
+
     private func openTerminal(_ address: String, replacingStack: Bool = false) {
         let route = TerminalNavRoute(address: address)
         if replacingStack {
             switch selectedTab {
             case .inbox:
                 inboxPath = NavigationPath([route])
+            case .projects:
+                projectsPath = NavigationPath([route])
             case .agents:
                 agentsPath = NavigationPath([route])
             case .search, .settings:
@@ -206,6 +250,8 @@ public struct VelaRootView: View {
         switch selectedTab {
         case .inbox:
             inboxPath.append(route)
+        case .projects:
+            projectsPath.append(route)
         case .agents:
             agentsPath.append(route)
         case .search:

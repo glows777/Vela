@@ -418,4 +418,72 @@ public enum VelaL10n {
         case .expired: return tr("Expired", locale: locale, bundle: bundle)
         }
     }
+
+    public static func projectWireP2PStatusLabel(
+        _ status: ProjectP2PApprovalStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .pending: return tr("Pending", locale: locale, bundle: bundle)
+        case .allowedOnce: return tr("Allowed once", locale: locale, bundle: bundle)
+        case .alwaysAllowed: return tr("Always allowed", locale: locale, bundle: bundle)
+        case .denied: return tr("Denied", locale: locale, bundle: bundle)
+        case .revoked: return tr("Revoked", locale: locale, bundle: bundle)
+        case .expired: return tr("Expired", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectThreadStatusGroupLabel(
+        _ status: ProjectThreadStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .waitingHuman: return tr("Waiting on you", locale: locale, bundle: bundle)
+        case .working: return tr("Working", locale: locale, bundle: bundle)
+        case .readyForReview: return tr("Ready for review", locale: locale, bundle: bundle)
+        case .done: return tr("Done", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectLibraryTypeFilterLabel(
+        _ filter: ProjectLibraryFileTypeFilter,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch filter {
+        case .all: return tr("All types", locale: locale, bundle: bundle)
+        case .folders: return tr("Folders", locale: locale, bundle: bundle)
+        case .markdown: return "Markdown"
+        case .json: return "JSON"
+        case .code: return tr("Code", locale: locale, bundle: bundle)
+        case .image: return tr("Images", locale: locale, bundle: bundle)
+        case .other: return tr("Other", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectLibrarySortLabel(
+        _ field: ProjectLibrarySortField,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch field {
+        case .name: return tr("Name", locale: locale, bundle: bundle)
+        case .modifiedAt: return tr("Date modified", locale: locale, bundle: bundle)
+        case .size: return tr("Size", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func projectRoutineStatusLabel(
+        _ status: ProjectRoutineRunStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .ok: return tr("Completed", locale: locale, bundle: bundle)
+        case .noOutput: return tr("(no output)", locale: locale, bundle: bundle)
+        case .error: return tr("Error", locale: locale, bundle: bundle)
+        }
+    }
 }

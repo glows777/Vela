@@ -129,6 +129,7 @@ struct ChatAssistantTurnView: View {
     let onSendToAgent: ((String) -> Void)?
     var onOpenWorkspaceInspector: (() -> Void)? = nil
     var onSelectProjectThread: ((String) -> Void)? = nil
+    var projectInlineHandlers: ProjectInlineActionHandlers? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -182,7 +183,8 @@ struct ChatAssistantTurnView: View {
                 case .projectInline(_, let inline):
                     ProjectInlineSegmentView(
                         inline: inline,
-                        onSelectThread: onSelectProjectThread
+                        onSelectThread: onSelectProjectThread,
+                        handlers: projectInlineHandlers
                     )
                 case .intelligentUi(let id, let source, let isClosed, let mode):
                     let effectiveClosed = mode == .mdx ? (!isLiveTurn && isClosed) : isClosed
@@ -440,6 +442,7 @@ struct ChatLivePreviewView: View {
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
     var onSelectProjectThread: ((String) -> Void)? = nil
+    var projectInlineHandlers: ProjectInlineActionHandlers? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -564,7 +567,8 @@ struct ChatLivePreviewView: View {
                 case .projectInline(_, let inline):
                     ProjectInlineSegmentView(
                         inline: inline,
-                        onSelectThread: onSelectProjectThread
+                        onSelectThread: onSelectProjectThread,
+                        handlers: projectInlineHandlers
                     )
                 case .intelligentUi(let id, let source, let isClosed, let mode):
                     let handoffRole: IntelligentUISandboxHandoffRole =

@@ -9,8 +9,10 @@ public struct QuickSwitcherView: View {
     @Bindable private var session: BridgeSessionModel
     @Binding private var path: NavigationPath
     private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
+    private let onOpenProject: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @State private var searchText: String = ""
     @State private var transcriptSearch = CrossMachineSearchController()
     @State private var actions = TerminalActionState()
@@ -18,25 +20,40 @@ public struct QuickSwitcherView: View {
     public init(
         session: BridgeSessionModel,
         path: Binding<NavigationPath>,
-        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void
+        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void,
+        onOpenProject: ((String) -> Void)? = nil
     ) {
         self.session = session
         _path = path
         self.onTapNewAgent = onTapNewAgent
+        self.onOpenProject = onOpenProject
     }
 
     private var normalizedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private var matchingProjects: [ProjectRecord] {
+        let active = session.projects.activeProjects
+        guard !normalizedQuery.isEmpty else { return active }
+        let q = normalizedQuery
+        return active.filter {
+            $0.name.lowercased().contains(q)
+                || $0.slug.lowercased().contains(q)
+                || $0.goal.lowercased().contains(q)
+        }
+    }
+
     private var matchingLive: [HerdrTerminal] {
-        let allLive = (session.snapshot?.terminals ?? []).filter(\.isLive)
+        let allLive = (session.snapshot?.terminals ?? []).filter { $0.isLive && !$0.isProjectTerminal }
         return filterTerminals(allLive)
     }
 
     private var matchingFinished: [HerdrTerminal] {
         guard let snapshot = session.snapshot else { return [] }
-        return filterTerminals(HerdrSidebarQueries.finishedTerminals(from: snapshot))
+        return filterTerminals(
+            HerdrSidebarQueries.finishedTerminals(from: snapshot).filter { !$0.isProjectTerminal }
+        )
     }
 
     public var body: some View {
@@ -46,7 +63,7 @@ public struct QuickSwitcherView: View {
 
         NavigationStack(path: $path) {
             List {
-                if matchingLive.isEmpty && matchingFinished.isEmpty && transcriptSearch.hits.isEmpty && !transcriptSearch.isSearching {
+                if matchingProjects.isEmpty && matchingLive.isEmpty && matchingFinished.isEmpty && transcriptSearch.hits.isEmpty && !transcriptSearch.isSearching {
                     ContentUnavailableView(
                         normalizedQuery.isEmpty ? VelaL10n.r("Quick Switcher Ready") : VelaL10n.r("No Matching Sessions"),
                         systemImage: "magnifyingglass",
@@ -80,6 +97,22 @@ public struct QuickSwitcherView: View {
                                     }
                                     .buttonStyle(.plain)
                                 }
+                            }
+                        }
+                    }
+
+                    if !matchingProjects.isEmpty, let onOpenProject {
+                        Section(VelaL10n.r("Projects (\(matchingProjects.count))", locale: locale)) {
+                            ForEach(matchingProjects) { project in
+                                Button {
+                                    onOpenProject(project.slug)
+                                } label: {
+                                    ProjectListRow(
+                                        project: project,
+                                        indicator: session.projects.indicator(for: project.slug)
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }

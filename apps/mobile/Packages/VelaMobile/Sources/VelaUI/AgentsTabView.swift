@@ -9,6 +9,7 @@ public struct AgentsTabView: View {
     @Bindable private var session: BridgeSessionModel
     @Binding private var path: NavigationPath
     private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
+    private let onOpenProject: ((String, String?) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedSpaceTerminals: Set<String> = []
@@ -21,11 +22,13 @@ public struct AgentsTabView: View {
     public init(
         session: BridgeSessionModel,
         path: Binding<NavigationPath>,
-        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void
+        onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void,
+        onOpenProject: ((String, String?) -> Void)? = nil
     ) {
         self.session = session
         _path = path
         self.onTapNewAgent = onTapNewAgent
+        self.onOpenProject = onOpenProject
     }
 
     private var baseTree: HerdrSidebarTree {
@@ -38,7 +41,7 @@ public struct AgentsTabView: View {
                 tabPanesByAddress: [:]
             )
         }
-        return HerdrSidebarQueries.tree(from: snapshot)
+        return HerdrSidebarQueries.standaloneTree(from: snapshot)
     }
 
     public var body: some View {
@@ -189,7 +192,13 @@ public struct AgentsTabView: View {
                 }
             )
         }
-        .terminalActionDialogs(state: actions, session: session)
+        .terminalActionDialogs(
+            state: actions,
+            session: session,
+            onAdoptedToProject: { adopted in
+                onOpenProject?(adopted.project.slug, adopted.thread.id)
+            }
+        )
     }
 
     // MARK: - Machine -> Space Tree

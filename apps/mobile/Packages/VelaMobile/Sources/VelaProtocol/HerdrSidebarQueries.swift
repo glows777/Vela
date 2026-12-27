@@ -16,6 +16,73 @@ public enum HerdrSidebarQueries {
         return sidebarTree
     }
 
+    /// Returns the standalone `AGENTS` sidebar tree with all `vela.project`-labeled terminals
+    /// filtered out so Project Main Coordinators and Threads never duplicate in standalone lists.
+    public static func standaloneTree(from snapshot: HerdrSnapshot) -> HerdrSidebarTree {
+        excludingProjectTerminals(from: tree(from: snapshot))
+    }
+
+    public static func excludingProjectTerminals(from tree: HerdrSidebarTree) -> HerdrSidebarTree {
+        var totalLive = 0
+        var excludedAddresses: Set<String> = []
+
+        func keep(_ item: HerdrSidebarTreeItem) -> Bool {
+            if item.terminal.isProjectTerminal {
+                excludedAddresses.insert(item.terminal.address)
+                return false
+            }
+            return true
+        }
+
+        let machines: [HerdrSidebarTreeMachineGroup] = tree.machines.compactMap { group in
+            let spaces: [HerdrSidebarTreeSpace] = group.spaces.compactMap { space in
+                let items = space.items.filter(keep)
+                let terminals = space.terminals.filter(keep)
+                guard !items.isEmpty || !terminals.isEmpty else { return nil }
+                totalLive += items.count + terminals.count
+                return HerdrSidebarTreeSpace(
+                    key: space.key,
+                    spaceId: space.spaceId,
+                    realSpaceId: space.realSpaceId,
+                    name: space.name,
+                    folder: space.folder,
+                    machine: space.machine,
+                    inHerdrDoc: space.inHerdrDoc,
+                    items: items,
+                    terminals: terminals
+                )
+            }
+            guard !spaces.isEmpty else { return nil }
+            return HerdrSidebarTreeMachineGroup(
+                machine: group.machine,
+                isLocal: group.isLocal,
+                state: group.state,
+                host: group.host,
+                spaces: spaces
+            )
+        }
+
+        let other = tree.other.filter(keep)
+        totalLive += other.count
+
+        let attention = tree.attentionAddresses.filter { !excludedAddresses.contains($0) }
+        var tabPanes: [String: [HerdrSidebarTabPane]] = [:]
+        for (addr, panes) in tree.tabPanesByAddress where !excludedAddresses.contains(addr) {
+            let filtered = panes.filter { !excludedAddresses.contains($0.address) }
+            if !filtered.isEmpty {
+                tabPanes[addr] = filtered
+            }
+        }
+
+        return HerdrSidebarTree(
+            machines: machines,
+            other: other,
+            totalLive: totalLive,
+            attentionAddresses: attention,
+            tabPanesByAddress: tabPanes
+        )
+    }
+
     public static func item(for address: String, in snapshot: HerdrSnapshot?) -> HerdrSidebarTreeItem? {
         guard let snapshot, let tree = snapshot.sidebarTree else { return nil }
         for group in tree.machines {
@@ -110,17 +177,23 @@ public enum HerdrSidebarQueries {
         snapshot?.archivedChats ?? []
     }
 
-    public static func needsYou(from snapshot: HerdrSnapshot) -> [HerdrSidebarTreeItem] {
+    public static func needsYou(
+        from snapshot: HerdrSnapshot,
+        excludingProjectTerminals: Bool = false
+    ) -> [HerdrSidebarTreeItem] {
         let items = allItems(in: snapshot)
         return items
-            .filter { $0.tone == .waiting }
+            .filter { $0.tone == .waiting && (!excludingProjectTerminals || !$0.terminal.isProjectTerminal) }
             .sorted { a, b in
                 a.activityMs != b.activityMs ? a.activityMs > b.activityMs : a.terminal.address < b.terminal.address
             }
     }
 
-    public static func activeAgents(from snapshot: HerdrSnapshot) -> [HerdrSidebarTreeItem] {
-        let tree = tree(from: snapshot)
+    public static func activeAgents(
+        from snapshot: HerdrSnapshot,
+        excludingProjectTerminals: Bool = false
+    ) -> [HerdrSidebarTreeItem] {
+        let tree = excludingProjectTerminals ? standaloneTree(from: snapshot) : tree(from: snapshot)
         var agents: [HerdrSidebarTreeItem] = []
         for group in tree.machines {
             for space in group.spaces {
