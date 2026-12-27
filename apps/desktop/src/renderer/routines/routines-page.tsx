@@ -9,6 +9,7 @@ import { errorMessage, type Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
+import { ProjectsV2RoutinesPage } from './projects-v2-routines-page.tsx'
 import { RoutineDialog } from './routine-dialog.tsx'
 import {
   formatRoutineSchedule,
@@ -40,8 +41,23 @@ async function loadGroup(project: Project): Promise<Group> {
   }
 }
 
-/** Every routine Vela will send, grouped by the project it answers in. */
-export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
+/** Every routine Vela will run, wired to `ProjectRuntime` (v2) or legacy daemon. */
+export function RoutinesPage({
+  snapshot,
+  projectsV2Enabled = false,
+  onOpenProjectV2,
+}: {
+  snapshot: Snapshot
+  projectsV2Enabled?: boolean
+  onOpenProjectV2?: (slug: string) => void
+}) {
+  if (projectsV2Enabled) {
+    return <ProjectsV2RoutinesPage onOpenProjectV2={onOpenProjectV2} />
+  }
+  return <LegacyRoutinesPage snapshot={snapshot} />
+}
+
+function LegacyRoutinesPage({ snapshot }: { snapshot: Snapshot }) {
   const { locale, t } = useI18n()
   const projects = useMemo(() => snapshot.projects, [snapshot.projects])
   const [groups, setGroups] = useState<Group[]>([])

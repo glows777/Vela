@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import velaFaceUrl from '../../assets/vela-icon-180.png'
 import velaPortraitUrl from '../../assets/vela-rest.webp'
 import { workerChoice } from '../../shared/engine.ts'
 import type {
@@ -7,11 +6,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import {
-  AgentIcon,
-  agentDisplayName,
-  stripAgentTitlePrefix,
-} from '../components/agent-icon.tsx'
+import { AgentIcon } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { transferComposerDraft } from '../components/composer-drafts.ts'
@@ -25,27 +20,17 @@ import {
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   defaultHomePick,
-  displayState,
-  formatApprovalAge,
-  formatFullTime,
-  formatShortTime,
-  formatStateWord,
   larkStartHint,
   needsYou,
   projectName,
-  projectOf,
   projectTag,
   recentSessions,
-  sessionProjectId,
 } from '../format.ts'
 import { HerdrLazyPermissionChip } from '../herdr/herdr-permission-chip.tsx'
 import { useHerdrSettings } from '../herdr/herdr-settings-store.ts'
 import {
   herdrActiveAgents,
-  herdrDisplayTitle,
-  herdrEngineTag,
   herdrNeedsYou,
-  herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from '../herdr/new-agent-dialog.tsx'
 import {
@@ -61,14 +46,28 @@ import type { Snapshot } from '../store.ts'
 import { startSession, useStoreSelector } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import {
+  HomeHerdrNeedsRow,
+  HomeHerdrRecentRow,
+  HomeLegacyNeedsRow,
+  HomeLegacyRecentRow,
+} from './home-feed-rows.tsx'
+import {
   HERDR_HOME_TARGETS,
   HERDR_PICK_PREFIX,
   type HomeHerdrLaunchPayload,
-  herdrAgentStatusLabel,
   herdrTargetPlaceholder,
   homeHeadline,
   homeSummary,
 } from './home-helpers.ts'
+import {
+  buildProjectV2HomeTargetOptions,
+  HomeProjectsV2NeedsItems,
+  HomeProjectV2RecentRow,
+  type HomeProjectV2ThreadEntry,
+  PROJECT_V2_PICK_PREFIX,
+  sendHomeProjectV2Message,
+  useHomeProjectsV2,
+} from './home-projects-v2.tsx'
 import { styles } from './home-styles.ts'
 
 export { HERDR_HOME_TARGETS }
@@ -85,8 +84,10 @@ export function Home({
   resumePick,
   snapshot,
   herdrSnapshot,
+  projectsV2Enabled = false,
   focusSignal,
   onOpenProject,
+  onOpenProjectV2,
   onOpenSession,
   onOpenAgent,
   onNewProject,
@@ -99,8 +100,10 @@ export function Home({
   resumePick?: string
   snapshot: Snapshot
   herdrSnapshot?: HerdrSnapshot
+  projectsV2Enabled?: boolean
   focusSignal: number
   onOpenProject: (projectId: string, sessionId?: string) => void
+  onOpenProjectV2?: (slug: string, threadId?: string) => void
   onOpenSession: (projectId: string | null, sessionId: string) => void
   onOpenAgent?: (address: string) => void
   onNewProject?: () => void
@@ -121,7 +124,12 @@ export function Home({
     () => (herdrSnapshot ? herdrActiveAgents(herdrSnapshot) : []),
     [herdrSnapshot],
   )
-  const totalNeedsCount = needs.length + herdrNeeds.length
+  const projectsV2Home = useHomeProjectsV2(projectsV2Enabled, herdrSnapshot)
+  const totalNeedsCount =
+    needs.length +
+    herdrNeeds.length +
+    projectsV2Home.waitingThreads.length +
+    projectsV2Home.pendingP2P.length
   const hubMessages = useStoreSelector(
     (state) => {
       let key = ''
@@ -155,12 +163,28 @@ export function Home({
           timestampMs: number
           terminal: HerdrTerminal
         }
+      | {
+          kind: 'project-v2'
+          key: string
+          timestampMs: number
+          entry: HomeProjectV2ThreadEntry
+        }
     const entries: FeedEntry[] = recent.map((session) => ({
       kind: 'session',
       key: `session:${session.sessionId}`,
       timestampMs: Date.parse(session.updatedAt) || 0,
       session,
     }))
+    if (projectsV2Enabled) {
+      for (const entry of projectsV2Home.activeThreads) {
+        entries.push({
+          kind: 'project-v2',
+          key: `pv2:${entry.project.slug}:${entry.thread.id}`,
+          timestampMs: entry.timestampMs,
+          entry,
+        })
+      }
+    }
     if (herdrConnected) {
       for (const terminal of herdrActive) {
         entries.push({
@@ -170,16 +194,35 @@ export function Home({
           terminal,
         })
       }
+    }
+    if (herdrConnected || projectsV2Enabled) {
       entries.sort((a, b) => b.timestampMs - a.timestampMs)
     }
     return entries
-  }, [recent, herdrConnected, herdrActive])
+  }, [
+    recent,
+    projectsV2Enabled,
+    projectsV2Home.activeThreads,
+    herdrConnected,
+    herdrActive,
+  ])
   const visibleRecent = showAllRecent
     ? unifiedRecent
     : unifiedRecent.slice(0, RECENT_INITIAL_LIMIT)
-  const [picked, setPicked] = useState(
-    () => resumePick ?? (snapshot.ready ? defaultHomePick(snapshot) : ''),
-  )
+
+  const fallbackPick = useMemo(() => {
+    if (snapshot.ready) {
+      const legacyPick = defaultHomePick(snapshot)
+      if (legacyPick) return legacyPick
+    }
+    if (projectsV2Enabled && projectsV2Home.projects.length > 0) {
+      return `${PROJECT_V2_PICK_PREFIX}${projectsV2Home.projects[0]!.slug}`
+    }
+    if (herdrConnected) return HERDR_HOME_TARGETS[0]!.value
+    return ''
+  }, [snapshot, projectsV2Enabled, projectsV2Home.projects, herdrConnected])
+
+  const [picked, setPicked] = useState(() => resumePick ?? fallbackPick)
   const herdrSettings = useHerdrSettings()
   const [herdrPermOverride, setHerdrPermOverride] =
     useState<HerdrPermissionTier | null>(null)
@@ -201,29 +244,40 @@ export function Home({
   }, [picked])
 
   useEffect(() => {
-    if (picked || !snapshot.ready) return
-    const next = defaultHomePick(snapshot)
-    if (next) setPicked(next)
-  }, [picked, snapshot])
+    if (picked || !fallbackPick) return
+    setPicked(fallbackPick)
+  }, [picked, fallbackPick])
 
-  const effectivePick =
-    picked || (snapshot.ready ? defaultHomePick(snapshot) : '')
+  const effectivePick = picked || fallbackPick
   const isHerdrTarget =
     herdrConnected && effectivePick.startsWith(HERDR_PICK_PREFIX)
   const herdrTargetAgent = isHerdrTarget
     ? effectivePick.slice(HERDR_PICK_PREFIX.length)
     : undefined
-  const project = isHerdrTarget
-    ? undefined
-    : (snapshot.projects.find((item) => item.id === effectivePick) ??
-      snapshot.projects[0])
-  const activePick = isHerdrTarget ? effectivePick : (project?.id ?? '')
+  const isProjectV2Target =
+    projectsV2Enabled && effectivePick.startsWith(PROJECT_V2_PICK_PREFIX)
+  const projectV2Target = isProjectV2Target
+    ? (projectsV2Home.projects.find(
+        (item) =>
+          item.slug === effectivePick.slice(PROJECT_V2_PICK_PREFIX.length),
+      ) ?? projectsV2Home.projects[0])
+    : undefined
+  const project =
+    isHerdrTarget || isProjectV2Target
+      ? undefined
+      : (snapshot.projects.find((item) => item.id === effectivePick) ??
+        snapshot.projects[0])
+  const activePick = isHerdrTarget
+    ? effectivePick
+    : projectV2Target
+      ? `${PROJECT_V2_PICK_PREFIX}${projectV2Target.slug}`
+      : (project?.id ?? '')
   const activePickRef = useRef(activePick)
   activePickRef.current = activePick
   const isLarkTarget = project?.channel === 'lark'
   const slashCommands = useMemo(
     () =>
-      isHerdrTarget
+      isHerdrTarget || projectV2Target
         ? [
             {
               ...UI_SLASH_COMMAND,
@@ -239,24 +293,34 @@ export function Home({
             },
             locale,
           ),
-    [isHerdrTarget, isLarkTarget, locale, t],
+    [isHerdrTarget, projectV2Target, isLarkTarget, locale, t],
   )
   const defaults = project ? workerChoice(project) : { driver: 'vela' as const }
   const draft = useEngineDraft(activePick, defaults)
-  const setup = isHerdrTarget
-    ? undefined
-    : standaloneEngineSetup(
-        snapshot.settings?.setup.required,
-        draft.value,
-        modelTriggerRef,
-      )
+  const setup =
+    isHerdrTarget || projectV2Target
+      ? undefined
+      : standaloneEngineSetup(
+          snapshot.settings?.setup.required,
+          draft.value,
+          modelTriggerRef,
+        )
   const targetOptions = useMemo(() => {
+    const legacyOpts = snapshot.projects.map((item) => ({
+      value: item.id,
+      label: `${projectName(item, locale)} · ${projectTag(item, locale)}`,
+    }))
+    const v2Opts = projectsV2Enabled
+      ? buildProjectV2HomeTargetOptions(
+          projectsV2Home.projects,
+          NEW_PROJECT_PICK,
+          t('nav.home.newProjectOption'),
+          onNewProject,
+        )
+      : []
     const projectOpts =
-      snapshot.projects.length > 0
-        ? snapshot.projects.map((item) => ({
-            value: item.id,
-            label: `${projectName(item, locale)} · ${projectTag(item, locale)}`,
-          }))
+      legacyOpts.length > 0 || v2Opts.length > 0
+        ? [...v2Opts, ...legacyOpts]
         : [
             { value: '', label: t('nav.home.noProjectsYet') },
             ...(onNewProject
@@ -280,7 +344,16 @@ export function Home({
         ? [{ value: NEW_AGENT_PICK, label: t('nav.home.newAgentOption') }]
         : []),
     ]
-  }, [snapshot.projects, onNewProject, herdrConnected, onNewAgent, locale, t])
+  }, [
+    snapshot.projects,
+    projectsV2Enabled,
+    projectsV2Home.projects,
+    onNewProject,
+    herdrConnected,
+    onNewAgent,
+    locale,
+    t,
+  ])
   if (!snapshot.ready)
     return (
       <div className={styles.page} aria-busy="true">
@@ -295,6 +368,9 @@ export function Home({
     HERDR_HOME_TARGETS.find((item) => item.value === activePick)?.displayName ??
     herdrTargetAgent ??
     ''
+  const composerLabel = projectV2Target
+    ? t('projects.v2.main.composerPlaceholder')
+    : (herdrPlaceholder ?? t('nav.home.composerLabel'))
   const composerHint = herdrTargetAgent
     ? t(
         herdrWorktree?.worktree
@@ -302,10 +378,16 @@ export function Home({
           : 'nav.home.herdrStartHint',
         { name: herdrTargetName },
       )
-    : project?.channel === 'lark'
-      ? larkStartHint(projectName(project, locale), locale)
-      : (setup?.hint ??
-        (!project ? t('nav.home.createProjectHint') : undefined))
+    : projectV2Target
+      ? t('projects.v2.main.startHint')
+      : project?.channel === 'lark'
+        ? larkStartHint(projectName(project, locale), locale)
+        : (setup?.hint ??
+          (!project ? t('nav.home.createProjectHint') : undefined))
+
+  const workingV2Count = projectsV2Home.activeThreads.filter(
+    (entry) => entry.effectiveStatus === 'working',
+  ).length
 
   return (
     <div className={styles.page}>
@@ -320,15 +402,27 @@ export function Home({
             <h1 className={styles.heroTitle}>
               {homeHeadline(
                 snapshot.projects.length +
+                  projectsV2Home.projects.length +
                   herdrActive.length +
-                  herdrNeeds.length,
+                  herdrNeeds.length +
+                  projectsV2Home.activeThreads.length,
                 totalNeedsCount,
                 t,
                 locale,
               )}
             </h1>
             <p className={styles.heroMeta}>
-              {homeSummary(snapshot, t, herdrSnapshot)}
+              {homeSummary(
+                snapshot,
+                t,
+                herdrSnapshot,
+                projectsV2Enabled
+                  ? {
+                      projectCount: projectsV2Home.projects.length,
+                      workingCount: workingV2Count,
+                    }
+                  : undefined,
+              )}
             </p>
           </header>
 
@@ -338,13 +432,13 @@ export function Home({
                 {t('nav.home.startSession')}
               </h2>
               <Composer
-                label={herdrPlaceholder ?? t('nav.home.composerLabel')}
+                label={composerLabel}
                 draftKey={`home:${activePick}`}
                 focusSignal={focusSignal}
                 hint={composerHint}
                 slashCommands={slashCommands}
                 onSlashCommand={
-                  isHerdrTarget
+                  isHerdrTarget || projectV2Target
                     ? undefined
                     : (rawText) =>
                         executeDesktopSlashCommand({
@@ -361,7 +455,9 @@ export function Home({
                 }
                 renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
                   <ComposerControls
-                    onAttachFiles={isHerdrTarget ? undefined : pickFiles}
+                    onAttachFiles={
+                      isHerdrTarget || projectV2Target ? undefined : pickFiles
+                    }
                     slashOpen={slashOpen}
                     onToggleSlash={toggleSlash}
                     targetControl={
@@ -409,13 +505,17 @@ export function Home({
                         />
                       ) : undefined
                     }
-                    engine={isHerdrTarget ? undefined : draft.value}
+                    engine={
+                      isHerdrTarget || projectV2Target ? undefined : draft.value
+                    }
                     sessionId={
                       project?.channel === 'lark'
                         ? project.sessionId
                         : project?.hubSessionId
                     }
-                    onEngineChange={isHerdrTarget ? undefined : draft.set}
+                    onEngineChange={
+                      isHerdrTarget || projectV2Target ? undefined : draft.set
+                    }
                     environment={project?.location?.environment}
                     modelTriggerRef={modelTriggerRef}
                     thinkingTriggerRef={thinkingTriggerRef}
@@ -423,6 +523,28 @@ export function Home({
                 )}
                 onSend={async (text, attachments, isCurrent) => {
                   setLaunchError('')
+                  if (projectV2Target) {
+                    try {
+                      const sent = await sendHomeProjectV2Message(
+                        projectV2Target,
+                        text,
+                        herdrSnapshot,
+                      )
+                      if (sent && isCurrent()) {
+                        onOpenProjectV2?.(projectV2Target.slug)
+                      }
+                      return sent
+                    } catch (cause) {
+                      if (isCurrent()) {
+                        setLaunchError(
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                        )
+                      }
+                      return false
+                    }
+                  }
                   if (herdrTargetAgent && onLaunchHerdrAgent) {
                     const uiCmd = resolveUiSlashSubmission(text)
                     if (uiCmd.kind === 'empty') {
@@ -505,145 +627,30 @@ export function Home({
               </p>
             ) : (
               <ul className={styles.needs}>
-                {needs.map((session) => {
-                  const owner = projectOf(snapshot, session)
-                  const approvalTime =
-                    session.pendingApproval?.createdAt ?? session.updatedAt
-                  const when = formatApprovalAge(
-                    approvalTime,
-                    undefined,
-                    locale,
-                  )
-                  return (
-                    <li key={session.sessionId} className={styles.groupItem}>
-                      <button
-                        type="button"
-                        className={styles.attention}
-                        onClick={() =>
-                          onOpenSession(
-                            sessionProjectId(session),
-                            session.sessionId,
-                          )
-                        }
-                      >
-                        <img
-                          className={styles.face}
-                          src={velaFaceUrl}
-                          alt=""
-                          draggable={false}
-                        />
-                        <span className={styles.what}>
-                          <span className={styles.attentionTitle}>
-                            {session.pendingApproval?.question ||
-                              session.pendingApproval?.summary ||
-                              session.waitingReason ||
-                              t('nav.home.needsYouDefault')}
-                          </span>
-                          <span className={styles.attentionMeta}>
-                            {[
-                              session.isHub
-                                ? t('common.session.main')
-                                : session.task || t('common.session.new'),
-                              owner
-                                ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
-                                : undefined,
-                              session.pendingApproval?.kind === 'tool_approval'
-                                ? session.pendingApproval.replyMode === 'choice'
-                                  ? t('nav.home.approvalKindTool')
-                                  : t('nav.home.approvalForTool', {
-                                      tool: session.pendingApproval.toolName,
-                                    })
-                                : session.pendingApproval?.kind === 'question'
-                                  ? t('nav.home.approvalKindQuestion')
-                                  : t('common.status.needsYou'),
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </span>
-                        {when ? (
-                          <time
-                            className={styles.time}
-                            dateTime={approvalTime}
-                            title={formatFullTime(approvalTime, locale)}
-                          >
-                            {when}
-                          </time>
-                        ) : null}
-                        <span className={styles.go}>
-                          {session.pendingApproval?.kind === 'question'
-                            ? t('nav.home.approvalActionAnswer')
-                            : t('nav.home.approvalActionReview')}
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
-                {herdrNeeds.map((terminal) => {
-                  const isError = terminal.status?.state === 'error'
-                  const stampMs = terminal.status_ms ?? terminal.created_ms
-                  const stampIso = stampMs
-                    ? new Date(stampMs).toISOString()
-                    : ''
-                  const when = stampIso
-                    ? formatApprovalAge(stampIso, undefined, locale)
-                    : ''
-                  const displayTitle = herdrDisplayTitle(
-                    terminal,
-                    herdrSnapshot,
-                  )
-                  const rawStatusTitle = terminal.status?.title?.trim() ?? ''
-                  const cleanStatusTitle = rawStatusTitle
-                    ? stripAgentTitlePrefix(rawStatusTitle)
-                    : ''
-                  const title =
-                    terminal.status?.msg || cleanStatusTitle || displayTitle
-                  const engineTag = herdrEngineTag(terminal)
-                  const meta = [
-                    displayTitle,
-                    agentDisplayName(engineTag),
-                    terminal.machine ?? t('common.channel.local'),
-                    isError
-                      ? t('common.status.error')
-                      : t('nav.home.needsInput'),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                  return (
-                    <li
-                      key={`herdr:${terminal.address}`}
-                      className={styles.groupItem}
-                    >
-                      <button
-                        type="button"
-                        className={styles.attention}
-                        onClick={() => onOpenAgent?.(terminal.address)}
-                      >
-                        <span className={styles.agentBadge} aria-hidden="true">
-                          <AgentIcon engine={engineTag} size={15} />
-                        </span>
-                        <span className={styles.what}>
-                          <span className={styles.attentionTitle}>{title}</span>
-                          <span className={styles.attentionMeta}>{meta}</span>
-                        </span>
-                        {when ? (
-                          <time
-                            className={styles.time}
-                            dateTime={stampIso}
-                            title={formatFullTime(stampIso, locale)}
-                          >
-                            {when}
-                          </time>
-                        ) : null}
-                        <span className={styles.go}>
-                          {isError
-                            ? t('nav.home.approvalActionInspect')
-                            : t('nav.home.approvalActionReview')}
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
+                {projectsV2Enabled ? (
+                  <HomeProjectsV2NeedsItems
+                    waitingThreads={projectsV2Home.waitingThreads}
+                    pendingP2P={projectsV2Home.pendingP2P}
+                    projectNameBySlug={projectsV2Home.projectNameBySlug}
+                    onOpenProjectV2={onOpenProjectV2}
+                  />
+                ) : null}
+                {needs.map((session) => (
+                  <HomeLegacyNeedsRow
+                    key={session.sessionId}
+                    snapshot={snapshot}
+                    session={session}
+                    onOpenSession={onOpenSession}
+                  />
+                ))}
+                {herdrNeeds.map((terminal) => (
+                  <HomeHerdrNeedsRow
+                    key={`herdr:${terminal.address}`}
+                    terminal={terminal}
+                    herdrSnapshot={herdrSnapshot}
+                    onOpenAgent={onOpenAgent}
+                  />
+                ))}
               </ul>
             )}
           </section>
@@ -651,7 +658,7 @@ export function Home({
           <section className={styles.section} aria-labelledby="recent">
             <div className={styles.sectionBar}>
               <h2 id="recent" className={styles.label}>
-                {herdrConnected
+                {herdrConnected || projectsV2Enabled
                   ? t('nav.home.activeAndRecent')
                   : t('nav.home.recentSessions')}
               </h2>
@@ -678,110 +685,33 @@ export function Home({
             ) : (
               <ul className={styles.group}>
                 {visibleRecent.map((entry) => {
-                  if (entry.kind === 'agent') {
-                    const { terminal } = entry
-                    const tone = herdrTerminalTone(terminal)
-                    const stampIso = entry.timestampMs
-                      ? new Date(entry.timestampMs).toISOString()
-                      : ''
-                    const when = stampIso
-                      ? formatShortTime(stampIso, undefined, locale)
-                      : ''
-                    const engineTag = herdrEngineTag(terminal)
-                    const meta = [
-                      agentDisplayName(engineTag),
-                      terminal.machine ?? t('common.channel.local'),
-                      herdrAgentStatusLabel(terminal, t),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
+                  if (entry.kind === 'project-v2') {
                     return (
-                      <li key={entry.key} className={styles.groupItem}>
-                        <button
-                          type="button"
-                          className={styles.row}
-                          onClick={() => onOpenAgent?.(terminal.address)}
-                        >
-                          <span
-                            className={[
-                              styles.dot,
-                              tone === 'waiting'
-                                ? styles.dotWaiting
-                                : tone === 'running'
-                                  ? styles.dotRunning
-                                  : tone === 'unread'
-                                    ? styles.dotUnread
-                                    : styles.dotIdle,
-                            ].join(' ')}
-                            aria-hidden="true"
-                          />
-                          <AgentIcon engine={engineTag} size={14} />
-                          <span className={styles.rowBody}>
-                            <span className={styles.rowTitle}>
-                              {herdrDisplayTitle(terminal, herdrSnapshot)}
-                            </span>
-                            <span className={styles.meta}>{meta}</span>
-                          </span>
-                          {when ? (
-                            <span className={styles.time}>{when}</span>
-                          ) : null}
-                        </button>
-                      </li>
+                      <HomeProjectV2RecentRow
+                        key={entry.key}
+                        entry={entry.entry}
+                        onOpenProjectV2={onOpenProjectV2}
+                      />
                     )
                   }
-                  const { session } = entry
-                  const owner = projectOf(snapshot, session)
-                  const when = formatShortTime(
-                    session.updatedAt,
-                    undefined,
-                    locale,
-                  )
+                  if (entry.kind === 'agent') {
+                    return (
+                      <HomeHerdrRecentRow
+                        key={entry.key}
+                        terminal={entry.terminal}
+                        timestampMs={entry.timestampMs}
+                        herdrSnapshot={herdrSnapshot}
+                        onOpenAgent={onOpenAgent}
+                      />
+                    )
+                  }
                   return (
-                    <li key={entry.key} className={styles.groupItem}>
-                      <button
-                        type="button"
-                        className={styles.row}
-                        onClick={() =>
-                          onOpenSession(
-                            sessionProjectId(session),
-                            session.sessionId,
-                          )
-                        }
-                      >
-                        <span
-                          className={[
-                            styles.dot,
-                            session.state === 'waiting'
-                              ? styles.dotWaiting
-                              : session.state === 'running' ||
-                                  session.state === 'queued'
-                                ? styles.dotRunning
-                                : styles.dotIdle,
-                          ].join(' ')}
-                          aria-hidden="true"
-                        />
-                        <span className={styles.rowBody}>
-                          <span className={styles.rowTitle}>
-                            {session.isHub
-                              ? t('common.session.main')
-                              : session.task || t('common.session.new')}
-                          </span>
-                          <span className={styles.meta}>
-                            {[
-                              owner
-                                ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
-                                : undefined,
-                              formatStateWord(displayState(session), locale),
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </span>
-                        {when ? (
-                          <span className={styles.time}>{when}</span>
-                        ) : null}
-                      </button>
-                    </li>
+                    <HomeLegacyRecentRow
+                      key={entry.key}
+                      snapshot={snapshot}
+                      session={entry.session}
+                      onOpenSession={onOpenSession}
+                    />
                   )
                 })}
               </ul>

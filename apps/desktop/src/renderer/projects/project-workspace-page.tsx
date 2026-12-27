@@ -26,6 +26,8 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
+import { OverviewLibraryTab } from './overview-library.tsx'
+import { OverviewRoutinesTab } from './overview-routines.tsx'
 import {
   ProjectInlineContext,
   type ProjectInlineContextValue,
@@ -384,8 +386,18 @@ export function ProjectWorkspacePage({
           terminalsByAddress={terminalsByAddress}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
-          librarySlot={librarySlot}
-          routinesSlot={routinesSlot}
+          librarySlot={
+            librarySlot ?? (
+              <OverviewLibraryTab
+                project={project}
+                threads={threads}
+                onOpenThread={openThread}
+              />
+            )
+          }
+          routinesSlot={
+            routinesSlot ?? <OverviewRoutinesTab project={project} />
+          }
           onSelectThread={openThread}
           onBackToThreads={() => setActiveThreadId(null)}
           onOpenNewThread={() => setNewThreadOpen(true)}

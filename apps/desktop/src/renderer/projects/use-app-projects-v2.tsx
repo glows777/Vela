@@ -1,15 +1,22 @@
 /**
  * App-level Projects v2 integration hook extracted from `app.tsx` so `app.tsx`
  * stays strictly below 800 lines while cleanly wiring Projects v2 routing,
- * sidebar badges, `NewProjectV2Dialog`, and `Move to Project…` adoption.
+ * sidebar badges, `NewProjectV2Dialog`, `ProjectSettingsV2Dialog`,
+ * `Move to Project…` adoption, `⌘K` palette context, and coalesced HUD clicks.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { View } from '../frame/view-history.ts'
 import { useHerdrSelector } from '../herdr/herdr-store.ts'
+import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
+import { handoffProjectMain } from './projects-actions.ts'
+import type { ProjectsV2PaletteContext } from './projects-palette.ts'
 import {
+  getProjectsBridge,
+  getProjectsStoreSnapshot,
   hasProjectsV2Bridge,
+  setProjectOverviewOpen,
   shallowEqual,
   startProjectsStore,
   totalProjectsWaitingCount,
@@ -35,7 +42,10 @@ export function useAppProjectsV2({
     terminal: HerdrTerminal
     title: string
   } | null>(null)
-  const [, setV2SettingsSlug] = useState<string | null>(null)
+  const [settingsTarget, setSettingsTarget] = useState<{
+    slug: string
+    tab: ProjectSettingsV2Tab
+  } | null>(null)
 
   useEffect(() => {
     if (hasBridge) startProjectsStore()
@@ -75,8 +85,21 @@ export function useAppProjectsV2({
     [navigate],
   )
 
+  // Handle coalesced Desktop Notification HUD click -> jump straight to Project/Thread.
+  useEffect(() => {
+    if (!hasBridge) return
+    const bridge = getProjectsBridge()
+    if (!bridge) return
+    return bridge.onEvent((event) => {
+      if (event.type === 'navigate_project') {
+        openProjectV2(event.projectSlug, event.threadId)
+      }
+    })
+  }, [hasBridge, openProjectV2])
+
   const handleProjectV2Removed = useCallback(
     (slug: string) => {
+      setSettingsTarget((cur) => (cur?.slug === slug ? null : cur))
       if (view.name === 'project-v2' && view.slug === slug) {
         navigate({ name: 'home' })
       }
@@ -103,23 +126,59 @@ export function useAppProjectsV2({
     navigate,
   ])
 
-  const openV2Settings = useCallback((slug: string) => {
-    setV2SettingsSlug(slug)
+  const openV2Settings = useCallback(
+    (slug: string, tab: ProjectSettingsV2Tab = 'general') => {
+      setSettingsTarget({ slug, tab })
+    },
+    [],
+  )
+
+  const closeV2Settings = useCallback(() => setSettingsTarget(null), [])
+  const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
+
+  const handoffMain = useCallback((slug: string) => {
+    void handoffProjectMain(slug).catch(() => {})
   }, [])
 
-  const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
+  const toggleOverview = useCallback((slug: string) => {
+    const cur = Boolean(getProjectsStoreSnapshot().overviewOpenBySlug[slug])
+    setProjectOverviewOpen(slug, !cur)
+  }, [])
+
+  const paletteContext = useMemo<ProjectsV2PaletteContext>(
+    () => ({
+      enabled,
+      projects: enabled ? projectsCore.projects : [],
+      activeSlug: view.name === 'project-v2' ? view.slug : undefined,
+      openProjectV2,
+      openProjectV2Settings: openV2Settings,
+      handoffProjectV2Main: handoffMain,
+    }),
+    [
+      enabled,
+      projectsCore.projects,
+      view,
+      openProjectV2,
+      openV2Settings,
+      handoffMain,
+    ],
+  )
 
   return {
     enabled,
     projects: enabled ? projectsCore.projects : [],
     waitingCount,
-    hasModalOpen: creatingV2 || Boolean(moveTerminalTarget),
+    hasModalOpen:
+      creatingV2 || Boolean(moveTerminalTarget) || Boolean(settingsTarget),
     openNewProjectV2: () => setCreatingV2(true),
+    openProjectV2,
     initialThreadForView: (activeView: View) =>
       activeView.name === 'project-v2'
         ? (initialThreadBySlug[activeView.slug] ?? null)
         : null,
     openV2Settings,
+    toggleOverview,
+    paletteContext,
     openMoveToProject: enabled
       ? (terminal: HerdrTerminal, title: string) =>
           setMoveTerminalTarget({ terminal, title })
@@ -149,6 +208,9 @@ export function useAppProjectsV2({
       moveTarget: moveTerminalTarget,
       onCloseMoveTarget: closeMoveToProject,
       onAdopted: openProjectV2,
+      settingsTarget,
+      onCloseSettings: closeV2Settings,
+      onProjectRemoved: handleProjectV2Removed,
     },
   }
 }
@@ -166,11 +228,13 @@ export function needsHerdrForView(
   paletteOpen: boolean,
   creatingAgent: boolean,
   creatingFastAgent: boolean,
+  projectSettingsOpen = false,
 ): boolean {
   return (
     paletteOpen ||
     creatingAgent ||
     creatingFastAgent ||
+    projectSettingsOpen ||
     view.name === 'home' ||
     view.name === 'agent' ||
     view.name === 'archived-agent' ||

@@ -158,6 +158,11 @@ export type ProjectsBridgeEvent =
       terminalAddress: string
       todo: ProjectThreadTodoSummary | null
     }
+  | {
+      type: 'navigate_project'
+      projectSlug: string
+      threadId?: string
+    }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

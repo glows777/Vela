@@ -21,6 +21,10 @@ import {
   MoveToProjectDialog,
   NewProjectV2Dialog,
 } from '../projects/project-crud-dialogs.tsx'
+import {
+  ProjectSettingsV2Dialog,
+  type ProjectSettingsV2Tab,
+} from '../projects/project-settings-dialog.tsx'
 import { UndoBar } from '../ui/undo-bar.tsx'
 import { CommandPalette } from './command-palette.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -78,6 +82,9 @@ export function AppDialogs({
     moveTarget: { terminal: HerdrTerminal; title: string } | null
     onCloseMoveTarget: () => void
     onAdopted: (slug: string, threadId: string) => void
+    settingsTarget: { slug: string; tab: ProjectSettingsV2Tab } | null
+    onCloseSettings: () => void
+    onProjectRemoved: (slug: string) => void
   }
   settings: SettingsState
   projectSettingsTarget?: {
@@ -132,6 +139,14 @@ export function AppDialogs({
             projects={projectsV2.projects}
             onClose={projectsV2.onCloseMoveTarget}
             onAdopted={projectsV2.onAdopted}
+          />
+          <ProjectSettingsV2Dialog
+            slug={projectsV2.settingsTarget?.slug ?? null}
+            initialTab={projectsV2.settingsTarget?.tab}
+            herdrSnapshot={herdrSnapshot}
+            isMac={isMac}
+            onClose={projectsV2.onCloseSettings}
+            onProjectRemoved={projectsV2.onProjectRemoved}
           />
         </>
       ) : (

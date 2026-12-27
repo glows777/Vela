@@ -9,11 +9,14 @@ import {
 } from 'react'
 import type { MemoryNote, MemoryNoteType } from '../../shared/bridge.ts'
 import { useI18n } from '../i18n.tsx'
-import { deleteMemoryNote, saveMemoryNote } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { memoryNoteKey, shouldSyncMemoryDraft } from './memory-model.ts'
+import {
+  legacyMemoryBackend,
+  type MemoryPageBackend,
+} from './projects-v2-memory-backend.ts'
 
 export type MemoryDraftNote = Pick<
   MemoryNote,
@@ -43,6 +46,7 @@ export function useMemoryNoteEditor({
   followScope,
   onDirtyChange,
   onRemove,
+  backend = legacyMemoryBackend,
 }: {
   visibleNotes: readonly MemoryNote[]
   setNotes: Dispatch<SetStateAction<MemoryNote[]>>
@@ -52,6 +56,7 @@ export function useMemoryNoteEditor({
   followScope?: (scope: string) => void
   onDirtyChange?: (dirty: boolean) => void
   onRemove?: (key: string) => void
+  backend?: Pick<MemoryPageBackend, 'saveNote' | 'deleteNote'>
 }) {
   const { t } = useI18n()
   const [selectedKey, setSelectedKey] = useState<string>()
@@ -185,7 +190,7 @@ export function useMemoryNoteEditor({
     setSaving(true)
     setError('')
     try {
-      const filename = await saveMemoryNote(entry, {
+      const filename = await backend.saveNote(entry, {
         projectId,
         targetFilename,
       })
@@ -255,12 +260,12 @@ export function useMemoryNoteEditor({
     onRemove?.(key)
     if (draftKey.current === key) replaceDraft()
     try {
-      await deleteMemoryNote(note.filename, note.projectId)
+      await backend.deleteNote(note.filename, note.projectId)
       showUndo({
         message: t('projects.memory.editor.deletedUndo', { name: note.name }),
         onUndo: async () => {
           const { projectId, filename, name, type, description, content } = note
-          await saveMemoryNote(
+          await backend.saveNote(
             { name, type, description, content },
             { projectId, targetFilename: filename },
           )

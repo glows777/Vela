@@ -9,6 +9,20 @@
  * all tokens/secrets), and cleanly disposes everything on shutdown.
  */
 
+import {
+  DEFAULT_LOCALE,
+  type SupportedLocale,
+} from '../../shared/i18n/index.ts'
+import type {
+  NotificationHudEngine,
+  NotificationHudState,
+} from '../../shared/notification-hud.ts'
+import type {
+  LibraryNode,
+  LibraryTreeResult,
+  ProjectNotificationEvent,
+  ProjectRecord,
+} from '../../shared/projects.ts'
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
 import {
   getHerdrApproval,
@@ -17,11 +31,16 @@ import {
 import { readPendingApprovalToolCalls } from '../herdr/approval-subagent-calls.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import {
+  defaultHudStateLabel,
+  resolveHudEngine,
+} from '../notification-hud-model.ts'
+import {
   createHostServiceRouter,
   type HostDomainHandle,
   type HostServiceRouter,
 } from '../protocol-router/index.ts'
 import { registerProjectsDomain } from './router-domain.ts'
+import type { ProjectRoutineExecutor } from './routines-service.ts'
 import {
   type ProjectRpcSocketServerHandle,
   startProjectsRpcSocketServer,
@@ -50,10 +69,63 @@ export type DesktopProjectsWiring = {
   readonly router: HostServiceRouter
   getActiveRuntime(): ProjectRuntime | undefined
   getSocketServer(): ProjectRpcSocketServerHandle | null
+  getLocalRoots(): string[]
   start(): Promise<void>
   subscribeEvents(listener: (event: ProjectsBridgeEvent) => void): () => void
   dispatchLocalRequest(request: unknown): Promise<unknown>
   dispose(): Promise<void>
+}
+
+export type ProjectHudAlertPayload = {
+  engine: NotificationHudEngine
+  title: string
+  nativeTitle: string
+  body: string
+  subtitle: string
+  state: NotificationHudState
+  stateLabel: string
+  silent: boolean
+  navigation: { projectSlug: string; threadId?: string }
+}
+
+/**
+ * Projects a coalesced `ProjectNotificationEvent` into the unified Desktop
+ * Alert HUD payload shape with localized state badge and click navigation target.
+ */
+export function buildProjectHudAlertInput(
+  notification: ProjectNotificationEvent,
+  options?: { locale?: SupportedLocale; silent?: boolean },
+): ProjectHudAlertPayload {
+  const locale = options?.locale ?? DEFAULT_LOCALE
+  const state: NotificationHudState =
+    notification.kind === 'waiting_human'
+      ? 'blocked'
+      : notification.kind === 'failed'
+        ? 'error'
+        : 'done'
+  const rawEngine = notification.items[0]?.engine ?? 'vela'
+  const engine = resolveHudEngine(rawEngine)
+  const uniqueThreadIds = new Set(
+    notification.items
+      .map((item) => item.threadId?.trim())
+      .filter((id): id is string => Boolean(id)),
+  )
+  const singleThreadId =
+    uniqueThreadIds.size === 1 ? [...uniqueThreadIds][0] : undefined
+  return {
+    engine,
+    title: notification.title,
+    nativeTitle: notification.title,
+    body: notification.body,
+    subtitle: notification.projectName,
+    state,
+    stateLabel: defaultHudStateLabel(state, locale),
+    silent: options?.silent === true,
+    navigation: {
+      projectSlug: notification.projectSlug,
+      ...(singleThreadId ? { threadId: singleThreadId } : {}),
+    },
+  }
 }
 
 /**
@@ -211,24 +283,67 @@ export function toProjectsBridgeEvent(
 }
 
 /**
- * Collects local filesystem roots visible in Herdr spaces and terminals so
- * Desktop path-reveal / open-folder helpers work with zero `vela daemon`.
+ * Collects local filesystem roots visible in Herdr spaces/terminals and active
+ * Projects v2 repos/linked folders so Reveal in Finder & Open Folder work cleanly.
  */
 export function collectHerdrLocalRoots(
   herdrRuntime: Pick<HerdrRuntime, 'client'> | undefined,
+  projectsWiring?: Pick<DesktopProjectsWiring, 'getLocalRoots'> | undefined,
 ): string[] {
-  const snapshot = herdrRuntime?.client.getSnapshot()
-  if (!snapshot) return []
   const roots: string[] = []
-  for (const space of snapshot.docs['']?.spaces ?? []) {
-    if (space.folder) roots.push(space.folder)
+  const snapshot = herdrRuntime?.client.getSnapshot()
+  if (snapshot) {
+    for (const space of snapshot.docs['']?.spaces ?? []) {
+      if (space.folder) roots.push(space.folder)
+    }
+    for (const terminal of snapshot.terminals) {
+      if (terminal.machine !== null) continue
+      if (terminal.foreground?.cwd) roots.push(terminal.foreground.cwd)
+      if (terminal.cwd) roots.push(terminal.cwd)
+    }
   }
-  for (const terminal of snapshot.terminals) {
-    if (terminal.machine !== null) continue
-    if (terminal.foreground?.cwd) roots.push(terminal.foreground.cwd)
-    if (terminal.cwd) roots.push(terminal.cwd)
+  if (projectsWiring) {
+    for (const root of projectsWiring.getLocalRoots()) {
+      roots.push(root)
+    }
   }
   return roots
+}
+
+function collectLinkedPathsFromNodes(
+  nodes: readonly LibraryNode[],
+  target: Set<string>,
+): void {
+  for (const node of nodes) {
+    if (node.linkedHostPath) target.add(node.linkedHostPath)
+    if (node.children?.length)
+      collectLinkedPathsFromNodes(node.children, target)
+  }
+}
+
+function recordProjectLocalRoots(
+  project: ProjectRecord,
+  target: Set<string>,
+): void {
+  for (const repo of project.repos) {
+    if (repo.machine === null && repo.path.trim()) {
+      target.add(repo.path.trim())
+    }
+  }
+}
+
+function buildDesktopRoutinePrompt(
+  ctx: Parameters<ProjectRoutineExecutor>[0],
+): string {
+  const parts = [
+    `[Scheduled routine: ${ctx.routine.name}]`,
+    ctx.webhookEvent
+      ? `Trigger: GitHub webhook (${ctx.webhookEvent.event}${ctx.webhookEvent.action ? `.${ctx.webhookEvent.action}` : ''}${ctx.webhookEvent.repo ? ` on ${ctx.webhookEvent.repo}` : ''})`
+      : `Trigger: ${ctx.triggerKind}`,
+    '',
+    ctx.routine.prompt,
+  ]
+  return parts.join('\n')
 }
 
 export function createDesktopProjectsWiring(
@@ -240,6 +355,48 @@ export function createDesktopProjectsWiring(
       options.herdrRuntime.transcriptService,
       address,
     )
+  const cachedLocalRoots = new Set<string>()
+
+  const defaultRoutineExecutor: ProjectRoutineExecutor = async (ctx) => {
+    const snap = options.herdrRuntime.client.getSnapshot()
+    if (snap.connection !== 'connected') {
+      throw new Error(
+        `Herdr is not connected; cannot run routine "${ctx.routine.name}".`,
+      )
+    }
+    const prompt = buildDesktopRoutinePrompt(ctx)
+    if (ctx.project.repos.length > 0) {
+      const launched = await runtime.spawnThread(ctx.project.slug, {
+        title: ctx.routine.name,
+        initialPrompt: prompt,
+        ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
+      })
+      return {
+        output: `Started thread "${launched.thread.title}"`,
+        threadId: launched.thread.id,
+        terminalAddress: launched.terminal.address,
+      }
+    }
+    if (ctx.project.mainTerminalAddress && options.herdrRuntime.client.send) {
+      await options.herdrRuntime.client.send(
+        ctx.project.mainTerminalAddress,
+        prompt,
+      )
+      return {
+        output: 'Dispatched to Main Coordinator',
+        terminalAddress: ctx.project.mainTerminalAddress,
+      }
+    }
+    const launchedMain = await runtime.launchMain(ctx.project.slug, {
+      initialPrompt: prompt,
+      ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
+    })
+    return {
+      output: 'Started Main Coordinator',
+      terminalAddress: launchedMain.terminal.address,
+    }
+  }
+
   const runtime = new ProjectRuntime({
     herdr: {
       client: options.herdrRuntime.client,
@@ -262,12 +419,39 @@ export function createDesktopProjectsWiring(
     },
     paths: { agentDir: options.agentDir },
     controllerOwner: options.controllerOwner ?? 'desktop',
+    routineExecutor:
+      options.runtimeOptions?.routineExecutor === undefined
+        ? defaultRoutineExecutor
+        : options.runtimeOptions.routineExecutor,
     onError: options.onError,
     ...options.runtimeOptions,
   })
 
+  const refreshProjectRootsCache = async () => {
+    try {
+      const list = await runtime.listProjects({ includeArchived: false })
+      for (const proj of list) {
+        recordProjectLocalRoots(proj, cachedLocalRoots)
+        const linked = await runtime.libraryService
+          .listLinkedFolders(proj.slug)
+          .catch(() => [])
+        for (const item of linked) {
+          if (item.hostPath) cachedLocalRoots.add(item.hostPath)
+        }
+      }
+    } catch {
+      // Best-effort root discovery; never block runtime startup.
+    }
+  }
+
   const eventListeners = new Set<(event: ProjectsBridgeEvent) => void>()
   const unsubscribeRuntime = runtime.subscribe((rawEvent) => {
+    if (
+      rawEvent.type === 'project_created' ||
+      rawEvent.type === 'project_updated'
+    ) {
+      recordProjectLocalRoots(rawEvent.project, cachedLocalRoots)
+    }
     const projected = toProjectsBridgeEvent(rawEvent)
     if (!projected) return
     for (const listener of [...eventListeners]) {
@@ -324,6 +508,7 @@ export function createDesktopProjectsWiring(
         return
       }
       started = true
+      void refreshProjectRootsCache()
     })()
     try {
       await startPromise
@@ -357,6 +542,7 @@ export function createDesktopProjectsWiring(
     router,
     getActiveRuntime: () => (started && !disposed ? runtime : undefined),
     getSocketServer: () => socketServer,
+    getLocalRoots: () => [...cachedLocalRoots],
     start,
     subscribeEvents(listener) {
       if (disposed) return () => {}
@@ -365,7 +551,7 @@ export function createDesktopProjectsWiring(
         eventListeners.delete(listener)
       }
     },
-    dispatchLocalRequest(request: unknown): Promise<unknown> {
+    async dispatchLocalRequest(request: unknown): Promise<unknown> {
       if (disposed || !started) {
         return Promise.reject(
           new Error(
@@ -375,9 +561,33 @@ export function createDesktopProjectsWiring(
           ),
         )
       }
-      return router.dispatch('projects', request, {
+      const result = await router.dispatch('projects', request, {
         caller: 'local-electron-only',
       })
+      if (
+        request &&
+        typeof request === 'object' &&
+        (request as { method?: unknown }).method === 'library'
+      ) {
+        const action = (request as { action?: unknown }).action
+        if (action === 'linkFolder' && result && typeof result === 'object') {
+          const hostPath = (result as { hostPath?: unknown }).hostPath
+          if (typeof hostPath === 'string' && hostPath.trim()) {
+            cachedLocalRoots.add(hostPath.trim())
+          }
+        } else if (
+          action === 'listTree' &&
+          result &&
+          typeof result === 'object' &&
+          Array.isArray((result as LibraryTreeResult).nodes)
+        ) {
+          collectLinkedPathsFromNodes(
+            (result as LibraryTreeResult).nodes,
+            cachedLocalRoots,
+          )
+        }
+      }
+      return result
     },
     dispose,
   }

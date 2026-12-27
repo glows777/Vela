@@ -25,6 +25,11 @@ import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { getLocaleState } from '../i18n.tsx'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
+import {
+  buildProjectsV2PaletteItems,
+  isProjectV2Terminal,
+  type ProjectsV2PaletteContext,
+} from '../projects/projects-palette.ts'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import { resolveRenderedThemeMode } from '../theme.ts'
 import {
@@ -85,6 +90,7 @@ function sessionTone(
 export function buildAppPaletteItems({
   locale = getLocaleState().locale,
   projects,
+  projectsV2,
   sessions,
   herdrSnapshot,
   activeProject,
@@ -128,6 +134,7 @@ export function buildAppPaletteItems({
 }: {
   locale?: SupportedLocale
   projects: readonly Project[]
+  projectsV2?: ProjectsV2PaletteContext
   sessions: Readonly<Record<string, Session>>
   herdrSnapshot?: HerdrSnapshot
   activeProject?: Project
@@ -171,31 +178,44 @@ export function buildAppPaletteItems({
 }): CommandPaletteItem[] {
   const { t, tEn, bi } = createPaletteTranslators(locale)
 
+  const pv2 = buildProjectsV2PaletteItems({
+    locale,
+    ctx: projectsV2,
+    herdrTerminals: herdrSnapshot?.terminals,
+  })
   const projectMap = new Map(projects.map((item) => [item.id, item]))
-  const projectItems: CommandPaletteItem[] = projects.map((item) => ({
-    id: `project:${item.id}`,
-    group: 'Projects',
-    label: projectName(item, locale),
-    detail: item.channel === 'local' ? item.cwd : t('common.channel.lark'),
-    iconKind: item.channel === 'lark' ? 'lark' : 'local',
-    keywords:
-      item.channel === 'lark'
-        ? bi('lark', 'lark', '飞书 群组')
-        : bi('local', 'local', '本地 项目'),
-    onSelect: () => openProjectPage(item.id),
-  }))
+  const projectItems: CommandPaletteItem[] = [
+    ...pv2.projectItems,
+    ...projects.map((item) => ({
+      id: `project:${item.id}`,
+      group: 'Projects' as const,
+      label: projectName(item, locale),
+      detail: item.channel === 'local' ? item.cwd : t('common.channel.lark'),
+      iconKind: (item.channel === 'lark' ? 'lark' : 'local') as
+        | 'lark'
+        | 'local',
+      keywords:
+        item.channel === 'lark'
+          ? bi('lark', 'lark', '飞书 群组')
+          : bi('local', 'local', '本地 项目'),
+      onSelect: () => openProjectPage(item.id),
+    })),
+  ]
 
   const herdrConnected = herdrSnapshot?.connection === 'connected'
   const agentItems: CommandPaletteItem[] =
     herdrConnected && herdrSnapshot && openAgent
       ? (() => {
-          const live = herdrSnapshot.terminals
+          const standalone = herdrSnapshot.terminals.filter(
+            (term) => !isProjectV2Terminal(term),
+          )
+          const live = standalone
             .filter((term) => term.state === 'live')
             .sort(
               (a, b) =>
                 (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms),
             )
-          const finished = herdrSnapshot.terminals
+          const finished = standalone
             .filter((term) => term.state !== 'live')
             .sort(
               (a, b) =>
@@ -408,6 +428,7 @@ export function buildAppPaletteItems({
     : 'nav.palette.cmd.showInspector'
 
   const commands: CommandPaletteItem[] = [
+    ...pv2.contextualCommands,
     ...contextualCommands,
     ...agentContextualCommands,
     ...(herdrConnected && openNewAgent
@@ -596,106 +617,69 @@ export function buildAppPaletteItems({
       ),
       onSelect: openGeneralSettings,
     },
-    {
-      id: 'cmd:settings-models',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsModels'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsModels'),
-        tEn('nav.palette.cmd.settingsModelsKeywords'),
-        t('nav.palette.cmd.settingsModelsKeywords'),
-      ),
-      onSelect: () => openSettingsSection('models'),
-    },
-    {
-      id: 'cmd:settings-lark',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsLark'),
-      iconKind: 'lark',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsLark'),
-        tEn('nav.palette.cmd.settingsLarkKeywords'),
-        t('nav.palette.cmd.settingsLarkKeywords'),
-      ),
-      onSelect: () => openSettingsSection('lark'),
-    },
-    ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
-      ? [
-          {
-            id: 'cmd:settings-herdr',
-            group: 'Commands' as const,
-            label: t('nav.palette.cmd.settingsHerdr'),
-            iconKind: 'agent' as const,
-            keywords: bi(
-              tEn('nav.palette.cmd.settingsHerdr'),
-              tEn('nav.palette.cmd.settingsHerdrKeywords'),
-              t('nav.palette.cmd.settingsHerdrKeywords'),
-            ),
-            onSelect: () => openSettingsSection('herdr'),
-          },
-        ]
-      : []),
-    {
-      id: 'cmd:settings-artifacts',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsArtifacts'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsArtifacts'),
-        tEn('nav.palette.cmd.settingsArtifactsKeywords'),
-        t('nav.palette.cmd.settingsArtifactsKeywords'),
-      ),
-      onSelect: () => openSettingsSection('artifacts'),
-    },
-    {
-      id: 'cmd:settings-integrations',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsIntegrations'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsIntegrations'),
-        tEn('nav.palette.cmd.settingsIntegrationsKeywords'),
-        t('nav.palette.cmd.settingsIntegrationsKeywords'),
-      ),
-      onSelect: () => openSettingsSection('integrations'),
-    },
-    {
-      id: 'cmd:settings-environments',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsEnvironments'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsEnvironments'),
-        tEn('nav.palette.cmd.settingsEnvironmentsKeywords'),
-        t('nav.palette.cmd.settingsEnvironmentsKeywords'),
-      ),
-      onSelect: () => openSettingsSection('environments'),
-    },
-    {
-      id: 'cmd:settings-logs',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsLogs'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsLogs'),
-        tEn('nav.palette.cmd.settingsLogsKeywords'),
-        t('nav.palette.cmd.settingsLogsKeywords'),
-      ),
-      onSelect: () => openSettingsSection('logs'),
-    },
-    {
-      id: 'cmd:settings-about',
-      group: 'Commands',
-      label: t('nav.palette.cmd.settingsAbout'),
-      iconKind: 'settings',
-      keywords: bi(
-        tEn('nav.palette.cmd.settingsAbout'),
-        tEn('nav.palette.cmd.settingsAboutKeywords'),
-        t('nav.palette.cmd.settingsAboutKeywords'),
-      ),
-      onSelect: () => openSettingsSection('about'),
-    },
+    ...(
+      [
+        [
+          'models',
+          'nav.palette.cmd.settingsModels',
+          'nav.palette.cmd.settingsModelsKeywords',
+          'settings',
+        ],
+        [
+          'lark',
+          'nav.palette.cmd.settingsLark',
+          'nav.palette.cmd.settingsLarkKeywords',
+          'lark',
+        ],
+        ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
+          ? [
+              [
+                'herdr',
+                'nav.palette.cmd.settingsHerdr',
+                'nav.palette.cmd.settingsHerdrKeywords',
+                'agent',
+              ] as const,
+            ]
+          : []),
+        [
+          'artifacts',
+          'nav.palette.cmd.settingsArtifacts',
+          'nav.palette.cmd.settingsArtifactsKeywords',
+          'settings',
+        ],
+        [
+          'integrations',
+          'nav.palette.cmd.settingsIntegrations',
+          'nav.palette.cmd.settingsIntegrationsKeywords',
+          'settings',
+        ],
+        [
+          'environments',
+          'nav.palette.cmd.settingsEnvironments',
+          'nav.palette.cmd.settingsEnvironmentsKeywords',
+          'settings',
+        ],
+        [
+          'logs',
+          'nav.palette.cmd.settingsLogs',
+          'nav.palette.cmd.settingsLogsKeywords',
+          'settings',
+        ],
+        [
+          'about',
+          'nav.palette.cmd.settingsAbout',
+          'nav.palette.cmd.settingsAboutKeywords',
+          'settings',
+        ],
+      ] as const
+    ).map(([section, labelKey, kwKey, iconKind]) => ({
+      id: `cmd:settings-${section}`,
+      group: 'Commands' as const,
+      label: t(labelKey),
+      iconKind,
+      keywords: bi(tEn(labelKey), tEn(kwKey), t(kwKey)),
+      onSelect: () => openSettingsSection(section),
+    })),
     {
       id: 'cmd:theme-toggle',
       group: 'Commands',
@@ -775,6 +759,7 @@ export function buildAppPaletteItems({
   return [
     ...projectItems,
     ...agentItems,
+    ...pv2.threadItems,
     ...sessionItems,
     ...inlineItems,
     ...commands,

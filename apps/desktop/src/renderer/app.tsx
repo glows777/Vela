@@ -131,16 +131,22 @@ export function App({ resume }: { resume?: Resume }) {
     shallowEqual,
   )
   const herdrNeedsCount = useHerdrSelector((s) => herdrNeedsYou(s).length)
-  const herdrSnapshot = useHerdrSelector((s) =>
-    needsHerdrForView(view, paletteOpen, creatingAgent, creatingFastAgent)
-      ? s
-      : undefined,
-  )
   const projectsV2 = useAppProjectsV2({
     view,
     navigate,
     legacyLocalConnected: snapshot.connections.local?.connected === true,
   })
+  const herdrSnapshot = useHerdrSelector((s) =>
+    needsHerdrForView(
+      view,
+      paletteOpen,
+      creatingAgent,
+      creatingFastAgent,
+      Boolean(projectsV2.dialogsProps.settingsTarget),
+    )
+      ? s
+      : undefined,
+  )
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
@@ -428,7 +434,7 @@ export function App({ resume }: { resume?: Resume }) {
     : fullViewCandidate
   const inProjectFullView = Boolean(fullViewSession)
 
-  const hasSessionsRail = Boolean(project)
+  const hasSessionsRail = Boolean(project || view.name === 'project-v2')
   const mainSession = useMainSession(
     project,
     snapshot.sessions,
@@ -437,11 +443,17 @@ export function App({ resume }: { resume?: Resume }) {
   )
 
   const toggleThreadsPanel = useCallback(() => {
+    if (view.name === 'project-v2') {
+      projectsV2.toggleOverview(view.slug)
+      return
+    }
     const nextOpen = inspectorOpen || inProjectFullView ? true : !threadsOpen
     if (inspectorOpen) setInspectorOpen(false)
     else if (inProjectFullView) setFullViewState(undefined)
     persistProjectPanel({ ...panel, open: nextOpen })
   }, [
+    view,
+    projectsV2.toggleOverview,
     inspectorOpen,
     inProjectFullView,
     threadsOpen,
@@ -529,6 +541,7 @@ export function App({ resume }: { resume?: Resume }) {
     : buildAppPaletteItems({
         locale,
         projects: snapshot.projects,
+        projectsV2: projectsV2.paletteContext,
         sessions: snapshot.sessions,
         herdrSnapshot,
         activeProject: project,
@@ -720,6 +733,8 @@ export function App({ resume }: { resume?: Resume }) {
           onOpenModelsSettings={settingsNav.openModels}
           onOpenLarkSettings={settingsNav.openLark}
           onOpenProjectSettings={openProjectSettings}
+          projectsV2Enabled={projectsV2.enabled}
+          onOpenProjectV2={projectsV2.openProjectV2}
           onOpenProjectV2Settings={projectsV2.openV2Settings}
           projectV2InitialThreadId={projectsV2.initialThreadForView(view)}
           onToggleSidebar={toggleSidebar}

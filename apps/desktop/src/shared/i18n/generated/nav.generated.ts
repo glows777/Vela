@@ -30,45 +30,47 @@ export type SimpleMessageKey =
   | "nav.newProject.namePlaceholder" | "nav.newProject.sourceAria" | "nav.newProject.title"
   | "nav.page.home" | "nav.page.memory" | "nav.page.message" | "nav.page.routines"
   | "nav.page.settings" | "nav.palette.cmd.goHome" | "nav.palette.cmd.goHomeKeywords"
-  | "nav.palette.cmd.hideInspector" | "nav.palette.cmd.hideSessionsDrawer"
-  | "nav.palette.cmd.hideSidebar" | "nav.palette.cmd.hideThreadsDrawer"
-  | "nav.palette.cmd.inspectorKeywords" | "nav.palette.cmd.markDoneJumpNext"
-  | "nav.palette.cmd.newAgent" | "nav.palette.cmd.newAgentKeywords"
-  | "nav.palette.cmd.newMainSessionKeywords" | "nav.palette.cmd.newProject"
-  | "nav.palette.cmd.newProjectKeywords" | "nav.palette.cmd.newSession"
-  | "nav.palette.cmd.newSessionKeywords" | "nav.palette.cmd.nextAgent"
-  | "nav.palette.cmd.nextAgentKeywords" | "nav.palette.cmd.nextAttentionAgent"
-  | "nav.palette.cmd.nextAttentionAgentKeywords" | "nav.palette.cmd.openInHerdrKeywords"
-  | "nav.palette.cmd.openMemory" | "nav.palette.cmd.openMemoryKeywords"
-  | "nav.palette.cmd.openRoutines" | "nav.palette.cmd.openRoutinesKeywords"
-  | "nav.palette.cmd.openSettings" | "nav.palette.cmd.openSettingsKeywords"
-  | "nav.palette.cmd.panelKeywords" | "nav.palette.cmd.prevAgent"
-  | "nav.palette.cmd.prevAgentKeywords" | "nav.palette.cmd.projectEnvironment"
-  | "nav.palette.cmd.projectEnvironmentKeywords" | "nav.palette.cmd.projectInstructions"
-  | "nav.palette.cmd.projectInstructionsKeywords" | "nav.palette.cmd.projectSettingsKeywords"
-  | "nav.palette.cmd.resumeAgentKeywords" | "nav.palette.cmd.settingsAbout"
-  | "nav.palette.cmd.settingsAboutKeywords" | "nav.palette.cmd.settingsArtifacts"
-  | "nav.palette.cmd.settingsArtifactsKeywords" | "nav.palette.cmd.settingsEnvironments"
-  | "nav.palette.cmd.settingsEnvironmentsKeywords" | "nav.palette.cmd.settingsHerdr"
-  | "nav.palette.cmd.settingsHerdrKeywords" | "nav.palette.cmd.settingsIntegrations"
-  | "nav.palette.cmd.settingsIntegrationsKeywords" | "nav.palette.cmd.settingsLark"
-  | "nav.palette.cmd.settingsLarkKeywords" | "nav.palette.cmd.settingsLogs"
-  | "nav.palette.cmd.settingsLogsKeywords" | "nav.palette.cmd.settingsModels"
-  | "nav.palette.cmd.settingsModelsKeywords" | "nav.palette.cmd.showInspector"
-  | "nav.palette.cmd.showSessionsDrawer" | "nav.palette.cmd.showSidebar"
-  | "nav.palette.cmd.showThreadsDrawer" | "nav.palette.cmd.sidebarKeywords"
-  | "nav.palette.cmd.themeDark" | "nav.palette.cmd.themeDarkKeywords"
-  | "nav.palette.cmd.themeHighContrast" | "nav.palette.cmd.themeHighContrastKeywords"
-  | "nav.palette.cmd.themeLight" | "nav.palette.cmd.themeLightKeywords"
-  | "nav.palette.cmd.themePresetKeywords" | "nav.palette.cmd.themeResetAccent"
-  | "nav.palette.cmd.themeResetAccentKeywords" | "nav.palette.cmd.themeSystem"
-  | "nav.palette.cmd.themeSystemKeywords" | "nav.palette.cmd.themeToggle"
-  | "nav.palette.cmd.themeToggleKeywords" | "nav.palette.description" | "nav.palette.empty"
-  | "nav.palette.emptyMessages" | "nav.palette.footerHints" | "nav.palette.group.agentChats"
-  | "nav.palette.group.agents" | "nav.palette.group.commands" | "nav.palette.group.messages"
-  | "nav.palette.group.projects" | "nav.palette.group.sessions" | "nav.palette.scopeAll"
-  | "nav.palette.scopeAria" | "nav.palette.scopeProject" | "nav.palette.searchAria"
-  | "nav.palette.searchingAgentChats" | "nav.palette.searchingMessages"
+  | "nav.palette.cmd.handoffMainKeywords" | "nav.palette.cmd.hideInspector"
+  | "nav.palette.cmd.hideSessionsDrawer" | "nav.palette.cmd.hideSidebar"
+  | "nav.palette.cmd.hideThreadsDrawer" | "nav.palette.cmd.inspectorKeywords"
+  | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
+  | "nav.palette.cmd.newAgentKeywords" | "nav.palette.cmd.newMainSessionKeywords"
+  | "nav.palette.cmd.newProject" | "nav.palette.cmd.newProjectKeywords"
+  | "nav.palette.cmd.newSession" | "nav.palette.cmd.newSessionKeywords"
+  | "nav.palette.cmd.nextAgent" | "nav.palette.cmd.nextAgentKeywords"
+  | "nav.palette.cmd.nextAttentionAgent" | "nav.palette.cmd.nextAttentionAgentKeywords"
+  | "nav.palette.cmd.openInHerdrKeywords" | "nav.palette.cmd.openMemory"
+  | "nav.palette.cmd.openMemoryKeywords" | "nav.palette.cmd.openRoutines"
+  | "nav.palette.cmd.openRoutinesKeywords" | "nav.palette.cmd.openSettings"
+  | "nav.palette.cmd.openSettingsKeywords" | "nav.palette.cmd.panelKeywords"
+  | "nav.palette.cmd.prevAgent" | "nav.palette.cmd.prevAgentKeywords"
+  | "nav.palette.cmd.projectEnvironment" | "nav.palette.cmd.projectEnvironmentKeywords"
+  | "nav.palette.cmd.projectInstructions" | "nav.palette.cmd.projectInstructionsKeywords"
+  | "nav.palette.cmd.projectMemoryKeywords" | "nav.palette.cmd.projectRepositoriesKeywords"
+  | "nav.palette.cmd.projectSettingsKeywords" | "nav.palette.cmd.resumeAgentKeywords"
+  | "nav.palette.cmd.settingsAbout" | "nav.palette.cmd.settingsAboutKeywords"
+  | "nav.palette.cmd.settingsArtifacts" | "nav.palette.cmd.settingsArtifactsKeywords"
+  | "nav.palette.cmd.settingsEnvironments" | "nav.palette.cmd.settingsEnvironmentsKeywords"
+  | "nav.palette.cmd.settingsHerdr" | "nav.palette.cmd.settingsHerdrKeywords"
+  | "nav.palette.cmd.settingsIntegrations" | "nav.palette.cmd.settingsIntegrationsKeywords"
+  | "nav.palette.cmd.settingsLark" | "nav.palette.cmd.settingsLarkKeywords"
+  | "nav.palette.cmd.settingsLogs" | "nav.palette.cmd.settingsLogsKeywords"
+  | "nav.palette.cmd.settingsModels" | "nav.palette.cmd.settingsModelsKeywords"
+  | "nav.palette.cmd.showInspector" | "nav.palette.cmd.showSessionsDrawer"
+  | "nav.palette.cmd.showSidebar" | "nav.palette.cmd.showThreadsDrawer"
+  | "nav.palette.cmd.sidebarKeywords" | "nav.palette.cmd.themeDark"
+  | "nav.palette.cmd.themeDarkKeywords" | "nav.palette.cmd.themeHighContrast"
+  | "nav.palette.cmd.themeHighContrastKeywords" | "nav.palette.cmd.themeLight"
+  | "nav.palette.cmd.themeLightKeywords" | "nav.palette.cmd.themePresetKeywords"
+  | "nav.palette.cmd.themeResetAccent" | "nav.palette.cmd.themeResetAccentKeywords"
+  | "nav.palette.cmd.themeSystem" | "nav.palette.cmd.themeSystemKeywords"
+  | "nav.palette.cmd.themeToggle" | "nav.palette.cmd.themeToggleKeywords"
+  | "nav.palette.cmd.toggleProjectOverviewKeywords" | "nav.palette.description"
+  | "nav.palette.empty" | "nav.palette.emptyMessages" | "nav.palette.footerHints"
+  | "nav.palette.group.agentChats" | "nav.palette.group.agents" | "nav.palette.group.commands"
+  | "nav.palette.group.messages" | "nav.palette.group.projects" | "nav.palette.group.sessions"
+  | "nav.palette.scopeAll" | "nav.palette.scopeAria" | "nav.palette.scopeProject"
+  | "nav.palette.searchAria" | "nav.palette.searchingAgentChats" | "nav.palette.searchingMessages"
   | "nav.palette.searchPlaceholder" | "nav.palette.setting.herdrBypassPermissions"
   | "nav.palette.setting.herdrDefaultAgent" | "nav.palette.setting.herdrTurnAlerts"
   | "nav.palette.setting.inlineHint" | "nav.palette.setting.muted"
@@ -107,14 +109,19 @@ export interface ParameterizedMessageParams {
   readonly "nav.home.herdrStartHintWorktree": { readonly name: string | number }
   readonly "nav.home.herdrTarget.fallbackPlaceholder": { readonly agent: string | number }
   readonly "nav.home.larkStartHint": { readonly name: string | number }
+  readonly "nav.home.projectStartHint": { readonly name: string | number }
   readonly "nav.home.summaryAgentsLive": { readonly count: number }
   readonly "nav.home.summaryProjects": { readonly count: number }
   readonly "nav.home.summarySessionsRunning": { readonly count: number }
   readonly "nav.newProject.envLoadError": { readonly error: string | number }
+  readonly "nav.palette.cmd.handoffMain": { readonly project: string | number }
   readonly "nav.palette.cmd.newMainSession": { readonly project: string | number }
   readonly "nav.palette.cmd.openInHerdr": { readonly agent: string | number }
+  readonly "nav.palette.cmd.projectMemory": { readonly project: string | number }
+  readonly "nav.palette.cmd.projectRepositories": { readonly project: string | number }
   readonly "nav.palette.cmd.projectSettings": { readonly project: string | number }
   readonly "nav.palette.cmd.themePreset": { readonly label: string | number }
+  readonly "nav.palette.cmd.toggleProjectOverview": { readonly project: string | number }
   readonly "nav.palette.resultCount": { readonly count: number }
   readonly "nav.sidebar.hideTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.larkGroups": { readonly count: number }

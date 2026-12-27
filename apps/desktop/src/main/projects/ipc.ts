@@ -37,6 +37,7 @@ import {
   type WorkspaceInspectorIpcController,
 } from '../workspace-inspector/ipc.ts'
 import {
+  buildProjectHudAlertInput,
   collectHerdrLocalRoots,
   createDesktopProjectsWiring,
   type DesktopProjectsWiring,
@@ -59,6 +60,7 @@ function setupProjectsIpc(options: {
   agentDir: string
   socketPath?: string
   onShowWindow?: () => BrowserWindow | undefined
+  getLocale?: () => SupportedLocale
   isNotificationsMuted?: () => boolean
   isNotificationsDisabled?: () => boolean
   presentAlert?: DesktopAlertPresenter
@@ -76,12 +78,40 @@ function setupProjectsIpc(options: {
 
   let disposed = false
   let startupError: Error | null = null
+  const activeAlertCleanups = new Set<() => void>()
 
   const ready = wiring.start().catch((error) => {
     const err = error instanceof Error ? error : new Error(String(error))
     startupError = err
     console.error('[projects-runtime:startup]', err)
   })
+
+  const sendNavigateProject = (projectSlug: string, threadId?: string) => {
+    const payload: ProjectsBridgeEvent = {
+      type: 'navigate_project',
+      projectSlug,
+      ...(threadId ? { threadId } : {}),
+    }
+    const win = options.onShowWindow?.()
+    if (win && !win.isDestroyed()) {
+      const deliver = () => {
+        if (!win.isDestroyed()) {
+          win.webContents.send(PROJECTS_EVENT, payload)
+        }
+      }
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', deliver)
+      } else {
+        deliver()
+      }
+      return
+    }
+    for (const window of filterMainWindows(BrowserWindow.getAllWindows())) {
+      if (!window.isDestroyed()) {
+        window.webContents.send(PROJECTS_EVENT, payload)
+      }
+    }
+  }
 
   const broadcast = (event: ProjectsBridgeEvent) => {
     if (disposed) return
@@ -96,30 +126,30 @@ function setupProjectsIpc(options: {
       options.presentAlert &&
       options.isNotificationsDisabled?.() !== true
     ) {
-      const notif = event.notification
-      const state =
-        notif.kind === 'waiting_human'
-          ? 'blocked'
-          : notif.kind === 'failed'
-            ? 'error'
-            : 'done'
-      options.presentAlert(
-        {
-          engine: notif.items[0]?.engine ?? 'vela',
-          title: notif.title,
-          nativeTitle: notif.title,
-          body: notif.body,
-          subtitle: notif.projectName,
-          state,
-          silent: options.isNotificationsMuted?.() === true,
+      const hudInput = buildProjectHudAlertInput(event.notification, {
+        locale: options.getLocale?.(),
+        silent: options.isNotificationsMuted?.() === true,
+      })
+      let cleanup: (() => void) | undefined
+      const removeCleanup = () => {
+        if (cleanup) {
+          activeAlertCleanups.delete(cleanup)
+          cleanup = undefined
+        }
+      }
+      cleanup = options.presentAlert(hudInput, {
+        onClick: () => {
+          removeCleanup()
+          if (!disposed) {
+            sendNavigateProject(
+              hudInput.navigation.projectSlug,
+              hudInput.navigation.threadId,
+            )
+          }
         },
-        {
-          onClick: () => {
-            options.onShowWindow?.()
-          },
-          onClose: () => {},
-        },
-      )
+        onClose: removeCleanup,
+      })
+      if (cleanup) activeAlertCleanups.add(cleanup)
     }
   }
 
@@ -151,6 +181,14 @@ function setupProjectsIpc(options: {
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
+      for (const close of activeAlertCleanups) {
+        try {
+          close()
+        } catch {
+          // Best-effort HUD cleanup during shutdown.
+        }
+      }
+      activeAlertCleanups.clear()
       unsubscribeEvents()
       requestHandler.dispose()
       await wiring.dispose()
@@ -217,6 +255,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     router: herdrController.router,
     agentDir,
     onShowWindow: options.onShowWindow,
+    getLocale: options.getLocale,
     isNotificationsMuted: isMuted,
     isNotificationsDisabled: isDisabled,
     presentAlert: options.presentAlert,
@@ -235,7 +274,10 @@ export async function setupSingleCoreDesktopSubsystems(options: {
         agentDir,
         userDataDir,
         getHerdrLocalRoots: () =>
-          collectHerdrLocalRoots(herdrController.runtime),
+          collectHerdrLocalRoots(
+            herdrController.runtime,
+            projectsController.wiring,
+          ),
         onPreferencesSaved: options.onPreferencesChanged,
         onLocaleChanged: options.onLocaleChanged,
       })
