@@ -480,6 +480,20 @@ describe('vela project command execution & formatting', () => {
       ),
     })
 
+    // UTF-8 BOM must be preserved byte-for-byte when uploading artifact files (e.g. UTF-8 CSV).
+    const bomFile = join(dir, 'bom.csv')
+    const bomBytes = Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x62, 0x63])
+    writeFileSync(bomFile, bomBytes)
+    const regBom = await execCmd(
+      ['library', 'register-artifact', 'bom.csv', '--title', 'BOM CSV'],
+      client,
+      { cwd: dir },
+    )
+    expect(regBom.code).toBe(0)
+    const bomReq = calls[2]!.request
+    expect(bomReq.encoding).toBe('utf8')
+    expect(Buffer.from(String(bomReq.content), 'utf8')).toEqual(bomBytes)
+
     // Non-TTY subprocess registering an already-existing host artifact must never block on stdin.
     const regHostExisting = await execCmd(
       [
@@ -499,13 +513,13 @@ describe('vela project command execution & formatting', () => {
       },
     )
     expect(regHostExisting.code).toBe(0)
-    expect(calls[2]!.request).toMatchObject({
+    expect(calls[3]!.request).toMatchObject({
       method: 'library',
       action: 'registerArtifact',
       relativePath: 'Artifacts/already-on-host.md',
       description: 'Host Artifact',
     })
-    expect(calls[2]!.request.content).toBeUndefined()
+    expect(calls[3]!.request.content).toBeUndefined()
 
     const regStdin = await execCmd(
       [
@@ -521,7 +535,7 @@ describe('vela project command execution & formatting', () => {
       { cwd: dir, stdin: Buffer.from('piped body', 'utf8') },
     )
     expect(regStdin.code).toBe(0)
-    expect(calls[3]!.request).toMatchObject({
+    expect(calls[4]!.request).toMatchObject({
       relativePath: 'piped.txt',
       content: 'piped body',
       encoding: 'utf8',

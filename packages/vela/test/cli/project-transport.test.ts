@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
+import {
+  createServer as createNetServer,
+  type Server as NetServer,
+  type Socket,
+} from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -21,6 +25,21 @@ function makeShortTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   scratchDirs.push(dir)
   return dir
+}
+
+function trackNetServer(server: NetServer): () => Promise<void> {
+  const sockets = new Set<Socket>()
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  return () => {
+    for (const socket of [...sockets]) socket.destroy()
+    sockets.clear()
+    return new Promise<void>((resolveClose) =>
+      server.close(() => resolveClose()),
+    )
+  }
 }
 
 afterEach(async () => {
@@ -129,13 +148,11 @@ describe('vela project transport', () => {
         pump()
       })
     })
+    const closeServer = trackNetServer(server)
     await new Promise<void>((resolveListen) =>
       server.listen(sockPath, resolveListen),
     )
-    closeFns.push(
-      () =>
-        new Promise<void>((resolveClose) => server.close(() => resolveClose())),
-    )
+    closeFns.push(closeServer)
 
     const client = createProjectRpcClient({
       agentDir: dir,
@@ -183,15 +200,11 @@ describe('vela project transport', () => {
       // Intentionally never replies to exercise timeout cleanup.
       socket.on('error', () => {})
     })
+    const closeHangServer = trackNetServer(hangServer)
     await new Promise<void>((resolveListen) =>
       hangServer.listen(hangSock, resolveListen),
     )
-    closeFns.push(
-      () =>
-        new Promise<void>((resolveClose) =>
-          hangServer.close(() => resolveClose()),
-        ),
-    )
+    closeFns.push(closeHangServer)
 
     // When socket exists but both VELA_PROJECT_TOKEN and controller token file are absent, report missing_token.
     const missingTokenClient = createProjectRpcClient({
@@ -280,10 +293,12 @@ describe('vela project transport', () => {
     )
     const addr = server.address() as { port: number }
     const baseUrl = `http://127.0.0.1:${addr.port}/`
-    closeFns.push(
-      () =>
-        new Promise<void>((resolveClose) => server.close(() => resolveClose())),
-    )
+    closeFns.push(() => {
+      server.closeAllConnections?.()
+      return new Promise<void>((resolveClose) =>
+        server.close(() => resolveClose()),
+      )
+    })
 
     const okClient = createProjectRpcClient({
       agentDir: '/tmp/unused',

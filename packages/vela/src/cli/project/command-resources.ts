@@ -129,7 +129,10 @@ function encodeInlineBuffer(
   }
   if (!buf.includes(0)) {
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
+      const text = new TextDecoder('utf-8', {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(buf)
       if (text.length > MAX_INLINE_ARTIFACT_BYTES) {
         throw new ProjectInputError(
           `Artifact content exceeds ${MAX_INLINE_ARTIFACT_BYTES}-character inline RPC limit (got ${text.length}).`,

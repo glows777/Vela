@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
+import { createServer as createNetServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -283,7 +283,10 @@ describe('vela project CLI integration (real Unix socket + real HTTP RPC server)
     )
 
     // Real Unix Domain Socket NDJSON RPC server (mode 0600)
+    const sockClients = new Set<Socket>()
     const sockServer = createNetServer((socket) => {
+      sockClients.add(socket)
+      socket.on('close', () => sockClients.delete(socket))
       let buf = Buffer.alloc(0)
       socket.on('data', (chunk: Buffer) => {
         buf = Buffer.concat([buf, chunk])
@@ -310,12 +313,13 @@ describe('vela project CLI integration (real Unix socket + real HTTP RPC server)
       sockServer.listen(sockPath, resolveListen),
     )
     chmodSync(sockPath, 0o600)
-    closeFns.push(
-      () =>
-        new Promise<void>((resolveClose) =>
-          sockServer.close(() => resolveClose()),
-        ),
-    )
+    closeFns.push(() => {
+      for (const socket of [...sockClients]) socket.destroy()
+      sockClients.clear()
+      return new Promise<void>((resolveClose) =>
+        sockServer.close(() => resolveClose()),
+      )
+    })
 
     // Real HTTP POST /v1/projects/rpc server
     const httpServer = createHttpServer((req, res) => {
@@ -342,12 +346,12 @@ describe('vela project CLI integration (real Unix socket + real HTTP RPC server)
     )
     const { port } = httpServer.address() as { port: number }
     const apiBase = `http://127.0.0.1:${port}`
-    closeFns.push(
-      () =>
-        new Promise<void>((resolveClose) =>
-          httpServer.close(() => resolveClose()),
-        ),
-    )
+    closeFns.push(() => {
+      httpServer.closeAllConnections?.()
+      return new Promise<void>((resolveClose) =>
+        httpServer.close(() => resolveClose()),
+      )
+    })
 
     // 1. Human local CLI over Unix socket using controller token fallback + --agent-dir
     const humanInfo = await runCli(
