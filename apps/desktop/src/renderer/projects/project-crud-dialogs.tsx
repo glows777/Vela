@@ -1,0 +1,497 @@
+/**
+ * Projects v2 CRUD & adoption dialogs in Vela Mono style:
+ * - `NewProjectV2Dialog`: minimal Name + 1 or more local/SSH repo folders
+ * - `DeleteProjectV2Dialog`: runs `inspectWorktree` dirty/unmerged safety check
+ * - `MoveToProjectDialog`: adopts a standalone Herdr terminal into a Project v2
+ */
+
+import { Folder, Loader2, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { HerdrMachine, HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
+import type {
+  ProjectRecord,
+  ProjectRepo,
+  ProjectThreadRef,
+} from '../../shared/projects.ts'
+import { Field, Input } from '../components/field.tsx'
+import { errorMessage } from '../errors.ts'
+import { formatHerdrCwd } from '../herdr/view-helpers.ts'
+import { useI18n } from '../i18n.tsx'
+import { Button } from '../ui/button.tsx'
+import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
+import { Select } from '../ui/select.tsx'
+import { vela } from '../vela.ts'
+import {
+  ProjectFormDialogFooter,
+  useProjectDialogAsync,
+} from './project-dialog-footer.tsx'
+import {
+  adoptTerminalIntoProjectV2,
+  createProjectV2,
+  deleteProjectV2,
+} from './projects-actions.ts'
+import { inspectProjectWorktreesForDelete } from './projects-worktree-meta.ts'
+
+type RepoDraftRow = {
+  key: string
+  path: string
+  machine: string
+  defaultBranch: string
+}
+
+function makeRepoRow(index: number): RepoDraftRow {
+  return {
+    key: `repo-${Date.now()}-${index}`,
+    path: '',
+    machine: '__local__',
+    defaultBranch: 'main',
+  }
+}
+
+export function NewProjectV2Dialog({
+  open,
+  machines = [],
+  onOpenChange,
+  onCreated,
+}: {
+  open: boolean
+  machines?: readonly HerdrMachine[]
+  onOpenChange: (open: boolean) => void
+  onCreated: (project: ProjectRecord) => void
+}) {
+  const { t } = useI18n()
+  const [name, setName] = useState('')
+  const [rows, setRows] = useState<RepoDraftRow[]>(() => [makeRepoRow(0)])
+  const action = useProjectDialogAsync()
+
+  useEffect(() => {
+    if (!open) return
+    setName('')
+    setRows([makeRepoRow(0)])
+    action.reset()
+  }, [open, action.reset])
+
+  const remoteMachines = machines.filter((m) => Boolean(m.name.trim()))
+
+  const pickLocalFolder = async (rowKey: string) => {
+    try {
+      const picked = await vela.chooseFolder()
+      if (!picked) return
+      setRows((prev) =>
+        prev.map((row) =>
+          row.key === rowKey
+            ? { ...row, path: picked, machine: '__local__' }
+            : row,
+        ),
+      )
+      if (!name.trim()) {
+        const base = picked.split(/[\\/]/).filter(Boolean).pop()
+        if (base) setName(base)
+      }
+    } catch (cause) {
+      action.setError(errorMessage(cause))
+    }
+  }
+
+  const submit = async () => {
+    const cleanName = name.trim()
+    if (!cleanName || action.pending) return
+    const repos: ProjectRepo[] = rows
+      .filter((r) => r.path.trim().length > 0)
+      .map((r, idx) => ({
+        id: `repo-${idx + 1}`,
+        path: r.path.trim(),
+        machine: r.machine === '__local__' ? null : r.machine,
+        defaultBranch: r.defaultBranch.trim() || 'main',
+      }))
+    if (repos.length === 0) {
+      action.setError(t('projects.v2.newProject.repoRequired'))
+      return
+    }
+    const created = await action.run(() =>
+      createProjectV2({ name: cleanName, repos }),
+    )
+    if (created) {
+      onOpenChange(false)
+      onCreated(created)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        title={t('projects.v2.newProject.title')}
+        description={t('projects.v2.newProject.desc')}
+        className="w-[min(520px,calc(100vw-32px))]"
+      >
+        <form
+          className="flex flex-col gap-4"
+          data-new-project-v2-form="true"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void submit()
+          }}
+        >
+          <Field
+            label={t('projects.v2.newProject.nameLabel')}
+            htmlFor="proj-v2-name"
+          >
+            <Input
+              id="proj-v2-name"
+              value={name}
+              autoFocus
+              placeholder={t('projects.v2.newProject.namePlaceholder')}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[12.5px] font-medium text-ink">
+                {t('projects.v2.newProject.reposLabel')}
+              </span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 h-6 px-2 border-0 rounded-[6px] bg-transparent text-muted text-[12px] hover:bg-fill-quiet hover:text-ink"
+                data-new-project-add-repo="true"
+                onClick={() =>
+                  setRows((prev) => [...prev, makeRepoRow(prev.length)])
+                }
+              >
+                <Plus size={12} aria-hidden="true" />
+                <span>{t('projects.v2.newProject.addRepo')}</span>
+              </button>
+            </div>
+
+            {rows.map((row, idx) => (
+              <div
+                key={row.key}
+                className="flex flex-col gap-1.5 p-2.5 rounded-[10px] border border-hairline bg-canvas"
+                data-new-project-repo-row={idx}
+              >
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    aria-label={t('projects.v2.newProject.repoPathAria', {
+                      index: idx + 1,
+                    })}
+                    className="flex-1 min-w-0 font-mono text-[12.5px]"
+                    value={row.path}
+                    placeholder={t(
+                      'projects.v2.newProject.repoPathPlaceholder',
+                    )}
+                    spellCheck={false}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setRows((prev) =>
+                        prev.map((item) =>
+                          item.key === row.key ? { ...item, path: val } : item,
+                        ),
+                      )
+                    }}
+                  />
+                  {row.machine === '__local__' ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void pickLocalFolder(row.key)}
+                    >
+                      {t('nav.newProject.chooseFolder')}
+                    </Button>
+                  ) : null}
+                  {rows.length > 1 ? (
+                    <button
+                      type="button"
+                      className="grid size-7 flex-none place-items-center rounded-[7px] border-0 bg-transparent text-muted hover:bg-accent-soft hover:text-accent-ink"
+                      aria-label={t('projects.v2.newProject.removeRepoAria')}
+                      onClick={() =>
+                        setRows((prev) =>
+                          prev.filter((item) => item.key !== row.key),
+                        )
+                      }
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+                {remoteMachines.length > 0 ? (
+                  <div className="flex items-center gap-2">
+                    <Select
+                      label={t('projects.v2.newProject.hostAria')}
+                      value={row.machine}
+                      options={[
+                        {
+                          value: '__local__',
+                          label: t('projects.v2.newProject.hostLocal'),
+                        },
+                        ...remoteMachines.map((m) => ({
+                          value: m.name,
+                          label: `ssh · ${m.name}`,
+                        })),
+                      ]}
+                      onChange={(val) =>
+                        setRows((prev) =>
+                          prev.map((item) =>
+                            item.key === row.key
+                              ? { ...item, machine: val }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+
+          <ProjectFormDialogFooter
+            error={action.error}
+            pending={action.pending}
+            submitDisabled={!name.trim()}
+            submitLabel={t('nav.newProject.createProject')}
+            submitDataAttr={{ 'data-new-project-submit': 'true' }}
+          />
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function DeleteProjectV2Dialog({
+  project,
+  threads,
+  onCancel,
+  onDeleted,
+}: {
+  project: ProjectRecord | null
+  threads: readonly ProjectThreadRef[]
+  onCancel: () => void
+  onDeleted: (slug: string) => void
+}) {
+  const { t } = useI18n()
+  const [checking, setChecking] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+  const [results, setResults] = useState<
+    Array<{
+      thread: ProjectThreadRef
+      inspection: HerdrWorktreeInspection | null
+    }>
+  >([])
+
+  useEffect(() => {
+    if (!project) {
+      setResults([])
+      setChecking(false)
+      setDeleting(false)
+      setError('')
+      return
+    }
+    let cancelled = false
+    setChecking(true)
+    setError('')
+    void inspectProjectWorktreesForDelete(threads)
+      .then((inspected) => {
+        if (!cancelled) setResults(inspected)
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [project, threads])
+
+  const risky = results.filter(
+    (entry) =>
+      entry.inspection &&
+      (entry.inspection.dirty ||
+        entry.inspection.unpushedCount > 0 ||
+        !entry.inspection.landed),
+  )
+
+  const confirmDelete = async () => {
+    if (!project || deleting) return
+    setDeleting(true)
+    setError('')
+    try {
+      await deleteProjectV2(project.slug)
+      onDeleted(project.slug)
+    } catch (cause) {
+      setError(errorMessage(cause))
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={project !== null}
+      onOpenChange={(next) => {
+        if (!next) onCancel()
+      }}
+    >
+      <DialogContent
+        title={t('projects.v2.delete.title', { name: project?.name ?? '' })}
+        description={t('projects.v2.delete.desc')}
+      >
+        {checking ? (
+          <div className="flex items-center gap-2 text-[12.5px] text-muted py-2">
+            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            <span>{t('projects.v2.delete.inspectingWorktrees')}</span>
+          </div>
+        ) : risky.length > 0 ? (
+          <div
+            className="flex flex-col gap-2 p-3 rounded-[10px] border border-need-ring bg-need-soft"
+            data-delete-worktree-warning="true"
+          >
+            <div className="text-[12.5px] font-semibold text-accent-ink">
+              {t('projects.v2.delete.riskyWarning', { count: risky.length })}
+            </div>
+            <ul className="m-0 pl-4 flex flex-col gap-1 text-[12px] text-ink">
+              {risky.map(({ thread, inspection }) => (
+                <li key={thread.id} className="font-mono">
+                  {thread.branch || thread.title}
+                  {inspection?.dirty
+                    ? ` · ${t('projects.v2.delete.dirtyFiles', { count: inspection.dirtyCount })}`
+                    : ''}
+                  {inspection && !inspection.landed
+                    ? ` · ${t('projects.v2.delete.unmerged')}`
+                    : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="m-0 text-[12.5px] text-muted">
+            {t('projects.v2.delete.cleanWorktrees')}
+          </p>
+        )}
+
+        {error ? (
+          <p className="m-0 text-[12px] text-accent-ink" role="alert">
+            {error}
+          </p>
+        ) : null}
+
+        <footer className="flex justify-end gap-2 pt-1">
+          <DialogClose asChild>
+            <Button type="button" variant="secondary">
+              {t('common.action.cancel')}
+            </Button>
+          </DialogClose>
+          <Button
+            type="button"
+            variant="danger"
+            disabled={checking || deleting}
+            loading={deleting}
+            data-confirm-delete-project="true"
+            onClick={() => void confirmDelete()}
+          >
+            {t('projects.v2.delete.confirmButton')}
+          </Button>
+        </footer>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function MoveToProjectDialog({
+  terminal,
+  terminalTitle,
+  projects,
+  onClose,
+  onAdopted,
+}: {
+  terminal: HerdrTerminal | null
+  terminalTitle: string
+  projects: readonly ProjectRecord[]
+  onClose: () => void
+  onAdopted: (projectSlug: string, threadId: string) => void
+}) {
+  const { t } = useI18n()
+  const [busySlug, setBusySlug] = useState<string | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!terminal) {
+      setBusySlug(null)
+      setError('')
+    }
+  }, [terminal])
+
+  const moveInto = async (project: ProjectRecord) => {
+    if (!terminal || busySlug) return
+    setBusySlug(project.slug)
+    setError('')
+    try {
+      const thread = await adoptTerminalIntoProjectV2({
+        projectSlug: project.slug,
+        terminalAddress: terminal.address,
+        title: terminalTitle,
+      })
+      onClose()
+      if (thread) onAdopted(project.slug, thread.id)
+    } catch (cause) {
+      setError(errorMessage(cause))
+      setBusySlug(null)
+    }
+  }
+
+  return (
+    <Dialog
+      open={terminal !== null}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <DialogContent
+        title={t('projects.v2.moveToProject.title')}
+        description={t('projects.v2.moveToProject.desc', {
+          name: terminalTitle,
+        })}
+      >
+        {projects.length === 0 ? (
+          <p className="m-0 py-4 text-[13px] text-subtle">
+            {t('projects.v2.moveToProject.noProjects')}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {projects.map((project) => (
+              <button
+                key={project.slug}
+                type="button"
+                disabled={busySlug !== null}
+                data-move-to-project-option={project.slug}
+                className="flex items-center justify-between gap-2.5 w-full px-3 py-2.5 rounded-[9px] border border-hairline bg-canvas text-left text-ink hover:bg-menu-hover disabled:opacity-50"
+                onClick={() => void moveInto(project)}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Folder
+                    size={14}
+                    className="text-muted flex-none"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[13px] font-medium truncate">
+                    {project.name}
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-subtle truncate max-w-[200px]">
+                  {project.repos[0]
+                    ? formatHerdrCwd(project.repos[0].path)
+                    : project.slug}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {error ? (
+          <p className="m-0 text-[12px] text-accent-ink" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  )
+}

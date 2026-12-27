@@ -1,0 +1,799 @@
+import type {
+  ContextMenuItem,
+  DesktopBridge,
+  Message,
+  SettingsState,
+} from '../../src/shared/bridge.ts'
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../../src/shared/herdr.ts'
+import type {
+  HerdrWorktreeInspection,
+  HerdrWorktreePrStatus,
+} from '../../src/shared/herdr-worktree.ts'
+import type {
+  P2PApprovalDecision,
+  P2PApprovalRequest,
+  ProjectRecord,
+  ProjectThreadProposal,
+  ProjectThreadRef,
+  ProjectThreadTodoSummary,
+} from '../../src/shared/projects.ts'
+import type {
+  ProjectsBridge,
+  ProjectsBridgeEvent,
+} from '../../src/shared/projects-bridge.ts'
+
+export type ProjectsE2EHarness = {
+  emitProjectEvent: (event: ProjectsBridgeEvent) => void
+  pushProposal: (slug: string, proposal: ProjectThreadProposal) => void
+  pushP2PApproval: (slug: string, req: P2PApprovalRequest) => void
+  setNextContextMenuAction: (action: string | null) => void
+  steered: Array<{ projectSlug: string; threadId: string; text: string }>
+  adopted: Array<{ projectSlug: string; terminalAddress: string }>
+  p2pDecisions: Array<{ approvalId: string; decision: P2PApprovalDecision }>
+  approvalResolves: Array<{ version: number; actionKind: string }>
+  deletedSlugs: string[]
+  lastContextMenuItems: ContextMenuItem[]
+}
+
+declare global {
+  interface Window {
+    __projectsE2E?: ProjectsE2EHarness
+  }
+}
+
+/**
+ * Self-contained Playwright init script installing typed `window.vela`,
+ * `window.vela.herdr`, `window.vela.workspaceInspector`, and `window.vela.projects`
+ * stubs matching `HerdrBridge`, `ProjectsBridge`, and `CanonicalTurn` 1:1.
+ */
+export function installProjectsV2E2EBridge({
+  settingsArg,
+  nowMs,
+  projLabelKey,
+  baseProject,
+  baseTerminal,
+  dirtyInspection,
+  prStatus,
+  gitStatus,
+}: {
+  settingsArg: SettingsState
+  nowMs: number
+  projLabelKey: string
+  baseProject: ProjectRecord
+  baseTerminal: HerdrTerminal
+  dirtyInspection: HerdrWorktreeInspection
+  prStatus: HerdrWorktreePrStatus
+  gitStatus: {
+    isRepo: true
+    branch: string
+    ahead: number
+    behind: number
+    files: Array<{
+      path: string
+      status: 'M'
+      staged: boolean
+      additions: number
+      deletions: number
+      binary: boolean
+    }>
+    totalAdditions: number
+    totalDeletions: number
+  }
+}): void {
+  const noopUnsub = () => () => {}
+  const noopAsync = async () => {}
+
+  const makeProjectRec = (
+    slug: string,
+    name: string,
+    repos: ProjectRecord['repos'],
+    goal = '',
+    createdAt = nowMs,
+  ): ProjectRecord => ({
+    ...structuredClone(baseProject),
+    id: `proj-${slug}`,
+    slug,
+    name,
+    goal,
+    repos,
+    mainTerminalAddress: null,
+    createdAt,
+    updatedAt: createdAt,
+  })
+
+  const projects: ProjectRecord[] = [structuredClone(baseProject)]
+
+  const threadsBySlug = new Map<string, ProjectThreadRef[]>([
+    [baseProject.slug, []],
+  ])
+  const proposalsBySlug = new Map<string, ProjectThreadProposal[]>([
+    [baseProject.slug, []],
+  ])
+  const p2pBySlug = new Map<string, P2PApprovalRequest[]>([
+    [baseProject.slug, []],
+  ])
+  const todosByThread = new Map<string, ProjectThreadTodoSummary | null>()
+  const projectListeners = new Set<(ev: ProjectsBridgeEvent) => void>()
+  const emitProjectEvent = (ev: ProjectsBridgeEvent) => {
+    for (const cb of projectListeners) cb(ev)
+  }
+
+  const makeTerm = (
+    address: string,
+    overrides: Partial<HerdrTerminal> = {},
+  ): HerdrTerminal => ({
+    ...structuredClone(baseTerminal),
+    address,
+    name: address,
+    title: address,
+    identity: `id-${address}`,
+    ...overrides,
+  })
+
+  let herdrSnap: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/herdr-e2e.sock',
+    version: '0.1.24',
+    coreName: 'default',
+    features: ['automatic_input'],
+    terminals: [
+      makeTerm('standalone-agent', {
+        title: 'Standalone Helper',
+        engine: 'codex',
+        argv: ['codex'],
+        status: { state: 'idle', app: 'codex' },
+      }),
+    ],
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+  }
+  const herdrListeners = new Set<(s: HerdrSnapshot) => void>()
+  const emitHerdr = () => {
+    const cloned = structuredClone(herdrSnap)
+    for (const cb of herdrListeners) cb(cloned)
+  }
+
+  const transcripts = new Map<string, HerdrTranscriptState<Message>>()
+  const steered: ProjectsE2EHarness['steered'] = []
+  const adopted: ProjectsE2EHarness['adopted'] = []
+  const p2pDecisions: ProjectsE2EHarness['p2pDecisions'] = []
+  const approvalResolves: ProjectsE2EHarness['approvalResolves'] = []
+  const deletedSlugs: string[] = []
+  let nextContextMenuAction: string | null = null
+  let lastContextMenuItems: ContextMenuItem[] = []
+  let askVersion = 1
+
+  const spawnThreadInternal = (
+    slug: string,
+    title: string,
+    engine: 'claude' | 'codex' | 'pi',
+    status: ProjectThreadRef['status'],
+  ): ProjectThreadRef => {
+    const list = threadsBySlug.get(slug) ?? []
+    const id = `th-${list.length + 1}`
+    const addr = `local/proj-${slug}-${id}`
+    const ref: ProjectThreadRef = {
+      id,
+      title,
+      terminalAddress: addr,
+      machine: null,
+      engine,
+      status,
+      pinned: false,
+      branch: `feat/${id}`,
+      worktreePath: `/fixture/wt/${slug}/${id}`,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    }
+    list.push(ref)
+    threadsBySlug.set(slug, list)
+    const todo: ProjectThreadTodoSummary | null =
+      id === 'th-1'
+        ? {
+            completed: 1,
+            total: 2,
+            items: [
+              {
+                id: 'td-1',
+                text: 'Inspect worktree state',
+                status: 'completed',
+              },
+              {
+                id: 'td-2',
+                text: 'Verify patch cleanly',
+                status: 'in_progress',
+              },
+            ],
+          }
+        : null
+    todosByThread.set(id, todo)
+    herdrSnap = {
+      ...herdrSnap,
+      terminals: [
+        ...herdrSnap.terminals,
+        makeTerm(addr, {
+          engine,
+          argv: [engine],
+          title,
+          cwd: ref.worktreePath!,
+          labels: {
+            'herdr.space': 'sp-1',
+            'vela.gui': '1',
+            [projLabelKey]: slug,
+          },
+          status: {
+            state: status === 'waiting_human' ? 'blocked' : 'working',
+            app: engine,
+            msg: status === 'waiting_human' ? 'Needs approval' : 'Running',
+          },
+        }),
+      ],
+    }
+    transcripts.set(addr, {
+      terminal: addr,
+      binding: {
+        kind: 'file',
+        engine,
+        sessionId: `sess-${id}`,
+        source: 'label',
+      },
+      messages: [
+        {
+          id: `${id}-u1`,
+          sessionId: addr,
+          role: 'user',
+          text: `Forwarded task for ${title}`,
+          createdAt: new Date(nowMs).toISOString(),
+        },
+        {
+          id: `${id}-a1`,
+          sessionId: addr,
+          role: 'assistant',
+          text: `Executing ${title} inside isolated worktree.`,
+          createdAt: new Date(nowMs + 1000).toISOString(),
+        },
+      ],
+      totalLines: 2,
+      hasEarlier: false,
+    })
+    emitHerdr()
+    emitProjectEvent({
+      type: 'thread_launched',
+      projectSlug: slug,
+      thread: structuredClone(ref),
+    })
+    emitProjectEvent({
+      type: 'thread_todo_updated',
+      projectSlug: slug,
+      threadId: id,
+      terminalAddress: addr,
+      todo,
+    })
+    return ref
+  }
+
+  const startProposalItems = (slug: string, pid: string, itemId?: string) => {
+    const prop = (proposalsBySlug.get(slug) ?? []).find((p) => p.id === pid)!
+    const launched: ProjectThreadRef[] = []
+    for (const item of prop.items) {
+      if (item.status !== 'pending' || (itemId && item.id !== itemId)) continue
+      const th = spawnThreadInternal(
+        slug,
+        item.title,
+        (item.engine as 'claude' | 'codex' | 'pi') ?? 'codex',
+        item.id === 'pi-1' ? 'waiting_human' : 'working',
+      )
+      item.status = 'started'
+      item.threadId = th.id
+      launched.push(th)
+    }
+    if (prop.items.every((i) => i.status !== 'pending'))
+      prop.status = 'resolved'
+    emitProjectEvent({
+      type: 'proposal_updated',
+      proposal: structuredClone(prop),
+    })
+    return { proposal: structuredClone(prop), threads: launched }
+  }
+
+  const findThread = (slug: string, id?: string) =>
+    (threadsBySlug.get(slug) ?? []).find((t) => t.id === id)
+  const projectsBridge = {
+    listProjects: async () => structuredClone(projects),
+    createProject: async (input: {
+      name: string
+      repos?: ProjectRecord['repos']
+    }) => {
+      const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+      const created = makeProjectRec(slug, input.name, input.repos ?? [])
+      projects.push(created)
+      threadsBySlug.set(slug, [])
+      proposalsBySlug.set(slug, [])
+      p2pBySlug.set(slug, [])
+      emitProjectEvent({
+        type: 'project_created',
+        project: structuredClone(created),
+      })
+      return structuredClone(created)
+    },
+    info: async ({ projectSlug }: { projectSlug: string }) => {
+      const project = projects.find((p) => p.slug === projectSlug)
+      if (!project) throw new Error(`Unknown project ${projectSlug}`)
+      return structuredClone({
+        project,
+        instructions: '',
+        activeWork: '',
+        threads: threadsBySlug.get(projectSlug) ?? [],
+        pendingProposals: proposalsBySlug.get(projectSlug) ?? [],
+        pendingP2PApprovals: p2pBySlug.get(projectSlug) ?? [],
+        p2pGrants: [],
+      })
+    },
+    updateProject: async ({
+      projectSlug,
+      patch,
+    }: {
+      projectSlug: string
+      patch: Partial<ProjectRecord>
+    }) => {
+      const idx = projects.findIndex((p) => p.slug === projectSlug)
+      projects[idx] = { ...projects[idx]!, ...patch }
+      emitProjectEvent({
+        type: 'project_updated',
+        project: structuredClone(projects[idx]!),
+      })
+      return structuredClone(projects[idx]!)
+    },
+    archiveProject: async ({ projectSlug }: { projectSlug: string }) =>
+      projectsBridge.updateProject({ projectSlug, patch: { archived: true } }),
+    unarchiveProject: async ({ projectSlug }: { projectSlug: string }) =>
+      projectsBridge.updateProject({ projectSlug, patch: { archived: false } }),
+    deleteProject: async ({ projectSlug }: { projectSlug: string }) => {
+      deletedSlugs.push(projectSlug)
+      const idx = projects.findIndex((p) => p.slug === projectSlug)
+      if (idx >= 0) projects.splice(idx, 1)
+      emitProjectEvent({ type: 'project_deleted', slug: projectSlug })
+      return { deleted: true }
+    },
+    launchMain: async ({
+      projectSlug,
+      initialPrompt,
+    }: {
+      projectSlug: string
+      initialPrompt?: string
+    }) => {
+      const proj = projects.find((p) => p.slug === projectSlug)!
+      const mainAddr = `local/main-${projectSlug}`
+      proj.mainTerminalAddress = mainAddr
+      herdrSnap = {
+        ...herdrSnap,
+        terminals: [
+          ...herdrSnap.terminals,
+          makeTerm(mainAddr, {
+            engine: 'claude',
+            title: `${proj.name} Main`,
+            labels: {
+              'herdr.space': 'sp-1',
+              'vela.gui': '1',
+              [projLabelKey]: projectSlug,
+            },
+          }),
+        ],
+      }
+      const userMsg: Message = {
+        id: 'main-u1',
+        sessionId: mainAddr,
+        role: 'user',
+        text: initialPrompt || 'Kick off parallel work',
+        createdAt: new Date(nowMs).toISOString(),
+      }
+      const assistantMsg: Message = {
+        id: 'main-a1',
+        sessionId: mainAddr,
+        role: 'assistant',
+        text: 'Tracking [[thread:th-1|Auth Policy]] cleanly.',
+        createdAt: new Date(nowMs + 500).toISOString(),
+      }
+      transcripts.set(mainAddr, {
+        terminal: mainAddr,
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: `main-sess-${projectSlug}`,
+          source: 'label',
+        },
+        messages: [userMsg, assistantMsg],
+        canonicalTurns: [
+          {
+            id: 'main-u1',
+            role: 'user',
+            message: userMsg,
+            mergedMessageIds: ['main-u1'],
+            segments: [],
+            plainPreview: userMsg.text,
+          },
+          {
+            id: 'main-a1',
+            role: 'assistant',
+            message: assistantMsg,
+            mergedMessageIds: ['main-a1'],
+            segments: [],
+            displaySegments: [
+              { kind: 'prose', id: 'seg-1', markdown: 'Tracking ' },
+              {
+                kind: 'project_inline',
+                id: 'seg-2',
+                inline: {
+                  kind: 'thread_pill',
+                  threadId: 'th-1',
+                  label: 'Auth Policy',
+                  status: 'waiting_human',
+                  raw: '[[thread:th-1|Auth Policy]]',
+                },
+              },
+              { kind: 'prose', id: 'seg-3', markdown: ' cleanly.' },
+            ],
+            plainPreview: assistantMsg.text,
+          },
+        ],
+        totalLines: 2,
+        hasEarlier: false,
+      })
+      emitHerdr()
+      emitProjectEvent({
+        type: 'project_updated',
+        project: structuredClone(proj),
+      })
+      emitProjectEvent({
+        type: 'main_launched',
+        projectSlug,
+        threadId: 'main',
+        terminalAddress: mainAddr,
+      })
+      return { terminal: { address: mainAddr }, threadId: 'main' }
+    },
+    handoff: async ({ projectSlug }: { projectSlug: string }) => ({
+      terminalAddress: `local/main-${projectSlug}-2`,
+    }),
+    threads: async ({ projectSlug }: { projectSlug: string }) =>
+      structuredClone(threadsBySlug.get(projectSlug) ?? []),
+    spawn: async ({
+      projectSlug,
+      title,
+      engineOverride,
+    }: {
+      projectSlug: string
+      title: string
+      engineOverride?: { engine: 'claude' | 'codex' | 'pi' }
+    }) => ({
+      thread: spawnThreadInternal(
+        projectSlug,
+        title,
+        engineOverride?.engine ?? 'codex',
+        'working',
+      ),
+    }),
+    startProposedThread: async (p: {
+      projectSlug: string
+      proposalId: string
+      itemId: string
+    }) => {
+      const res = startProposalItems(p.projectSlug, p.proposalId, p.itemId)
+      return { proposal: res.proposal, thread: res.threads[0]! }
+    },
+    dismissProposedThread: async (p: {
+      projectSlug: string
+      proposalId: string
+      itemId: string
+    }) => {
+      const prop = (proposalsBySlug.get(p.projectSlug) ?? []).find(
+        (x) => x.id === p.proposalId,
+      )!
+      prop.items.find((i) => i.id === p.itemId)!.status = 'dismissed'
+      emitProjectEvent({
+        type: 'proposal_updated',
+        proposal: structuredClone(prop),
+      })
+      return { proposal: structuredClone(prop) }
+    },
+    startAllProposedThreads: async (p: {
+      projectSlug: string
+      proposalId: string
+    }) => startProposalItems(p.projectSlug, p.proposalId),
+    adoptTerminal: async (p: {
+      projectSlug: string
+      terminalAddress: string
+    }) => {
+      adopted.push(p)
+      const th = spawnThreadInternal(
+        p.projectSlug,
+        'Adopted Helper',
+        'codex',
+        'working',
+      )
+      herdrSnap = {
+        ...herdrSnap,
+        terminals: herdrSnap.terminals.map((t) =>
+          t.address === p.terminalAddress
+            ? { ...t, labels: { ...t.labels, [projLabelKey]: p.projectSlug } }
+            : t,
+        ),
+      }
+      emitHerdr()
+      return { thread: th }
+    },
+    steer: async (p: {
+      projectSlug: string
+      threadId: string
+      text: string
+    }) => {
+      steered.push(p)
+      return {
+        projectSlug: p.projectSlug,
+        threadId: p.threadId,
+        terminalAddress: `local/proj-${p.projectSlug}-${p.threadId}`,
+        sent: true as const,
+        wokeThread: false,
+      }
+    },
+    resolve: async (p: { projectSlug: string; threadId: string }) => {
+      const th = findThread(p.projectSlug, p.threadId)!
+      th.status = 'done'
+      emitProjectEvent({
+        type: 'thread_resolved',
+        projectSlug: p.projectSlug,
+        thread: structuredClone(th),
+      })
+      return { thread: structuredClone(th) }
+    },
+    wakeThread: async (p: { projectSlug: string; threadId: string }) => ({
+      thread: structuredClone(findThread(p.projectSlug, p.threadId)!),
+      woken: false,
+    }),
+    read: async (p: { projectSlug: string; threadId?: string }) => {
+      const th = findThread(p.projectSlug, p.threadId)
+      const tr = th ? transcripts.get(th.terminalAddress) : undefined
+      return {
+        projectSlug: p.projectSlug,
+        thread: th!,
+        terminal: null,
+        messages: structuredClone(tr?.messages ?? []),
+        todo: p.threadId ? (todosByThread.get(p.threadId) ?? null) : null,
+      }
+    },
+    getApproval: async (p: { projectSlug: string; threadId: string }) => {
+      if (p.threadId !== 'th-1') return null
+      const addr =
+        findThread(p.projectSlug, p.threadId)?.terminalAddress ?? 'local/t-1'
+      return {
+        projectSlug: p.projectSlug,
+        threadId: p.threadId,
+        terminalAddress: addr,
+        version: askVersion,
+        promptFingerprint: `fp-${askVersion}`,
+        snapshot: {
+          terminal: addr,
+          hash: `h-${askVersion}`,
+          parsed: {
+            kind: 'permission',
+            mode: 'numbered',
+            title:
+              askVersion === 1
+                ? 'Approve initial migration command'
+                : 'Approve refreshed migration command (v2)',
+            screen: 'bun test apps/desktop/test/projects/',
+            options: [
+              { number: '1', label: 'Approve & Continue', selected: true },
+              { number: '2', label: 'Deny', selected: false },
+            ],
+          },
+        },
+      }
+    },
+    resolveApproval: async (input: {
+      expectedVersion: number
+      action: { kind: string }
+    }) => {
+      approvalResolves.push({
+        version: input.expectedVersion,
+        actionKind: input.action.kind,
+      })
+      if (input.expectedVersion === 1) {
+        askVersion = 2
+        throw new Error('409 approval lock conflict')
+      }
+      return { resolved: true }
+    },
+    message: async (input: {
+      action: string
+      approvalId?: string
+      decision?: P2PApprovalDecision
+    }) => {
+      if (
+        input.action === 'resolveApproval' &&
+        input.approvalId &&
+        input.decision
+      ) {
+        p2pDecisions.push({
+          approvalId: input.approvalId,
+          decision: input.decision,
+        })
+        for (const list of p2pBySlug.values()) {
+          const req = list.find((r) => r.id === input.approvalId)
+          if (!req) continue
+          req.status =
+            input.decision === 'always_allow'
+              ? 'always_allowed'
+              : input.decision === 'allow_once'
+                ? 'allowed_once'
+                : 'denied'
+          emitProjectEvent({
+            type: 'p2p_approval_resolved',
+            request: structuredClone(req),
+          })
+          return { request: structuredClone(req) }
+        }
+      }
+      return { status: 'pending_approval' }
+    },
+    onEvent: (cb: (ev: ProjectsBridgeEvent) => void) => {
+      projectListeners.add(cb)
+      return () => projectListeners.delete(cb)
+    },
+  } as unknown as ProjectsBridge
+
+  const herdrBridge = {
+    getSnapshot: async () => structuredClone(herdrSnap),
+    onSnapshot: (cb: (s: HerdrSnapshot) => void) => {
+      herdrListeners.add(cb)
+      return () => herdrListeners.delete(cb)
+    },
+    onNavigateTerminal: noopUnsub,
+    getTranscript: async (addr: string) =>
+      structuredClone(
+        transcripts.get(addr) ?? {
+          terminal: addr,
+          binding: { kind: 'unbound', reason: 'not_found' },
+          messages: [],
+          totalLines: 0,
+          hasEarlier: false,
+        },
+      ),
+    unwatchTranscript: noopAsync,
+    onTranscriptUpdate: noopUnsub,
+    onLivePreview: noopUnsub,
+    getApproval: async () => null,
+    setActiveTerminal: noopAsync,
+    markSeen: noopAsync,
+    setLabel: noopAsync,
+    getModelControl: async () => null,
+    listCommands: async () => [],
+    setPinned: async () => ({ pinned: true }),
+    inspectWorktree: async (): Promise<HerdrWorktreeInspection> =>
+      structuredClone(dirtyInspection),
+    getWorktreePrStatus: async (): Promise<HerdrWorktreePrStatus> =>
+      structuredClone(prStatus),
+    getSettings: async () => ({
+      enabled: true,
+      socketPath: '',
+      defaultEngine: 'claude',
+    }),
+    attach: async () => ({
+      id: 'att-1',
+      write: noopAsync,
+      resize: noopAsync,
+      close: noopAsync,
+    }),
+    send: async () => ({ ok: true }),
+    readScreen: async () => ({ text: '$ ready\n', lines: ['$ ready'] }),
+    openInHerdr: noopAsync,
+  }
+
+  const emptyList = async () => []
+  const workspaceInspector = {
+    gitStatus: async () => structuredClone(gitStatus),
+    gitDiff: async (_t: unknown, opts: { path: string }) => ({
+      path: opts.path,
+      text: '@@ -1,2 +1,4 @@\n+export const ok = true\n',
+      binary: false,
+      truncated: false,
+    }),
+    gitLog: async () => ({ ...gitStatus, files: undefined, commits: [] }),
+    listDir: async () => ({
+      rootName: 'vela-core',
+      dir: '',
+      entries: [],
+      truncated: false,
+    }),
+    searchFiles: async () => ({
+      rootName: 'vela-core',
+      entries: [],
+      truncated: false,
+    }),
+    readFile: async () => ({
+      path: 'README.md',
+      content: '# Vela',
+      size: 6,
+      binary: false,
+      truncated: false,
+      lineCount: 1,
+    }),
+  }
+
+  const bridge: Partial<DesktopBridge> = {
+    channels: async () => [{ name: 'local', description: 'Local' }],
+    connection: async (channel) => ({ connected: channel === 'local' }),
+    legacyProjects: emptyList,
+    sessions: emptyList,
+    messages: async () => ({ messages: [] }),
+    listApprovals: emptyList,
+    settings: async () => ({ ...settingsArg, homeDir: '/fixture/home' }),
+    savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
+    listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
+    listMemory: emptyList,
+    listDrivers: async () => [{ id: 'vela', label: 'Vela', available: true }],
+    driverModels: async () => ({
+      driver: 'vela',
+      models: [{ id: 'test-provider/original', name: 'Original' }],
+      thinkingLevels: ['off', 'medium', 'high'],
+    }),
+    listEnvironments: emptyList,
+    searchMessages: emptyList,
+    chooseFolder: async () => '/fixture/vela-core',
+    showContextMenu: async (items: ContextMenuItem[]) => {
+      lastContextMenuItems = structuredClone(items)
+      const next = nextContextMenuAction
+      nextContextMenuAction = null
+      return next
+    },
+    onEvent: noopUnsub,
+    herdr: herdrBridge as unknown as DesktopBridge['herdr'],
+    workspaceInspector:
+      workspaceInspector as unknown as DesktopBridge['workspaceInspector'],
+    projects: projectsBridge,
+  }
+
+  ;(window as unknown as { vela: DesktopBridge }).vela = {
+    ...(window as unknown as { vela?: DesktopBridge }).vela,
+    ...bridge,
+  } as DesktopBridge
+  window.__projectsE2E = {
+    emitProjectEvent,
+    pushProposal: (slug, proposal) => {
+      const list = proposalsBySlug.get(slug) ?? []
+      list.push(proposal)
+      proposalsBySlug.set(slug, list)
+      emitProjectEvent({
+        type: 'proposal_created',
+        proposal: structuredClone(proposal),
+      })
+    },
+    pushP2PApproval: (slug, req) => {
+      const list = p2pBySlug.get(slug) ?? []
+      list.push(req)
+      p2pBySlug.set(slug, list)
+      emitProjectEvent({
+        type: 'p2p_approval_requested',
+        request: structuredClone(req),
+      })
+    },
+    setNextContextMenuAction: (action) => {
+      nextContextMenuAction = action
+    },
+    steered,
+    adopted,
+    p2pDecisions,
+    approvalResolves,
+    deletedSlugs,
+    get lastContextMenuItems() {
+      return lastContextMenuItems
+    },
+  }
+}

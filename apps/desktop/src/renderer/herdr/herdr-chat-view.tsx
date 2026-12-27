@@ -25,6 +25,10 @@ import {
   IntelligentUiContext,
   useHerdrIntelligentUi,
 } from '../intelligent-ui/index.ts'
+import {
+  collectInlineCardIds,
+  type InlineCardIdSets,
+} from '../projects/project-inline-context.tsx'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { useHerdrApprovalSlot } from './herdr-approval.tsx'
@@ -62,7 +66,7 @@ import {
 } from './herdr-startup-card.tsx'
 import { useHerdrChatSnapshot } from './herdr-store.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
-import { HerdrTopbar } from './herdr-topbar.tsx'
+import { HerdrTopbar, type HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
   HerdrTranscriptBody,
@@ -109,6 +113,12 @@ export type HerdrChatViewProps = {
   tier1Content?: ReactNode
   approvalSlot?: ReactNode
   bannerSlot?: ReactNode
+  topbarSlot?: (ctx: HerdrTopbarSlotCtx) => ReactNode
+  topbarExtraRight?: ReactNode
+  streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
+  disableDrawer?: boolean
+  shortcutsDisabled?: boolean
+  allowShortcutsInDialog?: boolean
   sidebarCollapsed?: boolean
   isMac?: boolean
   onToggleSidebar?: () => void
@@ -133,6 +143,12 @@ export function HerdrChatView({
   tier1Content,
   approvalSlot,
   bannerSlot,
+  topbarSlot,
+  topbarExtraRight,
+  streamFooterSlot,
+  disableDrawer = false,
+  shortcutsDisabled = false,
+  allowShortcutsInDialog = false,
   sidebarCollapsed = false,
   isMac = false,
   onToggleSidebar,
@@ -244,6 +260,8 @@ export function HerdrChatView({
     awaitingTranscript,
     startupActive: Boolean(startupState),
     isMac,
+    shortcutsDisabled,
+    allowShortcutsInDialog,
   })
   const [pendingSendCount, setPendingSendCount] = useState(0)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -431,7 +449,7 @@ export function HerdrChatView({
     ) : null)
 
   useHerdrShortcuts({
-    enabled: isGuiChat && isLive,
+    enabled: isGuiChat && isLive && !shortcutsDisabled,
     isMac,
     terminal,
     snapshot,
@@ -499,6 +517,18 @@ export function HerdrChatView({
     onSend: handleSend,
   })
 
+  const renderedStreamFooter = useMemo(
+    () =>
+      !streamFooterSlot
+        ? null
+        : typeof streamFooterSlot === 'function'
+          ? streamFooterSlot(
+              collectInlineCardIds(boundTranscript?.canonicalTurns),
+            )
+          : streamFooterSlot,
+    [streamFooterSlot, boundTranscript?.canonicalTurns],
+  )
+
   const shellContent = (
     <div
       ref={shellRef}
@@ -517,32 +547,43 @@ export function HerdrChatView({
         data-view-mode={isTerminalMode ? 'terminal' : 'chat'}
         aria-label={title}
       >
-        <HerdrTopbar
-          terminal={terminal}
-          engine={detectedEngine}
-          title={title}
-          subtitle={subtitle}
-          cwd={cwd}
-          isGuiChat={isGuiChat}
-          viewMode={drawerCtrl.effectiveViewMode}
-          effectiveDrawer={drawerCtrl.effectiveDrawer}
-          artifactCount={sessionArtifacts.count}
-          changedCount={inspectorStatus.changedCount}
-          herdrAppAvailable={herdrAppAvailable}
-          sidebarCollapsed={sidebarCollapsed}
-          isMac={isMac}
-          tabPanes={tabPanes}
-          onSelectTerminal={onSelectTerminal}
-          onToggleSidebar={onToggleSidebar}
-          onChangeViewMode={drawerCtrl.setViewMode}
-          onToggleViewMode={drawerCtrl.toggleViewMode}
-          onToggleDrawer={drawerCtrl.toggleDrawer}
-          onOpenInHerdr={actions.handleOpenInHerdr}
-          openFolderTerminalLabel={actions.openFolderTerminalLabel}
-          onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
-          onCopyAddress={actions.handleCopyAddress}
-          onRename={() => setRenameOpen(true)}
-        />
+        {topbarSlot ? (
+          topbarSlot({
+            viewMode: drawerCtrl.effectiveViewMode,
+            setViewMode: drawerCtrl.setViewMode,
+            toggleViewMode: drawerCtrl.toggleViewMode,
+            isLive,
+            isGuiChat,
+          })
+        ) : (
+          <HerdrTopbar
+            terminal={terminal}
+            engine={detectedEngine}
+            title={title}
+            subtitle={subtitle}
+            cwd={cwd}
+            isGuiChat={isGuiChat}
+            viewMode={drawerCtrl.effectiveViewMode}
+            effectiveDrawer={drawerCtrl.effectiveDrawer}
+            artifactCount={sessionArtifacts.count}
+            changedCount={inspectorStatus.changedCount}
+            herdrAppAvailable={herdrAppAvailable}
+            sidebarCollapsed={sidebarCollapsed}
+            isMac={isMac}
+            tabPanes={tabPanes}
+            onSelectTerminal={onSelectTerminal}
+            onToggleSidebar={onToggleSidebar}
+            onChangeViewMode={drawerCtrl.setViewMode}
+            onToggleViewMode={drawerCtrl.toggleViewMode}
+            onToggleDrawer={drawerCtrl.toggleDrawer}
+            onOpenInHerdr={actions.handleOpenInHerdr}
+            openFolderTerminalLabel={actions.openFolderTerminalLabel}
+            onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
+            onCopyAddress={actions.handleCopyAddress}
+            onRename={() => setRenameOpen(true)}
+            extraRight={topbarExtraRight}
+          />
+        )}
 
         {!isTerminalMode && isGuiChat ? (
           <SessionFindBar
@@ -642,6 +683,8 @@ export function HerdrChatView({
                     </div>
                   )}
 
+                  {renderedStreamFooter}
+
                   {resolvedApproval ? (
                     <div className={styles.approvalSlot}>
                       {resolvedApproval}
@@ -711,26 +754,28 @@ export function HerdrChatView({
         </div>
       </main>
 
-      <HerdrChatDrawer
-        key={terminal.address}
-        controller={drawerCtrl}
-        sidebarCollapsed={sidebarCollapsed}
-        isMac={isMac}
-        terminal={terminal}
-        cwd={cwd}
-        branch={branch}
-        diffRevision={diffRevision}
-        gitStatus={inspectorStatus.gitStatus}
-        gitStatusMap={inspectorStatus.gitStatusMap}
-        onStatusChange={inspectorStatus.handleStatusChange}
-        onRefreshStatus={inspectorStatus.refreshStatus}
-        onMentionFile={
-          isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
-        }
-        requestedChangePath={inspectorStatus.requestedChangePath}
-        requestedFilePath={inspectorStatus.requestedFilePath}
-        shellRef={shellRef}
-      />
+      {!disableDrawer ? (
+        <HerdrChatDrawer
+          key={terminal.address}
+          controller={drawerCtrl}
+          sidebarCollapsed={sidebarCollapsed}
+          isMac={isMac}
+          terminal={terminal}
+          cwd={cwd}
+          branch={branch}
+          diffRevision={diffRevision}
+          gitStatus={inspectorStatus.gitStatus}
+          gitStatusMap={inspectorStatus.gitStatusMap}
+          onStatusChange={inspectorStatus.handleStatusChange}
+          onRefreshStatus={inspectorStatus.refreshStatus}
+          onMentionFile={
+            isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
+          }
+          requestedChangePath={inspectorStatus.requestedChangePath}
+          requestedFilePath={inspectorStatus.requestedFilePath}
+          shellRef={shellRef}
+        />
+      ) : null}
 
       <RenameAgentDialog
         open={renameOpen}

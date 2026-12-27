@@ -30,10 +30,12 @@ import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 function useHerdrTerminalModeShortcut({
   enabled,
   isMac,
+  allowInDialog = false,
   onToggle,
 }: {
   enabled: boolean
   isMac: boolean
+  allowInDialog?: boolean
   onToggle: () => void
 }) {
   useEffect(() => {
@@ -51,10 +53,12 @@ function useHerdrTerminalModeShortcut({
       ) {
         return
       }
+      if (document.querySelector('[popover]:popover-open')) {
+        return
+      }
       if (
-        document.querySelector(
-          '[role="dialog"][data-state="open"], [popover]:popover-open',
-        )
+        !allowInDialog &&
+        document.querySelector('[role="dialog"][data-state="open"]')
       ) {
         return
       }
@@ -70,7 +74,7 @@ function useHerdrTerminalModeShortcut({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [enabled, isMac, onToggle])
+  }, [enabled, isMac, allowInDialog, onToggle])
 }
 
 export type HerdrDrawerController = {
@@ -108,6 +112,8 @@ export function useHerdrDrawerController({
   awaitingTranscript,
   startupActive,
   isMac,
+  shortcutsDisabled = false,
+  allowShortcutsInDialog = false,
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
@@ -117,6 +123,8 @@ export function useHerdrDrawerController({
   awaitingTranscript: boolean
   startupActive: boolean
   isMac: boolean
+  shortcutsDisabled?: boolean
+  allowShortcutsInDialog?: boolean
 }): HerdrDrawerController {
   const [initState] = useState(() =>
     resolveInitialHerdrTabState(
@@ -408,8 +416,9 @@ export function useHerdrDrawerController({
   ])
 
   useHerdrTerminalModeShortcut({
-    enabled: isGuiChat && isLive,
+    enabled: isGuiChat && isLive && !shortcutsDisabled,
     isMac,
+    allowInDialog: allowShortcutsInDialog,
     onToggle: toggleViewMode,
   })
 

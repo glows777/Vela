@@ -80,6 +80,9 @@ function parsePersistedView(
       if (typeof raw.projectId !== 'string' || !raw.projectId.trim())
         return undefined
       return { name: 'project', projectId: raw.projectId }
+    case 'project-v2':
+      if (typeof raw.slug !== 'string' || !raw.slug.trim()) return undefined
+      return { name: 'project-v2', slug: raw.slug }
     case 'agent':
       if (
         typeof raw.address !== 'string' ||

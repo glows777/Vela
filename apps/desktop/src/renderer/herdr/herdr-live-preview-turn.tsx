@@ -5,6 +5,7 @@
 
 import { ArrowUpRight } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
+import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import type {
   HerdrLivePreviewPhase,
   HerdrLivePreviewSource,
@@ -237,6 +238,7 @@ export const HerdrTranscriptMessageItem = memo(
     isLocalWorkspace,
     onOpenWorkspaceFile,
     workedDurationMs,
+    displaySegments,
   }: {
     store: HerdrRevealStore | null
     message: DisplayMessage
@@ -249,6 +251,7 @@ export const HerdrTranscriptMessageItem = memo(
     isLocalWorkspace?: boolean
     onOpenWorkspaceFile?: (relPath: string) => void
     workedDurationMs?: number
+    displaySegments?: readonly CanonicalDisplaySegment[]
   }) {
     const reveal = useHerdrRevealSnapshot(store)
     const isRevealingTail = Boolean(
@@ -274,6 +277,7 @@ export const HerdrTranscriptMessageItem = memo(
           assistantLabel={assistantLabel}
           liveAnswer={isRevealingTail}
           messageActions={messageActions}
+          displaySegments={displaySegments}
           hideActions={isPending || isRevealingTail}
         />
         {isSettledAssistant && workspaceTarget && deliverableText ? (

@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react'
 import type { Message } from '../../shared/bridge.ts'
+import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { collectTurnChanges } from '../../shared/turn-changes.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
@@ -94,6 +95,7 @@ export const MessageView = memo(function MessageView({
   assistantLabel = 'Vela',
   partAnchor,
   activeTodoToolId,
+  displaySegments,
   liveAnswer = false,
 }: {
   message: DisplayMessage
@@ -108,6 +110,7 @@ export const MessageView = memo(function MessageView({
   assistantLabel?: string
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
   activeTodoToolId?: string | null
+  displaySegments?: readonly CanonicalDisplaySegment[]
   /** Marks only the trailing answer prose as actively revealing without unrolling `TurnRollup`. */
   liveAnswer?: boolean
 }) {
@@ -499,6 +502,7 @@ export const MessageView = memo(function MessageView({
             message={message}
             liveAnswer={liveAnswer}
             activeTodoToolId={activeTodoToolId}
+            displaySegments={displaySegments}
             defaultRollupOpen={Boolean(
               partAnchor &&
                 partAnchor.id !== message.id &&

@@ -6,6 +6,7 @@ export type View =
   | { name: 'memory' }
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
+  | { name: 'project-v2'; slug: string }
   | { name: 'agent'; address: string }
   | { name: 'archived-agent'; archiveId: string }
   | { name: 'history'; target: MessageTarget }
@@ -26,6 +27,9 @@ export function sameView(a: View, b: View): boolean {
   if (a.name !== b.name) return false
   if (a.name === 'project' && b.name === 'project') {
     return a.projectId === b.projectId
+  }
+  if (a.name === 'project-v2' && b.name === 'project-v2') {
+    return a.slug === b.slug
   }
   if (a.name === 'agent' && b.name === 'agent') {
     return a.address === b.address

@@ -191,6 +191,15 @@ export function useHerdrConversationSource({
           message,
           mergedMessageIds: message.mergedMessageIds ?? [message.id],
           segments: canonical?.segments ?? [],
+          ...(canonical?.displaySegments
+            ? { displaySegments: canonical.displaySegments }
+            : {}),
+          ...(canonical?.displayText
+            ? { displayText: canonical.displayText }
+            : {}),
+          ...(canonical?.plainPreview
+            ? { plainPreview: canonical.plainPreview }
+            : {}),
         }
       }),
     [displayMessages, state.canonicalTurns],

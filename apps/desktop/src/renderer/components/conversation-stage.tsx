@@ -342,6 +342,7 @@ function TurnList({
               isLocalWorkspace={isLocalWorkspace}
               onOpenWorkspaceFile={onOpenWorkspaceFile}
               workedDurationMs={workedDurationsById?.get(message.id)}
+              displaySegments={turn.displaySegments}
             />
           )
         })}

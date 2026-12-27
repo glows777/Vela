@@ -1,0 +1,398 @@
+/**
+ * Main Projects v2 workspace page composing:
+ * - Center Main Coordinator (`ProjectMainPane`)
+ * - Right floating `Overview` card (`OverviewCard`: `Threads` 4-state rail,
+ *   in-place pure-conversation drill-down, `Library` & `Routines` slots for E3)
+ * - Fullscreen Thread Session Dialog (`ThreadFullscreenDialog` mounting REAL `<HerdrChatView />`)
+ * - `ProjectInlineContext` provider for H1 host-projected `CanonicalDisplaySegment` pills/cards.
+ */
+
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  P2PApprovalDecision,
+  P2PApprovalRequest,
+  ProjectThreadProposal,
+  ProjectThreadRef,
+  ProjectThreadStatus,
+} from '../../shared/projects.ts'
+import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
+import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
+import {
+  ProjectInlineContext,
+  type ProjectInlineContextValue,
+} from './project-inline-context.tsx'
+import { ProjectMainPane } from './project-main-pane.tsx'
+import { projectStyles as styles } from './project-styles.ts'
+import {
+  NewThreadDialog,
+  PreviousMainSessionsDialog,
+  SendP2PMessageDialog,
+} from './project-workspace-dialogs.tsx'
+import {
+  dismissProposedThreadV2,
+  handoffProjectMain,
+  resolveP2PApprovalV2,
+  startAllProposedThreadsV2,
+  startProposedThreadV2,
+} from './projects-actions.ts'
+import {
+  computeProjectThreadCounts,
+  loadProjectDetail,
+  resolveEffectiveThreadStatus,
+  setProjectOverviewOpen,
+  shallowEqual,
+  useProjectsSelector,
+} from './projects-store.ts'
+import { useProjectThreadsWorktreeMeta } from './projects-worktree-meta.ts'
+import { ThreadFullscreenDialog } from './thread-fullscreen-dialog.tsx'
+
+export function ProjectWorkspacePage({
+  slug,
+  initialThreadId = null,
+  herdrSnapshot,
+  sidebarCollapsed,
+  isMac,
+  librarySlot,
+  routinesSlot,
+  onToggleSidebar,
+  onOpenProjectSettings,
+}: {
+  slug: string
+  initialThreadId?: string | null
+  herdrSnapshot?: HerdrSnapshot
+  sidebarCollapsed: boolean
+  isMac: boolean
+  librarySlot?: ReactNode
+  routinesSlot?: ReactNode
+  onToggleSidebar?: () => void
+  onOpenProjectSettings?: (slug: string) => void
+}) {
+  const { t } = useI18n()
+  const storeSlice = useProjectsSelector(
+    (snap) => ({
+      projects: snap.projects,
+      detail: snap.detailsBySlug[slug],
+      overviewOpen: snap.overviewOpenBySlug[slug],
+      resolvedProposalsById: snap.resolvedProposalsById,
+      resolvedP2PById: snap.resolvedP2PById,
+    }),
+    shallowEqual,
+  )
+
+  const [overviewTab, setOverviewTab] = useState<OverviewTabId>('threads')
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(
+    initialThreadId,
+  )
+  const [fullscreenThreadId, setFullscreenThreadId] = useState<string | null>(
+    null,
+  )
+  const [newThreadOpen, setNewThreadOpen] = useState(false)
+  const [prevMainsOpen, setPrevMainsOpen] = useState(false)
+  const [sendP2POpen, setSendP2POpen] = useState(false)
+  const [handoffBusy, setHandoffBusy] = useState(false)
+  const [bannerError, setBannerError] = useState<string | null>(null)
+  const [trackedSlug, setTrackedSlug] = useState(slug)
+
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug)
+    setOverviewTab('threads')
+    setActiveThreadId(initialThreadId)
+    setFullscreenThreadId(null)
+    setNewThreadOpen(false)
+    setPrevMainsOpen(false)
+    setSendP2POpen(false)
+    setBannerError(null)
+  }
+
+  useEffect(() => {
+    if (initialThreadId) {
+      setActiveThreadId(initialThreadId)
+      setOverviewTab('threads')
+      setProjectOverviewOpen(slug, true)
+    }
+  }, [slug, initialThreadId])
+
+  useEffect(() => {
+    void loadProjectDetail(slug)
+  }, [slug])
+
+  const project =
+    storeSlice.detail?.project ??
+    storeSlice.projects.find((item) => item.slug === slug)
+  const threads = storeSlice.detail?.threads ?? []
+  const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
+  const overviewOpen =
+    storeSlice.overviewOpen ??
+    (threads.length > 0 ||
+      (storeSlice.detail?.pendingProposals.length ?? 0) > 0)
+
+  const terminalsByAddress = useMemo(() => {
+    const map = new Map<string, HerdrTerminal>()
+    for (const term of herdrSnapshot?.terminals ?? []) {
+      map.set(term.address, term)
+    }
+    return map
+  }, [herdrSnapshot?.terminals])
+
+  const worktreeMetaById = useProjectThreadsWorktreeMeta(threads, herdrSnapshot)
+
+  const mainTerminal = project?.mainTerminalAddress
+    ? terminalsByAddress.get(project.mainTerminalAddress)
+    : undefined
+
+  const allProposals = useMemo<ProjectThreadProposal[]>(() => {
+    const map = new Map<string, ProjectThreadProposal>()
+    for (const p of storeSlice.detail?.pendingProposals ?? []) {
+      map.set(p.id, p)
+    }
+    for (const p of Object.values(storeSlice.resolvedProposalsById)) {
+      if (p.projectSlug === slug && !map.has(p.id)) {
+        map.set(p.id, p)
+      }
+    }
+    return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
+  }, [
+    storeSlice.detail?.pendingProposals,
+    storeSlice.resolvedProposalsById,
+    slug,
+  ])
+
+  const allP2PApprovals = useMemo<P2PApprovalRequest[]>(() => {
+    const map = new Map<string, P2PApprovalRequest>()
+    for (const req of storeSlice.detail?.pendingP2PApprovals ?? []) {
+      map.set(req.id, req)
+    }
+    for (const req of Object.values(storeSlice.resolvedP2PById)) {
+      if (req.fromProjectSlug === slug && !map.has(req.id)) {
+        map.set(req.id, req)
+      }
+    }
+    return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
+  }, [storeSlice.detail?.pendingP2PApprovals, storeSlice.resolvedP2PById, slug])
+
+  const projectNameBySlug = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of storeSlice.projects) map.set(p.slug, p.name)
+    if (project) map.set(project.slug, project.name)
+    return map
+  }, [storeSlice.projects, project])
+
+  const openThread = useCallback(
+    (threadId: string) => {
+      setProjectOverviewOpen(slug, true)
+      setOverviewTab('threads')
+      setActiveThreadId(threadId)
+    },
+    [slug],
+  )
+
+  const handleStartProposalItem = useCallback(
+    async (proposalId: string, itemId: string) => {
+      await startProposedThreadV2(slug, proposalId, itemId)
+    },
+    [slug],
+  )
+
+  const handleDismissProposalItem = useCallback(
+    async (proposalId: string, itemId: string) => {
+      await dismissProposedThreadV2(slug, proposalId, itemId)
+    },
+    [slug],
+  )
+
+  const handleStartAllProposal = useCallback(
+    async (proposalId: string) => {
+      await startAllProposedThreadsV2(slug, proposalId)
+    },
+    [slug],
+  )
+
+  const handleResolveP2P = useCallback(
+    async (approvalId: string, decision: P2PApprovalDecision) => {
+      await resolveP2PApprovalV2(approvalId, decision, slug)
+    },
+    [slug],
+  )
+
+  const handleHandoffMain = useCallback(async () => {
+    if (handoffBusy) return
+    setHandoffBusy(true)
+    setBannerError(null)
+    try {
+      await handoffProjectMain(slug)
+    } catch (cause) {
+      setBannerError(errorMessage(cause))
+    } finally {
+      setHandoffBusy(false)
+    }
+  }, [handoffBusy, slug])
+
+  const inlineContextValue = useMemo<ProjectInlineContextValue>(() => {
+    const threadsById = new Map<string, ProjectThreadRef>()
+    const effectiveStatusById = new Map<string, ProjectThreadStatus>()
+    for (const thread of threads) {
+      threadsById.set(thread.id, thread)
+      effectiveStatusById.set(
+        thread.id,
+        resolveEffectiveThreadStatus(
+          thread,
+          terminalsByAddress.get(thread.terminalAddress),
+        ),
+      )
+    }
+    const proposalsById = new Map(allProposals.map((p) => [p.id, p]))
+    const p2pById = new Map(allP2PApprovals.map((r) => [r.id, r]))
+    return {
+      projectSlug: slug,
+      projectName: project?.name ?? slug,
+      projectNameBySlug,
+      defaultThreadEngine:
+        project?.engineDefaults.defaultThread.engine ?? 'codex',
+      activeThreadId: overviewOpen ? activeThreadId : null,
+      threadsById,
+      effectiveStatusById,
+      proposalsById,
+      p2pById,
+      onOpenThread: openThread,
+      onStartProposalItem: handleStartProposalItem,
+      onDismissProposalItem: handleDismissProposalItem,
+      onStartAllProposal: handleStartAllProposal,
+      onResolveP2P: handleResolveP2P,
+    }
+  }, [
+    threads,
+    terminalsByAddress,
+    allProposals,
+    allP2PApprovals,
+    slug,
+    project,
+    projectNameBySlug,
+    overviewOpen,
+    activeThreadId,
+    openThread,
+    handleStartProposalItem,
+    handleDismissProposalItem,
+    handleStartAllProposal,
+    handleResolveP2P,
+  ])
+
+  if (!project) {
+    return (
+      <div className={styles.shell}>
+        <div className="flex flex-1 items-center justify-center text-muted text-[13px]">
+          {t('projects.v2.workspace.loading')}
+        </div>
+      </div>
+    )
+  }
+
+  const pendingP2PCount = (storeSlice.detail?.pendingP2PApprovals ?? []).filter(
+    (r) => r.status === 'pending',
+  ).length
+  const counts = computeProjectThreadCounts(
+    threads,
+    herdrSnapshot?.terminals,
+    pendingP2PCount,
+  )
+  const otherProjects = storeSlice.projects.filter(
+    (p) => p.slug !== project.slug,
+  )
+  const fullscreenThread = fullscreenThreadId
+    ? (threads.find((item) => item.id === fullscreenThreadId) ?? null)
+    : null
+
+  return (
+    <ProjectInlineContext.Provider value={inlineContextValue}>
+      <div className={styles.shell} data-project-workspace={project.slug}>
+        <ProjectMainPane
+          project={project}
+          mainTerminal={mainTerminal}
+          herdrSnapshot={herdrSnapshot}
+          proposals={allProposals}
+          p2pApprovals={allP2PApprovals}
+          projectNameBySlug={projectNameBySlug}
+          sidebarCollapsed={sidebarCollapsed}
+          isMac={isMac}
+          overviewOpen={overviewOpen}
+          waitingCount={counts.waiting}
+          hasOtherProjects={otherProjects.length > 0}
+          shortcutsDisabled={fullscreenThread !== null}
+          handoffBusy={handoffBusy}
+          bannerError={bannerError}
+          onToggleSidebar={onToggleSidebar}
+          onToggleOverview={() => setProjectOverviewOpen(slug, !overviewOpen)}
+          onOpenSettings={onOpenProjectSettings}
+          onHandoffMain={() => void handleHandoffMain()}
+          onOpenPreviousMains={() => setPrevMainsOpen(true)}
+          onOpenSendP2P={() => setSendP2POpen(true)}
+          onOpenThread={openThread}
+          onStartProposalItem={handleStartProposalItem}
+          onDismissProposalItem={handleDismissProposalItem}
+          onStartAllProposal={handleStartAllProposal}
+          onResolveP2P={handleResolveP2P}
+        />
+
+        <OverviewCard
+          project={project}
+          open={overviewOpen}
+          activeTab={overviewTab}
+          onTabChange={setOverviewTab}
+          threads={threads}
+          activeThreadId={activeThreadId}
+          fullscreenThreadId={fullscreenThreadId}
+          terminalsByAddress={terminalsByAddress}
+          todosByThreadId={todosByThreadId}
+          worktreeMetaById={worktreeMetaById}
+          librarySlot={librarySlot}
+          routinesSlot={routinesSlot}
+          onSelectThread={openThread}
+          onBackToThreads={() => setActiveThreadId(null)}
+          onOpenNewThread={() => setNewThreadOpen(true)}
+          onOpenFullscreen={(threadId) => setFullscreenThreadId(threadId)}
+          onClose={() => setProjectOverviewOpen(slug, false)}
+        />
+
+        <ThreadFullscreenDialog
+          projectSlug={project.slug}
+          thread={fullscreenThread}
+          terminal={
+            fullscreenThread
+              ? terminalsByAddress.get(fullscreenThread.terminalAddress)
+              : undefined
+          }
+          herdrSnapshot={herdrSnapshot}
+          isMac={isMac}
+          onClose={() => setFullscreenThreadId(null)}
+        />
+
+        <NewThreadDialog
+          open={newThreadOpen}
+          project={project}
+          onOpenChange={setNewThreadOpen}
+          onCreated={(created) => openThread(created.id)}
+        />
+
+        <PreviousMainSessionsDialog
+          open={prevMainsOpen}
+          sessions={project.previousMainSessions ?? []}
+          onOpenChange={setPrevMainsOpen}
+        />
+
+        <SendP2PMessageDialog
+          open={sendP2POpen}
+          fromProject={project}
+          otherProjects={otherProjects}
+          onOpenChange={setSendP2POpen}
+        />
+      </div>
+    </ProjectInlineContext.Provider>
+  )
+}

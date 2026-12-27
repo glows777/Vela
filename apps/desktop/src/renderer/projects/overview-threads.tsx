@@ -1,0 +1,415 @@
+/**
+ * `Threads` 4-state status rail inside the right floating `Overview` card.
+ *
+ * Strictly adheres to Anti-Regression #1 & #5 (`projects-v2-design.md` §2.3A & §4):
+ * - ZERO `Welcome back, …` greeting or summary hero block!
+ * - Straight to compact sort/filter bar (`Priority ▾` / `Engine ▾`, toggleable
+ *   inline search) + 4 collapsible groups: `Waiting on you`, `Working`,
+ *   `Ready for review`, and `Done` (collapsed by default).
+ * - Clickable `○ N/M` native Todo pill + floating frosted `Tasks` popover ONLY
+ *   when `todoSummary !== null && todoSummary.total > 0` — ZERO placeholder when null!
+ */
+
+import { ChevronDown, ChevronRight, GitPullRequest } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  ProjectThreadRef,
+  ProjectThreadStatus,
+  ProjectThreadTodoSummary,
+} from '../../shared/projects.ts'
+import { AgentIcon } from '../components/agent-icon.tsx'
+import { formatHerdrRelativeTime } from '../herdr/herdr-sidebar-sort.ts'
+import { useI18n } from '../i18n.tsx'
+import { cn } from '../ui/cn.ts'
+import { usePopoverDismiss } from '../ui/dialog.tsx'
+import { projectStyles as styles } from './project-styles.ts'
+import { resolveEffectiveThreadStatus } from './projects-store.ts'
+import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
+import { NativeTodoList } from './thread-drilldown.tsx'
+
+type ThreadsSortMode = 'priority' | 'engine'
+
+function ProgressRing({ done, total }: { done: number; total: number }) {
+  const pct = total > 0 ? done / total : 0
+  const r = 5.5
+  const c = 2 * Math.PI * r
+  const off = c * (1 - pct)
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="var(--vela-hairline)"
+        strokeWidth="1.8"
+      />
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="var(--vela-ink)"
+        strokeWidth="1.8"
+        strokeDasharray={c.toFixed(1)}
+        strokeDashoffset={off.toFixed(1)}
+        strokeLinecap="round"
+        transform="rotate(-90 8 8)"
+      />
+    </svg>
+  )
+}
+
+function TasksPopover({
+  threadId,
+  todo,
+  onClose,
+}: {
+  threadId: string
+  todo: ProjectThreadTodoSummary
+  onClose: () => void
+}) {
+  const { t } = useI18n()
+  const ref = useRef<HTMLDivElement>(null)
+  usePopoverDismiss(true, ref, onClose)
+  return (
+    <div
+      ref={ref}
+      className={styles.tasksPopover}
+      data-tasks-popover={threadId}
+      data-overlay-layer="popover"
+      role="dialog"
+      aria-label={t('projects.v2.threads.tasksAria')}
+    >
+      <div className={styles.tasksPopHead}>
+        <span>{t('projects.v2.threads.tasksHeading')}</span>
+        <span className="tabular-nums">
+          {todo.completed}/{todo.total}
+        </span>
+      </div>
+      <NativeTodoList todo={todo} />
+    </div>
+  )
+}
+
+function resolveThreadStepText(
+  thread: ProjectThreadRef,
+  effectiveStatus: ProjectThreadStatus,
+  terminal: HerdrTerminal | undefined,
+  t: ReturnType<typeof useI18n>['t'],
+): string {
+  const liveMsg = terminal?.status?.msg?.trim()
+  if (liveMsg) return liveMsg
+  const liveTitle = terminal?.status?.title?.trim()
+  if (liveTitle && liveTitle !== thread.title) return liveTitle
+  if (effectiveStatus === 'waiting_human') {
+    return t('projects.v2.threads.stepWaiting')
+  }
+  if (effectiveStatus === 'working') {
+    return thread.branch || t('projects.v2.threads.stepWorking')
+  }
+  if (effectiveStatus === 'ready_for_review') {
+    return thread.branch || t('projects.v2.threads.stepReady')
+  }
+  return thread.branch || t('projects.v2.threads.stepDone')
+}
+
+export function OverviewThreadsTab({
+  threads,
+  terminalsByAddress,
+  todosByThreadId,
+  worktreeMetaById,
+  searchOpen,
+  searchQuery,
+  onSearchQueryChange,
+  onOpenThread,
+}: {
+  threads: readonly ProjectThreadRef[]
+  terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+  todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
+  worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
+  searchOpen: boolean
+  searchQuery: string
+  onSearchQueryChange: (next: string) => void
+  onOpenThread: (threadId: string) => void
+}) {
+  const { t } = useI18n()
+  const [sortMode, setSortMode] = useState<ThreadsSortMode>('priority')
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<ProjectThreadStatus, boolean>
+  >({
+    waiting_human: false,
+    working: false,
+    ready_for_review: false,
+    done: true,
+  })
+  const [openTasksPopId, setOpenTasksPopId] = useState<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const now = Date.now()
+
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus()
+  }, [searchOpen])
+
+  const grouped = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const entries = threads
+      .map((thread) => {
+        const terminal = terminalsByAddress.get(thread.terminalAddress)
+        const effectiveStatus = resolveEffectiveThreadStatus(thread, terminal)
+        const step = resolveThreadStepText(thread, effectiveStatus, terminal, t)
+        return { thread, terminal, effectiveStatus, step }
+      })
+      .filter(({ thread, step }) => {
+        if (!q) return true
+        return (
+          thread.title.toLowerCase().includes(q) ||
+          step.toLowerCase().includes(q) ||
+          thread.engine.toLowerCase().includes(q) ||
+          (thread.branch?.toLowerCase().includes(q) ?? false)
+        )
+      })
+      .sort((a, b) => {
+        if (a.thread.pinned !== b.thread.pinned) {
+          return a.thread.pinned ? -1 : 1
+        }
+        if (sortMode === 'engine') {
+          const engDiff = a.thread.engine.localeCompare(b.thread.engine)
+          if (engDiff !== 0) return engDiff
+        }
+        return b.thread.updatedAt - a.thread.updatedAt
+      })
+
+    return {
+      waiting_human: entries.filter(
+        (e) => e.effectiveStatus === 'waiting_human',
+      ),
+      working: entries.filter((e) => e.effectiveStatus === 'working'),
+      ready_for_review: entries.filter(
+        (e) => e.effectiveStatus === 'ready_for_review',
+      ),
+      done: entries.filter((e) => e.effectiveStatus === 'done'),
+    }
+  }, [threads, terminalsByAddress, searchQuery, sortMode, t])
+
+  const groups: ReadonlyArray<{
+    status: ProjectThreadStatus
+    label: string
+    items: (typeof grouped)[ProjectThreadStatus]
+    waitingTone?: boolean
+  }> = [
+    {
+      status: 'waiting_human',
+      label: t('projects.v2.threads.groupWaiting'),
+      items: grouped.waiting_human,
+      waitingTone: true,
+    },
+    {
+      status: 'working',
+      label: t('projects.v2.threads.groupWorking'),
+      items: grouped.working,
+    },
+    {
+      status: 'ready_for_review',
+      label: t('projects.v2.threads.groupReady'),
+      items: grouped.ready_for_review,
+    },
+    {
+      status: 'done',
+      label: t('projects.v2.threads.groupDone'),
+      items: grouped.done,
+    },
+  ]
+
+  const totalMatches =
+    grouped.waiting_human.length +
+    grouped.working.length +
+    grouped.ready_for_review.length +
+    grouped.done.length
+
+  return (
+    <div className="flex flex-col gap-3" data-overview-threads-list="true">
+      <div className={styles.threadsToolbar}>
+        {searchOpen ? (
+          <input
+            ref={searchInputRef}
+            type="text"
+            className={styles.inlineSearch}
+            value={searchQuery}
+            placeholder={t('projects.v2.threads.searchPlaceholder')}
+            aria-label={t('projects.v2.threads.searchPlaceholder')}
+            onChange={(e) => onSearchQueryChange(e.target.value)}
+          />
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          className={styles.quietChip}
+          data-threads-sort-toggle="true"
+          onClick={() =>
+            setSortMode((prev) => (prev === 'priority' ? 'engine' : 'priority'))
+          }
+        >
+          <span>
+            {sortMode === 'priority'
+              ? t('projects.v2.threads.sortPriority')
+              : t('projects.v2.threads.sortEngine')}
+          </span>
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+      </div>
+
+      {totalMatches === 0 ? (
+        <p className="m-0 py-8 px-2 text-center text-[12.5px] text-subtle">
+          {searchQuery.trim()
+            ? t('projects.v2.threads.noMatches')
+            : t('projects.v2.threads.empty')}
+        </p>
+      ) : (
+        groups.map((group) => {
+          if (group.items.length === 0) return null
+          const isCollapsed = collapsedGroups[group.status]
+          return (
+            <section
+              key={group.status}
+              className={styles.statusGroup}
+              data-thread-group={group.status}
+            >
+              <button
+                type="button"
+                className={cn(
+                  styles.groupBar,
+                  group.waitingTone && styles.groupBarWaiting,
+                )}
+                aria-expanded={!isCollapsed}
+                data-thread-group-toggle={group.status}
+                onClick={() =>
+                  setCollapsedGroups((prev) => ({
+                    ...prev,
+                    [group.status]: !prev[group.status],
+                  }))
+                }
+              >
+                {isCollapsed ? (
+                  <ChevronRight size={13} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={13} aria-hidden="true" />
+                )}
+                <span>{group.label}</span>
+                <span className={styles.groupCount}>{group.items.length}</span>
+              </button>
+
+              {!isCollapsed
+                ? group.items.map(({ thread, terminal, step }) => {
+                    const todo = todosByThreadId[thread.id] ?? null
+                    const hasNativeTodo = Boolean(todo && todo.total > 0)
+                    const popOpen =
+                      hasNativeTodo && openTasksPopId === thread.id
+                    const pr = worktreeMetaById.get(thread.id)?.pr ?? null
+                    const activityMs =
+                      terminal?.status_ms ??
+                      thread.updatedAt ??
+                      thread.createdAt
+                    const relTime = formatHerdrRelativeTime(activityMs, now, t)
+
+                    return (
+                      <div key={thread.id} className={styles.threadRowWrap}>
+                        <div className={styles.threadRow}>
+                          <button
+                            type="button"
+                            className={styles.threadRowBtn}
+                            data-thread-row={thread.id}
+                            onClick={() => onOpenThread(thread.id)}
+                          >
+                            <AgentIcon engine={thread.engine} size={14} />
+                            <div className={styles.threadRowMain}>
+                              <span className={styles.threadRowTitle}>
+                                {thread.title}
+                              </span>
+                              <span className={styles.threadRowStep}>
+                                {step}
+                              </span>
+                            </div>
+                          </button>
+                          <div className={styles.threadRowRight}>
+                            {hasNativeTodo && todo ? (
+                              <button
+                                type="button"
+                                className={styles.progressPill}
+                                data-open={popOpen ? 'true' : undefined}
+                                data-thread-todo-pill={thread.id}
+                                aria-expanded={popOpen}
+                                title={t('projects.v2.threads.todoPillTitle', {
+                                  done: todo.completed,
+                                  total: todo.total,
+                                })}
+                                onClick={() =>
+                                  setOpenTasksPopId((cur) =>
+                                    cur === thread.id ? null : thread.id,
+                                  )
+                                }
+                              >
+                                <ProgressRing
+                                  done={todo.completed}
+                                  total={todo.total}
+                                />
+                                <span>
+                                  {todo.completed}/{todo.total}
+                                </span>
+                              </button>
+                            ) : pr ? (
+                              <>
+                                <span
+                                  className={styles.prPill}
+                                  data-thread-pr-pill={pr.number}
+                                  title={`#${pr.number} · ${pr.state}`}
+                                >
+                                  <GitPullRequest
+                                    size={11}
+                                    aria-hidden="true"
+                                  />
+                                  <span>#{pr.number}</span>
+                                  <span
+                                    className={cn(
+                                      'size-[6px] rounded-full',
+                                      pr.ci === 'failing'
+                                        ? 'bg-accent'
+                                        : pr.ci === 'passing' ||
+                                            pr.state === 'MERGED'
+                                          ? 'bg-done'
+                                          : 'bg-subtle',
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                                <span className={styles.threadRowTime}>
+                                  {relTime}
+                                </span>
+                              </>
+                            ) : (
+                              <span className={styles.threadRowTime}>
+                                {relTime}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {popOpen && todo ? (
+                          <TasksPopover
+                            threadId={thread.id}
+                            todo={todo}
+                            onClose={() => setOpenTasksPopId(null)}
+                          />
+                        ) : null}
+                      </div>
+                    )
+                  })
+                : null}
+            </section>
+          )
+        })
+      )}
+    </div>
+  )
+}

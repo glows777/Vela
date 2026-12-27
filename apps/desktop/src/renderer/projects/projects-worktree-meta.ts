@@ -1,0 +1,157 @@
+/**
+ * Worktree inspection and GitHub PR/CI metadata hooks for Vela Projects v2
+ * (thread PR badges + Delete project dirty/unmerged safety check).
+ */
+
+import { useEffect, useMemo, useState } from 'react'
+import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import type {
+  HerdrWorktreeInspection,
+  HerdrWorktreePrInfo,
+} from '../../shared/herdr-worktree.ts'
+import type { ProjectThreadRef } from '../../shared/projects.ts'
+import { getHerdrBridge } from '../herdr/herdr-store.ts'
+import { shouldQueryPrForInspection } from '../herdr/use-sidebar-worktree-status.ts'
+
+export type ProjectThreadWorktreeMeta = {
+  isGitRepo: boolean
+  isWorktree: boolean
+  branchName: string | null
+  defaultBranch: string | null
+  dirty: boolean
+  dirtyCount: number
+  unpushedCount: number
+  landed: boolean
+  pr: HerdrWorktreePrInfo | null
+}
+
+/**
+ * Inspects all worktrees belonging to a project prior to deletion so dirty
+ * files or unmerged branches are surfaced explicitly in the confirmation dialog.
+ */
+export async function inspectProjectWorktreesForDelete(
+  threads: readonly ProjectThreadRef[],
+): Promise<
+  Array<{
+    thread: ProjectThreadRef
+    inspection: HerdrWorktreeInspection | null
+  }>
+> {
+  const inspectWorktree = getHerdrBridge()?.inspectWorktree
+  const targets = threads.filter((t) => Boolean(t.worktreePath?.trim()))
+  if (!inspectWorktree || targets.length === 0) {
+    return targets.map((thread) => ({ thread, inspection: null }))
+  }
+  return Promise.all(
+    targets.map(async (thread) => {
+      try {
+        const inspection = await inspectWorktree({
+          machine: thread.machine,
+          worktreePath: thread.worktreePath!,
+        })
+        return { thread, inspection }
+      } catch {
+        return { thread, inspection: null }
+      }
+    }),
+  )
+}
+
+/**
+ * Fetches bounded worktree & PR/CI metadata for project threads so the Overview
+ * rail displays real `⑂ #N` PR badges + CI dots cleanly.
+ */
+export function useProjectThreadsWorktreeMeta(
+  threads: readonly ProjectThreadRef[],
+  herdrSnapshot?: HerdrSnapshot,
+): ReadonlyMap<string, ProjectThreadWorktreeMeta> {
+  const [metaById, setMetaById] = useState<
+    ReadonlyMap<string, ProjectThreadWorktreeMeta>
+  >(() => new Map())
+  const targetKey = useMemo(
+    () =>
+      threads
+        .map(
+          (t) =>
+            `${t.id}:${t.machine ?? ''}:${t.worktreePath ?? t.cwd ?? ''}:${t.branch ?? ''}:${t.status}`,
+        )
+        .join('|'),
+    [threads],
+  )
+  const connected = herdrSnapshot?.connection === 'connected'
+
+  useEffect(() => {
+    void targetKey
+    if (!connected || threads.length === 0) return
+    const bridge = getHerdrBridge()
+    const inspectWorktree = bridge?.inspectWorktree
+    const getPrStatus = bridge?.getWorktreePrStatus
+    if (!inspectWorktree && !getPrStatus) return
+
+    let cancelled = false
+    const run = async () => {
+      const next = new Map<string, ProjectThreadWorktreeMeta>()
+      for (const thread of threads) {
+        if (cancelled) return
+        const path = (thread.worktreePath || thread.cwd || '').trim()
+        if (!path) continue
+        try {
+          const inspection = inspectWorktree
+            ? await inspectWorktree({
+                machine: thread.machine,
+                worktreePath: path,
+              })
+            : null
+          if (cancelled) return
+          let pr: HerdrWorktreePrInfo | null = null
+          if (
+            getPrStatus &&
+            (!inspection || shouldQueryPrForInspection(inspection))
+          ) {
+            try {
+              const prRes = await getPrStatus({
+                machine: thread.machine,
+                repoPath: inspection?.worktreePath || path,
+                ...(inspection?.branchName || thread.branch
+                  ? { branch: inspection?.branchName ?? thread.branch }
+                  : {}),
+              })
+              if (!cancelled && prRes.available) pr = prRes.pr
+            } catch {
+              // Keep worktree inspection even if gh pr lookup is unavailable.
+            }
+          }
+          if (cancelled) return
+          next.set(thread.id, {
+            isGitRepo: inspection?.isGitRepo ?? Boolean(pr),
+            isWorktree: inspection?.isWorktree ?? Boolean(thread.worktreePath),
+            branchName:
+              inspection?.branchName ??
+              thread.branch ??
+              pr?.headRefName ??
+              null,
+            defaultBranch:
+              inspection?.landedState.baseRef ??
+              inspection?.defaultBranch ??
+              thread.baseRef ??
+              null,
+            dirty: inspection?.dirty ?? false,
+            dirtyCount: inspection?.dirtyCount ?? 0,
+            unpushedCount: inspection?.unpushedCount ?? 0,
+            landed: inspection?.landed ?? false,
+            pr,
+          })
+        } catch {
+          // Skip unreachable paths quietly.
+        }
+      }
+      if (!cancelled) setMetaById(next)
+    }
+    void run()
+    return () => {
+      cancelled = true
+    }
+  }, [connected, targetKey, threads])
+
+  return metaById
+}

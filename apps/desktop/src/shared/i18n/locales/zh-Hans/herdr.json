@@ -380,6 +380,7 @@
   "herdr.sidebar.menu.interrupt": "中断",
   "herdr.sidebar.menu.kill": "关闭 / 终止",
   "herdr.sidebar.menu.markUnread": "标为未读",
+  "herdr.sidebar.menu.moveToProject": "移至 Project…",
   "herdr.sidebar.menu.mute": "静音通知",
   "herdr.sidebar.menu.openHerdr": "在 Herdr 中打开 ↗",
   "herdr.sidebar.menu.openPr": "打开 PR #{number} ↗",

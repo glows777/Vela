@@ -19,7 +19,7 @@ import {
 } from './frame/app-palette.ts'
 import { AppStage } from './frame/app-stage.tsx'
 import { BootScreen } from './frame/boot-screen.tsx'
-import { HeaderBar } from './frame/header-bar.tsx'
+import { AppHeaderBar } from './frame/header-bar.tsx'
 import { cycleLandmarkFocus } from './frame/landmark-focus.ts'
 import {
   getLayoutSnapshot,
@@ -56,9 +56,14 @@ import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import type { Panel } from './panel.ts'
 import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { useMainSession } from './project/use-main-session.ts'
+import {
+  herdrTerminalsOf,
+  needsHerdrForView,
+  sidebarCurrentForView,
+  useAppProjectsV2,
+} from './projects/use-app-projects-v2.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
-import type { SettingsSection } from './settings/settings-page.tsx'
-import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
+import { useAppSettingsNavigation } from './settings/use-settings-menu-event.ts'
 import { FirstRun, useFirstRun } from './setup/first-run.tsx'
 import {
   loadProject,
@@ -84,7 +89,7 @@ const openAgentInHerdr = (a: string) =>
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const snapshot = useFrameSnapshot()
   const herdrReady = useHerdrReady()
   const [creating, setCreating] = useState(false)
@@ -119,13 +124,6 @@ export function App({ resume }: { resume?: Resume }) {
     setProjectFullViewSession,
     navigation,
   } = useAppNavigation(panel, setPanel, snapshot, initialNav, ready)
-  const needsFullHerdr =
-    paletteOpen ||
-    creatingAgent ||
-    creatingFastAgent ||
-    view.name === 'home' ||
-    view.name === 'agent' ||
-    view.name === 'archived-agent'
   const herdrConnection = useHerdrSelector(
     (s) =>
       view.name === 'agent'
@@ -135,8 +133,15 @@ export function App({ resume }: { resume?: Resume }) {
   )
   const herdrNeedsCount = useHerdrSelector((s) => herdrNeedsYou(s).length)
   const herdrSnapshot = useHerdrSelector((s) =>
-    needsFullHerdr ? s : undefined,
+    needsHerdrForView(view, paletteOpen, creatingAgent, creatingFastAgent)
+      ? s
+      : undefined,
   )
+  const projectsV2 = useAppProjectsV2({
+    view,
+    navigate,
+    herdrTerminals: herdrTerminalsOf(herdrSnapshot),
+  })
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
@@ -196,10 +201,6 @@ export function App({ resume }: { resume?: Resume }) {
     },
     [updateProjectPanel, project],
   )
-  const [settingsRequest, setSettingsRequest] = useState<{
-    section: SettingsSection
-    seq: number
-  }>({ section: 'general', seq: 0 })
   const [memoryScopeRequest, setMemoryScopeRequest] = useState<{
     scope: MemoryScopeFilter
     seq: number
@@ -377,34 +378,16 @@ export function App({ resume }: { resume?: Resume }) {
 
   usePendingSessionNavigation(snapshot, openSession)
 
-  const openSettingsSection = useCallback(
-    (section: SettingsSection) => {
-      navigate({ name: 'settings' }, () => {
-        setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
-      })
-    },
+  const navigateToSettings = useCallback(
+    (onProceed: () => void) => navigate({ name: 'settings' }, onProceed),
     [navigate],
   )
-  useSettingsMenuEvent(openSettingsSection)
-
-  const openModelsSettings = useCallback(
-    () => openSettingsSection('models'),
-    [openSettingsSection],
-  )
-  const openLarkSettings = useCallback(
-    () => openSettingsSection('lark'),
-    [openSettingsSection],
-  )
-  const openHerdrSettings = useCallback(
-    () => openSettingsSection('herdr'),
-    [openSettingsSection],
-  )
-  const openGeneralSettings = useCallback(
-    () => openSettingsSection('general'),
-    [openSettingsSection],
-  )
+  const settingsNav = useAppSettingsNavigation(navigateToSettings)
   const openPalette = useCallback(() => setPaletteOpen(true), [])
-  const openNewProject = useCallback(() => setCreating(true), [])
+  const openNewProject = useCallback(() => {
+    if (projectsV2.enabled) projectsV2.openNewProjectV2()
+    else setCreating(true)
+  }, [projectsV2.enabled, projectsV2.openNewProjectV2])
   const toggleInspector = useCallback(
     () => setInspectorOpen((cur) => !cur),
     [setInspectorOpen],
@@ -498,6 +481,7 @@ export function App({ resume }: { resume?: Resume }) {
       creating ||
       creatingAgent ||
       creatingFastAgent ||
+      projectsV2.hasModalOpen ||
       Boolean(projectSettingsTarget),
   })
 
@@ -511,7 +495,7 @@ export function App({ resume }: { resume?: Resume }) {
     onTogglePalette: () => setPaletteOpen((open) => !open),
     onToggleThemePreview: () => setThemePreviewOpen((open) => !open),
     onToggleSidebar: toggleSidebar,
-    onOpenGeneralSettings: openGeneralSettings,
+    onOpenGeneralSettings: settingsNav.openGeneral,
     onToggleInspector: toggleInspector,
     onTogglePanel: toggleThreadsPanel,
     onNewSession: newContextualSession,
@@ -584,8 +568,8 @@ export function App({ resume }: { resume?: Resume }) {
         toggleInspector,
         openProjectSettings,
         openNewMainSession: mainSession.openDialog,
-        openGeneralSettings,
-        openSettingsSection,
+        openGeneralSettings: settingsNav.openGeneral,
+        openSettingsSection: settingsNav.openSection,
         setTheme: (theme) => applyAppearance({ theme }),
         appearance: snapshot.settings,
         updateAppearance: applyAppearance,
@@ -597,14 +581,7 @@ export function App({ resume }: { resume?: Resume }) {
       })
 
   const allNeeds = needsYou(snapshot)
-  const sidebarCurrent =
-    view.name === 'project'
-      ? view.projectId
-      : view.name === 'agent'
-        ? `agent:${view.address}`
-        : view.name === 'archived-agent'
-          ? `archived:${view.archiveId}`
-          : view.name
+  const sidebarCurrent = sidebarCurrentForView(view)
 
   if (!snapshot.settings)
     return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
@@ -614,35 +591,23 @@ export function App({ resume }: { resume?: Resume }) {
   const mod = isMac ? '⌘' : 'Ctrl+'
   const heading = pageHeadingFor(view, snapshot.sessions, locale)
   const headerBar = (
-    <HeaderBar
+    <AppHeaderBar
       project={project}
       homeDir={homeDir}
       title={heading.title}
-      fullViewTitle={
-        inProjectFullView
-          ? fullViewSession?.task || t('common.session.newThread')
-          : undefined
-      }
+      fullViewSession={fullViewSession}
       sidebarCollapsed={sidebarCollapsed}
       isMac={isMac}
-      panelOpen={
-        hasSessionsRail ? threadsOpen && !inProjectFullView : undefined
-      }
-      panelCount={hasSessionsRail ? threadCounts.active : undefined}
-      panelKind="threads"
-      inspectorOpen={inspectableSession ? inspectorOpen : undefined}
+      hasSessionsRail={hasSessionsRail}
+      threadsOpen={threadsOpen}
+      activeThreadCount={threadCounts.active}
+      inspectable={Boolean(inspectableSession)}
+      inspectorOpen={inspectorOpen}
+      mainSession={mainSession}
       onToggleSidebar={toggleSidebar}
-      onTogglePanel={hasSessionsRail ? toggleThreadsPanel : undefined}
-      onToggleInspector={inspectableSession ? toggleInspector : undefined}
-      onNewMainSession={
-        project && mainSession.sessionId && !inProjectFullView
-          ? () => mainSession.openDialog(project)
-          : undefined
-      }
-      previousMainCount={!inProjectFullView ? mainSession.previousCount : 0}
-      previousMainOpen={mainSession.historyOpen}
-      onTogglePreviousMain={mainSession.controller?.toggleHistory}
-      onOpenProjectSettings={project ? openProjectSettings : undefined}
+      onTogglePanel={toggleThreadsPanel}
+      onToggleInspector={toggleInspector}
+      onOpenProjectSettings={openProjectSettings}
     />
   )
 
@@ -659,7 +624,9 @@ export function App({ resume }: { resume?: Resume }) {
           projects={snapshot.projects}
           sessions={snapshot.sessions}
           connections={snapshot.connections}
-          needsCount={allNeeds.length + herdrNeedsCount}
+          needsCount={
+            allNeeds.length + herdrNeedsCount + projectsV2.waitingCount
+          }
           current={sidebarCurrent}
           collapsed={sidebarCollapsed}
           showJumpBadges={showJumpBadges}
@@ -674,8 +641,8 @@ export function App({ resume }: { resume?: Resume }) {
           onRoutines={() => navigate({ name: 'routines' })}
           onMemory={() => navigate({ name: 'memory' })}
           onProject={openProjectPage}
-          onSettings={openGeneralSettings}
-          onLarkSettings={openLarkSettings}
+          onSettings={settingsNav.openGeneral}
+          onLarkSettings={settingsNav.openLark}
           onOpenProjectSettings={openProjectSettings}
           onRemoveProject={handleRemoveProject}
           newSessionShortcut={`${mod}N`}
@@ -684,17 +651,26 @@ export function App({ resume }: { resume?: Resume }) {
           onNewSession={newContextualSession}
           onOpenPalette={openPalette}
           onNewProject={openNewProject}
+          projectsSection={projectsV2.renderSidebarSection(
+            sidebarCurrent,
+            showJumpBadges,
+            openNewProject,
+          )}
+          projectsJumpCount={
+            projectsV2.enabled ? projectsV2.projects.length : undefined
+          }
           agentsSection={
             <SidebarAgents
               current={sidebarCurrent}
               onSelectAgent={openAgent}
               onNewAgent={openNewAgent}
+              onMoveToProject={projectsV2.openMoveToProject}
               onSelectArchivedChat={openArchivedChat}
               onReopenArchivedTerminal={herdrLaunch.openResumedAgent}
             />
           }
           footerExtra={
-            <SidebarHerdrFooter onOpenSettings={openHerdrSettings} />
+            <SidebarHerdrFooter onOpenSettings={settingsNav.openHerdr} />
           }
           appearance={snapshot.settings}
           localePreference={snapshot.settings.locale ?? 'system'}
@@ -724,7 +700,7 @@ export function App({ resume }: { resume?: Resume }) {
           navigation={navigation}
           memoryScopeRequest={memoryScopeRequest}
           memoryNavigationGuard={memoryNavigationGuard}
-          settingsRequest={settingsRequest}
+          settingsRequest={settingsNav.settingsRequest}
           focusSignal={focusSignal}
           resume={resume}
           onNavigateHome={() => navigate({ name: 'home' })}
@@ -739,9 +715,11 @@ export function App({ resume }: { resume?: Resume }) {
           onOpenNewAgent={openNewAgent}
           onLaunchHerdrAgent={handleLaunchHerdrAgent}
           onOpenPalette={openPalette}
-          onOpenModelsSettings={openModelsSettings}
-          onOpenLarkSettings={openLarkSettings}
+          onOpenModelsSettings={settingsNav.openModels}
+          onOpenLarkSettings={settingsNav.openLark}
           onOpenProjectSettings={openProjectSettings}
+          onOpenProjectV2Settings={projectsV2.openV2Settings}
+          projectV2InitialThreadId={projectsV2.initialThreadForView(view)}
           onToggleSidebar={toggleSidebar}
           onFullViewSessionChange={setProjectFullViewSession}
           onCloseInspector={() => setInspectorOpen(false)}
@@ -770,6 +748,7 @@ export function App({ resume }: { resume?: Resume }) {
           creatingProject={creating}
           onCreatingProjectChange={setCreating}
           onProjectCreated={(id) => openProjectPage(id)}
+          projectsV2={projectsV2.dialogsProps}
           settings={snapshot.settings}
           projectSettingsTarget={projectSettingsTarget}
           projects={snapshot.projects}
