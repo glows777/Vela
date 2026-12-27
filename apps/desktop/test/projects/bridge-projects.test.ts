@@ -1,20 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  type BridgeServer,
-  createBridgeServer,
-} from '../../src/bridge/server.ts'
+import { createBridgeServer } from '../../src/bridge/server.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeHerdrHost,
@@ -25,8 +15,8 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
-import type { ProjectBridgeEvent } from '../../src/shared/protocol/projects-wire-results.ts'
 import { FakeHerdrCore, waitFor } from '../herdr-fake-core.ts'
+import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -47,130 +37,6 @@ function initGitRepo(repoDir: string): void {
   writeFileSync(join(repoDir, 'README.md'), '# bridge projects test\n')
   execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
   execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
-}
-
-type WsRes =
-  | { ok: true; data: unknown; raw: string }
-  | {
-      ok: false
-      error: {
-        code: string
-        message: string
-        status?: number
-        conflictCode?: string
-        p2pCode?: string
-        reason?: string
-      }
-      raw: string
-    }
-
-async function openBridgeWs(bridge: BridgeServer): Promise<{
-  request(scope: string, payload: Record<string, unknown>): Promise<WsRes>
-  readonly projectEvents: ProjectBridgeEvent[]
-  readonly rawFrames: string[]
-  close(): Promise<void>
-}> {
-  const wsUrl = `${bridge.baseUrl.replace(/^http/, 'ws')}/v1/ws`
-  const ws = new WebSocket(wsUrl, {
-    headers: { Authorization: `Bearer ${bridge.config.token}` },
-  } as unknown as string[])
-  cleanupFns.push(() => {
-    try {
-      ws.close()
-    } catch {
-      // Ignore already-closed sockets.
-    }
-  })
-
-  const pending = new Map<string, (res: WsRes) => void>()
-  const projectEvents: ProjectBridgeEvent[] = []
-  const rawFrames: string[] = []
-  let seq = 0
-
-  ws.addEventListener('message', (event) => {
-    if (typeof event.data !== 'string') return
-    rawFrames.push(event.data)
-    const parsed = JSON.parse(event.data) as Record<string, unknown>
-    if (parsed.type === 'res' && typeof parsed.id === 'string') {
-      const resolveFn = pending.get(parsed.id)
-      if (!resolveFn) return
-      pending.delete(parsed.id)
-      resolveFn(
-        parsed.ok === true
-          ? { ok: true, data: parsed.data, raw: event.data }
-          : {
-              ok: false,
-              error: parsed.error as WsRes & { ok: false } extends {
-                error: infer E
-              }
-                ? E
-                : never,
-              raw: event.data,
-            },
-      )
-    } else if (parsed.type === 'event' && parsed.event === 'project') {
-      projectEvents.push(parsed.data as ProjectBridgeEvent)
-    }
-  })
-
-  await new Promise<void>((resolveOpen, rejectOpen) => {
-    const timer = setTimeout(
-      () => rejectOpen(new Error('WS connect timeout')),
-      5000,
-    )
-    ws.addEventListener(
-      'open',
-      () => {
-        clearTimeout(timer)
-        resolveOpen()
-      },
-      { once: true },
-    )
-    ws.addEventListener(
-      'error',
-      () => {
-        clearTimeout(timer)
-        rejectOpen(new Error('WS connect error'))
-      },
-      { once: true },
-    )
-  })
-
-  return {
-    projectEvents,
-    rawFrames,
-    request(scope: string, payload: Record<string, unknown>): Promise<WsRes> {
-      const id = `bp-${++seq}`
-      return new Promise<WsRes>((resolveReq, rejectReq) => {
-        const timer = setTimeout(() => {
-          pending.delete(id)
-          rejectReq(
-            new Error(`Timeout waiting for ${scope}.${String(payload.method)}`),
-          )
-        }, 5000)
-        pending.set(id, (res) => {
-          clearTimeout(timer)
-          resolveReq(res)
-        })
-        ws.send(JSON.stringify({ type: 'req', id, scope, payload }))
-      })
-    },
-    async close() {
-      if (ws.readyState === WebSocket.CLOSED) return
-      await new Promise<void>((resolveClose) => {
-        const timer = setTimeout(resolveClose, 1000)
-        ws.addEventListener(
-          'close',
-          () => {
-            clearTimeout(timer)
-            resolveClose()
-          },
-          { once: true },
-        )
-        ws.close()
-      })
-    },
-  }
 }
 
 function createFakeProjectHerdrHost(home: string) {
@@ -341,7 +207,7 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
     })
     cleanupFns.push(() => bridge.dispose())
 
-    const ws = await openBridgeWs(bridge)
+    const ws = await openProjectsBridgeWs(bridge, cleanupFns)
 
     // 1. Project CRUD + instructions + memory + library (inline) over Bridge WS
     const created = await ws.request('projects', {
@@ -623,7 +489,7 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
     })
     cleanupFns.push(() => bridge.dispose())
 
-    const ws = await openBridgeWs(bridge)
+    const ws = await openProjectsBridgeWs(bridge, cleanupFns)
 
     await ws.request('projects', {
       method: 'createProject',
@@ -784,119 +650,5 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
     expect(types.has('p2p_grants_revoked')).toBe(true)
 
     await ws.close()
-  })
-
-  test('headless enableProjects starts ProjectRuntime + projects.sock and respects single-controller PID lock cleanly', async () => {
-    const root = makeShortTempDir('vp-f2-lock-')
-    const agentDir = join(root, 'a')
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    // Bridge #1 owns the single-controller PID lock + local projects.sock
-    const bridge1 = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'Headless Primary',
-      configOptions: { configPath: join(root, 'bridge1.json') },
-      herdrOptions: { socketPath: core.socketPath, home: root },
-      userDataDir: root,
-      velaAgentDir: agentDir,
-      enableProjects: true,
-      enableProjectsSocket: true,
-      enableVelaDaemon: false,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge1.dispose())
-    expect(bridge1.isProjectsEnabled()).toBe(true)
-    expect(bridge1.projectRuntime).not.toBeNull()
-
-    const ws1 = await openBridgeWs(bridge1)
-    const created = await ws1.request('projects', {
-      method: 'createProject',
-      name: 'Headless Project',
-      slug: 'headless',
-    })
-    expect(created.ok).toBe(true)
-
-    // Verify local projects.sock ALSO works against headless Bridge #1
-    const controllerToken = readFileSync(
-      join(agentDir, '.projects-controller.token'),
-      'utf8',
-    ).trim()
-    const sockRes = await sendProjectsSocketRequest({
-      socketPath: join(agentDir, 'projects.sock'),
-      token: controllerToken,
-      request: { method: 'listProjects' },
-    })
-    expect(sockRes.ok).toBe(true)
-
-    // Bridge #2 pointing at the SAME agentDir MUST NOT steal the live PID lock!
-    const lockErrors: string[] = []
-    const bridge2 = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'Headless Secondary',
-      configOptions: { configPath: join(root, 'bridge2.json') },
-      herdrOptions: { socketPath: core.socketPath, home: root },
-      userDataDir: root,
-      velaAgentDir: agentDir,
-      enableProjects: true,
-      enableProjectsSocket: true,
-      enableVelaDaemon: false,
-      heartbeatIntervalMs: 0,
-      onError: (ctx, err) => {
-        if (ctx === 'projects:lock') {
-          lockErrors.push(err instanceof Error ? err.message : String(err))
-        }
-      },
-    })
-    cleanupFns.push(() => bridge2.dispose())
-
-    expect(lockErrors.length).toBe(1)
-    expect(lockErrors[0]).toContain('Another live Vela Projects controller')
-    expect(bridge2.isProjectsEnabled()).toBe(false)
-    expect(bridge2.projectRuntime).toBeNull()
-
-    const ws2 = await openBridgeWs(bridge2)
-    const deniedProjects = await ws2.request('projects', {
-      method: 'listProjects',
-    })
-    expect(deniedProjects.ok).toBe(false)
-    if (!deniedProjects.ok) {
-      expect(deniedProjects.error.code).toBe('not_configured')
-    }
-    await ws2.close()
-    await bridge2.dispose()
-
-    // Disposing Bridge #1 releases the PID lock cleanly so Bridge #3 can acquire it
-    await ws1.close()
-    await bridge1.dispose()
-
-    const bridge3 = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'Headless Takeover',
-      configOptions: { configPath: join(root, 'bridge3.json') },
-      herdrOptions: { socketPath: core.socketPath, home: root },
-      userDataDir: root,
-      velaAgentDir: agentDir,
-      enableProjects: true,
-      enableProjectsSocket: true,
-      enableVelaDaemon: false,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge3.dispose())
-    expect(bridge3.isProjectsEnabled()).toBe(true)
-
-    const ws3 = await openBridgeWs(bridge3)
-    const listedAfterTakeover = await ws3.request('projects', {
-      method: 'listProjects',
-    })
-    expect(listedAfterTakeover.ok).toBe(true)
-    expect(
-      (listedAfterTakeover.data as Array<{ slug: string }>).map((p) => p.slug),
-    ).toEqual(['headless'])
-    await ws3.close()
   })
 })
