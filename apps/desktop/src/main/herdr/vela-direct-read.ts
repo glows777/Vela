@@ -51,7 +51,7 @@ type RawSessionRow = {
   updated_at: string
 }
 
-type RawMessageRow = {
+export type RawMessageRow = {
   id: string
   session_id: string
   run_id: string | null
@@ -97,7 +97,7 @@ function openImmutableVelaDb(dbPath: string): DatabaseSync {
   return new DatabaseSync(uri, { readOnly: true })
 }
 
-function withReadonlyVelaDb<T>(
+export function withReadonlyVelaDb<T>(
   agentDir: string,
   fn: (db: DatabaseSync) => T,
 ): T | undefined {
@@ -141,7 +141,7 @@ function withReadonlyVelaDb<T>(
   }
 }
 
-function safeJsonParse(raw: string | null): unknown {
+export function safeJsonParse(raw: string | null): unknown {
   if (!raw) return undefined
   try {
     return JSON.parse(raw)
@@ -221,7 +221,7 @@ function parseRole(value: string | null): BridgedMessage['role'] {
   return null
 }
 
-function rawRowToBridgedMessage(row: RawMessageRow): BridgedMessage {
+export function rawRowToBridgedMessage(row: RawMessageRow): BridgedMessage {
   const parsedContent = safeJsonParse(row.content_json)
   const parsedDetails = safeJsonParse(row.details_json)
   const detailsRec = asRecord(parsedDetails)
@@ -289,7 +289,7 @@ function rawRowToBridgedMessage(row: RawMessageRow): BridgedMessage {
   }
 }
 
-const ACTIVE_BRANCH_CTE = `WITH RECURSIVE branch(id) AS (
+export const ACTIVE_BRANCH_CTE = `WITH RECURSIVE branch(id) AS (
   SELECT leaf_message_id FROM sessions WHERE id = ? AND leaf_message_id IS NOT NULL
   UNION
   SELECT m.parent_id FROM vela_messages m JOIN branch b ON m.id = b.id

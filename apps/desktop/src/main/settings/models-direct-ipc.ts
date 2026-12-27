@@ -10,6 +10,7 @@ import {
   BrowserWindow,
   clipboard,
   ipcMain,
+  nativeImage,
   shell,
   type WebContents,
 } from 'electron'
@@ -43,6 +44,8 @@ import {
 } from '../contract-ipc.ts'
 import * as maintenance from '../desktop-maintenance.ts'
 import { loadExternalImage } from '../external-images.ts'
+import { createImageThumbnailCache } from '../herdr/image-cache.ts'
+import { readLocalVelaOutputImage } from '../herdr/vela-output-images.ts'
 import { setMainLocale } from '../i18n.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
@@ -184,6 +187,15 @@ export function setupDesktopShellIpc(options: {
   onLocaleChanged?: (resolvedLocale: SupportedLocale) => void
 }): { dispose(): void } {
   let disposed = false
+  const outputImageCache = createImageThumbnailCache((bytes, maxEdge) => {
+    const img = nativeImage.createFromBuffer(bytes)
+    if (img.isEmpty()) return undefined
+    const { width, height } = img.getSize()
+    if (width <= 0 || height <= 0) return undefined
+    return img
+      .resize(width >= height ? { width: maxEdge } : { height: maxEdge })
+      .toDataURL()
+  })
   let activeLocalePref: LocalePreference =
     loadPreferences(options.userDataDir).locale ?? 'system'
   let activeResolvedLocale: SupportedLocale = resolveLocale(
@@ -264,6 +276,12 @@ export function setupDesktopShellIpc(options: {
         return handleTerminal(request.action)
       case 'loadExternalImage':
         return loadExternalImage(request.url)
+      case 'readOutputImage':
+        return readLocalVelaOutputImage(
+          options.agentDir,
+          request.input,
+          outputImageCache,
+        )
       case 'showContextMenu':
         return showNativeContextMenu(sender, request.items)
       default: {
@@ -290,6 +308,7 @@ export function setupDesktopShellIpc(options: {
     dispose() {
       if (disposed) return
       disposed = true
+      outputImageCache.clear()
       ipcMain.removeHandler(REQUEST)
     },
   }

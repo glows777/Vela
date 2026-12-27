@@ -108,6 +108,17 @@ export function inlineImageBounds(value: unknown) {
   return imageHeader(Buffer.from(base64.slice(0, 16_384), 'base64'))
 }
 
+export function decodeImageBytes(value: unknown): Buffer | undefined {
+  if (typeof value !== 'string') return undefined
+  const base64 = base64Body(value)?.replace(/\s+/g, '')
+  if (!base64 || base64.length > Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 4)
+    return undefined
+  const bytes = Buffer.from(base64, 'base64')
+  return bytes.length > 0 && bytes.length <= MAX_ATTACHMENT_BYTES
+    ? bytes
+    : undefined
+}
+
 export function rasterDataUrl(bytes: Buffer): string | undefined {
   if (bytes.length > MAX_ATTACHMENT_BYTES) return
   const image = imageHeader(bytes)

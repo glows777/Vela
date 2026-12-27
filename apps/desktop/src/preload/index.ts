@@ -70,6 +70,7 @@ const api: DesktopBridge = {
     }
   },
   loadExternalImage: (url) => ask({ method: 'loadExternalImage', url }),
+  readOutputImage: (input) => ask({ method: 'readOutputImage', input }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
   copyMessageCode: (text) => ask({ method: 'copyMessageCode', text }),
   saveMessageTableCsv: (input) => ask({ method: 'saveMessageTableCsv', input }),

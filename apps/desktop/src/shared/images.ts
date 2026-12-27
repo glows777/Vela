@@ -17,6 +17,12 @@ export type OutputImage = {
   height?: number
 }
 
+export type ReadOutputImageInput = {
+  sessionId: string
+  ref: OutputImageRef
+  thumbnail?: boolean
+}
+
 export type ToolOutputBlock =
   | { type: 'text'; index: number; text: string }
   | { type: 'image'; index: number; image: OutputImage }

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   attachmentMimeType,
   isImageMimeType,
@@ -17,6 +17,18 @@ function deliveryDigest(
   return createHmac('sha256', deliveryKey)
     .update(JSON.stringify([sessionId, messageId, blobId]))
     .digest('base64url')
+}
+
+export function verifiesDeliveredImage(
+  sessionId: string,
+  ref: { messageId: string; blobId: string; proof: string },
+): boolean {
+  const expected = Buffer.from(
+    deliveryDigest(sessionId, ref.messageId, ref.blobId),
+    'utf8',
+  )
+  const actual = Buffer.from(ref.proof, 'utf8')
+  return expected.length === actual.length && timingSafeEqual(expected, actual)
 }
 
 function deliveredImages(
@@ -93,7 +105,7 @@ function outputImage(
   }
 }
 
-function resultParts(output: unknown, toolName?: string): unknown[] {
+export function resultParts(output: unknown, toolName?: string): unknown[] {
   if (Array.isArray(output)) return output
   const wrapped = record(output)
   if (Array.isArray(wrapped?.content)) return wrapped.content

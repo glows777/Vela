@@ -1,16 +1,21 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import ts from 'typescript'
 import { INITIAL_SCHEMA_SQL } from '../../../../packages/vela/src/db/schema.ts'
+import { createImageThumbnailCache } from '../../src/main/herdr/image-cache.ts'
 import { isMissingTranscriptError } from '../../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
 import {
@@ -19,6 +24,7 @@ import {
   fetchLocalVelaTitleDirect,
   listLocalVelaCandidatesDirect,
 } from '../../src/main/herdr/vela-direct-read.ts'
+import { readLocalVelaOutputImage } from '../../src/main/herdr/vela-output-images.ts'
 import { applyVelaRpcEarlierPage } from '../../src/main/herdr/vela-rpc-merge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 
@@ -507,5 +513,321 @@ describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 v
       fetchLocalVelaSessionDirect(emptyAgentDir, { sessionId: 'sess-any-1' }),
     ).rejects.toThrow(/not found/)
     expect(existsSync(join(emptyAgentDir, 'vela.db'))).toBe(false)
+  })
+
+  test('reads local vela transcript output images (inline & outbound blobs) with strict containment and zero daemon', async () => {
+    const imports = collectTransitiveImports([
+      join(DESKTOP_ROOT, 'src/main/herdr/vela-output-images.ts'),
+    ])
+    expect(imports.electron).toEqual([])
+    expect(imports.legacyRuntime).toEqual([])
+
+    const agentDir = makeTempDir('vela-out-img-')
+    const outsideDir = makeTempDir('vela-out-outside-')
+    const dbPath = join(agentDir, 'vela.db')
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const pngBytes = Buffer.from(pngBase64, 'base64')
+    const pngSha = createHash('sha256').update(pngBytes).digest('hex')
+
+    const shardDir = join(agentDir, 'blobs', pngSha.slice(0, 2))
+    mkdirSync(shardDir, { recursive: true })
+    const goodBlobPath = join(shardDir, 'blob-good-chart.png')
+    writeFileSync(goodBlobPath, pngBytes)
+
+    const outsidePng = join(outsideDir, 'secret.png')
+    writeFileSync(outsidePng, pngBytes)
+    const symlinkBlobPath = join(shardDir, 'blob-symlink.png')
+    symlinkSync(outsidePng, symlinkBlobPath)
+
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec(INITIAL_SCHEMA_SQL)
+      db.prepare(
+        `INSERT INTO sessions (id, name, model, thinking_level, leaf_message_id, location_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'sess-img-1',
+        'Image Session',
+        'openai/gpt-5',
+        'low',
+        'm-asst',
+        JSON.stringify({ cwd: agentDir }),
+        '2026-12-27T01:00:00.000Z',
+        '2026-12-27T01:05:00.000Z',
+      )
+      // Active branch: m-user -> m-tool-call -> m-tool-res -> m-asst
+      // Off-branch sibling: m-off-branch (parent m-user, not in active branch)
+      const insertMsg = db.prepare(
+        `INSERT INTO vela_messages (id, session_id, parent_id, run_id, seq, kind, role, content_json, details_json, created_at)
+         VALUES (?, ?, ?, ?, ?, 'message', ?, ?, ?, ?)`,
+      )
+      insertMsg.run(
+        'm-user',
+        'sess-img-1',
+        null,
+        'r1',
+        1,
+        'user',
+        JSON.stringify({ role: 'user', content: 'Plot metrics' }),
+        null,
+        '2026-12-27T01:00:01.000Z',
+      )
+      insertMsg.run(
+        'm-tool-call',
+        'sess-img-1',
+        'm-user',
+        'r1',
+        2,
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              toolCallId: 'tc-img',
+              toolName: 'render_chart',
+              input: {},
+            },
+          ],
+        }),
+        null,
+        '2026-12-27T01:00:02.000Z',
+      )
+      insertMsg.run(
+        'm-tool-res',
+        'sess-img-1',
+        'm-tool-call',
+        'r1',
+        3,
+        'tool',
+        JSON.stringify({
+          role: 'tool',
+          content: [
+            {
+              type: 'tool_result',
+              toolCallId: 'tc-img',
+              toolName: 'render_chart',
+              output: [
+                {
+                  type: 'image-ref',
+                  blobId: 'blob-good',
+                  name: 'chart.png',
+                  width: 1,
+                  height: 1,
+                },
+                { type: 'image-ref', blobId: 'blob-symlink', name: 'sym.png' },
+                { type: 'image-ref', blobId: 'blob-outside', name: 'out.png' },
+                { type: 'image-ref', blobId: 'blob-bad-sha', name: 'sha.png' },
+                { type: 'image-ref', blobId: 'blob-inbound', name: 'in.png' },
+              ],
+            },
+          ],
+        }),
+        null,
+        '2026-12-27T01:00:03.000Z',
+      )
+      insertMsg.run(
+        'm-asst',
+        'sess-img-1',
+        'm-tool-res',
+        'r1',
+        4,
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Here is the chart:' },
+            {
+              type: 'image',
+              name: 'inline.png',
+              data: `data:image/png;base64,${pngBase64}`,
+            },
+          ],
+        }),
+        null,
+        '2026-12-27T01:00:04.000Z',
+      )
+      insertMsg.run(
+        'm-off-branch',
+        'sess-img-1',
+        'm-user',
+        'r0',
+        5,
+        'assistant',
+        JSON.stringify({
+          role: 'assistant',
+          content: [
+            {
+              type: 'image',
+              name: 'abandoned.png',
+              data: `data:image/png;base64,${pngBase64}`,
+            },
+          ],
+        }),
+        null,
+        '2026-12-27T01:00:05.000Z',
+      )
+
+      const insertBlob = db.prepare(
+        `INSERT INTO blobs (id, session_id, project_id, message_id, direction, filename, mime_type, size_bytes, sha256, storage_path, created_at)
+         VALUES (?, ?, NULL, ?, ?, ?, 'image/png', ?, ?, ?, '2026-12-27T01:00:03.000Z')`,
+      )
+      insertBlob.run(
+        'blob-good',
+        'sess-img-1',
+        'm-tool-res',
+        'outbound',
+        'chart.png',
+        pngBytes.length,
+        pngSha,
+        goodBlobPath,
+      )
+      insertBlob.run(
+        'blob-symlink',
+        'sess-img-1',
+        'm-tool-res',
+        'outbound',
+        'sym.png',
+        pngBytes.length,
+        pngSha,
+        symlinkBlobPath,
+      )
+      insertBlob.run(
+        'blob-outside',
+        'sess-img-1',
+        'm-tool-res',
+        'outbound',
+        'out.png',
+        pngBytes.length,
+        pngSha,
+        outsidePng,
+      )
+      insertBlob.run(
+        'blob-bad-sha',
+        'sess-img-1',
+        'm-tool-res',
+        'outbound',
+        'sha.png',
+        pngBytes.length,
+        '0'.repeat(64),
+        goodBlobPath,
+      )
+      insertBlob.run(
+        'blob-inbound',
+        'sess-img-1',
+        'm-tool-res',
+        'inbound',
+        'in.png',
+        pngBytes.length,
+        pngSha,
+        goodBlobPath,
+      )
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    } finally {
+      db.close()
+    }
+    rmSync(`${dbPath}-wal`, { force: true })
+    rmSync(`${dbPath}-shm`, { force: true })
+
+    // Verify fetched messages expose the expected refs that TranscriptImage passes to readOutputImage.
+    const page = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 'sess-img-1',
+      recent: true,
+    })
+    const toolMsg = page.messages.find((m) => m.id === 'm-tool-call')
+    const toolBlock = toolMsg?.tools?.[0]?.resultBlocks?.[0]
+    expect(toolBlock?.type).toBe('image')
+    const toolRef =
+      toolBlock?.type === 'image' ? toolBlock.image.ref : undefined
+    expect(toolRef).toEqual({
+      kind: 'message',
+      messageId: 'm-tool-res',
+      part: 0,
+      callId: 'tc-img',
+      item: 0,
+    })
+
+    const asstMsg = page.messages.find((m) => m.id === 'm-asst')
+    const asstImgBlock = asstMsg?.blocks?.find((b) => b.type === 'image')
+    const asstRef =
+      asstImgBlock?.type === 'image' ? asstImgBlock.image.ref : undefined
+    expect(asstRef).toEqual({
+      kind: 'message',
+      messageId: 'm-asst',
+      part: 1,
+    })
+
+    const cache = createImageThumbnailCache()
+    const expectedUrl = `data:image/png;base64,${pngBase64}`
+    expect(
+      readLocalVelaOutputImage(
+        agentDir,
+        { sessionId: 'sess-img-1', ref: toolRef! },
+        cache,
+      ),
+    ).toBe(expectedUrl)
+    expect(
+      readLocalVelaOutputImage(
+        agentDir,
+        { sessionId: 'sess-img-1', ref: toolRef!, thumbnail: true },
+        cache,
+      ),
+    ).toBe(expectedUrl)
+    expect(
+      readLocalVelaOutputImage(
+        agentDir,
+        { sessionId: 'sess-img-1', ref: asstRef! },
+        cache,
+      ),
+    ).toBe(expectedUrl)
+
+    // Containment, integrity, direction, active-branch, and HMAC guards fail closed.
+    for (const badItem of [1, 2, 3, 4]) {
+      expect(
+        readLocalVelaOutputImage(
+          agentDir,
+          {
+            sessionId: 'sess-img-1',
+            ref: {
+              kind: 'message',
+              messageId: 'm-tool-res',
+              part: 0,
+              callId: 'tc-img',
+              item: badItem,
+            },
+          },
+          cache,
+        ),
+      ).toBeUndefined()
+    }
+    expect(
+      readLocalVelaOutputImage(
+        agentDir,
+        {
+          sessionId: 'sess-img-1',
+          ref: { kind: 'message', messageId: 'm-off-branch', part: 0 },
+        },
+        cache,
+      ),
+    ).toBeUndefined()
+    expect(
+      readLocalVelaOutputImage(
+        agentDir,
+        {
+          sessionId: 'sess-img-1',
+          ref: {
+            kind: 'delivered',
+            messageId: 'm-tool-res',
+            blobId: 'blob-good',
+            proof: 'forged-proof',
+          },
+        },
+        cache,
+      ),
+    ).toBeUndefined()
+    // Read-only immutable open must not create WAL sidecars.
+    expect(existsSync(`${dbPath}-wal`)).toBe(false)
+    expect(existsSync(`${dbPath}-shm`)).toBe(false)
   })
 })

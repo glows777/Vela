@@ -8,6 +8,7 @@ import type {
 } from './bridge-settings.ts'
 import type { EngineAvailability } from './engine.ts'
 import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
+import type { ReadOutputImageInput } from './images.ts'
 import {
   isNotificationStyle,
   type NotificationStyle,
@@ -76,6 +77,7 @@ export interface DesktopBridge extends MaintenanceBridge, UpdateBridge {
   /** Reports whether the renderer consumed a main-initiated layered Cmd/Ctrl+W close request. */
   respondCloseLayer?(requestId: string, handled: boolean): void
   loadExternalImage(url: string): Promise<string>
+  readOutputImage?(input: ReadOutputImageInput): Promise<string | undefined>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
   openMessageLink(url: string): Promise<void>
@@ -116,6 +118,7 @@ export type Request =
   | { method: 'chooseFiles' }
   | { method: 'readClipboardFiles' }
   | { method: 'loadExternalImage'; url: string }
+  | { method: 'readOutputImage'; input: ReadOutputImageInput }
   | { method: 'openMessageLink'; url: string }
   | { method: 'copyMessageCode'; text: string }
   | {
