@@ -51,7 +51,9 @@ public struct QuickSwitcherView: View {
 
     private var matchingFinished: [HerdrTerminal] {
         guard let snapshot = session.snapshot else { return [] }
-        return filterTerminals(HerdrSidebarQueries.finishedTerminals(from: snapshot))
+        return filterTerminals(
+            HerdrSidebarQueries.finishedTerminals(from: snapshot).filter { !$0.isProjectTerminal }
+        )
     }
 
     public var body: some View {

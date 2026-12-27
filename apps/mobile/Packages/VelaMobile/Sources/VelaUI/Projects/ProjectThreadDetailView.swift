@@ -452,15 +452,7 @@ public struct ProjectThreadDetailView: View {
                 allowUnreported: current.snapshot.unreported == true ? true : nil
             )
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            let keepOpen: Bool = switch action {
-            case .toggle, .cycle, .scroll: true
-            case .keys, .text, .select, .inlineText, .submit, .cancel: false
-            }
-            if !keepOpen {
-                approval = nil
-            } else {
-                await refreshApproval(preserveConflictNotice: false)
-            }
+            await refreshApproval(preserveConflictNotice: false)
         } catch let error as BridgeClientError where error.isApprovalConflict {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             conflictNotice = VelaL10n.tr(

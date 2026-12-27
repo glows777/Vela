@@ -208,6 +208,7 @@ public struct ProjectSettingsSheet: View {
                     colors: colors
                 )
 
+                let canSaveGeneral = !isSaving && !nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     Task { await saveGeneralChanges() }
                 } label: {
@@ -217,9 +218,10 @@ public struct ProjectSettingsSheet: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(colors.prominentFill, in: Capsule())
+                        .opacity(canSaveGeneral ? 1 : 0.45)
                 }
                 .buttonStyle(.plain)
-                .disabled(isSaving)
+                .disabled(!canSaveGeneral)
                 .accessibilityIdentifier("projectSettingsSaveGeneralButton")
             }
 
@@ -437,12 +439,12 @@ public struct ProjectSettingsSheet: View {
                         .padding(10)
                         .background(colors.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .onSubmit {
-                            Task { await saveRuntimeSettings(autoSleep: autoSleepIdleThreads) }
+                            Task { await saveSetupScript() }
                         }
 
                         if setupScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (project?.worktreeSetupScript ?? "") {
                             Button(VelaL10n.r("Save", locale: locale)) {
-                                Task { await saveRuntimeSettings(autoSleep: autoSleepIdleThreads) }
+                                Task { await saveSetupScript() }
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(colors.onProminent)
@@ -457,8 +459,9 @@ public struct ProjectSettingsSheet: View {
                     isOn: Binding(
                         get: { autoSleepIdleThreads },
                         set: { next in
+                            let previous = autoSleepIdleThreads
                             autoSleepIdleThreads = next
-                            Task { await saveRuntimeSettings(autoSleep: next) }
+                            Task { await saveAutoSleep(next, rollbackTo: previous) }
                         }
                     )
                 ) {
@@ -669,18 +672,33 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func saveRuntimeSettings(autoSleep: Bool) async {
+    private func saveSetupScript() async {
+        errorMessage = nil
+        feedbackMessage = nil
         do {
             _ = try await projectsModel.updateProject(
                 slug: projectSlug,
                 patch: ProjectUpdatePatch(
-                    autoSleepIdleThreads: autoSleep,
                     worktreeSetupScript: setupScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
             )
             feedbackMessage = VelaL10n.tr("Saved settings.", locale: locale)
         } catch {
-            autoSleepIdleThreads = !autoSleep
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveAutoSleep(_ next: Bool, rollbackTo previous: Bool) async {
+        errorMessage = nil
+        feedbackMessage = nil
+        do {
+            _ = try await projectsModel.updateProject(
+                slug: projectSlug,
+                patch: ProjectUpdatePatch(autoSleepIdleThreads: next)
+            )
+            feedbackMessage = VelaL10n.tr("Saved settings.", locale: locale)
+        } catch {
+            autoSleepIdleThreads = previous
             errorMessage = error.localizedDescription
         }
     }

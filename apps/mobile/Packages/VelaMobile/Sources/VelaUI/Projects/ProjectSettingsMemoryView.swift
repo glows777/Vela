@@ -362,7 +362,10 @@ struct ProjectMemoryFileDetailView: View {
                 layer: summary.layer,
                 filename: summary.filename
             )
-            await session.projects.refreshMemory(slug: projectSlug)
+            await session.projects.refreshMemory(
+                slug: projectSlug,
+                includeAccount: session.projects.project(for: projectSlug)?.useAccountMemory
+            )
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

@@ -27,6 +27,17 @@ public enum ProjectRowIndicator: Sendable, Equatable {
     case idle
 }
 
+/// Proposal and P2P approval IDs already rendered inline in host-projected transcript segments.
+public struct ProjectInlineCardIds: Sendable, Equatable {
+    public var proposalIds: Set<String>
+    public var p2pRequestIds: Set<String>
+
+    public init(proposalIds: Set<String> = [], p2pRequestIds: Set<String> = []) {
+        self.proposalIds = proposalIds
+        self.p2pRequestIds = p2pRequestIds
+    }
+}
+
 public struct ProjectThreadStatusGroup: Sendable, Equatable, Identifiable {
     public var status: ProjectThreadStatus
     public var threads: [ProjectThreadRef]
@@ -198,6 +209,37 @@ public enum ProjectsHelpers {
 
     public static func peerSlug(for grant: ProjectP2PGrant, relativeTo slug: String) -> String {
         grant.projects.first(where: { $0 != slug }) ?? grant.projects.first ?? grant.key
+    }
+
+    /// Collects proposal and P2P approval IDs already rendered inline in host-projected
+    /// `CanonicalDisplaySegment.projectInline` blocks so `ProjectMainView`'s top dock never
+    /// duplicates cards already visible in the conversation transcript.
+    public static func collectInlineCardIds(
+        turns: [CanonicalTurn],
+        livePreview: HerdrLivePreview? = nil
+    ) -> ProjectInlineCardIds {
+        var proposalIds: Set<String> = []
+        var p2pIds: Set<String> = []
+        func scan(_ segments: [CanonicalDisplaySegment]?) {
+            guard let segments else { return }
+            for seg in segments {
+                if case .projectInline(_, let inline) = seg {
+                    switch inline {
+                    case .proposeThreadsCard(let proposalId, _, _, _, _):
+                        proposalIds.insert(proposalId)
+                    case .p2pApprovalCard(let requestId, _, _, _, _, _, _, _):
+                        p2pIds.insert(requestId)
+                    case .threadPill:
+                        break
+                    }
+                }
+            }
+        }
+        for turn in turns {
+            scan(turn.displaySegments)
+        }
+        scan(livePreview?.displaySegments)
+        return ProjectInlineCardIds(proposalIds: proposalIds, p2pRequestIds: p2pIds)
     }
 }
 
@@ -415,15 +457,61 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
     }
 
+    /// Reconciles cached pending P2P approvals against the authoritative server snapshot.
+    public mutating func reconcilePendingP2P(_ latest: [ProjectP2PApprovalRequest]) {
+        let pending = latest.filter { $0.status == .pending }
+        let livePendingIds = Set(pending.map(\.id))
+        for (id, existing) in p2pApprovalsById
+        where existing.status == .pending && !livePendingIds.contains(id) {
+            p2pApprovalsById.removeValue(forKey: id)
+        }
+        for slug in Array(infoBySlug.keys) {
+            if var info = infoBySlug[slug] {
+                info.pendingP2PApprovals.removeAll { !livePendingIds.contains($0.id) }
+                infoBySlug[slug] = info
+            }
+        }
+        for req in pending {
+            p2pApprovalsById[req.id] = req
+            upsertPendingP2P(req)
+        }
+    }
+
+    /// Deduplicated pending outgoing cross-project P2P approvals for `slug` (`fromProjectSlug == slug`).
+    public func pendingOutgoingP2PCount(
+        for slug: String,
+        extraPending: [ProjectP2PApprovalRequest] = []
+    ) -> Int {
+        var ids: Set<String> = []
+        for req in infoBySlug[slug]?.pendingP2PApprovals ?? []
+        where req.status == .pending && req.fromProjectSlug == slug {
+            ids.insert(req.id)
+        }
+        for req in p2pApprovalsById.values
+        where req.status == .pending && req.fromProjectSlug == slug {
+            ids.insert(req.id)
+        }
+        for req in extraPending
+        where req.status == .pending && req.fromProjectSlug == slug {
+            ids.insert(req.id)
+        }
+        return ids.count
+    }
+
     /// Total waiting count for a project row and Inbox aggregation: waiting child threads plus a
-    /// live blocked/errored Main Coordinator terminal (which is hidden from standalone Agents/Inbox).
-    public func waitingCount(for slug: String, snapshot: HerdrSnapshot?) -> Int {
+    /// live blocked/errored Main Coordinator terminal plus pending outgoing P2P approvals.
+    public func waitingCount(
+        for slug: String,
+        snapshot: HerdrSnapshot?,
+        extraPendingP2P: [ProjectP2PApprovalRequest] = []
+    ) -> Int {
         var count = waitingThreadCount(for: slug, snapshot: snapshot)
         if let main = liveMainTerminal(for: slug, snapshot: snapshot),
             main.isBlocked || main.status?.state == "error"
         {
             count += 1
         }
+        count += pendingOutgoingP2PCount(for: slug, extraPending: extraPendingP2P)
         return count
     }
 
@@ -439,9 +527,13 @@ public struct ProjectsLiveState: Sendable, Equatable {
         return count
     }
 
-    public func indicator(for slug: String, snapshot: HerdrSnapshot?) -> ProjectRowIndicator {
+    public func indicator(
+        for slug: String,
+        snapshot: HerdrSnapshot?,
+        extraPendingP2P: [ProjectP2PApprovalRequest] = []
+    ) -> ProjectRowIndicator {
         ProjectsHelpers.indicator(
-            waitingCount: waitingCount(for: slug, snapshot: snapshot),
+            waitingCount: waitingCount(for: slug, snapshot: snapshot, extraPendingP2P: extraPendingP2P),
             workingCount: workingCount(for: slug, snapshot: snapshot)
         )
     }

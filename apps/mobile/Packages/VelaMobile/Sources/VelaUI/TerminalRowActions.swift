@@ -134,6 +134,8 @@ public struct TerminalContextMenuItems: View {
     let actions: TerminalActionState
     let onNewAgentHere: ((NewAgentSpacePrefill) -> Void)?
 
+    @Environment(\.locale) private var locale
+
     public init(
         terminal: HerdrTerminal,
         session: BridgeSessionModel,
@@ -204,7 +206,7 @@ public struct TerminalContextMenuItems: View {
                 Button {
                     actions.movingToProjectTerminal = terminal
                 } label: {
-                    Label(VelaL10n.r("Move to Project…"), systemImage: "folder.badge.plus")
+                    Label(VelaL10n.r("Move to Project…", locale: locale), systemImage: "folder.badge.plus")
                 }
             }
 
@@ -270,7 +272,7 @@ public struct TerminalContextMenuItems: View {
                 Button {
                     actions.movingToProjectTerminal = terminal
                 } label: {
-                    Label(VelaL10n.r("Move to Project…"), systemImage: "folder.badge.plus")
+                    Label(VelaL10n.r("Move to Project…", locale: locale), systemImage: "folder.badge.plus")
                 }
             }
 

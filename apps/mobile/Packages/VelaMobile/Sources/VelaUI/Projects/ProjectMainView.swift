@@ -33,6 +33,7 @@ public struct ProjectMainView: View {
     @State private var isLaunchingMain = false
     @State private var launchError: String?
     @State private var showPendingDockExpanded = true
+    @State private var inlineCardIds = ProjectInlineCardIds()
 
     public init(
         session: BridgeSessionModel,
@@ -71,6 +72,14 @@ public struct ProjectMainView: View {
 
     private var pendingP2P: [ProjectP2PApprovalRequest] {
         projectsModel.pendingP2PApprovals(for: projectSlug)
+    }
+
+    private var dockPendingProposals: [ProjectThreadProposal] {
+        pendingProposals.filter { !inlineCardIds.proposalIds.contains($0.id) }
+    }
+
+    private var dockPendingP2P: [ProjectP2PApprovalRequest] {
+        pendingP2P.filter { !inlineCardIds.p2pRequestIds.contains($0.id) }
     }
 
     private var inlineHandlers: ProjectInlineActionHandlers {
@@ -115,6 +124,9 @@ public struct ProjectMainView: View {
                 Task {
                     await projectsModel.resolveP2PApproval(approvalId: requestId, decision: decision)
                 }
+            },
+            onInlineCardIdsChange: { ids in
+                inlineCardIds = ids
             }
         )
     }
@@ -127,7 +139,7 @@ public struct ProjectMainView: View {
                 inlineErrorBar(error, colors: colors)
             }
 
-            if !pendingProposals.isEmpty || !pendingP2P.isEmpty {
+            if !dockPendingProposals.isEmpty || !dockPendingP2P.isEmpty {
                 livePendingCardsDock(colors: colors)
             }
 
@@ -206,6 +218,14 @@ public struct ProjectMainView: View {
                 session.connectionStatus.isConnected
             else { return }
             await session.setActiveTerminal(addr)
+        }
+        .onChange(of: stageMode) { _, mode in
+            if mode == .terminal {
+                inlineCardIds = ProjectInlineCardIds()
+            }
+        }
+        .onChange(of: mainTerminal?.address) { _, _ in
+            inlineCardIds = ProjectInlineCardIds()
         }
         .onDisappear {
             Task { await session.setActiveTerminal(nil) }
@@ -354,7 +374,9 @@ public struct ProjectMainView: View {
     // MARK: - Live Pending Proposals & Cross-Project P2P Dock
 
     private func livePendingCardsDock(colors: VelaMonoColors) -> some View {
-        let totalPending = pendingProposals.count + pendingP2P.count
+        let dockProposals = dockPendingProposals
+        let dockP2P = dockPendingP2P
+        let totalPending = dockProposals.count + dockP2P.count
         return VStack(spacing: 0) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
@@ -362,7 +384,7 @@ public struct ProjectMainView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    VelaStatusDot(state: pendingP2P.isEmpty ? .live : .blocked, size: 7)
+                    VelaStatusDot(state: dockP2P.isEmpty ? .live : .blocked, size: 7)
                     Text(VelaL10n.r("Pending actions (\(totalPending))", locale: locale))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.ink)
@@ -379,7 +401,7 @@ public struct ProjectMainView: View {
             if showPendingDockExpanded {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 10) {
-                        ForEach(pendingP2P) { req in
+                        ForEach(dockP2P) { req in
                             ProjectP2PApprovalCardView(
                                 request: req,
                                 isBusy: projectsModel.busyP2PApprovalIds.contains(req.id),
@@ -390,7 +412,7 @@ public struct ProjectMainView: View {
                                 }
                             )
                         }
-                        ForEach(pendingProposals) { proposal in
+                        ForEach(dockProposals) { proposal in
                             ProjectProposalCardView(
                                 proposal: proposal,
                                 handlers: inlineHandlers

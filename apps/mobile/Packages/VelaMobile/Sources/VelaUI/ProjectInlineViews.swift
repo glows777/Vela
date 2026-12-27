@@ -18,6 +18,7 @@ public struct ProjectInlineActionHandlers {
     public var onDismissProposedItem: (String, String) -> Void
     public var onStartAllProposed: (String) -> Void
     public var onResolveP2P: (String, ProjectP2PApprovalDecision) -> Void
+    public var onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)?
 
     public init(
         liveThreadStatus: @escaping (String) -> ProjectThreadStatus? = { _ in nil },
@@ -29,7 +30,8 @@ public struct ProjectInlineActionHandlers {
         onStartProposedItem: @escaping (String, String) -> Void = { _, _ in },
         onDismissProposedItem: @escaping (String, String) -> Void = { _, _ in },
         onStartAllProposed: @escaping (String) -> Void = { _ in },
-        onResolveP2P: @escaping (String, ProjectP2PApprovalDecision) -> Void = { _, _ in }
+        onResolveP2P: @escaping (String, ProjectP2PApprovalDecision) -> Void = { _, _ in },
+        onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)? = nil
     ) {
         self.liveThreadStatus = liveThreadStatus
         self.liveProposal = liveProposal
@@ -41,6 +43,7 @@ public struct ProjectInlineActionHandlers {
         self.onDismissProposedItem = onDismissProposedItem
         self.onStartAllProposed = onStartAllProposed
         self.onResolveP2P = onResolveP2P
+        self.onInlineCardIdsChange = onInlineCardIdsChange
     }
 }
 

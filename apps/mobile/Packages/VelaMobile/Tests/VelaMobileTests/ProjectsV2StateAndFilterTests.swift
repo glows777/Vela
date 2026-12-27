@@ -304,6 +304,30 @@ struct ProjectsV2StateAndFilterTests {
         )
         state.apply(.p2pApprovalRequested(request: p2pReq))
         #expect(state.infoBySlug["alpha"]?.pendingP2PApprovals.count == 1)
+        // Pending outgoing P2P increments project waiting badge without counting on receiver
+        #expect(state.waitingCount(for: "alpha", snapshot: nil) == 2)
+        #expect(state.waitingThreadCount(for: "alpha", snapshot: nil) == 1)
+        #expect(state.indicator(for: "alpha", snapshot: nil) == .waiting(2))
+        #expect(state.waitingCount(for: "beta", snapshot: nil) == 0)
+
+        // Pending outgoing P2P on a project with zero waiting threads still shows vermilion badge
+        let betaOutgoing = ProjectP2PApprovalRequest(
+            id: "p2p_beta_1",
+            fromProjectSlug: "beta",
+            toProjectSlug: "alpha",
+            mode: .notify,
+            body: "Deploy ready",
+            correlationId: "c2",
+            hop: 1,
+            createdAt: 21,
+            status: .pending
+        )
+        #expect(state.indicator(for: "beta", snapshot: nil, extraPendingP2P: [betaOutgoing]) == .waiting(1))
+        state.apply(.p2pApprovalRequested(request: betaOutgoing))
+        #expect(state.waitingCount(for: "beta", snapshot: nil, extraPendingP2P: [betaOutgoing]) == 1)
+        state.reconcilePendingP2P([p2pReq])
+        #expect(state.waitingCount(for: "beta", snapshot: nil) == 0)
+        #expect(state.indicator(for: "beta", snapshot: nil) == .idle)
 
         var resolvedReq = p2pReq
         resolvedReq.status = .alwaysAllowed
@@ -311,6 +335,7 @@ struct ProjectsV2StateAndFilterTests {
         let grant = ProjectP2PGrant(key: "alpha:beta", projects: ["alpha", "beta"], grantedAt: 25, grantedBy: "user")
         state.apply(.p2pApprovalResolved(request: resolvedReq, grant: grant))
         #expect(state.infoBySlug["alpha"]?.pendingP2PApprovals.isEmpty == true)
+        #expect(state.waitingCount(for: "alpha", snapshot: nil) == 1)
         #expect(state.p2pApprovalsById["p2p_1"]?.status == .alwaysAllowed)
         #expect(state.infoBySlug["alpha"]?.p2pGrants.count == 1)
 
@@ -360,6 +385,66 @@ struct ProjectsV2StateAndFilterTests {
         #expect(state.infoBySlug["alpha"]?.project.mainTerminalAddress == "t-main-new")
         #expect(state.infoBySlug["alpha"]?.threads.map(\.id) == ["thr_1"])
         #expect(state.indicator(for: "alpha", snapshot: nil) == .working)
+    }
+
+    @Test("collectInlineCardIds extracts inline proposal and P2P IDs across turns and live preview to prevent dock duplicates")
+    func collectInlineCardIdsDeduplication() {
+        let turn = CanonicalTurn(
+            id: "turn_1",
+            message: ChatMessage(
+                id: "m_1",
+                sessionId: "t-main",
+                role: .assistant,
+                text: "",
+                createdAt: "2026-12-27T00:00:00Z"
+            ),
+            mergedMessageIds: ["m_1"],
+            segments: [],
+            displayText: "",
+            displaySegments: [
+                .projectInline(
+                    id: "seg_1",
+                    inline: .threadPill(threadId: "thr_1", label: "Fix API", status: "working", raw: "[[thread:thr_1]]")
+                ),
+                .projectInline(
+                    id: "seg_2",
+                    inline: .proposeThreadsCard(
+                        proposalId: "prop_inline",
+                        projectSlug: "alpha",
+                        title: "Start",
+                        status: .pending,
+                        items: []
+                    )
+                ),
+            ]
+        )
+        let preview = HerdrLivePreview(
+            terminal: "t-main",
+            engine: "claude",
+            phase: .streaming,
+            baseTotalLines: 1,
+            turn: 2,
+            updatedAt: 1_798_004_000_000,
+            displaySegments: [
+                .projectInline(
+                    id: "seg_3",
+                    inline: .p2pApprovalCard(
+                        requestId: "p2p_inline",
+                        fromProject: "alpha",
+                        toProject: "beta",
+                        mode: .ask,
+                        messageBody: "Ping",
+                        correlationId: "corr_1",
+                        hop: 1,
+                        status: .pending
+                    )
+                ),
+            ]
+        )
+
+        let ids = ProjectsHelpers.collectInlineCardIds(turns: [turn], livePreview: preview)
+        #expect(ids.proposalIds == ["prop_inline"])
+        #expect(ids.p2pRequestIds == ["p2p_inline"])
     }
 
     @Test("Library ordering pins Artifacts first, then folders, then files, and Worktree PR RPC encodes cleanly")

@@ -99,6 +99,11 @@ public struct ChatStageView: View {
         return preview
     }
 
+    private var inlineProjectCardIds: ProjectInlineCardIds {
+        guard projectInlineHandlers?.onInlineCardIdsChange != nil else { return ProjectInlineCardIds() }
+        return ProjectsHelpers.collectInlineCardIds(turns: currentTurns, livePreview: activeLivePreview)
+    }
+
     private var matchingTurnIDs: [String] {
         guard showFindBar else { return [] }
         return HerdrChatSearchMatcher.matchingTurnIDs(in: currentTurns, query: findQuery)
@@ -244,6 +249,9 @@ public struct ChatStageView: View {
             hasUserScrolled = false
             lastDistanceFromBottom = 0
             controller.syncActiveTerminal(to: newAddress, session: session)
+        }
+        .onChange(of: inlineProjectCardIds, initial: true) { _, ids in
+            projectInlineHandlers?.onInlineCardIdsChange?(ids)
         }
         .onChange(of: pendingDraftInsertion, initial: true) { _, insertion in
             guard let insertion, !insertion.isEmpty else { return }

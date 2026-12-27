@@ -181,7 +181,11 @@ public final class ProjectsSessionModel {
     }
 
     public func waitingCount(for slug: String) -> Int {
-        liveState.waitingCount(for: slug, snapshot: session?.snapshot)
+        liveState.waitingCount(
+            for: slug,
+            snapshot: session?.snapshot,
+            extraPendingP2P: globalPendingP2PApprovals
+        )
     }
 
     public func workingCount(for slug: String) -> Int {
@@ -189,7 +193,11 @@ public final class ProjectsSessionModel {
     }
 
     public func indicator(for slug: String) -> ProjectRowIndicator {
-        liveState.indicator(for: slug, snapshot: session?.snapshot)
+        liveState.indicator(
+            for: slug,
+            snapshot: session?.snapshot,
+            extraPendingP2P: globalPendingP2PApprovals
+        )
     }
 
     public var totalWaitingOnYouCount: Int {
@@ -277,9 +285,7 @@ public final class ProjectsSessionModel {
             do {
                 let pendingP2P = try await session.listPendingP2PApprovals(slug: nil)
                 globalPendingP2PApprovals = pendingP2P.filter { $0.status == .pending }
-                for req in pendingP2P {
-                    liveState.p2pApprovalsById[req.id] = req
-                }
+                liveState.reconcilePendingP2P(pendingP2P)
             } catch is CancellationError {
                 return
             } catch {
