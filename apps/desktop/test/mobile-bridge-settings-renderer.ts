@@ -95,7 +95,7 @@ export async function verifyMobileBridgeSettingsUi(
         folder: '/fixture/data',
       }),
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => [],
+      legacyProjects: async () => [],
       sessions: async () => [],
       messages: async () => ({ messages: [] }),
       branchInfo: async () => ({

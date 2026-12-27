@@ -50,7 +50,7 @@ export async function verifyReading(
     const bridge: Partial<DesktopBridge> = {
       settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => [project],
+      legacyProjects: async () => [project],
       connection: async () => ({ connected: true }),
       sessions: async () => [session],
       submit: async (_, message) => {

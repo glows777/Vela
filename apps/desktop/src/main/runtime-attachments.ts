@@ -6,10 +6,11 @@ import type { VelaRuntime } from '@glows777/vela'
 import {
   attachmentMimeType,
   isImageMimeType,
+  MAX_ATTACHMENT_BYTES,
 } from '../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../shared/bridge.ts'
 
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+export { MAX_ATTACHMENT_BYTES }
 export const MAX_ATTACHMENTS_PER_MESSAGE = 20
 export const MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
 const MAX_ATTACHMENT_BASE64_LENGTH = 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)

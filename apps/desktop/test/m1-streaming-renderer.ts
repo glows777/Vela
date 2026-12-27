@@ -158,7 +158,7 @@ export async function verifyM1Streaming(
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [
+        legacyProjects: async () => [
           proj,
           {
             channel: 'local',

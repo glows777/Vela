@@ -117,7 +117,7 @@ function installUpdateSettings(settings: SettingsState) {
   const bridge: Partial<DesktopBridge> = {
     settings: async () => settings,
     channels: async () => [{ name: 'local', description: 'Local' }],
-    projects: async () => [],
+    legacyProjects: async () => [],
     sessions: async () => [],
     connection: async () => ({ connected: true }),
     terminal: async () => ({

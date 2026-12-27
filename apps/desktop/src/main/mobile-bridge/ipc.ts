@@ -18,6 +18,7 @@ import {
   filterMainWindows,
   isNotificationHudWindow,
 } from '../notification-hud-model.ts'
+import type { ProjectRuntime } from '../projects/runtime.ts'
 import {
   createMobileBridgeController,
   type MobileBridgeController,
@@ -94,6 +95,7 @@ function dispatchMobileBridgeRequest(
 
 export function setupMobileBridgeIpc(options: {
   herdrController: HerdrIpcController
+  projectRuntime?: ProjectRuntime
   workspaceResolver: BridgeWorkspaceResolver
   userDataDir?: string
   autoStartAllowed?: boolean
@@ -105,6 +107,7 @@ export function setupMobileBridgeIpc(options: {
 
   const controller = createMobileBridgeController({
     runtime: options.herdrController.runtime,
+    projectRuntime: options.projectRuntime,
     router: options.herdrController.router,
     workspaceResolver: options.workspaceResolver,
     bridgeVersion: app.getVersion(),

@@ -16,7 +16,9 @@ import { createIntegrationsBridge } from './integrations.ts'
 import { createIntelligentUiBridge } from './intelligent-ui.ts'
 import { createMcpAppsBridge } from './mcp-apps.ts'
 import { createMobileBridge } from './mobile-bridge.ts'
+import { createModelsConfigBridge } from './models-config.ts'
 import { createOpenArtifactsBridge } from './open-artifacts.ts'
+import { createProjectsBridge } from './projects.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
 const ask = <T>(request: Request) =>
@@ -83,7 +85,7 @@ const api: DesktopBridge = {
   discoverLarkGroup: () => ask({ method: 'discoverLarkGroup' }),
   confirmLarkGroup: () => ask({ method: 'confirmLarkGroup' }),
   cancelLarkSetup: () => ask({ method: 'cancelLarkSetup' }),
-  projects: () => ask({ method: 'projects' }),
+  legacyProjects: () => ask({ method: 'projects' }),
   openProject: (input) => ask({ method: 'openProject', input }),
   removeProject: (input) => ask({ method: 'removeProject', input }),
   chooseFolder: () => ask({ method: 'chooseFolder' }),
@@ -174,6 +176,8 @@ const api: DesktopBridge = {
   setActiveSessions: (sessionIds) =>
     ask({ method: 'setActiveSessions', sessionIds }),
   herdr: createHerdrBridge(),
+  projects: createProjectsBridge(),
+  modelsConfig: createModelsConfigBridge(),
   mobileBridge: createMobileBridge(),
   workspaceInspector: createWorkspaceInspectorBridge(),
   artifacts: createArtifactsBridge(),

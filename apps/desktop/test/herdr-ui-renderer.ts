@@ -702,7 +702,7 @@ export async function verifyHerdrUi(
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async () => sessions,
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],

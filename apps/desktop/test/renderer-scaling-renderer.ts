@@ -190,7 +190,7 @@ export async function verifyRendererScaling(
     const bridge: Partial<DesktopBridge> = {
       settings: async () => ({ ...settings, pinnedWorkspaces: ['/ws'] }),
       channels: async () => [{ name: 'local', description: 'Local' }],
-      projects: async () => allProjects,
+      legacyProjects: async () => allProjects,
       connection: async () => ({ connected: true }),
       sessions: async (_ch, chatId) =>
         chatId

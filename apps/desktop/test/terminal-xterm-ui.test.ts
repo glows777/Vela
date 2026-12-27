@@ -151,7 +151,7 @@ test('TerminalPane inherits Kaku Light/Dark live without dropping PTY, supports 
           return { ...currentSettings, homeDir: '/fixture/home' }
         },
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],
@@ -665,7 +665,7 @@ async function installSwitchScrollHarness(
           }
         },
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],
@@ -1960,7 +1960,7 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
           }
         },
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],
@@ -2464,7 +2464,7 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
           }
         },
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],

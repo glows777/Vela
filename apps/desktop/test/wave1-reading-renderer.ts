@@ -266,7 +266,7 @@ export async function verifyWave1Reading(
         }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [readingProject],
+        legacyProjects: async () => [readingProject],
         sessions: async () => [{ ...session }],
         messages: async () => ({ messages }),
         readUserImage: async () => undefined,

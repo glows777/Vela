@@ -1,27 +1,21 @@
 import { Buffer } from 'node:buffer'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-  Request,
-} from '../shared/bridge.ts'
+import type { Message, MessageToolCall, Request } from '../shared/bridge.ts'
 import { stripUiTurnContract } from '../shared/intelligent-ui/ui-turn-contract.ts'
-import { assistantBlocks, outputBlocks } from './output-image-parts.ts'
+import {
+  type BridgedMessage,
+  compareMessagesChronological,
+  foldToolResults,
+  hasBackgroundNotePrefix,
+  toDesktopMessage,
+  visibleUserMessageText,
+} from './herdr/vela-message-helpers.ts'
 import { fetchLocalTailMessages } from './runtime-history-tail.ts'
 import {
-  compareMessagesChronological,
   extractMessageText,
   listAllSessionFailureMessages,
 } from './runtime-session-history.ts'
 import { resolveMessageSource } from './runtime-session-scope.ts'
-import {
-  clipToolInput,
-  extractThinkingText,
-  extractToolCalls,
-  foldToolResults,
-  formatToolOutputPreview,
-} from './runtime-stream.ts'
 import {
   imageCommit,
   userMedia,
@@ -29,11 +23,11 @@ import {
   withUserMessage,
 } from './user-image-slots.ts'
 
-const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
-
-/** Returns whether a user message carries a leading or paragraph-level `[Background note] ` block. */
-export function hasBackgroundNotePrefix(text: string): boolean {
-  return BACKGROUND_NOTE_PREFIX_RE.test(text)
+export {
+  type BridgedMessage,
+  hasBackgroundNotePrefix,
+  toDesktopMessage,
+  visibleUserMessageText,
 }
 
 /**
@@ -78,46 +72,8 @@ type RuntimeMessageRecord = Awaited<
   ReturnType<VelaRuntime['sessions']['messages']>
 >['messages'][number]
 
-export type BridgedMessage = {
-  id: string
-  sessionId: string
-  runId: string | null
-  kind: string
-  role: 'user' | 'assistant' | 'tool' | 'system' | null
-  text: string
-  content: unknown
-  senderName?: string
-  senderId?: string
-  display?: boolean
-  clientMessageIds?: string[]
-  /** Channel delivery receipt; `messageId` names the persisted assistant message it belongs to. */
-  delivery?: { messageId?: string }
-  details?: unknown
-  createdAt: string
-}
-
-/** Runtime may add model context to these user inputs. Fetch the persisted human text for display. */
 function needsVisibleUserText(text: string): boolean {
   return text.startsWith('[Managed worktree] ') || hasBackgroundNotePrefix(text)
-}
-
-export function visibleUserMessageText(
-  text: string,
-  details?: unknown,
-): string {
-  let visible = text
-  if (
-    needsVisibleUserText(text) &&
-    typeof details === 'object' &&
-    details !== null
-  ) {
-    const dreamHumanText = (details as { dreamHumanText?: unknown })
-      .dreamHumanText
-    if (typeof dreamHumanText === 'string' && dreamHumanText.trim()) {
-      visible = dreamHumanText
-    }
-  }
-  return stripUiTurnContract(visible)
 }
 
 export function needsCommitMetadata(
@@ -152,207 +108,6 @@ export function localCommitMetadata(
   }
   if (needsCommitMetadata(event))
     return lookupPersistedMessageMeta(rt, event.sessionId, event.messageId)
-}
-
-function nativePartOf(
-  details: unknown,
-  runId: string | null,
-): Message['nativePart'] {
-  if (
-    !runId ||
-    !details ||
-    typeof details !== 'object' ||
-    !('nativePart' in details)
-  )
-    return
-  const part = details.nativePart
-  if (
-    part &&
-    typeof part === 'object' &&
-    'final' in part &&
-    typeof part.final === 'boolean'
-  )
-    return {
-      runId,
-      final: part.final,
-      ...('messageIds' in part &&
-      Array.isArray(part.messageIds) &&
-      part.messageIds.every((id) => typeof id === 'string')
-        ? { messageIds: part.messageIds }
-        : {}),
-    }
-}
-
-/** Native tool updates are persisted alongside the answer, outside the model content. */
-function nativeTools(msg: BridgedMessage, tools: MessageToolCall[]) {
-  const { details } = msg
-  if (
-    !details ||
-    typeof details !== 'object' ||
-    !('tools' in details) ||
-    !Array.isArray(details.tools)
-  )
-    return
-  const seen = new Set(tools.map((tool) => tool.id))
-  const owners =
-    'toolOwners' in details && Array.isArray(details.toolOwners)
-      ? details.toolOwners
-      : []
-  for (const [index, item] of details.tools.entries()) {
-    if (
-      !item ||
-      typeof item.id !== 'string' ||
-      typeof item.name !== 'string' ||
-      seen.has(item.id)
-    )
-      continue
-    seen.add(item.id)
-    const result = item.output ?? item.content
-    const owner = owners[index]
-    const messageId = typeof owner === 'string' ? owner : msg.id
-    const resultBlocks =
-      item.status === 'in_progress'
-        ? undefined
-        : outputBlocks(
-            result,
-            item.status === 'failed' ? undefined : item.name,
-            (part) => ({
-              kind: 'native',
-              messageId,
-              callId: item.id,
-              item: part,
-            }),
-          )
-    const output = resultBlocks ? undefined : formatToolOutputPreview(result)
-    tools.push({
-      id: item.id,
-      name: item.name,
-      input: clipToolInput(item.input),
-      status:
-        item.status === 'failed'
-          ? 'error'
-          : item.status === 'completed'
-            ? 'done'
-            : 'pending',
-      ...(item.status === 'failed' ? { isError: true } : {}),
-      ...(output ? { output } : {}),
-      ...(resultBlocks && { resultBlocks }),
-    })
-  }
-}
-
-function nativeBlocks(details: unknown): ReplyBlock[] | undefined {
-  if (!details || typeof details !== 'object') return
-  const raw = (details as { blocks?: unknown }).blocks
-  if (!Array.isArray(raw)) return
-  const blocks: ReplyBlock[] = []
-  for (const part of raw) {
-    if (!part || typeof part !== 'object') continue
-    const rec = part as Record<string, unknown>
-    const index = typeof rec.index === 'number' ? rec.index : undefined
-    if (
-      (rec.type === 'text' || rec.type === 'thinking') &&
-      typeof rec.text === 'string'
-    ) {
-      blocks.push({
-        type: rec.type,
-        text: rec.text,
-        ...(index !== undefined ? { index } : {}),
-        ...(rec.commentary === true ? { commentary: true } : {}),
-      })
-    } else if (rec.type === 'tool' && typeof rec.id === 'string') {
-      blocks.push({
-        type: 'tool',
-        id: rec.id,
-        ...(index !== undefined ? { index } : {}),
-      })
-    }
-  }
-  return blocks.length > 0 ? blocks : undefined
-}
-
-function nativeDurationMs(details: unknown): number | undefined {
-  if (!details || typeof details !== 'object') return
-  const value = (details as { durationMs?: unknown }).durationMs
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : undefined
-}
-
-export function toDesktopMessage(
-  msg: BridgedMessage,
-  clientMessageId?: string,
-): Message | undefined {
-  if (msg.role === 'tool' || !msg.role) return undefined
-  if (msg.role === 'system' && msg.display !== true) return undefined
-  if (msg.kind === 'custom_message' && msg.display !== true) return undefined
-  const { slots, files } = userMedia(msg)
-  const text =
-    msg.role === 'user'
-      ? visibleUserMessageText(msg.text, msg.details) ||
-        (files.length ? `[Attached: ${files.join(', ')}]` : '')
-      : msg.text
-  const thinking =
-    msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
-  const tools =
-    msg.role === 'assistant'
-      ? extractToolCalls(msg.content, {
-          ...msg,
-          id: msg.delivery?.messageId ?? msg.id,
-        })
-      : []
-  const nativePart =
-    msg.role === 'assistant' ? nativePartOf(msg.details, msg.runId) : undefined
-  if (nativePart) nativeTools(msg, tools)
-  const blocks =
-    msg.role === 'assistant'
-      ? nativePart
-        ? nativeBlocks(msg.details)
-        : assistantBlocks(msg)
-      : undefined
-  const durationMs =
-    msg.role === 'assistant' ? nativeDurationMs(msg.details) : undefined
-  if (
-    !nativePart &&
-    !text &&
-    !thinking &&
-    !blocks?.length &&
-    tools.length === 0 &&
-    msg.role === 'assistant'
-  ) {
-    return undefined
-  }
-  const persistedIds = msg.clientMessageIds?.filter(
-    (id): id is string => typeof id === 'string' && id.length > 0,
-  )
-  const [primaryClientId] = persistedIds?.length
-    ? persistedIds
-    : clientMessageId
-      ? [clientMessageId]
-      : []
-  return {
-    id: msg.id,
-    sessionId: msg.sessionId,
-    role: msg.role,
-    text,
-    createdAt: msg.createdAt,
-    ...(slots.length ? { images: slots.map((slot) => slot.image) } : {}),
-    ...(msg.senderName ? { senderName: msg.senderName } : {}),
-    ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
-    ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
-    ...(nativePart ? { nativePart } : {}),
-    ...(msg.role === 'assistant' && msg.runId ? { runId: msg.runId } : {}),
-    ...(blocks ? { blocks } : {}),
-    ...(thinking ? { thinking } : {}),
-    ...(tools.length > 0 ? { tools } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(msg.delivery?.messageId
-      ? {
-          sourceMessageId: msg.delivery.messageId,
-          ...(msg.runId ? { sourceRunId: msg.runId } : {}),
-        }
-      : {}),
-  }
 }
 
 /**

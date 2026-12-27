@@ -263,7 +263,7 @@ export async function verifyLarkDiscovery(
       })}\n`,
     )
     await waitForBridge(page, async () => {
-      const project = (await window.vela.projects()).find(
+      const project = (await window.vela.legacyProjects()).find(
         (p) => p.channel === 'lark' && p.id === 'oc_enabled',
       )
       if (project?.channel !== 'lark') return false
@@ -432,7 +432,7 @@ export async function verifyLarkDiscovery(
       .waitFor()
     assert.equal(await readFile(settings, 'utf8'), expression)
     assert(
-      (await page.evaluate(() => window.vela.projects())).some(
+      (await page.evaluate(() => window.vela.legacyProjects())).some(
         (p) => p.id === 'oc_enabled',
       ),
     )

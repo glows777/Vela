@@ -1,19 +1,14 @@
 import type { RuntimeEvent, SessionRecord, VelaRuntime } from '@glows777/vela'
 import type { Message, SessionFailure } from '../shared/bridge.ts'
+import {
+  compareMessagesChronological,
+  extractContentText,
+} from './herdr/vela-message-helpers.ts'
+
+export { compareMessagesChronological }
 
 export function extractMessageText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('\n')
+  return extractContentText(content)
 }
 
 export function formatFailedTaskReply(
@@ -23,15 +18,6 @@ export function formatFailedTaskReply(
   return errorHint
     ? `Task failed: ${error}\n\n${errorHint}`
     : `Task failed: ${error}`
-}
-
-export function compareMessagesChronological(
-  a: { createdAt: string; id: string },
-  b: { createdAt: string; id: string },
-): number {
-  return a.createdAt === b.createdAt
-    ? a.id.localeCompare(b.id)
-    : a.createdAt.localeCompare(b.createdAt)
 }
 
 export type LastRunSummary = {

@@ -387,7 +387,7 @@ async function installActionsFixture() {
         settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [project],
+        legacyProjects: async () => [project],
         sessions: async () => [session],
         messages: async () => ({ messages: projectMessages }),
         inspectSession: async (sessionId) => ({

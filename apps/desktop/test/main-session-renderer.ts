@@ -356,7 +356,7 @@ export async function verifyMainSession(
           { name: 'lark', description: 'Lark' },
         ],
         connection: async () => ({ connected: true }),
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async (channel, projectId) =>
           currentSessions().filter((s) => {
             if (s.channel !== channel) return false

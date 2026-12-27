@@ -415,7 +415,7 @@ export async function openProject(input: {
 
 export async function refreshProjects(): Promise<void> {
   try {
-    const projects = await vela.projects()
+    const projects = await vela.legacyProjects()
     publish({ projects })
   } catch (cause) {
     pageError()(errorMessage(cause))

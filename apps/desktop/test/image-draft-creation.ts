@@ -63,7 +63,7 @@ export async function verifyCreation(
         updatedAt: '2026-01-01T00:00:00Z',
       }
       let created = false
-      vela.projects = async () => [mainProject, otherProject]
+      vela.legacyProjects = async () => [mainProject, otherProject]
       vela.sessions = async () => [
         hubSession('hub-img', mainProject.id),
         hubSession('hub-other', otherProject.id),

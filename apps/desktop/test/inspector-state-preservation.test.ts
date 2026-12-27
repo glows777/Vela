@@ -714,7 +714,7 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
         settings: async () => ({ ...baseSettings, homeDir: '/fixture/home' }),
         savePreferences: async (patch) => ({ ...baseSettings, ...patch }),
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => projects,
+        legacyProjects: async () => projects,
         sessions: async (_channel, projectId) =>
           liveSessions.filter(
             (s: Session) => !projectId || s.projectId === projectId,

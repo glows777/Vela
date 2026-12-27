@@ -29,7 +29,7 @@ test('a long project list scrolls cleanly without covering sidebar footer', asyn
       settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
       connection: async () => ({ connected: true }),
-      projects: async () =>
+      legacyProjects: async () =>
         Array.from(
           { length: 24 },
           (_, i): Project => ({
@@ -62,7 +62,7 @@ test('saving a model in Settings updates the engine picker on its next open', as
     const bridge: Partial<DesktopBridge> = {
       settings: async () => settings,
       channels: async () => [],
-      projects: async () => [],
+      legacyProjects: async () => [],
       listDrivers: async () => [{ id: 'vela', available: true }],
       driverModels: async () => ({
         models: [{ id: settings.model!, name: settings.model! }],
@@ -120,7 +120,7 @@ test('thinking levels follow the draft model and stay staged until Apply', async
       ...window.vela,
       settings: async () => settings,
       channels: async () => [],
-      projects: async () => [],
+      legacyProjects: async () => [],
       listDrivers: async () => [{ id: 'vela', available: true }],
       driverModels: async () => ({
         thinkingLevels: [],
@@ -363,7 +363,7 @@ async function openBranchFixture(project?: Project) {
           unknownCostRecords: 0,
         }),
         channels: async () => [{ name: 'local', description: 'Local' }],
-        projects: async () => (project ? [project] : []),
+        legacyProjects: async () => (project ? [project] : []),
         sessions: async () => [
           ...(project && project.hubSessionId !== 'branch-session'
             ? [hub]
@@ -661,7 +661,7 @@ async function installPreviewFixture(failThenTruncate = false) {
         settings: async () => settings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () =>
+        legacyProjects: async () =>
           ['Preview Alpha', 'Preview Beta'].map(
             (name): Project => ({
               channel: 'local',

@@ -234,7 +234,7 @@ export async function verifyAssistantMarkdownImages(
         settings: async () => initialSettings,
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [project],
+        legacyProjects: async () => [project],
         sessions: async () => [session],
         messages: async () => ({ messages: projectMessages }),
         branchInfo: async () => ({

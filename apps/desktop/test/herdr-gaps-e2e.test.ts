@@ -515,7 +515,7 @@ test('Herdr client gaps E2E: remote machines, mute/notifications, sidebar sort +
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         messages: async () => ({ messages: [] }),
         searchMessages: async () => [],

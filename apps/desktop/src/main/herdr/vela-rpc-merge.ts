@@ -9,10 +9,9 @@ import type {
   HerdrContextUsage,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
-import type { BridgedMessage } from '../runtime-history.ts'
-import { foldToolResults } from '../runtime-stream.ts'
 import { asRecord } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import { type BridgedMessage, foldToolResults } from './vela-message-helpers.ts'
 
 export type RemoteVelaToolRow = BridgedMessage
 

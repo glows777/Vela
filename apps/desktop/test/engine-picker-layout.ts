@@ -19,7 +19,7 @@ export function pickerLayoutFixture(settings: SettingsState) {
     settings: async () => ({ ...settings, pinnedWorkspaces: ['/Workspace'] }),
     channels: async () => [{ name: 'local', description: 'Local' }],
     connection: async () => ({ connected: true }),
-    projects: async () => [project],
+    legacyProjects: async () => [project],
     updateProject: async (_id, patch) => {
       project.workerEngine = patch.workerEngine
       return project

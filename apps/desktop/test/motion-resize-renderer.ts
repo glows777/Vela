@@ -590,7 +590,7 @@ export async function verifyMotionAndResize(
           channel,
           connected: channel === 'local',
         }),
-        projects: async () => [proj],
+        legacyProjects: async () => [proj],
         sessions: async (channel, projectId) =>
           sessionList.filter((s: Session) => {
             if (s.channel !== channel) return false

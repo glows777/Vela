@@ -134,7 +134,7 @@ test('macOS uses transparent hover-reveal thin scrollbars while preserving high-
       settings: async () => settings,
       channels: async () => [{ name: 'local', description: 'Local' }],
       connection: async () => ({ connected: true }),
-      projects: async () => [],
+      legacyProjects: async () => [],
       sessions: async () => [],
       listDrivers: async () => [{ id: 'vela', available: true }],
       driverModels: async () => ({ models: [], thinkingLevels: [] }),

@@ -227,7 +227,8 @@ export async function verifyWave1Parity(
           : {}),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => (emptyProjects ? [] : [project, codexProject]),
+        legacyProjects: async () =>
+          emptyProjects ? [] : [project, codexProject],
         sessions: async () => [codexSession],
         messages: async ({ sessionId }) => ({
           messages:

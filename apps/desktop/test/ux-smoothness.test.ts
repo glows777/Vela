@@ -311,7 +311,7 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
             { name: 'lark', description: 'Lark' },
           ],
           connection: async () => ({ connected: true }),
-          projects: async () => projects,
+          legacyProjects: async () => projects,
           sessions: async (ch: string, pid?: string) =>
             sessions.filter(
               (s) => s.channel === ch && (!pid || s.projectId === pid),

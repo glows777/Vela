@@ -390,7 +390,7 @@ export function installSlice2RendererBridge({
     discoverLarkGroup: async () => undefined,
     confirmLarkGroup: noop,
     cancelLarkSetup: noop,
-    projects: async () => [project],
+    legacyProjects: async () => [project],
     openProject: async () => project,
     removeProject: async () => true,
     chooseFolder: async () => undefined,

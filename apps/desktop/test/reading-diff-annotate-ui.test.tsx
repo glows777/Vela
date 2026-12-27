@@ -230,7 +230,7 @@ async function installA4Fixture() {
         settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async () => ({ connected: true }),
-        projects: async () => [],
+        legacyProjects: async () => [],
         sessions: async () => [],
         listDrivers: async () => [{ id: 'vela', available: true }],
         driverModels: async () => ({

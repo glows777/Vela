@@ -1,0 +1,212 @@
+/**
+ * Shared serializable IPC contract for Vela Projects v2 (`window.vela.projects`).
+ *
+ * Strictly free of runtime `zod`, Node, Electron, and Bun imports so preload,
+ * renderer, and main share one clean boundary.
+ */
+
+import type { Message } from './bridge-messages.ts'
+import type {
+  P2PApprovalRequest,
+  P2PDeliveryReceipt,
+  P2PGrant,
+  ProjectNotificationEvent,
+  ProjectRecord,
+  ProjectRoutineRunRecord,
+  ProjectThreadProposal,
+  ProjectThreadRef,
+  ProjectThreadTodoSummary,
+} from './projects.ts'
+import { PROJECTS_METHODS, PROJECTS_REQUEST } from './protocol/methods.ts'
+import type { ProjectsContractRequest } from './protocol/projects-contract.ts'
+
+export { PROJECTS_METHODS, PROJECTS_REQUEST }
+
+/** IPC channel pushing sanitized live `ProjectRuntime` state events to main windows. */
+export const PROJECTS_EVENT = 'vela:projects:event'
+
+export type ProjectsRequest = ProjectsContractRequest
+
+type ProjectInfoSnapshot = {
+  project: ProjectRecord
+  instructions: string
+  activeWork: string
+  threads: ProjectThreadRef[]
+  pendingProposals: ProjectThreadProposal[]
+  pendingP2PApprovals: P2PApprovalRequest[]
+  p2pGrants: P2PGrant[]
+}
+
+type ProjectInstructionsReadResult = {
+  projectSlug: string
+  content: string
+}
+
+type ProjectInstructionsWriteResult = {
+  projectSlug: string
+  saved: true
+  length: number
+}
+
+type ProjectThreadReadView = {
+  projectSlug: string
+  thread: ProjectThreadRef
+  terminal: {
+    address: string
+    state: string
+    status?: { state?: string; msg?: string }
+    turn: number
+    exitCode?: number | null
+    signal?: string | null
+  } | null
+  todo: ProjectThreadTodoSummary | null
+  messages: Message[]
+  screen?: string
+}
+
+type ProjectThreadSteerResult = {
+  projectSlug: string
+  threadId: string
+  terminalAddress: string
+  sent: true
+  wokeThread: boolean
+}
+
+/**
+ * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
+ * `PROJECTS_EVENT` to Desktop renderer windows.
+ */
+export type ProjectsBridgeEvent =
+  | { type: 'started'; owner: string; socketPath: string; acquiredAt: number }
+  | { type: 'disposed' }
+  | { type: 'project_created'; project: ProjectRecord }
+  | { type: 'project_updated'; project: ProjectRecord }
+  | { type: 'project_deleted'; slug: string }
+  | {
+      type: 'main_launched'
+      projectSlug: string
+      threadId: string
+      terminalAddress: string
+    }
+  | {
+      type: 'main_handed_off'
+      projectSlug: string
+      previousTerminalAddress: string | null
+      terminalAddress: string
+      threadId: string
+    }
+  | {
+      type: 'thread_launched'
+      projectSlug: string
+      thread: ProjectThreadRef
+    }
+  | {
+      type: 'thread_adopted'
+      projectSlug: string
+      thread: ProjectThreadRef
+    }
+  | {
+      type: 'reconciled'
+      projectSlugs: string[]
+      changedProjectSlugs: string[]
+    }
+  | { type: 'reconcile_error'; message: string }
+  | { type: 'routine_run'; record: ProjectRoutineRunRecord }
+  | { type: 'project_notification'; notification: ProjectNotificationEvent }
+  | { type: 'proposal_created'; proposal: ProjectThreadProposal }
+  | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
+  | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
+  | {
+      type: 'main_wake_dispatched'
+      projectSlug: string
+      delivered: boolean
+      itemCount: number
+    }
+  | {
+      type: 'approval_resolved'
+      projectSlug: string
+      threadId: string
+      resolvedVersion: number
+      promptFingerprint: string
+    }
+  | {
+      type: 'thread_slept'
+      projectSlug: string
+      threadId: string
+      terminalAddress: string
+      mode: 'sleep_service' | 'zero_pty'
+    }
+  | {
+      type: 'thread_woken'
+      projectSlug: string
+      threadId?: string
+      terminalAddress?: string
+      mode?: string
+    }
+  | { type: 'p2p_approval_requested'; request: P2PApprovalRequest }
+  | {
+      type: 'p2p_approval_resolved'
+      request: P2PApprovalRequest
+      grant?: P2PGrant
+    }
+  | { type: 'p2p_message_delivered'; receipt: P2PDeliveryReceipt }
+  | { type: 'p2p_grants_revoked'; projectSlug: string; removedGrants: number }
+  | {
+      type: 'thread_todo_updated'
+      projectSlug: string
+      threadId: string
+      terminalAddress: string
+      todo: ProjectThreadTodoSummary | null
+    }
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never
+
+type ProjectsMethodParams<M extends ProjectsRequest['method']> =
+  DistributiveOmit<Extract<ProjectsRequest, { method: M }>, 'method'>
+
+type IsAllOptional<T> = Record<string, never> extends T ? true : false
+
+type ProjectsMethodFn<M extends ProjectsRequest['method'], R = unknown> =
+  IsAllOptional<ProjectsMethodParams<M>> extends true
+    ? (params?: ProjectsMethodParams<M>) => Promise<R>
+    : (params: ProjectsMethodParams<M>) => Promise<R>
+
+export interface ProjectsRpcBridge {
+  info: ProjectsMethodFn<'info', ProjectInfoSnapshot>
+  listProjects: ProjectsMethodFn<'listProjects', ProjectRecord[]>
+  createProject: ProjectsMethodFn<'createProject', ProjectRecord>
+  updateProject: ProjectsMethodFn<'updateProject', ProjectRecord>
+  archiveProject: ProjectsMethodFn<'archiveProject', ProjectRecord>
+  unarchiveProject: ProjectsMethodFn<'unarchiveProject', ProjectRecord>
+  deleteProject: ProjectsMethodFn<'deleteProject', { deleted: boolean }>
+  launchMain: ProjectsMethodFn<'launchMain'>
+  threads: ProjectsMethodFn<'threads'>
+  propose: ProjectsMethodFn<'propose', ProjectThreadProposal>
+  startProposedThread: ProjectsMethodFn<'startProposedThread'>
+  dismissProposedThread: ProjectsMethodFn<'dismissProposedThread'>
+  startAllProposedThreads: ProjectsMethodFn<'startAllProposedThreads'>
+  spawn: ProjectsMethodFn<'spawn'>
+  read: ProjectsMethodFn<'read', ProjectThreadReadView>
+  steer: ProjectsMethodFn<'steer', ProjectThreadSteerResult>
+  resolve: ProjectsMethodFn<'resolve'>
+  getApproval: ProjectsMethodFn<'getApproval'>
+  resolveApproval: ProjectsMethodFn<'resolveApproval'>
+  adoptTerminal: ProjectsMethodFn<'adoptTerminal'>
+  sleepThread: ProjectsMethodFn<'sleepThread'>
+  wakeThread: ProjectsMethodFn<'wakeThread'>
+  memory: ProjectsMethodFn<'memory'>
+  library: ProjectsMethodFn<'library'>
+  message: ProjectsMethodFn<'message'>
+  routines: ProjectsMethodFn<'routines'>
+  handoff: ProjectsMethodFn<'handoff'>
+  instructions: ProjectsMethodFn<
+    'instructions',
+    ProjectInstructionsReadResult | ProjectInstructionsWriteResult
+  >
+}
+
+export interface ProjectsBridge extends ProjectsRpcBridge {
+  onEvent(listener: (event: ProjectsBridgeEvent) => void): () => void
+}

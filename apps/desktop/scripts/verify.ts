@@ -391,7 +391,7 @@ const bridgeJourney = async (page: Page) => {
     channels: await window.vela.channels(),
     local: await window.vela.connection('local'),
     lark: await window.vela.connection('lark'),
-    projects: await window.vela.projects(),
+    projects: await window.vela.legacyProjects(),
   }))
   assert.deepEqual(initial.channels.map((channel) => channel.name).sort(), [
     'lark',
@@ -1329,7 +1329,7 @@ const stopAnswerTurnSampler = async (page: Page, sessionId: string) => {
 
 /** The Local project the sidebar lists under this name. */
 const projectNamed = async (page: Page, name: string) => {
-  const projects = await page.evaluate(() => window.vela.projects())
+  const projects = await page.evaluate(() => window.vela.legacyProjects())
   const project = projects.find((item) => item.name === name)
   assert(project, `No project named ${name}`)
   return project
@@ -3452,7 +3452,7 @@ const m3Pr1Journey = async (page: Page) => {
   )
 
   const m3Project = await page.evaluate(async () =>
-    (await window.vela.projects()).find((p) => p.name === 'M3 Project'),
+    (await window.vela.legacyProjects()).find((p) => p.name === 'M3 Project'),
   )
   assert(m3Project && m3Project.channel === 'local')
   const projectThreads = await page.evaluate(
@@ -3713,7 +3713,7 @@ const uxPolishJourney = async (page: Page) => {
     .click()
 
   const uxProject = await page.evaluate(async () =>
-    (await window.vela.projects()).find((p) => p.name === 'UX Polish'),
+    (await window.vela.legacyProjects()).find((p) => p.name === 'UX Polish'),
   )
   if (uxProject) {
     await page.evaluate(
@@ -4858,7 +4858,7 @@ async function larkJourneys() {
     const signedCopies = (text: string) =>
       page.evaluate(
         async ({ chatId, text }) => {
-          const project = (await window.vela.projects()).find(
+          const project = (await window.vela.legacyProjects()).find(
             (item) => item.channel === 'lark' && item.id === chatId,
           )!
           if (project.channel !== 'lark') return 0
@@ -5672,7 +5672,7 @@ async function packagedLarkProject(executablePath: string) {
     const observed = await page.evaluate(async () => ({
       settings: await window.vela.settings(),
       connection: await window.vela.connection('lark'),
-      projects: await window.vela.projects(),
+      projects: await window.vela.legacyProjects(),
     }))
     assert.deepEqual(observed.settings.lark.chats, [chatId])
     assert.equal(observed.connection.connected, false)

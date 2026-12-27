@@ -57,7 +57,7 @@ export async function verifyInstalledAgentSetup(
           },
           channels: async () => [{ name: 'local', description: 'Local' }],
           connection: async () => ({ connected: true }),
-          projects: async () => [project],
+          legacyProjects: async () => [project],
           sessions: async () => (created ? [session] : []),
           messages: async () => ({
             messages: [
