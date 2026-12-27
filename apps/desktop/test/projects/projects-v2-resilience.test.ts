@@ -8,13 +8,21 @@ import { ProjectWorkspacePage } from '../../src/renderer/projects/project-worksp
 import { wakeProjectThreadV2 } from '../../src/renderer/projects/projects-actions.ts'
 import {
   applyProjectsBridgeEvent,
+  computeProjectThreadCounts,
   getProjectsStoreSnapshot,
   loadProjectDetail,
   resetProjectsStoreForTest,
   startProjectsStore,
+  totalProjectsWaitingCount,
 } from '../../src/renderer/projects/projects-store.ts'
+import { inspectProjectWorktreesForDelete } from '../../src/renderer/projects/projects-worktree-meta.ts'
 import { shouldAutoWakeFullscreenThread } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
-import type { P2PGrant, ProjectRecord } from '../../src/shared/projects.ts'
+import type { HerdrTerminal } from '../../src/shared/herdr.ts'
+import type {
+  P2PGrant,
+  ProjectRecord,
+  ProjectThreadRef,
+} from '../../src/shared/projects.ts'
 import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
 
 const origWindow = (globalThis as { window?: unknown }).window
@@ -255,6 +263,109 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     expect(drillSrc).toContain('data-thread-read-error=')
     expect(sidebarSrc).toContain('data-sidebar-projects-error="true"')
     expect(sidebarSrc).toContain('await updateProjectV2(')
-    expect(hookSrc).toContain('!projectsSlice.error')
+    expect(hookSrc).toContain('!projectsCore.error')
+  })
+
+  test('inspectProjectWorktreesForDelete surfaces SSH/bridge failures instead of falsely reporting clean', async () => {
+    const thread: ProjectThreadRef = {
+      id: 'th-ssh-1',
+      title: 'Remote Worker',
+      terminalAddress: 'devbox/proj-alpha-th-ssh-1',
+      machine: 'devbox',
+      engine: 'codex',
+      status: 'working',
+      pinned: false,
+      branch: 'feat/remote',
+      worktreePath: '/srv/wt/alpha/th-ssh-1',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        herdr: {
+          inspectWorktree: async () => {
+            throw new Error('ssh host devbox unreachable')
+          },
+        },
+      },
+    }
+    const failedResults = await inspectProjectWorktreesForDelete([thread])
+    expect(failedResults).toHaveLength(1)
+    expect(failedResults[0]?.inspection).toBeNull()
+    expect(failedResults[0]?.error).toContain('ssh host devbox unreachable')
+
+    ;(globalThis as { window?: unknown }).window = { vela: {} }
+    const unavailableResults = await inspectProjectWorktreesForDelete([thread])
+    expect(unavailableResults[0]?.error).toContain('unavailable')
+
+    const crudSrc = readFileSync(
+      resolve(
+        import.meta.dir,
+        '../../src/renderer/projects/project-crud-dialogs.tsx',
+      ),
+      'utf8',
+    )
+    expect(crudSrc).toContain('risky.length > 0 || failed.length > 0')
+    expect(crudSrc).toContain('data-delete-worktree-error={thread.id}')
+  })
+
+  test('blocked/errored Main Coordinators count toward project and global waiting badges', async () => {
+    const proj = {
+      ...makeProject('alpha', 'Alpha'),
+      mainTerminalAddress: 'local/proj-alpha-main',
+    }
+    const mainTerm = {
+      address: 'local/proj-alpha-main',
+      state: 'live',
+      status: { state: 'blocked', app: 'claude' },
+      labels: { 'vela.project': 'alpha' },
+    } as unknown as HerdrTerminal
+
+    expect(
+      computeProjectThreadCounts([], [mainTerm], 0, 'local/proj-alpha-main'),
+    ).toEqual({ waiting: 1, working: 0, ready: 0, done: 0 })
+
+    const workingMain = {
+      ...mainTerm,
+      status: { state: 'working', app: 'claude' },
+    } as unknown as HerdrTerminal
+    expect(
+      computeProjectThreadCounts([], [workingMain], 0, 'local/proj-alpha-main'),
+    ).toEqual({ waiting: 0, working: 1, ready: 0, done: 0 })
+
+    const bridge = {
+      listProjects: async () => [proj],
+      info: async () => ({
+        project: proj,
+        instructions: '',
+        activeWork: '',
+        threads: [],
+        pendingProposals: [],
+        pendingP2PApprovals: [],
+        p2pGrants: [],
+      }),
+      onEvent: () => () => {},
+    } as unknown as ProjectsBridge
+    ;(globalThis as { window?: unknown }).window = {
+      vela: { projects: bridge },
+    }
+    startProjectsStore()
+    await Bun.sleep(20)
+    expect(
+      totalProjectsWaitingCount(getProjectsStoreSnapshot(), [mainTerm]),
+    ).toBe(1)
+  })
+
+  test('SendP2PMessageDialog and NewThreadDialog preserve drafts across live snapshot updates', () => {
+    const dialogsSrc = readFileSync(
+      resolve(
+        import.meta.dir,
+        '../../src/renderer/projects/project-workspace-dialogs.tsx',
+      ),
+      'utf8',
+    )
+    expect(dialogsSrc).toContain('[open, fromProject.slug, action.reset]')
+    expect(dialogsSrc).toContain('[open, project.slug, action.reset]')
+    expect(dialogsSrc).not.toContain('[open, otherProjects, action.reset]')
   })
 })

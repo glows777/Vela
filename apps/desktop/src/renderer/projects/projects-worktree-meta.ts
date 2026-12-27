@@ -10,8 +10,15 @@ import type {
   HerdrWorktreePrInfo,
 } from '../../shared/herdr-worktree.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
+import { errorMessage } from '../errors.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { shouldQueryPrForInspection } from '../herdr/use-sidebar-worktree-status.ts'
+
+export type ProjectWorktreeDeleteCheck = {
+  thread: ProjectThreadRef
+  inspection: HerdrWorktreeInspection | null
+  error?: string
+}
 
 export type ProjectThreadWorktreeMeta = {
   isGitRepo: boolean
@@ -27,20 +34,21 @@ export type ProjectThreadWorktreeMeta = {
 
 /**
  * Inspects all worktrees belonging to a project prior to deletion so dirty
- * files or unmerged branches are surfaced explicitly in the confirmation dialog.
+ * files, unmerged branches, or inspection failures are surfaced explicitly in
+ * the confirmation dialog.
  */
 export async function inspectProjectWorktreesForDelete(
   threads: readonly ProjectThreadRef[],
-): Promise<
-  Array<{
-    thread: ProjectThreadRef
-    inspection: HerdrWorktreeInspection | null
-  }>
-> {
+): Promise<ProjectWorktreeDeleteCheck[]> {
   const inspectWorktree = getHerdrBridge()?.inspectWorktree
   const targets = threads.filter((t) => Boolean(t.worktreePath?.trim()))
-  if (!inspectWorktree || targets.length === 0) {
-    return targets.map((thread) => ({ thread, inspection: null }))
+  if (targets.length === 0) return []
+  if (!inspectWorktree) {
+    return targets.map((thread) => ({
+      thread,
+      inspection: null,
+      error: 'Worktree inspection unavailable.',
+    }))
   }
   return Promise.all(
     targets.map(async (thread) => {
@@ -50,8 +58,8 @@ export async function inspectProjectWorktreesForDelete(
           worktreePath: thread.worktreePath!,
         })
         return { thread, inspection }
-      } catch {
-        return { thread, inspection: null }
+      } catch (cause) {
+        return { thread, inspection: null, error: errorMessage(cause) }
       }
     }),
   )

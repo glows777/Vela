@@ -6,7 +6,7 @@
  */
 
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   ProjectEngineId,
@@ -56,15 +56,19 @@ export function NewThreadDialog({
   )
   const [repoId, setRepoId] = useState(project.repos[0]?.id ?? '')
   const action = useProjectDialogAsync()
+  const defaultEngineRef = useRef(project.engineDefaults.defaultThread.engine)
+  defaultEngineRef.current = project.engineDefaults.defaultThread.engine
+  const defaultRepoIdRef = useRef(project.repos[0]?.id ?? '')
+  defaultRepoIdRef.current = project.repos[0]?.id ?? ''
 
   useEffect(() => {
-    if (!open) return
+    if (!open || !project.slug) return
     setTitle('')
     setPrompt('')
-    setEngine(project.engineDefaults.defaultThread.engine)
-    setRepoId(project.repos[0]?.id ?? '')
+    setEngine(defaultEngineRef.current)
+    setRepoId(defaultRepoIdRef.current)
     action.reset()
-  }, [open, project, action.reset])
+  }, [open, project.slug, action.reset])
 
   const submit = async () => {
     const cleanTitle = title.trim()
@@ -296,14 +300,25 @@ export function SendP2PMessageDialog({
   const [mode, setMode] = useState<'notify' | 'ask'>('notify')
   const [body, setBody] = useState('')
   const action = useProjectDialogAsync()
+  const otherProjectsRef = useRef(otherProjects)
+  otherProjectsRef.current = otherProjects
 
   useEffect(() => {
-    if (!open) return
-    setTargetSlug(otherProjects[0]?.slug ?? '')
+    if (!open || !fromProject.slug) return
+    setTargetSlug(otherProjectsRef.current[0]?.slug ?? '')
     setMode('notify')
     setBody('')
     action.reset()
-  }, [open, otherProjects, action.reset])
+  }, [open, fromProject.slug, action.reset])
+
+  useEffect(() => {
+    if (!open) return
+    setTargetSlug((cur) =>
+      otherProjects.some((p) => p.slug === cur)
+        ? cur
+        : (otherProjects[0]?.slug ?? ''),
+    )
+  }, [open, otherProjects])
 
   const submit = async () => {
     if (!targetSlug || !body.trim() || action.pending) return

@@ -659,6 +659,7 @@ export function computeProjectThreadCounts(
   threads: readonly ProjectThreadRef[],
   herdrTerminals?: readonly HerdrTerminal[],
   pendingP2PCount = 0,
+  mainTerminalAddress?: string | null,
 ): { waiting: number; working: number; ready: number; done: number } {
   const byAddr = herdrTerminals
     ? new Map(herdrTerminals.map((t) => [t.address, t]))
@@ -677,6 +678,18 @@ export function computeProjectThreadCounts(
     else if (status === 'ready_for_review') ready += 1
     else done += 1
   }
+  if (
+    mainTerminalAddress &&
+    byAddr &&
+    !threads.some((t) => t.terminalAddress === mainTerminalAddress)
+  ) {
+    const mainTerm = byAddr.get(mainTerminalAddress)
+    if (mainTerm?.state === 'live') {
+      const s = mainTerm.status?.state
+      if (s === 'blocked' || s === 'error') waiting += 1
+      else if (s === 'working') working += 1
+    }
+  }
   return { waiting, working, ready, done }
 }
 
@@ -687,11 +700,14 @@ export function totalProjectsWaitingCount(
   let total = 0
   for (const project of snap.projects) {
     const detail = snap.detailsBySlug[project.slug]
-    if (!detail) continue
+    const pendingP2P = detail
+      ? detail.pendingP2PApprovals.filter((r) => r.status === 'pending').length
+      : 0
     total += computeProjectThreadCounts(
-      detail.threads,
+      detail?.threads ?? [],
       herdrTerminals,
-      detail.pendingP2PApprovals.filter((r) => r.status === 'pending').length,
+      pendingP2P,
+      detail?.project.mainTerminalAddress ?? project.mainTerminalAddress,
     ).waiting
   }
   return total

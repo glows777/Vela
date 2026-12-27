@@ -5,8 +5,9 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { View } from '../frame/view-history.ts'
+import { useHerdrSelector } from '../herdr/herdr-store.ts'
 import {
   hasProjectsV2Bridge,
   shallowEqual,
@@ -19,13 +20,13 @@ import { SidebarProjectsV2 } from './sidebar-projects.tsx'
 export function useAppProjectsV2({
   view,
   navigate,
-  herdrTerminals,
+  legacyLocalConnected,
 }: {
   view: View
   navigate: (next: View, onProceed?: () => void) => void
-  herdrTerminals?: readonly HerdrTerminal[]
+  legacyLocalConnected: boolean
 }) {
-  const enabled = hasProjectsV2Bridge()
+  const hasBridge = hasProjectsV2Bridge()
   const [creatingV2, setCreatingV2] = useState(false)
   const [initialThreadBySlug, setInitialThreadBySlug] = useState<
     Record<string, string | null>
@@ -37,20 +38,33 @@ export function useAppProjectsV2({
   const [, setV2SettingsSlug] = useState<string | null>(null)
 
   useEffect(() => {
-    if (enabled) startProjectsStore()
-  }, [enabled])
+    if (hasBridge) startProjectsStore()
+  }, [hasBridge])
 
-  const projectsSlice = useProjectsSelector(
+  const projectsCore = useProjectsSelector(
     (snap) =>
-      enabled
+      hasBridge
         ? {
             ready: snap.ready,
             error: snap.error,
             projects: snap.projects,
-            waitingCount: totalProjectsWaitingCount(snap, herdrTerminals),
           }
-        : { ready: true, error: null, projects: [], waitingCount: 0 },
+        : { ready: true, error: null, projects: [] },
     shallowEqual,
+  )
+
+  const enabled =
+    hasBridge &&
+    (!legacyLocalConnected ||
+      projectsCore.projects.length > 0 ||
+      view.name === 'project-v2')
+
+  const herdrTerminals = useHerdrSelector((s) =>
+    enabled ? s.terminals : undefined,
+  )
+
+  const waitingCount = useProjectsSelector((snap) =>
+    enabled ? totalProjectsWaitingCount(snap, herdrTerminals) : 0,
   )
 
   const openProjectV2 = useCallback(
@@ -73,18 +87,18 @@ export function useAppProjectsV2({
   useEffect(() => {
     if (
       enabled &&
-      projectsSlice.ready &&
-      !projectsSlice.error &&
+      projectsCore.ready &&
+      !projectsCore.error &&
       view.name === 'project-v2' &&
-      !projectsSlice.projects.some((p) => p.slug === view.slug)
+      !projectsCore.projects.some((p) => p.slug === view.slug)
     ) {
       navigate({ name: 'home' })
     }
   }, [
     enabled,
-    projectsSlice.ready,
-    projectsSlice.error,
-    projectsSlice.projects,
+    projectsCore.ready,
+    projectsCore.error,
+    projectsCore.projects,
     view,
     navigate,
   ])
@@ -97,8 +111,8 @@ export function useAppProjectsV2({
 
   return {
     enabled,
-    projects: projectsSlice.projects,
-    waitingCount: projectsSlice.waitingCount,
+    projects: enabled ? projectsCore.projects : [],
+    waitingCount,
     hasModalOpen: creatingV2 || Boolean(moveTerminalTarget),
     openNewProjectV2: () => setCreatingV2(true),
     initialThreadForView: (activeView: View) =>
@@ -128,7 +142,7 @@ export function useAppProjectsV2({
       ) : undefined,
     dialogsProps: {
       enabled,
-      projects: projectsSlice.projects,
+      projects: enabled ? projectsCore.projects : [],
       creating: creatingV2,
       onCreatingChange: setCreatingV2,
       onCreated: (slug: string) => openProjectV2(slug),
@@ -154,7 +168,6 @@ export function needsHerdrForView(
   creatingFastAgent: boolean,
 ): boolean {
   return (
-    hasProjectsV2Bridge() ||
     paletteOpen ||
     creatingAgent ||
     creatingFastAgent ||
@@ -163,10 +176,4 @@ export function needsHerdrForView(
     view.name === 'archived-agent' ||
     view.name === 'project-v2'
   )
-}
-
-export function herdrTerminalsOf(
-  snapshot: HerdrSnapshot | undefined,
-): readonly HerdrTerminal[] | undefined {
-  return snapshot?.terminals
 }

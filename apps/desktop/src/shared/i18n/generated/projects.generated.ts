@@ -228,6 +228,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.setup.reasonUnknownModel": { readonly model: string | number }
   readonly "projects.v2.ask.lockVersion": { readonly version: string | number }
   readonly "projects.v2.delete.dirtyFiles": { readonly count: number }
+  readonly "projects.v2.delete.inspectionFailed": { readonly count: number }
   readonly "projects.v2.delete.riskyWarning": { readonly count: number }
   readonly "projects.v2.delete.title": { readonly name: string | number }
   readonly "projects.v2.main.sshRepoTag": { readonly machine: string | number }

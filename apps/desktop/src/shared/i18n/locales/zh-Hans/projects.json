@@ -331,6 +331,9 @@
     "other": "{count} 处未提交改动"
   },
   "projects.v2.delete.inspectingWorktrees": "正在检查项目 Worktree…",
+  "projects.v2.delete.inspectionFailed": {
+    "other": "无法检查 {count} 个 Worktree，不能排除存在未提交改动"
+  },
   "projects.v2.delete.riskyWarning": {
     "other": "检测到 {count} 个 Worktree 存在未提交改动或未合并分支"
   },

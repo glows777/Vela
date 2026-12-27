@@ -339,6 +339,10 @@
     "other": "{count} dirty files"
   },
   "projects.v2.delete.inspectingWorktrees": "Inspecting project worktrees…",
+  "projects.v2.delete.inspectionFailed": {
+    "one": "Could not inspect {count} worktree — uncommitted changes cannot be ruled out",
+    "other": "Could not inspect {count} worktrees — uncommitted changes cannot be ruled out"
+  },
   "projects.v2.delete.riskyWarning": {
     "one": "{count} worktree has uncommitted or unmerged changes",
     "other": "{count} worktrees have uncommitted or unmerged changes"

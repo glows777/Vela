@@ -716,7 +716,7 @@ export function installProjectsV2E2EBridge({
 
   const bridge: Partial<DesktopBridge> = {
     channels: async () => [{ name: 'local', description: 'Local' }],
-    connection: async (channel) => ({ connected: channel === 'local' }),
+    connection: async () => ({ connected: false }),
     legacyProjects: emptyList,
     sessions: emptyList,
     messages: async () => ({ messages: [] }),

@@ -8,7 +8,6 @@
 import { Folder, Loader2, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { HerdrMachine, HerdrTerminal } from '../../shared/herdr.ts'
-import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import type {
   ProjectRecord,
   ProjectRepo,
@@ -31,7 +30,10 @@ import {
   createProjectV2,
   deleteProjectV2,
 } from './projects-actions.ts'
-import { inspectProjectWorktreesForDelete } from './projects-worktree-meta.ts'
+import {
+  inspectProjectWorktreesForDelete,
+  type ProjectWorktreeDeleteCheck,
+} from './projects-worktree-meta.ts'
 
 type RepoDraftRow = {
   key: string
@@ -274,12 +276,7 @@ export function DeleteProjectV2Dialog({
   const [checking, setChecking] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
-  const [results, setResults] = useState<
-    Array<{
-      thread: ProjectThreadRef
-      inspection: HerdrWorktreeInspection | null
-    }>
-  >([])
+  const [results, setResults] = useState<ProjectWorktreeDeleteCheck[]>([])
 
   useEffect(() => {
     if (!project) {
@@ -311,6 +308,7 @@ export function DeleteProjectV2Dialog({
         entry.inspection.unpushedCount > 0 ||
         !entry.inspection.landed),
   )
+  const failed = results.filter((entry) => Boolean(entry.error))
 
   const confirmDelete = async () => {
     if (!project || deleting) return
@@ -341,27 +339,53 @@ export function DeleteProjectV2Dialog({
             <Loader2 size={14} className="animate-spin" aria-hidden="true" />
             <span>{t('projects.v2.delete.inspectingWorktrees')}</span>
           </div>
-        ) : risky.length > 0 ? (
+        ) : risky.length > 0 || failed.length > 0 ? (
           <div
             className="flex flex-col gap-2 p-3 rounded-[10px] border border-need-ring bg-need-soft"
             data-delete-worktree-warning="true"
           >
-            <div className="text-[12.5px] font-semibold text-accent-ink">
-              {t('projects.v2.delete.riskyWarning', { count: risky.length })}
-            </div>
-            <ul className="m-0 pl-4 flex flex-col gap-1 text-[12px] text-ink">
-              {risky.map(({ thread, inspection }) => (
-                <li key={thread.id} className="font-mono">
-                  {thread.branch || thread.title}
-                  {inspection?.dirty
-                    ? ` · ${t('projects.v2.delete.dirtyFiles', { count: inspection.dirtyCount })}`
-                    : ''}
-                  {inspection && !inspection.landed
-                    ? ` · ${t('projects.v2.delete.unmerged')}`
-                    : ''}
-                </li>
-              ))}
-            </ul>
+            {risky.length > 0 ? (
+              <>
+                <div className="text-[12.5px] font-semibold text-accent-ink">
+                  {t('projects.v2.delete.riskyWarning', {
+                    count: risky.length,
+                  })}
+                </div>
+                <ul className="m-0 pl-4 flex flex-col gap-1 text-[12px] text-ink">
+                  {risky.map(({ thread, inspection }) => (
+                    <li key={thread.id} className="font-mono">
+                      {thread.branch || thread.title}
+                      {inspection?.dirty
+                        ? ` · ${t('projects.v2.delete.dirtyFiles', { count: inspection.dirtyCount })}`
+                        : ''}
+                      {inspection && !inspection.landed
+                        ? ` · ${t('projects.v2.delete.unmerged')}`
+                        : ''}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+            {failed.length > 0 ? (
+              <>
+                <div className="text-[12.5px] font-semibold text-accent-ink">
+                  {t('projects.v2.delete.inspectionFailed', {
+                    count: failed.length,
+                  })}
+                </div>
+                <ul className="m-0 pl-4 flex flex-col gap-1 text-[12px] text-ink">
+                  {failed.map(({ thread, error: inspectErr }) => (
+                    <li
+                      key={thread.id}
+                      className="font-mono"
+                      data-delete-worktree-error={thread.id}
+                    >
+                      {thread.branch || thread.title} · {inspectErr}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
           </div>
         ) : (
           <p className="m-0 text-[12.5px] text-muted">

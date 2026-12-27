@@ -4,15 +4,7 @@
  * and visibility/focus-gated `herdr.seen`.
  */
 
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { useHerdrSessionArtifacts } from '../artifacts/herdr-artifacts-hook.ts'
 import {
@@ -25,10 +17,7 @@ import {
   IntelligentUiContext,
   useHerdrIntelligentUi,
 } from '../intelligent-ui/index.ts'
-import {
-  collectInlineCardIds,
-  type InlineCardIdSets,
-} from '../projects/project-inline-context.tsx'
+import { collectInlineCardIds } from '../projects/project-inline-context.tsx'
 import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { useHerdrApprovalSlot } from './herdr-approval.tsx'
@@ -42,13 +31,13 @@ import {
 } from './herdr-chat-hooks.ts'
 import {
   HerdrChatComposerDock,
-  HerdrChatFallbackBody,
+  HerdrChatStageBody,
+  type HerdrChatViewProps,
   HerdrTerminalStage,
 } from './herdr-chat-stage.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
-  HerdrEmptyStageHero,
   HerdrEmptyStarterPills,
   isHerdrEmptyLaunch,
 } from './herdr-empty-stage.tsx'
@@ -60,25 +49,18 @@ import {
   isSideChatSupportedTerminal,
   useHerdrSideChat,
 } from './herdr-side-chat.tsx'
-import {
-  deriveHerdrStartupState,
-  HerdrStartupBody,
-} from './herdr-startup-card.tsx'
+import { deriveHerdrStartupState } from './herdr-startup-card.tsx'
 import { useHerdrChatSnapshot } from './herdr-store.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
-import { HerdrTopbar, type HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
+import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
-  HerdrTranscriptBody,
-  herdrAssistantLabel,
   isBindableHerdrTerminal,
   useHerdrTranscript,
   useOptimisticHerdrMessages,
 } from './herdr-transcript.tsx'
-import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { RenameAgentDialog } from './rename-agent-dialog.tsx'
 import { useHerdrCommands } from './use-herdr-commands.ts'
-import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import {
   useDelayedFlag,
   useHerdrRefreshOnExitTerminalMode,
@@ -91,47 +73,12 @@ import {
   formatHerdrCwd,
   formatHerdrEngineLabel,
   type HerdrDrawerTab,
-  type HerdrViewMode,
   herdrTerminalTitle,
 } from './view-helpers.ts'
 
-export type { HerdrDrawerTab }
+export type { HerdrChatViewProps, HerdrDrawerTab }
 
 const LOADING_TRANSCRIPT_DELAY_MS = 140
-
-export type HerdrChatViewProps = {
-  terminal: HerdrTerminal
-  herdrAppAvailable?: boolean
-  snapshot?: HerdrSnapshot
-  onSelectTerminal?: (address: string) => void
-  onResumeTerminal?: (
-    terminal: HerdrTerminal,
-    reused: boolean,
-    options?: { notice?: string; autoFocusComposer?: boolean },
-  ) => void
-  onNewAgent?: (prefill?: NewAgentPrefill) => void
-  tier1Content?: ReactNode
-  approvalSlot?: ReactNode
-  bannerSlot?: ReactNode
-  topbarSlot?: (ctx: HerdrTopbarSlotCtx) => ReactNode
-  topbarExtraRight?: ReactNode
-  streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
-  disableDrawer?: boolean
-  shortcutsDisabled?: boolean
-  allowShortcutsInDialog?: boolean
-  sidebarCollapsed?: boolean
-  isMac?: boolean
-  onToggleSidebar?: () => void
-  initialViewMode?: HerdrViewMode
-  initialDrawer?: HerdrDrawerTab | null
-  initialNotice?: string | null
-  initialPendingMessage?: string | null
-  initialFind?: { query: string; seq: number } | null
-  autoFocusComposer?: boolean
-  startupLaunch?: ActiveHerdrStartup | null
-  onStartupComplete?: () => void
-  onRemoved?: () => void
-}
 
 export function HerdrChatView({
   terminal,
@@ -628,60 +575,36 @@ export function HerdrChatView({
                     isEmptyLaunch && styles.stageInnerCentered,
                   )}
                 >
-                  {isEmptyLaunch && effectiveTranscript ? (
-                    <HerdrEmptyStageHero
-                      terminal={terminal}
-                      engine={detectedEngine ?? 'agent'}
-                      assistantLabel={herdrAssistantLabel(
-                        effectiveTranscript.binding.engine,
-                      )}
-                      starting={isStartingLaunch}
-                      cwd={cwd}
-                      branch={branch}
-                    />
-                  ) : (
-                    <div className={styles.body}>
-                      {tier1Content ? (
-                        tier1Content
-                      ) : startupState && activeStartup ? (
-                        <HerdrStartupBody
-                          firstMessage={activeStartup.request.firstMessage}
-                          state={startupState}
-                          startedAtMs={activeStartup.startedAtMs}
-                          onOpenTerminal={openInteractiveTerminal}
-                        />
-                      ) : effectiveTranscript ? (
-                        <HerdrTranscriptBody
-                          terminal={terminal}
-                          title={title}
-                          state={effectiveTranscript}
-                          livePreview={autoTranscript.livePreview}
-                          loading={autoTranscript.loading}
-                          revalidating={autoTranscript.revalidating}
-                          silentSyncSeq={autoTranscript.silentSyncSeq}
-                          optimisticMessages={optimistic.messages}
-                          optimisticAttachments={optimistic.attachmentsById}
-                          loadingEarlier={autoTranscript.loadingEarlier}
-                          loadEarlierError={autoTranscript.loadEarlierError}
-                          onLoadEarlier={autoTranscript.loadEarlier}
-                          onSelectTerminal={onSelectTerminal}
-                          onOpenTerminal={openInteractiveTerminal}
-                          onOpenWorkspaceFile={
-                            inspectorStatus.onOpenWorkspaceFile
-                          }
-                          messageActionCallbacks={messageActions.callbacks}
-                          conversationRef={conversationRef}
-                        />
-                      ) : (
-                        <HerdrChatFallbackBody
-                          address={terminal.address}
-                          awaitingTranscript={awaitingTranscript}
-                          showColdLoading={showColdLoading}
-                          isLive={isLive}
-                        />
-                      )}
-                    </div>
-                  )}
+                  <HerdrChatStageBody
+                    terminal={terminal}
+                    title={title}
+                    detectedEngine={detectedEngine}
+                    cwd={cwd}
+                    branch={branch}
+                    isLive={isLive}
+                    isEmptyLaunch={isEmptyLaunch}
+                    isStartingLaunch={isStartingLaunch}
+                    tier1Content={tier1Content}
+                    startupState={startupState}
+                    activeStartup={activeStartup}
+                    effectiveTranscript={effectiveTranscript}
+                    livePreview={autoTranscript.livePreview}
+                    loading={autoTranscript.loading}
+                    revalidating={autoTranscript.revalidating}
+                    silentSyncSeq={autoTranscript.silentSyncSeq}
+                    optimisticMessages={optimistic.messages}
+                    optimisticAttachments={optimistic.attachmentsById}
+                    loadingEarlier={autoTranscript.loadingEarlier}
+                    loadEarlierError={autoTranscript.loadEarlierError}
+                    awaitingTranscript={awaitingTranscript}
+                    showColdLoading={showColdLoading}
+                    onLoadEarlier={autoTranscript.loadEarlier}
+                    onSelectTerminal={onSelectTerminal}
+                    onOpenTerminal={openInteractiveTerminal}
+                    onOpenWorkspaceFile={inspectorStatus.onOpenWorkspaceFile}
+                    messageActionCallbacks={messageActions.callbacks}
+                    conversationRef={conversationRef}
+                  />
 
                   {renderedStreamFooter}
 

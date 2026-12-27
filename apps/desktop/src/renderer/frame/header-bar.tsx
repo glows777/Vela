@@ -14,7 +14,7 @@ import { TurningText } from '../ui/turning-text.tsx'
 import { styles } from './header-bar-styles.ts'
 
 /** 52px conversation bar: optional sidebar expand toggle, page/project title, and right actions. */
-function HeaderBar({
+export function HeaderBar({
   project,
   homeDir,
   title,
@@ -200,12 +200,13 @@ function HeaderBar({
   )
 }
 
-/** App-level `HeaderBar` adapter keeping `app.tsx` concise and within size budget. */
-export function AppHeaderBar({
+/** App-level `HeaderBar` props builder keeping `app.tsx` concise and within size budget. */
+export function buildHeaderBarProps({
   project,
   homeDir,
   title,
   fullViewSession,
+  fullViewFallbackTitle,
   sidebarCollapsed,
   isMac,
   hasSessionsRail,
@@ -223,6 +224,7 @@ export function AppHeaderBar({
   homeDir?: string
   title?: string
   fullViewSession?: Session
+  fullViewFallbackTitle: string
   sidebarCollapsed: boolean
   isMac: boolean
   hasSessionsRail: boolean
@@ -235,37 +237,31 @@ export function AppHeaderBar({
   onTogglePanel: () => void
   onToggleInspector: () => void
   onOpenProjectSettings: (projectId: string) => void
-}) {
-  const { t } = useI18n()
+}): Parameters<typeof HeaderBar>[0] {
   const inFullView = Boolean(fullViewSession)
-  return (
-    <HeaderBar
-      project={project}
-      homeDir={homeDir}
-      title={title}
-      fullViewTitle={
-        inFullView
-          ? fullViewSession?.task || t('common.session.newThread')
-          : undefined
-      }
-      sidebarCollapsed={sidebarCollapsed}
-      isMac={isMac}
-      panelOpen={hasSessionsRail ? threadsOpen && !inFullView : undefined}
-      panelCount={hasSessionsRail ? activeThreadCount : undefined}
-      panelKind="threads"
-      inspectorOpen={inspectable ? inspectorOpen : undefined}
-      onToggleSidebar={onToggleSidebar}
-      onTogglePanel={hasSessionsRail ? onTogglePanel : undefined}
-      onToggleInspector={inspectable ? onToggleInspector : undefined}
-      onNewMainSession={
-        project && mainSession.sessionId && !inFullView
-          ? () => mainSession.openDialog(project)
-          : undefined
-      }
-      previousMainCount={!inFullView ? mainSession.previousCount : 0}
-      previousMainOpen={mainSession.historyOpen}
-      onTogglePreviousMain={mainSession.controller?.toggleHistory}
-      onOpenProjectSettings={project ? onOpenProjectSettings : undefined}
-    />
-  )
+  return {
+    project,
+    homeDir,
+    title,
+    fullViewTitle: inFullView
+      ? fullViewSession?.task || fullViewFallbackTitle
+      : undefined,
+    sidebarCollapsed,
+    isMac,
+    panelOpen: hasSessionsRail ? threadsOpen && !inFullView : undefined,
+    panelCount: hasSessionsRail ? activeThreadCount : undefined,
+    panelKind: 'threads',
+    inspectorOpen: inspectable ? inspectorOpen : undefined,
+    onToggleSidebar,
+    onTogglePanel: hasSessionsRail ? onTogglePanel : undefined,
+    onToggleInspector: inspectable ? onToggleInspector : undefined,
+    onNewMainSession:
+      project && mainSession.sessionId && !inFullView
+        ? () => mainSession.openDialog(project)
+        : undefined,
+    previousMainCount: !inFullView ? mainSession.previousCount : 0,
+    previousMainOpen: mainSession.historyOpen,
+    onTogglePreviousMain: mainSession.controller?.toggleHistory,
+    onOpenProjectSettings: project ? onOpenProjectSettings : undefined,
+  }
 }

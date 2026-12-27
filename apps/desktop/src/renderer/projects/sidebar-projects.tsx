@@ -159,6 +159,8 @@ export function SidebarProjectsV2({
               detail?.threads ?? [],
               herdrTerminals,
               pendingP2P,
+              detail?.project.mainTerminalAddress ??
+                project.mainTerminalAddress,
             )
             const isCurrent = current === `project-v2:${project.slug}`
             const jumpIndex =

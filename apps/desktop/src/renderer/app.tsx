@@ -19,7 +19,7 @@ import {
 } from './frame/app-palette.ts'
 import { AppStage } from './frame/app-stage.tsx'
 import { BootScreen } from './frame/boot-screen.tsx'
-import { AppHeaderBar } from './frame/header-bar.tsx'
+import { buildHeaderBarProps, HeaderBar } from './frame/header-bar.tsx'
 import { cycleLandmarkFocus } from './frame/landmark-focus.ts'
 import {
   getLayoutSnapshot,
@@ -57,7 +57,6 @@ import type { Panel } from './panel.ts'
 import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { useMainSession } from './project/use-main-session.ts'
 import {
-  herdrTerminalsOf,
   needsHerdrForView,
   sidebarCurrentForView,
   useAppProjectsV2,
@@ -89,7 +88,7 @@ const openAgentInHerdr = (a: string) =>
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home or one project. */
 export function App({ resume }: { resume?: Resume }) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const snapshot = useFrameSnapshot()
   const herdrReady = useHerdrReady()
   const [creating, setCreating] = useState(false)
@@ -140,7 +139,7 @@ export function App({ resume }: { resume?: Resume }) {
   const projectsV2 = useAppProjectsV2({
     view,
     navigate,
-    herdrTerminals: herdrTerminalsOf(herdrSnapshot),
+    legacyLocalConnected: snapshot.connections.local?.connected === true,
   })
   const project =
     view.name === 'project'
@@ -591,23 +590,26 @@ export function App({ resume }: { resume?: Resume }) {
   const mod = isMac ? '⌘' : 'Ctrl+'
   const heading = pageHeadingFor(view, snapshot.sessions, locale)
   const headerBar = (
-    <AppHeaderBar
-      project={project}
-      homeDir={homeDir}
-      title={heading.title}
-      fullViewSession={fullViewSession}
-      sidebarCollapsed={sidebarCollapsed}
-      isMac={isMac}
-      hasSessionsRail={hasSessionsRail}
-      threadsOpen={threadsOpen}
-      activeThreadCount={threadCounts.active}
-      inspectable={Boolean(inspectableSession)}
-      inspectorOpen={inspectorOpen}
-      mainSession={mainSession}
-      onToggleSidebar={toggleSidebar}
-      onTogglePanel={toggleThreadsPanel}
-      onToggleInspector={toggleInspector}
-      onOpenProjectSettings={openProjectSettings}
+    <HeaderBar
+      {...buildHeaderBarProps({
+        project,
+        homeDir,
+        title: heading.title,
+        fullViewSession,
+        fullViewFallbackTitle: t('common.session.newThread'),
+        sidebarCollapsed,
+        isMac,
+        hasSessionsRail,
+        threadsOpen,
+        activeThreadCount: threadCounts.active,
+        inspectable: Boolean(inspectableSession),
+        inspectorOpen,
+        mainSession,
+        onToggleSidebar: toggleSidebar,
+        onTogglePanel: toggleThreadsPanel,
+        onToggleInspector: toggleInspector,
+        onOpenProjectSettings: openProjectSettings,
+      })}
     />
   )
 
