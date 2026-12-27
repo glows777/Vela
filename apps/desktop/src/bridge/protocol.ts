@@ -6,6 +6,8 @@
 
 import { HcReplyError } from '../main/herdr/client.ts'
 import { isRecord } from '../main/herdr/model.ts'
+import { ProjectConflictError } from '../main/projects/approval-lock.ts'
+import { ProjectP2PError } from '../main/projects/p2p-delivery.ts'
 import {
   BRIDGE_DEFAULT_HOST,
   BRIDGE_DEFAULT_PORT,
@@ -74,6 +76,23 @@ export const DEFAULT_BRIDGE_NOTIFICATION_SETTINGS: BridgeNotificationSettings =
 export function toBridgeErrorPayload(error: unknown): BridgeErrorPayload {
   if (error instanceof BridgeRpcError) {
     return { code: error.code, message: error.message }
+  }
+  if (error instanceof ProjectConflictError) {
+    return {
+      code: 'invalid_request',
+      message: error.message,
+      status: 409,
+      conflictCode: error.code,
+      reason: error.reason,
+    }
+  }
+  if (error instanceof ProjectP2PError) {
+    return {
+      code: error.bridgeErrorCode,
+      message: error.message,
+      status: error.statusCode,
+      p2pCode: error.code,
+    }
   }
   if (error instanceof HcReplyError) {
     return { code: 'herdr_error', message: error.message }

@@ -933,7 +933,7 @@ public extension GeneratedProtocol {
         public var sessionId: String?
         public var transcriptPath: String?
         public var terminalAddress: String
-        public var archivedAt: Int
+        public var archivedAt: Int64
         public var canReopen: Bool
 
         public init(
@@ -947,7 +947,7 @@ public extension GeneratedProtocol {
             sessionId: String? = nil,
             transcriptPath: String? = nil,
             terminalAddress: String,
-            archivedAt: Int,
+            archivedAt: Int64,
             canReopen: Bool
         ) {
             self.id = id
@@ -2052,13 +2052,13 @@ public extension GeneratedProtocol {
     struct HerdrQueuedItemSummary: Codable, Sendable, Equatable {
         public var id: String
         public var text: String
-        public var createdAt: Int
+        public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentMeta]
 
         public init(
             id: String,
             text: String,
-            createdAt: Int,
+            createdAt: Int64,
             attachments: [HerdrQueueAttachmentMeta]
         ) {
             self.id = id
@@ -2663,14 +2663,14 @@ public extension GeneratedProtocol {
         public var terminal: String
         public var text: String
         public var sendAt: Int
-        public var createdAt: Int
+        public var createdAt: Int64
         public var lastError: String?
 
         public init(
             terminal: String,
             text: String,
             sendAt: Int,
-            createdAt: Int,
+            createdAt: Int64,
             lastError: String? = nil
         ) {
             self.terminal = terminal
@@ -3563,13 +3563,13 @@ public extension GeneratedProtocol {
     struct HerdrTakenQueuedItem: Codable, Sendable, Equatable {
         public var id: String
         public var text: String
-        public var createdAt: Int
+        public var createdAt: Int64
         public var attachments: [HerdrQueueAttachmentInput]
 
         public init(
             id: String,
             text: String,
-            createdAt: Int,
+            createdAt: Int64,
             attachments: [HerdrQueueAttachmentInput]
         ) {
             self.id = id

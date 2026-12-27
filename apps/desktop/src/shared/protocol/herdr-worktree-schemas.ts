@@ -108,7 +108,7 @@ export const HerdrInspectWorktreeInputSchema = z
   })
   .meta({ id: 'HerdrInspectWorktreeInput' })
 
-const HerdrWorktreeInspectionSchema = z
+export const HerdrWorktreeInspectionSchema = z
   .object({
     machine: z.string().nullable(),
     isGitRepo: z.boolean(),

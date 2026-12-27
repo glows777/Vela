@@ -44,6 +44,13 @@ type HostServiceCallerContext<TSender = unknown> = {
   readonly authorize?: HostServiceAuthorizeHook
 }
 
+type HostServicePreAuthorizeHook = (input: {
+  readonly scope: string
+  readonly method: string
+  readonly caller: RpcCallerContext
+  readonly rawRequest: Record<string, unknown>
+}) => void
+
 type HostDomainRegistration<
   TScope extends string = string,
   TMethods extends RpcMethodMap = RpcMethodMap,
@@ -54,6 +61,8 @@ type HostDomainRegistration<
     request: InferContractParamsUnion<TMethods>,
     ctx: HostServiceCallerContext<TSender>,
   ) => unknown | Promise<unknown>
+  /** Optional caller-aware authorization check invoked BEFORE parameter validation. */
+  readonly preAuthorize?: HostServicePreAuthorizeHook
   /** Optional local-IPC validation error mapper (e.g. `TypeError` / `RangeError`). */
   readonly mapValidationError?: (error: BridgeRpcError) => Error
 }
@@ -74,6 +83,7 @@ type InternalDomainEntry = {
     request: unknown,
     ctx: HostServiceCallerContext<unknown>,
   ) => unknown | Promise<unknown>
+  readonly preAuthorize?: HostServicePreAuthorizeHook
   readonly mapValidationError?: (error: BridgeRpcError) => Error
 }
 
@@ -101,6 +111,7 @@ export class HostServiceRouter {
         RpcMethodMap
       >,
       handler: registration.handler as InternalDomainEntry['handler'],
+      preAuthorize: registration.preAuthorize,
       mapValidationError: registration.mapValidationError,
     }
     this.domains.set(scope, entry)
@@ -192,6 +203,15 @@ export class HostServiceRouter {
         'unauthorized',
         `Method '${scope}.${resolved.method}' is not exposed to '${ctx.caller}' callers`,
       )
+    }
+
+    if (entry.preAuthorize) {
+      entry.preAuthorize({
+        scope,
+        method: resolved.method,
+        caller: ctx.caller,
+        rawRequest: rawRequest as Record<string, unknown>,
+      })
     }
 
     let parsed: unknown

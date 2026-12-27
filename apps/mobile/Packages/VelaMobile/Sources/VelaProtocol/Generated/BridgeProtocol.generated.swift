@@ -14,13 +14,25 @@ public enum GeneratedProtocol {
     public struct BridgeErrorPayload: Codable, Sendable, Equatable {
         public var code: BridgeErrorCode
         public var message: String
+        public var status: Int?
+        public var conflictCode: String?
+        public var p2pCode: String?
+        public var reason: String?
 
         public init(
             code: BridgeErrorCode,
-            message: String
+            message: String,
+            status: Int? = nil,
+            conflictCode: String? = nil,
+            p2pCode: String? = nil,
+            reason: String? = nil
         ) {
             self.code = code
             self.message = message
+            self.status = status
+            self.conflictCode = conflictCode
+            self.p2pCode = p2pCode
+            self.reason = reason
         }
     }
 
@@ -196,6 +208,7 @@ public enum GeneratedProtocol {
         case workspace
         case bridge
         case ui
+        case projects
     }
 
     public struct BridgeTestNotificationError: Codable, Sendable, Equatable {

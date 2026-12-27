@@ -1,7 +1,7 @@
 /**
- * Mounts Host Bridge domains (`herdr`, `workspace`, `bridge`, `ui`) onto the
- * shared Electron-free `HostServiceRouter` and routes authenticated Bridge
- * WebSocket requests with `caller: 'bridge'` exposure enforcement.
+ * Mounts Host Bridge domains (`herdr`, `workspace`, `bridge`, `ui`, `projects`)
+ * onto the shared Electron-free `HostServiceRouter` and routes authenticated
+ * Bridge WebSocket requests with `caller: 'bridge'` exposure enforcement.
  */
 
 import { isRecord } from '../main/herdr/model.ts'
@@ -20,7 +20,11 @@ import {
   type WorkspaceResolverSource,
 } from '../main/protocol-router/index.ts'
 import type { BridgeUiCompiler } from './intelligent-ui.ts'
-import { type BridgeRequestScope, toBridgeErrorPayload } from './protocol.ts'
+import {
+  type BridgeRequestScope,
+  BridgeRpcError,
+  toBridgeErrorPayload,
+} from './protocol.ts'
 import { type ConnectedBridgeClient, sendTextSafe } from './server-ws.ts'
 
 export type BridgeRouterSession = {
@@ -131,6 +135,12 @@ export function mountBridgeRouterSession(params: {
       syncConfigFromDisk()
       if (client.closed) return
       try {
+        if (scope === 'projects' && !router.hasDomain('projects')) {
+          throw new BridgeRpcError(
+            'not_configured',
+            'Projects runtime is not attached to this Host Bridge.',
+          )
+        }
         const data =
           scope === 'herdr'
             ? await dispatchHerdrWithBookkeeping(client, payload)

@@ -16,6 +16,8 @@ function parseBridgeCliArgs(argv: readonly string[]): {
   port: number
   name?: string
   configPath?: string
+  velaAgentDir?: string
+  enableProjects: boolean
   enableVelaDaemon: boolean
   printPair: boolean
 } {
@@ -25,6 +27,8 @@ function parseBridgeCliArgs(argv: readonly string[]): {
     : BRIDGE_DEFAULT_PORT
   let name: string | undefined
   let configPath: string | undefined
+  let velaAgentDir = process.env.VELA_AGENT_DIR?.trim() || undefined
+  let enableProjects = true
   let enableVelaDaemon = true
   let printPair = false
 
@@ -38,6 +42,10 @@ function parseBridgeCliArgs(argv: readonly string[]): {
       name = argv[++i]
     } else if (arg === '--config' && argv[i + 1]) {
       configPath = argv[++i]
+    } else if (arg === '--vela-agent-dir' && argv[i + 1]) {
+      velaAgentDir = argv[++i]
+    } else if (arg === '--no-projects') {
+      enableProjects = false
     } else if (arg === '--no-vela-daemon') {
       enableVelaDaemon = false
     } else if (arg === '--print-pair') {
@@ -46,12 +54,14 @@ function parseBridgeCliArgs(argv: readonly string[]): {
       console.log(
         [
           'Usage: bun run --cwd apps/desktop bridge [options]',
-          `  --host <host>        Bind host: 127.0.0.1 (default) or "tailscale" (refuses 0.0.0.0)`,
-          `  --port <port>        Listen port (default ${BRIDGE_DEFAULT_PORT})`,
-          '  --name <hostName>    Display name shown in Vela iOS',
-          '  --config <path>      Custom mobile-bridge.json path',
-          '  --no-vela-daemon     Skip optional local vela-ipc.sock attachment',
-          '  --print-pair         Print QR code and pairing URI on startup',
+          `  --host <host>            Bind host: 127.0.0.1 (default) or "tailscale" (refuses 0.0.0.0)`,
+          `  --port <port>            Listen port (default ${BRIDGE_DEFAULT_PORT})`,
+          '  --name <hostName>        Display name shown in Vela iOS',
+          '  --config <path>          Custom mobile-bridge.json path',
+          '  --vela-agent-dir <path>  Custom Vela data dir (default ~/.vela)',
+          '  --no-projects            Skip headless ProjectRuntime startup',
+          '  --no-vela-daemon         Skip optional local vela-ipc.sock attachment',
+          '  --print-pair             Print QR code and pairing URI on startup',
         ].join('\n'),
       )
       process.exit(0)
@@ -63,7 +73,16 @@ function parseBridgeCliArgs(argv: readonly string[]): {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     throw new RangeError(`Invalid bridge port: ${port}`)
   }
-  return { host, port, name, configPath, enableVelaDaemon, printPair }
+  return {
+    host,
+    port,
+    name,
+    configPath,
+    velaAgentDir,
+    enableProjects,
+    enableVelaDaemon,
+    printPair,
+  }
 }
 
 if (import.meta.main) {
@@ -75,6 +94,8 @@ if (import.meta.main) {
     configOptions: args.configPath
       ? { configPath: args.configPath }
       : undefined,
+    velaAgentDir: args.velaAgentDir,
+    enableProjects: args.enableProjects,
     enableVelaDaemon: args.enableVelaDaemon,
     onError: (context, error) => {
       const detail = error instanceof Error ? error.message : String(error)
@@ -83,7 +104,7 @@ if (import.meta.main) {
   })
 
   console.log(
-    `Vela Host Bridge listening on ${bridge.baseUrl} (server="${bridge.config.serverName}", id=${bridge.config.serverId}, velaDaemon=${bridge.isVelaDaemonConnected() ? 'connected' : 'absent'})`,
+    `Vela Host Bridge listening on ${bridge.baseUrl} (server="${bridge.config.serverName}", id=${bridge.config.serverId}, projects=${bridge.isProjectsEnabled() ? 'active' : 'inactive'}, velaDaemon=${bridge.isVelaDaemonConnected() ? 'connected' : 'absent'})`,
   )
   console.log(
     `Config: ${bridge.configPath} (run "bun run --cwd apps/desktop bridge:pair" to print QR pairing URI)`,

@@ -20,6 +20,7 @@ public enum BridgePushEvent: Sendable, Equatable {
     case transcript(HerdrTranscriptState<ChatMessage>)
     case livePreview(HerdrLivePreview)
     case attachEvent(streamId: String, event: HerdrAttachEvent)
+    case project(ProjectBridgeEvent)
     case ptyFrame(PTYFrame)
     case wireError(String)
 }
@@ -29,9 +30,16 @@ public enum BridgeClientError: Error, LocalizedError, Sendable, Equatable {
     case disconnected(String)
     case invalidHealthStatus(statusCode: Int, message: String)
     case unhealthyBridge(String)
-    case rpcError(code: String, message: String)
+    case rpcError(code: String, message: String, detail: BridgeErrorPayload? = nil)
     case rpcTimeout(requestId: String)
     case invalidEnvelope(String)
+
+    public var isApprovalConflict: Bool {
+        if case .rpcError(_, _, let detail) = self {
+            return detail?.isConflict == true
+        }
+        return false
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -46,7 +54,7 @@ public enum BridgeClientError: Error, LocalizedError, Sendable, Equatable {
             return "Host Bridge health check failed (HTTP \(statusCode)): \(message)"
         case .unhealthyBridge(let reason):
             return "Host Bridge reported unhealthy status: \(reason)"
-        case .rpcError(let code, let message):
+        case .rpcError(let code, let message, _):
             return "Bridge RPC error [\(code)]: \(message)"
         case .rpcTimeout(let requestId):
             return "Bridge RPC request '\(requestId)' timed out."
@@ -98,6 +106,10 @@ public enum BridgeWireParser {
         let data: HerdrAttachEvent
     }
 
+    private struct ProjectEventEnvelope: Decodable {
+        let data: ProjectBridgeEvent
+    }
+
     public static func parseServerText(_ text: String) throws -> BridgeInboundMessage {
         guard let rawData = text.data(using: .utf8) else {
             throw BridgeClientError.invalidEnvelope("Server text frame is not valid UTF-8.")
@@ -146,6 +158,9 @@ public enum BridgeWireParser {
                 }
                 let env = try decoder.decode(AttachEnvelope.self, from: rawData)
                 return .event(.attachEvent(streamId: streamId, event: env.data))
+            case "project":
+                let env = try decoder.decode(ProjectEventEnvelope.self, from: rawData)
+                return .event(.project(env.data))
             default:
                 throw BridgeClientError.invalidEnvelope("Unknown server push event '\(eventProbe.event)'.")
             }
@@ -639,7 +654,10 @@ public actor BridgeClient {
         case .responseOK(let id, let data):
             resolvePendingRPC(id: id, data: data)
         case .responseError(let id, let error):
-            failPendingRPC(id: id, error: BridgeClientError.rpcError(code: error.code, message: error.message))
+            failPendingRPC(
+                id: id,
+                error: BridgeClientError.rpcError(code: error.code, message: error.message, detail: error)
+            )
         case .event(let pushEvent):
             broadcast(pushEvent)
         }

@@ -8,7 +8,23 @@ export const TIMESTAMP_INT64_FIELDS = new Set([
   'finished_ms',
   'status_ms',
   'since_ms',
+  'createdAt',
   'updatedAt',
+  'archivedAt',
+  'startedAt',
+  'finishedAt',
+  'handedOffAt',
+  'dismissedAt',
+  'lastWriteAt',
+  'lastReadAt',
+  'addedAt',
+  'lastRunAt',
+  'observedAt',
+  'grantedAt',
+  'resolvedAt',
+  'deliveredAt',
+  'repliedAt',
+  'reconciledAt',
   'uptimeMs',
   'observedAtMs',
   'activityMs',
@@ -67,6 +83,14 @@ export const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
   HerdrBranchResult: {
     true: 'ok',
     false: 'error',
+  },
+  ProjectSleepThreadResult: {
+    true: 'slept',
+    false: 'skipped',
+  },
+  ProjectWakeThreadResult: {
+    true: 'woken',
+    false: 'failed',
   },
 }
 

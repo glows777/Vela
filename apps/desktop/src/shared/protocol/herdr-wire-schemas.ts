@@ -31,7 +31,7 @@ export {
   HerdrTransportRetryStateSchema,
 }
 
-const HerdrStatusSchema = z
+export const HerdrStatusSchema = z
   .object({
     state: z.string(),
     app: z.string().optional(),

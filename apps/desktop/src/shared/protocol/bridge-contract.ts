@@ -40,6 +40,10 @@ const BridgeErrorPayloadSchema = z
   .object({
     code: BridgeErrorCodeSchema,
     message: z.string(),
+    status: z.number().int().optional(),
+    conflictCode: z.string().optional(),
+    p2pCode: z.string().optional(),
+    reason: z.string().optional(),
   })
   .meta({ id: 'BridgeErrorPayload' })
 
@@ -106,7 +110,7 @@ const BridgeTestNotificationResultSchema = z
   .meta({ id: 'BridgeTestNotificationResult' })
 
 const BridgeRequestScopeSchema = z
-  .enum(['herdr', 'workspace', 'bridge', 'ui'])
+  .enum(['herdr', 'workspace', 'bridge', 'ui', 'projects'])
   .meta({ id: 'BridgeRequestScope' })
 
 export type BridgeErrorPayload = z.infer<typeof BridgeErrorPayloadSchema>
@@ -282,7 +286,8 @@ const BridgeClientReqFrameSchema = z.object({
       val !== 'herdr' &&
       val !== 'workspace' &&
       val !== 'bridge' &&
-      val !== 'ui'
+      val !== 'ui' &&
+      val !== 'projects'
     ) {
       ctx.addIssue({
         code: 'custom',

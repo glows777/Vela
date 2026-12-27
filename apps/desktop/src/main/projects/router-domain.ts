@@ -321,22 +321,69 @@ async function dispatchProjectsRequest(
 }
 
 const REDACTED_RPC_ENV_KEYS = new Set(['VELA_PROJECT_TOKEN'])
+const BRIDGE_RESTRICTED_LIBRARY_ACTIONS = new Set([
+  'linkFolder',
+  'unlinkFolder',
+])
+
+/**
+ * Fail-closed Bridge security boundary for desktop-only local host filesystem
+ * operations nested under `projects.library` (`linkFolder`, `unlinkFolder`,
+ * arbitrary host `sourcePath` reads on `upload`/`registerArtifact`, and
+ * unlinking `@linked` folders via `removeEntry`).
+ */
+function assertBridgeAllowedProjectsRequest(
+  method: string,
+  request: Record<string, unknown>,
+): void {
+  if (method !== 'library') return
+  const action = typeof request.action === 'string' ? request.action : ''
+  if (BRIDGE_RESTRICTED_LIBRARY_ACTIONS.has(action)) {
+    throw new BridgeRpcError(
+      'unauthorized',
+      `Method 'projects.library.${action}' is restricted to local-electron-only.`,
+    )
+  }
+  if (
+    (action === 'upload' || action === 'registerArtifact') &&
+    request.sourcePath !== undefined
+  ) {
+    throw new BridgeRpcError(
+      'unauthorized',
+      `Passing host 'sourcePath' to 'projects.library.${action}' is restricted to local-electron-only; send inline content instead.`,
+    )
+  }
+  if (action === 'removeEntry') {
+    const target =
+      typeof request.targetPath === 'string'
+        ? request.targetPath.trim().toLowerCase()
+        : ''
+    if (target === '@linked' || target.startsWith('@linked/')) {
+      throw new BridgeRpcError(
+        'unauthorized',
+        "Removing '@linked' host folders via 'projects.library.removeEntry' is restricted to local-electron-only.",
+      )
+    }
+  }
+}
 
 /**
  * Defense-in-depth boundary sanitizer: strips secret per-process bearer tokens
- * (`VELA_PROJECT_TOKEN`) from all serialized RPC responses so spawned Worker
- * or handed-off Main credentials can never leak into caller tool output or transcripts.
+ * (`VELA_PROJECT_TOKEN`) from all serialized RPC responses and live Bridge events
+ * so spawned Worker or handed-off Main credentials can never leak over the wire.
  */
-function redactProjectRpcSecrets(value: unknown): unknown {
+export function redactProjectRpcSecrets<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(redactProjectRpcSecrets)
+  if (Array.isArray(value)) {
+    return value.map((item) => redactProjectRpcSecrets(item)) as T
+  }
   if (Object.getPrototypeOf(value) !== Object.prototype) return value
   const sanitized: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value)) {
     if (REDACTED_RPC_ENV_KEYS.has(key)) continue
     sanitized[key] = redactProjectRpcSecrets(entry)
   }
-  return sanitized
+  return sanitized as T
 }
 
 export function registerProjectsDomain(
@@ -347,7 +394,18 @@ export function registerProjectsDomain(
   return router.registerDomain(
     {
       contract: projectsRpcContract,
+      preAuthorize: ({ method, caller, rawRequest }) => {
+        if (caller === 'bridge') {
+          assertBridgeAllowedProjectsRequest(method, rawRequest)
+        }
+      },
       handler: async (req, ctx) => {
+        if (ctx.caller === 'bridge') {
+          assertBridgeAllowedProjectsRequest(
+            req.method,
+            req as unknown as Record<string, unknown>,
+          )
+        }
         const claims = extractClaims(ctx.caller, ctx.sender)
         return redactProjectRpcSecrets(
           await dispatchProjectsRequest(runtime, req, claims),
