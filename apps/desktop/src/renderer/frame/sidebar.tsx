@@ -227,6 +227,8 @@ export function Sidebar({
   onNewSession,
   onOpenPalette,
   onNewProject,
+  projectsSection,
+  projectsJumpCount,
   agentsSection,
   footerExtra,
   appearance,
@@ -263,6 +265,10 @@ export function Sidebar({
   onNewSession: () => void
   onOpenPalette: () => void
   onNewProject: () => void
+  /** Optional Projects v2 sidebar section replacing legacy Projects when enabled. */
+  projectsSection?: ReactNode
+  /** Number of visible project jump slots when `projectsSection` overrides legacy `projects`. */
+  projectsJumpCount?: number
   /** Mount point between Projects and the footer for the Agents section. */
   agentsSection?: ReactNode
   /** Optional extra footer status row rendered below Lark and above Settings. */
@@ -306,6 +312,7 @@ export function Sidebar({
   }, [])
 
   useEffect(() => {
+    if (projectsSection !== undefined) return
     registerSidebarJumpTargets(
       'projects',
       projects.slice(0, MAX_SIDEBAR_JUMP_TARGETS).map((project) => ({
@@ -314,9 +321,12 @@ export function Sidebar({
       })),
     )
     return () => registerSidebarJumpTargets('projects', [])
-  }, [projects, onProject])
+  }, [projectsSection, projects, onProject])
 
-  const projectJumpCount = Math.min(MAX_SIDEBAR_JUMP_TARGETS, projects.length)
+  const projectJumpCount = Math.min(
+    MAX_SIDEBAR_JUMP_TARGETS,
+    projectsJumpCount ?? projects.length,
+  )
   const effectiveShowJumpBadges = Boolean(showJumpBadges && !sidebarCollapsed)
 
   const resolvedWidth =
@@ -522,109 +532,119 @@ export function Sidebar({
                   onClick={onMemory}
                 />
               </nav>
-              <section
-                className={styles.projects}
-                aria-label={t('nav.sidebar.projects')}
-              >
-                <div
-                  className={styles.sectionHead}
-                  data-empty={projects.length === 0 ? 'true' : undefined}
+              {projectsSection ?? (
+                <section
+                  className={styles.projects}
+                  aria-label={t('nav.sidebar.projects')}
                 >
-                  <h2 className={styles.label}>{t('nav.sidebar.projects')}</h2>
-                  <button
-                    type="button"
-                    className={styles.add}
-                    aria-label={t('nav.sidebar.newProject')}
-                    onClick={onNewProject}
+                  <div
+                    className={styles.sectionHead}
+                    data-empty={projects.length === 0 ? 'true' : undefined}
                   >
-                    <Plus size={14} aria-hidden="true" />
-                  </button>
-                </div>
-                {projects.length === 0 ? (
-                  <p className={styles.empty}>{t('nav.sidebar.noProjects')}</p>
-                ) : (
-                  <ul className={styles.list}>
-                    {projects.map((project, index) => {
-                      const tone = projectTone(project, sessions)
-                      const jumpIndex =
-                        index < MAX_SIDEBAR_JUMP_TARGETS ? index + 1 : undefined
-                      const showJump =
-                        effectiveShowJumpBadges && jumpIndex !== undefined
-                      return (
-                        <li key={project.id}>
-                          <button
-                            type="button"
-                            className={cn(styles.row, styles.rowPill)}
-                            data-sidebar-jump-index={jumpIndex}
-                            aria-current={
-                              current === project.id ? 'page' : undefined
-                            }
-                            onClick={() => onProject(project.id)}
-                            onContextMenu={(event) => {
-                              event.preventDefault()
-                              void handleProjectContextMenu(
-                                project,
-                                event.currentTarget,
-                              )
-                            }}
-                          >
-                            {current === project.id ? (
-                              <NavPill
-                                layoutId={SIDEBAR_PILL_ID}
-                                dependency={current}
-                                className={styles.navPill}
-                              />
-                            ) : null}
-                            <span className={styles.icon} aria-hidden="true">
-                              {project.channel === 'lark' ? (
-                                <MessagesSquare size={15} />
-                              ) : (
-                                <Folder size={15} />
-                              )}
-                            </span>
-                            <span
-                              className={[
-                                styles.rowLabel,
-                                projectIsUnnamed(project) ? styles.unnamed : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' ')}
-                              title={
-                                project.channel === 'lark'
-                                  ? project.id
-                                  : project.cwd
+                    <h2 className={styles.label}>
+                      {t('nav.sidebar.projects')}
+                    </h2>
+                    <button
+                      type="button"
+                      className={styles.add}
+                      aria-label={t('nav.sidebar.newProject')}
+                      onClick={onNewProject}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {projects.length === 0 ? (
+                    <p className={styles.empty}>
+                      {t('nav.sidebar.noProjects')}
+                    </p>
+                  ) : (
+                    <ul className={styles.list}>
+                      {projects.map((project, index) => {
+                        const tone = projectTone(project, sessions)
+                        const jumpIndex =
+                          index < MAX_SIDEBAR_JUMP_TARGETS
+                            ? index + 1
+                            : undefined
+                        const showJump =
+                          effectiveShowJumpBadges && jumpIndex !== undefined
+                        return (
+                          <li key={project.id}>
+                            <button
+                              type="button"
+                              className={cn(styles.row, styles.rowPill)}
+                              data-sidebar-jump-index={jumpIndex}
+                              aria-current={
+                                current === project.id ? 'page' : undefined
                               }
+                              onClick={() => onProject(project.id)}
+                              onContextMenu={(event) => {
+                                event.preventDefault()
+                                void handleProjectContextMenu(
+                                  project,
+                                  event.currentTarget,
+                                )
+                              }}
                             >
-                              {projectName(project, locale)}
-                            </span>
-                            {/* The icon shows the kind; screen readers hear it with the name. */}
-                            <span className={styles.srOnly}>
-                              {projectTag(project, locale)}
-                            </span>
-                            {showJump ? (
-                              <span
-                                className={styles.jumpBadge}
-                                data-sidebar-jump-badge={jumpIndex}
-                                aria-hidden="true"
-                              >
-                                {jumpIndex}
+                              {current === project.id ? (
+                                <NavPill
+                                  layoutId={SIDEBAR_PILL_ID}
+                                  dependency={current}
+                                  className={styles.navPill}
+                                />
+                              ) : null}
+                              <span className={styles.icon} aria-hidden="true">
+                                {project.channel === 'lark' ? (
+                                  <MessagesSquare size={15} />
+                                ) : (
+                                  <Folder size={15} />
+                                )}
                               </span>
-                            ) : tone !== 'idle' ? (
                               <span
                                 className={[
-                                  styles.dot,
-                                  styles[`dot_${tone}`],
-                                ].join(' ')}
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )}
-              </section>
+                                  styles.rowLabel,
+                                  projectIsUnnamed(project)
+                                    ? styles.unnamed
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' ')}
+                                title={
+                                  project.channel === 'lark'
+                                    ? project.id
+                                    : project.cwd
+                                }
+                              >
+                                {projectName(project, locale)}
+                              </span>
+                              {/* The icon shows the kind; screen readers hear it with the name. */}
+                              <span className={styles.srOnly}>
+                                {projectTag(project, locale)}
+                              </span>
+                              {showJump ? (
+                                <span
+                                  className={styles.jumpBadge}
+                                  data-sidebar-jump-badge={jumpIndex}
+                                  aria-hidden="true"
+                                >
+                                  {jumpIndex}
+                                </span>
+                              ) : tone !== 'idle' ? (
+                                <span
+                                  className={[
+                                    styles.dot,
+                                    styles[`dot_${tone}`],
+                                  ].join(' ')}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </section>
+              )}
               {agentsSection}
             </motion.div>
           </SidebarJumpContext.Provider>

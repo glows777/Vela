@@ -40,6 +40,7 @@ export async function runHerdrAgentContextMenu({
   popover,
   onSelectAgent,
   onRename,
+  onMoveToProject,
   onRequestCleanup,
   onRunAction,
 }: {
@@ -51,6 +52,7 @@ export async function runHerdrAgentContextMenu({
   popover?: { close: () => void; fallback: HTMLButtonElement | null }
   onSelectAgent: (address: string) => void
   onRename: (terminal: HerdrTerminal) => void
+  onMoveToProject?: (terminal: HerdrTerminal, title: string) => void
   onRequestCleanup: (request: WorktreeCleanupRequest) => Promise<void>
   onRunAction: (fn: () => Promise<unknown>) => Promise<void>
 }): Promise<void> {
@@ -65,6 +67,7 @@ export async function runHerdrAgentContextMenu({
     isMuted,
     canMarkUnread: terminal.turn > 0,
     canArchive: isSettledAgentRow(item) && Boolean(bridge.archiveTerminal),
+    canMoveToProject: Boolean(onMoveToProject) && item.kind === 'agent',
     pr,
     canFixCi: item.kind === 'agent' && terminal.state === 'live',
     t,
@@ -73,6 +76,7 @@ export async function runHerdrAgentContextMenu({
   if (!action) return
   if (
     action === 'open-herdr' ||
+    action === 'move-to-project' ||
     action === 'open-pr' ||
     action === 'fix-ci' ||
     action === 'rename' ||
@@ -85,6 +89,8 @@ export async function runHerdrAgentContextMenu({
   await onRunAction(async () => {
     if (action === 'open-herdr') {
       await bridge.openInHerdr(addr)
+    } else if (action === 'move-to-project' && onMoveToProject) {
+      onMoveToProject(terminal, herdrDisplayTitle(terminal, snapshot))
     } else if (action === 'open-pr' && pr && isSafeHttpUrl(pr.url)) {
       await vela.openMessageLink(pr.url)
     } else if (action === 'fix-ci' && pr) {

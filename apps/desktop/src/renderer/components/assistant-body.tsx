@@ -1,6 +1,12 @@
 import { memo, type ReactNode } from 'react'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
+import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import { useI18n } from '../i18n.tsx'
+import {
+  hasProjectInlineSegment,
+  ProjectDisplaySegmentsView,
+  useProjectInlineContext,
+} from '../projects/project-inline-context.tsx'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { TranscriptImage } from './image-preview.tsx'
 import { ReplyText } from './streaming-markdown.tsx'
@@ -45,6 +51,7 @@ export const AssistantBody = memo(function AssistantBody({
   inStepBlock = false,
   defaultRollupOpen = false,
   activeTodoToolId,
+  displaySegments,
   initialPreviousCall,
   initialTextOrdinal,
 }: {
@@ -66,10 +73,17 @@ export const AssistantBody = memo(function AssistantBody({
   inStepBlock?: boolean
   defaultRollupOpen?: boolean
   activeTodoToolId?: string | null
+  displaySegments?: readonly CanonicalDisplaySegment[]
   initialPreviousCall?: string
   initialTextOrdinal?: number
 }) {
   const { locale } = useI18n()
+  const projectInlineCtx = useProjectInlineContext()
+  const useProjectedProjectInline = Boolean(
+    !inStepBlock &&
+      projectInlineCtx &&
+      hasProjectInlineSegment(displaySegments),
+  )
   const runId = message.runId ?? message.nativePart?.runId
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
   const blocks = resolveMessageBlocks(message)
@@ -182,7 +196,20 @@ export const AssistantBody = memo(function AssistantBody({
     return nodes
   }
 
+  const renderProjectedInline = () =>
+    useProjectedProjectInline && displaySegments ? (
+      <ProjectDisplaySegmentsView
+        segments={displaySegments}
+        sessionId={message.sessionId}
+        runId={runId}
+        messageId={message.id}
+        live={live || liveAnswer}
+      />
+    ) : null
+
   if (inStepBlock || suppressRollup) {
+    const projected = renderProjectedInline()
+    if (projected) return projected
     return renderBlocks(blocks, {
       isLiveTurn: live || active || liveAnswer,
       lastBlockIsTyping: (live && !message.id) || liveAnswer,
@@ -274,18 +301,22 @@ export const AssistantBody = memo(function AssistantBody({
             initialTextOrdinal,
           })}
         </ActivityStepBlock>
-        {answerBlocks.length > 0
-          ? renderBlocks(answerBlocks, {
-              isLiveTurn: live || liveAnswer,
-              lastBlockIsTyping: (live && !message.id) || liveAnswer,
-              flatInStepBlock: false,
-              initialPreviousCall: processCursor.previousCall,
-              initialTextOrdinal: processCursor.textOrdinal,
-            })
-          : null}
+        {renderProjectedInline() ??
+          (answerBlocks.length > 0
+            ? renderBlocks(answerBlocks, {
+                isLiveTurn: live || liveAnswer,
+                lastBlockIsTyping: (live && !message.id) || liveAnswer,
+                flatInStepBlock: false,
+                initialPreviousCall: processCursor.previousCall,
+                initialTextOrdinal: processCursor.textOrdinal,
+              })
+            : null)}
       </>
     )
   }
+
+  const projected = renderProjectedInline()
+  if (projected) return projected
 
   return renderBlocks(blocks, {
     isLiveTurn: live || active || liveAnswer,

@@ -24,6 +24,7 @@ import {
   statusMarkOf,
   toneOf,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
+import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
 import type { HerdrTerminalKind } from './view-helpers.ts'
 
@@ -95,29 +96,52 @@ function toRendererItem(
   }
 }
 
+function isProjectOwnedTerminal(terminal: HerdrTerminal): boolean {
+  return Boolean(terminal.labels[PROJECT_LABEL_KEY]?.trim())
+}
+
 function toSidebarModel(
   tree: HerdrSidebarTree<HerdrTerminal>,
 ): HerdrSidebarModel {
-  return {
-    machines: tree.machines.map((group) => ({
-      machine: group.machine,
-      isLocal: group.isLocal,
-      state: group.state as HerdrSidebarMachineGroup['state'],
-      host: group.host ?? null,
-      spaces: group.spaces.map((space) => ({
+  let totalLive = 0
+  const machines: HerdrSidebarMachineGroup[] = []
+  for (const group of tree.machines) {
+    const spaces: HerdrSidebarSpaceGroup[] = []
+    for (const space of group.spaces) {
+      const items = space.items
+        .filter((item) => !isProjectOwnedTerminal(item.terminal))
+        .map(toRendererItem)
+      const terminals = space.terminals
+        .filter((item) => !isProjectOwnedTerminal(item.terminal))
+        .map(toRendererItem)
+      if (items.length === 0 && terminals.length === 0) continue
+      totalLive += items.length + terminals.length
+      spaces.push({
         key: space.key,
         spaceId: space.spaceId,
         ...(space.realSpaceId ? { realSpaceId: space.realSpaceId } : {}),
         name: space.name,
         folder: space.folder,
         machine: space.machine,
-        items: space.items.map(toRendererItem),
-        terminals: space.terminals.map(toRendererItem),
-      })),
-    })),
-    other: tree.other.map(toRendererItem),
-    totalLive: tree.totalLive,
+        items,
+        terminals,
+      })
+    }
+    if (spaces.length > 0) {
+      machines.push({
+        machine: group.machine,
+        isLocal: group.isLocal,
+        state: group.state as HerdrSidebarMachineGroup['state'],
+        host: group.host ?? null,
+        spaces,
+      })
+    }
   }
+  const other = tree.other
+    .filter((item) => !isProjectOwnedTerminal(item.terminal))
+    .map(toRendererItem)
+  totalLive += other.length
+  return { machines, other, totalLive }
 }
 
 export function herdrDisplayTitle(
@@ -217,6 +241,7 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
     .filter(
       (terminal) =>
         terminal.state === 'live' &&
+        !isProjectOwnedTerminal(terminal) &&
         (terminal.status?.state === 'blocked' ||
           terminal.status?.state === 'error'),
     )
@@ -245,6 +270,7 @@ export function herdrActiveAgents(
     .filter(
       (terminal) =>
         terminal.state === 'live' &&
+        !isProjectOwnedTerminal(terminal) &&
         classifyTerminalKind(terminal) === 'agent' &&
         terminal.status?.state !== 'blocked' &&
         terminal.status?.state !== 'error',

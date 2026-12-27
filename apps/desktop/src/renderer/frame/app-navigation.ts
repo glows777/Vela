@@ -19,6 +19,7 @@ import { sessionProjectId } from '../format.ts'
 import { getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import { getLocaleState } from '../i18n.tsx'
 import type { Panel } from '../panel.ts'
+import { getProjectsStoreSnapshot } from '../projects/projects-store.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
 import {
   createSession,
@@ -49,11 +50,13 @@ export type { View } from './view-history.ts'
 export const errorViewFor = (view: View): string =>
   view.name === 'project'
     ? `project:${view.projectId}`
-    : view.name === 'agent'
-      ? `agent:${view.address}`
-      : view.name === 'archived-agent'
-        ? `archived:${view.archiveId}`
-        : view.name
+    : view.name === 'project-v2'
+      ? `project-v2:${view.slug}`
+      : view.name === 'agent'
+        ? `agent:${view.address}`
+        : view.name === 'archived-agent'
+          ? `archived:${view.archiveId}`
+          : view.name
 
 export function pageHeadingFor(
   view: View,
@@ -177,6 +180,12 @@ function isHistoryEntryValid(entry: HistoryEntry, snapshot: Snapshot): boolean {
   if (entry.view.name === 'project') {
     const { projectId } = entry.view
     return snapshot.projects.some((item) => item.id === projectId)
+  }
+  if (entry.view.name === 'project-v2') {
+    const { slug } = entry.view
+    return getProjectsStoreSnapshot().projects.some(
+      (item) => item.slug === slug,
+    )
   }
   if (entry.view.name === 'agent') {
     const { address } = entry.view

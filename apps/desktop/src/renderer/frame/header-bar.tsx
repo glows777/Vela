@@ -6,9 +6,10 @@ import {
   PanelRight,
   Settings,
 } from 'lucide-react'
-import type { Project } from '../../shared/bridge.ts'
+import type { Project, Session } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
+import type { useMainSession } from '../project/use-main-session.ts'
 import { TurningText } from '../ui/turning-text.tsx'
 import { styles } from './header-bar-styles.ts'
 
@@ -197,4 +198,70 @@ export function HeaderBar({
       </div>
     </header>
   )
+}
+
+/** App-level `HeaderBar` props builder keeping `app.tsx` concise and within size budget. */
+export function buildHeaderBarProps({
+  project,
+  homeDir,
+  title,
+  fullViewSession,
+  fullViewFallbackTitle,
+  sidebarCollapsed,
+  isMac,
+  hasSessionsRail,
+  threadsOpen,
+  activeThreadCount,
+  inspectable,
+  inspectorOpen,
+  mainSession,
+  onToggleSidebar,
+  onTogglePanel,
+  onToggleInspector,
+  onOpenProjectSettings,
+}: {
+  project?: Project
+  homeDir?: string
+  title?: string
+  fullViewSession?: Session
+  fullViewFallbackTitle: string
+  sidebarCollapsed: boolean
+  isMac: boolean
+  hasSessionsRail: boolean
+  threadsOpen: boolean
+  activeThreadCount: number
+  inspectable: boolean
+  inspectorOpen: boolean
+  mainSession: ReturnType<typeof useMainSession>
+  onToggleSidebar: () => void
+  onTogglePanel: () => void
+  onToggleInspector: () => void
+  onOpenProjectSettings: (projectId: string) => void
+}): Parameters<typeof HeaderBar>[0] {
+  const inFullView = Boolean(fullViewSession)
+  return {
+    project,
+    homeDir,
+    title,
+    fullViewTitle: inFullView
+      ? fullViewSession?.task || fullViewFallbackTitle
+      : undefined,
+    sidebarCollapsed,
+    isMac,
+    panelOpen: hasSessionsRail ? threadsOpen && !inFullView : undefined,
+    panelCount: hasSessionsRail ? activeThreadCount : undefined,
+    panelKind: 'threads',
+    inspectorOpen: inspectable ? inspectorOpen : undefined,
+    onToggleSidebar,
+    onTogglePanel: hasSessionsRail ? onTogglePanel : undefined,
+    onToggleInspector: inspectable ? onToggleInspector : undefined,
+    onNewMainSession:
+      project && mainSession.sessionId && !inFullView
+        ? () => mainSession.openDialog(project)
+        : undefined,
+    previousMainCount: !inFullView ? mainSession.previousCount : 0,
+    previousMainOpen: mainSession.historyOpen,
+    onTogglePreviousMain: mainSession.controller?.toggleHistory,
+    onOpenProjectSettings: project ? onOpenProjectSettings : undefined,
+  }
 }

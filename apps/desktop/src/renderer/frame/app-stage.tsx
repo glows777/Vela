@@ -28,6 +28,7 @@ import type { Panel } from '../panel.ts'
 import { ProjectPage } from '../project/project-page.tsx'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { useMainSession } from '../project/use-main-session.ts'
+import { ProjectWorkspacePage } from '../projects/project-workspace-page.tsx'
 import { RoutinesPage } from '../routines/routines-page.tsx'
 import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { MessageSearchSession } from '../session/message-search-session.tsx'
@@ -74,6 +75,8 @@ export function AppStage({
   onOpenModelsSettings,
   onOpenLarkSettings,
   onOpenProjectSettings,
+  onOpenProjectV2Settings,
+  projectV2InitialThreadId,
   onToggleSidebar,
   onFullViewSessionChange,
   onCloseInspector,
@@ -115,6 +118,8 @@ export function AppStage({
   onOpenModelsSettings: () => void
   onOpenLarkSettings: () => void
   onOpenProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
+  onOpenProjectV2Settings?: (slug: string) => void
+  projectV2InitialThreadId?: string | null
   onToggleSidebar: () => void
   onFullViewSessionChange: (sessionId?: string) => void
   onCloseInspector: () => void
@@ -168,6 +173,16 @@ export function AppStage({
             onContinue={onOpenSession}
           />
         </div>
+      ) : view.name === 'project-v2' ? (
+        <ProjectWorkspacePage
+          slug={view.slug}
+          initialThreadId={projectV2InitialThreadId}
+          herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
+          sidebarCollapsed={sidebarCollapsed}
+          isMac={isMac}
+          onToggleSidebar={onToggleSidebar}
+          onOpenProjectSettings={onOpenProjectV2Settings}
+        />
       ) : project ? (
         <ProjectPage
           snapshot={snapshot}

@@ -3,7 +3,8 @@ import type {
   SettingsState,
   ThemeAppearance,
 } from '../../shared/bridge.ts'
-import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { ProjectRecord } from '../../shared/projects.ts'
 import { FastAgentLauncher } from '../herdr/fast-agent-launcher.tsx'
 import {
   NewAgentDialog,
@@ -16,6 +17,10 @@ import {
   type ProjectSettingsTab,
 } from '../project/project-settings.tsx'
 import type { MainSessionDialogState } from '../project/use-main-session.ts'
+import {
+  MoveToProjectDialog,
+  NewProjectV2Dialog,
+} from '../projects/project-crud-dialogs.tsx'
 import { UndoBar } from '../ui/undo-bar.tsx'
 import { CommandPalette } from './command-palette.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -34,6 +39,7 @@ export function AppDialogs({
   creatingProject,
   onCreatingProjectChange,
   onProjectCreated,
+  projectsV2,
   settings,
   projectSettingsTarget,
   projects,
@@ -63,6 +69,16 @@ export function AppDialogs({
   creatingProject: boolean
   onCreatingProjectChange: (open: boolean) => void
   onProjectCreated: (projectId: string) => void
+  projectsV2?: {
+    enabled: boolean
+    projects: readonly ProjectRecord[]
+    creating: boolean
+    onCreatingChange: (open: boolean) => void
+    onCreated: (slug: string) => void
+    moveTarget: { terminal: HerdrTerminal; title: string } | null
+    onCloseMoveTarget: () => void
+    onAdopted: (slug: string, threadId: string) => void
+  }
   settings: SettingsState
   projectSettingsTarget?: {
     projectId: string
@@ -102,11 +118,29 @@ export function AppDialogs({
           onClose={() => onThemePreviewOpenChange(false)}
         />
       ) : null}
-      <NewProjectDialog
-        open={creatingProject}
-        onOpenChange={onCreatingProjectChange}
-        onCreated={(created) => onProjectCreated(created.id)}
-      />
+      {projectsV2?.enabled ? (
+        <>
+          <NewProjectV2Dialog
+            open={projectsV2.creating}
+            machines={herdrSnapshot?.machines}
+            onOpenChange={projectsV2.onCreatingChange}
+            onCreated={(created) => projectsV2.onCreated(created.slug)}
+          />
+          <MoveToProjectDialog
+            terminal={projectsV2.moveTarget?.terminal ?? null}
+            terminalTitle={projectsV2.moveTarget?.title ?? ''}
+            projects={projectsV2.projects}
+            onClose={projectsV2.onCloseMoveTarget}
+            onAdopted={projectsV2.onAdopted}
+          />
+        </>
+      ) : (
+        <NewProjectDialog
+          open={creatingProject}
+          onOpenChange={onCreatingProjectChange}
+          onCreated={(created) => onProjectCreated(created.id)}
+        />
+      )}
       <ProjectSettingsDialog
         open={Boolean(projectSettingsTarget)}
         project={

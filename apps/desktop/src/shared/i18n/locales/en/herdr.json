@@ -391,6 +391,7 @@
   "herdr.sidebar.menu.interrupt": "Interrupt",
   "herdr.sidebar.menu.kill": "Close / Kill",
   "herdr.sidebar.menu.markUnread": "Mark unread",
+  "herdr.sidebar.menu.moveToProject": "Move to Project…",
   "herdr.sidebar.menu.mute": "Mute notifications",
   "herdr.sidebar.menu.openHerdr": "Open in Herdr ↗",
   "herdr.sidebar.menu.openPr": "Open PR #{number} ↗",

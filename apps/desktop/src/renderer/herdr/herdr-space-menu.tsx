@@ -84,6 +84,7 @@ export function buildHerdrAgentContextMenuItems({
   isMuted,
   canMarkUnread,
   canArchive = false,
+  canMoveToProject = false,
   pr = null,
   canFixCi = false,
   t = createTranslator(getLocaleState().locale),
@@ -93,6 +94,7 @@ export function buildHerdrAgentContextMenuItems({
   isMuted: boolean
   canMarkUnread: boolean
   canArchive?: boolean
+  canMoveToProject?: boolean
   pr?: HerdrWorktreePrInfo | null
   canFixCi?: boolean
   t?: TranslateFn
@@ -117,6 +119,14 @@ export function buildHerdrAgentContextMenuItems({
   return [
     ...(herdrAppAvailable
       ? [{ id: 'open-herdr', label: t('herdr.sidebar.menu.openHerdr') }]
+      : []),
+    ...(canMoveToProject
+      ? [
+          {
+            id: 'move-to-project',
+            label: t('herdr.sidebar.menu.moveToProject'),
+          },
+        ]
       : []),
     ...(prItems.length > 0 ? [...prItems, { type: 'separator' as const }] : []),
     { id: 'rename', label: t('herdr.sidebar.menu.rename') },

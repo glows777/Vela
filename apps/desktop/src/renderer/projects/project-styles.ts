@@ -1,0 +1,165 @@
+/**
+ * Vela Mono Tailwind class maps for Projects v2 workspace, floating Overview
+ * rail, inline thread pills, batch proposal cards, P2P approval cards,
+ * pure-conversation thread drill-down, and fullscreen `<HerdrChatView />` dialog.
+ *
+ * Strictly consumes runtime `--vela-*` theme tokens from `tokens.generated.css`.
+ */
+
+export const projectStyles = {
+  shell:
+    'relative flex flex-1 min-w-0 min-h-0 bg-canvas text-ink overflow-hidden',
+  mainCol: 'relative flex flex-1 flex-col min-w-[360px] min-h-0 @container',
+  mainHeader:
+    'flex flex-none items-center justify-between gap-3 h-[var(--vela-header-height)] px-[18px] app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
+  headerLeft: 'flex items-center gap-2.5 min-w-0 app-no-drag',
+  headerRight: 'flex items-center gap-1.5 flex-none app-no-drag',
+  titleWrap: 'flex items-baseline gap-2 min-w-0',
+  projectTitle:
+    'm-0 text-[15px] font-semibold tracking-[-0.015em] text-ink truncate select-none',
+  projectSubtitle:
+    'hidden @[540px]:inline font-mono text-[11.5px] text-subtle truncate max-w-[260px]',
+  iconBtn:
+    'inline-flex flex-none items-center justify-center size-[28px] p-0 border-0 rounded-[8px] bg-transparent text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected',
+  overviewToggle:
+    'relative inline-flex flex-none items-center gap-1.5 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[13px] font-medium cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-sidebar-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold',
+  overviewDot:
+    'size-[6.5px] rounded-full bg-accent shadow-[0_0_0_2px_var(--vela-accent-soft)]',
+  menuWrap: 'relative flex-none',
+  dropdownMenu:
+    'absolute right-0 top-[calc(100%+6px)] z-40 min-w-[224px] p-[5px] rounded-[12px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-0.5',
+  dropdownItem:
+    'w-full flex items-center justify-between gap-3 px-2.5 py-[7px] border-0 rounded-[7px] bg-transparent text-ink text-[12.5px] text-left cursor-default hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none disabled:opacity-45',
+  dropdownHint: 'text-subtle text-[11px] font-mono tabular-nums flex-none',
+  dropdownSep: 'h-px border-0 bg-hairline my-[3px] mx-1.5',
+
+  // Inline Thread Pill (consumed from H1 CanonicalDisplaySegment `project_inline`)
+  threadPill:
+    'inline-flex items-center gap-[5px] py-[1px] pr-2 pl-[7px] mx-[2px] border-0 rounded-[6px] bg-fill-quiet text-ink text-[13.5px] font-medium leading-[1.45] align-baseline cursor-default [transition:background-color_110ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-standard)] hover:bg-sidebar-selected active:scale-[0.98]',
+  threadPillWaiting: 'bg-need-soft text-accent-ink hover:bg-accent-soft',
+  threadPillActive: 'shadow-[0_0_0_1.5px_var(--vela-ink)]',
+  threadPillDot: 'size-[6px] rounded-full flex-none bg-live-dot',
+  threadPillDotWaiting: 'bg-accent',
+  threadPillDotDone: 'bg-done',
+
+  // Start new threads batch proposal card
+  proposalCard:
+    'rounded-[14px] bg-paper border border-hairline shadow-paper overflow-hidden my-2',
+  proposalHead:
+    'px-4 py-2.5 border-b border-b-hairline text-[12.5px] font-medium text-muted flex items-center justify-between gap-2',
+  proposalBody: 'px-4 pt-1.5 pb-3.5 flex flex-col gap-0.5',
+  proposalRow:
+    'flex items-start gap-2.5 py-2 border-b border-b-hairline last:border-b-0',
+  proposalIcon: 'mt-0.5 text-subtle flex-none',
+  proposalInfo: 'flex-1 min-w-0',
+  proposalTitle: 'text-[14px] font-semibold text-ink tracking-[-0.01em]',
+  proposalDesc: 'mt-0.5 text-[13px] text-muted leading-[1.45]',
+  proposalMeta:
+    'mt-1.5 inline-flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-subtle',
+  proposalActions: 'flex items-center gap-1 flex-none',
+  proposalFooter: 'pt-2 flex items-center gap-2.5 flex-wrap',
+  proposalDoneNote:
+    'text-[12.5px] text-done font-medium inline-flex items-center gap-1.5',
+  btnOutline:
+    'inline-flex items-center justify-center gap-1.5 h-[28px] px-[11px] border border-paper-edge rounded-[8px] bg-paper text-ink text-[12.5px] font-medium cursor-default [transition:background-color_110ms_var(--vela-ease-standard)] hover:bg-fill-quiet disabled:opacity-45',
+  btnPrimary:
+    'inline-flex items-center justify-center gap-1.5 h-[32px] px-3.5 border-0 rounded-[9px] bg-button text-on-button text-[13px] font-semibold cursor-default [transition:background-color_110ms_var(--vela-ease-standard)] hover:bg-button-hover disabled:opacity-45',
+  btnGhostDanger:
+    'inline-flex items-center justify-center gap-1 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[12.5px] font-medium cursor-default hover:bg-accent-soft hover:text-accent-ink disabled:opacity-45',
+
+  // Cross-Project 3-Button P2P Approval Card
+  p2pCard:
+    'rounded-[14px] bg-paper border border-need-ring shadow-paper px-4 py-3.5 flex flex-col gap-2.5 my-2',
+  p2pCardSettled: 'border-hairline',
+  p2pHead:
+    'flex items-center gap-2 flex-wrap text-[12.5px] font-semibold text-ink',
+  p2pRoute:
+    'font-mono text-[11.5px] px-[7px] py-[2px] rounded-[6px] bg-fill-quiet text-muted',
+  p2pPreview:
+    'px-3 py-2.5 rounded-[10px] bg-surface-subtle border border-hairline text-[13px] leading-[1.5] text-ink whitespace-pre-wrap selectable',
+  p2pActions: 'flex items-center gap-2 flex-wrap',
+  p2pHint: 'ml-auto text-[11.5px] text-subtle',
+
+  // Right Floating Overview Card (symmetric 440px rounded 14px paper card; <=980px drawer overlay)
+  rightWrap:
+    'flex-none w-[440px] py-2 pr-2 pl-0 flex max-[980px]:fixed max-[980px]:inset-y-0 max-[980px]:right-0 max-[980px]:z-40 max-[980px]:w-[min(440px,calc(100vw-24px))] max-[980px]:p-2',
+  rightScrim: 'hidden max-[980px]:block fixed inset-0 z-30 bg-scrim',
+  rightCard:
+    'relative flex-1 min-w-0 flex flex-col bg-paper border border-sidebar-edge rounded-sidebar shadow-paper overflow-hidden',
+  rightHead:
+    'h-[48px] flex-none pr-3 pl-4 border-b border-b-hairline flex items-center justify-between gap-2',
+  rightTabs: 'flex items-center gap-4',
+  rightTab:
+    'relative h-[48px] p-0 border-0 bg-transparent text-subtle text-[13.5px] font-medium inline-flex items-center gap-1.5 cursor-default hover:text-ink data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:after:content-[""] data-[active=true]:after:absolute data-[active=true]:after:left-0 data-[active=true]:after:right-0 data-[active=true]:after:bottom-0 data-[active=true]:after:h-[1.5px] data-[active=true]:after:bg-ink data-[active=true]:after:rounded-full',
+  rightHeadActions: 'flex items-center gap-0.5 flex-none',
+  rightBody:
+    'flex-1 min-h-0 overflow-y-auto px-3.5 pt-3.5 pb-4 flex flex-col gap-3',
+
+  // Threads Tab (NO greeting hero block!)
+  threadsToolbar: 'flex items-center justify-between gap-2 px-0.5',
+  inlineSearch:
+    'flex-1 min-w-0 h-[28px] px-2.5 rounded-[8px] border border-hairline bg-surface-subtle text-ink text-[12.5px] outline-none focus:border-border-strong',
+  quietChip:
+    'inline-flex items-center gap-1 h-[24px] px-2 border-0 rounded-[6px] bg-transparent text-muted text-[12px] cursor-default hover:bg-fill-quiet hover:text-ink',
+  statusGroup: 'flex flex-col gap-[3px]',
+  groupBar:
+    'flex items-center gap-1.5 w-full h-[30px] px-2.5 border-0 rounded-[8px] bg-surface-subtle text-muted text-[12.5px] font-medium text-left cursor-default',
+  groupBarWaiting: 'bg-need-soft text-accent-ink',
+  groupCount: 'text-[12px] opacity-75 tabular-nums',
+  threadRowWrap: 'relative',
+  threadRow:
+    'flex items-center gap-2 w-full min-h-[38px] px-2.5 py-1.5 rounded-[9px] bg-transparent [transition:background-color_100ms_var(--vela-ease-standard)] hover:bg-menu-hover data-[active=true]:bg-nav-selected/50',
+  threadRowBtn:
+    'flex flex-1 min-w-0 items-center gap-2 p-0 border-0 bg-transparent text-left cursor-default focus-visible:outline-none',
+  threadRowMain: 'flex-1 min-w-0 flex items-baseline gap-1.5 overflow-hidden',
+  threadRowTitle:
+    'text-[13px] font-semibold text-ink whitespace-nowrap shrink-0 max-w-[56%] truncate',
+  threadRowStep: 'text-[12.5px] text-subtle whitespace-nowrap truncate min-w-0',
+  threadRowRight: 'flex items-center gap-1.5 flex-none',
+  threadRowTime: 'text-[11.5px] text-subtle tabular-nums',
+  progressPill:
+    'h-[23px] pr-[7px] pl-[5px] border border-hairline rounded-full bg-paper text-muted text-[11.5px] font-medium tabular-nums inline-flex items-center gap-1 cursor-default [transition:border-color_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)] hover:border-border-strong hover:bg-surface-subtle hover:text-ink data-[open=true]:border-border-strong data-[open=true]:bg-surface-subtle data-[open=true]:text-ink',
+  prPill:
+    'h-[22px] px-[7px] border border-hairline rounded-full bg-paper text-ink font-mono text-[11px] tabular-nums inline-flex items-center gap-1',
+  tasksPopover:
+    'absolute top-[calc(100%+2px)] right-2 left-6 z-40 px-3.5 py-3 rounded-[13px] bg-popover backdrop-blur-[18px] shadow-popover flex flex-col gap-1.5',
+  tasksPopHead:
+    'text-[11.5px] font-semibold text-subtle flex items-center justify-between',
+  taskItem: 'flex items-start gap-2 text-[12.5px] leading-[1.4] text-muted',
+  taskItemActive: 'text-ink font-semibold',
+  taskItemPending: 'text-subtle',
+
+  // Drilled-In Thread View (pure conversation — ZERO sub-bar!)
+  breadcrumb: 'flex items-center gap-1.5 min-w-0 text-[13.5px]',
+  crumbBack:
+    'border-0 py-[3px] px-1.5 -ml-1.5 rounded-[6px] bg-transparent text-subtle font-medium flex-none cursor-default hover:bg-menu-hover hover:text-ink',
+  crumbSep: 'text-subtle opacity-60 flex-none',
+  crumbCurrent: 'font-semibold text-ink truncate',
+  forwardedLink:
+    'w-full py-1 px-0.5 border-0 bg-transparent text-subtle text-[12.5px] text-left flex items-center gap-1 cursor-default hover:text-ink',
+  forwardedBox:
+    'px-2.5 py-2 rounded-[9px] bg-surface-subtle text-[12.5px] text-muted border-l-2 border-l-border-strong whitespace-pre-wrap selectable',
+  inlineTasksCard:
+    'px-3 py-2.5 rounded-[12px] bg-paper border border-hairline flex flex-col gap-1.5',
+  askCard:
+    'px-3.5 py-3 rounded-[12px] bg-need-soft border border-need-ring flex flex-col gap-2',
+  askHead:
+    'flex items-center justify-between gap-2 text-[12px] font-semibold text-accent-ink',
+  askLock: 'font-mono text-[10.5px] font-medium opacity-80',
+  askCmd:
+    'm-0 px-2.5 py-2 rounded-[8px] bg-paper border border-hairline font-mono text-[11.5px] text-ink overflow-x-auto whitespace-pre-wrap selectable',
+  threadComposerWrap:
+    'flex-none px-3 pt-2.5 pb-3 border-t border-t-hairline bg-paper flex flex-col gap-1.5',
+  threadComposerBox:
+    'flex items-end gap-2 py-2 pr-2.5 pl-3 rounded-[13px] bg-paper border border-paper-edge shadow-paper focus-within:border-border-strong focus-within:shadow-[0_0_0_3px_var(--vela-focus-ring)]',
+  threadComposerInput:
+    'flex-1 min-w-0 border-0 outline-none bg-transparent text-ink text-[13.5px] leading-[1.45] resize-none max-h-[110px] py-px placeholder:text-subtle',
+  sendBtn:
+    'grid place-items-center size-[28px] border-0 rounded-[8px] bg-transparent text-muted flex-none cursor-default data-[ready=true]:bg-button data-[ready=true]:text-on-button hover:data-[ready=true]:bg-button-hover disabled:opacity-45',
+
+  // Fullscreen Session Dialog (`calc(100vw - 28px) x calc(100vh - 28px)`, max-w 1520px)
+  fullscreenBackdrop:
+    'fixed inset-0 z-50 bg-scrim backdrop-blur-[10px] p-[14px] flex items-center justify-center',
+  fullscreenDialog:
+    'w-[calc(100vw-28px)] h-[calc(100vh-28px)] max-w-[1520px] rounded-[16px] bg-canvas border border-paper-edge shadow-dialog flex flex-col overflow-hidden',
+} as const

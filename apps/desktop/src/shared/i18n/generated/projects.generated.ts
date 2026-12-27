@@ -123,7 +123,57 @@ export type SimpleMessageKey =
   | "projects.settings.workerThreadsPickerAria" | "projects.setup.continueWithAgent"
   | "projects.setup.reasonNoModel" | "projects.setup.reasonNoModelWithAgent"
   | "projects.setup.submitVerifySave" | "projects.setup.title" | "projects.tag.lark"
-  | "projects.tag.local"
+  | "projects.tag.local" | "projects.v2.ask.conflictRefreshed" | "projects.v2.ask.heading"
+  | "projects.v2.delete.cleanWorktrees" | "projects.v2.delete.confirmButton"
+  | "projects.v2.delete.desc" | "projects.v2.delete.inspectingWorktrees"
+  | "projects.v2.delete.unmerged" | "projects.v2.fullscreen.closeAria"
+  | "projects.v2.fullscreen.unavailable" | "projects.v2.fullscreen.waking"
+  | "projects.v2.main.composerPlaceholder" | "projects.v2.main.emptySubtitle"
+  | "projects.v2.main.startCoordinator" | "projects.v2.main.startHint"
+  | "projects.v2.moveToProject.noProjects" | "projects.v2.moveToProject.title"
+  | "projects.v2.newProject.addRepo" | "projects.v2.newProject.desc"
+  | "projects.v2.newProject.hostAria" | "projects.v2.newProject.hostLocal"
+  | "projects.v2.newProject.nameLabel" | "projects.v2.newProject.namePlaceholder"
+  | "projects.v2.newProject.removeRepoAria" | "projects.v2.newProject.repoPathPlaceholder"
+  | "projects.v2.newProject.repoRequired" | "projects.v2.newProject.reposLabel"
+  | "projects.v2.newProject.title" | "projects.v2.newThread.desc"
+  | "projects.v2.newThread.engineLabel" | "projects.v2.newThread.promptLabel"
+  | "projects.v2.newThread.promptPlaceholder" | "projects.v2.newThread.repoLabel"
+  | "projects.v2.newThread.startButton" | "projects.v2.newThread.title"
+  | "projects.v2.newThread.titleLabel" | "projects.v2.newThread.titlePlaceholder"
+  | "projects.v2.overview.aria" | "projects.v2.overview.closeAria"
+  | "projects.v2.overview.routinesSlotEmpty" | "projects.v2.overview.tabLibrary"
+  | "projects.v2.overview.tabRoutines" | "projects.v2.overview.tabsAria"
+  | "projects.v2.overview.tabThreads" | "projects.v2.p2p.allowOnce" | "projects.v2.p2p.alwaysAllow"
+  | "projects.v2.p2p.alwaysAllowHint" | "projects.v2.p2p.deny" | "projects.v2.p2p.heading"
+  | "projects.v2.p2p.settledDenied" | "projects.v2.p2pDialog.bodyLabel"
+  | "projects.v2.p2pDialog.bodyPlaceholder" | "projects.v2.p2pDialog.modeAsk"
+  | "projects.v2.p2pDialog.modeLabel" | "projects.v2.p2pDialog.modeNotify"
+  | "projects.v2.p2pDialog.sendButton" | "projects.v2.p2pDialog.targetLabel"
+  | "projects.v2.p2pDialog.title" | "projects.v2.previousMains.desc"
+  | "projects.v2.previousMains.empty" | "projects.v2.previousMains.title"
+  | "projects.v2.proposal.allStarted" | "projects.v2.proposal.autoWorktree"
+  | "projects.v2.proposal.dismiss" | "projects.v2.proposal.heading" | "projects.v2.proposal.open"
+  | "projects.v2.proposal.start" | "projects.v2.rename.fieldLabel" | "projects.v2.rename.title"
+  | "projects.v2.sidebar.archive" | "projects.v2.sidebar.delete" | "projects.v2.sidebar.pin"
+  | "projects.v2.sidebar.pinnedAria" | "projects.v2.sidebar.rename" | "projects.v2.sidebar.unpin"
+  | "projects.v2.thread.emptyConversation" | "projects.v2.thread.forwardedPrompt"
+  | "projects.v2.thread.fullSession" | "projects.v2.thread.openFullscreenAria"
+  | "projects.v2.thread.openFullSession" | "projects.v2.thread.pin" | "projects.v2.thread.resolve"
+  | "projects.v2.thread.steerPlaceholder" | "projects.v2.thread.steerSend"
+  | "projects.v2.thread.unpin" | "projects.v2.threads.empty" | "projects.v2.threads.groupDone"
+  | "projects.v2.threads.groupReady" | "projects.v2.threads.groupWaiting"
+  | "projects.v2.threads.groupWorking" | "projects.v2.threads.newThreadAria"
+  | "projects.v2.threads.noMatches" | "projects.v2.threads.searchPlaceholder"
+  | "projects.v2.threads.searchToggleAria" | "projects.v2.threads.sortEngine"
+  | "projects.v2.threads.sortPriority" | "projects.v2.threads.stepDone"
+  | "projects.v2.threads.stepReady" | "projects.v2.threads.stepWaiting"
+  | "projects.v2.threads.stepWorking" | "projects.v2.threads.tasksAria"
+  | "projects.v2.threads.tasksHeading" | "projects.v2.topbar.handoffHint"
+  | "projects.v2.topbar.handoffMain" | "projects.v2.topbar.messageAnotherProject"
+  | "projects.v2.topbar.moreAria" | "projects.v2.topbar.overview"
+  | "projects.v2.topbar.overviewToggleTitle" | "projects.v2.topbar.previousMains"
+  | "projects.v2.topbar.settingsAria" | "projects.v2.workspace.loading"
 
 export interface ParameterizedMessageParams {
   readonly "projects.larkOff.body": { readonly name: string | number }
@@ -176,4 +226,20 @@ export interface ParameterizedMessageParams {
   readonly "projects.setup.filesHint": { readonly authFile: string | number; readonly configFile: string | number }
   readonly "projects.setup.reasonMissingCredential": { readonly model: string | number; readonly provider: string | number }
   readonly "projects.setup.reasonUnknownModel": { readonly model: string | number }
+  readonly "projects.v2.ask.lockVersion": { readonly version: string | number }
+  readonly "projects.v2.delete.dirtyFiles": { readonly count: number }
+  readonly "projects.v2.delete.inspectionFailed": { readonly count: number }
+  readonly "projects.v2.delete.riskyWarning": { readonly count: number }
+  readonly "projects.v2.delete.title": { readonly name: string | number }
+  readonly "projects.v2.main.sshRepoTag": { readonly machine: string | number }
+  readonly "projects.v2.moveToProject.desc": { readonly name: string | number }
+  readonly "projects.v2.newProject.repoPathAria": { readonly index: string | number }
+  readonly "projects.v2.overview.librarySlotEmpty": { readonly slug: string | number }
+  readonly "projects.v2.p2p.settledAlways": { readonly from: string | number; readonly to: string | number }
+  readonly "projects.v2.p2p.settledOnce": { readonly target: string | number }
+  readonly "projects.v2.p2pDialog.desc": { readonly name: string | number }
+  readonly "projects.v2.pill.openInOverview": { readonly title: string | number }
+  readonly "projects.v2.proposal.dismissAria": { readonly title: string | number }
+  readonly "projects.v2.proposal.startBatch": { readonly count: number }
+  readonly "projects.v2.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
 }

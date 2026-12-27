@@ -15,8 +15,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import type {
+  HerdrLivePreview,
   HerdrScheduledSend,
   HerdrSnapshot,
   HerdrTerminal,
@@ -31,19 +32,26 @@ import {
   transferComposerDraft,
 } from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
+import type { ScrollAnchor } from '../components/conversation-stage.tsx'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { useI18n } from '../i18n.tsx'
+import type { InlineCardIdSets } from '../projects/project-inline-context.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
+import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
 import { useHerdrCompactAndContinue } from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
+import { HerdrEmptyStageHero } from './herdr-empty-stage.tsx'
 import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
 import { HerdrLiveStatusRow } from './herdr-live-preview-turn.tsx'
-import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
+import {
+  HerdrEditResendBanner,
+  type HerdrMessageActionCallbacks,
+} from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
@@ -56,13 +64,58 @@ import {
   HerdrScheduledSendDialog,
 } from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
+import {
+  HerdrStartupBody,
+  type HerdrStartupState,
+} from './herdr-startup-card.tsx'
 import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
 import { HerdrSuggestionChip } from './herdr-suggestion-chip.tsx'
+import type { HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
+import {
+  HerdrTranscriptBody,
+  herdrAssistantLabel,
+} from './herdr-transcript.tsx'
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import { useClaudeSuggestion } from './use-claude-suggestion.ts'
+import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
+import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
+
+export type HerdrChatViewProps = {
+  terminal: HerdrTerminal
+  herdrAppAvailable?: boolean
+  snapshot?: HerdrSnapshot
+  onSelectTerminal?: (address: string) => void
+  onResumeTerminal?: (
+    terminal: HerdrTerminal,
+    reused: boolean,
+    options?: { notice?: string; autoFocusComposer?: boolean },
+  ) => void
+  onNewAgent?: (prefill?: NewAgentPrefill) => void
+  tier1Content?: ReactNode
+  approvalSlot?: ReactNode
+  bannerSlot?: ReactNode
+  topbarSlot?: (ctx: HerdrTopbarSlotCtx) => ReactNode
+  topbarExtraRight?: ReactNode
+  streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
+  disableDrawer?: boolean
+  shortcutsDisabled?: boolean
+  allowShortcutsInDialog?: boolean
+  sidebarCollapsed?: boolean
+  isMac?: boolean
+  onToggleSidebar?: () => void
+  initialViewMode?: HerdrViewMode
+  initialDrawer?: HerdrDrawerTab | null
+  initialNotice?: string | null
+  initialPendingMessage?: string | null
+  initialFind?: { query: string; seq: number } | null
+  autoFocusComposer?: boolean
+  startupLaunch?: ActiveHerdrStartup | null
+  onStartupComplete?: () => void
+  onRemoved?: () => void
+}
 
 function HerdrChatLiveFooter({
   terminal,
@@ -156,7 +209,7 @@ export function HerdrTerminalStage({
   )
 }
 
-export function HerdrChatFallbackBody({
+function HerdrChatFallbackBody({
   address,
   awaitingTranscript,
   showColdLoading,
@@ -186,6 +239,120 @@ export function HerdrChatFallbackBody({
     )
   }
   return <HerdrFinishedScreen address={address} />
+}
+
+export function HerdrChatStageBody({
+  terminal,
+  title,
+  detectedEngine,
+  cwd,
+  branch,
+  isLive,
+  isEmptyLaunch,
+  isStartingLaunch,
+  tier1Content,
+  startupState,
+  activeStartup,
+  effectiveTranscript,
+  livePreview,
+  loading,
+  revalidating,
+  silentSyncSeq,
+  optimisticMessages,
+  optimisticAttachments,
+  loadingEarlier,
+  loadEarlierError,
+  awaitingTranscript,
+  showColdLoading,
+  onLoadEarlier,
+  onSelectTerminal,
+  onOpenTerminal,
+  onOpenWorkspaceFile,
+  messageActionCallbacks,
+  conversationRef,
+}: {
+  terminal: HerdrTerminal
+  title: string
+  detectedEngine?: string
+  cwd: string
+  branch: string
+  isLive: boolean
+  isEmptyLaunch: boolean
+  isStartingLaunch: boolean
+  tier1Content?: ReactNode
+  startupState: HerdrStartupState | null
+  activeStartup: ActiveHerdrStartup | null
+  effectiveTranscript: HerdrTranscriptState | null
+  livePreview: HerdrLivePreview | null
+  loading: boolean
+  revalidating: boolean
+  silentSyncSeq: number
+  optimisticMessages: Message[]
+  optimisticAttachments: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
+  loadingEarlier: boolean
+  loadEarlierError: string | null
+  awaitingTranscript: boolean
+  showColdLoading: boolean
+  onLoadEarlier: () => Promise<void>
+  onSelectTerminal?: (address: string) => void
+  onOpenTerminal: () => void
+  onOpenWorkspaceFile?: (path: string, line?: number) => void
+  messageActionCallbacks: HerdrMessageActionCallbacks
+  conversationRef: RefObject<ScrollAnchor | null>
+}): ReactNode {
+  if (isEmptyLaunch && effectiveTranscript) {
+    return (
+      <HerdrEmptyStageHero
+        terminal={terminal}
+        engine={detectedEngine ?? 'agent'}
+        assistantLabel={herdrAssistantLabel(effectiveTranscript.binding.engine)}
+        starting={isStartingLaunch}
+        cwd={cwd}
+        branch={branch}
+      />
+    )
+  }
+  return (
+    <div className={styles.body}>
+      {tier1Content ? (
+        tier1Content
+      ) : startupState && activeStartup ? (
+        <HerdrStartupBody
+          firstMessage={activeStartup.request.firstMessage}
+          state={startupState}
+          startedAtMs={activeStartup.startedAtMs}
+          onOpenTerminal={onOpenTerminal}
+        />
+      ) : effectiveTranscript ? (
+        <HerdrTranscriptBody
+          terminal={terminal}
+          title={title}
+          state={effectiveTranscript}
+          livePreview={livePreview}
+          loading={loading}
+          revalidating={revalidating}
+          silentSyncSeq={silentSyncSeq}
+          optimisticMessages={optimisticMessages}
+          optimisticAttachments={optimisticAttachments}
+          loadingEarlier={loadingEarlier}
+          loadEarlierError={loadEarlierError}
+          onLoadEarlier={onLoadEarlier}
+          onSelectTerminal={onSelectTerminal}
+          onOpenTerminal={onOpenTerminal}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          messageActionCallbacks={messageActionCallbacks}
+          conversationRef={conversationRef}
+        />
+      ) : (
+        <HerdrChatFallbackBody
+          address={terminal.address}
+          awaitingTranscript={awaitingTranscript}
+          showColdLoading={showColdLoading}
+          isLive={isLive}
+        />
+      )}
+    </div>
+  )
 }
 
 export function HerdrChatComposerDock({

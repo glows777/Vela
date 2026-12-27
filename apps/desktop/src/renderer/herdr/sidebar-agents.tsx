@@ -147,6 +147,7 @@ export function SidebarAgents(props: {
   current: string
   onSelectAgent: (address: string) => void
   onNewAgent: (prefill?: NewAgentPrefill) => void
+  onMoveToProject?: (terminal: HerdrTerminal, title: string) => void
   onSelectArchivedChat?: (archiveId: string) => void
   onReopenArchivedTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
 }) {
@@ -160,6 +161,7 @@ export function SidebarAgents(props: {
     current,
     onSelectAgent,
     onNewAgent,
+    onMoveToProject,
     onSelectArchivedChat,
     onReopenArchivedTerminal,
   } = props
@@ -473,6 +475,7 @@ export function SidebarAgents(props: {
       popover,
       onSelectAgent,
       onRename: setRenameTarget,
+      onMoveToProject,
       onRequestCleanup: cleanup.requestAction,
       onRunAction: runAction,
     })

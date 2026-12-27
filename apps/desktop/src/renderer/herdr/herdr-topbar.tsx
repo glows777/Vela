@@ -17,7 +17,7 @@ import {
   Pencil,
   Terminal as TerminalIcon,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
@@ -87,6 +87,54 @@ function HerdrBgTasksPopover({
   )
 }
 
+export type HerdrTopbarSlotCtx = {
+  viewMode: HerdrViewMode
+  setViewMode: (m: HerdrViewMode) => void
+  toggleViewMode: () => void
+  isLive: boolean
+  isGuiChat: boolean
+}
+
+export function HerdrViewModeSwitch({
+  viewMode,
+  onChangeViewMode,
+  shortcutHint,
+  className,
+}: {
+  viewMode: HerdrViewMode
+  onChangeViewMode: (mode: HerdrViewMode) => void
+  shortcutHint: string
+  className?: string
+}) {
+  const { t } = useI18n()
+  return (
+    <MacSegmented<HerdrViewMode>
+      label={t('herdr.topbar.viewModeAria')}
+      value={viewMode}
+      onChange={onChangeViewMode}
+      className={className}
+      options={[
+        {
+          value: 'chat',
+          label: t('herdr.topbar.modeChat'),
+          icon: <MessageSquare size={12.5} aria-hidden="true" />,
+          title: t('herdr.topbar.modeChatTitle', {
+            shortcut: shortcutHint,
+          }),
+        },
+        {
+          value: 'terminal',
+          label: t('herdr.topbar.modeTerminal'),
+          icon: <TerminalIcon size={12.5} aria-hidden="true" />,
+          title: t('herdr.topbar.modeTerminalTitle', {
+            shortcut: shortcutHint,
+          }),
+        },
+      ]}
+    />
+  )
+}
+
 export function HerdrTopbar({
   terminal,
   engine,
@@ -112,6 +160,7 @@ export function HerdrTopbar({
   onOpenFolderInTerminal,
   onCopyAddress,
   onRename,
+  extraRight,
 }: {
   terminal: HerdrTerminal
   engine?: string
@@ -137,6 +186,7 @@ export function HerdrTopbar({
   onOpenFolderInTerminal?: () => void
   onCopyAddress: () => void
   onRename: () => void
+  extraRight?: ReactNode
 }) {
   const { t } = useI18n()
   const storeHerdrAppAvailable = useHerdrSelector((s) => s.herdrAppAvailable)
@@ -262,29 +312,11 @@ export function HerdrTopbar({
         ) : null}
 
         {showModeSwitch ? (
-          <MacSegmented<HerdrViewMode>
-            label={t('herdr.topbar.viewModeAria')}
-            value={viewMode}
-            onChange={onChangeViewMode}
+          <HerdrViewModeSwitch
+            viewMode={viewMode}
+            onChangeViewMode={onChangeViewMode}
+            shortcutHint={shortcutHint}
             className={styles.modeSwitch}
-            options={[
-              {
-                value: 'chat',
-                label: t('herdr.topbar.modeChat'),
-                icon: <MessageSquare size={12.5} aria-hidden="true" />,
-                title: t('herdr.topbar.modeChatTitle', {
-                  shortcut: shortcutHint,
-                }),
-              },
-              {
-                value: 'terminal',
-                label: t('herdr.topbar.modeTerminal'),
-                icon: <TerminalIcon size={12.5} aria-hidden="true" />,
-                title: t('herdr.topbar.modeTerminalTitle', {
-                  shortcut: shortcutHint,
-                }),
-              },
-            ]}
           />
         ) : null}
 
@@ -379,6 +411,7 @@ export function HerdrTopbar({
           onToggleViewMode={onToggleViewMode}
           onCopyAddress={onCopyAddress}
         />
+        {extraRight}
       </div>
     </header>
   )
