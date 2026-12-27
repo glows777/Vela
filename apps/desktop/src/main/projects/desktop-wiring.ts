@@ -40,7 +40,7 @@ import {
   type HostServiceRouter,
 } from '../protocol-router/index.ts'
 import { registerProjectsDomain } from './router-domain.ts'
-import type { ProjectRoutineExecutor } from './routines-service.ts'
+import { createDesktopRoutineExecutor } from './routine-executor.ts'
 import {
   type ProjectRpcSocketServerHandle,
   startProjectsRpcSocketServer,
@@ -57,6 +57,7 @@ export type DesktopProjectsWiringOptions = {
   agentDir: string
   controllerOwner?: string
   socketPath?: string
+  routineTimeoutMs?: number
   runtimeOptions?: Omit<
     ProjectRuntimeOptions,
     'herdr' | 'paths' | 'controllerOwner'
@@ -332,20 +333,6 @@ function recordProjectLocalRoots(
   }
 }
 
-function buildDesktopRoutinePrompt(
-  ctx: Parameters<ProjectRoutineExecutor>[0],
-): string {
-  const parts = [
-    `[Scheduled routine: ${ctx.routine.name}]`,
-    ctx.webhookEvent
-      ? `Trigger: GitHub webhook (${ctx.webhookEvent.event}${ctx.webhookEvent.action ? `.${ctx.webhookEvent.action}` : ''}${ctx.webhookEvent.repo ? ` on ${ctx.webhookEvent.repo}` : ''})`
-      : `Trigger: ${ctx.triggerKind}`,
-    '',
-    ctx.routine.prompt,
-  ]
-  return parts.join('\n')
-}
-
 export function createDesktopProjectsWiring(
   options: DesktopProjectsWiringOptions,
 ): DesktopProjectsWiring {
@@ -357,49 +344,16 @@ export function createDesktopProjectsWiring(
     )
   let cachedLocalRoots = new Set<string>()
   let rootsRefreshGen = 0
+  let disposed = false
+  const activeRoutineAborts = new Set<() => void>()
 
-  const defaultRoutineExecutor: ProjectRoutineExecutor = async (ctx) => {
-    const snap = options.herdrRuntime.client.getSnapshot()
-    if (snap.connection !== 'connected') {
-      throw new Error(
-        `Herdr is not connected; cannot run routine "${ctx.routine.name}".`,
-      )
-    }
-    const prompt = buildDesktopRoutinePrompt(ctx)
-    if (ctx.project.repos.length > 0) {
-      const launched = await runtime.spawnThread(ctx.project.slug, {
-        title: ctx.routine.name,
-        initialPrompt: prompt,
-        ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
-      })
-      return {
-        output: `Started thread "${launched.thread.title}"`,
-        threadId: launched.thread.id,
-        terminalAddress: launched.terminal.address,
-      }
-    }
-    const mainAddr = ctx.project.mainTerminalAddress
-    const liveMain = mainAddr
-      ? snap.terminals.find(
-          (term) => term.address === mainAddr && term.state === 'live',
-        )
-      : undefined
-    if (liveMain && options.herdrRuntime.client.send) {
-      await options.herdrRuntime.client.send(liveMain.address, prompt)
-      return {
-        output: 'Dispatched to Main Coordinator',
-        terminalAddress: liveMain.address,
-      }
-    }
-    const launchedMain = await runtime.launchMain(ctx.project.slug, {
-      initialPrompt: prompt,
-      ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
-    })
-    return {
-      output: 'Started Main Coordinator',
-      terminalAddress: launchedMain.terminal.address,
-    }
-  }
+  const defaultRoutineExecutor = createDesktopRoutineExecutor({
+    herdrRuntime: options.herdrRuntime,
+    getRuntime: () => runtime,
+    isDisposed: () => disposed,
+    activeAborts: activeRoutineAborts,
+    timeoutMs: options.routineTimeoutMs,
+  })
 
   const runtime = new ProjectRuntime({
     ...options.runtimeOptions,
@@ -480,7 +434,6 @@ export function createDesktopProjectsWiring(
   let startPromise: Promise<void> | null = null
   let disposePromise: Promise<void> | null = null
   let started = false
-  let disposed = false
 
   const start = async (): Promise<void> => {
     if (disposed) {
@@ -532,6 +485,10 @@ export function createDesktopProjectsWiring(
     disposePromise = (async () => {
       disposed = true
       started = false
+      for (const abort of [...activeRoutineAborts]) {
+        abort()
+      }
+      activeRoutineAborts.clear()
       unsubscribeRuntime()
       eventListeners.clear()
       await startPromise?.catch(() => {})

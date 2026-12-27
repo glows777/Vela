@@ -13,6 +13,7 @@ import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { LibraryTreeRows } from '../../src/renderer/projects/library-tree-view.tsx'
 import { OverviewLibraryTab } from '../../src/renderer/projects/overview-library.tsx'
 import { ProjectRoutineCard } from '../../src/renderer/projects/overview-routines.tsx'
+import { resolveSubmittedRoutineEngine } from '../../src/renderer/projects/project-routine-dialog.tsx'
 import { ProjectSettingsV2Dialog } from '../../src/renderer/projects/project-settings-dialog.tsx'
 import {
   buildProjectsV2PaletteItems,
@@ -22,6 +23,7 @@ import {
   resetProjectsStoreForTest,
   startProjectsStore,
 } from '../../src/renderer/projects/projects-store.ts'
+import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects-v2.tsx'
 import type { Snapshot } from '../../src/renderer/store.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
@@ -29,6 +31,7 @@ import {
   LIBRARY_ARTIFACTS_DIR,
   type LibraryNode,
   PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
   type ProjectRecord,
   type ProjectRoutine,
   type ProjectThreadRef,
@@ -603,16 +606,23 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
     // Coalesced multi-thread notification jumps to project overview (no single threadId)
     expect(coalescedZh.navigation).toEqual({ projectSlug: 'vela-core' })
 
-    // HerdrNotificationController skips project-owned terminals (no duplicate alerts!)
-    const presented: string[] = []
+    // HerdrNotificationController keeps direct HUD alerts for live project Main Coordinators
+    // (`vela.role === 'main'`) while suppressing worker threads, archived mains, and unlabeled project terminals.
+    const presented: Array<{ address: string; state: string }> = []
     const controller = new HerdrNotificationController({
       present: (payload) => {
-        presented.push(payload.address)
+        presented.push({ address: payload.address, state: payload.state })
         return () => {}
       },
       onNavigateTerminal: () => {},
       isWindowFocused: () => false,
       isHerdrFrontmost: async () => false,
+      getSettings: () => ({
+        suppressWhenHerdrFrontmost: false,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
+      }),
       env: {},
     })
     const makeSnap = (terms: HerdrTerminal[]): HerdrSnapshot => ({
@@ -628,33 +638,113 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
       herdrAppAvailable: false,
       sessionTitles: {},
     })
-    controller.observeSnapshot(
-      makeSnap([
-        makeTerminal('proj-t1', {
-          labels: { [PROJECT_LABEL_KEY]: 'vela-core' },
-          status: { state: 'working', app: 'codex' },
-        }),
-        makeTerminal('solo-1', {
-          status: { state: 'working', app: 'codex' },
-        }),
-      ]),
-    )
-    controller.observeSnapshot(
-      makeSnap([
-        makeTerminal('proj-t1', {
-          labels: { [PROJECT_LABEL_KEY]: 'vela-core' },
-          status: { state: 'blocked', app: 'codex', msg: 'Project wait' },
-        }),
-        makeTerminal('solo-1', {
-          status: { state: 'blocked', app: 'codex', msg: 'Solo wait' },
-        }),
-      ]),
-    )
+    const baseTerminals = (
+      state: 'working' | 'blocked' | 'done',
+      ms: number,
+    ): HerdrTerminal[] => [
+      makeTerminal('proj-main', {
+        labels: {
+          [PROJECT_LABEL_KEY]: 'vela-core',
+          [PROJECT_ROLE_LABEL_KEY]: 'main',
+        },
+        status: { state, app: 'claude', msg: `Main ${state}` },
+        status_ms: ms,
+      }),
+      makeTerminal('proj-worker', {
+        labels: {
+          [PROJECT_LABEL_KEY]: 'vela-core',
+          [PROJECT_ROLE_LABEL_KEY]: 'thread',
+        },
+        status: { state, app: 'codex', msg: `Worker ${state}` },
+        status_ms: ms,
+      }),
+      makeTerminal('proj-archive', {
+        labels: {
+          [PROJECT_LABEL_KEY]: 'vela-core',
+          [PROJECT_ROLE_LABEL_KEY]: 'main_archive',
+        },
+        status: { state, app: 'claude', msg: `Archive ${state}` },
+        status_ms: ms,
+      }),
+      makeTerminal('proj-unlabeled', {
+        labels: { [PROJECT_LABEL_KEY]: 'vela-core' },
+        status: { state, app: 'codex', msg: `Unlabeled ${state}` },
+        status_ms: ms,
+      }),
+      makeTerminal('solo-1', {
+        status: { state, app: 'codex', msg: `Solo ${state}` },
+        status_ms: ms,
+      }),
+    ]
+    controller.observeSnapshot(makeSnap(baseTerminals('working', 100)))
+    controller.observeSnapshot(makeSnap(baseTerminals('blocked', 200)))
+    controller.observeSnapshot(makeSnap(baseTerminals('working', 300)))
+    controller.observeSnapshot(makeSnap(baseTerminals('done', 400)))
     await Bun.sleep(25)
     controller.dispose()
-    // Project terminal is NEVER forwarded by HerdrNotificationController
-    expect(presented).not.toContain('proj-t1')
-    expect(presented).toContain('solo-1')
+
+    expect(
+      presented.filter((p) => p.address === 'proj-main').map((p) => p.state),
+    ).toEqual(['blocked', 'done'])
+    expect(
+      presented.filter((p) => p.address === 'solo-1').map((p) => p.state),
+    ).toEqual(['blocked', 'done'])
+    const addresses = presented.map((p) => p.address)
+    expect(addresses).not.toContain('proj-worker')
+    expect(addresses).not.toContain('proj-archive')
+    expect(addresses).not.toContain('proj-unlabeled')
+
+    // Click-routing helper opens Project workspace for live Main Coordinators only
+    const mainTerms = baseTerminals('working', 100)
+    const sampleProject = makeProject({
+      slug: 'vela-core',
+      mainTerminalAddress: 'proj-main',
+    })
+    expect(
+      resolveProjectMainSlugForTerminal(
+        'proj-main',
+        [sampleProject],
+        mainTerms,
+      ),
+    ).toBe('vela-core')
+    expect(resolveProjectMainSlugForTerminal('proj-main', [], mainTerms)).toBe(
+      'vela-core',
+    )
+    expect(
+      resolveProjectMainSlugForTerminal(
+        'proj-worker',
+        [sampleProject],
+        mainTerms,
+      ),
+    ).toBeNull()
+    expect(
+      resolveProjectMainSlugForTerminal(
+        'proj-archive',
+        [sampleProject],
+        mainTerms,
+      ),
+    ).toBeNull()
+    expect(
+      resolveProjectMainSlugForTerminal('solo-1', [sampleProject], mainTerms),
+    ).toBeNull()
+  })
+
+  test('resolveSubmittedRoutineEngine preserves model & effort when engine is unchanged and resets when changed', () => {
+    const initial = {
+      engine: 'claude' as const,
+      model: 'claude-sonnet-4-6',
+      effort: 'high' as const,
+    }
+    expect(resolveSubmittedRoutineEngine('claude', initial)).toEqual(initial)
+    expect(resolveSubmittedRoutineEngine('codex', initial)).toEqual({
+      engine: 'codex',
+    })
+    expect(
+      resolveSubmittedRoutineEngine('__default__', initial),
+    ).toBeUndefined()
+    expect(resolveSubmittedRoutineEngine('pi', undefined)).toEqual({
+      engine: 'pi',
+    })
   })
 
   test('homeSummary counts Projects v2 projects and excludes project-owned terminals from standalone agents count', () => {

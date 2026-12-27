@@ -308,8 +308,11 @@ export function App({ resume }: { resume?: Resume }) {
   useHerdrDraftPresenceSync()
 
   useEffect(
-    () => getHerdrBridge()?.onNavigateTerminal((address) => openAgent(address)),
-    [openAgent],
+    () =>
+      getHerdrBridge()?.onNavigateTerminal((address) => {
+        if (!projectsV2.openTerminalIfProjectMain(address)) openAgent(address)
+      }),
+    [openAgent, projectsV2.openTerminalIfProjectMain],
   )
 
   const openProjectPage = useCallback(

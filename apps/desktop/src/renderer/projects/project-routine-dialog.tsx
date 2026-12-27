@@ -7,6 +7,7 @@ import * as SwitchPrimitive from '@radix-ui/react-switch'
 import { useEffect, useRef, useState } from 'react'
 import type {
   ProjectEngineId,
+  ProjectEngineTarget,
   ProjectRecord,
   ProjectRoutine,
   ProjectRoutineTrigger,
@@ -39,6 +40,20 @@ const CRON_PRESETS = [
   { key: 'projects.v2.routines.cronPresetWeekly', expr: '0 22 * * 0' },
 ] as const
 
+export function resolveSubmittedRoutineEngine(
+  selectedEngine: string,
+  initialEngineTarget?: ProjectEngineTarget,
+): ProjectEngineTarget | undefined {
+  if (selectedEngine === '__default__') return undefined
+  if (initialEngineTarget && initialEngineTarget.engine === selectedEngine) {
+    return {
+      ...initialEngineTarget,
+      engine: selectedEngine as ProjectEngineId,
+    }
+  }
+  return { engine: selectedEngine as ProjectEngineId }
+}
+
 export function ProjectRoutineDialog({
   open,
   projectSlug,
@@ -68,6 +83,9 @@ export function ProjectRoutineDialog({
   const [webhookFilter, setWebhookFilter] = useState('')
   const [prompt, setPrompt] = useState('')
   const [engine, setEngine] = useState<string>('__default__')
+  const [initialEngineTarget, setInitialEngineTarget] = useState<
+    ProjectEngineTarget | undefined
+  >(undefined)
   const [enabled, setEnabled] = useState(true)
   const action = useProjectDialogAsync()
   const initializedKeyRef = useRef<string | null>(null)
@@ -115,6 +133,7 @@ export function ProjectRoutineDialog({
     )
     setPrompt(target?.prompt ?? '')
     setEngine(target?.engine?.engine ?? '__default__')
+    setInitialEngineTarget(target?.engine)
     setEnabled(target?.enabled ?? true)
     action.reset()
   }, [sessionKey, action.reset])
@@ -143,6 +162,10 @@ export function ProjectRoutineDialog({
             ...(webhookRepo.trim() ? { repo: webhookRepo.trim() } : {}),
             ...(webhookFilter.trim() ? { filter: webhookFilter.trim() } : {}),
           }
+    const resolvedEngine = resolveSubmittedRoutineEngine(
+      engine,
+      initialEngineTarget,
+    )
     const saved = await action.run(() =>
       upsertProjectRoutine(effectiveSlug, {
         ...(editing ? { id: editing.routine.id } : {}),
@@ -150,9 +173,7 @@ export function ProjectRoutineDialog({
         prompt: prompt.trim(),
         enabled,
         trigger,
-        ...(engine !== '__default__'
-          ? { engine: { engine: engine as ProjectEngineId } }
-          : {}),
+        ...(resolvedEngine ? { engine: resolvedEngine } : {}),
       }),
     )
     if (saved) {

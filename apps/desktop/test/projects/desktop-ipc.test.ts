@@ -24,7 +24,11 @@ import {
   PROJECTS_REQUEST,
   type ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
-import { FakeHerdrCore, makeTerminalRecord } from '../herdr-fake-core.ts'
+import {
+  FakeHerdrCore,
+  makeTerminalRecord,
+  waitFor,
+} from '../herdr-fake-core.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
@@ -575,7 +579,10 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     await wiring.dispatchLocalRequest({
       method: 'updateProject',
       projectSlug: proj.slug,
-      patch: { repos: [], mainTerminalAddress: 'dead-main' },
+      patch: { repos: [] },
+    })
+    await wiring.runtime.updateProject(proj.slug, {
+      mainTerminalAddress: 'dead-main',
     })
     expect(wiring.getLocalRoots()).not.toContain(repoDir)
 
@@ -590,13 +597,54 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
         trigger: { kind: 'cron', expression: '0 9 * * *' },
       },
     })) as { id: string }
-    const runRes = (await wiring.dispatchLocalRequest({
+    const runPromise = wiring.dispatchLocalRequest({
       method: 'routines',
       action: 'runNow',
       projectSlug: proj.slug,
       routineId: routine.id,
-    })) as { status: string; output?: string }
+    }) as Promise<{ status: string; output?: string; terminalAddress?: string }>
+    await waitFor(
+      () => [...core.terminals.keys()].some((addr) => addr !== 'dead-main'),
+      2_000,
+      'dead-main recovery launch',
+    )
+    const launchedAddr = [...core.terminals.keys()].find(
+      (addr) => addr !== 'dead-main',
+    )!
+    const conn = core.latestConnection()
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'created',
+        terminal: launchedAddr,
+        data: core.terminals.get(launchedAddr),
+      },
+    })
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: launchedAddr,
+        data: { status: { state: 'working', app: 'claude' }, status_ms: 100 },
+      },
+    })
+    conn.sendEvent({
+      method: 'event',
+      params: {
+        seq: ++core.seq,
+        type: 'status',
+        terminal: launchedAddr,
+        data: {
+          status: { state: 'done', app: 'claude', msg: 'Health OK' },
+          status_ms: 200,
+        },
+      },
+    })
+    const runRes = await runPromise
     expect(runRes.status).toBe('ok')
-    expect(runRes.output).toContain('Started Main Coordinator')
+    expect(runRes.output).toBe('Health OK')
+    expect(runRes.terminalAddress).toBe(launchedAddr)
   })
 })

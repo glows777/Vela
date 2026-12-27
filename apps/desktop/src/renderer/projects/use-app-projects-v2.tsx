@@ -7,9 +7,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  type ProjectRecord,
+} from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import type { View } from '../frame/view-history.ts'
-import { useHerdrSelector } from '../herdr/herdr-store.ts'
+import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
 import type { ProjectSettingsV2Tab } from './project-settings-dialog.tsx'
 import { handoffProjectMain } from './projects-actions.ts'
 import type { ProjectsV2PaletteContext } from './projects-palette.ts'
@@ -170,6 +175,21 @@ export function useAppProjectsV2({
     setProjectOverviewOpen(slug, !cur)
   }, [])
 
+  const openTerminalIfProjectMain = useCallback(
+    (address: string): boolean => {
+      if (!enabled) return false
+      const slug = resolveProjectMainSlugForTerminal(
+        address,
+        getProjectsStoreSnapshot().projects,
+        getHerdrSnapshot().terminals,
+      )
+      if (!slug) return false
+      openProjectV2(slug)
+      return true
+    },
+    [enabled, openProjectV2],
+  )
+
   const paletteContext = useMemo<ProjectsV2PaletteContext>(
     () => ({
       enabled,
@@ -203,6 +223,7 @@ export function useAppProjectsV2({
         : null,
     openV2Settings,
     toggleOverview,
+    openTerminalIfProjectMain,
     paletteContext,
     openMoveToProject: enabled
       ? (terminal: HerdrTerminal, title: string) =>
@@ -238,6 +259,21 @@ export function useAppProjectsV2({
       onProjectRemoved: handleProjectV2Removed,
     },
   }
+}
+
+export function resolveProjectMainSlugForTerminal(
+  address: string,
+  projects: readonly ProjectRecord[],
+  terminals: readonly HerdrTerminal[],
+): string | null {
+  const byMain = projects.find((p) => p.mainTerminalAddress === address)
+  if (byMain) return byMain.slug
+  const term = terminals.find((t) => t.address === address)
+  const slug = term?.labels[PROJECT_LABEL_KEY]?.trim()
+  if (slug && term?.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main') {
+    return slug
+  }
+  return null
 }
 
 export function sidebarCurrentForView(view: View): string {
