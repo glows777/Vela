@@ -45,10 +45,11 @@ export function useAppProjectsV2({
       enabled
         ? {
             ready: snap.ready,
+            error: snap.error,
             projects: snap.projects,
             waitingCount: totalProjectsWaitingCount(snap, herdrTerminals),
           }
-        : { ready: true, projects: [], waitingCount: 0 },
+        : { ready: true, error: null, projects: [], waitingCount: 0 },
     shallowEqual,
   )
 
@@ -73,12 +74,20 @@ export function useAppProjectsV2({
     if (
       enabled &&
       projectsSlice.ready &&
+      !projectsSlice.error &&
       view.name === 'project-v2' &&
       !projectsSlice.projects.some((p) => p.slug === view.slug)
     ) {
       navigate({ name: 'home' })
     }
-  }, [enabled, projectsSlice.ready, projectsSlice.projects, view, navigate])
+  }, [
+    enabled,
+    projectsSlice.ready,
+    projectsSlice.error,
+    projectsSlice.projects,
+    view,
+    navigate,
+  ])
 
   const openV2Settings = useCallback((slug: string) => {
     setV2SettingsSlug(slug)

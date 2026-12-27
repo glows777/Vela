@@ -298,7 +298,69 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     'fullscreen dialog closed by Escape',
   )
 
-  // 9. Push 3-button P2P Approval Card -> click `Always allow` -> calm settled state
+  // 9. Verify Fullscreen wake guards: done thread -> 0 wakes; offline working thread returning no_session -> exactly 1 wake + error alert (no loop!)
+  await page.evaluate((ts) => {
+    window.__projectsE2E!.pushThread('vela-core', {
+      id: 'th-done',
+      title: 'Completed Migration',
+      terminalAddress: 'local/proj-vela-core-th-done',
+      machine: null,
+      engine: 'codex',
+      status: 'done',
+      pinned: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+    window.__projectsE2E!.pushThread('vela-core', {
+      id: 'th-offline',
+      title: 'Reclaimed Worker',
+      terminalAddress: 'local/proj-vela-core-th-offline',
+      machine: null,
+      engine: 'codex',
+      status: 'working',
+      pinned: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  }, now)
+  // Back to Threads list -> expand Done -> open th-done -> Fullscreen makes 0 wakeThread calls
+  await page.locator('[data-thread-drilldown-back="true"]').click()
+  await page.locator('[data-thread-group-toggle="done"]').click()
+  await page.locator('[data-thread-row="th-done"]').click()
+  await page.locator('[data-thread-fullscreen-btn="th-done"]').click()
+  await page.locator('[data-thread-fullscreen-dialog="th-done"]').waitFor()
+  await Bun.sleep(150)
+  expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual([])
+  await page.keyboard.press('Escape')
+  await waitUntil(
+    async () =>
+      (await page
+        .locator('[data-thread-fullscreen-dialog="th-done"]')
+        .count()) === 0,
+    'done fullscreen dialog closed',
+  )
+  // Back to Threads list -> open th-offline -> Fullscreen wakes once, surfaces no_session error, zero loop
+  await page.locator('[data-thread-drilldown-back="true"]').click()
+  await page.locator('[data-thread-row="th-offline"]').click()
+  await page.locator('[data-thread-fullscreen-btn="th-offline"]').click()
+  await page.locator('[data-fullscreen-wake-error="th-offline"]').waitFor()
+  expect(
+    await page.locator('[data-fullscreen-wake-error="th-offline"]').innerText(),
+  ).toContain('no_session')
+  await Bun.sleep(200)
+  expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual([
+    'th-offline',
+  ])
+  await page.keyboard.press('Escape')
+  await waitUntil(
+    async () =>
+      (await page
+        .locator('[data-thread-fullscreen-dialog="th-offline"]')
+        .count()) === 0,
+    'offline fullscreen dialog closed',
+  )
+
+  // 10. Push 3-button P2P Approval Card -> click `Always allow` -> calm settled state
   await page.evaluate((ts) => {
     window.__projectsE2E!.pushP2PApproval('vela-core', {
       id: 'p2p-e2',

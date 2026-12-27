@@ -108,6 +108,7 @@ export function ThreadDrilldown({
   const [sending, setSending] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [readMessages, setReadMessages] = useState<Message[]>([])
+  const [readError, setReadError] = useState<string | null>(null)
   const [loadingRead, setLoadingRead] = useState(false)
   const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -152,16 +153,20 @@ export function ThreadDrilldown({
     if (!bridge || thread.updatedAt < 0) return
     let cancelled = false
     setLoadingRead(true)
+    setReadError(null)
     void bridge
       .read({ projectSlug, threadId: thread.id, limit: 80 })
       .then((view) => {
         if (cancelled) return
         setReadMessages(view.messages ?? [])
+        setReadError(null)
         if (view.todo !== undefined) {
           setThreadTodoSummary(projectSlug, thread.id, view.todo)
         }
       })
-      .catch(() => {})
+      .catch((cause) => {
+        if (!cancelled) setReadError(errorMessage(cause))
+      })
       .finally(() => {
         if (!cancelled) setLoadingRead(false)
       })
@@ -398,7 +403,15 @@ export function ThreadDrilldown({
           onResolved={() => void liveTranscript.refresh()}
         />
 
-        {streamMessages.length === 0 && !loadingRead ? (
+        {readError && !(liveTranscript.state?.messages.length ?? 0) ? (
+          <div
+            className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+            role="alert"
+            data-thread-read-error={thread.id}
+          >
+            {readError}
+          </div>
+        ) : streamMessages.length === 0 && !loadingRead ? (
           <p className="m-0 py-6 text-center text-[12.5px] text-subtle">
             {t('projects.v2.thread.emptyConversation')}
           </p>

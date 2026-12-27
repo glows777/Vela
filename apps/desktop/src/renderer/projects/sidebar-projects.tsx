@@ -15,6 +15,7 @@ import { Folder, Pin, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectRecord } from '../../shared/projects.ts'
+import { errorMessage } from '../errors.ts'
 import {
   MAX_SIDEBAR_JUMP_TARGETS,
   registerSidebarJumpTargets,
@@ -62,6 +63,7 @@ export function SidebarProjectsV2({
   )
   const [renameTarget, setRenameTarget] = useState<ProjectRecord | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProjectRecord | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   useEffect(() => {
     registerSidebarJumpTargets(
@@ -92,18 +94,23 @@ export function SidebarProjectsV2({
       { id: 'delete', label: t('projects.v2.sidebar.delete') },
     ])
     if (!action) return
-    if (action === 'open') onSelectProject(project.slug)
-    else if (action === 'pin') {
-      void updateProjectV2(project.slug, { pinned: !project.pinned })
-    } else if (action === 'rename') {
-      setRenameTarget(project)
-    } else if (action === 'settings') {
-      onOpenProjectSettings?.(project.slug)
-    } else if (action === 'archive') {
-      await archiveProjectV2(project.slug)
-      onProjectRemoved?.(project.slug)
-    } else if (action === 'delete') {
-      setDeleteTarget(project)
+    setActionError(null)
+    try {
+      if (action === 'open') onSelectProject(project.slug)
+      else if (action === 'pin') {
+        await updateProjectV2(project.slug, { pinned: !project.pinned })
+      } else if (action === 'rename') {
+        setRenameTarget(project)
+      } else if (action === 'settings') {
+        onOpenProjectSettings?.(project.slug)
+      } else if (action === 'archive') {
+        await archiveProjectV2(project.slug)
+        onProjectRemoved?.(project.slug)
+      } else if (action === 'delete') {
+        setDeleteTarget(project)
+      }
+    } catch (cause) {
+      setActionError(errorMessage(cause))
     }
   }
 
@@ -128,6 +135,16 @@ export function SidebarProjectsV2({
           <Plus size={14} aria-hidden="true" />
         </button>
       </div>
+
+      {actionError ? (
+        <p
+          className="m-0 mx-[6px] mb-1 px-2 py-1 rounded-[7px] bg-need-soft text-accent-ink text-[11.5px]"
+          role="alert"
+          data-sidebar-projects-error="true"
+        >
+          {actionError}
+        </p>
+      ) : null}
 
       {slice.projects.length === 0 ? (
         <p className={sidebarStyles.empty}>{t('nav.sidebar.noProjects')}</p>

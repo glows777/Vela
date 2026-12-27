@@ -47,6 +47,7 @@ export type ProjectsV2StoreState = {
   error: string | null
   projects: ProjectRecord[]
   detailsBySlug: Record<string, ProjectDetailState>
+  detailErrorsBySlug: Record<string, string>
   overviewOpenBySlug: Record<string, boolean>
   overviewTouchedBySlug: Record<string, boolean>
   resolvedProposalsById: Record<string, ProjectThreadProposal>
@@ -61,6 +62,7 @@ const INITIAL_STATE: ProjectsV2StoreState = {
   error: null,
   projects: [],
   detailsBySlug: {},
+  detailErrorsBySlug: {},
   overviewOpenBySlug: {},
   overviewTouchedBySlug: {},
   resolvedProposalsById: {},
@@ -193,6 +195,8 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
       updateProjectsStoreState((prev) => {
         const nextDetails = { ...prev.detailsBySlug }
         delete nextDetails[event.slug]
+        const nextDetailErrors = { ...prev.detailErrorsBySlug }
+        delete nextDetailErrors[event.slug]
         const nextOverview = { ...prev.overviewOpenBySlug }
         delete nextOverview[event.slug]
         const nextTouched = { ...prev.overviewTouchedBySlug }
@@ -201,6 +205,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
           ...prev,
           projects: prev.projects.filter((p) => p.slug !== event.slug),
           detailsBySlug: nextDetails,
+          detailErrorsBySlug: nextDetailErrors,
           overviewOpenBySlug: nextOverview,
           overviewTouchedBySlug: nextTouched,
         }
@@ -315,36 +320,50 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
     case 'p2p_approval_requested':
     case 'p2p_approval_resolved': {
       const req = event.request
-      const slug = req.fromProjectSlug
+      const fromSlug = req.fromProjectSlug
+      const toSlug = req.toProjectSlug
+      const grant =
+        event.type === 'p2p_approval_resolved' ? event.grant : undefined
       updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
         const nextResolved =
           req.status === 'pending'
             ? prev.resolvedP2PById
             : { ...prev.resolvedP2PById, [req.id]: req }
-        const nextGrants =
-          event.type === 'p2p_approval_resolved' && event.grant && cur
-            ? [
-                ...cur.p2pGrants.filter((g) => g.key !== event.grant!.key),
-                event.grant,
-              ]
-            : cur?.p2pGrants
+        let nextDetails = prev.detailsBySlug
+        const upsertGrant = (grants: P2PGrant[], nextGrant: P2PGrant) => [
+          ...grants.filter((g) => g.key !== nextGrant.key),
+          nextGrant,
+        ]
+        const fromCur = nextDetails[fromSlug]
+        if (fromCur) {
+          nextDetails = {
+            ...nextDetails,
+            [fromSlug]: {
+              ...fromCur,
+              pendingP2PApprovals: upsertP2PApproval(
+                fromCur.pendingP2PApprovals,
+                req,
+              ),
+              ...(grant
+                ? { p2pGrants: upsertGrant(fromCur.p2pGrants, grant) }
+                : {}),
+            },
+          }
+        }
+        if (grant && toSlug !== fromSlug && nextDetails[toSlug]) {
+          const toCur = nextDetails[toSlug]!
+          nextDetails = {
+            ...nextDetails,
+            [toSlug]: {
+              ...toCur,
+              p2pGrants: upsertGrant(toCur.p2pGrants, grant),
+            },
+          }
+        }
         return {
           ...prev,
           resolvedP2PById: nextResolved,
-          detailsBySlug: cur
-            ? {
-                ...prev.detailsBySlug,
-                [slug]: {
-                  ...cur,
-                  pendingP2PApprovals: upsertP2PApproval(
-                    cur.pendingP2PApprovals,
-                    req,
-                  ),
-                  ...(nextGrants ? { p2pGrants: nextGrants } : {}),
-                },
-              }
-            : prev.detailsBySlug,
+          detailsBySlug: nextDetails,
         }
       })
       return
@@ -393,7 +412,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   }
 }
 
-async function refreshProjectsList(): Promise<ProjectRecord[]> {
+export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   const bridge = getProjectsBridge()
   if (!bridge) return []
   updateProjectsStoreState((prev) => ({ ...prev, loading: true, error: null }))
@@ -456,6 +475,8 @@ export async function loadProjectDetail(
         const nextOverviewOpen = touched
           ? (prev.overviewOpenBySlug[slug] ?? hasWork)
           : hasWork
+        const nextDetailErrors = { ...prev.detailErrorsBySlug }
+        delete nextDetailErrors[slug]
         return {
           ...prev,
           projects: sortProjectsV2([
@@ -463,6 +484,7 @@ export async function loadProjectDetail(
             info.project,
           ]),
           detailsBySlug: { ...prev.detailsBySlug, [slug]: detail },
+          detailErrorsBySlug: nextDetailErrors,
           overviewOpenBySlug: {
             ...prev.overviewOpenBySlug,
             [slug]: nextOverviewOpen,
@@ -474,13 +496,17 @@ export async function loadProjectDetail(
       const message = errorMessage(cause)
       updateProjectsStoreState((prev) => {
         const cur = prev.detailsBySlug[slug]
-        if (!cur) return prev
         return {
           ...prev,
-          detailsBySlug: {
-            ...prev.detailsBySlug,
-            [slug]: { ...cur, loading: false, error: message },
-          },
+          detailErrorsBySlug: { ...prev.detailErrorsBySlug, [slug]: message },
+          ...(cur
+            ? {
+                detailsBySlug: {
+                  ...prev.detailsBySlug,
+                  [slug]: { ...cur, loading: false, error: message },
+                },
+              }
+            : {}),
         }
       })
       return null

@@ -6,7 +6,7 @@
  */
 
 import { CheckCircle2, Loader2, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
@@ -19,6 +19,27 @@ import {
   resolveProjectThreadV2,
   wakeProjectThreadV2,
 } from './projects-actions.ts'
+
+/**
+ * Determines whether opening Fullscreen (`⤢`) should automatically invoke
+ * `wakeThread`. Completed (`done`) threads and already-present `finished`
+ * terminals render read-only in `<HerdrChatView />` without respawning a CLI.
+ */
+export function shouldAutoWakeFullscreenThread({
+  thread,
+  terminal,
+  sleeping,
+}: {
+  thread: Pick<ProjectThreadRef, 'id' | 'status'> | null
+  terminal?: Pick<HerdrTerminal, 'state'>
+  sleeping?: boolean
+}): boolean {
+  if (!thread || thread.status === 'done') return false
+  if (sleeping) return true
+  if (!terminal) return true
+  if (terminal.state === 'live' || terminal.state === 'finished') return false
+  return false
+}
 
 export function ThreadFullscreenDialog({
   projectSlug,
@@ -38,6 +59,7 @@ export function ThreadFullscreenDialog({
   const { t } = useI18n()
   const [waking, setWaking] = useState(false)
   const [wakeError, setWakeError] = useState<string | null>(null)
+  const attemptedWakeKeyRef = useRef<string | null>(null)
   const open = thread !== null
 
   useOverlayLayer({
@@ -48,21 +70,38 @@ export function ThreadFullscreenDialog({
     onDismiss: onClose,
   })
 
+  const threadId = thread?.id ?? null
+  const threadStatus = thread?.status ?? null
+  const terminalState = terminal?.state
+  const isSleeping = Boolean(
+    thread && herdrSnapshot?.sleeping?.[thread.terminalAddress],
+  )
+
   useEffect(() => {
-    if (!thread) {
+    if (!threadId || !threadStatus) {
+      attemptedWakeKeyRef.current = null
       setWaking(false)
       setWakeError(null)
       return
     }
-    if (terminal?.state === 'live') {
+    const shouldWake = shouldAutoWakeFullscreenThread({
+      thread: { id: threadId, status: threadStatus },
+      terminal: terminalState ? { state: terminalState } : undefined,
+      sleeping: isSleeping,
+    })
+    if (!shouldWake) {
       setWaking(false)
       setWakeError(null)
       return
     }
+    const attemptKey = `${projectSlug}:${threadId}`
+    if (attemptedWakeKeyRef.current === attemptKey) return
+    attemptedWakeKeyRef.current = attemptKey
+
     let cancelled = false
     setWaking(true)
     setWakeError(null)
-    void wakeProjectThreadV2(projectSlug, thread.id)
+    void wakeProjectThreadV2(projectSlug, threadId)
       .catch((cause) => {
         if (!cancelled) setWakeError(errorMessage(cause))
       })
@@ -72,7 +111,7 @@ export function ThreadFullscreenDialog({
     return () => {
       cancelled = true
     }
-  }, [projectSlug, thread, terminal?.state])
+  }, [projectSlug, threadId, threadStatus, terminalState, isSleeping])
 
   if (!thread) return null
 
@@ -173,7 +212,11 @@ export function ThreadFullscreenDialog({
                 </>
               ) : wakeError ? (
                 <>
-                  <p className="m-0 text-accent-ink" role="alert">
+                  <p
+                    className="m-0 text-accent-ink"
+                    role="alert"
+                    data-fullscreen-wake-error={thread.id}
+                  >
                     {wakeError}
                   </p>
                   <Button variant="secondary" size="sm" onClick={onClose}>

@@ -309,7 +309,16 @@ export async function wakeProjectThreadV2(
   threadId: string,
 ): Promise<void> {
   const bridge = requireProjectsBridge()
-  await bridge.wakeThread({ projectSlug, threadId })
+  const res = (await bridge.wakeThread({ projectSlug, threadId })) as
+    | { woken?: boolean; reason?: string }
+    | undefined
+  if (res?.woken === false) {
+    throw new Error(
+      res.reason
+        ? `Unable to wake thread (${res.reason}).`
+        : 'Unable to wake thread.',
+    )
+  }
   await loadProjectDetail(projectSlug)
 }
 

@@ -24,6 +24,7 @@ import type {
 } from '../../shared/projects.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
+import { Button } from '../ui/button.tsx'
 import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
 import {
   ProjectInlineContext,
@@ -46,6 +47,7 @@ import {
 import {
   computeProjectThreadCounts,
   loadProjectDetail,
+  refreshProjectsList,
   resolveEffectiveThreadStatus,
   setProjectOverviewOpen,
   shallowEqual,
@@ -80,6 +82,11 @@ export function ProjectWorkspacePage({
     (snap) => ({
       projects: snap.projects,
       detail: snap.detailsBySlug[slug],
+      listError: snap.error,
+      detailError:
+        snap.detailErrorsBySlug[slug] ??
+        snap.detailsBySlug[slug]?.error ??
+        null,
       overviewOpen: snap.overviewOpenBySlug[slug],
       resolvedProposalsById: snap.resolvedProposalsById,
       resolvedP2PById: snap.resolvedP2PById,
@@ -284,11 +291,37 @@ export function ProjectWorkspacePage({
     handleResolveP2P,
   ])
 
+  const loadError = storeSlice.listError || storeSlice.detailError
+
   if (!project) {
     return (
-      <div className={styles.shell}>
-        <div className="flex flex-1 items-center justify-center text-muted text-[13px]">
-          {t('projects.v2.workspace.loading')}
+      <div className={styles.shell} data-project-workspace-fallback={slug}>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
+          {loadError ? (
+            <>
+              <p
+                className="m-0 max-w-[420px] text-accent-ink"
+                role="alert"
+                data-project-load-error={slug}
+              >
+                {loadError}
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-project-retry-btn={slug}
+                onClick={() => {
+                  void refreshProjectsList()
+                  void loadProjectDetail(slug)
+                }}
+              >
+                {t('common.action.retry')}
+              </Button>
+            </>
+          ) : (
+            <span>{t('projects.v2.workspace.loading')}</span>
+          )}
         </div>
       </div>
     )
@@ -326,7 +359,7 @@ export function ProjectWorkspacePage({
           hasOtherProjects={otherProjects.length > 0}
           shortcutsDisabled={fullscreenThread !== null}
           handoffBusy={handoffBusy}
-          bannerError={bannerError}
+          bannerError={bannerError || loadError}
           onToggleSidebar={onToggleSidebar}
           onToggleOverview={() => setProjectOverviewOpen(slug, !overviewOpen)}
           onOpenSettings={onOpenProjectSettings}

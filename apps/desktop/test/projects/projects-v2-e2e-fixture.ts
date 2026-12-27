@@ -30,11 +30,13 @@ export type ProjectsE2EHarness = {
   emitProjectEvent: (event: ProjectsBridgeEvent) => void
   pushProposal: (slug: string, proposal: ProjectThreadProposal) => void
   pushP2PApproval: (slug: string, req: P2PApprovalRequest) => void
+  pushThread: (slug: string, thread: ProjectThreadRef) => void
   setNextContextMenuAction: (action: string | null) => void
   steered: Array<{ projectSlug: string; threadId: string; text: string }>
   adopted: Array<{ projectSlug: string; terminalAddress: string }>
   p2pDecisions: Array<{ approvalId: string; decision: P2PApprovalDecision }>
   approvalResolves: Array<{ version: number; actionKind: string }>
+  wakeCalls: string[]
   deletedSlugs: string[]
   lastContextMenuItems: ContextMenuItem[]
 }
@@ -165,6 +167,7 @@ export function installProjectsV2E2EBridge({
   const adopted: ProjectsE2EHarness['adopted'] = []
   const p2pDecisions: ProjectsE2EHarness['p2pDecisions'] = []
   const approvalResolves: ProjectsE2EHarness['approvalResolves'] = []
+  const wakeCalls: string[] = []
   const deletedSlugs: string[] = []
   let nextContextMenuAction: string | null = null
   let lastContextMenuItems: ContextMenuItem[] = []
@@ -303,6 +306,14 @@ export function installProjectsV2E2EBridge({
     return { proposal: structuredClone(prop), threads: launched }
   }
 
+  type SlugArg = { projectSlug: string }
+  type ThreadArg = { projectSlug: string; threadId: string }
+  type ProposalItemArg = {
+    projectSlug: string
+    proposalId: string
+    itemId: string
+  }
+
   const findThread = (slug: string, id?: string) =>
     (threadsBySlug.get(slug) ?? []).find((t) => t.id === id)
   const projectsBridge = {
@@ -323,7 +334,7 @@ export function installProjectsV2E2EBridge({
       })
       return structuredClone(created)
     },
-    info: async ({ projectSlug }: { projectSlug: string }) => {
+    info: async ({ projectSlug }: SlugArg) => {
       const project = projects.find((p) => p.slug === projectSlug)
       if (!project) throw new Error(`Unknown project ${projectSlug}`)
       return structuredClone({
@@ -339,10 +350,7 @@ export function installProjectsV2E2EBridge({
     updateProject: async ({
       projectSlug,
       patch,
-    }: {
-      projectSlug: string
-      patch: Partial<ProjectRecord>
-    }) => {
+    }: SlugArg & { patch: Partial<ProjectRecord> }) => {
       const idx = projects.findIndex((p) => p.slug === projectSlug)
       projects[idx] = { ...projects[idx]!, ...patch }
       emitProjectEvent({
@@ -351,11 +359,11 @@ export function installProjectsV2E2EBridge({
       })
       return structuredClone(projects[idx]!)
     },
-    archiveProject: async ({ projectSlug }: { projectSlug: string }) =>
+    archiveProject: async ({ projectSlug }: SlugArg) =>
       projectsBridge.updateProject({ projectSlug, patch: { archived: true } }),
-    unarchiveProject: async ({ projectSlug }: { projectSlug: string }) =>
+    unarchiveProject: async ({ projectSlug }: SlugArg) =>
       projectsBridge.updateProject({ projectSlug, patch: { archived: false } }),
-    deleteProject: async ({ projectSlug }: { projectSlug: string }) => {
+    deleteProject: async ({ projectSlug }: SlugArg) => {
       deletedSlugs.push(projectSlug)
       const idx = projects.findIndex((p) => p.slug === projectSlug)
       if (idx >= 0) projects.splice(idx, 1)
@@ -365,10 +373,7 @@ export function installProjectsV2E2EBridge({
     launchMain: async ({
       projectSlug,
       initialPrompt,
-    }: {
-      projectSlug: string
-      initialPrompt?: string
-    }) => {
+    }: SlugArg & { initialPrompt?: string }) => {
       const proj = projects.find((p) => p.slug === projectSlug)!
       const mainAddr = `local/main-${projectSlug}`
       proj.mainTerminalAddress = mainAddr
@@ -459,17 +464,16 @@ export function installProjectsV2E2EBridge({
       })
       return { terminal: { address: mainAddr }, threadId: 'main' }
     },
-    handoff: async ({ projectSlug }: { projectSlug: string }) => ({
+    handoff: async ({ projectSlug }: SlugArg) => ({
       terminalAddress: `local/main-${projectSlug}-2`,
     }),
-    threads: async ({ projectSlug }: { projectSlug: string }) =>
+    threads: async ({ projectSlug }: SlugArg) =>
       structuredClone(threadsBySlug.get(projectSlug) ?? []),
     spawn: async ({
       projectSlug,
       title,
       engineOverride,
-    }: {
-      projectSlug: string
+    }: SlugArg & {
       title: string
       engineOverride?: { engine: 'claude' | 'codex' | 'pi' }
     }) => ({
@@ -480,19 +484,11 @@ export function installProjectsV2E2EBridge({
         'working',
       ),
     }),
-    startProposedThread: async (p: {
-      projectSlug: string
-      proposalId: string
-      itemId: string
-    }) => {
+    startProposedThread: async (p: ProposalItemArg) => {
       const res = startProposalItems(p.projectSlug, p.proposalId, p.itemId)
       return { proposal: res.proposal, thread: res.threads[0]! }
     },
-    dismissProposedThread: async (p: {
-      projectSlug: string
-      proposalId: string
-      itemId: string
-    }) => {
+    dismissProposedThread: async (p: ProposalItemArg) => {
       const prop = (proposalsBySlug.get(p.projectSlug) ?? []).find(
         (x) => x.id === p.proposalId,
       )!
@@ -503,14 +499,9 @@ export function installProjectsV2E2EBridge({
       })
       return { proposal: structuredClone(prop) }
     },
-    startAllProposedThreads: async (p: {
-      projectSlug: string
-      proposalId: string
-    }) => startProposalItems(p.projectSlug, p.proposalId),
-    adoptTerminal: async (p: {
-      projectSlug: string
-      terminalAddress: string
-    }) => {
+    startAllProposedThreads: async (p: SlugArg & { proposalId: string }) =>
+      startProposalItems(p.projectSlug, p.proposalId),
+    adoptTerminal: async (p: SlugArg & { terminalAddress: string }) => {
       adopted.push(p)
       const th = spawnThreadInternal(
         p.projectSlug,
@@ -529,11 +520,7 @@ export function installProjectsV2E2EBridge({
       emitHerdr()
       return { thread: th }
     },
-    steer: async (p: {
-      projectSlug: string
-      threadId: string
-      text: string
-    }) => {
+    steer: async (p: ThreadArg & { text: string }) => {
       steered.push(p)
       return {
         projectSlug: p.projectSlug,
@@ -543,7 +530,7 @@ export function installProjectsV2E2EBridge({
         wokeThread: false,
       }
     },
-    resolve: async (p: { projectSlug: string; threadId: string }) => {
+    resolve: async (p: ThreadArg) => {
       const th = findThread(p.projectSlug, p.threadId)!
       th.status = 'done'
       emitProjectEvent({
@@ -553,11 +540,11 @@ export function installProjectsV2E2EBridge({
       })
       return { thread: structuredClone(th) }
     },
-    wakeThread: async (p: { projectSlug: string; threadId: string }) => ({
-      thread: structuredClone(findThread(p.projectSlug, p.threadId)!),
-      woken: false,
-    }),
-    read: async (p: { projectSlug: string; threadId?: string }) => {
+    wakeThread: async (p: ThreadArg) => {
+      wakeCalls.push(p.threadId)
+      return { woken: false, reason: 'no_session' }
+    },
+    read: async (p: SlugArg & { threadId?: string }) => {
       const th = findThread(p.projectSlug, p.threadId)
       const tr = th ? transcripts.get(th.terminalAddress) : undefined
       return {
@@ -568,7 +555,7 @@ export function installProjectsV2E2EBridge({
         todo: p.threadId ? (todosByThread.get(p.threadId) ?? null) : null,
       }
     },
-    getApproval: async (p: { projectSlug: string; threadId: string }) => {
+    getApproval: async (p: ThreadArg) => {
       if (p.threadId !== 'th-1') return null
       const addr =
         findThread(p.projectSlug, p.threadId)?.terminalAddress ?? 'local/t-1'
@@ -784,6 +771,16 @@ export function installProjectsV2E2EBridge({
         request: structuredClone(req),
       })
     },
+    pushThread: (slug, thread) => {
+      const list = threadsBySlug.get(slug) ?? []
+      list.push(thread)
+      threadsBySlug.set(slug, list)
+      emitProjectEvent({
+        type: 'thread_launched',
+        projectSlug: slug,
+        thread: structuredClone(thread),
+      })
+    },
     setNextContextMenuAction: (action) => {
       nextContextMenuAction = action
     },
@@ -791,6 +788,7 @@ export function installProjectsV2E2EBridge({
     adopted,
     p2pDecisions,
     approvalResolves,
+    wakeCalls,
     deletedSlugs,
     get lastContextMenuItems() {
       return lastContextMenuItems
