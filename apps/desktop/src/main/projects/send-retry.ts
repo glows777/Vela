@@ -57,7 +57,7 @@ function classifyHerdrSendError(cause: unknown): ClassifiedHerdrSendError {
 
   if (
     rawKind === 'not_found' ||
-    /terminal .* not found|no such terminal|has exited|not live/i.test(
+    /terminal .* not found|terminal_not_found|no such terminal|has exited|has finished|not live/i.test(
       error.message,
     )
   ) {

@@ -38,6 +38,10 @@ import type {
   ProjectApprovalAdapter,
   ProjectOrchestratorEvent,
 } from './orchestrator.ts'
+import type {
+  ProjectP2PGatewayEvent,
+  ProjectP2PGatewayOptions,
+} from './p2p-gateway.ts'
 import type { ProjectPathsOptions } from './paths.ts'
 import type {
   ProjectSessionIdentityResolver,
@@ -45,6 +49,7 @@ import type {
   ReconcileWakeEvent,
 } from './reconciler.ts'
 import type { ProjectRoutineExecutor } from './routines-service.ts'
+import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type {
   ProjectSleepPolicyEvent,
   ProjectSleepServiceAdapter,
@@ -88,6 +93,7 @@ export type ProjectRuntimeEvent =
   | { type: 'project_notification'; notification: ProjectNotificationEvent }
   | ProjectOrchestratorEvent
   | ProjectSleepPolicyEvent
+  | ProjectP2PGatewayEvent
   | {
       type: 'thread_todo_updated'
       projectSlug: string
@@ -115,6 +121,12 @@ export type ProjectRuntimeOptions = {
   lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   remoteApiProvider?: ProjectRemoteApiProvider | null
+  remoteApiBaseUrl?: string | null
+  rpcAuth?: ProjectRpcAuthService
+  p2pOptions?: Pick<
+    ProjectP2PGatewayOptions,
+    'defaultAskTimeoutMs' | 'sendRetryDelaysMs'
+  >
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   wakeBatchWindowMs?: number
   wakeExcerptMaxChars?: number

@@ -31,6 +31,10 @@ export const PROJECT_DEFAULT_WAKE_BATCH_MS = 8_000
 export const PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS = 1_200
 export const PROJECT_DEFAULT_NOTIFICATION_COALESCE_MS = 2_500
 
+export const P2P_MAX_HOPS = 3
+export const P2P_DEFAULT_ASK_TIMEOUT_MS = 120_000
+export const P2P_MAX_BODY_CHARS = 32_000
+
 export type ProjectRole = 'main' | 'thread'
 
 export type ProjectEngineId = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
@@ -433,4 +437,56 @@ export type P2PGrantTable = {
   schemaVersion: 1
   updatedAt: number
   grants: Record<string, P2PGrant>
+}
+
+export type P2PMessageMode = 'notify' | 'ask'
+
+export type P2PApprovalDecision = 'allow_once' | 'always_allow' | 'deny'
+
+export type P2PApprovalStatus =
+  | 'pending'
+  | 'allowed_once'
+  | 'always_allowed'
+  | 'denied'
+  | 'revoked'
+  | 'expired'
+
+export type P2PApprovalRequest = {
+  id: string
+  fromProjectSlug: string
+  toProjectSlug: string
+  fromThreadId?: string
+  mode: P2PMessageMode
+  body: string
+  correlationId: string
+  hop: number
+  createdAt: number
+  resolvedAt?: number
+  decision?: P2PApprovalDecision
+  status: P2PApprovalStatus
+}
+
+export type P2PDeliveryReceipt = {
+  status: 'delivered' | 'pending_approval' | 'denied' | 'replied'
+  mode: P2PMessageMode
+  fromProjectSlug: string
+  toProjectSlug: string
+  correlationId: string
+  hop: number
+  deliveredAt?: number
+  targetMainTerminalAddress?: string
+  wokeTargetMain?: boolean
+  launchedTargetMain?: boolean
+  approvalRequest?: P2PApprovalRequest
+  reply?: string
+  repliedAt?: number
+  repliedByThreadId?: string
+}
+
+export type P2PReplyResult = {
+  correlationId: string
+  fromProjectSlug: string
+  toProjectSlug: string
+  repliedAt: number
+  matchedPendingAsk: boolean
 }

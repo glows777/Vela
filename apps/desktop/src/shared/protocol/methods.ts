@@ -45,6 +45,39 @@ export const INTEGRATIONS_METHODS = [
   'updateAll',
 ] as const
 
+export const PROJECTS_REQUEST = 'vela:projects:request'
+
+export const PROJECTS_METHODS = [
+  'info',
+  'listProjects',
+  'createProject',
+  'updateProject',
+  'archiveProject',
+  'unarchiveProject',
+  'deleteProject',
+  'launchMain',
+  'threads',
+  'propose',
+  'startProposedThread',
+  'dismissProposedThread',
+  'startAllProposedThreads',
+  'spawn',
+  'read',
+  'steer',
+  'resolve',
+  'getApproval',
+  'resolveApproval',
+  'adoptTerminal',
+  'sleepThread',
+  'wakeThread',
+  'memory',
+  'library',
+  'message',
+  'routines',
+  'handoff',
+  'instructions',
+] as const
+
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_HOST_CONTEXT_HOOK = 'vela:herdr-host-context-hook'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -161,11 +194,13 @@ export function isExposureAllowed(
   caller: RpcCallerContext,
 ): boolean {
   if (caller === 'local-electron-only') return true
-  const list = typeof exposure === 'string' ? [exposure] : exposure
-  if (caller === 'bridge') {
-    return list.includes('bridge') || list.includes('project-token')
+  if (typeof exposure === 'string') {
+    if (caller === 'bridge') {
+      return exposure === 'bridge' || exposure === 'project-token'
+    }
+    return exposure === 'project-token'
   }
-  return list.includes('project-token')
+  return exposure.includes(caller)
 }
 
 export function isBridgeExposed(exposure: RpcMethodExposure): boolean {
@@ -173,7 +208,10 @@ export function isBridgeExposed(exposure: RpcMethodExposure): boolean {
 }
 
 export function isLocalElectronOnly(exposure: RpcMethodExposure): boolean {
-  return !isBridgeExposed(exposure)
+  return (
+    !isExposureAllowed(exposure, 'bridge') &&
+    !isExposureAllowed(exposure, 'project-token')
+  )
 }
 
 export type BridgeErrorCode =

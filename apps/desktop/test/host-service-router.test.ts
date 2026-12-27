@@ -437,6 +437,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     const localOnlyCount = { total: 0 }
 
     for (const [scope, contract] of Object.entries(HOST_PROTOCOL_CONTRACTS)) {
+      if (scope === 'projects') continue // Covered in test/projects/router-domain.test.ts until F2 adds Bridge WS
       const routerBridgeMethods = new Set(
         sharedRouter
           .listMethods({ scope, caller: 'bridge' })

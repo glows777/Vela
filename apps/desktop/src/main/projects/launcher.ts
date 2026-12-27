@@ -175,6 +175,10 @@ export type ProjectLauncherDeps = {
   herdrClient: ProjectHerdrClient
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   remoteApiProvider?: ProjectRemoteApiProvider | null
+  onLaunchRolledBack?: (context: {
+    projectSlug: string
+    threadId: string
+  }) => void
   resolveActiveBinding?: ProjectSessionBindingLookup | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   persistedSessionLabels?: Set<string>
@@ -193,6 +197,10 @@ export class ProjectLauncher {
   private readonly herdrClient: ProjectHerdrClient
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   private remoteApiProvider: ProjectRemoteApiProvider | null
+  private readonly onLaunchRolledBack?: (context: {
+    projectSlug: string
+    threadId: string
+  }) => void
   private readonly resolveActiveBinding: ProjectSessionBindingLookup | null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private readonly persistedSessionLabels?: Set<string>
@@ -207,6 +215,7 @@ export class ProjectLauncher {
     this.herdrClient = deps.herdrClient
     this.launchOptions = deps.launchOptions
     this.remoteApiProvider = deps.remoteApiProvider ?? null
+    this.onLaunchRolledBack = deps.onLaunchRolledBack
     this.resolveActiveBinding = deps.resolveActiveBinding ?? null
     this.resolveSessionIdentity = deps.resolveSessionIdentity ?? null
     this.persistedSessionLabels = deps.persistedSessionLabels
@@ -370,10 +379,16 @@ export class ProjectLauncher {
         : {}),
     }
 
-    const terminal = await launchHerdrTerminal(this.herdrClient, runInput, {
-      ...this.launchOptions,
-      worktreeService: this.worktreeService,
-    })
+    let terminal: HerdrTerminal
+    try {
+      terminal = await launchHerdrTerminal(this.herdrClient, runInput, {
+        ...this.launchOptions,
+        worktreeService: this.worktreeService,
+      })
+    } catch (error) {
+      this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })
+      throw error
+    }
 
     let updatedProject: ProjectRecord
     try {
@@ -382,6 +397,7 @@ export class ProjectLauncher {
       })
     } catch (error) {
       await this.cleanupRolledBackTerminal(terminal.address)
+      this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })
       throw error
     }
 
@@ -525,6 +541,7 @@ export class ProjectLauncher {
         worktreeService: this.worktreeService,
       })
     } catch (error) {
+      this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })
       await this.worktreeService
         .removeWorktree({
           machine: worktree.machine,
@@ -557,6 +574,7 @@ export class ProjectLauncher {
     try {
       await this.insertUniqueThread(project.slug, thread)
     } catch (error) {
+      this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })
       await this.cleanupRolledBackTerminal(terminal.address)
       await this.worktreeService
         .removeWorktree({
