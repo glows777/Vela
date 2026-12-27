@@ -1,7 +1,8 @@
 import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionLocation } from '../shared/execution.ts'
 import type { ProjectRecord } from './domain-types.ts'
-import { externalDriverLocation } from './external-driver-location.ts'
+import type { AgentDriver } from './driver.ts'
+import { projectWorkspace } from './project-workspace.ts'
 import { sessionDefaults } from './session-defaults.ts'
 
 export interface ProjectDefaultFields {
@@ -12,13 +13,31 @@ export interface ProjectDefaultFields {
   topicThinkingLevel?: boolean
 }
 
+export function assertDriverLocation(
+  db: VelaDatabase,
+  driver: AgentDriver | undefined,
+  projectId?: string | null,
+  location?: ExecutionLocation | null,
+): void {
+  if (driver?.capabilities.executionEnv !== 'self') return
+  const projectLocation = projectId
+    ? projectWorkspace(db, projectId)
+    : undefined
+  for (const bound of [projectLocation, location]) {
+    if (bound && bound.environment !== 'local')
+      throw Error(
+        `Driver ${driver.name} cannot run in Docker environment ${bound.environment}. Choose Vela or a local project.`,
+      )
+  }
+}
+
 export function assertProjectDriverLocations(
   db: VelaDatabase,
   location: ExecutionLocation | null | undefined,
-  ...drivers: Array<string | null | undefined>
+  ...drivers: Array<AgentDriver | undefined>
 ): void {
   if (!location || location.environment === 'local') return
-  for (const d of drivers) if (d) externalDriverLocation(db, d, '', location)
+  for (const driver of drivers) assertDriverLocation(db, driver, '', location)
 }
 
 export function reconcileProjectDefaultsInDb(

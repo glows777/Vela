@@ -173,10 +173,9 @@ try {
   const commands: Array<{ argv: string[]; env?: NodeJS.ProcessEnv }> = []
   if (desktop) {
     // Desktop resolves the SDK through its built exports. A fresh checkout
-    // also needs the agent and Docker assets for the daemon bundle test.
+    // also needs the Docker asset for the daemon bundle test.
     const distReady =
       existsSync(join(repo, 'packages/vela/dist/index.js')) &&
-      existsSync(join(repo, 'packages/vela/dist/agents/claude-history.mjs')) &&
       existsSync(join(repo, 'packages/vela/dist/docker/guest.cjs')) &&
       builtCheckout(repo).revision === checkoutBuild(repo).revision
     if (!distReady)

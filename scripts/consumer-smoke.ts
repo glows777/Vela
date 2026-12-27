@@ -166,17 +166,6 @@ const _smokeChecks = (
 ]
 void _smokeChecks
 
-const piExtension = new URL('../pi/runtime-control.mjs', import.meta.resolve('@glows777/vela'))
-const { default: registerControl } = await import(piExtension.href)
-process.env['VELA_RUNTIME_CONTROL_URL'] = 'http://127.0.0.1:1/mcp'
-process.env['VELA_RUNTIME_CONTROL_TOKEN'] = 'packed-fixture'
-let registeredControl = false
-registerControl({ registerMcpServer(name: string, settings: { headers: { Authorization: string } }) {
-  registeredControl = name === 'vela_runtime' && settings.headers.Authorization === 'Bearer packed-fixture'
-} })
-assert.ok(registeredControl)
-assert.equal(process.env['VELA_RUNTIME_CONTROL_TOKEN'], undefined)
-
 const hello: VelaExtension = (api) => {
   api.registerTool({
     name: 'greet',
@@ -199,8 +188,6 @@ const helloRuntime: LocalVelaRuntime = createRuntime({
 const helloEvents: string[] = []
 try {
   await helloRuntime.ready()
-  const installed = await helloRuntime.drivers.list()
-  if (!installed.some(d => d.id === 'vela' && d.registered) || !installed.some(d => d.id === 'codex' && d.protocol === 'codex-app-server') || !installed.some(d => d.id === 'claude-code' && d.registered && d.protocol === 'claude-stream-json')) throw new Error('packed driver catalog is incomplete')
   const s0 = await helloRuntime.sessions.create({ name: 'default' })
   const off = helloRuntime.events.subscribe((e: RuntimeEvent) => {
     helloEvents.push(e.type)

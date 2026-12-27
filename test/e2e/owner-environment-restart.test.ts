@@ -160,7 +160,7 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
       name: 'blocking-fixture',
       capabilities: {
         recovery: 'step',
-        executionEnv: 'self',
+        executionEnv: 'managed',
         steer: false,
         approval: false,
       },

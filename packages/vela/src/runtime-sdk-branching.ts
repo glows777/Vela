@@ -1,6 +1,3 @@
-import { activeBranch } from './db/active-branch.ts'
-import { nativePoints } from './driver/external/native-session.ts'
-import { nativePeers } from './driver/external/peers.ts'
 import type { RuntimeControlHandle } from './driver/runtime-control.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { ForkWorkspaces } from './runtime/worktrees/fork.ts'
@@ -11,7 +8,6 @@ import {
 import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
 import type { VelaRuntime } from './runtime-sdk-types.ts'
 import type { BranchEntrySummary } from './shared/branching.ts'
-import { isExternalDriver } from './shared/external-drivers.ts'
 
 export function sessionBranchControls(
   engine: VelaRuntimeEngine,
@@ -89,38 +85,12 @@ export function sessionBranchControls(
         true,
       ),
     fork: async (id, entry, opts) =>
-      mutate(id, () => {
-        if (
-          session(id).driver === 'pi' &&
-          engine.db.get(
-            `${activeBranch('?')} SELECT 1 FROM vela_messages WHERE session_id=? AND id=? AND id NOT IN (SELECT id FROM branch)`,
-            id,
-            id,
-            id,
-            entry,
-          )
-        )
-          throw Error('This Pi entry is outside the active branch')
-        return drivers.fork(id, entry, opts)
-      }),
+      mutate(id, () => drivers.fork(id, entry, opts)),
     clone: async (id, opts) => mutate(id, () => drivers.clone(id, opts)),
     forkPreview: (id) => workspaces.preview(id),
     async branchInfo(id) {
       const source = session(id)
       const isNative = source.driver === 'vela'
-      const hosted =
-        isExternalDriver(source.driver) && !!nativePeers[source.driver]
-      const canFork =
-        hosted &&
-        !!source.externalSessionId &&
-        !!engine.db.get(
-          "SELECT 1 FROM kv_meta WHERE key=? AND json_extract(value_json,'$.nativeId')=? AND json_extract(value_json,'$.history')='confirmed' AND json_extract(value_json,'$.fork')=1",
-          `native-session:${id}`,
-          source.externalSessionId,
-        )
-      const points = canFork
-        ? nativePoints(engine.db, id, source.externalSessionId!)
-        : undefined
       const rows = engine.db.all<{
         id: string
         seq: number
@@ -129,10 +99,9 @@ export function sessionBranchControls(
         kind: string
         label: string | null
         text: string | null
-        piId: string | null
       }>(
-        `SELECT m.id,m.seq,m.parent_id,m.role,m.kind,m.label,substr(v.text,1,140) AS text,
-        json_extract(m.details_json,'$.piEntryId') AS piId FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
+        `SELECT m.id,m.seq,m.parent_id,m.role,m.kind,m.label,substr(v.text,1,140) AS text
+        FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
         id,
       )
       const byId = new Map(rows.map((row) => [row.id, row]))
@@ -166,10 +135,7 @@ export function sessionBranchControls(
         if (!visible) continue
         const role = row.kind === 'message' ? (row.role ?? row.kind) : row.kind
         const forkPosition =
-          row.kind === 'message' &&
-          row.role === 'user' &&
-          (isNative ||
-            (source.driver === 'pi' && row.piId && active.has(row.id)))
+          row.kind === 'message' && row.role === 'user' && isNative
             ? 'before'
             : undefined
         entries.push({
@@ -180,15 +146,16 @@ export function sessionBranchControls(
           text: row.text || role,
           label: row.label ?? undefined,
           active: active.has(row.id),
-          forkPosition: points?.get(row.id)?.position ?? forkPosition,
+          forkPosition,
         })
       }
       return {
         native: isNative,
         leafId: source.leafMessageId,
-        canClone: isNative
-          ? entries.some((e) => e.active)
-          : !!source.externalSessionId && (source.driver === 'pi' || canFork),
+        canClone:
+          entries.some((e) => e.active) &&
+          (isNative ||
+            Boolean(engine.getDriver(source.driver)?.control?.clone)),
         busy: branchBusy(engine, id),
         entries,
       }

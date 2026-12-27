@@ -215,14 +215,11 @@ export class RuntimeEventBus {
     return rows.map((row) => rowToEvent(this.db, row))
   }
 
-  emitDelta(
-    delta: StreamDeltaFrame,
-    replaceToolOutput = false,
-  ): StreamDeltaEvent {
+  emitDelta(delta: StreamDeltaFrame): StreamDeltaEvent {
     const seq = (this.deltaSeqBySession.get(delta.sessionId) ?? 0) + 1
     this.deltaSeqBySession.set(delta.sessionId, seq)
     const event: StreamDeltaEvent = { ...delta, seq }
-    this.liveTurnProjector.onDelta(delta, replaceToolOutput)
+    this.liveTurnProjector.onDelta(delta)
     for (const listener of this.deltaListeners) {
       try {
         const maybePromise = listener(event) as unknown

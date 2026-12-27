@@ -4,14 +4,14 @@ Website: [velab.si](https://velab.si) · Package: [@glows777/vela](https://www.n
 
 Vela is a self-hosted AI coworker and multi-agent workbench. Run **Projects** for your team's Lark group chats or local repositories over a durable daemon, steer local and remote coding agents across machines through Vela Desktop's **Herdr client**, or use the **terminal CLI** and **TypeScript SDK** directly.
 
-The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, Vela adds a resident single-writer SQLite WAL daemon (`vela daemon`), Local and Lark **Projects** with managed Git worktrees and multi-engine drivers (`vela`, `claude-code`, `codex`, `pi`), a native Electron **Desktop** app (`desktop-v…` releases) with a multi-machine **Herdr client**, a standard [`ChannelAdapter`](docs/channels-reference.md) interface with Lark built in, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, routines, and optional [Docker execution environments](docs/docker.md).
+The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. On top of that foundation, Vela adds a resident single-writer SQLite WAL daemon (`vela daemon`), Local and Lark **Projects** with managed Git worktrees, a native Electron **Desktop** app (`desktop-v…` releases) with a multi-machine **Herdr client** for `claude`, `codex`, `pi`, `agy`, and `vela` CLIs, a standard [`ChannelAdapter`](docs/channels-reference.md) interface with Lark built in, TypeScript [extensions](docs/extensions.md), [MCP servers](docs/mcp.md), scoped memory, routines, and optional [Docker execution environments](docs/docker.md).
 
 ## Projects (Local + Lark)
 
 Organize ongoing work in **Local Workspace projects** (pointing at a folder or repository on your machine) or **Lark group projects** (connected over Lark's outbound WebSocket long connection — no public URL required):
 
 - **Coordinator Main Session + Threads drawer:** Each project has one persistent Main coordinator session (its Hub) plus a Threads drawer for spawned worker threads and Lark topics. In Lark, quick questions are answered in the group while larger jobs open a topic with a live progress card, Steer/Stop controls, group notes, and scheduled wake-ups.
-- **Multi-engine support:** Run the built-in `vela` engine or your installed `claude-code`, `codex`, or `pi` CLI as a project's Main Session or Worker Thread engine.
+- **Multi-engine Desktop Projects & Herdr:** Run interactive `claude`, `codex`, `pi`, `agy`, or `vela` CLI sessions in Vela Desktop Projects and Herdr across local and remote SSH machines, while `@glows777/vela` hosts the built-in `vela` engine and custom `AgentDriver` plugins.
 - **Managed Git worktrees & Changes diff:** Worker threads and topics in Git repositories run in isolated managed worktrees with in-app **Changes** and **Branch changes** diff review.
 - **Decision cards & durable runtime:** Pending tool approvals, choices, and `wait_for_input` questions surface inline and in the unified **Home → Needs you** inbox. Sessions, branches, FTS5 full-text search, memory (with Dream consolidation), routines, and usage all persist in SQLite WAL (`~/.vela/vela.db`) under `vela daemon`.
 
@@ -118,7 +118,7 @@ See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, and keys.
 
 - [Quickstart](docs/quickstart.md)
 - [Vela Desktop & Herdr client](docs/desktop.md): Projects (Local + Lark), multi-machine Herdr client, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, `⌘J` Chat/Terminal switch, adaptive `Files`/`Changes`/`Commits` sidebar, themes, and shortcuts
-- Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md) (including managed worktrees & external drivers), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md), [upgrading](docs/upgrading.md)
+- Using the CLI: [CLI](docs/cli.md), [settings](docs/settings.md) (including managed worktrees), [models](docs/models.md), [tools](docs/tools.md), [sessions](docs/sessions.md), [upgrading](docs/upgrading.md)
 - Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](docs/channels.md), [Docker execution environment](docs/docker.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](docs/sdk.md), [extensions](docs/extensions.md), [built-in extensions](docs/built-in-extensions.md), [MCP servers](docs/mcp.md), [channel reference](docs/channels-reference.md), [testing](docs/testing.md), [session format](docs/session-format.md)

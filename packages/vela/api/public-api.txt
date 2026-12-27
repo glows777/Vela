@@ -472,18 +472,6 @@
     payload: Record<string, unknown>
     source: string
     wake: boolean
-  interface DriverInfo
-    available: boolean
-    capabilities: { steer: boolean; approval: boolean; recovery: "step" | "turn"; executionEnv: "managed" | "self"; }
-    id: string
-    protocol: "codex-app-server" | "claude-stream-json" | "pi-rpc" | "in-process"
-    reason?: string | undefined
-    registered: boolean
-  interface DriverModelOptions
-    models: { id: string; name: string; thinkingLevels?: string[]; }[]
-    modes?: { id: string; name: string; }[] | undefined
-    source: "live" | "cache"
-    thinkingLevels: string[]
   interface DriverTerminalOutcome
     assistantMessageId?: string | undefined
     replyText?: string | undefined

@@ -625,12 +625,6 @@ async function packaged(appPath: string) {
       false,
       'No specimen files in packaged app',
     )
-    const agents = resolve(resources, 'app.asar.unpacked/.vite/build/agents')
-    assert.deepEqual((await readdir(agents)).sort(), [
-      'NOTICE.txt',
-      'claude-history.mjs',
-      'runtime-control.mjs',
-    ])
     const licenses = await readdir(resources)
     assert(
       licenses.includes('Barlow-LICENSE.txt') &&

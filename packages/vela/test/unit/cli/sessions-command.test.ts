@@ -116,9 +116,19 @@ test('list supports optional --cwd, --limit, and excludes Project, Lark, and ext
     enabled: true,
   })
 
+  rt.registerDriver({
+    name: 'custom-other',
+    capabilities: {
+      approval: false,
+      steer: false,
+      recovery: 'turn',
+      executionEnv: 'self',
+    },
+    runTurn: async () => ({ status: 'completed' }),
+  })
   await rt.sessions.create({
-    id: 'external-pi',
-    driver: 'pi',
+    id: 'external-other',
+    driver: 'custom-other',
     projectId: null,
     location: { environment: 'local', cwd: dirA },
   })
@@ -772,21 +782,35 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
   expect(larkDel.stderr).toContain('unavailable in the CLI')
   expect(await rt.sessions.get('lark-del')).toBeDefined()
 
-  // Refuses deleting an external-driver standalone session before calling sessions.get
+  // Refuses deleting a non-Vela standalone session before calling sessions.get
+  rt.registerDriver({
+    name: 'custom-other',
+    capabilities: {
+      approval: false,
+      steer: false,
+      recovery: 'turn',
+      executionEnv: 'self',
+    },
+    runTurn: async () => ({ status: 'completed' }),
+  })
   await rt.sessions.create({
-    id: 'external-pi-del',
-    driver: 'pi',
+    id: 'external-other-del',
+    driver: 'custom-other',
     projectId: null,
     location: { environment: 'local', cwd: root.path },
   })
   const getSpy = spyOn(rt.sessions, 'get')
-  const extDel = await execSessions(rt, ['delete', 'external-pi-del', '--json'])
+  const extDel = await execSessions(rt, [
+    'delete',
+    'external-other-del',
+    '--json',
+  ])
   expect(extDel.code).toBe(1)
   expect(extDel.stdout).toBe('')
   expect(extDel.stderr).toContain('unavailable in the CLI')
   expect(getSpy).not.toHaveBeenCalled()
   getSpy.mockRestore()
-  expect(await rt.sessions.get('external-pi-del')).toBeDefined()
+  expect(await rt.sessions.get('external-other-del')).toBeDefined()
 
   // Deletes standalone session without --parent (plain text) and without force: true
   const deleteSpy = spyOn(rt.sessions, 'delete')

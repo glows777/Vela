@@ -1,10 +1,8 @@
 import { join } from 'node:path'
 import { type VelaDatabase, withReadonlyDb } from './db/index.ts'
 import type { VelaExtension } from './driver/extensions/types.ts'
-import { externalInboxSteers } from './driver/external/steering.ts'
 import type { RuntimeMcpAdapter } from './driver/runtime-adapter.ts'
 import type { ResolveSpecialModelFn } from './driver/runtime-types.ts'
-import type { AgentDriver } from './runtime/driver.ts'
 import type { ChannelBinding, ProjectRecord } from './runtime/index.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { ModelInput } from './shared/provider-types.ts'
@@ -252,7 +250,6 @@ export function trySteerSessionInboxEvent(params: {
   inboxEventId: string
   text: string
   images: Array<{ data: string; mimeType: string }> | undefined
-  getDriver: (name: string) => AgentDriver | undefined
   steerEngineSession: (
     sid: string,
     text: string,
@@ -276,9 +273,6 @@ export function trySteerSessionInboxEvent(params: {
     )
     const driverName = sessionRow?.driver ?? 'vela'
     if (driverName !== 'vela') {
-      const driver = params.getDriver(driverName)
-      const steer = driver && externalInboxSteers.get(driver)
-      if (steer) return steer(sid, inboxEventId)
       const reserved = db.run(
         `UPDATE inbox_events
          SET status = 'processing'

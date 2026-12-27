@@ -59,6 +59,18 @@ async function withWorktrees(
       enableLark: false,
       enableWebhooks: false,
     })
+    server.runtime.registerDriver({
+      name: 'custom-self',
+      capabilities: {
+        approval: false,
+        steer: false,
+        recovery: 'turn',
+        executionEnv: 'self',
+      },
+      async runTurn() {
+        return { status: 'completed' }
+      },
+    })
     if (mode === 'socket')
       remote = await connectRuntime({ agentDir: owner, autoStart: false })
     await run({ rt: remote ?? server.runtime, root, repo, owner })
@@ -252,31 +264,36 @@ for (const mode of ['local', 'socket'] as const) {
           model: 'vela-old',
           thinkingLevel: 'low',
         })
-        expect(await rt.sessions.setDriver(blank.id, 'codex')).toMatchObject({
-          driver: 'codex',
+        expect(
+          await rt.sessions.setDriver(blank.id, 'custom-self'),
+        ).toMatchObject({
+          driver: 'custom-self',
           model: null,
           thinkingLevel: null,
         })
         expect(
           await rt.sessions.setDriver(blank.id, 'vela', { model: 'chosen' }),
         ).toMatchObject({ model: 'chosen' })
+        await expect(rt.sessions.setDriver(blank.id, 'codex')).rejects.toThrow(
+          /retired/i,
+        )
         const native = await rt.sessions.create({
           externalSessionId: 'native-history',
         })
-        await expect(rt.sessions.setDriver(native.id, 'pi')).rejects.toThrow(
-          'blank',
-        )
+        await expect(
+          rt.sessions.setDriver(native.id, 'custom-self'),
+        ).rejects.toThrow('blank')
         const docker = await rt.projects.create({
           name: 'docker',
           defaultLocation: { environment: 'docker', cwd: '/workspace' },
-          config: { threadDriver: 'pi' },
+          config: { threadDriver: 'custom-self' },
         })
         await expect(
-          rt.sessions.setDriver(docker.hubSessionId!, 'pi'),
+          rt.sessions.setDriver(docker.hubSessionId!, 'custom-self'),
         ).rejects.toThrow('Docker')
         await expect(
           rt.sessions.create({ projectId: docker.id, kind: 'work' }),
-        ).rejects.toThrow('External driver pi cannot run in Docker')
+        ).rejects.toThrow('Driver custom-self cannot run in Docker')
         expect(await rt.worktrees.list()).toEqual([])
         const first = {
           text: 'first',
@@ -299,9 +316,9 @@ for (const mode of ['local', 'socket'] as const) {
         expect(firstTree?.sessionId).toBe(blank.id)
         expect(attached?.location?.cwd).toBe(firstTree?.path)
         expect((await rt.prompt(blank.id, first)).inserted).toBe(false)
-        await expect(rt.sessions.setDriver(blank.id, 'codex')).rejects.toThrow(
-          'blank',
-        )
+        await expect(
+          rt.sessions.setDriver(blank.id, 'custom-self'),
+        ).rejects.toThrow('blank')
         const tree = await rt.worktrees.create({
           projectId: project.id,
           branch: 'topic',

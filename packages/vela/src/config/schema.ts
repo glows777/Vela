@@ -1,9 +1,5 @@
 import { z } from 'zod'
 import {
-  type ExternalDriverId,
-  externalDriverIds,
-} from '../shared/external-drivers.ts'
-import {
   deepMerge,
   interpolateDeep,
   isPlainObject,
@@ -41,13 +37,6 @@ export interface VelaSettings {
   providers?: Record<string, ProviderConfig>
   /** MCP server configurations keyed by server name. */
   mcpServers?: Record<string, unknown>
-  /** Owner-defined external driver launchers. */
-  drivers?: Partial<
-    Record<
-      ExternalDriverId,
-      { command?: string; args?: string[]; env?: Record<string, string> }
-    >
-  >
   defaultDriver?: string
   /** Host-owned execution environment definitions (e.g. Docker containers). */
   environments?: Record<string, unknown>
@@ -99,7 +88,6 @@ export const RESOURCE_KEYS = ['extensions', 'skills', 'prompts'] as const
 
 /** Host-level privileged keys that `<cwd>/.vela/config.json` must never override. */
 export const PROJECT_PRIVILEGED_KEYS = [
-  'drivers',
   'defaultDriver',
   'environments',
   'location',
@@ -308,16 +296,6 @@ const configObjectSchema = z.strictObject({
   tools: z.array(z.string()).optional(),
   providers: z.record(z.string(), z.unknown()).optional(),
   mcpServers: z.record(z.string(), z.unknown()).optional(),
-  drivers: z
-    .partialRecord(
-      z.enum(externalDriverIds),
-      z.strictObject({
-        command: z.string().trim().min(1).optional(),
-        args: z.array(z.string()).optional(),
-        env: z.record(z.string(), z.string()).optional(),
-      }),
-    )
-    .optional(),
   defaultDriver: z.string().trim().min(1).optional(),
   environments: z.record(z.string(), z.unknown()).optional(),
   location: z
@@ -381,6 +359,7 @@ export function parseConfig(
     options.layer === 'project' ? { ...parsedJson } : parsedJson
   if (options.layer === 'project') {
     for (const key of PROJECT_PRIVILEGED_KEYS) delete raw[key]
+    delete raw.drivers
   }
 
   // Check common array/object/scalar fields with clear file-scoped diagnostics before/alongside Zod strict check.
@@ -402,6 +381,11 @@ export function parseConfig(
   if (raw.local !== undefined) {
     throw new Error(
       `${file}: top-level "local" channel was removed in v0.9; use "vela daemon" / connectRuntime() instead (see docs/upgrading.md)`,
+    )
+  }
+  if (raw.drivers !== undefined) {
+    throw new Error(
+      `${file}: top-level "drivers" launcher overrides for headless external drivers (claude-code, codex, pi) were retired; remove "drivers" from config.json and use Vela Desktop / Herdr for external CLIs (see docs/upgrading.md)`,
     )
   }
 

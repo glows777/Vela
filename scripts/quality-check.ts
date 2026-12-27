@@ -53,7 +53,7 @@ const DUPLICATION_IGNORE = [
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 55,
+  'packages/vela/src': 54,
   'apps/desktop/src': 39,
 }
 

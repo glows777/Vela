@@ -185,16 +185,7 @@ async function startExternalDefault() {
   writeFileSync(
     join(agentDir, 'config.json'),
     JSON.stringify({
-      defaultDriver: 'pi',
-      drivers: {
-        pi: {
-          command: process.execPath,
-          args: [
-            '-e',
-            `require("fs").writeFileSync(${JSON.stringify(marker)}, "launched")`,
-          ],
-        },
-      },
+      defaultDriver: 'custom-ext',
     }),
   )
   const daemon = await startDaemonServer({
@@ -204,6 +195,19 @@ async function startExternalDefault() {
     defaultModel: createFauxModel({
       responses: [fauxText('Standalone answer')],
     }),
+  })
+  daemon.runtime.registerDriver({
+    name: 'custom-ext',
+    capabilities: {
+      approval: false,
+      steer: false,
+      recovery: 'turn',
+      executionEnv: 'self',
+    },
+    runTurn: async () => {
+      writeFileSync(marker, 'launched')
+      return { status: 'completed' }
+    },
   })
   closePanes.push(() => daemon.close())
   return { runtime: daemon.runtime, marker }
@@ -269,7 +273,7 @@ test.skipIf(process.platform === 'win32')(
     const { runtime, marker } = await startExternalDefault()
     const id = 'changed'
     const pane = await openPane(id)
-    await runtime.sessions.setDriver(id, 'pi')
+    await runtime.sessions.setDriver(id, 'custom-ext')
     pane.write('!echo should-not-run\r')
     await pane.waitFor('is unavailable in the CLI')
     expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)
@@ -277,12 +281,12 @@ test.skipIf(process.platform === 'win32')(
     const prompt = runtime.prompt
     const submitted = spyOn(runtime, 'prompt').mockImplementationOnce(
       async (target, input) => {
-        await runtime.sessions.setDriver(target, 'pi')
+        await runtime.sessions.setDriver(target, 'custom-ext')
         return prompt(target, input)
       },
     )
     const from = pane.output().length
-    pane.write('Do not send to pi\r')
+    pane.write('Do not send to custom-ext\r')
     await pane.waitFor('is unavailable in the CLI', from)
     expect(submitted).toHaveBeenCalledTimes(1)
     expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)

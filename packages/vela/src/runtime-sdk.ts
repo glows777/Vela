@@ -29,7 +29,7 @@ import {
   computeRuntimeConfigState,
   createRuntimeConfigController,
 } from './runtime-sdk-config.ts'
-import { createDriverCatalog } from './runtime-sdk-drivers.ts'
+import { resolveRegisteredDriver } from './runtime-sdk-driver-controls.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
   checkPendingLarkOutboxDeliveries,
@@ -164,7 +164,7 @@ export function createRuntime(
       ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
       resolveDriver: (selected = configController.getDefaultDriver()) =>
-        driverCatalog.resolve(selected),
+        resolveRegisteredDriver(engine, selected),
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
       trySteerInboxEvent: (sid, inboxEventId, text, images): Promise<boolean> =>
@@ -176,7 +176,6 @@ export function createRuntime(
           images,
           steerEngineSession: (s, t, img, skip): Promise<boolean> =>
             engine.steerSession(s, t, img, skip),
-          getDriver: (name) => engine.getDriver(name),
           trySteerDriverInboxEvent,
         }),
       logger,
@@ -271,15 +270,6 @@ export function createRuntime(
       forkWorkspaces,
     )
     engine.registerDriver(velaDriver)
-    const driverCatalog = createDriverCatalog(
-      engine,
-      initial.ownerConfig,
-      hostEnv,
-      models,
-      worktreeSessions.create,
-      logger,
-      forkWorkspaces,
-    )
     closeDriverSession = async (sid) => {
       await engine
         .getDriver(engine.sessions.get(sid)?.driver ?? 'vela')
@@ -301,7 +291,6 @@ export function createRuntime(
       models,
       credentials,
       registrations,
-      driverCatalog,
       reloadDriverConfig: (next) => velaDriver.control.reloadConfig(next),
       isDisposing: () => Boolean(disposing),
     })
@@ -342,10 +331,6 @@ export function createRuntime(
       ready: () => velaDriver.control.ready(),
       extensionErrors: withRefresh(() => velaDriver.control.extensionErrors()),
       reloadConfig: () => configController.reloadConfig(true),
-      drivers: {
-        list: withRefresh(() => driverCatalog.list()),
-        models: withRefresh((id, opts) => driverCatalog.models(id, opts)),
-      },
       environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
       worktrees,
@@ -592,7 +577,6 @@ export function createRuntime(
             await configController.waitForReload()
             await worktreeSessions.drain()
             await engine.dispose()
-            await driverCatalog.dispose()
           } finally {
             if (ownsDb && db.open) db.close()
             for (const dir of [transientAgentDir, transientSpillRoot])
