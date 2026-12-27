@@ -7,7 +7,7 @@ import {
   rmSync,
 } from 'node:fs'
 import { createConnection, type Socket } from 'node:net'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { assertSocketOwnership } from '../../packages/vela/src/daemon/paths.ts'
 import { isPidAlive } from '../../packages/vela/src/daemon/probe.ts'
 
@@ -260,6 +260,81 @@ async function probeHerdrStatus(
   }
 }
 
+async function killAndRemoveTerminals(rpc: PlainHerdrRpc): Promise<number[]> {
+  const listed = await rpc
+    .call('terminal.list', { all: true }, 2000)
+    .catch(() => null)
+  const terminals: HerdrTerminalSummary[] =
+    isRecord(listed) && Array.isArray(listed.terminals)
+      ? listed.terminals
+          .filter(isRecord)
+          .map((t) => ({
+            address: String(t.address ?? ''),
+            state: String(t.state ?? ''),
+            pid: parsePositivePid(t.pid) ?? null,
+          }))
+          .filter((t) => t.address.length > 0)
+      : []
+
+  const terminalPids: number[] = []
+  for (const term of terminals) {
+    if (term.state === 'live') {
+      if (term.pid) terminalPids.push(term.pid)
+      await rpc
+        .call('terminal.kill', { terminal: term.address }, 2000)
+        .catch(() => {})
+    }
+  }
+  const remainingTerminalPids: number[] = []
+  for (const pid of terminalPids) {
+    if (!(await waitForPidExit(pid, 3000))) {
+      remainingTerminalPids.push(pid)
+    }
+  }
+  for (const term of terminals) {
+    await rpc
+      .call('terminal.rm', { terminal: term.address }, 2000)
+      .catch(() => {})
+  }
+  return remainingTerminalPids
+}
+
+/**
+ * Kills and removes all terminals (including `--keep` terminals) on a live
+ * `herdr-core` socket over direct JSON-RPC without invoking the `hc` CLI.
+ */
+export async function killHerdrTerminalsAtSocket(
+  socketPath: string,
+  expectedPid?: number,
+): Promise<void> {
+  const info = lstatSync(socketPath, { throwIfNoEntry: false })
+  if (!info) return
+  if (!info.isSocket())
+    throw Error(`Refusing to kill terminals on non-socket path ${socketPath}`)
+
+  let rpc: PlainHerdrRpc
+  try {
+    rpc = await PlainHerdrRpc.connect(socketPath, 1500)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ECONNREFUSED') return
+    throw error
+  }
+  try {
+    if (expectedPid !== undefined) {
+      const status = parseStatus(await rpc.call('server.status', {}, 1500))
+      if (status.pid !== expectedPid) {
+        throw Error(
+          `Changed herdr-core identity at ${socketPath}: expected pid ${expectedPid}, got ${status.pid}`,
+        )
+      }
+    }
+    await killAndRemoveTerminals(rpc)
+  } finally {
+    rpc.close()
+  }
+}
+
 /**
  * Cleanly terminates every terminal (including `--keep` terminals) and stops
  * the `herdr-core` daemon bound to `socketPath` over one verified connection.
@@ -284,7 +359,7 @@ export async function stopHerdrAtSocket(
   }
 
   let status: HerdrStatusSnapshot
-  const terminalPids: number[] = []
+  let remainingTerminalPids: number[] = []
   try {
     status = parseStatus(await rpc.call('server.status', {}, 1500))
     if (expectedPid !== undefined && status.pid !== expectedPid) {
@@ -292,74 +367,52 @@ export async function stopHerdrAtSocket(
         `Changed herdr-core identity at ${socketPath}: expected pid ${expectedPid}, got ${status.pid}`,
       )
     }
-    const listed = await rpc
-      .call('terminal.list', { all: true }, 2000)
-      .catch(() => null)
-    const terminals: HerdrTerminalSummary[] =
-      isRecord(listed) && Array.isArray(listed.terminals)
-        ? listed.terminals
-            .filter(isRecord)
-            .map((t) => ({
-              address: String(t.address ?? ''),
-              state: String(t.state ?? ''),
-              pid: parsePositivePid(t.pid) ?? null,
-            }))
-            .filter((t) => t.address.length > 0)
-        : []
-
-    for (const term of terminals) {
-      if (term.state === 'live') {
-        if (term.pid) terminalPids.push(term.pid)
-        await rpc
-          .call('terminal.kill', { terminal: term.address }, 2000)
-          .catch(() => {})
-      }
-    }
-    for (const pid of terminalPids) {
-      await waitForPidExit(pid, 3000)
-    }
-    for (const term of terminals) {
-      await rpc
-        .call('terminal.rm', { terminal: term.address }, 2000)
-        .catch(() => {})
-    }
+    remainingTerminalPids = await killAndRemoveTerminals(rpc)
     await rpc.call('server.stop', {}, 2000).catch(() => {})
   } finally {
     rpc.close()
   }
 
+  // Track continuously-live PIDs only; never re-poll or signal a PID after
+  // observing its exit (prevents signaling a later recycled PID).
+  let coreAlive = true
+  const remainingHolders = new Set(status.holderPids)
   const deadline = Date.now() + 3000
-  while (
-    (isPidAlive(status.pid) ||
-      status.holderPids.some((pid) => isPidAlive(pid)) ||
-      Boolean(lstatSync(socketPath, { throwIfNoEntry: false }))) &&
-    Date.now() < deadline
-  ) {
+  while (Date.now() < deadline) {
+    if (coreAlive && !isPidAlive(status.pid)) coreAlive = false
+    for (const holderPid of [...remainingHolders]) {
+      if (!isPidAlive(holderPid)) remainingHolders.delete(holderPid)
+    }
+    if (
+      !coreAlive &&
+      remainingHolders.size === 0 &&
+      !lstatSync(socketPath, { throwIfNoEntry: false })
+    ) {
+      break
+    }
     await Bun.sleep(25)
   }
 
-  // Only escalate to signals on PIDs verified via the live handshake above.
-  if (isPidAlive(status.pid)) {
+  // Only escalate to signals on PIDs verified via the live handshake that never exited.
+  if (coreAlive) {
     await forceStopVerifiedPid(status.pid)
-  }
-  for (const holderPid of status.holderPids) {
-    if (isPidAlive(holderPid)) {
-      await forceStopVerifiedPid(holderPid)
+    if (isPidAlive(status.pid)) {
+      throw Error(`herdr-core pid ${status.pid} still alive at ${socketPath}`)
     }
   }
-  for (const termPid of terminalPids) {
-    if (isPidAlive(termPid)) {
-      await forceStopVerifiedPid(termPid)
-    }
-  }
-
-  if (isPidAlive(status.pid)) {
-    throw Error(`herdr-core pid ${status.pid} still alive at ${socketPath}`)
-  }
-  for (const holderPid of status.holderPids) {
+  for (const holderPid of remainingHolders) {
+    await forceStopVerifiedPid(holderPid)
     if (isPidAlive(holderPid)) {
       throw Error(
         `herdr-core holder pid ${holderPid} still alive at ${socketPath}`,
+      )
+    }
+  }
+  for (const termPid of remainingTerminalPids) {
+    await forceStopVerifiedPid(termPid)
+    if (isPidAlive(termPid)) {
+      throw Error(
+        `herdr-core terminal pid ${termPid} still alive at ${socketPath}`,
       )
     }
   }
@@ -370,7 +423,7 @@ const statSafe = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 
 function isInsideRoot(root: string, candidate: string): boolean {
   const normalized = resolve(candidate)
-  return normalized === root || normalized.startsWith(`${root}/`)
+  return normalized === root || normalized.startsWith(`${root}${sep}`)
 }
 
 function resolveSocketInsideRoot(root: string, rawSocket: string): string {
@@ -389,23 +442,7 @@ function resolveSocketInsideRoot(root: string, rawSocket: string): string {
   return resolved
 }
 
-function isVerifiedHerdrLaunchdPid(pid: number): boolean {
-  if (process.platform === 'win32') return false
-  const out = spawnSync('ps', ['-p', String(pid), '-o', 'command='], {
-    encoding: 'utf8',
-  })
-  if (out.status !== 0) return false
-  const cmd = out.stdout.trim()
-  return (
-    cmd.includes('--hc-launchd') &&
-    (cmd.includes('/hc ') ||
-      cmd.includes('/herdr-core ') ||
-      cmd.startsWith('hc ') ||
-      cmd.startsWith('herdr-core '))
-  )
-}
-
-async function settleHerdrStartup(
+export async function settleHerdrStartup(
   socketPath: string,
   stateDir: string,
 ): Promise<void> {
@@ -454,6 +491,23 @@ export async function releaseHerdr(
       ) {
         throw Error(`Unverified herdr ledger ownership at ${file}`)
       }
+      const rootDirInfo = statSafe(record.rootDir)
+      if (
+        rootDirInfo &&
+        (!rootDirInfo.isDirectory() ||
+          rootDirInfo.ino !== record.rootInode ||
+          realpathSync(record.rootDir) !== record.rootDir)
+      ) {
+        throw Error(`Changed herdr root directory at ${record.rootDir}`)
+      }
+      const stateDirInfo = statSafe(record.stateDir)
+      if (
+        stateDirInfo &&
+        (!stateDirInfo.isDirectory() ||
+          realpathSync(record.stateDir) !== record.stateDir)
+      ) {
+        throw Error(`Changed herdr state directory at ${record.stateDir}`)
+      }
       const socketPath = resolveSocketInsideRoot(root, record.socketPath)
       if (record.pid === undefined) {
         await settleHerdrStartup(socketPath, record.stateDir)
@@ -467,15 +521,11 @@ export async function releaseHerdr(
         record.pid > 1 &&
         isPidAlive(record.pid)
       ) {
-        if (!isVerifiedHerdrLaunchdPid(record.pid)) {
+        // Give an exiting daemon that just unlinked its socket a brief window,
+        // then fail closed — never force-signal a PID without root-scoped proof.
+        if (!(await waitForPidExit(record.pid, 1500))) {
           throw Error(
             `Cannot verify live herdr-core pid ${record.pid} for missing socket ${socketPath}`,
-          )
-        }
-        await forceStopVerifiedPid(record.pid)
-        if (isPidAlive(record.pid)) {
-          throw Error(
-            `herdr-core pid ${record.pid} still alive after forced stop`,
           )
         }
       }
@@ -499,6 +549,7 @@ export async function releaseHerdr(
     }
   }
 
+  const casesPrefix = `${join(root, 'cases')}${sep}`
   for (const lockPath of new Bun.Glob('**/herdr-core/**/core.lock').scanSync({
     cwd: root,
     absolute: true,
@@ -506,6 +557,7 @@ export async function releaseHerdr(
     onlyFiles: false,
     followSymlinks: false,
   })) {
+    if (lockPath.startsWith(casesPrefix)) continue
     const lockInfo = statSafe(lockPath)
     if (!lockInfo?.isFile() || realpathSync(lockPath) !== lockPath) {
       throw Error(`Invalid herdr-core lock at ${lockPath}`)
@@ -541,6 +593,24 @@ export async function releaseHerdr(
   return leaks
 }
 
+function isMatchingOwnedProcess(
+  pid: number,
+  currentUid: number | undefined,
+  prefixes: readonly string[],
+): boolean {
+  const check = spawnSync('ps', ['-p', String(pid), '-o', 'uid=,command='], {
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024,
+  })
+  if (check.error || check.status !== 0) return false
+  const parsed = /^\s*(\d+)\s+(.*)$/.exec(check.stdout.trim())
+  if (!parsed) return false
+  const uid = Number(parsed[1])
+  const command = parsed[2]!.trim()
+  if (currentUid !== undefined && uid !== currentUid) return false
+  return prefixes.some((prefix) => command.includes(prefix))
+}
+
 /**
  * POSIX backstop catching any detached process whose command line still points
  * inside this run's unique private `root` (for example, a test that spawned a
@@ -551,10 +621,19 @@ export async function releaseDetachedRootProcesses(
   report: (line: string) => void,
 ): Promise<number> {
   if (process.platform === 'win32') return 0
-  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,uid=,command='], {
+  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,ppid=,uid=,command='], {
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
   })
-  if (listing.status !== 0) return 0
+  if (listing.error || listing.status !== 0) {
+    const detail =
+      listing.error?.message ||
+      listing.stderr?.trim() ||
+      `exit ${String(listing.status)}`
+    throw Error(
+      `Failed to inspect detached test processes for ${root}: ${detail}`,
+    )
+  }
 
   const currentUid = process.getuid?.()
   const prefixes = [`${root}/`]
@@ -562,31 +641,47 @@ export async function releaseDetachedRootProcesses(
     prefixes.push(`${root.slice('/private'.length)}/`)
   }
 
-  const matches: Array<{ pid: number; command: string }> = []
+  const rows: Array<{
+    pid: number
+    ppid: number
+    uid: number
+    command: string
+  }> = []
+  const parentByPid = new Map<number, number>()
   for (const line of listing.stdout.split('\n')) {
-    const parsed = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+    const parsed = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line)
     if (!parsed) continue
     const pid = Number(parsed[1])
-    const uid = Number(parsed[2])
-    const command = parsed[3]!.trim()
-    if (
-      !Number.isSafeInteger(pid) ||
-      pid <= 1 ||
-      pid === process.pid ||
-      pid === process.ppid ||
-      (currentUid !== undefined && uid !== currentUid)
-    ) {
-      continue
-    }
-    if (prefixes.some((prefix) => command.includes(prefix))) {
-      matches.push({ pid, command })
-    }
+    const ppid = Number(parsed[2])
+    const uid = Number(parsed[3])
+    const command = parsed[4]!.trim()
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue
+    parentByPid.set(pid, ppid)
+    rows.push({ pid, ppid, uid, command })
   }
 
+  const selfAndAncestors = new Set<number>([process.pid, process.ppid])
+  let cursor = process.ppid
+  while (cursor > 1) {
+    const next = parentByPid.get(cursor)
+    if (!next || selfAndAncestors.has(next)) break
+    selfAndAncestors.add(next)
+    cursor = next
+  }
+
+  const matches = rows.filter(
+    ({ pid, uid, command }) =>
+      !selfAndAncestors.has(pid) &&
+      (currentUid === undefined || uid === currentUid) &&
+      prefixes.some((prefix) => command.includes(prefix)),
+  )
+
+  let reclaimed = 0
   for (const { pid, command } of matches) {
+    if (!isMatchingOwnedProcess(pid, currentUid, prefixes)) continue
     console.error(`[vela-test] leaked detached process pid=${pid}: ${command}`)
     await forceStopVerifiedPid(pid)
-    if (isPidAlive(pid)) {
+    if (isPidAlive(pid) && isMatchingOwnedProcess(pid, currentUid, prefixes)) {
       throw Error(
         `Detached test process pid ${pid} still alive for ${root}: ${command}`,
       )
@@ -600,7 +695,8 @@ export async function releaseDetachedRootProcesses(
         reclaimed: true,
       }),
     )
+    reclaimed++
   }
 
-  return matches.length
+  return reclaimed
 }

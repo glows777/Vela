@@ -475,3 +475,65 @@ test.skipIf(process.platform === 'win32' || !hasHc)(
   },
   30_000,
 )
+
+test.skipIf(process.platform === 'win32')(
+  'tampered herdr ledger fails closed without signaling foreign PIDs and missing ps fails detached inspection',
+  async () => {
+    const { releaseDetachedRootProcesses } = await import(
+      '../support/recover-herdr.ts'
+    )
+    // 1. Missing `ps` on PATH fails closed with an actionable error instead of returning 0.
+    //    Use a real empty directory rather than `PATH=""` because POSIX `execvp`
+    //    falls back to `_PATH_DEFPATH` (`/usr/bin:/bin`) when PATH is empty.
+    const emptyPathDir = mkdtempSync(join(tmpdir(), 'vela-empty-path-'))
+    const prevPath = process.env.PATH
+    process.env.PATH = emptyPathDir
+    try {
+      await expect(
+        releaseDetachedRootProcesses('/tmp/vt-missing-ps', () => {}),
+      ).rejects.toThrow('Failed to inspect detached test processes')
+    } finally {
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
+      rmSync(emptyPathDir, { recursive: true, force: true })
+    }
+
+    // 2. A tampered `hc-runs/*.json` referencing a foreign live PID with a missing socket
+    //    must fail verification, preserve the run, and NEVER signal the foreign PID.
+    const foreign = Bun.spawn(['/bin/sh', '-c', 'exec sleep 30'], {
+      stdout: 'ignore',
+      stderr: 'ignore',
+    })
+    const runState = createRun()
+    const hcRuns = join(runState.root, 'hc-runs')
+    const fakeRoot = join(runState.root, 'tmp', 'hc-tampered')
+    const fakeState = join(fakeRoot, 'st')
+    mkdirSync(hcRuns, { recursive: true })
+    mkdirSync(fakeState, { recursive: true })
+    writeFileSync(
+      join(hcRuns, 'tampered.json'),
+      JSON.stringify({
+        runId: runState.runId,
+        createdAt: 'tampered-test',
+        rootDir: fakeRoot,
+        rootInode: lstatSync(fakeRoot).ino,
+        socketPath: join(fakeRoot, 'missing.sock'),
+        stateDir: fakeState,
+        pid: foreign.pid,
+      }),
+    )
+    const lines: string[] = []
+    try {
+      const leaks = await finishRun(runState, (line) => lines.push(line))
+      expect(leaks).toBeGreaterThan(0)
+      expect(lines.join('\n')).toContain('Cannot verify live herdr-core pid')
+      expect(isPidAlive(foreign.pid)).toBe(true)
+      expect(existsSync(runState.root)).toBe(true)
+    } finally {
+      foreign.kill('SIGKILL')
+      await foreign.exited
+      rmSync(runState.root, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)

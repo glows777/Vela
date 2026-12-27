@@ -261,19 +261,21 @@ test.skipIf(process.platform === 'win32' || !hasHcBinary)(
       file,
       `
       import { test } from 'bun:test'
-      import { existsSync, writeFileSync } from 'node:fs'
+      import { existsSync, renameSync, writeFileSync } from 'node:fs'
       import { join } from 'node:path'
       import { startIsolatedHerdrCore } from ${JSON.stringify(isolatedHerdrPath)}
       test('hold isolated hc', async () => {
         if (existsSync(join(${JSON.stringify(dir)}, 'noop'))) return
         const core = await startIsolatedHerdrCore({ prefix: 'rec-hc-', createdAt: import.meta.path })
         if (!core) throw new Error('hc missing')
-        const term = JSON.parse(core.hc(['run', '--bg', '--keep', '--json', '--', '/bin/sh', '-c', 'sleep 30']))
+        const term = JSON.parse(core.hc(['run', '--bg', '--keep', '--json', '--', '/bin/sh', '-c', 'exec sleep 30']))
         const detail = JSON.parse(core.hc(['get', '--json', term.address]))
+        const readyPath = join(${JSON.stringify(dir)}, 'ready.json')
         writeFileSync(
-          join(${JSON.stringify(dir)}, 'ready.json'),
+          readyPath + '.tmp',
           JSON.stringify({ pid: core.pid, termPid: detail.pid, socketPath: core.socketPath, root: process.env.VELA_TEST_ROOT }),
         )
+        renameSync(readyPath + '.tmp', readyPath)
         while (!existsSync(join(${JSON.stringify(dir)}, 'release'))) await Bun.sleep(25)
         await core.stop()
       }, 20000)
@@ -308,8 +310,11 @@ test.skipIf(process.platform === 'win32' || !hasHcBinary)(
       expect(isPidAlive(sigintRec.pid)).toBe(true)
       expect(isPidAlive(sigintRec.termPid)).toBe(true)
       sigintProc.kill('SIGINT')
-      const sigintCode = await sigintProc.exited
-      expect(sigintCode).toBe(130)
+      const [sigintCode, sigintErr] = await Promise.all([
+        sigintProc.exited,
+        sigintProc.stderr.text(),
+      ])
+      expect(sigintCode, sigintErr).toBe(130)
       expect(isPidAlive(sigintRec.pid)).toBe(false)
       expect(isPidAlive(sigintRec.termPid)).toBe(false)
       expect(existsSync(sigintRec.socketPath)).toBe(false)

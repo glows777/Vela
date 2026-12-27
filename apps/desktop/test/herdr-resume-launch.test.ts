@@ -1825,40 +1825,38 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
       })
       let cwd = ''
       let codexHome = ''
-      const isoHc = await startIsolatedHerdrCore({
-        prefix: '1186-hc-',
-        explicitSocket: true,
-        createdAt: import.meta.path,
-        envForRoot: ({ root, home }) => {
-          cwd = join(root, 'work')
-          codexHome = join(home, '.codex')
-          mkdirSync(cwd, { recursive: true })
-          mkdirSync(codexHome, { recursive: true })
-          writeFileSync(
-            join(codexHome, 'config.toml'),
-            `model_provider="mock"\nmodel="gpt-5.4"\ncheck_for_update_on_startup=false\n[features]\nplugins=false\n[analytics]\nenabled=false\n[model_providers.mock]\nname="mock"\nbase_url="http://127.0.0.1:${server.port}/v1"\nwire_api="responses"\n[projects."${cwd}"]\ntrust_level="trusted"\n`,
-          )
-          return {
-            CODEX_HOME: codexHome,
-            NO_PROXY: '127.0.0.1,localhost',
-            no_proxy: '127.0.0.1,localhost',
-            HTTP_PROXY: '',
-            HTTPS_PROXY: '',
-            ALL_PROXY: '',
-            http_proxy: '',
-            https_proxy: '',
-            all_proxy: '',
-          }
-        },
-      })
-      if (!isoHc) {
-        await server.stop(true)
-        return
-      }
-      const root = isoHc.home
-      const sock = isoHc.socketPath
-      const hc = (...args: string[]) => isoHc.hc(args, { cwd })
+      let isoHc: Awaited<ReturnType<typeof startIsolatedHerdrCore>> = null
       try {
+        isoHc = await startIsolatedHerdrCore({
+          prefix: '1186-hc-',
+          explicitSocket: true,
+          createdAt: import.meta.path,
+          envForRoot: ({ root, home }) => {
+            cwd = join(root, 'work')
+            codexHome = join(home, '.codex')
+            mkdirSync(cwd, { recursive: true })
+            mkdirSync(codexHome, { recursive: true })
+            writeFileSync(
+              join(codexHome, 'config.toml'),
+              `model_provider="mock"\nmodel="gpt-5.4"\ncheck_for_update_on_startup=false\n[features]\nplugins=false\n[analytics]\nenabled=false\n[model_providers.mock]\nname="mock"\nbase_url="http://127.0.0.1:${server.port}/v1"\nwire_api="responses"\n[projects."${cwd}"]\ntrust_level="trusted"\n`,
+            )
+            return {
+              CODEX_HOME: codexHome,
+              NO_PROXY: '127.0.0.1,localhost',
+              no_proxy: '127.0.0.1,localhost',
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            }
+          },
+        })
+        if (!isoHc) return
+        const root = isoHc.home
+        const sock = isoHc.socketPath
+        const hc = (...args: string[]) => isoHc!.hc(args, { cwd })
         const { address } = JSON.parse(
           hc(
             'run',
@@ -1963,7 +1961,7 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           liveService.dispose()
         }
       } finally {
-        await isoHc.stop()
+        await isoHc?.stop()
         await server.stop(true)
       }
     }

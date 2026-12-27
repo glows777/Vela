@@ -17,15 +17,21 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { isPidAlive } from '../../packages/vela/src/daemon/probe.ts'
-import { type HerdrRunRecord, stopHerdrAtSocket } from './recover-herdr.ts'
+import {
+  type HerdrRunRecord,
+  killHerdrTerminalsAtSocket,
+  settleHerdrStartup,
+  stopHerdrAtSocket,
+} from './recover-herdr.ts'
 
 export interface StartIsolatedHerdrOptions {
   /** Short temp directory prefix (kept short so macOS Unix sockets stay <104B). */
   prefix?: string
   /**
    * When true (default), sets `HC_SOCKET=<root>/hc.sock`.
-   * When false, clears `HC_SOCKET` and `XDG_RUNTIME_DIR` so `hc` binds the
-   * default `XDG_STATE_HOME/herdr-core/default/default.sock` layout.
+   * When false, clears `HC_SOCKET` and keeps `XDG_RUNTIME_DIR` inside `root`
+   * so `hc` and `resolveHerdrSocket` bind `<root>/r/herdr-core/default.sock`
+   * on both macOS and Linux (never falling through to host `/run/user/<uid>`).
    */
   explicitSocket?: boolean
   /** Base environment to layer isolated `HOME` / `XDG_*` / `HC_*` onto. */
@@ -95,22 +101,15 @@ export async function startIsolatedHerdrCore(
   const runDir = join(root, 'r')
   const cacheDir = join(root, 'c')
   const tmpDir = join(root, 't')
-  for (const dir of [
-    home,
-    stateDir,
-    cfgDir,
-    dataDir,
-    runDir,
-    cacheDir,
-    tmpDir,
-  ]) {
+  for (const dir of [home, stateDir, cfgDir, dataDir, cacheDir, tmpDir]) {
     mkdirSync(dir, { recursive: true })
   }
+  mkdirSync(runDir, { recursive: true, mode: 0o700 })
 
   const explicitSocket = options.explicitSocket ?? true
   const socketPath = explicitSocket
     ? join(root, 'hc.sock')
-    : join(stateDir, 'herdr-core', 'default', 'default.sock')
+    : join(runDir, 'herdr-core', 'default.sock')
 
   const dynamicEnv = options.envForRoot?.({
     root,
@@ -128,14 +127,12 @@ export async function startIsolatedHerdrCore(
     XDG_STATE_HOME: stateDir,
     XDG_DATA_HOME: dataDir,
     XDG_CACHE_HOME: cacheDir,
-    ...(explicitSocket
-      ? { XDG_RUNTIME_DIR: runDir, HC_SOCKET: socketPath }
-      : {}),
+    XDG_RUNTIME_DIR: runDir,
+    ...(explicitSocket ? { HC_SOCKET: socketPath } : {}),
     ...(options.extraEnv ?? {}),
     ...(dynamicEnv ?? {}),
   }
   if (!explicitSocket) {
-    delete env.XDG_RUNTIME_DIR
     delete env.HC_SOCKET
   }
   delete env.HC_SESSION
@@ -202,9 +199,20 @@ export async function startIsolatedHerdrCore(
     }
     if (ledgerPath) writeLedgerAtomic(ledgerPath, record)
   } catch (error) {
-    await stopHerdrAtSocket(socketPath).catch(() => {})
-    const socketGone = !existsSync(socketPath)
-    if (socketGone) {
+    if (record.pid === undefined) {
+      await settleHerdrStartup(socketPath, stateDir)
+    }
+    let stopOk = true
+    try {
+      await stopHerdrAtSocket(socketPath, record.pid)
+    } catch {
+      stopOk = false
+    }
+    const clean =
+      stopOk &&
+      !existsSync(socketPath) &&
+      (record.pid === undefined || !isPidAlive(record.pid))
+    if (clean) {
       if (ledgerPath) rmSync(ledgerPath, { force: true })
       rmSync(root, { recursive: true, force: true })
     }
@@ -222,35 +230,8 @@ export async function startIsolatedHerdrCore(
     env,
     hc,
     async killAllTerminals(): Promise<void> {
-      if (stopped || !existsSync(socketPath)) return
-      const raw = hc(['ls', '--all', '--json'])
-      const listed = JSON.parse(raw) as {
-        terminals?: Array<{
-          address: string
-          state?: string
-          pid?: number | null
-        }>
-      }
-      const pids: number[] = []
-      for (const term of listed.terminals ?? []) {
-        if (term.state === 'live') {
-          if (typeof term.pid === 'number' && term.pid > 1) pids.push(term.pid)
-          try {
-            hc(['kill', term.address])
-          } catch {}
-        }
-      }
-      const deadline = Date.now() + 3000
-      for (const termPid of pids) {
-        while (isPidAlive(termPid) && Date.now() < deadline) {
-          await Bun.sleep(25)
-        }
-      }
-      for (const term of listed.terminals ?? []) {
-        try {
-          hc(['rm', term.address])
-        } catch {}
-      }
+      if (stopped) return
+      await killHerdrTerminalsAtSocket(socketPath, pid)
     },
     async stop(): Promise<void> {
       if (stopped) return

@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -619,42 +618,56 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     )
     chmodSync(shimPath, 0o755)
 
-    let realAgentDir = ''
+    // Keep `realAgentDir` separate from `isoHc.root` (still inside VELA_TEST_ROOT/tmp)
+    // and delete it only after `stopDaemon` succeeds so `releaseLegacy` retains intact
+    // `daemon.pid`/`daemon.owner` metadata if daemon teardown fails.
+    const realAgentDir = mkdtempSync(join(tmpdir(), 'vela-rt-live-agent-'))
     const isoHc = await startIsolatedHerdrCore({
       prefix: 'rt-hc-',
       explicitSocket: true,
       createdAt: import.meta.path,
-      envForRoot: ({ root }) => {
-        realAgentDir = join(root, 'agent')
-        mkdirSync(realAgentDir, { recursive: true })
-        return {
-          PATH: `${shimDir}:${process.env.PATH ?? ''}`,
-          TERM: 'xterm-256color',
-          VELA_TEST_ROOT: process.env.VELA_TEST_ROOT ?? root,
-          VELA_DIR: realAgentDir,
-          VELA_AGENT_DIR: realAgentDir,
-          VELA_MODEL: 'mock',
-          VELA_OFFLINE: '1',
-          VELA_SKIP_VERSION_CHECK: '1',
-        }
-      },
+      envForRoot: ({ root }) => ({
+        PATH: `${shimDir}:${process.env.PATH ?? ''}`,
+        TERM: 'xterm-256color',
+        VELA_TEST_ROOT: process.env.VELA_TEST_ROOT ?? root,
+        VELA_DIR: realAgentDir,
+        VELA_AGENT_DIR: realAgentDir,
+        VELA_MODEL: 'mock',
+        VELA_OFFLINE: '1',
+        VELA_SKIP_VERSION_CHECK: '1',
+      }),
     })
-    if (!isoHc) return
+    if (!isoHc) {
+      rmSync(realAgentDir, { recursive: true, force: true })
+      return
+    }
 
     const realHome = isoHc.home
     const hcEnv = isoHc.env
     const sock = isoHc.socketPath
 
     // Teardown order (LIFO):
-    // 1. Kill & remove all terminals (including `--keep` main/standalone) first
+    // 1. Dispose runtimes + kill/remove all terminals (including `--keep` main/standalone)
     //    so no TUI can respawn the Vela daemon during shutdown.
-    // 2. Stop the detached Vela daemon bound to `realAgentDir` and verify exit.
-    // 3. Stop isolated `hc` daemon, verify PID exit + socket gone, remove root.
+    // 2. Wait for any in-flight `vela daemon run` launch to settle, stop it, verify exit,
+    //    and remove `realAgentDir` only after verified shutdown.
+    // 3. Stop isolated `hc` daemon, verify PID exit + socket gone, remove `isoHc.root`.
     cleanupCallbacks.push(async () => {
       await isoHc.stop()
     })
     cleanupCallbacks.push(async () => {
-      const beforePid = readPidRecord(join(realAgentDir, 'daemon.pid'))?.pid
+      const lockPath = join(realAgentDir, 'daemon.lock')
+      const ownerPath = join(realAgentDir, 'daemon.owner')
+      const pidPath = join(realAgentDir, 'daemon.pid')
+      const settleDeadline = Date.now() + 3_000
+      while (
+        (existsSync(lockPath) ||
+          (existsSync(ownerPath) && !existsSync(pidPath))) &&
+        Date.now() < settleDeadline
+      ) {
+        await Bun.sleep(25)
+      }
+      const beforePid = readPidRecord(pidPath)?.pid
       await stopDaemon({
         agentDir: realAgentDir,
         hostEnv: {},
@@ -663,6 +676,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       if (beforePid && beforePid > 1) {
         expect(isPidAlive(beforePid)).toBe(false)
       }
+      rmSync(realAgentDir, { recursive: true, force: true })
     })
 
     const client = new HerdrClient({
