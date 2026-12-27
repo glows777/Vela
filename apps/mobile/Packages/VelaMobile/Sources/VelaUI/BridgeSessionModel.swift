@@ -731,7 +731,7 @@ public final class BridgeSessionModel {
         case .wireError(let detail):
             guard credentials != nil else { return }
             lastWireError = detail
-        case .transcript, .livePreview, .attachEvent, .ptyFrame:
+        case .transcript, .livePreview, .attachEvent, .ptyFrame, .project:
             break
         }
     }

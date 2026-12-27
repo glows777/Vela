@@ -572,6 +572,7 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
     ...HOST_PROTOCOL_CONTRACTS.bridge.models,
     ...HOST_PROTOCOL_CONTRACTS.workspace.models,
     ...HOST_PROTOCOL_CONTRACTS.herdr.models,
+    ...HOST_PROTOCOL_CONTRACTS.projects.models,
     ...CANONICAL_PROTOCOL_MODELS,
   }
   const rootSchema = z.toJSONSchema(z.object(combined), {
@@ -580,12 +581,19 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
   const defs = rootSchema.$defs ?? {}
   const sortedNames = Object.keys(defs).sort()
 
+  const projectModelSet = new Set(
+    Object.keys(HOST_PROTOCOL_CONTRACTS.projects.models),
+  )
   const bridgeNames = sortedNames.filter((name) => name.startsWith('Bridge'))
   const workspaceNames = sortedNames.filter((name) =>
     name.startsWith('Workspace'),
   )
+  const projectNames = sortedNames.filter((name) => projectModelSet.has(name))
   const herdrNames = sortedNames.filter(
-    (name) => !name.startsWith('Bridge') && !name.startsWith('Workspace'),
+    (name) =>
+      !name.startsWith('Bridge') &&
+      !name.startsWith('Workspace') &&
+      !projectModelSet.has(name),
   )
 
   const header = [
@@ -655,6 +663,20 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
           renderRpcMethodEnum(
             'HerdrRpcMethod',
             HOST_PROTOCOL_CONTRACTS.herdr.methods,
+            false,
+          ),
+        ],
+        false,
+      ),
+    },
+    {
+      path: resolve(GENERATED_DIR, 'ProjectsProtocol.generated.swift'),
+      content: renderFile(
+        projectNames,
+        [
+          renderRpcMethodEnum(
+            'ProjectsRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.projects.methods,
             false,
           ),
         ],

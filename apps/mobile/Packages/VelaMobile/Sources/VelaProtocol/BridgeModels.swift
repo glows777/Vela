@@ -27,14 +27,33 @@ public extension BridgeNotificationSettings {
 public struct BridgeErrorPayload: Codable, Sendable, Equatable {
     public var code: String
     public var message: String
+    public var status: Int?
+    public var conflictCode: String?
+    public var p2pCode: String?
+    public var reason: String?
 
     public var canonicalCode: BridgeErrorCode? {
         BridgeErrorCode(rawValue: code)
     }
 
-    public init(code: String, message: String) {
+    public var isConflict: Bool {
+        status == 409 || conflictCode == "approval_conflict"
+    }
+
+    public init(
+        code: String,
+        message: String,
+        status: Int? = nil,
+        conflictCode: String? = nil,
+        p2pCode: String? = nil,
+        reason: String? = nil
+    ) {
         self.code = code
         self.message = message
+        self.status = status
+        self.conflictCode = conflictCode
+        self.p2pCode = p2pCode
+        self.reason = reason
     }
 }
 

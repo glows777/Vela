@@ -167,20 +167,22 @@ export function physicalPath(targetPath: string): string {
         )
       }
     }
-    try {
-      const resolved = realpathSync(full)
-      if (!hasLinuxDeletedSegment(full, resolved)) {
-        return resolved
+    if (!stat.isSocket()) {
+      try {
+        const resolved = realpathSync(full)
+        if (!hasLinuxDeletedSegment(full, resolved)) {
+          return resolved
+        }
+        // On Linux, /proc/self/fd realpath returns "<path> (deleted)" when unlinked concurrently.
+        const after = lstatSync(full, { throwIfNoEntry: false })
+        if (after?.isSymbolicLink()) {
+          return resolved
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+        // Non-symlink path vanished concurrently (e.g. racing deleteProject): fall through to ancestor resolution.
       }
-      // On Linux, /proc/self/fd realpath returns "<path> (deleted)" when unlinked concurrently.
-      const after = lstatSync(full, { throwIfNoEntry: false })
-      if (after?.isSymbolicLink()) {
-        return resolved
-      }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
-      // Non-symlink path vanished concurrently (e.g. racing deleteProject): fall through to ancestor resolution.
     }
   }
   const parent = dirname(full)
@@ -283,15 +285,21 @@ export function assertContainedPath(
         )
       }
       let realCur: string
-      try {
-        realCur = realpathSync(cur)
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-          // Non-symlink tail vanished concurrently (e.g. racing deleteProject); treat as non-existent tail.
-          break
+      if (isLast && stat.isSocket()) {
+        // On macOS, realpathSync fails with EOPNOTSUPP on Unix domain sockets;
+        // ancestors were already realpath-verified and stat is proven non-symlink.
+        realCur = join(physicalPath(dirname(cur)), basename(cur))
+      } else {
+        try {
+          realCur = realpathSync(cur)
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            // Non-symlink tail vanished concurrently (e.g. racing deleteProject); treat as non-existent tail.
+            break
+          }
+          throw error
         }
-        throw error
       }
       if (hasLinuxDeletedSegment(cur, realCur)) {
         const after = lstatSync(cur, { throwIfNoEntry: false })

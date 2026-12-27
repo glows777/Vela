@@ -1,8 +1,8 @@
 /**
  * Node `node:http` + `ws` Host Bridge exposing the Electron-free
- * `HostServiceRouter` (`herdr`, `workspace`, `bridge`, `ui`, plus future
- * `projects`) over Tailscale (`GET /v1/health`, `GET /v1/ws`), shared by both
- * Electron main (embedded) and the standalone CLI.
+ * `HostServiceRouter` (`herdr`, `workspace`, `bridge`, `ui`, `projects`)
+ * over Tailscale (`GET /v1/health`, `GET /v1/ws`, `POST /v1/projects/rpc`),
+ * shared by both Electron main (embedded) and the standalone CLI.
  */
 
 import type { AddressInfo } from 'node:net'
@@ -20,6 +20,7 @@ import {
 } from './auth.ts'
 import { createBridgeUiCompiler } from './intelligent-ui.ts'
 import { BridgeWebhookNotifier } from './notify-webhook.ts'
+import { bootstrapBridgeProjectRuntime } from './projects-bootstrap.ts'
 import {
   BRIDGE_DEFAULT_PORT,
   BRIDGE_MAX_JSON_BYTES,
@@ -66,6 +67,12 @@ export type BridgeServerOptions = {
   runtime?: HerdrRuntime
   /** Optional `ProjectRuntime` mounted on `HostServiceRouter` + `POST /v1/projects/rpc`. */
   projectRuntime?: ProjectRuntime
+  /** Start an owned headless `ProjectRuntime` alongside `HerdrRuntime` (respecting the PID lock). */
+  enableProjects?: boolean
+  /** Start local `projects.sock` alongside an owned headless `ProjectRuntime` (default `true`). */
+  enableProjectsSocket?: boolean
+  /** Controller owner label written to `.projects-controller.lock` (default `'bridge'`). */
+  projectsControllerOwner?: string
   /** Optional shared `HostServiceRouter` instance (reused by Electron main + Bridge). */
   router?: HostServiceRouter
   workspaceResolver?: BridgeWorkspaceResolver
@@ -92,9 +99,11 @@ export type BridgeServerHandle = {
   readonly config: BridgeConfig
   readonly configPath: string
   readonly runtime: HerdrRuntime
+  readonly projectRuntime: ProjectRuntime | null
   readonly router: HostServiceRouter
   readonly connectedClientCount: () => number
   readonly isVelaDaemonConnected: () => boolean
+  readonly isProjectsEnabled: () => boolean
   getClientCount(): number
   getToken(): string
   getServerIdentity(): { serverId: string; serverName: string }
@@ -139,6 +148,26 @@ export async function createBridgeServer(
 
   const { runtime, ownsRuntime, velaDaemon, ownsVelaDaemon } =
     await bootstrapBridgeRuntime(options)
+
+  let projectBootstrap: Awaited<
+    ReturnType<typeof bootstrapBridgeProjectRuntime>
+  >
+  try {
+    projectBootstrap = await bootstrapBridgeProjectRuntime({
+      runtime,
+      providedProjectRuntime: options.projectRuntime,
+      enableProjects: options.enableProjects,
+      enableProjectsSocket: options.enableProjectsSocket,
+      velaAgentDir: options.velaAgentDir,
+      controllerOwner: options.projectsControllerOwner,
+      onError: options.onError,
+    })
+  } catch (error) {
+    if (ownsRuntime) runtime.dispose()
+    if (velaDaemon && ownsVelaDaemon) await velaDaemon.dispose().catch(() => {})
+    throw error
+  }
+  const projectRuntime = projectBootstrap.projectRuntime
 
   const workspaceResolver: BridgeWorkspaceResolver =
     options.workspaceResolver ??
@@ -246,7 +275,7 @@ export async function createBridgeServer(
   const routerSession = mountBridgeRouterSession({
     router: options.router,
     runtime,
-    projectRuntime: options.projectRuntime,
+    projectRuntime,
     workspaceResolver,
     uiCompiler,
     syncConfigFromDisk,
@@ -274,6 +303,7 @@ export async function createBridgeServer(
 
   const runtimeEvents = attachBridgeRuntimeEvents({
     runtime,
+    projectRuntime,
     clients,
     notifier,
     isDisposed: () => disposed,
@@ -302,7 +332,7 @@ export async function createBridgeServer(
   const httpServer = createBridgeHttpServer({
     wss,
     runtime,
-    projectRuntime: options.projectRuntime,
+    projectRuntime,
     clients,
     routerSession,
     isDisposed: () => disposed,
@@ -316,6 +346,7 @@ export async function createBridgeServer(
   })
 
   try {
+    await projectBootstrap.startLocalSocket(routerSession.router)
     await listenHttpServer(httpServer, requestedPort, host)
   } catch (error) {
     disposed = true
@@ -333,6 +364,7 @@ export async function createBridgeServer(
       // Ignore cleanup errors on failed bind.
     }
     notifier.dispose()
+    await projectBootstrap.dispose()
     if (ownsRuntime) runtime.dispose()
     if (velaDaemon && ownsVelaDaemon) await velaDaemon.dispose().catch(() => {})
     throw error
@@ -346,6 +378,7 @@ export async function createBridgeServer(
   const actualPort = address?.port ?? requestedPort
   const hostForUrl = host.includes(':') ? `[${host}]` : host
   const baseUrl = `http://${hostForUrl}:${actualPort}`
+  projectBootstrap.setBaseUrl(baseUrl)
 
   return {
     host,
@@ -354,9 +387,11 @@ export async function createBridgeServer(
     config,
     configPath,
     runtime,
+    projectRuntime: projectRuntime ?? null,
     router: routerSession.router,
     connectedClientCount: () => clients.size,
     isVelaDaemonConnected: checkVelaDaemonConnected,
+    isProjectsEnabled: () => routerSession.router.hasDomain('projects'),
     getClientCount: () => clients.size,
     getToken: () => {
       syncConfigFromDisk()
@@ -417,6 +452,7 @@ export async function createBridgeServer(
       }
       await closeBridgeServersBounded(httpServer, wss)
       notifier.dispose()
+      await projectBootstrap.dispose()
       if (ownsRuntime) runtime.dispose()
       if (velaDaemon && ownsVelaDaemon) {
         await velaDaemon.dispose().catch(() => {})

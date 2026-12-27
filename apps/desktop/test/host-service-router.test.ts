@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import {
   existsSync,
   mkdtempSync,
@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import ts from 'typescript'
 import { z } from 'zod'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
@@ -40,6 +41,7 @@ const { IntegrationsService } = await import(
 )
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
+const execFileAsync = promisify(execFile)
 
 const activeBridges: BridgeServer[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -293,6 +295,11 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/shared/protocol/herdr-ops-rewind-contract.ts',
       'src/shared/protocol/ui-contract.ts',
       'src/shared/protocol/integrations-contract.ts',
+      'src/shared/protocol/projects-contract.ts',
+      'src/shared/protocol/projects-schemas.ts',
+      'src/shared/protocol/projects-wire-schemas.ts',
+      'src/shared/protocol/projects-wire-resources.ts',
+      'src/shared/protocol/projects-wire-results.ts',
       'src/shared/herdr-types.ts',
       'src/shared/herdr-helpers.ts',
       'src/main/herdr/attach-registry.ts',
@@ -305,9 +312,12 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/main/protocol-router/domains.ts',
       'src/main/protocol-router/integrations-domain.ts',
       'src/main/protocol-router/index.ts',
+      'src/main/projects/router-domain.ts',
+      'src/main/projects/router-domain-resources.ts',
       'src/bridge/server-router.ts',
       'src/bridge/server-events.ts',
       'src/bridge/server-http.ts',
+      'src/bridge/projects-bootstrap.ts',
       'src/preload/contract-proxy.ts',
     ]
     for (const rel of [...permanentHubs, ...splitFiles]) {
@@ -332,7 +342,9 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/bridge/server-router.ts',
       'src/bridge/server-events.ts',
       'src/bridge/server-http.ts',
+      'src/bridge/projects-bootstrap.ts',
       'src/bridge/intelligent-ui.ts',
+      'src/main/projects/router-domain.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectTransitiveElectronImports(electronFreeEntries)).toEqual([])
 
@@ -348,14 +360,16 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
   test('100% of non-local-electron-only methods are routable on HostServiceRouter + Mobile Bridge + Swift codegen, and 100% of local-electron-only methods are rejected by Bridge', async () => {
     const homeDir = makeTempDir('vela-h3-cov-home-')
     const repoDir = makeTempDir('vela-h3-cov-repo-')
-    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+    await execFileAsync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
       cwd: repoDir,
     })
-    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.name', 'Test User'], {
+      cwd: repoDir,
+    })
     writeFileSync(join(repoDir, 'hello.txt'), 'hello router\n', 'utf8')
-    execFileSync('git', ['add', 'hello.txt'], { cwd: repoDir })
-    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+    await execFileAsync('git', ['add', 'hello.txt'], { cwd: repoDir })
+    await execFileAsync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
 
     const core = new FakeHerdrCore()
     activeCores.push(core)
@@ -382,11 +396,15 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       configOptions: { configPath: join(homeDir, 'mobile-bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home: homeDir },
       userDataDir: homeDir,
+      velaAgentDir: join(homeDir, 'agent'),
+      enableProjects: true,
+      enableProjectsSocket: false,
       enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)
     expect(bridge.router).toBe(sharedRouter)
+    expect(bridge.isProjectsEnabled()).toBe(true)
 
     await waitFor(
       () => bridge.runtime.client.getSnapshot().connection === 'connected',
@@ -398,38 +416,24 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
 
     // Collect generated Swift RPC method enums directly from `scripts/generate-host-protocol.ts`.
     const swiftFiles = generateSwiftFiles()
+    const swiftEnum = (suffix: string, name: string) =>
+      new Set(
+        extractSwiftEnumCases(
+          swiftFiles.find((f) => f.path.endsWith(suffix))!.content,
+          name,
+        ),
+      )
     const swiftByScope: Record<string, Set<string>> = {
-      bridge: new Set(
-        extractSwiftEnumCases(
-          swiftFiles.find((f) =>
-            f.path.endsWith('BridgeProtocol.generated.swift'),
-          )!.content,
-          'BridgeRpcMethod',
-        ),
+      bridge: swiftEnum('BridgeProtocol.generated.swift', 'BridgeRpcMethod'),
+      ui: swiftEnum('BridgeProtocol.generated.swift', 'UiRpcMethod'),
+      workspace: swiftEnum(
+        'WorkspaceProtocol.generated.swift',
+        'WorkspaceRpcMethod',
       ),
-      ui: new Set(
-        extractSwiftEnumCases(
-          swiftFiles.find((f) =>
-            f.path.endsWith('BridgeProtocol.generated.swift'),
-          )!.content,
-          'UiRpcMethod',
-        ),
-      ),
-      workspace: new Set(
-        extractSwiftEnumCases(
-          swiftFiles.find((f) =>
-            f.path.endsWith('WorkspaceProtocol.generated.swift'),
-          )!.content,
-          'WorkspaceRpcMethod',
-        ),
-      ),
-      herdr: new Set(
-        extractSwiftEnumCases(
-          swiftFiles.find((f) =>
-            f.path.endsWith('HerdrProtocol.generated.swift'),
-          )!.content,
-          'HerdrRpcMethod',
-        ),
+      herdr: swiftEnum('HerdrProtocol.generated.swift', 'HerdrRpcMethod'),
+      projects: swiftEnum(
+        'ProjectsProtocol.generated.swift',
+        'ProjectsRpcMethod',
       ),
     }
 
@@ -437,7 +441,6 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     const localOnlyCount = { total: 0 }
 
     for (const [scope, contract] of Object.entries(HOST_PROTOCOL_CONTRACTS)) {
-      if (scope === 'projects') continue // Covered in test/projects/router-domain.test.ts until F2 adds Bridge WS
       const routerBridgeMethods = new Set(
         sharedRouter
           .listMethods({ scope, caller: 'bridge' })
@@ -518,8 +521,27 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       }
     }
 
-    expect(bridgeExposedCount.total).toBeGreaterThanOrEqual(90)
-    expect(localOnlyCount.total).toBeGreaterThanOrEqual(8)
+    expect(bridgeExposedCount.total).toBeGreaterThanOrEqual(115)
+    expect(localOnlyCount.total).toBeGreaterThanOrEqual(9)
+
+    // Desktop-only local filesystem library mutations MUST fail closed with unauthorized over Bridge WS.
+    for (const restricted of [
+      { method: 'library', action: 'linkFolder', hostPath: repoDir },
+      { method: 'library', action: 'unlinkFolder', idOrTarget: 'lnk_1' },
+      { method: 'library', action: 'upload', sourcePath: '/etc/hosts' },
+      {
+        method: 'library',
+        action: 'registerArtifact',
+        relativePath: 'x.md',
+        sourcePath: '/etc/hosts',
+        sourceThreadId: 'thr_1',
+      },
+      { method: 'library', action: 'removeEntry', targetPath: '@linked/docs' },
+    ]) {
+      const denied = await client.request('projects', restricted)
+      expect(denied.ok).toBe(false)
+      if (!denied.ok) expect(denied.error.code).toBe('unauthorized')
+    }
 
     // Verify local-electron-only methods SUCCEED through the exact same shared router when called locally.
     const localBadge = (await sharedRouter.dispatch(
@@ -529,56 +551,29 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
     )) as { outdatedCount: number }
     expect(localBadge.outdatedCount).toBe(0)
 
-    // Verify live Wave A/B/C + Worktree + Workspace + Bridge + UI end-to-end execution over Bridge WS.
-    const snapRes = await client.request('herdr', { method: 'getSnapshot' })
-    expect(snapRes.ok).toBe(true)
-
-    const settingsRes = await client.request('herdr', { method: 'getSettings' })
-    expect(settingsRes.ok).toBe(true)
-
-    const archivesRes = await client.request('herdr', {
-      method: 'listArchivedChats',
-    })
-    expect(archivesRes.ok).toBe(true)
-
-    const rewindRes = await client.request('herdr', {
-      method: 'listRewindPoints',
-      terminal: 't1',
-    })
-    expect(rewindRes.ok).toBe(true)
-
-    const permRes = await client.request('herdr', {
-      method: 'getPermissionState',
-      terminal: 't1',
-    })
-    expect(permRes.ok).toBe(true)
-
-    const commandsRes = await client.request('herdr', {
-      method: 'listCommands',
-      terminal: 't1',
-    })
-    expect(commandsRes.ok).toBe(true)
-
-    const draftRes = await client.request('herdr', {
-      method: 'setDraftTerminals',
-      terminals: ['t1'],
-    })
-    expect(draftRes.ok).toBe(true)
-
-    const gitRes = await client.request('workspace', {
-      method: 'gitStatus',
-      target: { kind: 'herdr', address: 't1' },
-    })
-    expect(gitRes.ok).toBe(true)
-
-    const uiRes = await client.request('ui', {
-      method: 'compile',
-      source: 'return (<Text>router ok</Text>)',
-    })
-    expect(uiRes.ok).toBe(true)
-
-    const infoRes = await client.request('bridge', { method: 'getBridgeInfo' })
-    expect(infoRes.ok).toBe(true)
+    // Verify live Wave A/B/C + Worktree + Workspace + Bridge + UI + Projects execution over Bridge WS.
+    const smokeCalls: Array<[string, Record<string, unknown>]> = [
+      ['herdr', { method: 'getSnapshot' }],
+      ['herdr', { method: 'getSettings' }],
+      ['herdr', { method: 'listArchivedChats' }],
+      ['herdr', { method: 'listRewindPoints', terminal: 't1' }],
+      ['herdr', { method: 'getPermissionState', terminal: 't1' }],
+      ['herdr', { method: 'listCommands', terminal: 't1' }],
+      ['herdr', { method: 'setDraftTerminals', terminals: ['t1'] }],
+      [
+        'workspace',
+        { method: 'gitStatus', target: { kind: 'herdr', address: 't1' } },
+      ],
+      ['ui', { method: 'compile', source: 'return (<Text>router ok</Text>)' }],
+      ['bridge', { method: 'getBridgeInfo' }],
+      ['projects', { method: 'listProjects' }],
+    ]
+    for (const [scope, payload] of smokeCalls) {
+      const res = await client.request(scope, payload)
+      expect(res.ok, `${scope}.${String(payload.method)} should succeed`).toBe(
+        true,
+      )
+    }
 
     await client.close()
     integrationsHandle.dispose()

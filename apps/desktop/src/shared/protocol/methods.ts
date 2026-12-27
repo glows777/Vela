@@ -221,16 +221,18 @@ export type BridgeErrorCode =
   | 'herdr_error'
   | 'internal_error'
 
-export type BridgeRequestScope = 'herdr' | 'workspace' | 'bridge' | 'ui'
+export type BridgeRequestScope =
+  | 'herdr'
+  | 'workspace'
+  | 'bridge'
+  | 'ui'
+  | 'projects'
 
 export const LOCAL_ONLY_HOST_SCOPES = ['integrations'] as const
 
 type LocalOnlyHostScope = (typeof LOCAL_ONLY_HOST_SCOPES)[number]
 
-export type HostServiceScope =
-  | BridgeRequestScope
-  | LocalOnlyHostScope
-  | 'projects'
+export type HostServiceScope = BridgeRequestScope | LocalOnlyHostScope
 
 export class BridgeRpcError extends Error {
   readonly code: BridgeErrorCode

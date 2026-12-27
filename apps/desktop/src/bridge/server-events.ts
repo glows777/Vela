@@ -1,16 +1,198 @@
 /**
- * Runtime event fan-out (snapshot/delta, transcript, live preview), stale client
- * subscription pruning, and WebSocket heartbeat loop for the Host Bridge.
+ * Runtime event fan-out (snapshot/delta, transcript, live preview, and
+ * secret-free project delta events), stale client subscription pruning, and
+ * WebSocket heartbeat loop for the Host Bridge.
  */
 
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
+import { redactProjectRpcSecrets } from '../main/projects/router-domain.ts'
+import type {
+  ProjectRuntime,
+  ProjectRuntimeEvent,
+} from '../main/projects/runtime.ts'
 import type { HerdrSnapshot } from '../shared/herdr.ts'
 import { diffHerdrSnapshot } from '../shared/herdr-snapshot-delta.ts'
+import type { ProjectBridgeEvent } from '../shared/protocol/projects-wire-results.ts'
 import type { BridgeWebhookNotifier } from './notify-webhook.ts'
 import { type ConnectedBridgeClient, sendTextSafe } from './server-ws.ts'
 
+/**
+ * Projects internal `ProjectRuntimeEvent` notifications into secret-free
+ * wire `ProjectBridgeEvent` deltas for Mobile Bridge WS clients.
+ * Strips raw process `env` maps (preventing `VELA_PROJECT_TOKEN` leaks) and
+ * skips internal controller lifecycle / no-op reconcile ticks.
+ */
+function toProjectBridgeEvents(
+  event: ProjectRuntimeEvent,
+): ProjectBridgeEvent[] {
+  switch (event.type) {
+    case 'project_created':
+      return [{ type: 'project_created', project: event.project }]
+    case 'project_updated':
+      return [{ type: 'project_updated', project: event.project }]
+    case 'project_deleted':
+      return [{ type: 'project_deleted', slug: event.slug }]
+    case 'main_launched':
+      return [
+        {
+          type: 'main_launched',
+          projectSlug: event.result.project.slug,
+          project: event.result.project,
+          threadId: event.result.threadId,
+          terminalAddress: event.result.terminal.address,
+          engine: event.result.engine,
+        },
+      ]
+    case 'main_handed_off':
+      return [
+        {
+          type: 'main_handed_off',
+          projectSlug: event.result.project.slug,
+          project: event.result.project,
+          threadId: event.result.launched.threadId,
+          terminalAddress: event.result.launched.terminal.address,
+          engine: event.result.launched.engine,
+          previousMain: event.result.previousMain,
+        },
+      ]
+    case 'thread_launched':
+      return [
+        {
+          type: 'thread_launched',
+          projectSlug: event.result.project.slug,
+          thread: event.result.thread,
+        },
+      ]
+    case 'thread_adopted':
+      return [
+        {
+          type: 'thread_adopted',
+          projectSlug: event.result.project.slug,
+          thread: event.result.thread,
+        },
+      ]
+    case 'thread_resolved':
+      return [
+        {
+          type: 'thread_resolved',
+          projectSlug: event.projectSlug,
+          thread: event.thread,
+        },
+      ]
+    case 'thread_slept':
+      return [
+        {
+          type: 'thread_slept',
+          projectSlug: event.result.projectSlug,
+          threadId: event.result.threadId,
+          terminalAddress: event.result.terminalAddress,
+          sessionLabel: event.result.sessionLabel,
+          mode: event.result.mode,
+        },
+      ]
+    case 'thread_woken':
+      return [
+        {
+          type: 'thread_woken',
+          projectSlug: event.projectSlug,
+          mode: event.result.mode,
+          thread: event.result.thread,
+        },
+      ]
+    case 'thread_todo_updated':
+      return [
+        {
+          type: 'thread_todo_updated',
+          projectSlug: event.projectSlug,
+          threadId: event.threadId,
+          terminalAddress: event.terminalAddress,
+          todo: event.todo,
+        },
+      ]
+    case 'proposal_created':
+      return [{ type: 'proposal_created', proposal: event.proposal }]
+    case 'proposal_updated':
+      return [{ type: 'proposal_updated', proposal: event.proposal }]
+    case 'approval_resolved':
+      return [
+        {
+          type: 'approval_resolved',
+          projectSlug: event.projectSlug,
+          threadId: event.threadId,
+          resolvedVersion: event.resolvedVersion,
+          promptFingerprint: event.promptFingerprint,
+        },
+      ]
+    case 'p2p_approval_requested':
+      return [{ type: 'p2p_approval_requested', request: event.request }]
+    case 'p2p_approval_resolved':
+      return [
+        {
+          type: 'p2p_approval_resolved',
+          request: event.request,
+          ...(event.grant
+            ? {
+                grant: {
+                  ...event.grant,
+                  projects: [...event.grant.projects],
+                },
+              }
+            : {}),
+        },
+      ]
+    case 'p2p_message_delivered':
+      return [{ type: 'p2p_message_delivered', receipt: event.receipt }]
+    case 'p2p_grants_revoked':
+      return [
+        {
+          type: 'p2p_grants_revoked',
+          projectSlug: event.projectSlug,
+          removedGrants: event.removedGrants,
+        },
+      ]
+    case 'routine_run':
+      return [{ type: 'routine_run', record: event.record }]
+    case 'project_notification':
+      return [
+        { type: 'project_notification', notification: event.notification },
+      ]
+    case 'reconciled': {
+      const deltas: ProjectBridgeEvent[] = []
+      for (const diff of event.result.projects) {
+        const hasChange =
+          diff.addedThreads.length > 0 ||
+          diff.updatedThreads.length > 0 ||
+          diff.disappearedThreads.length > 0 ||
+          diff.mainStatus === 'reattached' ||
+          diff.mainStatus === 'finished' ||
+          diff.mainStatus === 'missing'
+        if (!hasChange) continue
+        deltas.push({
+          type: 'project_reconciled',
+          projectSlug: diff.projectSlug,
+          mainStatus: diff.mainStatus,
+          mainTerminalAddress: diff.mainTerminalAddress,
+          addedThreads: diff.addedThreads,
+          updatedThreads: diff.updatedThreads.map((entry) => entry.next),
+          disappearedThreadIds: diff.disappearedThreads.map(
+            (thread) => thread.id,
+          ),
+        })
+      }
+      return deltas
+    }
+    case 'started':
+    case 'disposed':
+    case 'reconcile_error':
+    case 'wake_events':
+    case 'main_wake_dispatched':
+      return []
+  }
+}
+
 export function attachBridgeRuntimeEvents(params: {
   runtime: HerdrRuntime
+  projectRuntime?: ProjectRuntime
   clients: Map<number, ConnectedBridgeClient>
   notifier: BridgeWebhookNotifier
   isDisposed: () => boolean
@@ -19,6 +201,7 @@ export function attachBridgeRuntimeEvents(params: {
 }): { dispose(): void } {
   const {
     runtime,
+    projectRuntime,
     clients,
     notifier,
     isDisposed,
@@ -112,6 +295,24 @@ export function attachBridgeRuntimeEvents(params: {
     }
   })
 
+  const unsubscribeProjects = projectRuntime
+    ? projectRuntime.subscribe((event) => {
+        if (isDisposed() || clients.size === 0) return
+        const projected = toProjectBridgeEvents(event)
+        if (projected.length === 0) return
+        for (const bridgeEvent of projected) {
+          const wire = JSON.stringify({
+            type: 'event',
+            event: 'project',
+            data: redactProjectRpcSecrets(bridgeEvent),
+          })
+          for (const client of clients.values()) {
+            sendTextSafe(client, wire, onError)
+          }
+        }
+      })
+    : null
+
   // Seed baseline with initial snapshot so existing blocked prompts never spam on start.
   notifier.observeSnapshot(runtime.client.getSnapshot())
 
@@ -120,6 +321,7 @@ export function attachBridgeRuntimeEvents(params: {
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
+      unsubscribeProjects?.()
     },
   }
 }
