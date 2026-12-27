@@ -1,4 +1,3 @@
-import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import {
   attachmentMimeType,
   isImageMimeType,
@@ -11,10 +10,6 @@ type Slot = {
   blobId?: string
   data?: string
 }
-
-type Row = Awaited<
-  ReturnType<VelaRuntime['sessions']['messages']>
->['messages'][number]
 
 export function userMedia({
   role,
@@ -63,78 +58,4 @@ export function userMedia({
         })
   }
   return { slots, files }
-}
-
-export function imageCommit(
-  event: Extract<RuntimeEvent, { type: 'message_committed' }>,
-) {
-  return (
-    !event.customType &&
-    event.message.role === 'user' &&
-    (event.details?.attachments?.length ||
-      (Array.isArray(event.message.content) &&
-        event.message.content.some(
-          (p) =>
-            p.type === 'image' ||
-            (p.type === 'text' && p.text.startsWith('(image omitted: ')),
-        )))
-  )
-}
-
-export function withUserMessage<T>(
-  rt: VelaRuntime,
-  sessionId: string,
-  messageId: string,
-  read: (message: Row, current: () => boolean) => Promise<T>,
-) {
-  return withActiveMessage(rt, sessionId, messageId, async (row, current) =>
-    row.role === 'user' ? read(row, current) : undefined,
-  )
-}
-
-// Navigation may invalidate a lookup or a blob read already in flight.
-export async function withActiveMessage<T>(
-  rt: VelaRuntime,
-  sessionId: string,
-  messageId: string,
-  read: (message: Row, current: () => boolean) => Promise<T>,
-): Promise<T | undefined> {
-  let active = true
-  const unsubscribe = rt.events.subscribe((e) => {
-    if (
-      e.sessionId === sessionId &&
-      (e.type === 'session_reset' ||
-        (e.type === 'branch_changed' && e.navigation))
-    )
-      active = false
-  })
-  try {
-    const {
-      messages: [row],
-    } = await rt.sessions.messages({
-      sessionId,
-      aroundMessageId: messageId,
-      limit: 1,
-    })
-    if (
-      !active ||
-      row?.sessionId !== sessionId ||
-      row.id !== messageId ||
-      row.kind !== 'message'
-    )
-      return
-    const result = await read(row, () => active)
-    if (active) return result
-  } catch (error) {
-    if (
-      active &&
-      !(
-        error instanceof Error &&
-        error.message.includes('no longer on the active session branch')
-      )
-    )
-      throw error
-  } finally {
-    unsubscribe()
-  }
 }

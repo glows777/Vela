@@ -4,7 +4,6 @@ import type {
   DesktopBridge,
   Event,
   Message,
-  Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
 import {
@@ -68,41 +67,85 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
   const script = await page.addInitScript(
     ({ settings, markdown }: { settings: SettingsState; markdown: string }) => {
       const listeners = new Set<(event: Event) => void>()
-      const project = {
-        channel: 'local' as const,
-        id: 'proj-a3-e2e',
-        name: 'Slice A3 E2E',
-        cwd: '/fixture/a3',
-        hubSessionId: 'sess-a3-1',
-      }
-      const session: Session = {
-        channel: 'local',
-        sessionId: 'sess-a3-1',
-        chatKind: 'direct',
-        chatId: null,
-        projectId: project.id,
-        isHub: true,
-        task: 'Slice A3 E2E',
-        state: 'done',
-        requester: { id: 'owner', name: 'You' },
-        updatedAt: '2026-12-25T04:00:00.000Z',
-      }
       const messages: Message[] = [
         {
           id: 'u-a3',
-          sessionId: session.sessionId,
+          sessionId: 'sess-a3-1',
           role: 'user',
           text: 'Render A3 markdown showcase.',
           createdAt: '2026-12-25T04:00:00.000Z',
         },
         {
           id: 'a-a3',
-          sessionId: session.sessionId,
+          sessionId: 'sess-a3-1',
           role: 'assistant',
           text: markdown,
           createdAt: '2026-12-25T04:00:01.000Z',
         },
       ]
+      const herdrSnapshot = {
+        connection: 'connected' as const,
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'herdr-core',
+        features: ['v1'],
+        herdrAppAvailable: true,
+        machines: [],
+        templates: [],
+        docs: {
+          '': {
+            machine: null,
+            spaces: [
+              {
+                id: 'sp-a3',
+                name: 'Slice A3 E2E',
+                folder: '/fixture/a3',
+                tabs: [{ id: 'tab-a3', name: '1', terminals: ['t-a3'] }],
+              },
+            ],
+          },
+        },
+        terminals: [
+          {
+            address: 't-a3',
+            machine: null,
+            engine: 'claude' as const,
+            name: null,
+            title: 'Slice A3 E2E',
+            labels: { 'herdr.space': 'sp-a3', 'vela.title': 'Slice A3 E2E' },
+            argv: ['claude'],
+            cwd: '/fixture/a3',
+            state: 'live' as const,
+            created_ms: 1_700_000_000_000,
+            finished_ms: null,
+            pid: 1001,
+            parent: null,
+            cols: 120,
+            rows: 36,
+            keep: false,
+            reason: null,
+            exit_code: null,
+            signal: null,
+            turn: 2,
+            reported: true,
+            status: { state: 'idle', app: 'claude' },
+            status_ms: 1_700_000_010_000,
+            records: {},
+            foreground: {
+              pid: 1002,
+              name: 'claude',
+              argv: ['claude'],
+              cwd: '/fixture/a3',
+            },
+            first_message: null,
+            template: null,
+            identity: 't-a3',
+          },
+        ],
+        sessionTitles: {},
+      }
+      const noopAsync = async () => {}
+      const noopSub = () => () => {}
       let currentSettings = { ...settings }
       const copied: string[] = []
       const openedLinks: string[] = []
@@ -113,7 +156,6 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
       window.__a3E2e = { copied, openedLinks, savedCsvs, emit }
 
       const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
         settings: async () => currentSettings,
         savePreferences: async (patch) => {
           currentSettings = {
@@ -136,50 +178,6 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
           }
           return currentSettings
         },
-        legacyProjects: async () => [project],
-        sessions: async () => [session],
-        connection: async () => ({ connected: true }),
-        messages: async () => ({ messages }),
-        listApprovals: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listEnvironments: async () => [],
-        ensureProjectHub: async () => project,
-        inspectSession: async (sessionId) => ({
-          sessionId,
-          cwd: '/fixture/a3',
-          modelLabel: 'test-provider/original',
-          thinkingLevel: 'medium',
-          availableThinkingLevels: ['off', 'low', 'medium', 'high'],
-          usage: {
-            tokens: 1000,
-            contextWindow: 128000,
-            percent: 1,
-            costTotal: 0,
-          },
-          activeTools: [],
-          skills: [],
-          promptTemplates: [],
-          commands: [],
-          extensions: [],
-          hooks: { pre: [], post: [] },
-          runningJobs: [],
-          trusted: true,
-        }),
-        branchInfo: async () => ({
-          native: true,
-          busy: false,
-          leafId: 'a-a3',
-          canClone: true,
-          entries: [],
-        }),
-        sessionDiff: async () => ({ files: [] }),
-        listDrivers: async () => [{ id: 'vela', available: true }],
-        driverModels: async () => ({
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'low', 'medium', 'high'],
-        }),
-        trayState: async () => ({ waiting: 0, running: 0, connected: true }),
         openMessageLink: async (url) => {
           openedLinks.push(url)
         },
@@ -194,6 +192,58 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
           listeners.add(listener)
           return () => listeners.delete(listener)
         },
+        herdr: {
+          getSnapshot: async () => herdrSnapshot,
+          onSnapshot: noopSub,
+          reconnect: noopAsync,
+          get: async () => herdrSnapshot.terminals[0]!,
+          markSeen: noopAsync,
+          setActiveTerminal: noopAsync,
+          onNavigateTerminal: noopSub,
+          getTranscript: async () => ({
+            terminal: 't-a3',
+            binding: {
+              kind: 'file',
+              engine: 'claude',
+              sessionId: 'sess-a3-1',
+              source: 'label',
+            },
+            messages,
+            hasEarlier: false,
+            totalLines: messages.length,
+          }),
+          unwatchTranscript: noopAsync,
+          loadEarlierTranscript: async () => ({
+            terminal: 't-a3',
+            binding: {
+              kind: 'file',
+              engine: 'claude',
+              sessionId: 'sess-a3-1',
+              source: 'label',
+            },
+            messages,
+            hasEarlier: false,
+            totalLines: messages.length,
+          }),
+          listTranscriptCandidates: async () => [],
+          onTranscriptUpdate: noopSub,
+          onLivePreview: noopSub,
+          getApproval: async () => null,
+          getSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+          saveSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+          getModelControl: async () => null,
+          listCommands: async () => [],
+        } as DesktopBridge['herdr'],
       }
       window.vela = {
         ...window.vela,
@@ -209,8 +259,9 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
   try {
     await openRenderer()
     await page
-      .getByLabel('Sidebar')
-      .getByRole('button', { name: /Slice A3 E2E/ })
+      .locator(
+        'aside[aria-label="Sidebar"] button[title="Slice A3 E2E (t-a3)"]',
+      )
       .click()
     await page.locator('[data-alert="caution"]').waitFor()
     expect(pageErrors).toEqual([])

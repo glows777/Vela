@@ -9,13 +9,13 @@ import {
   escapeSingleLineMathPercent,
   shieldNonMathDollars,
 } from '../src/renderer/components/markdown-math.ts'
-import { holdbackIncompleteFenceTail } from '../src/renderer/components/streaming-fence-holdback.ts'
 import {
   advanceStreamingInkState,
   createStreamingInkState,
   ReplyText,
 } from '../src/renderer/components/streaming-markdown.tsx'
 import { maskStreamingPreMdxText } from '../src/shared/intelligent-ui/mdx-scanner.ts'
+import { holdbackIncompleteFenceTail } from '../src/shared/streaming-fence-holdback.ts'
 
 function renderReply(text: string, live: boolean): string {
   return renderToStaticMarkup(createElement(ReplyText, { text, live }))

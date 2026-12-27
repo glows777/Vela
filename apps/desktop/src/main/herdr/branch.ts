@@ -152,11 +152,14 @@ export async function branchHerdrSession(
   let discovered: DiscoveredTranscriptPoints
   try {
     if (binding.kind === 'vela-rpc') {
-      if (!deps.fetchVelaMessages) {
+      if (!deps.forkLocalVelaSession) {
         return branchFail(
-          'branch_failed',
-          t('main.herdr.branch.daemonUnavailable'),
+          'unsupported_agent',
+          t('main.herdr.branch.velaUnsupported'),
         )
+      }
+      if (!deps.fetchVelaMessages) {
+        return branchFail('no_transcript', t('main.herdr.branch.noTranscript'))
       }
       const page = await deps.fetchVelaMessages({
         sessionId: binding.sessionId,
@@ -205,8 +208,8 @@ export async function branchHerdrSession(
     if (binding.kind === 'vela-rpc') {
       if (!deps.forkLocalVelaSession) {
         return branchFail(
-          'branch_failed',
-          t('main.herdr.branch.daemonUnavailable'),
+          'unsupported_agent',
+          t('main.herdr.branch.velaUnsupported'),
         )
       }
       const res = await deps.forkLocalVelaSession({

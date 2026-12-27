@@ -1,11 +1,8 @@
 import {
   Bookmark,
   Clock,
-  Folder,
   House,
-  MessagesSquare,
   PanelLeftClose,
-  Plus,
   Search,
   SlidersHorizontal,
   SquarePen,
@@ -22,20 +19,8 @@ import {
   useState,
 } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
-import type {
-  Connection,
-  LocalProject,
-  Project,
-  Session,
-  ThemeAppearance,
-} from '../../shared/bridge.ts'
+import type { ThemeAppearance } from '../../shared/bridge.ts'
 import type { LocalePreference } from '../../shared/i18n/index.ts'
-import {
-  projectIsUnnamed,
-  projectName,
-  projectTag,
-  sessionProjectId,
-} from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import {
   getIntegrationsAttentionCount,
@@ -44,15 +29,9 @@ import {
 } from '../settings/integrations-badge-store.ts'
 import { UpdateNotice } from '../settings/updates.tsx'
 import { cn } from '../ui/cn.ts'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
-import { vela } from '../vela.ts'
-import {
-  MAX_SIDEBAR_JUMP_TARGETS,
-  registerSidebarJumpTargets,
-  SidebarJumpContext,
-} from './sidebar-jump.ts'
+import { MAX_SIDEBAR_JUMP_TARGETS, SidebarJumpContext } from './sidebar-jump.ts'
 import { styles } from './sidebar-styles.ts'
 import { ThemePopover } from './theme-popover.tsx'
 import {
@@ -180,28 +159,8 @@ function Row({
   )
 }
 
-function projectTone(
-  project: Project,
-  sessions: Record<string, Session>,
-): 'waiting' | 'running' | 'idle' {
-  let tone: 'waiting' | 'running' | 'idle' = 'idle'
-  for (const session of Object.values(sessions)) {
-    if (session.archived) continue
-    if (session.channel !== project.channel) continue
-    if (sessionProjectId(session) !== project.id) continue
-    if (session.state === 'waiting') return 'waiting'
-    if (session.state === 'running' || session.state === 'queued') {
-      tone = 'running'
-    }
-  }
-  return tone
-}
-
-/** Left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, projects, agents slot, and compact footer. */
+/** Left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, Projects v2 slot, Agents slot, and compact footer. */
 export function Sidebar({
-  projects,
-  sessions,
-  connections,
   needsCount = 0,
   current,
   collapsed: sidebarCollapsed = false,
@@ -216,19 +175,14 @@ export function Sidebar({
   onHome,
   onRoutines,
   onMemory,
-  onProject,
   onSettings,
-  onLarkSettings,
-  onOpenProjectSettings,
-  onRemoveProject,
   newSessionShortcut,
   paletteShortcut,
   settingsShortcut,
   onNewSession,
   onOpenPalette,
-  onNewProject,
   projectsSection,
-  projectsJumpCount,
+  projectsJumpCount = 0,
   agentsSection,
   footerExtra,
   appearance,
@@ -237,9 +191,6 @@ export function Sidebar({
   onUpdateLocale,
   onCheckUpdates,
 }: {
-  projects: Project[]
-  sessions: Record<string, Session>
-  connections: Record<string, Connection>
   needsCount?: number
   current: string
   collapsed?: boolean
@@ -254,47 +205,27 @@ export function Sidebar({
   onHome: () => void
   onRoutines: () => void
   onMemory: () => void
-  onProject: (projectId: string) => void
   onSettings: () => void
-  onLarkSettings: () => void
-  onOpenProjectSettings?: (projectId: string) => void
-  onRemoveProject?: (projectId: string) => void
   newSessionShortcut: string
   paletteShortcut: string
   settingsShortcut: string
   onNewSession: () => void
   onOpenPalette: () => void
-  onNewProject: () => void
-  /** Optional Projects v2 sidebar section replacing legacy Projects when enabled. */
   projectsSection?: ReactNode
-  /** Number of visible project jump slots when `projectsSection` overrides legacy `projects`. */
   projectsJumpCount?: number
-  /** Mount point between Projects and the footer for the Agents section. */
   agentsSection?: ReactNode
-  /** Optional extra footer status row rendered below Lark and above Settings. */
   footerExtra?: ReactNode
-  /** Current theme appearance for the compact sidebar footer quick menu. */
   appearance?: ThemeAppearance
-  /** Active locale preference surfaced in the compact quick menu. */
   localePreference?: LocalePreference
-  /** Persists updates made from the sidebar footer quick menu. */
   onUpdateAppearance?: (patch: Partial<ThemeAppearance>) => unknown
-  /** Persists display language updates from the compact quick menu. */
   onUpdateLocale?: (locale: LocalePreference) => unknown
-  /** Triggers an immediate Desktop update check from the quick menu. */
   onCheckUpdates?: () => unknown
 }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   useIntegrationsBadgePolling()
   const integrationsAttention = getIntegrationsAttentionCount(
     useIntegrationsBadge(),
   )
-  const lark = connections.lark
-  const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
-  const [confirmRemove, setConfirmRemove] = useState<{
-    project: LocalProject
-    trigger: HTMLButtonElement
-  }>()
   const asideRef = useRef<HTMLElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
 
@@ -311,22 +242,7 @@ export function Sidebar({
     }
   }, [])
 
-  useEffect(() => {
-    if (projectsSection !== undefined) return
-    registerSidebarJumpTargets(
-      'projects',
-      projects.slice(0, MAX_SIDEBAR_JUMP_TARGETS).map((project) => ({
-        key: `project:${project.id}`,
-        activate: () => onProject(project.id),
-      })),
-    )
-    return () => registerSidebarJumpTargets('projects', [])
-  }, [projectsSection, projects, onProject])
-
-  const projectJumpCount = Math.min(
-    MAX_SIDEBAR_JUMP_TARGETS,
-    projectsJumpCount ?? projects.length,
-  )
+  const projectJumpCount = Math.min(MAX_SIDEBAR_JUMP_TARGETS, projectsJumpCount)
   const effectiveShowJumpBadges = Boolean(showJumpBadges && !sidebarCollapsed)
 
   const resolvedWidth =
@@ -393,41 +309,6 @@ export function Sidebar({
       event.preventDefault()
       resetWidth()
     }
-  }
-
-  const handleProjectContextMenu = async (
-    project: Project,
-    trigger: HTMLButtonElement,
-  ) => {
-    if (project.channel === 'local') {
-      const action = await vela.showContextMenu([
-        { id: 'open', label: t('nav.sidebar.contextOpenProject') },
-        ...(onOpenProjectSettings
-          ? [{ id: 'settings', label: t('nav.sidebar.contextProjectSettings') }]
-          : []),
-        { type: 'separator' },
-        { id: 'copy-path', label: t('nav.sidebar.contextCopyPath') },
-        ...(onRemoveProject
-          ? [{ id: 'remove', label: t('nav.sidebar.contextRemoveProject') }]
-          : []),
-      ])
-      if (action === 'open') onProject(project.id)
-      else if (action === 'settings') onOpenProjectSettings?.(project.id)
-      else if (action === 'copy-path') void vela.copyMessageCode(project.cwd)
-      else if (action === 'remove') setConfirmRemove({ project, trigger })
-      return
-    }
-    const action = await vela.showContextMenu([
-      { id: 'open', label: t('nav.sidebar.contextOpenGroup') },
-      ...(onOpenProjectSettings
-        ? [{ id: 'settings', label: t('nav.sidebar.contextProjectSettings') }]
-        : []),
-      { type: 'separator' },
-      { id: 'open-lark', label: t('nav.sidebar.contextOpenInLark') },
-    ])
-    if (action === 'open') onProject(project.id)
-    else if (action === 'settings') onOpenProjectSettings?.(project.id)
-    else if (action === 'open-lark') void vela.openLarkChat(project.id)
   }
 
   return (
@@ -532,153 +413,13 @@ export function Sidebar({
                   onClick={onMemory}
                 />
               </nav>
-              {projectsSection ?? (
-                <section
-                  className={styles.projects}
-                  aria-label={t('nav.sidebar.projects')}
-                >
-                  <div
-                    className={styles.sectionHead}
-                    data-empty={projects.length === 0 ? 'true' : undefined}
-                  >
-                    <h2 className={styles.label}>
-                      {t('nav.sidebar.projects')}
-                    </h2>
-                    <button
-                      type="button"
-                      className={styles.add}
-                      aria-label={t('nav.sidebar.newProject')}
-                      onClick={onNewProject}
-                    >
-                      <Plus size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-                  {projects.length === 0 ? (
-                    <p className={styles.empty}>
-                      {t('nav.sidebar.noProjects')}
-                    </p>
-                  ) : (
-                    <ul className={styles.list}>
-                      {projects.map((project, index) => {
-                        const tone = projectTone(project, sessions)
-                        const jumpIndex =
-                          index < MAX_SIDEBAR_JUMP_TARGETS
-                            ? index + 1
-                            : undefined
-                        const showJump =
-                          effectiveShowJumpBadges && jumpIndex !== undefined
-                        return (
-                          <li key={project.id}>
-                            <button
-                              type="button"
-                              className={cn(styles.row, styles.rowPill)}
-                              data-sidebar-jump-index={jumpIndex}
-                              aria-current={
-                                current === project.id ? 'page' : undefined
-                              }
-                              onClick={() => onProject(project.id)}
-                              onContextMenu={(event) => {
-                                event.preventDefault()
-                                void handleProjectContextMenu(
-                                  project,
-                                  event.currentTarget,
-                                )
-                              }}
-                            >
-                              {current === project.id ? (
-                                <NavPill
-                                  layoutId={SIDEBAR_PILL_ID}
-                                  dependency={current}
-                                  className={styles.navPill}
-                                />
-                              ) : null}
-                              <span className={styles.icon} aria-hidden="true">
-                                {project.channel === 'lark' ? (
-                                  <MessagesSquare size={15} />
-                                ) : (
-                                  <Folder size={15} />
-                                )}
-                              </span>
-                              <span
-                                className={[
-                                  styles.rowLabel,
-                                  projectIsUnnamed(project)
-                                    ? styles.unnamed
-                                    : '',
-                                ]
-                                  .filter(Boolean)
-                                  .join(' ')}
-                                title={
-                                  project.channel === 'lark'
-                                    ? project.id
-                                    : project.cwd
-                                }
-                              >
-                                {projectName(project, locale)}
-                              </span>
-                              {/* The icon shows the kind; screen readers hear it with the name. */}
-                              <span className={styles.srOnly}>
-                                {projectTag(project, locale)}
-                              </span>
-                              {showJump ? (
-                                <span
-                                  className={styles.jumpBadge}
-                                  data-sidebar-jump-badge={jumpIndex}
-                                  aria-hidden="true"
-                                >
-                                  {jumpIndex}
-                                </span>
-                              ) : tone !== 'idle' ? (
-                                <span
-                                  className={[
-                                    styles.dot,
-                                    styles[`dot_${tone}`],
-                                  ].join(' ')}
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                            </button>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </section>
-              )}
+              {projectsSection}
               {agentsSection}
             </motion.div>
           </SidebarJumpContext.Provider>
         </LayoutGroup>
         <div className={styles.footer}>
           <UpdateNotice className={styles.larkRow} />
-          {lark ? (
-            <>
-              <button
-                type="button"
-                className={styles.larkRow}
-                data-connected={lark.connected}
-                title={lark.error || t('nav.sidebar.larkSettingsTitle')}
-                onClick={onLarkSettings}
-              >
-                <span className={styles.connectionDot} aria-hidden="true" />
-                <span className={styles.larkText}>
-                  {lark.connected
-                    ? t('nav.sidebar.larkOn')
-                    : t('nav.sidebar.larkOff')}
-                </span>
-                {larkGroupCount > 0 ? (
-                  <span className={styles.larkGroups}>
-                    {t('nav.sidebar.larkGroups', { count: larkGroupCount })}
-                  </span>
-                ) : null}
-              </button>
-              {!lark.connected && lark.error ? (
-                <p className={styles.connectionError} title={lark.error}>
-                  {lark.error}
-                </p>
-              ) : null}
-            </>
-          ) : null}
           {footerExtra}
           <div className={styles.footerBottom}>
             <Row
@@ -727,22 +468,6 @@ export function Sidebar({
           onPointerDown={beginDrag}
           onDoubleClick={resetWidth}
           onKeyDown={handleResizerKeyDown}
-        />
-      ) : null}
-      {confirmRemove && onRemoveProject ? (
-        <ConfirmDialog
-          title={t('nav.sidebar.removeProjectTitle')}
-          description={t('nav.sidebar.removeProjectConfirm', {
-            name: projectName(confirmRemove.project, locale),
-            cwd: confirmRemove.project.cwd,
-          })}
-          trigger={confirmRemove.trigger}
-          onCancel={() => setConfirmRemove(undefined)}
-          onConfirm={() => {
-            const id = confirmRemove.project.id
-            setConfirmRemove(undefined)
-            onRemoveProject(id)
-          }}
         />
       ) : null}
     </aside>

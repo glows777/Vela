@@ -2,10 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PageError } from '../src/renderer/components/page-error.tsx'
-import {
-  buildDesktopSlashCommands,
-  filterSlashCommands,
-} from '../src/renderer/components/slash-commands.ts'
 import { ThinkingBlock } from '../src/renderer/components/thinking-block.tsx'
 import { levelName } from '../src/renderer/components/thinking-slider.tsx'
 import { TodoCard } from '../src/renderer/components/todo-card.tsx'
@@ -16,17 +12,11 @@ import {
   normalizeToolDisplay,
   summarizeToolGroup,
 } from '../src/renderer/components/tool-summary.ts'
-import { executeDesktopSlashCommand } from '../src/renderer/components/use-slash-executor.ts'
 import {
   formatApprovalAge,
   formatClock,
   formatFullTime,
   formatShortTime,
-  formatStateWord,
-  groupThreads,
-  larkStartHint,
-  projectName,
-  projectTag,
 } from '../src/renderer/format.ts'
 import { pageHeadingFor } from '../src/renderer/frame/app-navigation.ts'
 import { buildAppPaletteItems } from '../src/renderer/frame/app-palette.ts'
@@ -39,32 +29,12 @@ import {
   homeSummary,
 } from '../src/renderer/home/home-helpers.ts'
 import { applyLocalePreference, I18nProvider } from '../src/renderer/i18n.tsx'
-import { BranchTree } from '../src/renderer/session/branch-tree.tsx'
-import { currentStage } from '../src/renderer/session/progress.ts'
-import { SessionErrorCard } from '../src/renderer/session/session-error-card.tsx'
-import { initialSnapshot } from '../src/renderer/store-state.ts'
-import type { MessageToolCall, Project, Session } from '../src/shared/bridge.ts'
+import type { MessageToolCall } from '../src/shared/bridge.ts'
 import { createTranslator } from '../src/shared/i18n/index.ts'
 
 afterEach(() => {
   applyLocalePreference('en', 'en', false)
 })
-
-function makeSession(
-  overrides: Partial<Session> & { sessionId: string },
-): Session {
-  return {
-    channel: 'local',
-    chatId: 'proj-1',
-    chatKind: 'direct',
-    projectId: 'proj-1',
-    task: 'Sample thread',
-    state: 'done',
-    requester: { id: 'local-user', name: 'You' },
-    updatedAt: '2026-12-22T09:30:00.000Z',
-    ...overrides,
-  }
-}
 
 describe('Slice 3 i18n: format.ts locale-aware formatting', () => {
   test('formats clock, short dates, approval age, and full time in zh-Hans without en-US hardcoding', () => {
@@ -87,48 +57,6 @@ describe('Slice 3 i18n: format.ts locale-aware formatting', () => {
     expect(formatApprovalAge(yesterday, now)).toBe('昨天')
     expect(formatShortTime(fiveDaysAgo, now)).toBe('12月7日')
   })
-
-  test('localizes state words, project labels, lark start hints, and thread groups', () => {
-    const localProj: Project = {
-      id: 'p1',
-      channel: 'local',
-      name: 'Vela',
-      cwd: '/tmp/vela',
-    }
-    const unnamedLark: Project = {
-      id: 'oc_1234567890',
-      channel: 'lark',
-      sessionId: 's-lark',
-    }
-    expect(projectTag(localProj, 'zh-Hans')).toBe('本地')
-    expect(projectTag(unnamedLark, 'zh-Hans')).toBe('Lark')
-    expect(projectName(unnamedLark, 'zh-Hans')).toBe('Lark 群组 567890')
-    expect(larkStartHint('研发群', 'zh-Hans')).toBe(
-      'Vela 将在 研发群 中为你开启新话题。',
-    )
-
-    expect(formatStateWord('running', 'zh-Hans')).toBe('运行中')
-    expect(formatStateWord('waiting', 'zh-Hans')).toBe('待你确认')
-    expect(formatStateWord('done', 'zh-Hans')).toBe('已完成')
-    expect(formatStateWord('stopped', 'zh-Hans')).toBe('已停止')
-    expect(formatStateWord('unstarted', 'zh-Hans')).toBe('未开始')
-
-    const grouped = groupThreads(
-      [
-        makeSession({ sessionId: 'w', state: 'waiting' }),
-        makeSession({ sessionId: 'r', state: 'running' }),
-        makeSession({ sessionId: 'd', state: 'done', blank: false }),
-        makeSession({ sessionId: 'b', state: 'done', blank: true }),
-      ],
-      'zh-Hans',
-    )
-    expect(grouped.activeGroups.map((g) => g.label)).toEqual([
-      '待你确认',
-      '运行中',
-      '待审阅',
-      '未开始',
-    ])
-  })
 })
 
 describe('Slice 3 i18n: bilingual ⌘K command palette search', () => {
@@ -136,33 +64,15 @@ describe('Slice 3 i18n: bilingual ⌘K command palette search', () => {
   const buildZhPalette = () =>
     buildAppPaletteItems({
       locale: 'zh-Hans',
-      projects: [
-        { id: 'p1', channel: 'local', name: 'Vela', cwd: '/tmp/vela' },
-      ],
-      sessions: {
-        hub: makeSession({ sessionId: 'hub', projectId: 'p1', isHub: true }),
-      },
       herdrSnapshot: {
         connection: 'connected',
         terminals: [],
         machines: [],
         herdrAppAvailable: true,
       },
-      activeProject: {
-        id: 'p1',
-        channel: 'local',
-        name: 'Vela',
-        cwd: '/tmp/vela',
-      },
-      hasSessionsRail: true,
-      panelOpen: false,
       sidebarCollapsed: false,
-      canInspect: true,
-      inspectorOpen: false,
       mod: '⌘',
       shiftMod: '⇧⌘',
-      openProjectPage: noop,
-      openSession: noop,
       openAgent: noop,
       openNewAgent: noop,
       openAgentInHerdr: noop,
@@ -175,10 +85,6 @@ describe('Slice 3 i18n: bilingual ⌘K command palette search', () => {
       goRoutines: noop,
       goMemory: noop,
       toggleSidebar: noop,
-      togglePanel: noop,
-      toggleInspector: noop,
-      openProjectSettings: noop,
-      openNewMainSession: noop,
       openGeneralSettings: noop,
       openSettingsSection: noop,
       setTheme: noop,
@@ -234,75 +140,23 @@ describe('Slice 3 i18n: bilingual ⌘K command palette search', () => {
         (item) => item.id === 'cmd:new-agent',
       ),
     ).toBe(true)
-
-    expect(
-      filterPaletteItems(items, 'inspector').some(
-        (item) => item.id === 'cmd:toggle-inspector',
-      ),
-    ).toBe(true)
-    expect(
-      filterPaletteItems(items, '检查器').some(
-        (item) => item.id === 'cmd:toggle-inspector',
-      ),
-    ).toBe(true)
   })
 })
 
 describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => {
-  test('slash commands keep command names intact while localizing descriptions and execution notices', async () => {
-    const cmds = buildDesktopSlashCommands(undefined, undefined, 'zh-Hans')
-    expect(cmds.map((c) => c.name)).toContain('ui')
-    expect(cmds.map((c) => c.name)).toContain('model')
-    expect(cmds.map((c) => c.name)).toContain('compact')
-    expect(cmds.find((c) => c.name === 'compact')?.description).toContain(
-      '压缩',
-    )
-    expect(cmds.find((c) => c.name === 'ui')?.description).toContain(
-      'Intelligent UI',
-    )
-    expect(filterSlashCommands(cmds, '压缩')[0]?.name).toBe('compact')
-
-    const hotkeys = await executeDesktopSlashCommand({
-      rawText: '/hotkeys',
-      locale: 'zh-Hans',
-    })
-    expect(hotkeys.handled).toBe(true)
-    expect(hotkeys.notice).toContain('命令面板')
-    expect(hotkeys.notice).toContain('切换检查器')
-
-    const uiEmpty = await executeDesktopSlashCommand({
-      rawText: '/ui',
-      locale: 'zh-Hans',
-    })
-    expect(uiEmpty.handled).toBe(true)
-    expect(uiEmpty.notice).toContain('/ui')
-    expect(uiEmpty.notice).toContain('交互视图')
-
-    const badThinking = await executeDesktopSlashCommand({
-      rawText: '/thinking ultra',
-      locale: 'zh-Hans',
-    })
-    expect(badThinking.error).toContain('无效的思考强度')
-  })
-
-  test('tool-summary, progress, pageHeadingFor, and home helpers localize cleanly in zh-Hans', () => {
+  test('tool-summary, pageHeadingFor, and home helpers localize cleanly in zh-Hans', () => {
     const tZh = createTranslator('zh-Hans')
-    expect(pageHeadingFor({ name: 'routines' }, {}, 'zh-Hans').title).toBe(
+    expect(pageHeadingFor({ name: 'routines' }, 'zh-Hans').title).toBe(
       '定时唤醒',
     )
-    expect(pageHeadingFor({ name: 'memory' }, {}, 'zh-Hans').title).toBe('记忆')
-    expect(pageHeadingFor({ name: 'settings' }, {}, 'zh-Hans').title).toBe(
-      '设置',
-    )
+    expect(pageHeadingFor({ name: 'memory' }, 'zh-Hans').title).toBe('记忆')
+    expect(pageHeadingFor({ name: 'settings' }, 'zh-Hans').title).toBe('设置')
     expect(homeHeadline(0, 0, tZh, 'zh-Hans')).toBe('交给 Vela 一个任务')
     expect(homeHeadline(2, 0, tZh, 'zh-Hans')).toBe('一切就绪')
     expect(homeHeadline(2, 3, tZh, 'zh-Hans')).toBe('有 3 项待你确认')
-    expect(homeSummary(initialSnapshot, tZh)).toBe('0 个项目')
+    expect(homeSummary(tZh, undefined, { projectCount: 0 })).toBe('0 个项目')
     expect(herdrTargetPlaceholder('claude', tZh)).toBe(
       '开始一个 Claude Code 会话…',
-    )
-    expect(currentStage({ stage: 'retry', state: 'started' }, 'zh-Hans')).toBe(
-      '重试中',
     )
     expect(levelName('high', 'zh-Hans')).toBe('高')
     expect(levelName('xhigh', 'zh-Hans')).toBe('极高')
@@ -356,27 +210,14 @@ describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => 
         I18nProvider,
         { locale: 'zh-Hans' },
         createElement(HeaderBar, {
-          project: {
-            id: 'p1',
-            channel: 'local',
-            name: 'Vela',
-            cwd: '/tmp/vela',
-          },
-          onNewMainSession: () => {},
-          onOpenProjectSettings: () => {},
-          onToggleInspector: () => {},
-          onTogglePanel: () => {},
-          panelKind: 'threads',
-          panelOpen: false,
+          title: '定时唤醒',
+          sidebarCollapsed: true,
+          onToggleSidebar: () => {},
         }),
       ),
     )
-    expect(headerHtml).toContain('主会话')
-    expect(headerHtml).toContain('本地')
-    expect(headerHtml).toContain('新建主会话…')
-    expect(headerHtml).toContain('项目设置')
-    expect(headerHtml).toContain('切换检查器')
-    expect(headerHtml).toContain('显示子线程')
+    expect(headerHtml).toContain('定时唤醒')
+    expect(headerHtml).toContain('显示侧栏')
 
     const chatHtml = renderToStaticMarkup(
       createElement(
@@ -386,43 +227,18 @@ describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => 
           'div',
           null,
           createElement(TodoCard, { items: [] }),
-          createElement(SessionErrorCard, {
-            message: 'HTTP 401 Unauthorized',
-            onRetry: () => {},
-            onDismiss: () => {},
-            onUpdateKey: () => {},
-          }),
           createElement(ThinkingBlock, {
             text: 'reasoning',
             active: true,
             sessionId: 's1',
             blockId: 'live',
           }),
-          createElement(BranchTree, {
-            sessionId: 's1',
-            branches: {
-              blocked: false,
-              refresh: async () => {},
-              info: {
-                native: true,
-                canClone: false,
-                leafId: null,
-                entries: [],
-              },
-              error: undefined,
-            },
-          }),
           createElement(PageError, { message: 'boom', onDismiss: () => {} }),
         ),
       ),
     )
     expect(chatHtml).toContain('任务列表已清空。')
-    expect(chatHtml).toContain('Vela 因错误已停止。')
-    expect(chatHtml).toContain('模型错误')
-    expect(chatHtml).toContain('更新密钥')
-    expect(chatHtml).toContain('重试')
     expect(chatHtml).toContain('思考中…')
-    expect(chatHtml).toContain('此会话中暂无消息。')
     expect(chatHtml).toContain('关闭错误提示')
   })
 })

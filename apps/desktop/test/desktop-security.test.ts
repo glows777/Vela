@@ -62,7 +62,7 @@ test('checkDesktopSecurity rejects weakened Electron flags, CSP, direct createRu
       '<meta http-equiv="Content-Security-Policy" content="default-src *; script-src \'self\' \'unsafe-inline\'" />',
     'src/main/bad.ts':
       "import { createRuntime } from '@glows777/vela'\nvoid createRuntime\n",
-    'src/main/host.ts':
+    'src/main/desktop-maintenance.ts':
       'const withPreferences = (s: object) => ({ ...s, ...prefs })\nvoid withPreferences\n',
     'src/main/preferences.ts':
       'const flag = parsed?.confirmSessionDelete !== false\nvoid flag\n',
@@ -77,9 +77,19 @@ test('checkDesktopSecurity rejects weakened Electron flags, CSP, direct createRu
   expect(errors).toContain("default-src 'self'")
   expect(errors).toContain('unsafe-inline')
   expect(errors).toContain('src/main/bad.ts: imports createRuntime')
-  expect(errors).toContain('src/main/host.ts: map DesktopPreferences fields')
+  expect(errors).toContain(
+    'src/main/desktop-maintenance.ts: map DesktopPreferences fields',
+  )
   expect(errors).toContain(
     'src/main/preferences.ts: use strict typeof boolean checks',
   )
   expect(errors).toContain('must not expose raw ipcRenderer')
+
+  const missingMaintenance = await makeDesktopFixture({})
+  const missingErrors = (await checkDesktopSecurity(missingMaintenance)).join(
+    '\n',
+  )
+  expect(missingErrors).toContain(
+    'src/main/desktop-maintenance.ts: missing expected preferences handler file',
+  )
 })

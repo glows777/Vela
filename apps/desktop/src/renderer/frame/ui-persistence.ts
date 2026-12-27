@@ -40,8 +40,7 @@ const PERSISTABLE_DRAFT_PREFIXES = [
 ] as const
 
 export type PersistedViewState = {
-  view: Exclude<View, { name: 'history' } | { name: 'archived-agent' }>
-  panelSessionId?: string
+  view: Exclude<View, { name: 'archived-agent' }>
   folder?: string
 }
 
@@ -66,9 +65,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parsePersistedView(
+export function parsePersistedView(
   raw: unknown,
-): Exclude<View, { name: 'history' } | { name: 'archived-agent' }> | undefined {
+): Exclude<View, { name: 'archived-agent' }> | undefined {
   if (!isPlainRecord(raw) || typeof raw.name !== 'string') return undefined
   switch (raw.name) {
     case 'home':
@@ -76,10 +75,6 @@ function parsePersistedView(
     case 'memory':
     case 'settings':
       return { name: raw.name }
-    case 'project':
-      if (typeof raw.projectId !== 'string' || !raw.projectId.trim())
-        return undefined
-      return { name: 'project', projectId: raw.projectId }
     case 'project-v2':
       if (typeof raw.slug !== 'string' || !raw.slug.trim()) return undefined
       return { name: 'project-v2', slug: raw.slug }
@@ -118,22 +113,12 @@ export function loadLastView(): PersistedViewState | undefined {
       safeRemove(storage, LAST_VIEW_STORAGE_KEY)
       return undefined
     }
-    if (
-      parsed.panelSessionId !== undefined &&
-      typeof parsed.panelSessionId !== 'string'
-    ) {
-      safeRemove(storage, LAST_VIEW_STORAGE_KEY)
-      return undefined
-    }
     if (parsed.folder !== undefined && typeof parsed.folder !== 'string') {
       safeRemove(storage, LAST_VIEW_STORAGE_KEY)
       return undefined
     }
     return {
       view,
-      ...(parsed.panelSessionId
-        ? { panelSessionId: parsed.panelSessionId }
-        : {}),
       ...(parsed.folder ? { folder: parsed.folder } : {}),
     }
   } catch {
@@ -142,24 +127,18 @@ export function loadLastView(): PersistedViewState | undefined {
   }
 }
 
-export function saveLastView(
-  view: View,
-  panelSessionId?: string,
-  folder?: string,
-): void {
-  if (view.name === 'history' || view.name === 'archived-agent') return
+export function saveLastView(view: View, folder?: string): void {
+  if (view.name === 'archived-agent') return
   if (view.name === 'agent' && isPendingLaunchAddress(view.address)) return
   const storage = getStorage()
   if (!storage) return
-  const sessionId = view.name === 'project' ? panelSessionId : undefined
   try {
-    if (view.name === 'home' && !sessionId) {
+    if (view.name === 'home') {
       storage.removeItem(LAST_VIEW_STORAGE_KEY)
       return
     }
     const payload: PersistedViewState = {
       view,
-      ...(sessionId ? { panelSessionId: sessionId } : {}),
       ...(folder ? { folder } : {}),
     }
     storage.setItem(LAST_VIEW_STORAGE_KEY, JSON.stringify(payload))

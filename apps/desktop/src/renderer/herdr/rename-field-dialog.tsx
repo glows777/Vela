@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
-import { styles as formStyles } from '../frame/new-project-styles.ts'
+import { styles as formStyles } from '../frame/form-dialog-styles.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'

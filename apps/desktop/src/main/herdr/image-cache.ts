@@ -291,7 +291,7 @@ export function resolveContainedLocalImagePath(
   return null
 }
 
-export function readBoundedFd(
+function readBoundedFd(
   fd: number,
   maxBytes = HERDR_MAX_PUT_BYTES,
 ): Buffer | null {
@@ -312,32 +312,6 @@ export function readBoundedFd(
     : chunks.length === 1
       ? chunks[0]!
       : Buffer.concat(chunks, total)
-}
-
-/**
- * Opens a local file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, verifies regular file
- * within `maxBytes`, and passes `(fd, stat)` to `fn`, always closing `fd`.
- */
-export async function withLocalImageFd<T>(
-  targetPath: string,
-  fn: (fd: number, stat: Stats) => Promise<T | undefined> | T | undefined,
-  maxBytes = HERDR_MAX_PUT_BYTES,
-): Promise<T | undefined> {
-  const openFlags =
-    constants.O_RDONLY |
-    (constants.O_NOFOLLOW ?? 0) |
-    (constants.O_NONBLOCK ?? 0)
-  let fd: number | undefined
-  try {
-    fd = openSync(targetPath, openFlags)
-    const st = fstatSync(fd)
-    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return undefined
-    return await fn(fd, st)
-  } catch {
-    return undefined
-  } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
 }
 
 function encodeValidatedImage(

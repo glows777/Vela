@@ -135,14 +135,3 @@ export function saveCodeBlockState(
   putBounded(handoff.entries, slotKey, copy, MAX_HANDOFF_PER_SESSION)
   putBounded(handoffBySession, scope.sessionId, handoff, MAX_HANDOFF_SESSIONS)
 }
-
-/** Drops any unspent handoff left behind by an earlier failed or interrupted run in this session. */
-export function clearStaleCodeBlockHandoff(
-  sessionId: string,
-  runId: string,
-): void {
-  const handoff = handoffBySession.get(sessionId)
-  if (handoff && handoff.runId !== runId) {
-    handoffBySession.delete(sessionId)
-  }
-}

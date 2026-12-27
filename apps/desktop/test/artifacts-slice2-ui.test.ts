@@ -507,35 +507,6 @@ test('Slice 2 E2E in real Electron: inline Mermaid, Style A cards, single-header
   await page.locator('[data-files-rich-preview="pdf"] iframe').waitFor()
   expect(await filesDrawer.innerText()).not.toContain('preview unavailable')
 
-  // 10. Projects `SessionInspector` `Artifacts` tab reusing `<ArtifactsPanel />`
-  await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()
-  const projCard = page.locator('[data-artifact-card]').first()
-  await projCard.waitFor()
-  await projCard.click()
-  const projInspectorTab = page.getByRole('tab', { name: /Artifacts/ })
-  await projInspectorTab.waitFor()
-  expect(await projInspectorTab.getAttribute('aria-selected')).toBe('true')
-  const projPanel = page.locator('[data-artifacts-panel="true"]')
-  await projPanel.locator('[data-artifact-iframe="true"]').waitFor()
-  // Pop-out from Projects inspector must survive closing the inspector while the session stays open,
-  // and clean up cleanly once navigating away from the session.
-  await projPanel.locator('[data-artifact-overflow-trigger="true"]').click()
-  await page.getByRole('menuitem', { name: 'Pop out window' }).click()
-  await waitUntil(
-    () => page!.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0),
-    1,
-  )
-  await page.getByRole('button', { name: 'Close inspector' }).click()
-  await settleFrames(page)
-  expect(await page.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0)).toBe(
-    1,
-  )
-  await sidebar.getByRole('button', { name: /Plain Chat/ }).click()
-  await waitUntil(
-    () => page!.evaluate(() => window.__s2Api?.getPopoutCount() ?? 0),
-    0,
-  )
-
   const unexpectedErrors = pageErrors.filter(
     (msg) => !msg.includes('Preview calculation failed on row 3'),
   )

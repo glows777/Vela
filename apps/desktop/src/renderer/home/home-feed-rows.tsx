@@ -1,11 +1,9 @@
 /**
  * Extracted `Needs you` and `Active & recent` row components for `Home`
- * (keeps `home.tsx` comfortably below 800 lines while integrating Projects v2).
+ * (Projects v2 + Herdr Single-Core feed rows).
  */
 
 import type { ReactNode } from 'react'
-import velaFaceUrl from '../../assets/vela-icon-180.png'
-import type { Session } from '../../shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   AgentIcon,
@@ -13,15 +11,9 @@ import {
   stripAgentTitlePrefix,
 } from '../components/agent-icon.tsx'
 import {
-  displayState,
   formatApprovalAge,
   formatFullTime,
   formatShortTime,
-  formatStateWord,
-  projectName,
-  projectOf,
-  projectTag,
-  sessionProjectId,
 } from '../format.ts'
 import {
   herdrDisplayTitle,
@@ -29,87 +21,8 @@ import {
   herdrTerminalTone,
 } from '../herdr/herdr-sidebar-model.ts'
 import { useI18n } from '../i18n.tsx'
-import type { Snapshot } from '../store.ts'
 import { herdrAgentStatusLabel } from './home-helpers.ts'
 import { styles } from './home-styles.ts'
-
-type LegacySessionRowProps = {
-  snapshot: Snapshot
-  session: Session
-  onOpenSession: (projectId: string | null, sessionId: string) => void
-}
-
-export function HomeLegacyNeedsRow({
-  snapshot,
-  session,
-  onOpenSession,
-}: LegacySessionRowProps) {
-  const { locale, t } = useI18n()
-  const owner = projectOf(snapshot, session)
-  const approvalTime = session.pendingApproval?.createdAt ?? session.updatedAt
-  const when = formatApprovalAge(approvalTime, undefined, locale)
-  return (
-    <li className={styles.groupItem}>
-      <button
-        type="button"
-        className={styles.attention}
-        onClick={() =>
-          onOpenSession(sessionProjectId(session), session.sessionId)
-        }
-      >
-        <img
-          className={styles.face}
-          src={velaFaceUrl}
-          alt=""
-          draggable={false}
-        />
-        <span className={styles.what}>
-          <span className={styles.attentionTitle}>
-            {session.pendingApproval?.question ||
-              session.pendingApproval?.summary ||
-              session.waitingReason ||
-              t('nav.home.needsYouDefault')}
-          </span>
-          <span className={styles.attentionMeta}>
-            {[
-              session.isHub
-                ? t('common.session.main')
-                : session.task || t('common.session.new'),
-              owner
-                ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
-                : undefined,
-              session.pendingApproval?.kind === 'tool_approval'
-                ? session.pendingApproval.replyMode === 'choice'
-                  ? t('nav.home.approvalKindTool')
-                  : t('nav.home.approvalForTool', {
-                      tool: session.pendingApproval.toolName,
-                    })
-                : session.pendingApproval?.kind === 'question'
-                  ? t('nav.home.approvalKindQuestion')
-                  : t('common.status.needsYou'),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </span>
-        </span>
-        {when ? (
-          <time
-            className={styles.time}
-            dateTime={approvalTime}
-            title={formatFullTime(approvalTime, locale)}
-          >
-            {when}
-          </time>
-        ) : null}
-        <span className={styles.go}>
-          {session.pendingApproval?.kind === 'question'
-            ? t('nav.home.approvalActionAnswer')
-            : t('nav.home.approvalActionReview')}
-        </span>
-      </button>
-    </li>
-  )
-}
 
 export function HomeHerdrNeedsRow({
   terminal,
@@ -252,42 +165,6 @@ export function HomeHerdrRecentRow({
       meta={meta}
       when={when}
       onClick={() => onOpenAgent?.(terminal.address)}
-    />
-  )
-}
-
-export function HomeLegacyRecentRow({
-  snapshot,
-  session,
-  onOpenSession,
-}: LegacySessionRowProps) {
-  const { locale, t } = useI18n()
-  const owner = projectOf(snapshot, session)
-  const dotTone =
-    session.state === 'waiting'
-      ? 'waiting'
-      : session.state === 'running' || session.state === 'queued'
-        ? 'running'
-        : 'idle'
-  const ownerLabel = owner
-    ? `${projectName(owner, locale)} · ${projectTag(owner, locale)}`
-    : undefined
-  const subtitle = [ownerLabel, formatStateWord(displayState(session), locale)]
-    .filter(Boolean)
-    .join(' · ')
-  return (
-    <HomeRecentRowItem
-      tone={dotTone}
-      title={
-        session.isHub
-          ? t('common.session.main')
-          : session.task || t('common.session.new')
-      }
-      meta={subtitle}
-      when={formatShortTime(session.updatedAt, undefined, locale)}
-      onClick={() =>
-        onOpenSession(sessionProjectId(session), session.sessionId)
-      }
     />
   )
 }

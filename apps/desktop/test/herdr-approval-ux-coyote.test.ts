@@ -990,32 +990,4 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
       (n) => n === 2,
     ),
   ).toBe(2)
-
-  // 9. Project/Hub ApprovalCard: empty-Composer bare-Enter rejection + ArrowDown -> Enter!
-  await sidebar.getByRole('button', { name: /^Vela\b/ }).click()
-  await page.getByText('Choose a release channel').waitFor()
-  const hubComposer = page.locator('textarea[data-draft="session:hub-vela"]')
-  await hubComposer.waitFor()
-  await hubComposer.click()
-  // Wait past 1500ms mount guard
-  await page.waitForTimeout(1_600)
-  // Bare Enter MUST NOT approve!
-  await hubComposer.press('Enter')
-  await page.waitForTimeout(100)
-  expect(
-    await page.evaluate(
-      () => window.__b2UxTest?.resolveSessionApprovals.length ?? 0,
-    ),
-  ).toBe(0)
-  // ArrowDown + Enter confirms cleanly!
-  await hubComposer.press('ArrowDown')
-  await hubComposer.press('Enter')
-  const hubOptionId = await waitForEval(
-    () =>
-      page.evaluate(
-        () => window.__b2UxTest?.resolveSessionApprovals[0]?.optionId,
-      ),
-    (val) => Boolean(val),
-  )
-  expect(hubOptionId).toBe('opt-canary')
 }, 45_000)

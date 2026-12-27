@@ -341,7 +341,6 @@ describe('Slice B3 pure ergonomics modules', () => {
       ['src/renderer/herdr/herdr-chat-stage.tsx', 800],
       ['src/renderer/herdr/herdr-chat-view.tsx', 760],
       ['src/renderer/herdr/use-herdr-commands.ts', 800],
-      ['src/renderer/session/session-view.tsx', 800],
     ]
     for (const [rel, maxLines] of files) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
@@ -1173,21 +1172,6 @@ test('Slice B3 end-to-end in Electron: @ files, $ Codex skills, type-to-focus, h
     expect(await skillMenu.textContent()).toContain('$ship-it')
     await codexComposer.press('Tab')
     expect(await codexComposer.inputValue()).toBe('please run $ship-it ')
-
-    // 9. Vela Project SessionView also supports inline `@` file completion & type-to-focus.
-    await sidebar.getByRole('button', { name: /Vela Project/ }).click()
-    const projComposer = page.locator('textarea[data-draft="session:sess-b3"]')
-    await projComposer.waitFor()
-    await page.getByText('Project assistant ready.', { exact: true }).click()
-    await page.keyboard.type('@ring')
-    await fileMenu.waitFor({ timeout: 5_000 })
-    await fileMenu
-      .getByRole('option', { name: /@herdr-context-ring\.tsx/ })
-      .waitFor({ timeout: 5_000 })
-    await projComposer.press('Enter')
-    expect(await projComposer.inputValue()).toBe(
-      '@apps/desktop/src/renderer/herdr/herdr-context-ring.tsx ',
-    )
 
     expect(pageErrors).toEqual([])
   } finally {

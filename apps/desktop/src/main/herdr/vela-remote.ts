@@ -4,13 +4,13 @@
  */
 
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
+import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import type {
   HerdrContextUsage,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { withCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
-import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import {
   asRecord,
   isMissingTranscriptError,
@@ -88,7 +88,7 @@ export function parseVelaContextUsage(
 }
 
 /** Merges ordered Vela `role: 'system'` notices chronologically into an ordered message list. */
-export function mergeVelaNotices(
+function mergeVelaNotices(
   messages: readonly Message[],
   notices: readonly Message[],
   options?: { minCreatedAt?: string },
@@ -178,7 +178,9 @@ export function summarizeVelaCandidateTitle(
   raw: string | undefined,
 ): string | undefined {
   if (!raw) return undefined
-  const single = stripUiTurnContract(raw).replace(/\s+/g, ' ').trim()
+  const single = normalizeUserTurnDisplay(raw)
+    .displayText.replace(/\s+/g, ' ')
+    .trim()
   if (!single) return undefined
   return single.length <= MAX_CANDIDATE_TITLE_CHARS
     ? single

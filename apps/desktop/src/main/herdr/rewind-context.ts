@@ -141,10 +141,10 @@ export async function loadRewindContext(input: {
         return {
           ok: false,
           code: 'no_transcript',
-          reason: 'daemon_unavailable',
-          message: t('main.herdr.rewind.daemonUnavailable'),
+          reason: 'no_transcript',
+          message: t('main.herdr.rewind.noTranscript'),
           agent: 'vela',
-          canRestoreConversation: true,
+          canRestoreConversation: input.supportedEngines.has('vela'),
         }
       }
       const page = await input.fetchVelaMessages({

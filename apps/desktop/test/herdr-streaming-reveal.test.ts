@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { NativeStreamMicroPacer } from '../src/renderer/components/live-micro-pacer.ts'
 import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
 import {
   computeMarkdownPrefixHandoff,
@@ -454,47 +453,6 @@ describe('StreamingRevealPacer ByWord locked-rate velocity', () => {
     expect(notifications).toBe(1)
     unsub()
     store.dispose()
-
-    // NativeStreamMicroPacer: 0ms first-token paint, smooth follow-up chunks, instant snap on guardrail.
-    const micro = new NativeStreamMicroPacer()
-    const first = micro.sync({
-      key: 's1:r1:text:0',
-      text: 'Hello ',
-      streaming: true,
-      snap: false,
-      nowMs: 0,
-    })
-    expect(first).toBe('Hello ')
-    expect(micro.isAnimating).toBe(false)
-
-    const delta = micro.sync({
-      key: 's1:r1:text:0',
-      text: 'Hello world from native SSE stream!',
-      streaming: true,
-      snap: false,
-      nowMs: 80,
-    })
-    expect(delta).toBe('Hello ')
-    expect(micro.isAnimating).toBe(true)
-
-    let ms = 0
-    while (micro.isAnimating && ms < 500) {
-      micro.step(16.67)
-      ms += 16.67
-    }
-    expect(micro.currentText).toBe('Hello world from native SSE stream!')
-    expect(ms).toBeLessThanOrEqual(250)
-
-    // Guardrail snap (`!following` / `reducedMotion` / `suspended`) snaps immediately at 0ms.
-    const snapped = micro.sync({
-      key: 's1:r1:text:0',
-      text: 'Hello world from native SSE stream! Immediate snap.',
-      streaming: true,
-      snap: true,
-      nowMs: 400,
-    })
-    expect(snapped).toBe('Hello world from native SSE stream! Immediate snap.')
-    expect(micro.isAnimating).toBe(false)
   })
 })
 

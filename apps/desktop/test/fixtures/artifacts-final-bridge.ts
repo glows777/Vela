@@ -112,6 +112,18 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
     unread: false,
   }
 
+  const mcpTerm = {
+    ...herdrTerm,
+    address: 't-mcp',
+    id: 't-mcp',
+    title: 'Vela Workbench',
+    labels: {
+      'herdr.space': 'sp-vela',
+      'git.branch': 'main',
+      'vela.title': 'Vela Workbench',
+    },
+  }
+
   const herdrSnapshot = {
     connection: 'connected',
     socketPath: '/tmp/herdr.sock',
@@ -129,12 +141,15 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
             id: 'sp-vela',
             name: 'Vela',
             folder: seed.localCwd,
-            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-final'] }],
+            tabs: [
+              { id: 'tab-1', name: '1', terminals: ['t-final'] },
+              { id: 'tab-2', name: '2', terminals: ['t-mcp'] },
+            ],
           },
         ],
       },
     },
-    terminals: [herdrTerm],
+    terminals: [herdrTerm, mcpTerm],
     sessionTitles: {},
   }
 
@@ -585,18 +600,32 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
         mutedTerminals: [],
       }),
       saveSettings: async (s: unknown) => s,
-      getTranscript: async () => ({
-        terminal: 't-final',
-        binding: {
-          kind: 'file',
-          engine: 'claude',
-          sessionId: 'sess-final',
-          source: 'label',
-        },
-        messages: herdrMessages,
-        hasEarlier: false,
-        totalLines: herdrMessages.length,
-      }),
+      getTranscript: async (address?: string) =>
+        address === 't-mcp'
+          ? {
+              terminal: 't-mcp',
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: 'sess-proj-final',
+                source: 'label',
+              },
+              messages: projectMessages,
+              hasEarlier: false,
+              totalLines: projectMessages.length,
+            }
+          : {
+              terminal: 't-final',
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: 'sess-final',
+                source: 'label',
+              },
+              messages: herdrMessages,
+              hasEarlier: false,
+              totalLines: herdrMessages.length,
+            },
       unwatchTranscript: noop,
       loadEarlierTranscript: async () => ({
         terminal: 't-final',

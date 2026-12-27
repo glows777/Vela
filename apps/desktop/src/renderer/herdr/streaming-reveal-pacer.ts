@@ -20,7 +20,7 @@ import {
 
 export { computeMarkdownPrefixHandoff, safeRevealBoundary }
 
-export const DEFAULT_CATCH_UP_MS = 220
+const DEFAULT_CATCH_UP_MS = 220
 export const HERDR_COMMIT_CATCH_UP_MS = 700
 const DEFAULT_MAX_GAP_MS = 1000
 const DEFAULT_MIN_CATCH_UP_RATE_CPS = 240

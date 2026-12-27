@@ -8,14 +8,14 @@ import {
   useState,
 } from 'react'
 import type { MemoryNote, MemoryNoteType } from '../../shared/bridge.ts'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { errorMessage } from '../store.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { memoryNoteKey, shouldSyncMemoryDraft } from './memory-model.ts'
 import {
-  legacyMemoryBackend,
   type MemoryPageBackend,
+  projectsV2MemoryBackend,
 } from './projects-v2-memory-backend.ts'
 
 export type MemoryDraftNote = Pick<
@@ -46,7 +46,7 @@ export function useMemoryNoteEditor({
   followScope,
   onDirtyChange,
   onRemove,
-  backend = legacyMemoryBackend,
+  backend = projectsV2MemoryBackend,
 }: {
   visibleNotes: readonly MemoryNote[]
   setNotes: Dispatch<SetStateAction<MemoryNote[]>>

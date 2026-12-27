@@ -35,21 +35,20 @@ import {
   type HerdrNotificationPayload,
 } from '../src/main/herdr/notifications.ts'
 import { createHerdrLaunchWorktree } from '../src/main/herdr/worktree.ts'
-import { createNotificationLifecycleController } from '../src/main/notifications-model.ts'
+import {
+  isNearBottomForFind,
+  resolveInitialFindIndex,
+  resolvePreservedFindIndex,
+} from '../src/renderer/components/session-find.tsx'
 import {
   dismissTopCloseLayer,
   installCloseLayerSync,
 } from '../src/renderer/frame/close-layer.ts'
 import {
-  isNearBottomForFind,
-  resolveInitialFindIndex,
-  resolvePreservedFindIndex,
-} from '../src/renderer/session/session-find.tsx'
-import {
   createOverlayStack,
   overlayStack,
 } from '../src/renderer/ui/overlay-stack.ts'
-import type { Event, Session } from '../src/shared/bridge.ts'
+import type { Event } from '../src/shared/bridge.ts'
 import { extractClaudeSuggestion } from '../src/shared/claude-suggestion.ts'
 import type {
   HerdrSettings,
@@ -442,88 +441,6 @@ describe('Layered Cmd+W coordinator and overlay priority', () => {
 })
 
 describe('HUD route auto-dismiss (qwNtRouteSync)', () => {
-  test('Vela notification controller auto-dismisses active session HUD on route navigation or window focus', () => {
-    let focused = false
-    const dismissed: string[] = []
-    const controller = createNotificationLifecycleController({
-      onNavigateSession: () => {},
-      getStyle: () => 'hud',
-      isWindowFocused: () => focused,
-      present: (card) => {
-        return () => dismissed.push(card.title)
-      },
-      env: {},
-    })
-
-    const sessionA: Session = {
-      channel: 'local',
-      sessionId: 'sess-a',
-      chatId: 'proj-1',
-      chatKind: 'direct',
-      projectId: 'proj-1',
-      task: 'Build release',
-      state: 'waiting',
-      requester: { id: 'local-user', name: 'You' },
-      updatedAt: '2026-12-25T10:00:00.000Z',
-    }
-    controller.notifyRuntimeEvent({
-      event: {
-        type: 'approval_requested',
-        sessionId: 'sess-a',
-        approval: {
-          id: 'apr-1',
-          sessionId: 'sess-a',
-          runId: 'r1',
-          toolName: 'wait_for_input',
-          kind: 'question',
-          summary: 'Confirm deploy?',
-          question: 'Confirm deploy?',
-          createdAt: '2026-12-25T10:00:00.000Z',
-        },
-      },
-      session: sessionA,
-      windowFocused: false,
-    })
-    expect(dismissed).toEqual([])
-
-    // Setting active route while unfocused keeps notification alive until user focuses.
-    controller.setActiveSessions(['sess-a'])
-    expect(dismissed).toEqual([])
-
-    // Focusing window immediately dismisses the stale HUD card for the visible chat.
-    focused = true
-    controller.notifyWindowFocused()
-    expect(dismissed).toHaveLength(1)
-
-    // Fire another notification for sess-b while focused on sess-a, then navigate to sess-b.
-    const sessionB: Session = {
-      ...sessionA,
-      sessionId: 'sess-b',
-      task: 'Review diff',
-    }
-    controller.notifyRuntimeEvent({
-      event: {
-        type: 'approval_requested',
-        sessionId: 'sess-b',
-        approval: {
-          id: 'apr-2',
-          sessionId: 'sess-b',
-          runId: 'r2',
-          toolName: 'wait_for_input',
-          kind: 'question',
-          summary: 'Ship it?',
-          question: 'Ship it?',
-          createdAt: '2026-12-25T10:01:00.000Z',
-        },
-      },
-      session: sessionB,
-      windowFocused: true,
-    })
-    expect(dismissed).toHaveLength(1)
-    controller.setActiveSessions(['sess-b'])
-    expect(dismissed).toHaveLength(2)
-  })
-
   test('HerdrNotificationController auto-dismisses lingering HUD card on terminal focus or navigation', async () => {
     let focused = false
     const dismissed: string[] = []

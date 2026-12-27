@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { mapStreamDeltaEvent } from '../src/main/runtime-stream.ts'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   formatCompactStepTools,
@@ -14,8 +13,6 @@ import {
   stripShellWrapper,
   summarizeToolGroup,
 } from '../src/renderer/components/tool-summary.ts'
-import { groupNativeReplies } from '../src/renderer/session/native-replies.ts'
-import { updateBlocks } from '../src/renderer/session/reply-blocks.ts'
 import { Collapsible } from '../src/renderer/ui/collapsible.tsx'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 
@@ -161,51 +158,8 @@ describe('tool-summary', () => {
   })
 })
 
-describe('groupNativeReplies multi-step turn merging', () => {
-  test('merges consecutive completed same-runId assistant steps into one turn', () => {
-    const rows: Message[] = [
-      {
-        id: 'u1',
-        sessionId: 's1',
-        role: 'user',
-        text: 'Inspect',
-        createdAt: '2026-12-16T00:00:00.000Z',
-      },
-      {
-        id: 'a1',
-        sessionId: 's1',
-        runId: 'r1',
-        role: 'assistant',
-        text: 'Let me check.',
-        thinking: 'step 1',
-        tools: [{ id: 't1', name: 'read', status: 'done', durationMs: 40 }],
-        createdAt: '2026-12-16T00:00:01.000Z',
-      },
-      {
-        id: 'a2',
-        sessionId: 's1',
-        runId: 'r1',
-        role: 'assistant',
-        text: 'Here is the final answer.',
-        createdAt: '2026-12-16T00:00:05.000Z',
-      },
-    ]
-    const grouped = groupNativeReplies(rows)
-    expect(grouped).toHaveLength(2)
-    expect(grouped[1]!.id).toBe('a2')
-    expect(grouped[1]!.durationMs).toBe(4000)
-    expect(grouped[1]!.tools).toHaveLength(1)
-    expect(grouped[1]!.blocks).toEqual([
-      { type: 'thinking', text: 'step 1' },
-      { type: 'text', text: 'Let me check.', commentary: true },
-      { type: 'tool', id: 't1' },
-      { type: 'text', text: 'Here is the final answer.' },
-    ])
-  })
-})
-
-describe('split native receipts & live commentary preservation', () => {
-  test('folds intermediate commentary + tool receipt into one rollup above terminal answer (including intervening steer)', () => {
+describe('split receipts & rollup rendering', () => {
+  test('folds intermediate commentary + tool receipt into one rollup above terminal answer', () => {
     const part1: Message = {
       id: 'ext-1',
       sessionId: 's1',
@@ -234,13 +188,6 @@ describe('split native receipts & live commentary preservation', () => {
         { type: 'tool', id: 't1' },
       ],
     }
-    const steer: Message = {
-      id: 'u-steer',
-      sessionId: 's1',
-      role: 'user',
-      text: 'Also check tests',
-      createdAt: '2026-12-16T00:00:02.000Z',
-    }
     const part2: Message = {
       id: 'ext-2',
       sessionId: 's1',
@@ -251,13 +198,7 @@ describe('split native receipts & live commentary preservation', () => {
       nativePart: { runId: 'r1', final: true },
       durationMs: 1800,
     }
-    const grouped = groupNativeReplies([part1, steer, part2])
-    expect(grouped).toHaveLength(2)
-    expect(grouped[0]!.id).toBe('u-steer')
-    const combined = grouped[1]!
-    expect(combined.parts?.map((p) => p.id)).toEqual(['ext-1', 'ext-2'])
-
-    const segments = groupCompletedParts(combined.parts!)
+    const segments = groupCompletedParts([part1, part2])
     expect(segments).toHaveLength(1)
     const seg = segments[0]!
     expect(seg.kind).toBe('rollup')
@@ -292,42 +233,7 @@ describe('split native receipts & live commentary preservation', () => {
     expect(segments).toEqual([{ kind: 'plain', part: commentaryOnly }])
   })
 
-  test('preserves live commentary marker through mapStreamDeltaEvent and updateBlocks even without a final reply', () => {
-    const mapped = mapStreamDeltaEvent(
-      {
-        type: 'commentary_delta',
-        sessionId: 's1',
-        runId: 'r3',
-        contentIndex: 0,
-        delta: 'Inspecting logs…',
-        seq: 1,
-      },
-      'local',
-    )
-    expect(mapped?.value).toMatchObject({
-      type: 'text_delta',
-      delta: 'Inspecting logs…',
-      commentary: true,
-    })
-    const blocks = updateBlocks(
-      [],
-      mapped!.value as Extract<
-        typeof mapped extends { value: infer V } ? V : never,
-        { type: 'text_delta' }
-      >,
-    )
-    expect(blocks).toEqual([
-      {
-        type: 'text',
-        text: 'Inspecting logs…',
-        index: 0,
-        commentary: true,
-      },
-    ])
-    expect(splitCompletedBlocks(blocks).shouldRollup).toBe(false)
-  })
-
-  test('renders split native reply with terminal-receipt tool hidden when closed and present once when opened', () => {
+  test('renders split reply with terminal-receipt tool hidden when closed and present once when opened', () => {
     const part1: Message = {
       id: 'ext-1',
       sessionId: 's1',
@@ -366,15 +272,14 @@ describe('split native receipts & live commentary preservation', () => {
         { type: 'text', text: 'Final answer after terminal tool.', index: 1 },
       ],
     }
-    const [combined] = groupNativeReplies([part1, part2])
-    expect(combined).toBeDefined()
+    const combined: Message = { ...part2, parts: [part1, part2] }
 
     const actionsForPart = (id: string) =>
       createElement('span', { 'data-action-for': id }, `act-${id}`)
 
     const closedHtml = renderToStaticMarkup(
       createElement(MessageView, {
-        message: combined!,
+        message: combined,
         actionsForPart,
       }),
     )
@@ -388,7 +293,7 @@ describe('split native receipts & live commentary preservation', () => {
 
     const openedHtml = renderToStaticMarkup(
       createElement(MessageView, {
-        message: combined!,
+        message: combined,
         actionsForPart,
         partAnchor: { id: 'ext-1', ref: null },
       }),
@@ -592,52 +497,6 @@ describe('split native receipts & live commentary preservation', () => {
       expect(html).not.toContain('data-turn-rollup="true"')
       expect(html).toContain(`data-tool-status="${status}"`)
     }
-  })
-
-  test('preserves mergedMessageIds, actions, rollup anchor expansion, and step durations for consecutive non-native steps', () => {
-    const a1: Message = {
-      id: 'a1',
-      sessionId: 's1',
-      runId: 'r-merge',
-      role: 'assistant',
-      text: 'Let me check.',
-      durationMs: 3000,
-      tools: [{ id: 't1', name: 'read', status: 'done', durationMs: 40 }],
-      createdAt: '2026-12-16T00:00:01.000Z',
-    }
-    const a2: Message = {
-      id: 'a2',
-      sessionId: 's1',
-      runId: 'r-merge',
-      role: 'assistant',
-      text: 'Final answer.',
-      durationMs: 2000,
-      createdAt: '2026-12-16T00:00:05.000Z',
-    }
-    const [merged] = groupNativeReplies([a1, a2])
-    expect(merged?.id).toBe('a2')
-    expect(merged?.mergedMessageIds).toEqual(['a1', 'a2'])
-    expect(merged?.durationMs).toBe(5000)
-
-    const [partial] = groupNativeReplies([
-      { ...a1, durationMs: undefined },
-      { ...a2, durationMs: 1200 },
-    ])
-    expect(partial?.durationMs).toBe(4000)
-
-    const html = renderToStaticMarkup(
-      createElement(MessageView, {
-        message: merged!,
-        partAnchor: { id: 'a1', ref: null },
-        actionsForPart: (id) =>
-          id === 'a1'
-            ? createElement('span', { 'data-action-for': id }, 'branch-a1')
-            : null,
-      }),
-    )
-    expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('Let me check.')
-    expect(html).toContain('data-action-for="a1"')
   })
 
   test('formats Direction 1B unified Thought + Commands labels and flattens nested rollups with 0ms history guardrails', () => {

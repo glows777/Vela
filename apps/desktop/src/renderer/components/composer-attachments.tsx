@@ -3,12 +3,14 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { useI18n } from '../i18n.tsx'
-import { chooseDesktopFiles } from '../owner-api.ts'
 import { velaMotion } from '../ui/motion.ts'
+import { vela } from '../vela.ts'
 import { styles } from './composer-styles.ts'
 import type { DraftFile } from './draft-files.ts'
 import { ImageAnnotateDialog } from './image-annotate-dialog.tsx'
 import { ImageViewer } from './image-preview.tsx'
+
+export const chooseDesktopFiles = () => vela.chooseFiles()
 
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`

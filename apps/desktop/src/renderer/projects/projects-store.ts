@@ -21,8 +21,8 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
+import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
-import { shallowEqual } from '../store-snapshot.ts'
 
 export { shallowEqual }
 

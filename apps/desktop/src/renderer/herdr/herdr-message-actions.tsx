@@ -14,7 +14,7 @@ import {
   useState,
 } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
-import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type { ComposerAttachment, DisplayMessage } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import {
   type HerdrQueueAttachmentInput,
@@ -32,7 +32,6 @@ import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 import {
   isImageAttachmentName,
   parseHerdrMessageAttachments,
@@ -43,7 +42,7 @@ import { getHerdrBridge } from './herdr-store.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
 const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
-const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi'])
 
 export function isHerdrNativeRewindEngine(
   engine: string | null | undefined,

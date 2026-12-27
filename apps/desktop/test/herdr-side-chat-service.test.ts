@@ -9,7 +9,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { SessionRecord, VelaRuntime } from '@glows777/vela'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
@@ -24,7 +23,6 @@ import type {
   LocalSpawnInput,
 } from '../src/main/herdr/side-chat-io.ts'
 import type { ResolvedActiveBinding } from '../src/main/herdr/transcript-watch.ts'
-import { deleteLocalVelaSideSession } from '../src/main/runtime-listing.ts'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
@@ -1634,97 +1632,5 @@ describe('HerdrSideChatService', () => {
     expect(new SideChatLedger(userData).load()).toEqual([])
 
     service.dispose()
-  })
-
-  test('deleteLocalVelaSideSession verifies full standalone ownership, never passes force, and handles missing sessions idempotently', async () => {
-    const deleteCalls: Array<{ id: string; options?: { force?: boolean } }> = []
-    const baseSession = (
-      id: string,
-      overrides: Partial<SessionRecord> = {},
-    ): SessionRecord => ({
-      id,
-      worktreeId: null,
-      projectId: null,
-      kind: 'chat',
-      driver: 'vela',
-      externalSessionId: null,
-      name: null,
-      archived: false,
-      model: null,
-      thinkingLevel: null,
-      location: { environment: 'local', cwd: '/repo' },
-      leafMessageId: null,
-      discoveredTools: [],
-      parentSessionId: 'parent-1',
-      state: 'idle',
-      waitingReason: null,
-      followupStreak: 0,
-      createdAt: '2026-12-18T00:00:00Z',
-      updatedAt: '2026-12-18T00:00:00Z',
-      ...overrides,
-    })
-    const sessions = new Map<string, SessionRecord>([
-      ['child-ok', baseSession('child-ok')],
-      [
-        'child-wrong-parent',
-        baseSession('child-wrong-parent', { parentSessionId: 'parent-other' }),
-      ],
-      ['child-project', baseSession('child-project', { projectId: 'proj-1' })],
-      ['child-codex', baseSession('child-codex', { driver: 'codex' })],
-      ['child-topic', baseSession('child-topic', { kind: 'topic' })],
-      ['child-hub', baseSession('child-hub', { kind: 'hub' })],
-      [
-        'child-docker',
-        baseSession('child-docker', {
-          location: {
-            environment: 'docker',
-            cwd: '/workspace',
-            containerName: 'vela-box',
-          } as SessionRecord['location'],
-        }),
-      ],
-      ['child-bound', baseSession('child-bound')],
-    ])
-    const mockRt = {
-      sessions: {
-        get: async (id: string) => sessions.get(id),
-        delete: async (id: string, options?: { force?: boolean }) => {
-          deleteCalls.push({ id, options })
-          return sessions.delete(id)
-        },
-      },
-      bindings: {
-        list: async () => [{ sessionId: 'child-bound', channel: 'lark' }],
-      },
-    } as unknown as VelaRuntime
-
-    // Refuses invalid IDs, parent collision, parent mismatch, project, non-vela, topic/hub, docker, and bound sessions
-    for (const [id, parent] of [
-      ['--help', 'parent-1'],
-      ['child-ok', '--parent'],
-      ['sess.1', 'parent-1'],
-      ['parent-1', 'parent-1'],
-      ['child-wrong-parent', 'parent-1'],
-      ['child-project', 'parent-1'],
-      ['child-codex', 'parent-1'],
-      ['child-topic', 'parent-1'],
-      ['child-hub', 'parent-1'],
-      ['child-docker', 'parent-1'],
-      ['child-bound', 'parent-1'],
-    ] as const) {
-      expect(await deleteLocalVelaSideSession(mockRt, id, parent)).toBe(false)
-    }
-    expect(deleteCalls).toEqual([])
-
-    // Already missing session succeeds idempotently
-    expect(
-      await deleteLocalVelaSideSession(mockRt, 'already-gone', 'parent-1'),
-    ).toBe(true)
-
-    // Matching standalone Vela fork deletes without `{ force: true }`
-    expect(
-      await deleteLocalVelaSideSession(mockRt, 'child-ok', 'parent-1'),
-    ).toBe(true)
-    expect(deleteCalls).toEqual([{ id: 'child-ok', options: undefined }])
   })
 })

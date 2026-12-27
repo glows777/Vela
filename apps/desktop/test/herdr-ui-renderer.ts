@@ -1239,12 +1239,13 @@ export async function verifyHerdrUi(
     const agentsSection = sidebar.getByRole('region', { name: 'Agents' })
     await agentsSection.waitFor({ timeout: 10_000 })
 
-    // 1. Unified Home Needs you badge (1 Vela + 1 Herdr = 2), non-shell agent count, and deduped Active & recent.
+    // 1. Unified Home Needs you badge (1 Herdr blocked), non-shell agent count, and deduped Active & recent.
     await page
-      .getByRole('heading', { name: 'Two things need you', exact: true })
+      .getByRole('heading', { name: 'One thing needs you', exact: true })
       .waitFor()
-    await page.getByText('1 project · 5 agents live', { exact: true }).waitFor()
-    await page.getByText('Approve shipping the nightly build?').waitFor()
+    await page
+      .getByText('0 projects · 5 agents live', { exact: true })
+      .waitFor()
     await page.getByText('Allow running cargo test?').waitFor()
     await page
       .getByRole('heading', { name: 'Active & recent', exact: true })
@@ -1270,13 +1271,6 @@ export async function verifyHerdrUi(
         name: 'Start a Claude Code session…',
         exact: true,
       })
-      .waitFor()
-    await page.getByRole('combobox', { name: 'Project' }).click()
-    await page
-      .getByRole('option', { name: 'Vela · Local', exact: true })
-      .click()
-    await page
-      .getByRole('textbox', { name: 'Message Vela', exact: true })
       .waitFor()
 
     // 2. Refined 1A Workspace > Session > Pane hierarchy & inline `>_ N` Terminals Popover:
@@ -3603,7 +3597,7 @@ export async function verifyHerdrUi(
     await failedCard.waitFor()
     await failedCard.getByRole('button', { name: 'Dismiss' }).click()
     await page
-      .getByRole('heading', { name: 'Two things need you', exact: true })
+      .getByRole('heading', { name: 'One thing needs you', exact: true })
       .waitFor()
 
     // Unbound Tier-2 template launch with initial prompt drops cleanly out of HerdrStartupCard into TerminalPane!

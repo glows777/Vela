@@ -25,7 +25,7 @@ import {
   WORKED_DIVIDER_MIN_MS,
 } from '../src/renderer/herdr/herdr-worked-divider.tsx'
 import { applyLocalePreference } from '../src/renderer/i18n.tsx'
-import type { DisplayMessage } from '../src/renderer/session/native-replies.ts'
+import type { DisplayMessage } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 
 afterEach(() => {

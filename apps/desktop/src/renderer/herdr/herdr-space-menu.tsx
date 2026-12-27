@@ -25,10 +25,9 @@ import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
 import type { HerdrWorktreePrInfo } from '../../shared/herdr-worktree.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { snapshot as storeSnapshot } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
-import { openDesktopFolder } from '../owner-api.ts'
-import { snapshot as storeSnapshot } from '../store-snapshot.ts'
 import {
   ensureTerminalProfile,
   resolveExternalTerminalName,
@@ -290,7 +289,7 @@ export async function handleHerdrSpaceContextMenu({
       canOpenLocalFolder &&
       space.folder
     ) {
-      await openDesktopFolder(space.folder, 'terminal')
+      await vela.openFolderInApp(space.folder, 'terminal')
     } else if (action === 'copy-folder' && space.folder) {
       await vela.copyMessageCode(space.folder)
     } else if (action === 'close-all' && liveAddresses.length > 0) {

@@ -9,8 +9,8 @@ import {
   LOCALE_COVERAGE,
   type LocalePreference,
 } from '../../shared/i18n/index.ts'
+import { savePreferences } from '../desktop-store.ts'
 import { useI18n } from '../i18n.tsx'
-import { savePreferences } from '../store.ts'
 import { cn } from '../ui/cn.ts'
 import {
   buildLanguageOptions,
@@ -54,7 +54,6 @@ export function General({
         | 'terminalAppearance'
         | 'terminalFontSize'
         | 'terminalWidthMode'
-        | 'stopDaemonOnQuit'
         | 'notificationsMuted'
         | 'notificationStyle'
       >
@@ -261,29 +260,6 @@ export function General({
             />
             <span className={styles.cardSub}>
               {t('settings.general.notifications.muteSub')}
-            </span>
-          </div>
-        </div>
-      </div>
-      <p className={styles.groupLabel}>
-        <TurningText
-          text={t('settings.general.lifecycle.group')}
-          delayMs={140}
-        />
-      </p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <Switch
-              className={styles.rowSwitch}
-              label={t('settings.general.lifecycle.stopDaemon')}
-              checked={settings.stopDaemonOnQuit}
-              onCheckedChange={(stopDaemonOnQuit) =>
-                updatePref({ stopDaemonOnQuit })
-              }
-            />
-            <span className={styles.cardSub}>
-              {t('settings.general.lifecycle.stopDaemonSub')}
             </span>
           </div>
         </div>

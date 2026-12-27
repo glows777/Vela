@@ -563,14 +563,17 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
   await approval.getByRole('button', { name: 'Allow' }).click()
   await mcpFrame.getByText('Metrics reset complete for prod').waitFor()
 
-  // ui/message forwards cleanly to active Project chat
+  // ui/message forwards cleanly to active Herdr chat
+  const sendsBeforeShare = await page.evaluate(
+    () => window.__finalLog?.herdrSends.length ?? 0,
+  )
   await mcpFrame.locator('#share-btn').click()
   await waitUntil(
-    () => page!.evaluate(() => window.__finalLog?.sessionSubmits.length ?? 0),
-    1,
+    () => page!.evaluate(() => window.__finalLog?.herdrSends.length ?? 0),
+    sendsBeforeShare + 1,
   )
   const sharedText = await page.evaluate(
-    () => window.__finalLog?.sessionSubmits[0]?.text ?? '',
+    () => window.__finalLog?.herdrSends.at(-1)?.text ?? '',
   )
   expect(sharedText).toContain('Telemetry check: p95 latency steady at 42 ms.')
 

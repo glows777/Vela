@@ -1,8 +1,7 @@
 /**
  * Single-core Projects v2 backend adapter for Global `MemoryPage`:
  * maps `window.vela.projects.memory` (`account` + per-project `project` layers)
- * onto the shared `MemoryPage` / `useMemoryNoteEditor` contract without
- * duplicating the browser UI.
+ * onto the shared `MemoryPage` / `useMemoryNoteEditor` contract.
  */
 
 import { useMemo } from 'react'
@@ -10,15 +9,8 @@ import type {
   MemoryLintReport,
   MemoryNote,
   MemoryNoteType,
-  Project,
 } from '../../shared/bridge.ts'
 import type { ProjectMemoryLintReport } from '../../shared/projects.ts'
-import {
-  deleteMemoryNote,
-  lintMemoryNotes,
-  listMemoryNotes,
-  saveMemoryNote,
-} from '../owner-api.ts'
 import {
   deleteProjectMemoryEntry,
   lintProjectMemory,
@@ -30,6 +22,7 @@ import {
   shallowEqual,
   useProjectsSelector,
 } from '../projects/projects-store.ts'
+import type { MemoryProjectTarget } from './memory-model.ts'
 
 export type MemoryPageBackend = {
   listNotes: (projectId: string | null) => Promise<MemoryNote[]>
@@ -44,13 +37,6 @@ export type MemoryPageBackend = {
     options: { projectId: string | null; targetFilename?: string },
   ) => Promise<string>
   deleteNote: (filename: string, projectId: string | null) => Promise<unknown>
-}
-
-export const legacyMemoryBackend: MemoryPageBackend = {
-  listNotes: listMemoryNotes,
-  lintNotes: lintMemoryNotes,
-  saveNote: saveMemoryNote,
-  deleteNote: deleteMemoryNote,
 }
 
 function mapLintReports(
@@ -141,22 +127,10 @@ export const projectsV2MemoryBackend: MemoryPageBackend = {
   },
 }
 
-export function useProjectsV2MemoryTargets(enabled: boolean): Project[] {
-  const v2Projects = useProjectsSelector(
-    (snap) => (enabled ? snap.projects : []),
-    shallowEqual,
-  )
+export function useProjectsV2MemoryTargets(): MemoryProjectTarget[] {
+  const v2Projects = useProjectsSelector((snap) => snap.projects, shallowEqual)
   return useMemo(
-    () =>
-      v2Projects.map(
-        (p) =>
-          ({
-            id: p.slug,
-            channel: 'local',
-            name: p.name,
-            cwd: p.repos[0]?.path ?? '',
-          }) as unknown as Project,
-      ),
+    () => v2Projects.map((p) => ({ id: p.slug, name: p.name })),
     [v2Projects],
   )
 }

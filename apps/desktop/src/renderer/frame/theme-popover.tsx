@@ -17,9 +17,9 @@ import {
 import { createPortal } from 'react-dom'
 import type { ThemeAppearance } from '../../shared/bridge.ts'
 import type { LocalePreference } from '../../shared/i18n/index.ts'
+import { savePreferences } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { savePreferences } from '../store.ts'
 import { cn } from '../ui/cn.ts'
 import {
   buildLanguageOptions,

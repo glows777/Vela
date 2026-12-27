@@ -1,7 +1,6 @@
-import type { Message } from '../../shared/bridge.ts'
+import type { DisplayMessage, Message } from '../../shared/bridge.ts'
 import { mergeCanonicalDisplayMessages } from '../../shared/herdr-projectors/turn-merge.ts'
 import { reconcileMessagesById } from '../../shared/message-equal.ts'
-import type { DisplayMessage } from '../session/native-replies.ts'
 
 /**
  * Merge consecutive assistant steps in a Herdr transcript into a single display turn

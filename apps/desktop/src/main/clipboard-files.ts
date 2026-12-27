@@ -22,7 +22,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TOTAL_ATTACHMENT_BYTES,
   readBoundedRegularFile,
-} from './runtime-attachments.ts'
+} from './attachments.ts'
 
 const MAC_PLUTIL_BIN = '/usr/bin/plutil'
 const PLUTIL_TIMEOUT_MS = 1_500

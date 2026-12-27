@@ -22,16 +22,17 @@ export async function prepareRestart(
   json: string,
   storage: Storage,
 ): Promise<Restart> {
-  const { view, panel, homePick, drafts, attachments, approvals, edits } =
-    JSON.parse(json)
+  const {
+    view,
+    drafts = [],
+    attachments = [],
+    approvals = [],
+    edits = [],
+  } = JSON.parse(json)
   const resume = JSON.stringify({
     view,
-    panel,
-    homePick,
     drafts: [],
     attachments: [],
-    approvals: [],
-    edits: [],
   })
   if (
     !drafts.length &&

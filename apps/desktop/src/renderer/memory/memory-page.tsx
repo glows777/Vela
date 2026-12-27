@@ -13,12 +13,10 @@ import type {
   MemoryLintReport,
   MemoryNote,
   MemoryNoteType,
-  Project,
 } from '../../shared/bridge.ts'
 import { PageHero } from '../components/page-hero.tsx'
-import { projectName } from '../format.ts'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
 import { MemoryLintBanner } from './memory-lint-banner.tsx'
@@ -34,7 +32,6 @@ import {
 import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import { styles } from './memory-page-styles.ts'
 import {
-  legacyMemoryBackend,
   projectsV2MemoryBackend,
   useProjectsV2MemoryTargets,
 } from './projects-v2-memory-backend.ts'
@@ -60,24 +57,17 @@ const isMac = navigator.platform.startsWith('Mac')
 /** Vela, eyes closed, hands together: holding on to something. */
 const RECALL_CROP = { x: 0.16, y: 0.16, width: 0.72, height: 0.43 }
 
-/** Warm-canvas Memory browser & flush editor wired to `ProjectRuntime` (v2) or legacy `runtime.memory.*`. */
+/** Warm-canvas Memory browser & flush editor wired to `ProjectRuntime` (Account + per-Project memory). */
 export function MemoryPage({
-  projects: legacyProjects,
-  projectsV2Enabled = false,
   requestedScope,
   navigationGuard,
 }: {
-  projects: readonly Project[]
-  projectsV2Enabled?: boolean
   requestedScope?: { scope: MemoryScopeFilter; seq: number }
   navigationGuard?: RefObject<((proceed: () => void) => void) | undefined>
 }) {
   const { t } = useI18n()
-  const v2Projects = useProjectsV2MemoryTargets(projectsV2Enabled)
-  const projects = projectsV2Enabled ? v2Projects : legacyProjects
-  const backend = projectsV2Enabled
-    ? projectsV2MemoryBackend
-    : legacyMemoryBackend
+  const projects = useProjectsV2MemoryTargets()
+  const backend = projectsV2MemoryBackend
   const [scope, setScope] = useState<MemoryScopeFilter>(
     () => requestedScope?.scope ?? 'all',
   )
@@ -131,9 +121,7 @@ export function MemoryPage({
           Promise.allSettled(targets.map((id) => backend.lintNotes(id))),
         ])
         if (!isCurrentLoad()) return
-        const globalShort = projectsV2Enabled
-          ? t('projects.v2.memory.accountShort')
-          : t('projects.memory.scopeGlobalShort')
+        const globalShort = t('projects.v2.memory.accountShort')
         const combinedNotes = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
             scopeLabel: formatMemoryScopeLabel(id, projects, globalShort),
@@ -169,7 +157,7 @@ export function MemoryPage({
         }
       }
     },
-    [backend, projects, projectsV2Enabled, t],
+    [projects, t],
   )
 
   useEffect(() => {
@@ -257,18 +245,14 @@ export function MemoryPage({
     [t],
   )
 
-  const globalShort = projectsV2Enabled
-    ? t('projects.v2.memory.accountShort')
-    : t('projects.memory.scopeGlobalShort')
-  const globalAllLabel = projectsV2Enabled
-    ? t('projects.v2.memory.scopeAccount')
-    : t('projects.memory.scopeGlobalAll')
+  const globalShort = t('projects.v2.memory.accountShort')
+  const globalAllLabel = t('projects.v2.memory.scopeAccount')
 
   const scopeOptions = useMemo(
     () => [
       { value: 'all', label: t('projects.memory.scopeAllProjects') },
       { value: 'global', label: globalAllLabel },
-      ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
+      ...projects.map((p) => ({ value: p.id, label: p.name })),
     ],
     [globalAllLabel, projects, t],
   )
@@ -276,7 +260,7 @@ export function MemoryPage({
   const targetScopeOptions = useMemo(
     () => [
       { value: '__global__', label: globalAllLabel },
-      ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
+      ...projects.map((p) => ({ value: p.id, label: p.name })),
     ],
     [globalAllLabel, projects],
   )
@@ -303,7 +287,7 @@ export function MemoryPage({
   return (
     <div
       className={styles.page}
-      data-memory-page-v2={projectsV2Enabled ? 'true' : undefined}
+      data-memory-page-v2="true"
       data-update-blocked={dirty || saving || undefined}
     >
       <div className={styles.column}>

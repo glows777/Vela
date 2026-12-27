@@ -9,6 +9,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { applyDesktopPreferences } from '../src/main/desktop-maintenance.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
+  applyDesktopBridgeEvent,
+  applyDirectModelsConfig,
+  snapshot as desktopStoreSnapshot,
+} from '../src/renderer/desktop-store.ts'
+import {
   applyLocalePreference,
   applyStoredLocale,
   getLocaleState,
@@ -17,8 +22,6 @@ import {
   LOCALE_STORAGE_KEY,
 } from '../src/renderer/i18n.tsx'
 import { MemoryLintBanner } from '../src/renderer/memory/memory-lint-banner.tsx'
-import { LarkOff } from '../src/renderer/project/lark-off.tsx'
-import { ProjectSettingsUsage } from '../src/renderer/project/project-settings-usage.tsx'
 import { About } from '../src/renderer/settings/about.tsx'
 import { buildLanguageOptions } from '../src/renderer/settings/general.tsx'
 import { HerdrMachinesSection } from '../src/renderer/settings/herdr-machines-section.tsx'
@@ -392,6 +395,123 @@ describe('renderer i18n hot-switching & quiet mode (1A)', () => {
     }
   })
 
+  test('desktop-store preserves zh-Hans across locale_changed followed by applyDirectModelsConfig', () => {
+    const origDocument = globalThis.document
+    const origStorage = globalThis.localStorage
+    const store = new Map<string, string>()
+    const fakeDoc = {
+      documentElement: {
+        lang: '',
+        dataset: {} as Record<string, string>,
+        style: {
+          setProperty() {},
+          removeProperty() {},
+        },
+        classList: {
+          add() {},
+          remove() {},
+        },
+      },
+    }
+    Object.defineProperty(globalThis, 'document', {
+      value: fakeDoc,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+      configurable: true,
+    })
+
+    const initialSettings: SettingsState = {
+      folder: '/tmp/vela',
+      files: {
+        config: '/tmp/vela/config.json',
+        auth: '/tmp/vela/auth.json',
+        models: '/tmp/vela/models.json',
+      },
+      setup: { state: 'ready' },
+      providers: [],
+      locale: 'en',
+      resolvedLocale: 'en',
+      theme: 'system',
+      chatTextSize: 'default',
+      reducedMotion: false,
+      sidebarCollapsed: false,
+      notificationsMuted: false,
+      notificationStyle: 'hud',
+      pinnedWorkspaces: [],
+      workspacePreferences: {},
+      homeDir: '/tmp',
+      appInfo: {
+        name: 'Vela',
+        version: '0.14.29',
+        sdkVersion: '0.14.29',
+        runtime: 'desktop',
+        packaged: false,
+        platform: 'darwin',
+        arch: 'arm64',
+        electron: '45.3.2',
+        node: '24.0.0',
+      },
+    }
+
+    try {
+      applyDesktopBridgeEvent({ type: 'settings', value: initialSettings })
+      expect(getLocaleState()).toEqual({ preference: 'en', locale: 'en' })
+      expect(fakeDoc.documentElement.lang).toBe('en')
+
+      applyDesktopBridgeEvent({
+        type: 'locale_changed',
+        locale: 'zh-Hans',
+        resolvedLocale: 'zh-Hans',
+      })
+      expect(desktopStoreSnapshot.settings?.locale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.resolvedLocale).toBe('zh-Hans')
+      expect(getLocaleState()).toEqual({
+        preference: 'zh-Hans',
+        locale: 'zh-Hans',
+      })
+      expect(fakeDoc.documentElement.lang).toBe('zh-Hans')
+
+      // Mounting Settings > Models merges direct config and must NOT snap locale back to 'en'.
+      applyDirectModelsConfig({
+        folder: '/tmp/vela',
+        files: initialSettings.files,
+        setup: { state: 'ready' },
+        model: {
+          provider: 'openai',
+          id: 'gpt-5',
+          label: 'openai/gpt-5',
+          thinking: true,
+          source: 'catalog',
+        },
+        thinkingLevel: 'medium',
+        providers: [],
+      })
+      expect(desktopStoreSnapshot.settings?.locale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.resolvedLocale).toBe('zh-Hans')
+      expect(desktopStoreSnapshot.settings?.model?.label).toBe('openai/gpt-5')
+      expect(getLocaleState()).toEqual({
+        preference: 'zh-Hans',
+        locale: 'zh-Hans',
+      })
+      expect(fakeDoc.documentElement.lang).toBe('zh-Hans')
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: origDocument,
+        configurable: true,
+      })
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: origStorage,
+        configurable: true,
+      })
+    }
+  })
+
   test('static prompt cache boundary: core system prompts never reference desktop UI locale', async () => {
     const promptDir = resolve(
       import.meta.dir,
@@ -517,60 +637,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     expect(zhHostHtml).toContain('<code>APPEND_SYSTEM.md</code>')
   })
 
-  test('renders Projects components in zh-Hans and en under I18nProvider', () => {
-    const zhUsage = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        { locale: 'zh-Hans', preference: 'zh-Hans' },
-        createElement(ProjectSettingsUsage, {
-          usage: {
-            runs: 12,
-            records: 12,
-            inputTokens: 1500,
-            outputTokens: 500,
-            cacheReadTokens: 200,
-            cacheWriteTokens: 0,
-            knownCostUsd: 0.1234,
-            unknownCostRecords: 0,
-          },
-          error: '',
-          onRetry: () => {},
-        }),
-      ),
-    )
-    expect(zhUsage).toContain('用量')
-    expect(zhUsage).toContain('运行次数')
-    expect(zhUsage).toContain('缓存读取')
-    expect(zhUsage).toContain('已知费用')
-
-    const zhLarkOff = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        { locale: 'zh-Hans', preference: 'zh-Hans' },
-        createElement(LarkOff, {
-          snapshot: {
-            ready: true,
-            connections: { lark: { connected: false } },
-            projects: [],
-            sessions: {},
-            messages: {},
-            earlier: {},
-            streams: {},
-            hidden: {},
-          },
-          project: {
-            channel: 'lark',
-            id: 'oc_123',
-            name: 'Ops Group',
-            sessionId: 'hub-1',
-          },
-          onOpenLarkSettings: () => {},
-        }),
-      ),
-    )
-    expect(zhLarkOff).toContain('Lark 未连接。')
-    expect(zhLarkOff).toContain('打开 Lark 设置')
-
+  test('renders Memory lint banner in zh-Hans under I18nProvider', () => {
     const zhLint = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -587,9 +654,8 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     const baseSettings: SettingsState = {
       folder: '/tmp/vela',
       files: { config: '/tmp/vela/config.json', auth: '/tmp/vela/auth.json' },
-      lark: { enabled: false, chats: [], owners: [] },
       providers: [],
-      stopDaemonOnQuit: false,
+      setup: { required: false },
       theme: 'light',
       chatTextSize: 'default',
       appInfo: {

@@ -1,6 +1,6 @@
 import { X } from 'lucide-react'
+import { dismissPageError } from '../desktop-store.ts'
 import { useI18n } from '../i18n.tsx'
-import { dismissPageError } from '../store.ts'
 import { cn } from '../ui/cn.ts'
 
 const styles = {

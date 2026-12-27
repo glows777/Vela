@@ -297,20 +297,16 @@ try {
   assert.deepEqual(read(dev), first)
   console.log('Source first', first)
   run(source(root), 'stop')
-  await until(
-    () => existsSync(join(dev, 'daemon.pid')) && read(dev).pid !== first.pid,
-  )
+  // Single-core Desktop never auto-spawns or restarts vela daemon.
+  assert(!existsSync(join(dev, 'daemon.pid')))
+  await close(gui)
+  const cold = await launch(dev)
+  assert(!existsSync(join(dev, 'daemon.pid')))
+  run(desktop, 'start')
   const second = read(dev)
   for (const cmd of [source(root), dist, desktop]) run(cmd, 'start')
   assert.deepEqual(read(dev), second)
-  console.log('Desktop reconnect', second)
-  await close(gui)
-  run(desktop, 'stop')
-  const cold = await launch(dev)
-  const third = read(dev)
-  for (const cmd of [source(root), dist, desktop]) run(cmd, 'start')
-  assert.deepEqual(read(dev), third)
-  console.log('Desktop first', third)
+  console.log('Desktop CLI daemon', second)
   await close(cold)
 
   // Two real linked worktrees in a disposable repository. Never edit the user's checkout.
@@ -381,18 +377,16 @@ try {
       const dir = join(test, 'data')
       dirs.add(dir)
       const instance = await launch(dir, test)
-      assert.equal(read(dir).environment, 'Vela Test')
-      return { dir, test, instance, hello: read(dir) }
+      assert(!existsSync(join(dir, 'daemon.pid')))
+      return { dir, test, instance }
     }),
   )
   const [x, y] = tests
-  assert.notEqual(x!.hello.pid, y!.hello.pid)
   await close(x!.instance)
   await close(await launch(x!.dir, x!.test))
-  assert.deepEqual(read(x!.dir), x!.hello)
-  await stopDaemon({ agentDir: x!.dir, hostEnv: {} })
-  assert.deepEqual(read(y!.dir), y!.hello)
-  console.log('Concurrent Test', x!.hello, y!.hello)
+  assert(!existsSync(join(x!.dir, 'daemon.pid')))
+  assert(!existsSync(join(y!.dir, 'daemon.pid')))
+  console.log('Concurrent Test zero-daemon launch verified')
   assert.deepEqual(read(prod), before)
   await finish()
   assert.deepEqual(read(prod), before)

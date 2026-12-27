@@ -13,13 +13,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
 import { buildNotificationHudHtml } from '../src/main/notification-hud-html.ts'
-import type {
-  DesktopBridge,
-  Event,
-  Message,
-  Project,
-  Session,
-} from '../src/shared/bridge.ts'
+import type { DesktopBridge, Event, Message } from '../src/shared/bridge.ts'
 import {
   initialSettings,
   setupRendererHarness,
@@ -113,26 +107,6 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
   page.on('request', onRequest)
 
   try {
-    const project: Project = {
-      id: 'proj-a5',
-      channel: 'local',
-      name: 'Slice A5 Lab',
-      cwd: '/fixture/a5',
-      hubSessionId: 'sess-a5',
-    }
-    const session: Session = {
-      channel: 'local',
-      sessionId: 'sess-a5',
-      chatId: null,
-      chatKind: 'direct',
-      projectId: 'proj-a5',
-      isHub: true,
-      task: 'Slice A5 Verification',
-      state: 'waiting',
-      waitingReason: 'Needs confirmation',
-      requester: { id: 'u1', name: 'Liam' },
-      updatedAt: '2026-12-25T10:00:00.000Z',
-    }
     const messages: Message[] = [
       {
         id: 'm-user',
@@ -149,74 +123,78 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
         createdAt: '2026-12-25T10:00:01.000Z',
       },
     ]
+    const herdrSnapshot = {
+      connection: 'connected' as const,
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: ['v1'],
+      herdrAppAvailable: true,
+      machines: [],
+      templates: [],
+      docs: {
+        '': {
+          machine: null,
+          spaces: [
+            {
+              id: 'sp-a5',
+              name: 'Slice A5 Lab',
+              folder: '/fixture/a5',
+              tabs: [{ id: 'tab-a5', name: '1', terminals: ['t-a5'] }],
+            },
+          ],
+        },
+      },
+      terminals: [
+        {
+          address: 't-a5',
+          machine: null,
+          engine: 'claude' as const,
+          name: null,
+          title: 'Slice A5 Lab',
+          labels: { 'herdr.space': 'sp-a5', 'vela.title': 'Slice A5 Lab' },
+          argv: ['claude'],
+          cwd: '/fixture/a5',
+          state: 'live' as const,
+          created_ms: 1_700_000_000_000,
+          finished_ms: null,
+          pid: 1001,
+          parent: null,
+          cols: 120,
+          rows: 36,
+          keep: false,
+          reason: null,
+          exit_code: null,
+          signal: null,
+          turn: 2,
+          reported: true,
+          status: { state: 'blocked', kind: 'permission' },
+          status_ms: 1_700_000_010_000,
+          records: {},
+          foreground: {
+            pid: 1002,
+            name: 'claude',
+            argv: ['claude'],
+            cwd: '/fixture/a5',
+          },
+          first_message: null,
+          template: null,
+          identity: 't-a5',
+        },
+      ],
+      sessionTitles: {},
+    }
 
     const script = await page.addInitScript(
-      ({ settings, project, session, messages }) => {
+      ({ settings, herdrSnapshot, messages }) => {
         const listeners = new Set<(event: Event) => void>()
+        const noopAsync = async () => {}
+        const noopSub = () => () => {}
         window.__a5EmitEvent = (event: Event) => {
           for (const fn of listeners) fn(event)
         }
         const bridge: Partial<DesktopBridge> = {
           settings: async () => settings,
-          channels: async () => [{ name: 'local', description: 'Local' }],
-          connection: async () => ({ connected: true }),
-          legacyProjects: async () => [project],
-          sessions: async () => [session],
-          ensureProjectHub: async () => session,
-          messages: async () => ({ messages }),
-          inspectSession: async (sessionId) => ({
-            sessionId,
-            cwd: '/fixture/a5',
-            thinkingLevel: 'off',
-            availableThinkingLevels: [],
-            usage: { tokens: 0, contextWindow: 0, percent: 0, costTotal: 0 },
-            activeTools: [],
-            skills: [],
-            promptTemplates: [],
-            commands: [],
-            extensions: [],
-            hooks: { pre: [], post: [] },
-            runningJobs: [],
-            trusted: true,
-          }),
-          branchInfo: async () => ({
-            sessionId: session.sessionId,
-            supported: false,
-            leafId: null,
-            entries: [],
-          }),
-          getProjectInstructions: async () => ({
-            path: '/fixture/a5/AGENTS.md',
-            content: '',
-            exists: false,
-            trusted: true,
-            environment: 'local',
-          }),
-          getProjectUsage: async () => ({
-            runs: 0,
-            records: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            cacheReadTokens: 0,
-            cacheWriteTokens: 0,
-            knownCostUsd: 0,
-            unknownCostRecords: 0,
-          }),
-          listPreviousMainConversations: async () => ({
-            sessionId: session.sessionId,
-            activeBranchId: null,
-            isActiveEmpty: false,
-            conversations: [],
-          }),
-          listApprovals: async () => [],
-          listRoutines: async () => [],
-          listMemory: async () => [],
-          listEnvironments: async () => [],
-          listDrivers: async () => [{ id: 'vela', available: true }],
-          driverModels: async () => ({
-            models: [{ id: settings.model!, name: settings.model! }],
-            thinkingLevels: [],
-          }),
           savePreferences: async (patch) => ({ ...settings, ...patch }),
           onEvent: (listener) => {
             listeners.add(listener)
@@ -224,10 +202,62 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
               listeners.delete(listener)
             }
           },
+          herdr: {
+            getSnapshot: async () => herdrSnapshot,
+            onSnapshot: noopSub,
+            reconnect: noopAsync,
+            get: async () => herdrSnapshot.terminals[0]!,
+            markSeen: noopAsync,
+            setActiveTerminal: noopAsync,
+            onNavigateTerminal: noopSub,
+            getTranscript: async () => ({
+              terminal: 't-a5',
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: 'sess-a5',
+                source: 'label',
+              },
+              messages,
+              hasEarlier: false,
+              totalLines: messages.length,
+            }),
+            unwatchTranscript: noopAsync,
+            loadEarlierTranscript: async () => ({
+              terminal: 't-a5',
+              binding: {
+                kind: 'file',
+                engine: 'claude',
+                sessionId: 'sess-a5',
+                source: 'label',
+              },
+              messages,
+              hasEarlier: false,
+              totalLines: messages.length,
+            }),
+            listTranscriptCandidates: async () => [],
+            onTranscriptUpdate: noopSub,
+            onLivePreview: noopSub,
+            getApproval: async () => null,
+            getSettings: async () => ({
+              notificationsEnabled: true,
+              suppressWhenHerdrFrontmost: true,
+              defaultBypassPermissions: false,
+              mutedTerminals: [],
+            }),
+            saveSettings: async () => ({
+              notificationsEnabled: true,
+              suppressWhenHerdrFrontmost: true,
+              defaultBypassPermissions: false,
+              mutedTerminals: [],
+            }),
+            getModelControl: async () => null,
+            listCommands: async () => [],
+          } as DesktopBridge['herdr'],
         }
-        window.vela = { ...window.vela, ...bridge }
+        window.vela = { ...window.vela, ...bridge } as DesktopBridge
       },
-      { settings: initialSettings, project, session, messages },
+      { settings: initialSettings, herdrSnapshot, messages },
     )
 
     // Write a strict-CSP HTML entry using the exact production CSP from `apps/desktop/index.html`.
@@ -238,11 +268,17 @@ test('Electron E2E: offline KaTeX under strict CSP, lazy Shiki Swift/Dockerfile,
     await openRenderer()
     await page.goto(pathToFileURL(join(scratch, 'a5-csp.html')).href)
     await page
-      .getByRole('button', { name: 'Slice A5 Lab Local' })
+      .locator(
+        'aside[aria-label="Sidebar"] button[title="Slice A5 Lab (t-a5)"]',
+      )
       .waitFor({ timeout: 12_000 })
     await script.dispose()
 
-    await page.getByRole('button', { name: 'Slice A5 Lab Local' }).click()
+    await page
+      .locator(
+        'aside[aria-label="Sidebar"] button[title="Slice A5 Lab (t-a5)"]',
+      )
+      .click()
     await page
       .locator('.katex-display')
       .first()

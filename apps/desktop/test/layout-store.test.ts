@@ -17,7 +17,6 @@ import {
   loadHerdrSidebarSortMode,
   saveHerdrSidebarSortMode,
 } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
-import { useInspectorNavigation } from '../src/renderer/session/inspector-navigation.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
@@ -195,7 +194,7 @@ describe('LayoutStore (vela:layout:v1)', () => {
     expect(store.get(LAYOUT_STORAGE_KEY)).toBeUndefined()
   })
 
-  test('routes herdr sidebar sort and useInspectorNavigation initial tab through LayoutStore', () => {
+  test('routes herdr sidebar sort through LayoutStore', () => {
     const store = installMockLocalStorage()
     saveHerdrSidebarSortMode('name')
     expect(loadHerdrSidebarSortMode()).toBe('name')
@@ -206,38 +205,5 @@ describe('LayoutStore (vela:layout:v1)', () => {
         }
       ).herdrSidebarSort,
     ).toBe('name')
-
-    setLayoutInspectorTab('proj-saved', 'Files')
-    let restoredTab = ''
-    let defaultTab = ''
-    function Probe({
-      projectId,
-      onRead,
-    }: {
-      projectId: string
-      onRead: (t: string) => void
-    }) {
-      const { navigation } = useInspectorNavigation(projectId, () => {})
-      onRead(navigation.tab)
-      return createElement('span', null, navigation.tab)
-    }
-    renderToStaticMarkup(
-      createElement(Probe, {
-        projectId: 'proj-saved',
-        onRead: (t) => {
-          restoredTab = t
-        },
-      }),
-    )
-    renderToStaticMarkup(
-      createElement(Probe, {
-        projectId: 'proj-fresh',
-        onRead: (t) => {
-          defaultTab = t
-        },
-      }),
-    )
-    expect(restoredTab).toBe('Files')
-    expect(defaultTab).toBe('Overview')
   })
 })

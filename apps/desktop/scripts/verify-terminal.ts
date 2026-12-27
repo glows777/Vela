@@ -141,8 +141,8 @@ try {
     await button('Install launcher').click()
     await button('Remove launcher').waitFor()
     assert.equal(run(['--version']).stdout.trim(), version)
-    const before = run(['daemon', 'status']).stdout
-    assert.match(before, /running/)
+    // Single-core Desktop cold start spawns zero vela daemon processes; CLI starts on demand.
+    assert.match(run(['daemon', 'status']).stdout, /not running/i)
     const json = run([
       '--mode',
       'json',
@@ -150,6 +150,8 @@ try {
       'terminal-test',
       'second prompt',
     ]).stdout
+    const before = run(['daemon', 'status']).stdout
+    assert.match(before, /running/)
     assert(
       json
         .trim()

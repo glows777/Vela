@@ -18,7 +18,6 @@ function parseBridgeCliArgs(argv: readonly string[]): {
   configPath?: string
   velaAgentDir?: string
   enableProjects: boolean
-  enableVelaDaemon: boolean
   printPair: boolean
 } {
   let host = process.env.VELA_BRIDGE_HOST?.trim() || BRIDGE_DEFAULT_HOST
@@ -29,7 +28,6 @@ function parseBridgeCliArgs(argv: readonly string[]): {
   let configPath: string | undefined
   let velaAgentDir = process.env.VELA_AGENT_DIR?.trim() || undefined
   let enableProjects = true
-  let enableVelaDaemon = true
   let printPair = false
 
   for (let i = 0; i < argv.length; i++) {
@@ -46,8 +44,6 @@ function parseBridgeCliArgs(argv: readonly string[]): {
       velaAgentDir = argv[++i]
     } else if (arg === '--no-projects') {
       enableProjects = false
-    } else if (arg === '--no-vela-daemon') {
-      enableVelaDaemon = false
     } else if (arg === '--print-pair') {
       printPair = true
     } else if (arg === '--help' || arg === '-h') {
@@ -60,7 +56,6 @@ function parseBridgeCliArgs(argv: readonly string[]): {
           '  --config <path>          Custom mobile-bridge.json path',
           '  --vela-agent-dir <path>  Custom Vela data dir (default ~/.vela)',
           '  --no-projects            Skip headless ProjectRuntime startup',
-          '  --no-vela-daemon         Skip optional local vela-ipc.sock attachment',
           '  --print-pair             Print QR code and pairing URI on startup',
         ].join('\n'),
       )
@@ -80,7 +75,6 @@ function parseBridgeCliArgs(argv: readonly string[]): {
     configPath,
     velaAgentDir,
     enableProjects,
-    enableVelaDaemon,
     printPair,
   }
 }
@@ -96,7 +90,6 @@ if (import.meta.main) {
       : undefined,
     velaAgentDir: args.velaAgentDir,
     enableProjects: args.enableProjects,
-    enableVelaDaemon: args.enableVelaDaemon,
     onError: (context, error) => {
       const detail = error instanceof Error ? error.message : String(error)
       console.error(`[vela-bridge:${context}] ${detail}`)

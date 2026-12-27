@@ -17,7 +17,7 @@ import {
   type TerminalProfileSnapshot,
   type TerminalWidthMode,
 } from '../../shared/terminal-profile.ts'
-import { useStoreSelector } from '../store-snapshot.ts'
+import { useStoreSelector } from '../desktop-store.ts'
 import {
   ensureTerminalProfile,
   useTerminalProfile,

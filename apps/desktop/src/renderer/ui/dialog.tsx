@@ -19,8 +19,6 @@ import {
   useOverlayLayer,
 } from './overlay-stack.ts'
 
-export { escapeClosesPopoverFirst }
-
 const DialogContext = createContext<{
   open: boolean
   setOpen: (next: boolean) => void

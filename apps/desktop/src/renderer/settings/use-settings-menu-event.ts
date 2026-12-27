@@ -35,7 +35,6 @@ export function useAppSettingsNavigation(
   useSettingsMenuEvent(openSection)
 
   const openModels = useCallback(() => openSection('models'), [openSection])
-  const openLark = useCallback(() => openSection('lark'), [openSection])
   const openHerdr = useCallback(() => openSection('herdr'), [openSection])
   const openGeneral = useCallback(() => openSection('general'), [openSection])
 
@@ -43,7 +42,6 @@ export function useAppSettingsNavigation(
     settingsRequest,
     openSection,
     openModels,
-    openLark,
     openHerdr,
     openGeneral,
   }

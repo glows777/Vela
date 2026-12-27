@@ -5,6 +5,7 @@
 
 import { ArrowUpRight } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
+import type { DisplayMessage } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import type {
   HerdrLivePreviewPhase,
@@ -25,7 +26,6 @@ import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import { formatClock } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'

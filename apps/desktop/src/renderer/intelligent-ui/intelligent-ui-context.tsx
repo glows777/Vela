@@ -1,13 +1,12 @@
 /**
- * Session- and terminal-scoped React Context wiring `vela-ui` interactive views
- * to direct chat submission (`sendToAgent`, approved `2A`), clipboard copying,
- * read-only gating, and scope teardown across Vela Projects and all 5 Herdr engines
- * (`claude`, `codex`, `pi`, `agy`, `vela`).
+ * Terminal-scoped React Context wiring `vela-ui` interactive views to direct
+ * chat submission (`sendToAgent`, approved `2A`), clipboard copying, read-only
+ * gating, and scope teardown across all 5 Herdr engines (`claude`, `codex`,
+ * `pi`, `agy`, `vela`) and Projects v2 threads.
  */
 
 import {
   createContext,
-  type ReactNode,
   type RefObject,
   useCallback,
   useContext,
@@ -15,12 +14,7 @@ import {
   useMemo,
   useRef,
 } from 'react'
-import type {
-  ComposerAttachment,
-  Project,
-  Session,
-} from '../../shared/bridge.ts'
-import { sendInSession } from '../store.ts'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
 import {
   acquireIntelligentUiScope,
   boundIntelligentUiId,
@@ -30,7 +24,7 @@ import {
 } from './intelligent-ui-lifecycle.ts'
 
 export type IntelligentUiContextValue = {
-  /** Logical scope for sandbox pool isolation & session/terminal teardown. */
+  /** Logical scope for sandbox pool isolation & terminal teardown. */
   scope: string
   /** Direct-send callback (`2A`) invoked by `sendToAgent(text)` and `Fix in chat`. */
   sendToAgent?: (text: string) => Promise<void> | void
@@ -70,76 +64,6 @@ async function defaultCopyText(text: string): Promise<void> {
     throw new Error('Clipboard bridge unavailable')
   }
   await copy(text)
-}
-
-/**
- * Context provider bridging Vela Project `SessionView` (local sessions & Lark topics)
- * to Intelligent UI direct-send without bloating `session-view.tsx`.
- */
-export function ProjectIntelligentUiProvider({
-  session,
-  project,
-  disabled = false,
-  onError,
-  children,
-}: {
-  session: Session
-  project?: Project
-  disabled?: boolean
-  onError?: (message: string) => void
-  children: ReactNode
-}) {
-  const scope = useMemo(
-    () => boundIntelligentUiId(`session:${session.sessionId}`),
-    [session.sessionId],
-  )
-  useIntelligentUiScopeCleanup(scope)
-
-  const effectiveDisabled = Boolean(
-    disabled ||
-      session.archived ||
-      (session.channel === 'lark' && project?.channel !== 'lark'),
-  )
-  const inFlightRef = useRef(false)
-  const activeSessionRef = useRef(session.sessionId)
-  activeSessionRef.current = session.sessionId
-
-  const sendToAgent = useCallback(
-    async (text: string): Promise<void> => {
-      if (effectiveDisabled || inFlightRef.current) {
-        throw new Error('Session cannot accept messages right now')
-      }
-      const body = text.trim()
-      if (!body) return
-      const targetId = session.sessionId
-      inFlightRef.current = true
-      try {
-        const sent = await sendInSession(project, session, body, (notice) => {
-          if (activeSessionRef.current === targetId) onError?.(notice)
-        })
-        if (!sent) throw new Error('Message was not sent')
-      } finally {
-        inFlightRef.current = false
-      }
-    },
-    [effectiveDisabled, project, session, onError],
-  )
-
-  const value = useMemo<IntelligentUiContextValue>(
-    () => ({
-      scope,
-      sendToAgent: effectiveDisabled ? undefined : sendToAgent,
-      copyText: defaultCopyText,
-      disabled: effectiveDisabled,
-    }),
-    [scope, effectiveDisabled, sendToAgent],
-  )
-
-  return (
-    <IntelligentUiContext.Provider value={value}>
-      {children}
-    </IntelligentUiContext.Provider>
-  )
 }
 
 export type UseHerdrIntelligentUiOptions = {

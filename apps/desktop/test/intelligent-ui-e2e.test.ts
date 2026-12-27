@@ -323,11 +323,10 @@ import { LiveMotionContext } from ${JSON.stringify(join(desktopRoot, 'src/render
 import { ReplyText } from ${JSON.stringify(join(desktopRoot, 'src/renderer/components/streaming-markdown.tsx'))}
 import {
   IntelligentUiContext,
-  ProjectIntelligentUiProvider,
   useHerdrIntelligentUi,
 } from ${JSON.stringify(join(desktopRoot, 'src/renderer/intelligent-ui/index.ts'))}
 import { previewThemeAppearance } from ${JSON.stringify(join(desktopRoot, 'src/renderer/theme.ts'))}
-import type { Message, Project, Session } from ${JSON.stringify(join(desktopRoot, 'src/shared/bridge.ts'))}
+import type { Message } from ${JSON.stringify(join(desktopRoot, 'src/shared/bridge.ts'))}
 
 const root = createRoot(document.getElementById('root')!)
 const seen = new Set<string>()
@@ -373,65 +372,6 @@ function HerdrFiveEngineHarness({
         blockKey="herdr-0"
       />
     </IntelligentUiContext.Provider>
-  )
-}
-
-function ProjectProviderHarness({
-  channel,
-  archived,
-  disabled,
-  markdown,
-}: {
-  channel: 'local' | 'lark'
-  archived: boolean
-  disabled: boolean
-  markdown: string
-}) {
-  const session: Session = useMemo(
-    () => ({
-      sessionId: \`proj-sess-\${channel}-\${archived ? 'arch' : 'live'}\`,
-      channel,
-      projectId: 'proj-1',
-      task: 'Intelligent UI rollout',
-      state: 'idle',
-      archived,
-      updatedAt: '2026-12-21T16:00:00.000Z',
-    }),
-    [channel, archived],
-  )
-  const project: Project = useMemo(
-    () =>
-      channel === 'lark'
-        ? {
-            id: 'proj-1',
-            channel: 'lark',
-            name: 'Vela Team',
-            sessionId: session.sessionId,
-          }
-        : {
-            id: 'proj-1',
-            channel: 'local',
-            name: 'Vela',
-            cwd: '/workspace/vela',
-            sessionId: session.sessionId,
-          },
-    [channel, session.sessionId],
-  )
-  return (
-    <ProjectIntelligentUiProvider
-      session={session}
-      project={project}
-      disabled={disabled}
-      onError={(msg) => window.__iuiE2eErrors!.push(msg)}
-    >
-      <ReplyText
-        text={markdown}
-        live={false}
-        sessionId={session.sessionId}
-        messageId="proj-msg-1"
-        blockKey="proj-0"
-      />
-    </ProjectIntelligentUiProvider>
   )
 }
 
@@ -831,21 +771,6 @@ window.__iuiE2eRender = (state) => {
         <LiveMotionContext.Provider value={motionScope}>
           <div style={{ height: '100vh', overflowY: 'auto', padding: 20 }}>
             <PreviewDrawerIsolationHarness markdown={state.markdown ?? ''} />
-          </div>
-        </LiveMotionContext.Provider>,
-      )
-      return
-    }
-    if (state.mode === 'project-provider') {
-      root.render(
-        <LiveMotionContext.Provider value={motionScope}>
-          <div style={{ height: '100vh', overflowY: 'auto', padding: 20 }}>
-            <ProjectProviderHarness
-              channel={state.projectChannel ?? 'local'}
-              archived={state.projectArchived ?? false}
-              disabled={state.projectDisabled ?? false}
-              markdown={state.markdown ?? ''}
-            />
           </div>
         </LiveMotionContext.Provider>,
       )
@@ -1494,56 +1419,6 @@ window.__iuiE2eUnmount = () => {
           ?.textContent === 'Read-only',
     )
     expect(await page.evaluate(() => window.__iuiE2eHerdrSent?.length)).toBe(5)
-
-    // 6e. ProjectIntelligentUiProvider direct send (local session + archived guard).
-    await page.evaluate((markdown) => {
-      window.__iuiE2eRender?.({
-        mode: 'project-provider',
-        projectChannel: 'local',
-        projectArchived: false,
-        projectDisabled: false,
-        markdown,
-      })
-    }, pingMd)
-    await page
-      .locator('[data-vela-ui="Button"]')
-      .getByText('Dispatch Action')
-      .click()
-    await page.waitForFunction(
-      () =>
-        document.querySelector('[data-vela-ui-feedback="true"]')
-          ?.textContent === 'Sent',
-    )
-    const submitCalls = await page.evaluate(() =>
-      (
-        window.vela as unknown as {
-          __drainSubmitCalls: () => Array<{ channel: string; text: string }>
-        }
-      ).__drainSubmitCalls(),
-    )
-    expect(submitCalls).toEqual([
-      { channel: 'local', text: 'Proceed with step 2' },
-    ])
-
-    // Archived session blocks sendToAgent cleanly.
-    await page.evaluate((markdown) => {
-      window.__iuiE2eRender?.({
-        mode: 'project-provider',
-        projectChannel: 'local',
-        projectArchived: true,
-        projectDisabled: false,
-        markdown,
-      })
-    }, pingMd)
-    await page
-      .locator('[data-vela-ui="Button"]')
-      .getByText('Dispatch Action')
-      .click()
-    await page.waitForFunction(
-      () =>
-        document.querySelector('[data-vela-ui-feedback="true"]')
-          ?.textContent === 'Read-only',
-    )
 
     // 6f. Herdr live-preview (`blockKey="herdr-live-preview"`, `sessionId=terminal.address`, `runId="herdr:..."`)
     //     -> committed `MessageView` (`blockKey='["",0]'`, `sessionId=boundUuid`, `runId=undefined`) preserves slider state

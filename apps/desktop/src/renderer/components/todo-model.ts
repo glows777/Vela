@@ -1,4 +1,4 @@
-import type { Message, MessageToolCall, Session } from '../../shared/bridge.ts'
+import type { Message, MessageToolCall } from '../../shared/bridge.ts'
 
 type TodoItemStatus = 'pending' | 'in_progress' | 'done'
 
@@ -61,14 +61,4 @@ export function extractLatestSessionTodos(
   liveTools?: readonly MessageToolCall[],
 ): TodoItem[] | null {
   return findLatestSessionTodoTool(messages, liveTools)?.items ?? null
-}
-
-/** Tool call ID of the newest valid `todo` call while the session is running, else `null`. */
-export function latestActiveTodoToolId(
-  messages: readonly Pick<Message, 'tools'>[],
-  liveTools: readonly MessageToolCall[] | undefined,
-  state: Session['state'] | undefined,
-): string | null {
-  if (state !== 'running') return null
-  return findLatestSessionTodoTool(messages, liveTools)?.id ?? null
 }

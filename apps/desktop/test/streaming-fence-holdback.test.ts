@@ -2,10 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createSandboxHost } from '../src/main/intelligent-ui/sandbox-worker.ts'
-import { holdbackIncompleteFenceTail } from '../src/renderer/components/streaming-fence-holdback.ts'
 import { ReplyText } from '../src/renderer/components/streaming-markdown.tsx'
 import { VelaUiTreeRenderer } from '../src/renderer/intelligent-ui/renderer.tsx'
 import { compileIntelligentUi } from '../src/shared/intelligent-ui/compiler.ts'
+import { holdbackIncompleteFenceTail } from '../src/shared/streaming-fence-holdback.ts'
 
 function renderReply(text: string, live: boolean): string {
   return renderToStaticMarkup(createElement(ReplyText, { text, live }))

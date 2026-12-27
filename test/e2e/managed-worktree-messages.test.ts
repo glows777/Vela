@@ -7,7 +7,6 @@ import {
   fauxText,
   tempDir,
 } from '@glows777/vela/testing'
-import { toDesktopMessage } from '../../apps/desktop/src/main/runtime-history.ts'
 import { openDatabase } from '../../packages/vela/src/db/index.ts'
 import { readProjectSessionMessages } from '../../packages/vela/src/runtime/control-ops.ts'
 
@@ -87,7 +86,6 @@ test('a managed child commits and exports the human input and replays its origin
     content: text,
     clientMessageIds: ['from-desktop'],
   })
-  expect(toDesktopMessage(user)?.text).toBe(text)
   const sessions = t.runtime.sessions
   const inspection = await sessions.inspect(child.id)
   const treeView = await sessions.tree(child.id)

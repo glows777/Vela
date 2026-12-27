@@ -399,7 +399,6 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       velaAgentDir: join(homeDir, 'agent'),
       enableProjects: true,
       enableProjectsSocket: false,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)

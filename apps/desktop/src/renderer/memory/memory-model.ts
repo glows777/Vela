@@ -2,9 +2,12 @@ import type {
   MemoryLintReport,
   MemoryNote,
   MemoryNoteType,
-  Project,
 } from '../../shared/bridge.ts'
-import { projectName } from '../format.ts'
+
+export type MemoryProjectTarget = {
+  id: string
+  name: string
+}
 
 export type MemoryCategoryFilter = 'all' | MemoryNoteType
 export type MemoryScopeFilter = 'all' | 'global' | string
@@ -17,12 +20,12 @@ export function memoryNoteKey(
 
 export function formatMemoryScopeLabel(
   projectId: string | null,
-  projects: readonly Project[],
-  globalLabel = 'Global',
+  projects: readonly MemoryProjectTarget[],
+  globalLabel = 'Account',
 ): string {
   if (!projectId) return globalLabel
   const found = projects.find((project) => project.id === projectId)
-  return found ? projectName(found) : projectId
+  return found ? found.name : projectId
 }
 
 export function filterMemoryNotes(

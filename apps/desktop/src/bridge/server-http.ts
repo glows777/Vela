@@ -1,6 +1,7 @@
 /**
- * Node HTTP server, `/v1/health` + `/v1/ws` upgrade routing, and optional
- * headless `HerdrRuntime` + `vela daemon` bootstrap for the Host Bridge.
+ * Node HTTP server, `/v1/health` + `/v1/ws` upgrade routing, and headless
+ * `HerdrRuntime` bootstrap (with direct read-only `vela.db` + `~/.vela` models
+ * — zero `vela daemon` dependency) for the Host Bridge.
  */
 
 import { readFileSync } from 'node:fs'
@@ -10,12 +11,16 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import type { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
+import { createDirectHerdrVelaAdapters } from '../main/herdr/vela-direct-read.ts'
 import { handleProjectsRpcHttpRequest } from '../main/projects/rpc-http.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
+import { listLocalVelaModelsDirect } from '../main/settings/models-direct.ts'
 import { verifyBearerHeader } from './auth.ts'
 import type { BridgeHealthResponse } from './protocol.ts'
 import type { BridgeRouterSession } from './server-router.ts'
@@ -30,10 +35,6 @@ import {
   UNAUTHORIZED_BODY,
   UPGRADE_FAILED_BODY,
 } from './server-ws.ts'
-import {
-  createVelaDaemonBridge,
-  type VelaDaemonBridge,
-} from './vela-daemon-bridge.ts'
 
 export function readDesktopPackageVersion(): string {
   try {
@@ -55,61 +56,33 @@ export async function bootstrapBridgeRuntime(options: {
   runtime?: HerdrRuntime
   herdrOptions?: HerdrClientOptions
   userDataDir?: string
-  enableVelaDaemon?: boolean
-  velaDaemonBridge?: VelaDaemonBridge
   velaAgentDir?: string
-  velaSocketPath?: string
 }): Promise<{
   runtime: HerdrRuntime
   ownsRuntime: boolean
-  velaDaemon?: VelaDaemonBridge
-  ownsVelaDaemon: boolean
 }> {
   const ownsRuntime = options.runtime === undefined
-  let runtimeRef: HerdrRuntime | null = options.runtime ?? null
-  const ownsVelaDaemon =
-    ownsRuntime &&
-    options.velaDaemonBridge === undefined &&
-    options.enableVelaDaemon !== false
-  const velaDaemon: VelaDaemonBridge | undefined =
-    options.velaDaemonBridge ??
-    (ownsVelaDaemon
-      ? createVelaDaemonBridge({
-          agentDir: options.velaAgentDir,
-          socketPath: options.velaSocketPath,
-          onSessionChanged: (sessionId) =>
-            runtimeRef?.notifyVelaSessionChanged(sessionId),
-          onStreamDelta: (delta) => runtimeRef?.notifyVelaStreamDelta(delta),
-        })
-      : undefined)
-
-  if (velaDaemon && ownsVelaDaemon) {
-    await velaDaemon.start()
+  if (!ownsRuntime) {
+    return { runtime: options.runtime!, ownsRuntime: false }
   }
-
-  const runtime =
-    options.runtime ??
-    createHerdrRuntime(options.herdrOptions, {
-      userDataDir: options.userDataDir,
-      velaAgentDir: velaDaemon?.agentDir ?? options.velaAgentDir,
-      fetchVelaMessages: velaDaemon
-        ? (input) => velaDaemon.fetchVelaMessages(input)
-        : undefined,
-      fetchVelaSessionTitle: velaDaemon
-        ? (sessionId) => velaDaemon.fetchVelaSessionTitle(sessionId)
-        : undefined,
-      listVelaCandidates: velaDaemon
-        ? (cwd, limit) => velaDaemon.listVelaCandidates(cwd, limit)
-        : undefined,
-      listLocalVelaModels: velaDaemon
-        ? () => velaDaemon.listLocalVelaModels()
-        : undefined,
-      deleteLocalVelaSideSession: velaDaemon
-        ? (id, parentId) => velaDaemon.deleteLocalVelaSideSession(id, parentId)
-        : undefined,
-    })
-  runtimeRef = runtime
-  return { runtime, ownsRuntime, velaDaemon, ownsVelaDaemon }
+  const agentDir =
+    options.velaAgentDir?.trim() ||
+    process.env.VELA_AGENT_DIR?.trim() ||
+    join(homedir(), '.vela')
+  const adapters = createDirectHerdrVelaAdapters({
+    getAgentDir: () => agentDir,
+    listLocalVelaModels: async () =>
+      listLocalVelaModelsDirect({
+        agentDir,
+        userDataDir: options.userDataDir,
+      }),
+  })
+  const runtime = createHerdrRuntime(options.herdrOptions, {
+    ...adapters,
+    userDataDir: options.userDataDir,
+    velaAgentDir: agentDir,
+  })
+  return { runtime, ownsRuntime: true }
 }
 
 export function createBridgeHttpServer(params: {

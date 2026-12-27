@@ -45,10 +45,6 @@ import {
   PaletteHighlightedSnippet,
   usePaletteAgentChats,
 } from './palette-agent-search.tsx'
-import {
-  type PaletteMessageProps,
-  usePaletteMessages,
-} from './palette-message-search.tsx'
 
 const MAX_LIST_HEIGHT = 320
 const LIST_PAD_Y = 24
@@ -59,7 +55,6 @@ const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Sessions',
   'Commands',
   'AgentChats',
-  'Messages',
 ]
 
 const GROUP_LABEL_KEY: Readonly<
@@ -120,16 +115,14 @@ function toneClass(tone: CommandPaletteItem['tone']): string {
   return styles.dotIdle
 }
 
-/** Top-anchored v10 `⌘K` command palette with full keyboard navigation across projects, sessions, and commands. */
+/** Top-anchored v10 `⌘K` command palette with full keyboard navigation across projects, agents, threads, and commands. */
 export function CommandPalette({
   open,
   items,
-  messageSearch,
   agentSearch,
   onOpenChange,
 }: {
   open: boolean
-  messageSearch: PaletteMessageProps
   agentSearch?: PaletteAgentSearchProps
   items: readonly CommandPaletteItem[]
   onOpenChange: (open: boolean) => void
@@ -162,10 +155,6 @@ export function CommandPalette({
     [items, query],
   )
 
-  const messages = usePaletteMessages(open, query, {
-    ...messageSearch,
-    onScopeChange: () => inputRef.current?.focus(),
-  })
   const agentChats = usePaletteAgentChats(open, query, agentSearch)
   const orderedSections = useMemo(() => {
     const sections: Array<{
@@ -175,11 +164,9 @@ export function CommandPalette({
     let flatIndex = 0
     for (const group of GROUP_ORDER) {
       const groupItems =
-        group === 'Messages'
-          ? messages.items
-          : group === 'AgentChats'
-            ? agentChats.items
-            : filtered.filter((item) => item.group === group)
+        group === 'AgentChats'
+          ? agentChats.items
+          : filtered.filter((item) => item.group === group)
       if (groupItems.length === 0) continue
       const entries = groupItems.map((item) => ({
         item,
@@ -188,7 +175,7 @@ export function CommandPalette({
       sections.push({ group, entries })
     }
     return sections
-  }, [filtered, messages.items, agentChats.items])
+  }, [filtered, agentChats.items])
 
   const flatItems = useMemo(
     () => orderedSections.flatMap((section) => section.entries),
@@ -427,27 +414,11 @@ export function CommandPalette({
               />
               <kbd className={styles.esc}>Esc</kbd>
             </div>
-            {query.trim() && (
+            {query.trim() && agentChats.pending && (
               <div className={styles.searchScope}>
-                {messages.controls}
-                {messages.pending && (
-                  <span role="status">
-                    {t('nav.palette.searchingMessages')}
-                  </span>
-                )}
-                {!messages.pending && agentChats.pending && (
-                  <span role="status">
-                    {t('nav.palette.searchingAgentChats')}
-                  </span>
-                )}
-                {messages.error && <span role="alert">{messages.error}</span>}
-                {!messages.pending &&
-                  !agentChats.pending &&
-                  !messages.error &&
-                  !messages.items.length &&
-                  !agentChats.items.length && (
-                    <span>{t('nav.palette.emptyMessages')}</span>
-                  )}
+                <span role="status">
+                  {t('nav.palette.searchingAgentChats')}
+                </span>
               </div>
             )}
             <motion.div

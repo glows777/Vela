@@ -4,6 +4,7 @@
  */
 
 import type { Message } from '../../shared/bridge-messages.ts'
+import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
@@ -400,7 +401,13 @@ export async function readProjectThreadView(input: {
       .getTranscript(thread.terminalAddress, false, input.fresh ?? false)
       .catch(() => null)
     if (transcript) {
-      messages = transcript.messages.slice(-limit)
+      messages = transcript.messages
+        .slice(-limit)
+        .map((m) =>
+          m.role === 'user'
+            ? { ...m, text: normalizeUserTurnDisplay(m.text).displayText }
+            : m,
+        )
       todo = input.todoTracker.project(transcript)
     }
   }

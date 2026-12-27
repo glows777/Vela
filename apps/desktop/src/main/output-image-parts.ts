@@ -4,11 +4,7 @@ import {
   isImageMimeType,
 } from '../shared/attachment-mime.ts'
 import type { ReplyBlock } from '../shared/bridge.ts'
-import type {
-  OutputImage,
-  OutputImageRef,
-  ToolOutputBlock,
-} from '../shared/images.ts'
+import type { OutputImage, ToolOutputBlock } from '../shared/images.ts'
 import { imageData, inlineImageBounds, record } from './image-data.ts'
 
 const deliveryKey = randomBytes(32)
@@ -25,20 +21,14 @@ function deliveryDigest(
 
 export function verifiesDeliveredImage(
   sessionId: string,
-  ref: Extract<OutputImageRef, { kind: 'delivered' }>,
-) {
-  if (
-    typeof ref.blobId !== 'string' ||
-    typeof ref.messageId !== 'string' ||
-    typeof ref.proof !== 'string'
+  ref: { messageId: string; blobId: string; proof: string },
+): boolean {
+  const expected = Buffer.from(
+    deliveryDigest(sessionId, ref.messageId, ref.blobId),
+    'utf8',
   )
-    return false
-  const expected = deliveryDigest(sessionId, ref.messageId, ref.blobId)
-  return (
-    ref.proof.length === expected.length &&
-    /^[\w-]+$/.test(ref.proof) &&
-    timingSafeEqual(Buffer.from(ref.proof), Buffer.from(expected))
-  )
+  const actual = Buffer.from(ref.proof, 'utf8')
+  return expected.length === actual.length && timingSafeEqual(expected, actual)
 }
 
 function deliveredImages(
@@ -88,7 +78,10 @@ export function isOutputImagePart(value: unknown) {
   )
 }
 
-function outputImage(part: unknown, ref: OutputImageRef): OutputImage {
+function outputImage(
+  part: unknown,
+  ref: NonNullable<OutputImage['ref']>,
+): OutputImage {
   const entry = record(part)
   const label = entry?.name ?? entry?.filename
   const name =
@@ -133,7 +126,7 @@ export function resultParts(output: unknown, toolName?: string): unknown[] {
 export function outputBlocks(
   output: unknown,
   toolName: string | undefined,
-  locate: (item: number) => OutputImageRef,
+  locate: (item: number) => NonNullable<OutputImage['ref']>,
 ): ToolOutputBlock[] | undefined {
   const parts = resultParts(output, toolName)
   if (!parts.some(isOutputImagePart)) return undefined

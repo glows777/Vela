@@ -6,13 +6,11 @@ import {
   Square,
 } from 'lucide-react'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
-import type { ReactNode, Ref } from 'react'
-import type { EngineChoice } from '../../shared/engine.ts'
+import type { ReactNode } from 'react'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { styles as composerStyles } from './composer-styles.ts'
-import { EnginePicker } from './engine-picker.tsx'
 
 const styles = {
   cluster: 'flex flex-wrap items-center gap-0.5 min-w-0',
@@ -176,29 +174,15 @@ export function ComposerControls({
   targetControl,
   worktreeControl,
   extraControl,
-  engine,
-  onEngineChange,
-  modelTriggerRef,
-  thinkingTriggerRef,
-  environment,
-  sessionId,
-  handoffLabel,
 }: {
   onAttachFiles?: () => void
   attachDisabled?: boolean
   slashOpen?: boolean
   onToggleSlash?: () => void
-  /** Optional destination selector (e.g. Home's project picker), placed before EnginePicker. */
+  /** Optional destination selector (e.g. Home's project picker). */
   targetControl?: ReactNode
   worktreeControl?: ReactNode
   extraControl?: ReactNode
-  engine?: EngineChoice
-  onEngineChange?: (choice: EngineChoice) => Promise<void> | void
-  modelTriggerRef?: Ref<HTMLButtonElement>
-  thinkingTriggerRef?: Ref<HTMLButtonElement>
-  environment?: string
-  sessionId?: string
-  handoffLabel?: string
 }) {
   const { t } = useI18n()
   return (
@@ -232,19 +216,6 @@ export function ComposerControls({
       ) : null}
       {worktreeControl}
       {extraControl}
-      {engine && onEngineChange && (
-        <EnginePicker
-          compact
-          label={t('chat.composer.engineAndModel')}
-          value={engine}
-          sessionId={sessionId}
-          environment={environment}
-          triggerRef={modelTriggerRef}
-          thinkingRef={thinkingTriggerRef}
-          handoffLabel={handoffLabel}
-          onChange={onEngineChange}
-        />
-      )}
     </div>
   )
 }

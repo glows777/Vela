@@ -96,17 +96,18 @@ function makeContext(
 }
 
 describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () => {
-  test('only allows remote vela and local/remote pi, rejecting claude, codex, agy, and local vela', () => {
+  test('allows local/remote vela and local/remote pi, rejecting claude, codex, and agy', () => {
     expect(supportsOsc7599Stream('pi', null)).toBe(true)
     expect(supportsOsc7599Stream('pi', 'sshbox')).toBe(true)
     expect(supportsOsc7599Stream('vela', 'sshbox')).toBe(true)
-    expect(supportsOsc7599Stream('vela', null)).toBe(false)
+    expect(supportsOsc7599Stream('vela', null)).toBe(true)
     expect(supportsOsc7599Stream('claude', null)).toBe(false)
     expect(supportsOsc7599Stream('claude', 'sshbox')).toBe(false)
     expect(supportsOsc7599Stream('codex', null)).toBe(false)
     expect(supportsOsc7599Stream('agy', null)).toBe(false)
 
     let attachCalls = 0
+    const attached: string[] = []
     const terminals = new Map<string, HerdrTerminal>([
       ['t-claude', makeTerminal({ address: 't-claude', engine: 'claude' })],
       ['t-codex', makeTerminal({ address: 't-codex', engine: 'codex' })],
@@ -117,9 +118,19 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
       ],
     ])
     const stream = new HerdrLivePreviewStream({
-      attach: async () => {
+      attach: async (opts) => {
         attachCalls++
-        throw new Error('must not attach unsupported engines')
+        attached.push(opts.terminal)
+        return {
+          terminal: terminals.get(opts.terminal)!,
+          automaticInput: false,
+          resizeNotifications: false,
+          write: () => {},
+          resize: () => {},
+          focus: () => {},
+          ack: () => {},
+          close: async () => {},
+        }
       },
       findTerminal: (addr) => terminals.get(addr),
       isStopped: () => false,
@@ -129,9 +140,13 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
       expect(stream.ensureAttached('t-claude', 'claude')).toBe(false)
       expect(stream.ensureAttached('t-codex', 'codex')).toBe(false)
       expect(stream.ensureAttached('t-agy', 'agy')).toBe(false)
-      expect(stream.ensureAttached('t-vela-local', 'vela')).toBe(false)
       expect(attachCalls).toBe(0)
       expect(stream.activeCount).toBe(0)
+
+      expect(stream.ensureAttached('t-vela-local', 'vela')).toBe(true)
+      expect(attachCalls).toBe(1)
+      expect(attached).toEqual(['t-vela-local'])
+      expect(stream.activeCount).toBe(1)
     } finally {
       stream.dispose()
     }
@@ -551,6 +566,7 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
     ]
     let readScreenCalls = 0
     const attachedTerminals: string[] = []
+    let localHandlers: HerdrAttachHandlers | null = null
     let remoteHandlers: HerdrAttachHandlers | null = null
 
     const service = new HerdrTranscriptService({
@@ -600,7 +616,17 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         attach: async (opts, handlers) => {
           attachedTerminals.push(opts.terminal)
           if (opts.terminal === 't-vela') {
-            throw new Error('vela local must not attach PTY')
+            localHandlers = handlers
+            return {
+              terminal,
+              automaticInput: false,
+              resizeNotifications: false,
+              write: () => {},
+              resize: () => {},
+              focus: () => {},
+              ack: () => {},
+              close: async () => {},
+            }
           }
           remoteHandlers = handlers
           return {
@@ -690,8 +716,9 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         phase: 'streaming',
       })
       expect(readScreenCalls).toBe(0)
-      // Local vela uses direct daemon-rpc (0 PTY attach), while remote vela opens observe attach for OSC 7599.
-      expect(attachedTerminals).toEqual(['sshbox/t-vela'])
+      // Both local and remote vela open observe: true attach for in-band OSC 7599 streaming.
+      expect([...attachedTerminals].sort()).toEqual(['sshbox/t-vela', 't-vela'])
+      expect(localHandlers).not.toBeNull()
       expect(remoteHandlers).not.toBeNull()
 
       // 2. toolcall_end transitions step 1 to settling synchronously and resets accumulator for step 2 on same runId.
@@ -857,6 +884,137 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         seq: 5,
       })
       expect(previews.at(-1)?.text).toBe('Step 2 answer done.')
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('streams local vela via in-band OSC 7599 observe attach and refreshes mid-turn SQLite commits without daemon RPC', async () => {
+    const sessionId = 'vela-local-osc-sess'
+    const terminal = makeTerminal({
+      address: 't-vela-osc',
+      machine: null,
+      engine: 'vela',
+      argv: ['vela', '--session', sessionId],
+      labels: { 'vela.session': sessionId },
+      status: { state: 'working', app: 'vela' },
+      foreground: { pid: 401, name: 'vela', argv: ['vela'], cwd: '/demo' },
+    })
+    let persisted: Message[] = [
+      {
+        id: 'u1',
+        sessionId,
+        role: 'user',
+        text: 'Inspect repo',
+        createdAt: '2026-12-20T10:00:00.000Z',
+      },
+    ]
+    let localHandlers: HerdrAttachHandlers | null = null
+    const previews: HerdrLivePreview[] = []
+    const transcripts: HerdrTranscriptState[] = []
+
+    const service = new HerdrTranscriptService({
+      remoteWorkingPollMs: 35,
+      livePreviewSettlingTtlMs: 300,
+      fetchVelaMessages: async () => ({ messages: [...persisted] }),
+      client: {
+        getSnapshot: (): HerdrSnapshot => ({
+          connection: 'connected',
+          socketPath: '/tmp/herdr.sock',
+          version: '0.1.24',
+          coreName: 'herdr-core',
+          features: [],
+          terminals: [terminal],
+          machines: [],
+          docs: {},
+          templates: [],
+          herdrAppAvailable: false,
+          sessionTitles: {},
+        }),
+        subscribe: () => () => {},
+        fileRead: async () => {
+          throw new Error('vela-rpc does not read files')
+        },
+        machineExec: async () => {
+          throw new Error('local vela does not use machineExec')
+        },
+        readScreen: async () => ({
+          text: '',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        attach: async (opts, handlers) => {
+          expect(opts.terminal).toBe('t-vela-osc')
+          expect(opts.observe).toBe(true)
+          localHandlers = handlers
+          return {
+            terminal,
+            automaticInput: false,
+            resizeNotifications: false,
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+      },
+    })
+    service.onLivePreview((p) => previews.push(p))
+    service.onUpdate((s) => transcripts.push(s))
+
+    try {
+      await service.getTranscript('t-vela-osc', true)
+      await waitUntil(() => localHandlers !== null, 'local vela OSC attach')
+
+      localHandlers!.onData(
+        Buffer.from(
+          [
+            encodeOsc7599Frame('s', 1, 'turn-1'),
+            encodeOsc7599Frame('k', 2, 'Reading files'),
+            encodeOsc7599Frame('t', 3, 'Local OSC stream works.'),
+          ].join(''),
+          'utf8',
+        ),
+      )
+      await waitUntil(
+        () => previews.at(-1)?.text === 'Local OSC stream works.',
+        'local vela OSC 7599 preview',
+      )
+      expect(previews.at(-1)).toMatchObject({
+        terminal: 't-vela-osc',
+        engine: 'vela',
+        source: 'structured',
+        thinking: 'Reading files',
+        text: 'Local OSC stream works.',
+        phase: 'streaming',
+      })
+
+      // Mid-turn SQLite commit refreshes automatically while working without notifyVelaSessionChanged.
+      persisted = [
+        ...persisted,
+        {
+          id: 'a1-tool',
+          sessionId,
+          role: 'assistant',
+          text: '',
+          tools: [
+            {
+              id: 'tc1',
+              name: 'bash',
+              input: { command: 'git status' },
+              status: 'done',
+            },
+          ],
+          blocks: [{ type: 'tool', id: 'tc1' }],
+          createdAt: '2026-12-20T10:00:01.000Z',
+        },
+      ]
+      await waitUntil(
+        () => transcripts.at(-1)?.messages.at(-1)?.id === 'a1-tool',
+        'local vela mid-turn SQLite working poll refresh',
+      )
     } finally {
       service.dispose()
     }

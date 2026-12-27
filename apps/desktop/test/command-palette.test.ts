@@ -4,7 +4,6 @@ import {
   filterPaletteItems,
   shouldToggleCommandPalette,
 } from '../src/renderer/frame/command-palette-model.ts'
-import type { Session } from '../src/shared/bridge.ts'
 
 test('filterPaletteItems caps empty-query sessions, matches multi-token AND queries, and ranks prefix hits first', () => {
   const sessions = Array.from({ length: 16 }, (_, idx) => ({
@@ -74,56 +73,43 @@ test('shouldToggleCommandPalette toggles closed even while its own dialog is ope
   expect(shouldToggleCommandPalette('n', true, true)).toBe(false)
 })
 
-test('buildAppPaletteItems excludes Quick chat, workspaces, and standalone sessions while keeping project sessions', () => {
+test('buildAppPaletteItems excludes Quick chat and workspaces while including Projects v2 projects', () => {
   const noop = () => {}
-  const makeSession = (overrides: Partial<Session> = {}): Session => ({
-    channel: 'local',
-    sessionId: 's-1',
-    chatId: null,
-    chatKind: 'quick',
-    projectId: null,
-    task: 'Scratch pad',
-    state: 'done',
-    requester: { id: 'local-user', name: 'You' },
-    updatedAt: '2026-12-16T10:00:00.000Z',
-    ...overrides,
-  })
   const items = buildAppPaletteItems({
-    projects: [
-      {
-        channel: 'local',
-        id: 'proj-1',
-        name: 'Alpha',
-        cwd: '/fixture/alpha',
-      },
-    ],
-    sessions: {
-      's-quick': makeSession({ sessionId: 's-quick' }),
-      's-proj': makeSession({
-        sessionId: 's-proj',
-        chatKind: 'direct',
-        projectId: 'proj-1',
-        task: 'Project thread',
-      }),
+    projectsV2: {
+      enabled: true,
+      projects: [
+        {
+          slug: 'alpha',
+          name: 'Alpha',
+          goal: 'Ship v2',
+          createdAt: '2026-12-26T00:00:00.000Z',
+          updatedAt: '2026-12-26T00:00:00.000Z',
+          archived: false,
+          pinned: false,
+          repos: [{ path: '/fixture/alpha', machine: null }],
+          engineDefaults: {
+            coordinator: { engine: 'claude' },
+            thread: { engine: 'claude' },
+          },
+          autoSleepIdleThreads: true,
+          useAccountMemory: true,
+          p2pEnabled: false,
+        },
+      ],
+      openProjectV2: noop,
+      openProjectV2Settings: noop,
+      handoffProjectV2Main: noop,
     },
-    hasSessionsRail: false,
-    panelOpen: false,
     sidebarCollapsed: false,
-    canInspect: false,
-    inspectorOpen: false,
     mod: '⌘',
     shiftMod: '⇧⌘',
-    openProjectPage: noop,
-    openSession: noop,
     newSession: noop,
     openNewProject: noop,
     goHome: noop,
     goRoutines: noop,
     goMemory: noop,
     toggleSidebar: noop,
-    togglePanel: noop,
-    toggleInspector: noop,
-    openProjectSettings: noop,
     openGeneralSettings: noop,
     openSettingsSection: noop,
     setTheme: noop,
@@ -131,7 +117,5 @@ test('buildAppPaletteItems excludes Quick chat, workspaces, and standalone sessi
 
   expect(items.some((item) => item.id === 'cmd:quick')).toBe(false)
   expect(items.some((item) => item.id === 'cmd:add-workspace')).toBe(false)
-  expect(items.some((item) => item.id === 'session:s-quick')).toBe(false)
-  expect(items.some((item) => item.id === 'session:s-proj')).toBe(true)
-  expect(items.some((item) => item.id === 'project:proj-1')).toBe(true)
+  expect(items.some((item) => item.id === 'project-v2:alpha')).toBe(true)
 })

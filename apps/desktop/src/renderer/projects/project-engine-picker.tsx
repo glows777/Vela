@@ -97,16 +97,6 @@ export function ProjectEngineModelPicker({
           .catch(() => null)
         if (ctrl?.models?.length) return ctrl.models
       }
-      if (vela?.driverModels) {
-        const res = await vela.driverModels(value.engine).catch(() => null)
-        if (res?.models?.length) {
-          return res.models.map((item) => ({
-            id: item.id,
-            label: item.name || item.id,
-            efforts: res.thinkingLevels,
-          }))
-        }
-      }
       return []
     }
 

@@ -1,29 +1,18 @@
 /**
- * #651: quitting a real Vela window.
+ * #651 + Single-Core Cutover: quitting a real zero-daemon Vela window.
  *
- * Each check launches the app the way a reader does, drives it through the real preload bridge
- * far enough to matter, then asks it to quit the way the OS, a reader or a signal does and reads
- * the process table. Nothing here counts Electron events: the observables are the main pid, the
- * shutdown trace and the daemon the app leaves behind.
- *
- * Every quit request is addressed to the process this run started: the Quit menu item of that
- * pid through System Events, which is the same command ⌘Q sends. When macOS refuses that because
- * the runner has not granted Accessibility, the bundle-id AppleEvent is used only after proving
- * that this run's pid is the only instance with that bundle id, so a developer's own Vela can
- * never be quit by a verification run. A native confirmation is answered the same way when the
- * permission is there — Cancel once, then Stop and quit — and when it is not, the journey checks
- * what must hold while it waits and `apps/desktop/test/quit-decision.test.ts` covers the answers.
- *
- * The development binary needs `.vite/build/` from a prior `electron-forge start`; `verify.ts`
- * calls this once that build exists, and `bun run --cwd apps/desktop verify:quit` runs it alone.
+ * Each check launches the app the way a reader does, verifies it spawns ZERO
+ * `vela daemon` child processes, then asks it to quit via SIGTERM, SIGINT, and
+ * ⌘Q (Quit menu item of this pid via System Events, or verified single-instance
+ * bundle-id AppleEvent) and reads the process table and shutdown trace.
  */
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { getDaemonStatus, stopDaemon } from '@glows777/vela'
+import { getDaemonStatus } from '@glows777/vela'
 import { type Browser, chromium, type Page } from 'playwright'
 import { managedScript } from '../../../scripts/managed-script.ts'
 import { type DevSession, startDevSession } from './dev-session.ts'
@@ -46,9 +35,7 @@ export interface QuitJourneyOptions {
 
 interface Run {
   label: string
-  /** The process this run spawned; for a development build, the Forge that spawned Electron. */
   launcher: number
-  /** The app's own main process, once it can be told apart from the launcher. */
   mainPid?: number
   exited: boolean
   trace: string
@@ -83,10 +70,8 @@ export async function runQuitJourney(
   await mkdir(scratch, { recursive: true })
   await mkdir(options.evidence, { recursive: true })
   const runs: Run[] = []
-  const dataDirs: string[] = []
   const results: string[] = []
 
-  /** The scratch paths for one check: its own data, profile and preferences. */
   const environment = async (
     label: string,
     extra: Record<string, string> = {},
@@ -94,30 +79,16 @@ export async function runQuitJourney(
     const home = resolve(scratch, `${label}-home`)
     const data = resolve(scratch, `${label}-data`)
     const profile = resolve(scratch, `${label}-profile`)
-    const scenario = resolve(scratch, `${label}-faux.json`)
     await mkdir(home, { recursive: true })
     await mkdir(data, { recursive: true })
-    dataDirs.push(data)
-    // A held answer keeps a run in flight, which is what the confirmation is about.
-    await writeFile(
-      scenario,
-      JSON.stringify({
-        chunkSize: 16,
-        chunkDelayMs: 10,
-        responses: [{ text: 'Held answer', hang: true }],
-        generate: Array.from({ length: 5 }, () => ({ text: 'Compacted' })),
-      }),
-    )
+    const prefsPath = resolve(scratch, `${label}-prefs.json`)
+    await Bun.write(prefsPath, JSON.stringify({ locale: 'en' }))
     const env: Record<string, string> = {
       ...verificationEnv(scratch),
       HOME: home,
       VELA_DIR: data,
-      VELA_MODEL: `faux:${scenario}`,
       VELA_DESKTOP_TRACE: '1',
-      VELA_DESKTOP_PREFERENCES_PATH: resolve(scratch, `${label}-prefs.json`),
-      LARK_APP_ID: '',
-      LARK_APP_SECRET: '',
-      LARK_OWNERS: '',
+      VELA_DESKTOP_PREFERENCES_PATH: prefsPath,
       ...extra,
     }
     return { data, profile, env }
@@ -144,7 +115,6 @@ export async function runQuitJourney(
         cwd: root,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        // Give each dev Electron its own process group so cleanup ends any helpers cleanly.
         detached: !options.executablePath,
       },
     )
@@ -155,7 +125,6 @@ export async function runQuitJourney(
       exited: false,
       trace: '',
     }
-    // Owned from the spawn, so a launch that never produces an app is still this run's to end.
     runs.push(run)
     child.once('exit', () => {
       run.exited = true
@@ -169,11 +138,9 @@ export async function runQuitJourney(
     run.browser = browser
     run.page = await firstWindow(browser)
     await run.page.waitForLoadState('networkidle')
-    // Home is the screen a window with no projects opens on; reaching it means the host is up.
     try {
       await run.page.getByRole('navigation', { name: 'Pages' }).waitFor()
     } catch (error) {
-      // A window that never reached a product screen is the failure worth seeing.
       await run.page
         .screenshot({
           path: resolve(options.evidence, `quit-${label}-launch.png`),
@@ -188,7 +155,6 @@ export async function runQuitJourney(
     return run
   }
 
-  /** Whether the app's main process is still there, read from the process table. */
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0)
@@ -217,20 +183,13 @@ export async function runQuitJourney(
     process.kill(run.mainPid!, signal)
   }
 
-  /**
-   * The AppleEvent macOS sends when a reader picks Quit (⌘Q). macOS reports `-128` back when the
-   * app declined the quit — which is what a prevented `before-quit` looks like from outside.
-   */
   const appleQuitEvent = (bundleId: string) =>
     spawnSync(
       'osascript',
       ['-e', `tell application id "${bundleId}" to quit`],
-      {
-        encoding: 'utf8',
-      },
+      { encoding: 'utf8' },
     )
 
-  /** One AppleScript speaking to this pid's UI; needs Accessibility, which a runner may refuse. */
   const uiScript = (pid: number, body: string[]) =>
     spawnSync(
       'osascript',
@@ -248,7 +207,6 @@ export async function runQuitJourney(
       { encoding: 'utf8' },
     )
 
-  /** The app's own Quit menu item: the command ⌘Q sends, addressed to this pid. */
   const quitByMenu = (pid: number) => {
     const result = uiScript(pid, [
       'set processName to name',
@@ -267,21 +225,6 @@ export async function runQuitJourney(
     return result.status === 0 && (result.stdout ?? '').includes('clicked')
   }
 
-  /** Clicks one button of the app's own sheet, e.g. `Cancel` or `Stop and quit`. */
-  const clickSheetButton = (pid: number, label: string) => {
-    const result = uiScript(pid, [
-      'set theSheet to missing value',
-      'try',
-      'set theSheet to sheet 1 of window 1',
-      'end try',
-      'if theSheet is missing value then return "no sheet"',
-      `click button "${label}" of theSheet`,
-      'return "clicked"',
-    ])
-    return result.status === 0 && (result.stdout ?? '').includes('clicked')
-  }
-
-  /** The pids macOS reports for a bundle id, from `lsappinfo`, so a shared id is never assumed. */
   const bundleInstances = (bundleId: string): number[] => {
     const listing = spawnSync('lsappinfo', ['list'], {
       encoding: 'utf8',
@@ -301,10 +244,6 @@ export async function runQuitJourney(
     return pids
   }
 
-  /**
-   * The checked send: a bundle id is not an instance, so the event goes out only when this run
-   * is the only app using it. Every bundle-id quit in this file goes through here.
-   */
   const sendBundleQuit = (bundleId: string, pid: number) => {
     const instances = bundleInstances(bundleId)
     assert(
@@ -315,7 +254,6 @@ export async function runQuitJourney(
     return appleQuitEvent(bundleId)
   }
 
-  /** A quit request that the app is expected to accept. */
   const quitByAppleEvent = (bundleId: string, pid: number) => {
     const result = sendBundleQuit(bundleId, pid)
     assert.equal(
@@ -326,10 +264,6 @@ export async function runQuitJourney(
     return result
   }
 
-  /**
-   * Quits this run's own app. The menu item is per pid; the bundle-id AppleEvent is the fallback
-   * for a runner without Accessibility, still only for this run's pid.
-   */
   const quitThisRun = (run: Run, bundleId: string): 'menu' | 'event' => {
     assert(run.mainPid, `${run.label}: the app's main process was found`)
     if (quitByMenu(run.mainPid)) return 'menu'
@@ -337,18 +271,24 @@ export async function runQuitJourney(
     return 'event'
   }
 
-  const daemonRunning = async (data: string) =>
-    (await getDaemonStatus({ agentDir: data, hostEnv: {} })).running
-
-  const forget = async (data: string, profile: string) => {
-    await stopCheckDaemon(data)
-    await rm(profile, { recursive: true, force: true })
+  const assertZeroDaemon = async (label: string, data: string) => {
+    assert.deepEqual(
+      daemonPids(data),
+      [],
+      `${label}: Desktop must spawn zero vela daemon processes`,
+    )
+    const status = await getDaemonStatus({ agentDir: data, hostEnv: {} })
+    assert.equal(
+      status.running,
+      false,
+      `${label}: no vela daemon should be running in ${data}`,
+    )
   }
 
-  /** One trigger with the default preferences: no dialog, one handshake, the app ends. */
   const triggerCheck = async (label: string, trigger: (run: Run) => string) => {
     const { data, profile, env } = await environment(label)
     const run = await launch(label, env, profile)
+    await assertZeroDaemon(`${label} (after launch)`, data)
     const before = run.trace.length
     const route = trigger(run)
     assert(
@@ -371,18 +311,14 @@ export async function runQuitJourney(
       1,
       `${label}: the allowed quit went through once\n${trace}`,
     )
-    assert(
-      await daemonRunning(data),
-      `${label}: the daemon keeps running with stopDaemonOnQuit off`,
-    )
-    await forget(data, profile)
+    await assertZeroDaemon(`${label} (after quit)`, data)
+    await rm(profile, { recursive: true, force: true })
     results.push(
-      `${label} (${route}): exit under 3 s, one handshake, daemon still running`,
+      `${label} (${route}): exit under 3 s, one handshake, zero vela daemon`,
     )
     return route
   }
 
-  /** Ends one run: its whole group for a development build, the app itself for a package. */
   const stopRun = (run: Run) => {
     if (run.exited) return
     try {
@@ -392,46 +328,10 @@ export async function runQuitJourney(
     } catch {}
   }
 
-  /**
-   * Stops the daemon a check started, and ends it outright before its directory goes away. A
-   * daemon holding a run may not drain, and once the directory is deleted there is no pid left
-   * to signal.
-   */
-  const stopCheckDaemon = async (agentDir: string) => {
-    // The daemon's own command line names the directory this run created, which is what makes
-    // these pids ours to end — and the pid outlives the socket and pid file a draining daemon
-    // has already removed.
-    const pids = daemonPids(agentDir)
-    try {
-      await stopDaemon({ agentDir, hostEnv: {}, timeoutMs: 5_000 })
-    } catch (error) {
-      // A held confirmation can keep the daemon draining after its socket closes.
-      // Preserve unverifiable owners for the supervisor.
-      if (
-        !(error instanceof Error) ||
-        !error.message.startsWith('Failed to stop Vela daemon')
-      )
-        throw error
-      const remaining = daemonPids(agentDir)
-      if (!remaining.length || remaining.some((pid) => !pids.includes(pid)))
-        throw error
-      for (const pid of remaining) process.kill(pid, 'SIGKILL')
-      const deadline = Date.now() + 1500
-      while (remaining.some(alive) && Date.now() < deadline) await sleep(25)
-      if (remaining.some(alive)) throw error
-    }
-  }
-
-  /**
-   * Ends what this run started and nothing else: the app it launched, the daemons those checks
-   * started, then the scratch it created. A check that threw its way past `forget()` still
-   * lands here.
-   */
   const cleanUp = async () => {
     for (const run of runs) stopRun(run)
     await ownedDevSession?.close().catch(() => {})
     ownedDevSession = undefined
-    await Promise.all(dataDirs.map(stopCheckDaemon))
     await rm(scratch, { recursive: true, force: true })
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -443,16 +343,12 @@ export async function runQuitJourney(
   }
 
   try {
-    // ⌘Q is addressed by bundle: the packaged app has its own id, the dev binary shares
-    // Electron's. The journey runs one instance at a time, and a misaddressed event would
-    // fail the exit assertion below rather than pass silently.
     const bundleId = options.executablePath
       ? process.env.VELA_DESKTOP_RELEASE === '1'
         ? 'dev.vela.desktop'
         : 'dev.vela.desktop.dev'
       : 'com.github.Electron'
 
-    // 1-3. The ways the OS or a reader asks the app to quit, with nothing to confirm.
     await triggerCheck('sigterm', (run) => {
       quitBySignal(run, 'SIGTERM')
       return 'signal'
@@ -465,139 +361,9 @@ export async function runQuitJourney(
       quitThisRun(run, bundleId),
     )
     checks.push(
-      'SIGTERM, SIGINT and ⌘Q each end the app within 3 s after one shutdown handshake, and leave the daemon running while `stopDaemonOnQuit` is off.',
+      'SIGTERM, SIGINT and ⌘Q each end single-core Desktop within 3 s after one shutdown handshake, spawning zero vela daemon processes.',
       `The ⌘Q check addressed this run's own pid through the app's Quit menu item (${menuRoute === 'menu' ? 'menu item' : 'bundle-id AppleEvent, after proving it was the only instance'}).`,
     )
-
-    // 4. An active run with `stopDaemonOnQuit: true`: the confirmation owns the decision.
-    const { data, profile, env } = await environment('confirm')
-    await writeFile(
-      env.VELA_DESKTOP_PREFERENCES_PATH!,
-      JSON.stringify({ stopDaemonOnQuit: true }),
-    )
-    const run = await launch('confirm', env, profile)
-    const page = run.page!
-    const projectDir = resolve(scratch, 'confirm-project')
-    await mkdir(projectDir, { recursive: true })
-    const project = await page.evaluate(
-      (cwd) => window.vela.openProject({ cwd }),
-      projectDir,
-    )
-    const receipt = await page.evaluate(
-      ({ projectId }) =>
-        window.vela.submit('local', { projectId, text: 'Hold this run open' }),
-      { projectId: project.id },
-    )
-    assert.equal(typeof receipt.sessionId, 'string')
-
-    // The confirmation is on screen. The app must wait for the reader, not decide by itself.
-    quitBySignal(run, 'SIGTERM')
-    await sleep(3_000)
-    assert.equal(
-      run.exited,
-      false,
-      'An unanswered confirmation keeps the app running',
-    )
-    assert.equal(
-      page.isClosed(),
-      false,
-      'The window stays while the confirmation waits',
-    )
-    assert(
-      (await page.evaluate(() => document.title)).length > 0,
-      'The window still answers while the confirmation waits',
-    )
-    assert.equal(
-      count(run.trace, `${TRACE}disposal settled`),
-      0,
-      'Nothing is disposed before the reader answers',
-    )
-    assert(
-      await daemonRunning(data),
-      'The daemon keeps running while the confirmation waits',
-    )
-
-    // With Accessibility the journey answers the confirmation itself: Cancel once, then the next
-    // quit answers Stop and quit — the native button through the real daemon. A runner without
-    // that permission cannot click a sheet, so it checks the promise instead: a second request
-    // must not answer for the reader.
-    const answered = clickSheetButton(run.mainPid!, 'Cancel')
-    if (answered) {
-      await sleep(2_000)
-      assert.equal(run.exited, false, 'Cancel keeps the app running')
-      assert(await daemonRunning(data), 'Cancel leaves the daemon running')
-      assert.equal(
-        count(run.trace, `${TRACE}disposal settled`),
-        0,
-        'A cancelled quit disposes nothing',
-      )
-      // The same window decides again, and this time the reader says Stop and quit.
-      assert.equal(
-        quitByMenu(run.mainPid!),
-        true,
-        'The app answers its Quit menu item',
-      )
-      await sleep(2_000)
-      assert(
-        clickSheetButton(run.mainPid!, 'Stop and quit'),
-        'Stop and quit closes the second confirmation',
-      )
-      assert(
-        await waitForExit(run, 8_000),
-        'Stop and quit ends the app after a cancelled quit',
-      )
-      assert.equal(
-        await daemonRunning(data),
-        false,
-        'Stop and quit stops the daemon as well',
-      )
-      assert.equal(
-        count(run.trace, `${TRACE}disposal settled`),
-        1,
-        'Only the confirmed quit disposes',
-      )
-      results.push(
-        'confirm: Cancel kept the app and the daemon, and the next quit answered Stop and quit and ended both',
-      )
-      checks.push(
-        'With `stopDaemonOnQuit` on and a run in flight, Cancel in the native confirmation keeps the app and the daemon, and the next quit answered Stop and quit ends both.',
-      )
-    } else {
-      // A second request cannot answer for the reader. ⌘Q, not a second signal: Electron's signal
-      // handler is one-shot, so a second SIGTERM would end the process at the OS level.
-      const refused = sendBundleQuit(bundleId, run.mainPid!)
-      assert.notEqual(
-        refused.status,
-        0,
-        'The app refused a second ⌘Q while the confirmation waited',
-      )
-      assert(
-        `${refused.stderr}${refused.stdout}`.includes('(-128)'),
-        `macOS reports the refusal as a cancelled quit: ${refused.stderr || refused.stdout}`,
-      )
-      await sleep(3_000)
-      assert.equal(
-        run.exited,
-        false,
-        'A second ⌘Q cannot end the app behind the confirmation',
-      )
-      assert.equal(
-        count(run.trace, `${TRACE}before-quit`),
-        1,
-        'The confirmation still owns the one handshake that was opened',
-      )
-      assert.equal(
-        count(run.trace, `${TRACE}quit allowed`),
-        0,
-        'Nothing was allowed through while the confirmation waited',
-      )
-      results.push(
-        'confirm: the window, the app and the daemon waited for an answer, and a second ⌘Q did not give one (no Accessibility: the sheet was not clicked)',
-      )
-      checks.push(
-        'With `stopDaemonOnQuit` on and a run in flight, an unanswered quit confirmation keeps the app, the window and the daemon, and a second ⌘Q cannot answer it.',
-      )
-    }
     return results
   } finally {
     for (const run of runs) {
@@ -645,10 +411,9 @@ async function firstWindow(browser: Browser): Promise<Page> {
   }
 }
 
-/** Standalone entry: `bun scripts/verify-quit.ts [--packaged <app-executable>]`. */
+/** Standalone entry: `bun scripts/quit-journey.ts [--packaged <app-executable>]`. */
 if (import.meta.main) {
   managedScript('quit')
-  // The verification driver also makes SDK calls during cleanup.
   delete process.env.VELA_DAEMON_SOCKET
   const root = resolve(import.meta.dir, '..')
   const packagedAt = process.argv.indexOf('--packaged')

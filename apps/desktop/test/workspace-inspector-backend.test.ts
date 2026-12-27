@@ -11,8 +11,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { VelaRuntime } from '@glows777/vela'
-import { resolveLocalSessionWorkspaceCwd } from '../src/main/runtime-listing.ts'
 import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
 import {
   listWorkspaceDir,
@@ -646,91 +644,6 @@ describe('workspace inspector files backend (local)', () => {
 })
 
 describe('workspace inspector target resolution & remote mocked paths', () => {
-  test('resolveLocalSessionWorkspaceCwd resolves local worktree/location/project and rejects non-local/Lark', async () => {
-    const makeRuntime = (overrides: {
-      session?: Record<string, unknown> | null
-      bindings?: Array<Record<string, unknown>>
-      worktree?: Record<string, unknown> | null
-      project?: Record<string, unknown> | null
-    }) =>
-      ({
-        sessions: {
-          get: async () => overrides.session ?? null,
-        },
-        bindings: {
-          list: async () => overrides.bindings ?? [],
-        },
-        worktrees: {
-          get: async () => overrides.worktree ?? null,
-        },
-        projects: {
-          get: async () => overrides.project ?? null,
-        },
-      }) as unknown as VelaRuntime
-
-    // Active local worktree takes precedence.
-    const wtCwd = await resolveLocalSessionWorkspaceCwd(
-      makeRuntime({
-        session: {
-          id: 's1',
-          projectId: 'p1',
-          worktreeId: 'wt1',
-          location: { environment: 'local', cwd: '/repo' },
-        },
-        worktree: {
-          id: 'wt1',
-          status: 'active',
-          environment: 'local',
-          path: '/repo/.worktrees/s1',
-        },
-        project: { id: 'p1', archived: false, cwd: '/repo' },
-      }),
-      's1',
-    )
-    expect(wtCwd).toBe('/repo/.worktrees/s1')
-
-    // Rejects Lark session.
-    await expect(
-      resolveLocalSessionWorkspaceCwd(
-        makeRuntime({
-          session: { id: 's-lark', projectId: null, worktreeId: null },
-          bindings: [{ channel: 'lark', sessionId: 's-lark', enabled: true }],
-        }),
-        's-lark',
-      ),
-    ).rejects.toThrow(/Local/)
-
-    // Rejects Docker/remote environment session.
-    await expect(
-      resolveLocalSessionWorkspaceCwd(
-        makeRuntime({
-          session: {
-            id: 's-docker',
-            projectId: null,
-            worktreeId: null,
-            location: { environment: 'docker-dev', cwd: '/workspace' },
-          },
-        }),
-        's-docker',
-      ),
-    ).rejects.toThrow(/docker-dev/)
-
-    // Rejects session with no local cwd.
-    await expect(
-      resolveLocalSessionWorkspaceCwd(
-        makeRuntime({
-          session: {
-            id: 's-empty',
-            projectId: null,
-            worktreeId: null,
-            location: null,
-          },
-        }),
-        's-empty',
-      ),
-    ).rejects.toThrow(/no local workspace directory/)
-  })
-
   test('executes remote git status, dir listing, search, and file preview over HerdrClient.machineExec', async () => {
     const calls: HerdrExecOptions[] = []
     const terminal = makeTerminal({

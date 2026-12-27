@@ -12,7 +12,7 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { reconcileHerdrSnapshot } from '../../shared/herdr-snapshot-delta.ts'
-import { shallowEqual } from '../store-snapshot.ts'
+import { shallowEqual } from '../desktop-store.ts'
 
 export { shallowEqual }
 

@@ -1,18 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type {
-  DesktopBridge,
-  Message,
-  Project,
-  Session,
-} from '../src/shared/bridge.ts'
+import type { DesktopBridge, Message } from '../src/shared/bridge.ts'
 import type {
   HerdrBridge,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
-import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
 import {
   initialSettings,
   setupRendererHarness,
@@ -27,28 +21,6 @@ declare global {
   interface Window {
     __msgActionTest?: {
       copied: string[]
-      submits: Array<{
-        sessionId?: string
-        text: string
-        expectedLeafId?: string | null
-        attachments?: Array<{
-          id: string
-          name: string
-          mimeType?: string
-          size: number
-          isImage: boolean
-          dataBase64?: string
-        }>
-      }>
-      branchActions: Array<{
-        sessionId: string
-        action: unknown
-      }>
-      readImageCalls: Array<{
-        sessionId: string
-        messageId: string
-        index: number
-      }>
       herdrSends: Array<{ terminal: string; text: string }>
       herdrKeys: Array<{ terminal: string; keys: string[] }>
       herdrRewinds: Array<{
@@ -66,8 +38,6 @@ declare global {
         messageId?: string
         mode: 'after' | 'before'
       }>
-      failNextSubmit: boolean
-      failNextImageRead: boolean
       failNextResend: boolean
       nextPreviewUnavailable: boolean
       navigateTerminal: (address: string) => void
@@ -115,57 +85,6 @@ function makeTerminal(
 }
 
 async function installActionsFixture() {
-  const project: Project = {
-    id: 'proj-vela',
-    channel: 'local',
-    name: 'Vela Core',
-    cwd: '/fixture/vela',
-    hubSessionId: 'sess-native',
-  }
-  const session: Session = {
-    channel: 'local',
-    sessionId: 'sess-native',
-    chatId: project.id,
-    chatKind: 'direct',
-    projectId: project.id,
-    isHub: true,
-    task: 'Debug timeout',
-    state: 'done',
-    requester: { id: 'owner', name: 'You' },
-    updatedAt: '2026-12-20T09:47:00.000Z',
-  }
-  const projectMessages: Message[] = [
-    {
-      id: 'u1',
-      sessionId: 'sess-native',
-      role: 'user',
-      text: 'Check **audio** `commit` latency',
-      createdAt: '2026-12-20T09:44:00.000Z',
-    },
-    {
-      id: 'a1',
-      sessionId: 'sess-native',
-      role: 'assistant',
-      text: '## Diagnosis\n\n| Round | Result |\n|---|---|\n| #1 | **FAIL** |\n\nSee [docs](https://velab.si) and `commit`.',
-      createdAt: '2026-12-20T09:45:00.000Z',
-    },
-    {
-      id: 'u2',
-      sessionId: 'sess-native',
-      role: 'user',
-      text: 'Run verification on turn 2',
-      images: [{ source: 'original', name: 'trace.png' }],
-      createdAt: '2026-12-20T09:46:00.000Z',
-    },
-    {
-      id: 'a2',
-      sessionId: 'sess-native',
-      role: 'assistant',
-      text: 'Turn 2 verified with `bun test`.',
-      createdAt: '2026-12-20T09:47:00.000Z',
-    },
-  ]
-
   const terminals: HerdrTerminal[] = [
     makeTerminal('t-claude', 'claude', { title: 'Claude Agent' }),
     makeTerminal('t-codex', 'codex', { title: 'Codex Agent' }),
@@ -218,27 +137,8 @@ async function installActionsFixture() {
   }
 
   return page.addInitScript(
-    ({ settings, project, session, projectMessages, herdrSnapshot }) => {
+    ({ settings, herdrSnapshot }) => {
       const copied: string[] = []
-      const submits: Array<{
-        sessionId?: string
-        text: string
-        expectedLeafId?: string | null
-        attachments?: Array<{
-          id: string
-          name: string
-          mimeType?: string
-          size: number
-          isImage: boolean
-          dataBase64?: string
-        }>
-      }> = []
-      const branchActions: Array<{ sessionId: string; action: unknown }> = []
-      const readImageCalls: Array<{
-        sessionId: string
-        messageId: string
-        index: number
-      }> = []
       const herdrSends: Array<{ terminal: string; text: string }> = []
       const herdrKeys: Array<{ terminal: string; keys: string[] }> = []
       const herdrRewinds: Array<{
@@ -289,16 +189,11 @@ async function installActionsFixture() {
 
       const state = {
         copied,
-        submits,
-        branchActions,
-        readImageCalls,
         herdrSends,
         herdrKeys,
         herdrRewinds,
         herdrResends,
         herdrBranches,
-        failNextSubmit: false,
-        failNextImageRead: false,
         failNextResend: false,
         nextPreviewUnavailable: false,
         navigateTerminal: (address: string) => {
@@ -306,51 +201,6 @@ async function installActionsFixture() {
         },
       }
       window.__msgActionTest = state
-
-      const branchInfoState: SessionBranchInfo = {
-        native: true,
-        busy: false,
-        leafId: 'a2',
-        canClone: true,
-        entries: [
-          {
-            id: 'u1',
-            parentId: null,
-            tipId: 'a2',
-            role: 'user',
-            text: projectMessages[0]!.text,
-            active: true,
-            forkPosition: 'before',
-          },
-          {
-            id: 'a1',
-            parentId: 'u1',
-            tipId: 'a2',
-            role: 'assistant',
-            text: projectMessages[1]!.text,
-            active: true,
-            forkPosition: 'at',
-          },
-          {
-            id: 'u2',
-            parentId: 'a1',
-            tipId: 'a2',
-            role: 'user',
-            text: projectMessages[2]!.text,
-            active: true,
-            forkPosition: 'before',
-          },
-          {
-            id: 'a2',
-            parentId: 'u2',
-            tipId: 'a2',
-            role: 'assistant',
-            text: projectMessages[3]!.text,
-            active: true,
-            forkPosition: 'at',
-          },
-        ],
-      }
 
       const transcripts: Record<string, HerdrTranscriptState<Message>> = {}
       for (const term of herdrSnapshot.terminals) {
@@ -385,88 +235,10 @@ async function installActionsFixture() {
 
       const bridge: Partial<DesktopBridge> = {
         settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async () => ({ connected: true }),
-        legacyProjects: async () => [project],
-        sessions: async () => [session],
-        messages: async () => ({ messages: projectMessages }),
-        inspectSession: async (sessionId) => ({
-          sessionId,
-          cwd: '/fixture/vela',
-          modelLabel: 'test-provider/original',
-          thinkingLevel: 'off',
-          availableThinkingLevels: ['off'],
-          usage: { tokens: 0, contextWindow: 1000, percent: 0, costTotal: 0 },
-          activeTools: [],
-          skills: [],
-          promptTemplates: [],
-          commands: [],
-          extensions: [],
-          hooks: { pre: [], post: [] },
-          runningJobs: [],
-          trusted: true,
-        }),
-        listDrivers: async () => [{ id: 'vela', available: true }],
-        driverModels: async () => ({
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        branchInfo: async () => structuredClone(branchInfoState),
-        forkPreview: async () => null,
-        branchAction: async (sessionId, action) => {
-          branchActions.push({ sessionId, action })
-          if (action.kind === 'navigate') {
-            if (action.expectedLeafId !== branchInfoState.leafId) {
-              throw Error('The active branch changed. Refresh and try again.')
-            }
-            const entry = branchInfoState.entries.find(
-              (e) => e.id === action.entryId,
-            )
-            const nextLeaf = action.exact
-              ? action.entryId
-              : (entry?.parentId ?? null)
-            branchInfoState.leafId = nextLeaf
-            return { cancelled: false, leafId: nextLeaf }
-          }
-          return { cancelled: true }
-        },
         copyMessageCode: async (text) => {
           copied.push(text)
         },
-        readUserImage: async (input) => {
-          if (input.thumbnail) return 'data:image/png;base64,iVBORw0KGgo='
-          readImageCalls.push({
-            sessionId: input.sessionId,
-            messageId: input.messageId,
-            index: input.index,
-          })
-          if (state.failNextImageRead) {
-            state.failNextImageRead = false
-            throw Error('Simulated image read failure')
-          }
-          return 'data:image/png;base64,iVBORw0KGgo='
-        },
-        submit: async (_channel, payload) => {
-          submits.push({
-            sessionId: payload.sessionId,
-            text: payload.text,
-            expectedLeafId: payload.expectedLeafId,
-            ...(payload.attachments?.length
-              ? { attachments: payload.attachments }
-              : {}),
-          })
-          if (state.failNextSubmit) {
-            state.failNextSubmit = false
-            throw Error('Simulated submit failure')
-          }
-          return { outcome: 'posted', sessionId: payload.sessionId ?? '' }
-        },
         onEvent: () => () => {},
-        onNavigateSession: () => () => {},
         onOpenSettings: () => () => {},
         herdr: {
           getSnapshot: async () => structuredClone(liveSnapshot),
@@ -780,287 +552,10 @@ async function installActionsFixture() {
     },
     {
       settings: initialSettings,
-      project,
-      session,
-      projectMessages,
       herdrSnapshot,
     },
   )
 }
-
-test('Vela Projects: hover row, frosted overflow menu, Copy MD/Plain, Reply chip lifecycle, native branch Retry, Rewind + UndoBar, and Fork', async () => {
-  const script = await installActionsFixture()
-  try {
-    await page.setViewportSize({ width: 800, height: 600 })
-    await openRenderer()
-    const sidebar = page.getByLabel('Sidebar')
-    await sidebar
-      .getByRole('button', { name: 'Vela Core Local', exact: true })
-      .click()
-
-    const asst1 = page.locator('[data-reading-id="a1"]')
-    const user2 = page.locator('[data-reading-id="u2"]')
-    const asst2 = page.locator('[data-reading-id="a2"]')
-    await asst2.waitFor()
-
-    // Tip message (a2, current leaf) omits Rewind to here; earlier message (a1) offers Rewind.
-    expect(
-      await asst2.getByRole('button', { name: 'Rewind to here' }).count(),
-    ).toBe(0)
-    expect(
-      await asst1.getByRole('button', { name: 'Rewind to here' }).count(),
-    ).toBe(1)
-
-    // Open frosted ⋯ menu on a1 in 800x600 narrow window; verify header, items, zero viewport clipping, Escape focus return.
-    await asst1.hover()
-    const moreBtn = asst1.getByRole('button', { name: 'More message actions' })
-    await moreBtn.click()
-    const menu = page.getByRole('menu', { name: 'Message actions' })
-    await menu.waitFor()
-    expect(await menu.textContent()).toContain('2026')
-    const menuBox = (await menu.boundingBox())!
-    expect(menuBox.x).toBeGreaterThanOrEqual(8)
-    expect(menuBox.y).toBeGreaterThanOrEqual(8)
-    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(792)
-    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(592)
-
-    await page.keyboard.press('Escape')
-    await menu.waitFor({ state: 'hidden' })
-    expect(await moreBtn.evaluate((el) => document.activeElement === el)).toBe(
-      true,
-    )
-
-    // Copy as Markdown vs Copy as Plain Text.
-    await moreBtn.click()
-    await menu.getByRole('menuitem', { name: 'Copy as Markdown' }).click()
-    await asst1.getByRole('button', { name: 'Copied message' }).waitFor()
-    await moreBtn.click()
-    await menu.getByRole('menuitem', { name: 'Copy as Plain Text' }).click()
-    const copied = await page.evaluate(() => window.__msgActionTest!.copied)
-    expect(copied[0]).toContain('## Diagnosis')
-    expect(copied[0]).toContain('**FAIL**')
-    expect(copied[1]).toBe(
-      'Diagnosis\n\nRound | Result\n#1 | FAIL\n\nSee docs and commit.',
-    )
-
-    // Outside click dismisses menu cleanly.
-    await moreBtn.click()
-    await menu.waitFor()
-    await page.mouse.click(10, 10)
-    await menu.waitFor({ state: 'hidden' })
-
-    // Reply Quote Chip lifecycle: attach -> Escape when empty clears -> re-attach -> fail restores chip -> succeed clears & prefixes blockquote.
-    await asst1.hover()
-    await asst1.getByRole('button', { name: 'Reply to message' }).click()
-    const replyChip = page.locator('[data-reply-quote="true"]')
-    await replyChip.waitFor()
-    expect(await replyChip.textContent()).toContain('Replying to Vela')
-    const composer = page.locator('textarea[data-draft="session:sess-native"]')
-    expect(await composer.evaluate((el) => document.activeElement === el)).toBe(
-      true,
-    )
-    await composer.press('Escape')
-    await replyChip.waitFor({ state: 'detached' })
-
-    await asst1.hover()
-    await asst1.getByRole('button', { name: 'Reply to message' }).click()
-    await replyChip.waitFor()
-    await page.evaluate(() => {
-      window.__msgActionTest!.failNextSubmit = true
-    })
-    await composer.fill('Double-check commit timing')
-    await composer.press('Enter')
-    // Failed send restores both raw draft text and Reply Quote Chip.
-    await page.waitForFunction(
-      () => window.__msgActionTest!.submits.length === 1,
-    )
-    await replyChip.waitFor()
-    expect(await composer.inputValue()).toBe('Double-check commit timing')
-    expect(
-      await page.evaluate(() => window.__msgActionTest!.submits[0]!.text),
-    ).toContain('> Diagnosis')
-
-    // Successful send clears Reply Quote Chip and delivers clean blockquote prefix.
-    await composer.press('Enter')
-    await page.waitForFunction(
-      () => window.__msgActionTest!.submits.length === 2,
-    )
-    await replyChip.waitFor({ state: 'detached' })
-    expect(await composer.inputValue()).toBe('')
-    expect(
-      await page.evaluate(() => window.__msgActionTest!.submits[1]!.text),
-    ).toContain('\n\nDouble-check commit timing')
-
-    // Image-read failure aborts native Retry cleanly BEFORE calling navigate or submit.
-    await page.evaluate(() => {
-      window.__msgActionTest!.failNextImageRead = true
-    })
-    await asst2.hover()
-    await asst2.getByRole('button', { name: 'Retry message' }).click()
-    await page.getByText('Simulated image read failure').waitFor()
-    expect(
-      await page.evaluate(() => ({
-        branchCount: window.__msgActionTest!.branchActions.length,
-        submitCount: window.__msgActionTest!.submits.length,
-        readCount: window.__msgActionTest!.readImageCalls.length,
-      })),
-    ).toEqual({ branchCount: 0, submitCount: 2, readCount: 1 })
-
-    // Native branch Retry loads original images BEFORE navigating via exact:false,
-    // and passes both attachments and expectedLeafId on submit.
-    await user2.hover()
-    await user2.getByRole('button', { name: 'Retry message' }).click()
-    await page.waitForFunction(
-      () => window.__msgActionTest!.submits.length === 3,
-    )
-    const retryState = await page.evaluate(() => ({
-      branchAction: window.__msgActionTest!.branchActions.at(-1),
-      submit: window.__msgActionTest!.submits.at(-1),
-      readCall: window.__msgActionTest!.readImageCalls.at(-1),
-    }))
-    expect(retryState.readCall).toEqual({
-      sessionId: 'sess-native',
-      messageId: 'u2',
-      index: 0,
-    })
-    expect(retryState.branchAction).toEqual({
-      sessionId: 'sess-native',
-      action: {
-        kind: 'navigate',
-        entryId: 'u2',
-        exact: false,
-        expectedLeafId: 'a2',
-      },
-    })
-    expect(retryState.submit).toEqual({
-      sessionId: 'sess-native',
-      text: 'Run verification on turn 2',
-      expectedLeafId: 'a1',
-      attachments: [
-        {
-          id: 'retry-img-0-trace.png',
-          name: 'trace.png',
-          mimeType: 'image/png',
-          size: 8,
-          isImage: true,
-          dataBase64: 'iVBORw0KGgo=',
-        },
-      ],
-    })
-
-    // Failed native Retry restores oldLeaf ('a1') cleanly instead of stranding on root.
-    await page.evaluate(() => {
-      window.__msgActionTest!.failNextSubmit = true
-    })
-    const user1 = page.locator('[data-reading-id="u1"]')
-    await user1.hover()
-    await user1.getByRole('button', { name: 'Retry message' }).click()
-    await page.waitForFunction(
-      () => window.__msgActionTest!.submits.length === 4,
-    )
-    await page.waitForFunction(() => {
-      const last = window.__msgActionTest!.branchActions.at(-1)?.action as
-        | { entryId?: string; exact?: boolean }
-        | undefined
-      return last?.entryId === 'a1' && last?.exact === true
-    })
-
-    // Rewind to here navigates to u1 and displays inline rewind undo strip strictly above Composer (zero overlap); clicking Undo restores previous leaf ('a1').
-    await user1.hover()
-    await user1.getByRole('button', { name: 'Rewind to here' }).click()
-    const rewindBanner = page.locator('[data-rewind-undo-banner="true"]')
-    await rewindBanner.waitFor()
-    const bannerBox = (await rewindBanner.boundingBox())!
-    const composerBox = (await page
-      .locator('.vela-composer-anchor')
-      .boundingBox())!
-    expect(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(
-      composerBox.y + 1,
-    )
-    expect(Math.abs(bannerBox.x - composerBox.x)).toBeLessThanOrEqual(2)
-    expect(Math.abs(bannerBox.width - composerBox.width)).toBeLessThanOrEqual(2)
-    const undoBtn = rewindBanner.getByRole('button', {
-      name: 'Undo',
-      exact: true,
-    })
-    await undoBtn.waitFor()
-    await undoBtn.click()
-    await rewindBanner.waitFor({ state: 'detached' })
-    const actionsAfterUndo = await page.evaluate(
-      () => window.__msgActionTest!.branchActions,
-    )
-    expect(actionsAfterUndo.slice(-2)).toEqual([
-      {
-        sessionId: 'sess-native',
-        action: {
-          kind: 'navigate',
-          entryId: 'u1',
-          exact: true,
-          expectedLeafId: 'a1',
-        },
-      },
-      {
-        sessionId: 'sess-native',
-        action: {
-          kind: 'navigate',
-          entryId: 'a1',
-          exact: true,
-          expectedLeafId: 'u1',
-        },
-      },
-    ])
-
-    // Rewind UndoBar dismisses cleanly on Composer send and on switching away to another view.
-    await user1.hover()
-    await user1.getByRole('button', { name: 'Rewind to here' }).click()
-    await undoBtn.waitFor()
-    await composer.fill('New branch after rewind')
-    await composer.press('Enter')
-    await undoBtn.waitFor({ state: 'detached' })
-
-    // Rewind again on u1 -> switch to Herdr terminal -> UndoBar immediately dismisses (zero cross-session leak).
-    await asst1.hover()
-    await asst1.getByRole('button', { name: 'Rewind to here' }).click()
-    await undoBtn.waitFor()
-    await sidebar.getByRole('button', { name: /Claude Agent/ }).click()
-    await undoBtn.waitFor({ state: 'detached' })
-    await sidebar
-      .getByRole('button', { name: 'Vela Core Local', exact: true })
-      .click()
-    await asst1.waitFor()
-
-    // Verify Light, Dark, and High-Contrast themes render menu & Reply chip cleanly in 800x600.
-    for (const theme of ['light', 'dark', 'high-contrast'] as const) {
-      await page.evaluate((t) => {
-        document.documentElement.dataset.theme = t
-      }, theme)
-      await asst1.hover()
-      await moreBtn.click()
-      await menu.waitFor()
-      const box = (await menu.boundingBox())!
-      expect(box.x).toBeGreaterThanOrEqual(8)
-      expect(box.x + box.width).toBeLessThanOrEqual(792)
-      await page.keyboard.press('Escape')
-      await menu.waitFor({ state: 'hidden' })
-    }
-    await page.evaluate(() => {
-      delete document.documentElement.dataset.theme
-    })
-
-    // Fork from here inside ⋯ opens ForkDialog.
-    await asst1.hover()
-    await moreBtn.click()
-    await menu.getByRole('menuitem', { name: 'Fork from here' }).click()
-    const forkDialog = page.getByRole('dialog', {
-      name: 'Fork to new session',
-    })
-    await forkDialog.waitFor()
-    await page.keyboard.press('Escape')
-    await forkDialog.waitFor({ state: 'hidden' })
-  } finally {
-    await script.dispose()
-  }
-}, 60_000)
 
 test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Retry/Edit, Create Branch, and 5-engine matrix', async () => {
   const script = await installActionsFixture()
@@ -1243,7 +738,8 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
       await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
     ).toBe(1)
 
-    // 4. pi (`before` on user -> prefills composer) and Vela (`after` on assistant -> no prefill): Create Branch in ⋯ menu.
+    // 4. pi (`before` on user -> prefills composer): Create Branch in ⋯ menu;
+    //    Vela honestly omits Create Branch in single-core Desktop (use /fork or /tree in Terminal).
     await sidebar.getByRole('button', { name: /Pi Agent/ }).click()
     const piUser = page.locator('[data-reading-id="t-pi-u1"]')
     await piUser.waitFor()
@@ -1264,21 +760,16 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     await velaAsst.waitFor()
     await velaAsst.hover()
     await velaAsst.getByRole('button', { name: 'More message actions' }).click()
-    await page
-      .getByRole('menu', { name: 'Message actions' })
-      .getByRole('menuitem', { name: 'Create Branch' })
-      .click()
-    const velaBranchComposer = page.locator(
-      'textarea[data-draft="herdr:t-vela-branch-after"]',
-    )
-    await velaBranchComposer.waitFor()
-    expect(await velaBranchComposer.inputValue()).toBe('')
+    const velaMenu = page.getByRole('menu', { name: 'Message actions' })
+    await velaMenu.waitFor()
+    expect(
+      await velaMenu.getByRole('menuitem', { name: 'Create Branch' }).count(),
+    ).toBe(0)
+    await page.keyboard.press('Escape')
+    await velaMenu.waitFor({ state: 'hidden' })
     expect(
       await page.evaluate(() => window.__msgActionTest!.herdrBranches),
-    ).toEqual([
-      { terminal: 't-pi', messageId: 't-pi-u1', mode: 'before' },
-      { terminal: 't-vela', messageId: 't-vela-a1', mode: 'after' },
-    ])
+    ).toEqual([{ terminal: 't-pi', messageId: 't-pi-u1', mode: 'before' }])
 
     // 5. AGY live idle: Rewind & Create Branch honestly omitted; Retry surfaces explicit unsupported error without silent herdr.send.
     await sidebar.getByRole('button', { name: /AGY Agent/ }).click()

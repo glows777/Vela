@@ -19,11 +19,7 @@ import {
   composerDraft,
   discardComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
-import {
-  buildDesktopSlashCommands,
-  filterSlashCommands,
-} from '../src/renderer/components/slash-commands.ts'
-import { executeDesktopSlashCommand } from '../src/renderer/components/use-slash-executor.ts'
+import { filterSlashCommands } from '../src/renderer/components/slash-commands.ts'
 import {
   isHerdrTuiCommand,
   shouldSkipHerdrOptimisticBubble,
@@ -181,22 +177,7 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
     }
   })
 
-  test('exposes /ui in Desktop Projects and all 5 Herdr engines slash menus with prefix-only matching', () => {
-    // Vela Projects (active local session, new session / hub, and Lark topic)
-    for (const ctx of [
-      { hasSession: true, isLark: false },
-      { hasSession: false, isLark: false },
-      { hasSession: true, isLark: true },
-    ]) {
-      const cmds = buildDesktopSlashCommands(undefined, ctx)
-      expect(cmds).toContainEqual(UI_SLASH_COMMAND)
-      const uiMatches = filterSlashCommands(cmds, 'ui')
-      expect(uiMatches[0]?.name).toBe('ui')
-      // prefixOnly keeps /ui out of unrelated substring searches
-      const unrelated = filterSlashCommands(cmds, 'interactive')
-      expect(unrelated.some((c) => c.name === 'ui')).toBe(false)
-    }
-
+  test('exposes /ui in all 5 Herdr engines slash menus with prefix-only matching', () => {
     // All 5 Herdr engines (`claude`, `codex`, `pi`, `agy`, `vela`)
     for (const engine of HERDR_ENGINES) {
       const builtins = getBuiltinHerdrCommands(engine)
@@ -204,6 +185,10 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       const uiItems = menu.filter((item) => item.name === 'ui')
       expect(uiItems).toHaveLength(1)
       expect(uiItems[0]).toEqual(UI_SLASH_COMMAND)
+      expect(filterSlashCommands(menu, 'ui')[0]?.name).toBe('ui')
+      expect(
+        filterSlashCommands(menu, 'interactive').some((c) => c.name === 'ui'),
+      ).toBe(false)
 
       const tuiNames = new Set(
         builtins.filter((c) => c.opensTerminal).map((c) => c.name),
@@ -233,28 +218,19 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
     }
   })
 
-  test('executes /ui in Projects composer: bare /ui hints without sending, /ui <req> rewrites outbound turn and restores original text on failure', async () => {
-    const emptyRes = await executeDesktopSlashCommand({ rawText: '/ui' })
-    expect(emptyRes).toEqual({
-      handled: true,
-      notice: UI_COMMAND_EMPTY_HINT,
-    })
+  test('ComposerDraft /ui submission restores original text on failure and blocks bare /ui', async () => {
+    const resolveForDraft = async (capturedRaw: string) => {
+      const res = resolveUiSlashSubmission(capturedRaw)
+      if (res.kind === 'empty') {
+        expect(res.hint).toBe(UI_COMMAND_EMPTY_HINT)
+        return true
+      }
+      if (res.kind === 'expand') {
+        return { handled: false, rewrittenBody: res.expandedText }
+      }
+      return false
+    }
 
-    const spacesRes = await executeDesktopSlashCommand({ rawText: '/UI   ' })
-    expect(spacesRes).toEqual({
-      handled: true,
-      notice: UI_COMMAND_EMPTY_HINT,
-    })
-
-    const expandRes = await executeDesktopSlashCommand({
-      rawText: '/ui capacity calculator',
-    })
-    expect(expandRes).toEqual({
-      handled: false,
-      rewrittenText: formatUiTurnPrompt('capacity calculator'),
-    })
-
-    // End-to-end ComposerDraft submission path: failed send restores original `/ui ...`
     const key = `test:iui-slash:${Date.now()}`
     draftKeys.push(key)
     const draft = composerDraft(key)
@@ -265,11 +241,9 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
     let commandSettled = false
     let deliverCount = 0
     const makeCommand = (capturedRaw: string) => async () => {
-      const res = await executeDesktopSlashCommand({ rawText: capturedRaw })
+      const outcome = await resolveForDraft(capturedRaw)
       commandSettled = true
-      return res.rewrittenText !== undefined
-        ? { handled: res.handled, rewrittenBody: res.rewrittenText }
-        : res.handled
+      return outcome
     }
 
     commandSettled = false
@@ -288,10 +262,8 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       () => commandSettled && deliverCount === 1 && !draft.transient,
     )
     expect(delivered).toEqual([formatUiTurnPrompt('capacity calculator')])
-    // Original user input restored (never polluted with the per-turn expansion suffix)
     expect(draft.text).toBe('/ui capacity calculator')
 
-    // Successful submit clears the draft and delivers the expanded per-turn message
     acceptSend = true
     commandSettled = false
     draft.submit(
@@ -312,7 +284,6 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
     expect(delivered[1]).toBe(formatUiTurnPrompt('capacity calculator'))
     expect(draft.text).toBe('')
 
-    // Bare `/ui` resolves handled=true and never invokes onSend
     draft.write('/ui')
     const bareSent: string[] = []
     let bareCommandHandled: boolean | undefined
@@ -324,9 +295,9 @@ describe('Desktop Composer /ui slash command (Projects & Herdr 5 engines)', () =
       },
       () => true,
       async () => {
-        const res = await executeDesktopSlashCommand({ rawText: '/ui' })
-        bareCommandHandled = res.handled
-        return res.handled
+        const outcome = await resolveForDraft('/ui')
+        bareCommandHandled = outcome === true
+        return outcome
       },
     )
     await waitForDraftCondition(

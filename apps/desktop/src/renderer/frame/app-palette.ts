@@ -1,7 +1,5 @@
 import type {
   DesktopPreferences,
-  Project,
-  Session,
   SettingsState,
   ThemeAppearance,
   ThemePreference,
@@ -15,7 +13,6 @@ import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
-import { projectName, sessionProjectId, visibleSession } from '../format.ts'
 import {
   herdrDisplayTitle,
   herdrEngineTag,
@@ -24,7 +21,6 @@ import {
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { getLocaleState } from '../i18n.tsx'
-import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import {
   buildProjectsV2PaletteItems,
   isProjectV2Terminal,
@@ -79,31 +75,14 @@ function agentPaletteTone(
   return 'idle'
 }
 
-function sessionTone(
-  state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped',
-): 'waiting' | 'running' | 'idle' {
-  if (state === 'waiting') return 'waiting'
-  if (state === 'running' || state === 'queued') return 'running'
-  return 'idle'
-}
-
 export function buildAppPaletteItems({
   locale = getLocaleState().locale,
-  projects,
   projectsV2,
-  sessions,
   herdrSnapshot,
-  activeProject,
   activeAgent,
-  hasSessionsRail,
-  panelOpen,
   sidebarCollapsed,
-  canInspect,
-  inspectorOpen,
   mod,
   shiftMod,
-  openProjectPage,
-  openSession,
   openAgent,
   resumeAgent,
   openNewAgent,
@@ -117,10 +96,6 @@ export function buildAppPaletteItems({
   goRoutines,
   goMemory,
   toggleSidebar,
-  togglePanel,
-  toggleInspector,
-  openProjectSettings,
-  openNewMainSession,
   openGeneralSettings,
   openSettingsSection,
   setTheme,
@@ -133,21 +108,12 @@ export function buildAppPaletteItems({
   updateHerdrSettings,
 }: {
   locale?: SupportedLocale
-  projects: readonly Project[]
   projectsV2?: ProjectsV2PaletteContext
-  sessions: Readonly<Record<string, Session>>
   herdrSnapshot?: HerdrSnapshot
-  activeProject?: Project
   activeAgent?: HerdrTerminal
-  hasSessionsRail: boolean
-  panelOpen: boolean
   sidebarCollapsed: boolean
-  canInspect: boolean
-  inspectorOpen: boolean
   mod: string
   shiftMod: string
-  openProjectPage: (projectId: string, sessionId?: string) => void
-  openSession: (projectId: string | null, sessionId: string) => void
   openAgent?: (address: string) => void
   resumeAgent?: (address: string) => void
   openNewAgent?: () => void
@@ -161,10 +127,6 @@ export function buildAppPaletteItems({
   goRoutines: () => void
   goMemory: () => void
   toggleSidebar: () => void
-  togglePanel: () => void
-  toggleInspector: () => void
-  openProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
-  openNewMainSession?: (project: Project) => void
   openGeneralSettings: () => void
   openSettingsSection: (section: SettingsSection) => void
   setTheme: (theme: ThemePreference) => void
@@ -183,24 +145,6 @@ export function buildAppPaletteItems({
     ctx: projectsV2,
     herdrTerminals: herdrSnapshot?.terminals,
   })
-  const projectMap = new Map(projects.map((item) => [item.id, item]))
-  const projectItems: CommandPaletteItem[] = [
-    ...pv2.projectItems,
-    ...projects.map((item) => ({
-      id: `project:${item.id}`,
-      group: 'Projects' as const,
-      label: projectName(item, locale),
-      detail: item.channel === 'local' ? item.cwd : t('common.channel.lark'),
-      iconKind: (item.channel === 'lark' ? 'lark' : 'local') as
-        | 'lark'
-        | 'local',
-      keywords:
-        item.channel === 'lark'
-          ? bi('lark', 'lark', '飞书 群组')
-          : bi('local', 'local', '本地 项目'),
-      onSelect: () => openProjectPage(item.id),
-    })),
-  ]
 
   const herdrConnected = herdrSnapshot?.connection === 'connected'
   const agentItems: CommandPaletteItem[] =
@@ -272,121 +216,6 @@ export function buildAppPaletteItems({
         })()
       : []
 
-  const sessionItems: CommandPaletteItem[] = Object.values(sessions)
-    .filter((item) => {
-      if (item.archived || item.chatKind === 'quick') return false
-      const pid = sessionProjectId(item)
-      if (!pid || !projectMap.has(pid)) return false
-      return (
-        visibleSession(item) &&
-        (item.channel === 'local' || item.topic !== undefined)
-      )
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map((item) => {
-      const pid = sessionProjectId(item)!
-      const owner = projectMap.get(pid)
-      return {
-        id: `session:${item.sessionId}`,
-        group: 'Sessions',
-        label: item.isHub
-          ? t('common.session.main')
-          : item.task || t('common.session.new'),
-        detail: owner ? projectName(owner, locale) : undefined,
-        iconKind: 'session',
-        tone: sessionTone(item.state),
-        keywords: [
-          item.channel,
-          item.isHub && locale !== 'en' ? 'Main session 主会话' : '',
-        ]
-          .filter(Boolean)
-          .join(' '),
-        onSelect: () => openSession(pid, item.sessionId),
-      }
-    })
-
-  const activeProjectName = activeProject
-    ? projectName(activeProject, locale)
-    : ''
-  const activeProjectNameEn = activeProject
-    ? projectName(activeProject, 'en')
-    : ''
-  const contextualCommands: CommandPaletteItem[] = activeProject
-    ? [
-        ...(openNewMainSession &&
-        (activeProject.channel === 'lark'
-          ? Boolean(activeProject.sessionId)
-          : Boolean(
-              activeProject.hubSessionId ||
-                Object.values(sessions).some(
-                  (s) =>
-                    s.channel === 'local' &&
-                    s.projectId === activeProject.id &&
-                    s.isHub,
-                ),
-            ))
-          ? [
-              {
-                id: 'cmd:new-main-session',
-                group: 'Commands' as const,
-                label: t('nav.palette.cmd.newMainSession', {
-                  project: activeProjectName,
-                }),
-                iconKind: 'new' as const,
-                keywords: bi(
-                  tEn('nav.palette.cmd.newMainSession', {
-                    project: activeProjectNameEn,
-                  }),
-                  tEn('nav.palette.cmd.newMainSessionKeywords'),
-                  t('nav.palette.cmd.newMainSessionKeywords'),
-                ),
-                onSelect: () => openNewMainSession(activeProject),
-              },
-            ]
-          : []),
-        {
-          id: 'cmd:project-settings',
-          group: 'Commands' as const,
-          label: t('nav.palette.cmd.projectSettings', {
-            project: activeProjectName,
-          }),
-          iconKind: 'settings' as const,
-          keywords: bi(
-            tEn('nav.palette.cmd.projectSettings', {
-              project: activeProjectNameEn,
-            }),
-            tEn('nav.palette.cmd.projectSettingsKeywords'),
-            t('nav.palette.cmd.projectSettingsKeywords'),
-          ),
-          onSelect: () => openProjectSettings(activeProject.id, 'general'),
-        },
-        {
-          id: 'cmd:project-instructions',
-          group: 'Commands' as const,
-          label: t('nav.palette.cmd.projectInstructions'),
-          iconKind: 'settings' as const,
-          keywords: bi(
-            tEn('nav.palette.cmd.projectInstructions'),
-            tEn('nav.palette.cmd.projectInstructionsKeywords'),
-            t('nav.palette.cmd.projectInstructionsKeywords'),
-          ),
-          onSelect: () => openProjectSettings(activeProject.id, 'instructions'),
-        },
-        {
-          id: 'cmd:project-environment',
-          group: 'Commands' as const,
-          label: t('nav.palette.cmd.projectEnvironment'),
-          iconKind: 'settings' as const,
-          keywords: bi(
-            tEn('nav.palette.cmd.projectEnvironment'),
-            tEn('nav.palette.cmd.projectEnvironmentKeywords'),
-            t('nav.palette.cmd.projectEnvironmentKeywords'),
-          ),
-          onSelect: () => openProjectSettings(activeProject.id, 'environment'),
-        },
-      ]
-    : []
-
   const activeAgentTitle =
     activeAgent && herdrSnapshot
       ? herdrDisplayTitle(activeAgent, herdrSnapshot)
@@ -412,24 +241,12 @@ export function buildAppPaletteItems({
       : []
 
   const altMod = mod === '⌘' ? '⌥⌘' : 'Alt+Ctrl+'
-  const panelLabelKey =
-    activeProject?.channel === 'local'
-      ? panelOpen
-        ? 'nav.palette.cmd.hideThreadsDrawer'
-        : 'nav.palette.cmd.showThreadsDrawer'
-      : panelOpen
-        ? 'nav.palette.cmd.hideSessionsDrawer'
-        : 'nav.palette.cmd.showSessionsDrawer'
   const sidebarLabelKey = sidebarCollapsed
     ? 'nav.palette.cmd.showSidebar'
     : 'nav.palette.cmd.hideSidebar'
-  const inspectorLabelKey = inspectorOpen
-    ? 'nav.palette.cmd.hideInspector'
-    : 'nav.palette.cmd.showInspector'
 
   const commands: CommandPaletteItem[] = [
     ...pv2.contextualCommands,
-    ...contextualCommands,
     ...agentContextualCommands,
     ...(herdrConnected && openNewAgent
       ? [
@@ -570,40 +387,6 @@ export function buildAppPaletteItems({
       ),
       onSelect: toggleSidebar,
     },
-    ...(hasSessionsRail
-      ? [
-          {
-            id: 'cmd:toggle-panel',
-            group: 'Commands' as const,
-            label: t(panelLabelKey),
-            shortcut: `${shiftMod}I`,
-            iconKind: 'panel' as const,
-            keywords: bi(
-              tEn(panelLabelKey),
-              tEn('nav.palette.cmd.panelKeywords'),
-              t('nav.palette.cmd.panelKeywords'),
-            ),
-            onSelect: togglePanel,
-          },
-        ]
-      : []),
-    ...(canInspect
-      ? [
-          {
-            id: 'cmd:toggle-inspector',
-            group: 'Commands' as const,
-            label: t(inspectorLabelKey),
-            shortcut: `${mod}I`,
-            iconKind: 'panel' as const,
-            keywords: bi(
-              tEn(inspectorLabelKey),
-              tEn('nav.palette.cmd.inspectorKeywords'),
-              t('nav.palette.cmd.inspectorKeywords'),
-            ),
-            onSelect: toggleInspector,
-          },
-        ]
-      : []),
     {
       id: 'cmd:settings',
       group: 'Commands',
@@ -625,12 +408,6 @@ export function buildAppPaletteItems({
           'nav.palette.cmd.settingsModelsKeywords',
           'settings',
         ],
-        [
-          'lark',
-          'nav.palette.cmd.settingsLark',
-          'nav.palette.cmd.settingsLarkKeywords',
-          'lark',
-        ],
         ...(herdrSnapshot && herdrSnapshot.connection !== 'disabled'
           ? [
               [
@@ -651,12 +428,6 @@ export function buildAppPaletteItems({
           'integrations',
           'nav.palette.cmd.settingsIntegrations',
           'nav.palette.cmd.settingsIntegrationsKeywords',
-          'settings',
-        ],
-        [
-          'environments',
-          'nav.palette.cmd.settingsEnvironments',
-          'nav.palette.cmd.settingsEnvironmentsKeywords',
           'settings',
         ],
         [
@@ -757,10 +528,9 @@ export function buildAppPaletteItems({
     updateHerdrSettings,
   })
   return [
-    ...projectItems,
+    ...pv2.projectItems,
     ...agentItems,
     ...pv2.threadItems,
-    ...sessionItems,
     ...inlineItems,
     ...commands,
   ]

@@ -39,9 +39,9 @@ import {
   hudEngineDisplayName,
   resolveHudEngine,
   resolveWithTimeout,
+  shouldSuppressNotifications,
   stripHudTitlePrefix,
 } from '../notification-hud-model.ts'
-import { shouldSuppressNotifications } from '../notifications-model.ts'
 
 const execFileAsync = promisify(execFile)
 const LSAPPINFO_PATH = '/usr/bin/lsappinfo'

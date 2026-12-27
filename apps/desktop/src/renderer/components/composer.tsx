@@ -16,12 +16,14 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { recordComposerTyped } from './approval-keyboard.ts'
-import { ComposerAttachmentStrip } from './composer-attachments.tsx'
+import {
+  ComposerAttachmentStrip,
+  chooseDesktopFiles,
+} from './composer-attachments.tsx'
 import { ComposerActionButtons } from './composer-controls.tsx'
 import { composerDraft } from './composer-drafts.ts'
 import { ComposerReplyQuotes } from './composer-reply-quotes.tsx'
@@ -39,13 +41,13 @@ import {
   filterSlashCommands,
   getActiveSlashQuery,
   type SlashCommandItem,
+  type SlashExecutionResult,
 } from './slash-commands.ts'
 import { SlashMenu } from './slash-menu.tsx'
 import { useComposerErgonomics } from './use-composer-ergonomics.ts'
 import { buildClipboardPasteDraftFiles } from './use-composer-type-focus.ts'
-import type { SlashExecutionResult } from './use-slash-executor.ts'
 
-export const DISMISS_SLASH_EVENT = 'vela:dismiss-slash'
+const DISMISS_SLASH_EVENT = 'vela:dismiss-slash'
 
 export type ComposerToolbarContext = {
   slashOpen: boolean

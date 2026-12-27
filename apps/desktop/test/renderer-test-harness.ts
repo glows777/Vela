@@ -16,9 +16,6 @@ async function buildRendererAssets(desktop: string, outDir: string) {
   await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${outDir} --mode development --logLevel error`
     .cwd(desktop)
     .quiet()
-  await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${outDir}`
-    .cwd(desktop)
-    .quiet()
 }
 
 /**
@@ -96,24 +93,14 @@ export const initialSettings: SettingsState = {
       custom: true,
     },
   ],
-  setup: { required: false },
   locale: 'en',
   resolvedLocale: 'en',
   theme: 'system',
   chatTextSize: 'default',
   folder: '/fixture',
   files: { config: '/fixture/config.json', auth: '/fixture/auth.json' },
-  stopDaemonOnQuit: false,
   pinnedWorkspaces: [],
   workspacePreferences: {},
-  lark: {
-    appId: '',
-    appSecretSaved: false,
-    chats: [],
-    envExpression: false,
-    enabled: false,
-    loaded: false,
-  },
 }
 
 /**
@@ -140,24 +127,12 @@ export function setupRendererHarness(
       join(scratch, 'clear.html'),
       '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:sidebar-width","vela.herdr.drawerWidth","vela:last-view","vela:composer-drafts","vela:composer-stash","vela:composer-history","vela:appearance","vela:locale"])try{localStorage.removeItem(k)}catch{}</script>',
     )
-    await Bun.write(
-      join(scratch, 'preload.cjs'),
-      `
-const { contextBridge, ipcRenderer, webUtils } = require('electron')
-contextBridge.exposeInMainWorld('imageFiles', {
-  chooseFiles: () => ipcRenderer.invoke('choose-files'),
-  getDroppedFilePath: file => webUtils.getPathForFile(file),
-  request: (action, input) => ipcRenderer.invoke('image-test', action, input),
-})`,
-    )
     const entry = join(scratch, 'electron.cjs')
     await Bun.write(
       entry,
       `const { app, BrowserWindow } = require('electron')
-const path = require('node:path')
-require('./image-draft-main.js')
 app.whenReady().then(() => {
-  const window = new BrowserWindow({ show: process.platform === 'linux', width: 1280, height: 800, useContentSize: true, webPreferences: { backgroundThrottling: false, preload: path.join(__dirname, 'preload.cjs') } })
+  const window = new BrowserWindow({ show: process.platform === 'linux', width: 1280, height: 800, useContentSize: true, webPreferences: { backgroundThrottling: false } })
   return window.loadURL('about:blank')
 })`,
     )

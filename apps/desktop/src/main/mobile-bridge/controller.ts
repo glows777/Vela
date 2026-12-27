@@ -329,7 +329,6 @@ export function createMobileBridgeController(
         router: options.router,
         workspaceResolver: options.workspaceResolver,
         configOptions: options.configOptions,
-        enableVelaDaemon: false,
         isVelaDaemonConnected: options.isVelaDaemonConnected,
         fetchFn: options.fetchFn,
         isHerdrFrontmost: options.isHerdrFrontmost,

@@ -1,14 +1,9 @@
-import { Copy, FolderOpen, RotateCw } from 'lucide-react'
+import { Copy, FolderOpen } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DatabaseStorageInfo, SettingsState } from '../../shared/bridge.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import {
-  getDatabaseSize,
-  restartDesktopDaemon,
-  revealDesktopPath,
-} from '../owner-api.ts'
-import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import { styles } from './settings-page-styles.ts'
@@ -36,26 +31,21 @@ function formatDatabaseHint(
     : `vela.db · ${size}`
 }
 
-/** Daemon log path, database storage size, and restart/reveal maintenance actions. */
+/** Local data directory, database storage size, and reveal/copy diagnostic actions. */
 export function LogsData({ settings }: { settings: SettingsState }) {
   const { t } = useI18n()
   const [copiedKey, setCopiedKey] = useState('')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [restarting, setRestarting] = useState(false)
   const [dbInfo, setDbInfo] = useState<DatabaseStorageInfo>()
   const [dbError, setDbError] = useState('')
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  )
   const dbReqRef = useRef(0)
 
   const refreshDatabaseSize = useCallback(async () => {
     const seq = ++dbReqRef.current
     setDbError('')
     try {
-      const info = await getDatabaseSize()
+      const info = await vela.databaseSize()
       if (dbReqRef.current === seq) setDbInfo(info)
     } catch (cause) {
       if (dbReqRef.current === seq) setDbError(errorMessage(cause))
@@ -71,7 +61,6 @@ export function LogsData({ settings }: { settings: SettingsState }) {
     return () => {
       dbReqRef.current += 1
       if (timerRef.current) clearTimeout(timerRef.current)
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
     }
   }, [])
 
@@ -90,27 +79,9 @@ export function LogsData({ settings }: { settings: SettingsState }) {
   const reveal = async (path: string) => {
     setError('')
     try {
-      await revealDesktopPath(path)
+      await vela.revealPath(path)
     } catch (cause) {
       setError(errorMessage(cause))
-    }
-  }
-
-  const handleRestartDaemon = async () => {
-    if (restarting) return
-    setRestarting(true)
-    setError('')
-    setNotice('')
-    try {
-      await restartDesktopDaemon()
-      setNotice(t('settings.logs.restartedNotice'))
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
-      noticeTimerRef.current = setTimeout(() => setNotice(''), 3000)
-      await refreshDatabaseSize()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setRestarting(false)
     }
   }
 
@@ -123,12 +94,6 @@ export function LogsData({ settings }: { settings: SettingsState }) {
       label: t('settings.logs.databaseLabel'),
       value: dbPath,
       hint: dbHint,
-    },
-    {
-      key: 'logPath',
-      label: t('settings.logs.daemonLogLabel'),
-      value: settings.logPath ?? `${settings.folder}/daemon.log`,
-      hint: t('settings.logs.daemonLogHint'),
     },
     {
       key: 'folder',
@@ -164,37 +129,6 @@ export function LogsData({ settings }: { settings: SettingsState }) {
           {error}
         </p>
       ) : null}
-      {notice ? (
-        <output className={styles.microFeedback}>{notice}</output>
-      ) : null}
-
-      <p className={styles.groupLabel}>{t('settings.logs.backgroundGroup')}</p>
-      <div className={styles.card}>
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <div className={styles.cardTitle}>
-              {t('settings.logs.restartButton')}
-            </div>
-            <div className={styles.cardSub}>
-              {t('settings.logs.restartDesc')}
-            </div>
-          </div>
-          <div className={styles.rowActions}>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={restarting}
-              onClick={() => void handleRestartDaemon()}
-            >
-              <RotateCw size={13} aria-hidden="true" />
-              {restarting
-                ? t('settings.logs.restarting')
-                : t('settings.logs.restartButton')}
-            </Button>
-          </div>
-        </div>
-      </div>
 
       <p className={styles.groupLabel}>{t('settings.logs.diagnosticsGroup')}</p>
       <div className={styles.card}>

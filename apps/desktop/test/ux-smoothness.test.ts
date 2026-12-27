@@ -734,23 +734,7 @@ test('smooth local/remote/project switching, #983 dialog exit safety, and polish
       await page.getByRole('dialog').waitFor({ state: 'detached' })
     }
 
-    // 7. #983 + Focus restoration on ImageViewerScope inside Local Project session.
-    await sidebar.getByRole('button', { name: 'Vela Local' }).click()
-    const imgBtn = page.getByRole('button', { name: 'View preview.png' })
-    await imgBtn.waitFor()
-    for (let i = 0; i < 4; i++) {
-      await imgBtn.click()
-      await page.getByRole('dialog').waitFor()
-      await page.waitForTimeout(20)
-      await page.keyboard.press('Escape')
-      await page.getByRole('dialog').waitFor({ state: 'detached' })
-      const focusedLabel = await page.evaluate(() =>
-        document.activeElement?.getAttribute('aria-label'),
-      )
-      expect(focusedLabel).toBe('View preview.png')
-    }
-
-    // 8. Reduced-motion synchronous dialog unmount check.
+    // 7. Reduced-motion synchronous dialog unmount check.
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.keyboard.press(`${mod}+k`)
     await page.getByRole('dialog').waitFor()

@@ -15,11 +15,10 @@ import {
   type DirectModelsConfigState,
   mergeDirectModelsConfig,
 } from '../../shared/models-config.ts'
+import { applyDirectModelsConfig, savePreferences } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { providerOf } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
-import { savePreferences } from '../store.ts'
-import { applyDirectModelsConfig } from '../store-snapshot.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
@@ -218,10 +217,10 @@ export function Models({ settings }: { settings: SettingsState }) {
     void driverSeq
     let active = true
     setDriversError('')
-    const loadDrivers = vela?.modelsConfig
-      ? () => vela.modelsConfig.listDrivers()
-      : () => vela.listDrivers()
-    void loadDrivers()
+    const bridge = vela?.modelsConfig
+    if (!bridge) return
+    void bridge
+      .listDrivers()
       .then((rows) => {
         if (active) setDrivers(rows)
       })

@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Message } from '../../shared/bridge.ts'
+import type { DisplayMessage, Message } from '../../shared/bridge.ts'
 import {
   type HerdrLivePreview,
   type HerdrTerminal,
@@ -21,7 +21,6 @@ import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
@@ -61,8 +60,13 @@ function projectCanonicalToDisplay(
   const prevById = new Map<string, DisplayMessage>()
   for (const item of prev ?? []) prevById.set(item.id, item)
   return turns.map((turn) => {
+    const projectedText =
+      turn.message.role === 'user' && turn.displayText !== undefined
+        ? turn.displayText
+        : turn.message.text
     const nextMsg: DisplayMessage = {
       ...turn.message,
+      ...(projectedText !== turn.message.text ? { text: projectedText } : {}),
       ...(turn.mergedMessageIds.length > 1
         ? { mergedMessageIds: turn.mergedMessageIds }
         : {}),

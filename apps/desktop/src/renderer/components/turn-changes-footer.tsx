@@ -10,7 +10,6 @@ import {
   type TurnChangesSummary,
 } from '../../shared/turn-changes.ts'
 import { useI18n } from '../i18n.tsx'
-import { InspectorNavigation } from '../session/inspector-navigation.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import {
@@ -76,16 +75,14 @@ export function TurnChangesPill({
 
 export function TurnChangesPanel({
   summary,
-  sessionId,
   open,
 }: {
   summary: TurnChangesSummary
-  sessionId: string
+  sessionId?: string
   open: boolean
 }) {
   const { t } = useI18n()
   const turnChangesCtx = useContext(TurnChangesContext)
-  const inspectorNav = useContext(InspectorNavigation)
   const [openPaths, setOpenPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -94,15 +91,9 @@ export function TurnChangesPanel({
   if (summary.files.length === 0) return null
 
   const openInspectorChanges = (relPath?: string) => {
-    if (turnChangesCtx?.onOpenChanges) {
-      turnChangesCtx.onOpenChanges(relPath)
-      return
-    }
-    inspectorNav?.openChanges(sessionId)
+    turnChangesCtx?.onOpenChanges?.(relPath)
   }
-  const canOpenInspector = Boolean(
-    turnChangesCtx?.onOpenChanges || inspectorNav,
-  )
+  const canOpenInspector = Boolean(turnChangesCtx?.onOpenChanges)
   const visibleFiles =
     showAll || summary.files.length <= INITIAL_VISIBLE_FILES + 1
       ? summary.files

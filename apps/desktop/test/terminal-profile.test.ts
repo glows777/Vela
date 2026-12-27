@@ -54,7 +54,7 @@ import {
 import {
   beginTerminalPrefSave,
   finishTerminalPrefSave,
-} from '../src/renderer/store-snapshot.ts'
+} from '../src/renderer/desktop-store.ts'
 import {
   ensureTerminalProfile,
   formatTerminalProfileSummary,

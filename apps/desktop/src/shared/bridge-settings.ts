@@ -1,4 +1,4 @@
-/** Serializable settings, preferences, model setup, and Lark configuration bridge types. */
+/** Serializable settings, preferences, and model setup bridge types. */
 
 import type { EngineId } from './engine.ts'
 import type { LocalePreference, SupportedLocale } from './i18n/locales.ts'
@@ -54,7 +54,7 @@ export type DesktopPreferences = ThemeAppearance & {
   terminalFontSize?: number | null
   /** How embedded terminals handle PTY widths wider than the pane (default `'shrink'`). */
   terminalWidthMode?: TerminalWidthMode
-  stopDaemonOnQuit: boolean
+  stopDaemonOnQuit?: boolean
   chatTextSize: ChatTextSize
   reducedMotion?: boolean
   zoomLevel?: number
@@ -66,8 +66,6 @@ export type DesktopPreferences = ThemeAppearance & {
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
 export type SettingsState = ThemeAppearance & {
-  /** Daemon log file path exposed by Core settings. */
-  logPath?: string
   /** The user directory (VELA_DIR). */
   folder: string
   /** The files a model choice writes. */
@@ -91,7 +89,6 @@ export type SettingsState = ThemeAppearance & {
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
   thinkingLevel?: ThinkingLevel | 'max'
-  stopDaemonOnQuit: boolean
   chatTextSize: ChatTextSize
   reducedMotion?: boolean
   sidebarCollapsed?: boolean
@@ -101,22 +98,8 @@ export type SettingsState = ThemeAppearance & {
   homeDir?: string
   /** Desktop application version, links, and runtime metadata. */
   appInfo?: AppInfo
-  lark: {
-    appId: string
-    appSecretSaved: boolean
-    chats: string[]
-    envExpression: boolean
-    enabled: boolean
-    loaded: boolean
-    startupError?: string
-  }
   providers: SettingsProvider[]
 }
-
-export type LarkSetup =
-  | { appId: string; appSecret?: string }
-  | { removeChat: string }
-  | { enabled: boolean }
 
 export type ProviderApi =
   | 'openai-completions'
