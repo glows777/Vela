@@ -480,7 +480,7 @@ export function parseMessageArgs(
       return true
     }
     if (
-      (action === 'notify' || action === 'ask') &&
+      (action === 'notify' || action === 'ask' || action === 'reply') &&
       flag === '--correlation-id'
     ) {
       correlationId = assertNonEmpty(takeValue(s, flag), flag)
@@ -540,13 +540,17 @@ export function parseMessageArgs(
       break
     }
     case 'reply': {
-      const corrId = state.positionals[0]?.trim()
+      const corrId = correlationId ?? state.positionals[0]?.trim()
       if (!corrId) {
         throw new Error(
-          'vela project message reply requires <correlationId> <message>',
+          'vela project message reply requires <correlationId> <message> (or --correlation-id <id> <message>)',
         )
       }
-      const body = state.positionals.slice(1).join(' ').trim()
+      const bodyTokens =
+        correlationId !== undefined
+          ? state.positionals
+          : state.positionals.slice(1)
+      const body = bodyTokens.join(' ').trim()
       command = {
         subcommand: 'message',
         action: 'reply',

@@ -400,6 +400,32 @@ describe('vela project argument parsing', () => {
         body: 'All clear',
       },
     })
+    expect(
+      parseArgs([
+        'project',
+        'message',
+        'reply',
+        '--correlation-id',
+        'corr_c3',
+        'Ship it now',
+      ]),
+    ).toMatchObject({
+      project: {
+        subcommand: 'message',
+        action: 'reply',
+        correlationId: 'corr_c3',
+        body: 'Ship it now',
+      },
+    })
+    expect(
+      parseArgs(['project', 'message', 'reply', '--correlation-id=corr_stdin']),
+    ).toMatchObject({
+      project: {
+        subcommand: 'message',
+        action: 'reply',
+        correlationId: 'corr_stdin',
+      },
+    })
     expect(parseArgs(['project', 'message', 'pending'])).toMatchObject({
       project: { subcommand: 'message', action: 'pending' },
     })

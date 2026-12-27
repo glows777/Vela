@@ -75,6 +75,45 @@ export async function readTextInput(
   )
 }
 
+function assertInlineArtifactSizeFits(
+  sizeBytes: number,
+  forceBase64: boolean,
+  label: string,
+): void {
+  if (sizeBytes > MAX_INLINE_ARTIFACT_BYTES) {
+    throw new ProjectInputError(
+      `${label} exceeds ${MAX_INLINE_ARTIFACT_BYTES}-byte inline RPC limit (got ${sizeBytes} bytes).`,
+    )
+  }
+  if (forceBase64) {
+    const encodedSize = Math.ceil(sizeBytes / 3) * 4
+    if (encodedSize > MAX_INLINE_ARTIFACT_BYTES) {
+      throw new ProjectInputError(
+        `Base64-encoded ${label} exceeds ${MAX_INLINE_ARTIFACT_BYTES}-byte inline RPC limit (got ${encodedSize} bytes).`,
+      )
+    }
+  }
+}
+
+async function readLocalArtifactFile(
+  absPath: string,
+  forceBase64: boolean,
+  displayPath: string,
+): Promise<Buffer> {
+  const info = await stat(absPath)
+  if (!info.isFile()) {
+    throw new ProjectInputError(
+      `Artifact source "${displayPath}" is not a regular file.`,
+    )
+  }
+  assertInlineArtifactSizeFits(
+    info.size,
+    forceBase64,
+    `Artifact "${displayPath}"`,
+  )
+  return await readFile(absPath)
+}
+
 function encodeInlineBuffer(
   buf: Buffer,
   forceBase64: boolean,
@@ -310,12 +349,21 @@ export async function executeLibraryCommand(
         const buf =
           command.file === '-'
             ? await (source.readStdin ?? readProcessStdin)()
-            : await readFile(resolve(source.cwd, command.file))
+            : await readLocalArtifactFile(
+                resolve(source.cwd, command.file),
+                Boolean(command.base64),
+                command.file,
+              )
         contentPayload = encodeInlineBuffer(buf, Boolean(command.base64))
       } else if (command.sourcePath === undefined) {
         const candidatePath = resolve(source.cwd, command.targetPath)
         const info = await stat(candidatePath).catch(() => null)
         if (info?.isFile()) {
+          assertInlineArtifactSizeFits(
+            info.size,
+            Boolean(command.base64),
+            `Artifact "${command.targetPath}"`,
+          )
           const buf = await readFile(candidatePath)
           contentPayload = encodeInlineBuffer(buf, Boolean(command.base64))
           if (!command.relativePathOverride) {

@@ -156,7 +156,7 @@ Usage:
 Usage:
   vela project message notify <targetSlug> <message...> [--correlation-id <id>] [--hop <1..32>] [--json]
   vela project message ask <targetSlug> <message...> [--timeout <50..600000>] [--correlation-id <id>] [--hop <1..32>] [--json]
-  vela project message reply <correlationId> <message...> [--json]
+  vela project message reply (<correlationId> | --correlation-id <id>) <message...> [--json]
   vela project message pending [--project <slug>] [--json]
   vela project message grants [--project <slug>] [--json]
 `,

@@ -388,6 +388,29 @@ describe('vela project CLI integration (real Unix socket + real HTTP RPC server)
     expect(listMem.exitCode).toBe(0)
     expect(JSON.parse(listMem.stdout)).toHaveLength(1)
 
+    // 2b. C3 P2P ask delivery emits `vela project message reply --correlation-id <id> "<reply>"`
+    const p2pReply = await runCli(
+      [
+        'project',
+        'message',
+        'reply',
+        '--correlation-id',
+        'corr_c3_ask',
+        'Yes, green across the board!',
+        '--json',
+      ],
+      mainEnv,
+    )
+    expect(p2pReply.exitCode).toBe(0)
+    expect(JSON.parse(p2pReply.stdout).echo).toMatchObject({
+      method: 'message',
+      action: 'reply',
+      fromProjectSlug: 'alpha',
+      correlationId: 'corr_c3_ask',
+      body: 'Yes, green across the board!',
+      fromThreadId: 'main_1',
+    })
+
     // 3. Scoped Thread token ACL rejection -> exit code 4 (403)
     const threadEnv = {
       VELA_PROJECT_SOCK: sockPath,

@@ -7,7 +7,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -239,6 +239,24 @@ async function resolveSocketToken(
         message: `Cannot read Projects controller token at ${candidate}: ${error instanceof Error ? error.message : String(error)}`,
       })
     }
+  }
+  const sockStat = await lstat(socketPath).catch((error: unknown) => {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return null
+    throw new ProjectRpcError({
+      kind: 'transport',
+      code,
+      endpoint: socketPath,
+      message: `Cannot inspect Projects socket at ${socketPath}: ${error instanceof Error ? error.message : String(error)}`,
+    })
+  })
+  if (!sockStat) {
+    throw new ProjectRpcError({
+      kind: 'missing_socket',
+      code: 'ENOENT',
+      endpoint: socketPath,
+      message: `Projects RPC socket is unavailable at ${socketPath} (ENOENT). Start Vela Desktop or the Projects host controller, or set VELA_PROJECT_API + VELA_PROJECT_TOKEN for remote access.`,
+    })
   }
   throw new ProjectRpcError({
     kind: 'missing_token',

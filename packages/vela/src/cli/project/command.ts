@@ -392,14 +392,17 @@ async function dispatchProjectCommand(
         typeof resolved.title === 'string' && resolved.title.trim()
           ? resolved.title.trim()
           : command.threadId
+      const resolvedName = `Resolved: ${title}`.slice(0, 256)
+      const resolvedDesc =
+        `Resolution summary for thread ${command.threadId}`.slice(0, 1_000)
       let summaryMemory: unknown
       try {
         summaryMemory = await client.call({
           method: 'memory',
           action: 'quickAdd',
           ...slugField,
-          name: `Resolved: ${title}`,
-          description: `Resolution summary for thread ${command.threadId}`,
+          name: resolvedName,
+          description: resolvedDesc,
           type: 'project',
           text: command.summary,
           sourceThreadId: command.threadId,

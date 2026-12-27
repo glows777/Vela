@@ -219,7 +219,7 @@ When running inside a Project Main Coordinator or Worker terminal, `VELA_PROJECT
 | `vela project resolve <threadId> [--summary <text>]` | Mark a worker thread `done`; optional `--summary` persists a resolution note to project memory. |
 | `vela project memory <list \| read <file> \| search <query> \| save \| add <note> \| delete <file> \| lint>` | Read, search, write, delete, and lint project (or account) memory. |
 | `vela project library <list \| read <path> \| register-artifact <path>>` | Browse the library tree (`--type`, `--sort`), lazily fetch chunked file slices (`--offset`, `--max-bytes`), and register thread artifacts (`--title`, inline upload over local or remote RPC). |
-| `vela project message <notify \| ask \| reply \| pending \| grants>` | Cross-project P2P messaging (`notify <targetSlug> <msg>`, `ask <targetSlug> <msg> [--timeout <ms>]`, `reply <correlationId> <msg>`, `pending`, `grants`). |
+| `vela project message <notify \| ask \| reply \| pending \| grants>` | Cross-project P2P messaging (`notify <targetSlug> <msg>`, `ask <targetSlug> <msg> [--timeout <ms>]`, `reply (<correlationId> \| --correlation-id <id>) <msg>`, `pending`, `grants`). |
 | `vela project handoff [--engine <engine>] [--model <model>] [--effort <effort>] [--reason <text>]` | Hand off the Main Coordinator to a clean session (optionally switching engines). |
 
 Exit codes: `0` success, `1` transport/runtime/RPC error (missing socket, timeout, 400, 500, 503), `2` usage/argument error, `3` authentication failure (`401`), `4` authorization/ACL rejection (`403`), and `5` optimistic lock or state conflict (`409`).

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runProjectCommand } from '../../src/cli/project/command.ts'
@@ -358,10 +358,15 @@ describe('vela project command execution & formatting', () => {
     expect(workerHarness.calls.map((c) => c.request.method)).toEqual(['read'])
   })
 
-  test('resolve supports optional --summary persisted via memory.quickAdd', async () => {
+  test('resolve supports optional --summary persisted via memory.quickAdd and caps long titles at 256 chars', async () => {
+    const longTitle = 'A'.repeat(400)
     const { client, calls } = createFakeClient((req) => {
       if (req.method === 'resolve') {
-        return { id: 'thr_1', title: 'Fix parser', status: 'done' }
+        return {
+          id: req.threadId,
+          title: req.threadId === 'thr_long' ? longTitle : 'Fix parser',
+          status: 'done',
+        }
       }
       if (req.method === 'memory' && req.action === 'quickAdd') {
         return {
@@ -394,6 +399,15 @@ describe('vela project command execution & formatting', () => {
     expect(withSummary.stdout).toContain(
       'Summary saved to memory: resolved-fix-parser.md',
     )
+
+    const withLongTitle = await execCmd(
+      ['resolve', 'thr_long', '--summary', 'Completed'],
+      client,
+    )
+    expect(withLongTitle.code).toBe(0)
+    const quickAddName = String(calls[4]!.request.name)
+    expect(quickAddName.length).toBe(256)
+    expect(quickAddName.startsWith('Resolved: AAA')).toBe(true)
   })
 
   test('library register-artifact uploads local text/binary files inline and chunked library read prints next offset', async () => {
@@ -512,6 +526,47 @@ describe('vela project command execution & formatting', () => {
       content: 'piped body',
       encoding: 'utf8',
     })
+
+    // Oversized local file fails pre-read via stat() check with exit code 2 without issuing RPC.
+    const hugeFile = join(dir, 'huge.bin')
+    writeFileSync(hugeFile, '')
+    truncateSync(hugeFile, 9 * 1024 * 1024)
+    const callsBeforeOversize = calls.length
+    const oversizeFileRes = await execCmd(
+      [
+        'library',
+        'register-artifact',
+        'huge.bin',
+        '--file',
+        hugeFile,
+        '--title',
+        'Too Big',
+      ],
+      client,
+      { cwd: dir },
+    )
+    expect(oversizeFileRes.code).toBe(2)
+    expect(oversizeFileRes.stderr).toContain('inline RPC limit')
+    expect(calls.length).toBe(callsBeforeOversize)
+
+    const b64OversizeFile = join(dir, 'almost-huge.bin')
+    writeFileSync(b64OversizeFile, '')
+    truncateSync(b64OversizeFile, 7 * 1024 * 1024)
+    const b64OversizeRes = await execCmd(
+      [
+        'library',
+        'register-artifact',
+        'almost-huge.bin',
+        '--base64',
+        '--title',
+        'Base64 Too Big',
+      ],
+      client,
+      { cwd: dir },
+    )
+    expect(b64OversizeRes.code).toBe(2)
+    expect(b64OversizeRes.stderr).toContain('Base64-encoded')
+    expect(calls.length).toBe(callsBeforeOversize)
 
     const readChunk = await execCmd(
       ['library', 'read', 'big.log', '--offset', '0', '--max-bytes', '7'],

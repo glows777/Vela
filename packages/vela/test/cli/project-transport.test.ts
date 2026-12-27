@@ -155,14 +155,16 @@ describe('vela project transport', () => {
 
   test('reports actionable errors on missing socket, missing token, and timeout', async () => {
     const dir = makeShortTempDir('vp-err-')
-    const missingTokenClient = createProjectRpcClient({
+    // When both projects.sock and controller token are absent (controller stopped), report missing_socket.
+    const stoppedControllerClient = createProjectRpcClient({
       agentDir: dir,
       env: {},
     })
     await expect(
-      missingTokenClient.call({ method: 'info' }),
+      stoppedControllerClient.call({ method: 'info' }),
     ).rejects.toMatchObject({
-      kind: 'missing_token',
+      kind: 'missing_socket',
+      code: 'ENOENT',
     })
 
     const missingSocketClient = createProjectRpcClient({
@@ -190,6 +192,17 @@ describe('vela project transport', () => {
           hangServer.close(() => resolveClose()),
         ),
     )
+
+    // When socket exists but both VELA_PROJECT_TOKEN and controller token file are absent, report missing_token.
+    const missingTokenClient = createProjectRpcClient({
+      agentDir: dir,
+      env: { VELA_PROJECT_SOCK: hangSock },
+    })
+    await expect(
+      missingTokenClient.call({ method: 'info' }),
+    ).rejects.toMatchObject({
+      kind: 'missing_token',
+    })
 
     const timeoutClient = createProjectRpcClient({
       agentDir: dir,
