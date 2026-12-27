@@ -11,6 +11,7 @@ import type {
   IntelligentUiSkillReasonCode,
   IntelligentUiSkillSnapshot,
   IntelligentUiSkillTarget,
+  ManagedSkillId,
 } from '../../shared/integrations.ts'
 import type {
   OpenArtifactsAgentAction,
@@ -22,14 +23,21 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { styles } from './settings-page-styles.ts'
 
-type SkillReasonMessageKey = Extract<
-  MessageKey,
-  `settings.integrations.skill.reason.${string}`
+type StaticSkillReasonCode = Exclude<
+  IntelligentUiSkillReasonCode,
+  'linked_shared' | 'native_shared' | 'shared_blocked'
 >
 
-const SKILL_REASON_KEYS: Record<
-  IntelligentUiSkillReasonCode,
-  SkillReasonMessageKey
+type StaticSkillReasonMessageKey = Exclude<
+  Extract<MessageKey, `settings.integrations.skill.reason.${string}`>,
+  | 'settings.integrations.skill.reason.linkedShared'
+  | 'settings.integrations.skill.reason.nativeShared'
+  | 'settings.integrations.skill.reason.sharedBlocked'
+>
+
+const STATIC_SKILL_REASON_KEYS: Record<
+  StaticSkillReasonCode,
+  StaticSkillReasonMessageKey
 > = {
   unsafe_parent: 'settings.integrations.skill.reason.unsafeParent',
   inspect_failed: 'settings.integrations.skill.reason.inspectFailed',
@@ -42,10 +50,7 @@ const SKILL_REASON_KEYS: Record<
   external_outdated: 'settings.integrations.skill.reason.externalOutdated',
   external_unavailable:
     'settings.integrations.skill.reason.externalUnavailable',
-  shared_blocked: 'settings.integrations.skill.reason.sharedBlocked',
-  native_shared: 'settings.integrations.skill.reason.nativeShared',
   shared_outdated: 'settings.integrations.skill.reason.sharedOutdated',
-  linked_shared: 'settings.integrations.skill.reason.linkedShared',
   linked_outdated: 'settings.integrations.skill.reason.linkedOutdated',
   linked_external_outdated:
     'settings.integrations.skill.reason.linkedExternalOutdated',
@@ -75,13 +80,21 @@ export function formatUpdateItemLabel(
 ): string {
   const sep = entry.id.indexOf(':')
   const suffix = sep >= 0 ? entry.id.slice(sep + 1) : entry.id
-  if (entry.category === 'intelligent-ui') {
+  if (
+    entry.category === 'intelligent-ui' ||
+    entry.category === 'vela-project'
+  ) {
+    const skillSnapshot =
+      entry.category === 'vela-project'
+        ? snapshot.velaProject
+        : snapshot.intelligentUi
     if (suffix === 'shared') {
-      return t('settings.integrations.skill.sharedTitle')
+      return entry.category === 'vela-project'
+        ? t('settings.integrations.projectSkill.sharedLabel')
+        : t('settings.integrations.skill.sharedTitle')
     }
     return (
-      snapshot.intelligentUi.engines.find((item) => item.id === suffix)
-        ?.title ?? suffix
+      skillSnapshot.engines.find((item) => item.id === suffix)?.title ?? suffix
     )
   }
   if (entry.category === 'hooks') {
@@ -104,9 +117,26 @@ export function formatUpdateItemLabel(
 
 function describeSkillReason(
   code: IntelligentUiSkillReasonCode | undefined,
+  skillId: ManagedSkillId,
   t: TranslateFn,
 ): string | null {
-  return code ? t(SKILL_REASON_KEYS[code]) : null
+  if (!code) return null
+  if (code === 'linked_shared') {
+    return t('settings.integrations.skill.reason.linkedShared', {
+      skill: skillId,
+    })
+  }
+  if (code === 'native_shared') {
+    return t('settings.integrations.skill.reason.nativeShared', {
+      skill: skillId,
+    })
+  }
+  if (code === 'shared_blocked') {
+    return t('settings.integrations.skill.reason.sharedBlocked', {
+      skill: skillId,
+    })
+  }
+  return t(STATIC_SKILL_REASON_KEYS[code])
 }
 
 function describeSkillBadge(
@@ -210,6 +240,7 @@ function describeOpenArtifactsSub(
 }
 
 function SkillActionButtons({
+  skillId,
   target,
   path,
   actions,
@@ -219,6 +250,7 @@ function SkillActionButtons({
   onRequestReplace,
   t,
 }: {
+  skillId: ManagedSkillId
   target: IntelligentUiSkillTarget
   path: string
   actions: readonly IntelligentUiSkillAction[]
@@ -242,7 +274,7 @@ function SkillActionButtons({
         <Button
           variant="secondary"
           size="sm"
-          loading={busyKey === `skill:${target}:install`}
+          loading={busyKey === `skill:${skillId}:${target}:install`}
           disabled={anyBusy}
           onClick={() => onAction(target, 'install')}
         >
@@ -253,7 +285,7 @@ function SkillActionButtons({
         <Button
           variant="primary"
           size="sm"
-          loading={busyKey === `skill:${target}:update`}
+          loading={busyKey === `skill:${skillId}:${target}:update`}
           disabled={anyBusy}
           onClick={() => onAction(target, 'update')}
         >
@@ -264,7 +296,7 @@ function SkillActionButtons({
         <Button
           variant="secondary"
           size="sm"
-          loading={busyKey === `skill:${target}:replace`}
+          loading={busyKey === `skill:${skillId}:${target}:replace`}
           disabled={anyBusy}
           onClick={(event) =>
             onRequestReplace(target, path, event.currentTarget)
@@ -277,7 +309,7 @@ function SkillActionButtons({
         <Button
           variant="ghost"
           size="sm"
-          loading={busyKey === `skill:${target}:remove`}
+          loading={busyKey === `skill:${skillId}:${target}:remove`}
           disabled={anyBusy}
           onClick={() => onAction(target, 'remove')}
         >
@@ -288,7 +320,8 @@ function SkillActionButtons({
   )
 }
 
-export function IntelligentUiSkillSection({
+export function ManagedSkillSection({
+  skillId = 'intelligent-ui',
   snapshot,
   busyKey,
   anyBusy,
@@ -296,6 +329,7 @@ export function IntelligentUiSkillSection({
   onRequestReplace,
   t,
 }: {
+  skillId?: ManagedSkillId
   snapshot: IntelligentUiSkillSnapshot
   busyKey: string | null
   anyBusy: boolean
@@ -310,29 +344,48 @@ export function IntelligentUiSkillSection({
   ) => void
   t: TranslateFn
 }) {
+  const isProjectSkill = skillId === 'vela-project'
+  const groupTitle = isProjectSkill
+    ? t('settings.integrations.projectSkill.group')
+    : t('settings.integrations.skill.group')
+  const groupDesc = isProjectSkill
+    ? t('settings.integrations.projectSkill.desc')
+    : t('settings.integrations.skill.desc')
+  const unavailableText = isProjectSkill
+    ? t('settings.integrations.projectSkill.unavailable')
+    : t('settings.integrations.skill.unavailable')
   const sharedBadge = describeSkillBadge(snapshot.shared.state, t)
   const sharedReason =
-    describeSkillReason(snapshot.shared.reasonCode, t) ??
+    describeSkillReason(snapshot.shared.reasonCode, skillId, t) ??
     t('settings.integrations.skill.sharedDefaultDesc')
 
   return (
     <>
-      <p className={styles.groupLabel}>
-        {t('settings.integrations.skill.group')}
-      </p>
-      <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>
-        {t('settings.integrations.skill.desc')}
-      </p>
-      <div data-integrations-intelligent-ui="true" className={styles.card}>
+      <p className={styles.groupLabel}>{groupTitle}</p>
+      <p className={cn(styles.cardSub, 'm-0 pl-[2px]')}>{groupDesc}</p>
+      <div
+        data-integrations-skill={skillId}
+        data-integrations-intelligent-ui={
+          skillId === 'intelligent-ui' ? 'true' : undefined
+        }
+        data-integrations-vela-project={
+          skillId === 'vela-project' ? 'true' : undefined
+        }
+        className={styles.card}
+      >
         {!snapshot.available ? (
           <div className={styles.cardRow}>
             <span className={styles.cardSub}>
-              {snapshot.error || t('settings.integrations.skill.unavailable')}
+              {snapshot.error || unavailableText}
             </span>
           </div>
         ) : (
           <>
-            <div data-skill-target="shared" className={styles.cardRow}>
+            <div
+              data-skill-id={skillId}
+              data-skill-target="shared"
+              className={styles.cardRow}
+            >
               <div className={styles.cardMain}>
                 <div className={styles.cardTitle}>
                   <span>{t('settings.integrations.skill.sharedTitle')}</span>
@@ -354,6 +407,7 @@ export function IntelligentUiSkillSection({
                 <span className={styles.cardSub}>{sharedReason}</span>
               </div>
               <SkillActionButtons
+                skillId={skillId}
                 target="shared"
                 path={snapshot.shared.path}
                 actions={snapshot.shared.actions}
@@ -367,10 +421,11 @@ export function IntelligentUiSkillSection({
 
             {snapshot.engines.map((engine) => {
               const badge = describeSkillBadge(engine.state, t)
-              const reason = describeSkillReason(engine.reasonCode, t)
+              const reason = describeSkillReason(engine.reasonCode, skillId, t)
               return (
                 <div
                   key={engine.id}
+                  data-skill-id={skillId}
                   data-skill-target={engine.id}
                   className={styles.cardRow}
                 >
@@ -392,6 +447,7 @@ export function IntelligentUiSkillSection({
                     ) : null}
                   </div>
                   <SkillActionButtons
+                    skillId={skillId}
                     target={engine.id}
                     path={
                       engine.reasonCode === 'linked_external_outdated'

@@ -8,6 +8,10 @@ import { z } from 'zod'
 import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
 import { INTEGRATIONS_REQUEST } from './methods.ts'
 
+const ManagedSkillIdSchema = z.enum(['intelligent-ui', 'vela-project'], {
+  error: 'Invalid integrations skill id',
+})
+
 const IntelligentUiSkillTargetSchema = z.enum(
   ['shared', 'vela', 'codex', 'claude', 'agy', 'pi'],
   { error: 'Invalid integrations skill target' },
@@ -61,6 +65,7 @@ export const integrationsRpcContract = defineRpcContract({
         method: z.literal('manageSkill'),
         target: IntelligentUiSkillTargetSchema,
         action: IntelligentUiSkillActionSchema,
+        skillId: ManagedSkillIdSchema.optional(),
       }),
       result: z.unknown(),
     },

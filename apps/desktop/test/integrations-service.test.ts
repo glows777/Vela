@@ -464,6 +464,12 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
       { method: 'execShell' },
       { method: 'manageSkill', target: '../etc', action: 'install' },
       { method: 'manageSkill', target: 'shared', action: 'nuke' },
+      {
+        method: 'manageSkill',
+        target: 'shared',
+        action: 'install',
+        skillId: 'unknown-skill',
+      },
       { method: 'manageHook', id: 'pi', action: 'install' },
       { method: 'manageHook', id: 'agy', action: 'replace' },
       { method: 'manageOpenArtifacts', id: 'cursor', action: 'install' },

@@ -1,10 +1,11 @@
 /**
- * Opt-in cross-engine `intelligent-ui` skill manager (Decision 2A).
+ * Opt-in cross-engine managed skill engine (Decision 2A), shared by
+ * `intelligent-ui` and `vela-project`.
  *
- * Uses `~/.agents/skills/intelligent-ui/` as the canonical shared source
- * (`vela` and `codex` discover `~/.agents/skills` natively) and symlinks
- * `claude`, `agy`, and `pi` per user selection without ever overwriting or
- * removing unmanaged or externally maintained skills unless explicitly replaced.
+ * Uses `~/.agents/skills/<skillId>/` as the canonical shared source (`vela` and
+ * `codex` discover `~/.agents/skills` natively) and symlinks `claude`, `agy`,
+ * and `pi` per user selection without ever overwriting or removing unmanaged or
+ * externally maintained skills unless explicitly replaced.
  */
 
 import { rmSync, unlinkSync } from 'node:fs'
@@ -19,6 +20,7 @@ import type {
   IntelligentUiSkillReasonCode,
   IntelligentUiSkillSnapshot,
   IntelligentUiSkillTarget,
+  ManagedSkillId,
 } from '../../shared/integrations.ts'
 import {
   type EnginePathSpec,
@@ -27,6 +29,7 @@ import {
   INTELLIGENT_UI_SKILL_NAME,
   type IntelligentUiSkillFsOptions,
   inspectRegularSkillDir,
+  isLinkToShared,
   linkOrCopyToEngine,
   lstatSafe,
   pickObservedEnginePath,
@@ -34,12 +37,17 @@ import {
   realpathOrNull,
   removeManagedLinksTo,
   resolveBundledIntelligentUiSkillPath,
+  resolveBundledManagedSkillPath,
   resolveEngineSpecs,
   resolveUserHome,
   writeManagedSkillDirAtomic,
 } from './intelligent-ui-skill-fs.ts'
 
-export { INTELLIGENT_UI_SKILL_META_FILE, resolveBundledIntelligentUiSkillPath }
+export {
+  INTELLIGENT_UI_SKILL_META_FILE,
+  resolveBundledIntelligentUiSkillPath,
+  resolveBundledManagedSkillPath,
+}
 
 type IntelligentUiSkillManageResult = {
   ok: boolean
@@ -160,6 +168,7 @@ function inspectAbsentEngine(
 }
 
 function inspectSymlinkedEngine(
+  skillId: ManagedSkillId,
   spec: EnginePathSpec,
   observedPath: string,
   shared: IntelligentUiSharedStatus,
@@ -213,6 +222,7 @@ function inspectSymlinkedEngine(
       resolvedTarget,
       dirname(resolvedTarget),
       bundledHash,
+      skillId,
     )
     if (ext.state === 'installed' || ext.state === 'external_current') {
       return engineResult(
@@ -246,6 +256,7 @@ function inspectSymlinkedEngine(
 }
 
 function inspectEngineSkill(
+  skillId: ManagedSkillId,
   spec: EnginePathSpec,
   shared: IntelligentUiSharedStatus,
   bundledHash: string | null,
@@ -277,6 +288,7 @@ function inspectEngineSkill(
   if (!info) return inspectAbsentEngine(spec, shared, available)
   if (info.isSymbolicLink()) {
     return inspectSymlinkedEngine(
+      skillId,
       spec,
       observedPath,
       shared,
@@ -288,6 +300,7 @@ function inspectEngineSkill(
     observedPath,
     spec.rootBoundary,
     bundledHash,
+    skillId,
   )
   const actions: IntelligentUiSkillAction[] = []
   if (dirInspect.state === 'outdated' && dirInspect.managed) {
@@ -308,33 +321,37 @@ function inspectEngineSkill(
   )
 }
 
+export function resolveSharedManagedSkillDir(
+  skillId: ManagedSkillId,
+  options?: IntelligentUiSkillOptions,
+): string {
+  return join(resolveUserHome(options), '.agents', 'skills', skillId)
+}
+
 export function resolveSharedIntelligentUiSkillDir(
   options?: IntelligentUiSkillOptions,
 ): string {
-  return join(
-    resolveUserHome(options),
-    '.agents',
-    'skills',
-    INTELLIGENT_UI_SKILL_NAME,
-  )
+  return resolveSharedManagedSkillDir(INTELLIGENT_UI_SKILL_NAME, options)
 }
 
 /**
- * Pure read-only `< 5ms` inspection of the shared `intelligent-ui` skill and
- * all 5 engines (`vela`, `codex`, `claude`, `agy`, `pi`).
+ * Pure read-only `< 5ms` inspection of a shared Vela skill (`intelligent-ui`
+ * or `vela-project`) and all 5 engines (`vela`, `codex`, `claude`, `agy`, `pi`).
  */
-export function inspectIntelligentUiSkill(
+export function inspectManagedSkill(
+  skillId: ManagedSkillId,
   options?: IntelligentUiSkillOptions,
 ): IntelligentUiSkillSnapshot {
   const homeDir = resolveUserHome(options)
   const env = options?.env ?? process.env
-  const bundled = readBundledSkill(options)
+  const bundled = readBundledSkill(skillId, options)
   const available = bundled.content !== null && bundled.hash !== null
-  const sharedPath = resolveSharedIntelligentUiSkillDir(options)
+  const sharedPath = resolveSharedManagedSkillDir(skillId, options)
   const sharedInspected = inspectRegularSkillDir(
     sharedPath,
     homeDir,
     bundled.hash,
+    skillId,
   )
   const shared: IntelligentUiSharedStatus = {
     path: sharedPath,
@@ -347,8 +364,13 @@ export function inspectIntelligentUiSkill(
       ? { reasonCode: sharedInspected.reasonCode }
       : {}),
   }
-  const engines = resolveEngineSpecs(homeDir, env, options?.velaAgentDir).map(
-    (spec) => inspectEngineSkill(spec, shared, bundled.hash, available),
+  const engines = resolveEngineSpecs(
+    homeDir,
+    env,
+    options?.velaAgentDir,
+    skillId,
+  ).map((spec) =>
+    inspectEngineSkill(skillId, spec, shared, bundled.hash, available),
   )
   const hasOutdatedManaged =
     available &&
@@ -367,7 +389,14 @@ export function inspectIntelligentUiSkill(
   }
 }
 
+export function inspectIntelligentUiSkill(
+  options?: IntelligentUiSkillOptions,
+): IntelligentUiSkillSnapshot {
+  return inspectManagedSkill(INTELLIGENT_UI_SKILL_NAME, options)
+}
+
 type ManageContext = {
+  skillId: ManagedSkillId
   homeDir: string
   platform: NodeJS.Platform
   appVersion: string | null
@@ -378,6 +407,7 @@ type ManageContext = {
 }
 
 function makeResult(
+  skillId: ManagedSkillId,
   target: IntelligentUiSkillTarget,
   action: IntelligentUiSkillAction,
   ok: boolean,
@@ -388,7 +418,7 @@ function makeResult(
     ok,
     target,
     action,
-    snapshot: inspectIntelligentUiSkill(options),
+    snapshot: inspectManagedSkill(skillId, options),
     ...(error ? { error } : {}),
   }
 }
@@ -406,13 +436,32 @@ function requireBundledSrc(
   return {
     ok: false,
     result: makeResult(
+      ctx.skillId,
       target,
       action,
       false,
       ctx.options,
-      ctx.bundled.error || 'Bundled intelligent-ui skill is unavailable.',
+      ctx.bundled.error || `Bundled ${ctx.skillId} skill is unavailable.`,
     ),
   }
+}
+
+function writeSkill(
+  ctx: ManageContext,
+  targetDir: string,
+  rootBoundary: string,
+  src: { content: string; hash: string },
+  allowOverwriteExisting: boolean,
+): void {
+  writeManagedSkillDirAtomic(
+    targetDir,
+    rootBoundary,
+    src.content,
+    src.hash,
+    ctx.appVersion,
+    allowOverwriteExisting,
+    ctx.skillId,
+  )
 }
 
 function handleSharedAction(
@@ -421,14 +470,14 @@ function handleSharedAction(
 ): IntelligentUiSkillManageResult {
   const { shared } = ctx.before
   const reply = (ok: boolean, error?: string) =>
-    makeResult('shared', action, ok, ctx.options, error)
+    makeResult(ctx.skillId, 'shared', action, ok, ctx.options, error)
 
   if (action === 'remove') {
     if (shared.state === 'absent') return reply(true)
     if (!shared.managed) {
       return reply(
         false,
-        'Refusing to remove an unmanaged or externally installed intelligent-ui skill.',
+        `Refusing to remove an unmanaged or externally installed ${ctx.skillId} skill.`,
       )
     }
     removeManagedLinksTo(ctx.specs, shared.path)
@@ -444,17 +493,10 @@ function handleSharedAction(
     if (shared.state !== 'absent') {
       return reply(
         false,
-        'Shared intelligent-ui skill already exists and will not be overwritten automatically.',
+        `Shared ${ctx.skillId} skill already exists and will not be overwritten automatically.`,
       )
     }
-    writeManagedSkillDirAtomic(
-      shared.path,
-      ctx.homeDir,
-      src.content,
-      src.hash,
-      ctx.appVersion,
-      false,
-    )
+    writeSkill(ctx, shared.path, ctx.homeDir, src, false)
     return reply(true)
   }
 
@@ -466,14 +508,7 @@ function handleSharedAction(
         'Only Vela-managed outdated skills can be updated automatically.',
       )
     }
-    writeManagedSkillDirAtomic(
-      shared.path,
-      ctx.homeDir,
-      src.content,
-      src.hash,
-      ctx.appVersion,
-      true,
-    )
+    writeSkill(ctx, shared.path, ctx.homeDir, src, true)
     return reply(true)
   }
 
@@ -493,34 +528,14 @@ function handleSharedAction(
     ) {
       return reply(
         false,
-        'Refusing to replace a symlink or non-directory at ~/.agents/skills/intelligent-ui.',
+        `Refusing to replace a symlink or non-directory at ~/.agents/skills/${ctx.skillId}.`,
       )
     }
-    writeManagedSkillDirAtomic(
-      shared.path,
-      ctx.homeDir,
-      src.content,
-      src.hash,
-      ctx.appVersion,
-      true,
-    )
+    writeSkill(ctx, shared.path, ctx.homeDir, src, true)
     return reply(true)
   }
 
   throw new TypeError(`Unknown skill action: ${String(action)}`)
-}
-
-function isLinkToShared(
-  candidatePath: string,
-  rootBoundary: string,
-  sharedPath: string,
-): boolean {
-  if (hasUnsafeParentChain(candidatePath, rootBoundary)) return false
-  const infoRes = lstatSafe(candidatePath)
-  if (!infoRes.ok || !infoRes.stat?.isSymbolicLink()) return false
-  const resolved = realpathOrNull(candidatePath)
-  const realShared = realpathOrNull(sharedPath)
-  return Boolean(resolved && realShared && resolved === realShared)
 }
 
 function handleEngineAction(
@@ -534,7 +549,7 @@ function handleEngineAction(
     throw new TypeError(`Unknown skill engine target: ${String(target)}`)
   }
   const reply = (ok: boolean, error?: string) =>
-    makeResult(target, action, ok, ctx.options, error)
+    makeResult(ctx.skillId, target, action, ok, ctx.options, error)
   const sharedPath = ctx.before.shared.path
   const observedPath = engineBefore.path
   const observedRes =
@@ -560,7 +575,7 @@ function handleEngineAction(
       if (otherLinked.length > 0) {
         return reply(
           false,
-          `Shared ~/.agents/skills/intelligent-ui is still linked by ${otherLinked.map((e) => e.title).join(', ')}. Remove the shared skill directly to uninstall across all engines.`,
+          `Shared ~/.agents/skills/${ctx.skillId} is still linked by ${otherLinked.map((e) => e.title).join(', ')}. Remove the shared skill directly to uninstall across all engines.`,
         )
       }
       return { ...handleSharedAction('remove', ctx), target }
@@ -611,35 +626,21 @@ function handleEngineAction(
       )
     }
     if (ctx.before.shared.state === 'absent') {
-      writeManagedSkillDirAtomic(
-        sharedPath,
-        ctx.homeDir,
-        src.content,
-        src.hash,
-        ctx.appVersion,
-        false,
-      )
+      writeSkill(ctx, sharedPath, ctx.homeDir, src, false)
     } else if (
       ctx.before.shared.state === 'outdated' &&
       ctx.before.shared.managed
     ) {
       // Refresh an outdated Vela-managed shared source before linking so
       // newly installed engines never land immediately in an outdated state.
-      writeManagedSkillDirAtomic(
-        sharedPath,
-        ctx.homeDir,
-        src.content,
-        src.hash,
-        ctx.appVersion,
-        true,
-      )
+      writeSkill(ctx, sharedPath, ctx.homeDir, src, true)
     } else if (
       ctx.before.shared.state === 'external_outdated' ||
       ctx.before.shared.state === 'unmanaged'
     ) {
       return reply(
         false,
-        'Shared ~/.agents/skills/intelligent-ui is unmanaged or differs from bundled; replace or resolve it first.',
+        `Shared ~/.agents/skills/${ctx.skillId} is unmanaged or differs from bundled; replace or resolve it first.`,
       )
     }
     if (!spec.nativeShared) {
@@ -650,6 +651,7 @@ function handleEngineAction(
         ctx.platform,
         src,
         ctx.appVersion,
+        ctx.skillId,
       )
     }
     return reply(true)
@@ -668,14 +670,7 @@ function handleEngineAction(
     ) {
       return { ...handleSharedAction('update', ctx), target }
     }
-    writeManagedSkillDirAtomic(
-      observedPath,
-      spec.rootBoundary,
-      src.content,
-      src.hash,
-      ctx.appVersion,
-      true,
-    )
+    writeSkill(ctx, observedPath, spec.rootBoundary, src, true)
     return reply(true)
   }
 
@@ -707,14 +702,7 @@ function handleEngineAction(
         `Refusing to replace non-directory at ${observedPath}.`,
       )
     }
-    writeManagedSkillDirAtomic(
-      observedPath,
-      spec.rootBoundary,
-      src.content,
-      src.hash,
-      ctx.appVersion,
-      true,
-    )
+    writeSkill(ctx, observedPath, spec.rootBoundary, src, true)
     return reply(true)
   }
 
@@ -722,27 +710,30 @@ function handleEngineAction(
 }
 
 /**
- * Installs, updates, explicitly replaces, or removes the `intelligent-ui`
- * skill for either the shared `~/.agents/skills/intelligent-ui` source or a
- * specific engine (`vela`, `codex`, `claude`, `agy`, `pi`).
+ * Installs, updates, explicitly replaces, or removes a Vela-managed skill
+ * (`intelligent-ui` or `vela-project`) for either the shared
+ * `~/.agents/skills/<skillId>` source or a specific engine.
  */
-export function manageIntelligentUiSkill(
+export function manageManagedSkill(
+  skillId: ManagedSkillId,
   target: IntelligentUiSkillTarget,
   action: IntelligentUiSkillAction,
   options?: IntelligentUiSkillOptions,
 ): IntelligentUiSkillManageResult {
   const homeDir = resolveUserHome(options)
   const ctx: ManageContext = {
+    skillId,
     homeDir,
     platform: options?.platform ?? process.platform,
     appVersion: options?.appVersion?.trim() || null,
-    bundled: readBundledSkill(options),
+    bundled: readBundledSkill(skillId, options),
     specs: resolveEngineSpecs(
       homeDir,
       options?.env ?? process.env,
       options?.velaAgentDir,
+      skillId,
     ),
-    before: inspectIntelligentUiSkill(options),
+    before: inspectManagedSkill(skillId, options),
     options,
   }
   try {
@@ -751,6 +742,7 @@ export function manageIntelligentUiSkill(
       : handleEngineAction(target, action, ctx)
   } catch (error) {
     return makeResult(
+      skillId,
       target,
       action,
       false,
@@ -758,4 +750,12 @@ export function manageIntelligentUiSkill(
       error instanceof Error ? error.message : String(error),
     )
   }
+}
+
+export function manageIntelligentUiSkill(
+  target: IntelligentUiSkillTarget,
+  action: IntelligentUiSkillAction,
+  options?: IntelligentUiSkillOptions,
+): IntelligentUiSkillManageResult {
+  return manageManagedSkill(INTELLIGENT_UI_SKILL_NAME, target, action, options)
 }

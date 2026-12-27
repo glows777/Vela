@@ -340,33 +340,29 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
           a.state === 'broken' ? ('broken' as const) : ('outdated' as const),
       })),
     }
-    return {
-      intelligentUi: {
+    const makeAbsentSkill = (skillId: string, hash: string) => {
+      const path = `/Users/test/.agents/skills/${skillId}`
+      const base = {
+        path,
+        state: 'absent' as const,
+        managed: false,
+        actions: ['install' as const],
+      }
+      return {
         available: true,
-        bundledPath: '/app/examples/skills/intelligent-ui/SKILL.md',
-        bundledHash: '0123456789abcdef',
-        bundledShortHash: '01234567',
-        shared: {
-          path: '/Users/test/.agents/skills/intelligent-ui',
-          state: 'absent' as const,
-          managed: false,
-          installedHash: null,
-          installedAppVersion: null,
-          actions: ['install' as const],
-        },
+        bundledPath: `/app/examples/skills/${skillId}/SKILL.md`,
+        bundledHash: hash,
+        bundledShortHash: hash.slice(0, 8),
+        shared: { ...base, installedHash: null, installedAppVersion: null },
         engines: [
-          {
-            id: 'vela' as const,
-            title: 'Vela',
-            path: '/Users/test/.agents/skills/intelligent-ui',
-            nativeShared: true,
-            state: 'absent' as const,
-            managed: false,
-            actions: ['install' as const],
-          },
+          { id: 'vela' as const, title: 'Vela', nativeShared: true, ...base },
         ],
         hasOutdatedManaged: false,
-      },
+      }
+    }
+    return {
+      intelligentUi: makeAbsentSkill('intelligent-ui', '0123456789abcdef'),
+      velaProject: makeAbsentSkill('vela-project', 'fedcba9876543210'),
       hooks: {
         agy: {
           state: 'absent' as const,
@@ -397,20 +393,18 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
 
   const noop = async () => {}
   const noopSub = () => () => {}
+  const okIntegration = async () => ({
+    ok: true,
+    snapshot: buildIntegrationsSnapshot(),
+  })
 
   w.vela = {
     platform: 'darwin',
     integrations: {
       getBadge: async () => buildIntegrationsSnapshot().badge,
       getSnapshot: async () => buildIntegrationsSnapshot(),
-      manageSkill: async () => ({
-        ok: true,
-        snapshot: buildIntegrationsSnapshot(),
-      }),
-      manageHook: async () => ({
-        ok: true,
-        snapshot: buildIntegrationsSnapshot(),
-      }),
+      manageSkill: okIntegration,
+      manageHook: okIntegration,
       manageOpenArtifacts: async (id: string, action: string) => {
         log.oaAgentManageCalls.push({ id, action })
         const entry = oaAgents.find((a) => a.id === id)

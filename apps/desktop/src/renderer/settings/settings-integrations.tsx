@@ -1,8 +1,8 @@
 /**
  * `Settings › Integrations` hub: unified inspection and explicit management of
- * local skills (`intelligent-ui`), host context & external engine hooks,
- * shared artifact agent plugins, the packaged CLI launcher, and read-only
- * Vela-managed internal scripts. Nothing is ever installed automatically.
+ * local skills (`intelligent-ui`, `vela-project`), host context & external
+ * engine hooks, shared artifact agent plugins, the packaged CLI launcher, and
+ * read-only Vela-managed internal scripts. Nothing is ever installed automatically.
  */
 
 import { RefreshCw } from 'lucide-react'
@@ -13,6 +13,7 @@ import type {
   IntegrationsSnapshot,
   IntelligentUiSkillAction,
   IntelligentUiSkillTarget,
+  ManagedSkillId,
 } from '../../shared/integrations.ts'
 import type {
   OpenArtifactsAgentAction,
@@ -37,7 +38,7 @@ import {
 } from './settings-integrations-hooks.tsx'
 import {
   formatUpdateItemLabel,
-  IntelligentUiSkillSection,
+  ManagedSkillSection,
   OpenArtifactsIntegrationsSection,
 } from './settings-integrations-skill.tsx'
 import { styles } from './settings-page-styles.ts'
@@ -64,6 +65,7 @@ export function SettingsIntegrations({
     text: string
   } | null>(null)
   const [pendingReplace, setPendingReplace] = useState<{
+    skillId: ManagedSkillId
     target: IntelligentUiSkillTarget
     path: string
     trigger: HTMLButtonElement | null
@@ -168,11 +170,15 @@ export function SettingsIntegrations({
   )
 
   const handleSkillAction = useCallback(
-    (target: IntelligentUiSkillTarget, action: IntelligentUiSkillAction) => {
+    (
+      skillId: ManagedSkillId,
+      target: IntelligentUiSkillTarget,
+      action: IntelligentUiSkillAction,
+    ) => {
       const api = vela?.integrations
       if (!api) return
-      runAction(`skill:${target}:${action}`, () =>
-        api.manageSkill(target, action),
+      runAction(`skill:${skillId}:${target}:${action}`, () =>
+        api.manageSkill(target, action, skillId),
       )
     },
     [runAction],
@@ -321,13 +327,39 @@ export function SettingsIntegrations({
         ) : null
       ) : (
         <>
-          <IntelligentUiSkillSection
+          <ManagedSkillSection
+            skillId="intelligent-ui"
             snapshot={snapshot.intelligentUi}
             busyKey={busyKey}
             anyBusy={anyBusy}
-            onAction={handleSkillAction}
+            onAction={(target, action) =>
+              handleSkillAction('intelligent-ui', target, action)
+            }
             onRequestReplace={(target, path, trigger) =>
-              setPendingReplace({ target, path, trigger })
+              setPendingReplace({
+                skillId: 'intelligent-ui',
+                target,
+                path,
+                trigger,
+              })
+            }
+            t={t}
+          />
+          <ManagedSkillSection
+            skillId="vela-project"
+            snapshot={snapshot.velaProject}
+            busyKey={busyKey}
+            anyBusy={anyBusy}
+            onAction={(target, action) =>
+              handleSkillAction('vela-project', target, action)
+            }
+            onRequestReplace={(target, path, trigger) =>
+              setPendingReplace({
+                skillId: 'vela-project',
+                target,
+                path,
+                trigger,
+              })
             }
             t={t}
           />
@@ -368,14 +400,15 @@ export function SettingsIntegrations({
           title={t('settings.integrations.skill.replaceConfirmTitle')}
           description={t('settings.integrations.skill.replaceConfirmDesc', {
             path: pendingReplace.path,
+            skill: pendingReplace.skillId,
           })}
           trigger={pendingReplace.trigger}
           onCancel={() => setPendingReplace(null)}
           onConfirm={() => {
             if (anyBusy) return
-            const target = pendingReplace.target
+            const { skillId, target } = pendingReplace
             setPendingReplace(null)
-            handleSkillAction(target, 'replace')
+            handleSkillAction(skillId, target, 'replace')
           }}
         />
       ) : null}

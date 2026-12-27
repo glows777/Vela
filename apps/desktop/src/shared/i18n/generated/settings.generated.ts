@@ -111,7 +111,9 @@ export type SimpleMessageKey =
   | "settings.integrations.hooks.hideDiff" | "settings.integrations.hooks.invalidJsonFallback"
   | "settings.integrations.hooks.openHerdr" | "settings.integrations.hooks.previewDiff"
   | "settings.integrations.loading" | "settings.integrations.manageInIntegrations"
-  | "settings.integrations.note" | "settings.integrations.scripts.desc"
+  | "settings.integrations.note" | "settings.integrations.projectSkill.desc"
+  | "settings.integrations.projectSkill.group" | "settings.integrations.projectSkill.sharedLabel"
+  | "settings.integrations.projectSkill.unavailable" | "settings.integrations.scripts.desc"
   | "settings.integrations.scripts.group" | "settings.integrations.scripts.herdrShellRestTitle"
   | "settings.integrations.scripts.notCreated" | "settings.integrations.scripts.piTelemetryTitle"
   | "settings.integrations.skill.badgeAbsent" | "settings.integrations.skill.badgeExternalCurrent"
@@ -129,11 +131,8 @@ export type SimpleMessageKey =
   | "settings.integrations.skill.reason.inspectFailed"
   | "settings.integrations.skill.reason.linkedExternalOutdated"
   | "settings.integrations.skill.reason.linkedOutdated"
-  | "settings.integrations.skill.reason.linkedShared"
   | "settings.integrations.skill.reason.locallyModified"
   | "settings.integrations.skill.reason.missingSkillFile"
-  | "settings.integrations.skill.reason.nativeShared"
-  | "settings.integrations.skill.reason.sharedBlocked"
   | "settings.integrations.skill.reason.sharedOutdated"
   | "settings.integrations.skill.reason.unmanagedEntry"
   | "settings.integrations.skill.reason.unreadableDir"
@@ -266,7 +265,10 @@ export interface ParameterizedMessageParams {
   readonly "settings.integrations.hooks.codexExternalDesc": { readonly cmd: string | number; readonly flag: string | number }
   readonly "settings.integrations.hooks.desktopFlagsDesc": { readonly flag: string | number }
   readonly "settings.integrations.scripts.toggle": { readonly count: number }
-  readonly "settings.integrations.skill.replaceConfirmDesc": { readonly path: string | number }
+  readonly "settings.integrations.skill.reason.linkedShared": { readonly skill: string | number }
+  readonly "settings.integrations.skill.reason.nativeShared": { readonly skill: string | number }
+  readonly "settings.integrations.skill.reason.sharedBlocked": { readonly skill: string | number }
+  readonly "settings.integrations.skill.replaceConfirmDesc": { readonly path: string | number; readonly skill: string | number }
   readonly "settings.integrations.updateAll": { readonly count: string | number }
   readonly "settings.integrations.updateAllDone": { readonly count: number }
   readonly "settings.integrations.updateAllError": { readonly details: string | number }
