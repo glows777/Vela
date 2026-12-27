@@ -31,43 +31,12 @@ import {
   hudEngineDisplayName,
   NotificationHudStore,
 } from '../src/main/notification-hud-model.ts'
-import {
-  createNotificationLifecycleController,
-  resolveNotificationPayload,
-} from '../src/main/notifications-model.ts'
-import {
-  buildActiveWorkConfirmation,
-  buildUnknownStateConfirmation,
-  confirmAndStopBeforeQuit,
-  type QuitConfirmation,
-} from '../src/main/quit-decision.ts'
-import {
-  buildTrayMenuEntries,
-  buildTraySnapshot,
-  formatTrayStatusText,
-} from '../src/main/tray-model.ts'
-import type { Session } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
 import type { SupportedLocale } from '../src/shared/i18n/index.ts'
 
 afterEach(() => {
   setMainLocale('en')
 })
-
-function makeSession(overrides: Partial<Session> = {}): Session {
-  return {
-    channel: 'local',
-    sessionId: 'sess-1',
-    chatId: 'proj-1',
-    chatKind: 'direct',
-    projectId: 'proj-1',
-    task: 'Fix auth redirect',
-    state: 'done',
-    requester: { id: 'local-user', name: 'You' },
-    updatedAt: '2026-12-22T10:00:00.000Z',
-    ...overrides,
-  }
-}
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
@@ -226,86 +195,7 @@ describe('main i18n: application menu & about panel', () => {
   })
 })
 
-describe('main i18n: tray menu, tooltips, and context menus', () => {
-  test('formats tray status text and menu entries in en and zh-Hans across states', () => {
-    const waitingSessions = Array.from({ length: 7 }, (_, i) =>
-      makeSession({
-        sessionId: `w-${i + 1}`,
-        task: i === 6 ? '' : `Task ${i + 1}`,
-        state: 'waiting',
-        updatedAt: `2026-12-22T10:0${i}:00.000Z`,
-      }),
-    )
-
-    const zhSnap = buildTraySnapshot({
-      sessions: waitingSessions,
-      larkEnabled: true,
-      larkConnected: true,
-      locale: 'zh-Hans',
-    })
-    expect(zhSnap.waitingItems[0]).toMatchObject({
-      title: '未命名会话',
-      subtitle: '等待你的回复',
-    })
-    expect(formatTrayStatusText(zhSnap, 'zh-Hans')).toBe('Vela · 7 项待你确认')
-
-    const zhEntries = buildTrayMenuEntries(zhSnap, true, 'zh-Hans')
-    expect(zhEntries[0]).toEqual({
-      type: 'header',
-      label: 'Vela · 7 项待你确认',
-    })
-    expect(zhEntries).toContainEqual({ type: 'header', label: '待你确认' })
-    expect(zhEntries).toContainEqual({
-      type: 'header',
-      label: '还有 1 项待你确认…',
-    })
-    expect(zhEntries).toContainEqual({
-      type: 'toggle_lark',
-      label: 'Lark · 已开启',
-      checked: true,
-      enabled: true,
-    })
-    expect(zhEntries).toContainEqual({
-      type: 'toggle_window',
-      label: '隐藏 Vela',
-    })
-    expect(zhEntries).toContainEqual({ type: 'quit', label: '退出 Vela' })
-
-    const zhOffline = buildTraySnapshot({
-      sessions: [],
-      larkEnabled: false,
-      larkConnected: false,
-      disconnected: true,
-      locale: 'zh-Hans',
-    })
-    expect(zhOffline.errorSummary).toBe('后台服务已断开（重连中…）')
-    expect(formatTrayStatusText(zhOffline, 'zh-Hans')).toBe(
-      'Vela · 已离线（重连中…）',
-    )
-    expect(buildTrayMenuEntries(zhOffline, false, 'zh-Hans')).toContainEqual({
-      type: 'toggle_window',
-      label: '显示 Vela',
-    })
-
-    const errSnap = buildTraySnapshot({
-      sessions: [
-        makeSession({
-          state: 'stopped',
-          lastFailure: { runId: 'r1', message: 'boom' },
-        }),
-      ],
-      larkEnabled: false,
-      larkConnected: false,
-      locale: 'zh-Hans',
-    })
-    expect(formatTrayStatusText(errSnap, 'en')).toBe(
-      'Vela · 1 session stopped with error',
-    )
-    expect(formatTrayStatusText(errSnap, 'zh-Hans')).toBe(
-      'Vela · 1 个会话异常停止',
-    )
-  })
-
+describe('main i18n: context menus and open-dialog options', () => {
   test('localizes default context menus and open-dialog options while preserving renderer labels', () => {
     const editableZh = buildDefaultContextMenuDescriptors(
       {
@@ -452,117 +342,7 @@ describe('main i18n: floating alert HUD HTML, state chips, and OS notifications'
     expect(store.nextExpiryDelayMs(now)).toBe(first.card.durationMs)
   })
 
-  test('hot-switches OS notification payloads for Vela Project and Herdr controllers without restart', async () => {
-    let activeLocale: SupportedLocale = 'en'
-    const delivered: Array<{
-      nativeTitle: string
-      body: string
-      subtitle: string
-    }> = []
-
-    const projectController = createNotificationLifecycleController({
-      onNavigateSession: () => {},
-      getLocale: () => activeLocale,
-      present: (input) => {
-        delivered.push({
-          nativeTitle: input.nativeTitle,
-          body: input.body,
-          subtitle: input.subtitle,
-        })
-        return undefined
-      },
-      env: {},
-    })
-
-    const session = makeSession({ task: 'Deploy release' })
-    projectController.notifyRuntimeEvent({
-      event: {
-        version: 1,
-        seq: 1,
-        sessionId: 'sess-1',
-        runId: 'r-1',
-        timestamp: '2026-12-22T10:00:00.000Z',
-        type: 'run_finished',
-        status: 'completed',
-      },
-      session,
-      windowFocused: false,
-    })
-
-    activeLocale = 'zh-Hans'
-    projectController.notifyRuntimeEvent({
-      event: {
-        version: 1,
-        seq: 2,
-        sessionId: 'sess-1',
-        runId: 'r-2',
-        timestamp: '2026-12-22T10:01:00.000Z',
-        type: 'run_finished',
-        status: 'completed',
-      },
-      session,
-      windowFocused: false,
-    })
-    projectController.notifyRuntimeEvent({
-      event: {
-        version: 1,
-        seq: 3,
-        sessionId: 'sess-1',
-        runId: 'r-3',
-        timestamp: '2026-12-22T10:02:00.000Z',
-        type: 'approval_requested',
-        approvalId: 'apr-1',
-        toolCallId: 'tc-1',
-        toolName: 'wait_for_input',
-        summary: '',
-        input: {},
-      },
-      session,
-      windowFocused: false,
-    })
-    projectController.dispose()
-
-    expect(delivered).toEqual([
-      {
-        nativeTitle: 'Deploy release',
-        body: 'Finished and ready to review.',
-        subtitle: 'Vela Project · Local',
-      },
-      {
-        nativeTitle: 'Deploy release',
-        body: '已完成，可以查看结果。',
-        subtitle: 'Vela 项目 · 本地',
-      },
-      {
-        nativeTitle: '待你确认 · Deploy release',
-        body: '需要你的确认才能继续',
-        subtitle: 'Vela 项目 · 本地',
-      },
-    ])
-
-    expect(
-      resolveNotificationPayload({
-        event: {
-          version: 1,
-          seq: 4,
-          sessionId: 'sess-1',
-          runId: 'r-4',
-          timestamp: '2026-12-22T10:03:00.000Z',
-          type: 'run_finished',
-          status: 'failed',
-          error: '',
-        },
-        session: makeSession({ channel: 'lark', task: '' }),
-        windowFocused: false,
-        locale: 'zh-Hans',
-      }),
-    ).toMatchObject({
-      title: '异常停止 · Lark 会话',
-      body: '运行异常停止，请查看。',
-      subtitle: 'Vela 项目 · Lark',
-    })
-
-    // Herdr notifications also hot-switch via getLocale().
+  test('hot-switches OS notification payloads for Herdr controller without restart', async () => {
     const herdrPayloads: HerdrNotificationPayload[] = []
     let herdrLocale: SupportedLocale = 'zh-Hans'
     const herdrController = new HerdrNotificationController({
@@ -622,43 +402,7 @@ describe('main i18n: floating alert HUD HTML, state chips, and OS notifications'
   })
 })
 
-describe('main i18n: native dialogs and main-process live locale services', () => {
-  test('quit confirmations localize buttons, message, and detail for zh-Hans', async () => {
-    const activeZh = buildActiveWorkConfirmation('zh-Hans')
-    expect(activeZh).toEqual({
-      type: 'question',
-      buttons: ['停止并退出', '取消'],
-      cancelId: 1,
-      message: '仍有会话或定时唤醒正在运行。',
-      detail: '停止后台服务将会中断正在进行的任务。',
-    })
-
-    const unknownZh = buildUnknownStateConfirmation('zh-Hans')
-    expect(unknownZh.buttons).toEqual([
-      '停止并退出',
-      '保持后台运行并退出',
-      '取消',
-    ])
-
-    const asked: QuitConfirmation[] = []
-    const ok = await confirmAndStopBeforeQuit({
-      stopDaemonOnQuit: true,
-      locale: 'zh-Hans',
-      inspectWork: async () => 'active-work',
-      daemonRunning: async () => true,
-      ask: async (confirmation) => {
-        asked.push(confirmation)
-        return { response: 1 }
-      },
-      stopDaemon: async () => {},
-      dispose: async () => {},
-      reconnectAfterFailedStop: () => {},
-      reportStopFailure: async () => {},
-    })
-    expect(ok).toBe(false)
-    expect(asked).toEqual([activeZh])
-  })
-
+describe('main i18n: main-process live locale services', () => {
   test('setMainLocale dynamically updates Herdr modes, approvals, side-chat errors, and Tailscale errors', async () => {
     expect(getMainLocale()).toBe('en')
     setMainLocale('zh-Hans')

@@ -13,14 +13,13 @@ import type {
   TerminalOptionAsMeta,
   TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
-import { errorMessage } from './errors.ts'
-import { ensureTerminalBundledFonts } from './herdr/terminal-fonts.ts'
-import { getTerminalProfile } from './owner-api.ts'
 import {
   getTerminalPrefSaveState,
   onTerminalPrefCommitted,
   waitForTerminalPrefSave,
-} from './store-snapshot.ts'
+} from './desktop-store.ts'
+import { errorMessage } from './errors.ts'
+import { ensureTerminalBundledFonts } from './herdr/terminal-fonts.ts'
 import { vela } from './vela.ts'
 
 type Listener = (snapshot: TerminalProfileSnapshot | null) => void
@@ -44,7 +43,7 @@ function resolveProfileFetcher():
   | (() => Promise<TerminalProfileSnapshot>)
   | null {
   if (typeof vela?.getTerminalProfile === 'function') {
-    return () => getTerminalProfile()
+    return () => vela.getTerminalProfile()
   }
   if (
     typeof window !== 'undefined' &&

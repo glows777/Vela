@@ -1,8 +1,8 @@
+import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { SupportedLocale, TranslateFn } from '../../shared/i18n/index.ts'
-import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
-import { countWord, sessionProjectId } from '../format.ts'
+import { countWord } from '../format.ts'
 import { herdrTerminalTone } from '../herdr/herdr-sidebar-model.ts'
 import {
   buildHerdrRunInput,
@@ -11,7 +11,6 @@ import {
 } from '../herdr/new-agent-dialog.tsx'
 import { LOCAL_MACHINE_VALUE } from '../herdr/new-agent-spaces.ts'
 import { classifyHerdrTerminal, pathBasename } from '../herdr/view-helpers.ts'
-import type { Snapshot } from '../store.ts'
 
 export const HERDR_PICK_PREFIX = 'herdr:'
 
@@ -88,30 +87,19 @@ export function homeHeadline(
 }
 
 export function homeSummary(
-  snapshot: Snapshot,
   t: TranslateFn,
   herdrSnapshot?: HerdrSnapshot,
   projectsV2?: { projectCount: number; workingCount: number },
 ): string {
-  const lark = snapshot.connections.lark
-  const legacyRunning = Object.values(snapshot.sessions).filter(
-    (session) =>
-      !session.archived &&
-      session.chatKind !== 'quick' &&
-      sessionProjectId(session) !== null &&
-      (session.state === 'running' || session.state === 'queued'),
-  ).length
-  const running = legacyRunning + (projectsV2?.workingCount ?? 0)
-  const projectCount = projectsV2
-    ? projectsV2.projectCount + snapshot.projects.length
-    : snapshot.projects.length
+  const running = projectsV2?.workingCount ?? 0
+  const projectCount = projectsV2?.projectCount ?? 0
   const herdrLive =
     herdrSnapshot?.connection === 'connected'
       ? herdrSnapshot.terminals.filter(
           (term) =>
             term.state === 'live' &&
             classifyHerdrTerminal(term) === 'agent' &&
-            (!projectsV2 || !term.labels[PROJECT_LABEL_KEY]?.trim()),
+            !term.labels[PROJECT_LABEL_KEY]?.trim(),
         ).length
       : 0
   return [
@@ -121,11 +109,6 @@ export function homeSummary(
     t('nav.home.summaryProjects', { count: projectCount }),
     herdrLive > 0
       ? t('nav.home.summaryAgentsLive', { count: herdrLive })
-      : undefined,
-    lark
-      ? lark.connected
-        ? t('nav.home.summaryLarkOn')
-        : t('nav.home.summaryLarkOff')
       : undefined,
   ]
     .filter(Boolean)
@@ -167,7 +150,7 @@ export function buildHomeHerdrLaunch({
   worktreeBaseRef,
 }: HomeHerdrLaunchPayload) {
   const trimmedFirst = text.trim()
-  const displayFirst = stripUiTurnContract(trimmedFirst)
+  const displayFirst = normalizeUserTurnDisplay(trimmedFirst).displayText
   const trimmedCwd = cwd?.trim() ?? ''
   const trimmedSpaceId = spaceId?.trim()
   const targetMachine = machine?.trim() || null

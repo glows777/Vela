@@ -67,7 +67,6 @@ async function verify() {
     configOptions: { configPath: join(scratch, 'mobile-bridge.json') },
     herdrOptions: { socketPath: run.env.HC_SOCKET, home },
     userDataDir: home,
-    enableVelaDaemon: false,
     notificationEnv: {},
   })
   run.defer(() => bridge.dispose())

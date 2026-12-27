@@ -7,11 +7,13 @@ import type {
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
-import { redPNG } from './image-draft-renderer.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+
+const redPNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {

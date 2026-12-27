@@ -9,7 +9,7 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../shared/bridge.ts'
-import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
+import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import { extractToolMcpApp } from '../artifacts/mcp-tool-meta.ts'
 import {
   assistantBlocks,
@@ -19,8 +19,6 @@ import {
 } from '../output-image-parts.ts'
 import { userMedia } from '../user-image-slots.ts'
 import { clipToolInput } from './vela-tool-input-clip.ts'
-
-export { clipToolInput }
 
 export type BridgedMessage = {
   id: string
@@ -72,7 +70,7 @@ export function compareMessagesChronological(
 }
 
 /** Returns whether a user message carries a leading or paragraph-level `[Background note] ` block. */
-export function hasBackgroundNotePrefix(text: string): boolean {
+function hasBackgroundNotePrefix(text: string): boolean {
   return BACKGROUND_NOTE_PREFIX_RE.test(text)
 }
 
@@ -96,7 +94,7 @@ export function visibleUserMessageText(
       visible = dreamHumanText
     }
   }
-  return stripUiTurnContract(visible)
+  return normalizeUserTurnDisplay(visible).displayText
 }
 
 function clipToolOutput(text: string): string {
@@ -123,7 +121,7 @@ function formatContentParts(content: readonly unknown[]): string | undefined {
 }
 
 /** Converts a Vela tool result payload into a bounded readable preview string. */
-export function formatToolOutputPreview(raw: unknown): string | undefined {
+function formatToolOutputPreview(raw: unknown): string | undefined {
   if (raw == null) return undefined
   if (isOutputImagePart(raw)) return '[image]'
   if (typeof raw === 'string') {
@@ -208,10 +206,7 @@ function isToolResultError(rec: Record<string, unknown>): boolean {
   )
 }
 
-export function extractToolResults(
-  content: unknown,
-  source?: ToolResultSource,
-) {
+function extractToolResults(content: unknown, source?: ToolResultSource) {
   if (!Array.isArray(content)) return []
   const detailsByCall =
     source?.details &&
@@ -283,7 +278,7 @@ export function foldToolResults(
   }
 }
 
-export function extractToolCalls(
+function extractToolCalls(
   content: unknown,
   source?: ToolResultSource,
 ): MessageToolCall[] {

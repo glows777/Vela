@@ -7,10 +7,6 @@ import {
   parseMcpToolName,
 } from '../src/main/artifacts/mcp-tool-meta.ts'
 import {
-  foldToolResults,
-  mapStreamRuntimeEvent,
-} from '../src/main/runtime-stream.ts'
-import {
   discoverSessionArtifacts,
   isSubstantialInlineArtifact,
   matchInlineCodeArtifact,
@@ -134,75 +130,23 @@ describe('Final Integration: MCP App tool extraction & stream/history folding', 
     })
   })
 
-  test('foldToolResults, mapStreamRuntimeEvent, and messagesEqual propagate mcpApp end-to-end', () => {
+  test('messagesStructurallyEqual detects mcpApp additions cleanly', () => {
     const call: MessageToolCall = {
       id: 'call-1',
       name: 'mcp__analytics__inspect_metrics',
       input: { range: '24h' },
-      status: 'running',
-    }
-    const byId = new Map<string, MessageToolCall>([[call.id, call]])
-    foldToolResults(
-      [
-        {
-          type: 'tool_result',
-          toolCallId: 'call-1',
-          toolName: 'mcp__analytics__inspect_metrics',
-          output: { type: 'text', value: 'Latency: 42ms' },
-        },
-      ],
-      byId,
-      {
-        id: 'tool-msg-1',
-        details: {
-          'call-1': {
-            content: [{ type: 'text', text: 'Latency: 42ms' }],
-            structuredContent: { p95Ms: 42 },
-            _meta: {
-              ui: {
-                resourceUri: 'ui://analytics/dashboard.html',
-                prefersBorder: false,
-              },
-            },
-          },
+      status: 'done',
+      mcpApp: {
+        server: 'analytics',
+        tool: 'inspect_metrics',
+        resourceUri: 'ui://analytics/dashboard.html',
+        prefersBorder: false,
+        toolResult: {
+          content: [{ type: 'text', text: 'Latency: 42ms' }],
+          structuredContent: { p95Ms: 42 },
         },
       },
-    )
-    expect(call.status).toBe('done')
-    expect(call.mcpApp).toEqual({
-      server: 'analytics',
-      tool: 'inspect_metrics',
-      resourceUri: 'ui://analytics/dashboard.html',
-      prefersBorder: false,
-      toolResult: {
-        content: [{ type: 'text', text: 'Latency: 42ms' }],
-        structuredContent: { p95Ms: 42 },
-      },
-    })
-
-    // Live stream event path
-    const streamEv = mapStreamRuntimeEvent({
-      type: 'tool_finished',
-      seq: 7,
-      timestamp: '2026-12-20T14:00:01.000Z',
-      sessionId: 'sess-final',
-      runId: 'run-1',
-      toolCallId: 'call-1',
-      toolName: 'mcp__analytics__inspect_metrics',
-      isError: false,
-      durationMs: 120,
-      result: 'Latency: 42ms',
-      details: {
-        content: [{ type: 'text', text: 'Latency: 42ms' }],
-        _meta: { ui: { resourceUri: 'ui://analytics/dashboard.html' } },
-      },
-    })
-    expect(streamEv?.type).toBe('tool_finished')
-    if (streamEv?.type === 'tool_finished') {
-      expect(streamEv.mcpApp?.resourceUri).toBe('ui://analytics/dashboard.html')
     }
-
-    // messagesStructurallyEqual detects mcpApp additions cleanly
     const baseMsg = makeMessage('m1', {
       tools: [{ id: 'call-1', name: call.name, status: 'done' }],
     })

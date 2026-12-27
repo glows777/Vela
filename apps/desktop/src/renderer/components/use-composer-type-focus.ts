@@ -7,10 +7,6 @@
  */
 
 import { type RefObject, useEffect, useRef } from 'react'
-import {
-  hasDesktopClipboardFiles,
-  readDesktopClipboardFiles,
-} from '../owner-api.ts'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'
 import { type DraftFile, localFile } from './draft-files.ts'
@@ -165,13 +161,17 @@ export function buildClipboardPasteDraftFiles(
   hasPlainText: boolean,
   pendingLabel = 'Pasted files',
 ): DraftFile[] {
-  if (hasDesktopClipboardFiles()) {
+  if (
+    typeof vela?.hasClipboardFiles === 'function' &&
+    typeof vela?.readClipboardFiles === 'function' &&
+    vela.hasClipboardFiles()
+  ) {
     return [
       {
         id: crypto.randomUUID(),
         name: pendingLabel,
         image: false,
-        read: readDesktopClipboardFiles,
+        read: () => vela.readClipboardFiles!(),
       },
     ]
   }

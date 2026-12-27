@@ -8,11 +8,8 @@ import { testArgs } from './test-args.ts'
 // Bun partitions the sorted manifest into four contiguous slices by cumulative weight,
 // so keep weights aligned with real isolated wall times (not summed concurrent test times).
 const FILE_WEIGHTS: Record<string, number> = {
-  'apps/desktop/test/renderer-state-waves.test.ts': 147_500,
-  'apps/desktop/test/renderer-state.test.ts': 105_500,
-  'apps/desktop/test/renderer-state-drafts.test.ts': 80_000,
+  'apps/desktop/test/renderer-herdr-and-mobile.test.ts': 45_000,
   'apps/desktop/test/workspace-inspector-ui.test.tsx': 78_000,
-  'apps/desktop/test/session-inspector-workspace.test.ts': 55_500,
   'packages/vela/test/unit/daemon/installation.test.ts': 44_000,
   'test/e2e/update.test.ts': 35_500,
   'test/e2e/cli.test.ts': 34_500,
@@ -180,14 +177,10 @@ if (import.meta.main) {
     // Keep the three monolithic renderer-state*.test.ts Electron suites on separate
     // 3-way macOS shards so two Electron windows never contend on 3-vCPU runners.
     const desktopWeights: Record<string, number> = {
-      'test/renderer-state-drafts.test.ts': 35_000,
-      'test/renderer-state-waves.test.ts': 160_000,
-      'test/renderer-state.test.ts': 160_000,
+      'test/renderer-herdr-and-mobile.test.ts': 45_000,
       'test/issue-961-962-965.test.ts': 38_000,
       'test/herdr-model-picker.test.ts': 28_000,
       'test/herdr-cmd-context.test.ts': 14_000,
-      'test/post-s4-fixes.test.ts': 6_400,
-      'test/verify-quick-chat-trace.test.ts': 6_000,
     }
     const desktopManifest = (
       await $`git ls-files -z -- apps/desktop/test test/unit/desktop-drafts.test.ts`.text()

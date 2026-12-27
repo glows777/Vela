@@ -4,11 +4,6 @@ import { writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import {
-  initialSnapshot,
-  submitLocalFlow,
-} from '../../apps/desktop/src/renderer/store-state.ts'
-import type { Message } from '../../apps/desktop/src/shared/bridge.ts'
-import {
   connectRuntime,
   startDaemonServer,
 } from '../../packages/vela/src/daemon/index.ts'
@@ -218,54 +213,18 @@ for (const disconnect of [false, true])
       })
       try {
         await rt.steer('s', 'legacy', [{ data, mimeType }])
-        let messages: Message[] = []
-        let notice = '',
-          unknown = false
-        const outcome = await submitLocalFlow({
-          sessionId: 's',
-          projectId: null,
-          text: 'caption',
-          attachments: [
-            {
-              id: 'one',
-              name: 'same.png',
-              isImage: true,
-              mimeType,
-              dataBase64: data,
-              size: bytes.length,
-            },
-          ],
-          getSnapshot: () => ({
-            ...initialSnapshot,
-            messages: { s: messages },
-          }),
-          mergeMessages: (_, rows) => {
-            messages = rows
-          },
-          publish: (patch) => {
-            messages = patch.messages!.s!
-          },
-          onUnknown: () => {
-            unknown = true
-          },
-          formatError: String,
-          report: (text) => {
-            notice = text
-          },
-          submit: async () => {
-            await rt.steer(
-              's',
-              'caption',
-              [{ data, mimeType, blobId: 'original' }],
-              { clientMessageId: 'desk-42' },
-            )
-            return { outcome: 'posted' }
-          },
-        })
-        expect(outcome).toBe(disconnect ? 'unknown' : 'rejected')
-        expect(unknown).toBe(disconnect)
-        expect(messages).toHaveLength(disconnect ? 1 : 0)
-        expect(notice).toContain(
+        let errorMsg = ''
+        try {
+          await rt.steer(
+            's',
+            'caption',
+            [{ data, mimeType, blobId: 'original' }],
+            { clientMessageId: 'desk-42' },
+          )
+        } catch (err) {
+          errorMsg = String(err)
+        }
+        expect(errorMsg).toContain(
           disconnect
             ? 'Disconnected'
             : 'Update and restart the Vela background service',

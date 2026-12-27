@@ -211,7 +211,6 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
       configOptions: { configPath: join(root, 'bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home },
       userDataDir: home,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())
@@ -494,7 +493,6 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
       configOptions: { configPath: join(root, 'bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home },
       userDataDir: home,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())

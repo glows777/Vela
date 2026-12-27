@@ -6,7 +6,6 @@ export {
 export { IntelligentUiBlock } from './intelligent-ui-block.tsx'
 export {
   IntelligentUiContext,
-  ProjectIntelligentUiProvider,
   useHerdrIntelligentUi,
 } from './intelligent-ui-context.tsx'
 export {

@@ -19,32 +19,6 @@ function base64Body(value: string): string | undefined {
   if (prefix) return value.slice(prefix[0].length)
 }
 
-export function decodeImageBytes(value: unknown): Buffer | undefined {
-  if (typeof value === 'string') {
-    const encoded = base64Body(value)
-    if (!encoded || encoded.length > 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3))
-      return
-    const bytes = Buffer.from(encoded, 'base64')
-    return bytes.toString('base64') === encoded ? bytes : undefined
-  }
-  if (value instanceof Uint8Array && value.length <= MAX_ATTACHMENT_BYTES)
-    return Buffer.from(value)
-  const saved = record(value)
-  const sequence =
-    saved?.type === 'Buffer'
-      ? saved.data
-      : saved && typeof saved[0] === 'number'
-        ? Object.values(saved)
-        : undefined
-  if (
-    Array.isArray(sequence) &&
-    sequence.length <= MAX_ATTACHMENT_BYTES &&
-    sequence.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-  ) {
-    return Buffer.from(sequence)
-  }
-}
-
 // A short header supplies the reserved dimensions for retained images and bounds
 // remote raster images before Chromium decodes them.
 export function imageHeader(

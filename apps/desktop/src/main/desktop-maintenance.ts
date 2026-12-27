@@ -3,31 +3,23 @@ import { existsSync, realpathSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import {
   type AppInfo,
   type ComposerAttachment,
-  type Connection,
   type DatabaseStorageInfo,
   DEFAULT_TERMINAL_WIDTH_MODE,
-  type DesktopPreferences,
   type ExternalAppTarget,
   isKnownTerminalAppId,
   type KnownTerminalAppId,
-  type Project,
   type Request,
   type SettingsState,
   type TerminalAppId,
   type TerminalBundledFontFace,
   type TerminalProfileSnapshot,
 } from '../shared/bridge.ts'
-import type { EngineId } from '../shared/engine.ts'
 import { resolveLocale } from '../shared/i18n/locales.ts'
-import {
-  resolveGlobalDefaultDriver,
-  validateDefaultDriver,
-} from './engine-selection.ts'
-import { loadPreferences, savePreferences } from './preferences.ts'
+import type { DirectModelsConfigState } from '../shared/models-config.ts'
+import { loadPreferences } from './preferences.ts'
 import {
   type ResolveTerminalProfileOptions,
   resolveExternalTerminalCandidates,
@@ -275,9 +267,9 @@ export async function openFolderInExternalApp(
   )
 }
 
-/** Merges saved desktop-only preferences explicitly into runtime settings state. */
+/** Merges saved desktop-only preferences explicitly into direct `~/.vela` settings state. */
 export function applyDesktopPreferences(
-  state: RuntimeSettingsState,
+  direct: DirectModelsConfigState,
   userDataDir: string,
   appInfo: AppInfo,
   systemLanguages: readonly string[],
@@ -286,7 +278,12 @@ export function applyDesktopPreferences(
   const locale = prefs.locale ?? 'system'
   const resolvedLocale = resolveLocale(locale, systemLanguages)
   return {
-    ...state,
+    folder: direct.folder,
+    files: direct.files,
+    setup: direct.setup,
+    ...(direct.model ? { model: direct.model } : {}),
+    ...(direct.thinkingLevel ? { thinkingLevel: direct.thinkingLevel } : {}),
+    providers: direct.providers,
     locale,
     resolvedLocale,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
@@ -298,7 +295,6 @@ export function applyDesktopPreferences(
     terminalWidthMode: prefs.terminalWidthMode ?? DEFAULT_TERMINAL_WIDTH_MODE,
     notificationsMuted: prefs.notificationsMuted === true,
     notificationStyle: prefs.notificationStyle ?? 'hud',
-    stopDaemonOnQuit: prefs.stopDaemonOnQuit,
     theme: prefs.theme,
     ...(prefs.themePreset ? { themePreset: prefs.themePreset } : {}),
     ...(prefs.themeAccent ? { themeAccent: prefs.themeAccent } : {}),
@@ -313,64 +309,8 @@ export function applyDesktopPreferences(
   }
 }
 
-export async function saveValidatedPreferences(
-  rt: VelaRuntime,
-  userDataDir: string,
-  input: Partial<DesktopPreferences>,
-): Promise<DesktopPreferences> {
-  if (input.defaultDriver !== undefined) {
-    await validateDefaultDriver(rt, input.defaultDriver)
-  }
-  return savePreferences(input, userDataDir)
-}
-
-export async function resolveSubmitDefaultDriver(
-  rt: VelaRuntime,
-  userDataDir: string,
-  request: Extract<Request, { method: 'submit' }>,
-): Promise<EngineId | undefined> {
-  if (
-    request.channel !== 'local' ||
-    'chatId' in request.message ||
-    request.message.sessionId ||
-    request.message.projectId ||
-    request.message.driver
-  ) {
-    return undefined
-  }
-  return resolveGlobalDefaultDriver(rt, userDataDir)
-}
-
-export async function readConnectionState(
-  rt: VelaRuntime,
-  channel: string,
-  disconnected: boolean,
-): Promise<Connection> {
-  if (channel === 'local') {
-    return disconnected
-      ? {
-          connected: false,
-          error: 'Background service disconnected. Reconnecting…',
-        }
-      : { connected: true }
-  }
-  if (channel === 'lark') {
-    const statuses = await rt.channels.list().catch(() => [])
-    const larkStatus = statuses.find((s) => s.name === 'lark')
-    const state = await rt.settings.get().catch(() => undefined)
-    const enabled = state ? state.lark.enabled : larkStatus?.enabled !== false
-    if (!enabled) return { connected: false }
-    const error = state?.lark.startupError ?? larkStatus?.error
-    return {
-      connected: larkStatus?.connected ?? false,
-      ...(error ? { error } : {}),
-    }
-  }
-  throw new Error(`Unknown channel: ${channel}`)
-}
-
 /** Resolves an existing path via `realpathSync`, or canonicalizes its deepest existing ancestor. */
-export function canonicalizeExistingOrResolve(rawPath: string): string {
+function canonicalizeExistingOrResolve(rawPath: string): string {
   const abs = resolve(rawPath)
   if (existsSync(abs)) {
     try {
@@ -397,7 +337,7 @@ export function canonicalizeExistingOrResolve(rawPath: string): string {
 }
 
 /** Returns true when `targetPath` is inside a non-root allowed directory after canonicalization. */
-export function isAllowedRevealPath(
+function isAllowedRevealPath(
   targetPath: string,
   allowedRoots: readonly string[],
 ): boolean {
@@ -508,37 +448,12 @@ export async function validateAllowedExistingDirectory(
   return canonical
 }
 
-/** Extracts local-environment project root directories from a desktop project listing. */
-export function localProjectRootsFrom(projects: readonly Project[]): string[] {
-  const roots: string[] = []
-  for (const project of projects) {
-    if (project.channel !== 'local') continue
-    if (project.location && project.location.environment !== 'local') continue
-    const cwd = project.location?.cwd ?? project.cwd
-    if (cwd) roots.push(cwd)
-  }
-  return roots
-}
-
-/** Returns true when a `updateProject` request archives a project or moves it off `local`. */
-export function invalidatesLocalProjectCache(request: Request): boolean {
-  if (request.method !== 'updateProject') return false
-  if (request.patch.archived === true) return true
-  if (request.patch.defaultEnvironment === undefined) return false
-  return (request.patch.defaultEnvironment?.trim() || 'local') !== 'local'
-}
-
-/** Handles daemon-free local requests and strictly scoped offline fallbacks before reconnect gating. */
+/** Handles local host shell requests (clipboard, dialogs, CSV export, reveal, external apps, terminal profile). */
 export async function tryHandleLocalRequest(
   request: Request,
   deps: {
-    disconnected: boolean
     agentDir: string
     userDataDir: string
-    appInfo: AppInfo
-    getSystemLanguages?: () => readonly string[]
-    lastRuntimeSettings: RuntimeSettingsState | undefined
-    cachedLocalProjectRoots: readonly string[]
     extraOpenFolderRoots?: readonly string[]
     copyText: (text: string) => void
     saveCsvFile?: (
@@ -555,25 +470,9 @@ export async function tryHandleLocalRequest(
     getTerminalBundledFonts?: (
       appId: KnownTerminalAppId,
     ) => Promise<TerminalBundledFontFace[]>
-    onPreferencesSaved: (saved: DesktopPreferences) => void
-    onActiveSessionsChanged?: (sessionIds: readonly string[]) => void
   },
 ): Promise<{ handled: true; value: unknown } | { handled: false }> {
   switch (request.method) {
-    case 'setActiveSessions': {
-      const next = Array.isArray(request.sessionIds)
-        ? [
-            ...new Set(
-              request.sessionIds
-                .filter((id): id is string => typeof id === 'string')
-                .map((id) => id.trim())
-                .filter(Boolean),
-            ),
-          ]
-        : []
-      deps.onActiveSessionsChanged?.(next)
-      return { handled: true, value: undefined }
-    }
     case 'copyMessageCode':
       if (typeof request.text !== 'string') {
         throw new Error('Code to copy must be text')
@@ -652,10 +551,8 @@ export async function tryHandleLocalRequest(
       }
     }
     case 'databaseSize':
-      if (!deps.disconnected) return { handled: false }
       return { handled: true, value: await readDatabaseSize(deps.agentDir) }
     case 'revealPath': {
-      if (!deps.disconnected) return { handled: false }
       const trimmed =
         typeof request.path === 'string' ? request.path.trim() : ''
       if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
@@ -668,14 +565,13 @@ export async function tryHandleLocalRequest(
         !isAllowedRevealPath(trimmed, [deps.agentDir, ...extra.prefixRoots])
       ) {
         throw new Error(
-          'Cannot reveal a path outside the Vela data folder while the background service is disconnected',
+          'Cannot reveal a path outside the Vela data folder or active project/workspace roots',
         )
       }
       deps.revealFile(canonicalizeExistingOrResolve(trimmed))
       return { handled: true, value: undefined }
     }
     case 'openFolderInApp': {
-      if (!deps.disconnected) return { handled: false }
       if (request.target !== 'editor' && request.target !== 'terminal') {
         throw new Error('Unsupported application target')
       }
@@ -683,13 +579,12 @@ export async function tryHandleLocalRequest(
       const extra = partitionExtraOpenFolderRoots(deps.extraOpenFolderRoots)
       const allowedRoots = [
         ...(prefs.pinnedWorkspaces ?? []),
-        ...deps.cachedLocalProjectRoots,
         ...extra.prefixRoots,
       ]
       const resolved = await validateAllowedExistingDirectory(
         request.path,
         allowedRoots,
-        'Cannot open a folder outside pinned workspaces or cached local projects while the background service is disconnected',
+        'Cannot open a folder outside pinned workspaces or active project/Herdr folders',
         extra.exactOnlyRoots,
       )
       if (deps.openFolder) {
@@ -701,63 +596,7 @@ export async function tryHandleLocalRequest(
       }
       return { handled: true, value: undefined }
     }
-    case 'savePreferences': {
-      if (!deps.disconnected) return { handled: false }
-      if (request.input.defaultDriver !== undefined) {
-        throw new Error(
-          'Cannot change the default engine while the background service is disconnected. Reconnect and try again.',
-        )
-      }
-      if (!deps.lastRuntimeSettings) {
-        throw new Error(
-          'Cannot save preferences offline before settings have been loaded. Reconnect and try again.',
-        )
-      }
-      const saved = savePreferences(request.input, deps.userDataDir)
-      deps.onPreferencesSaved(saved)
-      return {
-        handled: true,
-        value: applyDesktopPreferences(
-          deps.lastRuntimeSettings,
-          deps.userDataDir,
-          deps.appInfo,
-          deps.getSystemLanguages?.() ?? [],
-        ),
-      }
-    }
     default:
       return { handled: false }
   }
-}
-
-export async function listAvailableChannels(
-  rt: VelaRuntime,
-  isLarkEnabled: () => Promise<boolean>,
-) {
-  const state = await rt.settings.get().catch(() => undefined)
-  const larkAvailable = state
-    ? state.lark.enabled && !state.lark.startupError
-    : await isLarkEnabled()
-  return [
-    { name: 'local', description: 'Work on this computer' },
-    ...(larkAvailable ? [{ name: 'lark', description: 'Lark' }] : []),
-  ]
-}
-
-export async function openEnabledLarkChat(
-  rt: VelaRuntime,
-  chatId: string,
-  isLarkEnabled: () => Promise<boolean>,
-  openExternal: (url: string) => Promise<void>,
-): Promise<void> {
-  if (!(await isLarkEnabled())) {
-    throw new Error('Lark is not available in this app')
-  }
-  const chats = await rt.channels.chats('lark').catch(() => [])
-  if (!chats.some((chat) => chat.chatId === chatId)) {
-    throw new Error('Open a Lark group that is enabled in this app')
-  }
-  await openExternal(
-    `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`,
-  )
 }

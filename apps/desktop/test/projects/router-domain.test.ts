@@ -177,7 +177,6 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       configOptions: { configPath: join(homeDir, 'bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home: homeDir },
       userDataDir: homeDir,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)

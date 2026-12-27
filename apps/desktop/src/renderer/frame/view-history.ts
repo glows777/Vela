@@ -1,19 +1,14 @@
-import type { MessageTarget } from '../../shared/message-search.ts'
-
 export type View =
   | { name: 'home' }
   | { name: 'routines' }
   | { name: 'memory' }
   | { name: 'settings' }
-  | { name: 'project'; projectId: string }
   | { name: 'project-v2'; slug: string }
   | { name: 'agent'; address: string }
   | { name: 'archived-agent'; archiveId: string }
-  | { name: 'history'; target: MessageTarget }
 
 export type HistoryEntry = {
   view: View
-  panelSessionId?: string
 }
 
 export type ViewHistory = {
@@ -25,9 +20,6 @@ export const MAX_VIEW_HISTORY = 50
 
 export function sameView(a: View, b: View): boolean {
   if (a.name !== b.name) return false
-  if (a.name === 'project' && b.name === 'project') {
-    return a.projectId === b.projectId
-  }
   if (a.name === 'project-v2' && b.name === 'project-v2') {
     return a.slug === b.slug
   }
@@ -37,21 +29,11 @@ export function sameView(a: View, b: View): boolean {
   if (a.name === 'archived-agent' && b.name === 'archived-agent') {
     return a.archiveId === b.archiveId
   }
-  if (a.name === 'history' && b.name === 'history') {
-    return (
-      a.target.sessionId === b.target.sessionId &&
-      a.target.messageId === b.target.messageId &&
-      a.target.projectId === b.target.projectId
-    )
-  }
   return true
 }
 
 function sameHistoryEntry(a: HistoryEntry, b: HistoryEntry): boolean {
-  return (
-    sameView(a.view, b.view) &&
-    (a.panelSessionId ?? '') === (b.panelSessionId ?? '')
-  )
+  return sameView(a.view, b.view)
 }
 
 export function createViewHistory(initial: HistoryEntry): ViewHistory {

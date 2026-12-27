@@ -424,23 +424,6 @@ export function setLayoutSidebarWidth(width: number | null): void {
   )
 }
 
-export function readLayoutWidthWithStatus(kind: 'rail' | 'inspector'): {
-  width: number | null
-  error: unknown
-} {
-  const storage = getStorage()
-  if (!storage) return { width: null, error: null }
-  try {
-    const snapshot = loadInternalState(true).snapshot
-    return {
-      width: kind === 'rail' ? snapshot.railWidth : snapshot.inspectorWidth,
-      error: null,
-    }
-  } catch (cause) {
-    return { width: null, error: cause }
-  }
-}
-
 export function setLayoutPanelWidth(
   kind: 'rail' | 'inspector',
   width: number | null,

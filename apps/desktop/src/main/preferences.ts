@@ -68,7 +68,7 @@ const workspacePathCache = new Map<
   { value: string; expiresAt: number }
 >()
 
-export function normalizeWorkspacePathKey(raw: string): string {
+function normalizeWorkspacePathKey(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   const now = Date.now()
@@ -119,7 +119,7 @@ function normalizePinnedWorkspaces(value: unknown): string[] {
   return out
 }
 
-export function normalizeWorkspacePreferences(
+function normalizeWorkspacePreferences(
   value: unknown,
 ): Record<string, WorkspacePreference> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}

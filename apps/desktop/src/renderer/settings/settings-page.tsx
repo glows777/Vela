@@ -1,10 +1,8 @@
 import {
   Blocks,
-  Box,
   Info,
   Layers,
   type LucideIcon,
-  MessagesSquare,
   ScrollText,
   Settings,
   Smartphone,
@@ -21,13 +19,11 @@ import { velaMotion } from '../ui/motion.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import { About } from './about.tsx'
-import { Environments } from './environments.tsx'
 import { General } from './general.tsx'
 import {
   getIntegrationsAttentionCount,
   useIntegrationsBadge,
 } from './integrations-badge-store.ts'
-import { Lark } from './lark.tsx'
 import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
 import { SettingsArtifacts } from './settings-artifacts.tsx'
@@ -46,7 +42,6 @@ const SECTIONS: {
 }[] = [
   { id: 'general', labelKey: 'settings.sections.general', icon: Settings },
   { id: 'models', labelKey: 'settings.sections.models', icon: Sparkles },
-  { id: 'lark', labelKey: 'settings.sections.lark', icon: MessagesSquare },
   { id: 'herdr', labelKey: 'settings.sections.herdr', icon: Terminal },
   { id: 'mobile', labelKey: 'settings.sections.mobile', icon: Smartphone },
   { id: 'artifacts', labelKey: 'settings.sections.artifacts', icon: Layers },
@@ -55,7 +50,6 @@ const SECTIONS: {
     labelKey: 'settings.sections.integrations',
     icon: Blocks,
   },
-  { id: 'environments', labelKey: 'settings.sections.environments', icon: Box },
   { id: 'logs', labelKey: 'settings.sections.logs', icon: ScrollText },
   { id: 'about', labelKey: 'settings.sections.about', icon: Info },
 ]
@@ -167,9 +161,7 @@ export function SettingsPage({
                   }
             }
           >
-            {section === 'lark' ? (
-              <Lark settings={settings.lark} />
-            ) : section === 'herdr' ? (
+            {section === 'herdr' ? (
               <SettingsHerdr onNavigate={selectSection} />
             ) : section === 'mobile' ? (
               <SettingsMobile />
@@ -179,8 +171,6 @@ export function SettingsPage({
               <SettingsIntegrations onNavigate={selectSection} />
             ) : section === 'models' ? (
               <Models settings={settings} />
-            ) : section === 'environments' ? (
-              <Environments />
             ) : section === 'logs' ? (
               <LogsData settings={settings} />
             ) : section === 'about' ? (

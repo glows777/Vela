@@ -1,13 +1,12 @@
 import { useEffect } from 'react'
-import type {
-  MemoryNote,
-  MemoryNoteType,
-  Project,
-} from '../../shared/bridge.ts'
+import type { MemoryNote, MemoryNoteType } from '../../shared/bridge.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
-import { formatMemoryScopeLabel } from './memory-model.ts'
+import {
+  formatMemoryScopeLabel,
+  type MemoryProjectTarget,
+} from './memory-model.ts'
 import { styles } from './memory-page-styles.ts'
 import type { MemoryDraftNote } from './use-memory-note-editor.tsx'
 
@@ -28,7 +27,7 @@ export function MemoryNoteEditor({
 }: {
   draft: MemoryDraftNote
   draftNote?: MemoryNote
-  projects: readonly Project[]
+  projects: readonly MemoryProjectTarget[]
   noteTypeOptions: ReadonlyArray<{ value: MemoryNoteType; label: string }>
   targetScopeOptions: ReadonlyArray<{ value: string; label: string }>
   canSave: boolean
@@ -59,7 +58,7 @@ export function MemoryNoteEditor({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isMac, canSave, saving, onSave])
 
-  const globalShort = t('projects.memory.scopeGlobalShort')
+  const globalShort = t('projects.v2.memory.accountShort')
   const typeLabel =
     noteTypeOptions.find((item) => item.value === draft.type)?.label ??
     draft.type

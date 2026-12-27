@@ -48,7 +48,6 @@ import {
   closeBridgeServersBounded,
   scheduleSocketTerminateFallback,
 } from './server-ws.ts'
-import type { VelaDaemonBridge } from './vela-daemon-bridge.ts'
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 65_000
@@ -78,11 +77,8 @@ export type BridgeServerOptions = {
   workspaceResolver?: BridgeWorkspaceResolver
   herdrOptions?: HerdrClientOptions
   userDataDir?: string
-  enableVelaDaemon?: boolean
   isVelaDaemonConnected?: () => boolean
-  velaDaemonBridge?: VelaDaemonBridge
   velaAgentDir?: string
-  velaSocketPath?: string
   heartbeatIntervalMs?: number
   heartbeatTimeoutMs?: number
   fetchFn?: typeof fetch
@@ -146,8 +142,7 @@ export async function createBridgeServer(
   })
   const { config, configPath } = configStore
 
-  const { runtime, ownsRuntime, velaDaemon, ownsVelaDaemon } =
-    await bootstrapBridgeRuntime(options)
+  const { runtime, ownsRuntime } = await bootstrapBridgeRuntime(options)
 
   let projectBootstrap: Awaited<
     ReturnType<typeof bootstrapBridgeProjectRuntime>
@@ -164,7 +159,6 @@ export async function createBridgeServer(
     })
   } catch (error) {
     if (ownsRuntime) runtime.dispose()
-    if (velaDaemon && ownsVelaDaemon) await velaDaemon.dispose().catch(() => {})
     throw error
   }
   const projectRuntime = projectBootstrap.projectRuntime
@@ -194,7 +188,7 @@ export async function createBridgeServer(
   let disposed = false
 
   const checkVelaDaemonConnected = (): boolean =>
-    options.isVelaDaemonConnected?.() ?? velaDaemon?.isConnected() ?? false
+    options.isVelaDaemonConnected?.() ?? false
 
   const notifyClientCount = () => {
     options.onClientCountChange?.(clients.size)
@@ -366,7 +360,6 @@ export async function createBridgeServer(
     notifier.dispose()
     await projectBootstrap.dispose()
     if (ownsRuntime) runtime.dispose()
-    if (velaDaemon && ownsVelaDaemon) await velaDaemon.dispose().catch(() => {})
     throw error
   }
 
@@ -454,9 +447,6 @@ export async function createBridgeServer(
       notifier.dispose()
       await projectBootstrap.dispose()
       if (ownsRuntime) runtime.dispose()
-      if (velaDaemon && ownsVelaDaemon) {
-        await velaDaemon.dispose().catch(() => {})
-      }
     },
   }
 }

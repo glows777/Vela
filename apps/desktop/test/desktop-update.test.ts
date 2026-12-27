@@ -529,8 +529,7 @@ test('restart snapshot restores the selected session, text and pasted attachment
   drafts.set(key, 'unsent')
   attachmentDrafts.set(key, [attachment])
   const resume = {
-    view: { name: 'quick' },
-    panel: { sessionId: 'test', open: true },
+    view: { name: 'agent', address: 'test' },
   } as const
   const saved = saveDrafts(resume)
   drafts.delete(key)

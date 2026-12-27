@@ -7,7 +7,6 @@
  * directly under Bun.
  */
 
-import type { RuntimeEvent } from '@glows777/vela'
 import tokens from '../../design/tokens.json'
 import type { Message } from '../shared/bridge.ts'
 import { stripMarkdownToPlain } from '../shared/display-projection/plain-preview.ts'
@@ -44,7 +43,12 @@ import {
   type ResolvedThemeMode,
 } from '../shared/theme-palettes.ts'
 import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
-import { extractMessageText } from './runtime-session-history.ts'
+
+export function shouldSuppressNotifications(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.VELA_DESKTOP_DISABLE_NOTIFICATIONS === '1'
+}
 
 const hudWindows = new WeakSet<object>()
 
@@ -84,8 +88,6 @@ export const HUD_WINDOW_PAD_TOP = 12
 export const HUD_WINDOW_PAD_BOTTOM = 20
 export const HUD_CARD_GAP = 10
 export const HUD_WINDOW_WIDTH = HUD_CARD_WIDTH + HUD_WINDOW_PAD_X * 2
-
-const MAX_PREVIEW_CACHE_ENTRIES = 128
 
 const KNOWN_HUD_ENGINES = new Set<NotificationHudEngine>([
   'agy',
@@ -301,62 +303,6 @@ export async function extractLatestAssistantPreviewAsync(
     if (formatted) return formatted
   }
   return undefined
-}
-
-function setBoundedPreviewCache(
-  cache: Map<string, string>,
-  sessionId: string,
-  value: string,
-): void {
-  cache.delete(sessionId)
-  if (cache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-  cache.set(sessionId, value)
-}
-
-/** Tracks the latest assistant plain-text (and optional raw MDX) preview per Vela session from durable runtime events. */
-export function observeRuntimeAssistantPreview(
-  cache: Map<string, string>,
-  event: RuntimeEvent,
-  rawMdxCache?: Map<string, string>,
-): void {
-  if (event.type === 'run_started' || event.type === 'session_reset') {
-    cache.delete(event.sessionId)
-    rawMdxCache?.delete(event.sessionId)
-    return
-  }
-  if (
-    event.type !== 'message_committed' ||
-    event.customType ||
-    event.display === false ||
-    event.message.role !== 'assistant'
-  ) {
-    return
-  }
-  const raw = extractMessageText(event.message.content)
-  if (!raw.trim()) return
-  const preview = formatNotificationPreview(raw)
-  if (hasVelaMdxSignal(raw)) {
-    if (rawMdxCache && raw.length <= VELA_UI_LIMITS.maxSourceBytes) {
-      setBoundedPreviewCache(rawMdxCache, event.sessionId, raw)
-    } else {
-      rawMdxCache?.delete(event.sessionId)
-    }
-    if (preview) {
-      setBoundedPreviewCache(cache, event.sessionId, preview)
-    } else {
-      cache.delete(event.sessionId)
-    }
-    return
-  }
-  rawMdxCache?.delete(event.sessionId)
-  if (preview) {
-    setBoundedPreviewCache(cache, event.sessionId, preview)
-  } else {
-    cache.delete(event.sessionId)
-  }
 }
 
 /** Resolves an async preview callback with a strict timeout and leak-free timer cleanup. */

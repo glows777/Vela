@@ -31,9 +31,9 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   type TerminalWidthMode,
 } from '../../shared/terminal-profile.ts'
+import { savePreferences } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { savePreferences } from '../store.ts'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { vela } from '../vela.ts'

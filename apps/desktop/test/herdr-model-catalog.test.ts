@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import type { ModelInfo, VelaRuntime } from '@glows777/vela'
 import {
   CATALOG_MISS_TTL_MS,
   CATALOG_SUCCESS_TTL_MS,
@@ -9,7 +8,6 @@ import {
   parsePiModels,
   sortEfforts,
 } from '../src/main/herdr/model-catalog.ts'
-import { listLocalVelaModels } from '../src/main/runtime-listing.ts'
 import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
 
 function makeExecResult(
@@ -522,73 +520,5 @@ describe('HerdrModelCatalog', () => {
       PATH: '/opt/vela/bin:/usr/bin',
       VELA_DIR: '/tmp/vela-local-dir',
     })
-  })
-})
-
-describe('listLocalVelaModels', () => {
-  test('maps Vela runtime.models() to HerdrModelChoice honoring reasoning and thinkingLevelMap', async () => {
-    const rawModels: ModelInfo[] = [
-      {
-        provider: 'anthropic',
-        id: 'claude-opus-5-5',
-        ref: 'anthropic/claude-opus-5-5',
-        name: 'Claude Opus 5.5',
-        reasoning: true,
-        thinkingLevelMap: {
-          off: null,
-          minimal: null,
-          low: 'low',
-          medium: 'medium',
-          high: 'high',
-          xhigh: 'xhigh',
-          max: 'max',
-        },
-      },
-      {
-        provider: 'openai',
-        id: 'gpt-4o-mini',
-        ref: 'openai/gpt-4o-mini',
-        name: 'GPT-4o mini',
-        reasoning: false,
-      },
-      {
-        provider: 'anthropic',
-        id: 'claude-haiku-4-5',
-        ref: 'anthropic/claude-haiku-4-5',
-        name: 'Claude Haiku 4.5',
-        reasoning: true,
-      },
-      {
-        provider: 'custom',
-        id: 'unlisted-model',
-        ref: 'custom/unlisted-model',
-      },
-    ]
-    const mockRt = {
-      models: async () => rawModels,
-    } as unknown as VelaRuntime
-
-    expect(await listLocalVelaModels(mockRt)).toEqual([
-      {
-        id: 'anthropic/claude-opus-5-5',
-        label: 'Claude Opus 5.5 · anthropic',
-        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-      },
-      {
-        id: 'openai/gpt-4o-mini',
-        label: 'GPT-4o mini · openai',
-        efforts: ['off'],
-      },
-      {
-        id: 'anthropic/claude-haiku-4-5',
-        label: 'Claude Haiku 4.5 · anthropic',
-        efforts: ['off', 'minimal', 'low', 'medium', 'high'],
-      },
-      {
-        id: 'custom/unlisted-model',
-        label: 'custom/unlisted-model',
-        efforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-      },
-    ])
   })
 })

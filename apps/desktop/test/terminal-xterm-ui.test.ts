@@ -2176,7 +2176,8 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
   try {
     await page.goto(pathToFileURL(cspPagePath).href)
     await page
-      .getByRole('button', { name: 'Engine and model', exact: true })
+      .locator('form.vela-composer-anchor')
+      .first()
       .waitFor({ timeout: 12_000 })
 
     // Boot pre-warm loads bundled Kaku fonts cleanly under `font-src 'self'`.

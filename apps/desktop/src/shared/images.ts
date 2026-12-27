@@ -1,4 +1,4 @@
-export type OutputImageRef =
+type OutputImageRef =
   | {
       kind: 'message'
       messageId: string
@@ -15,18 +15,6 @@ export type OutputImage = {
   ref?: OutputImageRef
   width?: number
   height?: number
-}
-
-export type ReadOutputImageInput = {
-  sessionId: string
-  ref: OutputImageRef
-  thumbnail?: true
-}
-
-export type ReadWorkspaceImageInput = {
-  sessionId: string
-  path: string
-  thumbnail?: boolean
 }
 
 export type ToolOutputBlock =

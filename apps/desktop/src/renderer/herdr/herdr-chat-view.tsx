@@ -11,6 +11,7 @@ import {
   type ScrollAnchor,
   useConversationFind,
 } from '../components/conversation-stage.tsx'
+import { SessionFindBar } from '../components/session-find.tsx'
 import { TurnContextsProvider } from '../components/turn-changes-footer.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
@@ -18,7 +19,6 @@ import {
   useHerdrIntelligentUi,
 } from '../intelligent-ui/index.ts'
 import { collectInlineCardIds } from '../projects/project-inline-context.tsx'
-import { SessionFindBar } from '../session/session-find.tsx'
 import { cn } from '../ui/cn.ts'
 import { useHerdrApprovalSlot } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'

@@ -17,8 +17,6 @@ import {
   LOCALE_STORAGE_KEY,
 } from '../src/renderer/i18n.tsx'
 import { MemoryLintBanner } from '../src/renderer/memory/memory-lint-banner.tsx'
-import { LarkOff } from '../src/renderer/project/lark-off.tsx'
-import { ProjectSettingsUsage } from '../src/renderer/project/project-settings-usage.tsx'
 import { About } from '../src/renderer/settings/about.tsx'
 import { buildLanguageOptions } from '../src/renderer/settings/general.tsx'
 import { HerdrMachinesSection } from '../src/renderer/settings/herdr-machines-section.tsx'
@@ -517,60 +515,7 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     expect(zhHostHtml).toContain('<code>APPEND_SYSTEM.md</code>')
   })
 
-  test('renders Projects components in zh-Hans and en under I18nProvider', () => {
-    const zhUsage = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        { locale: 'zh-Hans', preference: 'zh-Hans' },
-        createElement(ProjectSettingsUsage, {
-          usage: {
-            runs: 12,
-            records: 12,
-            inputTokens: 1500,
-            outputTokens: 500,
-            cacheReadTokens: 200,
-            cacheWriteTokens: 0,
-            knownCostUsd: 0.1234,
-            unknownCostRecords: 0,
-          },
-          error: '',
-          onRetry: () => {},
-        }),
-      ),
-    )
-    expect(zhUsage).toContain('用量')
-    expect(zhUsage).toContain('运行次数')
-    expect(zhUsage).toContain('缓存读取')
-    expect(zhUsage).toContain('已知费用')
-
-    const zhLarkOff = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        { locale: 'zh-Hans', preference: 'zh-Hans' },
-        createElement(LarkOff, {
-          snapshot: {
-            ready: true,
-            connections: { lark: { connected: false } },
-            projects: [],
-            sessions: {},
-            messages: {},
-            earlier: {},
-            streams: {},
-            hidden: {},
-          },
-          project: {
-            channel: 'lark',
-            id: 'oc_123',
-            name: 'Ops Group',
-            sessionId: 'hub-1',
-          },
-          onOpenLarkSettings: () => {},
-        }),
-      ),
-    )
-    expect(zhLarkOff).toContain('Lark 未连接。')
-    expect(zhLarkOff).toContain('打开 Lark 设置')
-
+  test('renders Memory lint banner in zh-Hans under I18nProvider', () => {
     const zhLint = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -587,9 +532,8 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     const baseSettings: SettingsState = {
       folder: '/tmp/vela',
       files: { config: '/tmp/vela/config.json', auth: '/tmp/vela/auth.json' },
-      lark: { enabled: false, chats: [], owners: [] },
       providers: [],
-      stopDaemonOnQuit: false,
+      setup: { required: false },
       theme: 'light',
       chatTextSize: 'default',
       appInfo: {

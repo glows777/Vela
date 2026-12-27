@@ -1858,7 +1858,7 @@ function describeStoragePersistence() {
   })
 
   test('ui-persistence round-trips agent last-view and herdr composer drafts', () => {
-    saveLastView({ name: 'agent', address: 'buildbox/t1' }, undefined, '/data')
+    saveLastView({ name: 'agent', address: 'buildbox/t1' }, '/data')
     expect(loadLastView()).toEqual({
       view: { name: 'agent', address: 'buildbox/t1' },
       folder: '/data',

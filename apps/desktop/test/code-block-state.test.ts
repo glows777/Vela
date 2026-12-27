@@ -6,13 +6,11 @@ import {
   peekCodeBlockState,
   saveCodeBlockState,
 } from '../src/renderer/components/code-block-state.ts'
-import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import {
   MessageView,
   messageRenderKey,
 } from '../src/renderer/components/message.tsx'
-import type { DisplayMessage } from '../src/renderer/session/native-replies.ts'
-import type { Message } from '../src/shared/bridge.ts'
+import type { DisplayMessage, Message } from '../src/shared/bridge.ts'
 
 function wrapStates(markup: string): string[] {
   return Array.from(
@@ -63,21 +61,6 @@ test('adopting a live code-block handoff clears the live run key so a later step
       0,
     ),
   ).toBeUndefined()
-
-  const step2Markup = renderToStaticMarkup(
-    createElement(LiveStreamTurn, {
-      sessionId,
-      stream: {
-        channel: 'local',
-        runId,
-        text: '```ts\nconst stepTwo = 2\n```',
-        thinking: '',
-        thinkingActive: false,
-        tools: [],
-      },
-    }),
-  )
-  expect(wrapStates(step2Markup)).toEqual(['false'])
 })
 
 test('split native-part answerMessage threads the (previousCall, textOrdinal) cursor without colliding with processMessage', () => {

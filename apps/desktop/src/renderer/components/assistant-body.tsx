@@ -7,7 +7,6 @@ import {
   ProjectDisplaySegmentsView,
   useProjectInlineContext,
 } from '../projects/project-inline-context.tsx'
-import { committedTextStarts } from '../session/reply-blocks.ts'
 import { TranscriptImage } from './image-preview.tsx'
 import { ReplyText } from './streaming-markdown.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
@@ -183,7 +182,6 @@ export const AssistantBody = memo(function AssistantBody({
           key={key}
           text={block.text}
           index={block.index}
-          starts={committedTextStarts.get(message)}
           live={opts.lastBlockIsTyping && i === list.length - 1}
           inLiveTurn={opts.isLiveTurn}
           sessionId={message.sessionId}

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { RuntimeEvent } from '@glows777/vela'
 import { createIntelligentUiPool } from '../src/main/intelligent-ui/pool.ts'
 import {
   buildNotificationHudHtml,
@@ -24,14 +23,12 @@ import {
   isNotificationHudWindow,
   MAX_HUD_CARDS,
   NotificationHudStore,
-  observeRuntimeAssistantPreview,
   registerNotificationHudWindow,
   resolveHudEngine,
   resolveHudThemeVars,
   resolveWithTimeout,
   stripHudTitlePrefix,
 } from '../src/main/notification-hud-model.ts'
-import { createNotificationLifecycleController } from '../src/main/notifications-model.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import { createPoolMdxPreviewRenderer } from '../src/shared/intelligent-ui/mdx-preview.ts'
@@ -292,34 +289,6 @@ describe('notification-hud-model', () => {
     expect(extractLatestAssistantPreview(toolOnlyTurn)).toBeUndefined()
   })
 
-  test('observeRuntimeAssistantPreview caches assistant commits and clears on run_started or session_reset', () => {
-    const cache = new Map<string, string>()
-    observeRuntimeAssistantPreview(cache, {
-      version: 1,
-      seq: 1,
-      sessionId: 'sess-1',
-      runId: 'run-1',
-      timestamp: '2026-12-20T00:00:00.000Z',
-      type: 'message_committed',
-      messageId: 'm-1',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: '**Build green** on all targets.' }],
-      },
-    } as RuntimeEvent)
-    expect(cache.get('sess-1')).toBe('Build green on all targets.')
-
-    observeRuntimeAssistantPreview(cache, {
-      version: 1,
-      seq: 2,
-      sessionId: 'sess-1',
-      runId: 'run-2',
-      timestamp: '2026-12-20T00:01:00.000Z',
-      type: 'run_started',
-    } as RuntimeEvent)
-    expect(cache.has('sess-1')).toBe(false)
-  })
-
   test('resolveHudEngine, hudEngineDisplayName, and stripHudTitlePrefix normalize engines and titles', () => {
     expect(resolveHudEngine('claude-code')).toBe('claude')
     expect(resolveHudEngine('antigravity')).toBe('agy')
@@ -545,108 +514,6 @@ describe('notification-hud-model', () => {
       ).toContain(
         'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month',
       )
-
-      // Projects lifecycle controller evaluates committed MDX on `run_finished` and clears stale MDX if a plain reply follows.
-      const delivered: string[] = []
-      const controller = createNotificationLifecycleController({
-        onNavigateSession: () => {},
-        present: (input) => {
-          delivered.push(input.body)
-          return undefined
-        },
-        renderMdxPreview: renderMdx,
-        env: {},
-      })
-      const session = {
-        sessionId: 's-mdx',
-        channel: 'local' as const,
-        projectId: 'p-1',
-        task: 'Capacity check',
-        status: 'idle' as const,
-        updatedAt: '2026-12-24T12:00:00Z',
-        archived: false,
-      }
-      controller.observeEvent({
-        type: 'message_committed',
-        sessionId: 's-mdx',
-        runId: 'r-1',
-        message: { role: 'assistant', content: codexMdx },
-      } as never)
-      controller.notifyRuntimeEvent({
-        event: {
-          type: 'run_finished',
-          sessionId: 's-mdx',
-          runId: 'r-1',
-          status: 'completed',
-        } as never,
-        session: session as never,
-        windowFocused: false,
-      })
-      for (let i = 0; i < 40 && delivered.length === 0; i++) {
-        await new Promise((r) => setTimeout(r, 50))
-      }
-      expect(delivered).toEqual([
-        'At 1000 QPS (90% reads), the monthly run-rate is $20.00/month — dominated by CPU ($16.00).',
-      ])
-
-      // Subsequent plain-text assistant commit in the same run replaces rawMdxPreviews cleanly.
-      controller.observeEvent({
-        type: 'message_committed',
-        sessionId: 's-mdx',
-        runId: 'r-1',
-        message: { role: 'assistant', content: 'Plain follow-up summary.' },
-      } as never)
-      controller.notifyRuntimeEvent({
-        event: {
-          type: 'run_finished',
-          sessionId: 's-mdx',
-          runId: 'r-1',
-          status: 'completed',
-        } as never,
-        session: session as never,
-        windowFocused: false,
-      })
-      await new Promise((r) => setTimeout(r, 30))
-      expect(delivered[1]).toBe('Plain follow-up summary.')
-      controller.dispose()
-
-      // Earlier pre-tool prose is evicted when a pure-JSX MDX final message commits (even when MDX eval is disabled/off).
-      const disabledDelivered: string[] = []
-      const disabledController = createNotificationLifecycleController({
-        onNavigateSession: () => {},
-        present: (input) => {
-          disabledDelivered.push(input.body)
-          return undefined
-        },
-        env: {},
-      })
-      disabledController.observeEvent({
-        type: 'message_committed',
-        sessionId: 's-mdx',
-        runId: 'r-2',
-        message: {
-          role: 'assistant',
-          content: 'Let me check the cluster metrics.',
-        },
-      } as never)
-      disabledController.observeEvent({
-        type: 'message_committed',
-        sessionId: 's-mdx',
-        runId: 'r-2',
-        message: { role: 'assistant', content: pureJsxMdx },
-      } as never)
-      disabledController.notifyRuntimeEvent({
-        event: {
-          type: 'run_finished',
-          sessionId: 's-mdx',
-          runId: 'r-2',
-          status: 'completed',
-        } as never,
-        session: session as never,
-        windowFocused: false,
-      })
-      expect(disabledDelivered).toEqual(['Finished and ready to review.'])
-      disabledController.dispose()
 
       // Separate `hudPreviewPool` (`maxInstances: 2`) never LRU-evicts active user UI instances in the main 24-instance pool.
       const userPool = createIntelligentUiPool({

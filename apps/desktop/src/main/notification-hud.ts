@@ -36,8 +36,8 @@ import {
   NotificationHudStore,
   registerNotificationHudWindow,
   resolveHudThemeVars,
+  shouldSuppressNotifications,
 } from './notification-hud-model.ts'
-import { shouldSuppressNotifications } from './notifications-model.ts'
 import { resolveTheme } from './window-material.ts'
 
 const MAC_SOUND_BIN = '/usr/bin/afplay'

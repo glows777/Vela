@@ -8,8 +8,7 @@ import {
   writeCachedHerdrModel,
   writeCachedHerdrTranscript,
 } from '../src/renderer/herdr/herdr-transcript-cache.ts'
-import type { DisplayMessage } from '../src/renderer/session/native-replies.ts'
-import type { Message } from '../src/shared/bridge.ts'
+import type { DisplayMessage, Message } from '../src/shared/bridge.ts'
 import type {
   HerdrTerminal,
   HerdrTranscriptState,

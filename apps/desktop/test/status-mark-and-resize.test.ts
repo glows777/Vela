@@ -3,7 +3,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AgentIcon } from '../src/renderer/components/agent-icon.tsx'
 import { styles as conversationStyles } from '../src/renderer/components/conversation-styles.ts'
-import { StateMark } from '../src/renderer/components/state-mark.tsx'
 import { ThinkingBlock } from '../src/renderer/components/thinking-block.tsx'
 import {
   clampSidebarWidth,
@@ -182,33 +181,6 @@ describe('Pack A StatusMark 6-state taxonomy (4A)', () => {
     expect(collapsedHtml).toContain('data-status-mark="thought"')
     expect(collapsedHtml).not.toContain('data-thinking-mark')
     expect(collapsedHtml).not.toContain('vela-thinking-mark')
-  })
-
-  test('StateMark maps running, waiting, and done cleanly with quiet tone suppression', () => {
-    const running = renderToStaticMarkup(
-      createElement(StateMark, { state: 'running' }),
-    )
-    expect(running).toContain('data-status-mark="working"')
-    expect(running).toContain('text-teal')
-
-    const waitingLoud = renderToStaticMarkup(
-      createElement(StateMark, { state: 'waiting' }),
-    )
-    expect(waitingLoud).toContain('data-status-mark="blocked"')
-    expect(waitingLoud).toContain('text-accent')
-
-    const waitingQuiet = renderToStaticMarkup(
-      createElement(StateMark, { state: 'waiting', quiet: true }),
-    )
-    expect(waitingQuiet).toContain('data-status-mark="blocked"')
-    expect(waitingQuiet).toContain('text-subtle')
-    expect(waitingQuiet).not.toContain('text-accent')
-
-    const done = renderToStaticMarkup(
-      createElement(StateMark, { state: 'done' }),
-    )
-    expect(done).toContain('data-status-mark="done"')
-    expect(done).toContain('text-teal')
   })
 
   test('resolveHerdrLiveStatus cleanly distinguishes thinking vs active working', () => {

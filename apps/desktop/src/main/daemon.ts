@@ -5,11 +5,6 @@ import { startDaemonServer } from '@glows777/vela'
 import { resolveDaemonPaths } from '@glows777/vela/internal/daemon/paths'
 import { selectEnvironment } from '@glows777/vela/internal/shared/environment'
 import { hydrateDesktopProcessPath } from './login-shell-path.ts'
-import {
-  settingsTransport,
-  verifySettingsCredentials,
-} from './settings-transport.ts'
-import { fakeLark } from './testing/lark.ts'
 
 function parseCliArgs(argv: readonly string[]): {
   agentDir?: string
@@ -103,10 +98,6 @@ async function main(): Promise<void> {
   delete hostEnv.ELECTRON_RUN_AS_NODE
   const defaultModel = await resolveDefaultModel()
   const docs = resolveDaemonDocs()
-  const fakeMode = process.env.VELA_DESKTOP_LARK === 'fake'
-  const fixtureDir = process.env.VELA_DESKTOP_LARK_DIR?.trim()
-  const larkTransport =
-    fakeMode && fixtureDir ? fakeLark(fixtureDir) : undefined
 
   await new Promise<void>((resolve) => {
     void startDaemonServer({
@@ -117,20 +108,6 @@ async function main(): Promise<void> {
       onClosed: () => resolve(),
       ...(defaultModel ? { defaultModel } : {}),
       ...(docs ? { docs } : {}),
-      ...(larkTransport ? { larkTransport } : {}),
-      ...(fakeMode && !fixtureDir
-        ? {
-            onCreateLarkTransport: ({ appId, appSecret }) =>
-              settingsTransport(appId, appSecret),
-            onVerifyLarkCredentials: verifySettingsCredentials,
-          }
-        : {}),
-      ...(fakeMode && fixtureDir
-        ? {
-            onCreateLarkDiscoveryTransport: async () =>
-              fakeLark(join(fixtureDir, 'discovery')),
-          }
-        : {}),
     }).catch((error) => {
       const msg = error instanceof Error ? error.message : String(error)
       process.stderr.write(`${msg}\n`)

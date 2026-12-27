@@ -32,11 +32,10 @@ import {
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { readyFile } from '../components/draft-files.ts'
+import { useStoreSelector } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
-import { openDesktopFolder } from '../owner-api.ts'
-import { useStoreSelector } from '../store.ts'
 import {
   resolveExternalTerminalName,
   useTerminalProfile,
@@ -658,7 +657,7 @@ export function useHerdrTerminalActions(
   const handleOpenFolderInTerminal = useCallback(() => {
     if (!canOpenLocalFolder || !cwd) return
     setNotice(null)
-    void openDesktopFolder(cwd, 'terminal').catch((cause) => {
+    void vela.openFolderInApp(cwd, 'terminal').catch((cause) => {
       if (activeAddressRef.current === address) {
         setNotice(errorMessage(cause))
       }

@@ -14,7 +14,7 @@ import {
   useState,
 } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
-import type { ComposerAttachment } from '../../shared/bridge.ts'
+import type { ComposerAttachment, DisplayMessage } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import {
   type HerdrQueueAttachmentInput,
@@ -32,7 +32,6 @@ import type { MessageActionHandlers } from '../components/message-actions.tsx'
 import { errorMessage } from '../errors.ts'
 import { formatClock } from '../format.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 import {
   isImageAttachmentName,
   parseHerdrMessageAttachments,

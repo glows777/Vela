@@ -7,6 +7,7 @@ import {
   seedComposerDraft,
   transferComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
+import { findTextMatches } from '../src/renderer/components/session-find.tsx'
 import {
   COMPOSER_DRAFTS_STORAGE_KEY,
   LAST_VIEW_STORAGE_KEY,
@@ -23,7 +24,6 @@ import {
   stepViewHistory,
   type View,
 } from '../src/renderer/frame/view-history.ts'
-import { findTextMatches } from '../src/renderer/session/session-find.tsx'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
@@ -68,26 +68,23 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   expect(history.entries).toHaveLength(1)
 
   history = pushViewHistory(history, {
-    view: { name: 'project', projectId: 'p-0' },
-    panelSessionId: 't-1',
+    view: { name: 'project-v2', slug: 'p-0' },
   })
   history = replaceViewHistory(history, {
-    view: { name: 'project', projectId: 'p-0' },
-    panelSessionId: 't-1',
+    view: { name: 'project-v2', slug: 'p-0' },
   })
   history = pushViewHistory(history, {
-    view: { name: 'project', projectId: 'p-1' },
+    view: { name: 'project-v2', slug: 'p-1' },
   })
   history = pushViewHistory(history, { view: { name: 'settings' } })
   expect(history.index).toBe(3)
 
   // Skip deleted project p-1 when stepping back from settings.
   const back = stepViewHistory(history, -1, (entry) =>
-    entry.view.name === 'project' ? entry.view.projectId !== 'p-1' : true,
+    entry.view.name === 'project-v2' ? entry.view.slug !== 'p-1' : true,
   )
   expect(back?.entry).toEqual({
-    view: { name: 'project', projectId: 'p-0' },
-    panelSessionId: 't-1',
+    view: { name: 'project-v2', slug: 'p-0' },
   })
   history = back!.history
 
@@ -95,7 +92,7 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   history = pushViewHistory(history, { view: { name: 'memory' } })
   expect(history.entries.map((entry) => entry.view.name)).toEqual([
     'home',
-    'project',
+    'project-v2',
     'memory',
   ])
   expect(stepViewHistory(history, 1)).toBeUndefined()
@@ -103,38 +100,33 @@ test('view history deduplicates, truncates forward stack, skips invalid entries,
   // Enforce MAX_VIEW_HISTORY cap.
   for (let i = 0; i < MAX_VIEW_HISTORY + 15; i++) {
     history = pushViewHistory(history, {
-      view: { name: 'project', projectId: `p-${i}` },
+      view: { name: 'project-v2', slug: `p-${i}` },
     })
   }
   expect(history.entries).toHaveLength(MAX_VIEW_HISTORY)
   expect(history.index).toBe(MAX_VIEW_HISTORY - 1)
 })
 
-test('last-view persistence validates payloads, drops removed quick views, ignores history view, and handles storage failures', () => {
-  saveLastView(
-    { name: 'project', projectId: 'proj-1' },
-    't-42',
-    '/fixture/data',
-  )
+test('last-view persistence validates payloads, drops removed quick views, ignores archived-agent view, and handles storage failures', () => {
+  saveLastView({ name: 'project-v2', slug: 'proj-1' }, '/fixture/data')
   expect(loadLastView()).toEqual({
-    view: { name: 'project', projectId: 'proj-1' },
-    panelSessionId: 't-42',
+    view: { name: 'project-v2', slug: 'proj-1' },
     folder: '/fixture/data',
   })
 
-  // History view leaves the saved last-view untouched.
+  // Archived-agent preview leaves the saved last-view untouched.
   saveLastView({
-    name: 'history',
-    target: { sessionId: 't-99', messageId: 'm-1', projectId: 'proj-1' },
+    name: 'archived-agent',
+    archiveId: 'arch-1',
   })
-  expect(loadLastView()?.panelSessionId).toBe('t-42')
+  expect(loadLastView()?.view).toEqual({ name: 'project-v2', slug: 'proj-1' })
 
   // Returning Home clears the stored record.
   saveLastView({ name: 'home' })
   expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
   expect(loadLastView()).toBeUndefined()
 
-  // Persisted removed 'quick' views fall back to Home and clear storage.
+  // Persisted removed 'quick' and legacy 'project' views fall back to Home and clear storage.
   store.set(
     LAST_VIEW_STORAGE_KEY,
     JSON.stringify({ view: { name: 'quick' }, panelSessionId: 'q-42' }),
@@ -144,7 +136,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
 
   store.set(
     LAST_VIEW_STORAGE_KEY,
-    JSON.stringify({ view: { name: 'quick', workspaceCwd: '/fixture/ws' } }),
+    JSON.stringify({ view: { name: 'project', projectId: 'legacy-1' } }),
   )
   expect(loadLastView()).toBeUndefined()
   expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
@@ -152,7 +144,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
   // Invalid shapes are discarded cleanly.
   store.set(
     LAST_VIEW_STORAGE_KEY,
-    JSON.stringify({ view: { name: 'project' } }),
+    JSON.stringify({ view: { name: 'project-v2' } }),
   )
   expect(loadLastView()).toBeUndefined()
   expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
@@ -176,7 +168,7 @@ test('last-view persistence validates payloads, drops removed quick views, ignor
     },
   })
   expect(() =>
-    saveLastView({ name: 'settings' } satisfies View, undefined, '/fixture'),
+    saveLastView({ name: 'settings' } satisfies View, '/fixture'),
   ).not.toThrow()
   expect(loadLastView()).toBeUndefined()
 })

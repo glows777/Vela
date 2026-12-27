@@ -10,7 +10,6 @@ import type {
   TerminalBundledFontFace,
 } from '../../shared/terminal-profile.ts'
 import { errorMessage } from '../errors.ts'
-import { getTerminalBundledFonts } from '../owner-api.ts'
 import { vela } from '../vela.ts'
 
 export type FontFaceLike = {
@@ -49,7 +48,7 @@ function resolveDefaultFetcher():
   | ((appId: KnownTerminalAppId) => Promise<TerminalBundledFontFace[]>)
   | null {
   if (typeof vela?.getTerminalBundledFonts === 'function') {
-    return (appId) => getTerminalBundledFonts(appId)
+    return (appId) => vela.getTerminalBundledFonts(appId)
   }
   if (
     typeof window !== 'undefined' &&

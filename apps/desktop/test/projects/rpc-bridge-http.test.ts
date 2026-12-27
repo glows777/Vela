@@ -176,7 +176,6 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       configOptions: { configPath: join(root, 'bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home },
       userDataDir: home,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())
@@ -373,7 +372,6 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       configOptions: { configPath: join(root, 'bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home },
       userDataDir: home,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())

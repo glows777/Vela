@@ -1,9 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  cleanupTestVelas,
-  createTestVela,
-  fauxText,
-} from '@glows777/vela/testing'
+import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -11,39 +6,24 @@ import {
   toIndexedLines,
 } from '../src/main/herdr/parsers/index.ts'
 import { normalizeSessionTitle } from '../src/main/herdr/parsers/normalize.ts'
-import { desktopMessageSearch } from '../src/main/message-search.ts'
-import { submitDesktopMessage } from '../src/main/runtime-bridge.ts'
 import {
-  DesktopClientIdTracker,
-  fetchDesktopMessages,
   toDesktopMessage,
   visibleUserMessageText,
-} from '../src/main/runtime-history.ts'
-import {
-  buildDesktopSession,
-  firstTitles,
-  listLocalVelaCandidates,
-} from '../src/main/runtime-listing.ts'
+} from '../src/main/herdr/vela-message-helpers.ts'
+import { summarizeVelaCandidateTitle } from '../src/main/herdr/vela-remote.ts'
 import { MessageView } from '../src/renderer/components/message.tsx'
-import { executeDesktopSlashCommand } from '../src/renderer/components/use-slash-executor.ts'
 import { buildHomeHerdrLaunch } from '../src/renderer/home/home-helpers.ts'
 import {
   formatUiTurnPrompt,
   hasUiTurnContract,
-  stripUiTurnContract,
+  resolveUiSlashSubmission,
   UI_COMMAND_EMPTY_HINT,
 } from '../src/renderer/intelligent-ui/ui-command.ts'
-import {
-  initialSnapshot,
-  submitLocalFlow,
-} from '../src/renderer/store-state.ts'
-import { firstMessageTitle } from '../src/shared/local-submit.ts'
+import { normalizeUserTurnDisplay } from '../src/shared/display-projection/plain-preview.ts'
+import { projectCanonicalTurns } from '../src/shared/herdr-projectors/turn-merge.ts'
+import { stripUiTurnContract } from '../src/shared/intelligent-ui/ui-turn-contract.ts'
 
-afterEach(async () => {
-  await cleanupTestVelas()
-})
-
-describe('#1206: /ui <request> hides per-turn contract from user bubbles & thread titles', () => {
+describe('#1206 & H1: single host projection point hides per-turn /ui contract cleanly', () => {
   test('stripUiTurnContract removes complete and truncated contracts while preserving quotes, attachments, and normal prose', () => {
     const request = 'capacity estimator with tabs and a slider'
     const expanded = formatUiTurnPrompt(request)
@@ -78,243 +58,30 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
     ).toBe('hello [For this turn only: keep answers short]')
   })
 
-  test('Projects & standalone runtime flow hides contract in user bubble and thread title while sending full contract to the model', async () => {
+  test('host projection (normalizeUserTurnDisplay + projectCanonicalTurns) strips /ui contract cleanly without renderer stripping', () => {
     const request = 'capacity estimator with tabs and a slider'
-    const slash = await executeDesktopSlashCommand({
-      rawText: `/ui ${request}`,
+    const slash = resolveUiSlashSubmission(`/ui ${request}`)
+    expect(slash).toEqual({
+      kind: 'expand',
+      request,
+      expandedText: formatUiTurnPrompt(request),
     })
-    expect(slash.handled).toBe(false)
-    expect(slash.rewrittenText).toBe(formatUiTurnPrompt(request))
-    const expanded = slash.rewrittenText!
+    const expanded = formatUiTurnPrompt(request)
 
-    // Bare /ui still surfaces its inline hint and never rewrites/sends.
-    expect(await executeDesktopSlashCommand({ rawText: '/ui' })).toEqual({
-      handled: true,
-      notice: UI_COMMAND_EMPTY_HINT,
+    expect(resolveUiSlashSubmission('/ui')).toEqual({
+      kind: 'empty',
+      hint: UI_COMMAND_EMPTY_HINT,
     })
 
-    // Title helpers strip the contract before truncation.
-    expect(firstMessageTitle(expanded)).toBe(request)
+    // Single host projection boundary produces clean displayText and plainSummary.
+    expect(normalizeUserTurnDisplay(expanded).displayText).toBe(request)
     expect(normalizeSessionTitle(expanded)).toBe(request)
-
-    // Optimistic local bubble hides the contract while wire payload keeps it.
-    const merged: Array<{ role: string; text: string }> = []
-    const submittedWire: string[] = []
-    let snap = initialSnapshot
-    const outcome = await submitLocalFlow({
-      projectId: 'proj-1',
-      sessionId: 'sess-ui-1',
-      text: expanded,
-      getSnapshot: () => snap,
-      publish: (change) => {
-        snap = { ...snap, ...change }
-      },
-      mergeMessages: (_sid, incoming) => {
-        for (const msg of incoming) {
-          merged.push({ role: msg.role, text: msg.text })
-        }
-      },
-      onUnknown: () => {},
-      submit: async (_channel, message) => {
-        submittedWire.push('text' in message ? message.text : '')
-        return { outcome: 'posted', sessionId: 'sess-ui-1', messageId: 'm-1' }
-      },
-      report: () => {},
-      formatError: String,
-    })
-    expect(outcome).toBe('accepted')
-    expect(merged).toEqual([{ role: 'user', text: request }])
-    expect(submittedWire).toEqual([expanded])
-
-    // Real Vela runtime + submitDesktopMessage (both Project thread & standalone session).
-    const vela = await createTestVela({
-      responses: [
-        fauxText('Project reply.'),
-        fauxText('Standalone reply.'),
-        fauxText('Unnamed candidate reply.'),
-      ],
-    })
-    const project = await vela.runtime.projects.create({
-      name: 'Estimator Project',
-      cwd: vela.cwd,
-      hubSessionId: false,
-    })
-    const thread = await vela.runtime.sessions.create({
-      projectId: project.id,
-      kind: 'work',
-    })
-    const tracker = new DesktopClientIdTracker()
-
-    await submitDesktopMessage(vela.runtime, false, tracker, {
-      method: 'submit',
-      channel: 'local',
-      message: {
-        projectId: project.id,
-        sessionId: thread.id,
-        text: expanded,
-        clientMessageId: 'cid-proj-1',
-      },
-    })
-    await vela.runtime.waitForIdle(thread.id)
-
-    // Model received the full per-turn contract while thread title & fetched user bubble stay clean.
-    expect(vela.model.calls[0]?.lastUserText).toBe(expanded)
-    expect((await vela.runtime.sessions.get(thread.id))?.name).toBe(request)
-    const projectHistory = await fetchDesktopMessages(
-      vela.runtime,
-      { sessionId: thread.id, limit: 20 },
-      tracker,
-    )
-    const projectUser = projectHistory.messages.find((m) => m.role === 'user')
-    expect(projectUser?.text).toBe(request)
-    expect(projectUser?.text).not.toContain('For this turn only')
-
-    // Standalone session via submitDesktopMessage also avoids autoTitle contract pollution.
-    const standaloneRes = await submitDesktopMessage(
-      vela.runtime,
-      false,
-      tracker,
-      {
-        method: 'submit',
-        channel: 'local',
-        message: {
-          projectId: null,
-          cwd: vela.cwd,
-          text: expanded,
-          clientMessageId: 'cid-solo-1',
-        },
-      },
-    )
-    await vela.runtime.waitForIdle(standaloneRes.sessionId!)
-    const standaloneRec = await vela.runtime.sessions.get(
-      standaloneRes.sessionId!,
-    )
-    expect(standaloneRec?.name).toBe(request)
-    expect(vela.model.calls[1]?.lastUserText).toBe(expanded)
-    const fallbackTitles = await firstTitles(vela.runtime, [
-      { ...standaloneRec!, name: null },
-    ])
-    expect(fallbackTitles.get(standaloneRec!.id)).toBe(request)
-
-    // Real desktopMessageSearch excerpt() slices mid-prefix with trailing `…` — must not leak contract.
-    const searchHits = (await desktopMessageSearch(
-      vela.runtime,
-      { method: 'searchMessages', input: { query: 'capacity' } },
-      [],
-    )) as Array<{ snippet: string; sessionTitle?: string | null }>
-    expect(searchHits.length).toBeGreaterThan(0)
-    for (const hit of searchHits) {
-      expect(hit.snippet).toContain('capacity')
-      expect(hit.snippet).not.toContain('For this turn only')
-      expect(hit.sessionTitle ?? '').not.toContain('For this turn only')
-    }
-
-    // Unnamed standalone Vela candidate (`listLocalVelaCandidates` item.firstMessage) strips contract.
-    const unnamedCli = await vela.runtime.sessions.create({
-      projectId: null,
-      kind: 'work',
-      location: { environment: 'local', cwd: vela.cwd },
-    })
-    await vela.runtime.prompt(unnamedCli.id, {
-      autoTitle: false,
-      text: expanded,
-      source: 'user',
-    })
-    await vela.runtime.waitForIdle(unnamedCli.id)
-    const candidates = await listLocalVelaCandidates(vela.runtime, vela.cwd, 10)
-    const unnamedCandidate = candidates.find(
-      (c) => c.sessionId === unnamedCli.id,
-    )
-    expect(unnamedCandidate?.title).toBe(request)
-    expect(unnamedCandidate?.title).not.toContain('For this turn only')
-
-    // Persisted Lark `Vela app` bubble + unnamed Lark topic fallbackTask both strip contract.
-    const larkProj = await vela.runtime.projects.create({
-      name: 'Lark UI Project',
-      hubSessionId: true,
-    })
-    const larkTopic = await vela.runtime.sessions.create({
-      projectId: larkProj.id,
-      kind: 'topic',
-    })
-    await vela.runtime.bindings.upsert({
-      channel: 'lark',
-      externalId: 'oc_ui_grp',
-      kind: 'group',
-      projectId: larkProj.id,
-      sessionId: larkProj.hubSessionId,
-      enabled: true,
-    })
-    await vela.runtime.bindings.upsert({
-      channel: 'lark',
-      externalId: 'oc_ui_grp',
-      threadId: 'omt_ui_topic',
-      kind: 'group',
-      projectId: larkProj.id,
-      sessionId: larkTopic.id,
-      enabled: true,
-    })
-    const larkMockRuntime = {
-      ...vela.runtime,
-      sessions: {
-        ...vela.runtime.sessions,
-        messages: async () => ({
-          messages: [
-            {
-              id: 'm-lark-app-1',
-              seq: 1,
-              sessionId: larkTopic.id,
-              runId: null,
-              kind: 'message',
-              role: 'user' as const,
-              text: expanded,
-              content: [{ type: 'text', text: expanded }],
-              senderName: 'Vela app',
-              createdAt: '2026-12-24T12:00:00.000Z',
-            },
-          ],
-        }),
-      },
-    } as typeof vela.runtime
-    const larkHistory = await fetchDesktopMessages(
-      larkMockRuntime,
-      { sessionId: larkTopic.id, limit: 10 },
-      tracker,
-    )
-    expect(larkHistory.messages[0]?.postedByApp).toBe(true)
-    expect(larkHistory.messages[0]?.text).toBe(`Vela app: ${request}`)
-    expect(larkHistory.messages[0]?.text).not.toContain('For this turn only')
-
-    const larkBuilt = await buildDesktopSession(
-      larkTopic,
-      undefined,
-      larkMockRuntime,
-    )
-    expect(larkBuilt?.session.task).toBe(request)
-    expect(larkBuilt?.session.task).not.toContain('For this turn only')
-
-    // MessageView defense-in-depth (local user + Lark postedByApp), visibleUserMessageText, and steer matching.
-    const larkAppHtml = renderToStaticMarkup(
-      createElement(MessageView, {
-        group: true,
-        message: {
-          id: 'm-lark-raw',
-          sessionId: larkTopic.id,
-          role: 'assistant',
-          postedByApp: true,
-          text: `Vela app: ${expanded}`,
-          createdAt: '2026-12-24T12:00:00.000Z',
-        },
-        hideActions: true,
-      }),
-    )
-    expect(larkAppHtml).toContain(`Vela app: ${request}`)
-    expect(larkAppHtml).not.toContain('For this turn only')
+    expect(summarizeVelaCandidateTitle(expanded)).toBe(request)
     expect(visibleUserMessageText(expanded)).toBe(request)
     expect(
       toDesktopMessage({
         id: 'm-ui-1',
-        sessionId: thread.id,
+        sessionId: 'sess-1',
         runId: 'run-1',
         kind: 'message',
         role: 'user',
@@ -324,25 +91,28 @@ describe('#1206: /ui <request> hides per-turn contract from user bubbles & threa
       })?.text,
     ).toBe(request)
 
+    const canonical = projectCanonicalTurns([
+      {
+        id: 'm-ui-raw',
+        sessionId: 'sess-1',
+        role: 'user',
+        text: expanded,
+        createdAt: '2026-12-24T12:00:00.000Z',
+      },
+    ])
+    expect(canonical[0]?.displayText).toBe(request)
+
     const html = renderToStaticMarkup(
       createElement(MessageView, {
         message: {
-          id: 'm-ui-raw',
-          sessionId: thread.id,
-          role: 'user',
-          text: expanded,
-          createdAt: '2026-12-24T12:00:00.000Z',
+          ...canonical[0]!.message,
+          text: canonical[0]!.displayText!,
         },
         hideActions: true,
       }),
     )
     expect(html).toContain(request)
     expect(html).not.toContain('For this turn only')
-
-    tracker.trackSteer(thread.id, expanded, 'cid-steer-1')
-    expect(
-      tracker.consumeForUserMessage(thread.id, null, request, 'm-steer-1'),
-    ).toEqual(['cid-steer-1'])
   })
 
   test('Herdr transcripts and Home-launched Herdr agents hide contract in display while sending full wire contract', () => {

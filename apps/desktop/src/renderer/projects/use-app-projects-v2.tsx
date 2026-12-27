@@ -34,11 +34,9 @@ import { SidebarProjectsV2 } from './sidebar-projects.tsx'
 export function useAppProjectsV2({
   view,
   navigate,
-  legacyLocalConnected,
 }: {
   view: View
   navigate: (next: View, onProceed?: () => void) => void
-  legacyLocalConnected: boolean
 }) {
   const hasBridge = hasProjectsV2Bridge()
   const [creatingV2, setCreatingV2] = useState(false)
@@ -71,11 +69,7 @@ export function useAppProjectsV2({
     shallowEqual,
   )
 
-  const enabled =
-    hasBridge &&
-    (!legacyLocalConnected ||
-      projectsCore.projects.length > 0 ||
-      view.name === 'project-v2')
+  const enabled = hasBridge
 
   const herdrTerminals = useHerdrSelector((s) =>
     enabled ? s.terminals : undefined,
@@ -277,7 +271,6 @@ export function resolveProjectMainSlugForTerminal(
 }
 
 export function sidebarCurrentForView(view: View): string {
-  if (view.name === 'project') return view.projectId
   if (view.name === 'project-v2') return `project-v2:${view.slug}`
   if (view.name === 'agent') return `agent:${view.address}`
   if (view.name === 'archived-agent') return `archived:${view.archiveId}`

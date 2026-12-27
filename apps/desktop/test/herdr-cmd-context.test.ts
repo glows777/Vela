@@ -377,7 +377,6 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
       ['src/renderer/herdr/herdr-chat-view.tsx', 760],
       ['src/renderer/herdr/terminal-pane.tsx', 800],
       ['src/main/herdr/vela-remote.ts', 800],
-      ['src/main/runtime-listing.ts', 800],
     ]
     for (const [rel, maxLines] of files) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
@@ -1275,7 +1274,10 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     // 5. Non-Herdr route (Home): Herdr shortcuts do not open NewAgentDialog or popovers.
     await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
     await page
-      .getByRole('button', { name: 'Engine and model', exact: true })
+      .getByRole('heading', {
+        level: 1,
+        name: /All clear|Give Vela a task|needs you/i,
+      })
       .waitFor()
     await page.keyboard.press(`${modShift}+N`)
     await page.waitForTimeout(80)

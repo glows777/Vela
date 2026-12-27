@@ -1,7 +1,5 @@
-import {
-  hasUiTurnContract,
-  stripUiTurnContract,
-} from '../../../shared/intelligent-ui/ui-turn-contract.ts'
+import { normalizeUserTurnDisplay } from '../../../shared/display-projection/plain-preview.ts'
+import { hasUiTurnContract } from '../../../shared/intelligent-ui/ui-turn-contract.ts'
 import { getHerdrEngineAdapter } from '../adapters/registry.ts'
 import type {
   EngineParseResult,
@@ -38,7 +36,7 @@ export function parseTranscript(
     ...result,
     messages: result.messages.map((m) =>
       m.role === 'user' && hasUiTurnContract(m.text)
-        ? { ...m, text: stripUiTurnContract(m.text) }
+        ? { ...m, text: normalizeUserTurnDisplay(m.text).displayText }
         : m,
     ),
   }

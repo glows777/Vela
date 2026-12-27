@@ -4,12 +4,12 @@
  * turn duration is known and `>= 5s`.
  */
 
+import type { DisplayMessage } from '../../shared/bridge.ts'
 import {
   createTranslator,
   type SupportedLocale,
 } from '../../shared/i18n/index.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 
 export const WORKED_DIVIDER_MIN_MS = 5_000
 const WORKED_DIVIDER_MAX_WALL_MS = 4 * 60 * 60 * 1000

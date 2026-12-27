@@ -46,7 +46,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       velaAgentDir: agentDir,
       enableProjects: true,
       enableProjectsSocket: true,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge1.dispose())
@@ -85,7 +84,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       velaAgentDir: agentDir,
       enableProjects: true,
       enableProjectsSocket: true,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
       onError: (ctx, err) => {
         if (ctx === 'projects:lock') {
@@ -125,7 +123,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       velaAgentDir: agentDir,
       enableProjects: true,
       enableProjectsSocket: true,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge3.dispose())
@@ -175,7 +172,6 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       velaAgentDir: agentDir,
       enableProjects: true,
       enableProjectsSocket: false,
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     cleanupFns.push(() => bridge.dispose())

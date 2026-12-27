@@ -1,7 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resolveDaemonPaths } from '@glows777/vela/internal/daemon/paths'
 import {
   assertPrivateFile,
   isolatedPath,
@@ -34,21 +33,9 @@ import {
   resolveAppIconPath,
 } from './app-identity.ts'
 import {
-  type ArtifactsIpcController,
-  setupArtifactsIpc,
-} from './artifacts/ipc.ts'
-import {
-  type McpAppsIpcController,
-  setupMcpAppsIpc,
-} from './artifacts/mcp-apps-ipc.ts'
-import {
-  type OpenArtifactsIpcController,
-  setupOpenArtifactsIpc,
-} from './artifacts/open-artifacts-ipc.ts'
-import {
-  type ArtifactPopoutController,
-  createArtifactPopoutController,
-} from './artifacts/popout.ts'
+  type DesktopArtifactBundle,
+  setupDesktopArtifactBundle,
+} from './artifacts/desktop-bundle.ts'
 import {
   type ArtifactProtocolController,
   installArtifactProtocol,
@@ -66,16 +53,7 @@ import {
 } from './close-layer-coordinator.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { isAuthorizedMainFrameSender } from './contract-ipc.ts'
-import { type DesktopHostController, startHost } from './host.ts'
 import { getMainLocale, setMainLocale } from './i18n.ts'
-import {
-  type IntegrationsIpcController,
-  setupIntegrationsIpc,
-} from './integrations/ipc.ts'
-import {
-  type IntelligentUiIpcController,
-  setupIntelligentUiIpc,
-} from './intelligent-ui/ipc.ts'
 import {
   createIntelligentUiPool,
   type IntelligentUiPool,
@@ -87,18 +65,23 @@ import {
 } from './notification-hud.ts'
 import { filterMainWindows } from './notification-hud-model.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
-import { collectHerdrLocalRoots } from './projects/desktop-wiring.ts'
 import {
   type SingleCoreDesktopSubsystems,
   setupSingleCoreDesktopSubsystems,
 } from './projects/ipc.ts'
-import { safeUserDataDir } from './runtime-connection.ts'
 import { createShutdownController } from './shutdown.ts'
 import { setupUpdates } from './updates/controller.ts'
 import {
+  attachMainWindowEvents,
+  attachWindowBoundsPersistence,
+  configureIsolatedElectronProfile,
+  createFullscreenHideController,
+  createSubframeNavigationGuard,
+  deliverOpenSettings,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
   resolveWindowBounds,
+  showOrFocusMainWindow,
 } from './window-bounds.ts'
 import {
   applyWindowTheme,
@@ -112,41 +95,34 @@ import {
   zoomLevelToFactor,
 } from './window-zoom.ts'
 
+export { createFullscreenHideController }
+
 const environment = selectEnvironment(process.env)
-resolveDaemonPaths(environment.agentDir, undefined, process.env)
-if (environment.name !== 'Vela') {
-  const { root, agentDir, name } = environment
-  const profile = isolatedPath(
-    root,
-    app.commandLine.getSwitchValue('user-data-dir') ||
-      path.join(agentDir, 'electron'),
-  )
-  assertPrivateFile(path.join(profile, 'desktop-preferences.json'))
-  mkdirSync(profile, { recursive: true, mode: 0o700 })
-  app.setName(name)
-  app.setPath('userData', profile)
-  app.setPath('sessionData', profile)
-  app.setPath('crashDumps', path.join(profile, 'Crashpad'))
-  app.setAppLogsPath(path.join(profile, 'logs'))
-}
+configureIsolatedElectronProfile(app, environment, {
+  join: path.join,
+  isolatedPath,
+  assertPrivateFile,
+  mkdirPrivate: (dir) => mkdirSync(dir, { recursive: true, mode: 0o700 }),
+})
 
 registerArtifactScheme()
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
+const safeUserDataDir = () => {
+  try {
+    return app.getPath('userData')
+  } catch {
+    return environment.agentDir
+  }
+}
 
 let updates: ReturnType<typeof setupUpdates> | undefined
 let switching = false
-let hostController: DesktopHostController | undefined
 let singleCore: SingleCoreDesktopSubsystems | undefined
 let artifactRegistry: ArtifactRegistry | undefined
-let artifactPopoutController: ArtifactPopoutController | undefined
-let artifactProtocolController: ArtifactProtocolController | undefined
-let artifactsIpcController: ArtifactsIpcController | undefined
-let intelligentUiController: IntelligentUiIpcController | undefined
+let artifactProtocol: ArtifactProtocolController | undefined
+let artifactBundle: DesktopArtifactBundle | undefined
 let hudPreviewPool: IntelligentUiPool | undefined
-let openArtifactsController: OpenArtifactsIpcController | undefined
-let mcpAppsIpcController: McpAppsIpcController | undefined
-let integrationsController: IntegrationsIpcController | undefined
 let notificationHud: NotificationHudController | undefined
 let appIdentity: AppIdentityController | undefined
 let activeZoomLevel = 0
@@ -157,13 +133,11 @@ const readSystemLanguages = (): readonly string[] => {
   return fallback ? [...preferred, fallback] : preferred
 }
 
-const syncMainLocaleFromPreferences = (userDataDir?: string) => {
-  const dir =
-    userDataDir ??
-    hostController?.userDataDir ??
-    safeUserDataDir(environment.agentDir)
-  const pref = loadPreferences(dir).locale
-  const resolved = resolveLocale(pref, readSystemLanguages())
+const syncMainLocale = (userDataDir = safeUserDataDir()) => {
+  const resolved = resolveLocale(
+    loadPreferences(userDataDir).locale,
+    readSystemLanguages(),
+  )
   setMainLocale(resolved)
   return resolved
 }
@@ -176,20 +150,23 @@ const applyWindowZoom = (direction: ZoomDirection) => {
     win.webContents.setZoomLevel(activeZoomLevel)
   }
   try {
-    savePreferences({ zoomLevel: activeZoomLevel }, hostController?.userDataDir)
+    savePreferences({ zoomLevel: activeZoomLevel }, safeUserDataDir())
   } catch (error) {
     console.error('Failed to save window zoom level:', error)
   }
 }
+
 const syncHerdrVisibility = () => {
   singleCore?.herdrController.notifyWindowVisibility(
     getMainWindows().some((win) => win.isVisible()),
   )
 }
+
 /** The pre-listen trace is what the verification scripts read; keep the wording stable. */
 const trace = (message: string) => {
   if (process.env.VELA_DESKTOP_TRACE === '1') console.log(message)
 }
+
 const closeLayerCoordinator = createCloseLayerCoordinator()
 let detachIpcListeners: (() => void) | undefined
 
@@ -198,80 +175,35 @@ const disposeDesktopSubsystems = async () => {
   detachIpcListeners = undefined
   closeLayerCoordinator.dispose()
   notificationHud?.dispose()
-  integrationsController?.dispose()
-  await mcpAppsIpcController?.dispose()
-  await openArtifactsController?.dispose()
-  await intelligentUiController?.dispose()
+  await artifactBundle?.dispose()
   await hudPreviewPool?.dispose()
-  artifactsIpcController?.dispose()
-  artifactPopoutController?.dispose()
-  artifactProtocolController?.dispose()
+  artifactProtocol?.dispose()
   artifactRegistry?.dispose()
   await singleCore?.dispose()
+  artifactBundle = undefined
+  hudPreviewPool = undefined
+  artifactProtocol = undefined
+  artifactRegistry = undefined
   singleCore = undefined
 }
 
 const shutdown = createShutdownController({
-  // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
   beforeQuit: async () => {
-    const ok = hostController ? await hostController.beforeQuit() : true
-    if (ok) {
-      await disposeDesktopSubsystems()
-    }
-    return ok
+    await disposeDesktopSubsystems()
+    return true
   },
   quit: () => app.quit(),
   schedule: (task) => setImmediate(task),
   log: trace,
 })
 
-interface HideableWindow {
-  isDestroyed(): boolean
-  isFullScreen(): boolean
-  setFullScreen(flag: boolean): void
-  hide(): void
-  once(event: 'leave-full-screen', listener: () => void): unknown
-  off(event: 'leave-full-screen', listener: () => void): unknown
-}
-
-/** Exits macOS native fullscreen before hiding so Cmd+W never strands a black Space. */
-export function createFullscreenHideController(isMac: boolean) {
-  const pending = new WeakMap<HideableWindow, () => void>()
-
-  const cancel = (window: HideableWindow) => {
-    const onLeave = pending.get(window)
-    if (!onLeave) return
-    pending.delete(window)
-    if (!window.isDestroyed()) {
-      window.off('leave-full-screen', onLeave)
-    }
-  }
-
-  const hide = (window: HideableWindow) => {
-    if (window.isDestroyed() || pending.has(window)) return
-    if (!isMac || !window.isFullScreen()) {
-      window.hide()
-      return
-    }
-    const onLeave = () => {
-      if (pending.get(window) !== onLeave) return
-      pending.delete(window)
-      if (!window.isDestroyed()) window.hide()
-    }
-    pending.set(window, onLeave)
-    window.once('leave-full-screen', onLeave)
-    window.setFullScreen(false)
-  }
-
-  return { hide, cancel }
-}
-
 const windowHider = createFullscreenHideController(
   process.platform === 'darwin',
 )
 
-const createWindow = (hostError = false, initial?: ThemeAppearance) => {
-  const prefs = loadPreferences(hostController?.userDataDir)
+const createWindow = (initial?: ThemeAppearance) => {
+  const userDataDir = safeUserDataDir()
+  const prefs = loadPreferences(userDataDir)
   activeZoomLevel = prefs.zoomLevel ?? 0
   const effective: ThemeAppearance = initial ?? prefs
   const preferredTheme = effective.theme ?? 'system'
@@ -306,8 +238,9 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     },
   })
 
-  if (environment.name !== 'Vela')
+  if (environment.name !== 'Vela') {
     window.on('page-title-updated', (event) => event.preventDefault())
+  }
   let shown = false
   const reveal = () => {
     if (shown || window.isDestroyed()) return
@@ -317,130 +250,38 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
   window.once('ready-to-show', reveal)
   window.webContents.once('did-finish-load', reveal)
 
-  let boundsSaveTimer: ReturnType<typeof setTimeout> | undefined
-  const scheduleBoundsSave = () => {
-    if (
-      window.isDestroyed() ||
-      window.isMinimized() ||
-      window.isMaximized() ||
-      window.isFullScreen()
-    ) {
-      return
-    }
-    if (boundsSaveTimer) clearTimeout(boundsSaveTimer)
-    boundsSaveTimer = setTimeout(() => {
-      boundsSaveTimer = undefined
-      if (
-        window.isDestroyed() ||
-        window.isMinimized() ||
-        window.isMaximized() ||
-        window.isFullScreen()
-      ) {
-        return
-      }
-      try {
-        savePreferences(
-          { windowBounds: window.getBounds() },
-          hostController?.userDataDir,
-        )
-      } catch (error) {
-        console.error('Failed to save window bounds:', error)
-      }
-    }, 300)
-  }
-  window.on('resize', scheduleBoundsSave)
-  window.on('move', scheduleBoundsSave)
-  window.on('close', (event) => {
-    if (
-      (isMac || updates?.active) &&
+  attachWindowBoundsPersistence(window, (nextBounds) =>
+    savePreferences({ windowBounds: nextBounds }, userDataDir),
+  )
+  attachMainWindowEvents(window, {
+    eventChannel: EVENT,
+    isMac,
+    windowHider,
+    shouldHideOnClose: () =>
+      (isMac || Boolean(updates?.active)) &&
       !switching &&
-      shutdown.phase !== 'allowed'
-    ) {
-      event.preventDefault()
-      windowHider.hide(window)
-      return
-    }
-    windowHider.cancel(window)
-  })
-  const notifyWindowFocus = (focused: boolean) => {
-    if (!window.isDestroyed()) {
-      window.webContents.send(EVENT, {
-        type: 'window_focus_changed',
-        focused,
-      })
-    }
-  }
-  window.on('focus', () => {
-    notifyWindowFocus(true)
-    hostController?.notifyWindowFocused()
-    singleCore?.herdrController.notifyWindowFocused()
-  })
-  window.on('blur', () => notifyWindowFocus(false))
-  window.on('show', () => {
-    windowHider.cancel(window)
-    hostController?.notifyWindowVisibilityChanged()
-    syncHerdrVisibility()
-    singleCore?.mobileBridgeController.notifyWindowShown()
-  })
-  window.on('hide', () => {
-    notifyWindowFocus(false)
-    hostController?.notifyWindowVisibilityChanged()
-    syncHerdrVisibility()
-  })
-  window.on('closed', () => {
-    windowHider.cancel(window)
-    if (boundsSaveTimer) {
-      clearTimeout(boundsSaveTimer)
-      boundsSaveTimer = undefined
-    }
-    syncHerdrVisibility()
-    if (process.platform !== 'darwin' && getMainWindows().length === 0) {
-      notificationHud?.dispose()
-    }
+      shutdown.phase !== 'allowed',
+    getZoomLevel: () => activeZoomLevel,
+    onFocus: () => singleCore?.herdrController.notifyWindowFocused(),
+    onShow: () => singleCore?.mobileBridgeController.notifyWindowShown(),
+    onVisibilityChange: syncHerdrVisibility,
+    onLastNonMacWindowClosed: () => notificationHud?.dispose(),
+    hasRemainingMainWindows: () => getMainWindows().length > 0,
   })
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
-  const guardSubframeNavigation = (details: {
-    url: string
-    isMainFrame: boolean
-    initiator?: Electron.WebFrameMain | null
-    frame?: Electron.WebFrameMain | null
-    preventDefault: () => void
-  }) => {
-    if (details.isMainFrame) return
-    const parentFrame = details.frame?.parent
-    const parentFrameUrl =
-      parentFrame && parentFrame !== window.webContents.mainFrame
-        ? parentFrame.url
-        : null
-    const navInput = {
-      url: details.url,
-      isMainFrame: details.isMainFrame,
-      isInitiatedByMainFrame:
-        details.initiator != null &&
-        details.initiator === window.webContents.mainFrame,
-      frameUrl: details.frame?.url,
-      initiatorUrl: details.initiator?.url,
-      parentFrameUrl,
-    }
-    const allowed = shouldAllowFrameNavigation(navInput, {
-      allowOpenArtifactsFrame: (input) =>
-        openArtifactsController?.client.isAllowedEmbedFrameNavigation(
-          input.url,
-          input,
-        ) ?? false,
-    })
-    if (!allowed) details.preventDefault()
-  }
+  const guardSubframeNavigation = createSubframeNavigationGuard({
+    getMainFrame: () => window.webContents.mainFrame,
+    shouldAllow: (details) =>
+      shouldAllowFrameNavigation(details, {
+        allowOpenArtifactsFrame: (input) =>
+          artifactBundle?.isAllowedEmbedFrameNavigation(input.url, input) ??
+          false,
+      }),
+  })
   window.webContents.on('will-frame-navigate', guardSubframeNavigation)
   window.webContents.on('will-redirect', guardSubframeNavigation)
-  window.webContents.on('dom-ready', () => {
-    if (!window.isDestroyed()) {
-      window.webContents.setZoomLevel(activeZoomLevel)
-      notifyWindowFocus(window.isFocused())
-    }
-  })
   window.webContents.on('before-input-event', (event, input) => {
     const direction = resolveSecondaryZoomShortcut(input, process.platform)
     if (!direction) return
@@ -452,59 +293,43 @@ const createWindow = (hostError = false, initial?: ThemeAppearance) => {
     const entry = process.argv.includes('--vela-specimen')
       ? 'specimen.html'
       : 'index.html'
-    const url = new URL(entry, MAIN_WINDOW_VITE_DEV_SERVER_URL)
-    if (hostError) {
-      url.searchParams.set('hostError', '1')
-    }
-    void window.loadURL(url.href)
+    void window.loadURL(new URL(entry, MAIN_WINDOW_VITE_DEV_SERVER_URL).href)
   } else {
     void window.loadFile(
       path.join(mainDir, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
-      hostError
-        ? {
-            query: {
-              hostError: '1',
-            },
-          }
-        : undefined,
     )
   }
   return window
 }
 
-const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
-  const existing = getMainWindows()[0]
-  if (existing) {
-    windowHider.cancel(existing)
-    if (existing.isMinimized()) existing.restore()
-    if (process.platform === 'darwin') {
-      app.focus({ steal: true })
-    }
-    existing.show()
-    existing.focus()
-    return existing
-  }
-  if (process.platform === 'darwin') {
-    app.focus({ steal: true })
-  }
-  return createWindow(hostError, hostController?.initialTheme())
-}
+const showOrCreateMainWindow = (): BrowserWindow =>
+  showOrFocusMainWindow({
+    getExisting: () => getMainWindows()[0],
+    create: () => createWindow(loadPreferences(safeUserDataDir())),
+    cancelHide: (win) => windowHider.cancel(win),
+    onFocusApp:
+      process.platform === 'darwin'
+        ? () => app.focus({ steal: true })
+        : undefined,
+  })
 
 const primary = app.requestSingleInstanceLock({ executable: process.execPath })
 async function startDesktop() {
-  let hostError = false
   await hydrateDesktopProcessPath()
-  syncMainLocaleFromPreferences()
+  const resolvedAgentDir = environment.agentDir
+  const resolvedUserDataDir = safeUserDataDir()
+  const initialLocale = syncMainLocale(resolvedUserDataDir)
   hudPreviewPool = createIntelligentUiPool({ mainDir, maxInstances: 2 })
   const renderMdxPreview = createPoolMdxPreviewRenderer(() => hudPreviewPool)
   notificationHud = createNotificationHudController({
     mainDir,
-    getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
+    getThemeAppearance: () => loadPreferences(resolvedUserDataDir),
     getNotificationStyle: () =>
-      loadPreferences(hostController?.userDataDir).notificationStyle ?? 'hud',
+      loadPreferences(resolvedUserDataDir).notificationStyle ?? 'hud',
     getLocale: getMainLocale,
   })
-  const noDaemon = process.env.VELA_DESKTOP_NO_DAEMON === '1'
+  notificationHud.updateLocale(initialLocale)
+
   const handleLocaleChanged = (resolvedLocale: SupportedLocale) => {
     appIdentity?.setLocale(resolvedLocale)
     notificationHud?.updateLocale(resolvedLocale)
@@ -512,52 +337,11 @@ async function startDesktop() {
   }
   const handlePreferencesChanged = (saved: DesktopPreferences) => {
     notificationHud?.updateTheme(saved)
-    openArtifactsController?.updateTheme(saved)
+    artifactBundle?.updateTheme(saved)
     if ((saved.notificationStyle ?? 'hud') !== 'hud') {
       notificationHud?.dismissAll()
     }
   }
-  if (!noDaemon) {
-    try {
-      hostController = await startHost({
-        onShowWindow: () => showOrCreateMainWindow(hostError),
-        onVelaSessionChanged: (sessionId) =>
-          singleCore?.herdrController.notifyVelaSessionChanged(sessionId),
-        onVelaStreamDelta: (delta) =>
-          singleCore?.herdrController.notifyVelaStreamDelta(delta),
-        presentAlert: notificationHud.presentAlert,
-        renderMdxPreview,
-        onLocaleChanged: handleLocaleChanged,
-        onPreferencesChanged: handlePreferencesChanged,
-        getHerdrLocalRoots: () =>
-          collectHerdrLocalRoots(
-            singleCore?.herdrController.runtime,
-            singleCore?.projectsController.wiring,
-          ),
-      })
-    } catch (error) {
-      hostError = true
-      console.error('Vela startup failed:', error)
-      if (
-        environment.name === 'Vela Dev' &&
-        error instanceof Error &&
-        error.message.startsWith('Vela Dev build ')
-      ) {
-        const t = createTranslator(getMainLocale())
-        void dialog.showMessageBox({
-          type: 'warning',
-          message: t('main.dialog.devStillWorking'),
-          detail: error.message,
-        })
-      }
-    }
-  }
-  const resolvedAgentDir = hostController?.agentDir ?? environment.agentDir
-  const resolvedUserDataDir =
-    hostController?.userDataDir ?? safeUserDataDir(environment.agentDir)
-  notificationHud?.updateLocale(
-    hostController?.currentLocale() ?? getMainLocale(),
-  )
   detachIpcListeners ??= attachDesktopIpcListeners({
     ipc: ipcMain,
     clipboard,
@@ -574,54 +358,42 @@ async function startDesktop() {
       syncThemeSource: false,
       appearance: prefs,
     })
-    for (const window of windows) {
-      window.webContents.send(EVENT, { type: 'system_theme_changed' })
+    for (const win of windows) {
+      win.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
     notificationHud?.updateTheme(prefs)
-    openArtifactsController?.updateTheme(prefs)
+    artifactBundle?.updateTheme(prefs)
   })
+
   updates = setupUpdates({
-    show: () => showOrCreateMainWindow(hostError),
-    hostReady: !hostError,
+    show: () => showOrCreateMainWindow(),
+    hostReady: true,
     agentDir: resolvedAgentDir,
     async quit() {
       await disposeDesktopSubsystems()
-      await hostController?.dispose()
       switching = true
       setImmediate(() => app.quit())
     },
   })
+
   singleCore = await setupSingleCoreDesktopSubsystems({
     agentDir: resolvedAgentDir,
     userDataDir: resolvedUserDataDir,
-    hostController,
-    enableDaemonlessFallback: !hostController,
-    onShowWindow: () => showOrCreateMainWindow(hostError),
+    onShowWindow: () => showOrCreateMainWindow(),
     getLocale: getMainLocale,
     presentAlert: notificationHud.presentAlert,
     renderMdxPreview,
     onPreferencesChanged: handlePreferencesChanged,
     onLocaleChanged: handleLocaleChanged,
   })
-  const { getWorkspaceResolver, herdrController } = singleCore
+
   artifactRegistry = createArtifactRegistry({
-    onRevoke: (token) => {
-      artifactPopoutController?.closeByToken(token)
-    },
+    onRevoke: (token) => artifactBundle?.popout.closeByToken(token),
   })
-  const artifactWorkspaceProxy =
-    createArtifactWorkspaceProxy(getWorkspaceResolver)
-  artifactPopoutController = createArtifactPopoutController({
-    registry: artifactRegistry,
-    workspaceProxy: artifactWorkspaceProxy,
-    getThemeAppearance: () => loadPreferences(hostController?.userDataDir),
-    allowOpenArtifactsSubframe: (url, context) =>
-      openArtifactsController?.client.isAllowedEmbedFrameNavigation(
-        url,
-        context,
-      ) ?? false,
-  })
-  artifactProtocolController = installArtifactProtocol(
+  const artifactWorkspaceProxy = createArtifactWorkspaceProxy(
+    singleCore.getWorkspaceResolver,
+  )
+  artifactProtocol = installArtifactProtocol(
     session.defaultSession,
     artifactRegistry,
     artifactWorkspaceProxy,
@@ -633,67 +405,21 @@ async function startDesktop() {
           : undefined,
     },
   )
-  artifactsIpcController = setupArtifactsIpc({
+  artifactBundle = setupDesktopArtifactBundle({
+    mainDir,
+    agentDir: resolvedAgentDir,
+    userDataDir: resolvedUserDataDir,
     registry: artifactRegistry,
-    getWorkspaceResolver,
-    getOpenArtifactsOrigin: () =>
-      openArtifactsController?.getActiveOrigin() ?? null,
-    openPopout: (handle, title) =>
-      artifactPopoutController?.open(handle, title) ?? false,
-    openPopoutUrl: (input) => artifactPopoutController?.openUrl(input) ?? false,
-    openMcpAppPopout: (input) =>
-      artifactPopoutController?.openMcpApp(input) ?? false,
-    closePopoutByToken: (token) =>
-      artifactPopoutController?.closeByToken(token),
-    closePopoutByScope: (scope) =>
-      artifactPopoutController?.closeByScope(scope),
-    openInBrowser: (token) =>
-      artifactPopoutController
-        ? artifactPopoutController.openInBrowser(token)
-        : Promise.resolve(false),
-    readText: (token) =>
-      artifactPopoutController
-        ? artifactPopoutController.readText(token)
-        : Promise.reject(
-            new Error('Artifact text reader handler is unavailable'),
-          ),
-    saveFile: (input, context) =>
-      artifactPopoutController
-        ? artifactPopoutController.saveFile(input, context)
-        : Promise.resolve({ saved: false }),
-    copyImage: (input) =>
-      artifactPopoutController
-        ? artifactPopoutController.copyImage(input)
-        : Promise.resolve(false),
+    workspaceProxy: artifactWorkspaceProxy,
+    getWorkspaceResolver: singleCore.getWorkspaceResolver,
+    herdrController: singleCore.herdrController,
   })
-  intelligentUiController = setupIntelligentUiIpc({ mainDir })
-  openArtifactsController = setupOpenArtifactsIpc({
-    initialAppearance: hostController?.initialTheme(),
-    submitVelaSession: hostController
-      ? (sessionId, text) => hostController!.submitSessionWake(sessionId, text)
-      : undefined,
-    getHerdrClient: () => herdrController?.client,
-  })
-  mcpAppsIpcController = setupMcpAppsIpc({
-    registry: artifactRegistry,
-    getAgentDir: () => hostController?.agentDir ?? environment.agentDir,
-    resolveSessionCwd: hostController
-      ? (sessionId) => hostController!.resolveSessionWorkspaceCwd(sessionId)
-      : undefined,
-  })
-  integrationsController = setupIntegrationsIpc({
-    velaAgentDir: hostController?.agentDir ?? environment.agentDir,
-    userDataDir:
-      hostController?.userDataDir ?? safeUserDataDir(environment.agentDir),
-    openArtifactsAgents: openArtifactsController.agentManager,
-    openArtifactsRuntimeVersion: openArtifactsController.runtimeVersion,
-    router: herdrController.router,
-  })
-  createWindow(hostError, hostController?.initialTheme())
+
+  createWindow(loadPreferences(resolvedUserDataDir))
   appIdentity = configureAppIdentity({
     onCheckUpdates: () => updates?.request(),
     mainDir,
-    initialLocale: hostController?.currentLocale() ?? getMainLocale(),
+    initialLocale,
     onZoom: applyWindowZoom,
     onCloseLayerOrWindow: () => {
       const focused = BrowserWindow.getFocusedWindow()
@@ -704,23 +430,10 @@ async function startDesktop() {
         focused.close()
       }
     },
-    onOpenSettings: (section) => {
-      const win = showOrCreateMainWindow(hostError)
-      const send = () => {
-        if (!win.isDestroyed()) {
-          win.webContents.send(EVENT, { type: 'open_settings', section })
-        }
-      }
-      if (win.webContents.isLoading()) {
-        win.webContents.once('did-finish-load', send)
-      } else {
-        send()
-      }
-    },
+    onOpenSettings: (section) =>
+      deliverOpenSettings(showOrCreateMainWindow(), EVENT, section),
   })
-  app.on('activate', () => {
-    showOrCreateMainWindow(hostError)
-  })
+  app.on('activate', () => showOrCreateMainWindow())
 }
 
 if (!primary) app.quit()
@@ -732,23 +445,19 @@ app.on('window-all-closed', () => {
 })
 
 app.on('second-instance', (_event, args, _cwd, data) => {
+  const isAuthorizedSecondInstanceUpdate =
+    Boolean(data && typeof data === 'object' && 'executable' in data) &&
+    (data as { executable?: unknown }).executable === process.execPath
   if (args.includes('--vela-desktop-update')) {
-    if (
-      !data ||
-      typeof data !== 'object' ||
-      !('executable' in data) ||
-      data.executable !== process.execPath
-    ) {
-      const t = createTranslator(
-        syncMainLocaleFromPreferences(hostController?.userDataDir),
-      )
+    if (!isAuthorizedSecondInstanceUpdate) {
+      const t = createTranslator(syncMainLocale())
       dialog.showErrorBox(
         t('main.dialog.anotherInstanceTitle'),
         t('main.dialog.anotherInstanceBody'),
       )
     } else if (updates) updates.request()
     else process.argv.push('--vela-desktop-update')
-  } else if (updates) showOrCreateMainWindow(!hostController)
+  } else if (updates) showOrCreateMainWindow()
 })
 
 app.on('before-quit', (event) => {

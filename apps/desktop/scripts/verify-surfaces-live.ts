@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron, type Page } from 'playwright'
-import { stopDaemon } from '../../../packages/vela/src/daemon/launcher.ts'
 import {
   managedScript as managedWorker,
   scripts,
@@ -38,10 +37,33 @@ export function alive(pid: number) {
     throw error
   }
 }
+
 export async function waitForExit(pid: number, timeout = 5000) {
   const deadline = Date.now() + timeout
   while (alive(pid) && Date.now() < deadline) await Bun.sleep(50)
   assert(!alive(pid), `Isolated process ${pid} still running`)
+}
+
+function assertZeroVelaDaemon(agentDir: string) {
+  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,command='], {
+    encoding: 'utf8',
+  }).stdout
+  const matches = listing
+    .split('\n')
+    .filter((line) => line.includes(`daemon.mjs --agent-dir ${agentDir}`))
+  assert.deepEqual(
+    matches,
+    [],
+    `Single-core Desktop must spawn zero vela daemon processes for ${agentDir}`,
+  )
+  const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
+    cwd: agentDir,
+    dot: true,
+  })
+  assert(
+    records.next().done,
+    `Single-core Desktop must not create daemon records in ${agentDir}`,
+  )
 }
 
 type Terminal = {
@@ -52,6 +74,7 @@ type Terminal = {
   cols: number
   rows: number
 }
+
 export function startCore(
   { env, report, defer, scratch }: CoreRun,
   work: string,
@@ -71,7 +94,6 @@ export function startCore(
     JSON.parse(hc('ls', '--all')).terminals.map(
       ({ address }: { address: string }) => JSON.parse(hc('get', address)),
     )
-  // hc can auto-start on any command. Never operate on a replaced endpoint.
   function identity() {
     const stat = lstatSync(socket)
     assert(
@@ -91,9 +113,6 @@ export function startCore(
   try {
     output = invoke('server', 'start')
   } finally {
-    // A CLI timeout or bad JSON can follow a successful daemon launch. Prove
-    // the endpoint is ours before any teardown may talk to it. A failed stop
-    // throws, so the supervisor keeps scratch and counts the leak.
     if (existsSync(socket)) {
       owned = identity()
       defer(async () => {
@@ -124,9 +143,6 @@ export function startCore(
   return { list, hc }
 }
 
-// Both live suites use the existing Desktop supervisor (SDK build, isolated
-// worker group, signal handling and leak recovery). Select its entry point
-// only in this launcher process, leaving the standard verify command intact.
 export function managedScript(scope: Scope) {
   return async (journey: (run: LiveRun) => Promise<void>) => {
     if (process.env.VELA_TEST_PARENT !== String(process.ppid)) {
@@ -181,8 +197,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
   for (const name of ['SIGINT', 'SIGTERM'] as const) {
     process.once(name, () => {
       controller.abort(Error(name))
-      // Closing the window unwinds pending Playwright waits. Await the journey
-      // itself, including any Vite or Electron startup, before disposing state.
       if (closeWindow)
         void closeWindow().catch((error) => errors.push(String(error)))
     })
@@ -190,8 +204,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
   const launch = async () => {
     signal.throwIfAborted()
     const root = resolve(import.meta.dir, '..')
-    // A signal stops the build worker, which makes startDevSession reject after
-    // reaping it. Scratch teardown waits for that instead of racing the build.
     const cancel = () => {
       const rows = execFileSync('ps', ['-Ao', 'pid=,ppid=,command='], {
         encoding: 'utf8',
@@ -233,9 +245,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
           })
     let playwrightClose: Promise<void> | undefined
     let closing: Promise<void> | undefined
-    // On Linux, Playwright launches Electron with extra stdio pipes that a
-    // detached vela daemon inherits, so app.close() cannot observe stdio close
-    // until stopDaemon runs after Electron itself exits cleanly.
     closeWindow = () =>
       (closing ??= (async () => {
         playwrightClose = app.close()
@@ -259,9 +268,6 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       if (!playwrightClose) return
       await withTimeout(playwrightClose, 5000, 'Playwright Electron cleanup')
     })
-    defer(() =>
-      stopDaemon({ agentDir: env.VELA_DIR, hostEnv: env, timeoutMs: 5000 }),
-    )
     defer(async () => {
       try {
         await closeWindow!()
@@ -276,8 +282,9 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
     page.setDefaultTimeout(30000)
     page.on('pageerror', (error) => errors.push(error.message))
     await page
-      .getByRole('button', { name: 'New project', exact: true })
+      .getByRole('navigation', { name: 'Pages' })
       .waitFor({ timeout: 60000 })
+    assertZeroVelaDaemon(env.VELA_DIR!)
     report.window = await page.evaluate(() => ({
       width: innerWidth,
       height: innerHeight,
@@ -345,12 +352,7 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
       }
     }
     try {
-      // The supervisor needs the endpoint and identity records for recovery.
-      const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
-        cwd: env.VELA_DIR!,
-        dot: true,
-      })
-      assert(records.next().done, `Unresolved daemon records in ${scratch}`)
+      assertZeroVelaDaemon(env.VELA_DIR!)
       if (!cleanupErrors.length) {
         await rm(scratch, { recursive: true, maxRetries: 3 })
         assert(!existsSync(scratch))
@@ -376,159 +378,20 @@ async function runDesktop(journey: (run: LiveRun) => Promise<void>) {
   }
 }
 
-const reply = [
-  'Streaming preview',
-  '```vela-ui',
-  'const [n, setN] = useState(0)',
-  'return (',
-  '  <Stack>',
-  '    <Text>Count {n}</Text>',
-  '    <Button label="Increment" onClick={() => setN(n + 1)} />',
-  '  </Stack>',
-  ')',
-  '```',
-  '',
-  '```ts',
-  'const liveCode = 1183',
-  '```',
-  '',
-  '```html',
-  '<!doctype html><title>HTML preview</title><h1>HTML viewport</h1>',
-  '```',
-  '',
-  '```jsx',
-  'export default function Preview() {',
-  '  return (',
-  '    <main>',
-  '      <h1>JSX viewport</h1>',
-  '      <p>Responsive preview</p>',
-  '    </main>',
-  '  )',
-  '}',
-  '```',
-  '',
-  'Streaming complete',
-].join('\n')
-
-async function stream(page: Page, report: LiveRun['report']) {
-  const composer = page.getByRole('textbox', {
-    name: 'Message Vela in this project',
-    exact: true,
-  })
-  await composer.fill('Show two previews and a counter')
-  const samples = await page.evaluateHandle(() => {
-    const counts = {
-      before: 0,
-      mounted: 0,
-      sourceFlashes: 0,
-      partialBacktickFlashes: 0,
-      frame: 0,
-      firstVisible: null as null | { width: number; height: number },
-      firstFlash: null as null | string,
-    }
-    function sample() {
-      const article = document.querySelector<HTMLElement>(
-        '[data-role="assistant"]',
-      )
-      if (article) {
-        const text = article.innerText
-        const partialCodeEl = article.querySelector(
-          'code[class*="language-ve"]:not([class*="language-vela-ui"])',
-        )
-        const sourceRaw = /`{3}|useState\(|<Stack>|<Button label=/.exec(text)
-        if (sourceRaw) {
-          counts.sourceFlashes++
-          counts.firstFlash ??= text.slice(
-            Math.max(0, sourceRaw.index - 40),
-            sourceRaw.index + 40,
-          )
-        } else {
-          // Catch 1-2 trailing backtick partials and unclosed ```ve fence headers (#1188).
-          const partialTick = /`/.exec(text)
-          if (partialTick || partialCodeEl) {
-            counts.partialBacktickFlashes++
-            counts.firstFlash ??= partialTick
-              ? text.slice(
-                  Math.max(0, partialTick.index - 40),
-                  partialTick.index + 40,
-                )
-              : (partialCodeEl?.className ?? 'language-ve')
-          }
-        }
-        if (article.dataset.streaming === 'true') {
-          const button = article.querySelector('[data-vela-ui="Button"]')
-          const box = button?.getBoundingClientRect()
-          if (box && box.width > 0 && box.height > 0) {
-            counts.mounted++
-            counts.firstVisible ??= { width: box.width, height: box.height }
-          } else if (!button && text.includes('Streaming preview'))
-            counts.before++
-        }
-      }
-      counts.frame = requestAnimationFrame(sample)
-    }
-    sample()
-    return counts
-  })
-  await composer.press('Enter')
-  const done = page
-    .locator('[data-role="assistant"]:not([data-streaming])')
-    .filter({ hasText: 'Streaming complete' })
-  await done.waitFor({ timeout: 35000 })
-  const result = await samples.evaluate(({ frame, ...counts }) => {
-    cancelAnimationFrame(frame)
-    return counts
-  })
-  report.stream = result
-  assert(
-    result.before > 1 && result.mounted > 1,
-    'Missing active stream frames before or during widget mount',
-  )
-  assert.equal(
-    result.sourceFlashes,
-    0,
-    `Raw fence or vela-ui source flashed: ${result.firstFlash}`,
-  )
-  if (result.partialBacktickFlashes > 0) {
-    const msg = `#1188: ${result.partialBacktickFlashes} partial opening-backtick frame(s) flashed: ${result.firstFlash}`
-    if (!process.argv.includes('--allow-known-1188')) throw Error(msg)
-    report.status ??= 'DIAGNOSTIC'
-    report.knownFenceFlash = msg
-    console.warn(msg)
-  }
-  const increment = done.getByRole('button', { name: 'Increment' })
-  const finalBox = await increment.boundingBox()
-  assert(
-    result.firstVisible &&
-      finalBox &&
-      finalBox.width > 0 &&
-      finalBox.height > 0,
-    'Widget never occupied visible space',
-  )
-  report.stream = { ...result, finalBox }
-  await increment.click()
-  await done.getByText('Count 1', { exact: true }).waitFor()
-  report.counter = 1
-}
-
-async function typography(
+async function terminalTypography(
   page: Page,
   report: LiveRun['report'],
   snapshot: LiveRun['snapshot'],
-  surface: 'widget' | 'terminal',
 ) {
-  const code =
-    surface === 'terminal'
-      ? page.locator('[data-terminal-visible=true] .xterm-rows')
-      : page.locator('pre code').filter({ hasText: 'const liveCode' })
+  const code = page.locator('[data-terminal-visible=true] .xterm-rows')
   const fonts = []
   for (const locale of ['en', 'zh-Hans', 'en'] as const) {
     await page.evaluate(
-      (locale) => window.vela.savePreferences({ locale }),
+      (value) => window.vela.savePreferences({ locale: value }),
       locale,
     )
     await page.waitForFunction(
-      (locale) => document.documentElement.lang === locale,
+      (value) => document.documentElement.lang === value,
       locale,
     )
     await code.waitFor()
@@ -540,14 +403,10 @@ async function typography(
       .waitFor()
     const family = await code.evaluate((el) => getComputedStyle(el).fontFamily)
     fonts.push({ locale, family })
-    report[surface === 'terminal' ? 'terminalFonts' : 'fonts'] = fonts
+    report.terminalFonts = fonts
     assert.match(family.split(',')[0]!, /mono|Menlo|Consolas/i)
-    assert.equal(
-      family,
-      fonts[0]!.family,
-      `${surface} font changed in ${locale}`,
-    )
-    if (locale === 'zh-Hans') await snapshot(`${surface}-zh-Hans`)
+    assert.equal(family, fonts[0]!.family, `terminal font changed in ${locale}`)
+    if (locale === 'zh-Hans') await snapshot('terminal-zh-Hans')
   }
 }
 
@@ -555,74 +414,88 @@ async function surfaces(run: LiveRun) {
   const { env, scratch, launch, report, snapshot } = run
   const binary = Bun.which('hc')
   const core = binary ? startCore(run, env.HOME!, binary) : null
-  const scenario = join(scratch, 'scenario.json')
+  const repoDir = join(scratch, 'demo-repo')
+  await mkdir(repoDir, { recursive: true })
   await Bun.write(
-    scenario,
-    JSON.stringify({
-      chunkSize: 5,
-      chunkDelayMs: 50,
-      responses: [{ text: reply }],
-      generate: [{ text: 'Preview' }],
-    }),
+    join(repoDir, 'README.md'),
+    '# Single-Core Surface Verification\n',
   )
-  env.VELA_MODEL = `faux:${scenario}`
+
   const page = await launch()
-  await page.getByRole('button', { name: 'New project', exact: true }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Folder path').fill(env.HOME!)
-  await dialog.getByLabel('Name').fill('Previews')
-  await dialog.getByRole('button', { name: 'Create project' }).click()
-  await page.getByText('Previews is ready.', { exact: true }).waitFor()
-  await stream(page, report)
-  await typography(page, report, snapshot, 'widget')
-  await snapshot('widget')
-  const measurements: Array<{
-    kind: string
-    mode: string
-    width: number
-    box: object
-    drawer: object
-  }> = []
-  const known: string[] = []
-  report.viewports = measurements
-  for (const kind of ['html', 'jsx']) {
-    const card = page
-      .locator(`[data-artifact-card][data-artifact-kind="${kind}"]`)
-      .first()
-    await card.click()
-    for (const mode of ['fill', 'mobile', 'tablet']) {
-      await page.locator(`[data-artifact-viewport="${mode}"]`).click()
-      await page
-        .getByRole('button', { name: 'Expand inspector', exact: true })
-        .waitFor()
-      const stage = page.locator(`[data-artifact-viewport-stage="${mode}"]`)
-      const iframe = stage.locator('iframe')
-      // The sandbox has its own origin. Measure in the iframe's window, not the caption or outer CSS box.
-      const heading = iframe
-        .contentFrame()
-        .getByRole('heading', { name: `${kind.toUpperCase()} viewport` })
-      await heading.waitFor()
-      const width = await heading.evaluate(
-        (el) => el.ownerDocument.defaultView!.innerWidth,
-      )
-      const box = await iframe.boundingBox()
-      const drawer = await stage.boundingBox()
-      assert(box && drawer && box.height > 0 && box.width > 0)
-      measurements.push({ kind, mode, width, box, drawer })
-      if (mode === 'fill')
-        assert(Math.abs(width - drawer.width) <= 2, `Fill mismatch: ${width}`)
-      if (mode === 'mobile')
-        assert(Math.abs(width - 390) <= 2, `Mobile mismatch: ${width}`)
-      if (mode === 'tablet' && Math.abs(width - 768) > 2) {
-        assert(
-          width < 766 && Math.abs(width - (drawer.width - 34)) <= 2,
-          `Unexpected Tablet width: ${width}`,
-        )
-        known.push(`${kind} Tablet ${width}px (expected 768 ± 2px)`)
-      }
-      await snapshot(`${kind}-${mode}`)
-    }
+  await snapshot('home')
+
+  // Verify direct ~/.vela Models config read works with zero vela daemon.
+  const modelsState = await page.evaluate(() =>
+    window.vela.modelsConfig.getState(),
+  )
+  assert.equal(typeof modelsState.files.config, 'string')
+  report.modelsConfigDirect = { configPath: modelsState.files.config }
+
+  // Verify Projects v2 creation, Library file browser, and 3-tab Project Settings.
+  const created = await page.evaluate(
+    async (path) =>
+      window.vela.projects.createProject({
+        name: 'Previews',
+        goal: 'Verify single-core Desktop surfaces',
+        repos: [{ id: 'repo-1', path, machine: null, defaultBranch: 'main' }],
+      }),
+    repoDir,
+  )
+  await page.evaluate(
+    async (slug) =>
+      window.vela.projects.library({
+        action: 'upload',
+        projectSlug: slug,
+        relativePath: 'spec.md',
+        content: '# Spec\nSingle-core library preview.\n',
+        encoding: 'utf8',
+      }),
+    created.slug,
+  )
+  await page
+    .getByLabel('Sidebar')
+    .getByRole('button', { name: /Previews/ })
+    .click()
+  await page
+    .getByRole('heading', { level: 1, name: 'Previews', exact: true })
+    .waitFor()
+  const overviewToggle = page.getByRole('button', { name: /Overview/i }).first()
+  if ((await overviewToggle.getAttribute('aria-pressed')) !== 'true') {
+    await overviewToggle.click()
   }
+  await page.getByRole('tab', { name: 'Library', exact: true }).click()
+  await page.getByText('spec.md', { exact: true }).waitFor()
+  await snapshot('project-v2')
+
+  await page.getByRole('button', { name: /Project settings/i }).click()
+  const settingsDialog = page.getByRole('dialog')
+  await settingsDialog.waitFor()
+  const settingsNav = settingsDialog.getByRole('navigation', {
+    name: 'Project settings sections',
+  })
+  for (const tab of ['General', 'Memory', 'Repositories']) {
+    await settingsNav.getByRole('button', { name: tab, exact: true }).waitFor()
+  }
+  await page.keyboard.press('Escape')
+  await settingsDialog.waitFor({ state: 'hidden' })
+  report.projectV2 = { slug: created.slug, libraryFile: 'spec.md' }
+
+  // Verify top-level Memory, Routines, and Settings › Models pages render cleanly.
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
+  await page
+    .getByRole('heading', { name: 'Memory', exact: true })
+    .first()
+    .waitFor()
+  await sidebar.getByRole('button', { name: 'Routines', exact: true }).click()
+  await page
+    .getByRole('heading', { name: 'Routines', exact: true })
+    .first()
+    .waitFor()
+  await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Models', exact: true }).click()
+  await snapshot('settings-models')
+
   if (core) {
     const { address } = JSON.parse(
       core.hc(
@@ -643,19 +516,13 @@ async function surfaces(run: LiveRun) {
       `[data-terminal-address="${address}"][data-terminal-visible=true] .xterm-rows`,
     )
     await rows.filter({ hasText: 'VelaTerminal1183' }).waitFor()
-    await typography(page, report, snapshot, 'terminal')
+    await terminalTypography(page, report, snapshot)
     await snapshot('terminal')
   } else {
-    report.terminalFonts = 'BLOCKED: hc missing'
-    report.status = 'BLOCKED'
+    report.terminalFonts = 'SKIPPED: hc not installed'
   }
-  if (known.length) {
-    const message = `#1171: ${known.join(', ')}`
-    if (!process.argv.includes('--allow-known-1171')) throw Error(message)
-    report.status ??= 'DIAGNOSTIC'
-    report.knownIssue = message
-    console.warn(message)
-  }
+  assertZeroVelaDaemon(env.VELA_DIR!)
+  report.zeroVelaDaemon = true
 }
 
 if (import.meta.main) await managedScript('verify-surfaces-live')(surfaces)

@@ -14,7 +14,6 @@ import {
   unescapePbtxtString,
 } from '../src/main/herdr/session-title-extract.ts'
 import { HerdrSessionTitleService } from '../src/main/herdr/session-titles.ts'
-import { fetchDesktopSessionTitle } from '../src/main/runtime-listing.ts'
 import {
   HERDR_TITLE_LABEL,
   type HerdrSnapshot,
@@ -873,69 +872,6 @@ describe('HerdrSessionTitleService caching, invalidation, concurrency, and skips
     expect(snapshot.sessionTitles['box/t-notify']).toBe('Notified Turn 1 Title')
 
     service.dispose()
-  })
-
-  test('fetchDesktopSessionTitle resolves project-bound unnamed Vela CLI sessions via first-user activity', async () => {
-    const records: Record<
-      string,
-      {
-        id: string
-        name?: string
-        projectId?: string
-        leafMessageId?: string
-      }
-    > = {
-      'sess-named': {
-        id: 'sess-named',
-        name: '  Custom Vela Name  ',
-        projectId: 'proj-1',
-        leafMessageId: 'msg-1',
-      },
-      'sess-proj-unnamed': {
-        id: 'sess-proj-unnamed',
-        projectId: 'proj-1',
-        leafMessageId: 'msg-2',
-      },
-      'sess-empty': {
-        id: 'sess-empty',
-        projectId: 'proj-1',
-      },
-    }
-    const activityCalls: Array<{
-      sessionIds: string[]
-      firstUserOnly?: boolean
-    }> = []
-    const fakeRt = {
-      sessions: {
-        get: async (id: string) => records[id],
-        activity: async (opts: {
-          sessionIds: string[]
-          firstUserOnly?: boolean
-        }) => {
-          activityCalls.push(opts)
-          return [
-            {
-              sessionId: 'sess-proj-unnamed',
-              preview: 'Audit the sidebar grouping logic',
-            },
-          ]
-        },
-      },
-    } as unknown as Parameters<typeof fetchDesktopSessionTitle>[0]
-
-    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-named')).toBe(
-      'Custom Vela Name',
-    )
-    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-proj-unnamed')).toBe(
-      'Audit the sidebar grouping logic',
-    )
-    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-empty')).toBeUndefined()
-    expect(
-      await fetchDesktopSessionTitle(fakeRt, 'sess-missing'),
-    ).toBeUndefined()
-    expect(activityCalls).toEqual([
-      { sessionIds: ['sess-proj-unnamed'], firstUserOnly: true },
-    ])
   })
 
   test('coalesces burst title broadcasts and shares remote codex session_index.jsonl reads across terminals', async () => {

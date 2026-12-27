@@ -207,7 +207,6 @@ describe('Mobile Bridge ui.compile RPC and bounded SHA-256 LRU cache', () => {
       configOptions: { configPath: join(dir, 'mobile-bridge.json') },
       herdrOptions: { socketPath: core.socketPath },
       userDataDir: join(dir, 'userdata'),
-      enableVelaDaemon: false,
       heartbeatIntervalMs: 0,
     })
     activeBridges.push(bridge)

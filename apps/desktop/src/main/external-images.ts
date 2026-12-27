@@ -3,8 +3,8 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { externalImageUrl } from '../shared/images.ts'
+import { MAX_ATTACHMENT_BYTES } from './attachments.ts'
 import { rasterDataUrl } from './image-data.ts'
-import { MAX_ATTACHMENT_BYTES } from './runtime-attachments.ts'
 
 function publicAddress(address: string) {
   if (isIP(address) === 4) {

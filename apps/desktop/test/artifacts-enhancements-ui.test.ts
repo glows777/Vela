@@ -502,27 +502,12 @@ test.serial(
     await sidebar.waitFor({ timeout: 12_000 })
     const panel = page.locator('[data-artifacts-panel="true"]')
 
-    // Reproduce #1171 in the default Projects inspector before expanding any drawer.
-    await sidebar.getByRole('button', { name: /Vela Workbench/ }).click()
-    await page
-      .locator('[data-artifact-card]')
-      .filter({ hasText: 'Launch Readiness Board' })
-      .first()
-      .click()
     const htmlFrame = panel.frameLocator(
       'iframe[title="Launch Readiness Board"]',
     )
     const metric = htmlFrame.locator('#metric-checks .val')
-    await metric.waitFor()
-    const projectFill = await fillWidth(panel, htmlFrame)
     const tablet = panel.locator('[data-artifact-viewport="tablet"]')
     const mobile = panel.locator('[data-artifact-viewport="mobile"]')
-    await tablet.click()
-    expect(await checkViewport(panel, htmlFrame, 'tablet')).toBeGreaterThan(
-      projectFill,
-    )
-    await mobile.click()
-    await checkViewport(panel, htmlFrame, 'mobile')
 
     await sidebar.getByRole('button', { name: /Release Dashboard/ }).click()
     await page

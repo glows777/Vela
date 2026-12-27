@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { DisplayMessage } from '../../shared/bridge.ts'
 import type {
   HerdrLivePreviewPhase,
   HerdrLivePreviewSource,
@@ -29,16 +30,13 @@ import {
   useHerdrRevealStore,
 } from '../herdr/use-herdr-streaming-reveal.ts'
 import { useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
-import type { LiveStreamState } from '../session/stream-state.ts'
 import { Button } from '../ui/button.tsx'
 import { Conversation } from './conversation.tsx'
 import {
   LiveMotionContext,
   useLiveMotionScopeValue,
 } from './live-motion-context.ts'
-import { LiveStreamTurn } from './live-turn.tsx'
-import { MessageView, messageRenderKey } from './message.tsx'
+import type { MessageView } from './message.tsx'
 
 export type ScrollAnchor = Conversation
 
@@ -62,7 +60,8 @@ type ConversationMotionConfig = {
   currentToolIds: readonly string[]
 }
 
-type ConversationStageBase = {
+export type HerdrConversationSource = {
+  kind: 'herdr'
   key: string
   place: string
   label: string
@@ -79,10 +78,6 @@ type ConversationStageBase = {
     turn: CanonicalTurn<DisplayMessage>,
     index: number,
   ) => ReactNode | undefined
-}
-
-export type HerdrConversationSource = ConversationStageBase & {
-  kind: 'herdr'
   herdr: {
     sessionKey: string
     loading: boolean
@@ -111,30 +106,9 @@ export type HerdrConversationSource = ConversationStageBase & {
   }
 }
 
-export type DaemonConversationSource = ConversationStageBase & {
-  kind: 'daemon'
-  daemon: {
-    sessionId: string
-    stream?: LiveStreamState
-    group?: boolean
-    activeTodoToolId?: string | null
-    activeRunId?: string
-    partActionHandlers?: ComponentProps<
-      typeof MessageView
-    >['partActionHandlers']
-    messageActions?: ComponentProps<typeof MessageView>['messageActions']
-    retryPrompts?: ReadonlyMap<string, string>
-    canRetryMessages?: boolean
-    onRetry?: ComponentProps<typeof MessageView>['onRetry']
-    onReply?: ComponentProps<typeof MessageView>['onReply']
-  }
-}
+export type ConversationSource = HerdrConversationSource
 
-export type ConversationSource =
-  | HerdrConversationSource
-  | DaemonConversationSource
-
-/** Shared `⌘F` / `Ctrl+F` (`FIND_IN_SESSION_EVENT`) find-bar state hook across SessionView and HerdrChatView. */
+/** Shared `⌘F` / `Ctrl+F` (`FIND_IN_SESSION_EVENT`) find-bar state hook across HerdrChatView and previews. */
 export function useConversationFind(
   containerRef: RefObject<HTMLElement | null>,
   resetKey: string,
@@ -302,139 +276,50 @@ function TurnList({
   revealStore: HerdrRevealStore | null
 }) {
   const { turns, emptyContent, renderSpecialTurn } = source
-  if (source.kind === 'herdr') {
-    const {
-      assistantLabel,
-      trailing,
-      optimisticIds,
-      hasRawLivePreview,
-      actionsById,
-      workspaceTarget,
-      workspaceCwd,
-      isLocalWorkspace,
-      onOpenWorkspaceFile,
-      workedDurationsById,
-    } = source.herdr
-    if (turns.length === 0 && !hasRawLivePreview) {
-      return <>{emptyContent}</>
-    }
-    return (
-      <>
-        {turns.map((turn, idx) => {
-          const special = renderSpecialTurn?.(turn, idx)
-          if (special !== undefined) return special
-          const message = turn.message
-          const isPending = Boolean(optimisticIds?.has(message.id))
-          const isRevealingTarget = Boolean(
-            idx === trailing.messageIndex && trailing.committedMessageId,
-          )
-          return (
-            <HerdrTranscriptMessageItem
-              key={turn.id}
-              store={isRevealingTarget ? revealStore : null}
-              message={message}
-              trailing={isRevealingTarget ? trailing : null}
-              assistantLabel={assistantLabel}
-              isPending={isPending}
-              messageActions={actionsById?.get(message.id)}
-              workspaceTarget={workspaceTarget}
-              workspaceCwd={workspaceCwd}
-              isLocalWorkspace={isLocalWorkspace}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-              workedDurationMs={workedDurationsById?.get(message.id)}
-              displaySegments={turn.displaySegments}
-            />
-          )
-        })}
-      </>
-    )
-  }
-
   const {
-    group,
-    activeTodoToolId,
-    activeRunId,
-    partActionHandlers,
-    messageActions,
-    retryPrompts,
-    canRetryMessages,
-    onRetry,
-    onReply,
-  } = source.daemon
-
-  if (turns.length === 0) {
+    assistantLabel,
+    trailing,
+    optimisticIds,
+    hasRawLivePreview,
+    actionsById,
+    workspaceTarget,
+    workspaceCwd,
+    isLocalWorkspace,
+    onOpenWorkspaceFile,
+    workedDurationsById,
+  } = source.herdr
+  if (turns.length === 0 && !hasRawLivePreview) {
     return <>{emptyContent}</>
   }
-
   return (
     <>
       {turns.map((turn, idx) => {
         const special = renderSpecialTurn?.(turn, idx)
         if (special !== undefined) return special
         const message = turn.message
+        const isPending = Boolean(optimisticIds?.has(message.id))
+        const isRevealingTarget = Boolean(
+          idx === trailing.messageIndex && trailing.committedMessageId,
+        )
         return (
-          <MessageView
-            key={messageRenderKey(message)}
+          <HerdrTranscriptMessageItem
+            key={turn.id}
+            store={isRevealingTarget ? revealStore : null}
             message={message}
-            group={group}
-            activeTodoToolId={activeTodoToolId}
-            partActionHandlers={partActionHandlers}
-            messageActions={messageActions}
-            retryPrompt={retryPrompts?.get(message.id)}
-            onRetry={canRetryMessages ? onRetry : undefined}
-            onReply={onReply}
-            hideActions={Boolean(
-              activeRunId &&
-                message.role === 'assistant' &&
-                message.nativePart?.runId === activeRunId &&
-                !message.nativePart.final,
-            )}
+            trailing={isRevealingTarget ? trailing : null}
+            assistantLabel={assistantLabel}
+            isPending={isPending}
+            messageActions={actionsById?.get(message.id)}
+            workspaceTarget={workspaceTarget}
+            workspaceCwd={workspaceCwd}
+            isLocalWorkspace={isLocalWorkspace}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            workedDurationMs={workedDurationsById?.get(message.id)}
+            displaySegments={turn.displaySegments}
           />
         )
       })}
     </>
-  )
-}
-
-function StreamingPacer({
-  source,
-  revealStore,
-}: {
-  source: ConversationSource
-  revealStore: HerdrRevealStore | null
-}) {
-  if (source.kind === 'herdr') {
-    if (!revealStore) return null
-    const {
-      livePhase,
-      liveSource,
-      assistantLabel,
-      trailing,
-      liveRunId,
-      liveSessionId,
-      thinkingSessionId,
-    } = source.herdr
-    return (
-      <HerdrLivePreviewLeaf
-        store={revealStore}
-        phase={livePhase}
-        source={liveSource}
-        assistantLabel={assistantLabel}
-        showHeader={!trailing.openAssistantTurn}
-        runId={liveRunId}
-        sessionId={liveSessionId}
-        thinkingSessionId={thinkingSessionId}
-      />
-    )
-  }
-
-  return (
-    <LiveStreamTurn
-      stream={source.daemon.stream}
-      sessionId={source.daemon.sessionId}
-      group={source.daemon.group}
-      activeTodoToolId={source.daemon.activeTodoToolId}
-    />
   )
 }
 
@@ -487,7 +372,16 @@ function HerdrConversationBody({
         </div>
       ) : null}
       <TurnList source={source} revealStore={revealStore} />
-      <StreamingPacer source={source} revealStore={revealStore} />
+      <HerdrLivePreviewLeaf
+        store={revealStore}
+        phase={source.herdr.livePhase}
+        source={source.herdr.liveSource}
+        assistantLabel={source.herdr.assistantLabel}
+        showHeader={!source.herdr.trailing.openAssistantTurn}
+        runId={source.herdr.liveRunId}
+        sessionId={source.herdr.liveSessionId}
+        thinkingSessionId={source.herdr.thinkingSessionId}
+      />
     </div>
   )
 }
@@ -508,12 +402,9 @@ export function ConversationStage({
   const prevLoadingEarlierRef = useRef(source.paging.loadingEarlier)
   const prevTurnCountRef = useRef(source.turns.length)
   const prevKeyRef = useRef(source.key)
-  const prevOptimisticCountRef = useRef(
-    source.kind === 'herdr' ? source.herdr.optimisticCount : 0,
-  )
+  const prevOptimisticCountRef = useRef(source.herdr.optimisticCount)
 
-  const optimisticCount =
-    source.kind === 'herdr' ? source.herdr.optimisticCount : 0
+  const optimisticCount = source.herdr.optimisticCount
 
   if (prevKeyRef.current !== source.key) {
     prevKeyRef.current = source.key
@@ -527,13 +418,13 @@ export function ConversationStage({
   useLayoutEffect(() => {
     const prev = prevOptimisticCountRef.current
     prevOptimisticCountRef.current = optimisticCount
-    if (source.kind !== 'herdr' || optimisticCount <= prev) return
+    if (optimisticCount <= prev) return
     activeScrollRef.current?.jumpToBottom()
     const frame = requestAnimationFrame(() => {
       activeScrollRef.current?.jumpToBottom()
     })
     return () => cancelAnimationFrame(frame)
-  }, [source.kind, optimisticCount, activeScrollRef])
+  }, [optimisticCount, activeScrollRef])
 
   useEffect(() => {
     if (source.paging.mode !== 'auto' || !source.paging.loadingEarlier) {
@@ -635,14 +526,11 @@ export function ConversationStage({
         label={source.label}
         place={source.place}
         centered
-        working={
-          Boolean(source.liveTurn) ||
-          (source.kind === 'herdr' && source.herdr.working)
-        }
+        working={Boolean(source.liveTurn) || source.herdr.working}
         suppressUnseen={
           source.paging.loadingEarlier ||
-          (source.kind === 'herdr' &&
-            (source.herdr.loading || source.herdr.revalidating))
+          source.herdr.loading ||
+          source.herdr.revalidating
         }
         topThresholdPx={topThresholdPx}
         onScrollNearTop={
@@ -650,31 +538,16 @@ export function ConversationStage({
             ? handleScrollNearTop
             : undefined
         }
-        onScrollabilityChange={
-          source.kind === 'herdr' ? setCanScroll : undefined
-        }
-        onFollowChange={source.kind === 'herdr' ? setFollowing : undefined}
+        onScrollabilityChange={setCanScroll}
+        onFollowChange={setFollowing}
       >
-        {source.kind === 'herdr' ? (
-          <HerdrConversationBody
-            source={source}
-            effectiveFollowing={effectiveFollowing}
-            canScroll={canScroll}
-            showLoadingEarlier={showLoadingEarlier}
-            onManualEarlier={handleManualEarlierFallback}
-          />
-        ) : (
-          <>
-            <PagingHeader
-              paging={source.paging}
-              canScroll={canScroll}
-              showLoadingEarlier={false}
-              onManualEarlier={handleManualEarlierFallback}
-            />
-            <TurnList source={source} revealStore={null} />
-            <StreamingPacer source={source} revealStore={null} />
-          </>
-        )}
+        <HerdrConversationBody
+          source={source}
+          effectiveFollowing={effectiveFollowing}
+          canScroll={canScroll}
+          showLoadingEarlier={showLoadingEarlier}
+          onManualEarlier={handleManualEarlierFallback}
+        />
         {source.footerSlots}
       </Conversation>
       {source.composer}

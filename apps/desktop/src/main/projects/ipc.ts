@@ -1,7 +1,7 @@
 /**
  * Electron main-process IPC wiring for `window.vela.projects` and the unified
  * single-core Desktop subsystem bundle (`HerdrRuntime` + `ProjectRuntime` +
- * `ModelsConfig` + `WorkspaceInspector` + `MobileBridge` + daemonless fallback).
+ * `ModelsConfig` + `WorkspaceInspector` + `MobileBridge` + `DesktopShellIpc`).
  */
 
 import { BrowserWindow } from 'electron'
@@ -17,7 +17,6 @@ import { registerContractIpcHandler } from '../contract-ipc.ts'
 import { type HerdrIpcController, setupHerdrIpc } from '../herdr/ipc.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { createDirectHerdrVelaAdapters } from '../herdr/vela-direct-read.ts'
-import type { DesktopHostController } from '../host.ts'
 import {
   type MobileBridgeIpcController,
   setupMobileBridgeIpc,
@@ -29,7 +28,7 @@ import type { HostServiceRouter } from '../protocol-router/index.ts'
 import { listLocalVelaModelsDirect } from '../settings/models-direct.ts'
 import {
   type ModelsConfigIpcController,
-  setupDaemonlessHostFallback,
+  setupDesktopShellIpc,
   setupModelsConfigIpc,
 } from '../settings/models-direct-ipc.ts'
 import {
@@ -204,21 +203,18 @@ export type SingleCoreDesktopSubsystems = {
   readonly modelsConfigController: ModelsConfigIpcController
   readonly getWorkspaceResolver: () => {
     getHerdrClient: () => HerdrIpcController['client'] | undefined
-    resolveSessionCwd?: (sessionId: string) => Promise<string>
   }
   dispose(): Promise<void>
 }
 
 /**
  * Wires the single-core Desktop subsystems (`HerdrRuntime`, `ProjectRuntime`,
- * direct `~/.vela` Models config, `WorkspaceInspector`, `MobileBridge`, and
- * optional daemon-free host fallback) sharing one `HostServiceRouter`.
+ * direct `~/.vela` Models config, `DesktopShellIpc`, `WorkspaceInspector`, and
+ * `MobileBridge`) sharing one `HostServiceRouter` with zero `vela daemon`.
  */
 export async function setupSingleCoreDesktopSubsystems(options: {
   agentDir: string
   userDataDir: string
-  hostController?: DesktopHostController
-  enableDaemonlessFallback: boolean
   onShowWindow: () => BrowserWindow | undefined
   getLocale: () => SupportedLocale
   presentAlert: DesktopAlertPresenter
@@ -226,7 +222,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
   onPreferencesChanged: (saved: DesktopPreferences) => void
   onLocaleChanged: (resolvedLocale: SupportedLocale) => void
 }): Promise<SingleCoreDesktopSubsystems> {
-  const { agentDir, userDataDir, hostController } = options
+  const { agentDir, userDataDir } = options
   const isMuted = () => loadPreferences(userDataDir).notificationsMuted === true
   const isDisabled = () =>
     loadPreferences(userDataDir).notificationStyle === 'off'
@@ -235,7 +231,6 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     getAgentDir: () => agentDir,
     listLocalVelaModels: async () =>
       listLocalVelaModelsDirect({ agentDir, userDataDir }),
-    daemonWriteOps: hostController?.herdrVela,
   })
 
   const herdrController = setupHerdrIpc(undefined, {
@@ -265,30 +260,24 @@ export async function setupSingleCoreDesktopSubsystems(options: {
   const modelsConfigController = setupModelsConfigIpc({
     getAgentDir: () => agentDir,
     getUserDataDir: () => userDataDir,
-    broadcastSettingsEvent: options.enableDaemonlessFallback,
+    broadcastSettingsEvent: true,
     onPreferencesSaved: options.onPreferencesChanged,
   })
 
-  const daemonlessFallback = options.enableDaemonlessFallback
-    ? setupDaemonlessHostFallback({
-        agentDir,
-        userDataDir,
-        getHerdrLocalRoots: () =>
-          collectHerdrLocalRoots(
-            herdrController.runtime,
-            projectsController.wiring,
-          ),
-        onPreferencesSaved: options.onPreferencesChanged,
-        onLocaleChanged: options.onLocaleChanged,
-      })
-    : undefined
+  const shellIpc = setupDesktopShellIpc({
+    agentDir,
+    userDataDir,
+    getHerdrLocalRoots: () =>
+      collectHerdrLocalRoots(
+        herdrController.runtime,
+        projectsController.wiring,
+      ),
+    onPreferencesSaved: options.onPreferencesChanged,
+    onLocaleChanged: options.onLocaleChanged,
+  })
 
   const getWorkspaceResolver = () => ({
     getHerdrClient: () => herdrController.client,
-    resolveSessionCwd: hostController
-      ? (sessionId: string) =>
-          hostController.resolveSessionWorkspaceCwd(sessionId)
-      : undefined,
   })
 
   const workspaceInspectorController = setupWorkspaceInspectorIpc(
@@ -301,7 +290,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     projectRuntime: projectsController.getActiveRuntime(),
     workspaceResolver: getWorkspaceResolver,
     userDataDir,
-    isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,
+    isVelaDaemonConnected: () => false,
   })
 
   return {
@@ -313,7 +302,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     getWorkspaceResolver,
     async dispose() {
       modelsConfigController.dispose()
-      daemonlessFallback?.dispose()
+      shellIpc.dispose()
       await mobileBridgeController.dispose()
       await projectsController.dispose()
       workspaceInspectorController.dispose()

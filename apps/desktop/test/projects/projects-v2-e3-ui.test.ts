@@ -24,7 +24,6 @@ import {
   startProjectsStore,
 } from '../../src/renderer/projects/projects-store.ts'
 import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects-v2.tsx'
-import type { Snapshot } from '../../src/renderer/store.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
 import {
@@ -475,7 +474,6 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
 
     const items = buildAppPaletteItems({
       locale: 'en',
-      projects: [],
       projectsV2: {
         enabled: true,
         projects: [project],
@@ -484,7 +482,6 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
         openProjectV2Settings: () => {},
         handoffProjectV2Main: () => {},
       },
-      sessions: {},
       herdrSnapshot: {
         connection: 'connected',
         socketPath: '/tmp/h.sock',
@@ -498,15 +495,9 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
         herdrAppAvailable: false,
         sessionTitles: {},
       },
-      hasSessionsRail: true,
-      panelOpen: true,
       sidebarCollapsed: false,
-      canInspect: false,
-      inspectorOpen: false,
       mod: '⌘',
       shiftMod: '⇧⌘',
-      openProjectPage: () => {},
-      openSession: () => {},
       openAgent: () => {},
       newSession: () => {},
       openNewProject: () => {},
@@ -514,9 +505,6 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
       goRoutines: () => {},
       goMemory: () => {},
       toggleSidebar: () => {},
-      togglePanel: () => {},
-      toggleInspector: () => {},
-      openProjectSettings: () => {},
       openGeneralSettings: () => {},
       openSettingsSection: () => {},
       setTheme: () => {},
@@ -749,13 +737,6 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
 
   test('homeSummary counts Projects v2 projects and excludes project-owned terminals from standalone agents count', () => {
     const t = createTranslator('en')
-    const snap = {
-      ready: true,
-      projects: [],
-      sessions: {},
-      messages: {},
-      connections: {},
-    } as unknown as Snapshot
     const herdrSnap: HerdrSnapshot = {
       connection: 'connected',
       socketPath: '/tmp/h.sock',
@@ -774,7 +755,7 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
       herdrAppAvailable: false,
       sessionTitles: {},
     }
-    const summary = homeSummary(snap, t, herdrSnap, {
+    const summary = homeSummary(t, herdrSnap, {
       projectCount: 2,
       workingCount: 1,
     })

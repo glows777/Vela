@@ -26,7 +26,6 @@ import {
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { normalizeSessionTitle } from '../src/main/herdr/parsers/normalize.ts'
-import { fetchDesktopSessionTitle } from '../src/main/runtime-listing.ts'
 import { prepareHerdrSendAttachments } from '../src/renderer/herdr/herdr-chat-hooks.ts'
 import {
   HERDR_MAX_PUT_BYTES,
@@ -899,26 +898,6 @@ describe('IPC validation & session title attachment stripping', () => {
     // Ordinary prose mentioning herdr-core stays untouched.
     expect(normalizeSessionTitle('Investigate herdr-core socket timeout')).toBe(
       'Investigate herdr-core socket timeout',
-    )
-
-    // fetchDesktopSessionTitle strips Herdr path BEFORE length truncation.
-    const fakeRt = {
-      sessions: {
-        get: async () => ({
-          id: 'sess-vela-img',
-          leafMessageId: 'msg-1',
-        }),
-        activity: async () => [
-          {
-            sessionId: 'sess-vela-img',
-            preview:
-              '为啥我的 vela 不支持 memory ？ /Users/glows777/.local/state/herdr-core/default/files/t1d2/image.png',
-          },
-        ],
-      },
-    } as unknown as Parameters<typeof fetchDesktopSessionTitle>[0]
-    expect(await fetchDesktopSessionTitle(fakeRt, 'sess-vela-img')).toBe(
-      '为啥我的 vela 不支持 memory ？',
     )
   })
 })

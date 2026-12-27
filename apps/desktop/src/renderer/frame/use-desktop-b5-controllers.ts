@@ -1,14 +1,14 @@
 /**
  * Frame-level controllers for Slice B5:
  * - Live `reducedMotion` DOM sync (`html[data-reduced-motion="true"]`)
- * - `Cmd+Shift+S` Mark Done & Jump Next across Herdr & Vela attention queues
+ * - `Cmd+Shift+S` Mark Done & Jump Next across Herdr attention queues
  * - `Cmd+N` 1-keystroke default-engine direct launch vs Fast Keyboard Launcher
  */
 
 import { useCallback, useEffect } from 'react'
 import type { DesktopPreferences, SettingsState } from '../../shared/bridge.ts'
 import type { HerdrSettings, HerdrTerminal } from '../../shared/herdr.ts'
-import { needsYou } from '../format.ts'
+import { type DesktopSnapshot, savePreferences } from '../desktop-store.ts'
 import { resolveDefaultDirectLaunchRequest } from '../herdr/fast-agent-launcher-model.ts'
 import {
   refreshHerdrSettings,
@@ -23,22 +23,18 @@ import {
 import { getHerdrBridge, getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import type { HerdrLaunchRequest } from '../herdr/use-herdr-launch.ts'
 import { useI18n } from '../i18n.tsx'
-import { savePreferences } from '../store.ts'
-import type { Snapshot } from '../store-state.ts'
 import { showNotice } from '../ui/undo-bar.tsx'
 
 export function useDesktopB5Controllers({
   snapshot,
   activeAgent,
   openAgent,
-  openSession,
   startHerdrLaunch,
   openFastAgentLauncher,
 }: {
-  snapshot: Snapshot
+  snapshot: DesktopSnapshot
   activeAgent?: HerdrTerminal
   openAgent: (address: string) => void
-  openSession: (projectId: string | null, sessionId: string) => void
   startHerdrLaunch: (request: HerdrLaunchRequest) => void
   openFastAgentLauncher: () => void
 }) {
@@ -112,20 +108,12 @@ export function useDesktopB5Controllers({
       }
       return
     }
-    const pendingNative = needsYou(snapshot)[0]
-    if (pendingNative) {
-      openSession(pendingNative.projectId, pendingNative.sessionId)
-      if (currentAddr) {
-        showNotice({ message: t('nav.markDone.jumpedNext') })
-      }
-      return
-    }
     showNotice({
       message: currentAddr
         ? t('nav.markDone.allCaughtUp')
         : t('nav.markDone.noneRemaining'),
     })
-  }, [activeAgent?.address, openAgent, openSession, snapshot, t])
+  }, [activeAgent?.address, openAgent, t])
 
   const jumpNextAttentionAgent = useCallback(() => {
     const next = findNextAttentionAgent(

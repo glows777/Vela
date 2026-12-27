@@ -13,10 +13,9 @@ import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   formatUiTurnPrompt,
   hasUiTurnContract,
-  stripUiTurnContract,
 } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 
-export { formatUiTurnPrompt, hasUiTurnContract, stripUiTurnContract }
+export { formatUiTurnPrompt, hasUiTurnContract }
 
 export const UI_SLASH_COMMAND = {
   name: 'ui',

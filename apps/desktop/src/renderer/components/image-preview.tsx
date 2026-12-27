@@ -420,18 +420,11 @@ export function TranscriptImage({
   image: OutputImage
   maxWidth?: number
 }) {
-  const ref = image.ref
   return (
     <ImagePreview
       {...image}
       maxWidth={maxWidth}
-      key={JSON.stringify([sessionId, ref])}
-      load={ref ? () => vela.readOutputImage({ sessionId, ref }) : undefined}
-      previewLoad={
-        ref
-          ? () => vela.readOutputImage({ sessionId, ref, thumbnail: true })
-          : undefined
-      }
+      key={JSON.stringify([sessionId, image.ref])}
     />
   )
 }

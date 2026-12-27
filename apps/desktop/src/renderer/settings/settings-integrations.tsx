@@ -23,7 +23,6 @@ import type { TerminalAction } from '../../shared/terminal.ts'
 import { useOpenArtifactsStatus } from '../artifacts/open-artifacts-store.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
-import { revealDesktopPath } from '../owner-api.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
@@ -250,7 +249,7 @@ export function SettingsIntegrations({
 
   const handleReveal = useCallback((path: string) => {
     setFeedback(null)
-    void revealDesktopPath(path).catch((cause) => {
+    void vela.revealPath(path).catch((cause) => {
       if (mountedRef.current) {
         setFeedback({ kind: 'error', text: errorMessage(cause) })
       }

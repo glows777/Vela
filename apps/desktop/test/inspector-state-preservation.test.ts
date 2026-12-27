@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import {
-  resetLayoutStoreForTest,
-  setLayoutInspectorTab,
-} from '../src/renderer/frame/layout-store.ts'
+import { resetLayoutStoreForTest } from '../src/renderer/frame/layout-store.ts'
 import {
   evictInspectorScope,
   getChangePanelState,
@@ -27,12 +22,7 @@ import {
   setProjectInspectorOpen,
   touchInspectorScope,
 } from '../src/renderer/inspector/inspector-state-store.ts'
-import { useInspectorNavigation } from '../src/renderer/session/inspector-navigation.ts'
-import type {
-  DesktopBridge,
-  ProjectSummary,
-  Session,
-} from '../src/shared/bridge.ts'
+import type { DesktopBridge } from '../src/shared/bridge.ts'
 import type {
   HerdrSnapshot,
   HerdrTerminal,
@@ -279,189 +269,12 @@ describe('inspector-state-store LRU and eviction', () => {
   })
 })
 
-describe('Projects useInspectorNavigation preservation', () => {
-  test('restores Artifacts tab and per-scope inspectorOpen across scopes', () => {
-    installMockLocalStorage()
-    setLayoutInspectorTab('hub-a', 'Artifacts')
-    setProjectInspectorOpen('hub-a', true)
-    setLayoutInspectorTab('hub-b', 'Files')
-    setProjectInspectorOpen('hub-b', false)
-
-    const sessions: Record<string, Session> = {
-      'hub-a': {
-        channel: 'local',
-        sessionId: 'hub-a',
-        chatKind: 'direct',
-        chatId: null,
-        projectId: 'proj-a',
-        isHub: true,
-        task: 'Project A',
-        state: 'done',
-        requester: { id: 'u', name: 'You' },
-        updatedAt: '2026-12-22T00:00:00.000Z',
-      },
-      'hub-b': {
-        channel: 'local',
-        sessionId: 'hub-b',
-        chatKind: 'direct',
-        chatId: null,
-        projectId: 'proj-b',
-        isHub: true,
-        task: 'Project B',
-        state: 'done',
-        requester: { id: 'u', name: 'You' },
-        updatedAt: '2026-12-22T00:00:00.000Z',
-      },
-    }
-
-    function Probe({ projectId }: { projectId?: string }) {
-      const { inspectorOpen, navigation } = useInspectorNavigation(
-        projectId,
-        () => {},
-        sessions,
-      )
-      return createElement(
-        'span',
-        null,
-        `${String(inspectorOpen)}:${navigation.tab}`,
-      )
-    }
-
-    expect(
-      renderToStaticMarkup(createElement(Probe, { projectId: 'proj-a' })),
-    ).toBe('<span>true:Artifacts</span>')
-    expect(
-      renderToStaticMarkup(createElement(Probe, { projectId: 'proj-b' })),
-    ).toBe('<span>false:Files</span>')
-    expect(renderToStaticMarkup(createElement(Probe, {}))).toBe(
-      '<span>false:Overview</span>',
-    )
-  })
-
-  test('closeProjectInspector closes only the destination hub scope without clobbering a full-view thread scope', () => {
-    installMockLocalStorage()
-    setProjectInspectorOpen('hub-a', true)
-    setProjectInspectorMaximized('hub-a', true)
-    setProjectInspectorOpen('thread-a', true)
-    setProjectInspectorMaximized('thread-a', true)
-
-    const sessions: Record<string, Session> = {
-      'hub-a': {
-        channel: 'local',
-        sessionId: 'hub-a',
-        chatKind: 'direct',
-        chatId: null,
-        projectId: 'proj-a',
-        isHub: true,
-        task: 'Project A',
-        state: 'done',
-        requester: { id: 'u', name: 'You' },
-        updatedAt: '2026-12-22T00:00:00.000Z',
-      },
-      'thread-a': {
-        channel: 'local',
-        sessionId: 'thread-a',
-        chatKind: 'direct',
-        chatId: null,
-        projectId: 'proj-a',
-        isHub: false,
-        task: 'Thread A',
-        state: 'done',
-        requester: { id: 'u', name: 'You' },
-        updatedAt: '2026-12-22T00:00:00.000Z',
-      },
-    }
-
-    let closeFn:
-      | ((
-          targetProjectId: string,
-          targetHubId?: string,
-          openingSessionId?: string,
-        ) => void)
-      | undefined
-
-    function Capture() {
-      const { closeProjectInspector } = useInspectorNavigation(
-        'proj-a',
-        () => {},
-        sessions,
-      )
-      closeFn = closeProjectInspector
-      return createElement('span')
-    }
-
-    renderToStaticMarkup(createElement(Capture))
-    closeFn?.('proj-a', 'hub-a')
-
-    expect(getProjectInspectorOpen('hub-a')).toBe(false)
-    expect(getProjectInspectorMaximized('hub-a')).toBe(false)
-    expect(getProjectInspectorOpen('thread-a')).toBe(true)
-    expect(getProjectInspectorMaximized('thread-a')).toBe(true)
-  })
-})
-
 let page!: Page
 const { openRenderer } = setupRendererHarness((readyPage) => {
   page = readyPage
 })
 
-test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/Artifacts state across switches', async () => {
-  const projAlpha: ProjectSummary = {
-    channel: 'local',
-    id: 'proj-alpha',
-    name: 'Alpha Workspace',
-    cwd: '/fixture/alpha',
-    hubSessionId: 'hub-alpha',
-    defaultEngine: { driver: 'vela' },
-  }
-  const projBeta: ProjectSummary = {
-    channel: 'local',
-    id: 'proj-beta',
-    name: 'Beta Workspace',
-    cwd: '/fixture/beta',
-    hubSessionId: 'hub-beta',
-    defaultEngine: { driver: 'vela' },
-  }
-  const hubAlpha: Session = {
-    channel: 'local',
-    sessionId: 'hub-alpha',
-    chatKind: 'direct',
-    chatId: 'proj-alpha',
-    projectId: 'proj-alpha',
-    isHub: true,
-    workspaceCwd: '/fixture/alpha',
-    task: 'Alpha Main',
-    state: 'done',
-    requester: { id: 'owner', name: 'You' },
-    updatedAt: '2026-12-22T01:00:00.000Z',
-  }
-  const threadAlpha: Session = {
-    channel: 'local',
-    sessionId: 'thread-alpha',
-    chatKind: 'direct',
-    chatId: 'proj-alpha',
-    projectId: 'proj-alpha',
-    isHub: false,
-    workspaceCwd: '/fixture/alpha',
-    task: 'Alpha Worker Thread',
-    state: 'done',
-    requester: { id: 'owner', name: 'You' },
-    updatedAt: '2026-12-22T01:05:00.000Z',
-  }
-  const hubBeta: Session = {
-    channel: 'local',
-    sessionId: 'hub-beta',
-    chatKind: 'direct',
-    chatId: 'proj-beta',
-    projectId: 'proj-beta',
-    isHub: true,
-    workspaceCwd: '/fixture/beta',
-    task: 'Beta Main',
-    state: 'done',
-    requester: { id: 'owner', name: 'You' },
-    updatedAt: '2026-12-22T01:00:00.000Z',
-  }
-
+test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state across switches', async () => {
   const makeTerm = (
     address: string,
     overrides: Partial<HerdrTerminal> = {},
@@ -547,7 +360,7 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
   }
 
   const script = await page.addInitScript(
-    ({ baseSettings, projects, sessions, seed }) => {
+    ({ baseSettings, seed }) => {
       const longLines = (prefix: string, count: number) =>
         Array.from(
           { length: count },
@@ -707,113 +520,10 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
         })),
       ]
 
-      const liveSessions: Session[] = structuredClone(sessions) as Session[]
-      let createdThreadSeq = 0
-
       const bridge: Partial<DesktopBridge> = {
         settings: async () => ({ ...baseSettings, homeDir: '/fixture/home' }),
         savePreferences: async (patch) => ({ ...baseSettings, ...patch }),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => projects,
-        sessions: async (_channel, projectId) =>
-          liveSessions.filter(
-            (s: Session) => !projectId || s.projectId === projectId,
-          ),
-        createSession: async (input) => {
-          createdThreadSeq += 1
-          const created: Session = {
-            channel: 'local',
-            sessionId: `created-thread-${createdThreadSeq}`,
-            chatKind: 'direct',
-            chatId: input.projectId ?? null,
-            projectId: input.projectId ?? null,
-            isHub: false,
-            workspaceCwd: '/fixture/alpha',
-            task: `Created Thread ${createdThreadSeq}`,
-            blank: true,
-            state: 'done',
-            requester: { id: 'owner', name: 'You' },
-            updatedAt: '2026-12-22T01:10:00.000Z',
-          }
-          liveSessions.unshift(created)
-          return created
-        },
-        messages: async ({ sessionId }) => ({
-          messages:
-            sessionId === 'hub-alpha' || sessionId === 'thread-alpha'
-              ? [
-                  {
-                    id: `${sessionId}-m1`,
-                    sessionId,
-                    role: 'assistant',
-                    text: [
-                      'Here is a report:',
-                      '```html',
-                      `<!doctype html><title>${sessionId} Report</title><p>${sessionId} Artifact</p>`,
-                      '```',
-                    ].join('\n'),
-                    createdAt: '2026-12-22T01:00:00.000Z',
-                  },
-                ]
-              : [],
-        }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        inspectSession: async (sessionId) => ({
-          sessionId,
-          cwd: '/fixture/alpha',
-          modelLabel: 'claude-sonnet',
-          thinkingLevel: 'medium',
-          availableThinkingLevels: ['off', 'low', 'medium', 'high'],
-          usage: {
-            tokens: 500,
-            contextWindow: 100000,
-            percent: 1,
-            costTotal: 0.01,
-          },
-          activeTools: [],
-          skills: [],
-          promptTemplates: [],
-          commands: [],
-          extensions: [],
-          hooks: { pre: [], post: [] },
-          runningJobs: [],
-          trusted: true,
-        }),
-        branchInfo: async () => ({
-          native: false,
-          busy: false,
-          leafId: null,
-          canClone: false,
-          entries: [],
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        getProjectUsage: async () => ({
-          runs: 0,
-          records: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          knownCostUsd: 0,
-          unknownCostRecords: 0,
-        }),
         onEvent: noopSub,
-        onNavigateSession: noopSub,
         onOpenSettings: noopSub,
         copyMessageCode: noopAsync,
         artifacts: {
@@ -1023,8 +733,6 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
     },
     {
       baseSettings: initialSettings,
-      projects: [projAlpha, projBeta],
-      sessions: [hubAlpha, threadAlpha, hubBeta],
       seed: snapshot,
     },
   )
@@ -1249,168 +957,6 @@ test('preserves Herdr drawer/stage, Projects inspector, and Files/Change/Commit/
       .locator('[data-artifact-switcher-trigger="true"]')
       .getByText('Artifact One')
       .waitFor()
-
-    // 6. Projects inspector preservation: Alpha (Artifacts) -> Herdr -> Alpha -> Beta (closed) -> Alpha -> Explicit close -> stays closed.
-    await sidebar.getByRole('button', { name: /Alpha Workspace/ }).click()
-    const artifactCard = page.locator('[data-artifact-card]').first()
-    await artifactCard.waitFor()
-    await artifactCard.click()
-    const projectInspector = page.getByRole('complementary', {
-      name: 'Inspector',
-    })
-    await projectInspector.waitFor()
-    expect(
-      await projectInspector
-        .getByRole('tab', { name: /Artifacts/ })
-        .getAttribute('aria-selected'),
-    ).toBe('true')
-
-    // Maximize Projects SessionInspector -> Project A -> Herdr -> Project A restores open + maximized + Artifacts!
-    await projectInspector
-      .getByRole('button', { name: 'Expand inspector' })
-      .click()
-    expect(
-      await projectInspector.getAttribute('data-inspector-maximized'),
-    ).toBe('true')
-
-    await sidebar.getByRole('button', { name: /Agent Alpha/ }).click()
-    await alphaArtifacts.waitFor()
-    await sidebar.getByRole('button', { name: /Alpha Workspace/ }).click()
-    await projectInspector.waitFor()
-    expect(
-      await projectInspector.getAttribute('data-inspector-maximized'),
-    ).toBe('true')
-    expect(
-      await projectInspector
-        .getByRole('tab', { name: /Artifacts/ })
-        .getAttribute('aria-selected'),
-    ).toBe('true')
-    await projectInspector
-      .getByRole('button', { name: 'Restore inspector' })
-      .click()
-    expect(
-      await projectInspector.getAttribute('data-inspector-maximized'),
-    ).toBeNull()
-
-    // Project A -> Project B (never opened -> closed) -> Project A (still open on Artifacts!).
-    await sidebar.getByRole('button', { name: /Beta Workspace/ }).click()
-    await page
-      .getByRole('heading', { name: 'Beta Workspace', exact: true })
-      .waitFor()
-    expect(await projectInspector.count()).toBe(0)
-    await sidebar.getByRole('button', { name: /Alpha Workspace/ }).click()
-    await projectInspector.waitFor()
-    expect(
-      await projectInspector
-        .getByRole('tab', { name: /Artifacts/ })
-        .getAttribute('aria-selected'),
-    ).toBe('true')
-
-    // Session 1 (Main hub) -> Session 2 (Full-view thread on Files) -> ⌘N creates new thread in ThreadsDrawer cleanly!
-    await page.getByRole('button', { name: /threads/i }).click()
-    const threadsDrawer = page.getByRole('complementary', { name: 'Threads' })
-    await threadsDrawer.waitFor()
-    await threadsDrawer
-      .getByRole('button', { name: /Alpha Worker Thread/ })
-      .click()
-    await threadsDrawer.locator('[data-artifact-card]').first().click()
-    await projectInspector.waitFor()
-    await projectInspector
-      .getByRole('tab', { name: 'Files', exact: true })
-      .click()
-    expect(
-      await projectInspector
-        .getByRole('tab', { name: 'Files', exact: true })
-        .getAttribute('aria-selected'),
-    ).toBe('true')
-
-    // Blocking #2 regression: ⌘N from full-view thread opens newly created thread in ThreadsDrawer without leaving inspector stuck open.
-    const isMac = await page.evaluate(() =>
-      navigator.platform.startsWith('Mac'),
-    )
-    const mod = isMac ? 'Meta' : 'Control'
-    await page.keyboard.press(`${mod}+n`)
-    await threadsDrawer.waitFor()
-    await projectInspector.waitFor({ state: 'detached' })
-
-    // Re-open Inspector on Main hub (`hub-alpha`) on Artifacts.
-    await page.getByRole('button', { name: 'Toggle Inspector' }).click()
-    await projectInspector.waitFor()
-    expect(
-      await projectInspector
-        .getByRole('tab', { name: /Artifacts/ })
-        .getAttribute('aria-selected'),
-    ).toBe('true')
-
-    // Blocking #1A regression: opening a thread via ⌘K while hub inspector is open MUST open ThreadsDrawer and preserve thread-alpha's saved 'Files' tab!
-    await page.keyboard.press(`${mod}+k`)
-    const palette = page.getByRole('dialog', { name: 'Command palette' })
-    await palette.waitFor()
-    await palette.getByRole('combobox').fill('Alpha Worker Thread')
-    await palette.getByRole('option', { name: /Alpha Worker Thread/ }).click()
-    await threadsDrawer.waitFor()
-    expect(await projectInspector.count()).toBe(0)
-    const savedThreadTab = await page.evaluate(() => {
-      const raw = localStorage.getItem('vela:layout:v1')
-      if (!raw) return null
-      const parsed = JSON.parse(raw) as {
-        inspectorTabByScope?: Record<string, string>
-      }
-      return parsed.inspectorTabByScope?.['thread-alpha'] ?? null
-    })
-    expect(savedThreadTab).toBe('Files')
-
-    // Blocking #1B regression: ⌘[ history back to a thread entry opens ThreadsDrawer even after hub inspector was reopened.
-    await sidebar.getByRole('button', { name: /Beta Workspace/ }).click()
-    await page
-      .getByRole('heading', { name: 'Beta Workspace', exact: true })
-      .waitFor()
-    await sidebar.getByRole('button', { name: /Alpha Workspace/ }).click()
-    await page.getByRole('button', { name: 'Toggle Inspector' }).click()
-    await projectInspector.waitFor()
-    await sidebar.getByRole('button', { name: /Beta Workspace/ }).click()
-    await page
-      .getByRole('heading', { name: 'Beta Workspace', exact: true })
-      .waitFor()
-    // Back once -> Alpha hub (inspector restores open!).
-    await page.keyboard.press(`${mod}+[`)
-    await projectInspector.waitFor()
-    // Back twice -> Alpha thread history entry (ThreadsDrawer opens, hub inspector closes cleanly!).
-    await page.keyboard.press(`${mod}+[`)
-    await page
-      .getByRole('heading', { name: 'Beta Workspace', exact: true })
-      .waitFor()
-    await page.keyboard.press(`${mod}+[`)
-    await threadsDrawer.waitFor()
-    expect(await projectInspector.count()).toBe(0)
-
-    // Re-open + maximize, then explicit close resets maximized and persists closed state across switches.
-    await page.getByRole('button', { name: 'Toggle Inspector' }).click()
-    await projectInspector.waitFor()
-    await projectInspector
-      .getByRole('button', { name: 'Expand inspector' })
-      .click()
-    expect(
-      await projectInspector.getAttribute('data-inspector-maximized'),
-    ).toBe('true')
-    await projectInspector
-      .getByRole('button', { name: 'Close inspector' })
-      .click()
-    await projectInspector.waitFor({ state: 'detached' })
-    await sidebar.getByRole('button', { name: /Beta Workspace/ }).click()
-    await page
-      .getByRole('heading', { name: 'Beta Workspace', exact: true })
-      .waitFor()
-    await sidebar.getByRole('button', { name: /Alpha Workspace/ }).click()
-    await page
-      .getByRole('heading', { name: 'Alpha Workspace', exact: true })
-      .waitFor()
-    expect(await projectInspector.count()).toBe(0)
-    await page.getByRole('button', { name: 'Toggle Inspector' }).click()
-    await projectInspector.waitFor()
-    expect(
-      await projectInspector.getAttribute('data-inspector-maximized'),
-    ).toBeNull()
 
     expect(pageErrors).toEqual([])
   } finally {

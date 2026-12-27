@@ -3,7 +3,6 @@ import { createElement, StrictMode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   isUnclaimedFocus,
@@ -52,16 +51,11 @@ function committed(sessionId: string, id: string) {
 
 function live(sessionId: string) {
   return renderToStaticMarkup(
-    createElement(LiveStreamTurn, {
+    createElement(ThinkingBlock, {
       sessionId,
-      stream: {
-        channel: 'local' as const,
-        runId: 'run-1',
-        text: 'Streaming the answer',
-        thinking: reasoning,
-        thinkingActive: true,
-        tools: [],
-      },
+      blockId: LIVE_THINKING_BLOCK,
+      text: reasoning,
+      active: true,
     }),
   )
 }

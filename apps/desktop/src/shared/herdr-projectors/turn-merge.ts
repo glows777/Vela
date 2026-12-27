@@ -100,7 +100,7 @@ function endsWithFinalAnswer(msg: Message): boolean {
   return !msg.tools?.length && Boolean(msg.text.trim())
 }
 
-export function blocksOfMessage(
+function blocksOfMessage(
   msg: Message,
   treatTextAsCommentary: boolean,
 ): ReplyBlock[] {
@@ -132,7 +132,7 @@ export function blocksOfMessage(
   return out
 }
 
-export function mergeSpanDuration(
+function mergeSpanDuration(
   span: readonly Message[],
   spanDuration: number | undefined,
 ): number | undefined {

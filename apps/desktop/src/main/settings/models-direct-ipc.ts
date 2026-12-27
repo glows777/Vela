@@ -1,11 +1,10 @@
 /**
  * Electron main-process IPC wiring for direct `~/.vela` `Settings › Models`
- * (`window.vela.modelsConfig`) plus daemon-free shell fallback when Desktop
- * runs without legacy `vela daemon`.
+ * (`window.vela.modelsConfig`) and the single-core Desktop shell `vela:request`
+ * IPC handler (backed directly by `models-direct.ts`, `preferences.ts`, and
+ * `desktop-maintenance.ts` with zero `vela daemon` dependency).
  */
 
-import { join } from 'node:path'
-import type { RuntimeSettingsState } from '@glows777/vela'
 import {
   app,
   BrowserWindow,
@@ -31,6 +30,7 @@ import {
   type ModelsConfigRequest,
 } from '../../shared/models-config.ts'
 import { getAppInfo, openExternalHttpUrl } from '../app-identity.ts'
+import * as attachments from '../attachments.ts'
 import { readClipboardAttachments } from '../clipboard-files.ts'
 import {
   pickNativeDialogPaths,
@@ -46,7 +46,6 @@ import { loadExternalImage } from '../external-images.ts'
 import { setMainLocale } from '../i18n.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
-import * as attachments from '../runtime-attachments.ts'
 import { handleTerminal } from '../terminal-request.ts'
 import { applyWindowTheme } from '../window-material.ts'
 import {
@@ -74,26 +73,8 @@ function toSettingsState(
   options: DirectModelsConfigOptions,
   userDataDir: string,
 ): SettingsState {
-  const direct = readDirectModelsConfig(options)
-  const runtimeShape: RuntimeSettingsState = {
-    folder: direct.folder,
-    logPath: join(direct.folder, 'logs', 'daemon.log'),
-    files: direct.files,
-    setup: direct.setup,
-    ...(direct.model ? { model: direct.model } : {}),
-    ...(direct.thinkingLevel ? { thinkingLevel: direct.thinkingLevel } : {}),
-    lark: {
-      appId: '',
-      appSecretSaved: false,
-      chats: [],
-      envExpression: false,
-      enabled: false,
-      loaded: false,
-    },
-    providers: direct.providers,
-  }
   return maintenance.applyDesktopPreferences(
-    runtimeShape,
+    readDirectModelsConfig(options),
     userDataDir,
     getAppInfo(),
     readSystemLanguages(),
@@ -191,11 +172,11 @@ export function setupModelsConfigIpc(options: {
 }
 
 /**
- * Registers a minimal daemon-free `vela:request` IPC handler when Desktop runs
- * without legacy `vela daemon` (e.g. `VELA_DESKTOP_NO_DAEMON=1`), backed directly
- * by `models-direct.ts` and `preferences.ts`.
+ * Registers the single-core Desktop shell `vela:request` IPC handler backed
+ * directly by `~/.vela` (`models-direct.ts`), `preferences.ts`, and
+ * `desktop-maintenance.ts` with zero `vela daemon` dependency.
  */
-export function setupDaemonlessHostFallback(options: {
+export function setupDesktopShellIpc(options: {
   agentDir: string
   userDataDir: string
   getHerdrLocalRoots?: () => readonly string[]
@@ -243,13 +224,8 @@ export function setupDaemonlessHostFallback(options: {
   }
 
   const buildLocalDeps = () => ({
-    disconnected: true,
     agentDir: options.agentDir,
     userDataDir: options.userDataDir,
-    appInfo: getAppInfo(),
-    getSystemLanguages: readSystemLanguages,
-    lastRuntimeSettings: undefined,
-    cachedLocalProjectRoots: [] as readonly string[],
     extraOpenFolderRoots: options.getHerdrLocalRoots?.(),
     copyText: (text: string) => clipboard.writeText(text),
     saveCsvFile: saveNativeCsvFile,
@@ -265,7 +241,6 @@ export function setupDaemonlessHostFallback(options: {
       ),
     readClipboardFiles: () => readClipboardAttachments(clipboard),
     revealFile: (resolvedPath: string) => shell.showItemInFolder(resolvedPath),
-    onPreferencesSaved: applySavedPrefs,
   })
 
   const handle = async (request: Request, sender?: WebContents) => {
@@ -285,13 +260,6 @@ export function setupDaemonlessHostFallback(options: {
       }
       case 'listDrivers':
         return listDirectDrivers(directOpts())
-      case 'channels':
-        return [{ name: 'local', description: 'Work on this computer' }]
-      case 'projects':
-      case 'sessions':
-        return []
-      case 'connection':
-        return { connected: false }
       case 'terminal':
         return handleTerminal(request.action)
       case 'loadExternalImage':
@@ -305,7 +273,7 @@ export function setupDaemonlessHostFallback(options: {
         )
         if (local.handled) return local.value
         throw new Error(
-          `Request "${request.method}" is unavailable while Vela daemon is disabled.`,
+          `Unsupported desktop IPC request: "${String((request as { method?: unknown }).method)}"`,
         )
       }
     }

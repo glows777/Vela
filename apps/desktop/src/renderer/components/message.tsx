@@ -7,14 +7,12 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Message } from '../../shared/bridge.ts'
+import type { DisplayMessage, Message } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
-import { stripUiTurnContract } from '../../shared/intelligent-ui/ui-turn-contract.ts'
 import { collectTurnChanges } from '../../shared/turn-changes.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
 import { formatClock, formatFullTime } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
-import type { DisplayMessage } from '../session/native-replies.ts'
 import { AssistantBody, advanceBlockCursor } from './assistant-body.tsx'
 import { serializeReadingIds } from './conversation.tsx'
 import {
@@ -27,9 +25,6 @@ import { styles } from './message-styles.ts'
 import { TurnRollup } from './tool-group.tsx'
 import { groupCompletedParts } from './tool-summary.ts'
 import { TurnChangesPanel, TurnChangesPill } from './turn-changes-footer.tsx'
-import { UserImages } from './user-images.tsx'
-
-export { AssistantBody }
 
 type UserIdentity = Pick<
   Message,
@@ -165,10 +160,7 @@ export const MessageView = memo(function MessageView({
     }
   }
   const time = formatClock(message.createdAt, locale)
-  const visibleText =
-    message.role === 'user' || message.postedByApp
-      ? stripUiTurnContract(message.text)
-      : message.text
+  const visibleText = message.text
   const copyText =
     !group && visibleText.trim() ? visibleText.replace(/\n$/, '') : undefined
   const hasRetry = !group && retryPrompt !== undefined && Boolean(onRetry)
@@ -266,10 +258,7 @@ export const MessageView = memo(function MessageView({
           </span>
           {time ? <time className={styles.time}>{time}</time> : null}
         </div>
-        <p className={styles.personBubble}>
-          <UserImages message={message} />
-          {visibleText}
-        </p>
+        <p className={styles.personBubble}>{visibleText}</p>
       </div>
     ) : (
       <div
@@ -281,10 +270,7 @@ export const MessageView = memo(function MessageView({
         data-actions={showUserBar ? true : undefined}
         onAnimationEnd={onUserAnimationEnd}
       >
-        <p className={styles.bubble}>
-          <UserImages message={message} />
-          {visibleText}
-        </p>
+        <p className={styles.bubble}>{visibleText}</p>
         {showUserBar ? (
           <MessageActionBar
             messageRole="user"
@@ -305,10 +291,7 @@ export const MessageView = memo(function MessageView({
         data-reading-id={message.id}
       >
         <div className={styles.appPost}>
-          <p className={styles.bubble}>
-            <UserImages message={message} />
-            {visibleText}
-          </p>
+          <p className={styles.bubble}>{visibleText}</p>
           <p className={styles.appCaption}>
             {time
               ? t('chat.message.postedAsBotWithTime', { time })

@@ -6,8 +6,6 @@ import {
   useTransform,
 } from 'motion/react'
 import { type PointerEvent, useEffect, useRef, useState } from 'react'
-import { THINKING_LEVELS } from '../../shared/bridge.ts'
-import type { EngineModels } from '../../shared/engine.ts'
 import {
   createTranslator,
   type SupportedLocale,
@@ -19,20 +17,6 @@ import { styles } from './thinking-slider-styles.ts'
 const TRACK_INSET = 8
 const TRACK_SPRING = { stiffness: 520, damping: 42, mass: 0.62 } as const
 const ELASTIC_SPRING = { stiffness: 460, damping: 32, mass: 0.5 } as const
-
-export function levelsFor(
-  choices: EngineModels,
-  driver: string,
-  model?: string,
-): readonly string[] {
-  const levels = choices.models.find(
-    (item) => item.id === model,
-  )?.thinkingLevels
-  if (levels) return levels
-  return driver === 'vela' && !choices.thinkingLevels.length
-    ? THINKING_LEVELS
-    : choices.thinkingLevels
-}
 
 const THINKING_LEVEL_KEYS = {
   off: 'common.thinking.off',

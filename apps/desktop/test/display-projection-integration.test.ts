@@ -602,7 +602,6 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
       configOptions: { configPath: join(bridgeCfgDir, 'mobile-bridge.json') },
       herdrOptions: { socketPath: core.socketPath, home: homeDir },
       userDataDir: bridgeCfgDir,
-      enableVelaDaemon: false,
       isHerdrFrontmost: async () => false,
       notificationEnv: {},
     })

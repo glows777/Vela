@@ -11,11 +11,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type {
-  RuntimeEventListener,
-  StreamDeltaListener,
-  VelaRuntime,
-} from '@glows777/vela'
 import { rotateBridgeToken } from '../src/bridge/auth.ts'
 import {
   decodePtyFrame,
@@ -32,7 +27,6 @@ import type {
   BridgeTestNotificationResult,
 } from '../src/bridge/protocol.ts'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
-import { createVelaDaemonBridge } from '../src/bridge/vela-daemon-bridge.ts'
 import {
   encodeResize,
   FRAME_AUTOMATIC_INPUT,
@@ -278,7 +272,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
         configOptions: { configPath },
         herdrOptions: { socketPath: core.socketPath, home: dir },
         userDataDir: dir,
-        enableVelaDaemon: false,
         fetchFn: mockFetch,
         isHerdrFrontmost: async () => false,
         notificationEnv: {},
@@ -538,7 +531,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
         configOptions: { configPath: join(homeDir, 'mobile-bridge.json') },
         herdrOptions: { socketPath: core.socketPath, home: homeDir },
         userDataDir: homeDir,
-        enableVelaDaemon: false,
         fetchFn: mockFetch,
         isHerdrFrontmost: async () => false,
         notificationEnv: {},
@@ -765,98 +757,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     unwatchSpy.mockRestore()
   })
 
-  test('vela-daemon-bridge degrades smoothly when daemon is absent and forwards events when connected', async () => {
-    const absent = createVelaDaemonBridge({
-      retryIntervalMs: 0,
-      connectFn: async () => {
-        throw new Error('No Vela daemon listening')
-      },
-    })
-    await absent.start()
-    expect(absent.isConnected()).toBe(false)
-    expect(await absent.fetchVelaSessionTitle('s-1')).toBeUndefined()
-    expect(await absent.listVelaCandidates('/tmp', 5)).toEqual([])
-    expect(await absent.listLocalVelaModels()).toEqual([])
-    expect(await absent.deleteLocalVelaSideSession('s-1', 's-2')).toBe(false)
-    await expect(
-      absent.fetchVelaMessages({ sessionId: 's-1', recent: true }),
-    ).rejects.toThrow('Local Vela daemon is not running')
-    await absent.dispose()
-
-    const sessionChanges: string[] = []
-    const deltas: string[] = []
-    let eventCb: RuntimeEventListener | undefined
-    let deltaCb: StreamDeltaListener | undefined
-    let triggerDisconnect: ((err: Error) => void) | undefined
-    let rtDisposed = false
-
-    const fakeRuntime = {
-      agentDir: '/tmp/fake-vela',
-      ready: async () => {},
-      models: async () => [
-        { ref: 'openai/gpt-5', provider: 'openai', name: 'GPT-5' },
-      ],
-      events: {
-        subscribe: (cb: RuntimeEventListener) => {
-          eventCb = cb
-          return () => {
-            eventCb = undefined
-          }
-        },
-        subscribeDeltas: (cb: StreamDeltaListener) => {
-          deltaCb = cb
-          return () => {
-            deltaCb = undefined
-          }
-        },
-      },
-      sessions: {
-        get: async (id: string) => ({ id, name: 'Local Vela Task' }),
-      },
-      dispose: async () => {
-        rtDisposed = true
-      },
-    } as unknown as VelaRuntime
-
-    const connected = createVelaDaemonBridge({
-      retryIntervalMs: 0,
-      onSessionChanged: (id) => sessionChanges.push(id),
-      onStreamDelta: (delta) => deltas.push(delta.sessionId),
-      connectFn: async (opts) => {
-        expect(opts.autoStart).toBe(false)
-        triggerDisconnect = opts.onDisconnect
-        return fakeRuntime
-      },
-    })
-    await connected.start()
-    expect(connected.isConnected()).toBe(true)
-    expect(await connected.fetchVelaSessionTitle('s-9')).toBe('Local Vela Task')
-    expect((await connected.listLocalVelaModels()).map((m) => m.id)).toEqual([
-      'openai/gpt-5',
-    ])
-
-    eventCb?.({
-      seq: 1,
-      time: '2026-12-20T00:00:00.000Z',
-      type: 'message_committed',
-      sessionId: 's-9',
-      projectId: null,
-    } as Parameters<RuntimeEventListener>[0])
-    deltaCb?.({
-      sessionId: 's-9',
-      runId: 'run-1',
-      type: 'text',
-      delta: 'hi',
-    })
-    expect(sessionChanges).toEqual(['s-9'])
-    expect(deltas).toEqual(['s-9'])
-
-    triggerDisconnect?.(new Error('socket closed'))
-    expect(connected.isConnected()).toBe(false)
-    await connected.dispose()
-    expect(rtDisposed).toBe(false)
-  })
-
   test('sweeps silent WebSocket clients on heartbeat timeout and suppresses webhooks when Herdr.app is frontmost', async () => {
     const dir = makeTempDir('vela-bridge-hb-')
     const core = trackCore(new FakeHerdrCore())
@@ -879,7 +779,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
         configOptions: { configPath: join(dir, 'mobile-bridge.json') },
         herdrOptions: { socketPath: core.socketPath, home: dir },
         userDataDir: dir,
-        enableVelaDaemon: false,
         heartbeatIntervalMs: 30,
         heartbeatTimeoutMs: 75,
         fetchFn: (async () => {
@@ -980,7 +879,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
         configOptions: { configPath },
         herdrOptions: { socketPath: core.socketPath, home: dir },
         userDataDir: dir,
-        enableVelaDaemon: false,
         fetchFn: mockFetch,
         isHerdrFrontmost: async () => false,
         notificationEnv: {},
@@ -1107,7 +1005,6 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
         '127.0.0.1',
         '--port',
         '0',
-        '--no-vela-daemon',
         '--config',
         configPath,
       ],

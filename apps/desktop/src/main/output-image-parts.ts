@@ -1,14 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import {
   attachmentMimeType,
   isImageMimeType,
 } from '../shared/attachment-mime.ts'
 import type { ReplyBlock } from '../shared/bridge.ts'
-import type {
-  OutputImage,
-  OutputImageRef,
-  ToolOutputBlock,
-} from '../shared/images.ts'
+import type { OutputImage, ToolOutputBlock } from '../shared/images.ts'
 import { imageData, inlineImageBounds, record } from './image-data.ts'
 
 const deliveryKey = randomBytes(32)
@@ -21,24 +17,6 @@ function deliveryDigest(
   return createHmac('sha256', deliveryKey)
     .update(JSON.stringify([sessionId, messageId, blobId]))
     .digest('base64url')
-}
-
-export function verifiesDeliveredImage(
-  sessionId: string,
-  ref: Extract<OutputImageRef, { kind: 'delivered' }>,
-) {
-  if (
-    typeof ref.blobId !== 'string' ||
-    typeof ref.messageId !== 'string' ||
-    typeof ref.proof !== 'string'
-  )
-    return false
-  const expected = deliveryDigest(sessionId, ref.messageId, ref.blobId)
-  return (
-    ref.proof.length === expected.length &&
-    /^[\w-]+$/.test(ref.proof) &&
-    timingSafeEqual(Buffer.from(ref.proof), Buffer.from(expected))
-  )
 }
 
 function deliveredImages(
@@ -88,7 +66,10 @@ export function isOutputImagePart(value: unknown) {
   )
 }
 
-function outputImage(part: unknown, ref: OutputImageRef): OutputImage {
+function outputImage(
+  part: unknown,
+  ref: NonNullable<OutputImage['ref']>,
+): OutputImage {
   const entry = record(part)
   const label = entry?.name ?? entry?.filename
   const name =
@@ -112,7 +93,7 @@ function outputImage(part: unknown, ref: OutputImageRef): OutputImage {
   }
 }
 
-export function resultParts(output: unknown, toolName?: string): unknown[] {
+function resultParts(output: unknown, toolName?: string): unknown[] {
   if (Array.isArray(output)) return output
   const wrapped = record(output)
   if (Array.isArray(wrapped?.content)) return wrapped.content
@@ -133,7 +114,7 @@ export function resultParts(output: unknown, toolName?: string): unknown[] {
 export function outputBlocks(
   output: unknown,
   toolName: string | undefined,
-  locate: (item: number) => OutputImageRef,
+  locate: (item: number) => NonNullable<OutputImage['ref']>,
 ): ToolOutputBlock[] | undefined {
   const parts = resultParts(output, toolName)
   if (!parts.some(isOutputImagePart)) return undefined
