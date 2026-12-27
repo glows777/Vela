@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
 ### Changed
 
 - **Desktop Single-Core Cutover (Projects v2 + Herdr, Slice E4)**: removed Desktop's legacy `vela daemon` control plane, RPC bridge, tray/quit-confirmation stack, and legacy dual-track Projects/Session/Setup/Lark/Environments UI (~30,000+ lines removed) so Desktop cold start spawns **zero `vela daemon` child processes** unconditionally while keeping bundled `vela` CLI, direct `~/.vela` **Settings → Models**, and the read-only `vela.db` 5th Herdr engine intact; retired scattered downstream `stripUiTurnContract` calls in favor of the single host projection boundary (`shared/display-projection/`); slimmed `src/main/index.ts` and `src/renderer/app.tsx` below `500` lines; updated `desktop:verify` / `verify:quit` / `verify:surfaces` for zero-daemon single-core verification; tightened the `apps/desktop/src` `jscpd` duplication ratchet; and synced `apps/desktop/design/app.md`, `docs/desktop.md`, and `apps/desktop/README.md` to the Projects v2 single-core specification. [#1239](https://github.com/glows777/Vela/issues/1239)
