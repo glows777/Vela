@@ -48,6 +48,7 @@ type ProjectsIpcController = {
   readonly router: HostServiceRouter
   readonly wiring: DesktopProjectsWiring
   readonly ready: Promise<void>
+  getActiveRuntime(): ProjectRuntime | undefined
   getSocketPath(): string | null
   dispose(): Promise<void>
 }
@@ -144,6 +145,8 @@ function setupProjectsIpc(options: {
     router: wiring.router,
     wiring,
     ready,
+    getActiveRuntime: () =>
+      disposed || startupError ? undefined : wiring.getActiveRuntime(),
     getSocketPath: () => wiring.getSocketServer()?.socketPath ?? null,
     async dispose(): Promise<void> {
       if (disposed) return
@@ -253,7 +256,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
 
   const mobileBridgeController = setupMobileBridgeIpc({
     herdrController,
-    projectRuntime: projectsController.runtime,
+    projectRuntime: projectsController.getActiveRuntime(),
     workspaceResolver: getWorkspaceResolver,
     userDataDir,
     isVelaDaemonConnected: () => hostController?.isDaemonConnected() ?? false,

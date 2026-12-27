@@ -143,7 +143,7 @@ export function setupModelsConfigIpc(options: {
           return readDirectModelsConfig(opts)
         case 'saveModel': {
           const next = await saveDirectModelSetup(opts, req.input, {
-            verify: req.verify,
+            verify: typeof req.verify === 'boolean' ? req.verify : undefined,
           })
           notifyUpdated()
           return next
@@ -155,7 +155,10 @@ export function setupModelsConfigIpc(options: {
         }
         case 'removeProvider': {
           const next = removeDirectProvider(opts, req.provider, {
-            removeCredential: req.removeCredential,
+            removeCredential:
+              typeof req.removeCredential === 'boolean'
+                ? req.removeCredential
+                : undefined,
           })
           notifyUpdated()
           return next

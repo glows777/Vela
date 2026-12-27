@@ -122,9 +122,12 @@ function validateModelSetup(raw: unknown): ModelSetup {
     if (!DIRECT_PROVIDER_APIS.includes(entry.api as ProviderApi)) {
       throw new Error(`Choose one of ${DIRECT_PROVIDER_APIS.join(', ')}`)
     }
+    if (typeof entry.baseUrl !== 'string') {
+      throw new Error('Enter the base URL, such as https://example.com/v1')
+    }
     custom = {
       api: entry.api as ProviderApi,
-      baseUrl: normalizeHttpBaseUrl(String(entry.baseUrl ?? '')),
+      baseUrl: normalizeHttpBaseUrl(entry.baseUrl),
     }
   }
   return {
@@ -444,21 +447,42 @@ export async function saveDirectModelSetup(
 /** Adds or updates a custom provider definition directly in `<agentDir>/config.json` (and optional key in `auth.json`). */
 export function upsertDirectProvider(
   options: DirectModelsConfigOptions,
-  rawInput: DirectModelProviderInput,
+  rawInput: DirectModelProviderInput | unknown,
 ): DirectModelsConfigState {
-  const name = normalizeProviderName(rawInput?.name)
-  if (!DIRECT_PROVIDER_APIS.includes(rawInput.api)) {
+  if (!isPlainObject(rawInput)) {
+    throw new Error('Invalid provider configuration payload')
+  }
+  const name = normalizeProviderName(rawInput.name)
+  if (
+    typeof rawInput.api !== 'string' ||
+    !DIRECT_PROVIDER_APIS.includes(rawInput.api as ProviderApi)
+  ) {
     throw new Error(`Choose one of ${DIRECT_PROVIDER_APIS.join(', ')}`)
   }
+  const api = rawInput.api as ProviderApi
+  if (typeof rawInput.baseUrl !== 'string') {
+    throw new Error('Enter the base URL, such as https://example.com/v1')
+  }
   const baseUrl = normalizeHttpBaseUrl(rawInput.baseUrl)
-  const models = (rawInput.models ?? [])
-    .map((m) => ({
-      id: typeof m?.id === 'string' ? m.id.trim() : '',
-      ...(typeof m?.contextWindow === 'number' && m.contextWindow > 0
-        ? { contextWindow: Math.trunc(m.contextWindow) }
-        : {}),
-      ...(typeof m?.reasoning === 'boolean' ? { reasoning: m.reasoning } : {}),
-    }))
+  if (!Array.isArray(rawInput.models)) {
+    throw new Error('Provide a list of models')
+  }
+  if (rawInput.apiKey !== undefined && typeof rawInput.apiKey !== 'string') {
+    throw new Error('The API key must be text')
+  }
+  const models = rawInput.models
+    .map((m) => {
+      if (!isPlainObject(m)) return { id: '' }
+      return {
+        id: typeof m.id === 'string' ? m.id.trim() : '',
+        ...(typeof m.contextWindow === 'number' &&
+        Number.isFinite(m.contextWindow) &&
+        m.contextWindow > 0
+          ? { contextWindow: Math.trunc(m.contextWindow) }
+          : {}),
+        ...(typeof m.reasoning === 'boolean' ? { reasoning: m.reasoning } : {}),
+      }
+    })
     .filter((m) => m.id.length > 0)
   if (models.length === 0) {
     throw new Error('Provide at least one model id')
@@ -482,7 +506,7 @@ export function upsertDirectProvider(
         ...existingMap,
         [name]: {
           ...existingMap[name],
-          api: rawInput.api,
+          api,
           baseUrl,
           models,
         },

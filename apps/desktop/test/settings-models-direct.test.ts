@@ -242,6 +242,70 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     ).toThrow(/legacy config/)
   })
 
+  test('rejects malformed IPC boundary payloads in upsertDirectProvider, saveDirectModelSetup, and removeDirectProvider without writing', async () => {
+    const agentDir = makeTempDir('vela-models-malformed-')
+    const opts = { agentDir, env: {} }
+
+    expect(() => upsertDirectProvider(opts, null)).toThrow(/Invalid provider/)
+    expect(() => upsertDirectProvider(opts, 'not-an-object')).toThrow(
+      /Invalid provider/,
+    )
+    expect(() =>
+      upsertDirectProvider(opts, {
+        name: '__proto__',
+        api: 'openai-completions',
+        baseUrl: 'https://example.com/v1',
+        models: [{ id: 'm1' }],
+      }),
+    ).toThrow(/Invalid provider name/)
+    expect(() =>
+      upsertDirectProvider(opts, {
+        name: 'bad/slash',
+        api: 'openai-completions',
+        baseUrl: 'https://example.com/v1',
+        models: [{ id: 'm1' }],
+      }),
+    ).toThrow(/Invalid provider name/)
+    expect(() =>
+      upsertDirectProvider(opts, {
+        name: 'demo',
+        api: 'openai-completions',
+        baseUrl: 123,
+        models: [{ id: 'm1' }],
+      }),
+    ).toThrow(/base URL/)
+    expect(() =>
+      upsertDirectProvider(opts, {
+        name: 'demo',
+        api: 'openai-completions',
+        baseUrl: 'https://example.com/v1',
+        models: 'not-an-array',
+      }),
+    ).toThrow(/list of models/)
+    expect(() =>
+      upsertDirectProvider(opts, {
+        name: 'demo',
+        api: 'openai-completions',
+        baseUrl: 'https://example.com/v1',
+        models: [{ id: 'm1' }],
+        apiKey: 42,
+      }),
+    ).toThrow(/API key must be text/)
+    await expect(
+      saveDirectModelSetup(opts, {
+        provider: 'demo',
+        model: 'm1',
+        key: 'sk-1',
+        custom: { api: 'openai-completions', baseUrl: { bad: true } },
+      }),
+    ).rejects.toThrow(/base URL/)
+    expect(() => removeDirectProvider(opts, 'constructor')).toThrow(
+      /Invalid provider name/,
+    )
+    expect(existsSync(join(agentDir, 'config.json'))).toBe(false)
+    expect(existsSync(join(agentDir, 'auth.json'))).toBe(false)
+  })
+
   test('preload modelsConfig proxy forwards all 7 methods over MODELS_CONFIG_REQUEST', async () => {
     const preloadPath = resolve(DESKTOP_ROOT, 'src/preload/models-config.ts')
     const script = `

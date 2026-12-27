@@ -24,7 +24,7 @@ import {
   PROJECTS_REQUEST,
   type ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
-import { FakeHerdrCore } from '../herdr-fake-core.ts'
+import { FakeHerdrCore, makeTerminalRecord } from '../herdr-fake-core.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
@@ -289,11 +289,44 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
     })
     activeWirings.push(wiring)
 
+    // Create a contending wiring before projects.sock is bound so macOS realpathSync
+    // reaches runtime.start()'s PID lock contention path cleanly.
+    const router2 = createHostServiceRouter()
+    const wiring2 = createDesktopProjectsWiring({
+      herdrRuntime,
+      router: router2,
+      agentDir,
+      runtimeOptions: {
+        sleepPolicyOptions: { sweepIntervalMs: 0 },
+        routinePollIntervalMs: 0,
+      },
+    })
+    activeWirings.push(wiring2)
+
     const events: ProjectsBridgeEvent[] = []
     const unsub = wiring.subscribeEvents((ev) => events.push(ev))
 
+    // Domain must NOT be mounted on router before start() succeeds
+    expect(router.hasDomain('projects')).toBe(false)
+    expect(wiring.getActiveRuntime()).toBeUndefined()
+
+    core.terminals.set(
+      'term-approval',
+      makeTerminalRecord('term-approval', {
+        argv: ['claude'],
+        cwd: rootDir,
+        state: 'live',
+        turn: 2,
+        foreground: { pid: 4242, name: 'claude' },
+        status: { state: 'blocked', kind: 'permission' },
+        screen:
+          'Allow Bash(ls -la)?\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n',
+      }),
+    )
+
     await wiring.start()
     expect(router.hasDomain('projects')).toBe(true)
+    expect(wiring.getActiveRuntime()).toBe(wiring.runtime)
 
     const sockHandle = wiring.getSocketServer()
     expect(sockHandle).not.toBeNull()
@@ -387,11 +420,86 @@ describe('Slice E1: Desktop ProjectRuntime wiring, generic preload proxy, and Un
       }),
     ).toEqual({ type: 'reconcile_error', message: 'disk busy' })
 
+    // Verify approval adapter is wired on Desktop ProjectRuntime (no "approval adapter is unavailable" error)
+    await wiring.runtime.store.upsertThread('alpha-space', {
+      id: 't-approval',
+      title: 'Approval check',
+      terminalAddress: 'term-approval',
+      machine: null,
+      engine: 'claude',
+      status: 'waiting_human',
+      pinned: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    const approvalDeadline = Date.now() + 3000
+    while (
+      herdrRuntime.client.getSnapshot().connection !== 'connected' &&
+      Date.now() < approvalDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    const approval = (await wiring.dispatchLocalRequest({
+      method: 'getApproval',
+      projectSlug: 'alpha-space',
+      threadId: 't-approval',
+    })) as {
+      projectSlug: string
+      threadId: string
+      terminalAddress: string
+      version: number
+      promptFingerprint: string
+      snapshot: { address: string; parsed: { kind: string; title: string } }
+    } | null
+    expect(approval).not.toBeNull()
+    expect(approval?.projectSlug).toBe('alpha-space')
+    expect(approval?.threadId).toBe('t-approval')
+    expect(approval?.terminalAddress).toBe('term-approval')
+    expect(approval?.version).toBe(1)
+    expect(approval?.promptFingerprint).toMatch(/^sha256:/)
+    expect(approval?.snapshot.address).toBe('term-approval')
+    expect(approval?.snapshot.parsed.title.length).toBeGreaterThan(0)
+
+    // Verify lock contention keeps router unmounted and active runtime undefined on failed start()
+    expect(router2.hasDomain('projects')).toBe(false)
+    await expect(wiring2.start()).rejects.toThrow(/controller|lock|already/i)
+    expect(router2.hasDomain('projects')).toBe(false)
+    expect(wiring2.getActiveRuntime()).toBeUndefined()
+    await expect(
+      wiring2.dispatchLocalRequest({ method: 'listProjects' }),
+    ).rejects.toThrow(/not started|disposed/i)
+    await wiring2.dispose()
+    activeWirings.pop()
+
+    // Verify socket bind failure rolls back router domain & releases lock cleanly
+    const rollbackAgentDir = join(rootDir, 'rollback')
+    const router3 = createHostServiceRouter()
+    const wiring3 = createDesktopProjectsWiring({
+      herdrRuntime,
+      router: router3,
+      agentDir: rollbackAgentDir,
+      socketPath: join(rootDir, 'missing-parent', 'projects.sock'),
+      runtimeOptions: {
+        sleepPolicyOptions: { sweepIntervalMs: 0 },
+        routinePollIntervalMs: 0,
+      },
+    })
+    activeWirings.push(wiring3)
+    await expect(wiring3.start()).rejects.toThrow()
+    expect(router3.hasDomain('projects')).toBe(false)
+    expect(wiring3.getActiveRuntime()).toBeUndefined()
+    expect(
+      existsSync(join(rollbackAgentDir, '.projects-controller.lock')),
+    ).toBe(false)
+    await wiring3.dispose()
+    activeWirings.pop()
+
     unsub()
     await wiring.dispose()
     activeWirings.length = 0
 
     expect(router.hasDomain('projects')).toBe(false)
+    expect(wiring.getActiveRuntime()).toBeUndefined()
     expect(existsSync(sockHandle!.socketPath)).toBe(false)
     expect(existsSync(lockPath)).toBe(false)
     expect(existsSync(sockHandle!.controllerTokenPath)).toBe(false)

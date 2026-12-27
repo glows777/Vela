@@ -10,6 +10,11 @@
  */
 
 import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
+import { extractPendingToolCalls } from '../herdr/approval-prompt-align.ts'
+import {
+  getHerdrApproval,
+  resolveHerdrApproval,
+} from '../herdr/approval-service.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import {
   createHostServiceRouter,
@@ -43,6 +48,7 @@ export type DesktopProjectsWiringOptions = {
 export type DesktopProjectsWiring = {
   readonly runtime: ProjectRuntime
   readonly router: HostServiceRouter
+  getActiveRuntime(): ProjectRuntime | undefined
   getSocketServer(): ProjectRpcSocketServerHandle | null
   start(): Promise<void>
   subscribeEvents(listener: (event: ProjectsBridgeEvent) => void): () => void
@@ -229,12 +235,29 @@ export function createDesktopProjectsWiring(
   options: DesktopProjectsWiringOptions,
 ): DesktopProjectsWiring {
   const router = options.router ?? createHostServiceRouter()
+  const readPendingCalls = async (address: string) => {
+    const state = await options.herdrRuntime.transcriptService
+      .getTranscript(address, false, false)
+      .catch(() => null)
+    return state ? extractPendingToolCalls(state.messages) : []
+  }
   const runtime = new ProjectRuntime({
     herdr: {
       client: options.herdrRuntime.client,
       worktreeService: options.herdrRuntime.worktreeService,
       transcriptService: options.herdrRuntime.transcriptService,
       sleepService: options.herdrRuntime.sleepService,
+      approval: {
+        getApproval: (address, opts) =>
+          getHerdrApproval(options.herdrRuntime.client, address, {
+            probeUnreported: opts?.probeUnreported,
+            readPendingCalls,
+          }),
+        resolveApproval: (input) =>
+          resolveHerdrApproval(options.herdrRuntime.client, input, {
+            readPendingCalls,
+          }),
+      },
       subscribeSnapshot: (listener) =>
         options.herdrRuntime.subscribeSnapshot(listener),
     },
@@ -243,12 +266,6 @@ export function createDesktopProjectsWiring(
     onError: options.onError,
     ...options.runtimeOptions,
   })
-
-  const domainHandle: HostDomainHandle = registerProjectsDomain(
-    router,
-    runtime,
-    { replace: true },
-  )
 
   const eventListeners = new Set<(event: ProjectsBridgeEvent) => void>()
   const unsubscribeRuntime = runtime.subscribe((rawEvent) => {
@@ -265,16 +282,18 @@ export function createDesktopProjectsWiring(
     }
   })
 
+  let domainHandle: HostDomainHandle | null = null
   let socketServer: ProjectRpcSocketServerHandle | null = null
   let startPromise: Promise<void> | null = null
   let disposePromise: Promise<void> | null = null
+  let started = false
   let disposed = false
 
   const start = async (): Promise<void> => {
     if (disposed) {
       throw new Error('Desktop Projects wiring is already disposed.')
     }
-    if (socketServer) return
+    if (started && socketServer) return
     if (startPromise) return await startPromise
     startPromise = (async () => {
       await runtime.start()
@@ -282,6 +301,7 @@ export function createDesktopProjectsWiring(
         await runtime.dispose().catch(() => {})
         return
       }
+      domainHandle = registerProjectsDomain(router, runtime, { replace: true })
       try {
         socketServer = await startProjectsRpcSocketServer({
           runtime,
@@ -290,14 +310,21 @@ export function createDesktopProjectsWiring(
           onError: options.onError,
         })
       } catch (error) {
+        domainHandle.dispose()
+        domainHandle = null
         await runtime.dispose().catch(() => {})
         throw error
       }
-      if (disposed && socketServer) {
+      if (disposed) {
         const handle = socketServer
         socketServer = null
-        await handle.close().catch(() => {})
+        await handle?.close().catch(() => {})
+        domainHandle?.dispose()
+        domainHandle = null
+        await runtime.dispose().catch(() => {})
+        return
       }
+      started = true
     })()
     try {
       await startPromise
@@ -310,6 +337,7 @@ export function createDesktopProjectsWiring(
     if (disposePromise) return await disposePromise
     disposePromise = (async () => {
       disposed = true
+      started = false
       unsubscribeRuntime()
       eventListeners.clear()
       await startPromise?.catch(() => {})
@@ -318,7 +346,8 @@ export function createDesktopProjectsWiring(
       if (handle) {
         await handle.close().catch(() => {})
       }
-      domainHandle.dispose()
+      domainHandle?.dispose()
+      domainHandle = null
       await runtime.dispose()
     })()
     return await disposePromise
@@ -327,6 +356,7 @@ export function createDesktopProjectsWiring(
   return {
     runtime,
     router,
+    getActiveRuntime: () => (started && !disposed ? runtime : undefined),
     getSocketServer: () => socketServer,
     start,
     subscribeEvents(listener) {
@@ -337,8 +367,14 @@ export function createDesktopProjectsWiring(
       }
     },
     dispatchLocalRequest(request: unknown): Promise<unknown> {
-      if (disposed) {
-        return Promise.reject(new Error('Desktop Projects wiring is disposed.'))
+      if (disposed || !started) {
+        return Promise.reject(
+          new Error(
+            disposed
+              ? 'Desktop Projects wiring is disposed.'
+              : 'Desktop Projects wiring has not started.',
+          ),
+        )
       }
       return router.dispatch('projects', request, {
         caller: 'local-electron-only',
