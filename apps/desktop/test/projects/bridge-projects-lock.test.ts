@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBridgeServer } from '../../src/bridge/server.ts'
 import { sendProjectsSocketRequest } from '../../src/main/projects/rpc-server.ts'
-import { FakeHerdrCore } from '../herdr-fake-core.ts'
+import {
+  FakeHerdrCore,
+  makeTerminalRecord,
+  waitFor,
+} from '../herdr-fake-core.ts'
 import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
 
 const scratchDirs: string[] = []
@@ -136,5 +140,171 @@ describe('Headless Mobile Bridge ProjectRuntime PID lock (Slice F2)', () => {
       (listedAfterTakeover.data as Array<{ slug: string }>).map((p) => p.slug),
     ).toEqual(['headless'])
     await ws3.close()
+  })
+
+  test('headless approval adapter preserves transcript alignment (readPendingCalls) for scrolled Claude AskUserQuestion prompts', async () => {
+    const root = makeShortTempDir('vp-f2-ask-')
+    const agentDir = join(root, 'a')
+    const core = new FakeHerdrCore()
+    cleanupFns.push(() => core.close())
+    core.terminals.set(
+      't-ask',
+      makeTerminalRecord('t-ask', {
+        engine: 'claude',
+        cwd: root,
+        turn: 4,
+        status: { state: 'done', app: 'claude-code' },
+        foreground: { pid: 500, name: 'claude', argv: ['claude'], cwd: root },
+        labels: {
+          'vela.project': 'ask-proj',
+          'vela.role': 'thread',
+          'vela.thread': 'thr_ask',
+          'vela.session': 'claude:id:sess-ask-1',
+        },
+      }),
+    )
+    await core.listen()
+
+    const bridge = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      serverName: 'Headless Ask Alignment',
+      configOptions: { configPath: join(root, 'bridge.json') },
+      herdrOptions: { socketPath: core.socketPath, home: root },
+      userDataDir: root,
+      velaAgentDir: agentDir,
+      enableProjects: true,
+      enableProjectsSocket: false,
+      enableVelaDaemon: false,
+      heartbeatIntervalMs: 0,
+    })
+    cleanupFns.push(() => bridge.dispose())
+
+    await waitFor(
+      () => bridge.runtime.client.getSnapshot().connection === 'connected',
+      3000,
+      'bridge connected to fake hc',
+    )
+
+    // Seed project + thread backed by t-ask
+    await bridge.projectRuntime!.createProject({
+      name: 'Ask Alignment',
+      slug: 'ask-proj',
+    })
+    await bridge.projectRuntime!.store.upsertThread('ask-proj', {
+      id: 'thr_ask',
+      title: 'Scrolled Ask Thread',
+      terminalAddress: 't-ask',
+      machine: null,
+      engine: 'claude',
+      status: 'working',
+      pinned: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+
+    // Partially scrolled screen without hint row — requires readPendingCalls transcript alignment
+    bridge.runtime.client.readScreen = async () => ({
+      text: 'Which database adapter should we use?\n1. SQLite',
+      complete: true,
+      how: 'screen',
+      why: null,
+    })
+    bridge.runtime.transcriptService.getTranscript = async (address) => ({
+      terminal: address,
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'sess-ask-1',
+        source: 'label',
+      },
+      messages: [
+        {
+          id: 'm1',
+          sessionId: 'sess-ask-1',
+          role: 'assistant',
+          text: '',
+          createdAt: new Date().toISOString(),
+          tools: [
+            {
+              id: 'tu-ask-1',
+              name: 'AskUserQuestion',
+              status: 'pending',
+              input: {
+                questions: [
+                  {
+                    header: 'Storage',
+                    question: 'Which database adapter should we use?',
+                    options: [
+                      { label: 'SQLite', description: 'Zero-config local DB' },
+                      {
+                        label: 'Postgres',
+                        description: 'Production cluster',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      hasEarlier: false,
+      totalLines: 1,
+    })
+
+    const ws = await openProjectsBridgeWs(bridge, cleanupFns)
+    const approvalRes = await ws.request('projects', {
+      method: 'getApproval',
+      projectSlug: 'ask-proj',
+      threadId: 'thr_ask',
+      probeUnreported: true,
+    })
+    expect(approvalRes.ok).toBe(true)
+    expect(approvalRes.data).not.toBeNull()
+    const approval = approvalRes.data as {
+      version: number
+      promptFingerprint: string
+      snapshot: {
+        unreported?: boolean
+        statusKind: string
+        promptKey?: string
+        parsed: {
+          mode: string
+          fromCall?: boolean
+          header?: string
+          title: string
+          options?: Array<{ label: string; detail?: string }>
+        }
+      }
+    }
+    expect(approval.snapshot.unreported).toBe(true)
+    expect(approval.snapshot.statusKind).toBe('question')
+    expect(approval.snapshot.parsed.fromCall).toBe(true)
+    expect(approval.snapshot.parsed.header).toBe('Storage')
+    expect(approval.snapshot.parsed.options?.map((o) => o.label)).toEqual([
+      'SQLite',
+      'Postgres',
+      'Type something.',
+      'Chat about this',
+    ])
+    expect(approval.snapshot.parsed.options?.[1]?.detail).toBe(
+      'Production cluster',
+    )
+
+    const resolveRes = await ws.request('projects', {
+      method: 'resolveApproval',
+      projectSlug: 'ask-proj',
+      threadId: 'thr_ask',
+      expectedVersion: approval.version,
+      promptFingerprint: approval.promptFingerprint,
+      expectedForegroundPid: 500,
+      expectedTurn: 4,
+      expectedPromptKey: approval.snapshot.promptKey,
+      allowUnreported: true,
+      action: { kind: 'select', optionIndex: 1 },
+    })
+    expect(resolveRes.ok).toBe(true)
+    await ws.close()
   })
 })

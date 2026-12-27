@@ -8,6 +8,7 @@ import {
   getHerdrApproval,
   resolveHerdrApproval,
 } from '../main/herdr/approval-service.ts'
+import { readPendingApprovalToolCalls } from '../main/herdr/approval-subagent-calls.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import {
   type ProjectRpcSocketServerHandle,
@@ -23,6 +24,8 @@ import type { HostServiceRouter } from '../main/protocol-router/router.ts'
 function createProjectRuntimeHerdrHost(
   runtime: HerdrRuntime,
 ): ProjectRuntimeHerdrHost {
+  const readPendingCalls = (address: string) =>
+    readPendingApprovalToolCalls(runtime.transcriptService, address)
   return {
     client: runtime.client,
     worktreeService: runtime.worktreeService,
@@ -30,8 +33,12 @@ function createProjectRuntimeHerdrHost(
     sleepService: runtime.sleepService,
     approval: {
       getApproval: (address, opts) =>
-        getHerdrApproval(runtime.client, address, opts),
-      resolveApproval: (input) => resolveHerdrApproval(runtime.client, input),
+        getHerdrApproval(runtime.client, address, {
+          ...(opts?.probeUnreported ? { probeUnreported: true } : {}),
+          readPendingCalls,
+        }),
+      resolveApproval: (input) =>
+        resolveHerdrApproval(runtime.client, input, { readPendingCalls }),
     },
     subscribeSnapshot: (listener) => runtime.subscribeSnapshot(listener),
   }

@@ -259,7 +259,10 @@ export const projectsRpcContract = defineRpcContract({
         promptFingerprint: NonEmptyIdentifierSchema.optional(),
         expectedForegroundPid: z.number().int().nullable().optional(),
         expectedTurn: z.number().int().min(0).optional(),
-        expectedPromptKey: NonEmptyIdentifierSchema.optional(),
+        expectedPromptKey: NonEmptyTextSchema(
+          'expectedPromptKey',
+          32_768,
+        ).optional(),
         action: ThreadApprovalActionSchema,
         allowUnreported: z.boolean().optional(),
       }),
