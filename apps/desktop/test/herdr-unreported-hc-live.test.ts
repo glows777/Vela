@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import {
   getHerdrApproval,
   resolveHerdrApproval,
@@ -9,18 +9,6 @@ import {
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import { closeClaudeLimitMenu } from '../src/main/herdr/limit-menu.ts'
 import { waitFor } from './herdr-fake-core.ts'
-
-function findHcBinary(): string | null {
-  try {
-    const out = execFileSync('which', ['hc'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-    return out && existsSync(out) ? out : null
-  } catch {
-    return null
-  }
-}
 
 async function waitUntil(
   predicate: () => Promise<boolean> | boolean,
@@ -34,30 +22,24 @@ async function waitUntil(
   throw new Error(`Timed out after ${timeoutMs}ms`)
 }
 
-const HC_BINARY = findHcBinary()
+const HC_BINARY = Bun.which('hc')
 
 describe('Isolated real hc unreported-dialog & closeLimitMenu verification', () => {
   test.skipIf(!HC_BINARY)(
     'detects pre-turn-1 trust dialog, pi menu, Claude fake-done AskUserQuestion, prompt_changed guard, and closeLimitMenu over real isolated hc socket (leaks=0)',
     async () => {
-      const scratch = mkdtempSync('/tmp/vh-b2-hc-')
-      const socketPath = join(scratch, 'hc.sock')
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: 'b2-hc-',
+        explicitSocket: true,
+        createdAt: import.meta.path,
+      })
+      if (!isoHc) return
+      const scratch = isoHc.root
+      const socketPath = isoHc.socketPath
       const env = {
-        ...process.env,
-        HOME: scratch,
-        XDG_STATE_HOME: scratch,
-        XDG_CONFIG_HOME: scratch,
-        XDG_RUNTIME_DIR: scratch,
-        HC_SOCKET: socketPath,
+        ...isoHc.env,
         VELA_HERDR_SOCKET: socketPath,
       }
-      const hc = (...args: string[]) =>
-        execFileSync(HC_BINARY!, args, {
-          cwd: scratch,
-          env,
-          encoding: 'utf8',
-          timeout: 10_000,
-        })
 
       // Interactive fake-CLI script running inside real hc PTY terminals.
       const scriptPath = join(scratch, 'fake-cli.mjs')
@@ -109,7 +91,6 @@ setInterval(() => {}, 10_000)
 
       let client: HerdrClient | null = null
       try {
-        hc('server', 'start')
         expect(existsSync(socketPath)).toBe(true)
 
         client = new HerdrClient({ socketPath, env })
@@ -259,31 +240,7 @@ setInterval(() => {}, 10_000)
         expect(dismissed.screen).toContain('? for shortcuts')
       } finally {
         client?.stop()
-        if (existsSync(socketPath)) {
-          try {
-            const listed = JSON.parse(hc('ls', '--all')) as {
-              terminals: Array<{ address: string }>
-            }
-            for (const term of listed.terminals) {
-              try {
-                hc('kill', term.address)
-              } catch {
-                // Ignore already-exited terminals during teardown.
-              }
-            }
-            for (const term of listed.terminals) {
-              try {
-                hc('rm', term.address)
-              } catch {
-                // Ignore teardown races.
-              }
-            }
-            hc('server', 'stop')
-          } catch {
-            // Best-effort cleanup of isolated daemon.
-          }
-        }
-        rmSync(scratch, { recursive: true, force: true })
+        await isoHc.stop()
         expect(existsSync(socketPath)).toBe(false)
       }
     },

@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import { clientEnv } from '../../../test/support/loopback.ts'
 import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { getHerdrApproval } from '../src/main/herdr/approval-service.ts'
@@ -1104,134 +1105,129 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
   test.skipIf(!piBin || !hcBin)(
     'real isolated hc + real pi toggles Ask -> Bypass -> Ask live via HerdrPermissionService without restarting pi',
     async () => {
-      const root = makeTempDir('vela-c4-live-pi-')
-      const stateHome = join(root, 'st')
-      const home = join(root, 'h')
-      const workDir = join(root, 'w')
-      mkdirSync(stateHome, { recursive: true })
-      mkdirSync(home, { recursive: true })
-      mkdirSync(workDir, { recursive: true })
-
-      const m1 = join(workDir, 'step1-ask.txt')
-      const m2 = join(workDir, 'step2-bypass.txt')
-      const m3 = join(workDir, 'step3-ask-again.txt')
-
-      let callIdx = 0
-      const commands = [
-        `printf STEP1 > ${m1}`,
-        `printf STEP2 > ${m2}`,
-        `printf STEP3 > ${m3}`,
-      ]
-      const server = Bun.serve({
-        hostname: '127.0.0.1',
-        port: 0,
-        async fetch(req) {
-          if (req.method !== 'POST') return Response.json({ data: [] })
-          const body = await req.text()
-          // Respond with a tool_use on each fresh user prompt turn; finish after tool_result!
-          const parsed = JSON.parse(body) as {
-            messages?: Array<{ role?: string; content?: unknown }>
-          }
-          const lastMsg = parsed.messages?.at(-1)
-          const hasToolResult =
-            Array.isArray(lastMsg?.content) &&
-            lastMsg.content.some(
-              (b: { type?: string }) => b?.type === 'tool_result',
-            )
-          const nextCmd = hasToolResult ? undefined : commands[callIdx++]
-          const message = {
-            type: 'message',
-            id: `msg_${crypto.randomUUID()}`,
-            role: 'assistant',
-            model: 'mock',
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: 30, output_tokens: 0 },
-          }
-          const events = !nextCmd
-            ? [
-                { type: 'message_start', message },
-                {
-                  type: 'content_block_start',
-                  index: 0,
-                  content_block: { type: 'text', text: '' },
-                },
-                {
-                  type: 'content_block_delta',
-                  index: 0,
-                  delta: { type: 'text_delta', text: 'Turn complete.' },
-                },
-                { type: 'content_block_stop', index: 0 },
-                {
-                  type: 'message_delta',
-                  delta: { stop_reason: 'end_turn', stop_sequence: null },
-                  usage: { output_tokens: 6 },
-                },
-                { type: 'message_stop' },
-              ]
-            : [
-                { type: 'message_start', message },
-                {
-                  type: 'content_block_start',
-                  index: 0,
-                  content_block: { type: 'text', text: '' },
-                },
-                {
-                  type: 'content_block_delta',
-                  index: 0,
-                  delta: { type: 'text_delta', text: 'Executing bash...' },
-                },
-                { type: 'content_block_stop', index: 0 },
-                {
-                  type: 'content_block_start',
-                  index: 1,
-                  content_block: {
-                    type: 'tool_use',
-                    id: `toolu_c4_${callIdx}`,
-                    name: 'bash',
-                    input: {},
-                  },
-                },
-                {
-                  type: 'content_block_delta',
-                  index: 1,
-                  delta: {
-                    type: 'input_json_delta',
-                    partial_json: JSON.stringify({ command: nextCmd }),
-                  },
-                },
-                { type: 'content_block_stop', index: 1 },
-                {
-                  type: 'message_delta',
-                  delta: { stop_reason: 'tool_use', stop_sequence: null },
-                  usage: { output_tokens: 12 },
-                },
-                { type: 'message_stop' },
-              ]
-          return new Response(
-            events
-              .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
-              .join(''),
-            { headers: { 'Content-Type': 'text/event-stream' } },
-          )
-        },
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: 'c4-pi-',
+        explicitSocket: false,
+        baseEnv: clientEnv(''),
+        createdAt: import.meta.path,
       })
+      if (!isoHc) return
 
-      const hcEnv: Record<string, string | undefined> = {
-        ...clientEnv(home),
-        XDG_STATE_HOME: stateHome,
-        XDG_CONFIG_HOME: join(root, 'cfg'),
-      }
-      delete hcEnv.XDG_RUNTIME_DIR
-      delete hcEnv.HC_SOCKET
-      delete hcEnv.HC_SESSION
-      delete hcEnv.VELA_HERDR_SOCKET
-
+      const { root, home, env: hcEnv } = isoHc
+      let server: ReturnType<typeof Bun.serve> | null = null
       let client: HerdrClient | null = null
       const activeTerminals: string[] = []
 
       try {
+        const workDir = join(root, 'w')
+        mkdirSync(workDir, { recursive: true })
+
+        const m1 = join(workDir, 'step1-ask.txt')
+        const m2 = join(workDir, 'step2-bypass.txt')
+        const m3 = join(workDir, 'step3-ask-again.txt')
+
+        let callIdx = 0
+        const commands = [
+          `printf STEP1 > ${m1}`,
+          `printf STEP2 > ${m2}`,
+          `printf STEP3 > ${m3}`,
+        ]
+        server = Bun.serve({
+          hostname: '127.0.0.1',
+          port: 0,
+          async fetch(req) {
+            if (req.method !== 'POST') return Response.json({ data: [] })
+            const body = await req.text()
+            // Respond with a tool_use on each fresh user prompt turn; finish after tool_result!
+            const parsed = JSON.parse(body) as {
+              messages?: Array<{ role?: string; content?: unknown }>
+            }
+            const lastMsg = parsed.messages?.at(-1)
+            const hasToolResult =
+              Array.isArray(lastMsg?.content) &&
+              lastMsg.content.some(
+                (b: { type?: string }) => b?.type === 'tool_result',
+              )
+            const nextCmd = hasToolResult ? undefined : commands[callIdx++]
+            const message = {
+              type: 'message',
+              id: `msg_${crypto.randomUUID()}`,
+              role: 'assistant',
+              model: 'mock',
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: { input_tokens: 30, output_tokens: 0 },
+            }
+            const events = !nextCmd
+              ? [
+                  { type: 'message_start', message },
+                  {
+                    type: 'content_block_start',
+                    index: 0,
+                    content_block: { type: 'text', text: '' },
+                  },
+                  {
+                    type: 'content_block_delta',
+                    index: 0,
+                    delta: { type: 'text_delta', text: 'Turn complete.' },
+                  },
+                  { type: 'content_block_stop', index: 0 },
+                  {
+                    type: 'message_delta',
+                    delta: { stop_reason: 'end_turn', stop_sequence: null },
+                    usage: { output_tokens: 6 },
+                  },
+                  { type: 'message_stop' },
+                ]
+              : [
+                  { type: 'message_start', message },
+                  {
+                    type: 'content_block_start',
+                    index: 0,
+                    content_block: { type: 'text', text: '' },
+                  },
+                  {
+                    type: 'content_block_delta',
+                    index: 0,
+                    delta: { type: 'text_delta', text: 'Executing bash...' },
+                  },
+                  { type: 'content_block_stop', index: 0 },
+                  {
+                    type: 'content_block_start',
+                    index: 1,
+                    content_block: {
+                      type: 'tool_use',
+                      id: `toolu_c4_${callIdx}`,
+                      name: 'bash',
+                      input: {},
+                    },
+                  },
+                  {
+                    type: 'content_block_delta',
+                    index: 1,
+                    delta: {
+                      type: 'input_json_delta',
+                      partial_json: JSON.stringify({ command: nextCmd }),
+                    },
+                  },
+                  { type: 'content_block_stop', index: 1 },
+                  {
+                    type: 'message_delta',
+                    delta: { stop_reason: 'tool_use', stop_sequence: null },
+                    usage: { output_tokens: 12 },
+                  },
+                  { type: 'message_stop' },
+                ]
+            return new Response(
+              events
+                .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+                .join(''),
+              { headers: { 'Content-Type': 'text/event-stream' } },
+            )
+          },
+        })
+
         const extPath = ensurePiTelemetryExtensionFile({
           dir: join(root, 'ext'),
         })
@@ -1261,16 +1257,10 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
           }),
         )
 
-        const startRes = spawnSync(hcBin!, ['ls', '--json'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 10_000,
-        })
-        expect(startRes.status).toBe(0)
-
         const sockRes = resolveHerdrSocket({ env: hcEnv, home })
         expect(sockRes.kind).toBe('socket')
         const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
+        expect(socketPath).toBe(isoHc.socketPath)
 
         client = new HerdrClient({ socketPath, env: hcEnv, home })
         client.start()
@@ -1420,12 +1410,8 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
           await client?.kill(addr).catch(() => {})
         }
         client?.stop()
-        server.stop(true)
-        spawnSync(hcBin!, ['server', 'stop'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 5_000,
-        })
+        server?.stop(true)
+        await isoHc.stop()
       }
     },
     45_000,

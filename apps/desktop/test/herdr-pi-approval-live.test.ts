@@ -1,16 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import { clientEnv } from '../../../test/support/loopback.ts'
 import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { getHerdrApproval } from '../src/main/herdr/approval-service.ts'
@@ -171,23 +162,17 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
   test.skipIf(!piBin || !hcBin)(
     'exercises real pi binary in isolated hc across ask (Allow once / Deny) and bypass modes with OSC 7599 intact and zero leaks',
     async () => {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), 'vela-c2-pi-')))
-      const stateHome = join(root, 'st')
-      const home = join(root, 'h')
-      const workDir = join(root, 'w')
-      mkdirSync(stateHome, { recursive: true })
-      mkdirSync(home, { recursive: true })
-      mkdirSync(workDir, { recursive: true })
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: 'c2-pi-',
+        explicitSocket: false,
+        baseEnv: clientEnv(''),
+        createdAt: import.meta.path,
+      })
+      if (!isoHc) return
 
-      const hcEnv: Record<string, string | undefined> = {
-        ...clientEnv(home),
-        XDG_STATE_HOME: stateHome,
-        XDG_CONFIG_HOME: join(root, 'cfg'),
-      }
-      delete hcEnv.XDG_RUNTIME_DIR
-      delete hcEnv.HC_SOCKET
-      delete hcEnv.HC_SESSION
-      delete hcEnv.VELA_HERDR_SOCKET
+      const { root, home, env: hcEnv } = isoHc
+      const workDir = join(root, 'w')
+      mkdirSync(workDir, { recursive: true })
 
       const activeServers: Array<{ close(): void }> = []
       const activeTerminals: string[] = []
@@ -199,20 +184,10 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
         })
         expect(extPath).not.toBeNull()
 
-        const startRes = spawnSync(hcBin!, ['ls', '--json'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 10_000,
-        })
-        if (startRes.status !== 0) {
-          throw new Error(
-            `hc ls failed (${startRes.status}): ${startRes.stderr || startRes.stdout}`,
-          )
-        }
-
         const sockRes = resolveHerdrSocket({ env: hcEnv, home })
         expect(sockRes.kind).toBe('socket')
         const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
+        expect(socketPath).toBe(isoHc.socketPath)
 
         client = new HerdrClient({ socketPath, env: hcEnv, home })
         client.start()
@@ -487,12 +462,7 @@ describe('real pi + hc synthetic tool_call interactive approval & OSC 7599 live 
         }
         client?.stop()
         for (const srv of activeServers) srv.close()
-        spawnSync(hcBin!, ['server', 'stop'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 5_000,
-        })
-        rmSync(root, { recursive: true, force: true })
+        await isoHc.stop()
       }
     },
     45_000,

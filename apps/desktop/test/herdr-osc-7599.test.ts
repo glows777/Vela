@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -818,11 +824,43 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
 })
 
 describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () => {
+  const createHcStubDir = (parentDir: string): string => {
+    const dir = join(parentDir, 'bin')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'hc'), '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(join(dir, 'hc'), 0o755)
+    return dir
+  }
+
   test('emits chunked OSC 7599 frames across thinking, text, parallel tools, anti-spoofing, and turn_end before phase labels (0 bytes outside hc or non-tui)', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-osc-'))
+    const stubBinDir = createHcStubDir(tempDir)
+    const sockPath = join(tempDir, 'hc.sock')
     const prevHcId = process.env.HC_TERMINAL_ID
+    const prevHcSock = process.env.HC_TERMINAL_SOCKET
+    const prevPath = process.env.PATH
     const origWrite = process.stdout.write.bind(process.stdout)
     const captured: string[] = []
+    const activeSockets = new Set<Socket>()
+    const server = createServer((socket) => {
+      activeSockets.add(socket)
+      socket.once('close', () => activeSockets.delete(socket))
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1)
+          const req = JSON.parse(line) as { id: string }
+          socket.write(
+            `${JSON.stringify({ id: req.id, jsonrpc: '2.0', result: {} })}\n`,
+          )
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve))
     process.stdout.write = ((chunk: string | Uint8Array) => {
       captured.push(
         typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
@@ -831,6 +869,8 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     }) as typeof process.stdout.write
 
     try {
+      process.env.PATH = `${stubBinDir}:${prevPath ?? ''}`
+      process.env.HC_TERMINAL_SOCKET = sockPath
       const extPath = ensurePiTelemetryExtensionFile({ dir: tempDir })
       expect(extPath).not.toBeNull()
       const mod = (await import(
@@ -1055,8 +1095,19 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       expect(sessionResetEnd?.[3]).toMatch(/^m\d+$/)
     } finally {
       process.stdout.write = origWrite
+      // Close the mock socket while `PATH` still points at `stubBinDir`, then
+      // settle once more so any late `hcSocketRpc` error fallback hits the stub
+      // instead of host `hc`.
+      await wait(25)
+      for (const socket of activeSockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await wait(10)
       if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
       else delete process.env.HC_TERMINAL_ID
+      if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
+      else delete process.env.HC_TERMINAL_SOCKET
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
       rmSync(tempDir, { recursive: true, force: true })
     }
   })
@@ -1168,17 +1219,22 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
 
   test('pi synthetic tool_call approval hook honors ask vs bypass mode, updates vela.phase & OSC 7501, serializes parallel calls, and fails open without UI', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-tool-call-'))
+    const stubBinDir = createHcStubDir(tempDir)
     const sockPath = join(tempDir, 'hc.sock')
     const prevHcId = process.env.HC_TERMINAL_ID
     const prevHcSock = process.env.HC_TERMINAL_SOCKET
     const prevPermEnv = process.env.VELA_PI_PERMISSION_MODE
+    const prevPath = process.env.PATH
     const origWrite = process.stdout.write.bind(process.stdout)
     const captured: string[] = []
     const labelLog: Record<string, string>[] = []
     let terminalPermLabel = 'ask'
     let getFaultMode: 'ok' | 'drop' | 'error' = 'ok'
+    const activeSockets = new Set<Socket>()
 
     const server = createServer((socket) => {
+      activeSockets.add(socket)
+      socket.once('close', () => activeSockets.delete(socket))
       let buf = ''
       socket.on('data', (chunk) => {
         buf += chunk.toString('utf8')
@@ -1256,6 +1312,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         }) => void
       }
 
+      process.env.PATH = `${stubBinDir}:${prevPath ?? ''}`
       process.env.HC_TERMINAL_ID = 't-pi-approve'
       process.env.HC_TERMINAL_SOCKET = sockPath
       delete process.env.VELA_PI_PERMISSION_MODE
@@ -1532,6 +1589,10 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       ).toBe('Approved!')
     } finally {
       process.stdout.write = origWrite
+      await wait(25)
+      for (const socket of activeSockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await wait(10)
       if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
       else delete process.env.HC_TERMINAL_ID
       if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
@@ -1541,7 +1602,8 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       } else {
         delete process.env.VELA_PI_PERMISSION_MODE
       }
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
       rmSync(tempDir, { recursive: true, force: true })
     }
   })
