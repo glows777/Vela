@@ -367,6 +367,32 @@ export function installFinalRendererBridge(seed: FinalInitArgs) {
         ],
         hasOutdatedManaged: false,
       },
+      velaProject: {
+        available: true,
+        bundledPath: '/app/examples/skills/vela-project/SKILL.md',
+        bundledHash: 'fedcba9876543210',
+        bundledShortHash: 'fedcba98',
+        shared: {
+          path: '/Users/test/.agents/skills/vela-project',
+          state: 'absent' as const,
+          managed: false,
+          installedHash: null,
+          installedAppVersion: null,
+          actions: ['install' as const],
+        },
+        engines: [
+          {
+            id: 'vela' as const,
+            title: 'Vela',
+            path: '/Users/test/.agents/skills/vela-project',
+            nativeShared: true,
+            state: 'absent' as const,
+            managed: false,
+            actions: ['install' as const],
+          },
+        ],
+        hasOutdatedManaged: false,
+      },
       hooks: {
         agy: {
           state: 'absent' as const,

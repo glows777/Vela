@@ -23,7 +23,7 @@ export function dispatchValidatedIntegrationsRequest(
     case 'getSnapshot':
       return bridge.getSnapshot()
     case 'manageSkill':
-      return bridge.manageSkill(valid.target, valid.action)
+      return bridge.manageSkill(valid.target, valid.action, valid.skillId)
     case 'manageHook':
       return bridge.manageHook(valid.id, valid.action)
     case 'manageOpenArtifacts':

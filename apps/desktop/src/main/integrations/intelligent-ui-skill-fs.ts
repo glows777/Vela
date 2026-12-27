@@ -26,10 +26,11 @@ import type {
   InspectedSkillDirState,
   IntelligentUiEngineId,
   IntelligentUiSkillReasonCode,
+  ManagedSkillId,
 } from '../../shared/integrations.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 
-export const INTELLIGENT_UI_SKILL_NAME = 'intelligent-ui'
+export const INTELLIGENT_UI_SKILL_NAME: ManagedSkillId = 'intelligent-ui'
 export const INTELLIGENT_UI_SKILL_META_FILE = '.vela-skill-meta.json'
 const MAX_SKILL_BYTES = 256 * 1024
 const ALLOWED_MANAGED_ENTRIES = new Set([
@@ -52,7 +53,7 @@ export type IntelligentUiSkillFsOptions = {
 
 type SkillMetaRecord = {
   managedBy: 'vela-desktop'
-  skill: typeof INTELLIGENT_UI_SKILL_NAME
+  skill: ManagedSkillId
   sha256: string
   appVersion: string | null
 }
@@ -149,22 +150,18 @@ export function hasUnsafeParentChain(
 }
 
 /**
- * Resolves the bundled `examples/skills/intelligent-ui/SKILL.md` path in
- * packaged `Vela.app` (`<resourcesPath>/examples/...`) or dev checkouts.
+ * Resolves the bundled `examples/skills/<skillId>/SKILL.md` path in packaged
+ * `Vela.app` (`<resourcesPath>/examples/...`) or dev checkouts.
  */
-export function resolveBundledIntelligentUiSkillPath(
+export function resolveBundledManagedSkillPath(
+  skillId: ManagedSkillId,
   options?: IntelligentUiSkillFsOptions,
 ): string | null {
   if (options?.bundledSkillPath?.trim()) {
     const explicit = resolve(options.bundledSkillPath.trim())
     return existsSync(explicit) ? explicit : null
   }
-  const relSkill = join(
-    'examples',
-    'skills',
-    INTELLIGENT_UI_SKILL_NAME,
-    'SKILL.md',
-  )
+  const relSkill = join('examples', 'skills', skillId, 'SKILL.md')
   if (options?.resourcesPath?.trim()) {
     const packaged = join(resolve(options.resourcesPath.trim()), relSkill)
     if (existsSync(packaged)) return packaged
@@ -186,19 +183,32 @@ export function resolveBundledIntelligentUiSkillPath(
   return null
 }
 
-export function readBundledSkill(options?: IntelligentUiSkillFsOptions): {
+/**
+ * Resolves the bundled `examples/skills/intelligent-ui/SKILL.md` path in
+ * packaged `Vela.app` (`<resourcesPath>/examples/...`) or dev checkouts.
+ */
+export function resolveBundledIntelligentUiSkillPath(
+  options?: IntelligentUiSkillFsOptions,
+): string | null {
+  return resolveBundledManagedSkillPath(INTELLIGENT_UI_SKILL_NAME, options)
+}
+
+export function readBundledSkill(
+  skillId: ManagedSkillId,
+  options?: IntelligentUiSkillFsOptions,
+): {
   path: string | null
   content: string | null
   hash: string | null
   error?: string
 } {
-  const bundledPath = resolveBundledIntelligentUiSkillPath(options)
+  const bundledPath = resolveBundledManagedSkillPath(skillId, options)
   if (!bundledPath) {
     return {
       path: null,
       content: null,
       hash: null,
-      error: 'Bundled intelligent-ui SKILL.md could not be located.',
+      error: `Bundled ${skillId} SKILL.md could not be located.`,
     }
   }
   try {
@@ -211,7 +221,7 @@ export function readBundledSkill(options?: IntelligentUiSkillFsOptions): {
         path: bundledPath,
         content: null,
         hash: null,
-        error: 'Bundled intelligent-ui SKILL.md is empty or oversized.',
+        error: `Bundled ${skillId} SKILL.md is empty or oversized.`,
       }
     }
     return { path: bundledPath, content, hash: sha256Hex(content) }
@@ -225,7 +235,10 @@ export function readBundledSkill(options?: IntelligentUiSkillFsOptions): {
   }
 }
 
-function parseMetaSidecar(raw: string | null): SkillMetaRecord | null {
+function parseMetaSidecar(
+  raw: string | null,
+  expectedSkillId: ManagedSkillId,
+): SkillMetaRecord | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>
@@ -234,13 +247,13 @@ function parseMetaSidecar(raw: string | null): SkillMetaRecord | null {
       typeof parsed === 'object' &&
       !Array.isArray(parsed) &&
       parsed.managedBy === 'vela-desktop' &&
-      parsed.skill === INTELLIGENT_UI_SKILL_NAME &&
+      parsed.skill === expectedSkillId &&
       typeof parsed.sha256 === 'string' &&
       /^[0-9a-f]{64}$/.test(parsed.sha256)
     ) {
       return {
         managedBy: 'vela-desktop',
-        skill: INTELLIGENT_UI_SKILL_NAME,
+        skill: expectedSkillId,
         sha256: parsed.sha256,
         appVersion:
           typeof parsed.appVersion === 'string' && parsed.appVersion.trim()
@@ -258,6 +271,7 @@ export function inspectRegularSkillDir(
   dirPath: string,
   rootBoundary: string,
   bundledHash: string | null,
+  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
 ): {
   state: InspectedSkillDirState
   managed: boolean
@@ -313,7 +327,7 @@ export function inspectRegularSkillDir(
     16 * 1024,
     { rejectOversize: true },
   )
-  const meta = parseMetaSidecar(metaRaw)
+  const meta = parseMetaSidecar(metaRaw, skillId)
 
   if (skillRaw === null) {
     return {
@@ -326,11 +340,9 @@ export function inspectRegularSkillDir(
   }
 
   const diskHash = sha256Hex(skillRaw)
-  let onlyAllowed = false
+  let entries: string[]
   try {
-    onlyAllowed = readdirSync(dirPath).every((entry) =>
-      ALLOWED_MANAGED_ENTRIES.has(entry),
-    )
+    entries = readdirSync(dirPath)
   } catch {
     return {
       state: 'unmanaged',
@@ -340,6 +352,9 @@ export function inspectRegularSkillDir(
       reasonCode: 'unreadable_dir',
     }
   }
+  const onlyAllowed = entries.every((entry) =>
+    ALLOWED_MANAGED_ENTRIES.has(entry),
+  )
 
   if (meta) {
     if (!onlyAllowed || diskHash !== meta.sha256) {
@@ -357,6 +372,16 @@ export function inspectRegularSkillDir(
       managed: true,
       installedHash: diskHash,
       installedAppVersion: meta.appVersion,
+    }
+  }
+
+  if (entries.includes(INTELLIGENT_UI_SKILL_META_FILE)) {
+    return {
+      state: 'unmanaged',
+      managed: false,
+      installedHash: diskHash,
+      installedAppVersion: null,
+      reasonCode: 'locally_modified',
     }
   }
 
@@ -396,6 +421,7 @@ export function writeManagedSkillDirAtomic(
   hash: string,
   appVersion: string | null,
   allowOverwriteExisting: boolean,
+  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
 ): void {
   if (hasUnsafeParentChain(targetDir, rootBoundary)) {
     throw new Error(
@@ -420,15 +446,15 @@ export function writeManagedSkillDirAtomic(
   mkdirSync(parentDir, { recursive: true })
   const stageDir = join(
     parentDir,
-    `.${INTELLIGENT_UI_SKILL_NAME}.tmp.${process.pid}.${randomUUID()}`,
+    `.${skillId}.tmp.${process.pid}.${randomUUID()}`,
   )
   const backupDir = join(
     parentDir,
-    `.${INTELLIGENT_UI_SKILL_NAME}.bak.${process.pid}.${randomUUID()}`,
+    `.${skillId}.bak.${process.pid}.${randomUUID()}`,
   )
   const meta: SkillMetaRecord = {
     managedBy: 'vela-desktop',
-    skill: INTELLIGENT_UI_SKILL_NAME,
+    skill: skillId,
     sha256: hash,
     appVersion,
   }
@@ -481,6 +507,7 @@ export function linkOrCopyToEngine(
   platform: NodeJS.Platform,
   bundled: { content: string; hash: string },
   appVersion: string | null,
+  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
 ): void {
   if (hasUnsafeParentChain(targetPath, rootBoundary)) {
     throw new Error(
@@ -508,6 +535,7 @@ export function linkOrCopyToEngine(
         bundled.hash,
         appVersion,
         false,
+        skillId,
       )
       return
     }
@@ -536,6 +564,7 @@ export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
   explicitAgentDir?: string,
+  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
 ): EnginePathSpec[] {
   const velaSkillsDir = resolveVelaSkillsDir(homeDir, env, explicitAgentDir)
   const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)
@@ -547,7 +576,7 @@ export function resolveEngineSpecs(
       title: ENGINE_TITLES.vela,
       nativeShared: true,
       rootBoundary: velaRootBoundary,
-      primaryPath: join(velaSkillsDir, INTELLIGENT_UI_SKILL_NAME),
+      primaryPath: join(velaSkillsDir, skillId),
       alternatePaths: [],
     },
     {
@@ -555,7 +584,7 @@ export function resolveEngineSpecs(
       title: ENGINE_TITLES.codex,
       nativeShared: true,
       rootBoundary: homeDir,
-      primaryPath: join(homeDir, '.codex', 'skills', INTELLIGENT_UI_SKILL_NAME),
+      primaryPath: join(homeDir, '.codex', 'skills', skillId),
       alternatePaths: [],
     },
     {
@@ -563,12 +592,7 @@ export function resolveEngineSpecs(
       title: ENGINE_TITLES.claude,
       nativeShared: false,
       rootBoundary: homeDir,
-      primaryPath: join(
-        homeDir,
-        '.claude',
-        'skills',
-        INTELLIGENT_UI_SKILL_NAME,
-      ),
+      primaryPath: join(homeDir, '.claude', 'skills', skillId),
       alternatePaths: [],
     },
     {
@@ -576,29 +600,15 @@ export function resolveEngineSpecs(
       title: ENGINE_TITLES.agy,
       nativeShared: false,
       rootBoundary: homeDir,
-      primaryPath: join(
-        homeDir,
-        '.gemini',
-        'config',
-        'skills',
-        INTELLIGENT_UI_SKILL_NAME,
-      ),
-      alternatePaths: [
-        join(homeDir, '.gemini', 'skills', INTELLIGENT_UI_SKILL_NAME),
-      ],
+      primaryPath: join(homeDir, '.gemini', 'config', 'skills', skillId),
+      alternatePaths: [join(homeDir, '.gemini', 'skills', skillId)],
     },
     {
       id: 'pi',
       title: ENGINE_TITLES.pi,
       nativeShared: false,
       rootBoundary: homeDir,
-      primaryPath: join(
-        homeDir,
-        '.pi',
-        'agent',
-        'skills',
-        INTELLIGENT_UI_SKILL_NAME,
-      ),
+      primaryPath: join(homeDir, '.pi', 'agent', 'skills', skillId),
       alternatePaths: [],
     },
   ]
@@ -616,6 +626,19 @@ export function pickObservedEnginePath(spec: EnginePathSpec): string {
     if (altRes.ok && altRes.stat) return alt
   }
   return spec.primaryPath
+}
+
+export function isLinkToShared(
+  candidatePath: string,
+  rootBoundary: string,
+  sharedPath: string,
+): boolean {
+  if (hasUnsafeParentChain(candidatePath, rootBoundary)) return false
+  const infoRes = lstatSafe(candidatePath)
+  if (!infoRes.ok || !infoRes.stat?.isSymbolicLink()) return false
+  const resolved = realpathOrNull(candidatePath)
+  const realShared = realpathOrNull(sharedPath)
+  return Boolean(resolved && realShared && resolved === realShared)
 }
 
 export function removeManagedLinksTo(

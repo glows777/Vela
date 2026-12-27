@@ -17,7 +17,7 @@ import {
 } from '../src/renderer/settings/settings-integrations-hooks.tsx'
 import {
   formatUpdateItemLabel,
-  IntelligentUiSkillSection,
+  ManagedSkillSection,
   OpenArtifactsIntegrationsSection,
 } from '../src/renderer/settings/settings-integrations-skill.tsx'
 import {
@@ -116,6 +116,44 @@ const SAMPLE_SKILL_SNAPSHOT: IntelligentUiSkillSnapshot = {
   hasOutdatedManaged: true,
 }
 
+const SAMPLE_PROJECT_SKILL_SNAPSHOT: IntelligentUiSkillSnapshot = {
+  available: true,
+  bundledPath: '/app/examples/skills/vela-project/SKILL.md',
+  bundledHash: '1234567890abcdef',
+  bundledShortHash: '12345678',
+  shared: {
+    path: '/Users/test/.agents/skills/vela-project',
+    state: 'installed',
+    managed: true,
+    installedHash: '1234567890abcdef',
+    installedAppVersion: '0.14.29',
+    actions: ['remove'],
+  },
+  engines: [
+    {
+      id: 'vela',
+      title: 'Vela',
+      path: '/Users/test/.agents/skills/vela-project',
+      nativeShared: true,
+      state: 'native',
+      managed: true,
+      actions: ['remove'],
+      reasonCode: 'native_shared',
+    },
+    {
+      id: 'claude',
+      title: 'Claude Code',
+      path: '/Users/test/.claude/skills/vela-project',
+      nativeShared: false,
+      state: 'linked',
+      managed: true,
+      actions: ['remove'],
+      reasonCode: 'linked_shared',
+    },
+  ],
+  hasOutdatedManaged: false,
+}
+
 const SAMPLE_HOOKS_SNAPSHOT: DesktopEngineHooksSnapshot = {
   agy: {
     state: 'outdated',
@@ -204,7 +242,8 @@ describe('Settings › Integrations UI & badge store', () => {
         createElement(
           I18nProvider,
           null,
-          createElement(IntelligentUiSkillSection, {
+          createElement(ManagedSkillSection, {
+            skillId: 'intelligent-ui',
             snapshot,
             busyKey: null,
             anyBusy: false,
@@ -219,7 +258,8 @@ describe('Settings › Integrations UI & badge store', () => {
         createElement(
           I18nProvider,
           null,
-          createElement(IntelligentUiSkillSection, {
+          createElement(ManagedSkillSection, {
+            skillId: 'intelligent-ui',
             snapshot,
             busyKey: null,
             anyBusy: false,
@@ -334,7 +374,7 @@ describe('Settings › Integrations UI & badge store', () => {
     expect(clearedSidebarHtml).not.toContain('data-settings-integrations-dot')
   })
 
-  test('renders all 5 Integrations sections cleanly in en and zh-Hans with zero plumbing leaks', () => {
+  test('renders all 6 Integrations sections cleanly in en and zh-Hans with zero plumbing leaks', () => {
     for (const locale of ['en', 'zh-Hans'] as const) {
       applyLocalePreference(locale, locale, false)
       const t = createTranslator(locale)
@@ -342,8 +382,18 @@ describe('Settings › Integrations UI & badge store', () => {
         createElement(
           I18nProvider,
           null,
-          createElement(IntelligentUiSkillSection, {
+          createElement(ManagedSkillSection, {
+            skillId: 'intelligent-ui',
             snapshot: SAMPLE_SKILL_SNAPSHOT,
+            busyKey: null,
+            anyBusy: false,
+            onAction: noop,
+            onRequestReplace: noop,
+            t,
+          }),
+          createElement(ManagedSkillSection, {
+            skillId: 'vela-project',
+            snapshot: SAMPLE_PROJECT_SKILL_SNAPSHOT,
             busyKey: null,
             anyBusy: false,
             onAction: noop,
@@ -381,6 +431,11 @@ describe('Settings › Integrations UI & badge store', () => {
       )
 
       expect(html).toContain('data-integrations-intelligent-ui="true"')
+      expect(html).toContain('data-integrations-vela-project="true"')
+      expect(html).toContain('~/.agents/skills/vela-project')
+      expect(html).toContain(
+        locale === 'en' ? 'Vela Project Skill' : 'Vela Project 技能',
+      )
       expect(html).toContain('data-skill-state="external_outdated"')
       expect(html).toContain('data-integration-hook="agy"')
       expect(html).toContain('v1.0.0 → v1.2.0')
@@ -474,6 +529,7 @@ describe('Settings › Integrations UI & badge store', () => {
   test('formats Update all failure labels without raw IDs or plumbing terms across en and zh-Hans', () => {
     const fullSnapshot = {
       intelligentUi: SAMPLE_SKILL_SNAPSHOT,
+      velaProject: SAMPLE_PROJECT_SKILL_SNAPSHOT,
       hooks: SAMPLE_HOOKS_SNAPSHOT,
       openArtifacts: SAMPLE_OA_SNAPSHOT,
       cliLauncher: null,
@@ -490,6 +546,18 @@ describe('Settings › Integrations UI & badge store', () => {
       {
         id: 'intelligent-ui:claude',
         category: 'intelligent-ui' as const,
+        ok: false,
+        error: 'EBUSY',
+      },
+      {
+        id: 'vela-project:shared',
+        category: 'vela-project' as const,
+        ok: false,
+        error: 'EACCES',
+      },
+      {
+        id: 'vela-project:claude',
+        category: 'vela-project' as const,
         ok: false,
         error: 'EBUSY',
       },
@@ -520,7 +588,13 @@ describe('Settings › Integrations UI & badge store', () => {
       )
       expect(labels[0]).toBe(locale === 'en' ? 'Shared source' : '共享源目录')
       expect(labels[1]).toBe('Claude Code')
-      expect(labels[4]).toBe('Antigravity')
+      expect(labels[2]).toBe(
+        locale === 'en'
+          ? 'Vela Project shared source'
+          : 'Vela Project 共享源目录',
+      )
+      expect(labels[3]).toBe('Claude Code')
+      expect(labels[6]).toBe('Antigravity')
       for (const label of labels) {
         expect(label).not.toContain(':')
         for (const forbidden of FINAL_PLUMBING_DENYLIST) {

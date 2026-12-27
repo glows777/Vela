@@ -10,6 +10,7 @@ import type {
   IntegrationsBadgeSummary,
   IntelligentUiSkillSnapshot,
   ManagedInternalScriptItem,
+  ManagedSkillId,
 } from '../../shared/integrations.ts'
 import {
   OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
@@ -103,7 +104,8 @@ export function summarizeBadge(
   return { outdatedCount, brokenCount, items }
 }
 
-export function collectIntelligentUiBadgeItems(
+export function collectManagedSkillBadgeItems(
+  skillId: ManagedSkillId,
   skill: IntelligentUiSkillSnapshot,
 ): IntegrationsBadgeItem[] {
   if (!skill.available) return []
@@ -112,8 +114,8 @@ export function collectIntelligentUiBadgeItems(
     skill.shared.managed && skill.shared.state === 'outdated'
   if (sharedOutdated) {
     items.push({
-      id: 'intelligent-ui:shared',
-      category: 'intelligent-ui',
+      id: `${skillId}:shared`,
+      category: skillId,
       state: 'outdated',
     })
   }
@@ -129,8 +131,8 @@ export function collectIntelligentUiBadgeItems(
       continue
     }
     items.push({
-      id: `intelligent-ui:${engine.id}`,
-      category: 'intelligent-ui',
+      id: `${skillId}:${engine.id}`,
+      category: skillId,
       state: 'outdated',
     })
   }
