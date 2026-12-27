@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,7 +9,13 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { stopDaemon } from '../../../../packages/vela/src/daemon/launcher.ts'
+import {
+  isPidAlive,
+  readPidRecord,
+} from '../../../../packages/vela/src/daemon/probe.ts'
+import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import { HerdrClient } from '../../src/main/herdr/client.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -224,23 +231,25 @@ function waitForRuntimeEvent<T extends ProjectRuntimeEvent['type']>(
   })
 }
 
-function findBinary(name: string): string | null {
-  try {
-    const out = execFileSync('which', [name], { encoding: 'utf8' }).trim()
-    return out || null
-  } catch {
-    return null
-  }
-}
+const REPO_CLI_MAIN = resolve(
+  import.meta.dir,
+  '../../../../packages/vela/src/cli/main.ts',
+)
 
 afterEach(async () => {
+  let firstError: unknown
   while (cleanupCallbacks.length > 0) {
     const fn = cleanupCallbacks.pop()!
-    await fn()
+    try {
+      await fn()
+    } catch (error) {
+      firstError ??= error
+    }
   }
   while (scratchDirs.length > 0) {
     rmSync(scratchDirs.pop()!, { recursive: true, force: true })
   }
+  if (firstError) throw firstError
 })
 
 describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projection', () => {
@@ -598,55 +607,61 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
   })
 
   test('integrates end-to-end against a real isolated hc daemon (launch, labels, env, --keep exit, and restart reconciliation)', async () => {
-    const hcBin = findBinary('hc')
-    const velaBin = findBinary('vela')
-    if (!hcBin || !velaBin) return
-
-    // Keep temp socket path short (<100 bytes on macOS).
-    const isoRoot = mkdtempSync(join('/tmp', 'vhc-'))
-    scratchDirs.push(isoRoot)
-    const sock = join(isoRoot, 'hc.sock')
-    const agentDir = join(isoRoot, 'agent')
-    const fakeHome = join(isoRoot, 'home')
-    const isoTmp = join(isoRoot, 'tmp')
-    mkdirSync(isoTmp, { recursive: true })
-    mkdirSync(fakeHome, { recursive: true })
-    mkdirSync(agentDir, { recursive: true })
-    const realIsoRoot = physicalPath(isoRoot)
-    const realHome = physicalPath(fakeHome)
-    const realAgentDir = physicalPath(agentDir)
-    const realTmp = physicalPath(isoTmp)
     const repo = initGitRepo('hc-live')
+    // Use a checkout-local `vela` shim so live tests exercise this checkout's CLI
+    // rather than host `~/.local/bin/vela` (`/Applications/Vela.app`).
+    const shimDir = makeTempDir('vela-cli-shim-')
+    const shimPath = join(shimDir, 'vela')
+    writeFileSync(
+      shimPath,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --no-env-file ${JSON.stringify(REPO_CLI_MAIN)} "$@"\n`,
+      'utf8',
+    )
+    chmodSync(shimPath, 0o755)
 
-    const hcEnv: Record<string, string | undefined> = {
-      ...process.env,
-      HOME: realHome,
-      TERM: 'xterm-256color',
-      HC_SOCKET: sock,
-      VELA_TEST_ROOT: realIsoRoot,
-      VELA_DIR: realAgentDir,
-      VELA_AGENT_DIR: realAgentDir,
-      VELA_MODEL: 'mock',
-      VELA_OFFLINE: '1',
-      VELA_SKIP_VERSION_CHECK: '1',
-      TMPDIR: realTmp,
-      XDG_CONFIG_HOME: join(realIsoRoot, 'cfg'),
-      XDG_STATE_HOME: join(realIsoRoot, 'state'),
-      XDG_DATA_HOME: join(realIsoRoot, 'data'),
-      XDG_RUNTIME_DIR: join(realIsoRoot, 'run'),
-    }
-    delete hcEnv.VELA_HERDR_SOCKET
+    let realAgentDir = ''
+    const isoHc = await startIsolatedHerdrCore({
+      prefix: 'rt-hc-',
+      explicitSocket: true,
+      createdAt: import.meta.path,
+      envForRoot: ({ root }) => {
+        realAgentDir = join(root, 'agent')
+        mkdirSync(realAgentDir, { recursive: true })
+        return {
+          PATH: `${shimDir}:${process.env.PATH ?? ''}`,
+          TERM: 'xterm-256color',
+          VELA_TEST_ROOT: process.env.VELA_TEST_ROOT ?? root,
+          VELA_DIR: realAgentDir,
+          VELA_AGENT_DIR: realAgentDir,
+          VELA_MODEL: 'mock',
+          VELA_OFFLINE: '1',
+          VELA_SKIP_VERSION_CHECK: '1',
+        }
+      },
+    })
+    if (!isoHc) return
 
-    execFileSync(hcBin, ['server', 'start'], { env: hcEnv, encoding: 'utf8' })
-    cleanupCallbacks.push(() => {
-      try {
-        execFileSync(hcBin, ['server', 'stop'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 5_000,
-        })
-      } catch {
-        // Already stopped.
+    const realHome = isoHc.home
+    const hcEnv = isoHc.env
+    const sock = isoHc.socketPath
+
+    // Teardown order (LIFO):
+    // 1. Kill & remove all terminals (including `--keep` main/standalone) first
+    //    so no TUI can respawn the Vela daemon during shutdown.
+    // 2. Stop the detached Vela daemon bound to `realAgentDir` and verify exit.
+    // 3. Stop isolated `hc` daemon, verify PID exit + socket gone, remove root.
+    cleanupCallbacks.push(async () => {
+      await isoHc.stop()
+    })
+    cleanupCallbacks.push(async () => {
+      const beforePid = readPidRecord(join(realAgentDir, 'daemon.pid'))?.pid
+      await stopDaemon({
+        agentDir: realAgentDir,
+        hostEnv: {},
+        timeoutMs: 5_000,
+      })
+      if (beforePid && beforePid > 1) {
+        expect(isPidAlive(beforePid)).toBe(false)
       }
     })
 
@@ -660,9 +675,10 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       home: realHome,
       env: hcEnv,
     })
-    cleanupCallbacks.push(() => {
+    cleanupCallbacks.push(async () => {
       worktreeService.dispose()
       client.stop()
+      await isoHc.killAllTerminals()
     })
 
     client.start()
@@ -687,6 +703,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       controllerOwner: 'desktop-test',
       launchOptions: { home: realHome, env: hcEnv },
     })
+    cleanupCallbacks.push(() => rt1.dispose())
     await rt1.start()
 
     const proj = await rt1.createProject({
@@ -790,6 +807,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       controllerOwner: 'bridge-test',
       launchOptions: { home: realHome, env: hcEnv },
     })
+    cleanupCallbacks.push(() => rt2.dispose())
     const startupReconcile = await rt2.start()
     expect(startupReconcile).not.toBeNull()
     const projDiff = startupReconcile!.projects.find(

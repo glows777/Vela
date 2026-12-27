@@ -248,3 +248,95 @@ test('outer SIGKILL leaves an incomplete run and the next startup reclaims it', 
   expect(readdirSync(registry)).toEqual([])
   released(record)
 }, 25000)
+
+const hasHcBinary = Boolean(Bun.which('hc'))
+const isolatedHerdrPath = join(repo, 'test/support/isolated-herdr.ts')
+
+test.skipIf(process.platform === 'win32' || !hasHcBinary)(
+  'SIGINT and outer SIGKILL recover an isolated herdr-core daemon and its --keep terminal cleanly',
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hc-fault-'))
+    const file = join(dir, 'hc-fault.test.ts')
+    writeFileSync(
+      file,
+      `
+      import { test } from 'bun:test'
+      import { existsSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { startIsolatedHerdrCore } from ${JSON.stringify(isolatedHerdrPath)}
+      test('hold isolated hc', async () => {
+        if (existsSync(join(${JSON.stringify(dir)}, 'noop'))) return
+        const core = await startIsolatedHerdrCore({ prefix: 'rec-hc-', createdAt: import.meta.path })
+        if (!core) throw new Error('hc missing')
+        const term = JSON.parse(core.hc(['run', '--bg', '--keep', '--json', '--', '/bin/sh', '-c', 'sleep 30']))
+        const detail = JSON.parse(core.hc(['get', '--json', term.address]))
+        writeFileSync(
+          join(${JSON.stringify(dir)}, 'ready.json'),
+          JSON.stringify({ pid: core.pid, termPid: detail.pid, socketPath: core.socketPath, root: process.env.VELA_TEST_ROOT }),
+        )
+        while (!existsSync(join(${JSON.stringify(dir)}, 'release'))) await Bun.sleep(25)
+        await core.stop()
+      }, 20000)
+    `,
+    )
+    const launchRun = () =>
+      Bun.spawn([process.execPath, 'scripts/test.ts', 'unit', file], {
+        cwd: repo,
+        env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+    const waitReady = async () => {
+      const p = join(dir, 'ready.json')
+      const deadline = Date.now() + 10_000
+      while (!existsSync(p)) {
+        if (Date.now() > deadline)
+          throw new Error('Timed out waiting for hc ready')
+        await Bun.sleep(25)
+      }
+      return JSON.parse(readFileSync(p, 'utf8')) as {
+        pid: number
+        termPid: number
+        socketPath: string
+        root: string
+      }
+    }
+    try {
+      // 1. SIGINT mid-run reclaims both hc daemon and its --keep terminal immediately.
+      const sigintProc = launchRun()
+      const sigintRec = await waitReady()
+      expect(isPidAlive(sigintRec.pid)).toBe(true)
+      expect(isPidAlive(sigintRec.termPid)).toBe(true)
+      sigintProc.kill('SIGINT')
+      const sigintCode = await sigintProc.exited
+      expect(sigintCode).toBe(130)
+      expect(isPidAlive(sigintRec.pid)).toBe(false)
+      expect(isPidAlive(sigintRec.termPid)).toBe(false)
+      expect(existsSync(sigintRec.socketPath)).toBe(false)
+      expect(existsSync(sigintRec.root)).toBe(false)
+
+      // 2. Outer SIGKILL leaves an incomplete run; the next supervisor startup reclaims it.
+      rmSync(join(dir, 'ready.json'), { force: true })
+      const sigkillProc = launchRun()
+      const sigkillRec = await waitReady()
+      expect(isPidAlive(sigkillRec.pid)).toBe(true)
+      sigkillProc.kill('SIGKILL')
+      await sigkillProc.exited
+      writeFileSync(join(dir, 'noop'), '1')
+      const recoveryProc = launchRun()
+      const [recCode, recErr] = await Promise.all([
+        recoveryProc.exited,
+        recoveryProc.stderr.text(),
+      ])
+      expect(recCode, recErr).toBe(0)
+      expect(recErr).toContain('incomplete run')
+      expect(isPidAlive(sigkillRec.pid)).toBe(false)
+      expect(isPidAlive(sigkillRec.termPid)).toBe(false)
+      expect(existsSync(sigkillRec.socketPath)).toBe(false)
+      expect(existsSync(sigkillRec.root)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)

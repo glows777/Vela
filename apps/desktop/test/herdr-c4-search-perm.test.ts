@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import { clientEnv } from '../../../test/support/loopback.ts'
 import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { getHerdrApproval } from '../src/main/herdr/approval-service.ts'
@@ -1104,12 +1105,16 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
   test.skipIf(!piBin || !hcBin)(
     'real isolated hc + real pi toggles Ask -> Bypass -> Ask live via HerdrPermissionService without restarting pi',
     async () => {
-      const root = makeTempDir('vela-c4-live-pi-')
-      const stateHome = join(root, 'st')
-      const home = join(root, 'h')
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: 'c4-pi-',
+        explicitSocket: false,
+        baseEnv: clientEnv(''),
+        createdAt: import.meta.path,
+      })
+      if (!isoHc) return
+
+      const { root, home, env: hcEnv } = isoHc
       const workDir = join(root, 'w')
-      mkdirSync(stateHome, { recursive: true })
-      mkdirSync(home, { recursive: true })
       mkdirSync(workDir, { recursive: true })
 
       const m1 = join(workDir, 'step1-ask.txt')
@@ -1218,16 +1223,6 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
         },
       })
 
-      const hcEnv: Record<string, string | undefined> = {
-        ...clientEnv(home),
-        XDG_STATE_HOME: stateHome,
-        XDG_CONFIG_HOME: join(root, 'cfg'),
-      }
-      delete hcEnv.XDG_RUNTIME_DIR
-      delete hcEnv.HC_SOCKET
-      delete hcEnv.HC_SESSION
-      delete hcEnv.VELA_HERDR_SOCKET
-
       let client: HerdrClient | null = null
       const activeTerminals: string[] = []
 
@@ -1261,16 +1256,10 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
           }),
         )
 
-        const startRes = spawnSync(hcBin!, ['ls', '--json'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 10_000,
-        })
-        expect(startRes.status).toBe(0)
-
         const sockRes = resolveHerdrSocket({ env: hcEnv, home })
         expect(sockRes.kind).toBe('socket')
         const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
+        expect(socketPath).toBe(isoHc.socketPath)
 
         client = new HerdrClient({ socketPath, env: hcEnv, home })
         client.start()
@@ -1421,11 +1410,7 @@ describe('Slice C4 Group 3: Permission tier inspection, switching, Ask default &
         }
         client?.stop()
         server.stop(true)
-        spawnSync(hcBin!, ['server', 'stop'], {
-          env: hcEnv,
-          encoding: 'utf8',
-          timeout: 5_000,
-        })
+        await isoHc.stop()
       }
     },
     45_000,

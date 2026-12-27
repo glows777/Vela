@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import { CLAUDE_SESSION_TELEMETRY_SETTINGS_JSON } from '../src/main/herdr/adapters/claude/telemetry-hook.ts'
 import { getHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
 import { listCandidates } from '../src/main/herdr/binding.ts'
@@ -1298,7 +1299,6 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     const { HerdrTranscriptService } = await import(
       '../src/main/herdr/transcript-service.ts'
     )
-    const { execFileSync } = await import('node:child_process')
     const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import(
       'node:fs'
     )
@@ -1769,13 +1769,6 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
     const codexBin = Bun.which('codex')
     const hcBin = Bun.which('hc')
     if (codexBin && hcBin) {
-      const root = mkdtempSync(join(tmpdir(), 'vela-1186-live-'))
-      const cwd = join(root, 'work')
-      const codexHome = join(root, '.codex')
-      const sock = join(root, 'hc.sock')
-      mkdirSync(cwd, { recursive: true })
-      mkdirSync(codexHome, { recursive: true })
-      mkdirSync(join(root, 'tmp'), { recursive: true })
       const server = Bun.serve({
         hostname: '127.0.0.1',
         port: 0,
@@ -1830,33 +1823,42 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           })
         },
       })
-      writeFileSync(
-        join(codexHome, 'config.toml'),
-        `model_provider="mock"\nmodel="gpt-5.4"\ncheck_for_update_on_startup=false\n[features]\nplugins=false\n[analytics]\nenabled=false\n[model_providers.mock]\nname="mock"\nbase_url="http://127.0.0.1:${server.port}/v1"\nwire_api="responses"\n[projects."${cwd}"]\ntrust_level="trusted"\n`,
-      )
-      const hcEnv = {
-        ...process.env,
-        HOME: root,
-        CODEX_HOME: codexHome,
-        HC_SOCKET: sock,
-        TMPDIR: join(root, 'tmp'),
-        XDG_CONFIG_HOME: join(root, 'cfg'),
-        XDG_STATE_HOME: join(root, 'state'),
-        XDG_DATA_HOME: join(root, 'data'),
-        XDG_RUNTIME_DIR: join(root, 'run'),
-        NO_PROXY: '127.0.0.1,localhost',
-        no_proxy: '127.0.0.1,localhost',
-        HTTP_PROXY: '',
-        HTTPS_PROXY: '',
-        ALL_PROXY: '',
-        http_proxy: '',
-        https_proxy: '',
-        all_proxy: '',
+      let cwd = ''
+      let codexHome = ''
+      const isoHc = await startIsolatedHerdrCore({
+        prefix: '1186-hc-',
+        explicitSocket: true,
+        createdAt: import.meta.path,
+        envForRoot: ({ root, home }) => {
+          cwd = join(root, 'work')
+          codexHome = join(home, '.codex')
+          mkdirSync(cwd, { recursive: true })
+          mkdirSync(codexHome, { recursive: true })
+          writeFileSync(
+            join(codexHome, 'config.toml'),
+            `model_provider="mock"\nmodel="gpt-5.4"\ncheck_for_update_on_startup=false\n[features]\nplugins=false\n[analytics]\nenabled=false\n[model_providers.mock]\nname="mock"\nbase_url="http://127.0.0.1:${server.port}/v1"\nwire_api="responses"\n[projects."${cwd}"]\ntrust_level="trusted"\n`,
+          )
+          return {
+            CODEX_HOME: codexHome,
+            NO_PROXY: '127.0.0.1,localhost',
+            no_proxy: '127.0.0.1,localhost',
+            HTTP_PROXY: '',
+            HTTPS_PROXY: '',
+            ALL_PROXY: '',
+            http_proxy: '',
+            https_proxy: '',
+            all_proxy: '',
+          }
+        },
+      })
+      if (!isoHc) {
+        await server.stop(true)
+        return
       }
-      const hc = (...args: string[]) =>
-        execFileSync(hcBin, args, { cwd, env: hcEnv, encoding: 'utf8' })
+      const root = isoHc.home
+      const sock = isoHc.socketPath
+      const hc = (...args: string[]) => isoHc.hc(args, { cwd })
       try {
-        hc('server', 'start')
         const { address } = JSON.parse(
           hc(
             'run',
@@ -1961,15 +1963,8 @@ describe('app-palette routing, HerdrFinishedBar Resume button, and HerdrBindBann
           liveService.dispose()
         }
       } finally {
-        try {
-          for (const t of JSON.parse(hc('ls', '--all')).terminals) {
-            if (t.state === 'live') hc('kill', t.address)
-            hc('rm', t.address)
-          }
-          hc('server', 'stop')
-        } catch {}
+        await isoHc.stop()
         await server.stop(true)
-        rmSync(root, { recursive: true, force: true })
       }
     }
   }, 35_000)

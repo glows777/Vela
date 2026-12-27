@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import {
   resolveSessionBinding,
   resolveSessionIdentityWithBinding,
@@ -1159,16 +1159,28 @@ describe('Hardening Slice H2: Single Session Identity Arbiter (session-identity.
   })
 
   test('real isolated hc daemon: external non-GUI `hc run` writes through vela.session across /resume and recovers O(1) after exit', async () => {
-    const hcBin = Bun.which('hc')
-    if (!hcBin) return
+    const binDir = makeTempDir('vela-h2-bin-')
+    // Minimal fake `claude` executable so external `hc run --bg --keep` spawns a real PTY
+    // without `vela.gui=1` and holds a real live PID for `.claude/sessions/<pid>.json`.
+    const fakeClaude = join(binDir, 'claude')
+    writeFileSync(fakeClaude, '#!/bin/sh\ntrap "exit 0" TERM INT\nsleep 30\n', {
+      mode: 0o755,
+    })
 
-    const root = makeTempDir('vela-h2-real-hc-')
-    const stateHome = join(root, 'st')
-    const home = join(root, 'h')
+    const isoHc = await startIsolatedHerdrCore({
+      prefix: 'h2-hc-',
+      explicitSocket: false,
+      extraEnv: {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      },
+      createdAt: import.meta.path,
+    })
+    if (!isoHc) return
+
+    const { root, home, env: hcEnv } = isoHc
     const cwd = join(root, 'w')
     const sessionsDir = join(home, '.claude', 'sessions')
     const projDir = join(home, '.claude', 'projects', encodeClaudeCwd(cwd))
-    mkdirSync(stateHome, { recursive: true })
     mkdirSync(sessionsDir, { recursive: true })
     mkdirSync(projDir, { recursive: true })
     mkdirSync(cwd, { recursive: true })
@@ -1192,51 +1204,28 @@ describe('Hardening Slice H2: Single Session Identity Arbiter (session-identity.
       })}\n`,
     )
 
-    // Minimal fake `claude` executable so external `hc run --bg --keep` spawns a real PTY
-    // without `vela.gui=1` and holds a real live PID for `.claude/sessions/<pid>.json`.
-    const binDir = join(root, 'bin')
-    mkdirSync(binDir, { recursive: true })
-    const fakeClaude = join(binDir, 'claude')
-    writeFileSync(fakeClaude, '#!/bin/sh\ntrap "exit 0" TERM INT\nsleep 30\n', {
-      mode: 0o755,
-    })
-
-    const hcEnv: Record<string, string | undefined> = {
-      ...process.env,
-      HOME: home,
-      XDG_STATE_HOME: stateHome,
-      XDG_CONFIG_HOME: join(root, 'cfg'),
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-    }
-    delete hcEnv.XDG_RUNTIME_DIR
-    delete hcEnv.HC_SOCKET
-    delete hcEnv.HC_SESSION
-    delete hcEnv.VELA_HERDR_SOCKET
-
     let client: HerdrClient | null = null
     let svc1: HerdrTranscriptService | null = null
     let svc2: HerdrTranscriptService | null = null
     let address = ''
     try {
-      const startRes = spawnSync(hcBin, ['ls', '--json'], {
-        env: hcEnv,
-        encoding: 'utf8',
-        timeout: 10_000,
-      })
-      expect(startRes.status).toBe(0)
-
       const sockRes = resolveHerdrSocket({ env: hcEnv, home })
       expect(sockRes.kind).toBe('socket')
       const socketPath = sockRes.kind === 'socket' ? sockRes.path : ''
+      expect(socketPath).toBe(isoHc.socketPath)
 
       // Launch external non-GUI terminal via real `hc run --bg --keep --json` (ZERO `vela.gui` or `vela.session` labels!).
-      const runOut = spawnSync(
-        hcBin,
-        ['run', '--bg', '--keep', '--json', '--cwd', cwd, '--', fakeClaude],
-        { env: hcEnv, encoding: 'utf8', timeout: 10_000 },
-      )
-      expect(runOut.status).toBe(0)
-      const parsedRun = JSON.parse(runOut.stdout) as { address?: string }
+      const runStdout = isoHc.hc([
+        'run',
+        '--bg',
+        '--keep',
+        '--json',
+        '--cwd',
+        cwd,
+        '--',
+        fakeClaude,
+      ])
+      const parsedRun = JSON.parse(runStdout) as { address?: string }
       address = parsedRun.address?.trim() ?? ''
       expect(address.length).toBeGreaterThan(0)
 
@@ -1351,11 +1340,7 @@ describe('Hardening Slice H2: Single Session Identity Arbiter (session-identity.
       svc2?.dispose()
       if (address) await client?.kill(address).catch(() => {})
       client?.stop()
-      spawnSync(hcBin, ['server', 'stop'], {
-        env: hcEnv,
-        encoding: 'utf8',
-        timeout: 5_000,
-      })
+      await isoHc.stop()
     }
   }, 20_000)
 })

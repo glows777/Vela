@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -818,11 +818,45 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
 })
 
 describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () => {
+  // Stub `hc` on PATH so fire-and-forget `hcLabelCli` fallbacks in unit tests
+  // can never invoke host `hc` and auto-bootstrap a detached `herdr-core` daemon.
+  const stubBinDir = mkdtempSync(join(tmpdir(), 'vela-pi-osc-hc-stub-'))
+  writeFileSync(join(stubBinDir, 'hc'), '#!/bin/sh\nexit 0\n', 'utf8')
+  chmodSync(join(stubBinDir, 'hc'), 0o755)
+  afterAll(() => {
+    rmSync(stubBinDir, { recursive: true, force: true })
+  })
+
   test('emits chunked OSC 7599 frames across thinking, text, parallel tools, anti-spoofing, and turn_end before phase labels (0 bytes outside hc or non-tui)', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-osc-'))
+    const sockPath = join(tempDir, 'hc.sock')
     const prevHcId = process.env.HC_TERMINAL_ID
+    const prevHcSock = process.env.HC_TERMINAL_SOCKET
+    const prevPath = process.env.PATH
     const origWrite = process.stdout.write.bind(process.stdout)
     const captured: string[] = []
+    let pendingSocketWrites = 0
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let nl = buf.indexOf('\n')
+        while (nl >= 0) {
+          const line = buf.slice(0, nl)
+          buf = buf.slice(nl + 1)
+          const req = JSON.parse(line) as { id: string }
+          pendingSocketWrites++
+          socket.write(
+            `${JSON.stringify({ id: req.id, jsonrpc: '2.0', result: {} })}\n`,
+            () => {
+              pendingSocketWrites--
+            },
+          )
+          nl = buf.indexOf('\n')
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve))
     process.stdout.write = ((chunk: string | Uint8Array) => {
       captured.push(
         typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'),
@@ -831,6 +865,8 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     }) as typeof process.stdout.write
 
     try {
+      process.env.PATH = `${stubBinDir}:${prevPath ?? ''}`
+      process.env.HC_TERMINAL_SOCKET = sockPath
       const extPath = ensurePiTelemetryExtensionFile({ dir: tempDir })
       expect(extPath).not.toBeNull()
       const mod = (await import(
@@ -1055,8 +1091,17 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       expect(sessionResetEnd?.[3]).toMatch(/^m\d+$/)
     } finally {
       process.stdout.write = origWrite
+      // Let fire-and-forget socket RPC replies settle before closing the mock socket
+      // so `hcLabel` never falls back to spawning a subprocess after teardown.
+      await wait(25)
       if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
       else delete process.env.HC_TERMINAL_ID
+      if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
+      else delete process.env.HC_TERMINAL_SOCKET
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      void pendingSocketWrites
       rmSync(tempDir, { recursive: true, force: true })
     }
   })
@@ -1172,6 +1217,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     const prevHcId = process.env.HC_TERMINAL_ID
     const prevHcSock = process.env.HC_TERMINAL_SOCKET
     const prevPermEnv = process.env.VELA_PI_PERMISSION_MODE
+    const prevPath = process.env.PATH
     const origWrite = process.stdout.write.bind(process.stdout)
     const captured: string[] = []
     const labelLog: Record<string, string>[] = []
@@ -1256,6 +1302,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         }) => void
       }
 
+      process.env.PATH = `${stubBinDir}:${prevPath ?? ''}`
       process.env.HC_TERMINAL_ID = 't-pi-approve'
       process.env.HC_TERMINAL_SOCKET = sockPath
       delete process.env.VELA_PI_PERMISSION_MODE
@@ -1532,6 +1579,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       ).toBe('Approved!')
     } finally {
       process.stdout.write = origWrite
+      await wait(25)
       if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
       else delete process.env.HC_TERMINAL_ID
       if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
@@ -1541,6 +1589,8 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       } else {
         delete process.env.VELA_PI_PERMISSION_MODE
       }
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
       await new Promise<void>((resolve) => server.close(() => resolve()))
       rmSync(tempDir, { recursive: true, force: true })
     }

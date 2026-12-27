@@ -384,3 +384,94 @@ test('dead Codex app-server-daemon records do not block run cleanup or recoverRu
     rmSync(liveRun.root, { recursive: true, force: true })
   }
 })
+
+test.skipIf(process.platform === 'win32')(
+  'detached processes still referencing VELA_TEST_ROOT after subdir rmSync are caught, reclaimed, and fail the run',
+  async () => {
+    const markerDir = mkdtempSync(join(tmpdir(), 'detached-marker-'))
+    const pidFile = join(markerDir, 'pid')
+    try {
+      const { code, output } = await run(`
+        import { test } from 'bun:test'
+        import { spawn } from 'node:child_process'
+        import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+        import { join } from 'node:path'
+        test('erased detached daemon', () => {
+          const dir = join(process.env.TMPDIR!, 'erased-agent')
+          mkdirSync(dir, { recursive: true })
+          const child = spawn(
+            process.execPath,
+            ['-e', 'setInterval(() => {}, 10000)', '--agent-dir', dir],
+            { detached: true, stdio: 'ignore' },
+          )
+          child.unref()
+          writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+          // Deleting the subdir erases on-disk records before finishRun().
+          rmSync(dir, { recursive: true, force: true })
+        })
+      `)
+      expect(code, output).not.toBe(0)
+      const leakedPid = Number(await Bun.file(pidFile).text())
+      expect(leakedPid).toBeGreaterThan(1)
+      expect(isPidAlive(leakedPid)).toBe(false)
+      expect(output).toContain('"kind":"detached-process"')
+      expect(output).toContain('"reclaimed":true')
+      expect(output).not.toContain('leaks=0')
+    } finally {
+      rmSync(markerDir, { recursive: true, force: true })
+    }
+  },
+  25_000,
+)
+
+const hasHc = Boolean(Bun.which('hc'))
+const isolatedHerdrModule = join(root, 'test/support/isolated-herdr.ts')
+
+test.skipIf(process.platform === 'win32' || !hasHc)(
+  'leaked untracked and tracked herdr-core daemons inside VELA_TEST_ROOT are caught, reclaimed, and fail the run',
+  async () => {
+    // 1. Untracked accidental `hc ls` auto-bootstrap (the herdr-osc-7599 failure mode)
+    const untracked = await run(`
+      import { test } from 'bun:test'
+      import { spawnSync } from 'node:child_process'
+      test('untracked hc bootstrap', () => {
+        const res = spawnSync('hc', ['ls', '--json'], { encoding: 'utf8', timeout: 10_000 })
+        if (res.status !== 0) throw new Error(res.stderr || res.stdout)
+      })
+    `)
+    expect(untracked.code, untracked.output).not.toBe(0)
+    expect(untracked.output).toContain('"kind":"herdr-core"')
+    expect(untracked.output).toContain('"reclaimed":true')
+    expect(untracked.output).not.toContain('leaks=0')
+    const untrackedLine = untracked.output
+      .split('\n')
+      .find((line) => line.includes('"kind":"herdr-core"'))
+    expect(untrackedLine, untracked.output).toBeTruthy()
+    const untrackedPid = JSON.parse(untrackedLine!).pid as number
+    expect(untrackedPid).toBeGreaterThan(1)
+    expect(isPidAlive(untrackedPid)).toBe(false)
+
+    // 2. Tracked startIsolatedHerdrCore() where test fails to call stop() (e.g. crash/timeout)
+    const tracked = await run(`
+      import { test } from 'bun:test'
+      import { startIsolatedHerdrCore } from ${JSON.stringify(isolatedHerdrModule)}
+      test('tracked hc without stop', async () => {
+        const core = await startIsolatedHerdrCore({ prefix: 'leak-hc-', createdAt: import.meta.path })
+        if (!core) throw new Error('expected hc')
+        core.hc(['run', '--bg', '--keep', '--', '/bin/sh', '-c', 'sleep 30'])
+      })
+    `)
+    expect(tracked.code, tracked.output).not.toBe(0)
+    expect(tracked.output).toContain('"kind":"herdr-core"')
+    expect(tracked.output).toContain('"reclaimed":true')
+    expect(tracked.output).not.toContain('leaks=0')
+    const trackedLine = tracked.output
+      .split('\n')
+      .find((line) => line.includes('"kind":"herdr-core"'))
+    expect(trackedLine, tracked.output).toBeTruthy()
+    const trackedPid = JSON.parse(trackedLine!).record.pid as number
+    expect(trackedPid).toBeGreaterThan(1)
+    expect(isPidAlive(trackedPid)).toBe(false)
+  },
+  30_000,
+)

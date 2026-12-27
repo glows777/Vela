@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import {
   CLIPBOARD_URI_LIST,
   type ClipboardItemLike,
@@ -609,31 +610,15 @@ describe('Bottom-up Cmd+F helpers and Git worktree launcher', () => {
   })
 
   test('real hc observe-only readStyledScreenSnapshot preserves ANSI dim suggestions and rejects user-typed SGR 39/37 text', async () => {
-    const hcBin = Bun.which('hc')
-    if (!hcBin) return
-    const dir = makeTempDir('vela-b5-hc-')
-    const sock = join(dir, 'hc.sock')
-    const subDirs = ['home', 'cfg', 'state', 'data', 'run', 'cache']
-    for (const sub of subDirs) mkdirSync(join(dir, sub), { recursive: true })
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: join(dir, 'home'),
-      XDG_CONFIG_HOME: join(dir, 'cfg'),
-      XDG_STATE_HOME: join(dir, 'state'),
-      XDG_DATA_HOME: join(dir, 'data'),
-      XDG_RUNTIME_DIR: join(dir, 'run'),
-      XDG_CACHE_HOME: join(dir, 'cache'),
-      HC_SOCKET: sock,
-    }
-    const hc = (...args: string[]) =>
-      execFileSync(hcBin, args, {
-        cwd: dir,
-        env,
-        encoding: 'utf8',
-        timeout: 10_000,
-      })
+    const isoHc = await startIsolatedHerdrCore({
+      prefix: 'b5-hc-',
+      explicitSocket: true,
+      createdAt: import.meta.path,
+    })
+    if (!isoHc) return
+    const sock = isoHc.socketPath
+    const hc = (...args: string[]) => isoHc.hc(args, { cwd: isoHc.root })
 
-    hc('server', 'start')
     let client: HerdrClient | undefined
     const spawned: string[] = []
     try {
@@ -703,9 +688,7 @@ describe('Bottom-up Cmd+F helpers and Git worktree launcher', () => {
           hc('rm', addr)
         } catch {}
       }
-      try {
-        hc('server', 'stop')
-      } catch {}
+      await isoHc.stop()
     }
   })
 })

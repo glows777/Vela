@@ -24,6 +24,7 @@ import {
 } from '../../packages/vela/src/daemon/probe.ts'
 import { recoverDocker } from './docker-owner.ts'
 import { recoverDaemon } from './recover-daemon.ts'
+import { releaseDetachedRootProcesses, releaseHerdr } from './recover-herdr.ts'
 
 export function createRun() {
   const root = realpathSync(
@@ -529,8 +530,12 @@ export async function finishRun(
   let legacy = 0
   try {
     legacy = await releaseLegacy(root, worker)
+    legacy += await releaseHerdr(root, runId, report)
     legacy += await recoverDocker(root)
     if (stat(tmp)) releaseDesktop(tmp, runId)
+    if (results.every(Boolean)) {
+      legacy += await releaseDetachedRootProcesses(root, report)
+    }
   } catch (error) {
     report(JSON.stringify({ root, reclaimed: false, error: String(error) }))
     return names.length + leftovers.length + 1
