@@ -30,7 +30,7 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
     expect(adapter).toBeDefined()
     expect(ADAPTER_REGISTRY.get('vela')).toBe(adapter)
     expect(adapter!.capabilities).toEqual({
-      liveStreamMode: 'daemon-rpc',
+      liveStreamMode: 'osc-7599',
       modelControlMode: 'slash',
       supportsSideChat: true,
       supportsBypassPermissions: false,

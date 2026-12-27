@@ -247,10 +247,12 @@ describe('ComposerDraft replyQuote lifecycle', () => {
 
 describe('Herdr 5-engine capability matrix & retry target mapping', () => {
   test('gates native GUI rewind & branching honestly across all 5 engines', () => {
-    for (const engine of ['claude', 'codex', 'pi', 'vela']) {
+    for (const engine of ['claude', 'codex', 'pi']) {
       expect(isHerdrNativeRewindEngine(engine)).toBe(true)
       expect(isHerdrBranchableEngine(engine)).toBe(true)
     }
+    expect(isHerdrNativeRewindEngine('vela')).toBe(true)
+    expect(isHerdrBranchableEngine('vela')).toBe(false)
     expect(isHerdrNativeRewindEngine('agy')).toBe(false)
     expect(isHerdrBranchableEngine('agy')).toBe(false)
     expect(isHerdrNativeRewindEngine('unknown')).toBe(false)

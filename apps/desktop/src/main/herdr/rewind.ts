@@ -61,6 +61,7 @@ import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 import { WorkspaceContainmentError } from './workspace-path-guard.ts'
 
+const FILE_CONVERSATION_REWIND_ENGINES = new Set(['claude', 'codex', 'pi'])
 const CONVERSATION_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
 const DIRECT_AGENT_COMMANDS = new Set(['claude', 'codex', 'pi', 'vela', 'agy'])
 
@@ -196,7 +197,9 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
     const ctx = loaded.ctx
-    const canConv = CONVERSATION_REWIND_ENGINES.has(ctx.engine)
+    const canConv =
+      CONVERSATION_REWIND_ENGINES.has(ctx.engine) &&
+      (ctx.binding.kind !== 'vela-rpc' || Boolean(this.forkLocalVelaSession))
     let anyCode = false
     const points: HerdrRewindPoint[] = ctx.discovered.points.map((pt) => {
       const codeSource = detectCodeCheckpointSource(
@@ -311,7 +314,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     return runHerdrRewindForResend(
       {
         client: this.client,
-        supportedEngines: CONVERSATION_REWIND_ENGINES,
+        supportedEngines: this.supportedConversationEngines(),
         resolveBinding: (terminal) => this.resolveBinding(terminal),
         executeConversationRewind: (rwInput, allowBusy) =>
           this.executeRewindInternal(rwInput, allowBusy),
@@ -371,10 +374,15 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
         t('main.herdr.rewind.agentBusy', { agent: ctx.engine }),
       )
     }
-    if (wantConversation && !CONVERSATION_REWIND_ENGINES.has(ctx.engine)) {
+    if (
+      wantConversation &&
+      !this.supportedConversationEngines().has(ctx.engine)
+    ) {
       return rewindFail(
         'unsupported_agent',
-        t('main.herdr.rewind.unsupportedAgent', { agent: ctx.engine }),
+        ctx.engine === 'vela'
+          ? t('main.herdr.rewind.velaConversationUnsupported')
+          : t('main.herdr.rewind.unsupportedAgent', { agent: ctx.engine }),
       )
     }
 
@@ -552,8 +560,8 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
           return {
             ok: false,
             error: rewindFail(
-              'rewind_failed',
-              t('main.herdr.rewind.daemonUnavailable'),
+              'unsupported_agent',
+              t('main.herdr.rewind.velaConversationUnsupported'),
             ),
           }
         }
@@ -656,11 +664,17 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     )
   }
 
+  private supportedConversationEngines(): ReadonlySet<string> {
+    return this.forkLocalVelaSession
+      ? CONVERSATION_REWIND_ENGINES
+      : FILE_CONVERSATION_REWIND_ENGINES
+  }
+
   private load(terminalAddress: string) {
     return loadRewindContext({
       terminalAddress,
       terminals: this.client.getSnapshot().terminals,
-      supportedEngines: CONVERSATION_REWIND_ENGINES,
+      supportedEngines: this.supportedConversationEngines(),
       checkpoints: this.checkpoints,
       homeDir: this.homeDir,
       resolveBinding: (terminal) => this.resolveBinding(terminal),

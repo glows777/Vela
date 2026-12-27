@@ -1,6 +1,6 @@
 /**
  * Razor-thin `observe: true` `OSC 7599` byte-stream tap for Tier 1 lossless structured
- * streaming on remote `vela` and local/remote `pi` terminals.
+ * streaming on local/remote `vela` and local/remote `pi` terminals.
  *
  * Incoming PTY bytes feed `Osc7599Decoder` synchronously and immediately return `CREDIT`
  * flow control — zero terminal emulation, zero screen scraping, zero polling.
@@ -58,15 +58,13 @@ function clampRows(rows: number | undefined): number {
   return Math.max(MIN_ROWS, Math.min(MAX_ROWS, Math.floor(rows)))
 }
 
-/** Returns true only for engines that stream lossless in-band `OSC 7599` deltas (`pi` or remote `vela`). */
+/** Returns true only for engines that stream lossless in-band `OSC 7599` deltas (`pi` and `vela`). */
 export function supportsOsc7599Stream(
   engine: string | null | undefined,
-  machine: string | null,
+  _machine: string | null,
 ): boolean {
   const norm = normalizeHerdrEngine(engine)
-  if (!norm) return false
-  if (norm === 'vela') return machine !== null
-  return norm === 'pi'
+  return norm === 'vela' || norm === 'pi'
 }
 
 export type HerdrLivePreviewStreamOptions = {
@@ -95,7 +93,7 @@ type StreamEntry = {
 }
 
 /**
- * Maintains persistent `observe: true` attach streams for watched `working` remote `vela`
+ * Maintains persistent `observe: true` attach streams for watched `working` local/remote `vela`
  * and local/remote `pi` terminals, decoding in-band `OSC 7599` frames and acking bytes immediately.
  */
 export class HerdrLivePreviewStream {

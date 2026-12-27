@@ -7,6 +7,7 @@ import {
 } from './components/composer-drafts.ts'
 import type { DesktopSnapshot } from './desktop-store.ts'
 import type { View } from './frame/app-navigation.ts'
+import { parsePersistedView } from './frame/ui-persistence.ts'
 import { vela } from './vela.ts'
 
 export type Resume = { view: View }
@@ -28,7 +29,7 @@ export function restoreDrafts(json: string): Resume {
     attachmentDrafts.set(key, value)
     clearRestoredAttachmentNotice(key)
   }
-  return { view: saved.view }
+  return { view: parsePersistedView(saved.view) ?? { name: 'home' } }
 }
 
 // Editors with a save lifecycle declare their current state. Other dialogs

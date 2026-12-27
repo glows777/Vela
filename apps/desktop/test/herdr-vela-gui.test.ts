@@ -456,7 +456,7 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     service.dispose()
   })
 
-  test('preserves loaded earlier pages across live vela-rpc refreshes, handles reset/divergence, and stops redundant local working polls', async () => {
+  test('preserves loaded earlier pages across live vela-rpc refreshes, handles reset/divergence, and runs throttled local working polls', async () => {
     const waitUntil = async (
       predicate: () => boolean,
       label: string,
@@ -653,14 +653,14 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
     service.onUpdate((state) => updates.push(state))
 
     try {
-      // 1. Local working vela-rpc loads initial 40 messages and MUST NOT run redundant working polls.
+      // 1. Local working vela-rpc loads initial 40 messages and runs throttled working SQLite refresh.
       const localInit = await service.getTranscript('t-local-paged', true)
       expect(localInit.messages).toHaveLength(40)
       expect(localInit.messages[0]?.id).toBe('m41')
       expect(localInit.hasEarlier).toBe(true)
       const callsAfterInit = localFetchCalls
       await Bun.sleep(110)
-      expect(localFetchCalls).toBe(callsAfterInit)
+      expect(localFetchCalls).toBeGreaterThan(callsAfterInit)
 
       // 2. loadEarlier loads m1..m40 -> 80 messages, hasEarlier = false.
       const localLoadedAll = await service.loadEarlier('t-local-paged')
@@ -769,8 +769,8 @@ describe('HerdrTranscriptService Vela local/remote integration', () => {
       expect(localAfterRewind.messages.at(-1)?.id).toBe('rw120')
       expect(localAfterRewind.hasEarlier).toBe(true)
 
-      localOverrideRecent = null
       const rewindEarlier = await service.loadEarlier('t-local-paged')
+      localOverrideRecent = null
       expect(localBeforeCursors.at(-1)).toBe('41')
       expect(rewindEarlier.messages).toHaveLength(120)
       expect(rewindEarlier.messages[0]?.id).toBe('rw1')

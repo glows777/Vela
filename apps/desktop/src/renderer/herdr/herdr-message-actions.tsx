@@ -42,7 +42,7 @@ import { getHerdrBridge } from './herdr-store.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
 const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
-const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi'])
 
 export function isHerdrNativeRewindEngine(
   engine: string | null | undefined,

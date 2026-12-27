@@ -343,7 +343,7 @@ export async function checkDesktopSecurity(
         for (const el of node.importClause.namedBindings.elements) {
           if ((el.propertyName?.text ?? el.name.text) === 'createRuntime') {
             errors.push(
-              `${path}: imports createRuntime; main must host connectRuntime() over the daemon`,
+              `${path}: imports createRuntime; Desktop main must not host the legacy Vela daemon runtime`,
             )
           }
         }
@@ -375,12 +375,18 @@ export async function checkDesktopSecurity(
     }
   }
 
-  const hostFile = Bun.file(resolve(desktopRoot, 'src/main/host.ts'))
-  if (await hostFile.exists()) {
-    const hostSource = await hostFile.text()
-    if (/\.\.\.(?:prefs|loadPreferences\s*\()/.test(hostSource)) {
+  const maintenanceFile = Bun.file(
+    resolve(desktopRoot, 'src/main/desktop-maintenance.ts'),
+  )
+  if (!(await maintenanceFile.exists())) {
+    errors.push(
+      'src/main/desktop-maintenance.ts: missing expected preferences handler file for security check',
+    )
+  } else {
+    const maintenanceSource = await maintenanceFile.text()
+    if (/\.\.\.(?:prefs|loadPreferences\s*\()/.test(maintenanceSource)) {
       errors.push(
-        'src/main/host.ts: map DesktopPreferences fields explicitly instead of spreading ...prefs into SettingsState',
+        'src/main/desktop-maintenance.ts: map DesktopPreferences fields explicitly instead of spreading ...prefs into SettingsState',
       )
     }
   }

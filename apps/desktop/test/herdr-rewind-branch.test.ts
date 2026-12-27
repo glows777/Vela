@@ -667,16 +667,18 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       position: 'before' | 'at'
     }> = []
 
+    const transcriptService = {
+      resolveActiveBinding: async (address: string) => {
+        const binding = bindings.get(address)
+        return binding ? { binding } : null
+      },
+      notifySent: () => {},
+    }
+
     const service = new HerdrRewindService({
       client: fake.client,
       checkpoints,
-      transcriptService: {
-        resolveActiveBinding: async (address) => {
-          const binding = bindings.get(address)
-          return binding ? { binding } : null
-        },
-        notifySent: () => {},
-      },
+      transcriptService,
       fetchVelaMessages: async () => ({
         messages: [
           {
@@ -791,7 +793,116 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     expect(fake.killed).toEqual(['t-claude'])
     expect(fake.removed).toEqual(['t-claude'])
 
-    // 6. Mode `both` on Vela delegates fork to local daemon and restores code.
+    // 6. Single-core Desktop (no forkLocalVelaSession): Vela advertises code-only rewind,
+    //    executes code-only restore cleanly, and returns unsupported_agent with Terminal guidance
+    //    for conversation rewind, rewindForResend, and branchHerdrSession.
+    writeFileSync(join(repo, 'app.ts'), 'export const version = 4\n', 'utf8')
+    const singleCoreService = new HerdrRewindService({
+      client: fake.client,
+      checkpoints,
+      transcriptService,
+      fetchVelaMessages: async () => ({
+        messages: [
+          {
+            id: 'vu1',
+            sessionId: 'vela-sess-1',
+            role: 'user',
+            text: 'Vela turn 1',
+            createdAt: '2026-12-20T10:00:00.000Z',
+          },
+          {
+            id: 'va1',
+            sessionId: 'vela-sess-1',
+            role: 'assistant',
+            text: 'Done 1',
+            createdAt: '2026-12-20T10:00:05.000Z',
+          },
+          {
+            id: 'vu2',
+            sessionId: 'vela-sess-1',
+            role: 'user',
+            text: 'Vela turn 2',
+            createdAt: '2026-12-20T10:01:00.000Z',
+          },
+          {
+            id: 'va2',
+            sessionId: 'vela-sess-1',
+            role: 'assistant',
+            text: 'Done 2',
+            createdAt: '2026-12-20T10:01:05.000Z',
+          },
+        ],
+      }),
+      homeDir,
+      sleep: async () => {},
+      resendInitialSettleMs: 0,
+    })
+
+    const singleCoreVelaInfo =
+      await singleCoreService.listRewindPoints('t-vela')
+    expect(singleCoreVelaInfo.supported).toBe(true)
+    expect(singleCoreVelaInfo.canRestoreConversation).toBe(false)
+    expect(singleCoreVelaInfo.canRestoreCode).toBe(true)
+    expect(singleCoreVelaInfo.points[1]!.modes).toEqual(['code'])
+
+    const singleCoreCodeOnly = await singleCoreService.executeRewind({
+      terminal: 't-vela',
+      messageId: 'vu2',
+      mode: 'code',
+    })
+    expect(singleCoreCodeOnly.ok).toBe(true)
+    expect(readFileSync(join(repo, 'app.ts'), 'utf8')).toBe(
+      'export const version = 1\n',
+    )
+
+    const singleCoreConv = await singleCoreService.executeRewind({
+      terminal: 't-vela',
+      messageId: 'vu2',
+      mode: 'conversation',
+    })
+    expect(singleCoreConv.ok).toBe(false)
+    if (!singleCoreConv.ok) {
+      expect(singleCoreConv.code).toBe('unsupported_agent')
+      expect(singleCoreConv.message).toContain('/fork')
+      expect(singleCoreConv.message.toLowerCase()).not.toContain('daemon')
+    }
+
+    const singleCoreResend = await singleCoreService.rewindForResend({
+      terminal: 't-vela',
+      messageId: 'vu2',
+      text: 'Retry Vela turn 2',
+    })
+    expect(singleCoreResend.ok).toBe(false)
+    if (!singleCoreResend.ok) {
+      expect(singleCoreResend.code).toBe('unsupported_agent')
+      expect(singleCoreResend.rewound).toBe(false)
+      expect(singleCoreResend.message).toContain('/fork')
+      expect(singleCoreResend.message.toLowerCase()).not.toContain('daemon')
+    }
+
+    const singleCoreBranch = await branchHerdrSession(
+      {
+        client: fake.client,
+        transcriptService: {
+          ...transcriptService,
+          getTranscript: async () => {
+            throw new Error('unused')
+          },
+        },
+        fetchVelaMessages: async () => ({ messages: [] }),
+        homeDir,
+      },
+      { terminal: 't-vela', messageId: 'va1', mode: 'after' },
+    )
+    expect(singleCoreBranch.ok).toBe(false)
+    if (!singleCoreBranch.ok) {
+      expect(singleCoreBranch.code).toBe('unsupported_agent')
+      expect(singleCoreBranch.message).toContain('/fork')
+      expect(singleCoreBranch.message.toLowerCase()).not.toContain('daemon')
+    }
+
+    // 7. Mode `both` on Vela delegates fork when an explicit forkLocalVelaSession is supplied and restores code.
+    writeFileSync(join(repo, 'app.ts'), 'export const version = 5\n', 'utf8')
     clock += 5_000
     const velaRewind = await service.executeRewind({
       terminal: 't-vela',

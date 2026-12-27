@@ -569,4 +569,22 @@ test('restart snapshot restores the selected session, text and pasted attachment
   attachmentDrafts.delete(key)
   const empty = await prepareRestart(target, saveDrafts(resume), locked)
   expect(restoreDrafts(await readDrafts(empty, locked))).toEqual(resume)
+  expect(
+    restoreDrafts(
+      JSON.stringify({
+        view: { name: 'project', projectId: 'legacy-proj' },
+        drafts: [],
+        attachments: [],
+      }),
+    ),
+  ).toEqual({ view: { name: 'home' } })
+  expect(
+    restoreDrafts(
+      JSON.stringify({
+        view: { name: 'quick-chat' },
+        drafts: [],
+        attachments: [],
+      }),
+    ),
+  ).toEqual({ view: { name: 'home' } })
 })

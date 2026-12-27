@@ -147,9 +147,12 @@ export async function runHerdrRewindForResend(
       ok: false,
       code: 'unsupported_agent',
       rewound: false,
-      message: t('main.herdr.rewind.resendUnsupportedAgent', {
-        agent: engine || 'This agent',
-      }),
+      message:
+        engine === 'vela'
+          ? t('main.herdr.rewind.velaConversationUnsupported')
+          : t('main.herdr.rewind.resendUnsupportedAgent', {
+              agent: engine || 'This agent',
+            }),
     }
   }
 

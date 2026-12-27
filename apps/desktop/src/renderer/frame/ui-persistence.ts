@@ -65,7 +65,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parsePersistedView(
+export function parsePersistedView(
   raw: unknown,
 ): Exclude<View, { name: 'archived-agent' }> | undefined {
   if (!isPlainRecord(raw) || typeof raw.name !== 'string') return undefined

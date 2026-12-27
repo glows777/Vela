@@ -6,7 +6,7 @@
 import { normalizeHerdrEngine } from '../../../shared/herdr.ts'
 
 export type HerdrAdapterCapabilities = {
-  readonly liveStreamMode: 'daemon-rpc' | 'osc-7599' | 'jsonl'
+  readonly liveStreamMode: 'osc-7599' | 'jsonl'
   readonly modelControlMode: 'native-rpc' | 'slash' | 'tui-picker-fallback'
   readonly supportsSideChat: boolean
   readonly supportsBypassPermissions: boolean
@@ -25,7 +25,7 @@ export const ADAPTER_CAPABILITIES: Readonly<
   Record<'claude' | 'codex' | 'agy' | 'pi' | 'vela', HerdrAdapterCapabilities>
 > = {
   vela: {
-    liveStreamMode: 'daemon-rpc',
+    liveStreamMode: 'osc-7599',
     modelControlMode: 'slash',
     supportsSideChat: true,
     supportsBypassPermissions: false,
