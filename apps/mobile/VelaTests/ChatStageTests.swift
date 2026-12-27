@@ -527,6 +527,10 @@ final class Slice5LoopbackServer: @unchecked Sendable {
         state.withLock { $0.errors[method] = (code, message) }
     }
 
+    func clearError(method: String) {
+        _ = state.withLock { $0.errors.removeValue(forKey: method) }
+    }
+
     func orderedMethods() -> [String] {
         state.withLock { $0.methods }
     }

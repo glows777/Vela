@@ -67,6 +67,36 @@ public struct InboxTabView: View {
                         signingBanner(expiry: expiry, colors: colors)
                     }
 
+                    if let projectSummaryError = session.projects.projectsError ?? session.projects.summaryRefreshError {
+                        HStack(alignment: .top, spacing: 8) {
+                            VelaStatusDot(state: .blocked, size: 7)
+                                .padding(.top, 5)
+                            Text(verbatim: projectSummaryError)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(colors.blocked)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 6)
+                            Button(VelaL10n.r("Retry", locale: locale)) {
+                                Task {
+                                    if session.projects.projectsError != nil {
+                                        await session.projects.refreshProjects()
+                                    } else {
+                                        await session.projects.refreshProjectSummaries()
+                                    }
+                                }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(colors.ink)
+                        }
+                        .padding(12)
+                        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(colors.blockedRing, lineWidth: 0.75)
+                        )
+                        .accessibilityIdentifier("inboxProjectsErrorBanner")
+                    }
+
                     if !pendingP2PApprovals.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             sectionHeader(

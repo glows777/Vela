@@ -239,6 +239,7 @@ struct ChatLoadEarlierHeader: View {
     let onAutoLoad: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -253,8 +254,12 @@ struct ChatLoadEarlierHeader: View {
                         Image(systemName: "arrow.up.circle")
                             .font(.caption.weight(.semibold))
                     }
-                    Text(isLoadingEarlier ? VelaL10n.r("Loading earlier…") : VelaL10n.r("Load earlier messages"))
-                        .font(.caption.weight(.semibold))
+                    Text(
+                        isLoadingEarlier
+                            ? VelaL10n.r("Loading earlier…", locale: locale)
+                            : VelaL10n.r("Load earlier messages", locale: locale)
+                    )
+                    .font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(colors.inkSecondary)
                 .padding(.horizontal, 12)

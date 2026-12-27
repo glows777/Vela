@@ -469,6 +469,48 @@ struct ProjectsV2StateAndFilterTests {
         #expect(obj["scope"] as? String == "herdr")
         let payload = try #require(obj["payload"] as? [String: Any])
         #expect(payload["method"] as? String == "getWorktreePrStatus")
+
+        // Linked file with @linked/<id>/... path omits linkedFolderId so host resolveLibraryReadTarget accepts it
+        let linkedNode = ProjectLibraryNode(
+            path: "@linked/lf_1/docs/spec.md",
+            name: "spec.md",
+            kind: .file,
+            sizeBytes: 256,
+            updatedAt: 10,
+            linkedFolderId: "lf_1",
+            readOnly: true
+        )
+        let linkedTarget = ProjectsHelpers.libraryReadTarget(for: linkedNode)
+        #expect(linkedTarget.targetPath == "@linked/lf_1/docs/spec.md")
+        #expect(linkedTarget.linkedFolderId == nil)
+
+        let relativeLinkedNode = ProjectLibraryNode(
+            path: "docs/spec.md",
+            name: "spec.md",
+            kind: .file,
+            sizeBytes: 256,
+            updatedAt: 10,
+            linkedFolderId: "lf_1",
+            readOnly: true
+        )
+        let relativeTarget = ProjectsHelpers.libraryReadTarget(for: relativeLinkedNode)
+        #expect(relativeTarget.targetPath == "docs/spec.md")
+        #expect(relativeTarget.linkedFolderId == "lf_1")
+
+        // Submitted instructions save records only the submitted text so concurrent edits remain dirty
+        let concurrentSave = ProjectsHelpers.markInstructionsSubmitted(
+            submitted: "v1 rules",
+            currentDraft: "v1 rules\nv2 unsaved edit"
+        )
+        #expect(concurrentSave.saved == "v1 rules")
+        #expect(concurrentSave.isDirty == true)
+
+        let cleanSave = ProjectsHelpers.markInstructionsSubmitted(
+            submitted: "v2 rules",
+            currentDraft: "v2 rules"
+        )
+        #expect(cleanSave.saved == "v2 rules")
+        #expect(cleanSave.isDirty == false)
     }
 
     @Test("Hard Exit Gate: All non-generated mobile Swift files stay <= 800L, 0 WebKit/WKWebView, 0 MDX lexers")

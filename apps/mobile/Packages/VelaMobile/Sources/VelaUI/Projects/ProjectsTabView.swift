@@ -46,7 +46,7 @@ public struct ProjectsTabView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let error = projectsModel.projectsError {
+                    if let error = projectsModel.projectsError ?? projectsModel.summaryRefreshError {
                         errorBanner(error, colors: colors)
                     }
 
@@ -284,7 +284,13 @@ public struct ProjectsTabView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
             Button(VelaL10n.r("Retry", locale: locale)) {
-                Task { await projectsModel.refreshProjects() }
+                Task {
+                    if projectsModel.projectsError != nil {
+                        await projectsModel.refreshProjects()
+                    } else {
+                        await projectsModel.refreshProjectSummaries()
+                    }
+                }
             }
             .font(.caption.weight(.bold))
             .foregroundStyle(colors.ink)
@@ -295,6 +301,7 @@ public struct ProjectsTabView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(colors.blockedRing, lineWidth: 0.75)
         )
+        .accessibilityIdentifier("projectsErrorBanner")
     }
 
     private func emptyProjectsCard(colors: VelaMonoColors) -> some View {

@@ -211,6 +211,27 @@ public enum ProjectsHelpers {
         grant.projects.first(where: { $0 != slug }) ?? grant.projects.first ?? grant.key
     }
 
+    /// Resolves the single linked-file addressing mechanism accepted by host `resolveLibraryReadTarget`:
+    /// when `node.path` already has the `@linked/<id>/...` prefix emitted by `walkLinkedDir`,
+    /// omit `linkedFolderId` so the host never rejects the read for passing both mechanisms.
+    public static func libraryReadTarget(
+        for node: ProjectLibraryNode
+    ) -> (targetPath: String, linkedFolderId: String?) {
+        if node.path.hasPrefix("@linked/") {
+            return (node.path, nil)
+        }
+        return (node.path, node.linkedFolderId)
+    }
+
+    /// Applies a completed instructions save without clobbering edits made while the save RPC
+    /// was in flight: records only the submitted snapshot as saved.
+    public static func markInstructionsSubmitted(
+        submitted: String,
+        currentDraft: String
+    ) -> (saved: String, isDirty: Bool) {
+        (saved: submitted, isDirty: currentDraft != submitted)
+    }
+
     /// Collects proposal and P2P approval IDs already rendered inline in host-projected
     /// `CanonicalDisplaySegment.projectInline` blocks so `ProjectMainView`'s top dock never
     /// duplicates cards already visible in the conversation transcript.

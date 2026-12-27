@@ -652,12 +652,13 @@ public struct ProjectLibraryPreviewSheet: View {
         loadError = nil
         defer { isLoading = false }
         do {
+            let target = ProjectsHelpers.libraryReadTarget(for: node)
             let chunk = try await session.readProjectLibraryFile(
                 slug: projectSlug,
-                targetPath: node.path,
+                targetPath: target.targetPath,
                 offset: offset,
                 maxBytes: ProjectsHelpers.defaultLibraryReadChunkBytes,
-                linkedFolderId: node.linkedFolderId
+                linkedFolderId: target.linkedFolderId
             )
             latestChunk = chunk
             if offset == 0 {

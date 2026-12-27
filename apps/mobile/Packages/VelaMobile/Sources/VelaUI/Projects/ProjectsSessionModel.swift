@@ -25,6 +25,7 @@ public final class ProjectsSessionModel {
 
     public private(set) var isLoadingProjects = false
     public var projectsError: String?
+    public private(set) var summaryRefreshErrorsBySlug: [String: String] = [:]
 
     public private(set) var activeProjectSlug: String?
     public private(set) var isLoadingActiveProject = false
@@ -69,6 +70,7 @@ public final class ProjectsSessionModel {
         liveState = ProjectsLiveState()
         isLoadingProjects = false
         projectsError = nil
+        summaryRefreshErrorsBySlug = [:]
         activeProjectSlug = nil
         isLoadingActiveProject = false
         activeProjectError = nil
@@ -200,6 +202,14 @@ public final class ProjectsSessionModel {
         )
     }
 
+    public var summaryRefreshError: String? {
+        guard !summaryRefreshErrorsBySlug.isEmpty else { return nil }
+        return summaryRefreshErrorsBySlug
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key): \($0.value)" }
+            .joined(separator: " · ")
+    }
+
     public var totalWaitingOnYouCount: Int {
         activeProjects.reduce(0) { $0 + waitingCount(for: $1.slug) }
     }
@@ -230,6 +240,7 @@ public final class ProjectsSessionModel {
         case .projectDeleted(let slug):
             libraryBySlug.removeValue(forKey: slug)
             memoryBySlug.removeValue(forKey: slug)
+            summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             globalPendingP2PApprovals.removeAll { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
             if activeProjectSlug == slug {
                 activeProjectSlug = nil
@@ -301,26 +312,37 @@ public final class ProjectsSessionModel {
 
     private func scheduleSummaryRefresh(for projects: [ProjectRecord]) {
         let slugs = projects.map(\.slug)
+        let activeSet = Set(slugs)
+        summaryRefreshErrorsBySlug = summaryRefreshErrorsBySlug.filter { activeSet.contains($0.key) }
         guard !slugs.isEmpty else { return }
         let task = Task { @MainActor [weak self] in
-            guard let self, let session = self.session else { return }
-            for slug in slugs {
-                guard !Task.isCancelled, session.connectionStatus.isConnected else { return }
-                do {
-                    let result = try await session.listProjectThreadsWithProposals(slug: slug)
-                    guard !Task.isCancelled else { return }
-                    self.liveState.setThreadsWithProposals(result)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // Preserve existing cached summary; full info surface reports explicit error on open.
-                    continue
-                }
-            }
+            guard let self else { return }
+            await self.refreshProjectSummaries(forSlugs: slugs)
         }
         tasks.withLock { box in
             box.summaryRefreshTask?.cancel()
             box.summaryRefreshTask = task
+        }
+    }
+
+    /// Refreshes thread/proposal summaries for the given active project slugs. Preserves cached
+    /// summaries on partial failures while recording per-project errors loudly so callers can
+    /// render an explicit warning + retry action instead of silently displaying zero counts.
+    public func refreshProjectSummaries(forSlugs slugs: [String]? = nil) async {
+        guard let session, session.connectionStatus.isConnected else { return }
+        let targetSlugs = slugs ?? activeProjects.map(\.slug)
+        for slug in targetSlugs {
+            guard !Task.isCancelled, session.connectionStatus.isConnected else { return }
+            do {
+                let result = try await session.listProjectThreadsWithProposals(slug: slug)
+                guard !Task.isCancelled else { return }
+                liveState.setThreadsWithProposals(result)
+                summaryRefreshErrorsBySlug.removeValue(forKey: slug)
+            } catch is CancellationError {
+                return
+            } catch {
+                summaryRefreshErrorsBySlug[slug] = error.localizedDescription
+            }
         }
     }
 
@@ -336,6 +358,7 @@ public final class ProjectsSessionModel {
         do {
             let info = try await session.projectInfo(slug: slug)
             liveState.setInfo(info)
+            summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             activeProjectError = nil
             schedulePrStatusRefresh(for: info)
         } catch is CancellationError {

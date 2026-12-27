@@ -571,5 +571,206 @@ final class SliceF4ProjectsTests: XCTestCase {
             )
         }
     }
+
+    func testSummaryRefreshFailureSurfacesLoudlyAndRecoversOnRetry() async throws {
+        let token = "f4-summary-error-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        let listProjectsData = try Self.jsonData([
+            [
+                "schemaVersion": 1,
+                "id": "proj_1",
+                "slug": "vela-ios",
+                "name": "Vela iOS",
+                "goal": "Ship Projects v2",
+                "repos": [],
+                "engineDefaults": [
+                    "coordinator": ["engine": "claude"],
+                    "defaultThread": ["engine": "codex"],
+                ],
+                "useAccountMemory": true,
+                "p2pEnabled": true,
+                "autoSleepIdleThreads": true,
+                "worktreeSetupScript": "",
+                "pinned": false,
+                "archived": false,
+                "createdAt": 1_798_000_000_000,
+                "updatedAt": 1_798_003_000_000,
+            ],
+        ])
+        let threadsSuccessData = try Self.jsonData([
+            "projectSlug": "vela-ios",
+            "threads": [
+                [
+                    "id": "thr_wait",
+                    "title": "Needs Approval",
+                    "terminalAddress": "t-w1",
+                    "engine": "codex",
+                    "status": "waiting_human",
+                    "pinned": false,
+                    "createdAt": 1_798_001_000_000,
+                    "updatedAt": 1_798_003_000_000,
+                ],
+            ],
+            "proposals": [],
+        ])
+
+        server.setHandler("listProjects") { _ in listProjectsData }
+        server.setHandler("message") { _ in Data("[]".utf8) }
+        server.setError(method: "threads", code: "internal_error", message: "Thread index offline")
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        await session.projects.refreshProjects()
+        let errDeadline = Date().addingTimeInterval(3.0)
+        while session.projects.summaryRefreshError == nil && Date() < errDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(
+            session.projects.summaryRefreshErrorsBySlug["vela-ios"]?.contains("Thread index offline") == true,
+            "Summary refresh failure must surface loudly instead of silently showing zero waiting threads"
+        )
+        XCTAssertNotNil(session.projects.summaryRefreshError)
+
+        // Retry after recovery clears error and populates waiting count
+        server.clearError(method: "threads")
+        server.setHandler("threads") { _ in threadsSuccessData }
+        await session.projects.refreshProjectSummaries()
+        XCTAssertNil(session.projects.summaryRefreshError)
+        XCTAssertEqual(session.projects.waitingCount(for: "vela-ios"), 1)
+    }
+
+    func testLinkedLibraryPreviewSendsSingleAddressingMechanismAndThreadDetailPaginatesEarlier() async throws {
+        let token = "f4-linked-and-earlier-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        let readCapture = OSAllocatedUnfairLock(initialState: (path: "", hadLinkedFolderId: false, calls: 0))
+        server.setHandler("library") { body in
+            guard (body["action"] as? String) == "readFile" else {
+                return Data("{}".utf8)
+            }
+            let path = body["targetPath"] as? String ?? ""
+            let hasId = body["linkedFolderId"] != nil && !(body["linkedFolderId"] is NSNull)
+            readCapture.withLock { box in
+                box.path = path
+                box.hadLinkedFolderId = hasId
+                box.calls += 1
+            }
+            return try! JSONSerialization.data(withJSONObject: [
+                "path": path,
+                "name": "guide.md",
+                "mimeType": "text/markdown",
+                "fileCategory": "markdown",
+                "sizeBytes": 16,
+                "updatedAt": 1_798_004_000_000,
+                "isBinary": false,
+                "content": "# Linked Guide\n",
+                "offset": 0,
+                "nextOffset": 15,
+                "totalBytes": 15,
+                "hasMore": false,
+                "readOnly": true,
+                "source": "linked",
+                "linkedFolderId": "lf_1",
+            ])
+        }
+
+        let loadCalls = OSAllocatedUnfairLock(initialState: 0)
+        server.setHandler("getTranscript") { _ in
+            loadCalls.withLock { $0 += 1 }
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": "t-w1",
+                "binding": ["kind": "file", "engine": "codex", "sessionId": "s1", "source": "/tmp/s1.jsonl"],
+                "messages": [
+                    ["id": "m_new", "sessionId": "t-w1", "role": "assistant", "text": "Latest reply", "createdAt": "2026-12-27T00:01:00Z"],
+                ],
+                "canonicalTurns": [
+                    [
+                        "id": "turn_new",
+                        "message": ["id": "m_new", "sessionId": "t-w1", "role": "assistant", "text": "Latest reply", "createdAt": "2026-12-27T00:01:00Z"],
+                        "mergedMessageIds": ["m_new"],
+                        "segments": [],
+                        "displayText": "Latest reply",
+                    ],
+                ],
+                "totalLines": 20,
+                "hasEarlier": true,
+            ])
+        }
+        server.setHandler("loadEarlierTranscript") { _ in
+            loadCalls.withLock { $0 += 1 }
+            return try! JSONSerialization.data(withJSONObject: [
+                "terminal": "t-w1",
+                "binding": ["kind": "file", "engine": "codex", "sessionId": "s1", "source": "/tmp/s1.jsonl"],
+                "messages": [
+                    ["id": "m_old", "sessionId": "t-w1", "role": "user", "text": "Earlier prompt", "createdAt": "2026-12-27T00:00:00Z"],
+                    ["id": "m_new", "sessionId": "t-w1", "role": "assistant", "text": "Latest reply", "createdAt": "2026-12-27T00:01:00Z"],
+                ],
+                "canonicalTurns": [
+                    [
+                        "id": "turn_old",
+                        "message": ["id": "m_old", "sessionId": "t-w1", "role": "user", "text": "Earlier prompt", "createdAt": "2026-12-27T00:00:00Z"],
+                        "mergedMessageIds": ["m_old"],
+                        "segments": [],
+                        "displayText": "Earlier prompt",
+                    ],
+                    [
+                        "id": "turn_new",
+                        "message": ["id": "m_new", "sessionId": "t-w1", "role": "assistant", "text": "Latest reply", "createdAt": "2026-12-27T00:01:00Z"],
+                        "mergedMessageIds": ["m_new"],
+                        "segments": [],
+                        "displayText": "Latest reply",
+                    ],
+                ],
+                "totalLines": 20,
+                "hasEarlier": false,
+            ])
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let linkedNode = ProjectLibraryNode(
+            path: "@linked/lf_1/guide.md",
+            name: "guide.md",
+            kind: .file,
+            sizeBytes: 15,
+            updatedAt: 1_798_004_000_000,
+            mimeType: "text/markdown",
+            fileCategory: .markdown,
+            linkedFolderId: "lf_1",
+            readOnly: true
+        )
+        renderInWindow(
+            ProjectLibraryPreviewSheet(
+                session: session,
+                projectSlug: "vela-ios",
+                node: linkedNode,
+                onOpenSourceThread: { _ in }
+            ),
+            style: .light,
+            locale: Locale(identifier: "en"),
+            pumpSeconds: 0.45
+        )
+        let captured = readCapture.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(captured.calls, 1)
+        XCTAssertEqual(captured.path, "@linked/lf_1/guide.md")
+        XCTAssertFalse(captured.hadLinkedFolderId, "Must not send linkedFolderId when path already has @linked/ prefix")
+
+        // Verify ChatStageController earlier pagination for a thread with hasEarlier == true
+        let term = HerdrTerminal(address: "t-w1", engine: "codex", title: "Thread", cwd: "/tmp", state: "live")
+        let controller = ChatStageController()
+        await controller.loadTranscriptSnapshot(terminal: term, session: session)
+        XCTAssertEqual(controller.transcriptState?.hasEarlier, true)
+        XCTAssertEqual(controller.mergedTurns.map(\.id), ["turn_new"])
+        let anchor = await controller.loadEarlier(terminal: term, session: session, manual: true)
+        XCTAssertEqual(anchor, "turn_new")
+        XCTAssertEqual(controller.transcriptState?.hasEarlier, false)
+        XCTAssertEqual(controller.mergedTurns.map(\.id), ["turn_old", "turn_new"])
+        XCTAssertGreaterThanOrEqual(loadCalls.withLock { $0 }, 2)
+    }
 }
 #endif

@@ -559,7 +559,7 @@ public struct ProjectSettingsSheet: View {
         if let loadedInstructions = info?.instructions {
             let wasClean = instructionsDraft == savedInstructions
             savedInstructions = loadedInstructions
-            if wasClean || instructionsDraft.isEmpty {
+            if wasClean {
                 instructionsDraft = loadedInstructions
             }
         }

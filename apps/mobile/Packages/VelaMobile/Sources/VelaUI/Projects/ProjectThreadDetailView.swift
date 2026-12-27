@@ -33,6 +33,10 @@ public struct ProjectThreadDetailView: View {
     @State private var showInspectorSheet = false
     @State private var inspectorInitialTab: ProjectThreadInspectorTab = .workspace
     @State private var showTasksSheet = false
+    @State private var scrollPhase: ScrollPhase = .idle
+    @State private var hasUserScrolled = false
+    @State private var isPinnedToBottom = true
+    @State private var lastDistanceFromBottom: CGFloat = 0
 
     public init(
         session: BridgeSessionModel,
@@ -90,6 +94,13 @@ public struct ProjectThreadDetailView: View {
         terminal?.isLive == true && terminal?.status?.state == "working"
     }
 
+    private var hasEarlier: Bool {
+        guard let terminal, chatController.transcriptState?.terminal == terminal.address else {
+            return false
+        }
+        return chatController.transcriptState?.hasEarlier == true
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let turns = renderedTurns
@@ -99,6 +110,24 @@ public struct ProjectThreadDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
+                        if let terminal, hasEarlier {
+                            ChatLoadEarlierHeader(
+                                isLoadingEarlier: chatController.isLoadingEarlier,
+                                hasUserScrolled: hasUserScrolled,
+                                isPinnedToBottom: isPinnedToBottom,
+                                onManualLoad: { triggerLoadEarlier(terminal: terminal, proxy: proxy, manual: true) },
+                                onAutoLoad: { triggerLoadEarlier(terminal: terminal, proxy: proxy, manual: false) }
+                            )
+                        }
+
+                        if let transcriptError = chatController.transcriptError, let terminal {
+                            ChatInlineErrorBanner(message: transcriptError) {
+                                Task {
+                                    await chatController.loadTranscriptSnapshot(terminal: terminal, session: session)
+                                }
+                            }
+                        }
+
                         if let todo = todoSummary, let pillText = ProjectsHelpers.todoPillLabel(for: todo) {
                             HStack {
                                 Button {
@@ -193,10 +222,28 @@ public struct ProjectThreadDetailView: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
                 .scrollEdgeEffectStyle(.soft, for: .all)
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    scrollPhase = newPhase
+                    if newPhase == .tracking || newPhase == .interacting {
+                        hasUserScrolled = true
+                    }
+                    if newPhase == .idle && oldPhase != .idle && !chatController.isLoadingEarlier {
+                        isPinnedToBottom = lastDistanceFromBottom <= 64
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    max(0, (geo.contentSize.height + geo.contentInsets.bottom) - geo.visibleRect.maxY)
+                } action: { _, distance in
+                    lastDistanceFromBottom = distance
+                    if scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating {
+                        isPinnedToBottom = distance <= 64
+                    }
+                }
                 .refreshable {
                     await refreshThreadState()
                 }
-                .onChange(of: turns.count) { _, _ in
+                .onChange(of: turns.last?.id) { _, _ in
+                    guard isPinnedToBottom, !chatController.isLoadingEarlier else { return }
                     withAnimation(.easeOut(duration: 0.16)) {
                         proxy.scrollTo("thread-bottom", anchor: .bottom)
                     }
@@ -414,6 +461,23 @@ public struct ProjectThreadDetailView: View {
             return
         } catch {
             steerError = error.localizedDescription
+        }
+    }
+
+    private func triggerLoadEarlier(
+        terminal: HerdrTerminal,
+        proxy: ScrollViewProxy,
+        manual: Bool
+    ) {
+        isPinnedToBottom = false
+        Task {
+            if let anchorId = await chatController.loadEarlier(
+                terminal: terminal,
+                session: session,
+                manual: manual
+            ) {
+                proxy.scrollTo(anchorId, anchor: .top)
+            }
         }
     }
 

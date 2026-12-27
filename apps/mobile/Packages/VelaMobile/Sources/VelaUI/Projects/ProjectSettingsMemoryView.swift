@@ -218,13 +218,18 @@ struct ProjectSettingsMemorySection: View {
     }
 
     private func saveInstructions() async {
+        let submitted = instructionsDraft
         isSaving = true
         errorMessage = nil
         feedbackMessage = nil
         defer { isSaving = false }
         do {
-            try await projectsModel.saveInstructions(slug: projectSlug, content: instructionsDraft)
-            savedInstructions = instructionsDraft
+            try await projectsModel.saveInstructions(slug: projectSlug, content: submitted)
+            let state = ProjectsHelpers.markInstructionsSubmitted(
+                submitted: submitted,
+                currentDraft: instructionsDraft
+            )
+            savedInstructions = state.saved
             feedbackMessage = VelaL10n.tr("Saved instructions.md.", locale: locale)
         } catch {
             errorMessage = error.localizedDescription
