@@ -76,6 +76,32 @@ try {
 }
 
 const env = process.env
+if (args.projectHelp) {
+  process.stdout.write(args.projectHelp)
+  process.exit(0)
+}
+if (args.project) {
+  if (args.project.json) redirectConsoleToStderr()
+  const { runProjectCommand } = await import('./project/command.ts')
+  const projectAgentDir = (() => {
+    const home = homedir()
+    const raw = args.agentDir?.trim() || env.VELA_DIR?.trim()
+    if (raw) return resolve(raw.replace(/^~(?=[/\\]|$)/, () => home))
+    try {
+      return selectEnvironment(env).agentDir
+    } catch {
+      return join(home, '.vela')
+    }
+  })()
+  process.exit(
+    await runProjectCommand({
+      command: args.project,
+      agentDir: projectAgentDir,
+      cwd: process.cwd(),
+      hostEnv: env,
+    }),
+  )
+}
 const environment = (() => {
   try {
     const selected = selectEnvironment(env, args.agentDir)
