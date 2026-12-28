@@ -44,6 +44,29 @@ const DEFAULT_PREFERENCES: DesktopPreferences = {
   chatTextSize: 'default',
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject whitespace and C0/C1 controls in utilityModel identifiers
+const UTILITY_MODEL_UNSAFE_RE = /[\s\x00-\x1f\x7f-\x9f]/
+
+export function normalizeUtilityModelPreference(
+  value: unknown,
+): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (
+    !trimmed ||
+    trimmed.length > 256 ||
+    UTILITY_MODEL_UNSAFE_RE.test(trimmed)
+  ) {
+    return undefined
+  }
+  const lower = trimmed.toLowerCase()
+  if (lower === 'default' || lower === 'deepseek-flash') return undefined
+  if (lower === 'off') return 'off'
+  const slash = trimmed.indexOf('/')
+  if (slash <= 0 || slash >= trimmed.length - 1) return undefined
+  return trimmed
+}
+
 function resolvePreferencesPath(userDataDir?: string): string {
   const override = process.env.VELA_DESKTOP_PREFERENCES_PATH?.trim()
   if (override) return override
@@ -246,6 +269,7 @@ function readPreferences(filePath: string): {
     notificationStyle?: unknown
     mobileBridgeEnabled?: unknown
     defaultDriver?: unknown
+    utilityModel?: unknown
     defaultTerminal?: unknown
     terminalAppearance?: unknown
     terminalFontSize?: unknown
@@ -272,6 +296,7 @@ function readPreferences(filePath: string): {
     isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
       ? parsed.defaultDriver
       : undefined
+  const utilityModel = normalizeUtilityModelPreference(parsed.utilityModel)
   const defaultTerminal: TerminalAppId | undefined =
     isTerminalAppId(parsed.defaultTerminal) && parsed.defaultTerminal !== 'auto'
       ? parsed.defaultTerminal
@@ -304,42 +329,104 @@ function readPreferences(filePath: string): {
       ? parsed.locale
       : undefined
   return {
-    prefs: {
-      ...(locale ? { locale } : {}),
-      ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
-      ...(parsed.notificationsMuted === true
-        ? { notificationsMuted: true }
-        : {}),
-      ...(notificationStyle ? { notificationStyle } : {}),
-      ...(parsed.mobileBridgeEnabled === true
-        ? { mobileBridgeEnabled: true }
-        : {}),
-      ...(defaultDriver ? { defaultDriver } : {}),
-      ...(defaultTerminal ? { defaultTerminal } : {}),
-      ...(terminalAppearance ? { terminalAppearance } : {}),
-      ...(terminalFontSize !== undefined ? { terminalFontSize } : {}),
-      ...(terminalWidthMode ? { terminalWidthMode } : {}),
+    prefs: buildSharedPreferenceFields({
+      locale,
+      automaticUpdatesFalse: parsed.automaticUpdates === false,
+      notificationsMuted: parsed.notificationsMuted === true,
+      notificationStyle,
+      mobileBridgeEnabled: parsed.mobileBridgeEnabled === true,
+      defaultDriver,
+      utilityModel,
+      defaultTerminal,
+      terminalAppearance,
+      terminalFontSize,
+      terminalWidthMode,
       stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
-      ...(themePreset ? { themePreset } : {}),
-      ...(themeAccent ? { themeAccent } : {}),
-      ...(parsed.themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
+      themePreset,
+      themeAccent,
+      themeSurfaceTintFalse: parsed.themeSurfaceTint === false,
       chatTextSize: isChatTextSize(parsed.chatTextSize)
         ? parsed.chatTextSize
         : DEFAULT_PREFERENCES.chatTextSize,
-      ...(parsed.reducedMotion === true ? { reducedMotion: true } : {}),
-      ...(zoomLevel !== undefined ? { zoomLevel } : {}),
-      ...(typeof parsed.sidebarCollapsed === 'boolean'
-        ? { sidebarCollapsed: parsed.sidebarCollapsed }
-        : {}),
-      ...(windowBounds ? { windowBounds } : {}),
-      ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
-      ...(Object.keys(workspacePreferences).length > 0
-        ? { workspacePreferences }
-        : {}),
-    },
+      reducedMotion: parsed.reducedMotion === true,
+      zoomLevel,
+      sidebarCollapsed:
+        typeof parsed.sidebarCollapsed === 'boolean'
+          ? parsed.sidebarCollapsed
+          : undefined,
+      windowBounds,
+      pinnedWorkspaces,
+      workspacePreferences,
+    }),
+  }
+}
+
+function buildSharedPreferenceFields(opts: {
+  locale?: DesktopPreferences['locale']
+  automaticUpdatesFalse: boolean
+  notificationsMuted: boolean
+  notificationStyle?: DesktopPreferences['notificationStyle']
+  mobileBridgeEnabled: boolean
+  defaultDriver?: DesktopPreferences['defaultDriver']
+  utilityModel?: DesktopPreferences['utilityModel']
+  defaultTerminal?: DesktopPreferences['defaultTerminal']
+  terminalAppearance?: DesktopPreferences['terminalAppearance']
+  terminalFontSize?: DesktopPreferences['terminalFontSize']
+  terminalWidthMode?: DesktopPreferences['terminalWidthMode']
+  stopDaemonOnQuit: boolean
+  theme: DesktopPreferences['theme']
+  themePreset?: DesktopPreferences['themePreset']
+  themeAccent?: DesktopPreferences['themeAccent']
+  themeSurfaceTintFalse: boolean
+  chatTextSize: DesktopPreferences['chatTextSize']
+  reducedMotion: boolean
+  zoomLevel?: DesktopPreferences['zoomLevel']
+  sidebarCollapsed?: DesktopPreferences['sidebarCollapsed']
+  windowBounds?: DesktopPreferences['windowBounds']
+  pinnedWorkspaces: string[]
+  workspacePreferences: Record<string, WorkspacePreference>
+}): DesktopPreferences {
+  return {
+    ...(opts.locale ? { locale: opts.locale } : {}),
+    ...(opts.automaticUpdatesFalse ? { automaticUpdates: false } : {}),
+    ...(opts.notificationsMuted ? { notificationsMuted: true } : {}),
+    ...(opts.notificationStyle
+      ? { notificationStyle: opts.notificationStyle }
+      : {}),
+    ...(opts.mobileBridgeEnabled ? { mobileBridgeEnabled: true } : {}),
+    ...(opts.defaultDriver ? { defaultDriver: opts.defaultDriver } : {}),
+    ...(opts.utilityModel ? { utilityModel: opts.utilityModel } : {}),
+    ...(opts.defaultTerminal ? { defaultTerminal: opts.defaultTerminal } : {}),
+    ...(opts.terminalAppearance
+      ? { terminalAppearance: opts.terminalAppearance }
+      : {}),
+    ...(opts.terminalFontSize !== undefined
+      ? { terminalFontSize: opts.terminalFontSize }
+      : {}),
+    ...(opts.terminalWidthMode
+      ? { terminalWidthMode: opts.terminalWidthMode }
+      : {}),
+    stopDaemonOnQuit: opts.stopDaemonOnQuit,
+    theme: opts.theme,
+    ...(opts.themePreset ? { themePreset: opts.themePreset } : {}),
+    ...(opts.themeAccent ? { themeAccent: opts.themeAccent } : {}),
+    ...(opts.themeSurfaceTintFalse ? { themeSurfaceTint: false } : {}),
+    chatTextSize: opts.chatTextSize,
+    ...(opts.reducedMotion ? { reducedMotion: true } : {}),
+    ...(opts.zoomLevel !== undefined ? { zoomLevel: opts.zoomLevel } : {}),
+    ...(typeof opts.sidebarCollapsed === 'boolean'
+      ? { sidebarCollapsed: opts.sidebarCollapsed }
+      : {}),
+    ...(opts.windowBounds ? { windowBounds: opts.windowBounds } : {}),
+    ...(opts.pinnedWorkspaces.length > 0
+      ? { pinnedWorkspaces: opts.pinnedWorkspaces }
+      : {}),
+    ...(Object.keys(opts.workspacePreferences).length > 0
+      ? { workspacePreferences: opts.workspacePreferences }
+      : {}),
   }
 }
 
@@ -395,6 +482,12 @@ export function savePreferences(
         ? patch.defaultDriver
         : undefined
       : current.defaultDriver
+  const utilityModel: string | undefined =
+    patch.utilityModel === null
+      ? undefined
+      : patch.utilityModel !== undefined
+        ? normalizeUtilityModelPreference(patch.utilityModel)
+        : normalizeUtilityModelPreference(current.utilityModel)
   const defaultTerminal: TerminalAppId | undefined =
     patch.defaultTerminal !== undefined
       ? isTerminalAppId(patch.defaultTerminal) &&
@@ -450,39 +543,38 @@ export function savePreferences(
         ? undefined
         : patch.locale
       : current.locale
-  const next: DesktopPreferences = {
-    ...(locale ? { locale } : {}),
-    ...((patch.automaticUpdates ?? current.automaticUpdates) === false
-      ? { automaticUpdates: false }
-      : {}),
-    ...(notificationsMuted === true ? { notificationsMuted: true } : {}),
-    ...(notificationStyle ? { notificationStyle } : {}),
-    ...(mobileBridgeEnabled === true ? { mobileBridgeEnabled: true } : {}),
-    ...(defaultDriver ? { defaultDriver } : {}),
-    ...(defaultTerminal ? { defaultTerminal } : {}),
-    ...(terminalAppearance ? { terminalAppearance } : {}),
-    ...(terminalFontSize !== undefined ? { terminalFontSize } : {}),
-    ...(terminalWidthMode ? { terminalWidthMode } : {}),
+  const next = buildSharedPreferenceFields({
+    locale,
+    automaticUpdatesFalse:
+      (patch.automaticUpdates ?? current.automaticUpdates) === false,
+    notificationsMuted: notificationsMuted === true,
+    notificationStyle,
+    mobileBridgeEnabled: mobileBridgeEnabled === true,
+    defaultDriver,
+    utilityModel,
+    defaultTerminal,
+    terminalAppearance,
+    terminalFontSize,
+    terminalWidthMode,
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit
-        : current.stopDaemonOnQuit,
+        : current.stopDaemonOnQuit === true,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
-    ...(themePreset ? { themePreset } : {}),
-    ...(themeAccent ? { themeAccent } : {}),
-    ...(themeSurfaceTint === false ? { themeSurfaceTint: false } : {}),
+    themePreset,
+    themeAccent,
+    themeSurfaceTintFalse: themeSurfaceTint === false,
     chatTextSize: isChatTextSize(patch.chatTextSize)
       ? patch.chatTextSize
       : current.chatTextSize,
-    ...(reducedMotion === true ? { reducedMotion: true } : {}),
-    ...(zoomLevel !== undefined ? { zoomLevel } : {}),
-    ...(typeof sidebarCollapsed === 'boolean' ? { sidebarCollapsed } : {}),
-    ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
-    ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
-    ...(Object.keys(workspacePreferences).length > 0
-      ? { workspacePreferences }
-      : {}),
-  }
+    reducedMotion: reducedMotion === true,
+    zoomLevel,
+    sidebarCollapsed:
+      typeof sidebarCollapsed === 'boolean' ? sidebarCollapsed : undefined,
+    windowBounds: patchedBounds,
+    pinnedWorkspaces,
+    workspacePreferences,
+  })
   mkdirSync(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
   try {

@@ -1,4 +1,5 @@
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { stripShellWrapper } from '../../shared/herdr-step-summary.ts'
 import {
   createTranslator,
   type SupportedLocale,
@@ -10,8 +11,11 @@ export {
   type CollapsedStepImage,
   collectCollapsedStepImages,
   collectProcessStepMetrics,
+  findTurnStepGroupMeta,
   groupCompletedParts,
   resolveMessageBlocks,
+  resolveSettledStepSummaryLabel,
+  type StepGroupSummaryMeta,
   splitCompletedBlocks,
 } from './step-block-grouping.ts'
 
@@ -31,25 +35,9 @@ export type NormalizedTool = {
   arg: string
 }
 
-const SHELL_WRAPPER_RE =
-  /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+(?:-[a-z]*c[a-z]*|-lc)\s+([\s\S]+)$/
 const MCP_TOOL_RE = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/
 
-/** Strip redundant `/bin/zsh -lc '...'` shell wrapper for scannable row display. */
-export function stripShellWrapper(raw: string): string {
-  const trimmed = raw.trim()
-  const match = SHELL_WRAPPER_RE.exec(trimmed)
-  if (!match?.[1]) return trimmed
-  const inner = match[1].trim()
-  if (
-    inner.length >= 2 &&
-    ((inner.startsWith("'") && inner.endsWith("'")) ||
-      (inner.startsWith('"') && inner.endsWith('"')))
-  ) {
-    return inner.slice(1, -1).trim()
-  }
-  return inner
-}
+export { stripShellWrapper }
 
 const TOOL_ARG_KEYS = [
   'path',

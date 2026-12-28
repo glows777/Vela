@@ -86,6 +86,8 @@ export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
 export const HERDR_ATTACH_CONTROL = 'vela:herdr-attach-control'
 export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
 export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
+export const HERDR_REPLY_SUGGESTIONS = 'vela:herdr-reply-suggestions'
+export const HERDR_STEP_SUMMARY = 'vela:herdr-step-summary'
 export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */
@@ -138,6 +140,8 @@ export const HERDR_METHODS = [
   'cancelSideChat',
   'closeSideChat',
   'listCommands',
+  'getReplySuggestions',
+  'getStepSummaries',
   // Model / effort / mode control
   'getModelControl',
   'applyModelChange',

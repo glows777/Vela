@@ -19,6 +19,8 @@ public enum BridgePushEvent: Sendable, Equatable {
     case snapshot(HerdrSnapshot)
     case transcript(HerdrTranscriptState<ChatMessage>)
     case livePreview(HerdrLivePreview)
+    case replySuggestions(HerdrReplySuggestionsState)
+    case stepSummary(HerdrStepSummaryUpdate)
     case attachEvent(streamId: String, event: HerdrAttachEvent)
     case project(ProjectBridgeEvent)
     case ptyFrame(PTYFrame)
@@ -102,6 +104,14 @@ public enum BridgeWireParser {
         let data: HerdrLivePreview
     }
 
+    private struct ReplySuggestionsEnvelope: Decodable {
+        let data: HerdrReplySuggestionsState
+    }
+
+    private struct StepSummaryEnvelope: Decodable {
+        let data: HerdrStepSummaryUpdate
+    }
+
     private struct AttachEnvelope: Decodable {
         let data: HerdrAttachEvent
     }
@@ -152,6 +162,12 @@ public enum BridgeWireParser {
             case "livePreview":
                 let env = try decoder.decode(LivePreviewEnvelope.self, from: rawData)
                 return .event(.livePreview(env.data))
+            case "replySuggestions":
+                let env = try decoder.decode(ReplySuggestionsEnvelope.self, from: rawData)
+                return .event(.replySuggestions(env.data))
+            case "stepSummary":
+                let env = try decoder.decode(StepSummaryEnvelope.self, from: rawData)
+                return .event(.stepSummary(env.data))
             case "attach":
                 guard let streamId = eventProbe.streamId, !streamId.isEmpty else {
                     throw BridgeClientError.invalidEnvelope("Attach event is missing streamId.")

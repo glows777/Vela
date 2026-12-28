@@ -9,8 +9,10 @@ import type { StreamDeltaEvent } from '@glows777/vela'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrLivePreview,
+  HerdrReplySuggestionsState,
   HerdrSettings,
   HerdrSnapshot,
+  HerdrStepSummaryUpdate,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
@@ -72,6 +74,12 @@ export type HerdrRuntime = {
   ): () => void
   subscribeLivePreview(
     listener: (preview: HerdrLivePreview) => void,
+  ): () => void
+  subscribeReplySuggestions(
+    listener: (state: HerdrReplySuggestionsState) => void,
+  ): () => void
+  subscribeStepSummary(
+    listener: (update: HerdrStepSummaryUpdate) => void,
   ): () => void
   setPaused(paused: boolean): void
   notifyWindowFocused(): void
@@ -186,6 +194,7 @@ export function createHerdrRuntime(
   const {
     sessionTitleService,
     transcriptService,
+    intelligenceService,
     sideChatService,
     queueService,
     checkpointStore,
@@ -221,7 +230,8 @@ export function createHerdrRuntime(
   const emitTranscript = (state: HerdrTranscriptState<Message>) => {
     services.rememberTranscriptMeta(state)
     if (disposed || paused) return
-    for (const listener of transcriptListeners) listener(state)
+    const enriched = intelligenceService.enrichTranscript(state)
+    for (const listener of transcriptListeners) listener(enriched)
   }
 
   const emitLivePreview = (preview: HerdrLivePreview) => {
@@ -242,6 +252,7 @@ export function createHerdrRuntime(
     transcriptService.markTerminalClosed(address)
     sleepService.forgetTerminal(address)
     transportRetryService.cancel(address)
+    intelligenceService.replySuggestionService.cancelTerminal(address)
   })
   const unsubscribeClientDelta = client.subscribeDelta(emitSnapshotDelta)
   const unsubscribeClient = client.subscribe((snapshot) => {
@@ -284,6 +295,7 @@ export function createHerdrRuntime(
       if (activeChanged) services.syncNotificationActiveTerminals()
     }
     knownAddresses = nextAddresses
+    intelligenceService.observeSnapshot(snapshot)
     sleepService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
@@ -378,6 +390,12 @@ export function createHerdrRuntime(
         livePreviewListeners.delete(listener)
       }
     },
+    subscribeReplySuggestions: (listener) =>
+      disposed
+        ? () => {}
+        : intelligenceService.subscribeReplySuggestions(listener),
+    subscribeStepSummary: (listener) =>
+      disposed ? () => {} : intelligenceService.subscribeStepSummary(listener),
     setPaused(nextPaused: boolean): void {
       if (disposed) return
       if (nextPaused) {

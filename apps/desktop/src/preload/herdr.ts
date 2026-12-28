@@ -6,17 +6,21 @@ import {
   HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
+  HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
   HERDR_SNAPSHOT_DELTA,
+  HERDR_STEP_SUMMARY,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrAttachControl,
   type HerdrAttachEvent,
   type HerdrAttachInfo,
   type HerdrBridge,
   type HerdrLivePreview,
+  type HerdrReplySuggestionsState,
   type HerdrRequest,
   type HerdrSnapshot,
+  type HerdrStepSummaryUpdate,
   type HerdrTranscriptState,
 } from '../shared/herdr.ts'
 import {
@@ -41,6 +45,8 @@ type HerdrCustomBridgeKey =
   | 'attach'
   | 'onTranscriptUpdate'
   | 'onLivePreview'
+  | 'onReplySuggestions'
+  | 'onStepSummary'
   | 'onNavigateTerminal'
   | 'getHostContextHookStatus'
   | 'manageHostContextHook'
@@ -119,6 +125,8 @@ const HERDR_PROXY_METHODS: Readonly<
   getModelControl: ['terminal', 'refresh'],
   applyModelChange: ['input'],
   listCommands: ['terminal'],
+  getReplySuggestions: ['terminal'],
+  getStepSummaries: ['terminal', 'keys'],
   enqueueMessage: ['input'],
   steerMessage: ['input'],
   sendQueuedNow: ['input'],
@@ -284,6 +292,26 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ipcRenderer.on(HERDR_LIVE_PREVIEW, wrapped)
       return () => {
         ipcRenderer.off(HERDR_LIVE_PREVIEW, wrapped)
+      }
+    },
+    onReplySuggestions(listener) {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        state: HerdrReplySuggestionsState,
+      ) => listener(state)
+      ipcRenderer.on(HERDR_REPLY_SUGGESTIONS, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_REPLY_SUGGESTIONS, wrapped)
+      }
+    },
+    onStepSummary(listener) {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        update: HerdrStepSummaryUpdate,
+      ) => listener(update)
+      ipcRenderer.on(HERDR_STEP_SUMMARY, wrapped)
+      return () => {
+        ipcRenderer.off(HERDR_STEP_SUMMARY, wrapped)
       }
     },
     onNavigateTerminal(listener) {

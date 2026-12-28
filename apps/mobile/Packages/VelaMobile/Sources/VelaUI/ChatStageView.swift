@@ -226,7 +226,7 @@ public struct ChatStageView: View {
             guard session.connectionStatus.isConnected else { return }
             await controller.watchTranscriptLifecycle(terminal: terminal, session: session)
         }
-        .task(id: approvalTaskKey) {
+        .task(id: ChatStageController.approvalTaskKey(terminal: terminal, isConnected: session.connectionStatus.isConnected)) {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             if terminal.isBlocked {
                 await controller.refreshApproval(terminal: terminal, session: session)
@@ -234,13 +234,20 @@ public struct ChatStageView: View {
                 controller.clearApproval()
             }
         }
-        .task(id: modelControlTaskKey) {
+        .task(id: ChatStageController.modelControlTaskKey(terminal: terminal, transcript: controller.transcriptState, isConnected: session.connectionStatus.isConnected)) {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             await controller.loadModelControl(terminal: terminal, refresh: false, session: session)
         }
         .task(id: "\(terminal.address)::\(terminal.cwd)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected, terminal.isLive else { return }
             await controller.loadSlashCommands(terminal: terminal, session: session)
+        }
+        .task(id: ChatStageController.replySuggestionsTaskKey(terminal: terminal, isConnected: session.connectionStatus.isConnected, isWorking: isWorking, turns: currentTurns)) {
+            guard session.connectionStatus.isConnected, terminal.isLive else {
+                controller.clearReplySuggestions()
+                return
+            }
+            await controller.loadReplySuggestions(terminal: terminal, session: session)
         }
         .onChange(of: terminal.address) { _, newAddress in
             bottomPinTask?.cancel()
@@ -611,6 +618,7 @@ public struct ChatStageView: View {
                 isLiveTurn: isLiveTurn,
                 isLatestAssistantTurn: isLatestAssistantTurn,
                 mcpAppsByToolId: controller.transcriptState?.mcpAppsByToolId ?? [:],
+                stepSummariesByKey: controller.stepSummariesByKey,
                 session: session,
                 onSendToAgent: terminal.isLive ? sendIntelligentUiHandler : nil,
                 onOpenWorkspaceInspector: onOpenWorkspaceInspector,
@@ -694,6 +702,12 @@ public struct ChatStageView: View {
                 contextUsage: controller.transcriptState?.contextUsage,
                 composerError: controller.composerError,
                 hasScheduledSend: scheduled != nil,
+                replyChips: controller.visibleReplyChips(terminal: terminal, isWorking: isWorking, turns: currentTurns),
+                onSendReplyChip: { chip in
+                    controller.dismissReplySuggestions(terminal: terminal, turns: currentTurns)
+                    sendIntelligentUiHandler(chip)
+                },
+                onEditReplyChip: { chip in controller.draft = chip },
                 onSend: {
                     let canOpenRewind =
                         terminal.machine == nil &&
@@ -761,24 +775,6 @@ public struct ChatStageView: View {
                 }
             )
         }
-    }
-
-    private var approvalTaskKey: String {
-        let state = terminal.status?.state ?? ""
-        let msg = terminal.status?.msg ?? ""
-        let statusMs = terminal.statusMs ?? 0
-        let fgPid = terminal.foreground?.pid ?? 0
-        let conn = session.connectionStatus.isConnected ? 1 : 0
-        return "\(terminal.address)::\(state)::\(msg)::\(statusMs)::\(terminal.turn)::\(fgPid)::\(conn)"
-    }
-
-    private var modelControlTaskKey: String {
-        let state = terminal.status?.state ?? ""
-        let model = controller.transcriptState?.model ?? ""
-        let effort = controller.transcriptState?.effort ?? ""
-        let mode = controller.transcriptState?.permissionMode ?? ""
-        let conn = session.connectionStatus.isConnected ? 1 : 0
-        return "\(terminal.address)::\(state)::\(terminal.turn)::\(model)::\(effort)::\(mode)::\(conn)"
     }
 
     private func triggerLoadEarlier(proxy: ScrollViewProxy, manual: Bool) {

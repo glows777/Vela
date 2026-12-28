@@ -256,13 +256,27 @@ export async function savePreferences(
   if (touchesTerminalPrefs) beginTerminalPrefSave()
   const prev = snapshot.settings
   if (prev) {
-    const { terminalFontSize: patchFontSize, ...restInput } = input
+    const {
+      terminalFontSize: patchFontSize,
+      utilityModel: patchUtilityModel,
+      ...restInput
+    } = input
     const optimistic: SettingsState = { ...prev, ...restInput }
     if (patchFontSize === null) {
       delete optimistic.terminalFontSize
     } else if (patchFontSize !== undefined) {
       const normalized = normalizeTerminalFontSize(patchFontSize)
       if (normalized !== undefined) optimistic.terminalFontSize = normalized
+    }
+    if (patchUtilityModel === null) {
+      delete optimistic.utilityModel
+    } else if (patchUtilityModel !== undefined) {
+      const trimmed = patchUtilityModel.trim()
+      if (!trimmed || trimmed.toLowerCase() === 'default') {
+        delete optimistic.utilityModel
+      } else {
+        optimistic.utilityModel = trimmed
+      }
     }
     if (input.locale !== undefined) {
       if (input.locale === 'system') delete optimistic.resolvedLocale

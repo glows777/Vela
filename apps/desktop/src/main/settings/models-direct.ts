@@ -17,8 +17,6 @@ import {
   fileCredentialStore,
   loadModels,
   memoryCredentialStore,
-  type OAuthCredential,
-  type OAuthLogin,
   type ProviderConfig,
   type ProviderDefinition,
 } from '@glows777/vela'
@@ -40,20 +38,24 @@ import type {
   DirectModelProviderInput,
   DirectModelsConfigState,
 } from '../../shared/models-config.ts'
-import { loadPreferences, savePreferences } from '../preferences.ts'
+import {
+  loadPreferences,
+  normalizeUtilityModelPreference,
+  savePreferences,
+} from '../preferences.ts'
 import {
   DIRECT_PROVIDER_APIS,
+  detectRotatedOAuth,
   interpolateEnv,
   isPlainObject,
   readRawAuth,
   readRawConfig,
+  resolveDirectProviderCredential,
   updateAuthJson,
   updateConfigJson,
 } from './models-direct-store.ts'
 
 const VERIFY_TIMEOUT_MS = 60_000
-const OAUTH_MIN_VALIDITY_MS = 5 * 60 * 1000
-const OAUTH_REFRESH_TIMEOUT_MS = 15_000
 const VELA_THINKING_LEVELS: readonly (ThinkingLevel | 'max')[] = [
   'off',
   'minimal',
@@ -155,46 +157,6 @@ function validateModelSetup(raw: unknown): ModelSetup {
   }
 }
 
-function expiresSoon(credential: OAuthCredential): boolean {
-  return Date.now() + OAUTH_MIN_VALIDITY_MS >= credential.expires
-}
-
-function rotatedOAuth(
-  stored: Credential | undefined,
-  checked: Credential | undefined,
-): Credential | undefined {
-  if (stored?.type !== 'oauth' || checked?.type !== 'oauth') return undefined
-  return checked.access === stored.access && checked.refresh === stored.refresh
-    ? undefined
-    : checked
-}
-
-async function resolveProviderCredential(
-  store: CredentialStore,
-  provider: string,
-  oauth: OAuthLogin | undefined,
-): Promise<Credential | undefined> {
-  const stored = store.get(provider)
-  if (stored?.type !== 'oauth' || !expiresSoon(stored)) return stored
-  if (!oauth?.refresh) {
-    throw new Error(
-      `The OAuth token for ${provider} has expired and the provider cannot refresh it; run /login ${provider} to sign in again`,
-    )
-  }
-  const refresh = oauth.refresh.bind(oauth)
-  try {
-    return await store.modify(provider, async (current) => {
-      if (current?.type !== 'oauth' || !expiresSoon(current)) return undefined
-      return refresh(current, AbortSignal.timeout(OAUTH_REFRESH_TIMEOUT_MS))
-    })
-  } catch (error) {
-    throw new Error(
-      `Refreshing the OAuth token for ${provider} failed: ${error instanceof Error ? error.message : String(error)}. Run /login ${provider} to sign in again`,
-      { cause: error },
-    )
-  }
-}
-
 async function verifyProviderWithDefinition(input: {
   provider: string
   model: string
@@ -206,7 +168,9 @@ async function verifyProviderWithDefinition(input: {
   const resolved = definition.createModel(model, {
     provider,
     credential: () =>
-      resolveProviderCredential(credentials, provider, definition.oauth),
+      resolveDirectProviderCredential(credentials, provider, definition.oauth, {
+        strict: true,
+      }),
     channel: () => undefined,
   })
   const verifiable = resolved as unknown as {
@@ -323,6 +287,7 @@ export function readDirectModelsConfig(
   const defaultDriver: EngineId = isEngine(prefs.defaultDriver)
     ? prefs.defaultDriver
     : 'vela'
+  const utilityModel = normalizeUtilityModelPreference(prefs.utilityModel)
 
   return {
     folder: options.agentDir,
@@ -333,6 +298,7 @@ export function readDirectModelsConfig(
     ...(rawModel ? { model: rawModel } : {}),
     ...(rawThinking ? { thinkingLevel: rawThinking } : {}),
     defaultDriver,
+    ...(utilityModel ? { utilityModel } : {}),
     setup,
     providers,
   }
@@ -407,7 +373,7 @@ export async function saveDirectModelSetup(
     } catch (error) {
       const kept =
         input.key === undefined
-          ? rotatedOAuth(stored, memory.get(input.provider))
+          ? detectRotatedOAuth(stored, memory.get(input.provider))
           : undefined
       if (kept) {
         await activeCredStore.modify(input.provider, async () => kept)
@@ -431,7 +397,7 @@ export async function saveDirectModelSetup(
 
   const rotated =
     input.key === undefined
-      ? rotatedOAuth(stored, memory.get(input.provider))
+      ? detectRotatedOAuth(stored, memory.get(input.provider))
       : undefined
   if (input.key) {
     updateAuthJson(options.agentDir, (current) => ({
@@ -665,6 +631,37 @@ export function setDirectDefaultDriver(
   }
   savePreferences(
     { defaultDriver: driver },
+    options.userDataDir ?? options.agentDir,
+  )
+  return readDirectModelsConfig(options)
+}
+
+/** Updates optional background `utilityModel` preference (`null`/empty = default `deepseek-flash`, `'off'`, or `provider/model`). */
+export function setDirectUtilityModel(
+  options: DirectModelsConfigOptions,
+  rawUtilityModel: unknown,
+): DirectModelsConfigState {
+  let normalized: string | null
+  if (
+    rawUtilityModel === null ||
+    rawUtilityModel === undefined ||
+    (typeof rawUtilityModel === 'string' &&
+      (rawUtilityModel.trim() === '' ||
+        rawUtilityModel.trim().toLowerCase() === 'default' ||
+        rawUtilityModel.trim().toLowerCase() === 'deepseek-flash'))
+  ) {
+    normalized = null
+  } else {
+    const valid = normalizeUtilityModelPreference(rawUtilityModel)
+    if (!valid) {
+      throw new Error(
+        'Choose Default (deepseek-flash), Off, or a provider/model identifier',
+      )
+    }
+    normalized = valid
+  }
+  savePreferences(
+    { utilityModel: normalized },
     options.userDataDir ?? options.agentDir,
   )
   return readDirectModelsConfig(options)

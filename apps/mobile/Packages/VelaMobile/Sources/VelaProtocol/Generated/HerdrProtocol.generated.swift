@@ -507,6 +507,8 @@ public extension GeneratedProtocol {
         public var runningCount: Int
         public var errorCount: Int
         public var summaryLabel: String
+        public var segmentKey: String?
+        public var localizedSummary: HerdrLocalizedSummary?
 
         public init(
             id: String,
@@ -515,7 +517,9 @@ public extension GeneratedProtocol {
             commandCount: Int,
             runningCount: Int,
             errorCount: Int,
-            summaryLabel: String
+            summaryLabel: String,
+            segmentKey: String? = nil,
+            localizedSummary: HerdrLocalizedSummary? = nil
         ) {
             self.id = id
             self.items = items
@@ -524,6 +528,8 @@ public extension GeneratedProtocol {
             self.runningCount = runningCount
             self.errorCount = errorCount
             self.summaryLabel = summaryLabel
+            self.segmentKey = segmentKey
+            self.localizedSummary = localizedSummary
         }
     }
 
@@ -1511,6 +1517,19 @@ public extension GeneratedProtocol {
         case pty
     }
 
+    struct HerdrLocalizedSummary: Codable, Sendable, Equatable {
+        public var en: String
+        public var zh: String
+
+        public init(
+            en: String,
+            zh: String
+        ) {
+            self.en = en
+            self.zh = zh
+        }
+    }
+
     struct HerdrMachine: Codable, Sendable, Equatable {
         public var name: String
         public var target: String
@@ -2157,6 +2176,25 @@ public extension GeneratedProtocol {
             try container.encode(branchDeleted, forKey: .branchDeleted)
             try container.encode(deletedBranch, forKey: .deletedBranch)
             try container.encode(inspection, forKey: .inspection)
+        }
+    }
+
+    struct HerdrReplySuggestionsState: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var turnHash: String
+        public var chips: [String]
+        public var pending: Bool
+
+        public init(
+            terminal: String,
+            turnHash: String,
+            chips: [String],
+            pending: Bool
+        ) {
+            self.terminal = terminal
+            self.turnHash = turnHash
+            self.chips = chips
+            self.pending = pending
         }
     }
 
@@ -3528,6 +3566,35 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrStepSummariesResult: Codable, Sendable, Equatable {
+        public var summaries: [String: HerdrLocalizedSummary]
+        public var pending: [String]
+
+        public init(
+            summaries: [String: HerdrLocalizedSummary],
+            pending: [String]
+        ) {
+            self.summaries = summaries
+            self.pending = pending
+        }
+    }
+
+    struct HerdrStepSummaryUpdate: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var segmentKey: String
+        public var summary: HerdrLocalizedSummary
+
+        public init(
+            terminal: String,
+            segmentKey: String,
+            summary: HerdrLocalizedSummary
+        ) {
+            self.terminal = terminal
+            self.segmentKey = segmentKey
+            self.summary = summary
+        }
+    }
+
     struct HerdrTab: Codable, Sendable, Equatable {
         public var id: String
         public var name: String
@@ -4868,6 +4935,8 @@ public extension GeneratedProtocol {
         case cancelSideChat
         case closeSideChat
         case listCommands
+        case getReplySuggestions
+        case getStepSummaries
         case getModelControl
         case applyModelChange
         case resumeTerminal

@@ -16,11 +16,15 @@ import {
   HERDR_HOST_CONTEXT_HOOK,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
+  HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
   HERDR_SNAPSHOT_DELTA,
+  HERDR_STEP_SUMMARY,
   HERDR_TRANSCRIPT_UPDATE,
   type HerdrLivePreview,
+  type HerdrReplySuggestionsState,
   type HerdrSnapshot,
+  type HerdrStepSummaryUpdate,
   type HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { createSnapshotDeltaSender } from '../../shared/herdr-snapshot-delta.ts'
@@ -238,10 +242,33 @@ export function setupHerdrIpc(
     }
   }
 
+  const broadcastReplySuggestions = (state: HerdrReplySuggestionsState) => {
+    if (disposed) return
+    for (const window of getMainWindows()) {
+      if (window.isVisible()) {
+        window.webContents.send(HERDR_REPLY_SUGGESTIONS, state)
+      }
+    }
+  }
+
+  const broadcastStepSummary = (update: HerdrStepSummaryUpdate) => {
+    if (disposed) return
+    for (const window of getMainWindows()) {
+      if (window.isVisible()) {
+        window.webContents.send(HERDR_STEP_SUMMARY, update)
+      }
+    }
+  }
+
   const unsubscribeSnapshot = runtime.subscribeSnapshot(broadcast)
   const unsubscribeTranscript = runtime.subscribeTranscript(broadcastTranscript)
   const unsubscribeLivePreview =
     runtime.subscribeLivePreview(broadcastLivePreview)
+  const unsubscribeReplySuggestions = runtime.subscribeReplySuggestions(
+    broadcastReplySuggestions,
+  )
+  const unsubscribeStepSummary =
+    runtime.subscribeStepSummary(broadcastStepSummary)
 
   const router = extras?.router ?? createHostServiceRouter()
   const herdrDomain = registerHerdrDomain(router, runtime)
@@ -323,6 +350,8 @@ export function setupHerdrIpc(
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
+      unsubscribeReplySuggestions()
+      unsubscribeStepSummary()
       requestHandler.dispose()
       herdrDomain.dispose()
       hostContextHookHandler.dispose()

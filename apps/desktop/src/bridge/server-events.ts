@@ -267,33 +267,35 @@ export function attachBridgeRuntimeEvents(params: {
     },
   )
 
-  const unsubscribeTranscript = runtime.subscribeTranscript((state) => {
+  const broadcastWatched = (
+    terminal: string,
+    event: 'transcript' | 'livePreview' | 'replySuggestions' | 'stepSummary',
+    data: unknown,
+  ) => {
     if (isDisposed() || clients.size === 0) return
     let wire: string | undefined
     for (const client of clients.values()) {
-      if (!client.watchedTerminals.has(state.terminal)) continue
-      wire ??= JSON.stringify({
-        type: 'event',
-        event: 'transcript',
-        data: state,
-      })
+      if (!client.watchedTerminals.has(terminal)) continue
+      wire ??= JSON.stringify({ type: 'event', event, data })
       sendTextSafe(client, wire, onError)
     }
-  })
+  }
 
-  const unsubscribeLivePreview = runtime.subscribeLivePreview((preview) => {
-    if (isDisposed() || clients.size === 0) return
-    let wire: string | undefined
-    for (const client of clients.values()) {
-      if (!client.watchedTerminals.has(preview.terminal)) continue
-      wire ??= JSON.stringify({
-        type: 'event',
-        event: 'livePreview',
-        data: preview,
-      })
-      sendTextSafe(client, wire, onError)
-    }
-  })
+  const unsubscribeTranscript = runtime.subscribeTranscript((state) =>
+    broadcastWatched(state.terminal, 'transcript', state),
+  )
+
+  const unsubscribeLivePreview = runtime.subscribeLivePreview((preview) =>
+    broadcastWatched(preview.terminal, 'livePreview', preview),
+  )
+
+  const unsubscribeReplySuggestions = runtime.subscribeReplySuggestions(
+    (state) => broadcastWatched(state.terminal, 'replySuggestions', state),
+  )
+
+  const unsubscribeStepSummary = runtime.subscribeStepSummary((update) =>
+    broadcastWatched(update.terminal, 'stepSummary', update),
+  )
 
   const unsubscribeProjects = projectRuntime
     ? projectRuntime.subscribe((event) => {
@@ -321,6 +323,8 @@ export function attachBridgeRuntimeEvents(params: {
       unsubscribeSnapshot()
       unsubscribeTranscript()
       unsubscribeLivePreview()
+      unsubscribeReplySuggestions()
+      unsubscribeStepSummary()
       unsubscribeProjects?.()
     },
   }

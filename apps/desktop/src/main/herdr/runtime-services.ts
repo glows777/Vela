@@ -34,6 +34,10 @@ import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
+import {
+  createHerdrIntelligenceServices,
+  type HerdrIntelligenceService,
+} from './intelligence-wiring.ts'
 import { launchHerdrTerminal } from './launch.ts'
 import { HerdrModelControlService } from './model-service.ts'
 import {
@@ -121,6 +125,7 @@ export type HerdrRuntimeExtras = {
 export type HerdrRuntimeServices = {
   readonly sessionTitleService: HerdrSessionTitleService
   readonly transcriptService: HerdrTranscriptService
+  readonly intelligenceService: HerdrIntelligenceService
   readonly sideChatService: HerdrSideChatService
   readonly queueService: HerdrQueueService
   readonly checkpointStore: HerdrCheckpointStore
@@ -189,6 +194,12 @@ export function createHerdrRuntimeServices(params: {
       const state = await transcriptService.getTranscript(address, false, false)
       return formatVelaTranscriptSummary(state.messages)
     },
+    userDataDir: extras?.userDataDir,
+  })
+  const intelligenceService = createHerdrIntelligenceServices({
+    client,
+    transcriptService,
+    agentDir: extras?.velaAgentDir,
     userDataDir: extras?.userDataDir,
   })
   const slashCommandService = new HerdrSlashCommandService({
@@ -441,6 +452,7 @@ export function createHerdrRuntimeServices(params: {
     getSettings,
     saveSettings,
     sideChatService,
+    intelligenceService,
     modelControlService,
     slashCommandService,
     queueService,
@@ -463,6 +475,7 @@ export function createHerdrRuntimeServices(params: {
   return {
     sessionTitleService,
     transcriptService,
+    intelligenceService,
     sideChatService,
     queueService,
     checkpointStore,
@@ -498,6 +511,7 @@ export function createHerdrRuntimeServices(params: {
       attachmentImageReader.clear()
       assistantImageReader.clear()
       sideChatService.dispose()
+      intelligenceService.dispose()
       sessionTitleService.dispose()
       transcriptService.dispose()
     },

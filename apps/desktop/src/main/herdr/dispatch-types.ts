@@ -15,6 +15,7 @@ import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import type { HerdrAssistantImageReader } from './assistant-images.ts'
 import type { HerdrAttachmentImageReader } from './attachment-images.ts'
 import type { HerdrBranchServiceLike } from './branch.ts'
+import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
 import type { HerdrModelServiceLike } from './model-ipc.ts'
 import type { HerdrPermissionServiceLike } from './permission-service.ts'
@@ -39,6 +40,10 @@ export type HerdrDispatchExtras = {
   getSettings?: () => HerdrSettings
   saveSettings?: (patch: Partial<HerdrSettings>) => HerdrSettings
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
+  intelligenceService?: Pick<
+    HerdrIntelligenceService,
+    'enrichTranscript' | 'getReplySuggestions' | 'getStepSummaries'
+  >
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike
   queueService?: HerdrQueueServiceLike

@@ -32,6 +32,11 @@ public final class ChatStageController {
     public private(set) var slashCommands: [HerdrSlashCommand] = []
     public private(set) var commandsLoaded = false
 
+    public internal(set) var replySuggestions: [String] = []
+    public internal(set) var stepSummariesByKey: [String: HerdrLocalizedSummary] = [:]
+    var dismissedReplyTurnKey: String?
+    var activeReplyTurnHash = ""
+
     public private(set) var candidates: [HerdrTranscriptCandidate] = []
     public private(set) var isLoadingCandidates = false
     public private(set) var candidatesError: String?
@@ -147,6 +152,9 @@ public final class ChatStageController {
 
         slashCommands = []
         commandsLoaded = false
+        replySuggestions = []
+        dismissedReplyTurnKey = nil
+        activeReplyTurnHash = ""
 
         candidates = []
         isLoadingCandidates = false
@@ -218,6 +226,7 @@ public final class ChatStageController {
                 switch event {
                 case .transcript(let incoming) where incoming.terminal == address:
                     self.transcriptState = incoming
+                    self.hydrateStepSummaries(from: incoming)
                     self.pruneConfirmedOptimistic(against: incoming.messages)
                     self.transcriptError = incoming.error
                 case .livePreview(let preview) where preview.terminal == address:
@@ -225,6 +234,10 @@ public final class ChatStageController {
                         || (preview.text?.isEmpty == false)
                         || (preview.thinking?.isEmpty == false)
                     self.livePreview = hasContent ? preview : nil
+                case .replySuggestions(let state) where state.terminal == address:
+                    self.handleReplySuggestionsEvent(state)
+                case .stepSummary(let update) where update.terminal == address:
+                    self.handleStepSummaryEvent(update)
                 default:
                     break
                 }
@@ -268,6 +281,7 @@ public final class ChatStageController {
             )
             guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = state
+            hydrateStepSummaries(from: state)
             consecutiveEmptyAutoloads = 0
             pruneConfirmedOptimistic(against: state.messages)
             transcriptError = state.error
@@ -309,6 +323,7 @@ public final class ChatStageController {
             let updated = try await session.loadEarlierTranscript(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return nil }
             transcriptState = updated
+            hydrateStepSummaries(from: updated)
             let grew = updated.messages.count > previousCount
             if grew {
                 consecutiveEmptyAutoloads = 0
@@ -362,6 +377,7 @@ public final class ChatStageController {
             )
             guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = bound
+            hydrateStepSummaries(from: bound)
             consecutiveEmptyAutoloads = 0
             transcriptError = bound.error
         } catch is CancellationError {

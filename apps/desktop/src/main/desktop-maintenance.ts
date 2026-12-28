@@ -287,6 +287,7 @@ export function applyDesktopPreferences(
     locale,
     resolvedLocale,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
+    ...(prefs.utilityModel ? { utilityModel: prefs.utilityModel } : {}),
     defaultTerminal: prefs.defaultTerminal ?? 'auto',
     terminalAppearance: prefs.terminalAppearance ?? 'system',
     ...(typeof prefs.terminalFontSize === 'number'

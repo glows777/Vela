@@ -16,6 +16,7 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   type HerdrLivePreview,
+  type HerdrLocalizedSummary,
   type HerdrSleepState,
   type HerdrTerminal,
   type HerdrTranscriptCandidate,
@@ -34,6 +35,7 @@ import {
   ConversationStage,
   type ScrollAnchor,
 } from '../components/conversation-stage.tsx'
+import { StepSummaryContext } from '../components/step-summary-context.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
@@ -54,6 +56,7 @@ import { classifyHerdrTerminal, isPureShellTerminal } from './view-helpers.ts'
 export { HerdrLiveStatusRow, herdrAssistantLabel }
 
 const AUTO_BINDABLE_ENGINES = new Set(['claude', 'agy', 'pi', 'codex', 'vela'])
+const MAX_LIVE_STEP_SUMMARIES = 256
 
 export function buildPendingTranscriptState(
   terminal: HerdrTerminal,
@@ -509,6 +512,56 @@ export function HerdrTranscriptBody({
     onOpenWorkspaceFile,
     messageActionCallbacks,
   })
+  const [liveStepSummaries, setLiveStepSummaries] = useState<
+    ReadonlyMap<string, HerdrLocalizedSummary>
+  >(() => new Map())
+
+  useEffect(() => {
+    const onStepSummary = vela?.herdr?.onStepSummary
+    if (typeof onStepSummary !== 'function') return
+    return onStepSummary((update) => {
+      if (update.terminal !== terminal.address) return
+      setLiveStepSummaries((prev) => {
+        const cur = prev.get(update.segmentKey)
+        if (
+          cur &&
+          cur.en === update.summary.en &&
+          cur.zh === update.summary.zh
+        ) {
+          return prev
+        }
+        const next = new Map(prev)
+        next.delete(update.segmentKey)
+        next.set(update.segmentKey, update.summary)
+        while (next.size > MAX_LIVE_STEP_SUMMARIES) {
+          const oldest = next.keys().next().value
+          if (oldest === undefined) break
+          next.delete(oldest)
+        }
+        return next
+      })
+    })
+  }, [terminal.address])
+
+  const stepSummaryMap = useMemo(() => {
+    const merged = new Map<string, HerdrLocalizedSummary>()
+    for (const turn of state.canonicalTurns ?? []) {
+      for (const seg of turn.segments) {
+        if (
+          seg.kind === 'steps' &&
+          seg.group.segmentKey &&
+          seg.group.localizedSummary
+        ) {
+          merged.set(seg.group.segmentKey, seg.group.localizedSummary)
+        }
+      }
+    }
+    for (const [k, v] of liveStepSummaries) {
+      merged.set(k, v)
+    }
+    return merged
+  }, [state.canonicalTurns, liveStepSummaries])
+
   const imageRefreshKey = `${terminal.turn}:${terminal.status_ms ?? 0}:${state.messages.length}`
   const assistantImages = useMemo<AssistantImageReader>(
     () => ({
@@ -523,7 +576,9 @@ export function HerdrTranscriptBody({
   )
   return (
     <AssistantImageContext.Provider value={assistantImages}>
-      <ConversationStage source={source} scrollRef={conversationRef} />
+      <StepSummaryContext.Provider value={stepSummaryMap}>
+        <ConversationStage source={source} scrollRef={conversationRef} />
+      </StepSummaryContext.Provider>
     </AssistantImageContext.Provider>
   )
 }

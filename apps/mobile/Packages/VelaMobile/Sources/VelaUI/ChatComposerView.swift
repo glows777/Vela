@@ -29,6 +29,9 @@ struct ChatComposerView: View {
     let contextUsage: HerdrContextUsage?
     let composerError: String?
     var hasScheduledSend: Bool = false
+    var replyChips: [String] = []
+    var onSendReplyChip: ((String) -> Void)? = nil
+    var onEditReplyChip: ((String) -> Void)? = nil
     let onSend: () -> Void
     let onInterrupt: () -> Void
     let onOpenModelSheet: () -> Void
@@ -59,6 +62,21 @@ struct ChatComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !activeSuggestions.isEmpty {
                 slashPopover(colors: colors)
+            }
+
+            if !replyChips.isEmpty,
+                !isWorking,
+                draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                attachments.isEmpty,
+                let onSendReplyChip,
+                let onEditReplyChip
+            {
+                ChatReplyChipsView(
+                    chips: replyChips,
+                    disabled: !isConnected || isSending,
+                    onSend: onSendReplyChip,
+                    onEdit: onEditReplyChip
+                )
             }
 
             if let composerError, !composerError.isEmpty {

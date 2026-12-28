@@ -48,6 +48,8 @@ export type DesktopPreferences = ThemeAppearance & {
   notificationStyle?: NotificationStyle
   mobileBridgeEnabled?: boolean
   defaultDriver?: EngineId
+  /** Optional background utility model (`provider/model`, `'off'`, or `null`/unset for default `'deepseek-flash'`). */
+  utilityModel?: string | null
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
   /** Explicit terminal font size in px (`10..28`); `null` resets to Auto (inherited / Vela scale). */
@@ -82,6 +84,8 @@ export type SettingsState = ThemeAppearance & {
   locale?: LocalePreference
   resolvedLocale?: SupportedLocale
   defaultDriver?: EngineId
+  /** Optional background utility model (`provider/model` or `'off'`; absent = default `'deepseek-flash'`). */
+  utilityModel?: string
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
   terminalFontSize?: number
