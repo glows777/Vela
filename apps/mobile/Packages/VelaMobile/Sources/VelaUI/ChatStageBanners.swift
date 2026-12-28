@@ -206,6 +206,169 @@ struct ChatSnoozeStatusBanner: View {
     }
 }
 
+/// Calm recovery banner rendered when a live coding agent has abnormally exited
+/// back to a bare interactive shell (`snapshot.disconnected[address]`).
+struct ChatDisconnectedBanner: View {
+    private static let resumableEngines: Set<String> = ["claude", "codex", "agy", "pi", "vela"]
+
+    let terminal: HerdrTerminal
+    let disconnected: HerdrDisconnectedInfo
+    let session: BridgeSessionModel
+    var compact: Bool = false
+    let onOpenTerminal: (() -> Void)?
+    let onReconnected: (HerdrTerminal) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @State private var isReconnecting = false
+    @State private var errorMessage: String?
+
+    private var canReconnect: Bool {
+        let normalized = HerdrEngine.normalize(disconnected.agent) ?? terminal.normalizedEngine
+        guard let normalized, Self.resumableEngines.contains(normalized) else { return false }
+        if let sid = disconnected.sessionId, !sid.isEmpty { return true }
+        if let labelSid = terminal.labels[HerdrLabels.session]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !labelSid.isEmpty
+        {
+            return true
+        }
+        return false
+    }
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        let title = VelaL10n.formatDisconnectedTitle(agent: disconnected.agent, locale: locale)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                if isReconnecting {
+                    ProgressView().controlSize(.mini).padding(.top, 2)
+                } else {
+                    Image(systemName: "bolt.slash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colors.blocked)
+                        .padding(.top, 2)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colors.ink)
+                        .lineLimit(1)
+                    Text(verbatim: disconnected.reason)
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                        .lineLimit(compact ? 1 : 2)
+                    if !compact, let command = disconnected.command, !command.isEmpty {
+                        Text(verbatim: command)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(colors.inkTertiary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            HStack(spacing: 8) {
+                if canReconnect {
+                    Button {
+                        triggerReconnect()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isReconnecting {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                            }
+                            Text(
+                                isReconnecting
+                                    ? VelaL10n.r("Reconnecting…", locale: locale)
+                                    : VelaL10n.r("Reconnect", locale: locale)
+                            )
+                            .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(colors.onProminent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(colors.prominentFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isReconnecting)
+                    .accessibilityIdentifier("chatDisconnectedReconnectButton")
+                }
+
+                if let onOpenTerminal {
+                    Button(action: onOpenTerminal) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "terminal")
+                                .font(.caption2.weight(.semibold))
+                            Text(VelaL10n.r("Open Terminal", locale: locale))
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(colors.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(colors.surfaceSubtle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isReconnecting)
+                    .accessibilityIdentifier("chatDisconnectedOpenTerminalButton")
+                }
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(verbatim: errorMessage)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.blocked)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chatDisconnectedErrorText")
+            }
+        }
+        .padding(.horizontal, compact ? 12 : 14)
+        .padding(.vertical, compact ? 9 : 12)
+        .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(colors.hairline, lineWidth: 0.75)
+        )
+        .onChange(of: terminal.address) { _, _ in
+            isReconnecting = false
+            errorMessage = nil
+        }
+        .accessibilityIdentifier("chatDisconnectedBanner")
+    }
+
+    private func triggerReconnect() {
+        guard !isReconnecting else { return }
+        let targetAddress = terminal.address
+        isReconnecting = true
+        errorMessage = nil
+        Task {
+            defer {
+                if terminal.address == targetAddress {
+                    isReconnecting = false
+                }
+            }
+            do {
+                let result = try await session.reconnectDisconnected(targetAddress)
+                guard terminal.address == targetAddress else { return }
+                switch result {
+                case .true(let resumed, _):
+                    onReconnected(resumed)
+                case .false(let reason):
+                    errorMessage = VelaL10n.disconnectedReconnectError(reason: reason, locale: locale)
+                }
+            } catch {
+                guard terminal.address == targetAddress else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
 /// Finished read-only session banner (`ChatStageView`).
 struct ChatFinishedSessionBanner: View {
     let terminal: HerdrTerminal

@@ -2,6 +2,7 @@ import type { Message } from '../../../shared/bridge.ts'
 import type {
   HerdrApprovalOption,
   HerdrContextUsage,
+  HerdrDisconnectedInfo,
   HerdrParsedApproval,
 } from '../../../shared/herdr.ts'
 
@@ -45,6 +46,8 @@ export interface TranscriptIO {
   listRemoteTerminals?(on: string): readonly BindingTerminal[]
   /** Optional predicate reporting whether a terminal is currently tracked as sleeping (`shell-in-place` / `relaunch-tab`). */
   isSleepingTerminal?(address: string): boolean
+  /** Optional lookup returning detected bare-shell disconnect metadata so transcripts stay bound. */
+  getDisconnectedInfo?(address: string): HerdrDisconnectedInfo | undefined
   /** Optional shared cache key (e.g. `HerdrClient`) so sibling services share the 5s per-machine `LookScript` cache. */
   readonly remoteLookKey?: object
   readonly homeDir: string

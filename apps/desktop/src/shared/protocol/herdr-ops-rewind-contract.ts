@@ -46,6 +46,9 @@ import {
   rewindMessageIdSchema,
 } from './herdr-rewind-schemas.ts'
 import {
+  HerdrDisconnectedInfoSchema,
+  HerdrReconnectDisconnectedModeSchema,
+  HerdrReconnectDisconnectedResultSchema,
   HerdrResumeTerminalResultSchema,
   HerdrSleepStateSchema,
   HerdrSleepTerminalResultSchema,
@@ -77,6 +80,14 @@ export const HERDR_OPS_REWIND_METHODS = {
       terminal: terminalSchema,
     }),
     result: HerdrWakeTerminalResultSchema,
+  },
+  reconnectDisconnected: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('reconnectDisconnected'),
+      terminal: terminalSchema,
+    }),
+    result: HerdrReconnectDisconnectedResultSchema,
   },
   enqueueMessage: {
     exposure: 'bridge' as const,
@@ -239,6 +250,9 @@ export const HERDR_OPS_REWIND_METHODS = {
 }
 
 export const HERDR_OPS_REWIND_MODELS = {
+  HerdrDisconnectedInfo: HerdrDisconnectedInfoSchema,
+  HerdrReconnectDisconnectedMode: HerdrReconnectDisconnectedModeSchema,
+  HerdrReconnectDisconnectedResult: HerdrReconnectDisconnectedResultSchema,
   HerdrResumeTerminalResult: HerdrResumeTerminalResultSchema,
   HerdrSleepState: HerdrSleepStateSchema,
   HerdrSleepTerminalResult: HerdrSleepTerminalResultSchema,

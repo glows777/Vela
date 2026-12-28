@@ -15,6 +15,7 @@ import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import type { HerdrAssistantImageReader } from './assistant-images.ts'
 import type { HerdrAttachmentImageReader } from './attachment-images.ts'
 import type { HerdrBranchServiceLike } from './branch.ts'
+import type { HerdrDisconnectedServiceLike } from './disconnected-service.ts'
 import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
 import type { HerdrModelServiceLike } from './model-ipc.ts'
@@ -77,6 +78,7 @@ export type HerdrDispatchExtras = {
     | 'touchActivity'
     | 'forgetTerminal'
   >
+  disconnectedService?: HerdrDisconnectedServiceLike
   transportRetryService?: Pick<HerdrTransportRetryService, 'cancel'>
   launchTerminal?: (input: HerdrRunInput) => Promise<HerdrTerminal>
   withPtyReclamation?: <T>(action: () => Promise<T>) => Promise<T>

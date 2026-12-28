@@ -234,7 +234,7 @@ export function filterHerdrSidebarModelUnread(
   return { machines, other, totalLive }
 }
 
-/** Returns live terminals needing immediate human attention (`blocked` or `error`). */
+/** Returns live terminals needing immediate human attention (`blocked`, `error`, or disconnected). */
 export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
   return snapshot.terminals
@@ -244,7 +244,8 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
         !isProjectOwnedTerminal(terminal) &&
         !snapshot.snoozed?.[terminal.address] &&
         (terminal.status?.state === 'blocked' ||
-          terminal.status?.state === 'error'),
+          terminal.status?.state === 'error' ||
+          Boolean(snapshot.disconnected?.[terminal.address])),
     )
     .sort((a, b) => {
       const timeDiff =
@@ -253,7 +254,7 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
     })
 }
 
-/** Returns live AI agents suitable for Home's unified active & recent feed (excluding blocked/error, processes, and shells). */
+/** Returns live AI agents suitable for Home's unified active & recent feed (excluding blocked/error/disconnected, processes, and shells). */
 export function herdrActiveAgents(
   snapshot: HerdrSnapshot,
   pinnedRunningAddress?: string | null,
@@ -265,6 +266,7 @@ export function herdrActiveAgents(
         activeSubagents: snapshot.activeSubagents?.[terminal.address],
         sleeping: snapshot.sleeping?.[terminal.address],
         snoozed: snapshot.snoozed?.[terminal.address],
+        disconnected: snapshot.disconnected?.[terminal.address],
       }),
     )
     if (tone === 'running') return 0
@@ -278,7 +280,12 @@ export function herdrActiveAgents(
       (terminal) =>
         terminal.state === 'live' &&
         !isProjectOwnedTerminal(terminal) &&
-        classifyTerminalKind(terminal) === 'agent' &&
+        !snapshot.disconnected?.[terminal.address] &&
+        classifyTerminalKind(
+          terminal,
+          snapshot.sleeping?.[terminal.address],
+          snapshot.disconnected?.[terminal.address],
+        ) === 'agent' &&
         terminal.status?.state !== 'blocked' &&
         terminal.status?.state !== 'error',
     )

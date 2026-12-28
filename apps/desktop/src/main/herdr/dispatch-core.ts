@@ -133,6 +133,7 @@ export async function dispatchHerdrCoreRequest(
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)
+      extras?.disconnectedService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.kill(req.terminal)
     case 'rm':
@@ -140,6 +141,7 @@ export async function dispatchHerdrCoreRequest(
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)
+      extras?.disconnectedService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.rm(req.terminal)
     case 'label':

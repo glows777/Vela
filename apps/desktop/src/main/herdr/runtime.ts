@@ -22,6 +22,7 @@ import { isCheckpointTurnEdge } from './checkpoints.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrSnapshotDeltaUpdate } from './client-snapshot.ts'
+import type { HerdrDisconnectedService } from './disconnected-service.ts'
 import {
   dispatchHerdrRequest,
   dispatchValidatedHerdrRequest,
@@ -58,6 +59,7 @@ export type HerdrRuntime = {
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
   readonly activeSubagentsService: HerdrActiveSubagentsService
+  readonly disconnectedService: HerdrDisconnectedService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
@@ -208,6 +210,7 @@ export function createHerdrRuntime(
     snoozeService,
     ongoingService,
     activeSubagentsService,
+    disconnectedService,
     transportRetryService,
     scheduledSendService,
     archiveService,
@@ -264,6 +267,7 @@ export function createHerdrRuntime(
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
     activeSubagentsService.forgetTerminal(address)
+    disconnectedService.forgetTerminal(address)
     transportRetryService.cancel(address)
     intelligenceService.replySuggestionService.cancelTerminal(address)
   })
@@ -320,6 +324,7 @@ export function createHerdrRuntime(
     snoozeService.observeSnapshot(snapshot)
     ongoingService.observeSnapshot(snapshot)
     activeSubagentsService.observeSnapshot(snapshot)
+    disconnectedService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
@@ -340,6 +345,7 @@ export function createHerdrRuntime(
     snoozeService,
     ongoingService,
     activeSubagentsService,
+    disconnectedService,
     transportRetryService,
     scheduledSendService,
     archiveService,

@@ -7,7 +7,10 @@
 import { useMemo, useRef, useSyncExternalStore } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
+  HerdrActiveSubagentsState,
   HerdrBridge,
+  HerdrDisconnectedInfo,
+  HerdrSleepState,
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
@@ -184,7 +187,8 @@ export function sameHerdrSidebarSnapshot(
       a.archivedChats === b.archivedChats &&
       a.snoozed === b.snoozed &&
       a.ongoing === b.ongoing &&
-      a.activeSubagents === b.activeSubagents)
+      a.activeSubagents === b.activeSubagents &&
+      a.disconnected === b.disconnected)
   )
 }
 
@@ -200,6 +204,9 @@ export function useHerdrChatSnapshot<TPane>(
   snapshot: HerdrSnapshot | undefined
   herdrAppAvailable: boolean
   tabPanes: TPane[]
+  sleepState: HerdrSleepState | undefined
+  disconnected: HerdrDisconnectedInfo | undefined
+  activeSubagents: HerdrActiveSubagentsState | undefined
 } {
   const storeMeta = useHerdrSelector(
     (s) =>
@@ -218,6 +225,7 @@ export function useHerdrChatSnapshot<TPane>(
             snooze: s.snoozed?.[terminal.address],
             ongoing: s.ongoing?.[terminal.address],
             activeSubagents: s.activeSubagents?.[terminal.address],
+            disconnected: s.disconnected?.[terminal.address],
           },
     (a, b) => {
       if (a === b) return true
@@ -234,6 +242,7 @@ export function useHerdrChatSnapshot<TPane>(
         a.snooze === b.snooze &&
         a.ongoing === b.ongoing &&
         a.activeSubagents === b.activeSubagents &&
+        a.disconnected === b.disconnected &&
         a.tabPanes.length === b.tabPanes.length &&
         a.tabPanes.every((pane, i) => shallowEqual(pane, b.tabPanes[i]))
       )
@@ -276,6 +285,9 @@ export function useHerdrChatSnapshot<TPane>(
             },
           }
         : {}),
+      ...(storeMeta.disconnected
+        ? { disconnected: { [terminal.address]: storeMeta.disconnected } }
+        : {}),
     }
   }, [snapshotProp, storeMeta, terminal])
   const tabPanes = useMemo(
@@ -287,5 +299,27 @@ export function useHerdrChatSnapshot<TPane>(
     snapshotProp?.herdrAppAvailable ??
     storeMeta?.herdrAppAvailable ??
     false
-  return { snapshot, herdrAppAvailable, tabPanes }
+  const sleepState = snapshot?.sleeping?.[terminal.address]
+  const disconnected = sleepState
+    ? undefined
+    : snapshot?.disconnected?.[terminal.address]
+  const rawActiveSubagents = snapshot?.activeSubagents?.[terminal.address]
+  const activeSubagents =
+    terminal.state === 'live' &&
+    !sleepState &&
+    !disconnected &&
+    !snapshot?.snoozed?.[terminal.address] &&
+    terminal.status?.state !== 'blocked' &&
+    terminal.status?.state !== 'error' &&
+    (rawActiveSubagents?.count ?? 0) > 0
+      ? rawActiveSubagents
+      : undefined
+  return {
+    snapshot,
+    herdrAppAvailable,
+    tabPanes,
+    sleepState,
+    disconnected,
+    activeSubagents,
+  }
 }

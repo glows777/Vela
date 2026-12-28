@@ -24,100 +24,19 @@ import { isSameOrSubpath, normalizeHerdrFolder } from '../herdr-space.ts'
 import {
   ATTENTION_RANK_BY_TONE,
   classifyTerminalKind,
+  computeEffectiveSpaceFolder,
   displayTitleOf,
   engineTagOf,
   isPinnedOf,
-  pathBasename,
   processRuntimeTag,
+  resolveSpaceName,
   type SidebarSnapshotProjection,
   statusMarkOf,
   terminalActivityMsOf,
+  terminalCwdKey,
   terminalProjectionContext,
   toneOf,
 } from './terminal-classify.ts'
-
-function terminalCwdKey(terminal: HerdrTerminal): string {
-  return normalizeHerdrFolder(terminal.foreground?.cwd || terminal.cwd)
-}
-
-function computeEffectiveSpaceFolder(
-  docSpace: HerdrSpace | undefined,
-  terminals: readonly HerdrTerminal[],
-): string | null {
-  const docFolder = normalizeHerdrFolder(docSpace?.folder)
-  const cwds = terminals.map(terminalCwdKey).filter((c) => c && c !== '/')
-  if (cwds.length > 0) {
-    if (
-      docFolder &&
-      docFolder !== '/' &&
-      cwds.some((cwd) => isSameOrSubpath(cwd, docFolder))
-    ) {
-      return docFolder
-    }
-    const splitList = cwds.map((c) => c.split('/').filter(Boolean))
-    const isAbs = cwds.every((c) => c.startsWith('/'))
-    const minLen = Math.min(...splitList.map((parts) => parts.length))
-    const common: string[] = []
-    for (let i = 0; i < minLen; i++) {
-      const seg = splitList[0]![i]!
-      if (splitList.every((parts) => parts[i] === seg)) {
-        common.push(seg)
-      } else {
-        break
-      }
-    }
-    if (
-      common.length >= 2 ||
-      (common.length >= 1 && common.length === minLen)
-    ) {
-      return isAbs ? `/${common.join('/')}` : common.join('/')
-    }
-    if (docFolder && docFolder !== '/') return docFolder
-    return cwds.reduce((best, cur) => (cur.length < best.length ? cur : best))
-  }
-  return docFolder || null
-}
-
-function whereSpaceSegment(terminal: HerdrTerminal): string | undefined {
-  const where = terminal.labels.where?.trim()
-  if (where) {
-    const slash = where.indexOf('/')
-    const seg = (slash >= 0 ? where.slice(0, slash) : where).trim()
-    if (seg) return seg
-  }
-  const legacyWhere = terminal.labels['herdr.where']?.trim()
-  if (!legacyWhere) return undefined
-  const idx = legacyWhere.indexOf(':')
-  const seg = (idx >= 0 ? legacyWhere.slice(0, idx) : legacyWhere).trim()
-  return seg || undefined
-}
-
-function resolveSpaceName(
-  docSpace: HerdrSpace | undefined,
-  terminals: readonly HerdrTerminal[],
-  effectiveFolder: string | null,
-  fallbackId: string,
-): string {
-  const explicit = docSpace?.name.trim()
-  if (explicit) return explicit
-  for (const terminal of terminals) {
-    const seg = whereSpaceSegment(terminal)
-    if (seg) return seg
-  }
-  if (effectiveFolder) {
-    const base = pathBasename(effectiveFolder).trim()
-    if (base) return base
-  }
-  for (const terminal of terminals) {
-    const base = pathBasename(terminal.foreground?.cwd || terminal.cwd).trim()
-    if (base) return base
-  }
-  if (docSpace?.folder) {
-    const base = pathBasename(docSpace.folder).trim()
-    if (base) return base
-  }
-  return fallbackId || 'Workspace'
-}
 
 type DocIndex = {
   spaces: HerdrSpace[]
@@ -222,6 +141,14 @@ function compareTerminals(
   return timeDiff !== 0 ? timeDiff : a.address.localeCompare(b.address)
 }
 
+function kindOf(terminal: HerdrTerminal, snapshot: SidebarSnapshotProjection) {
+  return classifyTerminalKind(
+    terminal,
+    snapshot.sleeping?.[terminal.address],
+    snapshot.disconnected?.[terminal.address],
+  )
+}
+
 function makeSidebarItem(
   terminal: HerdrTerminal,
   depth: 0 | 1,
@@ -230,12 +157,13 @@ function makeSidebarItem(
   tabKey?: string,
 ): HerdrSidebarTreeItem<HerdrTerminal> {
   const sleep = snapshot.sleeping?.[terminal.address]
-  const kind = classifyTerminalKind(terminal, sleep)
+  const disc = snapshot.disconnected?.[terminal.address]
+  const kind = classifyTerminalKind(terminal, sleep, disc)
   const title = displayTitleOf(terminal, snapshot)
   const engineTag =
     kind === 'process'
       ? processRuntimeTag(terminal, title)
-      : engineTagOf(terminal, sleep)
+      : engineTagOf(terminal, sleep, disc)
   const ctx = terminalProjectionContext(terminal, snapshot)
   const tone = toneOf(terminal, ctx)
   return {
@@ -414,7 +342,7 @@ function labelSpaceDiscriminator(terminal: HerdrTerminal): string {
 
 function computeTabPanesByAddress(
   live: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
+  snapshot: SidebarSnapshotProjection,
 ): Record<string, HerdrSidebarTabPane[]> {
   const liveByAddr = new Map<string, HerdrTerminal>()
   for (const item of live) liveByAddr.set(item.address, item)
@@ -471,7 +399,7 @@ function computeTabPanesByAddress(
       address: pane.address,
       index: idx + 1,
       title: displayTitleOf(pane, snapshot),
-      kind: classifyTerminalKind(pane, snapshot.sleeping?.[pane.address]),
+      kind: kindOf(pane, snapshot),
     }))
     for (const pane of orderedLive) {
       out[pane.address] = panes
@@ -685,12 +613,9 @@ export function buildHerdrSidebarTree(
       const agents: HerdrTerminal[] = []
       const nonAgents: HerdrTerminal[] = []
       for (const terminal of entry.terminals) {
-        const sleep = snapshot.sleeping?.[terminal.address]
-        if (classifyTerminalKind(terminal, sleep) === 'agent') {
-          agents.push(terminal)
-        } else {
-          nonAgents.push(terminal)
-        }
+        ;(kindOf(terminal, snapshot) === 'agent' ? agents : nonAgents).push(
+          terminal,
+        )
       }
       const effectiveFolder = computeEffectiveSpaceFolder(
         entry.docSpace,
@@ -761,8 +686,7 @@ export function buildHerdrSidebarTree(
   const otherAgents: HerdrTerminal[] = []
   const otherNonAgents: HerdrTerminal[] = []
   for (const t of otherTerminals) {
-    const kind = classifyTerminalKind(t, snapshot.sleeping?.[t.address])
-    ;(kind === 'agent' ? otherAgents : otherNonAgents).push(t)
+    ;(kindOf(t, snapshot) === 'agent' ? otherAgents : otherNonAgents).push(t)
   }
   const other = [
     ...orderAgentItems(otherAgents, snapshot),
@@ -776,8 +700,7 @@ export function buildHerdrSidebarTree(
       const tone = toneOf(t, terminalProjectionContext(t, snapshot))
       return (
         tone === 'waiting' ||
-        (tone === 'unread' &&
-          classifyTerminalKind(t, snapshot.sleeping?.[t.address]) === 'agent')
+        (tone === 'unread' && kindOf(t, snapshot) === 'agent')
       )
     })
     .sort(

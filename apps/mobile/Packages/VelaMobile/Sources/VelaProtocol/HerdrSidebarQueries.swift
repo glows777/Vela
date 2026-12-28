@@ -149,6 +149,7 @@ public enum HerdrSidebarQueries {
         guard terminal.isLive,
             snapshot?.sleeping?[terminal.address] == nil,
             snapshot?.snoozed?[terminal.address] == nil,
+            disconnectedInfo(for: terminal.address, in: snapshot) == nil,
             !terminal.needsAttention,
             let state = snapshot?.activeSubagents?[terminal.address],
             state.count > 0
@@ -229,6 +230,15 @@ public enum HerdrSidebarQueries {
 
     public static func activeSubagents(for address: String, in snapshot: HerdrSnapshot?) -> HerdrActiveSubagentsState? {
         snapshot?.activeSubagents?[address]
+    }
+
+    public static func disconnectedInfo(for address: String, in snapshot: HerdrSnapshot?) -> HerdrDisconnectedInfo? {
+        guard snapshot?.sleeping?[address] == nil else { return nil }
+        return snapshot?.disconnected?[address]
+    }
+
+    public static func isDisconnected(_ address: String, in snapshot: HerdrSnapshot?) -> Bool {
+        disconnectedInfo(for: address, in: snapshot) != nil
     }
 
     public static func archivedChats(in snapshot: HerdrSnapshot?) -> [HerdrArchivedChat] {

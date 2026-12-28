@@ -22,6 +22,7 @@ import { collectInlineCardIds } from '../projects/project-inline-context.tsx'
 import { cn } from '../ui/cn.ts'
 import { useHerdrApprovalSlot } from './herdr-approval.tsx'
 import { HerdrBindBanner } from './herdr-bind-banner.tsx'
+import { HerdrChatStageBody } from './herdr-chat-body.tsx'
 import { HerdrChatDrawer } from './herdr-chat-drawer.tsx'
 import {
   useHerdrQueueDockActions,
@@ -31,11 +32,11 @@ import {
 } from './herdr-chat-hooks.ts'
 import {
   HerdrChatComposerDock,
-  HerdrChatStageBody,
   type HerdrChatViewProps,
 } from './herdr-chat-stage.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { useHerdrInterruptedTurn } from './herdr-composer-hints.ts'
+import { useHerdrReconnectHandler } from './herdr-disconnected-banner.tsx'
 import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
   HerdrEmptyStarterPills,
@@ -111,28 +112,23 @@ export function HerdrChatView({
   onRemoved,
 }: HerdrChatViewProps) {
   const { t } = useI18n()
-  const { snapshot, herdrAppAvailable, tabPanes } = useHerdrChatSnapshot(
+  const chatSnap = useHerdrChatSnapshot(
     terminal,
     snapshotProp,
     herdrAppAvailableProp,
     herdrTabPanesForTerminal,
   )
+  const { snapshot, sleepState: sleep, disconnected: disc } = chatSnap
   const isLive = terminal.state === 'live'
-  const sleepState = snapshot?.sleeping?.[terminal.address]
-  const isAgent = classifyHerdrTerminal(terminal, sleepState) === 'agent'
-  const isBindable = isBindableHerdrTerminal(terminal, sleepState)
+  const isAgent = classifyHerdrTerminal(terminal, sleep, disc) === 'agent'
+  const isBindable = isBindableHerdrTerminal(terminal, sleep, disc)
   const isWorking = isLive && terminal.status?.state === 'working'
-  const rawActiveSubagents = snapshot?.activeSubagents?.[terminal.address]
-  const activeSubagents =
-    isLive &&
-    !sleepState &&
-    !snapshot?.snoozed?.[terminal.address] &&
-    terminal.status?.state !== 'blocked' &&
-    terminal.status?.state !== 'error' &&
-    (rawActiveSubagents?.count ?? 0) > 0
-      ? rawActiveSubagents
-      : undefined
-  const autoTranscript = useHerdrTranscript(terminal, !tier1Content, sleepState)
+  const autoTranscript = useHerdrTranscript(
+    terminal,
+    !tier1Content,
+    sleep,
+    disc,
+  )
   const boundTranscript =
     autoTranscript.state?.binding.kind !== 'unbound'
       ? (autoTranscript.state ?? null)
@@ -501,6 +497,13 @@ export function HerdrChatView({
     [streamFooterSlot, boundTranscript?.canonicalTurns],
   )
 
+  const handleReconnected = useHerdrReconnectHandler(
+    terminal.address,
+    Boolean(disc),
+    autoTranscript.refresh,
+    onResumeTerminal,
+  )
+
   const shellContent = (
     <div
       ref={shellRef}
@@ -540,10 +543,10 @@ export function HerdrChatView({
             artifactCount={sessionArtifacts.count}
             changedCount={inspectorStatus.changedCount}
             ongoing={snapshot?.ongoing?.[terminal.address]}
-            herdrAppAvailable={herdrAppAvailable}
+            herdrAppAvailable={chatSnap.herdrAppAvailable}
             sidebarCollapsed={sidebarCollapsed}
             isMac={isMac}
-            tabPanes={tabPanes}
+            tabPanes={chatSnap.tabPanes}
             onSelectTerminal={onSelectTerminal}
             onToggleSidebar={onToggleSidebar}
             onChangeViewMode={drawerCtrl.setViewMode}
@@ -579,6 +582,8 @@ export function HerdrChatView({
               terminal={terminal}
               drawerCtrl={drawerCtrl}
               notice={notice}
+              disconnected={disc}
+              onReconnected={handleReconnected}
               visible={isTerminalMode}
             />
           ) : null}
@@ -682,13 +687,13 @@ export function HerdrChatView({
                     isFreshEmpty={isEmptyLaunch}
                     showSubagents={!isEmptyLaunch && !startupState}
                     showLiveStatus={
-                      (isWorking || Boolean(activeSubagents)) &&
+                      (isWorking || Boolean(chatSnap.activeSubagents)) &&
                       !isStartingLaunch &&
                       !startupState
                     }
                     onRefreshTranscript={autoTranscript.refresh}
                     onSelectTerminal={onSelectTerminal}
-                    onResumeTerminal={onResumeTerminal}
+                    onResumeTerminal={handleReconnected}
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
                     onScheduleError={setNotice}

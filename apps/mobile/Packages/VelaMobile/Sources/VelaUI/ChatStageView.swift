@@ -636,6 +636,7 @@ public struct ChatStageView: View {
     private func bottomDockedStack(colors: VelaMonoColors) -> some View {
         let scheduled = controller.activeScheduledSend(for: terminal.address, session: session)
         let snooze = session.snoozeState(for: terminal.address)
+        let disconnected = session.disconnectedInfo(for: terminal.address)
 
         return VStack(spacing: 8) {
             if let approvalSnapshot = controller.approvalSnapshot {
@@ -654,9 +655,7 @@ public struct ChatStageView: View {
             }
 
             if !activeSubagents.isEmpty {
-                ChatSubagentPillView(subagents: activeSubagents) {
-                    showSubagentSheet = true
-                }
+                ChatSubagentPillView(subagents: activeSubagents) { showSubagentSheet = true }
             }
 
             if let snooze {
@@ -678,92 +677,92 @@ public struct ChatStageView: View {
                 onFollowUp: { cardId, question in
                     controller.askSideFollowUp(cardId: cardId, question: question, terminal: terminal, session: session)
                 },
-                onCancel: { cardId in
-                    controller.cancelSideCard(cardId: cardId, session: session)
-                },
-                onToggleFold: { cardId in
-                    controller.toggleFoldSideCard(cardId: cardId)
-                },
-                onClose: { cardId in
-                    controller.closeSideCard(cardId: cardId, session: session)
-                },
+                onCancel: { controller.cancelSideCard(cardId: $0, session: session) },
+                onToggleFold: { controller.toggleFoldSideCard(cardId: $0) },
+                onClose: { controller.closeSideCard(cardId: $0, session: session) },
                 onAddToInput: { quoted in
                     let existing = controller.draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     controller.draft = existing.isEmpty ? "\(quoted)\n\n" : "\(existing)\n\n\(quoted)\n\n"
                 }
             )
 
-            ChatComposerView(
-                draft: $controller.draft,
-                attachments: $controller.attachments,
-                slashItems: controller.slashItems(for: terminal),
-                supportsSideChat: HerdrSlashCommandHelper.supportsSideChat(terminal),
-                supportsModelControl: HerdrChatHelpers.detectModelVia(terminal) != nil || controller.modelState != nil,
-                isWorking: isWorking,
-                isSending: controller.isSending,
-                isConnected: session.connectionStatus.isConnected,
-                modelLabel: controller.resolvedModelLabel,
-                effortLabel: controller.resolvedEffortLabel,
-                modeLabel: controller.resolvedModeLabel,
-                contextUsage: controller.transcriptState?.contextUsage,
-                composerError: controller.composerError,
-                hasScheduledSend: scheduled != nil,
-                replyChips: controller.visibleReplyChips(terminal: terminal, isWorking: isWorking, turns: currentTurns),
-                onSendReplyChip: { chip in
-                    controller.dismissReplySuggestions(terminal: terminal, turns: currentTurns)
-                    sendIntelligentUiHandler(chip)
-                },
-                onEditReplyChip: { chip in controller.draft = chip },
-                onSend: {
-                    let canOpenRewind =
-                        terminal.machine == nil &&
-                        terminal.isLive &&
-                        HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
-                    Task {
-                        await controller.submitComposer(
+            if let disconnected {
+                ChatDisconnectedBanner(
+                    terminal: terminal,
+                    disconnected: disconnected,
+                    session: session,
+                    onOpenTerminal: onSwitchToTerminal,
+                    onReconnected: { resumed in
+                        if resumed.address != terminal.address {
+                            onJumpToTerminal(resumed.address)
+                        }
+                    }
+                )
+            } else {
+                ChatComposerView(
+                    draft: $controller.draft,
+                    attachments: $controller.attachments,
+                    slashItems: controller.slashItems(for: terminal),
+                    supportsSideChat: HerdrSlashCommandHelper.supportsSideChat(terminal),
+                    supportsModelControl: HerdrChatHelpers.detectModelVia(terminal) != nil || controller.modelState != nil,
+                    isWorking: isWorking,
+                    isSending: controller.isSending,
+                    isConnected: session.connectionStatus.isConnected,
+                    modelLabel: controller.resolvedModelLabel,
+                    effortLabel: controller.resolvedEffortLabel,
+                    modeLabel: controller.resolvedModeLabel,
+                    contextUsage: controller.transcriptState?.contextUsage,
+                    composerError: controller.composerError,
+                    hasScheduledSend: scheduled != nil,
+                    replyChips: controller.visibleReplyChips(terminal: terminal, isWorking: isWorking, turns: currentTurns),
+                    onSendReplyChip: { chip in
+                        controller.dismissReplySuggestions(terminal: terminal, turns: currentTurns)
+                        sendIntelligentUiHandler(chip)
+                    },
+                    onEditReplyChip: { controller.draft = $0 },
+                    onSend: {
+                        let canOpenRewind =
+                            terminal.machine == nil &&
+                            terminal.isLive &&
+                            HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
+                        Task {
+                            await controller.submitComposer(
+                                terminal: terminal,
+                                session: session,
+                                onSwitchToTerminal: onSwitchToTerminal,
+                                onOpenRewind: canOpenRewind ? {
+                                    rewindTargetMessageId = nil
+                                    showRewindSheet = true
+                                } : nil,
+                                onTerminalRelaunched: { onJumpToTerminal($0) }
+                            )
+                        }
+                    },
+                    onInterrupt: { Task { await controller.interruptAgent(terminal: terminal, session: session) } },
+                    onOpenModelSheet: {
+                        showModelSheet = true
+                        Task { await controller.loadModelControl(terminal: terminal, refresh: false, session: session) }
+                    },
+                    onOpenScheduleSheet: { showScheduleSheet = true },
+                    onSelectSlashItem: { item in
+                        controller.handleSlashSelection(
+                            item,
                             terminal: terminal,
                             session: session,
-                            onSwitchToTerminal: onSwitchToTerminal,
-                            onOpenRewind: canOpenRewind ? {
-                                rewindTargetMessageId = nil
-                                showRewindSheet = true
-                            } : nil,
-                            onTerminalRelaunched: { nextAddress in
-                                onJumpToTerminal(nextAddress)
-                            }
+                            onSwitchToTerminal: onSwitchToTerminal
                         )
-                    }
-                },
-                onInterrupt: {
-                    Task { await controller.interruptAgent(terminal: terminal, session: session) }
-                },
-                onOpenModelSheet: {
-                    showModelSheet = true
-                    Task { await controller.loadModelControl(terminal: terminal, refresh: false, session: session) }
-                },
-                onOpenScheduleSheet: {
-                    showScheduleSheet = true
-                },
-                onSelectSlashItem: { item in
-                    controller.handleSlashSelection(
-                        item,
-                        terminal: terminal,
-                        session: session,
-                        onSwitchToTerminal: onSwitchToTerminal
-                    )
-                },
-                onTapBtw: {
-                    let trimmed = controller.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        controller.draft = "/btw "
-                    } else if HerdrSlashCommandHelper.parseBtwQuestion(trimmed) == nil {
-                        controller.draft = "/btw \(trimmed)"
-                    }
-                },
-                onAttachmentError: { err in
-                    controller.composerError = err
-                }
-            )
+                    },
+                    onTapBtw: {
+                        let trimmed = controller.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            controller.draft = "/btw "
+                        } else if HerdrSlashCommandHelper.parseBtwQuestion(trimmed) == nil {
+                            controller.draft = "/btw \(trimmed)"
+                        }
+                    },
+                    onAttachmentError: { controller.composerError = $0 }
+                )
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
@@ -776,9 +775,7 @@ public struct ChatStageView: View {
             await controller.wakeTerminal(
                 terminal: terminal,
                 session: session,
-                onTerminalRelaunched: { woken in
-                    onJumpToTerminal(woken)
-                }
+                onTerminalRelaunched: { onJumpToTerminal($0) }
             )
         }
     }
