@@ -1,8 +1,4 @@
-/**
- * Main view for a Herdr terminal: borderless `HerdrTopbar`, Tier 1 transcript
- * (or Tier 2 `TerminalPane`), Space Terminals stage, inspector drawer, `Composer`,
- * and visibility/focus-gated `herdr.seen`.
- */
+/** Main view for a Herdr terminal: topbar, transcript/terminal stage, inspector drawer, and composer. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
@@ -640,13 +636,11 @@ export function HerdrChatView({
                   />
 
                   {renderedStreamFooter}
-
                   {resolvedApproval ? (
                     <div className={styles.approvalSlot}>
                       {resolvedApproval}
                     </div>
                   ) : null}
-
                   <HerdrChatComposerDock
                     terminal={terminal}
                     snapshot={snapshot}
@@ -700,7 +694,6 @@ export function HerdrChatView({
                     onRemoved={onRemoved}
                     onScheduleError={setNotice}
                   />
-
                   {isEmptyLaunch ? (
                     <HerdrEmptyStarterPills
                       disabled={pendingSendCount > 0}
@@ -713,7 +706,6 @@ export function HerdrChatView({
           ) : null}
         </div>
       </main>
-
       {!disableDrawer ? (
         <HerdrChatDrawer
           key={terminal.address}
@@ -749,7 +741,6 @@ export function HerdrChatView({
       {messageActions.rewindDialogNode}
     </div>
   )
-
   return (
     <IntelligentUiContext.Provider value={intelligentUi}>
       <SessionArtifactsContext.Provider value={sessionArtifacts.contextValue}>
