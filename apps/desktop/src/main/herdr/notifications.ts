@@ -79,6 +79,8 @@ export type HerdrNotificationControllerOptions = {
   isHerdrFrontmost?: () => Promise<boolean>
   isTerminalSnoozed?: (address: string) => boolean
   awaitSnoozeCheck?: (address: string) => Promise<boolean>
+  isTerminalActiveSubagents?: (address: string) => boolean
+  awaitActiveSubagentsCheck?: (address: string) => Promise<boolean>
   resolvePreview?: (
     terminal: HerdrTerminal,
     alertState: HerdrNotificationState,
@@ -469,8 +471,17 @@ export class HerdrNotificationController {
       const projectRole = terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
       if (projectSlug && projectRole !== 'main') continue
       seenAddresses.add(terminal.address)
-      const currentState =
+      const rawState =
         terminal.state === 'live' ? (terminal.status?.state ?? '') : 'finished'
+      const hasActiveSubs =
+        terminal.state === 'live' &&
+        rawState !== 'blocked' &&
+        rawState !== 'error' &&
+        !snapshot.sleeping?.[terminal.address] &&
+        !snapshot.snoozed?.[terminal.address] &&
+        ((snapshot.activeSubagents?.[terminal.address]?.count ?? 0) > 0 ||
+          this.options.isTerminalActiveSubagents?.(terminal.address) === true)
+      const currentState = hasActiveSubs ? 'working' : rawState
       const prev = this.prevStates.get(terminal.address)
       this.prevStates.set(terminal.address, {
         state: currentState,
@@ -585,6 +596,35 @@ export class HerdrNotificationController {
           .awaitSnoozeCheck(terminal.address)
           .catch(() => false)
         if (this.disposed || snoozedNow) return
+      }
+    }
+    if (alertState === 'done') {
+      if (
+        (snapshot?.activeSubagents?.[terminal.address]?.count ?? 0) > 0 ||
+        this.options.isTerminalActiveSubagents?.(terminal.address)
+      ) {
+        this.prevStates.set(terminal.address, {
+          state: 'working',
+          statusMs: terminal.status_ms,
+          turn: terminal.turn,
+        })
+        this.notifiedKeys.delete(terminal.address)
+        return
+      }
+      if (this.options.awaitActiveSubagentsCheck) {
+        const subagentsActive = await this.options
+          .awaitActiveSubagentsCheck(terminal.address)
+          .catch(() => false)
+        if (this.disposed) return
+        if (subagentsActive) {
+          this.prevStates.set(terminal.address, {
+            state: 'working',
+            statusMs: terminal.status_ms,
+            turn: terminal.turn,
+          })
+          this.notifiedKeys.delete(terminal.address)
+          return
+        }
       }
     }
     const settings = this.currentSettings()

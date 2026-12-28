@@ -551,10 +551,17 @@
   "herdr.startup.step.sending": "正在发送消息",
   "herdr.startup.step.starting": "正在启动 {engine}",
   "herdr.subagent.back": "返回子代理列表",
+  "herdr.subagent.backgroundKind": "后台",
   "herdr.subagent.closeAria": "关闭子代理面板",
+  "herdr.subagent.collapsePrompt": "收起",
   "herdr.subagent.copiedLog": "已复制",
   "herdr.subagent.copyLog": "复制日志",
+  "herdr.subagent.earlierTruncated": "已显示最近 {count} 行",
+  "herdr.subagent.expandPrompt": "展开完整任务",
   "herdr.subagent.listAria": "子代理",
+  "herdr.subagent.loadFailed": "无法加载子代理记录",
+  "herdr.subagent.loadingTranscript": "正在加载子代理记录…",
+  "herdr.subagent.missingTranscript": "此子代理没有可查看的分支记录。",
   "herdr.subagent.openTerminal": "终端",
   "herdr.subagent.pillRecent": {
     "other": "{count} 个子代理"
@@ -563,9 +570,14 @@
     "other": "{count} 个子代理运行中"
   },
   "herdr.subagent.promptLabel": "任务",
+  "herdr.subagent.readOnly": "只读",
   "herdr.subagent.statusDone": "已完成",
   "herdr.subagent.statusError": "失败",
   "herdr.subagent.statusRunning": "运行中",
+  "herdr.subagent.teammateKind": "协作代理",
+  "herdr.subagent.toolCalls": {
+    "other": "{count} 次工具调用"
+  },
   "herdr.subagent.waitingOutput": "正在等待子代理输出…",
   "herdr.terminal.connecting": "正在连接…",
   "herdr.terminal.controlsAria": "终端显示控制",

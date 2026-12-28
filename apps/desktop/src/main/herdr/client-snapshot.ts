@@ -5,6 +5,7 @@
 
 import {
   HERDR_TITLE_LABEL,
+  type HerdrActiveSubagentsState,
   type HerdrAppDoc,
   type HerdrArchivedChat,
   type HerdrConnectionState,
@@ -78,6 +79,7 @@ export type HerdrClientOverlays = {
   scheduledSends: Record<string, HerdrScheduledSend>
   snoozed: Record<string, HerdrSnoozeState>
   ongoing: Record<string, HerdrOngoingState>
+  activeSubagents: Record<string, HerdrActiveSubagentsState>
   archivedChats: HerdrArchivedChat[]
 }
 
@@ -90,6 +92,7 @@ export function createEmptyHerdrOverlays(): HerdrClientOverlays {
     scheduledSends: {},
     snoozed: {},
     ongoing: {},
+    activeSubagents: {},
     archivedChats: [],
   }
 }
@@ -101,6 +104,7 @@ export function resetVolatileHerdrOverlays(
   overlays.queues = {}
   overlays.transportRetries = {}
   overlays.ongoing = {}
+  overlays.activeSubagents = {}
 }
 
 export function applyHerdrMapOverlay<
@@ -111,7 +115,8 @@ export function applyHerdrMapOverlay<
     | 'transportRetries'
     | 'scheduledSends'
     | 'snoozed'
-    | 'ongoing',
+    | 'ongoing'
+    | 'activeSubagents',
 >(
   overlays: HerdrClientOverlays,
   key: K,
@@ -148,6 +153,7 @@ export type HerdrSnapshotBuildState = {
   scheduledSends?: Readonly<Record<string, HerdrScheduledSend>>
   snoozed?: Readonly<Record<string, HerdrSnoozeState>>
   ongoing?: Readonly<Record<string, HerdrOngoingState>>
+  activeSubagents?: Readonly<Record<string, HerdrActiveSubagentsState>>
   archivedChats?: readonly HerdrArchivedChat[]
   lastError?: string
 }
@@ -211,6 +217,9 @@ export function buildReconciledHerdrSnapshot(
     state.snoozed !== undefined && Object.keys(state.snoozed).length > 0
   const hasOngoing =
     state.ongoing !== undefined && Object.keys(state.ongoing).length > 0
+  const hasActiveSubagents =
+    state.activeSubagents !== undefined &&
+    Object.keys(state.activeSubagents).length > 0
   const hasArchivedChats =
     state.archivedChats !== undefined && state.archivedChats.length > 0
   const base: Omit<HerdrSnapshot, 'sidebarTree'> = {
@@ -234,6 +243,9 @@ export function buildReconciledHerdrSnapshot(
       : {}),
     ...(hasSnoozed ? { snoozed: { ...state.snoozed } } : {}),
     ...(hasOngoing ? { ongoing: { ...state.ongoing } } : {}),
+    ...(hasActiveSubagents
+      ? { activeSubagents: { ...state.activeSubagents } }
+      : {}),
     ...(hasArchivedChats ? { archivedChats: [...state.archivedChats!] } : {}),
     ...(state.lastError ? { error: state.lastError } : {}),
   }

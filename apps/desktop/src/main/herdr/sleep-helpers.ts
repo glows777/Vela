@@ -58,6 +58,7 @@ export function isTerminalAutoSleepBlocked(
     hasDraftOrTyping?: (address: string) => boolean
     hasQueuedMessages?: (address: string) => boolean
     isOngoing?: (address: string) => boolean
+    hasActiveSubagents?: (address: string) => boolean
     isSnoozeWakeImminent?: (address: string) => boolean
   },
 ): boolean {
@@ -67,6 +68,8 @@ export function isTerminalAutoSleepBlocked(
       guards.hasQueuedMessages?.(addr) ||
       guards.isOngoing?.(addr) ||
       snapshot.ongoing?.[addr]?.blocksAutoSleep ||
+      guards.hasActiveSubagents?.(addr) ||
+      (snapshot.activeSubagents?.[addr]?.count ?? 0) > 0 ||
       guards.isSnoozeWakeImminent?.(addr) ||
       snapshot.queues?.[addr]?.items.length,
   )
@@ -653,4 +656,58 @@ export async function executeSleepingRecordWake(params: {
     terminal: spawned,
     ...(spawned.address !== address ? { relaunchedFrom: address } : {}),
   }
+}
+
+/**
+ * Shared non-manual auto-sleep guard checking ongoing `/goal`/`/loop` work and
+ * active background subagents/teammates (both snapshot and fresh disk check).
+ */
+export async function checkAutoSleepGuardReason(input: {
+  address: string
+  snapshot: Pick<HerdrSnapshot, 'ongoing' | 'activeSubagents'>
+  isOngoing?: (address: string) => boolean
+  checkOngoingBeforeSleep?: (address: string) => Promise<boolean>
+  hasActiveSubagents?: (address: string) => boolean
+  checkActiveSubagentsBeforeSleep?: (address: string) => Promise<boolean>
+}): Promise<'ongoing_work' | 'active_subagents' | null> {
+  const { address, snapshot } = input
+  if (
+    input.isOngoing?.(address) ||
+    snapshot.ongoing?.[address]?.blocksAutoSleep ||
+    (await input.checkOngoingBeforeSleep?.(address).catch(() => false))
+  ) {
+    return 'ongoing_work'
+  }
+  if (
+    input.hasActiveSubagents?.(address) ||
+    (snapshot.activeSubagents?.[address]?.count ?? 0) > 0 ||
+    (await input.checkActiveSubagentsBeforeSleep?.(address).catch(() => false))
+  ) {
+    return 'active_subagents'
+  }
+  return null
+}
+
+/** Updates per-terminal last-active timestamps from a live Herdr snapshot. */
+export function recordSnapshotLastActiveMs(
+  snapshot: HerdrSnapshot,
+  lastActiveMs: Map<string, number>,
+  nowMs: number,
+): Map<string, HerdrTerminal> {
+  const byAddr = new Map<string, HerdrTerminal>()
+  for (const t of snapshot.terminals) {
+    byAddr.set(t.address, t)
+    const observed = Math.max(t.status_ms ?? 0, t.created_ms ?? 0)
+    const prev = lastActiveMs.get(t.address) ?? 0
+    if (
+      t.status?.state === 'working' ||
+      t.status?.state === 'blocked' ||
+      (snapshot.activeSubagents?.[t.address]?.count ?? 0) > 0
+    ) {
+      lastActiveMs.set(t.address, Math.max(prev, nowMs))
+    } else if (observed > prev) {
+      lastActiveMs.set(t.address, observed)
+    }
+  }
+  return byAddr
 }

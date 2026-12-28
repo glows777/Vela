@@ -1,6 +1,7 @@
 /**
- * Compact clickable floating pill & lightweight drawer/popover for inspecting
- * active and recent subagents spawned during a Herdr session.
+ * Compact clickable floating pill & drill-down drawer for inspecting active and
+ * recent subagents spawned during a Herdr session (live or archived), supporting
+ * Claude Code / `pi-subagents` sidechain JSONL turns/steps and child PTY tails.
  */
 
 import {
@@ -13,7 +14,12 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrActiveSubagentsState,
+  HerdrSnapshot,
+  HerdrSubagentTranscriptResult,
+  HerdrTerminal,
+} from '../../shared/herdr.ts'
 import { prettyStepToolName } from '../components/tool-summary.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
@@ -21,20 +27,19 @@ import { CopyIcon } from '../ui/copy-icon.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
+import {
+  countSubagentToolCalls,
+  formatSubagentTranscriptForCopy,
+  HerdrSubagentTranscriptView,
+  resolveSubagentTurns,
+  stripSubagentAnsi,
+} from './herdr-subagent-transcript-view.tsx'
 import { formatHerdrElapsed } from './view-helpers.ts'
+
+export { stripSubagentAnsi }
 
 const MAX_DISPLAYED_SUBAGENTS = 12
 const LIVE_TAIL_POLL_MS = 2_000
-
-const SUBAGENT_ANSI_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI CSI/OSC/charset escapes from raw child terminal screen output
-  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Za-z0-9]|[=>M78])|\x18/g
-
-/** Strips terminal ANSI escape sequences (CSI/OSC/charset) from child terminal screen text. */
-export function stripSubagentAnsi(text: string): string {
-  if (!text.includes('\x1b') && !text.includes('\x18')) return text
-  return text.replace(SUBAGENT_ANSI_RE, '')
-}
 
 const SUBAGENT_TOOL_NAMES = new Set([
   'task',
@@ -50,9 +55,11 @@ const SUBAGENT_TOOL_NAMES = new Set([
 
 export type HerdrSubagentItem = {
   id: string
+  toolUseId?: string
   title: string
   agentKind: string
   status: 'running' | 'done' | 'error'
+  background?: boolean
   prompt: string
   output: string
   startedAtMs?: number
@@ -125,17 +132,30 @@ function deriveSubagentTitle(tool: MessageToolCall, prompt: string): string {
 }
 
 /**
- * Extracts active and recent subagents from Herdr transcript tool calls and child
- * `HerdrTerminal`s (`parent === parentAddress`).
+ * Extracts active and recent subagents from Herdr transcript tool calls,
+ * background active-subagent keep-alive entries, and child `HerdrTerminal`s
+ * (`parent === parentAddress`).
  */
 export function extractHerdrSubagents(
   messages: readonly Message[],
   isWorking: boolean,
   snapshot?: HerdrSnapshot,
   parentAddress?: string,
+  activeSubagents?: HerdrActiveSubagentsState,
 ): HerdrSubagentItem[] {
   const items: HerdrSubagentItem[] = []
   const seenIds = new Set<string>()
+  const matchedActiveIds = new Set<string>()
+  const activeEntries =
+    activeSubagents?.entries ??
+    (parentAddress
+      ? snapshot?.activeSubagents?.[parentAddress]?.entries
+      : undefined) ??
+    []
+  const activeByCallId = new Map<string, (typeof activeEntries)[number]>()
+  for (const entry of activeEntries) {
+    if (entry.callId) activeByCallId.set(entry.callId, entry)
+  }
 
   const childTerminals: HerdrTerminal[] = parentAddress
     ? (snapshot?.terminals ?? []).filter((t) => t.parent === parentAddress)
@@ -150,6 +170,8 @@ export function extractHerdrSubagents(
       const id = `tool:${tool.id}`
       if (seenIds.has(id)) continue
       seenIds.add(id)
+      const activeMatch = activeByCallId.get(tool.id)
+      if (activeMatch) matchedActiveIds.add(activeMatch.id)
       const prompt = readInputString(tool.input, [
         'prompt',
         'task',
@@ -165,8 +187,13 @@ export function extractHerdrSubagents(
         'model',
       ])
       const title = deriveSubagentTitle(tool, prompt)
-      const status: HerdrSubagentItem['status'] =
-        tool.status === 'running' || tool.status === 'pending'
+      const isBgRunning =
+        Boolean(activeMatch) ||
+        (tool.background === true &&
+          (tool.status === 'running' || tool.status === 'pending'))
+      const status: HerdrSubagentItem['status'] = isBgRunning
+        ? 'running'
+        : tool.status === 'running' || tool.status === 'pending'
           ? isWorking
             ? 'running'
             : 'done'
@@ -175,15 +202,47 @@ export function extractHerdrSubagents(
             : 'done'
       items.push({
         id,
+        toolUseId: tool.id,
         title,
         agentKind,
         status,
+        ...(tool.background || activeMatch ? { background: true } : {}),
         prompt,
         output: extractToolOutputText(tool),
-        startedAtMs,
+        startedAtMs: activeMatch?.launchedAtMs ?? startedAtMs,
         durationMs: tool.durationMs,
       })
     }
+  }
+
+  for (const entry of activeEntries) {
+    if (matchedActiveIds.has(entry.id)) continue
+    const id = entry.callId ? `tool:${entry.callId}` : `active:${entry.id}`
+    if (seenIds.has(id)) continue
+    seenIds.add(id)
+    const title =
+      (entry.kind === 'claude_teammate' ? entry.name?.trim() : '') ||
+      entry.description?.trim() ||
+      entry.name?.trim() ||
+      entry.agentId?.trim() ||
+      'Subagent'
+    const agentKind =
+      entry.kind === 'claude_teammate'
+        ? 'teammate'
+        : entry.kind === 'claude_bg'
+          ? 'background'
+          : entry.kind
+    items.push({
+      id,
+      ...(entry.callId ? { toolUseId: entry.callId } : {}),
+      title,
+      agentKind,
+      status: 'running',
+      background: true,
+      prompt: '',
+      output: '',
+      startedAtMs: entry.launchedAtMs > 0 ? entry.launchedAtMs : undefined,
+    })
   }
 
   for (const child of childTerminals) {
@@ -221,6 +280,8 @@ export type HerdrSubagentPillProps = {
   messages: readonly Message[]
   isWorking: boolean
   snapshot?: HerdrSnapshot
+  activeSubagents?: HerdrActiveSubagentsState
+  isReadOnly?: boolean
   onRefreshTranscript?: () => Promise<void> | void
   onSelectTerminal?: (address: string) => void
 }
@@ -230,14 +291,22 @@ export function HerdrSubagentPill({
   messages,
   isWorking,
   snapshot,
+  activeSubagents,
+  isReadOnly = false,
   onRefreshTranscript,
   onSelectTerminal,
 }: HerdrSubagentPillProps) {
   const { t } = useI18n()
   const subagents = useMemo(
     () =>
-      extractHerdrSubagents(messages, isWorking, snapshot, terminal.address),
-    [messages, isWorking, snapshot, terminal.address],
+      extractHerdrSubagents(
+        messages,
+        isWorking,
+        snapshot,
+        terminal.address,
+        activeSubagents,
+      ),
+    [messages, isWorking, snapshot, terminal.address, activeSubagents],
   )
   const [open, setOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -246,10 +315,15 @@ export function HerdrSubagentPill({
     address: string
     text: string
   } | null>(null)
+  const [sidechainState, setSidechainState] = useState<{
+    key: string
+    loading: boolean
+    result: HerdrSubagentTranscriptResult<Message> | null
+  } | null>(null)
   const [copiedLog, setCopiedLog] = useState(false)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const containerRef = useRef<HTMLDivElement>(null)
-  const logScrollRef = useRef<HTMLPreElement>(null)
+  const detailScrollRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -259,6 +333,7 @@ export function HerdrSubagentPill({
     setOpen(false)
     setSelectedId(null)
     setChildLog(null)
+    setSidechainState(null)
   }
 
   const runningCount = useMemo(
@@ -317,60 +392,154 @@ export function HerdrSubagentPill({
 
   const activeSelectedId = selected?.id ?? null
   const selectedChildAddr = selected?.childTerminalAddress ?? null
+  const selectedToolUseId = selected?.toolUseId ?? null
   const selectedRunning = selected?.status === 'running'
   const onRefreshTranscriptRef = useRef(onRefreshTranscript)
   onRefreshTranscriptRef.current = onRefreshTranscript
 
+  // Poll child terminal screen output when inspecting a child `HerdrTerminal`.
   useEffect(() => {
-    if (!open || !activeSelectedId) return
-    if (!selectedChildAddr && !selectedRunning) return
+    if (!open || !activeSelectedId || !selectedChildAddr) return
+    if (typeof vela?.herdr?.readScreen !== 'function') return
     let cancelled = false
 
     const poll = () => {
-      if (selectedChildAddr && typeof vela?.herdr?.readScreen === 'function') {
-        void vela.herdr.readScreen(selectedChildAddr).then(
-          (res) => {
-            if (!cancelled) {
-              setChildLog({
-                address: selectedChildAddr,
-                text: stripSubagentAnsi(res.text),
-              })
-            }
-          },
-          () => {
-            // Ignore transient readScreen errors while polling child terminal output.
-          },
-        )
-      } else if (selectedRunning) {
-        void onRefreshTranscriptRef.current?.()
-      }
+      void vela.herdr.readScreen(selectedChildAddr).then(
+        (res) => {
+          if (!cancelled) {
+            setChildLog({
+              address: selectedChildAddr,
+              text: stripSubagentAnsi(res.text),
+            })
+          }
+        },
+        () => {},
+      )
     }
 
     poll()
-    const timer = setInterval(poll, LIVE_TAIL_POLL_MS)
+    const timer = selectedRunning
+      ? setInterval(poll, LIVE_TAIL_POLL_MS)
+      : undefined
     return () => {
       cancelled = true
-      clearInterval(timer)
+      if (timer) clearInterval(timer)
     }
   }, [open, activeSelectedId, selectedChildAddr, selectedRunning])
 
-  const liveOutput = selected
-    ? selected.childTerminalAddress &&
+  // Fetch and live-poll sidechain JSONL transcript for tool-backed subagents.
+  useEffect(() => {
+    if (!open || !selectedToolUseId || selectedChildAddr) return
+    const fetcher = vela?.herdr?.getSubagentTranscript
+    if (typeof fetcher !== 'function') {
+      setSidechainState(null)
+      return
+    }
+    const fetchKey = `${terminal.address}::${selectedToolUseId}`
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    setSidechainState((prev) =>
+      prev && prev.key === fetchKey
+        ? { ...prev, loading: prev.result === null }
+        : { key: fetchKey, loading: true, result: null },
+    )
+
+    const runFetch = async () => {
+      try {
+        const res = await fetcher({
+          terminal: terminal.address,
+          toolUseId: selectedToolUseId,
+        })
+        if (cancelled) return
+        setSidechainState({ key: fetchKey, loading: false, result: res })
+        const shouldContinuePolling =
+          !isReadOnly &&
+          !res.finished &&
+          (res.status === 'ready' ||
+            (res.status === 'missing' && selectedRunning))
+        if (shouldContinuePolling) {
+          void onRefreshTranscriptRef.current?.()
+          timer = setTimeout(() => void runFetch(), LIVE_TAIL_POLL_MS)
+        }
+      } catch (error) {
+        if (cancelled) return
+        setSidechainState({
+          key: fetchKey,
+          loading: false,
+          result: {
+            status: 'error',
+            toolUseId: selectedToolUseId,
+            finished: true,
+            messages: [],
+            totalLines: 0,
+            hasEarlier: false,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        })
+      }
+    }
+
+    void runFetch()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [
+    open,
+    terminal.address,
+    selectedToolUseId,
+    selectedChildAddr,
+    selectedRunning,
+    isReadOnly,
+  ])
+
+  const activeSidechain =
+    selectedToolUseId &&
+    sidechainState?.key === `${terminal.address}::${selectedToolUseId}`
+      ? sidechainState
+      : null
+
+  const copyText = useMemo(() => {
+    if (!selected) return ''
+    if (
+      selected.childTerminalAddress &&
       childLog?.address === selected.childTerminalAddress
-      ? childLog.text
-      : selected.output
-    : ''
+    ) {
+      return childLog.text
+    }
+    if (activeSidechain?.result) {
+      return formatSubagentTranscriptForCopy(
+        activeSidechain.result,
+        selected.output,
+      )
+    }
+    return selected.output
+  }, [selected, childLog, activeSidechain])
+
+  const selectedToolCallCount = useMemo(() => {
+    if (activeSidechain?.result?.status !== 'ready') return 0
+    return countSubagentToolCalls(resolveSubagentTurns(activeSidechain.result))
+  }, [activeSidechain])
+
+  const selectedEffectiveRunning = Boolean(
+    selectedRunning &&
+      !isReadOnly &&
+      activeSidechain?.result?.finished !== true,
+  )
+
+  const tailScrollKey = `${activeSidechain?.result?.totalLines ?? 0}:${childLog?.text.length ?? 0}`
 
   useEffect(() => {
-    if (!liveOutput && !selectedRunning) return
-    const el = logScrollRef.current
-    if (!el || !selectedRunning) return
+    if (!selectedEffectiveRunning || !tailScrollKey) return
+    const el = detailScrollRef.current
+    if (!el) return
     el.scrollTop = el.scrollHeight
-  }, [liveOutput, selectedRunning])
+  }, [tailScrollKey, selectedEffectiveRunning])
 
   const handleCopyLog = useCallback(() => {
-    if (!liveOutput) return
-    void vela.copyMessageCode(liveOutput).then(
+    if (!copyText) return
+    void vela.copyMessageCode(copyText).then(
       () => {
         setCopiedLog(true)
         if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
@@ -378,7 +547,7 @@ export function HerdrSubagentPill({
       },
       () => {},
     )
-  }, [liveOutput])
+  }, [copyText])
 
   if (subagents.length === 0) return null
 
@@ -397,10 +566,19 @@ export function HerdrSubagentPill({
     return ''
   }
 
+  const displayKindLabel = (kind: string): string => {
+    if (kind === 'teammate') return t('herdr.subagent.teammateKind')
+    if (kind === 'background') return t('herdr.subagent.backgroundKind')
+    return kind
+  }
+
+  const resolvedHeaderKind =
+    activeSidechain?.result?.agentType || selected?.agentKind || ''
+
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-none items-center justify-start px-3.5 pb-1"
+      className="relative flex flex-none items-center justify-start w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-1.5"
       data-herdr-subagent-host="true"
     >
       {open ? (
@@ -409,7 +587,7 @@ export function HerdrSubagentPill({
           aria-label={t('herdr.subagent.listAria')}
           data-overlay-layer="dialog"
           data-herdr-subagent-drawer="true"
-          className="absolute bottom-full left-3.5 right-3.5 z-30 mb-1.5 flex max-h-[340px] max-w-[560px] flex-col overflow-hidden rounded-[12px] border border-paper-edge bg-paper text-ink shadow-paper"
+          className="absolute bottom-full left-[max(24px,calc((100%-var(--vela-chat-max))/2))] z-30 mb-1.5 flex max-h-[460px] w-[min(620px,calc(100%-48px))] flex-col overflow-hidden rounded-[12px] border border-paper-edge bg-paper text-ink shadow-paper"
         >
           <header className="flex flex-none items-center justify-between gap-2 px-3 py-2 border-b border-hairline bg-surface-subtle text-[12px]">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -432,14 +610,26 @@ export function HerdrSubagentPill({
               <span className="truncate font-medium text-ink">
                 {selected ? selected.title : pillLabel}
               </span>
-              {selected?.agentKind ? (
+              {selected && resolvedHeaderKind ? (
                 <span className="flex-none rounded-[5px] bg-fill-quiet px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
-                  {selected.agentKind}
+                  {displayKindLabel(resolvedHeaderKind)}
+                </span>
+              ) : null}
+              {selected && selectedToolCallCount > 0 ? (
+                <span className="flex-none font-mono text-[10.5px] tabular-nums text-subtle">
+                  {t('herdr.subagent.toolCalls', {
+                    count: selectedToolCallCount,
+                  })}
+                </span>
+              ) : null}
+              {isReadOnly ? (
+                <span className="flex-none rounded-[5px] border border-hairline bg-canvas px-1.5 py-0.5 text-[10px] font-medium text-subtle">
+                  {t('herdr.subagent.readOnly')}
                 </span>
               ) : null}
             </div>
             <div className="flex flex-none items-center gap-1">
-              {selected && liveOutput ? (
+              {selected && copyText ? (
                 <button
                   type="button"
                   onClick={handleCopyLog}
@@ -478,24 +668,49 @@ export function HerdrSubagentPill({
           </header>
 
           {selected ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {selected.prompt ? (
-                <div className="flex-none border-b border-hairline bg-canvas px-3 py-2 text-[11.5px] text-muted">
-                  <div className="mb-0.5 text-[10.5px] font-medium uppercase tracking-[0.04em] text-subtle">
-                    {t('herdr.subagent.promptLabel')}
-                  </div>
-                  <div className="line-clamp-3 whitespace-pre-wrap break-words text-ink">
-                    {selected.prompt}
-                  </div>
+            <div
+              ref={detailScrollRef}
+              className="flex min-h-0 flex-1 flex-col overflow-auto"
+            >
+              {selected.childTerminalAddress ? (
+                <pre
+                  data-herdr-subagent-log="true"
+                  className="m-0 min-h-[120px] flex-1 overflow-auto px-3 py-2.5 font-mono text-[11.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words selectable"
+                >
+                  {(childLog?.address === selected.childTerminalAddress
+                    ? childLog.text
+                    : selected.output) || t('herdr.subagent.waitingOutput')}
+                </pre>
+              ) : selected.toolUseId &&
+                typeof vela?.herdr?.getSubagentTranscript === 'function' ? (
+                <HerdrSubagentTranscriptView
+                  result={activeSidechain?.result ?? null}
+                  loading={activeSidechain?.loading ?? true}
+                  fallbackPrompt={selected.prompt}
+                  fallbackOutput={selected.output}
+                  running={selectedRunning}
+                  isReadOnly={isReadOnly}
+                />
+              ) : (
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {selected.prompt ? (
+                    <div className="flex-none border-b border-hairline bg-canvas px-3 py-2 text-[11.5px] text-muted">
+                      <div className="mb-0.5 text-[10.5px] font-medium uppercase tracking-[0.04em] text-subtle">
+                        {t('herdr.subagent.promptLabel')}
+                      </div>
+                      <div className="line-clamp-3 whitespace-pre-wrap break-words text-ink">
+                        {selected.prompt}
+                      </div>
+                    </div>
+                  ) : null}
+                  <pre
+                    data-herdr-subagent-log="true"
+                    className="m-0 min-h-[120px] flex-1 overflow-auto px-3 py-2.5 font-mono text-[11.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words selectable"
+                  >
+                    {selected.output || t('herdr.subagent.waitingOutput')}
+                  </pre>
                 </div>
-              ) : null}
-              <pre
-                ref={logScrollRef}
-                data-herdr-subagent-log="true"
-                className="m-0 min-h-[120px] flex-1 overflow-auto px-3 py-2.5 font-mono text-[11.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words selectable"
-              >
-                {liveOutput || t('herdr.subagent.waitingOutput')}
-              </pre>
+              )}
             </div>
           ) : (
             <ul className="m-0 list-none divide-y divide-hairline overflow-auto p-1">
@@ -531,7 +746,7 @@ export function HerdrSubagentPill({
                         </span>
                         {item.agentKind ? (
                           <span className="flex-none rounded-[4px] bg-fill-quiet px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                            {item.agentKind}
+                            {displayKindLabel(item.agentKind)}
                           </span>
                         ) : null}
                       </span>

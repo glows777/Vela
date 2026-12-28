@@ -27,6 +27,7 @@ import {
   HerdrOngoingStateSchema,
   HerdrSnoozeStateSchema,
 } from './herdr-snooze-ongoing-schemas.ts'
+import { HerdrActiveSubagentsStateSchema } from './herdr-subagent-schemas.ts'
 
 export {
   HerdrPtyHeadroomSchema,
@@ -252,6 +253,9 @@ export const HerdrSnapshotSchema = z
     scheduledSends: z.record(z.string(), HerdrScheduledSendSchema).optional(),
     snoozed: z.record(z.string(), HerdrSnoozeStateSchema).optional(),
     ongoing: z.record(z.string(), HerdrOngoingStateSchema).optional(),
+    activeSubagents: z
+      .record(z.string(), HerdrActiveSubagentsStateSchema)
+      .optional(),
     archivedChats: z.array(HerdrArchivedChatSchema).optional(),
     error: z.string().optional(),
   })

@@ -32,6 +32,7 @@ import {
   type HerdrLaunchOptions,
   launchHerdrTerminal,
 } from '../herdr/launch.ts'
+import { checkAutoSleepGuardReason } from '../herdr/sleep-helpers.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type {
   ProjectHerdrClient,
@@ -133,6 +134,8 @@ export type ProjectSleepPolicyOptions = {
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   persistedSessionLabels?: Set<string>
   isTerminalViewed?: (address: string) => boolean
+  checkOngoingBeforeSleep?: (address: string) => Promise<boolean>
+  checkActiveSubagentsBeforeSleep?: (address: string) => Promise<boolean>
   doneIdleMs?: number
   idleThreadMs?: number
   sweepIntervalMs?: number
@@ -253,7 +256,9 @@ export class ProjectSleepPolicy {
       const prev = this.lastActiveMs.get(term.address) ?? 0
       if (
         term.status?.state === 'working' ||
-        term.status?.state === 'blocked'
+        term.status?.state === 'blocked' ||
+        (snapshot.activeSubagents?.[term.address]?.count ?? 0) > 0 ||
+        snapshot.ongoing?.[term.address]?.blocksAutoSleep === true
       ) {
         this.lastActiveMs.set(term.address, Math.max(prev, nowMs))
       } else if (observed > prev) {
@@ -380,8 +385,16 @@ export class ProjectSleepPolicy {
       return skip('busy')
     }
 
-    if (!options?.manual && this.opts.isTerminalViewed?.(addr)) {
-      return skip('viewed')
+    if (!options?.manual) {
+      if (this.opts.isTerminalViewed?.(addr)) return skip('viewed')
+      const guardReason = await checkAutoSleepGuardReason({
+        address: addr,
+        snapshot,
+        checkOngoingBeforeSleep: this.opts.checkOngoingBeforeSleep,
+        checkActiveSubagentsBeforeSleep:
+          this.opts.checkActiveSubagentsBeforeSleep,
+      })
+      if (guardReason) return skip(guardReason)
     }
     if (snapshot.queues?.[addr]?.items.length) return skip('queued_messages')
 
@@ -492,7 +505,9 @@ export class ProjectSleepPolicy {
           if (
             term.status?.state === 'working' ||
             term.status?.state === 'blocked' ||
-            term.status?.state === 'error'
+            term.status?.state === 'error' ||
+            snapshot.ongoing?.[addr]?.blocksAutoSleep ||
+            (snapshot.activeSubagents?.[addr]?.count ?? 0) > 0
           ) {
             continue
           }

@@ -206,6 +206,13 @@ export function createProjectRuntimeSubsystems(input: {
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
+    checkOngoingBeforeSleep: herdr.ongoingService
+      ? (address) => herdr.ongoingService!.checkIsOngoingFresh(address)
+      : undefined,
+    checkActiveSubagentsBeforeSleep: herdr.activeSubagentsService
+      ? (address) =>
+          herdr.activeSubagentsService!.checkHasActiveSubagentsFresh(address)
+      : undefined,
     now,
     ...options.sleepPolicyOptions,
     onEvent: (event) => emit(event),

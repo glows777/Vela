@@ -145,12 +145,37 @@ public enum HerdrSidebarQueries {
         item(for: terminal.address, in: snapshot)?.kind ?? .agent
     }
 
+    public static func hasActiveSubagentWork(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> Bool {
+        guard terminal.isLive,
+            snapshot?.sleeping?[terminal.address] == nil,
+            snapshot?.snoozed?[terminal.address] == nil,
+            !terminal.needsAttention,
+            let state = snapshot?.activeSubagents?[terminal.address],
+            state.count > 0
+        else { return false }
+        return true
+    }
+
     public static func tone(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> HerdrSidebarAgentTone {
-        item(for: terminal.address, in: snapshot)?.tone ?? .idle
+        if let projected = item(for: terminal.address, in: snapshot) {
+            return projected.tone
+        }
+        if terminal.needsAttention { return .waiting }
+        if terminal.status?.state == "working" || hasActiveSubagentWork(for: terminal, in: snapshot) {
+            return .working
+        }
+        return .idle
     }
 
     public static func statusMark(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> HerdrSidebarStatusMarkKind? {
-        item(for: terminal.address, in: snapshot)?.statusMark
+        if let projected = item(for: terminal.address, in: snapshot) {
+            return projected.statusMark
+        }
+        if terminal.needsAttention { return .blocked }
+        if terminal.status?.state == "working" || hasActiveSubagentWork(for: terminal, in: snapshot) {
+            return .working
+        }
+        return nil
     }
 
     public static func isPinned(for terminal: HerdrTerminal, in snapshot: HerdrSnapshot?) -> Bool {
@@ -200,6 +225,10 @@ public enum HerdrSidebarQueries {
 
     public static func ongoingState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrOngoingState? {
         snapshot?.ongoing?[address]
+    }
+
+    public static func activeSubagents(for address: String, in snapshot: HerdrSnapshot?) -> HerdrActiveSubagentsState? {
+        snapshot?.activeSubagents?[address]
     }
 
     public static func archivedChats(in snapshot: HerdrSnapshot?) -> [HerdrArchivedChat] {

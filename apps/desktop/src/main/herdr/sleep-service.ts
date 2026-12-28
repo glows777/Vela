@@ -44,12 +44,14 @@ import {
 } from './shell-rest.ts'
 import {
   buildSleepDraftRecord,
+  checkAutoSleepGuardReason,
   detectResumableEngine,
   executeSleepingRecordWake,
   isTerminalAutoSleepBlocked,
   loadPersistedSleepRecords,
   quitAgentGracefully,
   reclaimSelectedSleepingTabs,
+  recordSnapshotLastActiveMs,
   resolveRelaunchAliasTarget,
   resolveSleepProcessRoots,
   resolveSleepSessionRef,
@@ -102,6 +104,8 @@ export type HerdrSleepServiceOptions = {
   hasQueuedMessages?: (address: string) => boolean
   isOngoing?: (address: string) => boolean
   checkOngoingBeforeSleep?: (address: string) => Promise<boolean>
+  hasActiveSubagents?: (address: string) => boolean
+  checkActiveSubagentsBeforeSleep?: (address: string) => Promise<boolean>
   isSnoozeWakeImminent?: (address: string) => boolean
   getAutoSleepMinutes?: () => number
   getInjectHostContext?: () => boolean
@@ -216,17 +220,11 @@ export class HerdrSleepService {
     if (this.disposed || snapshot.connection !== 'connected') return
     const nowMs = this.now()
     this.pruneExpiredAliases(nowMs)
-    const byAddr = new Map<string, HerdrTerminal>()
-    for (const t of snapshot.terminals) {
-      byAddr.set(t.address, t)
-      const observed = Math.max(t.status_ms ?? 0, t.created_ms ?? 0)
-      const prev = this.lastActiveMs.get(t.address) ?? 0
-      if (t.status?.state === 'working' || t.status?.state === 'blocked') {
-        this.lastActiveMs.set(t.address, Math.max(prev, nowMs))
-      } else if (observed > prev) {
-        this.lastActiveMs.set(t.address, observed)
-      }
-    }
+    const byAddr = recordSnapshotLastActiveMs(
+      snapshot,
+      this.lastActiveMs,
+      nowMs,
+    )
 
     let changed = false
     for (const [address, rec] of [...this.records]) {
@@ -354,13 +352,12 @@ export class HerdrSleepService {
     if (!options?.manual) {
       if (this.opts.isViewed?.(address))
         return { slept: false, reason: 'viewed' }
-      if (
-        this.opts.isOngoing?.(address) ||
-        snapshot.ongoing?.[address]?.blocksAutoSleep ||
-        (await this.opts.checkOngoingBeforeSleep?.(address).catch(() => false))
-      ) {
-        return { slept: false, reason: 'ongoing_work' }
-      }
+      const guardReason = await checkAutoSleepGuardReason({
+        address,
+        snapshot,
+        ...this.opts,
+      })
+      if (guardReason) return { slept: false, reason: guardReason }
       if (this.opts.isSnoozeWakeImminent?.(address))
         return { slept: false, reason: 'snooze_imminent' }
     }

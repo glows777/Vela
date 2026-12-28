@@ -84,6 +84,12 @@ export type ProjectRuntimeHerdrHost = {
         ): void
       })
     | null
+  readonly ongoingService?: {
+    checkIsOngoingFresh(address: string): Promise<boolean>
+  } | null
+  readonly activeSubagentsService?: {
+    checkHasActiveSubagentsFresh(address: string): Promise<boolean>
+  } | null
   readonly approval?: ProjectApprovalAdapter | null
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
 }

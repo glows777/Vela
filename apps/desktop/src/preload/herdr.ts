@@ -102,6 +102,7 @@ const HERDR_PROXY_METHODS: Readonly<
   machineRename: ['input'],
   machineRm: ['machine'],
   getTranscript: ['terminal', 'watch'],
+  getSubagentTranscript: ['input'],
   unwatchTranscript: ['terminal'],
   loadEarlierTranscript: ['terminal'],
   listTranscriptCandidates: ['terminal'],
