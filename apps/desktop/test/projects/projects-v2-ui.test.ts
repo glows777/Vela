@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import tokensJson from '../../design/tokens.json'
+import { DisplaySegmentsView } from '../../src/renderer/components/display-segments-view.tsx'
 import {
   buildHerdrSidebarModel,
   herdrActiveAgents,
@@ -15,7 +16,6 @@ import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads
 import { P2PApprovalCard } from '../../src/renderer/projects/p2p-approval-card.tsx'
 import {
   collectInlineCardIds,
-  ProjectDisplaySegmentsView,
   ProjectInlineContext,
   type ProjectInlineContextValue,
 } from '../../src/renderer/projects/project-inline-context.tsx'
@@ -606,7 +606,7 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
       createElement(
         ProjectInlineContext.Provider,
         { value: ctxValue },
-        createElement(ProjectDisplaySegmentsView, {
+        createElement(DisplaySegmentsView, {
           segments: projected.displaySegments,
         }),
       ),

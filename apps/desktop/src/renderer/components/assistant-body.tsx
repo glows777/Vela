@@ -4,9 +4,13 @@ import type { CanonicalDisplaySegment } from '../../shared/display-projection/ty
 import { useI18n } from '../i18n.tsx'
 import {
   hasProjectInlineSegment,
-  ProjectDisplaySegmentsView,
   useProjectInlineContext,
 } from '../projects/project-inline-context.tsx'
+import {
+  canRenderDisplaySegments,
+  DisplaySegmentsView,
+  hasVisibleDisplaySegment,
+} from './display-segments-view.tsx'
 import { TranscriptImage } from './image-preview.tsx'
 import { useStepSummaryMap } from './step-summary-context.ts'
 import { ReplyText } from './streaming-markdown.tsx'
@@ -84,10 +88,11 @@ export const AssistantBody = memo(function AssistantBody({
   const { locale } = useI18n()
   const stepSummaryMap = useStepSummaryMap()
   const projectInlineCtx = useProjectInlineContext()
-  const useProjectedProjectInline = Boolean(
+  const hasProjectCtx = Boolean(projectInlineCtx)
+  const useProjectedDisplay = Boolean(
     !inStepBlock &&
-      projectInlineCtx &&
-      hasProjectInlineSegment(displaySegments),
+      canRenderDisplaySegments(displaySegments) &&
+      hasVisibleDisplaySegment(displaySegments, hasProjectCtx),
   )
   const runId = message.runId ?? message.nativePart?.runId
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
@@ -207,20 +212,26 @@ export const AssistantBody = memo(function AssistantBody({
     return nodes
   }
 
-  const renderProjectedInline = () =>
-    useProjectedProjectInline && displaySegments ? (
-      <ProjectDisplaySegmentsView
+  const renderProjectedSegments = (isLiveAnswer: boolean) =>
+    useProjectedDisplay && displaySegments ? (
+      <DisplaySegmentsView
         segments={displaySegments}
         sessionId={message.sessionId}
         runId={runId}
         messageId={message.id}
-        live={live || liveAnswer}
+        live={isLiveAnswer}
+        inLiveTurn={live || liveAnswer}
       />
     ) : null
 
   if (inStepBlock || suppressRollup) {
-    const projected = renderProjectedInline()
-    if (projected) return projected
+    const hasOnlyTextBlocks = blocks.every((b) => b.type === 'text')
+    if (hasOnlyTextBlocks) {
+      const projected = renderProjectedSegments(
+        (live && !message.id) || liveAnswer,
+      )
+      if (projected) return projected
+    }
     return renderBlocks(blocks, {
       isLiveTurn: live || active || liveAnswer,
       lastBlockIsTyping: (live && !message.id) || liveAnswer,
@@ -295,6 +306,21 @@ export const AssistantBody = memo(function AssistantBody({
       tools,
     )
 
+    const hasProcessNonCommentaryText = processBlocks.some(
+      (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
+    )
+    const nonTextAnswerBlocks = answerBlocks.filter(
+      (b) => b.type === 'image' || b.type === 'tool',
+    )
+    const canProjectAnswer =
+      useProjectedDisplay &&
+      !hasProcessNonCommentaryText &&
+      (answerBlocks.length > 0 ||
+        (hasProjectCtx && hasProjectInlineSegment(displaySegments))) &&
+      (nonTextAnswerBlocks.length === 0 ||
+        hasProjectInlineSegment(displaySegments))
+    const isAnswerTyping = (live && !message.id) || liveAnswer
+
     return (
       <>
         <ActivityStepBlock
@@ -323,23 +349,72 @@ export const AssistantBody = memo(function AssistantBody({
             initialTextOrdinal,
           })}
         </ActivityStepBlock>
-        {renderProjectedInline() ??
-          (answerBlocks.length > 0
-            ? renderBlocks(answerBlocks, {
-                isLiveTurn: live || liveAnswer,
-                thinkingActive: false,
-                lastBlockIsTyping: (live && !message.id) || liveAnswer,
-                flatInStepBlock: false,
-                initialPreviousCall: processCursor.previousCall,
-                initialTextOrdinal: processCursor.textOrdinal,
-              })
-            : null)}
+        {canProjectAnswer ? (
+          <>
+            {renderProjectedSegments(isAnswerTyping)}
+            {nonTextAnswerBlocks.length > 0
+              ? renderBlocks(nonTextAnswerBlocks, {
+                  isLiveTurn: live || liveAnswer,
+                  thinkingActive: false,
+                  lastBlockIsTyping: false,
+                  flatInStepBlock: false,
+                  initialPreviousCall: processCursor.previousCall,
+                  initialTextOrdinal: processCursor.textOrdinal,
+                })
+              : null}
+          </>
+        ) : answerBlocks.length > 0 ? (
+          renderBlocks(answerBlocks, {
+            isLiveTurn: live || liveAnswer,
+            thinkingActive: false,
+            lastBlockIsTyping: isAnswerTyping,
+            flatInStepBlock: false,
+            initialPreviousCall: processCursor.previousCall,
+            initialTextOrdinal: processCursor.textOrdinal,
+          })
+        ) : null}
       </>
     )
   }
 
-  const projected = renderProjectedInline()
-  if (projected) return projected
+  let seenTextBlock = false
+  let hasNonTextAfterText = false
+  for (const block of blocks) {
+    if (block.type === 'text' && block.text.trim()) {
+      seenTextBlock = true
+    } else if (
+      seenTextBlock &&
+      (block.type === 'image' ||
+        block.type === 'tool' ||
+        (block.type === 'thinking' && block.text.trim().length > 0))
+    ) {
+      hasNonTextAfterText = true
+      break
+    }
+  }
+  if (
+    useProjectedDisplay &&
+    (!hasNonTextAfterText || hasProjectInlineSegment(displaySegments))
+  ) {
+    const nonTextBlocks = blocks.filter((b) => b.type !== 'text')
+    const projected = renderProjectedSegments(
+      (live && !message.id) || liveAnswer,
+    )
+    if (nonTextBlocks.length === 0) return projected
+    return (
+      <>
+        {renderBlocks(nonTextBlocks, {
+          isLiveTurn: live || liveAnswer,
+          thinkingActive: live,
+          lastBlockIsTyping: false,
+          flatInStepBlock: false,
+          initialPreviousCall,
+          initialTextOrdinal,
+        })}
+        {projected}
+      </>
+    )
+  }
 
   return renderBlocks(blocks, {
     isLiveTurn: live || liveAnswer,

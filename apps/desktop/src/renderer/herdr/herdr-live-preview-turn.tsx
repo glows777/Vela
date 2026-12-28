@@ -22,6 +22,10 @@ import {
 import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
+import {
+  canRenderDisplaySegments,
+  DisplaySegmentsView,
+} from '../components/display-segments-view.tsx'
 import { MessageView } from '../components/message.tsx'
 import {
   hasAnyMessageAction,
@@ -145,6 +149,7 @@ function applyRevealedTailText(
 
 function HerdrLivePreviewTurn({
   text,
+  displaySegments,
   thinking,
   phase = 'streaming',
   source,
@@ -155,6 +160,7 @@ function HerdrLivePreviewTurn({
   thinkingSessionId,
 }: {
   text: string
+  displaySegments?: readonly CanonicalDisplaySegment[]
   thinking?: string | null
   phase?: HerdrLivePreviewPhase
   source?: HerdrLivePreviewSource
@@ -168,7 +174,8 @@ function HerdrLivePreviewTurn({
   const thinkingBody = HIDDEN_THINKING_LABEL_RE.test(trimmedThinking)
     ? ''
     : trimmedThinking
-  const hasVisibleReply = Boolean(text)
+  const useProjected = canRenderDisplaySegments(displaySegments)
+  const hasVisibleReply = Boolean(text) || useProjected
   const thinkingActive = !hasVisibleReply && phase === 'streaming'
   const showThinking = Boolean(
     thinkingBody || (trimmedThinking && thinkingActive),
@@ -197,7 +204,16 @@ function HerdrLivePreviewTurn({
           blockId={LIVE_THINKING_BLOCK}
         />
       ) : null}
-      {text ? (
+      {useProjected && displaySegments ? (
+        <DisplaySegmentsView
+          segments={displaySegments}
+          live={phase === 'streaming'}
+          inLiveTurn
+          ptySoftWrap={source === 'pty'}
+          sessionId={sessionId}
+          runId={runId}
+        />
+      ) : text ? (
         <ReplyText
           text={text}
           live
@@ -289,7 +305,7 @@ export const HerdrTranscriptMessageItem = memo(
           liveAnswer={isRevealingTail}
           activeTurn={activeTurn}
           messageActions={messageActions}
-          displaySegments={displaySegments}
+          displaySegments={isRevealingTail ? undefined : displaySegments}
           stepGroupMeta={stepGroupMeta}
           hideActions={isPending || isRevealingTail}
         />
@@ -319,6 +335,8 @@ export function HerdrLivePreviewLeaf({
   store,
   phase,
   source,
+  rawPreviewText,
+  displaySegments,
   assistantLabel,
   showHeader,
   runId,
@@ -328,6 +346,8 @@ export function HerdrLivePreviewLeaf({
   store: HerdrRevealStore
   phase?: HerdrLivePreviewPhase
   source?: HerdrLivePreviewSource
+  rawPreviewText?: string | null
+  displaySegments?: readonly CanonicalDisplaySegment[]
   assistantLabel: string
   showHeader: boolean
   runId: string
@@ -338,9 +358,16 @@ export function HerdrLivePreviewLeaf({
   if (!reveal.previewText && !reveal.previewThinking) {
     return null
   }
+  const canUseProjected =
+    Boolean(displaySegments?.length) &&
+    reveal.previewText !== null &&
+    rawPreviewText !== undefined &&
+    reveal.previewText === rawPreviewText &&
+    (phase !== 'streaming' || store.isReducedMotion())
   return (
     <HerdrLivePreviewTurn
       text={reveal.previewText ?? ''}
+      displaySegments={canUseProjected ? displaySegments : undefined}
       thinking={reveal.previewThinking}
       phase={phase}
       source={source}

@@ -13,6 +13,12 @@ import {
   Presentation,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import {
+  classifyDeliverableKind,
+  type DeliverableCandidate,
+  type DeliverableKind,
+  extractDeliverablePaths,
+} from '../../shared/display-projection/artifact-deliverables.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
@@ -22,197 +28,10 @@ import { formatByteSize } from '../inspector/files-helpers.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
 
-type DeliverableKind =
-  | 'pdf'
-  | 'spreadsheet'
-  | 'presentation'
-  | 'document'
-  | 'archive'
-  | 'media'
-  | 'report'
+export { classifyDeliverableKind, extractDeliverablePaths }
 
-export type DeliverableCandidate = {
-  relPath: string
-  name: string
-  kind: DeliverableKind
-}
-
-const MAX_CARDS_PER_MESSAGE = 6
 const EXISTENCE_TTL_MS = 20_000
 const MAX_CACHE_ENTRIES = 128
-
-const DELIVERABLE_EXT_KINDS: Readonly<Record<string, DeliverableKind>> = {
-  pdf: 'pdf',
-  xlsx: 'spreadsheet',
-  xls: 'spreadsheet',
-  ods: 'spreadsheet',
-  csv: 'spreadsheet',
-  tsv: 'spreadsheet',
-  pptx: 'presentation',
-  ppt: 'presentation',
-  key: 'presentation',
-  odp: 'presentation',
-  docx: 'document',
-  doc: 'document',
-  rtf: 'document',
-  epub: 'document',
-  zip: 'archive',
-  tar: 'archive',
-  gz: 'archive',
-  tgz: 'archive',
-  '7z': 'archive',
-  bz2: 'archive',
-  xz: 'archive',
-  mp4: 'media',
-  mov: 'media',
-  webm: 'media',
-  mkv: 'media',
-  mp3: 'media',
-  wav: 'media',
-  m4a: 'media',
-  ogg: 'media',
-  png: 'media',
-  jpg: 'media',
-  jpeg: 'media',
-  webp: 'media',
-  gif: 'media',
-  svg: 'media',
-}
-
-const REPORT_EXTS = new Set(['html', 'htm', 'md', 'markdown', 'txt'])
-const REPORT_DIR_RE =
-  /(?:^|\/)(?:reports?|outputs?|exports?|dist|artifacts?|deliverables?|builds?)\//i
-const REPORT_NAME_RE =
-  /(?:report|summary|export|output|brief|audit|analysis|proposal|invoice|memo|changelog|release[-_ ]?notes|benchmark|metrics|results|deck|slides|digest)/i
-
-const CODE_FENCE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g
-const BACKTICK_PATH_RE = /`([^`\r\n]{2,260})`/g
-const MD_LINK_PATH_RE = /\[[^\]]{1,120}\]\(([^)\r\n]{2,260})\)/g
-const PLAIN_PATH_RE =
-  /(?:^|[\s([{"'])((?:\.\/|\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.(?:tar\.gz|pdf|xlsx|xls|ods|csv|tsv|pptx|ppt|key|odp|docx|doc|rtf|epub|zip|tgz|tar|7z|mp4|mov|webm|mp3|wav|m4a|png|jpe?g|webp|gif|svg|html?|markdown|md|txt))(?=$|[\s)\]}"'.,;:!?])/gim
-
-function normalizeSlash(value: string): string {
-  return value.replaceAll('\\', '/').replace(/\/+/g, '/').trim()
-}
-
-function stripDecorators(raw: string): string {
-  let clean = raw.trim()
-  if (
-    (clean.startsWith('"') && clean.endsWith('"')) ||
-    (clean.startsWith("'") && clean.endsWith("'"))
-  ) {
-    clean = clean.slice(1, -1).trim()
-  }
-  clean = clean.replace(/^file:\/\//i, '')
-  clean = clean.replace(/[.,;:!?]+$/, '')
-  // Strip trailing :line or :line:col references (e.g. report.pdf:12)
-  clean = clean.replace(/:\d+(?::\d+)?$/, '')
-  return clean.trim()
-}
-
-function basenameOf(relPath: string): string {
-  const idx = relPath.lastIndexOf('/')
-  return idx >= 0 ? relPath.slice(idx + 1) : relPath
-}
-
-function extensionOf(relPath: string): string {
-  const base = basenameOf(relPath).toLowerCase()
-  if (base.endsWith('.tar.gz')) return 'gz'
-  const dot = base.lastIndexOf('.')
-  if (dot <= 0 || dot === base.length - 1) return ''
-  return base.slice(dot + 1)
-}
-
-/** Classifies a workspace-relative path as a user deliverable kind, or `null` if regular code/text. */
-export function classifyDeliverableKind(
-  relPath: string,
-): DeliverableKind | null {
-  const ext = extensionOf(relPath)
-  if (!ext) return null
-  const direct = DELIVERABLE_EXT_KINDS[ext]
-  if (direct) return direct
-  if (REPORT_EXTS.has(ext)) {
-    const base = basenameOf(relPath)
-    if (REPORT_DIR_RE.test(relPath) || REPORT_NAME_RE.test(base)) {
-      return 'report'
-    }
-  }
-  return null
-}
-
-function normalizeCandidateToRelative(
-  raw: string,
-  workspaceCwd?: string,
-): string | null {
-  const cleaned = stripDecorators(raw)
-  if (!cleaned || cleaned.includes('\0') || /[\r\n]/.test(cleaned)) return null
-  if (
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ||
-    cleaned.startsWith('mailto:')
-  ) {
-    return null
-  }
-  if (/^[A-Za-z]:[\\/]/.test(cleaned)) return null
-  const norm = normalizeSlash(cleaned)
-  if (!norm) return null
-
-  let rel: string
-  if (norm.startsWith('/')) {
-    const cleanCwd = workspaceCwd
-      ? normalizeSlash(workspaceCwd).replace(/\/+$/, '')
-      : ''
-    if (!cleanCwd || !norm.startsWith(`${cleanCwd}/`)) return null
-    rel = norm.slice(cleanCwd.length + 1)
-  } else {
-    rel = norm.replace(/^\.\//, '')
-  }
-
-  if (!rel || rel.endsWith('/')) return null
-  const segments = rel.split('/')
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') {
-      return null
-    }
-  }
-  return segments.join('/')
-}
-
-/** Extracts unique, workspace-relative deliverable file candidates mentioned in settled assistant prose. */
-export function extractDeliverablePaths(
-  text: string,
-  workspaceCwd?: string,
-): DeliverableCandidate[] {
-  if (!text.trim()) return []
-  const prose = text.replace(CODE_FENCE_RE, ' ')
-  const rawMatches: Array<{ index: number; raw: string }> = []
-
-  for (const regex of [BACKTICK_PATH_RE, MD_LINK_PATH_RE, PLAIN_PATH_RE]) {
-    regex.lastIndex = 0
-    let match = regex.exec(prose)
-    while (match) {
-      if (match[1]) rawMatches.push({ index: match.index, raw: match[1] })
-      match = regex.exec(prose)
-    }
-  }
-  rawMatches.sort((a, b) => a.index - b.index)
-
-  const out: DeliverableCandidate[] = []
-  const seen = new Set<string>()
-  for (const { raw } of rawMatches) {
-    const relPath = normalizeCandidateToRelative(raw, workspaceCwd)
-    if (!relPath || seen.has(relPath)) continue
-    const kind = classifyDeliverableKind(relPath)
-    if (!kind) continue
-    seen.add(relPath)
-    out.push({
-      relPath,
-      name: basenameOf(relPath),
-      kind,
-    })
-    if (out.length >= MAX_CARDS_PER_MESSAGE) break
-  }
-  return out
-}
 
 type CachedCheck = {
   exists: boolean
@@ -319,10 +138,7 @@ export function HerdrFileCards({
   }, [artifactsCtx, messageId, mergedMessageIds])
 
   const candidates = useMemo(
-    () =>
-      extractDeliverablePaths(text, cwd).filter(
-        (item) => !existingArtifactPaths.has(item.relPath),
-      ),
+    () => extractDeliverablePaths(text, cwd, existingArtifactPaths),
     [text, cwd, existingArtifactPaths],
   )
 

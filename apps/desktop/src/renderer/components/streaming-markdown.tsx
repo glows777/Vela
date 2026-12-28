@@ -579,6 +579,7 @@ export const ReplyText = memo(function ReplyText({
   blockKey,
   ptySoftWrap = false,
   allowMdx = true,
+  projectedProse = false,
 }: {
   text: string
   live: boolean
@@ -591,11 +592,19 @@ export const ReplyText = memo(function ReplyText({
   blockKey?: string
   ptySoftWrap?: boolean
   allowMdx?: boolean
+  /**
+   * True when `text` already comes from host-projected `CanonicalDisplaySegment`
+   * (`kind: 'prose'`), so MDX detection, pre-MDX masking, and streaming tail
+   * healing have already been performed by the host projector.
+   */
+  projectedProse?: boolean
 }) {
   const reduced = (useReducedMotion() ?? false) || typeof window === 'undefined'
-  const isMdx = allowMdx && hasVelaMdxSignal(text)
+  const isMdx = !projectedProse && allowMdx && hasVelaMdxSignal(text)
   const streamText =
-    allowMdx && live && !isMdx ? maskStreamingPreMdxText(text) : text
+    !projectedProse && allowMdx && live && !isMdx
+      ? maskStreamingPreMdxText(text)
+      : text
   const wasSplitRef = useRef(false)
   const splitStateRef = useRef<IncrementalMarkdownSplitState | null>(null)
 
@@ -619,14 +628,14 @@ export const ReplyText = memo(function ReplyText({
 
   const healedTail = useMemo(
     () =>
-      live
+      live && !projectedProse
         ? healStreamingMarkdownTail(rawTail.text)
         : {
             sourceText: rawTail.text,
             healedText: rawTail.text,
             sourceLen: rawTail.text.length,
           },
-    [live, rawTail.text],
+    [live, projectedProse, rawTail.text],
   )
   const tailText = healedTail.sourceText
   const tailRenderText = tailRefDefsSuffix
