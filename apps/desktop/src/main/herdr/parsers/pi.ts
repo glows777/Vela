@@ -28,6 +28,10 @@ type ParsedPiEntry = {
   raw: Record<string, unknown>
 }
 
+function isPiSubagentRecordEntry(entry: ParsedPiEntry): boolean {
+  return entry.type === 'custom' && entry.raw.customType === 'subagents:record'
+}
+
 function walkActiveBranch(entries: readonly ParsedPiEntry[]): ParsedPiEntry[] {
   const byId = new Map<string, ParsedPiEntry>()
   let leaf: ParsedPiEntry | undefined
@@ -50,7 +54,12 @@ function walkActiveBranch(entries: readonly ParsedPiEntry[]): ParsedPiEntry[] {
     chain.push(cursor)
     cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
   }
-  return chain.reverse()
+  const activeSet = new Set(chain)
+  // Retain id-less `subagents:record` custom entries in line order so background status updates settle cleanly.
+  return entries.filter(
+    (entry) =>
+      activeSet.has(entry) || (!entry.id && isPiSubagentRecordEntry(entry)),
+  )
 }
 
 function dropCompactedPrefix(
@@ -105,12 +114,44 @@ export function parsePiTranscript(
   const branch = dropCompactedPrefix(walkActiveBranch(parsed))
   const messages: Message[] = []
   const pendingTools = new Map<string, MessageToolCall>()
+  const runningBgByAgentId = new Map<string, MessageToolCall>()
+  const piRecordStatusById = new Map<string, string>()
   let model: string | undefined
   let effort: string | undefined
   let contextUsage: HerdrContextUsage | undefined
 
+  const applyPiRecordStatus = (call: MessageToolCall, status: string): void => {
+    if (status === 'queued' || status === 'running') {
+      call.background = true
+      call.status = 'running'
+      call.isError = false
+      return
+    }
+    const failed = status === 'failed' || status === 'error'
+    call.isError = failed
+    call.status = failed ? 'error' : 'done'
+  }
+
   for (const entry of branch) {
     const createdAt = readTimestamp(entry.raw.timestamp)
+
+    if (isPiSubagentRecordEntry(entry)) {
+      const data = asRecord(entry.raw.data)
+      const id = typeof data?.id === 'string' ? data.id.trim() : ''
+      const status =
+        typeof data?.status === 'string' ? data.status.trim().toLowerCase() : ''
+      if (id && status) {
+        piRecordStatusById.set(id, status)
+        const tracked = runningBgByAgentId.get(id)
+        if (tracked) {
+          applyPiRecordStatus(tracked, status)
+          if (status !== 'queued' && status !== 'running') {
+            runningBgByAgentId.delete(id)
+          }
+        }
+      }
+      continue
+    }
 
     if (entry.type === 'model_change') {
       const modelId =
@@ -182,7 +223,26 @@ export function parsePiTranscript(
       if (!target) continue
       target.output = sanitizeToolOutput(extractTextContent(msg.content))
       target.isError = msg.isError === true
-      target.status = target.isError ? 'error' : 'done'
+      const details = asRecord(msg.details)
+      const isBg = !target.isError && details?.status === 'background'
+      if (isBg) {
+        target.background = true
+        const agentId =
+          (typeof details?.agentId === 'string' && details.agentId.trim()) ||
+          callId
+        const knownStatus = piRecordStatusById.get(agentId)
+        if (knownStatus) {
+          applyPiRecordStatus(target, knownStatus)
+          if (knownStatus === 'queued' || knownStatus === 'running') {
+            runningBgByAgentId.set(agentId, target)
+          }
+        } else {
+          target.status = 'running'
+          runningBgByAgentId.set(agentId, target)
+        }
+      } else {
+        target.status = target.isError ? 'error' : 'done'
+      }
       pendingTools.delete(callId)
       continue
     }

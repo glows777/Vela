@@ -198,6 +198,9 @@ export interface HerdrBridge<TMessage = unknown>
     terminal: string,
     watch?: boolean,
   ): Promise<HerdrTranscriptState<TMessage>>
+  getSubagentTranscript?(
+    input: HerdrExtras.HerdrSubagentTranscriptInput,
+  ): Promise<HerdrExtras.HerdrSubagentTranscriptResult<TMessage>>
   unwatchTranscript(terminal: string): Promise<void>
   loadEarlierTranscript(
     terminal: string,

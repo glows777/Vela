@@ -103,6 +103,7 @@ export type HerdrArchiveServiceLike = Pick<
   | 'loadEarlierArchivedTranscript'
   | 'reopenArchivedChat'
   | 'forgetArchivedChat'
+  | 'resolveArchivedSubagentTarget'
 >
 
 function resolveArchivePath(userDataDir?: string): string {
@@ -326,6 +327,24 @@ export class HerdrArchiveService {
 
   listArchivedChats(): HerdrArchivedChat[] {
     return this.items.map((item) => ({ ...item }))
+  }
+
+  resolveArchivedSubagentTarget(archiveId: string): {
+    engine: string
+    binding: SessionBinding
+    machine: string | null
+    cwd: string
+    isArchived: true
+  } | null {
+    const chat = this.items.find((item) => item.id === archiveId)
+    if (!chat) return null
+    return {
+      engine: chat.engine,
+      binding: resolveArchivedBinding(chat, this.homeDir, this.agyDataDir),
+      machine: chat.machine,
+      cwd: chat.cwd,
+      isArchived: true,
+    }
   }
 
   async archiveTerminal(address: string): Promise<HerdrArchivedChat> {

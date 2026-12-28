@@ -29,8 +29,10 @@ import {
   isPinnedOf,
   pathBasename,
   processRuntimeTag,
+  type SidebarSnapshotProjection,
   statusMarkOf,
   terminalActivityMsOf,
+  terminalProjectionContext,
   toneOf,
 } from './terminal-classify.ts'
 
@@ -223,7 +225,7 @@ function compareTerminals(
 function makeSidebarItem(
   terminal: HerdrTerminal,
   depth: 0 | 1,
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
+  snapshot: SidebarSnapshotProjection,
   paneDepth: 0 | 1 = 0,
   tabKey?: string,
 ): HerdrSidebarTreeItem<HerdrTerminal> {
@@ -234,14 +236,15 @@ function makeSidebarItem(
     kind === 'process'
       ? processRuntimeTag(terminal, title)
       : engineTagOf(terminal, sleep)
-  const tone = toneOf(terminal)
+  const ctx = terminalProjectionContext(terminal, snapshot)
+  const tone = toneOf(terminal, ctx)
   return {
     terminal,
     kind,
     title,
     engineTag,
     tone,
-    statusMark: statusMarkOf(terminal),
+    statusMark: statusMarkOf(terminal, ctx),
     pinned: isPinnedOf(terminal),
     depth,
     ...(tabKey ? { tabKey } : {}),
@@ -253,7 +256,7 @@ function makeSidebarItem(
 
 function orderAgentItems(
   terminals: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
+  snapshot: SidebarSnapshotProjection,
   docOrder?: ReadonlyMap<string, number>,
   tabMembership?: ReadonlyMap<string, TabMembership>,
 ): HerdrSidebarTreeItem<HerdrTerminal>[] {
@@ -364,7 +367,7 @@ function orderAgentItems(
 
 function orderNonAgentItems(
   terminals: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
+  snapshot: SidebarSnapshotProjection,
   docOrder?: ReadonlyMap<string, number>,
   tabMembership?: ReadonlyMap<string, TabMembership>,
 ): HerdrSidebarTreeItem<HerdrTerminal>[] {
@@ -766,21 +769,23 @@ export function buildHerdrSidebarTree(
     ...orderNonAgentItems(otherNonAgents, snapshot),
   ]
 
+  const rankAttention = (t: HerdrTerminal) =>
+    toneOf(t, terminalProjectionContext(t, snapshot)) === 'waiting' ? 0 : 1
   const attentionAddresses = live
     .filter((t) => {
-      const tone = toneOf(t)
-      if (tone === 'waiting') return true
-      const kind = classifyTerminalKind(t, snapshot.sleeping?.[t.address])
-      return tone === 'unread' && kind === 'agent'
+      const tone = toneOf(t, terminalProjectionContext(t, snapshot))
+      return (
+        tone === 'waiting' ||
+        (tone === 'unread' &&
+          classifyTerminalKind(t, snapshot.sleeping?.[t.address]) === 'agent')
+      )
     })
-    .sort((a, b) => {
-      const aRank = toneOf(a) === 'waiting' ? 0 : 1
-      const bRank = toneOf(b) === 'waiting' ? 0 : 1
-      if (aRank !== bRank) return aRank - bRank
-      const timeDiff =
-        (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms)
-      return timeDiff !== 0 ? timeDiff : a.address.localeCompare(b.address)
-    })
+    .sort(
+      (a, b) =>
+        rankAttention(a) - rankAttention(b) ||
+        (b.status_ms ?? b.created_ms) - (a.status_ms ?? a.created_ms) ||
+        a.address.localeCompare(b.address),
+    )
     .map((terminal) => terminal.address)
 
   return {

@@ -140,6 +140,12 @@ export async function dispatchValidatedHerdrRequest(
         transcriptService,
         extras,
       )
+    case 'getSubagentTranscript': {
+      if (!extras?.subagentTranscriptService) {
+        throw new Error('Herdr subagent transcript service is unavailable')
+      }
+      return extras.subagentTranscriptService.getSubagentTranscript(req.input)
+    }
     case 'getModelControl':
     case 'applyModelChange':
       return dispatchHerdrModelRequest(

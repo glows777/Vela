@@ -291,12 +291,22 @@ struct ArchivedChatPreviewView: View {
     @State private var isLoadingEarlier = false
     @State private var isReopening = false
     @State private var isForgetting = false
+    @State private var showSubagentSheet = false
     @State private var errorMessage: String?
 
     private var turns: [CanonicalTurn] {
         transcript?.canonicalTurns ?? (transcript?.messages ?? []).map {
             HerdrChatHelpers.canonicalTurn(for: $0)
         }
+    }
+
+    private var archivedSubagents: [HerdrSubagentItem] {
+        HerdrSubagentExtractor.extract(
+            from: turns,
+            isWorking: false,
+            snapshot: nil,
+            parentAddress: "archived:\(chat.id)"
+        )
     }
 
     var body: some View {
@@ -373,9 +383,31 @@ struct ArchivedChatPreviewView: View {
                     }
                     .padding(16)
                 }
+
+                if !archivedSubagents.isEmpty {
+                    ChatSubagentPillView(subagents: archivedSubagents) {
+                        showSubagentSheet = true
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(colors.canvas)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(colors.hairline).frame(height: 0.5)
+                    }
+                }
             }
         }
         .background(colors.canvas.ignoresSafeArea())
+        .sheet(isPresented: $showSubagentSheet) {
+            ChatSubagentSheetView(
+                subagents: archivedSubagents,
+                terminalAddress: "archived:\(chat.id)",
+                isReadOnly: true,
+                session: session,
+                onRefreshTranscript: {},
+                onOpenTerminal: { _ in }
+            )
+        }
         .task(id: chat.id) {
             await loadTranscript()
         }

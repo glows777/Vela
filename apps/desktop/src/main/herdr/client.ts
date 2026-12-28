@@ -7,6 +7,7 @@
 
 import {
   HERDR_APP_DOC,
+  type HerdrActiveSubagentsState,
   type HerdrAppDoc,
   type HerdrArchivedChat,
   type HerdrAttachHandle,
@@ -277,6 +278,13 @@ export class HerdrClient {
   }
   setOngoing(next: Readonly<Record<string, HerdrOngoingState>>): void {
     if (applyHerdrMapOverlay(this.overlays, 'ongoing', next, true)) {
+      this.emitSnapshot('immediate')
+    }
+  }
+  setActiveSubagents(
+    next: Readonly<Record<string, HerdrActiveSubagentsState>>,
+  ): void {
+    if (applyHerdrMapOverlay(this.overlays, 'activeSubagents', next, true)) {
       this.emitSnapshot('immediate')
     }
   }

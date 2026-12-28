@@ -4,6 +4,7 @@
  */
 
 import type {
+  HerdrActiveSubagentsState,
   HerdrAppDoc,
   HerdrArchivedChat,
   HerdrMachine,
@@ -26,6 +27,7 @@ import type {
 import {
   reconcileHerdrSidebarTree,
   reconcileHerdrSnapshot,
+  sameHerdrActiveSubagentsState,
   sameHerdrAppDoc,
   sameHerdrArchivedChat,
   sameHerdrMachine,
@@ -80,6 +82,7 @@ export type HerdrSnapshotDelta = {
     | 'scheduledSends'
     | 'snoozed'
     | 'ongoing'
+    | 'activeSubagents'
     | 'archivedChats'
     | 'sidebarTree'
   >
@@ -98,6 +101,7 @@ export type HerdrSnapshotDelta = {
     scheduledSends?: HerdrSnapshotRecordDelta<HerdrScheduledSend>
     snoozed?: HerdrSnapshotRecordDelta<HerdrSnoozeState>
     ongoing?: HerdrSnapshotRecordDelta<HerdrOngoingState>
+    activeSubagents?: HerdrSnapshotRecordDelta<HerdrActiveSubagentsState>
   }
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
 }
@@ -302,7 +306,8 @@ export function diffHerdrSnapshot(
       | 'transportRetries'
       | 'scheduledSends'
       | 'snoozed'
-      | 'ongoing',
+      | 'ongoing'
+      | 'activeSubagents',
     p: Readonly<Record<string, T>> | undefined,
     n: Readonly<Record<string, T>> | undefined,
     eq: (a: T, b: T) => boolean,
@@ -333,6 +338,12 @@ export function diffHerdrSnapshot(
   )
   diffOptRecord('snoozed', prev.snoozed, next.snoozed, sameHerdrSnoozeState)
   diffOptRecord('ongoing', prev.ongoing, next.ongoing, sameHerdrOngoingState)
+  diffOptRecord(
+    'activeSubagents',
+    prev.activeSubagents,
+    next.activeSubagents,
+    sameHerdrActiveSubagentsState,
+  )
   const prevArchived = prev.archivedChats ?? []
   const nextArchived = next.archivedChats ?? []
   if (prevArchived.length > 0 && nextArchived.length === 0) {
@@ -469,6 +480,14 @@ export function applyHerdrSnapshotDelta(
     const merged = applyRecordDelta(prev.ongoing, delta.records.ongoing)
     if (Object.keys(merged).length > 0) next.ongoing = merged
     else delete next.ongoing
+  }
+  if (delta.records?.activeSubagents) {
+    const merged = applyRecordDelta(
+      prev.activeSubagents,
+      delta.records.activeSubagents,
+    )
+    if (Object.keys(merged).length > 0) next.activeSubagents = merged
+    else delete next.activeSubagents
   }
   if (delta.sidebarTree) {
     const byAddr = new Map(next.terminals.map((t) => [t.address, t]))

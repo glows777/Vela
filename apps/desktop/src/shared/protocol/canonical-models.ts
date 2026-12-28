@@ -73,6 +73,7 @@ const MessageToolCallSchema = z
     output: z.string().optional(),
     resultBlocks: z.array(ToolOutputBlockSchema).optional(),
     isError: z.boolean().optional(),
+    background: z.boolean().optional(),
     durationMs: z.number().optional(),
     status: MessageToolCallStatusSchema,
   })

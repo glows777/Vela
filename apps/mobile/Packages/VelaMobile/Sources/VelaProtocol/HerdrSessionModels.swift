@@ -425,6 +425,14 @@ public typealias HerdrOngoingGoalCheck = GeneratedProtocol.HerdrOngoingGoalCheck
 public typealias HerdrOngoingGoal = GeneratedProtocol.HerdrOngoingGoal
 public typealias HerdrOngoingLoop = GeneratedProtocol.HerdrOngoingLoop
 public typealias HerdrOngoingState = GeneratedProtocol.HerdrOngoingState
+public typealias HerdrActiveSubagentKind = GeneratedProtocol.HerdrActiveSubagentKind
+public typealias HerdrActiveSubagentEntry = GeneratedProtocol.HerdrActiveSubagentEntry
+public typealias HerdrActiveSubagentsState = GeneratedProtocol.HerdrActiveSubagentsState
+public typealias HerdrSubagentTranscriptStatus = GeneratedProtocol.HerdrSubagentTranscriptStatus
+public typealias HerdrSubagentTranscriptInput = GeneratedProtocol.HerdrSubagentTranscriptInput
+public typealias HerdrSubagentTranscriptResult = GeneratedProtocol.HerdrSubagentTranscriptResult
+
+extension HerdrActiveSubagentEntry: Identifiable {}
 
 extension HerdrArchivedChat: Identifiable {}
 extension HerdrSnoozeState: Identifiable {

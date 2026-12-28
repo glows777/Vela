@@ -117,15 +117,9 @@ export function readLocalClaudeSubagentPendingCalls(
     const lines = readTailLines(jsonlPath, MAX_SUBAGENT_TAIL_BYTES)
     if (lines.length === 0) continue
 
-    // Subagent JSONL files mark lines `isSidechain: true`; strip that flag so
-    // `parseClaudeTranscript` extracts the subagent's own pending tool calls.
-    const normalizedLines: IndexedLine[] = lines.map((line) => ({
-      lineNumber: line.lineNumber,
-      text: line.text.includes('"isSidechain"')
-        ? line.text.replace(/"isSidechain"\s*:\s*true/g, '"isSidechain":false')
-        : line.text,
-    }))
-    const parsed = parseClaudeTranscript(normalizedLines, stem)
+    const parsed = parseClaudeTranscript(lines, stem, {
+      includeSidechain: true,
+    })
     out.push(...extractPendingToolCalls(parsed.messages))
   }
   return out
