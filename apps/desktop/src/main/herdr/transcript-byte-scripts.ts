@@ -4,8 +4,11 @@
  * transcript over 64 MiB.
  */
 
+import { PYTHON_OPEN_SAFE_HELPER } from './remote-probe/scripts.ts'
+
 export const REMOTE_PYTHON_BYTE_WINDOW_SCRIPT = `
 import base64, json, os, stat, sys
+${PYTHON_OPEN_SAFE_HELPER}
 root_rel, raw_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 cursor_arg = int(sys.argv[4])
 page_size = max(1, int(sys.argv[5]))
@@ -14,40 +17,9 @@ max_line_bytes = max(65536, int(sys.argv[7]))
 max_json_bytes = max(131072, int(sys.argv[8]))
 fp_hex = sys.argv[9] if len(sys.argv) > 9 else ""
 CHUNK, FP_BYTES, HEAD_BYTES, TAIL_BYTES = 262144, 4096, 65536, 4096
-if not root_rel or not raw_path or "\\x00" in root_rel or "\\x00" in raw_path: sys.exit(10)
-if "\\\\" in root_rel or "\\\\" in raw_path: sys.exit(10)
-if ".." in root_rel.split("/") or ".." in raw_path.split("/"): sys.exit(10)
-home = os.path.realpath(os.path.expanduser("~"))
-raw_root = os.path.join(home, root_rel)
-root = os.path.realpath(raw_root)
-cand = raw_path if os.path.isabs(raw_path) else os.path.join(home, raw_path)
-if os.path.isabs(raw_path):
-  if cand.startswith(root + os.sep): rel = cand[len(root) + 1:]
-  elif cand.startswith(raw_root + os.sep): rel = cand[len(raw_root) + 1:]
-  else: sys.exit(10)
-else:
-  if not cand.startswith(raw_root + os.sep): sys.exit(10)
-  rel = cand[len(raw_root) + 1:]
-cand = os.path.join(root, rel)
-cur = root
-for seg in [s for s in rel.split("/") if s]:
-  cur = os.path.join(cur, seg)
-  try: st = os.lstat(cur)
-  except FileNotFoundError: sys.exit(11)
-  except OSError: sys.exit(12)
-  if stat.S_ISLNK(st.st_mode): sys.exit(10)
-flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+fd, fst, err = open_safe_transcript(root_rel, raw_path)
+if err: sys.exit(err)
 try:
-  lst = os.lstat(cand)
-  if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode) or lst.st_nlink != 1: sys.exit(10)
-  fd = os.open(cand, flags)
-except FileNotFoundError: sys.exit(11)
-except OSError: sys.exit(12)
-try:
-  fst = os.fstat(fd)
-  if not stat.S_ISREG(fst.st_mode) or fst.st_nlink != 1 or fst.st_dev != lst.st_dev or fst.st_ino != lst.st_ino: sys.exit(10)
-  real_cand = os.path.realpath(cand)
-  if os.path.commonpath([root, real_cand]) != root or real_cand == root: sys.exit(10)
   size, ident_dev, ident_ino = fst.st_size, str(fst.st_dev), str(fst.st_ino)
   def pread_exact(pos, length):
     out = bytearray()

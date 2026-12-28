@@ -18,6 +18,7 @@ import { MAX_FD_ENTRIES, MAX_LSOF_BYTES, scanLsofFieldOutput } from './lsof.ts'
 import { isValidPid } from './parsers/normalize.ts'
 import type { TranscriptIO } from './parsers/types.ts'
 import { lookupRemoteAgyEntry, type RemoteMachineLook } from './remote-look.ts'
+import { createPerIoHostCache } from './remote-probe/host-cache.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -31,12 +32,10 @@ const DARWIN_O_SHLOCK = 0x10
 const REMOTE_OS_TTL_MS = 5 * 60_000
 const MAX_REMOTE_OS_CACHE = 64
 
-type CachedRemoteOs = { value: string; expiresAt: number }
-const remoteOsCacheByIo = new WeakMap<object, Map<string, CachedRemoteOs>>()
-const remoteOsInFlightByIo = new WeakMap<
-  object,
-  Map<string, Promise<string | null>>
->()
+const remoteOsCache = createPerIoHostCache<string>({
+  ttlMs: REMOTE_OS_TTL_MS,
+  maxEntries: MAX_REMOTE_OS_CACHE,
+})
 
 export type DarwinLsofRecord = {
   pid: number
@@ -590,44 +589,14 @@ async function resolveRemoteOs(
   on: string,
   io: Pick<TranscriptIO, 'exec'>,
 ): Promise<string | null> {
-  const now = Date.now()
-  let cache = remoteOsCacheByIo.get(io)
-  const hit = cache?.get(on)
-  if (hit && hit.expiresAt > now) return hit.value
-
-  let inFlightMap = remoteOsInFlightByIo.get(io)
-  const existing = inFlightMap?.get(on)
-  if (existing) return existing
-
-  if (!inFlightMap) {
-    inFlightMap = new Map()
-    remoteOsInFlightByIo.set(io, inFlightMap)
-  }
-  const pending = (async (): Promise<string | null> => {
+  return remoteOsCache.getOrResolve(io, on, async () => {
     const uname = await io
       .exec({ on, argv: ['uname', '-s'], timeout: PROBE_TIMEOUT_SEC })
       .catch(() => null)
     if (uname?.code !== 0) return null
     const osName = uname.stdout.trim()
-    if (!osName) return null
-    if (!cache) {
-      cache = new Map()
-      remoteOsCacheByIo.set(io, cache)
-    }
-    if (cache.size >= MAX_REMOTE_OS_CACHE) {
-      const oldest = cache.keys().next().value
-      if (oldest !== undefined) cache.delete(oldest)
-    }
-    cache.set(on, { value: osName, expiresAt: Date.now() + REMOTE_OS_TTL_MS })
-    return osName
-  })()
-
-  inFlightMap.set(on, pending)
-  try {
-    return await pending
-  } finally {
-    if (inFlightMap.get(on) === pending) inFlightMap.delete(on)
-  }
+    return osName || null
+  })
 }
 
 async function findRemoteLock(

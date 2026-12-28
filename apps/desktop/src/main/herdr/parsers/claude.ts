@@ -1,14 +1,9 @@
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../../shared/bridge.ts'
+import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import { extractClaudeSetModelTarget } from '../adapters/claude/fallback-picker.ts'
 import { stripAnsi } from '../ansi.ts'
 import {
   asRecord,
-  buildContextUsage,
   extractTextContent,
   formatHcText,
   isOneMillionModel,
@@ -20,6 +15,20 @@ import {
   sanitizeText,
   sanitizeToolOutput,
 } from './normalize.ts'
+import {
+  type AssistantDraft,
+  appendAssistantText,
+  appendAssistantThinking,
+  appendAssistantToolCall,
+  computeAdditiveContextUsage,
+  createAssistantDraft,
+  hasAssistantBody,
+  hasAssistantMessageBody,
+  PendingToolTracker,
+  retainParallelToolResultSiblings,
+  syncAssistantDraft,
+  walkActiveParentChain,
+} from './turn-reducer.ts'
 import type { EngineParseResult, IndexedLine } from './types.ts'
 
 const SKIPPED_TYPES = new Set([
@@ -174,15 +183,6 @@ type ParsedEntry = {
   raw: Record<string, unknown>
 }
 
-type AssistantDraft = {
-  message: Message
-  blocks: ReplyBlock[]
-  tools: MessageToolCall[]
-  toolIds: Set<string>
-  texts: string[]
-  thinkings: string[]
-}
-
 function extractToolUseIds(raw: Record<string, unknown>): string[] {
   const msg = asRecord(raw.message)
   const content = msg?.content
@@ -201,121 +201,57 @@ function extractToolUseIds(raw: Record<string, unknown>): string[] {
   return ids
 }
 
-function extractPureToolResultIds(raw: Record<string, unknown>): string[] {
+function extractToolResultIds(raw: Record<string, unknown>): string[] {
   const msg = asRecord(raw.message)
   const content = msg?.content
-  if (!Array.isArray(content) || content.length === 0) return []
+  if (!Array.isArray(content)) return []
   const ids: string[] = []
   for (const item of content) {
     const block = asRecord(item)
     if (
-      block?.type !== 'tool_result' ||
-      typeof block.tool_use_id !== 'string' ||
-      !block.tool_use_id
+      block?.type === 'tool_result' &&
+      typeof block.tool_use_id === 'string' &&
+      block.tool_use_id
     ) {
-      return []
+      ids.push(block.tool_use_id)
     }
-    ids.push(block.tool_use_id)
   }
   return ids
 }
 
+function extractPureToolResultIds(raw: Record<string, unknown>): string[] {
+  const msg = asRecord(raw.message)
+  const content = msg?.content
+  if (!Array.isArray(content) || content.length === 0) return []
+  const ids = extractToolResultIds(raw)
+  return ids.length === content.length ? ids : []
+}
+
 function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
-  const byUuid = new Map<string, ParsedEntry>()
-  let hasParentLinks = false
-  let leaf: ParsedEntry | undefined
-
-  for (const entry of entries) {
-    if (entry.uuid) byUuid.set(entry.uuid, entry)
-    if (entry.parentUuid || (entry.uuid && entry.hasParentField)) {
-      hasParentLinks = true
-    }
-    if (entry.uuid && (entry.type === 'user' || entry.type === 'assistant')) {
-      leaf = entry
-    }
-  }
-
-  if (!hasParentLinks || !leaf) return [...entries]
-
-  const active = new Set<string>()
-  let cursor: ParsedEntry | undefined = leaf
-  while (cursor?.uuid && !active.has(cursor.uuid)) {
-    active.add(cursor.uuid)
-    cursor = cursor.parentUuid ? byUuid.get(cursor.parentUuid) : undefined
-  }
-
-  // Retain sibling pure-tool_result receipts for parallel tool_use calls on the active branch.
-  // Claude Code links earlier parallel tool_results to their own tool_use UUID while continuing
-  // the main parentUuid chain from the final parallel tool_result.
-  const activeToolUseIds = new Set<string>()
-  const activeMatchedToolResultIds = new Set<string>()
-  for (const entry of entries) {
-    if (!entry.uuid || !active.has(entry.uuid)) continue
-    if (entry.type === 'assistant') {
-      for (const id of extractToolUseIds(entry.raw)) activeToolUseIds.add(id)
-    } else if (entry.type === 'user') {
-      const msg = asRecord(entry.raw.message)
-      const content = msg?.content
-      if (!Array.isArray(content)) continue
-      for (const item of content) {
-        const block = asRecord(item)
-        if (
-          block?.type === 'tool_result' &&
-          typeof block.tool_use_id === 'string' &&
-          block.tool_use_id
-        ) {
-          activeMatchedToolResultIds.add(block.tool_use_id)
-        }
-      }
-    }
-  }
-  if (activeToolUseIds.size > 0) {
-    let added = true
-    while (added) {
-      added = false
-      for (const entry of entries) {
-        if (
-          entry.type !== 'user' ||
-          !entry.uuid ||
-          active.has(entry.uuid) ||
-          !entry.parentUuid ||
-          !active.has(entry.parentUuid)
-        ) {
-          continue
-        }
-        const resultIds = extractPureToolResultIds(entry.raw)
-        if (
-          resultIds.length > 0 &&
-          resultIds.every(
-            (id) =>
-              activeToolUseIds.has(id) && !activeMatchedToolResultIds.has(id),
-          )
-        ) {
-          active.add(entry.uuid)
-          for (const id of resultIds) activeMatchedToolResultIds.add(id)
-          added = true
-        }
-      }
-    }
-  }
-
-  return entries.filter((entry) => !entry.uuid || active.has(entry.uuid))
-}
-
-function syncAssistantMessage(draft: AssistantDraft): void {
-  draft.message.text = draft.texts.filter((t) => t.trim()).join('\n\n')
-  const thinking = draft.thinkings.filter((t) => t.trim()).join('\n\n')
-  if (thinking) draft.message.thinking = thinking
-  if (draft.tools.length > 0) draft.message.tools = draft.tools
-  if (draft.blocks.length > 0) draft.message.blocks = draft.blocks
-}
-
-function hasAssistantBody(draft: AssistantDraft): boolean {
-  return Boolean(
-    draft.message.text.trim() ||
-      draft.message.thinking?.trim() ||
-      draft.tools.length > 0,
-  )
+  return walkActiveParentChain(entries, {
+    getId: (entry) => entry.uuid,
+    getParentId: (entry) => entry.parentUuid,
+    isLeafCandidate: (entry) =>
+      entry.type === 'user' || entry.type === 'assistant',
+    hasParentLinks: (list) =>
+      list.some(
+        (entry) =>
+          Boolean(entry.parentUuid) ||
+          (Boolean(entry.uuid) && entry.hasParentField),
+      ),
+    expandActiveIds: (list, activeIds) => {
+      retainParallelToolResultSiblings(list, activeIds, {
+        getId: (entry) => entry.uuid,
+        getParentId: (entry) => entry.parentUuid,
+        isAssistant: (entry) => entry.type === 'assistant',
+        isUser: (entry) => entry.type === 'user',
+        getToolUseIds: (entry) => extractToolUseIds(entry.raw),
+        getToolResultIds: (entry) => extractToolResultIds(entry.raw),
+        getPureToolResultIds: (entry) => extractPureToolResultIds(entry.raw),
+      })
+    },
+    keepEntry: (entry) => !entry.uuid,
+  })
 }
 
 /** Parse Claude Code JSONL lines into Vela `Message` rows along the active `parentUuid` branch. */
@@ -346,7 +282,7 @@ export function parseClaudeTranscript(
   const active = selectActiveBranch(parsed)
   const messages: Message[] = []
   const assistantByApiId = new Map<string, AssistantDraft>()
-  const pendingTools = new Map<string, MessageToolCall>()
+  const pendingTools = new PendingToolTracker()
   const backgroundIntentIds = new Set<string>()
   const runningBgTools = new Map<string, RunningClaudeBgTool>()
   const runningBgOrder: string[] = []
@@ -368,22 +304,13 @@ export function parseClaudeTranscript(
         return existing
       }
     }
-    const draft: AssistantDraft = {
-      message: {
-        id: apiId
-          ? `claude:${sessionId}:${apiId}`
-          : `claude:${sessionId}:L${lineNumber}`,
-        sessionId,
-        role: 'assistant',
-        text: '',
-        createdAt,
-      },
-      blocks: [],
-      tools: [],
-      toolIds: new Set(),
-      texts: [],
-      thinkings: [],
-    }
+    const draft = createAssistantDraft(
+      apiId
+        ? `claude:${sessionId}:${apiId}`
+        : `claude:${sessionId}:L${lineNumber}`,
+      sessionId,
+      createdAt,
+    )
     if (apiId) assistantByApiId.set(apiId, draft)
     messages.push(draft.message)
     return draft
@@ -443,33 +370,25 @@ export function parseClaudeTranscript(
       }
       const usage = asRecord(msg.usage)
       if (usage) {
-        const input = readNonNegativeNumber(usage.input_tokens) ?? 0
-        const cacheRead =
-          readNonNegativeNumber(usage.cache_read_input_tokens) ?? 0
-        const cacheCreate =
-          readNonNegativeNumber(usage.cache_creation_input_tokens) ?? 0
-        const used = input + cacheRead + cacheCreate
-        if (used > 0) {
-          const explicitMax = readPositiveNumber(usage.context_window)
-          const activeModel = rowModel ?? model
-          const is1m =
-            sessionOneMillion ||
-            isOneMillionModel(activeModel) ||
-            used > 200_000
-          const maxTokens = explicitMax ?? (is1m ? 1_000_000 : 200_000)
-          contextUsage = buildContextUsage(used, maxTokens)
-        }
+        const nextUsage = computeAdditiveContextUsage({
+          input: readNonNegativeNumber(usage.input_tokens) ?? 0,
+          cacheRead: readNonNegativeNumber(usage.cache_read_input_tokens) ?? 0,
+          cacheWrite:
+            readNonNegativeNumber(usage.cache_creation_input_tokens) ?? 0,
+          explicitMax: readPositiveNumber(usage.context_window),
+          model: rowModel ?? model,
+          fallbackMax: 200_000,
+          forceOneMillion: sessionOneMillion,
+          promoteToOneMillionOver200k: true,
+        })
+        if (nextUsage) contextUsage = nextUsage
       }
       const apiId = typeof msg.id === 'string' && msg.id ? msg.id : null
       const draft = getOrCreateAssistant(apiId, entry.lineNumber, createdAt)
       const content = msg.content
 
       if (typeof content === 'string') {
-        const text = sanitizeText(content)
-        if (text.trim()) {
-          draft.texts.push(text)
-          draft.blocks.push({ type: 'text', text })
-        }
+        appendAssistantText(draft, sanitizeText(content))
       } else if (Array.isArray(content)) {
         for (let idx = 0; idx < content.length; idx++) {
           const block = asRecord(content[idx])
@@ -481,17 +400,9 @@ export function parseClaudeTranscript(
                 : typeof block.text === 'string'
                   ? block.text
                   : ''
-            const text = sanitizeText(rawThinking)
-            if (text.trim()) {
-              draft.thinkings.push(text)
-              draft.blocks.push({ type: 'thinking', text })
-            }
+            appendAssistantThinking(draft, sanitizeText(rawThinking))
           } else if (block.type === 'text' && typeof block.text === 'string') {
-            const text = sanitizeText(block.text)
-            if (text.trim()) {
-              draft.texts.push(text)
-              draft.blocks.push({ type: 'text', text })
-            }
+            appendAssistantText(draft, sanitizeText(block.text))
           } else if (
             block.type === 'tool_use' &&
             typeof block.name === 'string' &&
@@ -501,7 +412,6 @@ export function parseClaudeTranscript(
               typeof block.id === 'string' && block.id
                 ? block.id
                 : `claude:${sessionId}:L${entry.lineNumber}:t${idx}`
-            if (draft.toolIds.has(id)) continue
             const call: MessageToolCall = {
               id,
               name: block.name,
@@ -518,14 +428,13 @@ export function parseClaudeTranscript(
                 backgroundIntentIds.add(id)
               }
             }
-            draft.toolIds.add(id)
-            draft.tools.push(call)
-            draft.blocks.push({ type: 'tool', id })
-            pendingTools.set(id, call)
+            if (appendAssistantToolCall(draft, call, { dedupeById: true })) {
+              pendingTools.register(call)
+            }
           }
         }
       }
-      syncAssistantMessage(draft)
+      syncAssistantDraft(draft)
       continue
     }
 
@@ -559,11 +468,13 @@ export function parseClaudeTranscript(
           if (block.type === 'tool_result') {
             const toolId =
               typeof block.tool_use_id === 'string' ? block.tool_use_id : ''
-            const target = toolId ? pendingTools.get(toolId) : undefined
-            if (!target) continue
             const rawOutput = extractTextContent(block.content)
-            target.output = sanitizeToolOutput(rawOutput)
-            target.isError = block.is_error === true
+            const isError = block.is_error === true
+            const target = pendingTools.settle(toolId, {
+              output: rawOutput,
+              isError,
+            })
+            if (!target) continue
             const isAsyncSubagent =
               !target.isError &&
               (target.name === 'Agent' || target.name === 'Task') &&
@@ -578,10 +489,7 @@ export function parseClaudeTranscript(
                 ''
               if (!runningBgTools.has(toolId)) runningBgOrder.push(toolId)
               runningBgTools.set(toolId, { call: target, agentId })
-            } else {
-              target.status = target.isError ? 'error' : 'done'
             }
-            pendingTools.delete(toolId)
           } else if (block.type === 'text' && typeof block.text === 'string') {
             if (block.text.includes('<task-notification>')) {
               rawNotificationTexts.push(block.text)
@@ -621,11 +529,7 @@ export function parseClaudeTranscript(
   const filtered = messages.filter((message) => {
     if (emptyIds.has(message.id)) return false
     if (message.role === 'assistant') {
-      return Boolean(
-        message.text.trim() ||
-          message.thinking?.trim() ||
-          message.tools?.length,
-      )
+      return hasAssistantMessageBody(message)
     }
     return true
   })

@@ -13,6 +13,9 @@ import {
   type NormalizedRemoteLookRequest,
   REMOTE_LOOK_VERSION,
 } from './remote-look-parse.ts'
+import { shellQuote } from './remote-probe/exec.ts'
+
+export { shellQuote }
 
 export const REMOTE_LOOK_TIMEOUT_SEC = 5
 
@@ -31,14 +34,6 @@ export type RemoteLookRequest = {
   codexPids?: readonly number[]
   agyPids?: readonly number[]
   piSessionIds?: readonly string[]
-}
-
-/** Strict POSIX single-quote shell escaping; rejects NUL bytes loudly. */
-export function shellQuote(value: string): string {
-  if (value.includes('\0')) {
-    throw new TypeError('Shell argument cannot contain NUL byte')
-  }
-  return `'${value.replaceAll("'", "'\\''")}'`
 }
 
 function normalizePidList(pids?: readonly number[]): number[] {

@@ -1,23 +1,27 @@
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../../shared/bridge.ts'
+import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
   asRecord,
-  buildContextUsage,
   extractTextContent,
   formatHcText,
-  inferKnownContextWindow,
   parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
   readTimestamp,
   sanitizeInput,
   sanitizeText,
-  sanitizeToolOutput,
 } from './normalize.ts'
+import {
+  appendAssistantText,
+  appendAssistantThinking,
+  appendAssistantToolCall,
+  computeAdditiveContextUsage,
+  createAssistantDraft,
+  hasAssistantBody,
+  PendingToolTracker,
+  syncAssistantDraft,
+  walkActiveParentChain,
+} from './turn-reducer.ts'
 import type { EngineParseResult, IndexedLine } from './types.ts'
 
 type ParsedPiEntry = {
@@ -33,33 +37,14 @@ function isPiSubagentRecordEntry(entry: ParsedPiEntry): boolean {
 }
 
 function walkActiveBranch(entries: readonly ParsedPiEntry[]): ParsedPiEntry[] {
-  const byId = new Map<string, ParsedPiEntry>()
-  let leaf: ParsedPiEntry | undefined
-
-  for (const entry of entries) {
-    if (entry.type === 'session') continue
-    if (entry.id) {
-      byId.set(entry.id, entry)
-      leaf = entry
-    }
-  }
-
-  if (!leaf) return entries.filter((entry) => entry.type !== 'session')
-
-  const chain: ParsedPiEntry[] = []
-  const seen = new Set<string>()
-  let cursor: ParsedPiEntry | undefined = leaf
-  while (cursor?.id && !seen.has(cursor.id)) {
-    seen.add(cursor.id)
-    chain.push(cursor)
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
-  }
-  const activeSet = new Set(chain)
-  // Retain id-less `subagents:record` custom entries in line order so background status updates settle cleanly.
-  return entries.filter(
-    (entry) =>
-      activeSet.has(entry) || (!entry.id && isPiSubagentRecordEntry(entry)),
-  )
+  const nonSession = entries.filter((entry) => entry.type !== 'session')
+  return walkActiveParentChain(nonSession, {
+    getId: (entry) => entry.id,
+    getParentId: (entry) => entry.parentId,
+    isLeafCandidate: () => true,
+    // Retain id-less `subagents:record` custom entries in line order so background status updates settle cleanly.
+    keepEntry: (entry) => !entry.id && isPiSubagentRecordEntry(entry),
+  })
 }
 
 function dropCompactedPrefix(
@@ -113,7 +98,7 @@ export function parsePiTranscript(
 
   const branch = dropCompactedPrefix(walkActiveBranch(parsed))
   const messages: Message[] = []
-  const pendingTools = new Map<string, MessageToolCall>()
+  const pendingTools = new PendingToolTracker()
   const runningBgByAgentId = new Map<string, MessageToolCall>()
   const piRecordStatusById = new Map<string, string>()
   let model: string | undefined
@@ -219,10 +204,11 @@ export function parsePiTranscript(
           : typeof msg.tool_use_id === 'string'
             ? msg.tool_use_id
             : ''
-      const target = callId ? pendingTools.get(callId) : undefined
+      const target = pendingTools.settle(callId, {
+        output: extractTextContent(msg.content),
+        isError: msg.isError === true,
+      })
       if (!target) continue
-      target.output = sanitizeToolOutput(extractTextContent(msg.content))
-      target.isError = msg.isError === true
       const details = asRecord(msg.details)
       const isBg = !target.isError && details?.status === 'background'
       if (isBg) {
@@ -240,10 +226,7 @@ export function parsePiTranscript(
           target.status = 'running'
           runningBgByAgentId.set(agentId, target)
         }
-      } else {
-        target.status = target.isError ? 'error' : 'done'
       }
-      pendingTools.delete(callId)
       continue
     }
 
@@ -259,33 +242,28 @@ export function parsePiTranscript(
     }
     const usage = asRecord(msg.usage)
     if (usage) {
-      const input = readNonNegativeNumber(usage.input) ?? 0
-      const cacheRead = readNonNegativeNumber(usage.cacheRead) ?? 0
-      const cacheWrite = readNonNegativeNumber(usage.cacheWrite) ?? 0
-      const inputSum = input + cacheRead + cacheWrite
-      const used =
-        inputSum > 0 ? inputSum : (readPositiveNumber(usage.totalTokens) ?? 0)
-      if (used > 0) {
-        const maxTokens =
+      const nextUsage = computeAdditiveContextUsage({
+        input: readNonNegativeNumber(usage.input) ?? 0,
+        cacheRead: readNonNegativeNumber(usage.cacheRead) ?? 0,
+        cacheWrite: readNonNegativeNumber(usage.cacheWrite) ?? 0,
+        fallbackTotal: readPositiveNumber(usage.totalTokens) ?? 0,
+        explicitMax:
           readPositiveNumber(usage.contextWindow) ??
-          readPositiveNumber(usage.maxTokens) ??
-          inferKnownContextWindow(model)
-        contextUsage = buildContextUsage(used, maxTokens)
-      }
+          readPositiveNumber(usage.maxTokens),
+        model,
+      })
+      if (nextUsage) contextUsage = nextUsage
     }
 
     const content = msg.content
-    const blocks: ReplyBlock[] = []
-    const tools: MessageToolCall[] = []
-    const texts: string[] = []
-    const thinkings: string[] = []
+    const draft = createAssistantDraft(
+      `pi:${sessionId}:${entry.id ?? `L${entry.lineNumber}`}`,
+      sessionId,
+      msgTs,
+    )
 
     if (typeof content === 'string') {
-      const text = sanitizeText(content)
-      if (text.trim()) {
-        texts.push(text)
-        blocks.push({ type: 'text', text })
-      }
+      appendAssistantText(draft, sanitizeText(content))
     } else if (Array.isArray(content)) {
       for (let idx = 0; idx < content.length; idx++) {
         const block = asRecord(content[idx])
@@ -297,17 +275,9 @@ export function parsePiTranscript(
               : typeof block.text === 'string'
                 ? block.text
                 : ''
-          const text = sanitizeText(rawThinking)
-          if (text.trim()) {
-            thinkings.push(text)
-            blocks.push({ type: 'thinking', text })
-          }
+          appendAssistantThinking(draft, sanitizeText(rawThinking))
         } else if (block.type === 'text' && typeof block.text === 'string') {
-          const text = sanitizeText(block.text)
-          if (text.trim()) {
-            texts.push(text)
-            blocks.push({ type: 'text', text })
-          }
+          appendAssistantText(draft, sanitizeText(block.text))
         } else if (
           (block.type === 'toolCall' || block.type === 'tool_use') &&
           typeof block.name === 'string' &&
@@ -323,26 +293,15 @@ export function parsePiTranscript(
             input: sanitizeInput(block.arguments ?? block.input),
             status: 'pending',
           }
-          tools.push(call)
-          blocks.push({ type: 'tool', id })
-          pendingTools.set(id, call)
+          appendAssistantToolCall(draft, call)
+          pendingTools.register(call)
         }
       }
     }
 
-    const text = texts.filter((t) => t.trim()).join('\n\n')
-    const thinking = thinkings.filter((t) => t.trim()).join('\n\n')
-    if (text.trim() || thinking.trim() || tools.length > 0) {
-      messages.push({
-        id: `pi:${sessionId}:${entry.id ?? `L${entry.lineNumber}`}`,
-        sessionId,
-        role: 'assistant',
-        text,
-        ...(thinking ? { thinking } : {}),
-        ...(tools.length > 0 ? { tools } : {}),
-        ...(blocks.length > 0 ? { blocks } : {}),
-        createdAt: msgTs,
-      })
+    syncAssistantDraft(draft)
+    if (hasAssistantBody(draft)) {
+      messages.push(draft.message)
     }
   }
 
