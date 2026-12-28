@@ -298,7 +298,7 @@ export function buildManagedFileNode(
 
 async function listDirEntriesSafe(
   dirAbs: string,
-  isIgnored: (name: string) => boolean,
+  isIgnored: (name: string, info: Stats) => boolean,
 ): Promise<Array<{ name: string; entryAbs: string; info: Stats }>> {
   const names = await readdir(dirAbs).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
@@ -307,13 +307,13 @@ async function listDirEntriesSafe(
   if (!names) return []
   const items: Array<{ name: string; entryAbs: string; info: Stats }> = []
   for (const name of names) {
-    if (isIgnored(name)) continue
     const entryAbs = join(dirAbs, name)
     const info = await lstat(entryAbs).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
       throw error
     })
-    if (info) items.push({ name, entryAbs, info })
+    if (!info || isIgnored(name, info)) continue
+    items.push({ name, entryAbs, info })
   }
   return items
 }
@@ -404,7 +404,9 @@ async function walkLinkedDir(
   depth: number,
   maxDepth: number,
 ): Promise<LibraryNode[]> {
-  const entries = await listDirEntriesSafe(currentAbs, isIgnoredLinkedEntry)
+  const entries = await listDirEntriesSafe(currentAbs, (name, info) =>
+    isIgnoredLinkedEntry(name, { isDirectory: info.isDirectory() }),
+  )
   const nodes: LibraryNode[] = []
   for (const { name, entryAbs, info } of entries) {
     const nextSegments = [...subSegments, name]

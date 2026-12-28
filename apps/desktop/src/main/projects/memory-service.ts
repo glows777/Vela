@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { access, lstat, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import {
   PROJECT_MEMORY_INDEX_FILE,
@@ -109,11 +110,25 @@ export type ProjectMemoryServiceOptions = ProjectPathsOptions & {
 
 const DEFAULT_INDEX_MAX_CHARS = 4_000
 
-async function localPathExists(
+function expandHomePath(candidate: string, homeDir?: string): string {
+  if (
+    candidate === '~' ||
+    candidate.startsWith('~/') ||
+    candidate.startsWith('~\\')
+  ) {
+    const home = homeDir?.trim() || homedir()
+    return candidate === '~' ? home : join(home, candidate.slice(2))
+  }
+  return candidate
+}
+
+export async function localPathExists(
   candidate: string,
   baseDir: string,
+  homeDir?: string,
 ): Promise<boolean> {
-  const abs = isAbsolute(candidate) ? candidate : join(baseDir, candidate)
+  const expanded = expandHomePath(candidate, homeDir)
+  const abs = isAbsolute(expanded) ? expanded : join(baseDir, expanded)
   try {
     await access(abs)
     return true
@@ -127,11 +142,17 @@ export class ProjectMemoryService {
   readonly root: VelaProjectsRootLayout
   readonly store: ProjectStore
   private readonly defaultProjectDir: string
+  private readonly homeDir: string | undefined
 
   constructor(options: ProjectMemoryServiceOptions = {}) {
     this.store = options.store ?? new ProjectStore(options)
     this.root = this.store.root
     this.defaultProjectDir = options.defaultProjectDir ?? '.'
+    this.homeDir =
+      options.homeDir?.trim() ||
+      options.env?.HOME?.trim() ||
+      options.env?.USERPROFILE?.trim() ||
+      undefined
   }
 
   resolveLayerLocation(target: ProjectMemoryTarget): MemoryLayerLocation {
@@ -689,14 +710,16 @@ export class ProjectMemoryService {
     target: ProjectMemoryTarget,
     options?: {
       baseDir?: string
+      homeDir?: string
       pathExists?: (candidate: string) => Promise<boolean>
     },
   ): Promise<ProjectMemoryLintReport[]> {
     const loc = this.resolveLayerLocation(target)
     const baseDir = options?.baseDir ?? this.defaultProjectDir
+    const homeDir = options?.homeDir?.trim() || this.homeDir
     const checkPath =
       options?.pathExists ??
-      ((candidate: string) => localPathExists(candidate, baseDir))
+      ((candidate: string) => localPathExists(candidate, baseDir, homeDir))
     const { entries, malformed } = await scanMemoryLayerTopicFiles(loc)
     const indexRaw = await readFileNoFollow(loc.indexFile, {
       rootBoundary: loc.memoryDir,
@@ -717,6 +740,7 @@ export class ProjectMemoryService {
     options?: {
       useAccountMemory?: boolean
       baseDir?: string
+      homeDir?: string
       pathExists?: (candidate: string) => Promise<boolean>
     },
   ): Promise<ProjectMemoryLintReport[]> {

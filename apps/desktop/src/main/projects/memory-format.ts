@@ -36,8 +36,9 @@ const YAML_NUMBER_RE =
 const YAML_KEYWORD_RE =
   /^(?:true|false|yes|no|on|off|y|n|null|~|\.inf|-\.inf|\+\.inf|\.nan)$/i
 const YAML_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/
+const URL_REF_RE = /\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s)\]>'"`]+/g
 const PATH_REF_RE =
-  /(?<![\w/])([\w./-]+\.(?:ts|tsx|js|jsx|json|md|mdx|sql|yml|yaml|toml|env|sh|py))/g
+  /(?<![\w./~:-])((?:~\/[\w./-]*|[\w./-]+)\.(?:tsx|ts|jsx|json|js|mdx|md|yaml|yml|toml|sql|env|sh|py))(?![\w/])(?!\.\w)/g
 const INDEX_LINK_RE = /^\s*-\s+\[[^\]]*\]\(([^)]+)\)(?:\s|$)/
 
 const MAX_SOURCES = 10
@@ -446,9 +447,10 @@ export function truncateMemoryIndex(raw: string, maxChars: number): string {
   return `${kept.join('\n')}\n${total - shown} more entries not shown; use memory search`
 }
 
-function extractReferencedPaths(content: string): string[] {
+export function extractReferencedPaths(content: string): string[] {
+  const sanitized = content.replace(URL_REF_RE, ' ')
   const paths = new Set<string>()
-  for (const match of content.matchAll(PATH_REF_RE)) {
+  for (const match of sanitized.matchAll(PATH_REF_RE)) {
     const candidate = match[1]
     if (candidate) paths.add(candidate)
   }
