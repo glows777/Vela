@@ -426,5 +426,18 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     await runtime.archiveProject('proj-b')
     const archivedWake = await sleepService.wakeTerminal(directWokenMainAddr)
     expect(archivedWake).toEqual({ woken: false, reason: 'project_archived' })
+
+    // 7. Non-sleeping dead/finished Project Main returns not_sleeping (never falsely reports woken: true)
+    await runtime.unarchiveProject('proj-b')
+    const mainTermA = terminals.get(
+      (await runtime.getProject('proj-a'))!.mainTerminalAddress!,
+    )!
+    terminals.set(mainTermA.address, {
+      ...mainTermA,
+      state: 'finished',
+      exit_code: 0,
+    })
+    const deadMainWake = await sleepService.wakeTerminal(mainTermA.address)
+    expect(deadMainWake).toEqual({ woken: false, reason: 'not_sleeping' })
   })
 })

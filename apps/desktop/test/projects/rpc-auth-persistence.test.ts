@@ -616,4 +616,173 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     await expect(badRuntime.start()).rejects.toThrow(/Malformed JSON/i)
     expect(existsSync(lockPath)).toBe(false)
   })
+
+  test('closes all adversarial race/security windows: disconnected offline archive/recreate, dispose mid-killThread, stale finished terminal on live wake, transient listThreads error, and invalid ttlMs', async () => {
+    const root = makeShortTempDir('vp-adv-')
+    const repoDir = initGitRepo(makeShortTempDir('vp-adr-'))
+    const home = join(root, 'h')
+    const agentDir = join(root, 'a')
+    const harness = createPersistentHerdrHarness(home)
+
+    // 1. In-flight killThread during runtime.dispose() must STILL persist revocation to disk
+    let releaseKill!: () => void
+    let killEntered!: () => void
+    const killEnteredPromise = new Promise<void>((r) => {
+      killEntered = r
+    })
+    const origKill = harness.host.client.kill!.bind(harness.host.client)
+    let holdNextKill = false
+    harness.host.client.kill = async (address: string) => {
+      if (holdNextKill) {
+        holdNextKill = false
+        killEntered()
+        await new Promise<void>((r) => {
+          releaseKill = r
+        })
+      }
+      return await origKill(address)
+    }
+
+    const inst1 = await startRuntimeWithServers(agentDir, home, harness.host)
+    let inst1Closed = false
+    cleanupFns.push(async () => {
+      if (!inst1Closed) await inst1.closeAll()
+    })
+
+    await inst1.runtime.createProject({
+      name: 'Race Proj',
+      slug: 'race-proj',
+      repos: [
+        { id: 'r1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    await inst1.runtime.createProject({ name: 'Recreated', slug: 'recreated' })
+    await inst1.runtime.createProject({
+      name: 'Archived Offline',
+      slug: 'arch-off',
+    })
+
+    // Non-finite ttlMs rejected loudly
+    expect(() =>
+      inst1.runtime.rpcAuth.mintToken({
+        projectId: 'p1',
+        projectSlug: 'race-proj',
+        threadId: 't1',
+        role: 'thread',
+        ttlMs: Number.NaN,
+      }),
+    ).toThrow(/ttlMs/i)
+
+    const liveWorker = await inst1.runtime.spawnThread('race-proj', {
+      title: 'Live worker survives transient read error',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    const liveWorkerToken = liveWorker.env.VELA_PROJECT_TOKEN!
+
+    const killRaceWorker = await inst1.runtime.spawnThread('race-proj', {
+      title: 'Killed mid-dispose',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    const killRaceToken = killRaceWorker.env.VELA_PROJECT_TOKEN!
+
+    const recreatedMain = await inst1.runtime.launchMain('recreated')
+    const recreatedOldToken = recreatedMain.env.VELA_PROJECT_TOKEN!
+    const archivedMain = await inst1.runtime.launchMain('arch-off')
+    const archivedOldToken = archivedMain.env.VELA_PROJECT_TOKEN!
+
+    // Start killThread, wait until it is inside herdr.client.kill, then call runtime.dispose()
+    holdNextKill = true
+    const killPromise = inst1.runtime.killThread(
+      'race-proj',
+      killRaceWorker.thread.id,
+    )
+    await killEnteredPromise
+    const disposePromise = inst1.closeAll()
+    releaseKill()
+    await Promise.all([killPromise, disposePromise])
+    inst1Closed = true
+
+    // Simulate offline mutations BEFORE next controller starts with hc STILL DISCONNECTED:
+    // - archive arch-off on disk
+    // - delete + recreate 'recreated' with a BRAND-NEW projectId
+    const archFile = inst1.runtime.store.layoutFor('arch-off').projectFile
+    const archJson = JSON.parse(readFileSync(archFile, 'utf8')) as Record<
+      string,
+      unknown
+    >
+    archJson.archived = true
+    writeFileSync(archFile, JSON.stringify(archJson, null, 2))
+
+    const recFile = inst1.runtime.store.layoutFor('recreated').projectFile
+    const recJson = JSON.parse(readFileSync(recFile, 'utf8')) as Record<
+      string,
+      unknown
+    >
+    recJson.id = 'proj_brand_new_id'
+    writeFileSync(recFile, JSON.stringify(recJson, null, 2))
+
+    // Start inst2 while herdr-core is STILL disconnected!
+    harness.setConnection('disconnected')
+    const inst2 = await startRuntimeWithServers(agentDir, home, harness.host)
+    cleanupFns.push(() => inst2.closeAll())
+
+    // 2. All three revoked/offline-invalid tokens MUST fail 401 EVEN BEFORE hc connects!
+    for (const badToken of [
+      killRaceToken,
+      recreatedOldToken,
+      archivedOldToken,
+    ]) {
+      const res = await sendProjectsSocketRequest({
+        socketPath: inst2.sockServer.socketPath,
+        token: badToken,
+        request: { method: 'info' },
+      })
+      expect(res.ok).toBe(false)
+      if (!res.ok) expect(res.status).toBe(401)
+    }
+
+    // Also test live runtime guard in dispatchScopedProjectTokenRpc if project is archived on disk mid-run
+    const liveProjFile = inst2.runtime.store.layoutFor('race-proj').projectFile
+    const origLiveProjRaw = readFileSync(liveProjFile, 'utf8')
+    // 3. Transient store.listThreads failure during connected reconcile MUST NOT revoke live worker token!
+    const origListThreads = inst2.runtime.store.listThreads.bind(
+      inst2.runtime.store,
+    )
+    let failThreadsOnce = true
+    inst2.runtime.store.listThreads = async (slug: string) => {
+      if (slug === 'race-proj' && failThreadsOnce) {
+        failThreadsOnce = false
+        throw new Error('simulated transient EIO on threads.json')
+      }
+      return await origListThreads(slug)
+    }
+    harness.setConnection('connected')
+    await inst2.runtime.reconcileNow()
+    expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).not.toBeNull()
+
+    // 4. Stale finished terminal with SAME (slug, threadId) as a live woken terminal must NOT revoke fresh token
+    harness.terminals.set('t_stale_old', {
+      ...harness.terminals.get(liveWorker.terminal.address)!,
+      address: 't_stale_old',
+      state: 'finished',
+      exit_code: 0,
+    })
+    await inst2.runtime.reconcileNow()
+    expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).not.toBeNull()
+
+    // 5. Mid-run offline archive on disk causes dispatchScopedProjectTokenRpc to fail closed (401) & revoke
+    const mutLive = JSON.parse(origLiveProjRaw) as Record<string, unknown>
+    mutLive.archived = true
+    writeFileSync(liveProjFile, JSON.stringify(mutLive, null, 2))
+    const archivedMidRun = await sendProjectsSocketRequest({
+      socketPath: inst2.sockServer.socketPath,
+      token: liveWorkerToken,
+      request: { method: 'instructions', action: 'read' },
+    })
+    expect(archivedMidRun.ok).toBe(false)
+    if (!archivedMidRun.ok) expect(archivedMidRun.status).toBe(401)
+    expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).toBeNull()
+  })
 })

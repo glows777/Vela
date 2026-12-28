@@ -97,6 +97,7 @@ export class ProjectRpcAuthService {
   private persistChain: Promise<void> = Promise.resolve()
   private persistPending = false
   private lastPersistError: Error | null = null
+  private loadPromise: Promise<number> | null = null
   private loaded = false
   private closing = false
   private closed = false
@@ -113,31 +114,40 @@ export class ProjectRpcAuthService {
 
   async load(): Promise<number> {
     if (!this.storage || this.closed || this.closing || this.loaded) return 0
-    const entries = await loadPersistedRpcTokens(this.storage)
-    if (this.closed || this.closing) return 0
-    const nowMs = this.now()
-    let loadedCount = 0
-    let droppedExpired = false
-    for (const entry of entries) {
-      if (
-        entry.claims.expiresAt !== undefined &&
-        nowMs >= entry.claims.expiresAt
-      ) {
-        droppedExpired = true
-        continue
+    if (this.loadPromise) return await this.loadPromise
+    const storage = this.storage
+    this.loadPromise = (async () => {
+      const entries = await loadPersistedRpcTokens(storage)
+      if (this.closed || this.closing) return 0
+      const nowMs = this.now()
+      let loadedCount = 0
+      let droppedExpired = false
+      for (const entry of entries) {
+        if (
+          entry.claims.expiresAt !== undefined &&
+          nowMs >= entry.claims.expiresAt
+        ) {
+          droppedExpired = true
+          continue
+        }
+        if (!this.tokensById.has(entry.claims.tokenId)) {
+          this.tokensById.set(entry.claims.tokenId, entry)
+          this.pendingStartupTokenIds.add(entry.claims.tokenId)
+          loadedCount++
+        }
       }
-      if (!this.tokensById.has(entry.claims.tokenId)) {
-        this.tokensById.set(entry.claims.tokenId, entry)
-        this.pendingStartupTokenIds.add(entry.claims.tokenId)
-        loadedCount++
+      this.loaded = true
+      if (droppedExpired) {
+        this.schedulePersist()
+        await this.flush()
       }
+      return loadedCount
+    })()
+    try {
+      return await this.loadPromise
+    } finally {
+      this.loadPromise = null
     }
-    this.loaded = true
-    if (droppedExpired) {
-      this.schedulePersist()
-      await this.flush()
-    }
-    return loadedCount
   }
 
   listPendingStartupTokens(): ProjectScopedTokenClaims[] {
@@ -159,14 +169,19 @@ export class ProjectRpcAuthService {
 
   async flush(): Promise<void> {
     if (!this.storage) return
+    // If a previous background write failed and no retry is queued yet, retry once
+    // before reporting failure so transient disk errors recover cleanly.
+    if (this.lastPersistError && !this.persistPending && !this.closed) {
+      this.schedulePersist(true)
+    }
     while (this.persistPending && !this.closed) {
       await this.persistChain
     }
     await this.persistChain
+    // Never clear lastPersistError here: concurrent flush() waiters must all observe
+    // an unresolved persistence failure until a subsequent write actually succeeds.
     if (this.lastPersistError) {
-      const error = this.lastPersistError
-      this.lastPersistError = null
-      throw error
+      throw this.lastPersistError
     }
   }
 
@@ -187,8 +202,13 @@ export class ProjectRpcAuthService {
     }
   }
 
-  private schedulePersist(): void {
-    if (!this.storage || this.closed || this.closing || this.persistPending) {
+  private schedulePersist(allowWhileClosing = false): void {
+    if (
+      !this.storage ||
+      this.closed ||
+      (this.closing && !allowWhileClosing) ||
+      this.persistPending
+    ) {
       return
     }
     this.persistPending = true
@@ -223,6 +243,14 @@ export class ProjectRpcAuthService {
     }
     if (input.role !== 'main' && input.role !== 'thread') {
       throw new Error(`Invalid project token role "${String(input.role)}".`)
+    }
+    if (
+      input.ttlMs !== undefined &&
+      (!Number.isFinite(input.ttlMs) || input.ttlMs <= 0)
+    ) {
+      throw new Error(
+        `Invalid project token ttlMs "${String(input.ttlMs)}": expected a positive finite number.`,
+      )
     }
     const issuedAt = this.now()
     const expiresAt =

@@ -12,13 +12,17 @@ import {
   HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrKeysResult,
+  type HerdrRunInput,
   type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrTerminal,
   type HerdrWakeTerminalResult,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
-import { extractAllowedLaunchFlags } from '../../shared/herdr-ops.ts'
+import {
+  buildResumedEngineArgv,
+  extractAllowedLaunchFlags,
+} from '../../shared/herdr-ops.ts'
 import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import { isValidSessionId, isValidVelaSessionId } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
@@ -37,8 +41,6 @@ import {
   wakeRestingShell,
 } from './shell-rest.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
-
-export { validateSafeLocalPiPath }
 
 const RESUMABLE_SET = new Set<string>(['claude', 'codex', 'agy', 'pi', 'vela'])
 
@@ -181,7 +183,7 @@ export function buildSleepDraftRecord(input: {
   }
 }
 
-export function buildRelaunchLabels(
+function buildRelaunchLabels(
   rec: StoredSleepRecord,
   safePiPath?: string,
 ): Record<string, string> {
@@ -381,7 +383,7 @@ export async function quitAgentGracefully(input: {
   return waitExited(Math.max(500, Math.floor(graceMs / 2)))
 }
 
-export async function wakeShellInPlace(input: {
+async function wakeShellInPlace(input: {
   client: ShellRestClient
   address: string
   current: HerdrTerminal
@@ -486,4 +488,140 @@ export function resolveRelaunchAliasTarget(
     }
   }
   return current
+}
+
+export async function restEligibleSleepingShells(params: {
+  records: Iterable<StoredSleepRecord>
+  lastActiveMs: ReadonlyMap<string, number>
+  restCheckedMs: Map<string, number>
+  nowMs: number
+  restIdleMs: number
+  restRecheckMs: number
+  maxPerSweep: number
+  shouldStop: () => boolean
+  isBusy: (address: string) => boolean
+  isProtected: (address: string) => boolean
+  restTerminal: (
+    address: string,
+    isProtected: (addr: string) => boolean,
+  ) => Promise<{ rested: boolean }>
+  onRested: (rec: StoredSleepRecord) => void
+}): Promise<number> {
+  let rested = 0
+  for (const rec of [...params.records]) {
+    if (params.shouldStop() || rested >= params.maxPerSweep) break
+    if (!rec.asleep || rec.resting || rec.mode !== 'shell-in-place') continue
+    if (params.isBusy(rec.address)) continue
+    const lastUse = Math.max(
+      rec.sleptAtMs,
+      params.lastActiveMs.get(rec.address) ?? 0,
+    )
+    if (params.nowMs - lastUse < params.restIdleMs) continue
+    const lastCheck = params.restCheckedMs.get(rec.address)
+    if (
+      lastCheck !== undefined &&
+      params.nowMs - lastCheck < params.restRecheckMs
+    ) {
+      continue
+    }
+    params.restCheckedMs.set(rec.address, params.nowMs)
+    const outcome = await params.restTerminal(rec.address, params.isProtected)
+    if (outcome.rested) {
+      rec.resting = true
+      rested += 1
+      params.onRested(rec)
+    }
+  }
+  return rested
+}
+
+export async function reclaimSelectedSleepingTabs(params: {
+  picks: readonly string[]
+  markTerminalClosed?: (address: string) => void
+  kill: (address: string) => Promise<unknown>
+  rm: (address: string) => Promise<unknown>
+  onReclaimed: (address: string) => void
+}): Promise<number> {
+  let freed = 0
+  for (const addr of params.picks) {
+    try {
+      params.markTerminalClosed?.(addr)
+      await params.kill(addr).catch(() => {})
+      await params.rm(addr)
+      params.onReclaimed(addr)
+      freed += 1
+    } catch {
+      // Continue reclaiming remaining candidates without overcounting failed removes.
+    }
+  }
+  return freed
+}
+
+export async function executeSleepingRecordWake(params: {
+  address: string
+  rec: StoredSleepRecord
+  homeDir: string
+  pollMs: number
+  wakeReadyTimeoutMs: number
+  injectHostContext?: boolean
+  env?: Record<string, string>
+  sleep: (ms: number) => Promise<void>
+  client: ShellRestClient & {
+    getSnapshot(): HerdrSnapshot
+    rm(address: string): Promise<void>
+  }
+  launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  markTerminalClosed?: (address: string) => void
+}): Promise<
+  | { woken: true; terminal: HerdrTerminal; relaunchedFrom?: string }
+  | { woken: false; reason: string }
+> {
+  const { address, rec } = params
+  const safePiPath =
+    rec.agent === 'pi'
+      ? validateSafeLocalPiPath(rec.path, params.homeDir)
+      : undefined
+  const resumeArgv = buildResumedEngineArgv(
+    rec.agent,
+    rec.sessionId,
+    rec.allowedFlags,
+    safePiPath,
+  )
+  const current =
+    (await params.client.get(address).catch(() => undefined)) ??
+    params.client.getSnapshot().terminals.find((t) => t.address === address)
+  if (rec.mode === 'shell-in-place' && current?.state === 'live') {
+    const outcome = await wakeShellInPlace({
+      client: params.client,
+      address,
+      current,
+      rec,
+      resumeArgv,
+      timeoutMs: params.wakeReadyTimeoutMs,
+      pollMs: params.pollMs,
+      sleep: params.sleep,
+    })
+    return outcome.woken ? { woken: true, terminal: outcome.terminal } : outcome
+  }
+  const labels = buildRelaunchLabels(rec, safePiPath)
+  const spawned = await params.launchTerminal({
+    argv: resumeArgv,
+    keep: true,
+    labels,
+    ...(rec.cwd ? { cwd: rec.cwd } : {}),
+    ...(rec.spaceId ? { spaceId: rec.spaceId } : {}),
+    ...(params.env ? { env: params.env } : {}),
+    ...(params.injectHostContext !== undefined
+      ? { injectHostContext: params.injectHostContext }
+      : {}),
+  })
+  if (spawned.address !== address && current && current.state !== 'live') {
+    params.markTerminalClosed?.(address)
+    await params.client.rm(address).catch(() => {})
+  }
+  return {
+    woken: true,
+    terminal: spawned,
+    ...(spawned.address !== address ? { relaunchedFrom: address } : {}),
+  }
 }

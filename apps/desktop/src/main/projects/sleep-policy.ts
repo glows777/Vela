@@ -127,6 +127,7 @@ export type ProjectSleepPolicyOptions = {
   remoteApiProvider?: ProjectRemoteApiProvider | null
   onRevokeThreadTokens?: (projectSlug: string, threadId: string) => void
   onRevokeMainTokens?: (projectSlug: string) => void
+  serializeMainWake?: <T>(fn: () => Promise<T>) => Promise<T>
   resolveActiveBinding?: ProjectSessionBindingLookup | null
   resolveSessionIdentity?: ProjectSessionIdentityResolver | null
   persistedSessionLabels?: Set<string>
@@ -731,8 +732,9 @@ export class ProjectSleepPolicy {
 
   /** Wakes a sleeping Main Coordinator with fresh project env/token before delivery. */
   ensureMainAwake(slug: string): Promise<string | null> {
+    const run = () => this.performEnsureMainAwake(slug)
     return this.coalesceWake(this.wakingMainBySlug, slug, () =>
-      this.performEnsureMainAwake(slug),
+      this.opts.serializeMainWake ? this.opts.serializeMainWake(run) : run(),
     )
   }
 

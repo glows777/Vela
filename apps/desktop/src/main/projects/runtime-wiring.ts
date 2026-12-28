@@ -5,16 +5,10 @@
 
 import type { Message } from '../../shared/bridge-messages.ts'
 import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
-import type {
-  HerdrSnapshot,
-  HerdrTranscriptState,
-  HerdrWakeTerminalResult,
-} from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
-  PROJECT_THREAD_LABEL_KEY,
-  type ProjectThreadRef,
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { ProjectHandoffService } from './handoff.ts'
@@ -36,6 +30,7 @@ import {
 } from './reconciler.ts'
 import { ProjectRoutinesService } from './routines-service.ts'
 import { ProjectRpcAuthService } from './rpc-auth.ts'
+import { reconcileRpcTokensAfterPass } from './rpc-auth-reconcile.ts'
 import {
   filterFreshReconcileWakes,
   type ProjectRuntimeEvent,
@@ -74,6 +69,7 @@ export function createProjectRuntimeSubsystems(input: {
   now: () => number
   persistedSessionLabels: Set<string>
   launchMain: (slug: string) => Promise<LaunchMainResult>
+  serializeMainWake: <T>(fn: () => Promise<T>) => Promise<T>
   emit: (event: ProjectRuntimeEvent) => void
   reportBackgroundError: (cause: unknown) => void
 }): ProjectRuntimeSubsystems {
@@ -82,6 +78,7 @@ export function createProjectRuntimeSubsystems(input: {
     now,
     persistedSessionLabels,
     launchMain,
+    serializeMainWake,
     emit,
     reportBackgroundError,
   } = input
@@ -116,30 +113,36 @@ export function createProjectRuntimeSubsystems(input: {
     options.remoteApiProvider ?? null
   let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
 
-  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
-    if (customRemoteApiProvider) {
-      const custom = await customRemoteApiProvider(ctx)
-      if (custom === null) return null
-      if (custom.token?.trim()) return custom
-      const minted = rpcAuth.mintToken({
-        projectId: ctx.project.id,
-        projectSlug: ctx.project.slug,
-        threadId: ctx.threadId,
-        role: ctx.role,
-      })
-      await rpcAuth.flush()
-      return { ...custom, token: minted.token }
-    }
+  const mintAndFlush = async (ctx: {
+    project: { id: string; slug: string }
+    threadId: string
+    role: 'main' | 'thread'
+  }): Promise<string> => {
     const minted = rpcAuth.mintToken({
       projectId: ctx.project.id,
       projectSlug: ctx.project.slug,
       threadId: ctx.threadId,
       role: ctx.role,
     })
-    await rpcAuth.flush()
+    try {
+      await rpcAuth.flush()
+    } catch (error) {
+      rpcAuth.revokeToken(minted.claims.tokenId)
+      throw error
+    }
+    return minted.token
+  }
+
+  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
+    if (customRemoteApiProvider) {
+      const custom = await customRemoteApiProvider(ctx)
+      if (custom === null) return null
+      if (custom.token?.trim()) return custom
+      return { ...custom, token: await mintAndFlush(ctx) }
+    }
     return {
       ...(remoteApiBaseUrl ? { apiUrl: remoteApiBaseUrl } : {}),
-      token: minted.token,
+      token: await mintAndFlush(ctx),
     }
   }
 
@@ -199,6 +202,7 @@ export function createProjectRuntimeSubsystems(input: {
     onRevokeMainTokens: (projectSlug) => {
       rpcAuth.revokeProjectRoleTokens(projectSlug, 'main')
     },
+    serializeMainWake,
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
@@ -371,12 +375,7 @@ export class ProjectTodoTracker {
 export async function disposeRuntimeSubsystems(
   subsystems: Pick<
     ProjectRuntimeSubsystems,
-    | 'routines'
-    | 'orchestrator'
-    | 'sleepPolicy'
-    | 'notifications'
-    | 'p2pGateway'
-    | 'rpcAuth'
+    'routines' | 'orchestrator' | 'sleepPolicy' | 'notifications' | 'p2pGateway'
   >,
 ): Promise<void> {
   await subsystems.p2pGateway.dispose()
@@ -384,64 +383,6 @@ export async function disposeRuntimeSubsystems(
   await subsystems.orchestrator.dispose()
   subsystems.sleepPolicy.dispose()
   subsystems.notifications.dispose()
-  // Never fail shutdown lock release if a final best-effort flush errors (already reported via onPersistError).
-  await subsystems.rpcAuth.close().catch(() => {})
-}
-
-/**
- * Intercepts direct `HerdrSleepService.wakeTerminal()` / `ensureAwakeForSend()`
- * wakes targeting a Project Main or Worker terminal so they route through
- * `ProjectSleepPolicy` (re-minting `VELA_PROJECT_TOKEN`, restoring project env
- * and labels, and updating `project.json` / `threads.json`).
- */
-export function createProjectSleepWakeDelegate(input: {
-  isDisposed: () => boolean
-  store: ProjectStore
-  herdr: ProjectRuntimeHerdrHost
-  sleepPolicy: ProjectSleepPolicy
-  wakeThread: (
-    slug: string,
-    threadId: string,
-  ) => Promise<
-    | { woken: true; terminal: HerdrSnapshot['terminals'][number] }
-    | { woken: false; reason: string }
-  >
-}): (address: string) => Promise<HerdrWakeTerminalResult | null> {
-  return async (address: string): Promise<HerdrWakeTerminalResult | null> => {
-    if (input.isDisposed()) return null
-    const projects = await input.store.listProjects({ includeArchived: true })
-    for (const project of projects) {
-      if (project.mainTerminalAddress === address) {
-        if (project.archived) {
-          return { woken: false, reason: 'project_archived' }
-        }
-        const nextAddr = await input.sleepPolicy.ensureMainAwake(project.slug)
-        if (!nextAddr) {
-          return { woken: false, reason: 'project_main_wake_failed' }
-        }
-        const terminal =
-          input.herdr.client
-            .getSnapshot()
-            .terminals.find((t) => t.address === nextAddr) ??
-          (await input.herdr.client.get(nextAddr).catch(() => null))
-        return terminal
-          ? { woken: true, terminal }
-          : { woken: false, reason: 'project_main_not_found' }
-      }
-      const threads = await input.store.listThreads(project.slug)
-      const matched = threads.find((t) => t.terminalAddress === address)
-      if (matched) {
-        if (project.archived) {
-          return { woken: false, reason: 'project_archived' }
-        }
-        const woken = await input.wakeThread(project.slug, matched.id)
-        return woken.woken
-          ? { woken: true, terminal: woken.terminal }
-          : { woken: false, reason: woken.reason }
-      }
-    }
-    return null
-  }
 }
 
 export async function readProjectThreadView(input: {
@@ -652,99 +593,14 @@ export async function executeRuntimeReconcilePass(ctx: {
     ctx.snapshot,
     ctx.activeWakeKeyByThread,
   )
-  let revokedAny = false
-  for (const diff of result.projects) {
-    for (const missing of diff.disappearedThreads) {
-      if (ctx.rpcAuth.revokeThreadTokens(diff.projectSlug, missing.id) > 0) {
-        revokedAny = true
-      }
-    }
-  }
-  for (const term of ctx.snapshot.terminals) {
-    if (term.state === 'finished' && !ctx.snapshot.sleeping?.[term.address]) {
-      const slug = term.labels[PROJECT_LABEL_KEY]?.trim()
-      const threadId = term.labels[PROJECT_THREAD_LABEL_KEY]?.trim()
-      if (slug && threadId) {
-        if (ctx.rpcAuth.revokeThreadTokens(slug, threadId) > 0) {
-          revokedAny = true
-        }
-      }
-    }
-  }
-  if (
-    ctx.snapshot.connection === 'connected' &&
-    ctx.options?.includeArchived !== true
-  ) {
-    const pending = ctx.rpcAuth.listPendingStartupTokens()
-    if (pending.length > 0) {
-      const erroredSlugs = new Set(result.errors.map((e) => e.projectSlug))
-      const diffBySlug = new Map(result.projects.map((p) => [p.projectSlug, p]))
-      const terminalByAddr = new Map(
-        ctx.snapshot.terminals.map((t) => [t.address, t]),
-      )
-      const threadsBySlug = new Map<string, readonly ProjectThreadRef[]>()
-
-      for (const claims of pending) {
-        if (erroredSlugs.has(claims.projectSlug)) continue
-        const diff = diffBySlug.get(claims.projectSlug)
-        if (!diff || diff.projectId !== claims.projectId) {
-          if (ctx.rpcAuth.revokeToken(claims.tokenId)) revokedAny = true
-          continue
-        }
-        if (claims.role === 'main') {
-          const mainAddr = diff.mainTerminalAddress
-          const mainTerm = mainAddr ? terminalByAddr.get(mainAddr) : undefined
-          const mainSleeping = Boolean(
-            mainAddr && ctx.snapshot.sleeping?.[mainAddr],
-          )
-          if (
-            (diff.mainStatus === 'live' || diff.mainStatus === 'reattached') &&
-            mainTerm?.state === 'live' &&
-            !mainSleeping
-          ) {
-            const liveMainThreadId =
-              mainTerm.labels[PROJECT_THREAD_LABEL_KEY]?.trim()
-            if (!liveMainThreadId || liveMainThreadId === claims.threadId) {
-              ctx.rpcAuth.markStartupTokenVerified(claims.tokenId)
-              continue
-            }
-          }
-          if (ctx.rpcAuth.revokeToken(claims.tokenId)) revokedAny = true
-          continue
-        }
-        let threads = threadsBySlug.get(claims.projectSlug)
-        if (!threads) {
-          threads = await ctx.store
-            .listThreads(claims.projectSlug)
-            .catch(() => [])
-          threadsBySlug.set(claims.projectSlug, threads)
-        }
-        const thread = threads.find((t) => t.id === claims.threadId)
-        if (!thread) {
-          if (ctx.rpcAuth.revokeToken(claims.tokenId)) revokedAny = true
-          continue
-        }
-        if (
-          thread.machine !== null &&
-          diff.skippedRemoteMachines.includes(thread.machine)
-        ) {
-          continue
-        }
-        const term = terminalByAddr.get(thread.terminalAddress)
-        const isSleeping = Boolean(
-          ctx.snapshot.sleeping?.[thread.terminalAddress],
-        )
-        if (term?.state === 'live' && !isSleeping) {
-          ctx.rpcAuth.markStartupTokenVerified(claims.tokenId)
-          continue
-        }
-        if (ctx.rpcAuth.revokeToken(claims.tokenId)) revokedAny = true
-      }
-    }
-  }
-  if (revokedAny) {
-    await ctx.rpcAuth.flush().catch((cause) => ctx.reportBackgroundError(cause))
-  }
+  await reconcileRpcTokensAfterPass({
+    snapshot: ctx.snapshot,
+    result,
+    options: ctx.options,
+    store: ctx.store,
+    rpcAuth: ctx.rpcAuth,
+    reportBackgroundError: ctx.reportBackgroundError,
+  })
   for (const slug of changedSlugs) {
     await ctx.handoff.syncActiveWork(slug).catch(() => {})
   }
