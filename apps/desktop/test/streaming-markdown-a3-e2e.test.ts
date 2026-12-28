@@ -397,3 +397,331 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
     await script.dispose()
   }
 }, 40_000)
+
+test('regression #1272: settled Collapsible, ThinkingBlock, rise-slot, and iui-slot keep wide unwrapped code constrained within chat column', async () => {
+  const wideLine = `export const CASE_PROCESSING_VERY_LONG_ENDPOINT_PATH = "/api/${'segment-'.repeat(30)}end";`
+  const longShellCmd = `cat extensions/cmb/package.json && cat extensions/cmb/tsconfig.json && rg -n "export function getOptionalText" ${'extensions/cmb/src/shared/'.repeat(6)}runtime.ts`
+  const wideThinking = [
+    'Weighing shared portal client contracts before writing the file.',
+    '',
+    '```ts',
+    wideLine,
+    '```',
+  ].join('\n')
+
+  const script = await page.addInitScript(
+    ({
+      settings,
+      thinking,
+      shellCmd,
+    }: {
+      settings: SettingsState
+      thinking: string
+      shellCmd: string
+    }) => {
+      const messages: Message[] = [
+        {
+          id: 'u-1272-1',
+          sessionId: 'sess-1272',
+          role: 'user',
+          text: 'Inspect standalone thinking block',
+          createdAt: '2026-12-28T03:00:00.000Z',
+        },
+        {
+          id: 'a-1272-1',
+          sessionId: 'sess-1272',
+          role: 'assistant',
+          text: 'Standalone thinking complete.',
+          thinking,
+          blocks: [
+            { type: 'thinking', text: thinking },
+            { type: 'text', text: 'Standalone thinking complete.' },
+          ],
+          createdAt: '2026-12-28T03:00:02.000Z',
+        },
+        {
+          id: 'u-1272-2',
+          sessionId: 'sess-1272',
+          role: 'user',
+          text: 'Run shell and draft client in step block',
+          createdAt: '2026-12-28T03:00:10.000Z',
+        },
+        {
+          id: 'a-1272-2',
+          sessionId: 'sess-1272',
+          role: 'assistant',
+          text: '',
+          thinking,
+          tools: [
+            {
+              id: 'tool-shell-1272',
+              name: 'Bash',
+              input: { command: shellCmd },
+              output: '{"name":"cmb"}',
+              status: 'done',
+            },
+          ],
+          blocks: [
+            { type: 'tool', id: 'tool-shell-1272' },
+            { type: 'thinking', text: thinking },
+          ],
+          createdAt: '2026-12-28T03:00:12.000Z',
+        },
+      ]
+      const herdrSnapshot = {
+        connection: 'connected' as const,
+        socketPath: '/tmp/herdr.sock',
+        version: '0.1.23',
+        coreName: 'herdr-core',
+        features: ['v1'],
+        herdrAppAvailable: true,
+        machines: [],
+        templates: [],
+        docs: {
+          '': {
+            machine: null,
+            spaces: [
+              {
+                id: 'sp-1272',
+                name: 'Overflow Guard',
+                folder: '/fixture/1272',
+                tabs: [{ id: 'tab-1272', name: '1', terminals: ['t-1272'] }],
+              },
+            ],
+          },
+        },
+        terminals: [
+          {
+            address: 't-1272',
+            machine: null,
+            engine: 'claude' as const,
+            name: null,
+            title: 'Overflow Guard',
+            labels: {
+              'herdr.space': 'sp-1272',
+              'vela.title': 'Overflow Guard',
+            },
+            argv: ['claude'],
+            cwd: '/fixture/1272',
+            state: 'live' as const,
+            created_ms: 1_700_000_000_000,
+            finished_ms: null,
+            pid: 1010,
+            parent: null,
+            cols: 120,
+            rows: 36,
+            keep: false,
+            reason: null,
+            exit_code: null,
+            signal: null,
+            turn: 2,
+            reported: true,
+            status: { state: 'idle', app: 'claude' },
+            status_ms: 1_700_000_010_000,
+            records: {},
+            foreground: {
+              pid: 1011,
+              name: 'claude',
+              argv: ['claude'],
+              cwd: '/fixture/1272',
+            },
+            first_message: null,
+            template: null,
+            identity: 't-1272',
+          },
+        ],
+        sessionTitles: {},
+      }
+      const noopAsync = async () => {}
+      const noopSub = () => () => {}
+      const transcript = {
+        terminal: 't-1272',
+        binding: {
+          kind: 'file' as const,
+          engine: 'claude' as const,
+          sessionId: 'sess-1272',
+          source: 'label' as const,
+        },
+        messages,
+        hasEarlier: false,
+        totalLines: messages.length,
+      }
+      window.vela = {
+        ...window.vela,
+        settings: async () => settings,
+        savePreferences: async (patch) => ({ ...settings, ...patch }),
+        onEvent: noopSub,
+        herdr: {
+          getSnapshot: async () => herdrSnapshot,
+          onSnapshot: noopSub,
+          reconnect: noopAsync,
+          get: async () => herdrSnapshot.terminals[0]!,
+          markSeen: noopAsync,
+          setActiveTerminal: noopAsync,
+          onNavigateTerminal: noopSub,
+          getTranscript: async () => transcript,
+          unwatchTranscript: noopAsync,
+          loadEarlierTranscript: async () => transcript,
+          listTranscriptCandidates: async () => [],
+          onTranscriptUpdate: noopSub,
+          onLivePreview: noopSub,
+          getApproval: async () => null,
+          getSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+          saveSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+          getModelControl: async () => null,
+          listCommands: async () => [],
+        } as DesktopBridge['herdr'],
+      } as DesktopBridge
+    },
+    {
+      settings: initialSettings,
+      thinking: wideThinking,
+      shellCmd: longShellCmd,
+    },
+  )
+
+  const pageErrors: string[] = []
+  const onPageError = (err: Error) => pageErrors.push(err.message)
+  page.on('pageerror', onPageError)
+  try {
+    await openRenderer()
+    await page
+      .locator(
+        'aside[aria-label="Sidebar"] button[title="Overflow Guard (t-1272)"]',
+      )
+      .click()
+
+    // 1. Settled ActivityStepBlock containing Bash ToolCard + thinking wide code block.
+    await page
+      .locator(
+        '[data-step-block="true"] .vela-collapsible[data-open="true"][data-settled="true"]',
+      )
+      .waitFor()
+    await page
+      .locator('[data-step-block="true"] .vela-code-block pre')
+      .waitFor()
+
+    // 2. Expand standalone ThinkingBlock and wait for its Collapsible to settle.
+    await page.locator('.vela-thinking-wrap > button').click()
+    await page
+      .locator(
+        '.vela-thinking-wrap .vela-collapsible[data-open="true"][data-settled="true"]',
+      )
+      .waitFor()
+
+    const audit = await page.evaluate((sampleWideLine) => {
+      const conv = document.querySelector<HTMLElement>(
+        'section[data-conversation-scroll="true"]',
+      )!
+      const convRect = conv.getBoundingClientRect()
+
+      const stepBlock = document.querySelector<HTMLElement>(
+        '[data-step-block="true"]',
+      )!
+      const stepCollapsible =
+        stepBlock.querySelector<HTMLElement>('.vela-collapsible')!
+      const stepCode = stepBlock.querySelector<HTMLElement>('.vela-code-block')!
+      const stepWrapBtn = stepBlock.querySelector<HTMLElement>(
+        '.vela-code-wrap-btn',
+      )!
+      const stepPre = stepCode.querySelector<HTMLElement>('pre')!
+      const toolRow = stepBlock.querySelector<HTMLElement>(
+        '[data-tool-name="Bash"] button',
+      )!
+
+      const thinkingWrap = document.querySelector<HTMLElement>(
+        '.vela-thinking-wrap',
+      )!
+      const thinkingCollapsible =
+        thinkingWrap.querySelector<HTMLElement>('.vela-collapsible')!
+      const thinkingPre = thinkingWrap.querySelector<HTMLElement>(
+        '.vela-code-block pre',
+      )!
+
+      // Probe sibling grid reveal wrappers (`.vela-iui-slot` & `.vela-rise-slot`)
+      // inside the same transcript column without extra utility overrides.
+      const article = stepBlock.closest<HTMLElement>('article')!
+      const probeHost = document.createElement('div')
+      probeHost.innerHTML = [
+        '<div class="vela-iui-slot" data-settled="true"><div class="vela-iui-slot-inner"><pre style="white-space:pre;overflow-x:auto"></pre></div></div>',
+        '<div class="vela-rise-slot"><div class="vela-rise-slot-inner"><pre style="white-space:pre;overflow-x:auto"></pre></div></div>',
+      ].join('')
+      const [iuiPre, risePre] = [
+        ...probeHost.querySelectorAll<HTMLElement>('pre'),
+      ]
+      iuiPre!.textContent = sampleWideLine
+      risePre!.textContent = sampleWideLine
+      article.appendChild(probeHost)
+      const iuiSlot = probeHost.querySelector<HTMLElement>('.vela-iui-slot')!
+      const iuiInner = probeHost.querySelector<HTMLElement>(
+        '.vela-iui-slot-inner',
+      )!
+      const riseSlot = probeHost.querySelector<HTMLElement>('.vela-rise-slot')!
+      const riseInner = probeHost.querySelector<HTMLElement>(
+        '.vela-rise-slot-inner',
+      )!
+      const slotProbe = {
+        iuiOverflowPx: iuiSlot.scrollWidth - iuiSlot.clientWidth,
+        iuiInnerMinWidth: getComputedStyle(iuiInner).minWidth,
+        iuiPreScrollsInternally:
+          iuiPre!.scrollWidth > iuiPre!.clientWidth + 200,
+        riseOverflowPx: riseSlot.scrollWidth - riseSlot.clientWidth,
+        riseInnerMinWidth: getComputedStyle(riseInner).minWidth,
+        risePreScrollsInternally:
+          risePre!.scrollWidth > risePre!.clientWidth + 200,
+      }
+      probeHost.remove()
+
+      return {
+        convClientWidth: conv.clientWidth,
+        convScrollWidth: conv.scrollWidth,
+        stepCollapsibleOverflowPx:
+          stepCollapsible.scrollWidth - stepCollapsible.clientWidth,
+        stepCodeFitsColumn:
+          stepCode.getBoundingClientRect().right <= convRect.right + 1,
+        stepWrapBtnVisibleInViewport:
+          stepWrapBtn.getBoundingClientRect().right <= convRect.right + 1,
+        stepPreScrollsInternally:
+          stepPre.scrollWidth > stepPre.clientWidth + 200,
+        toolRowFitsColumn:
+          toolRow.getBoundingClientRect().right <= convRect.right + 1,
+        thinkingCollapsibleOverflowPx:
+          thinkingCollapsible.scrollWidth - thinkingCollapsible.clientWidth,
+        thinkingPreScrollsInternally:
+          thinkingPre.scrollWidth > thinkingPre.clientWidth + 200,
+        slotProbe,
+      }
+    }, wideLine)
+
+    expect(pageErrors).toEqual([])
+    expect(audit.convScrollWidth).toBe(audit.convClientWidth)
+    expect(audit.stepCollapsibleOverflowPx).toBeLessThanOrEqual(1)
+    expect(audit.stepCodeFitsColumn).toBe(true)
+    expect(audit.stepWrapBtnVisibleInViewport).toBe(true)
+    expect(audit.stepPreScrollsInternally).toBe(true)
+    expect(audit.toolRowFitsColumn).toBe(true)
+    expect(audit.thinkingCollapsibleOverflowPx).toBeLessThanOrEqual(1)
+    expect(audit.thinkingPreScrollsInternally).toBe(true)
+    expect(audit.slotProbe).toEqual({
+      iuiOverflowPx: 0,
+      iuiInnerMinWidth: '0px',
+      iuiPreScrollsInternally: true,
+      riseOverflowPx: 0,
+      riseInnerMinWidth: '0px',
+      risePreScrollsInternally: true,
+    })
+  } finally {
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 40_000)

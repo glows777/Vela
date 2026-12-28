@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Prevent horizontal transcript overflow inside settled `Collapsible` and grid reveal slots**: constrained the single CSS Grid column to `minmax(0, 1fr)` and added `min-width: 0` on the inner wrappers for `.vela-collapsible`, `.vela-rise-slot`, and `.vela-iui-slot`, stopping wide unwrapped fenced code blocks inside `ActivityStepBlock`, `ThinkingBlock`, and settled Intelligent UI slots from stretching past `--vela-chat-max`, hiding code-block `Wrap`/`Copy` actions, and turning the conversation viewport into a horizontal scroll container. [#1272](https://github.com/glows777/Vela/issues/1272)
 - **Projects v2 cold-start & handoff context discovery across all 5 engines**: injected a single static, prompt-cache-stable `VELA_PROJECT_SESSION_CONTEXT` pointer whenever a Herdr launch carries `VELA_PROJECT_ROLE=main|thread` (composed cleanly with `VELA_DESKTOP_HOST_CONTEXT` into one `--append-system-prompt` for `claude`/`pi`/`vela` or `-c developer_instructions=...` for `codex`, and via the `agy` `vela-desktop-host` `v1.3.0` `SessionStart` hook), added an explicit session-startup step (`vela project info`, on-demand `memory`/`library`) to the existing static `examples/skills/vela-project/SKILL.md`, and slimmed `handoffMain()` to send a concise pointer-based handoff message instead of dumping full `instructions.md` and `MEMORY.md` into the initial user turn. [#1269](https://github.com/glows777/Vela/issues/1269)
 
 ## [0.15.0] - 2026-12-27
