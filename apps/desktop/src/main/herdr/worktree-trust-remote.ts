@@ -77,6 +77,39 @@ def atomic_write_0600(file_path, text):
 def toml_basic(s):
     return json.dumps(s, ensure_ascii=False).replace('\\x7f', '\\\\u007f')
 
+def decode_toml_basic(inner):
+    out = []
+    i = 0
+    n = len(inner)
+    simple = {'"': '"', '\\\\': '\\\\', 'b': '\\b', 't': '\\t', 'n': '\\n', 'f': '\\f', 'r': '\\r', 'e': '\\x1b'}
+    while i < n:
+        ch = inner[i]
+        if ch != '\\\\':
+            if ch == '"':
+                return None
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            return None
+        esc = inner[i + 1]
+        if esc in simple:
+            out.append(simple[esc])
+            i += 2
+        elif esc in ('x', 'u', 'U'):
+            ln = 2 if esc == 'x' else (4 if esc == 'u' else 8)
+            hx = inner[i + 2:i + 2 + ln]
+            if len(hx) != ln or not re.match(r'^[0-9a-fA-F]+$', hx):
+                return None
+            cp = int(hx, 16)
+            if cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+                return None
+            out.append(chr(cp))
+            i += 2 + ln
+        else:
+            return None
+    return ''.join(out)
+
 def strip_toml_comment(line):
     in_d = False
     in_s = False
@@ -193,7 +226,9 @@ def parse_toml_sections(content):
     sections = []
     cur = None
     ml_state = None
+    has_unparseable_proj = False
     hdr_re = re.compile(r'^\\[\\s*projects\\s*\\.\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\x27([^\\x27]*)\\x27)\\s*\\]$')
+    any_proj_re = re.compile(r'^\\[\\s*projects\\s*\\.')
     lvl_re = re.compile(r'^trust_level\\s*=\\s*(?:"([^"]*)"|\\x27([^\\x27]*)\\x27)$')
     for i, ln in enumerate(lines):
         if ml_state is not None:
@@ -211,12 +246,13 @@ def parse_toml_sections(content):
             m = hdr_re.match(code)
             if m:
                 if m.group(1) is not None:
-                    try:
-                        hdr_path = json.loads('"' + m.group(1) + '"')
-                    except Exception:
-                        hdr_path = None
+                    hdr_path = decode_toml_basic(m.group(1))
+                    if hdr_path is None:
+                        has_unparseable_proj = True
                 else:
                     hdr_path = m.group(2)
+            elif any_proj_re.match(code):
+                has_unparseable_proj = True
         if is_hdr:
             if cur is not None:
                 cur['end'] = i
@@ -234,7 +270,7 @@ def parse_toml_sections(content):
                 cur['level_lines'].append(i)
             else:
                 cur['has_other'] = True
-    return lines, sections
+    return lines, sections, has_unparseable_proj
 
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False))
@@ -273,7 +309,7 @@ if op == 'revoke':
     raw_t = read_regular_text(tfile)
     if raw_t is not None:
         try:
-            lines, sections = parse_toml_sections(raw_t)
+            lines, sections, _ = parse_toml_sections(raw_t)
             drop = set()
             for sec in sections:
                 if sec['path'] in cands:
@@ -341,7 +377,7 @@ elif engine == 'codex':
     if raw is None:
         emit({'trusted': False, 'reason': 'config_missing'})
         sys.exit(0)
-    lines, sections = parse_toml_sections(raw)
+    lines, sections, has_unparseable_proj = parse_toml_sections(raw)
     parent_ok = False
     for sec in sections:
         if sec['path'] in parent_cands:
@@ -358,6 +394,9 @@ elif engine == 'codex':
             else:
                 lines.insert(last['start'] + 1, 'trust_level = "trusted"')
             atomic_write_0600(tfile, '\\n'.join(lines) + '\\n')
+    elif has_unparseable_proj:
+        emit({'trusted': False, 'reason': 'config_unparseable_header'})
+        sys.exit(0)
     else:
         while lines and lines[-1].strip() == '':
             lines.pop()
@@ -460,6 +499,7 @@ export async function prepareRemoteManagedDirectoryTrust(
       reason: 'remote_project_dir_unsupported',
     }
   }
+  const parentRepoPath = input.policy.parentRepoPath
   const runExec = () =>
     execWorktreeCommand(ctx, {
       machine: input.machine,
@@ -468,7 +508,7 @@ export async function prepareRemoteManagedDirectoryTrust(
         'prepare',
         input.engine,
         input.targetPath,
-        input.policy.parentRepoPath,
+        parentRepoPath,
       ]),
       timeoutMs: REMOTE_TRUST_TIMEOUT_MS,
     })
@@ -477,11 +517,13 @@ export async function prepareRemoteManagedDirectoryTrust(
       ? await withRemoteTrustLock(input.machine, runExec)
       : await runExec()
   if (res.timedOut || res.code !== 0) {
+    const detail = res.stderr.trim() || `exit code ${res.code ?? 1}`
     return {
       trusted: false,
       mode: 'none',
       extraArgv: [],
       reason: res.timedOut ? 'remote_timeout' : 'remote_probe_failed',
+      error: detail,
     }
   }
   let parsed: {

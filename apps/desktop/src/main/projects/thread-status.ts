@@ -456,7 +456,7 @@ export async function reclaimProjectTerminalZeroPty(
  * bypass argv flags) before falling back to `defaultBypass`.
  */
 export function resolveWakeBypassPermissions(
-  currentTerm: { labels?: Record<string, string> } | undefined,
+  currentTerm: { labels?: Record<string, string> } | null | undefined,
   allowedFlags: readonly string[],
   defaultBypass: boolean | undefined,
 ): boolean | undefined {

@@ -25,6 +25,7 @@ export type PrepareManagedTrustResult = {
   mode: 'none' | 'config_write' | 'cli_flag'
   extraArgv: string[]
   reason?: string
+  error?: string
 }
 
 const MANAGED_TRUST_ENGINES = new Set<string>([
@@ -147,6 +148,40 @@ function tomlBasicString(value: string): string {
   return `${out}"`
 }
 
+function decodeTomlBasicString(inner: string): string | null {
+  let out = ''
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!
+    if (ch !== '\\') {
+      if (ch === '"') return null
+      out += ch
+      continue
+    }
+    if (i + 1 >= inner.length) return null
+    const esc = inner[++i]!
+    if (esc === '"') out += '"'
+    else if (esc === '\\') out += '\\'
+    else if (esc === 'b') out += '\b'
+    else if (esc === 't') out += '\t'
+    else if (esc === 'n') out += '\n'
+    else if (esc === 'f') out += '\f'
+    else if (esc === 'r') out += '\r'
+    else if (esc === 'e') out += '\x1b'
+    else if (esc === 'x' || esc === 'u' || esc === 'U') {
+      const len = esc === 'x' ? 2 : esc === 'u' ? 4 : 8
+      const hex = inner.slice(i + 1, i + 1 + len)
+      if (hex.length !== len || !/^[0-9a-fA-F]+$/.test(hex)) return null
+      const cp = Number.parseInt(hex, 16)
+      if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null
+      out += String.fromCodePoint(cp)
+      i += len
+    } else {
+      return null
+    }
+  }
+  return out
+}
+
 function decodeTomlQuoted(raw: string): string | null {
   const trimmed = raw.trim()
   if (trimmed.length < 2) return null
@@ -155,12 +190,7 @@ function decodeTomlQuoted(raw: string): string | null {
     return inner.includes("'") ? null : inner
   }
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(trimmed)
-      return typeof parsed === 'string' ? parsed : null
-    } catch {
-      return null
-    }
+    return decodeTomlBasicString(trimmed.slice(1, -1))
   }
   return null
 }
@@ -283,28 +313,46 @@ function advanceTomlMultilineState(
 function parseProjectHeader(line: string): {
   isHeader: boolean
   projectPath: string | null
+  unparseableProjectHeader: boolean
 } {
   const code = stripTomlLineComment(line).trim()
   if (!code.startsWith('[') || !code.endsWith(']')) {
-    return { isHeader: false, projectPath: null }
+    return {
+      isHeader: false,
+      projectPath: null,
+      unparseableProjectHeader: false,
+    }
   }
   if (code.startsWith('[[') && code.endsWith(']]')) {
     const inner = code.slice(2, -2).trim()
     return {
       isHeader: isValidTomlTableHeaderInner(inner),
       projectPath: null,
+      unparseableProjectHeader: false,
     }
   }
   const inner = code.slice(1, -1).trim()
   if (!isValidTomlTableHeaderInner(inner)) {
-    return { isHeader: false, projectPath: null }
+    return {
+      isHeader: false,
+      projectPath: null,
+      unparseableProjectHeader: false,
+    }
   }
   const match = /^projects\s*\.\s*(.+)$/.exec(inner)
   if (!match) {
-    return { isHeader: true, projectPath: null }
+    return {
+      isHeader: true,
+      projectPath: null,
+      unparseableProjectHeader: false,
+    }
   }
   const decoded = decodeTomlQuoted(match[1]!)
-  return { isHeader: true, projectPath: decoded }
+  return {
+    isHeader: true,
+    projectPath: decoded,
+    unparseableProjectHeader: decoded === null,
+  }
 }
 
 function parseTrustLevelAssignment(line: string): string | null {
@@ -318,6 +366,7 @@ function parseCodexSections(content: string): {
   eol: '\r\n' | '\n'
   lines: string[]
   sections: ParsedTomlSection[]
+  hasUnparseableProjectHeader: boolean
 } {
   const eol: '\r\n' | '\n' = content.includes('\r\n') ? '\r\n' : '\n'
   const normalized = content.replace(/\r\n/g, '\n')
@@ -329,6 +378,7 @@ function parseCodexSections(content: string): {
   const sections: ParsedTomlSection[] = []
   let current: ParsedTomlSection | null = null
   let multilineState: '"""' | "'''" | null = null
+  let hasUnparseableProjectHeader = false
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
@@ -341,6 +391,7 @@ function parseCodexSections(content: string): {
     }
     const header = parseProjectHeader(line)
     if (header.isHeader) {
+      if (header.unparseableProjectHeader) hasUnparseableProjectHeader = true
       if (current) current.endLine = i
       current = {
         startLine: i,
@@ -368,7 +419,7 @@ function parseCodexSections(content: string): {
       }
     }
   }
-  return { eol, lines, sections }
+  return { eol, lines, sections, hasUnparseableProjectHeader }
 }
 
 /** Returns true if any `[projects."<path>"]` entry matching `candidatePaths` has `trust_level = "trusted"`. */
@@ -394,8 +445,9 @@ export function isCodexProjectTrustedInToml(
 export function upsertCodexProjectTrustInToml(
   content: string,
   targetPath: string,
-): { next: string; changed: boolean } {
-  const { eol, lines, sections } = parseCodexSections(content)
+): { next: string; changed: boolean; blocked?: boolean } {
+  const { eol, lines, sections, hasUnparseableProjectHeader } =
+    parseCodexSections(content)
   const matching = sections.filter((s) => s.projectPath === targetPath)
   const last = matching[matching.length - 1]
 
@@ -410,6 +462,9 @@ export function upsertCodexProjectTrustInToml(
       nextLines.splice(last.startLine + 1, 0, 'trust_level = "trusted"')
     }
     return { next: `${nextLines.join(eol)}${eol}`, changed: true }
+  }
+  if (hasUnparseableProjectHeader) {
+    return { next: content, changed: false, blocked: true }
   }
 
   const nextLines = [...lines]

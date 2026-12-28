@@ -323,6 +323,19 @@ function assertLocalTargetAllowed(
   return wtRoot !== null && isStrictlyInsideDir(canonicalTarget, wtRoot, null)
 }
 
+function untrustedResult(
+  reason: string,
+  error?: string,
+): PrepareManagedTrustResult {
+  return {
+    trusted: false,
+    mode: 'none',
+    extraArgv: [],
+    reason,
+    ...(error ? { error } : {}),
+  }
+}
+
 async function prepareLocalManagedDirectoryTrust(
   ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
   input: PrepareManagedTrustInput,
@@ -332,12 +345,7 @@ async function prepareLocalManagedDirectoryTrust(
     canonicalTarget === null ||
     !assertLocalTargetAllowed(ctx, canonicalTarget, input.policy)
   ) {
-    return {
-      trusted: false,
-      mode: 'none',
-      extraArgv: [],
-      reason: 'outside_managed_root',
-    }
+    return untrustedResult('outside_managed_root')
   }
 
   const home = resolveHome(ctx)
@@ -350,14 +358,7 @@ async function prepareLocalManagedDirectoryTrust(
       directVelaDir ||
       (parentRepo !== null &&
         isLocalAgyTrusted(resolveAgySettingsPath(ctx), parentRepo, home))
-    if (!allowed) {
-      return {
-        trusted: false,
-        mode: 'none',
-        extraArgv: [],
-        reason: 'parent_not_trusted',
-      }
-    }
+    if (!allowed) return untrustedResult('parent_not_trusted')
     return {
       trusted: true,
       mode: 'cli_flag',
@@ -375,14 +376,7 @@ async function prepareLocalManagedDirectoryTrust(
         (input.engine === 'pi'
           ? isLocalPiTrusted(resolvePiTrustPath(ctx), parentRepo, home)
           : isLocalVelaTrusted(resolveVelaDbPath(ctx), parentRepo)))
-    if (!allowed) {
-      return {
-        trusted: false,
-        mode: 'none',
-        extraArgv: [],
-        reason: 'parent_not_trusted',
-      }
-    }
+    if (!allowed) return untrustedResult('parent_not_trusted')
     return { trusted: true, mode: 'cli_flag', extraArgv: ['--approve'] }
   }
 
@@ -390,45 +384,19 @@ async function prepareLocalManagedDirectoryTrust(
     const claudeFile = resolveClaudeConfigPath(ctx)
     return withConfigFileLock(claudeFile, () => {
       const raw = readRegularUtf8(claudeFile)
-      if (!raw) {
-        return {
-          trusted: false,
-          mode: 'none',
-          extraArgv: [],
-          reason: 'config_missing',
-        }
-      }
+      if (!raw) return untrustedResult('config_missing')
       let parsed: unknown
       try {
         parsed = JSON.parse(raw)
       } catch {
-        return {
-          trusted: false,
-          mode: 'none',
-          extraArgv: [],
-          reason: 'config_invalid',
-        }
+        return untrustedResult('config_invalid')
       }
-      if (!isRecord(parsed)) {
-        return {
-          trusted: false,
-          mode: 'none',
-          extraArgv: [],
-          reason: 'config_invalid',
-        }
-      }
+      if (!isRecord(parsed)) return untrustedResult('config_invalid')
       const projects = isRecord(parsed.projects) ? { ...parsed.projects } : {}
       const allowed =
         directVelaDir ||
         (parentRepo !== null && isLocalClaudeTrusted(projects, parentRepo))
-      if (!allowed) {
-        return {
-          trusted: false,
-          mode: 'none',
-          extraArgv: [],
-          reason: 'parent_not_trusted',
-        }
-      }
+      if (!allowed) return untrustedResult('parent_not_trusted')
       const existing = isRecord(projects[canonicalTarget])
         ? projects[canonicalTarget]
         : null
@@ -451,14 +419,7 @@ async function prepareLocalManagedDirectoryTrust(
   return withConfigFileLock(codexFile, () => {
     const raw = readRegularUtf8(codexFile)
     if (raw === null) {
-      if (!directVelaDir) {
-        return {
-          trusted: false,
-          mode: 'none',
-          extraArgv: [],
-          reason: 'config_missing',
-        }
-      }
+      if (!directVelaDir) return untrustedResult('config_missing')
       const { next } = upsertCodexProjectTrustInToml('', canonicalTarget)
       atomicWritePrivateUtf8(codexFile, next)
       return { trusted: true, mode: 'config_write', extraArgv: [] }
@@ -467,18 +428,17 @@ async function prepareLocalManagedDirectoryTrust(
       directVelaDir ||
       (parentRepo !== null &&
         isCodexProjectTrustedInToml(raw, localPathCandidates(parentRepo)))
-    if (!allowed) {
-      return {
-        trusted: false,
-        mode: 'none',
-        extraArgv: [],
-        reason: 'parent_not_trusted',
-      }
-    }
-    const { next, changed } = upsertCodexProjectTrustInToml(
+    if (!allowed) return untrustedResult('parent_not_trusted')
+    const { next, changed, blocked } = upsertCodexProjectTrustInToml(
       raw,
       canonicalTarget,
     )
+    if (blocked) {
+      return untrustedResult(
+        'config_unparseable_header',
+        `Unparseable [projects.*] header in ${codexFile}`,
+      )
+    }
     if (changed) {
       atomicWritePrivateUtf8(codexFile, next)
     }
@@ -571,22 +531,40 @@ export async function prepareManagedDirectoryTrust(
   }
   try {
     const machine = assertValidMachineName(input.machine)
-    if (machine === null) {
-      return await prepareLocalManagedDirectoryTrust(ctx, {
-        ...input,
-        machine: null,
-      })
+    const result =
+      machine === null
+        ? await prepareLocalManagedDirectoryTrust(ctx, {
+            ...input,
+            machine: null,
+          })
+        : await prepareRemoteManagedDirectoryTrust(ctx, {
+            ...input,
+            machine,
+          })
+    if (
+      !result.trusted &&
+      result.reason &&
+      result.reason !== 'parent_not_trusted' &&
+      result.reason !== 'config_missing' &&
+      result.reason !== 'outside_managed_root'
+    ) {
+      const detail = result.error ? `: ${result.error}` : ''
+      console.warn(
+        `[worktree-trust] ${input.engine} (${machine ?? 'local'}) skipped "${input.targetPath}" (${result.reason})${detail}`,
+      )
     }
-    return await prepareRemoteManagedDirectoryTrust(ctx, {
-      ...input,
-      machine,
-    })
-  } catch {
+    return result
+  } catch (cause) {
+    const error = cause instanceof Error ? cause.message : String(cause)
+    console.warn(
+      `[worktree-trust] ${input.engine} (${input.machine ?? 'local'}) failed "${input.targetPath}": ${error}`,
+    )
     return {
       trusted: false,
       mode: 'none',
       extraArgv: [],
       reason: 'trust_prep_error',
+      error,
     }
   }
 }

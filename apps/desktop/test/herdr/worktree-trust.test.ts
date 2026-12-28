@@ -913,6 +913,22 @@ describe('Projects v2 bypassPermissionsByDefault & auto-trust launch/wake wiring
       isCodexProjectTrustedInToml(cleaned, new Set(['/wt/has-sibling-key'])),
     ).toBe(false)
 
+    // 1b. TOML \UXXXXXXXX escape decodes cleanly (deduplicates instead of duplicating table),
+    //     and malformed escapes block mutation cleanly instead of corrupting config.toml.
+    const unicodeToml =
+      '[projects."/tmp/\\U0001F600"]\ntrust_level = "trusted"\n'
+    expect(isCodexProjectTrustedInToml(unicodeToml, new Set(['/tmp/😀']))).toBe(
+      true,
+    )
+    const dedup = upsertCodexProjectTrustInToml(unicodeToml, '/tmp/😀')
+    expect(dedup.changed).toBe(false)
+    expect(dedup.blocked).toBeUndefined()
+    const malformedToml = '[projects."/tmp/\\q"]\ntrust_level = "trusted"\n'
+    const refused = upsertCodexProjectTrustInToml(malformedToml, '/tmp/other')
+    expect(refused.changed).toBe(false)
+    expect(refused.blocked).toBe(true)
+    expect(refused.next).toBe(malformedToml)
+
     // 2. Dangling symlinks inside managed worktrees/projects roots fail closed.
     const home = makeTempDir('vela-wt-adv-')
     const repo = path.join(home, 'repo')

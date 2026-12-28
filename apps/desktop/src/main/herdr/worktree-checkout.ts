@@ -704,6 +704,7 @@ export async function checkoutPrWorktree(
   )
 
   let commitSha = ''
+  let createdWorktreePath: string | null = null
   try {
     const revRes = await deps.runGitStrict(
       machine,
@@ -723,6 +724,7 @@ export async function checkoutPrWorktree(
       ['worktree', 'add', '--', worktreePath, branchName],
       `Failed to create worktree for pull request #${prNumber}`,
     )
+    createdWorktreePath = worktreePath
     // Mark this worktree in its private Git metadata dir (unreachable from PR commits)
     // so auto-trust never inherits parent repo trust for untrusted PR code.
     const gitDirRes = await deps.runGitStrict(
@@ -751,7 +753,7 @@ export async function checkoutPrWorktree(
       deps,
       machine,
       repoRoot,
-      worktreePath,
+      createdWorktreePath,
       branchName,
     )
     throw error
