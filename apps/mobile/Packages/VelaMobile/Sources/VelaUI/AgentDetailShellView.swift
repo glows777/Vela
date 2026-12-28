@@ -197,10 +197,18 @@ public struct AgentDetailShellView: View {
                                 )
                             }
                             if terminal.isLive {
-                                Button {
-                                    showRewindSheet = true
-                                } label: {
-                                    Label(VelaL10n.r("Rewind & Branch…"), systemImage: "arrow.counterclockwise")
+                                let engine = HerdrSidebarQueries.engineTag(for: terminal, in: session.snapshot)
+                                if terminal.machine == nil && HerdrRewindGating.isNativeRewindEngine(engine) {
+                                    Button {
+                                        showRewindSheet = true
+                                    } label: {
+                                        Label(
+                                            HerdrRewindGating.isBranchableEngine(engine)
+                                                ? VelaL10n.r("Rewind & Branch…")
+                                                : VelaL10n.r("Rewind…"),
+                                            systemImage: "arrow.counterclockwise"
+                                        )
+                                    }
                                 }
                                 Button {
                                     showScheduleSheet = true

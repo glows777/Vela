@@ -1277,6 +1277,22 @@
         }
       }
     },
+    "Antigravity reverts both conversation and its own file edits directly. No Git diff preview is available for this checkpoint.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity reverts both conversation and its own file edits directly. No Git diff preview is available for this checkpoint."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 会直接同时回退对话及其自身的文件修改；此检查点暂无 Git 差异预览。"
+          }
+        }
+      }
+    },
     "Any running process inside \"%@\" (%@) will stop.": {
       "localizations": {
         "en": {
@@ -2387,6 +2403,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Code Only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅代码"
+          }
+        }
+      }
+    },
+    "Code only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code only"
           }
         },
         "zh-Hans": {
@@ -8797,6 +8829,22 @@
         }
       }
     },
+    "Requires a Git repository to keep workspace files while rewinding Antigravity.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires a Git repository to keep workspace files while rewinding Antigravity."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 Git 仓库才能在回溯 Antigravity 对话时保留工作区文件。"
+          }
+        }
+      }
+    },
     "Resolve": {
       "localizations": {
         "en": {
@@ -9115,6 +9163,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "回退到此处…"
+          }
+        }
+      }
+    },
+    "Rewind…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rewind…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回退…"
           }
         }
       }

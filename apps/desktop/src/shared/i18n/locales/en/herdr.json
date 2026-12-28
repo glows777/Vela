@@ -277,9 +277,12 @@
     "one": "Restore {count} file & rewind",
     "other": "Restore {count} files & rewind"
   },
+  "herdr.rewind.agyConversationRequiresGit": "Requires a Git repository to keep workspace files while rewinding Antigravity.",
+  "herdr.rewind.agyNativeCodeNotice": "Antigravity reverts both conversation and its own file edits directly. No Git diff preview is available for this checkpoint.",
   "herdr.rewind.back": "Change checkpoint",
   "herdr.rewind.badgeChatOnly": "Chat only",
   "herdr.rewind.badgeCodeAndChat": "Code + Chat",
+  "herdr.rewind.badgeCodeOnly": "Code only",
   "herdr.rewind.binaryFile": "Binary file",
   "herdr.rewind.busy": "Rewinding…",
   "herdr.rewind.checkingDiff": "Checking code changes…",

@@ -577,16 +577,17 @@ public struct ChatStageView: View {
         isLatestAssistantTurn: Bool
     ) -> some View {
         if turn.message.role == .user {
+            let localIdle = terminal.machine == nil && terminal.isLive && !isWorking && !terminal.isBlocked
             ChatUserTurnView(
                 display: turn,
                 textSize: session.chatTextSize,
                 highlighted: isMatch,
                 onJumpToSubagent: onJumpToTerminal,
-                onRewindHere: terminal.isLive ? {
+                onRewindHere: localIdle && HerdrRewindGating.isNativeRewindEngine(engine) ? {
                     rewindTargetMessageId = turn.id
                     showRewindSheet = true
                 } : nil,
-                onBranchHere: terminal.isLive ? {
+                onBranchHere: localIdle && HerdrRewindGating.isBranchableEngine(engine) ? {
                     Task {
                         await controller.branchFromMessage(
                             messageId: turn.id,
@@ -694,15 +695,19 @@ public struct ChatStageView: View {
                 composerError: controller.composerError,
                 hasScheduledSend: scheduled != nil,
                 onSend: {
+                    let canOpenRewind =
+                        terminal.machine == nil &&
+                        terminal.isLive &&
+                        HerdrRewindGating.isNativeRewindEngine(controller.resolvedEngine(for: terminal))
                     Task {
                         await controller.submitComposer(
                             terminal: terminal,
                             session: session,
                             onSwitchToTerminal: onSwitchToTerminal,
-                            onOpenRewind: {
+                            onOpenRewind: canOpenRewind ? {
                                 rewindTargetMessageId = nil
                                 showRewindSheet = true
-                            },
+                            } : nil,
                             onTerminalRelaunched: { nextAddress in
                                 onJumpToTerminal(nextAddress)
                             }

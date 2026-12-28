@@ -339,13 +339,22 @@ public enum VelaL10n {
     public static func rewindModeSubtitle(
         _ mode: HerdrRewindMode,
         available: Bool,
+        agent: String? = nil,
         locale: Locale = .current,
         bundle: Bundle = VelaL10n.resourceBundle
     ) -> String {
         if !available {
-            return mode == .conversation
-                ? tr("Conversation rewind is unavailable for this checkpoint.", locale: locale, bundle: bundle)
-                : tr("No code checkpoint recorded for this turn.", locale: locale, bundle: bundle)
+            if mode == .conversation {
+                if HerdrRewindGating.normalizedEngine(agent) == "agy" {
+                    return tr(
+                        "Requires a Git repository to keep workspace files while rewinding Antigravity.",
+                        locale: locale,
+                        bundle: bundle
+                    )
+                }
+                return tr("Conversation rewind is unavailable for this checkpoint.", locale: locale, bundle: bundle)
+            }
+            return tr("No code checkpoint recorded for this turn.", locale: locale, bundle: bundle)
         }
         switch mode {
         case .both:

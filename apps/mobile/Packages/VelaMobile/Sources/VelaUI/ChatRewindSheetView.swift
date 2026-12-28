@@ -1,7 +1,93 @@
+import Foundation
+import VelaProtocol
+
+/// Honest 5-engine capability and preview-blocking rules for iOS 26 Rewind & Branch,
+/// matching Desktop `herdr-message-actions.tsx` and `herdr-rewind-dialog.tsx`.
+public enum HerdrRewindGating {
+    private static let nativeRewindEngines: Set<String> = ["claude", "codex", "pi", "agy", "vela"]
+    private static let conversationResendEngines: Set<String> = ["claude", "codex", "pi", "agy"]
+    private static let branchableEngines: Set<String> = ["claude", "codex", "pi"]
+
+    public enum CheckpointBadgeKind: Equatable, Sendable {
+        case codeAndChat
+        case chatOnly
+        case codeOnly
+    }
+
+    public static func normalizedEngine(_ engine: String?) -> String? {
+        guard let raw = engine?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return nil }
+        switch raw {
+        case "claude-code": return "claude"
+        case "antigravity": return "agy"
+        default: return raw
+        }
+    }
+
+    public static func isNativeRewindEngine(_ engine: String?) -> Bool {
+        guard let norm = normalizedEngine(engine) else { return false }
+        return nativeRewindEngines.contains(norm)
+    }
+
+    public static func isConversationResendEngine(_ engine: String?) -> Bool {
+        guard let norm = normalizedEngine(engine) else { return false }
+        return conversationResendEngines.contains(norm)
+    }
+
+    public static func isBranchableEngine(_ engine: String?) -> Bool {
+        guard let norm = normalizedEngine(engine) else { return false }
+        return branchableEngines.contains(norm)
+    }
+
+    public static func canRewind(
+        engine: String?,
+        isLocal: Bool,
+        isLive: Bool,
+        isWorking: Bool,
+        isBlocked: Bool
+    ) -> Bool {
+        isLive && !isWorking && !isBlocked && isLocal && isNativeRewindEngine(engine)
+    }
+
+    public static func canConversationResend(
+        engine: String?,
+        isLocal: Bool,
+        isLive: Bool,
+        isWorking: Bool,
+        isBlocked: Bool
+    ) -> Bool {
+        isLive && !isWorking && !isBlocked && isLocal && isConversationResendEngine(engine)
+    }
+
+    public static func canBranch(
+        engine: String?,
+        isLocal: Bool,
+        isLive: Bool,
+        isWorking: Bool,
+        isBlocked: Bool
+    ) -> Bool {
+        isLive && !isWorking && !isBlocked && isLocal && isBranchableEngine(engine)
+    }
+
+    public static func expectsCodePreview(mode: HerdrRewindMode?, point: HerdrRewindPoint?) -> Bool {
+        (mode == .both || mode == .code) && (point?.canRestoreCode == true)
+    }
+
+    public static func isNativeCodeRewindWithoutPreview(mode: HerdrRewindMode?, point: HerdrRewindPoint?) -> Bool {
+        mode == .both && point != nil && point?.canRestoreCode == false
+    }
+
+    public static func checkpointBadgeKind(for point: HerdrRewindPoint) -> CheckpointBadgeKind {
+        if point.modes.contains(.both) { return .codeAndChat }
+        if point.modes.contains(.conversation) { return .chatOnly }
+        return .codeOnly
+    }
+}
+
 #if os(iOS)
 import SwiftUI
 import UIKit
-import VelaProtocol
 
 /// Native iOS 26 Mono + Liquid Glass Rewind & Branch sheet.
 /// Wires `listRewindPoints`, `previewRewind`, `executeRewind`, and `branchSession`.
@@ -55,16 +141,28 @@ public struct ChatRewindSheetView: View {
         selectedMode == .both || selectedMode == .code
     }
 
+    private var expectsCodePreview: Bool {
+        HerdrRewindGating.expectsCodePreview(mode: selectedMode, point: selectedPoint)
+    }
+
+    private var isNativeCodeRewind: Bool {
+        HerdrRewindGating.isNativeCodeRewindWithoutPreview(mode: selectedMode, point: selectedPoint)
+    }
+
     private var codeFilesChanged: Int {
-        touchesCode ? (preview?.filesChanged ?? 0) : 0
+        expectsCodePreview ? (preview?.filesChanged ?? 0) : 0
     }
 
     private var needsCodeConfirm: Bool {
-        touchesCode && codeFilesChanged > 0
+        expectsCodePreview && codeFilesChanged > 0
     }
 
     private var previewBlocked: Bool {
-        touchesCode && (isLoadingPreview || preview == nil || preview?.available != true || preview?.error != nil)
+        expectsCodePreview && (isLoadingPreview || preview == nil || preview?.available != true || preview?.error != nil)
+    }
+
+    private var canBranchCurrentEngine: Bool {
+        HerdrRewindGating.isBranchableEngine(info?.agent)
     }
 
     private var canExecuteRewind: Bool {
@@ -107,7 +205,7 @@ public struct ChatRewindSheetView: View {
                 .padding(16)
             }
             .background(colors.canvas.ignoresSafeArea())
-            .navigationTitle(VelaL10n.r("Rewind & Branch"))
+            .navigationTitle(canBranchCurrentEngine ? VelaL10n.r("Rewind & Branch") : VelaL10n.r("Rewind"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -187,12 +285,19 @@ public struct ChatRewindSheetView: View {
                                     .multilineTextAlignment(.leading)
 
                                 HStack(spacing: 6) {
-                                    Text(point.canRestoreCode ? VelaL10n.r("Code + Chat") : VelaL10n.r("Chat only"))
+                                    let badgeKind = HerdrRewindGating.checkpointBadgeKind(for: point)
+                                    let hasCode = badgeKind != .chatOnly
+                                    let badgeLabel: LocalizedStringResource = switch badgeKind {
+                                    case .codeAndChat: VelaL10n.r("Code + Chat")
+                                    case .chatOnly: VelaL10n.r("Chat only")
+                                    case .codeOnly: VelaL10n.r("Code only")
+                                    }
+                                    Text(badgeLabel)
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(point.canRestoreCode ? colors.live : colors.inkTertiary)
+                                        .foregroundStyle(hasCode ? colors.live : colors.inkTertiary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(point.canRestoreCode ? colors.liveSoft : colors.surfaceSubtle, in: Capsule())
+                                        .background(hasCode ? colors.liveSoft : colors.surfaceSubtle, in: Capsule())
 
                                     if let time = point.time, !time.isEmpty {
                                         Text(verbatim: time)
@@ -270,7 +375,7 @@ public struct ChatRewindSheetView: View {
                                 Text(verbatim: VelaL10n.rewindModeTitle(mode, locale: locale))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(available ? colors.ink : colors.inkTertiary)
-                                Text(verbatim: VelaL10n.rewindModeSubtitle(mode, available: available, locale: locale))
+                                Text(verbatim: VelaL10n.rewindModeSubtitle(mode, available: available, agent: info?.agent, locale: locale))
                                     .font(.caption)
                                     .foregroundStyle(colors.inkSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -316,36 +421,42 @@ public struct ChatRewindSheetView: View {
                 .accessibilityIdentifier("rewindConfirmCodeToggle")
             }
 
-            Button {
-                Task { await performBranch(point: point) }
-            } label: {
-                HStack(spacing: 8) {
-                    if isBranching {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.triangle.branch")
+            if canBranchCurrentEngine {
+                Button {
+                    Task { await performBranch(point: point) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isBranching {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        Text(VelaL10n.r("Branch into New Session"))
                             .font(.subheadline.weight(.semibold))
                     }
-                    Text(VelaL10n.r("Branch into New Session"))
-                        .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.ink)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(colors.hairlineStrong, lineWidth: 0.75)
+                    )
                 }
-                .foregroundStyle(colors.ink)
-                .frame(maxWidth: .infinity, minHeight: 42)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                )
+                .buttonStyle(.plain)
+                .disabled(isSubmitting || isBranching)
+                .accessibilityIdentifier("rewindBranchButton")
             }
-            .buttonStyle(.plain)
-            .disabled(isSubmitting || isBranching)
-            .accessibilityIdentifier("rewindBranchButton")
         }
     }
 
     private func codePreviewCard(point: HerdrRewindPoint, colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if isLoadingPreview {
+            if isNativeCodeRewind {
+                Text(VelaL10n.r("Antigravity reverts both conversation and its own file edits directly. No Git diff preview is available for this checkpoint."))
+                    .font(.caption)
+                    .foregroundStyle(colors.inkSecondary)
+            } else if isLoadingPreview {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
                     Text(VelaL10n.r("Computing workspace diff…"))

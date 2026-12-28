@@ -18,6 +18,7 @@ import {
   buildHerdrMessageActions,
   collectHerdrRetryTargets,
   isHerdrBranchableEngine,
+  isHerdrConversationResendEngine,
   isHerdrNativeRewindEngine,
 } from '../src/renderer/herdr/herdr-message-actions.tsx'
 
@@ -246,16 +247,22 @@ describe('ComposerDraft replyQuote lifecycle', () => {
 })
 
 describe('Herdr 5-engine capability matrix & retry target mapping', () => {
-  test('gates native GUI rewind & branching honestly across all 5 engines', () => {
+  test('gates native GUI rewind, resend, and branching honestly across all 5 engines', () => {
     for (const engine of ['claude', 'codex', 'pi']) {
       expect(isHerdrNativeRewindEngine(engine)).toBe(true)
+      expect(isHerdrConversationResendEngine(engine)).toBe(true)
       expect(isHerdrBranchableEngine(engine)).toBe(true)
     }
-    expect(isHerdrNativeRewindEngine('vela')).toBe(true)
-    expect(isHerdrBranchableEngine('vela')).toBe(false)
-    expect(isHerdrNativeRewindEngine('agy')).toBe(false)
+    expect(isHerdrNativeRewindEngine('agy')).toBe(true)
+    expect(isHerdrConversationResendEngine('agy')).toBe(true)
     expect(isHerdrBranchableEngine('agy')).toBe(false)
+
+    expect(isHerdrNativeRewindEngine('vela')).toBe(true)
+    expect(isHerdrConversationResendEngine('vela')).toBe(false)
+    expect(isHerdrBranchableEngine('vela')).toBe(false)
+
     expect(isHerdrNativeRewindEngine('unknown')).toBe(false)
+    expect(isHerdrConversationResendEngine('unknown')).toBe(false)
     expect(isHerdrBranchableEngine('unknown')).toBe(false)
   })
 
@@ -287,7 +294,7 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(claudeUser?.rewindLabel).toBe('Rewind to here')
     expect(claudeUser?.forkLabel).toBe('Create Branch')
 
-    // Remote Claude session omits local GUI Rewind & Branch honestly.
+    // Remote Claude session omits local GUI Rewind, Retry, Edit, and Branch honestly (keeps Copy & Reply).
     const remoteClaude = buildHerdrMessageActions({
       message: { id: 'u1', role: 'user' },
       cleanText: 'Check logs',
@@ -299,10 +306,14 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
       isWorking: false,
       callbacks,
     })
+    expect(Boolean(remoteClaude?.copyMarkdown)).toBe(true)
+    expect(Boolean(remoteClaude?.onReply)).toBe(true)
+    expect(remoteClaude?.onRetry).toBeUndefined()
+    expect(remoteClaude?.onEdit).toBeUndefined()
     expect(remoteClaude?.onRewind).toBeUndefined()
     expect(remoteClaude?.onFork).toBeUndefined()
 
-    // Live idle AGY assistant message gets Copy, Reply, Retry; omits Edit, Rewind, and Branch.
+    // Live idle local AGY assistant message gets Copy, Reply, Retry, Rewind; omits Edit (assistant role) and Branch.
     const agyAsst = buildHerdrMessageActions({
       message: { id: 'a1', role: 'assistant' },
       cleanText: 'Logs look clean.',
@@ -318,8 +329,27 @@ describe('Herdr 5-engine capability matrix & retry target mapping', () => {
     expect(Boolean(agyAsst?.onReply)).toBe(true)
     expect(Boolean(agyAsst?.onRetry)).toBe(true)
     expect(agyAsst?.onEdit).toBeUndefined()
-    expect(agyAsst?.onRewind).toBeUndefined()
+    expect(agyAsst?.rewindLabel).toBe('Rewind to here')
     expect(agyAsst?.onFork).toBeUndefined()
+
+    // Live idle local Vela user message keeps Copy, Reply, Rewind (code-only); honestly omits Retry, Edit, and Branch.
+    const velaUser = buildHerdrMessageActions({
+      message: { id: 'u1', role: 'user' },
+      cleanText: 'Run tests',
+      retryTarget: { messageId: 'u1', prompt: 'Run tests' },
+      assistantLabel: 'Vela',
+      engine: 'vela',
+      isLocal: true,
+      terminalState: 'live',
+      isWorking: false,
+      callbacks,
+    })
+    expect(Boolean(velaUser?.copyMarkdown)).toBe(true)
+    expect(Boolean(velaUser?.onReply)).toBe(true)
+    expect(velaUser?.onRetry).toBeUndefined()
+    expect(velaUser?.onEdit).toBeUndefined()
+    expect(velaUser?.rewindLabel).toBe('Rewind to here')
+    expect(velaUser?.onFork).toBeUndefined()
 
     // Working terminal keeps Copy & Reply, omits Retry, Edit, Rewind, Branch.
     const working = buildHerdrMessageActions({

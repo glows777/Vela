@@ -15,6 +15,7 @@ import {
 } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import type { Message } from '../../shared/bridge.ts'
+import { parseAgyTranscript } from './parsers/agy.ts'
 import { parseClaudeTranscript } from './parsers/claude.ts'
 import { parseCodexTranscript } from './parsers/codex.ts'
 import {
@@ -186,18 +187,22 @@ function buildPointsFromMessages(
   return points
 }
 
-/** Parses a local file transcript (`claude` | `codex` | `pi`) into ordered user rewind points. */
+/** Parses a local file transcript (`claude` | `codex` | `pi` | `agy`) into ordered user rewind points. */
 export function discoverFileRewindPoints(input: {
-  engine: Extract<TranscriptEngine, 'claude' | 'codex' | 'pi'>
+  engine: TranscriptEngine
   sessionId: string
   filePath: string
   homeDir: string
+  agyDataDir?: string
 }): DiscoveredTranscriptPoints {
   const safeFile = assertUnderAllowedRoot(
     input.engine,
     input.filePath,
     input.homeDir,
-    { verifyLocal: true },
+    {
+      ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
+      verifyLocal: true,
+    },
   )
   const { buffer, rawLines, indexedLines, lineByteOffsets } =
     readTranscriptFileSafe(safeFile)
@@ -236,8 +241,11 @@ export function discoverFileRewindPoints(input: {
     }
   }
 
-  if (input.engine === 'codex') {
-    const parsed = parseCodexTranscript(indexedLines, input.sessionId)
+  if (input.engine === 'codex' || input.engine === 'agy') {
+    const parsed =
+      input.engine === 'codex'
+        ? parseCodexTranscript(indexedLines, input.sessionId)
+        : parseAgyTranscript(indexedLines, input.sessionId)
     const points = buildPointsFromMessages(parsed.messages, (msg) => {
       const lineNumber = extractLineNumberFromMessageId(msg.id)
       const byteOffset =

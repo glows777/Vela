@@ -366,6 +366,7 @@ export function useHerdrCommands(
     (engine === 'claude' ||
       engine === 'codex' ||
       engine === 'pi' ||
+      engine === 'agy' ||
       engine === 'vela')
 
   const items = useMemo(() => {
