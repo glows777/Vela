@@ -1,7 +1,7 @@
 /**
  * Pure wake-item builders, proposal Batch Barrier evaluation, summary
  * extraction, and routine target resolution extracted from `wake-router.ts`
- * so every Projects runtime module stays strictly `< 550`L.
+ * so Projects runtime modules stay cleanly under the 800-line ceiling.
  */
 
 import type { Message } from '../../shared/bridge-messages.ts'

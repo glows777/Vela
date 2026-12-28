@@ -475,14 +475,29 @@ export class ProjectWakeRouter {
 
     if (prev) {
       const elapsed = Math.max(0, nowMs - prev.reportedAt)
-      const samePositiveTurn =
-        currentTurn !== null && currentTurn > 0 && prev.turn === currentTurn
+      const sameSettledTurn =
+        !isWorking &&
+        !prev.wasWorking &&
+        currentTurn !== null &&
+        currentTurn > 0 &&
+        prev.turn === currentTurn
       const sameWorkingTurn =
         prev.wasWorking && isWorking && prev.turn === currentTurn
+      const sameReportedTurnJustFinished =
+        prev.wasWorking &&
+        !isWorking &&
+        currentTurn !== null &&
+        prev.turn !== null &&
+        (currentTurn === prev.turn || currentTurn === prev.turn + 1)
       const withinFallbackCooldown =
         (currentTurn === null || currentTurn <= 0) &&
         elapsed < PROJECT_REPORT_COOLDOWN_MS
-      if (samePositiveTurn || sameWorkingTurn || withinFallbackCooldown) {
+      if (
+        sameSettledTurn ||
+        sameWorkingTurn ||
+        sameReportedTurnJustFinished ||
+        withinFallbackCooldown
+      ) {
         return {
           accepted: false,
           reason: 'rate_limited',

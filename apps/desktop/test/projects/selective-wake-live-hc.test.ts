@@ -155,6 +155,15 @@ describe('Projects v2 selective Main wake live verification against real isolate
         '  const line = stripAnsi(raw).trim()',
         '  if (!line) return',
         '  if (logFile) appendFileSync(logFile, line + "\\n", "utf8")',
+        '  if (line.startsWith("CMD:WORK")) {',
+        '    osc("state=working:app=codex")',
+        '    return',
+        '  }',
+        '  if (line.startsWith("CMD:FINISH ")) {',
+        '    const msg = line.slice("CMD:FINISH ".length)',
+        '    osc("state=done:app=codex:msg=" + b64(msg))',
+        '    return',
+        '  }',
         '  if (line.startsWith("CMD:DONE ")) {',
         '    const msg = line.slice("CMD:DONE ".length)',
         '    osc("state=working:app=codex")',
@@ -320,6 +329,143 @@ describe('Projects v2 selective Main wake live verification against real isolate
     expect(mainInboxAfterBlock).toContain(`[[thread:${workerId}]]`)
     expect(mainInboxAfterBlock).toContain('waiting for human input')
 
+    // 3b. Real hc completed-turn semantics for reportThreadToMain:
+    //     working(turn=0) -> report accepted -> done(turn=1) suppressed ->
+    //     working(turn=1) -> report accepted (NOT locked out!) -> done(turn=2) suppressed!
+    const reporterId = 'thr_live_reporter'
+    const reporterTerm = await herdrRuntime.client.run({
+      argv: [process.execPath, ptyScriptPath],
+      cwd: repoDir,
+      labels: {
+        [PROJECT_LABEL_KEY]: proj.slug,
+        [PROJECT_ROLE_LABEL_KEY]: 'thread',
+        [PROJECT_THREAD_LABEL_KEY]: reporterId,
+        [PROJECT_ID_LABEL_KEY]: proj.id,
+      },
+      keep: true,
+    })
+    await wiring.runtime.store.upsertThread(proj.slug, {
+      id: reporterId,
+      title: 'Live Reporter Worker',
+      terminalAddress: reporterTerm.address,
+      machine: null,
+      engine: 'codex',
+      origin: 'main_spawn',
+      notifyMainOnComplete: true,
+      status: 'ready_for_review',
+      pinned: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    await waitFor(
+      () =>
+        herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === reporterTerm.address)?.status
+          ?.state === 'idle',
+      6_000,
+      'reporter PTY settled idle',
+    )
+
+    // Turn 1: working (turn=0)
+    await herdrRuntime.client.send(reporterTerm.address, 'CMD:WORK')
+    await waitFor(
+      () =>
+        herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === reporterTerm.address)?.status
+          ?.state === 'working',
+      6_000,
+      'reporter Turn 1 working',
+    )
+    expect(
+      herdrRuntime.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === reporterTerm.address)?.turn,
+    ).toBe(0)
+    expect(
+      await wiring.runtime.reportThreadToMain(
+        proj.slug,
+        reporterId,
+        'Live Turn 1 report',
+      ),
+    ).toEqual({ accepted: true })
+    expect(
+      (
+        await wiring.runtime.reportThreadToMain(
+          proj.slug,
+          reporterId,
+          'Live Turn 1 dup',
+        )
+      ).accepted,
+    ).toBe(false)
+    await waitFor(
+      () => readFileSync(mainLog, 'utf8').includes('Live Turn 1 report'),
+      6_000,
+      'Turn 1 report delivered to Main PTY',
+    )
+
+    // Turn 1 done -> real hc increments turn to 1; reconciler must suppress duplicate wake!
+    await herdrRuntime.client.send(
+      reporterTerm.address,
+      'CMD:FINISH Turn 1 finished',
+    )
+    await waitFor(
+      () => {
+        const t = herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((item) => item.address === reporterTerm.address)
+        return t?.status?.state === 'done' && t.turn === 1
+      },
+      6_000,
+      'reporter Turn 1 done at turn=1',
+    )
+    await wiring.runtime.reconcileNow()
+    await wiring.runtime.flushPendingWakes(proj.slug)
+    expect(readFileSync(mainLog, 'utf8')).not.toContain('Turn 1 finished')
+
+    // Turn 2: real hc enters working with turn STILL === 1 -> report MUST be accepted!
+    await herdrRuntime.client.send(reporterTerm.address, 'CMD:WORK')
+    await waitFor(
+      () => {
+        const t = herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((item) => item.address === reporterTerm.address)
+        return t?.status?.state === 'working' && t.turn === 1
+      },
+      6_000,
+      'reporter Turn 2 working at turn=1',
+    )
+    expect(
+      await wiring.runtime.reportThreadToMain(
+        proj.slug,
+        reporterId,
+        'Live Turn 2 report',
+      ),
+    ).toEqual({ accepted: true })
+    await waitFor(
+      () => readFileSync(mainLog, 'utf8').includes('Live Turn 2 report'),
+      6_000,
+      'Turn 2 report delivered to Main PTY',
+    )
+    await herdrRuntime.client.send(
+      reporterTerm.address,
+      'CMD:FINISH Turn 2 finished',
+    )
+    await waitFor(
+      () => {
+        const t = herdrRuntime.client
+          .getSnapshot()
+          .terminals.find((item) => item.address === reporterTerm.address)
+        return t?.status?.state === 'done' && t.turn === 2
+      },
+      6_000,
+      'reporter Turn 2 done at turn=2',
+    )
+    await wiring.runtime.reconcileNow()
+    await wiring.runtime.flushPendingWakes(proj.slug)
+    expect(readFileSync(mainLog, 'utf8')).not.toContain('Turn 2 finished')
+
     // 4. Zero-repo project `target: 'main'` routine completes non-silently with ZERO self-wake!
     const zeroProj = await wiring.runtime.createProject({
       name: 'Live Zero Repo Routine',
@@ -384,5 +530,5 @@ describe('Projects v2 selective Main wake live verification against real isolate
     expect(main2Inbox).toContain('[Routine: Live Zero-Repo Digest (manual)]')
     expect(main2Inbox).not.toContain('[Project Thread Update]')
     expect(wiring.runtime.listPendingMainUpdates(zeroProj.slug)).toHaveLength(0)
-  }, 30_000)
+  }, 45_000)
 })

@@ -33,6 +33,7 @@ import { ProjectRoutinesService } from './routines-service.ts'
 import { ProjectRpcAuthService } from './rpc-auth.ts'
 import { reconcileRpcTokensAfterPass } from './rpc-auth-reconcile.ts'
 import {
+  collectWaitingHumanFailureWakes,
   filterFreshReconcileWakes,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
@@ -675,10 +676,18 @@ export async function executeRuntimeReconcilePass(ctx: {
   ctx.onReconciled(result)
   ctx.emit({ type: 'reconciled', result })
 
+  const waitingHumanFailureWakes = await collectWaitingHumanFailureWakes({
+    result,
+    snapshot: ctx.snapshot,
+    store: ctx.store,
+    activeWakeKeyByThread: ctx.activeWakeKeyByThread,
+    now: ctx.now(),
+  })
   const { changedSlugs, freshWakes } = filterFreshReconcileWakes(
     result,
     ctx.snapshot,
     ctx.activeWakeKeyByThread,
+    waitingHumanFailureWakes,
   )
   await reconcileRpcTokensAfterPass({
     snapshot: ctx.snapshot,

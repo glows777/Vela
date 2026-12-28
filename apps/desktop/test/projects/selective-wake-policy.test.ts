@@ -671,6 +671,123 @@ describe('Projects v2 selective Main wake policy (Epic #1300 Slice 1)', () => {
     expect(
       crashStored.find((t) => t.id === 'thr_crash_b')?.notifyMainOnComplete,
     ).toBe(false)
+
+    // 6. Mid-batch waiting_human -> finished(exit_code=1) wakes Main urgently, releases
+    //    waiting sibling from Batch Barrier, and NEVER spams on steady-state snapshots or later rm!
+    const prop6 = await restarted.proposeThreads(
+      proj.slug,
+      [{ title: 'WH Crash Sibling A' }, { title: 'WH Crash Sibling B' }],
+      { notifyMain: true },
+    )
+    const batch6 = await restarted.startAllProposedThreads(
+      proj.slug,
+      prop6.id,
+      { runSetupScript: false },
+    )
+    const [whA, whB] = batch6.started
+    fake.updateTerminal(whA!.terminal.address, {
+      status: { state: 'done', msg: 'WH A ready' },
+      turn: 1,
+    })
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(7) // Holding for whB
+
+    fake.updateTerminal(whB!.terminal.address, {
+      status: { state: 'blocked', msg: 'Approve migration?' },
+    })
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(8) // Urgent waiting_human wake for whB
+    expect(fake.sentMessages[7]!.text).toContain('waiting for human input')
+    expect(
+      (await restarted.listThreads(proj.slug)).find(
+        (t) => t.id === whB!.thread.id,
+      )?.notifyMainOnComplete,
+    ).toBe(true)
+
+    // Now whB crashes while in waiting_human (steady-state, catchUpAttention: false)!
+    fake.updateTerminal(whB!.terminal.address, {
+      state: 'finished',
+      exit_code: 1,
+      status: { state: 'blocked', msg: 'Approve migration?' },
+    })
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(9)
+    const crashBatchMsg = fake.sentMessages[8]!.text
+    expect(crashBatchMsg).toContain(`[[thread:${whB!.thread.id}]]`)
+    expect(crashBatchMsg).toContain('failed')
+    expect(crashBatchMsg).toContain(`[[thread:${whA!.thread.id}]]`)
+    const afterCrashThreads = await restarted.listThreads(proj.slug)
+    expect(
+      afterCrashThreads.find((t) => t.id === whA!.thread.id)
+        ?.notifyMainOnComplete,
+    ).toBe(false)
+    expect(
+      afterCrashThreads.find((t) => t.id === whB!.thread.id)
+        ?.notifyMainOnComplete,
+    ).toBe(false)
+
+    // Steady-state reconcile and subsequent terminal removal MUST NOT spam!
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(9)
+    fake.terminals.delete(whB!.terminal.address)
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(9)
+
+    // 7. Mid-batch waiting_human -> disappeared (steady-state) wakes Main urgently, releases
+    //    waiting sibling from Batch Barrier, and NEVER spams on subsequent snapshots!
+    const prop7 = await restarted.proposeThreads(
+      proj.slug,
+      [{ title: 'WH Gone Sibling C' }, { title: 'WH Gone Sibling D' }],
+      { notifyMain: true },
+    )
+    const batch7 = await restarted.startAllProposedThreads(
+      proj.slug,
+      prop7.id,
+      { runSetupScript: false },
+    )
+    const [whC, whD] = batch7.started
+    fake.updateTerminal(whC!.terminal.address, {
+      status: { state: 'done', msg: 'WH C ready' },
+      turn: 1,
+    })
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(9) // Holding for whD
+
+    fake.updateTerminal(whD!.terminal.address, {
+      status: { state: 'blocked', msg: 'Approve secret read?' },
+    })
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(10)
+
+    // whD vanishes from hc while still waiting_human!
+    fake.terminals.delete(whD!.terminal.address)
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(11)
+    const goneBatchMsg = fake.sentMessages[10]!.text
+    expect(goneBatchMsg).toContain(`[[thread:${whD!.thread.id}]]`)
+    expect(goneBatchMsg).toContain('terminal_not_found')
+    expect(goneBatchMsg).toContain(`[[thread:${whC!.thread.id}]]`)
+    const afterGoneThreads = await restarted.listThreads(proj.slug)
+    expect(
+      afterGoneThreads.find((t) => t.id === whC!.thread.id)
+        ?.notifyMainOnComplete,
+    ).toBe(false)
+    expect(
+      afterGoneThreads.find((t) => t.id === whD!.thread.id)
+        ?.notifyMainOnComplete,
+    ).toBe(false)
+
+    await restarted.reconcileNow()
+    await restarted.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(11)
   })
 
   test('reportThreadToMain enforces same-turn dedup, 30s fallback cooldown, 2000-char cap, and reconciler double-wake suppression', async () => {
@@ -743,7 +860,7 @@ describe('Projects v2 selective Main wake policy (Epic #1300 Slice 1)', () => {
     expect(fake.sentMessages).toHaveLength(1)
     expect(runtime.listPendingMainUpdates(proj.slug)).toHaveLength(0)
 
-    // Still at turn 1 -> rate_limited; advancing to turn 2 -> accepted immediately!
+    // Still settled at turn 1 -> rate_limited!
     const sameTurnAfterDone = await runtime.reportThreadToMain(
       proj.slug,
       worker.thread.id,
@@ -751,16 +868,74 @@ describe('Projects v2 selective Main wake policy (Epic #1300 Slice 1)', () => {
     )
     expect(sameTurnAfterDone.accepted).toBe(false)
 
+    // Real hc semantics: Turn 2 starts working while completed-turn counter is STILL 1!
+    // Must be accepted immediately (NOT locked out by `samePositiveTurn`), then deduped within Turn 2.
     fake.updateTerminal(worker.terminal.address, {
       status: { state: 'working' },
-      turn: 2,
+      turn: 1,
     })
-    const nextTurn = await runtime.reportThreadToMain(
+    const turn2Report = await runtime.reportThreadToMain(
       proj.slug,
       worker.thread.id,
       'Turn 2 escalation',
     )
-    expect(nextTurn).toEqual({ accepted: true })
+    expect(turn2Report).toEqual({ accepted: true })
+    const turn2Dup = await runtime.reportThreadToMain(
+      proj.slug,
+      worker.thread.id,
+      'Turn 2 duplicate',
+    )
+    expect(turn2Dup.accepted).toBe(false)
+    await runtime.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(2)
+    expect(fake.sentMessages[1]!.text).toContain('Turn 2 escalation')
+
+    // Turn 2 finishes (`turn: 1 -> 2`) -> reconciler suppresses duplicate wake!
+    fake.updateTerminal(worker.terminal.address, {
+      status: { state: 'done', msg: 'Finished turn 2' },
+      turn: 2,
+    })
+    await runtime.reconcileNow()
+    await runtime.flushPendingWakes(proj.slug)
+    expect(fake.sentMessages).toHaveLength(2)
+    expect(runtime.listPendingMainUpdates(proj.slug)).toHaveLength(0)
+
+    // Also verify reporting while settled (`done`, turn=2) -> duplicate rejected -> Turn 3 `working(2)` accepted!
+    const settledWorker = await runtime.spawnThread(proj.slug, {
+      title: 'Post-Done Reporter',
+    })
+    fake.updateTerminal(settledWorker.terminal.address, {
+      status: { state: 'done', msg: 'Done T1' },
+      turn: 1,
+    })
+    await runtime.reconcileNow()
+    expect(
+      await runtime.reportThreadToMain(
+        proj.slug,
+        settledWorker.thread.id,
+        'Post-done T1 summary',
+      ),
+    ).toEqual({ accepted: true })
+    expect(
+      (
+        await runtime.reportThreadToMain(
+          proj.slug,
+          settledWorker.thread.id,
+          'Post-done T1 dup',
+        )
+      ).accepted,
+    ).toBe(false)
+    fake.updateTerminal(settledWorker.terminal.address, {
+      status: { state: 'working' },
+      turn: 1,
+    })
+    expect(
+      await runtime.reportThreadToMain(
+        proj.slug,
+        settledWorker.thread.id,
+        'Working T2 report',
+      ),
+    ).toEqual({ accepted: true })
 
     // No-turn engine (`turn === 0` idle): 30s fallback cooldown enforced then opens after 30s
     const zeroTurnWorker = await runtime.spawnThread(proj.slug, {
