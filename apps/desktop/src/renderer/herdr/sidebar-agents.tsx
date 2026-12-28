@@ -58,6 +58,7 @@ import {
   saveHerdrSidebarSortMode,
   sortHerdrSidebarModel,
 } from './herdr-sidebar-sort.ts'
+import { HerdrSnoozedShelf } from './herdr-snooze-shelf.tsx'
 import {
   ConfirmCloseSpaceDialog,
   type ConfirmCloseSpaceTarget,
@@ -505,6 +506,8 @@ export function SidebarAgents(props: {
         jumpIndex={jumpIndexByAddress.get(addr)}
         showJumpBadges={jumpCtx.showBadges}
         worktreeStatus={worktreeStatusByAddress.get(addr)}
+        ongoing={snapshot.ongoing?.[addr]}
+        isSnoozed={Boolean(snapshot.snoozed?.[addr])}
         meta={meta}
         onSelect={onSelectAgent}
         onContextMenu={(target, trigger) => {
@@ -700,6 +703,15 @@ export function SidebarAgents(props: {
             </div>
           )}
         </>
+      )}
+
+      {connected && (
+        <HerdrSnoozedShelf
+          snapshot={snapshot}
+          current={current}
+          onSelectAgent={onSelectAgent}
+          onError={setActionError}
+        />
       )}
 
       {archivedChats.length > 0 && onSelectArchivedChat && (

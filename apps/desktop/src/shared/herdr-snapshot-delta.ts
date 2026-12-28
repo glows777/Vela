@@ -7,8 +7,10 @@ import type {
   HerdrAppDoc,
   HerdrArchivedChat,
   HerdrMachine,
+  HerdrOngoingState,
   HerdrScheduledSend,
   HerdrSnapshot,
+  HerdrSnoozeState,
   HerdrTemplate,
   HerdrTerminal,
   HerdrTerminalQueueState,
@@ -27,10 +29,12 @@ import {
   sameHerdrAppDoc,
   sameHerdrArchivedChat,
   sameHerdrMachine,
+  sameHerdrOngoingState,
   sameHerdrPtyHeadroom,
   sameHerdrQueueState,
   sameHerdrScheduledSend,
   sameHerdrSleepState,
+  sameHerdrSnoozeState,
   sameHerdrTemplate,
   sameHerdrTerminal,
   sameHerdrTransportRetryState,
@@ -74,6 +78,8 @@ export type HerdrSnapshotDelta = {
     | 'transportRetries'
     | 'ptyHeadroom'
     | 'scheduledSends'
+    | 'snoozed'
+    | 'ongoing'
     | 'archivedChats'
     | 'sidebarTree'
   >
@@ -90,6 +96,8 @@ export type HerdrSnapshotDelta = {
     sleeping?: HerdrSnapshotRecordDelta<HerdrSleepState>
     transportRetries?: HerdrSnapshotRecordDelta<HerdrTransportRetryState>
     scheduledSends?: HerdrSnapshotRecordDelta<HerdrScheduledSend>
+    snoozed?: HerdrSnapshotRecordDelta<HerdrSnoozeState>
+    ongoing?: HerdrSnapshotRecordDelta<HerdrOngoingState>
   }
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
 }
@@ -288,7 +296,13 @@ export function diffHerdrSnapshot(
   if (titlesDelta) records.sessionTitles = titlesDelta
 
   const diffOptRecord = <T>(
-    key: 'queues' | 'sleeping' | 'transportRetries' | 'scheduledSends',
+    key:
+      | 'queues'
+      | 'sleeping'
+      | 'transportRetries'
+      | 'scheduledSends'
+      | 'snoozed'
+      | 'ongoing',
     p: Readonly<Record<string, T>> | undefined,
     n: Readonly<Record<string, T>> | undefined,
     eq: (a: T, b: T) => boolean,
@@ -317,6 +331,8 @@ export function diffHerdrSnapshot(
     next.scheduledSends,
     sameHerdrScheduledSend,
   )
+  diffOptRecord('snoozed', prev.snoozed, next.snoozed, sameHerdrSnoozeState)
+  diffOptRecord('ongoing', prev.ongoing, next.ongoing, sameHerdrOngoingState)
   const prevArchived = prev.archivedChats ?? []
   const nextArchived = next.archivedChats ?? []
   if (prevArchived.length > 0 && nextArchived.length === 0) {
@@ -443,6 +459,16 @@ export function applyHerdrSnapshotDelta(
     )
     if (Object.keys(merged).length > 0) next.scheduledSends = merged
     else delete next.scheduledSends
+  }
+  if (delta.records?.snoozed) {
+    const merged = applyRecordDelta(prev.snoozed, delta.records.snoozed)
+    if (Object.keys(merged).length > 0) next.snoozed = merged
+    else delete next.snoozed
+  }
+  if (delta.records?.ongoing) {
+    const merged = applyRecordDelta(prev.ongoing, delta.records.ongoing)
+    if (Object.keys(merged).length > 0) next.ongoing = merged
+    else delete next.ongoing
   }
   if (delta.sidebarTree) {
     const byAddr = new Map(next.terminals.map((t) => [t.address, t]))

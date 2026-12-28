@@ -43,6 +43,7 @@ public struct AgentDetailShellView: View {
     @State private var showBindSheet: Bool = false
     @State private var showRewindSheet: Bool = false
     @State private var showScheduleSheet: Bool = false
+    @State private var showOngoingSheet: Bool = false
     @State private var showWorkspaceInspector: Bool = false
     @State private var workspaceDirtyCount: Int = 0
     @State private var pendingDraftInsertion: String? = nil
@@ -94,6 +95,13 @@ public struct AgentDetailShellView: View {
                 VStack(spacing: 0) {
                     if tabPanes.count > 1 {
                         multiPaneStrip(panes: tabPanes, colors: colors)
+                    }
+                    if let ongoing = session.ongoingState(for: terminal.address),
+                        ongoing.goal != nil || ongoing.loop != nil
+                    {
+                        OngoingHeaderPill(ongoing: ongoing) {
+                            showOngoingSheet = true
+                        }
                     }
 
                     if effectiveMode == .terminal {
@@ -287,6 +295,11 @@ public struct AgentDetailShellView: View {
         }
         .onDisappear {
             Task { await session.setActiveTerminal(nil) }
+        }
+        .sheet(isPresented: $showOngoingSheet) {
+            if let terminal, let ongoing = session.ongoingState(for: terminal.address) {
+                OngoingDetailSheet(ongoing: ongoing)
+            }
         }
         .sheet(isPresented: $showWorkspaceInspector) {
             if let terminal {

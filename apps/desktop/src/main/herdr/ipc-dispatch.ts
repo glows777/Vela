@@ -30,6 +30,7 @@ import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import {
   dispatchHerdrPermissionRequest,
   dispatchHerdrSearchTranscriptsRequest,
+  dispatchHerdrSnoozeRequest,
 } from './extras-ipc.ts'
 import type { SeenTracker } from './labels.ts'
 import { dispatchHerdrModelRequest } from './model-ipc.ts'
@@ -185,6 +186,14 @@ export async function dispatchValidatedHerdrRequest(
     case 'setPermissionMode':
       return dispatchHerdrPermissionRequest(
         extras?.permissionService,
+        req.method,
+        req as unknown as Record<string, unknown>,
+      )
+    case 'snoozeTerminal':
+    case 'resumeSnoozedNow':
+    case 'cancelSnooze':
+      return dispatchHerdrSnoozeRequest(
+        extras?.snoozeService,
         req.method,
         req as unknown as Record<string, unknown>,
       )

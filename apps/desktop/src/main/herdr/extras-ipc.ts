@@ -13,15 +13,22 @@ import {
   HerdrSetPermissionModeInputSchema,
   HerdrTranscriptSearchInputSchema,
 } from '../../shared/protocol/herdr-search-perm-schemas.ts'
+import { HerdrSnoozeTerminalInputSchema } from '../../shared/protocol/herdr-snooze-ongoing-schemas.ts'
 import type { HerdrArchiveServiceLike } from './archive-service.ts'
 import type { HerdrPermissionServiceLike } from './permission-service.ts'
 import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
+import type { HerdrSnoozeServiceLike } from './snooze-service.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 
 export type HerdrScheduledSendRequestMethod =
   | 'setScheduledSend'
   | 'cancelScheduledSend'
   | 'sendScheduledNow'
+
+export type HerdrSnoozeRequestMethod =
+  | 'snoozeTerminal'
+  | 'resumeSnoozedNow'
+  | 'cancelSnooze'
 
 export type HerdrArchiveRequestMethod =
   | 'archiveTerminal'
@@ -181,6 +188,42 @@ export function dispatchHerdrPermissionRequest(
         'setPermissionMode input must be an object',
       )
       return service.setPermissionMode(input)
+    }
+  }
+}
+
+export function dispatchHerdrSnoozeRequest(
+  service: HerdrSnoozeServiceLike | undefined,
+  method: HerdrSnoozeRequestMethod,
+  request: Record<string, unknown>,
+): unknown {
+  if (!service) {
+    throw new Error('Herdr snooze service is unavailable')
+  }
+  switch (method) {
+    case 'snoozeTerminal': {
+      const input = parseOrThrow(
+        HerdrSnoozeTerminalInputSchema,
+        request.input,
+        'snoozeTerminal input must be an object',
+      )
+      return service.snoozeTerminal(input)
+    }
+    case 'resumeSnoozedNow': {
+      const terminal = parseOrThrow(
+        terminalSchema,
+        request.terminal,
+        'terminal must be a non-empty valid identifier',
+      )
+      return service.resumeSnoozedNow(terminal)
+    }
+    case 'cancelSnooze': {
+      const terminal = parseOrThrow(
+        terminalSchema,
+        request.terminal,
+        'terminal must be a non-empty valid identifier',
+      )
+      return service.cancelSnooze(terminal)
     }
   }
 }

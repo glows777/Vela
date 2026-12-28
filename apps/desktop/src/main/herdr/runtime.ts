@@ -29,6 +29,7 @@ import {
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
+import type { HerdrOngoingService } from './ongoing-service.ts'
 import type { HerdrPermissionService } from './permission-service.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
@@ -38,6 +39,7 @@ import {
 } from './runtime-services.ts'
 import type { HerdrScheduledSendService } from './scheduled-send.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
+import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrTranscriptSearchService } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
@@ -52,6 +54,8 @@ export type HerdrRuntime = {
   readonly transcriptService: HerdrTranscriptService
   readonly queueService: HerdrQueueService
   readonly sleepService: HerdrSleepService
+  readonly snoozeService: HerdrSnoozeService
+  readonly ongoingService: HerdrOngoingService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
@@ -199,6 +203,8 @@ export function createHerdrRuntime(
     queueService,
     checkpointStore,
     sleepService,
+    snoozeService,
+    ongoingService,
     transportRetryService,
     scheduledSendService,
     archiveService,
@@ -251,6 +257,8 @@ export function createHerdrRuntime(
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
     transcriptService.markTerminalClosed(address)
     sleepService.forgetTerminal(address)
+    snoozeService.forgetTerminal(address)
+    ongoingService.forgetTerminal(address)
     transportRetryService.cancel(address)
     intelligenceService.replySuggestionService.cancelTerminal(address)
   })
@@ -297,6 +305,8 @@ export function createHerdrRuntime(
     knownAddresses = nextAddresses
     intelligenceService.observeSnapshot(snapshot)
     sleepService.observeSnapshot(snapshot)
+    snoozeService.observeSnapshot(snapshot)
+    ongoingService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
@@ -314,6 +324,8 @@ export function createHerdrRuntime(
     transcriptService,
     queueService,
     sleepService,
+    snoozeService,
+    ongoingService,
     transportRetryService,
     scheduledSendService,
     archiveService,
@@ -401,6 +413,7 @@ export function createHerdrRuntime(
       if (nextPaused) {
         paused = true
         sleepService.setPaused(true)
+        ongoingService.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         presence.clearActive()
@@ -411,6 +424,7 @@ export function createHerdrRuntime(
       paused = false
       if (wasPaused) {
         sleepService.setPaused(false)
+        ongoingService.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
       }

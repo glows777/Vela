@@ -42,6 +42,35 @@ import {
 } from './shell-rest.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
 
+export function resolveSleepProcessRoots(terminal: HerdrTerminal): number[] {
+  const fgPid = terminal.foreground?.pid
+  if (fgPid && terminal.pid && fgPid !== terminal.pid) return [fgPid]
+  return [fgPid, terminal.pid].filter(
+    (pid): pid is number => typeof pid === 'number' && pid > 0,
+  )
+}
+
+export function isTerminalAutoSleepBlocked(
+  addr: string,
+  snapshot: HerdrSnapshot,
+  guards: {
+    isViewed?: (address: string) => boolean
+    hasDraftOrTyping?: (address: string) => boolean
+    hasQueuedMessages?: (address: string) => boolean
+    isOngoing?: (address: string) => boolean
+    isSnoozeWakeImminent?: (address: string) => boolean
+  },
+): boolean {
+  return Boolean(
+    guards.isViewed?.(addr) ||
+      guards.hasDraftOrTyping?.(addr) ||
+      guards.hasQueuedMessages?.(addr) ||
+      guards.isOngoing?.(addr) ||
+      snapshot.ongoing?.[addr]?.blocksAutoSleep ||
+      guards.isSnoozeWakeImminent?.(addr) ||
+      snapshot.queues?.[addr]?.items.length,
+  )
+}
 const RESUMABLE_SET = new Set<string>(['claude', 'codex', 'agy', 'pi', 'vela'])
 
 export type StoredSleepRecord = {

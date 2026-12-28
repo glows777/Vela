@@ -20,6 +20,7 @@ import type {
   HerdrLivePreview,
   HerdrScheduledSend,
   HerdrSnapshot,
+  HerdrSnoozeState,
   HerdrTerminal,
   HerdrTerminalQueueState,
   HerdrTranscriptState,
@@ -68,6 +69,7 @@ import {
   HerdrScheduledSendDialog,
 } from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
+import { HerdrSnoozeBanner } from './herdr-snooze-shelf.tsx'
 import {
   HerdrStartupBody,
   type HerdrStartupState,
@@ -119,6 +121,15 @@ export type HerdrChatViewProps = {
   startupLaunch?: ActiveHerdrStartup | null
   onStartupComplete?: () => void
   onRemoved?: () => void
+}
+
+function StageNotice({ notice }: { notice: string | null }) {
+  if (!notice) return null
+  return (
+    <div className={styles.noticeRow} role="alert">
+      {notice}
+    </div>
+  )
 }
 
 function HerdrChatLiveFooter({
@@ -371,6 +382,7 @@ export function HerdrChatComposerDock({
   queue,
   queueBusy = false,
   scheduledSend,
+  snooze,
   notice,
   boundTranscript,
   detectedEngine,
@@ -417,6 +429,7 @@ export function HerdrChatComposerDock({
   queue?: HerdrTerminalQueueState
   queueBusy?: boolean
   scheduledSend?: HerdrScheduledSend
+  snooze?: HerdrSnoozeState
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -537,11 +550,7 @@ export function HerdrChatComposerDock({
         {liveFooter}
         <div className={styles.composerDock}>
           <div className={styles.composerInner}>
-            {notice ? (
-              <div className={styles.noticeRow} role="alert">
-                {notice}
-              </div>
-            ) : null}
+            <StageNotice notice={notice} />
             {isSleeping ? (
               <HerdrSleepingBar
                 terminal={terminal}
@@ -568,11 +577,7 @@ export function HerdrChatComposerDock({
     return (
       <div className={styles.composerDock}>
         <div className={styles.composerInner}>
-          {notice ? (
-            <div className={styles.noticeRow} role="alert">
-              {notice}
-            </div>
-          ) : null}
+          <StageNotice notice={notice} />
           {isSleeping ? (
             <HerdrSleepingBar
               terminal={terminal}
@@ -607,11 +612,7 @@ export function HerdrChatComposerDock({
       {liveFooter}
       <div className={styles.composerDock}>
         <div className={styles.composerInner}>
-          {notice ? (
-            <div className={styles.noticeRow} role="alert">
-              {notice}
-            </div>
-          ) : null}
+          <StageNotice notice={notice} />
           {isSleeping ? (
             <div className="mb-2">
               <HerdrSleepingBar
@@ -625,7 +626,7 @@ export function HerdrChatComposerDock({
             terminalAddress={terminal.address}
             onAddToMessage={onAddSideQuote}
           />
-          {compactAndContinue?.usageLimit ? (
+          {compactAndContinue?.usageLimit && !snooze ? (
             <HerdrUsageLimitBanner
               detail={compactAndContinue.usageLimit.detail}
               disabled={isWorking || isBlocked}
@@ -633,6 +634,7 @@ export function HerdrChatComposerDock({
               onDismiss={compactAndContinue.onDismissUsageLimit}
             />
           ) : null}
+          <HerdrSnoozeBanner snooze={snooze} onError={onScheduleError} />
           <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
           <HerdrQueueDock
             queue={queue}

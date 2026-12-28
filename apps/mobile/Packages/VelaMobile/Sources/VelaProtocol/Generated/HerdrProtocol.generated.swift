@@ -1867,6 +1867,111 @@ public extension GeneratedProtocol {
         case auto
     }
 
+    struct HerdrOngoingGoal: Codable, Sendable, Equatable {
+        public var objective: String
+        public var status: HerdrOngoingGoalStatus
+        public var sinceMs: Int64
+        public var updatedAtMs: Int64
+        public var checks: Int?
+        public var lastCheck: HerdrOngoingGoalCheck?
+        public var tokenBudget: Int?
+        public var tokensUsed: Int?
+        public var timeUsedSeconds: Int?
+
+        public init(
+            objective: String,
+            status: HerdrOngoingGoalStatus,
+            sinceMs: Int64,
+            updatedAtMs: Int64,
+            checks: Int? = nil,
+            lastCheck: HerdrOngoingGoalCheck? = nil,
+            tokenBudget: Int? = nil,
+            tokensUsed: Int? = nil,
+            timeUsedSeconds: Int? = nil
+        ) {
+            self.objective = objective
+            self.status = status
+            self.sinceMs = sinceMs
+            self.updatedAtMs = updatedAtMs
+            self.checks = checks
+            self.lastCheck = lastCheck
+            self.tokenBudget = tokenBudget
+            self.tokensUsed = tokensUsed
+            self.timeUsedSeconds = timeUsedSeconds
+        }
+    }
+
+    struct HerdrOngoingGoalCheck: Codable, Sendable, Equatable {
+        public var atMs: Int64
+        public var met: Bool
+        public var reason: String
+
+        public init(
+            atMs: Int64,
+            met: Bool,
+            reason: String
+        ) {
+            self.atMs = atMs
+            self.met = met
+            self.reason = reason
+        }
+    }
+
+    enum HerdrOngoingGoalStatus: String, Codable, Sendable, Equatable {
+        case active
+        case met
+        case failed
+        case paused
+        case blocked
+        case usageLimited = "usage_limited"
+        case budgetLimited = "budget_limited"
+        case complete
+    }
+
+    struct HerdrOngoingLoop: Codable, Sendable, Equatable {
+        public var prompt: String
+        public var everySeconds: Int?
+        public var cron: String?
+        public var nextAtMs: Int64?
+        public var runs: Int?
+        public var sinceMs: Int64
+        public var lastAtMs: Int64?
+
+        public init(
+            prompt: String,
+            everySeconds: Int? = nil,
+            cron: String? = nil,
+            nextAtMs: Int64? = nil,
+            runs: Int? = nil,
+            sinceMs: Int64,
+            lastAtMs: Int64? = nil
+        ) {
+            self.prompt = prompt
+            self.everySeconds = everySeconds
+            self.cron = cron
+            self.nextAtMs = nextAtMs
+            self.runs = runs
+            self.sinceMs = sinceMs
+            self.lastAtMs = lastAtMs
+        }
+    }
+
+    struct HerdrOngoingState: Codable, Sendable, Equatable {
+        public var goal: HerdrOngoingGoal?
+        public var loop: HerdrOngoingLoop?
+        public var blocksAutoSleep: Bool
+
+        public init(
+            goal: HerdrOngoingGoal? = nil,
+            loop: HerdrOngoingLoop? = nil,
+            blocksAutoSleep: Bool
+        ) {
+            self.goal = goal
+            self.loop = loop
+            self.blocksAutoSleep = blocksAutoSleep
+        }
+    }
+
     struct HerdrParsedApproval: Codable, Sendable, Equatable {
         public var kind: HerdrApprovalKind
         public var mode: HerdrApprovalMode
@@ -3360,6 +3465,8 @@ public extension GeneratedProtocol {
         public var transportRetries: [String: HerdrTransportRetryState]?
         public var ptyHeadroom: HerdrPtyHeadroom?
         public var scheduledSends: [String: HerdrScheduledSend]?
+        public var snoozed: [String: HerdrSnoozeState]?
+        public var ongoing: [String: HerdrOngoingState]?
         public var archivedChats: [HerdrArchivedChat]?
         public var error: String?
 
@@ -3381,6 +3488,8 @@ public extension GeneratedProtocol {
             transportRetries: [String: HerdrTransportRetryState]? = nil,
             ptyHeadroom: HerdrPtyHeadroom? = nil,
             scheduledSends: [String: HerdrScheduledSend]? = nil,
+            snoozed: [String: HerdrSnoozeState]? = nil,
+            ongoing: [String: HerdrOngoingState]? = nil,
             archivedChats: [HerdrArchivedChat]? = nil,
             error: String? = nil
         ) {
@@ -3401,6 +3510,8 @@ public extension GeneratedProtocol {
             self.transportRetries = transportRetries
             self.ptyHeadroom = ptyHeadroom
             self.scheduledSends = scheduledSends
+            self.snoozed = snoozed
+            self.ongoing = ongoing
             self.archivedChats = archivedChats
             self.error = error
         }
@@ -3423,6 +3534,8 @@ public extension GeneratedProtocol {
             case transportRetries
             case ptyHeadroom
             case scheduledSends
+            case snoozed
+            case ongoing
             case archivedChats
             case error
         }
@@ -3446,8 +3559,71 @@ public extension GeneratedProtocol {
             try container.encodeIfPresent(transportRetries, forKey: .transportRetries)
             try container.encodeIfPresent(ptyHeadroom, forKey: .ptyHeadroom)
             try container.encodeIfPresent(scheduledSends, forKey: .scheduledSends)
+            try container.encodeIfPresent(snoozed, forKey: .snoozed)
+            try container.encodeIfPresent(ongoing, forKey: .ongoing)
             try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
             try container.encodeIfPresent(error, forKey: .error)
+        }
+    }
+
+    enum HerdrSnoozeReason: String, Codable, Sendable, Equatable {
+        case usageLimit = "usage_limit"
+        case manual
+    }
+
+    struct HerdrSnoozeState: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var resumeAtMs: Int64
+        public var snoozedAtMs: Int64
+        public var reason: HerdrSnoozeReason
+        public var auto: Bool
+        public var prompt: String?
+        public var detail: String?
+        public var windowKind: HerdrUsageLimitWindow?
+        public var attempt: Int?
+        public var maxAttempts: Int?
+        public var lastError: String?
+
+        public init(
+            terminal: String,
+            resumeAtMs: Int64,
+            snoozedAtMs: Int64,
+            reason: HerdrSnoozeReason,
+            auto: Bool,
+            prompt: String? = nil,
+            detail: String? = nil,
+            windowKind: HerdrUsageLimitWindow? = nil,
+            attempt: Int? = nil,
+            maxAttempts: Int? = nil,
+            lastError: String? = nil
+        ) {
+            self.terminal = terminal
+            self.resumeAtMs = resumeAtMs
+            self.snoozedAtMs = snoozedAtMs
+            self.reason = reason
+            self.auto = auto
+            self.prompt = prompt
+            self.detail = detail
+            self.windowKind = windowKind
+            self.attempt = attempt
+            self.maxAttempts = maxAttempts
+            self.lastError = lastError
+        }
+    }
+
+    struct HerdrSnoozeTerminalInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var untilMs: Int64
+        public var prompt: String?
+
+        public init(
+            terminal: String,
+            untilMs: Int64,
+            prompt: String? = nil
+        ) {
+            self.terminal = terminal
+            self.untilMs = untilMs
+            self.prompt = prompt
         }
     }
 
@@ -4149,6 +4325,14 @@ public extension GeneratedProtocol {
             try container.encode(error, forKey: .error)
             try container.encode(exhausted, forKey: .exhausted)
         }
+    }
+
+    enum HerdrUsageLimitWindow: String, Codable, Sendable, Equatable {
+        case fiveHour = "five_hour"
+        case session
+        case daily
+        case weekly
+        case monthly
     }
 
     enum HerdrWakeTerminalResult: Codable, Sendable, Equatable {
@@ -4965,6 +5149,9 @@ public extension GeneratedProtocol {
         case searchTranscripts
         case getPermissionState
         case setPermissionMode
+        case snoozeTerminal
+        case resumeSnoozedNow
+        case cancelSnooze
         case listWorktreeBranches
         case inspectWorktree
         case removeWorktree

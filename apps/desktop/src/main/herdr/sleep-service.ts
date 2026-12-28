@@ -46,10 +46,12 @@ import {
   buildSleepDraftRecord,
   detectResumableEngine,
   executeSleepingRecordWake,
+  isTerminalAutoSleepBlocked,
   loadPersistedSleepRecords,
   quitAgentGracefully,
   reclaimSelectedSleepingTabs,
   resolveRelaunchAliasTarget,
+  resolveSleepProcessRoots,
   resolveSleepSessionRef,
   restEligibleSleepingShells,
   type StoredSleepRecord,
@@ -98,6 +100,9 @@ export type HerdrSleepServiceOptions = {
   isViewed?: (address: string) => boolean
   hasDraftOrTyping?: (address: string) => boolean
   hasQueuedMessages?: (address: string) => boolean
+  isOngoing?: (address: string) => boolean
+  checkOngoingBeforeSleep?: (address: string) => Promise<boolean>
+  isSnoozeWakeImminent?: (address: string) => boolean
   getAutoSleepMinutes?: () => number
   getInjectHostContext?: () => boolean
   onRelaunched?: (oldAddress: string, newAddress: string) => void
@@ -227,10 +232,9 @@ export class HerdrSleepService {
     for (const [address, rec] of [...this.records]) {
       const terminal = byAddr.get(address)
       if (!terminal) {
-        const since = this.missingSinceMs.get(address)
-        if (since === undefined) {
-          this.missingSinceMs.set(address, nowMs)
-        } else if (nowMs - since >= SLEEP_PRUNE_MISSING_MS) {
+        const since = this.missingSinceMs.get(address) ?? nowMs
+        this.missingSinceMs.set(address, since)
+        if (nowMs - since >= SLEEP_PRUNE_MISSING_MS) {
           this.records.delete(address)
           this.missingSinceMs.delete(address)
           this.restCheckedMs.delete(address)
@@ -239,13 +243,8 @@ export class HerdrSleepService {
         continue
       }
       this.missingSinceMs.delete(address)
-      if (
-        !rec.asleep ||
-        this.sleepOps.has(address) ||
-        this.isWakeBusy(address)
-      ) {
+      if (!rec.asleep || this.sleepOps.has(address) || this.isWakeBusy(address))
         continue
-      }
       const nowResting = isRestingTerminal(terminal)
       if (nowResting !== rec.resting) {
         rec.resting = nowResting
@@ -294,19 +293,14 @@ export class HerdrSleepService {
         this.records.has(addr) ||
         this.sleepOps.has(addr) ||
         this.isWakeBusy(addr)
-      ) {
+      )
         continue
-      }
       const busyUntil = this.sleepBusyUntilMs.get(addr)
       if (busyUntil !== undefined && nowMs < busyUntil) continue
       const st = terminal.status?.state
       if (st === 'working' || st === 'blocked' || st === 'error') continue
-      if (this.opts.isViewed?.(addr)) continue
-      if (this.opts.hasDraftOrTyping?.(addr)) continue
-      if (this.opts.hasQueuedMessages?.(addr)) continue
-      if (snapshot.queues?.[addr]?.items.length) continue
+      if (isTerminalAutoSleepBlocked(addr, snapshot, this.opts)) continue
       if (!detectResumableEngine(terminal)) continue
-
       const lastActive = Math.max(
         this.lastActiveMs.get(addr) ?? 0,
         terminal.status_ms ?? 0,
@@ -357,8 +351,18 @@ export class HerdrSleepService {
     if (st === 'working' || st === 'blocked' || st === 'error') {
       return { slept: false, reason: 'busy' }
     }
-    if (!options?.manual && this.opts.isViewed?.(address)) {
-      return { slept: false, reason: 'viewed' }
+    if (!options?.manual) {
+      if (this.opts.isViewed?.(address))
+        return { slept: false, reason: 'viewed' }
+      if (
+        this.opts.isOngoing?.(address) ||
+        snapshot.ongoing?.[address]?.blocksAutoSleep ||
+        (await this.opts.checkOngoingBeforeSleep?.(address).catch(() => false))
+      ) {
+        return { slept: false, reason: 'ongoing_work' }
+      }
+      if (this.opts.isSnoozeWakeImminent?.(address))
+        return { slept: false, reason: 'snooze_imminent' }
     }
     if (
       this.opts.hasQueuedMessages?.(address) ||
@@ -384,13 +388,7 @@ export class HerdrSleepService {
     }
 
     if (this.platform !== 'win32') {
-      const fgPid = terminal.foreground?.pid
-      const roots =
-        fgPid && terminal.pid && fgPid !== terminal.pid
-          ? [fgPid]
-          : [fgPid, terminal.pid].filter(
-              (pid): pid is number => typeof pid === 'number' && pid > 0,
-            )
+      const roots = resolveSleepProcessRoots(terminal)
       if (roots.length > 0) {
         const procs = await listProcessTable(this.opts.psRunner)
         if (!procs && !options?.manual) {

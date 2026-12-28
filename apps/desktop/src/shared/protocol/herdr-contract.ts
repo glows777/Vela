@@ -24,6 +24,10 @@ import {
   HERDR_SEARCH_PERM_MODELS,
 } from './herdr-search-perm-schemas.ts'
 import {
+  HERDR_SNOOZE_METHODS,
+  HERDR_SNOOZE_MODELS,
+} from './herdr-snooze-ongoing-schemas.ts'
+import {
   HERDR_TRANSCRIPT_METHODS,
   HERDR_TRANSCRIPT_MODELS,
 } from './herdr-transcript-contract.ts'
@@ -45,6 +49,7 @@ export const herdrRpcContract = defineRpcContract({
     ...HERDR_MODEL_METHODS,
     ...HERDR_OPS_REWIND_METHODS,
     ...HERDR_SEARCH_PERM_METHODS,
+    ...HERDR_SNOOZE_METHODS,
     ...HERDR_WORKTREE_METHODS,
   },
   models: {
@@ -53,6 +58,7 @@ export const herdrRpcContract = defineRpcContract({
     ...HERDR_MODEL_MODELS,
     ...HERDR_OPS_REWIND_MODELS,
     ...HERDR_SEARCH_PERM_MODELS,
+    ...HERDR_SNOOZE_MODELS,
     ...HERDR_WORKTREE_MODELS,
   },
 })
