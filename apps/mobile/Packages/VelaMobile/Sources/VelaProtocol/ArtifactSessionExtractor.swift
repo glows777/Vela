@@ -1,7 +1,10 @@
 import Foundation
 
-// MARK: - Turn-Level Artifact Discovery (Workspace Deliverables, Open Artifacts & MCP Apps)
+// MARK: - Legacy Offline Turn-Level Artifact Fallback (Host `displaySegments` is Authoritative)
 
+/// Legacy/offline fallback extractor for turns that do not carry host-projected
+/// `CanonicalTurn.displaySegments`. Whenever `displaySegments` is present,
+/// host projection is authoritative and this fallback is bypassed completely.
 public enum ArtifactSessionExtractor {
     private static let writeToolNames: Set<String> = [
         "write", "edit", "multiedit", "write_file", "edit_file",
@@ -10,21 +13,10 @@ public enum ArtifactSessionExtractor {
     ]
 
     private static let previewableExtensionKinds: [String: ArtifactCardKind] = [
-        "html": .html,
-        "htm": .html,
-        "svg": .svg,
-        "pdf": .pdf,
-        "xlsx": .spreadsheet,
-        "docx": .document,
-        "pptx": .presentation,
-        "zip": .archive,
-        "mmd": .mermaid,
-        "mermaid": .mermaid,
-        "png": .image,
-        "jpg": .image,
-        "jpeg": .image,
-        "webp": .image,
-        "gif": .image,
+        "html": .html, "htm": .html, "svg": .svg, "pdf": .pdf,
+        "xlsx": .spreadsheet, "docx": .document, "pptx": .presentation,
+        "zip": .archive, "mmd": .mermaid, "mermaid": .mermaid,
+        "png": .image, "jpg": .image, "jpeg": .image, "webp": .image, "gif": .image,
     ]
 
     private static let agyBrainMdRegex = try! NSRegularExpression(
@@ -48,129 +40,74 @@ public enum ArtifactSessionExtractor {
         pattern: #"\b(ui://[A-Za-z0-9._~:/?#@!$&'()*+,;=-]+)"#
     )
 
-    /// Extracts deduplicated turn-level Artifact Cards for workspace deliverables,
-    /// Open Artifacts references, and MCP App tool calls (aligned with Desktop `artifact-discovery.ts`).
+    /// Returns host-projected artifact cards when `turn.displaySegments` is present;
+    /// otherwise runs the legacy offline fallback for turns predating host projection.
     public static func extractTurnArtifacts(
         from turn: CanonicalTurn,
         mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
     ) -> [CanonicalArtifactCard] {
         guard turn.message.role == .assistant else { return [] }
+        if let hostSegments = turn.displaySegments {
+            return hostSegments.compactMap { seg in
+                if case .artifactCard(_, let card) = seg { return CanonicalArtifactCard(from: card) }
+                return nil
+            }
+        }
+
         var cards: [CanonicalArtifactCard] = []
         var seenKeys = Set<String>()
+        let tools = collectTools(from: turn).filter { $0.status != .error && $0.isError != true }
 
-        let tools = collectTools(from: turn)
-
-        // 1. MCP Apps (from decoded `tools[].mcpApp` metadata or `ui://` resource references)
-        for tool in tools where tool.status != .error && tool.isError != true {
-            if let meta = mcpAppsByToolId[tool.id] {
-                let dedupeKey = "mcp:\(meta.server):\(meta.tool):\(meta.resourceUri)"
-                if seenKeys.insert(dedupeKey).inserted {
-                    let outputText = tool.output?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let stats = ArtifactContentSplitter.measureSource(outputText ?? "")
-                    cards.append(
-                        CanonicalArtifactCard(
-                            artifactId: "mcp:\(turn.id):\(tool.id)",
-                            kind: .mcpApp,
-                            title: formatMcpAppTitle(tool: meta.tool, resourceUri: meta.resourceUri),
-                            language: "mcp-app",
-                            lineCount: stats.lineCount,
-                            byteLength: stats.byteLength,
-                            source: (outputText?.isEmpty == false) ? outputText : nil,
-                            mcpServer: meta.server,
-                            mcpTool: meta.tool,
-                            resourceUri: meta.resourceUri
-                        )
-                    )
+        // 1. MCP Apps (decoded `tools[].mcpApp` metadata or `ui://` resource references)
+        for tool in tools {
+            let resolved: (dedupeKey: String, server: String?, toolName: String, uri: String)? =
+                if let meta = mcpAppsByToolId[tool.id] {
+                    ("mcp:\(meta.server):\(meta.tool):\(meta.resourceUri)", meta.server, meta.tool, meta.resourceUri)
+                } else if let uri = extractMcpUiUri(from: tool) {
+                    ("mcp:tool:\(tool.name):\(uri)", nil, tool.name, uri)
+                } else {
+                    nil
                 }
-            } else if let uri = extractMcpUiUri(from: tool) {
-                let dedupeKey = "mcp:tool:\(tool.name):\(uri)"
-                if seenKeys.insert(dedupeKey).inserted {
-                    let outputText = tool.output?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let stats = ArtifactContentSplitter.measureSource(outputText ?? "")
-                    cards.append(
-                        CanonicalArtifactCard(
-                            artifactId: "mcp:\(turn.id):\(tool.id)",
-                            kind: .mcpApp,
-                            title: formatMcpAppTitle(tool: tool.name, resourceUri: uri),
-                            language: "mcp-app",
-                            lineCount: stats.lineCount,
-                            byteLength: stats.byteLength,
-                            source: (outputText?.isEmpty == false) ? outputText : nil,
-                            mcpTool: tool.name,
-                            resourceUri: uri
-                        )
-                    )
-                }
-            }
+            guard let spec = resolved, seenKeys.insert(spec.dedupeKey).inserted else { continue }
+            let outputText = tool.output?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stats = ArtifactContentSplitter.measureSource(outputText ?? "")
+            cards.append(
+                CanonicalArtifactCard(
+                    artifactId: "mcp:\(turn.id):\(tool.id)",
+                    kind: .mcpApp,
+                    title: formatMcpAppTitle(tool: spec.toolName, resourceUri: spec.uri),
+                    language: "mcp-app",
+                    lineCount: stats.lineCount,
+                    byteLength: stats.byteLength,
+                    source: (outputText?.isEmpty == false) ? outputText : nil,
+                    mcpServer: spec.server,
+                    mcpTool: spec.toolName,
+                    resourceUri: spec.uri
+                )
+            )
         }
 
-        // 2. Open Artifacts links & tool outputs (`open-artifacts://artifact/<id>` or `http://127.0.0.1:<port>/a/<id>`)
-        var searchTexts: [String] = []
-        for seg in turn.segments {
-            if case .markdown(_, let md) = seg, !md.isEmpty {
-                searchTexts.append(md)
-            }
+        // 2. Open Artifacts links & tool outputs
+        var searchTexts = turn.segments.compactMap { seg -> String? in
+            if case .markdown(_, let md) = seg, !md.isEmpty { return md }
+            return nil
         }
-        if searchTexts.isEmpty, !turn.message.text.isEmpty {
-            searchTexts.append(turn.message.text)
-        }
-        for tool in tools where tool.status != .error && tool.isError != true {
-            if let out = tool.output, !out.isEmpty { searchTexts.append(out) }
-        }
+        if searchTexts.isEmpty, !turn.message.text.isEmpty { searchTexts.append(turn.message.text) }
+        searchTexts.append(contentsOf: tools.compactMap { ($0.output?.isEmpty == false) ? $0.output : nil })
 
         for text in searchTexts {
-            let prefix = String(text.prefix(32_768))
-            let ns = prefix as NSString
-            let range = NSRange(location: 0, length: ns.length)
-
-            for match in oaMarkdownLinkRegex.matches(in: prefix, range: range) {
-                let label = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-                let url = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                let oaId = ns.substring(with: match.range(at: 3))
-                let dedupeKey = "oa:\(oaId)"
-                guard seenKeys.insert(dedupeKey).inserted else { continue }
-                cards.append(
-                    CanonicalArtifactCard(
-                        artifactId: "oa:\(turn.id):\(oaId)",
-                        kind: .openArtifacts,
-                        title: label.isEmpty ? "Interactive Artifact" : label,
-                        language: "artifact",
-                        lineCount: 0,
-                        byteLength: 0,
-                        referenceUrl: url
-                    )
-                )
-            }
-
-            for match in oaBareUrlRegex.matches(in: prefix, range: range) {
-                let url = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-                let oaId = ns.substring(with: match.range(at: 2))
-                let dedupeKey = "oa:\(oaId)"
-                guard seenKeys.insert(dedupeKey).inserted else { continue }
-                cards.append(
-                    CanonicalArtifactCard(
-                        artifactId: "oa:\(turn.id):\(oaId)",
-                        kind: .openArtifacts,
-                        title: "Interactive Artifact",
-                        language: "artifact",
-                        lineCount: 0,
-                        byteLength: 0,
-                        referenceUrl: url
-                    )
-                )
-            }
+            scanOpenArtifactLinks(in: text, turnId: turn.id, seenKeys: &seenKeys, into: &cards)
         }
 
         // 3. Previewable workspace file artifacts created/edited by tool calls
-        for tool in tools where tool.status != .error && tool.isError != true {
+        for tool in tools {
             for candidate in extractWriteDeliverables(from: tool) {
                 let normalized = normalizePosix(candidate.rawPath)
-                guard !normalized.isEmpty else { continue }
-                if isOpenArtifactsFragment(path: normalized, inlineContent: candidate.inlineContent) {
-                    continue
-                }
-                let kind: ArtifactCardKind
+                guard !normalized.isEmpty,
+                    !isOpenArtifactsFragment(path: normalized, inlineContent: candidate.inlineContent)
+                else { continue }
                 let ext = extensionOf(normalized)
+                let kind: ArtifactCardKind
                 if let mapped = previewableExtensionKinds[ext] {
                     kind = mapped
                 } else if matchesRegex(agyBrainMdRegex, in: normalized) {
@@ -178,17 +115,12 @@ public enum ArtifactSessionExtractor {
                 } else {
                     continue
                 }
-
-                let dedupeKey = "ws:\(normalized.lowercased())"
-                guard seenKeys.insert(dedupeKey).inserted else { continue }
+                guard seenKeys.insert("ws:\(normalized.lowercased())").inserted else { continue }
                 let inlineSource = candidate.inlineContent
                 let stats = ArtifactContentSplitter.measureSource(inlineSource ?? "")
-                let title: String
-                if kind == .markdown, let inlineSource {
-                    title = ArtifactContentSplitter.deriveInlineTitle(kind: .markdown, language: "md", content: inlineSource)
-                } else {
-                    title = basenamePosix(normalized)
-                }
+                let title = (kind == .markdown && inlineSource != nil)
+                    ? ArtifactContentSplitter.deriveInlineTitle(kind: .markdown, language: "md", content: inlineSource!)
+                    : basenamePosix(normalized)
                 cards.append(
                     CanonicalArtifactCard(
                         artifactId: "ws:\(turn.id):\(normalized)",
@@ -212,6 +144,47 @@ public enum ArtifactSessionExtractor {
     private struct WriteDeliverable {
         let rawPath: String
         let inlineContent: String?
+    }
+
+    private static func scanOpenArtifactLinks(
+        in text: String,
+        turnId: String,
+        seenKeys: inout Set<String>,
+        into cards: inout [CanonicalArtifactCard]
+    ) {
+        let prefix = String(text.prefix(32_768))
+        let ns = prefix as NSString
+        let range = NSRange(location: 0, length: ns.length)
+
+        func appendCard(oaId: String, url: String, title: String) {
+            guard seenKeys.insert("oa:\(oaId)").inserted else { return }
+            cards.append(
+                CanonicalArtifactCard(
+                    artifactId: "oa:\(turnId):\(oaId)",
+                    kind: .openArtifacts,
+                    title: title.isEmpty ? "Interactive Artifact" : title,
+                    language: "artifact",
+                    lineCount: 0,
+                    byteLength: 0,
+                    referenceUrl: url
+                )
+            )
+        }
+
+        for match in oaMarkdownLinkRegex.matches(in: prefix, range: range) {
+            appendCard(
+                oaId: ns.substring(with: match.range(at: 3)),
+                url: ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines),
+                title: ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        for match in oaBareUrlRegex.matches(in: prefix, range: range) {
+            appendCard(
+                oaId: ns.substring(with: match.range(at: 2)),
+                url: ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines),
+                title: "Interactive Artifact"
+            )
+        }
     }
 
     private static func collectTools(from turn: CanonicalTurn) -> [MessageToolCall] {
@@ -240,14 +213,10 @@ public enum ArtifactSessionExtractor {
         switch input {
         case .string(let str):
             if lowerName == "apply_patch" {
-                for path in extractPatchPaths(from: str) {
-                    results.append(WriteDeliverable(rawPath: path, inlineContent: nil))
-                }
+                results.append(contentsOf: extractPatchPaths(from: str).map { WriteDeliverable(rawPath: $0, inlineContent: nil) })
             } else {
                 let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    results.append(WriteDeliverable(rawPath: trimmed, inlineContent: nil))
-                }
+                if !trimmed.isEmpty { results.append(WriteDeliverable(rawPath: trimmed, inlineContent: nil)) }
             }
         case .object(let dict):
             if case .array(let changes) = dict["changes"] {
@@ -260,9 +229,7 @@ public enum ArtifactSessionExtractor {
                 }
             }
             if let patchStr = dict["patch"]?.stringValue {
-                for path in extractPatchPaths(from: patchStr) {
-                    results.append(WriteDeliverable(rawPath: path, inlineContent: nil))
-                }
+                results.append(contentsOf: extractPatchPaths(from: patchStr).map { WriteDeliverable(rawPath: $0, inlineContent: nil) })
             }
             let inlineContent = ["Content", "CodeContent", "content", "text"].compactMap { key -> String? in
                 guard let val = dict[key]?.stringValue, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -348,9 +315,7 @@ public enum ArtifactSessionExtractor {
 
     private static func normalizePosix(_ rawPath: String) -> String {
         var path = rawPath.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: .whitespacesAndNewlines)
-        while path.contains("//") {
-            path = path.replacingOccurrences(of: "//", with: "/")
-        }
+        while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
         return path
     }
 
@@ -386,7 +351,6 @@ public enum ArtifactWorkspacePathResolver {
 
         let posix = trimmed.replacingOccurrences(of: "\\", with: "/")
 
-        // Reject Windows drive-letter paths (e.g., `C:/foo`) since workspace inspector targets POSIX paths.
         if posix.count >= 2,
             let first = posix.first,
             first.isLetter,
@@ -417,7 +381,6 @@ public enum ArtifactWorkspacePathResolver {
             return isValidHostRelativePath(relative) ? relative : nil
         }
 
-        // Relative path: strip optional leading `./` segments, then verify strict host confinement.
         var candidate = posix
         while candidate.hasPrefix("./") {
             candidate = String(candidate.dropFirst(2))
@@ -434,9 +397,7 @@ public enum ArtifactWorkspacePathResolver {
         else { return false }
 
         for segment in path.split(separator: "/", omittingEmptySubsequences: false) {
-            if segment.isEmpty || segment == "." || segment == ".." {
-                return false
-            }
+            if segment.isEmpty || segment == "." || segment == ".." { return false }
         }
         return true
     }
@@ -466,11 +427,6 @@ public enum ArtifactWorkspacePathResolver {
     }
 
     private static func containsControlCharacters(_ text: String) -> Bool {
-        for scalar in text.unicodeScalars {
-            if scalar.value < 0x20 || scalar.value == 0x7F {
-                return true
-            }
-        }
-        return false
+        text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
 }

@@ -22,6 +22,7 @@ import {
 } from './artifact-classify.ts'
 import {
   extractOpenArtifactCardsFromProse,
+  extractProseDeliverableArtifactCards,
   extractToolArtifactCards,
 } from './artifact-deliverables.ts'
 import {
@@ -496,6 +497,23 @@ export function projectMessageDisplayTurn(
       id: card.artifactId,
       card,
     })
+  }
+
+  for (const seg of turnSegments) {
+    if (seg.kind !== 'markdown') continue
+    const proseDeliverables = extractProseDeliverableArtifactCards(
+      seg.text,
+      msg.id,
+      seenKeys,
+      { workspaceCwd: options.workspaceCwd },
+    )
+    for (const card of proseDeliverables) {
+      displaySegments.push({
+        kind: 'artifact_card',
+        id: card.artifactId,
+        card,
+      })
+    }
   }
 
   const toolProjectCards = extractProjectCardsFromTools(tools, seenKeys)

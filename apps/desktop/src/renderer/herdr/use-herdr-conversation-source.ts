@@ -276,6 +276,12 @@ export function useHerdrConversationSource({
       text: livePreview?.text ?? null,
       thinking: livePreview?.thinking ?? null,
       showHeader: !trailing.openAssistantTurn,
+      ...(livePreview?.displaySegments !== undefined
+        ? { displaySegments: livePreview.displaySegments }
+        : {}),
+      ...(livePreview?.plainPreview !== undefined
+        ? { plainPreview: livePreview.plainPreview }
+        : {}),
     }
   }, [
     hasRawLivePreview,
@@ -283,6 +289,8 @@ export function useHerdrConversationSource({
     livePreview?.phase,
     livePreview?.text,
     livePreview?.thinking,
+    livePreview?.displaySegments,
+    livePreview?.plainPreview,
     terminal.turn,
     trailing.openAssistantTurn,
   ])

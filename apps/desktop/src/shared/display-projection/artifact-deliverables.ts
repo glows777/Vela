@@ -14,6 +14,7 @@ import {
   measureSourceStats,
   titleFromMarkdown,
 } from './artifact-classify.ts'
+import { stripContainerFencedLines } from './fence-scanner.ts'
 import type {
   CanonicalDisplayArtifactCard,
   CanonicalDisplayArtifactKind,
@@ -541,5 +542,243 @@ export function extractToolArtifactCards(
     }
   }
 
+  return cards
+}
+
+export type DeliverableKind =
+  | 'pdf'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'document'
+  | 'archive'
+  | 'media'
+  | 'report'
+
+export type DeliverableCandidate = {
+  relPath: string
+  name: string
+  kind: DeliverableKind
+}
+
+const MAX_PROSE_DELIVERABLES_PER_MESSAGE = 6
+
+const DELIVERABLE_EXT_KINDS: Readonly<Record<string, DeliverableKind>> = {
+  pdf: 'pdf',
+  xlsx: 'spreadsheet',
+  xls: 'spreadsheet',
+  ods: 'spreadsheet',
+  csv: 'spreadsheet',
+  tsv: 'spreadsheet',
+  pptx: 'presentation',
+  ppt: 'presentation',
+  key: 'presentation',
+  odp: 'presentation',
+  docx: 'document',
+  doc: 'document',
+  rtf: 'document',
+  epub: 'document',
+  zip: 'archive',
+  tar: 'archive',
+  gz: 'archive',
+  tgz: 'archive',
+  '7z': 'archive',
+  bz2: 'archive',
+  xz: 'archive',
+  mp4: 'media',
+  mov: 'media',
+  webm: 'media',
+  mkv: 'media',
+  mp3: 'media',
+  wav: 'media',
+  m4a: 'media',
+  ogg: 'media',
+  png: 'media',
+  jpg: 'media',
+  jpeg: 'media',
+  webp: 'media',
+  gif: 'media',
+  svg: 'media',
+}
+
+const REPORT_EXTS = new Set(['html', 'htm', 'md', 'markdown', 'txt'])
+const REPORT_DIR_RE =
+  /(?:^|\/)(?:reports?|outputs?|exports?|dist|artifacts?|deliverables?|builds?)\//i
+const REPORT_NAME_RE =
+  /(?:report|summary|export|output|brief|audit|analysis|proposal|invoice|memo|changelog|release[-_ ]?notes|benchmark|metrics|results|deck|slides|digest)/i
+
+const BACKTICK_PATH_RE = /`([^`\r\n]{2,260})`/g
+const MD_LINK_PATH_RE = /\[[^\]]{1,120}\]\(([^)\r\n]{2,260})\)/g
+const PLAIN_PATH_RE =
+  /(?:^|[\s([{"'])((?:\.\/|\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.(?:tar\.gz|pdf|xlsx|xls|ods|csv|tsv|pptx|ppt|key|odp|docx|doc|rtf|epub|zip|tgz|tar|7z|mp4|mov|webm|mp3|wav|m4a|png|jpe?g|webp|gif|svg|html?|markdown|md|txt))(?=$|[\s)\]}"'.,;:!?])/gim
+
+function stripDeliverableDecorators(raw: string): string {
+  let clean = raw.trim()
+  if (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'"))
+  ) {
+    clean = clean.slice(1, -1).trim()
+  }
+  clean = clean.replace(/^file:\/\//i, '')
+  clean = clean.replace(/[.,;:!?]+$/, '')
+  // Strip trailing :line or :line:col references (e.g. report.pdf:12)
+  clean = clean.replace(/:\d+(?::\d+)?$/, '')
+  return clean.trim()
+}
+
+function deliverableExtensionOf(relPath: string): string {
+  const base = basenamePosix(relPath).toLowerCase()
+  if (base.endsWith('.tar.gz')) return 'gz'
+  return extensionOf(base)
+}
+
+/** Classifies a workspace-relative path as a user deliverable kind, or `null` if regular code/text. */
+export function classifyDeliverableKind(
+  relPath: string,
+): DeliverableKind | null {
+  const ext = deliverableExtensionOf(relPath)
+  if (!ext) return null
+  const direct = DELIVERABLE_EXT_KINDS[ext]
+  if (direct) return direct
+  if (REPORT_EXTS.has(ext)) {
+    const base = basenamePosix(relPath)
+    if (REPORT_DIR_RE.test(relPath) || REPORT_NAME_RE.test(base)) {
+      return 'report'
+    }
+  }
+  return null
+}
+
+function normalizeDeliverableCandidateToRelative(
+  raw: string,
+  workspaceCwd?: string,
+): string | null {
+  const cleaned = stripDeliverableDecorators(raw)
+  if (!cleaned || hasUnsafePathChars(cleaned)) return null
+  if (
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ||
+    cleaned.startsWith('mailto:')
+  ) {
+    return null
+  }
+  if (/^[A-Za-z]:[\\/]/.test(cleaned)) return null
+  const rel = toWorkspaceRelativePath(cleaned, workspaceCwd)
+  if (!rel || rel.endsWith('/')) return null
+  const segments = rel.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') {
+      return null
+    }
+  }
+  return segments.join('/')
+}
+
+/** Extracts unique, workspace-relative deliverable file candidates mentioned in settled assistant prose. */
+export function extractDeliverablePaths(
+  text: string,
+  workspaceCwd?: string,
+  fencedLines?: ReadonlySet<number>,
+): DeliverableCandidate[] {
+  if (!text.trim()) return []
+  const normalized = text.replace(/\r\n?/g, '\n')
+  const prose = fencedLines
+    ? normalized
+        .split('\n')
+        .map((line, i) => (fencedLines.has(i) ? '' : line))
+        .join('\n')
+    : stripContainerFencedLines(normalized)
+  const rawMatches: Array<{ index: number; raw: string }> = []
+
+  for (const regex of [BACKTICK_PATH_RE, MD_LINK_PATH_RE, PLAIN_PATH_RE]) {
+    regex.lastIndex = 0
+    let match = regex.exec(prose)
+    while (match) {
+      if (match[1]) rawMatches.push({ index: match.index, raw: match[1] })
+      match = regex.exec(prose)
+    }
+  }
+  rawMatches.sort((a, b) => a.index - b.index)
+
+  const out: DeliverableCandidate[] = []
+  const seen = new Set<string>()
+  for (const { raw } of rawMatches) {
+    const relPath = normalizeDeliverableCandidateToRelative(raw, workspaceCwd)
+    if (!relPath || seen.has(relPath)) continue
+    const kind = classifyDeliverableKind(relPath)
+    if (!kind) continue
+    seen.add(relPath)
+    out.push({
+      relPath,
+      name: basenamePosix(relPath),
+      kind,
+    })
+    if (out.length >= MAX_PROSE_DELIVERABLES_PER_MESSAGE) break
+  }
+  return out
+}
+
+function deliverableKindToArtifactKind(
+  relPath: string,
+  kind: DeliverableKind,
+): CanonicalDisplayArtifactKind {
+  const detected = detectPreviewableKind(relPath)
+  if (detected) return detected as CanonicalDisplayArtifactKind
+  switch (kind) {
+    case 'pdf':
+      return 'pdf'
+    case 'spreadsheet':
+      return 'spreadsheet'
+    case 'presentation':
+      return 'presentation'
+    case 'archive':
+      return 'archive'
+    case 'report': {
+      const ext = deliverableExtensionOf(relPath)
+      if (ext === 'html' || ext === 'htm') return 'html'
+      if (ext === 'md' || ext === 'markdown') return 'markdown'
+      return 'document'
+    }
+    case 'document':
+    case 'media':
+      return 'document'
+  }
+}
+
+/**
+ * Extracts workspace deliverable `artifact_card` entries mentioned in settled
+ * assistant prose, deduplicating against `seenKeys` shared with tool-derived
+ * workspace artifacts.
+ */
+export function extractProseDeliverableArtifactCards(
+  markdown: string,
+  turnId: string,
+  seenKeys: Set<string>,
+  options: {
+    workspaceCwd?: string
+    fencedLines?: ReadonlySet<number>
+  } = {},
+): CanonicalDisplayArtifactCard[] {
+  const candidates = extractDeliverablePaths(
+    markdown,
+    options.workspaceCwd,
+    options.fencedLines,
+  )
+  const cards: CanonicalDisplayArtifactCard[] = []
+  for (const item of candidates) {
+    const dedupeKey = `ws:${item.relPath.toLowerCase()}`
+    if (seenKeys.has(dedupeKey)) continue
+    seenKeys.add(dedupeKey)
+    const ext = deliverableExtensionOf(item.relPath)
+    cards.push({
+      artifactId: `ws:${turnId}:${item.relPath}`,
+      kind: deliverableKindToArtifactKind(item.relPath, item.kind),
+      title: item.name,
+      language: ext || 'file',
+      lineCount: 0,
+      byteLength: 0,
+      previewRef: `workspace:${item.relPath}`,
+      sourcePath: item.relPath,
+    })
+  }
   return cards
 }

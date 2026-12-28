@@ -32,6 +32,7 @@ import {
   normalizePosixPath,
   toWorkspaceRelativePath,
 } from '../../shared/display-projection/artifact-deliverables.ts'
+import { scanMarkdownChunks } from '../../shared/display-projection/fence-scanner.ts'
 import type {
   OpenArtifactsArtifactCard,
   OpenArtifactsNativeBinding,
@@ -57,9 +58,6 @@ type ExtractedCodeFence = {
   language: string
   content: string
 }
-
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/
-const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 
 function collectOpenArtifactsExcludedRoots(
   messages: readonly Message[],
@@ -109,52 +107,22 @@ function collectOpenArtifactsExcludedRoots(
   return [...roots]
 }
 
-/** Extracts all fenced code blocks from Markdown text in source order. */
+/**
+ * Extracts closed fenced code blocks from Markdown text in source order using
+ * the host-canonical container-aware CommonMark fence scanner.
+ */
 export function extractMarkdownCodeFences(text: string): ExtractedCodeFence[] {
   if (!text) return []
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  const normalized = text.replace(/\r\n?/g, '\n')
   const fences: ExtractedCodeFence[] = []
-  let active: {
-    char: '`' | '~'
-    len: number
-    language: string
-    lines: string[]
-  } | null = null
-
-  for (const line of lines) {
-    if (active) {
-      const close = FENCE_CLOSE_RE.exec(line)
-      if (
-        close &&
-        close[1]![0] === active.char &&
-        close[1]!.length >= active.len
-      ) {
-        fences.push({
-          blockIndex: fences.length,
-          language: active.language,
-          content: active.lines.join('\n'),
-        })
-        active = null
-      } else {
-        active.lines.push(line)
-      }
-      continue
-    }
-
-    const open = FENCE_OPEN_RE.exec(line)
-    if (!open) continue
-    const marker = open[1]!
-    const info = (open[2] ?? '').trim()
-    if (marker[0] === '`' && info.includes('`')) continue
-    const langToken = info.split(/\s+/, 1)[0]?.toLowerCase() ?? ''
-    active = {
-      char: marker[0] as '`' | '~',
-      len: marker.length,
-      language: langToken,
-      lines: [],
-    }
+  for (const chunk of scanMarkdownChunks(normalized)) {
+    if (chunk.kind !== 'fence' || !chunk.isClosed) continue
+    fences.push({
+      blockIndex: fences.length,
+      language: chunk.lang,
+      content: chunk.body,
+    })
   }
-
   return fences
 }
 

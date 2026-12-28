@@ -387,6 +387,8 @@ function HerdrConversationBody({
         store={revealStore}
         phase={source.herdr.livePhase}
         source={source.herdr.liveSource}
+        rawPreviewText={source.liveTurn?.text ?? null}
+        displaySegments={source.liveTurn?.displaySegments}
         assistantLabel={source.herdr.assistantLabel}
         showHeader={!source.herdr.trailing.openAssistantTurn}
         runId={source.herdr.liveRunId}

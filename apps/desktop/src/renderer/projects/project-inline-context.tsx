@@ -6,7 +6,7 @@
  * Strictly consumes host-projected segments — ZERO duplicate regex parsing.
  */
 
-import { createContext, Fragment, useContext } from 'react'
+import { createContext, useContext } from 'react'
 import type {
   CanonicalDisplaySegment,
   CanonicalProjectInline,
@@ -18,8 +18,6 @@ import type {
   ProjectThreadRef,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
-import { styles as msgStyles } from '../components/message-styles.ts'
-import { ReplyText } from '../components/streaming-markdown.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import {
   type ProposalStartOverrides,
@@ -149,268 +147,54 @@ function hydrateP2PFromSegment(
   }
 }
 
-type RenderGroup =
-  | {
-      kind: 'inline_run'
-      id: string
-      segments: Array<
-        | Extract<CanonicalDisplaySegment, { kind: 'prose' }>
-        | {
-            kind: 'project_inline'
-            id: string
-            inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
-          }
-      >
-    }
-  | { kind: 'block'; segment: CanonicalDisplaySegment }
-
-function isSimpleInlineProse(markdown: string): boolean {
-  return (
-    !markdown.includes('\n\n') &&
-    !/^\s*(?:#|>|- |\* |\d+\. |\|)/m.test(markdown)
-  )
-}
-
-function expandProseParagraphs(
-  segments: readonly CanonicalDisplaySegment[],
-): CanonicalDisplaySegment[] {
-  const out: CanonicalDisplaySegment[] = []
-  for (const seg of segments) {
-    if (seg.kind !== 'prose' || !seg.markdown.includes('\n\n')) {
-      out.push(seg)
-      continue
-    }
-    const parts = seg.markdown.split(/\n{2,}/)
-    for (let p = 0; p < parts.length; p++) {
-      const part = parts[p]!.trim()
-      if (!part) continue
-      out.push({
-        ...seg,
-        id: p === 0 ? seg.id : `${seg.id}:p${p}`,
-        markdown: part,
-      })
-    }
-  }
-  return out
-}
-
-function groupDisplaySegments(
-  rawSegments: readonly CanonicalDisplaySegment[],
-): RenderGroup[] {
-  const segments = expandProseParagraphs(rawSegments)
-  const groups: RenderGroup[] = []
-  let i = 0
-  while (i < segments.length) {
-    const seg = segments[i]!
-    const isThreadPill =
-      seg.kind === 'project_inline' && seg.inline.kind === 'thread_pill'
-    const next = segments[i + 1]
-    const nextIsPill =
-      next?.kind === 'project_inline' && next.inline.kind === 'thread_pill'
-
-    if (
-      isThreadPill ||
-      (seg.kind === 'prose' && nextIsPill && isSimpleInlineProse(seg.markdown))
-    ) {
-      const run: Extract<RenderGroup, { kind: 'inline_run' }>['segments'] = []
-      while (i < segments.length) {
-        const cur = segments[i]!
-        if (
-          cur.kind === 'project_inline' &&
-          cur.inline.kind === 'thread_pill'
-        ) {
-          run.push({ kind: 'project_inline', id: cur.id, inline: cur.inline })
-          i++
-          continue
-        }
-        if (cur.kind === 'prose' && isSimpleInlineProse(cur.markdown)) {
-          const prev = run[run.length - 1]
-          // Stop before a second consecutive prose paragraph (blank line separated).
-          if (prev && prev.kind === 'prose') break
-          run.push(cur)
-          i++
-          continue
-        }
-        break
-      }
-      groups.push({ kind: 'inline_run', id: run[0]!.id, segments: run })
-      continue
-    }
-
-    groups.push({ kind: 'block', segment: seg })
-    i++
-  }
-  return groups
-}
-
-export function ProjectDisplaySegmentsView({
-  segments,
-  sessionId,
-  runId,
-  messageId,
-  live = false,
+export function ProjectInlineSegment({
+  inline,
 }: {
-  segments: readonly CanonicalDisplaySegment[]
-  sessionId?: string
-  runId?: string
-  messageId?: string
-  live?: boolean
+  inline: CanonicalProjectInline
 }) {
   const ctx = useProjectInlineContext()
   if (!ctx) return null
 
-  const groups = groupDisplaySegments(segments)
+  if (inline.kind === 'thread_pill') {
+    const thread = ctx.threadsById.get(inline.threadId)
+    return (
+      <ThreadInlinePill
+        threadId={inline.threadId}
+        label={inline.label || thread?.title || inline.threadId}
+        status={
+          ctx.effectiveStatusById.get(inline.threadId) ??
+          thread?.status ??
+          inline.status
+        }
+        active={ctx.activeThreadId === inline.threadId}
+        onOpen={ctx.onOpenThread}
+      />
+    )
+  }
 
+  if (inline.kind === 'propose_threads_card') {
+    const proposal = hydrateProposalFromSegment(inline, ctx)
+    return (
+      <ProposeThreadsCard
+        proposal={proposal}
+        defaultEngine={ctx.defaultThreadEngine}
+        onStartItem={ctx.onStartProposalItem}
+        onDismissItem={ctx.onDismissProposalItem}
+        onStartAll={ctx.onStartAllProposal}
+        onOpenThread={ctx.onOpenThread}
+      />
+    )
+  }
+
+  const req = hydrateP2PFromSegment(inline, ctx)
   return (
-    <div className="flex flex-col gap-2.5" data-project-display-segments="true">
-      {groups.map((group) => {
-        if (group.kind === 'inline_run') {
-          return (
-            <div
-              key={group.id}
-              className={`${msgStyles.text} leading-[1.65]`}
-              data-project-inline-run="true"
-            >
-              {group.segments.map((item) => {
-                if (item.kind === 'project_inline') {
-                  const thread = ctx.threadsById.get(item.inline.threadId)
-                  const label =
-                    item.inline.label || thread?.title || item.inline.threadId
-                  const status =
-                    ctx.effectiveStatusById.get(item.inline.threadId) ??
-                    thread?.status ??
-                    item.inline.status
-                  return (
-                    <ThreadInlinePill
-                      key={item.id}
-                      threadId={item.inline.threadId}
-                      label={label}
-                      status={status}
-                      active={ctx.activeThreadId === item.inline.threadId}
-                      onOpen={ctx.onOpenThread}
-                    />
-                  )
-                }
-                return (
-                  <span
-                    key={item.id}
-                    className="inline [&>div]:inline [&>div>p]:inline"
-                  >
-                    <ReplyText
-                      text={item.markdown}
-                      live={live}
-                      sessionId={sessionId}
-                      runId={runId}
-                      messageId={messageId}
-                      blockKey={item.id}
-                      allowMdx={false}
-                    />
-                  </span>
-                )
-              })}
-            </div>
-          )
-        }
-
-        const seg = group.segment
-        switch (seg.kind) {
-          case 'prose':
-            return (
-              <ReplyText
-                key={seg.id}
-                text={seg.markdown}
-                live={live}
-                sessionId={sessionId}
-                runId={runId}
-                messageId={messageId}
-                blockKey={seg.id}
-                allowMdx={false}
-              />
-            )
-          case 'code': {
-            const fence = `\`\`\`${seg.lang}\n${seg.code}\n\`\`\``
-            return (
-              <ReplyText
-                key={seg.id}
-                text={fence}
-                live={live && !seg.isClosed}
-                sessionId={sessionId}
-                runId={runId}
-                messageId={messageId}
-                blockKey={seg.id}
-                allowMdx={false}
-              />
-            )
-          }
-          case 'mdx':
-            return (
-              <ReplyText
-                key={seg.id}
-                text={seg.source}
-                live={live && !seg.isClosed}
-                sessionId={sessionId}
-                runId={runId}
-                messageId={messageId}
-                blockKey={seg.id}
-                allowMdx
-              />
-            )
-          case 'project_inline': {
-            const inline = seg.inline
-            if (inline.kind === 'thread_pill') {
-              const thread = ctx.threadsById.get(inline.threadId)
-              return (
-                <ThreadInlinePill
-                  key={seg.id}
-                  threadId={inline.threadId}
-                  label={inline.label || thread?.title || inline.threadId}
-                  status={
-                    ctx.effectiveStatusById.get(inline.threadId) ??
-                    thread?.status ??
-                    inline.status
-                  }
-                  active={ctx.activeThreadId === inline.threadId}
-                  onOpen={ctx.onOpenThread}
-                />
-              )
-            }
-            if (inline.kind === 'propose_threads_card') {
-              const proposal = hydrateProposalFromSegment(inline, ctx)
-              return (
-                <ProposeThreadsCard
-                  key={seg.id}
-                  proposal={proposal}
-                  defaultEngine={ctx.defaultThreadEngine}
-                  onStartItem={ctx.onStartProposalItem}
-                  onDismissItem={ctx.onDismissProposalItem}
-                  onStartAll={ctx.onStartAllProposal}
-                  onOpenThread={ctx.onOpenThread}
-                />
-              )
-            }
-            const req = hydrateP2PFromSegment(inline, ctx)
-            return (
-              <P2PApprovalCard
-                key={seg.id}
-                request={req}
-                fromName={
-                  ctx.projectNameBySlug.get(req.fromProjectSlug) ??
-                  req.fromProjectSlug
-                }
-                toName={
-                  ctx.projectNameBySlug.get(req.toProjectSlug) ??
-                  req.toProjectSlug
-                }
-                onResolve={ctx.onResolveP2P}
-              />
-            )
-          }
-          case 'artifact_card':
-            return <Fragment key={seg.id} />
-          default:
-            return null
-        }
-      })}
-    </div>
+    <P2PApprovalCard
+      request={req}
+      fromName={
+        ctx.projectNameBySlug.get(req.fromProjectSlug) ?? req.fromProjectSlug
+      }
+      toName={ctx.projectNameBySlug.get(req.toProjectSlug) ?? req.toProjectSlug}
+      onResolve={ctx.onResolveP2P}
+    />
   )
 }
