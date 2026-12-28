@@ -181,7 +181,9 @@ export function sameHerdrSidebarSnapshot(
       a.sessionTitles === b.sessionTitles &&
       a.sidebarTree === b.sidebarTree &&
       a.sleeping === b.sleeping &&
-      a.archivedChats === b.archivedChats)
+      a.archivedChats === b.archivedChats &&
+      a.snoozed === b.snoozed &&
+      a.ongoing === b.ongoing)
   )
 }
 
@@ -212,6 +214,8 @@ export function useHerdrChatSnapshot<TPane>(
             connection: s.connection,
             scheduledSend: s.scheduledSends?.[terminal.address],
             sleeping: s.sleeping?.[terminal.address],
+            snooze: s.snoozed?.[terminal.address],
+            ongoing: s.ongoing?.[terminal.address],
           },
     (a, b) => {
       if (a === b) return true
@@ -225,6 +229,8 @@ export function useHerdrChatSnapshot<TPane>(
         a.connection === b.connection &&
         a.scheduledSend === b.scheduledSend &&
         a.sleeping === b.sleeping &&
+        a.snooze === b.snooze &&
+        a.ongoing === b.ongoing &&
         a.tabPanes.length === b.tabPanes.length &&
         a.tabPanes.every((pane, i) => shallowEqual(pane, b.tabPanes[i]))
       )
@@ -253,6 +259,12 @@ export function useHerdrChatSnapshot<TPane>(
         : {}),
       ...(storeMeta.sleeping
         ? { sleeping: { [terminal.address]: storeMeta.sleeping } }
+        : {}),
+      ...(storeMeta.snooze
+        ? { snoozed: { [terminal.address]: storeMeta.snooze } }
+        : {}),
+      ...(storeMeta.ongoing
+        ? { ongoing: { [terminal.address]: storeMeta.ongoing } }
         : {}),
     }
   }, [snapshotProp, storeMeta, terminal])

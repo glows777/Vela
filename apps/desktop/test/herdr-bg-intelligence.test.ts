@@ -635,10 +635,12 @@ describe('HerdrStepSummaryService (real node:sqlite WAL cache + breaker + concur
     svc1.dispose()
 
     // Verify private SQLite file uses WAL mode and Core vela.db is NEVER created.
+    // Open read-write because a closed WAL DB has no `-shm` file, which causes
+    // SQLite `{ readOnly: true }` opens to fail with SQLITE_CANTOPEN (14) on macOS.
     const dbFile = join(userDataDir, STEP_SUMMARY_DB_FILENAME)
     expect(existsSync(dbFile)).toBe(true)
     expect(existsSync(join(userDataDir, 'vela.db'))).toBe(false)
-    const verifyDb = new DatabaseSync(dbFile, { readOnly: true })
+    const verifyDb = new DatabaseSync(dbFile)
     const journalMode = verifyDb.prepare('PRAGMA journal_mode').get() as {
       journal_mode?: string
     }

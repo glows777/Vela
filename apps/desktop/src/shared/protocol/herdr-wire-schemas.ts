@@ -23,6 +23,10 @@ import {
   HerdrTransportRetryStateSchema,
 } from './herdr-ops-schemas.ts'
 import { HerdrTerminalQueueStateSchema } from './herdr-queue-schemas.ts'
+import {
+  HerdrOngoingStateSchema,
+  HerdrSnoozeStateSchema,
+} from './herdr-snooze-ongoing-schemas.ts'
 
 export {
   HerdrPtyHeadroomSchema,
@@ -246,6 +250,8 @@ export const HerdrSnapshotSchema = z
       .optional(),
     ptyHeadroom: HerdrPtyHeadroomSchema.optional(),
     scheduledSends: z.record(z.string(), HerdrScheduledSendSchema).optional(),
+    snoozed: z.record(z.string(), HerdrSnoozeStateSchema).optional(),
+    ongoing: z.record(z.string(), HerdrOngoingStateSchema).optional(),
     archivedChats: z.array(HerdrArchivedChatSchema).optional(),
     error: z.string().optional(),
   })

@@ -9,10 +9,12 @@ import {
   type HerdrArchivedChat,
   type HerdrConnectionState,
   type HerdrMachine,
+  type HerdrOngoingState,
   type HerdrPtyHeadroom,
   type HerdrScheduledSend,
   type HerdrSleepState,
   type HerdrSnapshot,
+  type HerdrSnoozeState,
   type HerdrTemplate,
   type HerdrTerminal,
   type HerdrTerminalQueueState,
@@ -67,6 +69,66 @@ export type HerdrSnapshotDeltaUpdate = {
   delta: HerdrSnapshotDelta | null
 }
 
+export type HerdrClientOverlays = {
+  sessionTitles: Record<string, string>
+  queues: Record<string, HerdrTerminalQueueState>
+  sleeping: Record<string, HerdrSleepState>
+  transportRetries: Record<string, HerdrTransportRetryState>
+  ptyHeadroom?: HerdrPtyHeadroom
+  scheduledSends: Record<string, HerdrScheduledSend>
+  snoozed: Record<string, HerdrSnoozeState>
+  ongoing: Record<string, HerdrOngoingState>
+  archivedChats: HerdrArchivedChat[]
+}
+
+export function createEmptyHerdrOverlays(): HerdrClientOverlays {
+  return {
+    sessionTitles: {},
+    queues: {},
+    sleeping: {},
+    transportRetries: {},
+    scheduledSends: {},
+    snoozed: {},
+    ongoing: {},
+    archivedChats: [],
+  }
+}
+
+export function resetVolatileHerdrOverlays(
+  overlays: HerdrClientOverlays,
+): void {
+  overlays.sessionTitles = {}
+  overlays.queues = {}
+  overlays.transportRetries = {}
+  overlays.ongoing = {}
+}
+
+export function applyHerdrMapOverlay<
+  K extends
+    | 'sessionTitles'
+    | 'queues'
+    | 'sleeping'
+    | 'transportRetries'
+    | 'scheduledSends'
+    | 'snoozed'
+    | 'ongoing',
+>(
+  overlays: HerdrClientOverlays,
+  key: K,
+  next: Readonly<HerdrClientOverlays[K]>,
+  skipEmpty = false,
+): boolean {
+  if (
+    skipEmpty &&
+    Object.keys(overlays[key]).length === 0 &&
+    Object.keys(next).length === 0
+  ) {
+    return false
+  }
+  overlays[key] = { ...next } as HerdrClientOverlays[K]
+  return true
+}
+
 export type HerdrSnapshotBuildState = {
   connection: HerdrConnectionState
   socketPath: string | null
@@ -84,6 +146,8 @@ export type HerdrSnapshotBuildState = {
   transportRetries: Readonly<Record<string, HerdrTransportRetryState>>
   ptyHeadroom?: HerdrPtyHeadroom
   scheduledSends?: Readonly<Record<string, HerdrScheduledSend>>
+  snoozed?: Readonly<Record<string, HerdrSnoozeState>>
+  ongoing?: Readonly<Record<string, HerdrOngoingState>>
   archivedChats?: readonly HerdrArchivedChat[]
   lastError?: string
 }
@@ -143,6 +207,10 @@ export function buildReconciledHerdrSnapshot(
   const hasScheduledSends =
     state.scheduledSends !== undefined &&
     Object.keys(state.scheduledSends).length > 0
+  const hasSnoozed =
+    state.snoozed !== undefined && Object.keys(state.snoozed).length > 0
+  const hasOngoing =
+    state.ongoing !== undefined && Object.keys(state.ongoing).length > 0
   const hasArchivedChats =
     state.archivedChats !== undefined && state.archivedChats.length > 0
   const base: Omit<HerdrSnapshot, 'sidebarTree'> = {
@@ -164,6 +232,8 @@ export function buildReconciledHerdrSnapshot(
     ...(hasScheduledSends
       ? { scheduledSends: { ...state.scheduledSends } }
       : {}),
+    ...(hasSnoozed ? { snoozed: { ...state.snoozed } } : {}),
+    ...(hasOngoing ? { ongoing: { ...state.ongoing } } : {}),
     ...(hasArchivedChats ? { archivedChats: [...state.archivedChats!] } : {}),
     ...(state.lastError ? { error: state.lastError } : {}),
   }

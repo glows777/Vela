@@ -194,6 +194,9 @@ export async function createBridgeServer(
     getHerdrSettings: () => runtime.getSettings(),
     fetchFn: options.fetchFn,
     isHerdrFrontmost: options.isHerdrFrontmost,
+    isTerminalSnoozed: (address) => runtime.snoozeService.isSnoozed(address),
+    awaitSnoozeCheck: (address) =>
+      runtime.snoozeService.awaitPendingEvaluation(address),
     env: options.notificationEnv,
     onDeliveryError: (channel, error) => {
       options.onError?.(`webhook:${channel}`, error)

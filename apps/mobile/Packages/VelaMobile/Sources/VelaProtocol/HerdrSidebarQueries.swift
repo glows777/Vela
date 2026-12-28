@@ -173,6 +173,35 @@ public enum HerdrSidebarQueries {
         snapshot?.scheduledSends?[address]
     }
 
+    public static func snoozeState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrSnoozeState? {
+        snapshot?.snoozed?[address]
+    }
+
+    public static func snoozedEntries(
+        in snapshot: HerdrSnapshot?,
+        excludingProjectTerminals: Bool = false
+    ) -> [HerdrSnoozeState] {
+        guard let snapshot, snapshot.connection == .connected, let snoozed = snapshot.snoozed else {
+            return []
+        }
+        let byAddr = Dictionary(uniqueKeysWithValues: snapshot.terminals.map { ($0.address, $0) })
+        return snoozed.values
+            .filter { entry in
+                if let terminal = byAddr[entry.terminal] {
+                    if excludingProjectTerminals && terminal.isProjectTerminal { return false }
+                    if !terminal.isLive && snapshot.sleeping?[entry.terminal] == nil { return false }
+                }
+                return true
+            }
+            .sorted { a, b in
+                a.resumeAtMs != b.resumeAtMs ? a.resumeAtMs < b.resumeAtMs : a.terminal < b.terminal
+            }
+    }
+
+    public static func ongoingState(for address: String, in snapshot: HerdrSnapshot?) -> HerdrOngoingState? {
+        snapshot?.ongoing?[address]
+    }
+
     public static func archivedChats(in snapshot: HerdrSnapshot?) -> [HerdrArchivedChat] {
         snapshot?.archivedChats ?? []
     }
@@ -183,7 +212,11 @@ public enum HerdrSidebarQueries {
     ) -> [HerdrSidebarTreeItem] {
         let items = allItems(in: snapshot)
         return items
-            .filter { $0.tone == .waiting && (!excludingProjectTerminals || !$0.terminal.isProjectTerminal) }
+            .filter {
+                $0.tone == .waiting
+                    && snapshot.snoozed?[$0.terminal.address] == nil
+                    && (!excludingProjectTerminals || !$0.terminal.isProjectTerminal)
+            }
             .sorted { a, b in
                 a.activityMs != b.activityMs ? a.activityMs > b.activityMs : a.terminal.address < b.terminal.address
             }

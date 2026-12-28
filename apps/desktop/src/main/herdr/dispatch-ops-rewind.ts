@@ -76,6 +76,7 @@ export async function dispatchHerdrOpsRewindRequest(
           req.method === 'sendQueuedNow')
       ) {
         extras?.transportRetryService?.cancel(qTerminal)
+        extras?.snoozeService?.cancelOnManualInput(qTerminal)
         if (extras?.sleepService) {
           const awakeAddr =
             await extras.sleepService.ensureAwakeForSend(qTerminal)
@@ -156,6 +157,7 @@ export async function dispatchHerdrOpsRewindRequest(
       )
       transcriptService?.markTerminalClosed(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
+      extras?.snoozeService?.forgetTerminal(req.terminal)
       extras?.transportRetryService?.cancel(req.terminal)
       return archived
     }

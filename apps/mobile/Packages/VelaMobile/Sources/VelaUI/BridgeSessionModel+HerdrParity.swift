@@ -29,6 +29,18 @@ extension BridgeSessionModel {
         HerdrSidebarQueries.archivedChats(in: snapshot)
     }
 
+    public func snoozeState(for address: String) -> HerdrSnoozeState? {
+        HerdrSidebarQueries.snoozeState(for: address, in: snapshot)
+    }
+
+    public var snoozedEntries: [HerdrSnoozeState] {
+        HerdrSidebarQueries.snoozedEntries(in: snapshot, excludingProjectTerminals: true)
+    }
+
+    public func ongoingState(for address: String) -> HerdrOngoingState? {
+        HerdrSidebarQueries.ongoingState(for: address, in: snapshot)
+    }
+
     public func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
         try await client.sendRequest(
             scope: .herdr,
@@ -181,6 +193,35 @@ extension BridgeSessionModel {
         )
         optimisticScheduledSends.removeValue(forKey: terminal)
         return sent
+    }
+
+    // MARK: Snoozed Auto-Resume
+
+    public func snoozeTerminal(_ input: HerdrSnoozeTerminalInput) async throws -> HerdrSnoozeState {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.snoozeTerminal(input: input),
+            as: HerdrSnoozeState.self
+        )
+    }
+
+    @discardableResult
+    public func resumeSnoozedNow(terminal: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.resumeSnoozedNow(terminal: terminal),
+            as: Bool.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+    }
+
+    @discardableResult
+    public func cancelSnooze(terminal: String) async throws -> Bool {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.cancelSnooze(terminal: terminal),
+            as: Bool.self
+        )
     }
 
     // MARK: Archived Chats
