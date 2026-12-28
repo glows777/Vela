@@ -23,7 +23,19 @@ declare global {
       refreshCalls: Array<{ includeRemote?: boolean; forceRemote?: boolean }>
       quotaCalls: Array<{ force?: boolean }>
       includedUpdates: Array<Record<string, boolean>>
-      setMode: (mode: 'normal' | 'empty' | 'error') => void
+      setMode: (
+        mode:
+          | 'normal'
+          | 'empty'
+          | 'error'
+          | 'day-error'
+          | 'stats-error-after-refresh',
+      ) => void
+      setRefreshDelayMs: (ms: number) => void
+      setPlanBehavior: (opts: {
+        delayMs?: number
+        failEngines?: string[]
+      }) => void
       setTheme: (theme: SettingsState['theme']) => void
       setLocale: (locale: 'en' | 'zh-Hans') => void
     }
@@ -51,7 +63,15 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
     ({ settings }: { settings: SettingsState }) => {
       const listeners = new Set<(event: Event) => void>()
       let currentSettings: SettingsState = { ...settings }
-      let mode: 'normal' | 'empty' | 'error' = 'normal'
+      let mode:
+        | 'normal'
+        | 'empty'
+        | 'error'
+        | 'day-error'
+        | 'stats-error-after-refresh' = 'normal'
+      let refreshDelayMs = 0
+      let planDelayMs = 0
+      let planFailEngines = new Set<string>()
       let includedEngines: Record<string, boolean> = {
         claude: false,
         codex: true,
@@ -173,12 +193,13 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
         const activityData = Array.from({ length: 365 }, (_, idx) => {
           const d = new Date(Date.UTC(2026, 0, 1 + idx))
           const iso = d.toISOString().slice(0, 10)
+          const isToday = idx === 364
           return {
             date: iso,
-            totalTokens: (idx % 5) * 250_000,
-            turns: (idx % 5) * 8,
-            costUsd: (idx % 5) * 0.4,
-            level: idx % 5,
+            totalTokens: isToday ? 2_840_000 : (idx % 5) * 250_000,
+            turns: isToday ? 76 : (idx % 5) * 8,
+            costUsd: isToday ? 4.2 : (idx % 5) * 0.4,
+            level: isToday ? 4 : idx % 5,
           }
         })
 
@@ -495,6 +516,13 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
         setMode: (next) => {
           mode = next
         },
+        setRefreshDelayMs: (ms) => {
+          refreshDelayMs = ms
+        },
+        setPlanBehavior: (opts) => {
+          planDelayMs = opts.delayMs ?? 0
+          planFailEngines = new Set(opts.failEngines ?? [])
+        },
         setTheme: (theme) => {
           currentSettings = { ...currentSettings, theme }
           emit({ type: 'settings', value: currentSettings })
@@ -546,6 +574,12 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
             if (mode === 'error') {
               throw new Error('Simulated usage store failure')
             }
+            if (mode === 'stats-error-after-refresh') {
+              throw new Error('Simulated post-refresh stats failure')
+            }
+            if (mode === 'day-error' && query.date) {
+              throw new Error('Simulated day drill failure')
+            }
             return makeStats(query)
           },
           getQuotas: async (input = {}) => {
@@ -554,6 +588,9 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
           },
           refresh: async (input = {}) => {
             refreshCalls.push(input)
+            if (refreshDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, refreshDelayMs))
+            }
             if (mode === 'error') {
               throw new Error('Simulated usage refresh failure')
             }
@@ -577,6 +614,14 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
           }),
           setIncludedEngines: async (next): Promise<UsagePreferences> => {
             includedUpdates.push({ ...next })
+            if (planDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, planDelayMs))
+            }
+            for (const eng of planFailEngines) {
+              if (next[eng] !== includedEngines[eng]) {
+                throw new Error(`Simulated plan save failure for ${eng}`)
+              }
+            }
             includedEngines = { ...next }
             return { includedEngines: { ...includedEngines } }
           },
@@ -699,15 +744,102 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
     expect(lightGeom.docOverflow).toBeLessThanOrEqual(0)
     expect(lightGeom.usageOverflow).toBeLessThanOrEqual(0)
 
-    // 4. Switch chart metric via MacSegmented (`Tokens` -> `Cost` -> `Turns`) & check persistent bars + legend dimming.
+    // 4. Switch chart metric via MacSegmented (`Tokens` -> `Cost`) & verify Y-axis tick + bar height change & legend dimming.
+    const yTicksBefore = await page
+      .locator('[data-usage-daily-chart="true"] svg text')
+      .allTextContents()
+    expect(yTicksBefore.some((txt) => /[MK]$/.test(txt))).toBe(true)
+
+    const claudeHeightsBefore = await page
+      .locator('[data-bar-engine="claude"]')
+      .evaluateAll((els) => els.map((e) => Number(e.getAttribute('height'))))
+
     const costMetricLabel = page
       .locator('[data-usage-daily-chart="true"] label')
       .filter({ hasText: 'Cost' })
       .first()
     await costMetricLabel.click()
-    expect(
-      await page.locator('[data-bar-engine="claude"]').count(),
-    ).toBeGreaterThan(0)
+    await page.waitForFunction(() =>
+      Array.from(
+        document.querySelectorAll('[data-usage-daily-chart="true"] svg text'),
+      ).some((el) => (el.textContent ?? '').startsWith('$')),
+    )
+    const claudeHeightsAfter = await page
+      .locator('[data-bar-engine="claude"]')
+      .evaluateAll((els) => els.map((e) => Number(e.getAttribute('height'))))
+    expect(claudeHeightsAfter).not.toEqual(claudeHeightsBefore)
+
+    // B6 regression: hover lower-half and rightmost bar -> tooltip clamps inside paperCard with zero clipping.
+    const lastBar = page.locator('[data-usage-day-bar="2026-12-28"]')
+    const lastBarBox = await lastBar.boundingBox()
+    expect(lastBarBox).not.toBeNull()
+    await page.mouse.move(
+      lastBarBox!.x + lastBarBox!.width / 2,
+      lastBarBox!.y + lastBarBox!.height * 0.88,
+    )
+    await page
+      .locator(
+        '[data-usage-daily-chart="true"] [data-usage-tooltip="true"][data-visible="true"]',
+      )
+      .waitFor({ state: 'visible' })
+    const chartTipBounds = await page.evaluate(() => {
+      const card = document
+        .querySelector('[data-usage-daily-chart="true"]')!
+        .getBoundingClientRect()
+      const tip = document
+        .querySelector(
+          '[data-usage-daily-chart="true"] [data-usage-tooltip="true"]',
+        )!
+        .getBoundingClientRect()
+      return {
+        topOk: tip.top >= card.top - 1,
+        bottomOk: tip.bottom <= card.bottom + 1,
+        leftOk: tip.left >= card.left - 1,
+        rightOk: tip.right <= card.right + 1,
+      }
+    })
+    expect(chartTipBounds).toEqual({
+      topOk: true,
+      bottomOk: true,
+      leftOk: true,
+      rightOk: true,
+    })
+
+    // Also verify heatmap tooltip stays inside heatmap paperCard.
+    const heatCell = page.locator('[data-heat-date="2026-12-20"]')
+    const heatBox = await heatCell.boundingBox()
+    expect(heatBox).not.toBeNull()
+    await page.mouse.move(
+      heatBox!.x + heatBox!.width / 2,
+      heatBox!.y + heatBox!.height / 2,
+    )
+    await page
+      .locator(
+        '[data-usage-heatmap="true"] [data-usage-tooltip="true"][data-visible="true"]',
+      )
+      .waitFor({ state: 'visible' })
+    const heatTipBounds = await page.evaluate(() => {
+      const card = document
+        .querySelector('[data-usage-heatmap="true"]')!
+        .getBoundingClientRect()
+      const tip = document
+        .querySelector(
+          '[data-usage-heatmap="true"] [data-usage-tooltip="true"]',
+        )!
+        .getBoundingClientRect()
+      return {
+        topOk: tip.top >= card.top - 1,
+        bottomOk: tip.bottom <= card.bottom + 1,
+        leftOk: tip.left >= card.left - 1,
+        rightOk: tip.right <= card.right + 1,
+      }
+    })
+    expect(heatTipBounds).toEqual({
+      topOk: true,
+      bottomOk: true,
+      leftOk: true,
+      rightOk: true,
+    })
 
     await page.locator('[data-legend-engine="claude"]').click()
     expect(
@@ -745,11 +877,57 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       .locator('[data-usage-day-inspector="true"]')
       .waitFor({ state: 'detached' })
 
-    // 6. Test Plan pricing popover open -> toggle Codex switch -> Est. Cost updates live -> close.
+    // B4 regression: day-drill RPC failure -> Retry recovers, and Clear day / Esc clears alert banner.
+    await page.evaluate(() => window.__usageE2e?.setMode('day-error'))
+    await page.locator('[data-usage-day-bar="2026-12-21"]').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page
+        .locator('[data-usage-page="true"] [role="alert"]')
+        .textContent(),
+    ).toContain('Simulated day drill failure')
+
+    // Retry recovers when day-drill succeeds.
+    await page.evaluate(() => window.__usageE2e?.setMode('normal'))
+    await page.locator('[data-usage-page="true"] [role="alert"] button').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'detached' })
+
+    // Trigger day-error again and verify Clear day dismisses alert cleanly.
+    await page.evaluate(() => window.__usageE2e?.setMode('day-error'))
+    await page.locator('[data-usage-day-bar="2026-12-22"]').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'visible' })
+    await page.locator('[data-usage-clear-day="true"]').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'detached' })
+    await page.evaluate(() => window.__usageE2e?.setMode('normal'))
+
+    // 6. Test Plan pricing popover open -> B3 shortcut block while open -> toggle Codex -> B5 serialized rollback -> B7 narrow viewport bounds.
     await page.locator('[data-usage-plan-trigger="true"]').click()
     await page
       .locator('[data-usage-plan-popover="true"]')
       .waitFor({ state: 'visible' })
+
+    // B3: ⌘⇧1 must NOT switch period while Plan pricing popover is open.
+    const callsBeforeBlockedShortcut = await page.evaluate(
+      () => window.__usageE2e?.statsCalls.length ?? 0,
+    )
+    const dayShortcut =
+      process.platform === 'darwin'
+        ? 'Meta+Shift+Digit1'
+        : 'Control+Shift+Digit1'
+    await page.keyboard.press(dayShortcut)
+    await page.waitForTimeout(80)
+    expect(
+      await page.evaluate(() => window.__usageE2e?.statsCalls.length ?? 0),
+    ).toBe(callsBeforeBlockedShortcut)
+
     await page.locator('[data-plan-switch="codex"]').click()
 
     await page.waitForFunction(() => {
@@ -762,45 +940,172 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       return costText.includes('$36.48')
     })
 
+    // B5 rollback test: fail claude toggle and verify codex=false stays confirmed while claude rolls back to false.
+    await page.evaluate(() =>
+      window.__usageE2e?.setPlanBehavior({
+        delayMs: 30,
+        failEngines: ['claude'],
+      }),
+    )
+    await page.locator('[data-plan-switch="claude"]').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page
+        .locator('[data-plan-switch="claude"]')
+        .getAttribute('aria-checked'),
+    ).toBe('false')
+    expect(
+      await page
+        .locator('[data-plan-switch="codex"]')
+        .getAttribute('aria-checked'),
+    ).toBe('false')
+    await page.evaluate(() =>
+      window.__usageE2e?.setPlanBehavior({ delayMs: 0, failEngines: [] }),
+    )
+
     // Close Plan pricing popover with Escape.
     await page.keyboard.press('Escape')
     await page
       .locator('[data-usage-plan-popover="true"]')
       .waitFor({ state: 'detached' })
 
-    // 7. Test scoped period keyboard shortcut (⌘⇧2 / Ctrl+Shift+2 -> 7D / week).
-    const shortcut =
+    // B7 regression: narrow 860x760 viewport with sidebar open -> Plan pricing popover clamps cleanly inside viewport,
+    // and KPI's "Plan pricing" trigger toggles cleanly without capture-close+reopen clash.
+    await page.setViewportSize({ width: 860, height: 760 })
+    await page
+      .locator('[data-usage-kpi-ribbon="true"] [data-usage-plan-opener="true"]')
+      .click()
+    await page
+      .locator('[data-usage-plan-popover="true"]')
+      .waitFor({ state: 'visible' })
+    const narrowPopBounds = await page.evaluate(() => {
+      const rect = document
+        .querySelector('[data-usage-plan-popover="true"]')!
+        .getBoundingClientRect()
+      return {
+        left: rect.left,
+        right: rect.right,
+        winW: window.innerWidth,
+      }
+    })
+    expect(narrowPopBounds.left).toBeGreaterThanOrEqual(0)
+    expect(narrowPopBounds.right).toBeLessThanOrEqual(narrowPopBounds.winW)
+    // Clicking the KPI opener again closes cleanly instead of closing+reopening.
+    await page
+      .locator('[data-usage-kpi-ribbon="true"] [data-usage-plan-opener="true"]')
+      .click()
+    await page
+      .locator('[data-usage-plan-popover="true"]')
+      .waitFor({ state: 'detached' })
+    await page.setViewportSize({ width: 1280, height: 820 })
+
+    // 7. B3 regression: click <MacSegmented> (`7D` radio focus), then immediately press ⌘⇧1 -> Today works!
+    const weekLabel = page
+      .locator('[data-usage-page="true"] [role="radiogroup"]')
+      .first()
+      .locator('label')
+      .filter({ hasText: '7D' })
+    await weekLabel.click()
+    await page.waitForFunction(() =>
+      (window.__usageE2e?.statsCalls ?? []).some((c) => c.period === 'week'),
+    )
+    await page.keyboard.press(dayShortcut)
+    await page.waitForFunction(() => {
+      const calls = window.__usageE2e?.statsCalls ?? []
+      return calls[calls.length - 1]?.period === 'day'
+    })
+    const weekShortcut =
       process.platform === 'darwin'
         ? 'Meta+Shift+Digit2'
         : 'Control+Shift+Digit2'
-    await page.keyboard.press(shortcut)
+    await page.keyboard.press(weekShortcut)
     await page.waitForFunction(() => {
       const calls = window.__usageE2e?.statsCalls ?? []
-      return calls.some((c) => c.period === 'week')
+      return calls[calls.length - 1]?.period === 'week'
     })
 
-    // 8. Test sorting column header on Model Table (`Model`).
-    await page.locator('[data-sort-col="model"]').click()
-    const firstRowKey = await page
+    // 8. Test sorting column header on Model Table (verify actual row order flips desc <-> asc).
+    const orderBeforeSort = await page
       .locator('[data-usage-model-row]')
-      .first()
-      .getAttribute('data-usage-model-row')
-    expect(firstRowKey).toBe('claude:claude-opus-5-5')
+      .evaluateAll((els) =>
+        els.map((el) => el.getAttribute('data-usage-model-row')),
+      )
+    await page.locator('[data-sort-col="model"]').click()
+    const orderAsc = await page
+      .locator('[data-usage-model-row]')
+      .evaluateAll((els) =>
+        els.map((el) => el.getAttribute('data-usage-model-row')),
+      )
+    expect(orderAsc[0]).toBe('claude:claude-opus-5-5')
+    expect(orderAsc[orderAsc.length - 1]).toBe('pi:qwen-3.5-coder-local')
+    await page.locator('[data-sort-col="model"]').click()
+    const orderDesc = await page
+      .locator('[data-usage-model-row]')
+      .evaluateAll((els) =>
+        els.map((el) => el.getAttribute('data-usage-model-row')),
+      )
+    expect(orderDesc[0]).toBe('pi:qwen-3.5-coder-local')
+    expect(orderDesc).not.toEqual(orderAsc)
+    expect(orderDesc).not.toEqual(orderBeforeSort)
 
-    // 9. Test Refresh button invokes refresh({ includeRemote: true, forceRemote: true }) + getQuotas({ force: true }).
-    await page.locator('[data-usage-refresh="true"]').click()
-    await page.waitForFunction(
-      () => (window.__usageE2e?.refreshCalls.length ?? 0) >= 1,
+    // 9. Test Refresh button + B5 false-Synced guard + B5 mid-refresh period change.
+    await page.evaluate(() =>
+      window.__usageE2e?.setMode('stats-error-after-refresh'),
     )
-    const refreshMeta = await page.evaluate(() => ({
-      refresh: window.__usageE2e?.refreshCalls[0],
-      forcedQuota: window.__usageE2e?.quotaCalls.some((q) => q.force === true),
-    }))
+    await page.locator('[data-usage-refresh="true"]').click()
+    await page
+      .locator('[data-usage-page="true"] [role="alert"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page
+        .locator('[data-usage-refresh="true"] .vela-usage-refresh-slot')
+        .getAttribute('data-state'),
+    ).toBe('idle')
+    expect(
+      await page.locator('[data-usage-refresh="true"]').textContent(),
+    ).not.toContain('Synced')
+
+    // Normal refresh + period switch mid-refresh uses latest period (30D / month), not stale 7D.
+    await page.evaluate(() => {
+      window.__usageE2e?.setMode('normal')
+      window.__usageE2e?.setRefreshDelayMs(80)
+    })
+    await page.locator('[data-usage-refresh="true"]').click()
+    const monthShortcut =
+      process.platform === 'darwin'
+        ? 'Meta+Shift+Digit3'
+        : 'Control+Shift+Digit3'
+    await page.keyboard.press(monthShortcut)
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-usage-refresh="true"] .vela-usage-refresh-slot')
+          ?.getAttribute('data-state') === 'done',
+    )
+    const refreshMeta = await page.evaluate(() => {
+      return {
+        refresh: window.__usageE2e?.refreshCalls[0],
+        forcedQuota: window.__usageE2e?.quotaCalls.some(
+          (q) => q.force === true,
+        ),
+        lastPeriod:
+          window.__usageE2e?.statsCalls[window.__usageE2e.statsCalls.length - 1]
+            ?.period,
+        checkedPeriod: document.querySelector<HTMLInputElement>(
+          '[data-usage-page="true"] [role="radiogroup"] input:checked',
+        )?.value,
+      }
+    })
     expect(refreshMeta.refresh).toEqual({
       includeRemote: true,
       forceRemote: true,
     })
     expect(refreshMeta.forcedQuota).toBe(true)
+    expect(refreshMeta.lastPeriod).toBe('month')
+    expect(refreshMeta.checkedPeriod).toBe('month')
+    await page.evaluate(() => window.__usageE2e?.setRefreshDelayMs(0))
 
     // 10. Verify Home status-line quiet link navigates back to Usage with today token readout.
     const sidebarHomeBtn = page
@@ -814,7 +1119,44 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
     await homeUsageLink.click()
     await page.locator('[data-usage-page="true"]').waitFor({ state: 'visible' })
 
-    // 11. Switch to Dark theme & verify 0 horizontal overflow in Dark mode at 1280x820.
+    // 11. B1 regression: System Dark (Vela preset) & High-Contrast resolve proper CSS custom properties + 0 overflow.
+    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'none' })
+    const systemDarkVelaTokens = await page.evaluate(() => {
+      const root = document.documentElement
+      const prevTheme = root.dataset.theme
+      const prevPreset = root.dataset.themePreset
+      delete root.dataset.theme
+      delete root.dataset.themePreset
+      const cs = getComputedStyle(root)
+      const res = {
+        codex: cs.getPropertyValue('--vela-usage-eng-codex').trim(),
+        heat0: cs.getPropertyValue('--vela-usage-heat-0').trim(),
+      }
+      if (prevTheme) root.dataset.theme = prevTheme
+      if (prevPreset) root.dataset.themePreset = prevPreset
+      return res
+    })
+    expect(systemDarkVelaTokens.codex).toBe('#dcdce2')
+    expect(systemDarkVelaTokens.heat0).toBe('#1d1d22')
+
+    await page.emulateMedia({ colorScheme: 'light', forcedColors: 'active' })
+    const systemHcTokens = await page.evaluate(() => {
+      const root = document.documentElement
+      const prevTheme = root.dataset.theme
+      delete root.dataset.theme
+      const cs = getComputedStyle(root)
+      const res = {
+        codex: cs.getPropertyValue('--vela-usage-eng-codex').trim(),
+        heat0: cs.getPropertyValue('--vela-usage-heat-0').trim(),
+      }
+      if (prevTheme) root.dataset.theme = prevTheme
+      return res
+    })
+    expect(systemHcTokens.codex).toMatch(/^#000(?:000)?$/i)
+    expect(systemHcTokens.heat0).toMatch(/^#fff(?:fff)?$/i)
+    await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' })
+
+    // Switch to explicit Dark theme & verify 0 horizontal overflow in Dark mode at 1280x820.
     await page.evaluate(() => window.__usageE2e?.setTheme('dark'))
     await page.waitForFunction(
       () => document.documentElement.dataset.theme === 'dark',

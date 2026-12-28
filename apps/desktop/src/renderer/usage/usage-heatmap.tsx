@@ -134,7 +134,7 @@ export function UsageHeatmap({
     event: ReactPointerEvent<SVGRectElement>,
     cell: HeatCell,
   ) => {
-    const point = computeTooltipPoint(event, wrapRef.current, -62)
+    const point = computeTooltipPoint(event, wrapRef.current, true)
     if (point) setTooltip({ cell, point })
   }
 
@@ -221,6 +221,7 @@ export function UsageHeatmap({
           </div>
 
           <UsageChartTooltip
+            containerRef={wrapRef}
             point={tooltip?.point ?? null}
             heading={tooltip?.cell.date}
             value={

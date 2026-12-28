@@ -1,12 +1,11 @@
 /**
- * Pure formatting, bucketing, period-delta, and sorting helpers for the Usage page.
+ * Pure formatting, period-delta, and table-sorting helpers for the Usage page.
  */
 
 import type { SupportedLocale, TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   UsageActivityDay,
-  UsageDailyBucket,
-  UsageDailyEngineSlice,
+  UsageCostStatus,
   UsageEngine,
   UsageModelBreakdown,
   UsagePeriod,
@@ -22,15 +21,6 @@ export const TRACKED_ENGINES: readonly UsageTrackedEngine[] = [
   'pi',
 ]
 
-export const CHART_STACK_ORDER: readonly UsageEngine[] = [
-  'claude',
-  'codex',
-  'agy',
-  'vela',
-  'pi',
-  'aux',
-]
-
 export const USAGE_PERIODS: readonly UsagePeriod[] = [
   'day',
   'week',
@@ -38,8 +28,6 @@ export const USAGE_PERIODS: readonly UsagePeriod[] = [
   'year',
   'all',
 ]
-
-export type UsageChartMetric = 'tokens' | 'cost' | 'turns'
 
 export type UsageModelSortKey =
   | 'model'
@@ -53,17 +41,6 @@ export type UsageModelSortKey =
   | 'costUsd'
 
 export type SortDirection = 'asc' | 'desc'
-
-export interface UsageChartBucket {
-  readonly key: string
-  readonly label: string
-  readonly isMonth: boolean
-  readonly totalTokens: number
-  readonly costUsd: number
-  readonly turns: number
-  readonly cacheHitRate: number
-  readonly byEngine: Readonly<Record<string, UsageDailyEngineSlice>>
-}
 
 const ENGINE_COLOR_VAR: Readonly<Record<UsageEngine, string>> = {
   claude: '--vela-usage-eng-claude',
@@ -115,6 +92,17 @@ export function formatCostUsd(value: number): string {
   return `$${c.toFixed(2)}`
 }
 
+export function formatCostByStatus(
+  costUsd: number,
+  costStatus: UsageCostStatus,
+  turns: number,
+  t: TranslateFn,
+): string {
+  if (turns > 0 && costStatus === 'included') return t('nav.usage.included')
+  if (turns > 0 && costStatus === 'unknown') return '—'
+  return formatCostUsd(costUsd)
+}
+
 export function formatPercent(ratio: number, digits = 1): string {
   const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
   return `${(clamped * 100).toFixed(digits)}%`
@@ -140,11 +128,15 @@ export function formatRelativeSync(
   }
   const diffSec = Math.max(0, Math.floor((nowMs - lastSyncMs) / 1000))
   if (diffSec < 5) return t('nav.usage.syncedJustNow')
-  if (diffSec < 60) return t('nav.usage.syncedAgo', { age: `${diffSec}s` })
+  if (diffSec < 60) {
+    return t('nav.usage.syncedSecondsAgo', { count: diffSec })
+  }
   const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return t('nav.usage.syncedAgo', { age: `${diffMin}m` })
+  if (diffMin < 60) {
+    return t('nav.usage.syncedMinutesAgo', { count: diffMin })
+  }
   const diffHours = Math.floor(diffMin / 60)
-  return t('nav.usage.syncedAgo', { age: `${diffHours}h` })
+  return t('nav.usage.syncedHoursAgo', { count: diffHours })
 }
 
 export function formatQuotaReset(
@@ -216,117 +208,6 @@ export function computePreviousPeriodDelta(
   }
   if (prevTotal <= 0) return null
   return (currentTokens - prevTotal) / prevTotal
-}
-
-function formatMonthLabel(ym: string, locale: SupportedLocale): string {
-  const [y, m] = ym.split('-').map(Number)
-  if (!y || !m) return ym
-  try {
-    return new Intl.DateTimeFormat(locale === 'zh-Hans' ? 'zh-CN' : 'en-US', {
-      month: 'short',
-    }).format(new Date(Date.UTC(y, m - 1, 15)))
-  } catch {
-    return ym
-  }
-}
-
-function formatShortDayLabel(iso: string): string {
-  const parts = iso.split('-').map(Number)
-  if (parts.length !== 3 || !parts[1] || !parts[2]) return iso
-  return `${parts[1]}/${parts[2]}`
-}
-
-/** Groups long multi-month series (`year`/`all` with >45 active days) into monthly columns. */
-export function buildChartSeries(
-  byDate: readonly UsageDailyBucket[],
-  period: UsagePeriod,
-  locale: SupportedLocale,
-): UsageChartBucket[] {
-  const groupMonthly =
-    (period === 'year' || period === 'all') && byDate.length > 45
-  if (!groupMonthly) {
-    return byDate.map((b) => ({
-      key: b.date,
-      label: formatShortDayLabel(b.date),
-      isMonth: false,
-      totalTokens: b.totalTokens,
-      costUsd: b.costUsd,
-      turns: b.turns,
-      cacheHitRate: b.cacheHitRate,
-      byEngine: b.byEngine,
-    }))
-  }
-
-  const byMonth = new Map<
-    string,
-    {
-      inputTokens: number
-      cacheReadTokens: number
-      cacheWriteTokens: number
-      totalTokens: number
-      costUsd: number
-      turns: number
-      byEngine: Record<string, UsageDailyEngineSlice>
-    }
-  >()
-
-  for (const b of byDate) {
-    const ym = b.date.slice(0, 7)
-    let acc = byMonth.get(ym)
-    if (!acc) {
-      acc = {
-        inputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        totalTokens: 0,
-        costUsd: 0,
-        turns: 0,
-        byEngine: {},
-      }
-      byMonth.set(ym, acc)
-    }
-    acc.inputTokens += b.inputTokens
-    acc.cacheReadTokens += b.cacheReadTokens
-    acc.cacheWriteTokens += b.cacheWriteTokens
-    acc.totalTokens += b.totalTokens
-    acc.costUsd += b.costUsd
-    acc.turns += b.turns
-    for (const [eng, slice] of Object.entries(b.byEngine)) {
-      const prev = acc.byEngine[eng] ?? {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        tokens: 0,
-        turns: 0,
-        costUsd: 0,
-      }
-      prev.inputTokens += slice.inputTokens
-      prev.outputTokens += slice.outputTokens
-      prev.cacheReadTokens += slice.cacheReadTokens
-      prev.cacheWriteTokens += slice.cacheWriteTokens
-      prev.tokens += slice.tokens
-      prev.turns += slice.turns
-      prev.costUsd += slice.costUsd
-      acc.byEngine[eng] = prev
-    }
-  }
-
-  return [...byMonth.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([ym, acc]) => {
-      const denom = acc.inputTokens + acc.cacheReadTokens + acc.cacheWriteTokens
-      return {
-        key: ym,
-        label: formatMonthLabel(ym, locale),
-        isMonth: true,
-        totalTokens: acc.totalTokens,
-        costUsd: acc.costUsd,
-        turns: acc.turns,
-        cacheHitRate: denom > 0 ? acc.cacheReadTokens / denom : 0,
-        byEngine: acc.byEngine,
-      }
-    })
 }
 
 export function sortModelRows(

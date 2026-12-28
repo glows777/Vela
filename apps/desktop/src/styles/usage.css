@@ -2,7 +2,7 @@
  * All custom properties use `--vela-usage-*` and inherit canonical `--vela-*` easings/durations. */
 
 :root {
-  --vela-usage-warning: #b36b17;
+  --vela-usage-warning: #9a580b;
 
   --vela-usage-eng-claude: #c86446;
   --vela-usage-eng-codex: #202024;
@@ -19,11 +19,13 @@
   --vela-usage-heat-stroke: rgba(0, 0, 0, 0.06);
 }
 
-/* Vela Paper & Ink light preset (served natively without data-theme-preset). */
-:root:not([data-theme="dark"]):not([data-theme="high-contrast"]):not(
-  [data-theme-preset]
+/* Vela Paper & Ink light preset (zero-specificity :where exclusions so system dark/HC always win). */
+:root:where(
+  :not([data-theme="dark"]):not([data-theme="high-contrast"]):not(
+    [data-theme-preset]
+  )
 ) {
-  --vela-usage-warning: #ad6816;
+  --vela-usage-warning: #9a580b;
   --vela-usage-eng-claude: #c96848;
   --vela-usage-eng-codex: #183a3c;
   --vela-usage-eng-agy: #397288;
@@ -247,7 +249,7 @@
     transition: fill 120ms var(--vela-ease-standard);
   }
 
-  .vela-usage-bar-hit:hover {
+  .vela-usage-bar-hit[data-interactive="true"]:hover {
     fill: var(--vela-fill-quiet);
   }
 
@@ -324,7 +326,10 @@
     .vela-usage-bar-seg,
     .vela-usage-bar-fill,
     .vela-usage-tooltip,
-    .vela-usage-heat-cell {
+    .vela-usage-heat-cell,
+    .vela-usage-refresh-slot[data-state="spinning"]
+      .vela-usage-refresh-icon
+      svg {
       transition: none;
       animation: none;
     }

@@ -100,76 +100,87 @@ export function UsageModelTable({
             </tr>
           </thead>
           <tbody>
-            {sorted.map((row) => {
-              const isAux = row.engine === 'aux'
-              const iconEngine = isAux ? 'vela' : row.engine
-              return (
-                <tr
-                  key={`${row.engine}:${row.model}`}
-                  className="transition-[background-color] duration-[110ms] ease-standard hover:bg-menu-hover last:[&>td]:border-b-0"
-                  data-usage-model-row={`${row.engine}:${row.model}`}
+            {sorted.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={COLUMNS.length}
+                  className="px-[16px] py-[18px] text-center text-[12px] text-subtle"
                 >
-                  <td className={styles.td}>
-                    <span className={styles.modelCell}>
-                      <span>{row.model}</span>
-                      {isAux ? (
+                  {t('nav.usage.noActivity')}
+                </td>
+              </tr>
+            ) : (
+              sorted.map((row) => {
+                const isAux = row.engine === 'aux'
+                const iconEngine = isAux ? 'vela' : row.engine
+                return (
+                  <tr
+                    key={`${row.engine}:${row.model}`}
+                    className="transition-[background-color] duration-[110ms] ease-standard hover:bg-menu-hover last:[&>td]:border-b-0"
+                    data-usage-model-row={`${row.engine}:${row.model}`}
+                  >
+                    <td className={styles.td}>
+                      <span className={styles.modelCell}>
+                        <span>{row.model}</span>
+                        {isAux ? (
+                          <span
+                            className={`${styles.microBadge} font-mono`}
+                            data-aux-pill="true"
+                          >
+                            aux
+                          </span>
+                        ) : null}
+                      </span>
+                    </td>
+                    <td className={styles.td}>
+                      <span className={styles.engineCell}>
+                        <AgentIcon engine={iconEngine} size={14} />
+                        <span>{engineDisplayLabel(row.engine, t)}</span>
+                      </span>
+                    </td>
+                    <td className={styles.td}>{formatCount(row.turns)}</td>
+                    <td className={styles.td}>
+                      {formatCompactTokens(row.inputTokens)}
+                    </td>
+                    <td className={styles.td}>
+                      {formatCompactTokens(row.outputTokens)}
+                    </td>
+                    <td className={styles.td}>
+                      {formatCompactTokens(row.cacheReadTokens)}
+                    </td>
+                    <td className={styles.td}>
+                      {row.cacheWriteTokens > 0
+                        ? formatCompactTokens(row.cacheWriteTokens)
+                        : '—'}
+                    </td>
+                    <td className={styles.td}>
+                      {formatPercent(row.cacheHitRate)}
+                    </td>
+                    <td className={styles.td} data-cost-status={row.costStatus}>
+                      {row.costStatus === 'included' ? (
                         <span
-                          className={`${styles.microBadge} font-mono`}
-                          data-aux-pill="true"
+                          className={styles.costIncluded}
+                          title={t('nav.usage.includedTip')}
                         >
-                          aux
+                          {t('nav.usage.included')}
                         </span>
-                      ) : null}
-                    </span>
-                  </td>
-                  <td className={styles.td}>
-                    <span className={styles.engineCell}>
-                      <AgentIcon engine={iconEngine} size={14} />
-                      <span>{engineDisplayLabel(row.engine, t)}</span>
-                    </span>
-                  </td>
-                  <td className={styles.td}>{formatCount(row.turns)}</td>
-                  <td className={styles.td}>
-                    {formatCompactTokens(row.inputTokens)}
-                  </td>
-                  <td className={styles.td}>
-                    {formatCompactTokens(row.outputTokens)}
-                  </td>
-                  <td className={styles.td}>
-                    {formatCompactTokens(row.cacheReadTokens)}
-                  </td>
-                  <td className={styles.td}>
-                    {row.cacheWriteTokens > 0
-                      ? formatCompactTokens(row.cacheWriteTokens)
-                      : '—'}
-                  </td>
-                  <td className={styles.td}>
-                    {formatPercent(row.cacheHitRate)}
-                  </td>
-                  <td className={styles.td} data-cost-status={row.costStatus}>
-                    {row.costStatus === 'included' ? (
-                      <span
-                        className={styles.costIncluded}
-                        title={t('nav.usage.includedTip')}
-                      >
-                        {t('nav.usage.included')}
-                      </span>
-                    ) : row.costStatus === 'unknown' ? (
-                      <span
-                        className={styles.costUnknown}
-                        title={t('nav.usage.unknownTip')}
-                      >
-                        —
-                      </span>
-                    ) : (
-                      <span className="font-semibold text-ink">
-                        {formatCostUsd(row.costUsd)}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              )
-            })}
+                      ) : row.costStatus === 'unknown' ? (
+                        <span
+                          className={styles.costUnknown}
+                          title={t('nav.usage.unknownTip')}
+                        >
+                          —
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-ink">
+                          {formatCostUsd(row.costUsd)}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })
+            )}
           </tbody>
         </table>
       </div>

@@ -79,22 +79,22 @@ export type SimpleMessageKey =
   | "nav.usage.clickToInspect" | "nav.usage.colCachePct" | "nav.usage.colCacheRead"
   | "nav.usage.colCacheWrite" | "nav.usage.colCost" | "nav.usage.colEngine" | "nav.usage.colInput"
   | "nav.usage.colModel" | "nav.usage.colOutput" | "nav.usage.colTurns" | "nav.usage.dailyTrend"
-  | "nav.usage.dailyTrendDesc" | "nav.usage.detailDesc" | "nav.usage.detailTitle"
-  | "nav.usage.emptyFiltered" | "nav.usage.emptyTitle" | "nav.usage.emptyUnfiltered"
-  | "nav.usage.engineAux" | "nav.usage.filterEngineAria" | "nav.usage.filterMachineAria"
-  | "nav.usage.filterModelAria" | "nav.usage.heatmapDesc" | "nav.usage.heatmapTitle"
-  | "nav.usage.included" | "nav.usage.includedTip" | "nav.usage.kpiCache" | "nav.usage.kpiCost"
-  | "nav.usage.kpiTokens" | "nav.usage.kpiTurns" | "nav.usage.left" | "nav.usage.less"
-  | "nav.usage.liveQuotas" | "nav.usage.loading" | "nav.usage.localMachine" | "nav.usage.metricCost"
-  | "nav.usage.metricTokens" | "nav.usage.metricTurns" | "nav.usage.more" | "nav.usage.noActivity"
-  | "nav.usage.periodAll" | "nav.usage.periodAria" | "nav.usage.periodDay" | "nav.usage.periodMonth"
-  | "nav.usage.periodWeek" | "nav.usage.periodYear" | "nav.usage.planDesc" | "nav.usage.planPricing"
-  | "nav.usage.planTitle" | "nav.usage.quotaSourceCli" | "nav.usage.quotaSourceOauth"
-  | "nav.usage.quotaSourceTranscript" | "nav.usage.remoteNoPython" | "nav.usage.remoteOffline"
-  | "nav.usage.resetFilters" | "nav.usage.scopeAria" | "nav.usage.standaloneProject"
-  | "nav.usage.synced" | "nav.usage.syncedJustNow" | "nav.usage.syncing" | "nav.usage.tabMachines"
-  | "nav.usage.tabProjects" | "nav.usage.title" | "nav.usage.unknownTip"
-  | "nav.worktree.noPreviousWorktree"
+  | "nav.usage.dailyTrendDesc" | "nav.usage.dailyTrendDescMonthly" | "nav.usage.detailDesc"
+  | "nav.usage.detailTitle" | "nav.usage.emptyFiltered" | "nav.usage.emptyTitle"
+  | "nav.usage.emptyUnfiltered" | "nav.usage.engineAux" | "nav.usage.filterEngineAria"
+  | "nav.usage.filterMachineAria" | "nav.usage.filterModelAria" | "nav.usage.heatmapDesc"
+  | "nav.usage.heatmapTitle" | "nav.usage.included" | "nav.usage.includedTip" | "nav.usage.kpiCache"
+  | "nav.usage.kpiCost" | "nav.usage.kpiTokens" | "nav.usage.kpiTurns" | "nav.usage.left"
+  | "nav.usage.less" | "nav.usage.liveQuotas" | "nav.usage.loading" | "nav.usage.localMachine"
+  | "nav.usage.metricCost" | "nav.usage.metricTokens" | "nav.usage.metricTurns" | "nav.usage.more"
+  | "nav.usage.noActivity" | "nav.usage.periodAll" | "nav.usage.periodAria" | "nav.usage.periodDay"
+  | "nav.usage.periodMonth" | "nav.usage.periodWeek" | "nav.usage.periodYear" | "nav.usage.planDesc"
+  | "nav.usage.planPricing" | "nav.usage.planTitle" | "nav.usage.quotaSourceCli"
+  | "nav.usage.quotaSourceOauth" | "nav.usage.quotaSourceTranscript" | "nav.usage.remoteNoPython"
+  | "nav.usage.remoteOffline" | "nav.usage.resetFilters" | "nav.usage.scopeAria"
+  | "nav.usage.standaloneProject" | "nav.usage.synced" | "nav.usage.syncedJustNow"
+  | "nav.usage.syncing" | "nav.usage.tabMachines" | "nav.usage.tabProjects" | "nav.usage.title"
+  | "nav.usage.unknownTip" | "nav.worktree.noPreviousWorktree"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }
@@ -130,7 +130,9 @@ export interface ParameterizedMessageParams {
   readonly "nav.usage.planToggleAria": { readonly engine: string | number }
   readonly "nav.usage.resetInHoursMinutes": { readonly hours: string | number; readonly minutes: string | number }
   readonly "nav.usage.resetInMinutes": { readonly minutes: string | number }
-  readonly "nav.usage.syncedAgo": { readonly age: string | number }
+  readonly "nav.usage.syncedHoursAgo": { readonly count: string | number }
+  readonly "nav.usage.syncedMinutesAgo": { readonly count: string | number }
+  readonly "nav.usage.syncedSecondsAgo": { readonly count: string | number }
   readonly "nav.usage.tooltipTurns": { readonly count: string | number }
   readonly "nav.usage.unpriced": { readonly count: string | number }
 }

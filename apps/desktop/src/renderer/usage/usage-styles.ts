@@ -30,7 +30,7 @@ export const styles = {
 
   popoverAnchor: 'relative',
   popoverPanel:
-    'vela-usage-popover absolute top-[calc(100%+6px)] right-0 z-[60] w-[296px] p-[12px] rounded-[12px] bg-popover shadow-popover backdrop-blur-[18px] flex flex-col gap-[8px]',
+    'vela-usage-popover fixed z-[60] w-[296px] max-w-[calc(100vw-24px)] p-[12px] rounded-[12px] bg-popover shadow-popover backdrop-blur-[18px] flex flex-col gap-[8px] focus:outline-none',
   popoverTitle: 'text-[12px] font-semibold text-ink',
   popoverDesc: 'text-[11.5px] text-muted leading-[1.45]',
   planRow:

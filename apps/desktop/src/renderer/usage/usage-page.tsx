@@ -232,7 +232,7 @@ export function UsagePage() {
               summary={state.activeStats.summary}
               tokenDelta={state.tokenDelta}
               includedModelCount={state.includedModelCount}
-              onOpenPlanPricing={() => state.setPlanOpen(true)}
+              onOpenPlanPricing={() => state.setPlanOpen((cur) => !cur)}
             />
 
             <UsageDailyChart

@@ -10,11 +10,16 @@ import { parsePersistedView } from '../src/renderer/frame/ui-persistence.ts'
 import { applyLocalePreference, I18nProvider } from '../src/renderer/i18n.tsx'
 import { sidebarCurrentForView } from '../src/renderer/projects/use-app-projects-v2.tsx'
 import { UsageBreakdowns } from '../src/renderer/usage/usage-breakdowns.tsx'
-import { UsageDailyChart } from '../src/renderer/usage/usage-daily-chart.tsx'
 import {
   buildChartSeries,
+  computeStackedSegments,
+  computeVisibleLabelIndices,
+} from '../src/renderer/usage/usage-chart-model.ts'
+import { UsageDailyChart } from '../src/renderer/usage/usage-daily-chart.tsx'
+import {
   computePreviousPeriodDelta,
   formatCompactTokens,
+  formatCostByStatus,
   formatCostUsd,
   formatPercent,
   formatQuotaReset,
@@ -30,6 +35,7 @@ import {
   publishUsageTodayTokens,
   resetUsageTodayStoreForTest,
 } from '../src/renderer/usage/usage-today-store.ts'
+import { isTextEditableTarget } from '../src/renderer/usage/use-usage-shortcuts.ts'
 import { createTranslator } from '../src/shared/i18n/index.ts'
 import type {
   UsageActivityDay,
@@ -209,8 +215,21 @@ describe('Usage formatters, bucketing, and delta calculations', () => {
     expect(formatRelativeSync(nowMs - 2_000, nowMs, tEn)).toBe(
       'Synced just now',
     )
-    expect(formatRelativeSync(nowMs - 15_000, nowMs, tEn)).toBe('Synced 15s')
-    expect(formatRelativeSync(nowMs - 15_000, nowMs, tZh)).toBe('15s前已同步')
+    expect(formatRelativeSync(nowMs - 15_000, nowMs, tEn)).toBe(
+      'Synced 15s ago',
+    )
+    expect(formatRelativeSync(nowMs - 15_000, nowMs, tZh)).toBe('15 秒前已同步')
+    expect(formatRelativeSync(nowMs - 180_000, nowMs, tZh)).toBe(
+      '3 分钟前已同步',
+    )
+    expect(formatRelativeSync(nowMs - 7_200_000, nowMs, tZh)).toBe(
+      '2 小时前已同步',
+    )
+
+    expect(formatCostByStatus(0, 'included', 10, tEn)).toBe('Included')
+    expect(formatCostByStatus(0, 'included', 10, tZh)).toBe('订阅包含')
+    expect(formatCostByStatus(0, 'unknown', 5, tEn)).toBe('—')
+    expect(formatCostByStatus(12.5, 'priced', 5, tEn)).toBe('$12.50')
 
     const in45m = new Date(nowMs + 45 * 60_000).toISOString()
     expect(formatQuotaReset(in45m, nowMs, 'en', tEn)).toBe('in 45m')
@@ -311,6 +330,54 @@ describe('Usage formatters, bucketing, and delta calculations', () => {
 
     const byCacheDesc = sortModelRows(SAMPLE_MODELS, 'cacheHitRate', 'desc')
     expect(byCacheDesc[0]?.model).toBe('gpt-6.3-astra')
+  })
+
+  test('clamps stacked bar segments within plot height and prevents trailing X-axis label collision', () => {
+    const tinySlicesBucket = {
+      key: '2026-12-28',
+      label: '12/28',
+      isMonth: false,
+      totalTokens: 60,
+      costUsd: 0.06,
+      turns: 6,
+      cacheHitRate: 0,
+      byEngine: Object.fromEntries(
+        (['claude', 'codex', 'agy', 'vela', 'pi', 'aux'] as const).map(
+          (eng) => [
+            eng,
+            {
+              inputTokens: 10,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              tokens: 10,
+              turns: 1,
+              costUsd: 0.01,
+            },
+          ],
+        ),
+      ),
+    }
+    const segs = computeStackedSegments(
+      tinySlicesBucket,
+      'tokens',
+      60,
+      8,
+      12,
+      null,
+    )
+    const totalHeight = segs.reduce((s, seg) => s + seg.height, 0)
+    expect(totalHeight).toBeLessThanOrEqual(8.01)
+    for (const seg of segs) {
+      expect(seg.y).toBeGreaterThanOrEqual(12)
+    }
+
+    const labels27 = computeVisibleLabelIndices(27)
+    expect(labels27.has(25)).toBe(true)
+    expect(labels27.has(26)).toBe(false)
+    const labels30 = computeVisibleLabelIndices(30)
+    expect(labels30.has(25)).toBe(true)
+    expect(labels30.has(29)).toBe(true)
   })
 })
 
@@ -531,6 +598,96 @@ describe('Usage UI components markup & localization', () => {
     expect(popoverHtml).toContain('data-usage-plan-popover="true"')
     expect(popoverHtml).toContain('data-plan-switch="codex"')
 
+    // Verify negative delta uses neutral styling (never vermilion) and 3-state KPI cost displays Included/—.
+    const negIncludedKpiHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageKpiRibbon, {
+          summary: { ...SAMPLE_SUMMARY, costUsd: 0, costStatus: 'included' },
+          tokenDelta: -0.25,
+          includedModelCount: 2,
+          onOpenPlanPricing: () => {},
+        }),
+      ),
+    )
+    expect(negIncludedKpiHtml).toContain('-25%')
+    expect(negIncludedKpiHtml).toContain('bg-fill-quiet text-muted')
+    expect(negIncludedKpiHtml).toContain('Included')
+
+    const unknownKpiHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageKpiRibbon, {
+          summary: { ...SAMPLE_SUMMARY, costUsd: 0, costStatus: 'unknown' },
+          tokenDelta: null,
+          includedModelCount: 0,
+          onOpenPlanPricing: () => {},
+        }),
+      ),
+    )
+    expect(unknownKpiHtml).toContain('data-cost-status="unknown"')
+    expect(unknownKpiHtml).toContain('>—<')
+
+    const monthlyChartHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageDailyChart, {
+          series: [
+            {
+              key: '2026-12',
+              label: 'Dec',
+              isMonth: true,
+              totalTokens: 5_000_000,
+              costUsd: 10,
+              turns: 50,
+              cacheHitRate: 0.9,
+              byEngine: {},
+            },
+          ],
+          metric: 'tokens',
+          onMetricChange: () => {},
+          highlightEngine: null,
+          onToggleLockEngine: () => {},
+          onHoverEngine: () => {},
+          selectedDate: null,
+          drillDate: null,
+          drillSummary: null,
+          onSelectDate: () => {},
+          onClearDate: () => {},
+        }),
+      ),
+    )
+    expect(monthlyChartHtml).toContain('Monthly totals across engines')
+    expect(monthlyChartHtml).not.toContain('data-interactive="true"')
+
+    const emptyBreakdownsHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageBreakdowns, {
+          byEngine: [],
+          byProject: [],
+          byMachine: [],
+          onHoverEngine: () => {},
+        }),
+      ),
+    )
+    expect(emptyBreakdownsHtml).toContain('No activity')
+
+    const emptyTableHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageModelTable, { rows: [] }),
+      ),
+    )
+    expect(emptyTableHtml).toContain('No activity')
+
+    expect(isTextEditableTarget(null)).toBe(false)
+
     // Verify zh-Hans localization renders cleanly.
     applyLocalePreference('zh-Hans', 'zh-Hans', false)
     const zhTableHtml = renderToStaticMarkup(
@@ -562,5 +719,12 @@ describe('Usage Slice 2 static guardrails', () => {
       expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
       expect(src).not.toMatch(/from\s+['"](?:bun:|node:|electron['"/])/)
     }
+
+    const usageCss = readFileSync(
+      join(desktopRoot, 'src/styles/usage.css'),
+      'utf8',
+    )
+    expect(usageCss).toContain(':root:where(')
+    expect(usageCss).toContain('--vela-usage-warning: #9a580b;')
   })
 })

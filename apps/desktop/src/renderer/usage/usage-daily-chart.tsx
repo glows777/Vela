@@ -13,6 +13,12 @@ import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import {
   CHART_STACK_ORDER,
+  computeStackedSegments,
+  computeVisibleLabelIndices,
+  type UsageChartBucket,
+  type UsageChartMetric,
+} from './usage-chart-model.ts'
+import {
   engineColorVar,
   engineDisplayLabel,
   formatCompactTokens,
@@ -20,8 +26,6 @@ import {
   formatCount,
   formatPercent,
   TRACKED_ENGINES,
-  type UsageChartBucket,
-  type UsageChartMetric,
 } from './usage-format.ts'
 import { styles } from './usage-styles.ts'
 import {
@@ -121,15 +125,20 @@ export function UsageDailyChart({
     return max
   }, [series, metric])
 
+  const isMonthly = useMemo(() => series.some((b) => b.isMonth), [series])
+  const visibleLabels = useMemo(
+    () => computeVisibleLabelIndices(series.length),
+    [series.length],
+  )
+
   const step = PLOT_W / Math.max(1, series.length)
   const barW = Math.max(8, Math.min(28, step * 0.62))
-  const labelEvery = series.length > 20 ? 5 : series.length > 12 ? 2 : 1
 
   const updateTooltipPosition = (
     event: ReactPointerEvent<SVGRectElement>,
     bucket: UsageChartBucket,
   ) => {
-    const point = computeTooltipPoint(event, stageRef.current, -16)
+    const point = computeTooltipPoint(event, stageRef.current, false)
     if (point) setTooltip({ bucket, point })
   }
 
@@ -140,7 +149,11 @@ export function UsageDailyChart({
           <h2 className={styles.cardTitle}>
             <TurningText text={t('nav.usage.dailyTrend')} delayMs={45} />
           </h2>
-          <p className={styles.cardSubtitle}>{t('nav.usage.dailyTrendDesc')}</p>
+          <p className={styles.cardSubtitle}>
+            {isMonthly
+              ? t('nav.usage.dailyTrendDescMonthly')
+              : t('nav.usage.dailyTrendDesc')}
+          </p>
         </div>
         <MacSegmented<UsageChartMetric>
           label={t('nav.usage.chartMetricAria')}
@@ -231,30 +244,15 @@ export function UsageDailyChart({
               const cx = colX + step / 2
               const bx = cx - barW / 2
               const isSelected = !bucket.isMonth && selectedDate === bucket.key
-              const showLabel =
-                idx % labelEvery === 0 || idx === series.length - 1
-
-              const activeEngines = CHART_STACK_ORDER.filter(
-                (eng) => sliceValueOf(bucket, eng, metric) > 0,
+              const showLabel = visibleLabels.has(idx)
+              const segments = computeStackedSegments(
+                bucket,
+                metric,
+                maxVal,
+                PLOT_H,
+                PAD_T,
+                highlightEngine,
               )
-              const topEngine = activeEngines[activeEngines.length - 1]
-
-              let accH = 0
-              const segments = CHART_STACK_ORDER.map((engine) => {
-                const value = sliceValueOf(bucket, engine, metric)
-                const segH =
-                  value > 0 ? Math.max(2, (value / maxVal) * PLOT_H) : 0
-                const y = PAD_T + PLOT_H - accH - segH
-                if (segH > 0) accH += segH
-                const height = Math.max(0, segH > 0 ? segH - 0.8 : 0)
-                return {
-                  engine,
-                  y,
-                  height,
-                  rx: engine === topEngine ? 3 : 0.5,
-                  dim: Boolean(highlightEngine && highlightEngine !== engine),
-                }
-              })
 
               return (
                 <g key={bucket.key}>
@@ -276,6 +274,7 @@ export function UsageDailyChart({
                     <rect
                       className="vela-usage-bar-hit"
                       data-usage-day-bar={bucket.key}
+                      data-interactive="true"
                       data-selected={isSelected ? 'true' : undefined}
                       x={colX}
                       y={PAD_T}
@@ -330,6 +329,7 @@ export function UsageDailyChart({
           </svg>
 
           <UsageChartTooltip
+            containerRef={stageRef}
             point={tooltip?.point ?? null}
             heading={tooltip?.bucket.key}
             value={

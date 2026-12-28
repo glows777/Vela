@@ -5,7 +5,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
   formatCompactTokens,
-  formatCostUsd,
+  formatCostByStatus,
   formatCount,
   formatPercent,
 } from './usage-format.ts'
@@ -128,8 +128,9 @@ export function UsageKpiRibbon({
           {tokenDelta !== null ? (
             <span
               className={
-                tokenDelta >= 0 ? styles.kpiPillGood : styles.kpiPillWarn
+                tokenDelta >= 0 ? styles.kpiPillGood : styles.kpiPillNeutral
               }
+              data-kpi-delta="true"
             >
               {tokenDelta >= 0 ? '+' : ''}
               {Math.round(tokenDelta * 100)}%
@@ -170,14 +171,31 @@ export function UsageKpiRibbon({
         <div className={styles.kpiLabel}>
           <span>{t('nav.usage.kpiCost')}</span>
         </div>
-        <div className={styles.kpiValue} data-kpi-value="cost">
-          {formatCostUsd(anim.costUsd)}
+        <div
+          className={styles.kpiValue}
+          data-kpi-value="cost"
+          data-cost-status={summary.costStatus}
+          title={
+            summary.turns > 0 && summary.costStatus === 'included'
+              ? t('nav.usage.includedTip')
+              : summary.turns > 0 && summary.costStatus === 'unknown'
+                ? t('nav.usage.unknownTip')
+                : undefined
+          }
+        >
+          {formatCostByStatus(
+            anim.costUsd,
+            summary.costStatus,
+            summary.turns,
+            t,
+          )}
         </div>
         <div className={styles.kpiFoot}>
           <span>{costParts.join(' · ')}</span>
           <button
             type="button"
             className={styles.kpiLink}
+            data-usage-plan-opener="true"
             onClick={onOpenPlanPricing}
           >
             {t('nav.usage.planPricing')}

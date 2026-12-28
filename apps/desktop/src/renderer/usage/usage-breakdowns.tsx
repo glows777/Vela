@@ -13,7 +13,7 @@ import {
   engineColorVar,
   engineDisplayLabel,
   formatCompactTokens,
-  formatCostUsd,
+  formatCostByStatus,
   formatMachineLabel,
   formatPercent,
   formatProjectLabel,
@@ -95,7 +95,12 @@ export function UsageBreakdowns({
           key: `proj:${item.projectSlug}`,
           label: formatProjectLabel(item.projectSlug, t),
           tokens: item.totalTokens,
-          costUsd: item.costUsd,
+          costLabel: formatCostByStatus(
+            item.costUsd,
+            item.costStatus,
+            item.turns,
+            t,
+          ),
           share: item.share,
           badge: undefined as string | undefined,
         }))
@@ -103,7 +108,12 @@ export function UsageBreakdowns({
           key: `host:${item.host}`,
           label: formatMachineLabel(item.host, t),
           tokens: item.totalTokens,
-          costUsd: item.costUsd,
+          costLabel: formatCostByStatus(
+            item.costUsd,
+            item.costStatus,
+            item.turns,
+            t,
+          ),
           share: item.share,
           badge:
             item.remoteStatus === 'offline' || item.remoteStatus === 'error'
@@ -126,46 +136,52 @@ export function UsageBreakdowns({
           </div>
         </div>
         <div className={styles.cardBody}>
-          <div className={styles.barList}>
-            {byEngine.map((item) => {
-              const iconEngine = item.engine === 'aux' ? 'vela' : item.engine
-              return (
-                <BreakdownBarRow
-                  key={item.engine}
-                  leading={
-                    <>
-                      <AgentIcon engine={iconEngine} size={15} />
-                      <span className="truncate">
-                        {engineDisplayLabel(item.engine, t)}
-                      </span>
-                      {item.included ? (
-                        <span className={styles.microBadgePlan}>
-                          {t('nav.usage.included')}
+          {byEngine.length === 0 ? (
+            <p className="m-0 py-[10px] text-[12px] text-subtle">
+              {t('nav.usage.noActivity')}
+            </p>
+          ) : (
+            <div className={styles.barList}>
+              {byEngine.map((item) => {
+                const iconEngine = item.engine === 'aux' ? 'vela' : item.engine
+                return (
+                  <BreakdownBarRow
+                    key={item.engine}
+                    leading={
+                      <>
+                        <AgentIcon engine={iconEngine} size={15} />
+                        <span className="truncate">
+                          {engineDisplayLabel(item.engine, t)}
                         </span>
-                      ) : null}
-                      {item.engine === 'aux' ? (
-                        <span className={`${styles.microBadge} font-mono`}>
-                          aux
-                        </span>
-                      ) : null}
-                    </>
-                  }
-                  secondary={t('nav.usage.cacheShare', {
-                    pct: formatPercent(item.cacheHitRate, 0),
-                  })}
-                  tokens={item.totalTokens}
-                  share={item.share}
-                  widthPct={Math.max(
-                    2,
-                    (item.totalTokens / maxEngineTokens) * 100,
-                  )}
-                  fillColor={`var(${engineColorVar(item.engine)})`}
-                  onPointerEnter={() => onHoverEngine(item.engine)}
-                  onPointerLeave={() => onHoverEngine(null)}
-                />
-              )
-            })}
-          </div>
+                        {item.included ? (
+                          <span className={styles.microBadgePlan}>
+                            {t('nav.usage.included')}
+                          </span>
+                        ) : null}
+                        {item.engine === 'aux' ? (
+                          <span className={`${styles.microBadge} font-mono`}>
+                            aux
+                          </span>
+                        ) : null}
+                      </>
+                    }
+                    secondary={t('nav.usage.cacheShare', {
+                      pct: formatPercent(item.cacheHitRate, 0),
+                    })}
+                    tokens={item.totalTokens}
+                    share={item.share}
+                    widthPct={Math.max(
+                      2,
+                      (item.totalTokens / maxEngineTokens) * 100,
+                    )}
+                    fillColor={`var(${engineColorVar(item.engine)})`}
+                    onPointerEnter={() => onHoverEngine(item.engine)}
+                    onPointerLeave={() => onHoverEngine(null)}
+                  />
+                )
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -188,26 +204,32 @@ export function UsageBreakdowns({
           />
         </div>
         <div className={styles.cardBody}>
-          <div className={styles.barList}>
-            {scopeRows.map((item) => (
-              <BreakdownBarRow
-                key={item.key}
-                leading={
-                  <>
-                    <span className="truncate">{item.label}</span>
-                    {item.badge ? (
-                      <span className={styles.microBadge}>{item.badge}</span>
-                    ) : null}
-                  </>
-                }
-                secondary={formatCostUsd(item.costUsd)}
-                tokens={item.tokens}
-                share={item.share}
-                widthPct={Math.max(2, (item.tokens / maxScopeTokens) * 100)}
-                fillColor="var(--vela-ink)"
-              />
-            ))}
-          </div>
+          {scopeRows.length === 0 ? (
+            <p className="m-0 py-[10px] text-[12px] text-subtle">
+              {t('nav.usage.noActivity')}
+            </p>
+          ) : (
+            <div className={styles.barList}>
+              {scopeRows.map((item) => (
+                <BreakdownBarRow
+                  key={item.key}
+                  leading={
+                    <>
+                      <span className="truncate">{item.label}</span>
+                      {item.badge ? (
+                        <span className={styles.microBadge}>{item.badge}</span>
+                      ) : null}
+                    </>
+                  }
+                  secondary={item.costLabel}
+                  tokens={item.tokens}
+                  share={item.share}
+                  widthPct={Math.max(2, (item.tokens / maxScopeTokens) * 100)}
+                  fillColor="var(--vela-ink)"
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </section>

@@ -7,10 +7,12 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { vela } from '../vela.ts'
 
-const IDLE_FETCH_DELAY_MS = 1500
+const IDLE_FETCH_DELAY_MS = 5000
 
 let todayTokens: number | null = null
-let fetchScheduled = false
+let hasFetchedOk = false
+let inFlight = false
+let requestSeq = 0
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<() => void>()
 
@@ -18,10 +20,18 @@ function emit(): void {
   for (const listener of listeners) listener()
 }
 
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
+    if (listeners.size === 0) clearIdleTimer()
   }
 }
 
@@ -31,6 +41,9 @@ function getSnapshot(): number | null {
 
 export function publishUsageTodayTokens(totalTokens: number): void {
   const safe = Number.isFinite(totalTokens) ? Math.max(0, totalTokens) : 0
+  requestSeq += 1
+  hasFetchedOk = true
+  clearIdleTimer()
   if (todayTokens === safe) return
   todayTokens = safe
   emit()
@@ -39,19 +52,39 @@ export function publishUsageTodayTokens(totalTokens: number): void {
 export async function refreshUsageTodayTokens(): Promise<void> {
   const bridge = vela?.usage
   if (!bridge) return
+  const seq = ++requestSeq
+  inFlight = true
   try {
     const stats = await bridge.getStats({ period: 'day' })
-    publishUsageTodayTokens(stats.summary.totalTokens)
+    if (seq !== requestSeq) return
+    hasFetchedOk = true
+    const safe = Number.isFinite(stats.summary.totalTokens)
+      ? Math.max(0, stats.summary.totalTokens)
+      : 0
+    if (todayTokens !== safe) {
+      todayTokens = safe
+      emit()
+    }
   } catch {
-    // Non-critical ambient readout; UsagePage surfaces full errors loudly.
+    // Transient failure stays unlatched so a later mount/refresh can retry cleanly.
+  } finally {
+    if (seq === requestSeq) inFlight = false
   }
 }
 
 function scheduleIdleTodayFetch(): void {
-  if (fetchScheduled || typeof window === 'undefined' || !vela?.usage) return
-  fetchScheduled = true
+  if (
+    hasFetchedOk ||
+    inFlight ||
+    idleTimer !== null ||
+    typeof window === 'undefined' ||
+    !vela?.usage
+  ) {
+    return
+  }
   idleTimer = setTimeout(() => {
     idleTimer = null
+    if (listeners.size === 0 || hasFetchedOk || inFlight) return
     void refreshUsageTodayTokens()
   }, IDLE_FETCH_DELAY_MS)
 }
@@ -66,11 +99,10 @@ export function useUsageTodayTokens(): number | null {
 }
 
 export function resetUsageTodayStoreForTest(): void {
-  if (idleTimer !== null) {
-    clearTimeout(idleTimer)
-    idleTimer = null
-  }
+  clearIdleTimer()
   todayTokens = null
-  fetchScheduled = false
+  hasFetchedOk = false
+  inFlight = false
+  requestSeq = 0
   emit()
 }
