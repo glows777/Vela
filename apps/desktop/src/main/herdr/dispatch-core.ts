@@ -131,11 +131,13 @@ export async function dispatchHerdrCoreRequest(
     case 'kill':
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
+      extras?.snoozeService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.kill(req.terminal)
     case 'rm':
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
+      extras?.snoozeService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.rm(req.terminal)
     case 'label':
@@ -156,11 +158,13 @@ export async function dispatchHerdrCoreRequest(
       return seenTracker.setPinned(req.terminal, req.pinned)
     case 'send': {
       extras?.transportRetryService?.cancel(req.terminal)
+      extras?.snoozeService?.cancelOnManualInput(req.terminal)
       const targetAddress = extras?.sleepService
         ? await extras.sleepService.ensureAwakeForSend(req.terminal)
         : req.terminal
       if (targetAddress !== req.terminal) {
         extras?.transportRetryService?.cancel(targetAddress)
+        extras?.snoozeService?.cancelOnManualInput(targetAddress)
       }
       await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
       const text = shouldCloseMentionForAddress(client, targetAddress)
@@ -189,6 +193,7 @@ export async function dispatchHerdrCoreRequest(
     }
     case 'interrupt':
       extras?.transportRetryService?.cancel(req.terminal)
+      extras?.snoozeService?.cancelOnManualInput(req.terminal)
       extras?.queueService?.pauseOnInterrupt(req.terminal)
       return client.interrupt(req.terminal, req.timeout)
     case 'put': {

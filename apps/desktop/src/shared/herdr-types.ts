@@ -17,6 +17,10 @@ import type {
   HerdrTransportRetryState,
 } from './herdr-ops-types.ts'
 import type { HerdrTerminalQueueState } from './herdr-queue.ts'
+import type {
+  HerdrOngoingState,
+  HerdrSnoozeState,
+} from './herdr-snooze-ongoing.ts'
 import type { OutputImage } from './images.ts'
 import type {
   HerdrAttachOptionsSchema,
@@ -127,6 +131,8 @@ export type HerdrSnapshot = {
   transportRetries?: Record<string, HerdrTransportRetryState>
   ptyHeadroom?: HerdrPtyHeadroom
   scheduledSends?: Record<string, HerdrScheduledSend>
+  snoozed?: Record<string, HerdrSnoozeState>
+  ongoing?: Record<string, HerdrOngoingState>
   archivedChats?: HerdrArchivedChat[]
   error?: string
 }

@@ -113,6 +113,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case setScheduledSend(input: HerdrSetScheduledSendInput)
     case cancelScheduledSend(terminal: String)
     case sendScheduledNow(terminal: String)
+    case snoozeTerminal(input: HerdrSnoozeTerminalInput)
+    case resumeSnoozedNow(terminal: String)
+    case cancelSnooze(terminal: String)
     case archiveTerminal(terminal: String)
     case listArchivedChats
     case getArchivedTranscript(archiveId: String)
@@ -298,6 +301,15 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
         case .sendScheduledNow(let terminal):
             try container.encode("sendScheduledNow", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .snoozeTerminal(let input):
+            try container.encode("snoozeTerminal", forKey: .method)
+            try container.encode(input, forKey: .input)
+        case .resumeSnoozedNow(let terminal):
+            try container.encode("resumeSnoozedNow", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .cancelSnooze(let terminal):
+            try container.encode("cancelSnooze", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
         case .archiveTerminal(let terminal):
             try container.encode("archiveTerminal", forKey: .method)

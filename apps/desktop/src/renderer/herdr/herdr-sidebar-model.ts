@@ -242,6 +242,7 @@ export function herdrNeedsYou(snapshot: HerdrSnapshot): HerdrTerminal[] {
       (terminal) =>
         terminal.state === 'live' &&
         !isProjectOwnedTerminal(terminal) &&
+        !snapshot.snoozed?.[terminal.address] &&
         (terminal.status?.state === 'blocked' ||
           terminal.status?.state === 'error'),
     )

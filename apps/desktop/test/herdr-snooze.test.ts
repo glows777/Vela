@@ -1,0 +1,729 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BridgeWebhookNotifier } from '../src/bridge/notify-webhook.ts'
+import {
+  dispatchHerdrRequest,
+  HerdrAttachRegistry,
+} from '../src/main/herdr/ipc-dispatch.ts'
+import { SeenTracker } from '../src/main/herdr/labels.ts'
+import { HerdrNotificationController } from '../src/main/herdr/notifications.ts'
+import {
+  parseRateLimitText,
+  parseScreenRateLimit,
+} from '../src/main/herdr/snooze-parse.ts'
+import {
+  type HerdrSnoozeClient,
+  HerdrSnoozeService,
+  SNOOZE_BOUNCE_GUARD_MS,
+  SNOOZE_RESET_MARGIN_MS,
+  SNOOZE_UNKNOWN_BACKOFF_MS,
+} from '../src/main/herdr/snooze-service.ts'
+import type {
+  HerdrSnapshot,
+  HerdrSnoozeState,
+  HerdrTerminal,
+} from '../src/shared/herdr.ts'
+
+const tempDirs: string[] = []
+function makeTempDir(prefix = 'vela-snooze-test-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+function makeTerminal(
+  address: string,
+  overrides: Partial<HerdrTerminal> = {},
+): HerdrTerminal {
+  return {
+    address,
+    machine: null,
+    engine: 'claude',
+    name: null,
+    title: address,
+    labels: {},
+    argv: ['claude'],
+    cwd: '/repo/vela',
+    state: 'live',
+    created_ms: 1_000,
+    finished_ms: null,
+    pid: 100,
+    parent: null,
+    cols: 120,
+    rows: 36,
+    keep: true,
+    reason: null,
+    exit_code: null,
+    signal: null,
+    turn: 1,
+    reported: true,
+    status: { state: 'idle', app: 'claude-code' },
+    status_ms: 2_000,
+    records: {},
+    foreground: {
+      pid: 101,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/repo/vela',
+    },
+    first_message: null,
+    template: null,
+    identity: `id-${address}`,
+    ...overrides,
+  }
+}
+
+function makeFakeClient(initialTerminals: HerdrTerminal[]) {
+  let snapshot: HerdrSnapshot = {
+    connection: 'connected',
+    socketPath: '/tmp/fake.sock',
+    version: '0.1.24',
+    coreName: 'fake',
+    features: ['automatic_input'],
+    terminals: initialTerminals,
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+  }
+  const screens = new Map<string, string>()
+  const sentPrompts: Array<{ address: string; text: string }> = []
+  const sentKeys: Array<{ address: string; keys: string[] }> = []
+
+  const client: HerdrSnoozeClient = {
+    getSnapshot: () => snapshot,
+    get: async (addr) => {
+      const t = snapshot.terminals.find((item) => item.address === addr)
+      if (!t) throw new Error(`not found: ${addr}`)
+      return t
+    },
+    send: async (address, text) => {
+      sentPrompts.push({ address, text })
+      return { turn: 2, started: true, status: 'working' }
+    },
+    keys: async (address, keys) => {
+      sentKeys.push({ address, keys })
+      // Simulate Esc dismissing the Claude limit menu.
+      if (keys.includes('Escape')) screens.set(address, '❯ ')
+      return { turn: 2, status: 'idle' }
+    },
+    readScreen: async (address) => ({
+      text: screens.get(address) ?? '',
+      complete: true,
+      how: 'screen',
+      why: null,
+    }),
+    setSnoozed: (next: Readonly<Record<string, HerdrSnoozeState>>) => {
+      snapshot = {
+        ...snapshot,
+        snoozed: Object.keys(next).length > 0 ? { ...next } : undefined,
+      }
+    },
+  }
+
+  return {
+    client,
+    screens,
+    sentPrompts,
+    sentKeys,
+    getSnapshot: () => snapshot,
+    setTerminals: (terminals: HerdrTerminal[]) => {
+      snapshot = { ...snapshot, terminals }
+    },
+  }
+}
+
+describe('snooze-parse multi-engine rate-limit & timezone parser', () => {
+  test('parses Claude IANA timezone clock reset (Asia/Shanghai)', () => {
+    // 2026-12-28 07:00:00 UTC == 15:00:00 Asia/Shanghai
+    const nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const parsed = parseRateLimitText(
+      "You've hit your 5-hour limit · resets 5pm (Asia/Shanghai)",
+      nowMs,
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed!.resetAtMs).toBe(Date.UTC(2026, 11, 28, 9, 0, 0))
+    expect(parsed!.windowKind).toBe('five_hour')
+    expect(parsed!.billingQuotaWithoutReset).toBe(false)
+  })
+
+  test('rolls Claude IANA timezone clock forward to next day when time already passed', () => {
+    // 2026-12-28 10:00:00 UTC == 18:00:00 Asia/Shanghai -> 5pm is tomorrow 09:00 UTC
+    const nowMs = Date.UTC(2026, 11, 28, 10, 0, 0)
+    const parsed = parseRateLimitText(
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      nowMs,
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed!.resetAtMs).toBe(Date.UTC(2026, 11, 29, 9, 0, 0))
+  })
+
+  test('parses Claude weekly limit with Month Day + timezone', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 8, 0, 0)
+    const parsed = parseRateLimitText(
+      'Weekly limit reached · resets Jan 5, 3:30pm (UTC)',
+      nowMs,
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed!.windowKind).toBe('weekly')
+    expect(parsed!.resetAtMs).toBe(Date.UTC(2027, 0, 5, 15, 30, 0))
+  })
+
+  test('parses relative resets in duration across Codex / Agy / Pi / Vela', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 8, 0, 0)
+    const agy = parseRateLimitText(
+      'Quota exceeded for this model. Try again in 2h 15m.',
+      nowMs,
+    )
+    expect(agy).not.toBeNull()
+    expect(agy!.resetAtMs).toBe(nowMs + (2 * 60 + 15) * 60_000)
+
+    const retryAfter = parseRateLimitText(
+      'HTTP 429 Too Many Requests (Retry-After: 180)',
+      nowMs,
+    )
+    expect(retryAfter).not.toBeNull()
+    expect(retryAfter!.resetAtMs).toBe(nowMs + 180_000)
+
+    const jsonResets = parseRateLimitText(
+      '{"error":"rate_limit_exceeded","resets_in_seconds":600}',
+      nowMs,
+      true,
+    )
+    expect(jsonResets).not.toBeNull()
+    expect(jsonResets!.resetAtMs).toBe(nowMs + 600_000)
+  })
+
+  test('marks billing/credits exhaustion without reset as billingQuotaWithoutReset', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 8, 0, 0)
+    const parsed = parseRateLimitText(
+      'Your credit balance is too low to access the Anthropic API.',
+      nowMs,
+      true,
+    )
+    expect(parsed).not.toBeNull()
+    expect(parsed!.billingQuotaWithoutReset).toBe(true)
+    expect(parsed!.resetAtMs).toBeNull()
+  })
+
+  test('rejects normal code/prose mentioning HTTP 429 or rate limiting', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 8, 0, 0)
+    const codeReply =
+      'Here is how to handle HTTP 429 rate limit responses:\n```ts\nif (res.status === 429) retry()\n```'
+    expect(parseRateLimitText(codeReply, nowMs)).toBeNull()
+    const longProse = `${'This paragraph explains retry middleware. '.repeat(25)} HTTP 429 rate limit handling.`
+    expect(parseRateLimitText(longProse, nowMs)).toBeNull()
+  })
+
+  test('parses Claude live PTY limit menu screen', () => {
+    const nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const screen = [
+      'What do you want to do?',
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      '❯ 1. Stop and wait for limit to reset',
+      '  2. Switch to extra usage',
+    ].join('\n')
+    const parsed = parseScreenRateLimit(screen, nowMs)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.resetAtMs).toBe(Date.UTC(2026, 11, 28, 9, 0, 0))
+  })
+})
+
+describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () => {
+  test('schedules known reset time at resetAt + 30s and persists atomically', () => {
+    const dir = makeTempDir()
+    let nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const fake = makeFakeClient([makeTerminal('t-claude')])
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+    })
+
+    const limit = parseRateLimitText(
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      nowMs,
+    )!
+    const state = svc.observeRateLimit('t-claude', limit)
+    expect(state).not.toBeNull()
+    expect(state!.resumeAtMs).toBe(
+      Date.UTC(2026, 11, 28, 9, 0, 0) + SNOOZE_RESET_MARGIN_MS,
+    )
+    expect(svc.isSnoozed('t-claude')).toBe(true)
+
+    const storeFile = join(dir, 'herdr-snoozed.json')
+    expect(existsSync(storeFile)).toBe(true)
+    expect(readdirSync(dir).filter((f) => f.includes('.tmp.'))).toEqual([])
+    const persisted = JSON.parse(readFileSync(storeFile, 'utf8')) as {
+      items: HerdrSnoozeState[]
+    }
+    expect(persisted.items).toHaveLength(1)
+    expect(persisted.items[0]!.terminal).toBe('t-claude')
+
+    // Reload into a fresh service instance (simulating app restart).
+    svc.dispose()
+    nowMs += 10_000
+    const reloaded = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+    })
+    expect(reloaded.isSnoozed('t-claude')).toBe(true)
+    expect(reloaded.getSnapshot()['t-claude']?.resumeAtMs).toBe(
+      Date.UTC(2026, 11, 28, 9, 0, 0) + SNOOZE_RESET_MARGIN_MS,
+    )
+    reloaded.dispose()
+  })
+
+  test('enforces tiered [5m, 15m, 30m] max-3 backoff, 60s bounce guard, and incident dedup', async () => {
+    const dir = makeTempDir()
+    let nowMs = 10_000_000
+    const fake = makeFakeClient([makeTerminal('t-codex', { engine: 'codex' })])
+    const delivered: Array<{ addr: string; text: string }> = []
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliverPrompt: async (addr, text) => {
+        delivered.push({ addr, text })
+      },
+    })
+
+    // Billing quota without reset must never auto-snooze.
+    const billing = parseRateLimitText(
+      'Credit balance is too low.',
+      nowMs,
+      true,
+    )!
+    expect(svc.observeRateLimit('t-codex', billing)).toBeNull()
+
+    // Attempt 1 (unknown reset -> 5m)
+    const inc1 = parseRateLimitText(
+      'Rate limit reached. Try again later.',
+      nowMs,
+      true,
+    )!
+    const s1 = svc.observeRateLimit('t-codex', inc1)
+    expect(s1?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[0])
+    expect(s1?.attempt).toBe(1)
+    expect(s1?.maxAttempts).toBe(3)
+
+    // Fire attempt 1
+    nowMs += SNOOZE_UNKNOWN_BACKOFF_MS[0] + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.text).toBe('continue')
+    expect(svc.isSnoozed('t-codex')).toBe(false)
+
+    // Same incident key is deduplicated and not re-armed.
+    expect(svc.observeRateLimit('t-codex', inc1)).toBeNull()
+
+    // Simulate 60s bounce guard: terminal briefly goes `working`, then hits another limit 20s after wake.
+    expect(SNOOZE_BOUNCE_GUARD_MS).toBe(60_000)
+    nowMs += 10_000
+    svc.cancelBecauseWorking('t-codex')
+    nowMs += 10_000
+    const inc2 = parseRateLimitText(
+      'Usage limit exceeded — resets in 1m',
+      nowMs,
+      true,
+    )!
+    // Even though inc2 gives a 1m reset, 60s bounce guard forces escalated backoff (15m, attempt 2/3)!
+    const s2 = svc.observeRateLimit('t-codex', inc2)
+    expect(s2?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[1])
+    expect(s2?.attempt).toBe(2)
+
+    // Fire attempt 2
+    nowMs += SNOOZE_UNKNOWN_BACKOFF_MS[1] + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    expect(delivered).toHaveLength(2)
+
+    // Attempt 3 -> 30m
+    nowMs += 10_000
+    const inc3 = parseRateLimitText(
+      'HTTP 429 too many requests (3)',
+      nowMs,
+      true,
+    )!
+    const s3 = svc.observeRateLimit('t-codex', inc3)
+    expect(s3?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[2])
+    expect(s3?.attempt).toBe(3)
+
+    // Fire attempt 3
+    nowMs += SNOOZE_UNKNOWN_BACKOFF_MS[2] + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    expect(delivered).toHaveLength(3)
+
+    // Attempt 4 exceeds max 3 attempts -> returns null to surface manual attention.
+    nowMs += 10_000
+    const inc4 = parseRateLimitText(
+      'HTTP 429 too many requests (4)',
+      nowMs,
+      true,
+    )!
+    expect(svc.observeRateLimit('t-codex', inc4)).toBeNull()
+    svc.dispose()
+  })
+
+  test('wake dismisses Claude limit menu via Esc, wakes sleeping terminal, and sends continue', async () => {
+    const dir = makeTempDir()
+    const nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const fake = makeFakeClient([makeTerminal('t-claude')])
+    fake.screens.set(
+      't-claude',
+      [
+        'What do you want to do?',
+        '❯ 1. Stop and wait for limit to reset',
+        '  2. Switch to extra usage',
+      ].join('\n'),
+    )
+    const woke: string[] = []
+    const delivered: Array<{ addr: string; text: string }> = []
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      sleep: async () => {},
+      ensureAwakeForSend: async (addr) => {
+        woke.push(addr)
+        return addr
+      },
+      deliverPrompt: async (addr, text) => {
+        delivered.push({ addr, text })
+      },
+    })
+
+    const limit = parseRateLimitText(
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      nowMs,
+    )!
+    svc.observeRateLimit('t-claude', limit)
+
+    const resumed = await svc.resumeSnoozedNow('t-claude')
+    expect(resumed).toBe(true)
+    expect(woke).toEqual(['t-claude'])
+    expect(fake.sentKeys).toEqual([{ address: 't-claude', keys: ['Escape'] }])
+    expect(delivered).toEqual([{ addr: 't-claude', text: 'continue' }])
+    expect(svc.isSnoozed('t-claude')).toBe(false)
+    svc.dispose()
+  })
+
+  test('IPC dispatch routes snoozeTerminal / resumeSnoozedNow / cancelSnooze and manual send cancels snooze', async () => {
+    const dir = makeTempDir()
+    const nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const fake = makeFakeClient([makeTerminal('t-1')])
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliverPrompt: async () => {},
+    })
+
+    const fakeDispatchClient = {
+      ...fake.client,
+      run: async () => makeTerminal('t-1'),
+      kill: async () => makeTerminal('t-1'),
+      rm: async () => {},
+      label: async () => makeTerminal('t-1'),
+      rename: async () => makeTerminal('t-1'),
+      markSeen: async () => {},
+      markUnread: async () => {},
+      setPinned: async () => {},
+      put: async () => ({ path: '/tmp/a', bytes: 1 }),
+      interrupt: async () => ({ outcome: 'sent' as const, key: 'ctrl+c' }),
+      machineConnect: async () => {
+        throw new Error('unused')
+      },
+      machineAdd: async () => {
+        throw new Error('unused')
+      },
+      machineRename: async () => {
+        throw new Error('unused')
+      },
+      machineRm: async () => {},
+      reconnect: async () => fake.getSnapshot(),
+    } as unknown as Parameters<typeof dispatchHerdrRequest>[0]
+    const seenTracker = new SeenTracker<HerdrTerminal>()
+    const registry = new HerdrAttachRegistry()
+    const sender = { id: 1, send: () => {}, isDestroyed: () => false }
+
+    const created = (await dispatchHerdrRequest(
+      fakeDispatchClient,
+      seenTracker,
+      registry,
+      sender,
+      {
+        method: 'snoozeTerminal',
+        input: {
+          terminal: 't-1',
+          untilMs: nowMs + 600_000,
+          prompt: 'resume work',
+        },
+      },
+      undefined,
+      { snoozeService: svc },
+    )) as HerdrSnoozeState
+    expect(created.terminal).toBe('t-1')
+    expect(created.reason).toBe('manual')
+    expect(svc.isSnoozed('t-1')).toBe(true)
+
+    const cancelled = await dispatchHerdrRequest(
+      fakeDispatchClient,
+      seenTracker,
+      registry,
+      sender,
+      {
+        method: 'cancelSnooze',
+        terminal: 't-1',
+      },
+      undefined,
+      { snoozeService: svc },
+    )
+    expect(cancelled).toBe(true)
+    expect(svc.isSnoozed('t-1')).toBe(false)
+
+    // Re-snooze and verify manual send clears it.
+    svc.snoozeTerminal({ terminal: 't-1', untilMs: nowMs + 600_000 })
+    expect(svc.isSnoozed('t-1')).toBe(true)
+    svc.cancelOnManualInput('t-1')
+    expect(svc.isSnoozed('t-1')).toBe(false)
+    svc.dispose()
+  })
+
+  test('suppresses Desktop HUD and Mobile Bridge push alerts while terminal is snoozed', async () => {
+    const dir = makeTempDir()
+    const nowMs = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const termWorking = makeTerminal('t-limit', {
+      status: { state: 'working', app: 'claude-code' },
+    })
+    const termError = makeTerminal('t-limit', {
+      status: {
+        state: 'error',
+        app: 'claude-code',
+        msg: "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      },
+    })
+    const fake = makeFakeClient([termWorking])
+    const shownHud: string[] = []
+    const dismissedHud: string[] = []
+    let snoozeSvc!: HerdrSnoozeService
+
+    const notifications = new HerdrNotificationController({
+      present: (payload) => {
+        shownHud.push(`${payload.address}:${payload.state}`)
+        return () => {
+          dismissedHud.push(payload.address)
+        }
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      isTerminalSnoozed: (addr) => snoozeSvc.isSnoozed(addr),
+      awaitSnoozeCheck: (addr) => snoozeSvc.awaitPendingEvaluation(addr),
+    })
+    snoozeSvc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      onSnoozed: (addr) => {
+        dismissedHud.push(addr)
+        notifications.dismissTerminal(addr)
+      },
+    })
+
+    // Working -> error with rate-limit message
+    snoozeSvc.observeSnapshot(fake.getSnapshot())
+    notifications.observeSnapshot(fake.getSnapshot())
+    fake.setTerminals([termError])
+    snoozeSvc.observeSnapshot(fake.getSnapshot())
+    notifications.observeSnapshot(fake.getSnapshot())
+
+    await new Promise((r) => setTimeout(r, 30))
+    expect(snoozeSvc.isSnoozed('t-limit')).toBe(true)
+    expect(dismissedHud).toContain('t-limit')
+    expect(shownHud).toEqual([])
+
+    // Mobile Bridge webhook push also suppresses snoozed error/blocked transitions.
+    const fetchedUrls: string[] = []
+    const webhook = new BridgeWebhookNotifier({
+      serverName: () => 'Test Mac',
+      getNotificationSettings: () => ({
+        notifyOnTurnComplete: true,
+        bark: {
+          enabled: true,
+          url: 'https://api.day.app/testkey',
+          group: null,
+        },
+        lark: { enabled: false, url: null, hasSecret: false },
+      }),
+      getHerdrSettings: () => ({
+        suppressWhenHerdrFrontmost: false,
+        bypassPermissionsByDefault: false,
+        injectHostContext: false,
+        notifyOnTurnComplete: true,
+        mutedTerminals: [],
+        mutedSpaces: [],
+      }),
+      isHerdrFrontmost: async () => false,
+      isTerminalSnoozed: (addr) => snoozeSvc.isSnoozed(addr),
+      awaitSnoozeCheck: (addr) => snoozeSvc.awaitPendingEvaluation(addr),
+      fetchFn: (async (url: string | URL) => {
+        fetchedUrls.push(String(url))
+        return new Response('ok', { status: 200 })
+      }) as typeof fetch,
+    })
+
+    webhook.observeSnapshot({
+      ...fake.getSnapshot(),
+      terminals: [termWorking],
+      snoozed: undefined,
+    })
+    webhook.observeSnapshot(fake.getSnapshot())
+    await new Promise((r) => setTimeout(r, 30))
+    expect(fetchedUrls).toEqual([])
+    webhook.dispose()
+
+    snoozeSvc.dispose()
+    notifications.dispose()
+  })
+
+  test('escalates identical unknown-reset HTTP 429 across attempts 1->2->3->stop and known-reset 60s bounce', async () => {
+    const dir = makeTempDir()
+    let nowMs = 20_000_000
+    const fake = makeFakeClient([
+      makeTerminal('t-http429', { engine: 'codex' }),
+    ])
+    const delivered: string[] = []
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliverPrompt: async (_addr, text) => {
+        delivered.push(text)
+      },
+    })
+
+    // Exact same unknown-reset error string across attempts 1 -> 2 -> 3 -> 4 (stop)
+    const msg = 'HTTP 429 Too Many Requests'
+    for (let i = 0; i < SNOOZE_UNKNOWN_BACKOFF_MS.length; i++) {
+      const parsed = parseRateLimitText(msg, nowMs, true)!
+      const state = svc.observeRateLimit('t-http429', parsed)
+      expect(state).not.toBeNull()
+      expect(state!.attempt).toBe(i + 1)
+      expect(state!.maxAttempts).toBe(3)
+      expect(state!.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[i]!)
+
+      // Fire attempt i+1
+      nowMs += SNOOZE_UNKNOWN_BACKOFF_MS[i]! + 100
+      svc.checkDue()
+      await new Promise((r) => setTimeout(r, 15))
+      expect(delivered).toHaveLength(i + 1)
+
+      // Stale pre-wake observation on the same turn stays deduped
+      expect(svc.observeRateLimit('t-http429', parsed)).toBeNull()
+
+      // Terminal resumes working briefly, then fails with the exact same HTTP 429 within 60s
+      nowMs += 5_000
+      svc.cancelBecauseWorking('t-http429')
+      nowMs += 5_000
+    }
+
+    // Attempt 4 exceeds maxAttempts (3) -> returns null and surfaces to user
+    const parsed4 = parseRateLimitText(msg, nowMs, true)!
+    expect(svc.observeRateLimit('t-http429', parsed4)).toBeNull()
+
+    // Known-reset bounce with identical reset notice within 60s escalates instead of dropping
+    let t2Now = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const fake2 = makeFakeClient([
+      makeTerminal('t-known', { engine: 'claude' }),
+    ])
+    const svc2 = new HerdrSnoozeService({
+      client: fake2.client,
+      userDataDir: makeTempDir(),
+      now: () => t2Now,
+      deliverPrompt: async () => {},
+    })
+    const knownLimit = parseRateLimitText(
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      t2Now,
+    )!
+    const k1 = svc2.observeRateLimit('t-known', knownLimit)!
+    expect(k1.resumeAtMs).toBe(knownLimit.resetAtMs! + SNOOZE_RESET_MARGIN_MS)
+    t2Now = k1.resumeAtMs + 100
+    svc2.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    t2Now += 3_000
+    svc2.cancelBecauseWorking('t-known')
+    t2Now += 5_000
+    const k2 = svc2.observeRateLimit('t-known', knownLimit)
+    expect(k2).not.toBeNull()
+    expect(k2!.resumeAtMs).toBe(t2Now + SNOOZE_UNKNOWN_BACKOFF_MS[1])
+    expect(k2!.attempt).toBe(2)
+
+    svc.dispose()
+    svc2.dispose()
+  })
+
+  test('retains sleeping-only snoozed terminals and carries autoRuns across relaunched addresses', async () => {
+    const dir = makeTempDir()
+    let nowMs = 30_000_000
+    const fake = makeFakeClient([makeTerminal('t-old', { engine: 'codex' })])
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      ensureAwakeForSend: async () => 't-new',
+      deliverPrompt: async () => {},
+    })
+
+    const limit = parseRateLimitText('HTTP 429 Too Many Requests', nowMs, true)!
+    const s1 = svc.observeRateLimit('t-old', limit)!
+    expect(s1.attempt).toBe(1)
+
+    // Sleeping relaunch-tab terminal transiently missing from terminals[] but present in sleeping{}
+    svc.observeSnapshot({
+      ...fake.getSnapshot(),
+      terminals: [],
+      sleeping: {
+        't-old': {
+          address: 't-old',
+          agent: 'codex',
+          mode: 'relaunch-tab',
+          resting: false,
+          sleptAtMs: nowMs,
+        },
+      },
+    })
+    expect(svc.isSnoozed('t-old')).toBe(true)
+
+    // Wake relaunches t-old -> t-new and carries autoRuns bounce guard to t-new
+    nowMs = s1.resumeAtMs + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    nowMs += 5_000
+    svc.cancelBecauseWorking('t-new')
+    nowMs += 5_000
+    const s2 = svc.observeRateLimit('t-new', limit)
+    expect(s2?.attempt).toBe(2)
+    expect(s2?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[1])
+    svc.dispose()
+  })
+})

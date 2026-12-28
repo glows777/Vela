@@ -28,6 +28,12 @@ import type {
   HerdrSleepState,
   HerdrTransportRetryState,
 } from './herdr-ops-types.ts'
+import {
+  sameHerdrOngoingState,
+  sameHerdrSnoozeState,
+} from './herdr-snooze-ongoing.ts'
+
+export { sameHerdrOngoingState, sameHerdrSnoozeState }
 
 export function sameStringArray(
   a: readonly string[],
@@ -658,6 +664,16 @@ export function reconcileHerdrSnapshot(
     next.scheduledSends,
     sameHerdrScheduledSend,
   )
+  const snoozed = reconcileRecord(
+    prev.snoozed,
+    next.snoozed,
+    sameHerdrSnoozeState,
+  )
+  const ongoing = reconcileRecord(
+    prev.ongoing,
+    next.ongoing,
+    sameHerdrOngoingState,
+  )
   const archivedChats =
     next.archivedChats && prev.archivedChats
       ? reconcileKeyedArray(
@@ -695,6 +711,8 @@ export function reconcileHerdrSnapshot(
     transportRetries === prev.transportRetries &&
     ptyHeadroom === prev.ptyHeadroom &&
     scheduledSends === prev.scheduledSends &&
+    snoozed === prev.snoozed &&
+    ongoing === prev.ongoing &&
     archivedChats === prev.archivedChats &&
     prev.error === next.error
   ) {
@@ -723,6 +741,8 @@ export function reconcileHerdrSnapshot(
     ...(scheduledSends && Object.keys(scheduledSends).length > 0
       ? { scheduledSends }
       : {}),
+    ...(snoozed && Object.keys(snoozed).length > 0 ? { snoozed } : {}),
+    ...(ongoing && Object.keys(ongoing).length > 0 ? { ongoing } : {}),
     ...(archivedChats && archivedChats.length > 0 ? { archivedChats } : {}),
     ...(next.error ? { error: next.error } : {}),
   }

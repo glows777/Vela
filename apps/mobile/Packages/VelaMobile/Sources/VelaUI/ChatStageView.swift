@@ -629,6 +629,7 @@ public struct ChatStageView: View {
 
     private func bottomDockedStack(colors: VelaMonoColors) -> some View {
         let scheduled = controller.activeScheduledSend(for: terminal.address, session: session)
+        let snooze = session.snoozeState(for: terminal.address)
 
         return VStack(spacing: 8) {
             if let approvalSnapshot = controller.approvalSnapshot {
@@ -652,17 +653,16 @@ public struct ChatStageView: View {
                 }
             }
 
+            if let snooze {
+                ChatSnoozeStatusBanner(snooze: snooze, session: session) { controller.composerError = $0 }
+            }
             if let scheduled {
                 ChatScheduledSendBanner(
                     scheduled: scheduled,
                     isBusy: controller.isScheduledActionInFlight,
                     onEdit: { showScheduleSheet = true },
-                    onSendNow: {
-                        Task { await controller.sendScheduledNow(terminal: terminal, session: session) }
-                    },
-                    onCancel: {
-                        Task { await controller.cancelScheduledSend(terminal: terminal, session: session) }
-                    }
+                    onSendNow: { Task { await controller.sendScheduledNow(terminal: terminal, session: session) } },
+                    onCancel: { Task { await controller.cancelScheduledSend(terminal: terminal, session: session) } }
                 )
             }
 

@@ -516,6 +516,7 @@ export function HerdrChatView({
             effectiveDrawer={drawerCtrl.effectiveDrawer}
             artifactCount={sessionArtifacts.count}
             changedCount={inspectorStatus.changedCount}
+            ongoing={snapshot?.ongoing?.[terminal.address]}
             herdrAppAvailable={herdrAppAvailable}
             sidebarCollapsed={sidebarCollapsed}
             isMac={isMac}
@@ -628,6 +629,7 @@ export function HerdrChatView({
                     queue={terminalQueue}
                     queueBusy={queueActions.busy}
                     scheduledSend={snapshot?.scheduledSends?.[terminal.address]}
+                    snooze={snapshot?.snoozed?.[terminal.address]}
                     notice={notice}
                     boundTranscript={boundTranscript}
                     detectedEngine={detectedEngine}

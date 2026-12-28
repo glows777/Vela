@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import type { HerdrOngoingState, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   AgentIcon,
@@ -32,6 +32,7 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { SidebarOngoingMark } from './herdr-ongoing-chip.tsx'
 import type {
   HerdrSidebarItem,
   HerdrSidebarModel,
@@ -196,6 +197,8 @@ export function SidebarAgentRow({
   jumpIndex,
   showJumpBadges,
   worktreeStatus,
+  ongoing,
+  isSnoozed = false,
   meta,
   onSelect,
   onContextMenu,
@@ -211,6 +214,8 @@ export function SidebarAgentRow({
   jumpIndex?: number
   showJumpBadges: boolean
   worktreeStatus?: SidebarWorktreeRowStatus
+  ongoing?: HerdrOngoingState
+  isSnoozed?: boolean
   meta?: SidebarRowMeta
   onSelect: (address: string) => void
   onContextMenu: (item: HerdrSidebarItem, trigger: HTMLButtonElement) => void
@@ -305,7 +310,7 @@ export function SidebarAgentRow({
             <Pencil size={10} aria-label={t('herdr.sidebar.unsentDraft')} />
           </span>
         )}
-        {isAgent && isSleeping && (
+        {isAgent && isSleeping && !isSnoozed && (
           <span
             className={styles.muteIcon}
             data-sleeping-indicator="true"
@@ -344,13 +349,22 @@ export function SidebarAgentRow({
             )}
           >
             {isAgent ? (
-              <SidebarRowWorktreeBadges status={worktreeStatus} t={t} />
+              <>
+                <SidebarOngoingMark ongoing={ongoing} />
+                <SidebarRowWorktreeBadges status={worktreeStatus} t={t} />
+              </>
             ) : null}
             {meta?.label && (
               <span className={styles.statusMeta}>{meta.label}</span>
             )}
             {isAgent ? (
-              item.statusMark ? (
+              isSnoozed ? (
+                <Moon
+                  size={11}
+                  className="relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint"
+                  aria-label={t('herdr.snooze.shelfTitle')}
+                />
+              ) : item.statusMark ? (
                 <StatusMark
                   state={item.statusMark}
                   size={item.statusMark === 'thinking' ? 12 : 13}

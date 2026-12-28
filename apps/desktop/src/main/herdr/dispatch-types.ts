@@ -25,6 +25,7 @@ import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
 import type { HerdrSideChatService } from './side-chat.ts'
 import type { HerdrSlashCommandServiceLike } from './slash-commands.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
+import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
 import type { HerdrWorktreeServiceLike } from './worktree-ipc.ts'
@@ -50,6 +51,14 @@ export type HerdrDispatchExtras = {
   rewindService?: HerdrRewindServiceLike
   branchService?: HerdrBranchServiceLike
   scheduledSendService?: HerdrScheduledSendServiceLike
+  snoozeService?: Pick<
+    HerdrSnoozeService,
+    | 'snoozeTerminal'
+    | 'resumeSnoozedNow'
+    | 'cancelSnooze'
+    | 'cancelOnManualInput'
+    | 'forgetTerminal'
+  >
   archiveService?: HerdrArchiveServiceLike
   transcriptSearchService?: HerdrTranscriptSearchServiceLike
   permissionService?: HerdrPermissionServiceLike

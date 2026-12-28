@@ -77,6 +77,8 @@ export type HerdrNotificationControllerOptions = {
   getLocale?: () => SupportedLocale
   getSettings?: () => HerdrSettings
   isHerdrFrontmost?: () => Promise<boolean>
+  isTerminalSnoozed?: (address: string) => boolean
+  awaitSnoozeCheck?: (address: string) => Promise<boolean>
   resolvePreview?: (
     terminal: HerdrTerminal,
     alertState: HerdrNotificationState,
@@ -477,6 +479,13 @@ export class HerdrNotificationController {
       })
 
       if (currentState === 'blocked' || currentState === 'error') {
+        if (
+          snapshot.snoozed?.[terminal.address] ||
+          this.options.isTerminalSnoozed?.(terminal.address)
+        ) {
+          this.dismissTerminal(terminal.address)
+          continue
+        }
         const key = alertKeyOf(currentState, terminal)
         if (isBaseline) {
           // Seed baseline on initial connect/reconnect so existing prompts never spam.
@@ -564,6 +573,20 @@ export class HerdrNotificationController {
     if (this.options.isDisabled?.()) return
     if (shouldSuppressNotifications(this.options.env)) return
     if (this.isFocusingTerminal(terminal.address)) return
+    if (alertState === 'blocked' || alertState === 'error') {
+      if (
+        snapshot?.snoozed?.[terminal.address] ||
+        this.options.isTerminalSnoozed?.(terminal.address)
+      ) {
+        return
+      }
+      if (this.options.awaitSnoozeCheck) {
+        const snoozedNow = await this.options
+          .awaitSnoozeCheck(terminal.address)
+          .catch(() => false)
+        if (this.disposed || snoozedNow) return
+      }
+    }
     const settings = this.currentSettings()
     if (isHerdrTerminalMuted(terminal, snapshot, settings)) return
 
