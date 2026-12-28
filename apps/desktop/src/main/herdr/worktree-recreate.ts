@@ -133,12 +133,12 @@ async function pickFreshBranchName(
 }
 
 async function checkRemotePathStatus(
-  deps: WorktreeCheckoutDeps,
+  execCtx: WorktreeCheckoutDeps['execCtx'],
   machine: string,
   worktreesRoot: string,
   targetPath: string,
 ): Promise<'missing' | 'dir' | 'other' | 'unsafe'> {
-  const res = await execWorktreeCommand(deps.execCtx, {
+  const res = await execWorktreeCommand(execCtx, {
     machine,
     cwd: '',
     argv: [
@@ -298,7 +298,15 @@ export async function isManagedWorktreePathImpl(
       isStrictlyInsideDir(canonicalTarget, canonicalRoot, null)
     )
   }
-  return isStrictlyInsideDir(path.posix.resolve(trimmed), root, validMachine)
+  const normalizedRemote = path.posix.resolve(trimmed)
+  if (!isStrictlyInsideDir(normalizedRemote, root, validMachine)) return false
+  const remoteStatus = await checkRemotePathStatus(
+    execCtx,
+    validMachine,
+    root,
+    normalizedRemote,
+  )
+  return remoteStatus === 'dir' || remoteStatus === 'missing'
 }
 
 /**
@@ -360,7 +368,7 @@ export async function recreateWorktreeAtPath(
       )
     }
     const status = await checkRemotePathStatus(
-      deps,
+      deps.execCtx,
       machine,
       worktreesRoot,
       normTarget,

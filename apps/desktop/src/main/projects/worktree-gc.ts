@@ -225,11 +225,9 @@ export class ProjectWorktreeGcService {
         return true
       }
     }
-    const projects = await this.store
-      .listProjects({ includeArchived: true })
-      .catch(() => [])
+    const projects = await this.store.listProjects({ includeArchived: true })
     for (const proj of projects) {
-      const threads = await this.store.listThreads(proj.slug).catch(() => [])
+      const threads = await this.store.listThreads(proj.slug)
       for (const other of threads) {
         const key = `${proj.slug}\0${other.id}`
         if (input.excludeThreadKeys.has(key)) continue
@@ -269,7 +267,7 @@ export class ProjectWorktreeGcService {
   private async ensureTerminalStoppedBeforeRemove(
     slug: string,
     thread: ProjectThreadRef,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const snap = this.herdrClient.getSnapshot()
     const term = snap.terminals.find(
       (t) => t.address === thread.terminalAddress,
@@ -284,14 +282,16 @@ export class ProjectWorktreeGcService {
       .getSnapshot()
       .terminals.find((t) => t.address === thread.terminalAddress)
     if (refreshed) {
-      await reclaimProjectTerminalZeroPty(
+      const reclaimErr = await reclaimProjectTerminalZeroPty(
         this.herdrClient,
         refreshed.address,
         refreshed.state === 'live',
       )
+      if (reclaimErr !== null) return reclaimErr
     }
     this.sleepPolicy?.forgetSleepingTerminal(thread.terminalAddress)
     this.onRevokeThreadTokens?.(slug, thread.id)
+    return null
   }
 
   /**
@@ -337,12 +337,23 @@ export class ProjectWorktreeGcService {
         reason: 'thread_not_done',
       }
     }
-    const inUse = await this.isWorktreeSharedOrInUse({
-      machine: thread.machine,
-      worktreePath,
-      excludeThreadKeys: new Set([`${project.slug}\0${thread.id}`]),
-      excludeAddresses: new Set([thread.terminalAddress]),
-    })
+    let inUse: boolean
+    try {
+      inUse = await this.isWorktreeSharedOrInUse({
+        machine: thread.machine,
+        worktreePath,
+        excludeThreadKeys: new Set([`${project.slug}\0${thread.id}`]),
+        excludeAddresses: new Set([thread.terminalAddress]),
+      })
+    } catch (cause) {
+      return {
+        cleaned: false,
+        projectSlug: project.slug,
+        thread,
+        reason: 'inspect_failed',
+        error: cause instanceof Error ? cause.message : String(cause),
+      }
+    }
     if (inUse) {
       return {
         cleaned: false,
@@ -360,7 +371,19 @@ export class ProjectWorktreeGcService {
       })
     } catch (cause) {
       if (isMissingWorktreeError(cause, thread.machine, worktreePath)) {
-        await this.ensureTerminalStoppedBeforeRemove(project.slug, thread)
+        const stopErr = await this.ensureTerminalStoppedBeforeRemove(
+          project.slug,
+          thread,
+        )
+        if (stopErr !== null) {
+          return {
+            cleaned: false,
+            projectSlug: project.slug,
+            thread,
+            reason: 'remove_failed',
+            error: `Failed to stop owning terminal (${stopErr}) before cleaning worktree.`,
+          }
+        }
         await this.worktreeService
           .revokeManagedWorktreeTrust({
             machine: thread.machine,
@@ -417,7 +440,19 @@ export class ProjectWorktreeGcService {
       }
     }
 
-    await this.ensureTerminalStoppedBeforeRemove(project.slug, thread)
+    const stopErr = await this.ensureTerminalStoppedBeforeRemove(
+      project.slug,
+      thread,
+    )
+    if (stopErr !== null) {
+      return {
+        cleaned: false,
+        projectSlug: project.slug,
+        thread,
+        reason: 'remove_failed',
+        error: `Failed to stop owning terminal (${stopErr}) before removing worktree.`,
+      }
+    }
 
     try {
       const removed = await this.worktreeService.removeWorktree({
@@ -582,27 +617,41 @@ export class ProjectWorktreeGcService {
     }
 
     // 1. Stop captured project terminals (Main + Workers) and drop stale sleep records.
+    // Track only terminals confirmed stopped so any live terminal whose kill failed
+    // remains visible to the in-use check and preserves its worktree.
     const addresses = new Set<string>()
     if (project.mainTerminalAddress) addresses.add(project.mainTerminalAddress)
     for (const thread of threads) {
       if (thread.terminalAddress) addresses.add(thread.terminalAddress)
     }
+    const stoppedAddresses = new Set<string>()
     const snap = this.herdrClient.getSnapshot()
     for (const addr of addresses) {
       const term = snap.terminals.find((t) => t.address === addr)
-      if (term?.state === 'live' && this.herdrClient.kill) {
-        await this.herdrClient.kill(addr).catch((cause) => {
-          if (!isTerminalNotFoundError(cause)) {
-            this.onError?.(
-              cause instanceof Error ? cause : new Error(String(cause)),
-            )
+      let stopped = term?.state !== 'live'
+      if (term?.state === 'live') {
+        if (this.herdrClient.kill) {
+          try {
+            await this.herdrClient.kill(addr)
+            stopped = true
+          } catch (cause) {
+            if (isTerminalNotFoundError(cause)) {
+              stopped = true
+            } else {
+              this.onError?.(
+                cause instanceof Error ? cause : new Error(String(cause)),
+              )
+            }
           }
-        })
+        }
       }
-      if (term && this.herdrClient.rm) {
-        await this.herdrClient.rm(addr).catch(() => {})
+      if (stopped) {
+        stoppedAddresses.add(addr)
+        if (term && this.herdrClient.rm) {
+          await this.herdrClient.rm(addr).catch(() => {})
+        }
+        this.sleepPolicy?.forgetSleepingTerminal(addr)
       }
-      this.sleepPolicy?.forgetSleepingTerminal(addr)
     }
 
     // 2. Remove ONLY managed, unshared, clean, landed worktrees; preserve all others.
@@ -629,12 +678,22 @@ export class ProjectWorktreeGcService {
         continue
       }
 
-      const inUse = await this.isWorktreeSharedOrInUse({
-        machine: thread.machine,
-        worktreePath: wt,
-        excludeThreadKeys,
-        excludeAddresses: addresses,
-      })
+      let inUse: boolean
+      try {
+        inUse = await this.isWorktreeSharedOrInUse({
+          machine: thread.machine,
+          worktreePath: wt,
+          excludeThreadKeys,
+          excludeAddresses: stoppedAddresses,
+        })
+      } catch {
+        summary.preservedWorktrees.push({
+          worktreePath: wt,
+          ...(thread.branch ? { branch: thread.branch } : {}),
+          reason: 'inspect_failed',
+        })
+        continue
+      }
       if (inUse) {
         summary.preservedWorktrees.push({
           worktreePath: wt,

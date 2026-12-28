@@ -846,4 +846,151 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     await runtime.dispose()
     worktreeService.dispose()
   }, 25_000)
+
+  test('Codex P1 guards: corrupt sibling threads.json fails closed, failed terminal kill preserves worktree, and remote SSH symlink check rejects unsafe target', async () => {
+    const root = makeTempDir('vela-proj-codex-p1-')
+    const home = path.join(root, 'home')
+    const agentDir = path.join(home, '.vela')
+    mkdirSync(agentDir, { recursive: true })
+    const { repoDir } = initRepoWithOrigin(root)
+
+    // 1. Remote SSH isManagedWorktreePath rejects remote symlinks (`unsafe`) and allows clean managed paths (`dir`).
+    let remoteStatusReply = 'unsafe'
+    const remoteSvc = new GitWorktreeService({
+      home,
+      env: { PATH: process.env.PATH, HOME: home },
+      allowHcCliFallback: false,
+      execCommand: async (req) => {
+        const script = req.argv[2] ?? ''
+        if (script.includes('mkdir -p')) {
+          return {
+            stdout: '/home/dev/.vela/herdr-worktrees\n',
+            stderr: '',
+            code: 0,
+            timedOut: false,
+          }
+        }
+        return {
+          stdout: remoteStatusReply,
+          stderr: '',
+          code: 0,
+          timedOut: false,
+        }
+      },
+    })
+    expect(
+      await remoteSvc.isManagedWorktreePath(
+        'remote-box',
+        '/home/dev/.vela/herdr-worktrees/symlink-escape',
+      ),
+    ).toBe(false)
+    remoteStatusReply = 'dir'
+    expect(
+      await remoteSvc.isManagedWorktreePath(
+        'remote-box',
+        '/home/dev/.vela/herdr-worktrees/valid-wt',
+      ),
+    ).toBe(true)
+    remoteSvc.dispose()
+
+    // 2. Corrupt sibling threads.json causes cleanup, GC, and deleteProject to fail closed (`inspect_failed`).
+    const nowMs = 1_800_300_000_000
+    const worktreeService = new GitWorktreeService({
+      home,
+      env: { PATH: process.env.PATH, HOME: home },
+    })
+    const fake = makeFakeHerdrHost(worktreeService)
+    let failKill = false
+    const origKill = fake.host.client.kill
+    fake.host.client.kill = async (address: string) => {
+      if (failKill) throw new Error(`simulated kill failure for ${address}`)
+      return origKill(address)
+    }
+
+    const runtime = new ProjectRuntime({
+      herdr: fake.host,
+      paths: { agentDir },
+      launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
+      now: () => nowMs,
+      worktreeGcOptions: {
+        graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
+        sweepIntervalMs: 0,
+      },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+    })
+    await runtime.start()
+
+    const projClean = await runtime.createProject({
+      name: 'Owner Clean',
+      repos: [
+        { id: 'repo-1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    const projCorrupt = await runtime.createProject({
+      name: 'Sibling Corrupt',
+      repos: [
+        { id: 'repo-1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    const worker = await runtime.launchWorkerThread(projClean.slug, {
+      title: 'Protected clean worker',
+      branchName: 'feat/protected-clean',
+      runSetupScript: false,
+    })
+    const wtPath = worker.worktree.worktreePath
+    await runtime.resolveThread(projClean.slug, worker.thread.id)
+
+    // Corrupt sibling project's threads.json so ownership cannot be verified.
+    const corruptThreadsFile = path.join(
+      agentDir,
+      'projects',
+      projCorrupt.slug,
+      'threads.json',
+    )
+    const validSiblingThreads = readFileSync(corruptThreadsFile, 'utf8')
+    writeFileSync(corruptThreadsFile, '{corrupt json', 'utf8')
+
+    const blockedCleanup = await runtime.cleanupThreadWorktree(
+      projClean.slug,
+      worker.thread.id,
+      { force: false },
+    )
+    expect(blockedCleanup.cleaned).toBe(false)
+    if (!blockedCleanup.cleaned) {
+      expect(blockedCleanup.reason).toBe('inspect_failed')
+    }
+    expect(existsSync(wtPath)).toBe(true)
+
+    // Restore sibling threads.json, reopen worker so terminal is live, then fail kill().
+    writeFileSync(corruptThreadsFile, validSiblingThreads, 'utf8')
+    await runtime.reopenThread(projClean.slug, worker.thread.id)
+    failKill = true
+
+    // Forced cleanup on a live terminal whose kill fails must return `remove_failed` and preserve the worktree!
+    const failedStopCleanup = await runtime.cleanupThreadWorktree(
+      projClean.slug,
+      worker.thread.id,
+      { force: true },
+    )
+    expect(failedStopCleanup.cleaned).toBe(false)
+    if (!failedStopCleanup.cleaned) {
+      expect(failedStopCleanup.reason).toBe('remove_failed')
+    }
+    expect(existsSync(wtPath)).toBe(true)
+
+    // deleteProjectDetailed({ cleanupWorktrees: true }) must NOT exclude the still-live terminal -> preserves worktree (`in_use`)!
+    const delWithLiveKillFail = await runtime.deleteProjectDetailed(
+      projClean.slug,
+      { cleanupWorktrees: true },
+    )
+    expect(delWithLiveKillFail.deleted).toBe(true)
+    expect(delWithLiveKillFail.removedWorktrees ?? []).toHaveLength(0)
+    expect(delWithLiveKillFail.preservedWorktrees).toEqual([
+      expect.objectContaining({ worktreePath: wtPath, reason: 'in_use' }),
+    ])
+    expect(existsSync(wtPath)).toBe(true)
+
+    await runtime.dispose()
+    worktreeService.dispose()
+  }, 25_000)
 })
