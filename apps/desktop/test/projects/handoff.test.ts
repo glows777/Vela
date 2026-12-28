@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { VELA_PROJECT_SESSION_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import { HcReplyError } from '../../src/main/herdr/transport.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
@@ -181,7 +182,6 @@ function createHandoffHarness() {
   })
   const handoff = new ProjectHandoffService({
     store,
-    memoryService,
     launcher,
     herdrClient: clientProxy,
     sendRetryDelaysMs: [10, 15],
@@ -360,18 +360,38 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       expect(result.project.engineDefaults.coordinator.engine).toBe(nextEngine)
       // Cross-engine switch MUST NOT leak claude-sonnet-4-6 into codex/agy/pi/vela!
       expect(result.launched.argv).not.toContain('claude-sonnet-4-6')
-      // Prompt Cache invariant: ZERO --system-prompt or --append-system-prompt mutation!
+      // Raw launcher argv does not mutate --system-prompt; static pointer is injected by prepareRunParams
+      // and NEVER contains mutable project slug, instructions, or memory (0 Prompt Cache drift).
       expect(result.launched.argv).not.toContain('--system-prompt')
       expect(result.launched.argv).not.toContain('--append-system-prompt')
+      if (nextEngine !== 'agy') {
+        expect(result.launched.terminal.argv.join(' ')).toContain(
+          VELA_PROJECT_SESSION_CONTEXT,
+        )
+        expect(result.launched.terminal.argv.join(' ')).not.toContain(
+          'Always keep PRs focused and verify live behavior.',
+        )
+      }
 
-      // Bootstrap message carries instructions.md + MEMORY.md index + active-work.md + active thread summary
+      // Concise pointer-based handoff message: directs Main to `vela project info` / `memory` / `library`
+      // and carries compact `[[thread:<id>]]` refs WITHOUT pasting verbatim instructions.md or MEMORY.md.
+      expect(result.bootstrapMessage).toContain('vela project info')
+      expect(result.bootstrapMessage).toContain('vela project memory list')
+      expect(result.bootstrapMessage).toContain('vela project library list')
       expect(result.bootstrapMessage).toContain(
+        'shared project + account memory',
+      )
+      expect(result.bootstrapMessage).toContain(
+        `[[thread:${worker.thread.id}]]`,
+      )
+      expect(result.bootstrapMessage).not.toContain(
         'Always keep PRs focused and verify live behavior.',
       )
-      expect(result.bootstrapMessage).toContain('Architecture Decision')
-      expect(result.bootstrapMessage).toContain('User Style')
-      expect(result.bootstrapMessage).toContain('## Active work')
-      expect(result.bootstrapMessage).toContain(
+      expect(result.bootstrapMessage).not.toContain('Architecture Decision')
+      expect(result.bootstrapMessage).not.toContain('User Style')
+      // active-work.md is still refreshed on disk for `vela project info` to read.
+      expect(result.activeWorkMarkdown).toContain('## Active work')
+      expect(result.activeWorkMarkdown).toContain(
         `[[thread:${worker.thread.id}]]`,
       )
 
@@ -405,7 +425,7 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
     expect(diff.mainTerminalAddress).toBe(finalProject.mainTerminalAddress)
     expect(diff.addedThreads).toHaveLength(0)
 
-    // Disabling useAccountMemory omits Account Memory from handoff bootstrap
+    // Disabling useAccountMemory updates the pointer note to mark account memory disabled
     // and deliveryMode='send' rides out transient hc settling unavailable errors
     await h.store.updateProject(proj.slug, { useAccountMemory: false })
     h.setTransientUnavailableCount(2)
@@ -413,7 +433,9 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       engine: 'claude',
       deliveryMode: 'send',
     })
-    expect(sendHandoff.bootstrapMessage).toContain('Architecture Decision')
+    expect(sendHandoff.bootstrapMessage).toContain(
+      'project memory (account memory disabled)',
+    )
     expect(sendHandoff.bootstrapMessage).not.toContain('User Style')
     expect(h.sentMessages).toHaveLength(1)
     expect(h.sentMessages[0]!.terminal).toBe(

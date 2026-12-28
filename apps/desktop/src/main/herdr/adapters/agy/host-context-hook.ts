@@ -7,10 +7,12 @@
  * When explicitly installed by the user, this plugin at
  * `~/.gemini/config/plugins/vela-desktop-host`:
  * - On `SessionStart`: binds `vela.session=agy:id:<conversationId>` via `hc label`
- *   when running inside `hc` (`HC_TERMINAL_ID`), and injects
- *   `VELA_DESKTOP_HOST_CONTEXT` once inside Vela/Herdr (`VELA_DESKTOP=1`,
- *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`); fails open (`{}`)
- *   everywhere else with zero tokens or side effects.
+ *   when running inside `hc` (`HC_TERMINAL_ID`), injects
+ *   `VELA_DESKTOP_HOST_CONTEXT` inside Vela/Herdr (`VELA_DESKTOP=1`,
+ *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and injects
+ *   `VELA_PROJECT_SESSION_CONTEXT` (combined when both apply) when
+ *   `VELA_PROJECT_ROLE` is `main` or `thread`; fails open (`{}`) everywhere
+ *   else with zero tokens or side effects.
  * - On `PreInvocation`: when `HC_TERMINAL_ID` is set and `invocationNum` is `0`
  *   (or omitted in protojson), refreshes `vela.session=agy:id:<conversationId>`
  *   (covering `/resume` conversation switches) while always emitting `{}` (zero
@@ -37,11 +39,15 @@ import type {
   HerdrAgyHostContextHookStatus,
 } from '../../../../shared/herdr-machines.ts'
 import { getMainTranslator } from '../../../i18n.ts'
-import { VELA_DESKTOP_HOST_CONTEXT } from '../../host-context.ts'
+import {
+  buildLaunchContextString,
+  VELA_DESKTOP_HOST_CONTEXT,
+  VELA_PROJECT_SESSION_CONTEXT,
+} from '../../host-context.ts'
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.2.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.3.0'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
@@ -62,7 +68,7 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
   {
     name: AGY_HOST_CONTEXT_PLUGIN_NAME,
     description:
-      'Injects Vela Desktop host rendering context on SessionStart and keeps Herdr session labels synced inside Vela/Herdr sessions.',
+      'Injects Vela Desktop host and Projects v2 session context on SessionStart and keeps Herdr session labels synced inside Vela/Herdr sessions.',
     version: AGY_HOST_CONTEXT_PLUGIN_VERSION,
   },
   null,
@@ -72,6 +78,25 @@ export const AGY_HOST_CONTEXT_PLUGIN_JSON = `${JSON.stringify(
 const SESSION_START_PAYLOAD_JSON = JSON.stringify({
   injectSteps: [
     { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+  ],
+})
+
+const SESSION_START_PROJECT_ONLY_PAYLOAD_JSON = JSON.stringify({
+  injectSteps: [
+    { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
+  ],
+})
+
+const SESSION_START_COMBINED_PAYLOAD_JSON = JSON.stringify({
+  injectSteps: [
+    {
+      systemMessage: {
+        systemMessage: buildLaunchContextString({
+          injectHostContext: true,
+          injectProjectContext: true,
+        })!,
+      },
+    },
   ],
 })
 
@@ -129,9 +154,23 @@ if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
   esac
 fi
 if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
-  printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
+  case "\${VELA_PROJECT_ROLE:-}" in
+    main|thread)
+      printf '%s\\n' '${SESSION_START_COMBINED_PAYLOAD_JSON}'
+      ;;
+    *)
+      printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
+      ;;
+  esac
 else
-  printf '{}\\n'
+  case "\${VELA_PROJECT_ROLE:-}" in
+    main|thread)
+      printf '%s\\n' '${SESSION_START_PROJECT_ONLY_PAYLOAD_JSON}'
+      ;;
+    *)
+      printf '{}\\n'
+      ;;
+  esac
 fi
 `
 
@@ -168,6 +207,8 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const PAYLOAD = ${JSON.stringify(SESSION_START_PAYLOAD_JSON)}
+const PROJECT_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_ONLY_PAYLOAD_JSON)}
+const COMBINED_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_PAYLOAD_JSON)}
 const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
 
 try {
@@ -202,7 +243,16 @@ try {
         process.env.HERDR_PANE_ID?.trim() ||
         process.env.HERDR_ENV?.trim(),
     )
-  process.stdout.write((inVelaOrHerdr ? PAYLOAD : '{}') + '\\n')
+  const role = process.env.VELA_PROJECT_ROLE ?? ''
+  const inProject = role === 'main' || role === 'thread'
+  const out = inVelaOrHerdr
+    ? inProject
+      ? COMBINED_PAYLOAD
+      : PAYLOAD
+    : inProject
+      ? PROJECT_ONLY_PAYLOAD
+      : '{}'
+  process.stdout.write(out + '\\n')
 } catch {
   process.stdout.write('{}\\n')
 }

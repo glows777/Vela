@@ -38,6 +38,7 @@ import {
 } from '../../shared/herdr-space.ts'
 import { hasPiTelemetryExtensionArg } from './adapters/pi/launch.ts'
 import { ensureRemotePiTelemetryExtensionFile } from './adapters/pi/telemetry-extension.ts'
+import type { RunTerminalPrepareOptions } from './commands.ts'
 import { isRecord, prepareRunParams } from './model.ts'
 import {
   type FindHerdrAppOptions,
@@ -82,7 +83,10 @@ export type HerdrLaunchClient = {
     | 'templates'
     | 'herdrAppAvailable'
   >
-  run(input: HerdrRunInput): Promise<HerdrTerminal>
+  run(
+    input: HerdrRunInput,
+    prepareOptions?: RunTerminalPrepareOptions,
+  ): Promise<HerdrTerminal>
   get(terminal: string): Promise<HerdrTerminal>
   label(
     terminal: string,
@@ -531,6 +535,7 @@ export async function launchHerdrTerminal(
     env: options.env,
     piTelemetryExtensionPath,
     telemetry: !isTemplate,
+    allowProjectContext: !isTemplate,
   })
   const preparedArgv = Array.isArray(prepared.argv)
     ? (prepared.argv as string[])
@@ -622,5 +627,10 @@ export async function launchHerdrTerminal(
     ...(preparedArgv && !omitFallbackArgv ? { argv: preparedArgv } : {}),
     labels: fallbackLabels,
   }
-  return client.run(fallbackInput)
+  return isTemplate
+    ? client.run(fallbackInput, {
+        telemetry: false,
+        allowProjectContext: false,
+      })
+    : client.run(fallbackInput)
 }

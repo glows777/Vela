@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Projects v2 cold-start & handoff context discovery across all 5 engines**: injected a single static, prompt-cache-stable `VELA_PROJECT_SESSION_CONTEXT` pointer whenever a Herdr launch carries `VELA_PROJECT_ROLE=main|thread` (composed cleanly with `VELA_DESKTOP_HOST_CONTEXT` into one `--append-system-prompt` for `claude`/`pi`/`vela` or `-c developer_instructions=...` for `codex`, and via the `agy` `vela-desktop-host` `v1.3.0` `SessionStart` hook), added an explicit session-startup step (`vela project info`, on-demand `memory`/`library`) to the existing static `examples/skills/vela-project/SKILL.md`, and slimmed `handoffMain()` to send a concise pointer-based handoff message instead of dumping full `instructions.md` and `MEMORY.md` into the initial user turn. [#1269](https://github.com/glows777/Vela/issues/1269)
+
 ## [0.15.0] - 2026-12-27
 
 ### Changed

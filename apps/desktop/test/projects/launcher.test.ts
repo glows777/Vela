@@ -9,6 +9,10 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  buildLaunchContextString,
+  VELA_PROJECT_SESSION_CONTEXT,
+} from '../../src/main/herdr/host-context.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
   buildProjectEngineArgv,
@@ -832,6 +836,81 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     await worktreeService.removeWorktree({
       machine: null,
       worktreePath: first.worktree.worktreePath,
+      deleteBranch: true,
+      force: true,
+    })
+    worktreeService.dispose()
+  })
+
+  test('cold-start launchMain and launchWorkerThread inject static VELA_PROJECT_SESSION_CONTEXT without pasting instructions into argv', async () => {
+    const agentDir = makeTempDir('vela-launch-ptr-agent-')
+    const fakeHome = makeTempDir('vela-launch-ptr-home-')
+    const repo = initGitRepo('ptr-repo')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const libraryService = new ProjectLibraryService({ store })
+    const worktreeService = new GitWorktreeService({ home: fakeHome })
+    const herdr = makeFakeHerdrClient()
+    const launcher = new ProjectLauncher({
+      store,
+      libraryService,
+      worktreeService,
+      herdrClient: herdr.client,
+      launchOptions: { home: fakeHome, env: {} },
+    })
+
+    const proj = await store.createProject({
+      name: 'Pointer Test',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    await store.writeInstructions(
+      proj.slug,
+      'SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK',
+    )
+
+    const combined = buildLaunchContextString({
+      injectHostContext: true,
+      injectProjectContext: true,
+    })!
+
+    for (const engine of ['claude', 'codex', 'pi', 'vela', 'agy'] as const) {
+      const mainRes = await launcher.launchMain(proj.slug, {
+        engineOverride: { engine },
+        initialPrompt: 'Plan next milestone',
+        injectHostContext: engine === 'claude' || engine === 'codex',
+      })
+      const joined = mainRes.terminal.argv.join(' ')
+      expect(joined).not.toContain('SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK')
+      if (engine === 'agy') {
+        expect(mainRes.terminal.argv).not.toContain('--append-system-prompt')
+        expect(mainRes.env.VELA_PROJECT_ROLE).toBe('main')
+      } else if (engine === 'claude') {
+        expect(mainRes.terminal.argv).toContain(combined)
+      } else if (engine === 'codex') {
+        expect(mainRes.terminal.argv).toContain(
+          `developer_instructions=${JSON.stringify(combined)}`,
+        )
+      } else {
+        expect(mainRes.terminal.argv).toContain(VELA_PROJECT_SESSION_CONTEXT)
+      }
+    }
+
+    const workerRes = await launcher.launchWorkerThread(proj.slug, {
+      title: 'Worker Pointer Check',
+      repoId: 'r1',
+      engineOverride: { engine: 'codex' },
+      initialPrompt: 'Fix unit test',
+      runSetupScript: false,
+    })
+    expect(workerRes.terminal.argv).toContain(
+      `developer_instructions=${JSON.stringify(VELA_PROJECT_SESSION_CONTEXT)}`,
+    )
+    expect(workerRes.terminal.argv.join(' ')).not.toContain(
+      'SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK',
+    )
+
+    await worktreeService.removeWorktree({
+      machine: null,
+      worktreePath: workerRes.worktree.worktreePath,
       deleteBranch: true,
       force: true,
     })

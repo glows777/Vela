@@ -227,11 +227,21 @@ async function callTerminal(
   return parsed
 }
 
+export type RunTerminalPrepareOptions = {
+  telemetry?: boolean
+  allowProjectContext?: boolean
+}
+
 export function runTerminal(
   transport: HerdrTransport,
   input: HerdrRunInput,
+  prepareOptions?: RunTerminalPrepareOptions,
 ): Promise<HerdrTerminal> {
-  return callTerminal(transport, 'terminal.run', prepareRunParams(input))
+  return callTerminal(
+    transport,
+    'terminal.run',
+    prepareRunParams(input, prepareOptions),
+  )
 }
 
 export function getTerminal(

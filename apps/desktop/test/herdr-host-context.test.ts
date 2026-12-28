@@ -25,7 +25,9 @@ import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   appendCodexDeveloperInstructionsArgv,
   appendSystemPromptArgv,
+  buildLaunchContextString,
   VELA_DESKTOP_HOST_CONTEXT,
+  VELA_PROJECT_SESSION_CONTEXT,
 } from '../src/main/herdr/host-context.ts'
 import {
   dispatchHerdrRequest,
@@ -131,6 +133,125 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     expect(VELA_DESKTOP_HOST_CONTEXT).toContain(
       'never put backticks inside JSX props',
     )
+  })
+
+  it('keeps VELA_PROJECT_SESSION_CONTEXT pure ASCII, static, and injects/combines cleanly across engines', () => {
+    expect(VELA_PROJECT_SESSION_CONTEXT.length).toBeGreaterThan(100)
+    expect(VELA_PROJECT_SESSION_CONTEXT.length).toBeLessThan(800)
+    expect(VELA_PROJECT_SESSION_CONTEXT).not.toMatch(/[`$'"\\\n\r]/)
+    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('vela-project skill')
+    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('vela project info')
+    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('VELA_PROJECT_ROLE')
+
+    const combined = buildLaunchContextString({
+      injectHostContext: true,
+      injectProjectContext: true,
+    })
+    expect(combined).toBe(
+      `${VELA_DESKTOP_HOST_CONTEXT} ${VELA_PROJECT_SESSION_CONTEXT}`,
+    )
+
+    // Project role alone (even when injectHostContext is false) injects VELA_PROJECT_SESSION_CONTEXT.
+    for (const role of ['main', 'thread'] as const) {
+      const claude = prepareRunParams(
+        {
+          argv: ['claude', '--', 'hello'],
+          env: { VELA_PROJECT_ROLE: role, VELA_PROJECT_SLUG: 'demo' },
+        },
+        { idGenerator: () => 'sid-pc', telemetry: false },
+      ).argv as string[]
+      expect(claude).toEqual([
+        'claude',
+        '--session-id',
+        'sid-pc',
+        '--append-system-prompt',
+        VELA_PROJECT_SESSION_CONTEXT,
+        '--',
+        'hello',
+      ])
+
+      const pi = prepareRunParams(
+        {
+          argv: ['pi', '--', 'hello'],
+          env: { VELA_PROJECT_ROLE: role, VELA_PROJECT_SLUG: 'demo' },
+        },
+        { idGenerator: () => 'sid-pp', telemetry: false },
+      ).argv as string[]
+      expect(pi).toContain(VELA_PROJECT_SESSION_CONTEXT)
+
+      const vela = prepareRunParams(
+        {
+          argv: ['vela', 'hello'],
+          env: { VELA_PROJECT_ROLE: role, VELA_PROJECT_SLUG: 'demo' },
+        },
+        { idGenerator: () => 'sid-pv', telemetry: false },
+      ).argv as string[]
+      expect(vela).toContain(VELA_PROJECT_SESSION_CONTEXT)
+
+      const codex = prepareRunParams(
+        {
+          argv: ['codex', '--', 'hello'],
+          env: { VELA_PROJECT_ROLE: role, VELA_PROJECT_SLUG: 'demo' },
+        },
+        { idGenerator: () => 'sid-px', telemetry: false },
+      ).argv as string[]
+      expect(codex).toEqual([
+        'codex',
+        '--no-daemon',
+        '-c',
+        `developer_instructions=${JSON.stringify(VELA_PROJECT_SESSION_CONTEXT)}`,
+        '--',
+        'hello',
+      ])
+    }
+
+    // Both host context + project session combine into ONE single flag (no duplicate flag or silent drop).
+    const claudeBoth = prepareRunParams(
+      {
+        argv: ['claude', '--', 'hello'],
+        injectHostContext: true,
+        env: { VELA_PROJECT_ROLE: 'main', VELA_PROJECT_SLUG: 'demo' },
+      },
+      { idGenerator: () => 'sid-cb', telemetry: false },
+    ).argv as string[]
+    expect(
+      claudeBoth.filter((arg) => arg === '--append-system-prompt'),
+    ).toHaveLength(1)
+    expect(claudeBoth).toContain(combined!)
+
+    const codexBoth = prepareRunParams(
+      {
+        argv: ['codex', '--', 'hello'],
+        injectHostContext: true,
+        env: { VELA_PROJECT_ROLE: 'thread', VELA_PROJECT_SLUG: 'demo' },
+      },
+      { idGenerator: () => 'sid-xb', telemetry: false },
+    ).argv as string[]
+    expect(
+      codexBoth.filter((arg) => arg.startsWith('developer_instructions=')),
+    ).toEqual([`developer_instructions=${JSON.stringify(combined!)}`])
+
+    // Invalid/archived roles or allowProjectContext=false must NOT inject project context.
+    for (const badEnv of [
+      { VELA_PROJECT_ROLE: 'main_archive' },
+      { VELA_PROJECT_ROLE: 'admin' },
+      {},
+    ]) {
+      const out = prepareRunParams(
+        { argv: ['claude', '--', 'hello'], env: badEnv },
+        { idGenerator: () => 'sid-no', telemetry: false },
+      ).argv as string[]
+      expect(out).not.toContain('--append-system-prompt')
+    }
+    const suppressed = prepareRunParams(
+      { argv: ['claude', '--', 'hello'], env: { VELA_PROJECT_ROLE: 'main' } },
+      {
+        idGenerator: () => 'sid-tpl',
+        telemetry: false,
+        allowProjectContext: false,
+      },
+    ).argv as string[]
+    expect(suppressed).not.toContain('--append-system-prompt')
   })
 
   it('defaults injectHostContext to false and leaves all 5 engines untouched when off', () => {
@@ -254,8 +375,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     )
   })
 
-  it('never leaks injectHostContext into herdr-core templates named after an engine on fallback', async () => {
-    for (const tplName of ['claude', 'codex']) {
+  it('never leaks injectHostContext or project context into herdr-core templates named after an engine on fallback (Pass 1 & Pass 2)', async () => {
+    for (const tplName of ['claude', 'codex', 'pi', 'vela']) {
       let fallbackInput: HerdrRunInput | null = null
       let finalWireArgv: string[] = []
       const client: HerdrLaunchClient = {
@@ -268,12 +389,12 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
               error: null,
             },
           ]),
-        run: async (input) => {
+        run: async (input, prepareOptions) => {
           fallbackInput = input
-          // Simulate real HerdrClient.run -> runTerminal -> prepareRunParams.
+          // Simulate real HerdrClient.run -> runTerminal -> prepareRunParams(input, prepareOptions).
           const wireParams = prepareRunParams(input, {
             idGenerator: () => 'sid-fallback',
-            telemetry: false,
+            ...prepareOptions,
           })
           finalWireArgv = (wireParams.argv as string[]) ?? []
           return makeTerminal('t1', finalWireArgv)
@@ -285,6 +406,7 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         client,
         {
           argv: [tplName, 'Review PR'],
+          env: { VELA_PROJECT_ROLE: 'main', VELA_PROJECT_SLUG: 'demo' },
           bypassPermissions: true,
           injectHostContext: true,
         },
@@ -296,6 +418,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       expect(
         finalWireArgv.some((a) => a.includes('developer_instructions=')),
       ).toBe(false)
+      expect(finalWireArgv).not.toContain(VELA_PROJECT_SESSION_CONTEXT)
+      expect(finalWireArgv).not.toContain(VELA_DESKTOP_HOST_CONTEXT)
     }
   })
 })
@@ -504,8 +628,60 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       'label t99 vela.session=agy:id:conv-large-25k vela.phase=idle',
     ])
 
-    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.2.0.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.2.0')
+    // Project SessionStart inside Vela/Herdr combines host + project context; project-only emits project pointer; invalid role falls back to host/empty.
+    const combinedContext = buildLaunchContextString({
+      injectHostContext: true,
+      injectProjectContext: true,
+    })!
+    for (const role of ['main', 'thread'] as const) {
+      expect(
+        JSON.parse(
+          execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
+            cwd: expectedDir,
+            env: {
+              PATH: `${binDir}:/usr/bin:/bin`,
+              VELA_DESKTOP: '1',
+              VELA_PROJECT_ROLE: role,
+              VELA_PROJECT_SLUG: 'demo',
+            },
+            input: '',
+            encoding: 'utf8',
+          }),
+        ),
+      ).toEqual({
+        injectSteps: [{ systemMessage: { systemMessage: combinedContext } }],
+      })
+      expect(
+        JSON.parse(
+          execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
+            cwd: expectedDir,
+            env: {
+              PATH: '/usr/bin:/bin',
+              VELA_PROJECT_ROLE: role,
+            },
+            input: '',
+            encoding: 'utf8',
+          }),
+        ),
+      ).toEqual({
+        injectSteps: [
+          { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
+        ],
+      })
+    }
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
+          cwd: expectedDir,
+          env: { PATH: '/usr/bin:/bin', VELA_PROJECT_ROLE: 'main_archive' },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.3.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.3.0')
     rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
@@ -522,6 +698,20 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(updated.status.installedVersion).toBe(
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
+
+    // Previously installed v1.2.0 dual-script managed bundle -> detected as outdated and cleanly updated to 1.3.0.
+    writeFileSync(
+      join(expectedDir, 'plugin.json'),
+      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '1.2.0' }),
+      'utf8',
+    )
+    const outdatedV12 = getAgyHostContextHookStatus(opts)
+    expect(outdatedV12.state).toBe('outdated')
+    expect(outdatedV12.installedVersion).toBe('1.2.0')
+    const updatedV12 = manageAgyHostContextHook('update', opts)
+    expect(updatedV12.ok).toBe(true)
+    expect(updatedV12.status.state).toBe('installed')
+    expect(updatedV12.status.installedVersion).toBe('1.3.0')
 
     // Clean removal restores absent state.
     const removed = manageAgyHostContextHook('remove', opts)
@@ -562,6 +752,54 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
         { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
       ],
     })
+
+    const combinedContext = buildLaunchContextString({
+      injectHostContext: true,
+      injectProjectContext: true,
+    })!
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [scriptPath], {
+          cwd: expectedDir,
+          env: {
+            PATH: process.env.PATH ?? '',
+            VELA_DESKTOP: '1',
+            VELA_PROJECT_ROLE: 'main',
+          },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({
+      injectSteps: [{ systemMessage: { systemMessage: combinedContext } }],
+    })
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [scriptPath], {
+          cwd: expectedDir,
+          env: { PATH: process.env.PATH ?? '', VELA_PROJECT_ROLE: 'thread' },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({
+      injectSteps: [
+        { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
+      ],
+    })
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [scriptPath], {
+          cwd: expectedDir,
+          env: {
+            PATH: process.env.PATH ?? '',
+            VELA_PROJECT_ROLE: 'main_archive',
+          },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
 
     const winBinDir = makeTempDir('vela-agy-win-fake-hc-')
     const winHcLog = join(winBinDir, 'hc.log')

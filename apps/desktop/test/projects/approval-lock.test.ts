@@ -10,7 +10,6 @@ import {
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
-import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import {
   computeApprovalFingerprint,
   type ProjectApprovalAdapter,
@@ -159,7 +158,6 @@ describe('Unified Ask 409 optimistic lock', () => {
     const fakeHome = makeTempDir('vela-ask-home-')
     const repo = initGitRepo()
     const store = new ProjectStore({ agentDir, env: {} })
-    const memoryService = new ProjectMemoryService({ store })
     const libraryService = new ProjectLibraryService({ store })
     const worktreeService = new GitWorktreeService({ home: fakeHome })
     cleanupCallbacks.push(() => worktreeService.dispose())
@@ -258,7 +256,6 @@ describe('Unified Ask 409 optimistic lock', () => {
     })
     const handoff = new ProjectHandoffService({
       store,
-      memoryService,
       launcher,
       herdrClient,
     })
