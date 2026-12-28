@@ -7,6 +7,8 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { MobileBridgeState } from '../../shared/mobile-bridge.ts'
 import { Input } from '../components/field.tsx'
+import { savePreferences, useStoreSelector } from '../desktop-store.ts'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
@@ -238,6 +240,48 @@ export function MobilePairingStep({
         </div>
       ) : null}
     </div>
+  )
+}
+
+export function MobilePowerCard() {
+  const { t } = useI18n()
+  const keepAwakeForMobile = useStoreSelector(
+    (state) => state.settings?.keepAwakeForMobile === true,
+  )
+  const [error, setError] = useState('')
+
+  const handleToggle = (next: boolean) => {
+    setError('')
+    void savePreferences({ keepAwakeForMobile: next }).catch((cause) => {
+      setError(errorMessage(cause))
+    })
+  }
+
+  return (
+    <>
+      <p className={styles.groupLabel}>{t('settings.mobile.powerGroup')}</p>
+      {error ? (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              data-keep-awake-mobile-switch="true"
+              label={t('settings.mobile.keepAwakeForMobile')}
+              checked={keepAwakeForMobile}
+              onCheckedChange={handleToggle}
+            />
+            <span className={styles.cardSub}>
+              {t('settings.mobile.keepAwakeForMobileSub')}
+            </span>
+          </div>
+        </div>
+      </div>
+    </>
   )
 }
 

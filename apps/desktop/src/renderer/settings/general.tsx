@@ -56,6 +56,7 @@ export function General({
         | 'terminalWidthMode'
         | 'notificationsMuted'
         | 'notificationStyle'
+        | 'keepAwakeWhileAgentsWork'
       >
     >,
   ) => {
@@ -260,6 +261,27 @@ export function General({
             />
             <span className={styles.cardSub}>
               {t('settings.general.notifications.muteSub')}
+            </span>
+          </div>
+        </div>
+      </div>
+      <p className={styles.groupLabel}>
+        <TurningText text={t('settings.general.power.group')} delayMs={135} />
+      </p>
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              data-keep-awake-agents-switch="true"
+              label={t('settings.general.power.keepAwakeWhileAgentsWork')}
+              checked={settings.keepAwakeWhileAgentsWork !== false}
+              onCheckedChange={(keepAwakeWhileAgentsWork) =>
+                updatePref({ keepAwakeWhileAgentsWork })
+              }
+            />
+            <span className={styles.cardSub}>
+              {t('settings.general.power.keepAwakeWhileAgentsWorkSub')}
             </span>
           </div>
         </div>

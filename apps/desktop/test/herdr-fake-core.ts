@@ -124,6 +124,9 @@ export class FakeCoreConnection {
       (frame) => this.onFrame(frame),
       () => socket.destroy(),
     )
+    socket.on('error', () => {
+      socket.destroy()
+    })
     socket.on('data', (chunk: Buffer) => this.onData(chunk))
     socket.once('close', () => {
       for (const s of this.streams.values()) s.closed = true

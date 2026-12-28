@@ -16,22 +16,22 @@ export type SimpleMessageKey =
   | "chat.annotate.toolRect" | "chat.annotate.toolText" | "chat.code.noWrap" | "chat.code.wrap"
   | "chat.composer.attachAria" | "chat.composer.attachLimit" | "chat.composer.attachmentsAria"
   | "chat.composer.attachTitle" | "chat.composer.cancelReply" | "chat.composer.chooseFiles"
-  | "chat.composer.dismissCommandOutput" | "chat.composer.dropOverlay" | "chat.composer.notSent"
-  | "chat.composer.quotedMessagesAria" | "chat.composer.readFailed" | "chat.composer.reading"
-  | "chat.composer.resending" | "chat.composer.restoreNotice.dismiss"
-  | "chat.composer.runningPlaceholder" | "chat.composer.sendingWhenReady"
-  | "chat.composer.slashAria" | "chat.composer.slashTitle" | "chat.composer.steer"
-  | "chat.composer.steerAria" | "chat.composer.stopping" | "chat.conversation.jumpToBottom"
-  | "chat.conversation.jumpToBottomLive" | "chat.conversation.loadingEarlier"
-  | "chat.conversation.retryEarlier" | "chat.conversation.showEarlier" | "chat.error.dismissAria"
-  | "chat.find.aria" | "chat.find.closeAria" | "chat.find.closeTitle" | "chat.find.loadedOnly"
-  | "chat.find.nextAria" | "chat.find.nextTitle" | "chat.find.placeholder" | "chat.find.prevAria"
-  | "chat.find.prevTitle" | "chat.image.annotate" | "chat.image.externalDefault"
-  | "chat.image.fallbackName" | "chat.image.loadError" | "chat.image.loading"
-  | "chat.image.previewUnavailable" | "chat.image.retained" | "chat.image.unavailable"
-  | "chat.live.thinking" | "chat.live.thought" | "chat.markdown.alertCaution"
-  | "chat.markdown.alertImportant" | "chat.markdown.alertNote" | "chat.markdown.alertTip"
-  | "chat.markdown.alertWarning" | "chat.markdown.copiedTableMarkdown"
+  | "chat.composer.dismissCommandOutput" | "chat.composer.dropOverlay"
+  | "chat.composer.enterToContinue" | "chat.composer.notSent" | "chat.composer.quotedMessagesAria"
+  | "chat.composer.readFailed" | "chat.composer.reading" | "chat.composer.resending"
+  | "chat.composer.restoreNotice.dismiss" | "chat.composer.runningPlaceholder"
+  | "chat.composer.sendingWhenReady" | "chat.composer.slashAria" | "chat.composer.slashTitle"
+  | "chat.composer.steer" | "chat.composer.steerAria" | "chat.composer.stopping"
+  | "chat.conversation.jumpToBottom" | "chat.conversation.jumpToBottomLive"
+  | "chat.conversation.loadingEarlier" | "chat.conversation.retryEarlier"
+  | "chat.conversation.showEarlier" | "chat.error.dismissAria" | "chat.find.aria"
+  | "chat.find.closeAria" | "chat.find.closeTitle" | "chat.find.loadedOnly" | "chat.find.nextAria"
+  | "chat.find.nextTitle" | "chat.find.placeholder" | "chat.find.prevAria" | "chat.find.prevTitle"
+  | "chat.image.annotate" | "chat.image.externalDefault" | "chat.image.fallbackName"
+  | "chat.image.loadError" | "chat.image.loading" | "chat.image.previewUnavailable"
+  | "chat.image.retained" | "chat.image.unavailable" | "chat.live.thinking" | "chat.live.thought"
+  | "chat.markdown.alertCaution" | "chat.markdown.alertImportant" | "chat.markdown.alertNote"
+  | "chat.markdown.alertTip" | "chat.markdown.alertWarning" | "chat.markdown.copiedTableMarkdown"
   | "chat.markdown.copyTableMarkdown" | "chat.markdown.detailsFallback"
   | "chat.markdown.downloadedTableCsv" | "chat.markdown.downloadTableCsv"
   | "chat.markdown.linkOpenError" | "chat.markdown.tableActionsAria" | "chat.mention.fileBadge"
@@ -54,6 +54,7 @@ export type SimpleMessageKey =
 export interface ParameterizedMessageParams {
   readonly "chat.annotate.colorAria": { readonly name: string | number }
   readonly "chat.composer.attachReadError": { readonly name: string | number }
+  readonly "chat.composer.ghostSuggestionPlaceholder": { readonly suggestion: string | number }
   readonly "chat.composer.removeAttachment": { readonly name: string | number }
   readonly "chat.composer.replyingTo": { readonly author: string | number }
   readonly "chat.composer.replyingToWithTime": { readonly author: string | number; readonly time: string | number }

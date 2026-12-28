@@ -32,6 +32,14 @@ import {
   syncUnseenTracker,
 } from './conversation-stability.ts'
 import { styles } from './conversation-styles.ts'
+import {
+  cancelTurnJumpScroll,
+  clearTurnJumpFlash,
+  executeConversationTurnJump,
+  TURN_NAV_EVENT,
+  type TurnJumpFlashState,
+  type TurnNavDirection,
+} from './conversation-turn-jump.ts'
 import { ImageViewerScope } from './image-preview.tsx'
 
 export { findReadingRow, serializeReadingIds }
@@ -197,10 +205,12 @@ export class Conversation extends Component<
   private lastFollow?: boolean
   private smoothRaf = 0
   private smoothLastTs = 0
+  private readonly jumpFlash: TurnJumpFlashState = {}
 
   componentDidMount() {
     const node = this.box.current!
     node.addEventListener('keydown', this.onKeyDown)
+    node.addEventListener(TURN_NAV_EVENT, this.onTurnNav as EventListener)
     const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
@@ -216,12 +226,53 @@ export class Conversation extends Component<
 
   componentWillUnmount() {
     this.cancelSmoothFollow()
+    clearTurnJumpFlash(this.jumpFlash)
     this.disclosureLock.cancel()
     this.heightFloor.clear()
     this.box.current?.removeEventListener('keydown', this.onKeyDown)
+    this.box.current?.removeEventListener(
+      TURN_NAV_EVENT,
+      this.onTurnNav as EventListener,
+    )
     this.children?.disconnect()
     this.observer?.disconnect()
     this.streaming = undefined
+  }
+
+  private onTurnNav = (
+    event: CustomEvent<{ direction?: TurnNavDirection }>,
+  ) => {
+    const dir = event.detail?.direction
+    if (dir === -1 || dir === 1) this.jumpToTurn(dir)
+  }
+
+  jumpToTurn = (direction: TurnNavDirection): boolean => {
+    const node = this.box.current
+    if (!node) return false
+    return executeConversationTurnJump({
+      node,
+      direction,
+      reducedMotion: prefersReducedMotion(),
+      flashState: this.jumpFlash,
+      onJumpToBottom: this.jumpToBottom,
+      onStartDetachedScroll: () => {
+        this.cancelSmoothFollow()
+        this.disclosureLock.cancel()
+        this.heightFloor.clear()
+        this.place.follow = false
+        this.place.anchor = undefined
+        this.emitFollow()
+      },
+      onScrollFrame: (top) => {
+        this.place.top = top
+        this.updateJump()
+      },
+      onSyncInstantPosition: () => {
+        this.place.top = node.scrollTop
+        this.place.anchor = captureReadingAnchor(node)
+        this.updateJump()
+      },
+    })
   }
 
   private cancelSmoothFollow() {
@@ -617,7 +668,10 @@ export class Conversation extends Component<
   }
 
   private onWheel = (event: WheelEvent<HTMLElement>) => {
-    if (event.deltaY !== 0) this.disclosureLock.cancel()
+    if (event.deltaY !== 0) {
+      this.disclosureLock.cancel()
+      cancelTurnJumpScroll(this.jumpFlash)
+    }
     if (event.deltaY < 0) {
       const node = this.box.current
       if (node && !isInsideScrollableDescendantUpward(event.target, node)) {
@@ -670,6 +724,7 @@ export class Conversation extends Component<
 
   jumpToBottom = () => {
     this.cancelSmoothFollow()
+    cancelTurnJumpScroll(this.jumpFlash)
     this.disclosureLock.cancel()
     this.heightFloor.clear()
     this.place.follow = true

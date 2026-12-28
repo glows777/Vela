@@ -13,6 +13,7 @@ import {
   isPreviewableRasterImageName,
   parseHerdrMessageAttachments,
 } from '../../shared/herdr-attachments.ts'
+import { localFileDragProps } from '../components/file-drag.ts'
 import { ImagePreview } from '../components/image-preview.tsx'
 import { useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
@@ -108,7 +109,13 @@ function readWarmHerdrAttachmentPreview(
   return warmPreviewCache.get(previewCacheKey(terminalAddress, path))
 }
 
-function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
+function AttachmentPill({
+  item,
+  isLocal = false,
+}: {
+  item: HerdrMessageAttachment
+  isLocal?: boolean
+}) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -171,6 +178,7 @@ function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
       data-attachment-kind={item.isImage ? 'image' : 'file'}
       data-attachment-path={fullPath}
       data-copied={copied ? 'true' : undefined}
+      {...(isLocal ? localFileDragProps(fullPath) : undefined)}
       onClick={handleCopy}
     >
       {icon}
@@ -182,9 +190,11 @@ function AttachmentPill({ item }: { item: HerdrMessageAttachment }) {
 function HerdrAttachmentImage({
   item,
   terminalAddress,
+  isLocal = false,
 }: {
   item: HerdrMessageAttachment
   terminalAddress?: string
+  isLocal?: boolean
 }) {
   const path = item.path
   const warmPreview =
@@ -226,7 +236,8 @@ function HerdrAttachmentImage({
       initialSrc={warmPreview}
       previewLoad={previewLoad}
       load={load}
-      fallback={<AttachmentPill item={item} />}
+      localDragPath={isLocal ? path : undefined}
+      fallback={<AttachmentPill item={item} isLocal={isLocal} />}
       dataAttributes={{
         'data-herdr-attachment-image': 'true',
         'data-attachment-path': path,
@@ -249,9 +260,11 @@ function isPreviewableAttachment(
 export function HerdrAttachmentChips({
   attachments,
   terminalAddress,
+  isLocal = false,
 }: {
   attachments: readonly HerdrMessageAttachment[]
   terminalAddress?: string
+  isLocal?: boolean
 }) {
   if (attachments.length === 0) return null
   const seen = new Map<string, number>()
@@ -272,9 +285,10 @@ export function HerdrAttachmentChips({
             key={key}
             item={item}
             terminalAddress={terminalAddress}
+            isLocal={isLocal}
           />
         ) : (
-          <AttachmentPill key={key} item={item} />
+          <AttachmentPill key={key} item={item} isLocal={isLocal} />
         ),
       )}
     </div>

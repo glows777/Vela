@@ -21,6 +21,7 @@ import { renderRichText, richToken } from './rich-text.tsx'
 import {
   MobileNotificationsCard,
   MobilePairingStep,
+  MobilePowerCard,
 } from './settings-mobile-sections.tsx'
 import { styles } from './settings-page-styles.ts'
 
@@ -737,6 +738,8 @@ export function SettingsMobile() {
           )}
         </MobileStepRow>
       </div>
+
+      <MobilePowerCard />
 
       <MobileNotificationsCard
         loaded={loaded}

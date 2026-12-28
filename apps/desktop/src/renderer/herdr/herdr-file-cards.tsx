@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
+import { localFileDragProps } from '../components/file-drag.ts'
 import { useI18n } from '../i18n.tsx'
 import { formatByteSize } from '../inspector/files-helpers.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
@@ -402,6 +403,8 @@ export function HerdrFileCards({
         const meta = [deliverableKindLabel(item.kind, t), sizeText]
           .filter(Boolean)
           .join(' · ')
+        const localFilePath =
+          isLocal && cleanCwd ? `${cleanCwd}/${item.relPath}` : undefined
         return (
           <div
             key={item.relPath}
@@ -412,6 +415,7 @@ export function HerdrFileCards({
             <button
               type="button"
               onClick={() => handleOpen(item.relPath)}
+              {...localFileDragProps(localFilePath)}
               aria-label={t('herdr.fileCards.openAria', { name: item.name })}
               title={item.relPath}
               className="flex min-w-0 flex-1 items-center gap-2.5 border-0 bg-transparent px-2.5 py-2 text-left cursor-default focus-visible:outline-[2px] focus-visible:outline-focus-ring focus-visible:outline-offset-[-2px]"

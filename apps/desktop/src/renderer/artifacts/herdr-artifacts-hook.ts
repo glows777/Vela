@@ -197,6 +197,7 @@ export function useHerdrSessionArtifacts({
     messages,
     workspaceTarget,
     workspaceCwd: cwd,
+    isLocalWorkspace: !isRemote,
     openArtifactsSessionKey: isRemote
       ? undefined
       : formatHerdrOpenArtifactsSession(address),

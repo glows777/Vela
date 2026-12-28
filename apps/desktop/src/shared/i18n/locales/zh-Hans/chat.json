@@ -49,6 +49,8 @@
   "chat.composer.chooseFiles": "选择文件",
   "chat.composer.dismissCommandOutput": "关闭命令输出",
   "chat.composer.dropOverlay": "松开以添加文件或图片",
+  "chat.composer.enterToContinue": "按回车继续，或输入消息",
+  "chat.composer.ghostSuggestionPlaceholder": "{suggestion}   Tab",
   "chat.composer.notSent": "消息未发送。请检查已恢复的草稿后再重发。",
   "chat.composer.quotedMessagesAria": "引用的消息",
   "chat.composer.readFailed": "读取失败",

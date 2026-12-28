@@ -296,6 +296,8 @@ export function applyDesktopPreferences(
     terminalWidthMode: prefs.terminalWidthMode ?? DEFAULT_TERMINAL_WIDTH_MODE,
     notificationsMuted: prefs.notificationsMuted === true,
     notificationStyle: prefs.notificationStyle ?? 'hud',
+    keepAwakeWhileAgentsWork: prefs.keepAwakeWhileAgentsWork !== false,
+    keepAwakeForMobile: prefs.keepAwakeForMobile === true,
     theme: prefs.theme,
     ...(prefs.themePreset ? { themePreset: prefs.themePreset } : {}),
     ...(prefs.themeAccent ? { themeAccent: prefs.themeAccent } : {}),
@@ -338,7 +340,7 @@ function canonicalizeExistingOrResolve(rawPath: string): string {
 }
 
 /** Returns true when `targetPath` is inside a non-root allowed directory after canonicalization. */
-function isAllowedRevealPath(
+export function isAllowedRevealPath(
   targetPath: string,
   allowedRoots: readonly string[],
 ): boolean {

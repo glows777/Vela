@@ -4,8 +4,11 @@
  * `ModelsConfig` + `WorkspaceInspector` + `MobileBridge` + `DesktopShellIpc`).
  */
 
-import { BrowserWindow } from 'electron'
-import type { DesktopPreferences } from '../../shared/bridge.ts'
+import { BrowserWindow, ipcMain, nativeImage, powerSaveBlocker } from 'electron'
+import {
+  type DesktopPreferences,
+  START_FILE_DRAG,
+} from '../../shared/bridge.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
 import {
@@ -13,7 +16,15 @@ import {
   PROJECTS_REQUEST,
   type ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
-import { registerContractIpcHandler } from '../contract-ipc.ts'
+import { resolveAppIconPath } from '../app-identity.ts'
+import {
+  isAuthorizedMainFrameSender,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
+import {
+  attachFileDragIpcListener,
+  FALLBACK_FILE_DRAG_ICON_DATA_URL,
+} from '../file-drag.ts'
 import { type HerdrIpcController, setupHerdrIpc } from '../herdr/ipc.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { createDirectHerdrVelaAdapters } from '../herdr/vela-direct-read.ts'
@@ -23,6 +34,7 @@ import {
 } from '../mobile-bridge/ipc.ts'
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
+import { createPowerAwakeController } from '../power-awake.ts'
 import { loadPreferences } from '../preferences.ts'
 import type { HostServiceRouter } from '../protocol-router/index.ts'
 import { listLocalVelaModelsDirect } from '../settings/models-direct.ts'
@@ -215,6 +227,7 @@ export type SingleCoreDesktopSubsystems = {
 export async function setupSingleCoreDesktopSubsystems(options: {
   agentDir: string
   userDataDir: string
+  mainDir?: string
   onShowWindow: () => BrowserWindow | undefined
   getLocale: () => SupportedLocale
   presentAlert: DesktopAlertPresenter
@@ -223,9 +236,20 @@ export async function setupSingleCoreDesktopSubsystems(options: {
   onLocaleChanged: (resolvedLocale: SupportedLocale) => void
 }): Promise<SingleCoreDesktopSubsystems> {
   const { agentDir, userDataDir } = options
+  const initialPrefs = loadPreferences(userDataDir)
   const isMuted = () => loadPreferences(userDataDir).notificationsMuted === true
   const isDisabled = () =>
     loadPreferences(userDataDir).notificationStyle === 'off'
+
+  const powerAwake = createPowerAwakeController(powerSaveBlocker, {
+    keepAwakeWhileAgentsWork: initialPrefs.keepAwakeWhileAgentsWork,
+    keepAwakeForMobile: initialPrefs.keepAwakeForMobile,
+  })
+
+  const handlePreferencesChanged = (saved: DesktopPreferences) => {
+    powerAwake.updatePreferences(saved)
+    options.onPreferencesChanged(saved)
+  }
 
   const herdrVelaAdapters = createDirectHerdrVelaAdapters({
     getAgentDir: () => agentDir,
@@ -257,11 +281,59 @@ export async function setupSingleCoreDesktopSubsystems(options: {
   })
   await projectsController.ready
 
+  const unsubscribePowerAwake = herdrController.client.subscribe((snapshot) => {
+    powerAwake.observeSnapshot(snapshot)
+  })
+  powerAwake.observeSnapshot(herdrController.client.getSnapshot())
+
   const modelsConfigController = setupModelsConfigIpc({
     getAgentDir: () => agentDir,
     getUserDataDir: () => userDataDir,
     broadcastSettingsEvent: true,
-    onPreferencesSaved: options.onPreferencesChanged,
+    onPreferencesSaved: handlePreferencesChanged,
+  })
+
+  const collectDragRoots = () => [
+    ...collectHerdrLocalRoots(
+      herdrController.runtime,
+      projectsController.wiring,
+    ),
+    ...(loadPreferences(userDataDir).pinnedWorkspaces ?? []),
+  ]
+
+  let cachedDragIcon: Electron.NativeImage | null = null
+  const getDragIcon = (): Electron.NativeImage => {
+    if (cachedDragIcon && !cachedDragIcon.isEmpty()) return cachedDragIcon
+    const appIconPath = options.mainDir
+      ? resolveAppIconPath(options.mainDir)
+      : undefined
+    if (appIconPath) {
+      const loaded = nativeImage.createFromPath(appIconPath)
+      if (!loaded.isEmpty()) {
+        cachedDragIcon = loaded.resize({ width: 28, height: 28 })
+        if (!cachedDragIcon.isEmpty()) return cachedDragIcon
+      }
+    }
+    cachedDragIcon = nativeImage.createFromDataURL(
+      FALLBACK_FILE_DRAG_ICON_DATA_URL,
+    )
+    return cachedDragIcon
+  }
+
+  const detachFileDrag = attachFileDragIpcListener({
+    channel: START_FILE_DRAG,
+    ipc: ipcMain,
+    isAuthorized: (sender, senderFrame) =>
+      isAuthorizedMainFrameSender(
+        sender as Electron.WebContents,
+        senderFrame as Electron.WebFrameMain | null,
+      ),
+    getValidationOptions: () => ({
+      agentDir,
+      extraLocalRoots: collectDragRoots(),
+      herdrSocketPath: herdrController.client.getSnapshot().socketPath,
+    }),
+    getDragIcon,
   })
 
   const shellIpc = setupDesktopShellIpc({
@@ -272,7 +344,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
         herdrController.runtime,
         projectsController.wiring,
       ),
-    onPreferencesSaved: options.onPreferencesChanged,
+    onPreferencesSaved: handlePreferencesChanged,
     onLocaleChanged: options.onLocaleChanged,
   })
 
@@ -291,6 +363,9 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     workspaceResolver: getWorkspaceResolver,
     userDataDir,
     isVelaDaemonConnected: () => false,
+    onActiveChange: (active) => {
+      powerAwake.setMobileBridgeActive(active)
+    },
   })
 
   return {
@@ -301,6 +376,9 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     modelsConfigController,
     getWorkspaceResolver,
     async dispose() {
+      detachFileDrag()
+      unsubscribePowerAwake()
+      powerAwake.dispose()
       modelsConfigController.dispose()
       shellIpc.dispose()
       await mobileBridgeController.dispose()

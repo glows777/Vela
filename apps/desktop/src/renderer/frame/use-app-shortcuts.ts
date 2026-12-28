@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { dispatchTurnNavigation } from '../components/conversation-turn-jump.ts'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
 import { dismissTopCloseLayer } from './close-layer.ts'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
@@ -213,6 +214,38 @@ export function useAppShortcuts({
         event.preventDefault()
         toggleThemePreviewRef.current()
         return
+      }
+
+      if (
+        event.altKey &&
+        !event.shiftKey &&
+        event.metaKey === isMac &&
+        event.ctrlKey !== isMac &&
+        !paletteOpen &&
+        (!hasOpenDialog ||
+          Boolean(document.querySelector('[data-thread-fullscreen-dialog]'))) &&
+        !inEditable &&
+        !inNonComposerTextarea &&
+        !isInsideTerminal(event.target) &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
+        const composerForm =
+          event.target instanceof Element
+            ? event.target.closest('form.vela-composer-anchor')
+            : null
+        const composerMenuOpen = Boolean(
+          composerForm &&
+            (composerForm.getAttribute('data-slash-open') === 'true' ||
+              composerForm.getAttribute('data-mention-open') === 'true' ||
+              composerForm.getAttribute('data-stash-open') === 'true'),
+        )
+        if (
+          !composerMenuOpen &&
+          dispatchTurnNavigation(event.key === 'ArrowUp' ? -1 : 1)
+        ) {
+          event.preventDefault()
+          return
+        }
       }
 
       if (

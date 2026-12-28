@@ -63,6 +63,8 @@ export type ComposerToolbarContext = {
 export function Composer({
   label,
   runningPlaceholder,
+  ghostSuggestion,
+  emptyEnterContinue,
   hint,
   draftKey,
   running = false,
@@ -92,6 +94,13 @@ export function Composer({
 }: {
   label: string
   runningPlaceholder?: string
+  /** Optional first quick-reply chip shown inline as empty-composer placeholder and accepted with bare `Tab`. */
+  ghostSuggestion?: string
+  /** When set, bare `Enter` on a strictly empty idle composer sends `message` to continue an errored/interrupted turn. */
+  emptyEnterContinue?: {
+    placeholder: string
+    message: string
+  }
   hint?: ReactNode
   draftKey: string
   /** Draws the composer edge that marks a live run (app.md, Running). */
@@ -369,6 +378,31 @@ export function Composer({
     draft.sendingEdit ||
     !!waiting ||
     (files.some((file) => file.error) && !text.trim().startsWith('/'))
+  const isBareEmpty =
+    !running &&
+    text.trim() === '' &&
+    attachments.length === 0 &&
+    replyQuotes.length === 0 &&
+    !waiting &&
+    !draft.sendingEdit &&
+    !composing &&
+    !slashOpen &&
+    !ergonomics.mentions.open &&
+    !ergonomics.stashOpen
+  const canEmptyEnterContinue = Boolean(isBareEmpty && emptyEnterContinue)
+  const activeGhostSuggestion =
+    !canEmptyEnterContinue && isBareEmpty && ghostSuggestion
+      ? ghostSuggestion
+      : undefined
+  const resolvedPlaceholder = running
+    ? (runningPlaceholder ?? t('chat.composer.runningPlaceholder'))
+    : canEmptyEnterContinue && emptyEnterContinue
+      ? emptyEnterContinue.placeholder
+      : activeGhostSuggestion
+        ? t('chat.composer.ghostSuggestionPlaceholder', {
+            suggestion: activeGhostSuggestion,
+          })
+        : label
 
   return (
     <div className={styles.wrap}>
@@ -542,14 +576,12 @@ export function Composer({
         ) : null}
         <textarea
           data-draft={draftKey}
+          data-ghost-suggestion={activeGhostSuggestion}
+          data-enter-continue={canEmptyEnterContinue ? 'true' : undefined}
           ref={field}
           className={styles.text}
           aria-label={label}
-          placeholder={
-            running
-              ? (runningPlaceholder ?? t('chat.composer.runningPlaceholder'))
-              : label
-          }
+          placeholder={resolvedPlaceholder}
           rows={2}
           value={text}
           onPaste={handlePaste}
@@ -622,6 +654,22 @@ export function Composer({
             }
             if (ergonomics.handleTextareaKeyDown(event)) return
             if (
+              event.key === 'Tab' &&
+              !event.shiftKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              activeGhostSuggestion
+            ) {
+              event.preventDefault()
+              ergonomics.applyTextWithCaret(
+                activeGhostSuggestion,
+                activeGhostSuggestion.length,
+                true,
+              )
+              return
+            }
+            if (
               event.key === 'Escape' &&
               !slashDismissible &&
               !text.trim() &&
@@ -634,6 +682,16 @@ export function Composer({
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
+              if (
+                canEmptyEnterContinue &&
+                emptyEnterContinue &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.altKey
+              ) {
+                runTextOrCommand(emptyEnterContinue.message, true, onSend)
+                return
+              }
               const steerShortcut = Boolean(
                 running &&
                   onSteer &&

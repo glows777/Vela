@@ -35,6 +35,7 @@ export type UseSessionArtifactsOptions = {
   messages: readonly Message[]
   workspaceTarget?: WorkspaceInspectorTarget
   workspaceCwd?: string
+  isLocalWorkspace?: boolean
   sessionId?: string
   openArtifactsSessionKey?: string
   openArtifactsNativeBinding?: OpenArtifactsNativeBinding
@@ -76,6 +77,7 @@ export function useSessionArtifacts({
   messages,
   workspaceTarget,
   workspaceCwd,
+  isLocalWorkspace,
   sessionId,
   openArtifactsSessionKey,
   openArtifactsNativeBinding,
@@ -199,6 +201,8 @@ export function useSessionArtifacts({
     () => ({
       scope,
       workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace,
       artifacts,
       activeArtifactId,
       panelOpen,
@@ -212,6 +216,8 @@ export function useSessionArtifacts({
     [
       scope,
       workspaceTarget,
+      workspaceCwd,
+      isLocalWorkspace,
       artifacts,
       activeArtifactId,
       panelOpen,

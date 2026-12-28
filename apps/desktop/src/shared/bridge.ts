@@ -88,6 +88,8 @@ export interface DesktopBridge extends MaintenanceBridge, UpdateBridge {
   }): Promise<{ saved: boolean; path?: string }>
   showContextMenu(items: ContextMenuItem[]): Promise<string | null>
   revealPath(path: string): Promise<void>
+  /** Starts a native OS file drag-out session for a validated existing local regular file. */
+  startFileDrag?(path: string): void
   herdr: import('./herdr.ts').HerdrBridge<Message>
   projects: import('./projects-bridge.ts').ProjectsBridge
   modelsConfig: import('./models-config.ts').ModelsConfigBridge
@@ -106,6 +108,7 @@ export const REQUEST = 'vela:request'
 export const EVENT = 'vela:event'
 export const CLIPBOARD_HAS_FILES = 'vela:clipboard-has-files'
 export const CLOSE_LAYER_RESPONSE = 'vela:close-layer-response'
+export const START_FILE_DRAG = 'vela:start-file-drag'
 
 export type Request =
   | MaintenanceRequest

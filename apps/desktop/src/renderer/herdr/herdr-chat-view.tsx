@@ -33,9 +33,9 @@ import {
   HerdrChatComposerDock,
   HerdrChatStageBody,
   type HerdrChatViewProps,
-  HerdrTerminalStage,
 } from './herdr-chat-stage.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { useHerdrInterruptedTurn } from './herdr-composer-hints.ts'
 import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
   HerdrEmptyStarterPills,
@@ -52,6 +52,7 @@ import {
 import { deriveHerdrStartupState } from './herdr-startup-card.tsx'
 import { useHerdrChatSnapshot } from './herdr-store.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
+import { HerdrTerminalStage } from './herdr-terminal-stage.tsx'
 import { HerdrTopbar } from './herdr-topbar.tsx'
 import {
   buildPendingTranscriptState,
@@ -218,6 +219,8 @@ export function HerdrChatView({
   const [modelErrorSlot, setModelErrorSlot] = useState<HTMLDivElement | null>(
     null,
   )
+  const { interruptedLocally, markInterrupted, clearInterrupted } =
+    useHerdrInterruptedTurn(terminal.address, terminal.turn, isWorking)
   const [trackedAddress, setTrackedAddress] = useState(terminal.address)
   const [trackedNotice, setTrackedNotice] = useState(initialNotice)
 
@@ -345,9 +348,16 @@ export function HerdrChatView({
         ? messageActions.openRewind
         : undefined,
   })
-  const handleSend = messageActions.editingResend
+  const baseHandleSend = messageActions.editingResend
     ? messageActions.submitEditResend
     : sendRegular
+  const handleSend: typeof baseHandleSend = useCallback(
+    (...args) => {
+      clearInterrupted()
+      return baseHandleSend(...args)
+    },
+    [baseHandleSend, clearInterrupted],
+  )
   const terminalQueue = snapshot?.queues?.[terminal.address]
   const queueActions = useHerdrQueueDockActions({
     address: terminal.address,
@@ -360,10 +370,13 @@ export function HerdrChatView({
     focusComposer,
     setNotice,
   })
-  const handleConfirmSend = useCallback(
-    () => conversationRef.current?.jumpToBottom(),
-    [],
-  )
+  const handleConfirmSend = useCallback(() => {
+    conversationRef.current?.jumpToBottom()
+  }, [])
+  const handleStopTurn = useCallback(() => {
+    markInterrupted()
+    actions.handleStop()
+  }, [actions, markInterrupted])
   const handleAddSideQuote = useCallback(
     (quoted: string) => {
       appendSideChatQuote(terminal.address, quoted)
@@ -651,7 +664,8 @@ export function HerdrChatView({
                     onQueueEdit={queueActions.handleEdit}
                     onQueueRemove={queueActions.handleRemove}
                     onQueueClear={queueActions.handleClear}
-                    onStop={actions.handleStop}
+                    onStop={handleStopTurn}
+                    interruptedLocally={interruptedLocally}
                     onOpenTerminal={openInteractiveTerminal}
                     editingResend={messageActions.editingResend}
                     onCancelEdit={messageActions.cancelEdit}

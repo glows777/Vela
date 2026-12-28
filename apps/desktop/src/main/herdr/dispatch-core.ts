@@ -129,12 +129,14 @@ export async function dispatchHerdrCoreRequest(
     case 'get':
       return client.get(req.terminal)
     case 'kill':
+      registry.evictParked(req.terminal)
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)
       transcriptService?.markTerminalClosed(req.terminal)
       return client.kill(req.terminal)
     case 'rm':
+      registry.evictParked(req.terminal)
       extras?.transportRetryService?.cancel(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)

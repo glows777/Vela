@@ -403,6 +403,7 @@ export function useComposerErgonomics({
   return {
     mentions,
     selectMention,
+    applyTextWithCaret,
     syncCaretFromField,
     setCaret,
     stashEntries,

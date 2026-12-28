@@ -255,6 +255,7 @@ export function createHerdrRuntime(
     void sideChatService.sweepStale('remote').catch(() => {})
   }
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
+    registry.evictParked(address)
     transcriptService.markTerminalClosed(address)
     sleepService.forgetTerminal(address)
     snoozeService.forgetTerminal(address)
@@ -266,12 +267,18 @@ export function createHerdrRuntime(
   const unsubscribeClient = client.subscribe((snapshot) => {
     const prevConnection = lastConnection
     lastConnection = snapshot.connection
+    if (snapshot.connection !== 'connected') {
+      registry.clearParked()
+    }
     if (snapshot.connection === 'connected' && prevConnection !== 'connected') {
       void sideChatService.sweepStale('remote').catch(() => {})
     }
     const nextAddresses = new Set<string>()
     for (const terminal of snapshot.terminals) {
       nextAddresses.add(terminal.address)
+      if (terminal.state !== 'live') {
+        registry.evictParked(terminal.address)
+      }
       seenTracker.observe(terminal)
       if (terminal.machine === null && terminal.state === 'live') {
         const nextStatus = terminal.status?.state ?? ''
@@ -289,6 +296,7 @@ export function createHerdrRuntime(
     }
     for (const address of knownAddresses) {
       if (!nextAddresses.has(address)) {
+        registry.evictParked(address)
         seenTracker.forget(address)
         services.forgetTranscriptMeta(address)
         lastStatusByAddress.delete(address)
