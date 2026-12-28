@@ -24,6 +24,10 @@ import {
   DEFAULT_AUTO_SLEEP_MINUTES,
   PTY_RECLAIM_MAX_PER_SWEEP,
 } from '../../shared/herdr-ops.ts'
+import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+} from '../../shared/projects.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import {
   type PtyUsageSample,
@@ -276,6 +280,8 @@ export class HerdrSleepService {
       []
     for (const terminal of snapshot.terminals) {
       if (terminal.machine !== null || terminal.state !== 'live') continue
+      // Project-owned terminals (Main + workers) are governed solely by `ProjectSleepPolicy`.
+      if (terminal.labels[PROJECT_LABEL_KEY]?.trim()) continue
       const addr = terminal.address
       if (
         this.records.has(addr) ||
@@ -334,6 +340,12 @@ export class HerdrSleepService {
     if (!terminal) return { slept: false, reason: 'not_found' }
     if (terminal.machine !== null) return { slept: false, reason: 'remote' }
     if (terminal.state !== 'live') return { slept: false, reason: 'not_live' }
+    if (
+      !options?.manual &&
+      terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main'
+    ) {
+      return { slept: false, reason: 'project_main' }
+    }
     const st = terminal.status?.state
     if (st === 'working' || st === 'blocked' || st === 'error') {
       return { slept: false, reason: 'busy' }

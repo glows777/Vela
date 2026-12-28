@@ -51,7 +51,8 @@ export type SimpleMessageKey =
   | "settings.general.notifications.styleOption.hud"
   | "settings.general.notifications.styleOption.native"
   | "settings.general.notifications.styleOption.off" | "settings.general.notifications.styleSub"
-  | "settings.general.title" | "settings.herdr.bypassLabel" | "settings.herdr.connectionGroup"
+  | "settings.general.title" | "settings.herdr.autoSleepLabel" | "settings.herdr.autoSleepOff"
+  | "settings.herdr.autoSleepSub" | "settings.herdr.bypassLabel" | "settings.herdr.connectionGroup"
   | "settings.herdr.defaultAgentAsk" | "settings.herdr.defaultAgentLabel"
   | "settings.herdr.defaultAgentSub" | "settings.herdr.hostContextGroup"
   | "settings.herdr.hostContextLabel" | "settings.herdr.integrationsLinkSub"
@@ -200,6 +201,8 @@ export interface ParameterizedMessageParams {
   readonly "settings.artifacts.syncedCount": { readonly count: number }
   readonly "settings.general.language.fallbackHint": { readonly percent: string | number }
   readonly "settings.general.language.inProgress": { readonly autonym: string | number; readonly percent: string | number }
+  readonly "settings.herdr.autoSleepHours": { readonly hours: string | number }
+  readonly "settings.herdr.autoSleepMinutes": { readonly minutes: string | number }
   readonly "settings.herdr.bypassSub": { readonly agy: string | number; readonly pi: string | number }
   readonly "settings.herdr.hostContextSub": { readonly appendFile: string | number; readonly configToml: string | number; readonly devInstr: string | number; readonly pi: string | number }
   readonly "settings.herdr.machines.connectHint": { readonly addButton: string | number; readonly cliCommand: string | number }

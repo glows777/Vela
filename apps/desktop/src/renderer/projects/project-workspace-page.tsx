@@ -408,6 +408,7 @@ export function ProjectWorkspacePage({
           activeThreadId={activeThreadId}
           fullscreenThreadId={fullscreenThreadId}
           terminalsByAddress={terminalsByAddress}
+          sleepingByAddress={herdrSnapshot?.sleeping}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
           shellRef={shellRef}

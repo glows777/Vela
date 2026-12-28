@@ -16,6 +16,7 @@ import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   type HerdrLivePreview,
+  type HerdrSleepState,
   type HerdrTerminal,
   type HerdrTranscriptCandidate,
   type HerdrTranscriptState,
@@ -90,7 +91,11 @@ export {
   useOptimisticHerdrMessages,
 } from './herdr-optimistic.ts'
 
-export function isBindableHerdrTerminal(terminal: HerdrTerminal): boolean {
+export function isBindableHerdrTerminal(
+  terminal: HerdrTerminal,
+  sleepState?: HerdrSleepState,
+): boolean {
+  if (sleepState) return true
   if (isPureShellTerminal(terminal)) return false
   if (
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
@@ -126,8 +131,9 @@ export type HerdrTranscriptController = {
 export function useHerdrTranscript(
   terminal: HerdrTerminal,
   enabled = true,
+  sleepState?: HerdrSleepState,
 ): HerdrTranscriptController {
-  const isAgent = classifyHerdrTerminal(terminal) === 'agent'
+  const isAgent = classifyHerdrTerminal(terminal, sleepState) === 'agent'
   const shouldLoad = enabled && isAgent
   const cacheIdentity = herdrTerminalCacheIdentity(terminal)
   const initialCached = shouldLoad

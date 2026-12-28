@@ -6,6 +6,8 @@
  */
 
 import {
+  HERDR_PINNED_LABEL,
+  HERDR_TITLE_LABEL,
   type HerdrTerminal,
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
@@ -14,9 +16,16 @@ import {
   parseHerdrSessionLabel,
   toStaticResumeTarget,
 } from '../../shared/herdr-resume.ts'
-import type {
-  ProjectEngineId,
-  ProjectThreadStatus,
+import {
+  PROJECT_GIT_BRANCH_LABEL_KEY,
+  PROJECT_ID_LABEL_KEY,
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  PROJECT_THREAD_LABEL_KEY,
+  type ProjectEngineId,
+  type ProjectRecord,
+  type ProjectThreadRef,
+  type ProjectThreadStatus,
 } from '../../shared/projects.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
 import {
@@ -201,6 +210,52 @@ export async function resolveAndWriteThroughIdentity(
     })
   }
   return identity
+}
+
+export function buildProjectThreadLabels(
+  project: ProjectRecord,
+  thread: ProjectThreadRef,
+  sessionLabel?: string,
+): Record<string, string> {
+  return {
+    [PROJECT_LABEL_KEY]: project.slug,
+    [PROJECT_ROLE_LABEL_KEY]: 'thread',
+    [PROJECT_THREAD_LABEL_KEY]: thread.id,
+    [PROJECT_ID_LABEL_KEY]: project.id,
+    [HERDR_TITLE_LABEL]: thread.title,
+    ...(thread.branch ? { [PROJECT_GIT_BRANCH_LABEL_KEY]: thread.branch } : {}),
+    ...(thread.pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
+    ...(sessionLabel ? { [VELA_SESSION_LABEL_KEY]: sessionLabel } : {}),
+  }
+}
+
+export async function gracefulQuitRemoteTerminal(
+  client: {
+    get(address: string): Promise<HerdrTerminal>
+    keys?(address: string, keys: string[]): Promise<unknown>
+  },
+  address: string,
+  graceMs = 1_500,
+  pollMs = 100,
+): Promise<HerdrTerminal | null> {
+  if (!client.keys) return await client.get(address).catch(() => null)
+  const sendKey = (key: string) => client.keys!(address, [key]).catch(() => {})
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  await sendKey('esc')
+  await delay(150)
+  await sendKey('ctrl+c')
+  await delay(150)
+  await sendKey('ctrl+c')
+  let last: HerdrTerminal | null = null
+  for (let waited = 0; waited < graceMs; waited += pollMs) {
+    await delay(pollMs)
+    const cur = await client.get(address).catch(() => null)
+    if (cur !== null) {
+      last = cur
+      if (cur.state !== 'live') return cur
+    }
+  }
+  return last ?? (await client.get(address).catch(() => null))
 }
 
 /** Detects one of the 5 supported Vela Project engines from a `HerdrTerminal`, or `null`. */

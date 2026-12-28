@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { HerdrSleepingBar } from '../../src/renderer/herdr/herdr-finished-bar.tsx'
+import { isBindableHerdrTerminal } from '../../src/renderer/herdr/herdr-transcript.tsx'
+import { SidebarAgentRow } from '../../src/renderer/herdr/sidebar-agent-row.tsx'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { ProjectWorkspacePage } from '../../src/renderer/projects/project-workspace-page.tsx'
 import { wakeProjectThreadV2 } from '../../src/renderer/projects/projects-actions.ts'
@@ -16,8 +19,10 @@ import {
   totalProjectsWaitingCount,
 } from '../../src/renderer/projects/projects-store.ts'
 import { inspectProjectWorktreesForDelete } from '../../src/renderer/projects/projects-worktree-meta.ts'
-import { shouldAutoWakeFullscreenThread } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
-import type { HerdrTerminal } from '../../src/shared/herdr.ts'
+import { shouldAutoWakeProjectThread } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
+import { HerdrAutoSleepRow } from '../../src/renderer/settings/herdr-auto-sleep-row.tsx'
+import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
+import { buildHerdrSidebarTree } from '../../src/shared/herdr-projectors/sidebar-tree.ts'
 import type {
   P2PGrant,
   ProjectRecord,
@@ -62,64 +67,182 @@ function makeProject(slug: string, name: string): ProjectRecord {
   }
 }
 
-describe('Fullscreen thread auto-wake policy & wakeProjectThreadV2 error surfacing', () => {
-  test('never auto-wakes done threads or already-present finished terminals; wakes only missing/sleeping active threads', () => {
-    // Completed `done` threads NEVER auto-wake (whether terminal is missing, finished, or sleeping)
+describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProjectThreadV2 error surfacing', () => {
+  test('auto-wakes closed/done/finished/sleeping/missing threads on open; leaves live non-sleeping threads as-is', () => {
+    expect(shouldAutoWakeProjectThread({ thread: null })).toBe(false)
+
+    // Closed / sleeping / missing `done` threads auto-resume when clicked!
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't1', status: 'done' },
         terminal: undefined,
         sleeping: false,
       }),
-    ).toBe(false)
+    ).toBe(true)
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't1', status: 'done' },
         terminal: { state: 'finished' },
         sleeping: false,
       }),
-    ).toBe(false)
+    ).toBe(true)
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't1', status: 'done' },
         terminal: { state: 'finished' },
         sleeping: true,
       }),
-    ).toBe(false)
+    ).toBe(true)
 
-    // Present finished terminal on non-done thread renders read-only without respawning
+    // Finished terminal on ready_for_review thread also wakes cleanly on open
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't2', status: 'ready_for_review' },
         terminal: { state: 'finished' },
         sleeping: false,
       }),
-    ).toBe(false)
+    ).toBe(true)
 
     // Live non-sleeping terminal needs no wake
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't3', status: 'working' },
         terminal: { state: 'live' },
         sleeping: false,
       }),
     ).toBe(false)
-
-    // Missing terminal (0-PTY reclaimed) or explicitly sleeping active thread wakes
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
+        thread: { id: 't3b', status: 'done' },
+        terminal: { state: 'live' },
+        sleeping: false,
+      }),
+    ).toBe(false)
+
+    // Missing terminal (0-PTY reclaimed) or explicitly sleeping thread wakes
+    expect(
+      shouldAutoWakeProjectThread({
         thread: { id: 't4', status: 'working' },
         terminal: undefined,
         sleeping: false,
       }),
     ).toBe(true)
     expect(
-      shouldAutoWakeFullscreenThread({
+      shouldAutoWakeProjectThread({
         thread: { id: 't5', status: 'waiting_human' },
         terminal: { state: 'finished' },
         sleeping: true,
       }),
     ).toBe(true)
+  })
+
+  test('renders HerdrAutoSleepRow, sleeping sidebar indicator, sleeping chat bar, and keeps sleeping shell-in-place agents in Agents tree', () => {
+    const settingsHtml = renderToStaticMarkup(
+      createElement(HerdrAutoSleepRow, {
+        value: 0,
+        onChange: () => {},
+      }),
+    )
+    expect(settingsHtml).toContain('data-settings-herdr-auto-sleep="true"')
+    expect(settingsHtml).toContain('Auto-sleep idle agents')
+    expect(settingsHtml).toContain('Off')
+
+    const sleepingTerm: HerdrTerminal = {
+      address: 't-sleep',
+      machine: null,
+      engine: 'zsh',
+      name: null,
+      title: 'Sleepy Agy',
+      labels: {},
+      argv: ['/bin/zsh', '-l'],
+      cwd: '/workspace/app',
+      state: 'live',
+      created_ms: 1000,
+      finished_ms: null,
+      pid: 10,
+      parent: null,
+      cols: 80,
+      rows: 24,
+      keep: true,
+      reason: null,
+      exit_code: null,
+      signal: null,
+      turn: 1,
+      reported: false,
+      status: null,
+      status_ms: 1000,
+      records: {},
+      foreground: {
+        pid: 10,
+        name: 'zsh',
+        argv: ['/bin/zsh', '-li'],
+        cwd: '/workspace/app',
+      },
+      first_message: null,
+      template: null,
+      identity: '',
+    }
+    const snap: Omit<HerdrSnapshot, 'sidebarTree'> = {
+      connection: 'connected',
+      socketPath: '/tmp/hc.sock',
+      version: '0.1.23',
+      coreName: 'local',
+      features: [],
+      terminals: [sleepingTerm],
+      machines: [],
+      docs: {},
+      templates: [],
+      herdrAppAvailable: false,
+      sessionTitles: {},
+      sleeping: {
+        't-sleep': {
+          agent: 'agy',
+          sessionId: '11111111-2222-3333-4444-555555555555',
+          sleptAtMs: 2000,
+          resting: false,
+        },
+      },
+    }
+    const tree = buildHerdrSidebarTree(snap)
+    const spaceItems = tree.machines[0]?.spaces[0]?.items ?? []
+    expect(spaceItems).toHaveLength(1)
+    expect(spaceItems[0]?.kind).toBe('agent')
+    expect(spaceItems[0]?.engineTag).toBe('agy')
+    expect(
+      isBindableHerdrTerminal(sleepingTerm, snap.sleeping?.['t-sleep']),
+    ).toBe(true)
+    expect(isBindableHerdrTerminal(sleepingTerm)).toBe(false)
+
+    const rowHtml = renderToStaticMarkup(
+      createElement(SidebarAgentRow, {
+        item: {
+          terminal: sleepingTerm,
+          kind: 'agent',
+          title: 'Sleepy Agy',
+          engineTag: 'agy',
+          tone: 'idle',
+          statusMark: null,
+          pinned: false,
+          depth: 0,
+          paneDepth: 0,
+        },
+        current: '',
+        isMuted: false,
+        isSleeping: true,
+        hasDraft: false,
+        showJumpBadges: false,
+        onSelect: () => {},
+        onContextMenu: () => {},
+      }),
+    )
+    expect(rowHtml).toContain('data-sleeping="true"')
+    expect(rowHtml).toContain('data-sleeping-indicator="true"')
+
+    const barHtml = renderToStaticMarkup(
+      createElement(HerdrSleepingBar, { terminal: sleepingTerm }),
+    )
+    expect(barHtml).toContain('data-herdr-sleeping-bar="t-sleep"')
+    expect(barHtml).toContain('Wake')
   })
 
   test('wakeProjectThreadV2 throws actionable error on { woken: false, reason } without triggering loadProjectDetail loop', async () => {

@@ -8,6 +8,7 @@
 import {
   CheckCircle2,
   Loader2,
+  Moon,
   Play,
   Plus,
   Trash2,
@@ -162,6 +163,124 @@ export function buildRelaunchPrefill(
   }
 }
 
+function useTrackedTerminalActionState(address: string): {
+  busy: boolean
+  setBusy: (next: boolean) => void
+  error: string | null
+  setError: (next: string | null) => void
+  latestAddressRef: { current: string }
+} {
+  const [trackedAddress, setTrackedAddress] = useState(address)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const latestAddressRef = useRef(address)
+  latestAddressRef.current = address
+
+  useEffect(() => {
+    latestAddressRef.current = address
+    return () => {
+      latestAddressRef.current = ''
+    }
+  }, [address])
+
+  if (trackedAddress !== address) {
+    setTrackedAddress(address)
+    setBusy(false)
+    setError(null)
+  }
+
+  return { busy, setBusy, error, setError, latestAddressRef }
+}
+
+export function HerdrSleepingBar({
+  terminal,
+  onWakeTerminal,
+}: {
+  terminal: HerdrTerminal
+  onWakeTerminal?: (terminal: HerdrTerminal, reused: boolean) => void
+}) {
+  const { t } = useI18n()
+  const {
+    busy: waking,
+    setBusy: setWaking,
+    error,
+    setError,
+    latestAddressRef,
+  } = useTrackedTerminalActionState(terminal.address)
+
+  const handleWake = async () => {
+    const bridge = getHerdrBridge()
+    if (!bridge?.wakeTerminal || waking) return
+    const targetAddress = terminal.address
+    setWaking(true)
+    setError(null)
+    try {
+      const res = await bridge.wakeTerminal(targetAddress)
+      if (latestAddressRef.current !== targetAddress) return
+      if (res.woken) {
+        onWakeTerminal?.(res.terminal, res.terminal.address === targetAddress)
+      } else {
+        setError(t('herdr.sleeping.wakeFailed'))
+      }
+    } catch (cause) {
+      if (latestAddressRef.current === targetAddress) {
+        setError(errorMessage(cause) || t('herdr.sleeping.wakeFailed'))
+      }
+    } finally {
+      if (latestAddressRef.current === targetAddress) setWaking(false)
+    }
+  }
+
+  return (
+    <div
+      className="flex flex-col gap-1.5 px-3.5 py-2 rounded-paper border border-hairline bg-paper text-ink"
+      data-herdr-sleeping-bar={terminal.address}
+      role="status"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {waking ? (
+            <Loader2
+              size={14}
+              className="flex-none animate-spin text-muted"
+              aria-hidden="true"
+            />
+          ) : (
+            <Moon
+              size={14}
+              className="flex-none text-muted"
+              aria-hidden="true"
+            />
+          )}
+          <span className="text-[length:var(--vela-text-xs)] text-muted truncate">
+            {waking ? t('herdr.sleeping.waking') : t('herdr.sleeping.banner')}
+          </span>
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          loading={waking}
+          disabled={waking}
+          data-herdr-wake-btn={terminal.address}
+          onClick={() => void handleWake()}
+        >
+          <Play size={12} aria-hidden="true" />
+          <span>{t('herdr.sleeping.wake')}</span>
+        </Button>
+      </div>
+      {error ? (
+        <p
+          className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 export function HerdrFinishedBar({
   terminal,
   snapshot,
@@ -178,11 +297,13 @@ export function HerdrFinishedBar({
   onRemoved?: () => void
 }) {
   const { t } = useI18n()
-  const [trackedAddress, setTrackedAddress] = useState(terminal.address)
-  const [resuming, setResuming] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const latestAddressRef = useRef(terminal.address)
-  latestAddressRef.current = terminal.address
+  const {
+    busy: resuming,
+    setBusy: setResuming,
+    error,
+    setError,
+    latestAddressRef,
+  } = useTrackedTerminalActionState(terminal.address)
   const cleanup = useHerdrWorktreeCleanup({
     onError: (msg) => {
       if (latestAddressRef.current === terminal.address) setError(msg)
@@ -192,18 +313,6 @@ export function HerdrFinishedBar({
     },
   })
   const removing = cleanup.probingAddress === terminal.address
-
-  useEffect(() => {
-    return () => {
-      latestAddressRef.current = ''
-    }
-  }, [])
-
-  if (trackedAddress !== terminal.address) {
-    setTrackedAddress(terminal.address)
-    setResuming(false)
-    setError(null)
-  }
 
   const summary = formatFinishedSummary(terminal, t)
   const showResume = Boolean(

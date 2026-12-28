@@ -43,6 +43,8 @@ export interface TranscriptIO {
   readScreen?(terminal: string): Promise<string | null>
   /** Optional list of live terminals on a remote machine so 1-RTT `LookScript` batches every terminal in one RPC. */
   listRemoteTerminals?(on: string): readonly BindingTerminal[]
+  /** Optional predicate reporting whether a terminal is currently tracked as sleeping (`shell-in-place` / `relaunch-tab`). */
+  isSleepingTerminal?(address: string): boolean
   /** Optional shared cache key (e.g. `HerdrClient`) so sibling services share the 5s per-machine `LookScript` cache. */
   readonly remoteLookKey?: object
   readonly homeDir: string

@@ -160,6 +160,7 @@ export function terminalBindingSignature(terminal: HerdrTerminal): string {
     terminal.machine,
     terminal.cwd,
     terminal.state,
+    terminal.engine ?? null,
     terminal.pid ?? null,
     fg?.pid ?? null,
     fg?.name ?? null,
@@ -235,6 +236,9 @@ export function createClientIO(
     isLocal: (on) => on === null,
     ...(client.getSnapshot
       ? {
+          isSleepingTerminal(address: string) {
+            return Boolean(client.getSnapshot!().sleeping?.[address])
+          },
           listRemoteTerminals(on: string) {
             return client.getSnapshot!()
               .terminals.filter((t) => t.machine === on && t.state === 'live')

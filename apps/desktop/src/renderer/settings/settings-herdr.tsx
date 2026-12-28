@@ -24,6 +24,7 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import { HerdrAutoSleepRow } from './herdr-auto-sleep-row.tsx'
 import { HerdrDefaultAgentRow } from './herdr-default-agent-row.tsx'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
 import { IntegrationsLinkRow } from './integrations-link-row.tsx'
@@ -274,6 +275,12 @@ export function SettingsHerdr({
         <HerdrDefaultAgentRow
           value={herdrSettings.defaultAgent}
           onChange={(defaultAgent) => void handleSaveSettings({ defaultAgent })}
+        />
+        <HerdrAutoSleepRow
+          value={herdrSettings.autoSleepMinutes}
+          onChange={(autoSleepMinutes) =>
+            void handleSaveSettings({ autoSleepMinutes })
+          }
         />
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>

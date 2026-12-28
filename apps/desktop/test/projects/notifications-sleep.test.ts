@@ -669,5 +669,168 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
         physicalPath(store.layoutFor(enabledProj.slug).projectDir),
       )
     }
+
+    // Regression (#1278): sweepIdleThreads MUST NOT auto-sleep `ready_for_review` threads (only `done`),
+    // and remote `done` threads close cleanly to 0-PTY with graceful keys and resume on `thread.machine`.
+    const readyUuid = '44444444-5555-4666-8777-888888888888'
+    const remoteUuid = '55555555-6666-4777-8888-999999999999'
+    terminals.set(
+      't-ready',
+      makeTerminal({
+        address: 't-ready',
+        engine: 'agy',
+        argv: ['agy', '--resume', readyUuid],
+        cwd: repo,
+        created_ms: 100_000,
+        status_ms: 100_000,
+        status: { state: 'done' },
+        labels: {
+          [PROJECT_LABEL_KEY]: enabledProj.slug,
+          [PROJECT_ROLE_LABEL_KEY]: 'thread',
+          [PROJECT_THREAD_LABEL_KEY]: 'thr_ready',
+          [PROJECT_ID_LABEL_KEY]: enabledProj.id,
+          'vela.session': `agy:id:${readyUuid}`,
+        },
+      }),
+    )
+    terminals.set(
+      'box/t-remote-done',
+      makeTerminal({
+        address: 'box/t-remote-done',
+        machine: 'box',
+        engine: 'agy',
+        argv: ['agy', '--model', 'gemini-4-neon', '--resume', remoteUuid],
+        cwd: '/remote/wt',
+        created_ms: 100_000,
+        status_ms: 100_000,
+        status: { state: 'done' },
+        labels: {
+          [PROJECT_LABEL_KEY]: enabledProj.slug,
+          [PROJECT_ROLE_LABEL_KEY]: 'thread',
+          [PROJECT_THREAD_LABEL_KEY]: 'thr_remote_done',
+          [PROJECT_ID_LABEL_KEY]: enabledProj.id,
+          'vela.session': `agy:id:${remoteUuid}`,
+        },
+      }),
+    )
+    await store.upsertThread(enabledProj.slug, {
+      id: 'thr_ready',
+      title: 'In Review Thread',
+      terminalAddress: 't-ready',
+      machine: null,
+      engine: 'agy',
+      worktreePath: repo,
+      status: 'ready_for_review',
+      pinned: false,
+      createdAt: 100_000,
+      updatedAt: 100_000,
+    })
+    await store.upsertThread(enabledProj.slug, {
+      id: 'thr_remote_done',
+      title: 'Remote Done Thread',
+      terminalAddress: 'box/t-remote-done',
+      machine: 'box',
+      engine: 'agy',
+      worktreePath: '/remote/wt',
+      status: 'done',
+      pinned: false,
+      createdAt: 100_000,
+      updatedAt: 100_000,
+    })
+
+    nowMs += 30 * 60_000
+    const sweep2 = await policy.sweepIdleThreads()
+    expect(
+      sweep2.slept.some((r) => r.slept && r.threadId === 'thr_ready'),
+    ).toBe(false)
+    expect(terminals.get('t-ready')?.state).toBe('live')
+    expect(
+      sweep2.slept.some(
+        (r) =>
+          r.slept && r.threadId === 'thr_remote_done' && r.mode === 'zero_pty',
+      ),
+    ).toBe(true)
+    expect(terminals.has('box/t-remote-done')).toBe(false)
+
+    // Regression (B3): remote graceful quit survives transient `get()` errors and uses the fresh
+    // `get()` result (NOT stale cached `getSnapshot()` `state: 'live'`) so a cleanly exited remote
+    // Done thread skips redundant `kill()` and proceeds straight to `rm()`.
+    const remoteCleanUuid = '66666666-7777-4888-8999-000000000000'
+    const staleRemoteTerm = makeTerminal({
+      address: 'box/t-remote-graceful',
+      machine: 'box',
+      engine: 'agy',
+      argv: ['agy', '--resume', remoteCleanUuid],
+      cwd: '/remote/wt2',
+      state: 'live',
+      status: { state: 'done' },
+      labels: {
+        [PROJECT_LABEL_KEY]: enabledProj.slug,
+        [PROJECT_ROLE_LABEL_KEY]: 'thread',
+        [PROJECT_THREAD_LABEL_KEY]: 'thr_remote_graceful',
+        [PROJECT_ID_LABEL_KEY]: enabledProj.id,
+        'vela.session': `agy:id:${remoteCleanUuid}`,
+      },
+    })
+    await store.upsertThread(enabledProj.slug, {
+      id: 'thr_remote_graceful',
+      title: 'Remote Graceful Quit',
+      terminalAddress: 'box/t-remote-graceful',
+      machine: 'box',
+      engine: 'agy',
+      sessionLabel: `agy:id:${remoteCleanUuid}`,
+      worktreePath: '/remote/wt2',
+      status: 'done',
+      pinned: false,
+      createdAt: 100_000,
+      updatedAt: 100_000,
+    })
+    let getCalls = 0
+    const killCalls: string[] = []
+    const rmCalls: string[] = []
+    const remotePolicy = new ProjectSleepPolicy({
+      store,
+      herdrClient: {
+        // Snapshot deliberately remains stale (`state: 'live'`) even after `get()` observes `finished`.
+        getSnapshot: () => ({
+          connection: 'connected',
+          socketPath: '/tmp/fake.sock',
+          herdrAppAvailable: false,
+          machines: [],
+          terminals: [staleRemoteTerm],
+          templates: [],
+          docs: {},
+        }),
+        get: async () => {
+          getCalls += 1
+          if (getCalls === 1) throw new Error('transient ssh glitch')
+          return { ...staleRemoteTerm, state: 'finished', exit_code: 0 }
+        },
+        keys: async () => ({ sent: true }),
+        kill: async (addr) => {
+          killCalls.push(addr)
+          throw new Error('kill rejected on finished terminal')
+        },
+        rm: async (addr) => {
+          rmCalls.push(addr)
+        },
+        run: async () => staleRemoteTerm,
+        label: async () => staleRemoteTerm,
+        send: async () => ({ sent: true }),
+      },
+      worktreeService,
+      sweepIntervalMs: 0,
+      now: () => nowMs,
+    })
+    cleanupCallbacks.push(() => remotePolicy.dispose())
+    const remoteRes = await remotePolicy.sleepThread(
+      enabledProj.slug,
+      'thr_remote_graceful',
+      { manual: true, reclaimZeroPty: true },
+    )
+    expect(remoteRes.slept).toBe(true)
+    expect(getCalls).toBeGreaterThanOrEqual(2)
+    expect(killCalls).toEqual([])
+    expect(rmCalls).toEqual(['box/t-remote-graceful'])
   })
 })

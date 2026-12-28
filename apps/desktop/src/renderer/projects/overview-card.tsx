@@ -7,7 +7,7 @@
 
 import { Plus, Search, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useState } from 'react'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrSleepState, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   createTranslator,
   type TranslateFn,
@@ -133,6 +133,7 @@ export function OverviewCard({
   activeThreadId,
   fullscreenThreadId,
   terminalsByAddress,
+  sleepingByAddress,
   todosByThreadId,
   worktreeMetaById,
   librarySlot,
@@ -152,6 +153,7 @@ export function OverviewCard({
   activeThreadId: string | null
   fullscreenThreadId: string | null
   terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+  sleepingByAddress?: Readonly<Record<string, HerdrSleepState>>
   todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
   worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
   librarySlot?: ReactNode
@@ -233,6 +235,9 @@ export function OverviewCard({
               projectSlug={project.slug}
               thread={activeThread}
               terminal={terminalsByAddress.get(activeThread.terminalAddress)}
+              sleeping={Boolean(
+                sleepingByAddress?.[activeThread.terminalAddress],
+              )}
               todoSummary={todosByThreadId[activeThread.id] ?? null}
               fullscreenOpen={fullscreenThreadId === activeThread.id}
               onBack={onBackToThreads}
