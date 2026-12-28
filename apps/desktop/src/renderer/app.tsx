@@ -374,6 +374,7 @@ export function App({ resume }: { resume?: Resume }) {
         newSession: newContextualSession,
         openNewProject,
         goHome: () => navigate({ name: 'home' }),
+        goUsage: () => navigate({ name: 'usage' }),
         goRoutines: () => navigate({ name: 'routines' }),
         goMemory: () => navigate({ name: 'memory' }),
         toggleSidebar,
@@ -425,6 +426,7 @@ export function App({ resume }: { resume?: Resume }) {
           sidebarShortcut={`${mod}\\`}
           onToggleCollapse={toggleSidebar}
           onHome={() => navigate({ name: 'home' })}
+          onUsage={() => navigate({ name: 'usage' })}
           onRoutines={() => navigate({ name: 'routines' })}
           onMemory={() => navigate({ name: 'memory' })}
           onSettings={settingsNav.openGeneral}
@@ -477,6 +479,7 @@ export function App({ resume }: { resume?: Resume }) {
           settingsRequest={settingsNav.settingsRequest}
           focusSignal={focusSignal}
           onNavigateHome={() => navigate({ name: 'home' })}
+          onOpenUsage={() => navigate({ name: 'usage' })}
           onAgentRemoved={() => {
             if (view.name === 'agent') markActiveAgentRemoved(view.address)
             navigate({ name: 'home' })

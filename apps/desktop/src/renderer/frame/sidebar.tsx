@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   Bookmark,
   Clock,
   House,
@@ -31,6 +32,8 @@ import { UpdateNotice } from '../settings/updates.tsx'
 import { cn } from '../ui/cn.ts'
 import { NavPill } from '../ui/nav-pill.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
+import { formatCompactTokens } from '../usage/usage-format.ts'
+import { useUsageTodayTokens } from '../usage/usage-today-store.ts'
 import { MAX_SIDEBAR_JUMP_TARGETS, SidebarJumpContext } from './sidebar-jump.ts'
 import { styles } from './sidebar-styles.ts'
 import { ThemePopover } from './theme-popover.tsx'
@@ -173,6 +176,7 @@ export function Sidebar({
   sidebarShortcut,
   onToggleCollapse,
   onHome,
+  onUsage,
   onRoutines,
   onMemory,
   onSettings,
@@ -203,6 +207,7 @@ export function Sidebar({
   sidebarShortcut?: string
   onToggleCollapse?: () => void
   onHome: () => void
+  onUsage?: () => void
   onRoutines: () => void
   onMemory: () => void
   onSettings: () => void
@@ -222,6 +227,7 @@ export function Sidebar({
   onCheckUpdates?: () => unknown
 }) {
   const { t } = useI18n()
+  const usageTodayTokens = useUsageTodayTokens()
   useIntegrationsBadgePolling()
   const integrationsAttention = getIntegrationsAttentionCount(
     useIntegrationsBadge(),
@@ -394,10 +400,26 @@ export function Sidebar({
                   badge={needsCount}
                   onClick={onHome}
                 />
+                {onUsage ? (
+                  <Row
+                    icon={<BarChart3 size={15} />}
+                    label={t('nav.page.usage')}
+                    labelDelayMs={55}
+                    current={current === 'usage'}
+                    pill
+                    pillDependency={current}
+                    hint={
+                      usageTodayTokens && usageTodayTokens > 0
+                        ? formatCompactTokens(usageTodayTokens)
+                        : undefined
+                    }
+                    onClick={onUsage}
+                  />
+                ) : null}
                 <Row
                   icon={<Clock size={15} />}
                   label={t('nav.page.routines')}
-                  labelDelayMs={70}
+                  labelDelayMs={75}
                   current={current === 'routines'}
                   pill
                   pillDependency={current}

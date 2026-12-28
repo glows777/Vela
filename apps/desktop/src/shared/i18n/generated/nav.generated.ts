@@ -18,10 +18,10 @@ export type SimpleMessageKey =
   | "nav.home.showLess" | "nav.home.showMore" | "nav.home.startSession" | "nav.markDone.allCaughtUp"
   | "nav.markDone.jumpedNext" | "nav.markDone.noneRemaining" | "nav.newProject.chooseFolder"
   | "nav.newProject.createProject" | "nav.page.home" | "nav.page.memory" | "nav.page.routines"
-  | "nav.page.settings" | "nav.palette.cmd.checkoutPr" | "nav.palette.cmd.checkoutPrKeywords"
-  | "nav.palette.cmd.goHome" | "nav.palette.cmd.goHomeKeywords"
-  | "nav.palette.cmd.handoffMainKeywords" | "nav.palette.cmd.hideSidebar"
-  | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
+  | "nav.page.settings" | "nav.page.usage" | "nav.palette.cmd.checkoutPr"
+  | "nav.palette.cmd.checkoutPrKeywords" | "nav.palette.cmd.goHome"
+  | "nav.palette.cmd.goHomeKeywords" | "nav.palette.cmd.handoffMainKeywords"
+  | "nav.palette.cmd.hideSidebar" | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
   | "nav.palette.cmd.newAgentKeywords" | "nav.palette.cmd.newProject"
   | "nav.palette.cmd.newProjectKeywords" | "nav.palette.cmd.newSession"
   | "nav.palette.cmd.newSessionKeywords" | "nav.palette.cmd.nextAgent"
@@ -30,17 +30,18 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.openMemory" | "nav.palette.cmd.openMemoryKeywords"
   | "nav.palette.cmd.openRoutines" | "nav.palette.cmd.openRoutinesKeywords"
   | "nav.palette.cmd.openSettings" | "nav.palette.cmd.openSettingsKeywords"
-  | "nav.palette.cmd.prevAgent" | "nav.palette.cmd.prevAgentKeywords"
-  | "nav.palette.cmd.previousWorktree" | "nav.palette.cmd.previousWorktreeKeywords"
-  | "nav.palette.cmd.projectMemoryKeywords" | "nav.palette.cmd.projectRepositoriesKeywords"
-  | "nav.palette.cmd.projectSettingsKeywords" | "nav.palette.cmd.resumeAgentKeywords"
-  | "nav.palette.cmd.settingsAbout" | "nav.palette.cmd.settingsAboutKeywords"
-  | "nav.palette.cmd.settingsArtifacts" | "nav.palette.cmd.settingsArtifactsKeywords"
-  | "nav.palette.cmd.settingsHerdr" | "nav.palette.cmd.settingsHerdrKeywords"
-  | "nav.palette.cmd.settingsIntegrations" | "nav.palette.cmd.settingsIntegrationsKeywords"
-  | "nav.palette.cmd.settingsLogs" | "nav.palette.cmd.settingsLogsKeywords"
-  | "nav.palette.cmd.settingsModels" | "nav.palette.cmd.settingsModelsKeywords"
-  | "nav.palette.cmd.showSidebar" | "nav.palette.cmd.sidebarKeywords" | "nav.palette.cmd.themeDark"
+  | "nav.palette.cmd.openUsage" | "nav.palette.cmd.openUsageKeywords" | "nav.palette.cmd.prevAgent"
+  | "nav.palette.cmd.prevAgentKeywords" | "nav.palette.cmd.previousWorktree"
+  | "nav.palette.cmd.previousWorktreeKeywords" | "nav.palette.cmd.projectMemoryKeywords"
+  | "nav.palette.cmd.projectRepositoriesKeywords" | "nav.palette.cmd.projectSettingsKeywords"
+  | "nav.palette.cmd.resumeAgentKeywords" | "nav.palette.cmd.settingsAbout"
+  | "nav.palette.cmd.settingsAboutKeywords" | "nav.palette.cmd.settingsArtifacts"
+  | "nav.palette.cmd.settingsArtifactsKeywords" | "nav.palette.cmd.settingsHerdr"
+  | "nav.palette.cmd.settingsHerdrKeywords" | "nav.palette.cmd.settingsIntegrations"
+  | "nav.palette.cmd.settingsIntegrationsKeywords" | "nav.palette.cmd.settingsLogs"
+  | "nav.palette.cmd.settingsLogsKeywords" | "nav.palette.cmd.settingsModels"
+  | "nav.palette.cmd.settingsModelsKeywords" | "nav.palette.cmd.showSidebar"
+  | "nav.palette.cmd.sidebarKeywords" | "nav.palette.cmd.themeDark"
   | "nav.palette.cmd.themeDarkKeywords" | "nav.palette.cmd.themeHighContrast"
   | "nav.palette.cmd.themeHighContrastKeywords" | "nav.palette.cmd.themeLight"
   | "nav.palette.cmd.themeLightKeywords" | "nav.palette.cmd.themePresetKeywords"
@@ -71,7 +72,29 @@ export type SimpleMessageKey =
   | "nav.theme.modeLabel" | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk"
   | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific"
   | "nav.theme.presetDesc.softDark" | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria"
-  | "nav.theme.triggerTitle" | "nav.worktree.noPreviousWorktree"
+  | "nav.theme.triggerTitle" | "nav.usage.allEngines" | "nav.usage.allMachines"
+  | "nav.usage.allModels" | "nav.usage.apiEst" | "nav.usage.byEngine" | "nav.usage.byEngineDesc"
+  | "nav.usage.byScope" | "nav.usage.byScopeDesc" | "nav.usage.cacheGood" | "nav.usage.cacheLow"
+  | "nav.usage.cacheMid" | "nav.usage.chartMetricAria" | "nav.usage.clearDay"
+  | "nav.usage.clickToInspect" | "nav.usage.colCachePct" | "nav.usage.colCacheRead"
+  | "nav.usage.colCacheWrite" | "nav.usage.colCost" | "nav.usage.colEngine" | "nav.usage.colInput"
+  | "nav.usage.colModel" | "nav.usage.colOutput" | "nav.usage.colTurns" | "nav.usage.dailyTrend"
+  | "nav.usage.dailyTrendDesc" | "nav.usage.detailDesc" | "nav.usage.detailTitle"
+  | "nav.usage.emptyFiltered" | "nav.usage.emptyTitle" | "nav.usage.emptyUnfiltered"
+  | "nav.usage.engineAux" | "nav.usage.filterEngineAria" | "nav.usage.filterMachineAria"
+  | "nav.usage.filterModelAria" | "nav.usage.heatmapDesc" | "nav.usage.heatmapTitle"
+  | "nav.usage.included" | "nav.usage.includedTip" | "nav.usage.kpiCache" | "nav.usage.kpiCost"
+  | "nav.usage.kpiTokens" | "nav.usage.kpiTurns" | "nav.usage.left" | "nav.usage.less"
+  | "nav.usage.liveQuotas" | "nav.usage.loading" | "nav.usage.localMachine" | "nav.usage.metricCost"
+  | "nav.usage.metricTokens" | "nav.usage.metricTurns" | "nav.usage.more" | "nav.usage.noActivity"
+  | "nav.usage.periodAll" | "nav.usage.periodAria" | "nav.usage.periodDay" | "nav.usage.periodMonth"
+  | "nav.usage.periodWeek" | "nav.usage.periodYear" | "nav.usage.planDesc" | "nav.usage.planPricing"
+  | "nav.usage.planTitle" | "nav.usage.quotaSourceCli" | "nav.usage.quotaSourceOauth"
+  | "nav.usage.quotaSourceTranscript" | "nav.usage.remoteNoPython" | "nav.usage.remoteOffline"
+  | "nav.usage.resetFilters" | "nav.usage.scopeAria" | "nav.usage.standaloneProject"
+  | "nav.usage.synced" | "nav.usage.syncedJustNow" | "nav.usage.syncing" | "nav.usage.tabMachines"
+  | "nav.usage.tabProjects" | "nav.usage.title" | "nav.usage.unknownTip"
+  | "nav.worktree.noPreviousWorktree"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }
@@ -83,6 +106,7 @@ export interface ParameterizedMessageParams {
   readonly "nav.home.summaryAgentsLive": { readonly count: number }
   readonly "nav.home.summaryProjects": { readonly count: number }
   readonly "nav.home.summarySessionsRunning": { readonly count: number }
+  readonly "nav.home.usageToday": { readonly tokens: string | number }
   readonly "nav.palette.cmd.handoffMain": { readonly project: string | number }
   readonly "nav.palette.cmd.openInHerdr": { readonly agent: string | number }
   readonly "nav.palette.cmd.projectMemory": { readonly project: string | number }
@@ -94,4 +118,19 @@ export interface ParameterizedMessageParams {
   readonly "nav.sidebar.hideTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.newSessionTitle": { readonly shortcut: string | number }
   readonly "nav.sidebar.settingsUpdatesAvailable": { readonly count: number }
+  readonly "nav.usage.cacheShare": { readonly pct: string | number }
+  readonly "nav.usage.heatmapTotal": { readonly tokens: string | number }
+  readonly "nav.usage.hostCount": { readonly count: number }
+  readonly "nav.usage.hostOffline": { readonly count: string | number }
+  readonly "nav.usage.inPlan": { readonly count: string | number }
+  readonly "nav.usage.inspectingDay": { readonly date: string | number }
+  readonly "nav.usage.kpiCacheFoot": { readonly read: string | number }
+  readonly "nav.usage.kpiTokensFoot": { readonly input: string | number; readonly output: string | number }
+  readonly "nav.usage.kpiTurnsFoot": { readonly write: string | number }
+  readonly "nav.usage.planToggleAria": { readonly engine: string | number }
+  readonly "nav.usage.resetInHoursMinutes": { readonly hours: string | number; readonly minutes: string | number }
+  readonly "nav.usage.resetInMinutes": { readonly minutes: string | number }
+  readonly "nav.usage.syncedAgo": { readonly age: string | number }
+  readonly "nav.usage.tooltipTurns": { readonly count: string | number }
+  readonly "nav.usage.unpriced": { readonly count: string | number }
 }

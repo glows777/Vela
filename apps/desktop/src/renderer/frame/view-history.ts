@@ -1,5 +1,6 @@
 export type View =
   | { name: 'home' }
+  | { name: 'usage' }
   | { name: 'routines' }
   | { name: 'memory' }
   | { name: 'settings' }

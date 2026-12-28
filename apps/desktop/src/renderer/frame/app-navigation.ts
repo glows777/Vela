@@ -37,6 +37,7 @@ export function pageHeadingFor(
   locale: SupportedLocale = getLocaleState().locale,
 ): { title?: string } {
   const t = createTranslator(locale)
+  if (view.name === 'usage') return { title: t('nav.page.usage') }
   if (view.name === 'routines') return { title: t('nav.page.routines') }
   if (view.name === 'memory') return { title: t('nav.page.memory') }
   if (view.name === 'settings') return { title: t('nav.page.settings') }
