@@ -1,10 +1,23 @@
 import { describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   CATALOG_MISS_TTL_MS,
   CATALOG_SUCCESS_TTL_MS,
+  CODEX_REMOTE_CATALOG_SCRIPT,
   HerdrModelCatalog,
   parseAgyModels,
   parseClaudeInitializeModels,
+  parseCodexCatalogModels,
+  parseCodexConfigCatalogPath,
   parsePiModels,
   sortEfforts,
 } from '../src/main/herdr/model-catalog.ts'
@@ -31,10 +44,121 @@ function makeExecResult(
 }
 
 describe('sortEfforts', () => {
-  test('orders known effort levels canonically and deduplicates case-insensitively', () => {
+  test('orders known effort levels canonically including ultra/persistent and deduplicates case-insensitively', () => {
     expect(
-      sortEfforts(['High', 'xhigh', 'low', 'MEDIUM', 'high', 'off']),
-    ).toEqual(['off', 'low', 'medium', 'high', 'xhigh'])
+      sortEfforts([
+        'persistent',
+        'High',
+        'ultra',
+        'xhigh',
+        'low',
+        'MEDIUM',
+        'high',
+        'off',
+      ]),
+    ).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'ultra', 'persistent'])
+  })
+})
+
+describe('parseCodexCatalogModels & parseCodexConfigCatalogPath', () => {
+  test('filters visibility, dedupes slugs, rejects unsafe slugs, and sorts Codex reasoning levels', () => {
+    const json = JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3-Astra',
+          visibility: 'list',
+          default_reasoning_level: 'LOW',
+          supported_reasoning_levels: [
+            { effort: 'persistent' },
+            { effort: 'medium' },
+            { effort: 'ultra' },
+            { effort: 'low' },
+            { effort: 'high' },
+            { effort: 'xhigh' },
+            { effort: 'max' },
+          ],
+        },
+        {
+          slug: 'gpt-reserve',
+          display_name: 'GPT-Reserve',
+          visibility: 'hide',
+          supported_reasoning_levels: [{ effort: 'medium' }],
+        },
+        {
+          slug: 'gpt-no-vis',
+          supported_reasoning_levels: [],
+          default_reasoning_level: 'medium',
+        },
+        {
+          slug: 'gpt-custom-unlisted-efforts',
+          display_name: 'Custom Model',
+        },
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'Duplicate Ignored',
+          visibility: 'list',
+        },
+        { slug: '-bad-flag', display_name: 'Bad Flag', visibility: 'list' },
+        { slug: 'has space', display_name: 'Bad Space', visibility: 'list' },
+      ],
+    })
+
+    expect(parseCodexCatalogModels(json)).toEqual([
+      {
+        id: 'gpt-6.3-astra',
+        label: 'GPT-6.3-Astra',
+        efforts: [
+          'low',
+          'medium',
+          'high',
+          'xhigh',
+          'max',
+          'ultra',
+          'persistent',
+        ],
+        defaultEffort: 'low',
+      },
+      {
+        id: 'gpt-no-vis',
+        label: 'gpt-no-vis',
+        efforts: [],
+      },
+      {
+        id: 'gpt-custom-unlisted-efforts',
+        label: 'Custom Model',
+      },
+    ])
+  })
+
+  test('resolves active profile model_catalog_json over top-level and ignores unrelated sections', () => {
+    const withProfile = [
+      'profile = "work" # active profile',
+      'model_catalog_json = "top.json"',
+      '',
+      '[mcp_servers.foo]',
+      'model_catalog_json = "ignored.json"',
+      '',
+      '[[array_section]]',
+      'model_catalog_json = "ignored-array.json"',
+      '',
+      '[profiles.work]',
+      'model_catalog_json = "~/dir#1/work-catalog.json" # inline comment',
+      '',
+      '[profiles.other]',
+      "model_catalog_json = 'other.json'",
+    ].join('\n')
+    expect(parseCodexConfigCatalogPath(withProfile)).toBe(
+      '~/dir#1/work-catalog.json',
+    )
+
+    const fallbackTop = [
+      'profile = "work"',
+      "model_catalog_json = 'top-only.json'",
+      '[profiles.work]',
+      'model = "gpt-6.2-astra"',
+    ].join('\n')
+    expect(parseCodexConfigCatalogPath(fallbackTop)).toBe('top-only.json')
   })
 })
 
@@ -357,10 +481,26 @@ describe('HerdrModelCatalog', () => {
     expect(calls[1]!.argv).toEqual(['agy', 'models'])
     expect(calls[1]!.env).toBeUndefined()
 
-    // Codex never calls machineExec
-    const codexRes = await catalog.get(null, 'codex')
-    expect(codexRes).toEqual({ models: [] })
-    expect(calls).toHaveLength(2)
+    // Local codex reads local filesystem without calling machineExec
+    const missingHome = mkdtempSync(join(tmpdir(), 'vela-codex-empty-'))
+    try {
+      const localCatalog = new HerdrModelCatalog({
+        client: {
+          machineExec: async (opts) => {
+            calls.push(opts)
+            return makeExecResult()
+          },
+        },
+        localEnv: {},
+        localHomeDir: missingHome,
+      })
+      const codexRes = await localCatalog.get(null, 'codex')
+      expect(codexRes.models).toEqual([])
+      expect(codexRes.error).toContain('models_cache.json')
+      expect(calls).toHaveLength(2)
+    } finally {
+      rmSync(missingHome, { recursive: true, force: true })
+    }
 
     // Force refresh bypasses TTL and caches misses for 30s
     agyShouldFail = true
@@ -520,5 +660,255 @@ describe('HerdrModelCatalog', () => {
       PATH: '/opt/vela/bin:/usr/bin',
       VELA_DIR: '/tmp/vela-local-dir',
     })
+  })
+
+  test('discovers local Codex catalog with active profile precedence, tilde expansion, containment, and models_cache fallback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vela-codex-local-'))
+    const home = join(root, 'home')
+    const codexHome = join(home, '.codex')
+    const customDir = join(home, 'custom')
+    const outsideDir = join(root, 'outside')
+    mkdirSync(codexHome, { recursive: true })
+    mkdirSync(customDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+
+    try {
+      const cachePayload = JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.3-astra',
+            display_name: 'GPT-6.3-Astra',
+            visibility: 'list',
+            default_reasoning_level: 'low',
+            supported_reasoning_levels: [
+              { effort: 'low' },
+              { effort: 'high' },
+              { effort: 'ultra' },
+            ],
+          },
+          { slug: 'gpt-hidden', visibility: 'hide' },
+        ],
+      })
+      const customPayload = JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-custom-pro',
+            display_name: 'GPT Custom Pro',
+            visibility: 'list',
+            supported_reasoning_levels: [{ effort: 'medium' }],
+          },
+        ],
+      })
+      writeFileSync(join(codexHome, 'models_cache.json'), cachePayload)
+      writeFileSync(join(customDir, 'models.json'), customPayload)
+      writeFileSync(
+        join(outsideDir, 'secret.json'),
+        JSON.stringify({ models: [{ slug: 'escaped', visibility: 'list' }] }),
+      )
+
+      const noopExec = async () => makeExecResult()
+
+      // 1. Default ~/.codex/models_cache.json
+      const c1 = new HerdrModelCatalog({
+        client: { machineExec: noopExec },
+        localEnv: {},
+        localHomeDir: home,
+      })
+      expect((await c1.get(null, 'codex')).models).toEqual([
+        {
+          id: 'gpt-6.3-astra',
+          label: 'GPT-6.3-Astra',
+          efforts: ['low', 'high', 'ultra'],
+          defaultEffort: 'low',
+        },
+      ])
+
+      // 2. Active profile model_catalog_json with ~/ expansion beats models_cache.json
+      writeFileSync(
+        join(codexHome, 'config.toml'),
+        [
+          'profile = "work"',
+          'model_catalog_json = "missing.json"',
+          '[profiles.work]',
+          'model_catalog_json = "~/custom/models.json"',
+        ].join('\n'),
+      )
+      const c2 = new HerdrModelCatalog({
+        client: { machineExec: noopExec },
+        localEnv: {},
+        localHomeDir: home,
+      })
+      expect((await c2.get(null, 'codex')).models).toEqual([
+        {
+          id: 'gpt-custom-pro',
+          label: 'GPT Custom Pro',
+          efforts: ['medium'],
+        },
+      ])
+
+      // 3. Traversal outside HOME & CODEX_HOME and symlink escape are rejected and fall back to models_cache.json
+      writeFileSync(
+        join(codexHome, 'config.toml'),
+        `model_catalog_json = "${join(outsideDir, 'secret.json')}"\n`,
+      )
+      const c3 = new HerdrModelCatalog({
+        client: { machineExec: noopExec },
+        localEnv: {},
+        localHomeDir: home,
+      })
+      expect((await c3.get(null, 'codex')).models.map((m) => m.id)).toEqual([
+        'gpt-6.3-astra',
+      ])
+
+      symlinkSync(
+        join(outsideDir, 'secret.json'),
+        join(codexHome, 'escape-link.json'),
+      )
+      writeFileSync(
+        join(codexHome, 'config.toml'),
+        'model_catalog_json = "escape-link.json"\n',
+      )
+      const c4 = new HerdrModelCatalog({
+        client: { machineExec: noopExec },
+        localEnv: {},
+        localHomeDir: home,
+      })
+      expect((await c4.get(null, 'codex')).models.map((m) => m.id)).toEqual([
+        'gpt-6.3-astra',
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('discovers remote SSH Codex catalog in 1-RTT via argv-only POSIX /bin/sh -c without leaking config.toml', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vela-codex-remote-'))
+    const remoteHome = join(root, 'rhome')
+    const remoteCodex = join(remoteHome, '.codex')
+    const outsideDir = join(root, 'outside')
+    mkdirSync(remoteCodex, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+
+    try {
+      writeFileSync(
+        join(remoteCodex, 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-6.2-astra',
+              display_name: 'GPT-6.2-Astra',
+              visibility: 'list',
+              default_reasoning_level: 'medium',
+              supported_reasoning_levels: [
+                { effort: 'low' },
+                { effort: 'medium' },
+                { effort: 'high' },
+              ],
+            },
+          ],
+        }),
+      )
+      writeFileSync(
+        join(remoteCodex, 'custom.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-remote-profile',
+              display_name: 'GPT Remote Profile',
+              visibility: 'list',
+              supported_reasoning_levels: [{ effort: 'xhigh' }],
+            },
+          ],
+        }),
+      )
+      writeFileSync(
+        join(outsideDir, 'secret.json'),
+        JSON.stringify({ models: [{ slug: 'escaped', visibility: 'list' }] }),
+      )
+      writeFileSync(
+        join(remoteCodex, 'config.toml'),
+        [
+          'profile = "prod"',
+          '[mcp_servers.secret.env]',
+          'API_TOKEN = "SUPER_SECRET_DO_NOT_LEAK"',
+          '[profiles.prod]',
+          'model_catalog_json = "custom.json"',
+        ].join('\n'),
+      )
+
+      const calls: HerdrExecOptions[] = []
+      const runRemoteSh = (opts: HerdrExecOptions): HerdrExecResult => {
+        calls.push(opts)
+        expect(opts.on).toBe('gpu-box')
+        expect(opts.argv).toEqual([
+          '/bin/sh',
+          '-c',
+          CODEX_REMOTE_CATALOG_SCRIPT,
+        ])
+        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: remoteHome },
+        })
+        const stdoutBytes = Buffer.from(proc.stdout ?? Buffer.alloc(0))
+        const stderrBytes = Buffer.from(proc.stderr ?? Buffer.alloc(0))
+        return {
+          stdout: stdoutBytes.toString('utf8'),
+          stderr: stderrBytes.toString('utf8'),
+          stdoutBytes,
+          stderrBytes,
+          stdoutBase64: stdoutBytes.toString('base64'),
+          stderrBase64: stderrBytes.toString('base64'),
+          code: proc.status,
+          signal: null,
+          truncated: false,
+          timed_out: false,
+          ms: 5,
+        }
+      }
+
+      const catalog = new HerdrModelCatalog({
+        client: {
+          machineExec: async (opts) => {
+            const res = runRemoteSh(opts)
+            expect(res.stdout).not.toContain('SUPER_SECRET_DO_NOT_LEAK')
+            return res
+          },
+        },
+      })
+
+      // Active profile custom.json selected in 1 RTT
+      const res1 = await catalog.get('gpu-box', 'codex')
+      expect(calls).toHaveLength(1)
+      expect(res1.models).toEqual([
+        {
+          id: 'gpt-remote-profile',
+          label: 'GPT Remote Profile',
+          efforts: ['xhigh'],
+        },
+      ])
+
+      // Outside path in remote config.toml is rejected and falls back to models_cache.json in 1 RTT
+      writeFileSync(
+        join(remoteCodex, 'config.toml'),
+        `model_catalog_json = "${join(outsideDir, 'secret.json')}"\n`,
+      )
+      const res2 = await catalog.get('gpu-box', 'codex', true)
+      expect(calls).toHaveLength(2)
+      expect(res2.models).toEqual([
+        {
+          id: 'gpt-6.2-astra',
+          label: 'GPT-6.2-Astra',
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+        },
+      ])
+
+      // Missing remote catalog fails cleanly
+      rmSync(remoteCodex, { recursive: true, force: true })
+      const res3 = await catalog.get('gpu-box', 'codex', true)
+      expect(res3.models).toEqual([])
+      expect(res3.error).toContain('not found on remote host')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

@@ -18,6 +18,11 @@ import {
   parseClaudeSwitchConfirmDialog,
 } from './adapters/claude/fallback-picker.ts'
 import {
+  countCodexModelChangedLines,
+  countCodexUnexpectedArgLines,
+  parseCodexModelChangedNotice,
+} from './adapters/codex/fallback-picker.ts'
+import {
   detectAdapterOpenModal,
   parseAdapterModelScreen,
 } from './adapters/fallback-model-dispatch.ts'
@@ -34,6 +39,7 @@ import {
   matchesClaudeTarget,
   resolveAgyFromLabel,
   resolveClaudeModelId,
+  resolveCodexModelId,
   resolvePiModelId,
   type TranscriptModelMeta,
   validateGateTerminal,
@@ -41,6 +47,8 @@ import {
 
 const MAX_MODE_CYCLE_STEPS = 5
 const MAX_CODEX_MODE_STEPS = 3
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject whitespace and control characters in Codex model slug
+const UNSAFE_MODEL_TOKEN_RE = /[\s\x00-\x1f\x7f-\x9f]/
 
 export type ModelApplyContext = {
   client: Pick<HerdrClient, 'get' | 'keys'>
@@ -154,10 +162,34 @@ async function runSlashConfirmLoop(
   return fail('timeout', timeoutMessage, fresh)
 }
 
+async function checkCodexSwitchBlockers(
+  ctx: ModelApplyContext,
+  terminal: HerdrTerminal,
+  screen: string,
+  baselineUnexpectedArgCount: number,
+  unsupportedMessage: string,
+  modalMessage: string,
+): Promise<HerdrModelChangeResult | null> {
+  if (countCodexUnexpectedArgLines(screen) > baselineUnexpectedArgCount) {
+    const fresh = await ctx.buildState(terminal, 'codex', {
+      screen,
+      freshTranscript: true,
+    })
+    return fail('unsupported', unsupportedMessage, fresh)
+  }
+  if (detectAdapterOpenModal('codex', screen)) {
+    await ctx.client.keys(terminal.address, ['esc']).catch(() => {})
+    if (ctx.isDisposed()) return ctx.disposedResult
+    const fresh = await ctx.buildState(terminal, 'codex')
+    return fail('failed', modalMessage, fresh)
+  }
+  return null
+}
+
 export async function executeModelSwitch(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
-  via: Exclude<HerdrModelVia, 'codex'>,
+  via: HerdrModelVia,
   expectedBinding: string,
   targetModel: string,
   baselineScreen: string,
@@ -169,13 +201,17 @@ export async function executeModelSwitch(
       ? countClaudeSetModelLines(baselineScreen)
       : via === 'vela'
         ? countVelaSetModelLines(baselineScreen)
-        : 0
+        : via === 'codex'
+          ? countCodexModelChangedLines(baselineScreen)
+          : 0
+  const baselineUnexpectedArgCount =
+    via === 'codex' ? countCodexUnexpectedArgLines(baselineScreen) : 0
   const baselineText =
     via === 'claude' || via === 'vela'
       ? (parseAdapterModelScreen(via, baselineScreen).setModelText ?? null)
       : null
   const baselineMeta =
-    via === 'claude' || via === 'pi' || via === 'vela'
+    via === 'claude' || via === 'pi' || via === 'vela' || via === 'codex'
       ? await ctx.safeReadTranscriptMeta(terminal.address, true)
       : null
   if (ctx.isDisposed()) return ctx.disposedResult
@@ -184,7 +220,9 @@ export async function executeModelSwitch(
       ? resolveClaudeModelId(baselineMeta?.model, initialState.models)
       : via === 'pi' || via === 'vela'
         ? resolvePiModelId(baselineMeta?.model, initialState.models)
-        : null
+        : via === 'codex'
+          ? resolveCodexModelId(baselineMeta?.model, initialState.models)
+          : null
 
   let autoConfirmedClaude = false
   let dismissedLimitInLoop = 0
@@ -319,6 +357,36 @@ export async function executeModelSwitch(
           : null
       }
 
+      if (via === 'codex') {
+        const blocker = await checkCodexSwitchBlockers(
+          ctx,
+          terminal,
+          screen,
+          baselineUnexpectedArgCount,
+          'This Codex version does not support /model arguments; switch in Terminal instead.',
+          `Codex opened an interactive selector instead of switching directly to "${targetChoice?.label ?? targetModel}".`,
+        )
+        if (blocker) return blocker
+        if (countCodexModelChangedLines(screen) > baselineCount) {
+          const notice = parseCodexModelChangedNotice(screen)
+          return appliedWithState(ctx, terminal, via, screen, {
+            model: targetModel,
+            ...(notice?.effort ? { effort: notice.effort } : {}),
+          })
+        }
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaModel = resolveCodexModelId(meta?.model, initialState.models)
+        const metaMatched =
+          baselineMetaModel !== targetModel && metaModel === targetModel
+        return metaMatched
+          ? appliedWithState(ctx, terminal, via, screen, {
+              model: targetModel,
+              ...(meta?.effort ? { effort: meta.effort } : {}),
+            })
+          : null
+      }
+
       const parsed = parseAdapterModelScreen('agy', screen)
       const resolvedSlug = resolveAgyFromLabel(
         parsed.modelLabel,
@@ -343,22 +411,43 @@ export async function executeModelSwitch(
 export async function executeEffortChange(
   ctx: ModelApplyContext,
   terminal: HerdrTerminal,
-  via: Exclude<HerdrModelVia, 'codex'>,
+  via: HerdrModelVia,
   expectedBinding: string,
   targetEffort: string,
   baselineScreen: string,
   initialState: HerdrModelState,
 ): Promise<HerdrModelChangeResult> {
-  const command =
-    via === 'pi' || via === 'vela'
-      ? `/thinking ${targetEffort}`
-      : `/effort ${targetEffort}`
+  let command: string
+  if (via === 'codex') {
+    const currentModel = initialState.current.model?.trim()
+    if (
+      !currentModel ||
+      currentModel.startsWith('-') ||
+      UNSAFE_MODEL_TOKEN_RE.test(currentModel)
+    ) {
+      return fail(
+        'failed',
+        'Could not determine the active Codex model; switch reasoning effort in Terminal (/model).',
+        initialState,
+      )
+    }
+    command = `/model ${currentModel} --reasoning=${targetEffort}`
+  } else {
+    command =
+      via === 'pi' || via === 'vela'
+        ? `/thinking ${targetEffort}`
+        : `/effort ${targetEffort}`
+  }
   const baselineCount =
     via === 'claude'
       ? countClaudeSetEffortLines(baselineScreen)
       : via === 'vela'
         ? countVelaSetEffortLines(baselineScreen)
-        : 0
+        : via === 'codex'
+          ? countCodexModelChangedLines(baselineScreen)
+          : 0
+  const baselineUnexpectedArgCount =
+    via === 'codex' ? countCodexUnexpectedArgLines(baselineScreen) : 0
   const baselineUnsupportedCount =
     via === 'vela' ? readVelaUnsupportedEffortLines(baselineScreen).count : 0
   const baselineParsed = parseAdapterModelScreen(via, baselineScreen)
@@ -367,7 +456,7 @@ export async function executeEffortChange(
       ? (baselineParsed.setEffortText ?? null)
       : null
   const baselineMeta =
-    via === 'claude' || via === 'pi' || via === 'vela'
+    via === 'claude' || via === 'pi' || via === 'vela' || via === 'codex'
       ? await ctx.safeReadTranscriptMeta(terminal.address, true)
       : null
   if (ctx.isDisposed()) return ctx.disposedResult
@@ -443,6 +532,47 @@ export async function executeEffortChange(
         const metaChanged =
           baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
         return parsed.effort === targetEffort || sawNewVelaNotice || metaChanged
+          ? appliedWithState(ctx, terminal, via, screen, {
+              effort: targetEffort,
+            })
+          : null
+      }
+
+      if (via === 'codex') {
+        const blocker = await checkCodexSwitchBlockers(
+          ctx,
+          terminal,
+          screen,
+          baselineUnexpectedArgCount,
+          'This Codex version does not support /model --reasoning; switch in Terminal instead.',
+          `Codex opened an interactive selector instead of switching effort to "${targetEffort}".`,
+        )
+        if (blocker) return blocker
+        if (countCodexModelChangedLines(screen) > baselineCount) {
+          const notice = parseCodexModelChangedNotice(screen)
+          if (notice?.effort && notice.effort !== targetEffort) {
+            const fresh = await ctx.buildState(terminal, via, {
+              screen,
+              freshTranscript: true,
+            })
+            return fail(
+              'unsupported',
+              `Codex applied effort "${notice.effort}" instead of "${targetEffort}".`,
+              fresh,
+            )
+          }
+          return appliedWithState(ctx, terminal, via, screen, {
+            effort: targetEffort,
+          })
+        }
+        const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
+        if (ctx.isDisposed()) return ctx.disposedResult
+        const metaChanged =
+          baselineMetaEffort !== targetEffort && meta?.effort === targetEffort
+        const footerChanged =
+          baselineParsed.effort !== targetEffort &&
+          parsed.effort === targetEffort
+        return footerChanged || metaChanged
           ? appliedWithState(ctx, terminal, via, screen, {
               effort: targetEffort,
             })

@@ -4,16 +4,23 @@
  * Kept free of `electron` imports so unit tests can exercise parsers and caching directly under Bun.
  */
 
+import { homedir } from 'node:os'
 import type { HerdrModelChoice, HerdrModelVia } from '../../shared/herdr.ts'
 import { stripAnsi } from './ansi.ts'
 import type { HerdrClient } from './client.ts'
+import {
+  CODEX_REMOTE_CATALOG_SCRIPT,
+  parseCodexConfigCatalogPath,
+  probeCodexLocalCatalog,
+  probeCodexRemoteCatalog,
+} from './model-catalog-codex.ts'
 import { asRecord } from './parsers/normalize.ts'
 import { buildLocalSpawnPath, resolveLocalBinary } from './side-chat-engines.ts'
 
+export { CODEX_REMOTE_CATALOG_SCRIPT, parseCodexConfigCatalogPath }
+
 export const CATALOG_SUCCESS_TTL_MS = 10 * 60 * 1000
 export const CATALOG_MISS_TTL_MS = 30 * 1000
-export const CODEX_TERMINAL_HINT =
-  'Switch Codex model or reasoning effort in Terminal (/model).'
 
 const CATALOG_PROBE_TIMEOUT_S = 15
 
@@ -27,6 +34,8 @@ const EFFORT_ORDER = [
   'high',
   'xhigh',
   'max',
+  'ultra',
+  'persistent',
 ] as const
 
 const EFFORT_RANK = new Map<string, number>(
@@ -49,6 +58,8 @@ const AGY_LABEL_EFFORT_RE =
   /^(.+?)\s*\((extra[\s-]low|none|minimal|low|medium|high|xhigh|max)\)$/i
 const PI_TABLE_HEADER_RE = /^provider\s+model\s+context\b/i
 const CLAUDE_ALIAS_VALUES = new Set(['opus', 'sonnet', 'haiku'])
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject whitespace and control characters in Codex slugs
+const UNSAFE_CODEX_SLUG_RE = /[\s\x00-\x1f\x7f-\x9f]/
 
 const CLAUDE_INITIALIZE_STDIN = `${JSON.stringify({
   type: 'control_request',
@@ -340,6 +351,61 @@ export function parsePiModels(stdout: string): HerdrModelChoice[] {
   return out
 }
 
+/**
+ * Parse Codex `models_cache.json` / `model_catalog_json` payload.
+ * Keeps entries with a safe non-empty `slug` where `visibility` is absent or `"list"`.
+ */
+export function parseCodexCatalogModels(jsonText: string): HerdrModelChoice[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(jsonText)
+  } catch {
+    return []
+  }
+  const rawModels = asRecord(parsed)?.models
+  if (!Array.isArray(rawModels)) return []
+
+  const seen = new Set<string>()
+  const out: HerdrModelChoice[] = []
+  for (const item of rawModels) {
+    const rec = asRecord(item)
+    if (!rec) continue
+    const slug = typeof rec.slug === 'string' ? rec.slug.trim() : ''
+    if (!slug || slug.startsWith('-') || UNSAFE_CODEX_SLUG_RE.test(slug)) {
+      continue
+    }
+    if (rec.visibility !== undefined && rec.visibility !== 'list') continue
+    if (seen.has(slug)) continue
+    seen.add(slug)
+
+    const label =
+      typeof rec.display_name === 'string' && rec.display_name.trim()
+        ? rec.display_name.trim()
+        : slug
+    const efforts = Array.isArray(rec.supported_reasoning_levels)
+      ? sortEfforts(
+          rec.supported_reasoning_levels
+            .map((entry) => asRecord(entry)?.effort)
+            .filter((lvl): lvl is string => typeof lvl === 'string'),
+        )
+      : undefined
+    const rawDefault =
+      typeof rec.default_reasoning_level === 'string'
+        ? rec.default_reasoning_level.trim().toLowerCase()
+        : ''
+
+    out.push({
+      id: slug,
+      label,
+      ...(efforts !== undefined ? { efforts } : {}),
+      ...(rawDefault && efforts?.length !== 0
+        ? { defaultEffort: rawDefault }
+        : {}),
+    })
+  }
+  return out
+}
+
 export type CatalogLookupResult = {
   models: HerdrModelChoice[]
   error?: string
@@ -360,6 +426,7 @@ export type HerdrModelCatalogOptions = {
   resolveBinary?: (command: string) => string | null
   buildSpawnPath?: (binaryPath: string) => string
   localEnv?: Record<string, string | undefined>
+  localHomeDir?: string
 }
 
 export class HerdrModelCatalog {
@@ -372,6 +439,7 @@ export class HerdrModelCatalog {
   private readonly resolveBinary: (command: string) => string | null
   private readonly buildSpawnPath: (binaryPath: string) => string
   private readonly localEnv: Record<string, string | undefined>
+  private readonly localHomeDir: string
   private readonly cache = new Map<string, CacheRecord>()
   private readonly inFlight = new Map<string, Promise<CatalogLookupResult>>()
   private readonly keyGen = new Map<string, number>()
@@ -389,6 +457,7 @@ export class HerdrModelCatalog {
     this.buildSpawnPath =
       options.buildSpawnPath ?? ((bin) => buildLocalSpawnPath(bin))
     this.localEnv = options.localEnv ?? process.env
+    this.localHomeDir = options.localHomeDir ?? homedir()
   }
 
   async get(
@@ -396,8 +465,6 @@ export class HerdrModelCatalog {
     via: HerdrModelVia,
     refresh = false,
   ): Promise<CatalogLookupResult> {
-    if (via === 'codex') return { models: [] }
-
     const key = `${machine ?? ''}\0${via}`
     const currentNow = this.now()
     if (!refresh) {
@@ -493,8 +560,22 @@ export class HerdrModelCatalog {
 
   private async probe(
     machine: string | null,
-    via: Exclude<HerdrModelVia, 'codex'>,
+    via: HerdrModelVia,
   ): Promise<CatalogLookupResult> {
+    if (via === 'codex') {
+      return machine === null
+        ? probeCodexLocalCatalog({
+            localEnv: this.localEnv,
+            localHomeDir: this.localHomeDir,
+            parseModels: parseCodexCatalogModels,
+          })
+        : probeCodexRemoteCatalog({
+            client: this.client,
+            machine,
+            timeoutSec: this.timeoutSec,
+            parseModels: parseCodexCatalogModels,
+          })
+    }
     if (via === 'vela' && machine === null && this.listLocalVelaModels) {
       try {
         const models = await this.listLocalVelaModels()

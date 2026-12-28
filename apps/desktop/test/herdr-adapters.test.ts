@@ -127,8 +127,9 @@ describe('HerdrEngineAdapter registry & reference vela adapter', () => {
     ])
 
     const codex = getHerdrEngineAdapter('codex')
-    expect(codex?.capabilities.supportsModelSwitch).toBe(false)
-    expect(codex?.capabilities.supportsEffortSwitch).toBe(false)
+    expect(codex?.capabilities.supportsModelSwitch).toBe(true)
+    expect(codex?.capabilities.supportsEffortSwitch).toBe(true)
+    expect(codex?.capabilities.unsupportedModelHint).toBeUndefined()
     expect(codex?.capabilities.supportsModes).toBe(true)
     expect(codex?.capabilities.closesMention).toBe(true)
     expect(codex?.buildLaunchArgv('Audit tests')).toEqual([

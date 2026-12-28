@@ -15,7 +15,6 @@ import type {
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
 import type { ParsedScreenModelState } from './adapters/fallback-model-dispatch.ts'
-import { CODEX_TERMINAL_HINT } from './model-catalog.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
@@ -25,6 +24,7 @@ const CLAUDE_CTX_SUFFIX_RE = /\[[^\]]+\]$/
 const CLAUDE_LABEL_CTX_RE = /\s*\([^)]*context\)\s*$/i
 
 const CLAUDE_DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const CODEX_DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh']
 
 export type TranscriptModelMeta = {
   model?: string
@@ -287,6 +287,38 @@ export function resolvePiModelId(
   return exact ? exact.id : trimmed
 }
 
+function normalizeCodexLookup(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
+}
+
+export function resolveCodexModelId(
+  raw: string | null | undefined,
+  models: readonly HerdrModelChoice[],
+): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  const low = trimmed.toLowerCase()
+  for (const choice of models) {
+    if (choice.id.toLowerCase() === low) return choice.id
+  }
+  for (const choice of models) {
+    if (choice.label.toLowerCase() === low) return choice.id
+  }
+  const norm = normalizeCodexLookup(trimmed)
+  for (const choice of models) {
+    if (
+      normalizeCodexLookup(choice.id) === norm ||
+      normalizeCodexLookup(choice.label) === norm
+    ) {
+      return choice.id
+    }
+  }
+  return trimmed
+}
+
 function modesFor(
   via: HerdrModelVia,
   currentMode: string | null,
@@ -335,9 +367,6 @@ function capabilitiesFor(
   via: HerdrModelVia,
   efforts: readonly string[],
 ): HerdrModelState['capabilities'] {
-  if (via === 'codex') {
-    return { model: 'terminal_only', effort: 'terminal_only', mode: 'live' }
-  }
   if (via === 'vela') {
     return {
       model: 'live',
@@ -403,8 +432,16 @@ export function assembleHerdrModelState(input: {
       (via === 'vela' ? (parsed.setEffortText ?? null) : null)
     currentMode = null
   } else {
-    currentModel = parsed.model ?? meta?.model ?? null
-    currentEffort = parsed.effort ?? meta?.effort ?? null
+    const screenModel = resolveCodexModelId(parsed.model, models)
+    const screenExact =
+      screenModel !== null && models.some((m) => m.id === screenModel)
+    currentModel = screenExact
+      ? screenModel
+      : (resolveCodexModelId(meta?.model, models) ??
+        resolveCodexModelId(parsed.setModelText, models) ??
+        screenModel)
+    currentEffort =
+      parsed.effort ?? meta?.effort ?? parsed.setEffortText ?? null
     currentMode = parsed.mode ?? meta?.permissionMode ?? null
   }
 
@@ -419,7 +456,9 @@ export function assembleHerdrModelState(input: {
     : undefined
   const efforts =
     via === 'codex'
-      ? []
+      ? activeChoice?.efforts !== undefined
+        ? [...activeChoice.efforts]
+        : [...CODEX_DEFAULT_EFFORTS]
       : activeChoice?.efforts !== undefined
         ? [...activeChoice.efforts]
         : via === 'claude'
@@ -445,8 +484,9 @@ export function assembleHerdrModelState(input: {
       mode: currentMode,
     },
     ...(via === 'claude' || via === 'agy' ? { persistsDefault: true } : {}),
-    ...(via === 'pi' || via === 'vela' ? { persistsDefault: false } : {}),
-    ...(via === 'codex' ? { terminalHint: CODEX_TERMINAL_HINT } : {}),
+    ...(via === 'pi' || via === 'vela' || via === 'codex'
+      ? { persistsDefault: false }
+      : {}),
     ...(catalogError ? { error: catalogError } : {}),
   }
 }

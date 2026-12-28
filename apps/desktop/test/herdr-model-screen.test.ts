@@ -5,6 +5,11 @@ import {
   parseClaudeSwitchConfirmDialog,
 } from '../src/main/herdr/adapters/claude/fallback-picker.ts'
 import {
+  countCodexModelChangedLines,
+  countCodexUnexpectedArgLines,
+  parseCodexModelChangedNotice,
+} from '../src/main/herdr/adapters/codex/fallback-picker.ts'
+import {
   detectAdapterOpenModal as detectOpenModal,
   extractAttachFirstPaint,
   hasAdapterComposerAnchor as hasComposerAnchor,
@@ -234,6 +239,45 @@ describe('parseModelScreen', () => {
       effort: 'ultra',
       mode: 'plan',
     })
+
+    // Codex 0.180.0 multi-word display name footer + "Model changed to" notice
+    const codexV0180 = [
+      '• Model changed to gpt-6.2-astra low for this session only',
+      '• Model changed to gpt-6.2-astra medium for this session only',
+      '› Ask Codex to do anything',
+      '',
+      '  GPT-6.2 Astra medium · /private/tmp/work',
+      '  ← for agents · ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerAnchor('codex', codexV0180)).toBe(true)
+    expect(hasComposerDraft('codex', codexV0180)).toBe(false)
+    expect(parseModelScreen('codex', codexV0180)).toEqual({
+      model: 'gpt-6.2 Astra',
+      modelLabel: 'gpt-6.2 Astra',
+      effort: 'medium',
+      mode: 'default',
+      setModelText: 'gpt-6.2-astra',
+      setEffortText: 'medium',
+    })
+    expect(countCodexModelChangedLines(codexV0180)).toBe(2)
+    expect(parseCodexModelChangedNotice(codexV0180)).toEqual({
+      model: 'gpt-6.2-astra',
+      effort: 'medium',
+    })
+    expect(
+      countCodexUnexpectedArgLines(
+        '\x1b[31mError: Unexpected argument "gpt-6.2-astra"\x1b[0m',
+      ),
+    ).toBe(1)
+
+    // Non-reasoning Codex footer with path separator must not trigger false draft_present
+    const codexNoEffortFooter = [
+      '› Ask Codex to do anything',
+      '  my-fast-model · ~/codes/vela',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerAnchor('codex', codexNoEffortFooter)).toBe(true)
+    expect(hasComposerDraft('codex', codexNoEffortFooter)).toBe(false)
   })
 
   test('parses Vela footer (standard, planLabel, (no model), slash-in-model, background tasks) and confirmation lines', () => {

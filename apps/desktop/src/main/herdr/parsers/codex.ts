@@ -319,6 +319,44 @@ export function parseCodexTranscript(
     latestUsedTokens = cut === 0 ? null : restoredTokens
   }
 
+  const observeCodexSettings = (
+    settings: Record<string, unknown>,
+    clearMissingEffort = false,
+  ): void => {
+    const hasModel =
+      typeof settings.model === 'string' && settings.model.trim().length > 0
+    if (hasModel) model = (settings.model as string).trim()
+    const collab = asRecord(settings.collaboration_mode)
+    const collabSettings = asRecord(collab?.settings)
+    const rawEffort =
+      (typeof settings.effort === 'string' && settings.effort.trim()) ||
+      (typeof settings.reasoning_effort === 'string' &&
+        settings.reasoning_effort.trim()) ||
+      (typeof settings.model_reasoning_effort === 'string' &&
+        settings.model_reasoning_effort.trim()) ||
+      (typeof collabSettings?.reasoning_effort === 'string' &&
+        collabSettings.reasoning_effort.trim()) ||
+      ''
+    if (rawEffort) {
+      effort = rawEffort.toLowerCase()
+    } else if (
+      settings.reasoning_effort === null ||
+      (clearMissingEffort && hasModel)
+    ) {
+      effort = undefined
+    }
+    const rawMode =
+      typeof collab?.mode === 'string'
+        ? collab.mode.trim().toLowerCase()
+        : typeof settings.collaboration_mode === 'string'
+          ? settings.collaboration_mode.trim().toLowerCase()
+          : ''
+    if (rawMode === 'plan') permissionMode = 'plan'
+    else if (rawMode === 'default' || rawMode === 'code') {
+      permissionMode = 'default'
+    }
+  }
+
   for (const line of lines) {
     const entry = parseIndexedLineRecord(line)
     if (!entry || typeof entry.type !== 'string') continue
@@ -329,31 +367,7 @@ export function parseCodexTranscript(
 
     if (entry.type === 'session_meta' || entry.type === 'turn_context') {
       if (payload) {
-        if (typeof payload.model === 'string' && payload.model.trim()) {
-          model = payload.model.trim()
-        }
-        const collab = asRecord(payload.collaboration_mode)
-        const collabSettings = asRecord(collab?.settings)
-        const rawEffort =
-          (typeof payload.effort === 'string' && payload.effort.trim()) ||
-          (typeof payload.reasoning_effort === 'string' &&
-            payload.reasoning_effort.trim()) ||
-          (typeof payload.model_reasoning_effort === 'string' &&
-            payload.model_reasoning_effort.trim()) ||
-          (typeof collabSettings?.reasoning_effort === 'string' &&
-            collabSettings.reasoning_effort.trim()) ||
-          ''
-        if (rawEffort) effort = rawEffort.toLowerCase()
-        const rawMode =
-          typeof collab?.mode === 'string'
-            ? collab.mode.trim().toLowerCase()
-            : typeof payload.collaboration_mode === 'string'
-              ? payload.collaboration_mode.trim().toLowerCase()
-              : ''
-        if (rawMode === 'plan') permissionMode = 'plan'
-        else if (rawMode === 'default' || rawMode === 'code') {
-          permissionMode = 'default'
-        }
+        observeCodexSettings(payload)
         observeTokenInfo(
           asRecord(payload.info),
           payload.model_context_window ?? payload.context_window,
@@ -366,7 +380,10 @@ export function parseCodexTranscript(
 
     if (entry.type === 'event_msg') {
       const evType = typeof payload.type === 'string' ? payload.type : ''
-      if (
+      if (evType === 'thread_settings_applied') {
+        const tsRecord = asRecord(payload.thread_settings)
+        if (tsRecord) observeCodexSettings(tsRecord, true)
+      } else if (
         evType === 'user_message' &&
         (!payload.kind || payload.kind === 'plain')
       ) {

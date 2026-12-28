@@ -779,7 +779,7 @@ export class HerdrModelControlService {
       return executeEffortChange(
         ctx,
         verified.live,
-        verified.via as Exclude<HerdrModelVia, 'codex'>,
+        verified.via,
         input.binding,
         input.change.effort.toLowerCase(),
         verified.screen,
@@ -789,7 +789,7 @@ export class HerdrModelControlService {
     return executeModelSwitch(
       ctx,
       verified.live,
-      verified.via as Exclude<HerdrModelVia, 'codex'>,
+      verified.via,
       input.binding,
       input.change.model,
       verified.screen,

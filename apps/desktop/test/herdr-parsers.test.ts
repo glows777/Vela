@@ -1911,6 +1911,59 @@ describe('contextUsage extraction and preservation', () => {
     })
   })
 
+  test('updates Codex model, reasoning effort, and mode on event_msg thread_settings_applied', () => {
+    const applied = parseCodexTranscript(
+      jsonl([
+        {
+          type: 'turn_context',
+          payload: {
+            model: 'gpt-6.3-astra',
+            effort: 'high',
+            collaboration_mode: { mode: 'default' },
+          },
+        },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'thread_settings_applied',
+            thread_settings: {
+              model: 'gpt-6.2-astra',
+              reasoning_effort: 'XHIGH',
+              collaboration_mode: { mode: 'plan' },
+            },
+          },
+        },
+      ]),
+      'cx-settings-applied',
+    )
+    expect(applied.model).toBe('gpt-6.2-astra')
+    expect(applied.effort).toBe('xhigh')
+    expect(applied.permissionMode).toBe('plan')
+
+    // Switching to a model with null/omitted reasoning_effort clears stale effort
+    const cleared = parseCodexTranscript(
+      jsonl([
+        {
+          type: 'turn_context',
+          payload: { model: 'gpt-6.3-astra', effort: 'high' },
+        },
+        {
+          type: 'event_msg',
+          payload: {
+            type: 'thread_settings_applied',
+            thread_settings: {
+              model: 'gpt-no-think',
+              reasoning_effort: null,
+            },
+          },
+        },
+      ]),
+      'cx-settings-cleared',
+    )
+    expect(cleared.model).toBe('gpt-no-think')
+    expect(cleared.effort).toBeUndefined()
+  })
+
   test('extracts Pi and Agy context usage and leaves unknown maxTokens as null or absent', () => {
     const piKnown = parsePiTranscript(
       jsonl([
