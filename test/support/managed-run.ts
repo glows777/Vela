@@ -54,6 +54,10 @@ export function isolatedEnv(
     VELA_TEST_ROOT: root,
     VELA_TEST_RUN_ID: runId,
     VELA_DIR: agentDir,
+    HC_SOCKET:
+      process.platform === 'win32'
+        ? join(root, 'hc-disabled.sock')
+        : '/dev/null/hc-disabled.sock',
     VELA_HERDR_SOCKET: 'off',
     VELA_OPEN_ARTIFACTS: 'off',
     HOME: home,

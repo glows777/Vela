@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { $ } from 'bun'
 import { z } from 'zod'
@@ -7,7 +7,7 @@ import { testArgs } from './test-args.ts'
 // Coarse Linux --isolate wall-time weights (ms) measured from CI Full Offline runs.
 // Bun partitions the sorted manifest into four contiguous slices by cumulative weight,
 // so keep weights aligned with real isolated wall times (not summed concurrent test times).
-const FILE_WEIGHTS: Record<string, number> = {
+export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/renderer-herdr-and-mobile.test.ts': 45_000,
   'apps/desktop/test/workspace-inspector-ui.test.tsx': 78_000,
   'packages/vela/test/unit/daemon/installation.test.ts': 44_000,
@@ -18,23 +18,40 @@ const FILE_WEIGHTS: Record<string, number> = {
   'apps/desktop/test/terminal-xterm-ui.test.ts': 23_500,
   'apps/desktop/test/issue-961-962-965.test.ts': 21_500,
   'test/unit/runner-recovery.test.ts': 21_000,
+  'apps/desktop/test/herdr-resume-launch.test.ts': 18_000,
   'test/e2e/docker-environment.test.ts': 17_500,
   'apps/desktop/test/artifacts-enhancements-ui.test.ts': 17_500,
   'test/e2e/tui-program-status.test.ts': 15_500,
   'test/e2e/github-setup.test.ts': 15_000,
+  'apps/desktop/test/herdr-ops-sleep.test.ts': 14_000,
   'apps/desktop/test/inspector-state-preservation.test.ts': 13_000,
   'test/e2e/tui.test.ts': 13_000,
   'apps/desktop/test/herdr-approval-ux-coyote.test.ts': 12_500,
+  'apps/desktop/test/herdr-c4-search-perm.test.ts': 12_000,
   'apps/desktop/test/language-menu.test.tsx': 12_000,
   'apps/desktop/test/message-actions.test.tsx': 12_000,
+  'apps/desktop/test/herdr/session-identity.test.ts': 11_000,
   'apps/desktop/test/ux-smoothness.test.ts': 11_000,
   'scripts/eval/graders.test.ts': 10_000,
   'apps/desktop/test/composer-ergonomics.test.ts': 10_000,
   'apps/desktop/test/artifacts-slice2-ui.test.ts': 10_000,
+  'apps/desktop/test/projects/runtime.test.ts': 10_000,
   'apps/desktop/test/herdr-gaps-e2e.test.ts': 9_500,
   'apps/desktop/test/artifacts-final-e2e.test.ts': 9_500,
   'apps/desktop/test/herdr-inspector-integration.test.ts': 9_500,
+  'apps/desktop/test/herdr-b5-main-and-find.test.ts': 9_000,
+  'apps/desktop/test/projects/selective-wake-live-hc.test.ts': 9_000,
+  'apps/desktop/test/projects/projects-v2-e2e.test.ts': 9_000,
+  'apps/desktop/test/projects/projects-v2-e3-e2e.test.ts': 9_000,
+  'apps/desktop/test/projects/projects-v2-ui.test.ts': 8_500,
+  'apps/desktop/test/projects/projects-v2-e3-ui.test.ts': 8_500,
   'test/e2e/memory-dream.test.ts': 8_000,
+  'apps/desktop/test/herdr-pi-approval-live.test.ts': 8_000,
+  'apps/desktop/test/a5b-hold-park-live-hc.test.ts': 8_000,
+  'apps/desktop/test/herdr-disconnected-hc-live.test.ts': 8_000,
+  'apps/desktop/test/herdr-unreported-hc-live.test.ts': 8_000,
+  'apps/desktop/test/projects/projects-v2-selective-wake-e2e.test.ts': 8_000,
+  'apps/desktop/test/projects/projects-v2-selective-wake-ui.test.ts': 7_500,
   'test/e2e/lark-approval-restart.test.ts': 7_500,
   'apps/desktop/test/artifacts-pan-zoom-ui.test.ts': 7_500,
   'test/e2e/tools.test.ts': 7_000,
@@ -42,7 +59,6 @@ const FILE_WEIGHTS: Record<string, number> = {
   'apps/desktop/test/intelligent-ui-e2e.test.ts': 6_500,
   'apps/desktop/test/herdr-queue-ui.test.ts': 6_500,
   'test/e2e/hook-note-restart.test.ts': 6_000,
-  'apps/desktop/test/verify-quick-chat-trace.test.ts': 6_000,
   'test/e2e/resume-prompt-restart.test.ts': 6_000,
   'test/e2e/images.test.ts': 5_500,
   'test/e2e/steer-restart.test.ts': 5_500,
@@ -50,9 +66,101 @@ const FILE_WEIGHTS: Record<string, number> = {
   'apps/desktop/test/reading-diff-annotate-ui.test.tsx': 5_500,
   'apps/desktop/test/integrations-e2e.test.ts': 5_000,
   'apps/desktop/test/intelligent-ui-primitives.test.ts': 5_000,
-  'apps/desktop/test/post-s4-fixes.test.ts': 5_000,
   'test/unit/package-boundaries.test.ts': 4_500,
   'test/unit/workspaces.test.ts': 4_500,
+}
+
+// Keep heavy Electron, isolated-herdr, and Projects v2 suites spread across
+// 3-way macOS shards so two heavy suites never contend on 3-vCPU runners.
+export const DESKTOP_WEIGHTS: Readonly<Record<string, number>> = {
+  'test/renderer-herdr-and-mobile.test.ts': 45_000,
+  'test/issue-961-962-965.test.ts': 38_000,
+  'test/herdr-model-picker.test.ts': 28_000,
+  'test/herdr-resume-launch.test.ts': 18_000,
+  'test/herdr-cmd-context.test.ts': 14_000,
+  'test/herdr-ops-sleep.test.ts': 14_000,
+  'test/herdr-c4-search-perm.test.ts': 12_000,
+  'test/herdr/session-identity.test.ts': 11_000,
+  'test/projects/runtime.test.ts': 10_000,
+  'test/projects/selective-wake-live-hc.test.ts': 9_000,
+  'test/projects/projects-v2-e2e.test.ts': 9_000,
+  'test/projects/projects-v2-e3-e2e.test.ts': 9_000,
+  'test/projects/projects-v2-ui.test.ts': 8_500,
+  'test/projects/projects-v2-e3-ui.test.ts': 8_500,
+}
+
+const TEST_FILE_PATTERN = new Bun.Glob(
+  '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
+)
+
+export interface JunitFileTiming {
+  file: string
+  ms: number
+  tests: number
+}
+
+export function validateWeightManifest(
+  weights: Readonly<Record<string, number>>,
+  manifest: readonly string[],
+  label = 'FILE_WEIGHTS',
+): void {
+  const valid = new Set(manifest)
+  const stale = Object.keys(weights)
+    .filter((file) => !valid.has(file))
+    .sort()
+  if (stale.length > 0) {
+    throw Error(
+      `${label} references ${stale.length} non-existent test file(s): ${stale.join(', ')}`,
+    )
+  }
+}
+
+export function extractJunitFileTimings(
+  junits: readonly string[],
+): JunitFileTiming[] {
+  const totals = new Map<string, { ms: number; tests: number }>()
+  for (const xml of junits) {
+    const root = Bun.XML.parse(xml, { compact: false })
+    if (root.name !== 'testsuites') {
+      throw Error(`Expected <testsuites> root in JUnit XML, got <${root.name}>`)
+    }
+    for (const suite of elements(root)) {
+      if (suite.name !== 'testsuite') continue
+      const file = suite.attributes.file
+      if (!file) continue
+      const seconds = Number(suite.attributes.time ?? '0')
+      const ms =
+        Number.isFinite(seconds) && seconds >= 0
+          ? Math.round(seconds * 1000)
+          : 0
+      const tests = Number(suite.attributes.tests ?? '0') || 0
+      const prev = totals.get(file)
+      if (prev) {
+        prev.ms += ms
+        prev.tests += tests
+      } else {
+        totals.set(file, { ms, tests })
+      }
+    }
+  }
+  return [...totals.entries()]
+    .map(([file, stats]) => ({ file, ...stats }))
+    .sort((a, b) => b.ms - a.ms || a.file.localeCompare(b.file))
+}
+
+function toDesktopWeightKey(file: string): string {
+  return file.startsWith('apps/desktop/')
+    ? file.slice('apps/desktop/'.length)
+    : `../../${file}`
+}
+
+async function listTrackedTestFiles(
+  roots: readonly string[],
+): Promise<string[]> {
+  return (await $`git ls-files -z -- ${roots}`.text())
+    .split('\0')
+    .filter((f) => TEST_FILE_PATTERN.match(f))
+    .sort()
 }
 
 function weight(file: string) {
@@ -166,33 +274,70 @@ export function checkOffline(
 }
 
 if (import.meta.main) {
-  const [action, dir, index] = process.argv.slice(2)
-  if (!dir) throw Error('Expected offline report directory')
-  const pattern = new Bun.Glob(
-    '**/*{.test,.spec,_test,_spec}.{ts,js,tsx,jsx,mjs,cjs,mts,cts}',
-  )
-  if (action === 'prepare-desktop') {
-    // Keep the three monolithic renderer-state*.test.ts Electron suites on separate
-    // 3-way macOS shards so two Electron windows never contend on 3-vCPU runners.
-    const desktopWeights: Record<string, number> = {
-      'test/renderer-herdr-and-mobile.test.ts': 45_000,
-      'test/issue-961-962-965.test.ts': 38_000,
-      'test/herdr-model-picker.test.ts': 28_000,
-      'test/herdr-cmd-context.test.ts': 14_000,
-    }
+  const [action, ...rest] = process.argv.slice(2)
+  if (action === 'check-weights') {
+    const roots = (await testArgs('all', [])).selected
+    const manifest = await listTrackedTestFiles(roots)
+    validateWeightManifest(FILE_WEIGHTS, manifest, 'FILE_WEIGHTS')
     const desktopManifest = (
-      await $`git ls-files -z -- apps/desktop/test test/unit/desktop-drafts.test.ts`.text()
+      await listTrackedTestFiles([
+        'apps/desktop/test',
+        'test/unit/desktop-drafts.test.ts',
+      ])
+    ).map(toDesktopWeightKey)
+    validateWeightManifest(DESKTOP_WEIGHTS, desktopManifest, 'DESKTOP_WEIGHTS')
+    console.log(
+      `Weight manifests ok: FILE_WEIGHTS=${Object.keys(FILE_WEIGHTS).length}/${manifest.length}, DESKTOP_WEIGHTS=${Object.keys(DESKTOP_WEIGHTS).length}/${desktopManifest.length}`,
     )
-      .split('\0')
-      .filter((f) => pattern.match(f))
-      .sort()
+    process.exit(0)
+  }
+  if (action === 'timings') {
+    if (rest.length === 0) {
+      throw Error(
+        'Usage: bun scripts/test-offline.ts timings <junit.xml|dir> [...]',
+      )
+    }
+    const xmlPaths: string[] = []
+    for (const target of rest) {
+      if (!existsSync(target)) throw Error(`Path does not exist: ${target}`)
+      if (lstatSync(target).isDirectory()) {
+        for (const found of new Bun.Glob('**/*.xml').scanSync({
+          cwd: target,
+          absolute: true,
+        })) {
+          xmlPaths.push(found)
+        }
+      } else {
+        xmlPaths.push(target)
+      }
+    }
+    if (xmlPaths.length === 0) {
+      throw Error(`No JUnit XML files found in: ${rest.join(', ')}`)
+    }
+    const junits = await Promise.all(xmlPaths.map((p) => Bun.file(p).text()))
+    const measured = extractJunitFileTimings(junits)
+    const totalMs = measured.reduce((sum, entry) => sum + entry.ms, 0)
+    console.log(
+      JSON.stringify(
+        { files: measured.length, totalMs, entries: measured },
+        null,
+        2,
+      ),
+    )
+    process.exit(0)
+  }
+  const [dir, index] = rest
+  if (!dir) throw Error('Expected offline report directory')
+  if (action === 'prepare-desktop') {
+    const desktopManifest = (
+      await listTrackedTestFiles([
+        'apps/desktop/test',
+        'test/unit/desktop-drafts.test.ts',
+      ])
+    ).map(toDesktopWeightKey)
+    validateWeightManifest(DESKTOP_WEIGHTS, desktopManifest, 'DESKTOP_WEIGHTS')
     const files = Object.fromEntries(
-      desktopManifest.map((f) => {
-        const key = f.startsWith('apps/desktop/')
-          ? f.slice('apps/desktop/'.length)
-          : `../../${f}`
-        return [key, desktopWeights[key] ?? 500]
-      }),
+      desktopManifest.map((key) => [key, DESKTOP_WEIGHTS[key] ?? 500]),
     )
     await Bun.write(dir, JSON.stringify({ version: 1, files }))
     process.exit(0)
@@ -202,10 +347,8 @@ if (import.meta.main) {
   if (!GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT || sha !== GITHUB_SHA)
     throw Error('Missing run identity or wrong checkout')
   const roots = (await testArgs('all', [])).selected
-  const manifest = (await $`git ls-files -z -- ${roots}`.text())
-    .split('\0')
-    .filter((f) => pattern.match(f))
-    .sort()
+  const manifest = await listTrackedTestFiles(roots)
+  validateWeightManifest(FILE_WEIGHTS, manifest, 'FILE_WEIGHTS')
   const timings = JSON.stringify({
     version: 1,
     files: Object.fromEntries(manifest.map((f) => [f, weight(f)])),

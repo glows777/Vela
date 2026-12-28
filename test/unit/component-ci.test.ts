@@ -1,7 +1,15 @@
 import { expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { testArgs } from '../../scripts/test-args.ts'
-import { checkOffline } from '../../scripts/test-offline.ts'
+import {
+  checkOffline,
+  DESKTOP_WEIGHTS,
+  extractJunitFileTimings,
+  FILE_WEIGHTS,
+  validateWeightManifest,
+} from '../../scripts/test-offline.ts'
 
 const workflows = await Promise.all(
   ['ci', 'ci-cli', 'ci-desktop'].map(async (file) =>
@@ -186,4 +194,39 @@ test('PR and main push filters select the affected CI workflows and each can be 
       expect(selected.map((workflow) => workflow.name)).toEqual(expected)
     }
   }
+})
+
+test('shard weight manifests contain no deleted files and extractJunitFileTimings parses per-file durations', () => {
+  const repoRoot = resolve(import.meta.dir, '../..')
+  const existingAll = Object.keys(FILE_WEIGHTS).filter((file) =>
+    existsSync(join(repoRoot, file)),
+  )
+  expect(() =>
+    validateWeightManifest(FILE_WEIGHTS, existingAll, 'FILE_WEIGHTS'),
+  ).not.toThrow()
+
+  const existingDesktop = Object.keys(DESKTOP_WEIGHTS).filter((file) =>
+    existsSync(join(repoRoot, 'apps/desktop', file)),
+  )
+  expect(() =>
+    validateWeightManifest(DESKTOP_WEIGHTS, existingDesktop, 'DESKTOP_WEIGHTS'),
+  ).not.toThrow()
+
+  expect(() =>
+    validateWeightManifest(
+      { 'apps/desktop/test/deleted-suite.test.ts': 5000, 'a.test.ts': 1000 },
+      ['a.test.ts'],
+      'FILE_WEIGHTS',
+    ),
+  ).toThrow('apps/desktop/test/deleted-suite.test.ts')
+
+  const timings = extractJunitFileTimings([
+    '<testsuites tests="5" failures="0"><testsuite file="b.test.ts" tests="2" time="1.25"/><testsuite file="a.test.ts" tests="3" time="12.345"/></testsuites>',
+    '<testsuites tests="4" failures="0"><testsuite file="c.test.ts" tests="4" time="4.5"/></testsuites>',
+  ])
+  expect(timings).toEqual([
+    { file: 'a.test.ts', ms: 12345, tests: 3 },
+    { file: 'c.test.ts', ms: 4500, tests: 4 },
+    { file: 'b.test.ts', ms: 1250, tests: 2 },
+  ])
 })

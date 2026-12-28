@@ -430,12 +430,14 @@ const isolatedHerdrModule = join(root, 'test/support/isolated-herdr.ts')
 test.skipIf(process.platform === 'win32' || !hasHc)(
   'leaked untracked and tracked herdr-core daemons inside VELA_TEST_ROOT are caught, reclaimed, and fail the run',
   async () => {
-    // 1. Untracked accidental `hc ls` auto-bootstrap (the herdr-osc-7599 failure mode)
+    // 1. Untracked accidental `hc ls` auto-bootstrap when a test clears HC_SOCKET
     const untracked = await run(`
       import { test } from 'bun:test'
       import { spawnSync } from 'node:child_process'
       test('untracked hc bootstrap', () => {
-        const res = spawnSync('hc', ['ls', '--json'], { encoding: 'utf8', timeout: 10_000 })
+        const env = { ...process.env }
+        delete env.HC_SOCKET
+        const res = spawnSync('hc', ['ls', '--json'], { env, encoding: 'utf8', timeout: 10_000 })
         if (res.status !== 0) throw new Error(res.stderr || res.stdout)
       })
     `)
@@ -537,3 +539,52 @@ test.skipIf(process.platform === 'win32')(
   },
   15_000,
 )
+
+test('worker preload enforces fail-closed socket defaults, restores process.env, and resets desktop main locale between tests', async () => {
+  const i18nPath = join(root, 'apps/desktop/src/main/i18n.ts')
+  const { code, output } = await run(`
+    import { expect, test } from 'bun:test'
+    import { spawnSync } from 'node:child_process'
+    import { join } from 'node:path'
+    import { getMainLocale, setMainLocale } from ${JSON.stringify(i18nPath)}
+
+    const expectedHcSocket = (testRoot: string) =>
+      process.platform === 'win32'
+        ? join(testRoot, 'hc-disabled.sock')
+        : '/dev/null/hc-disabled.sock'
+
+    test('1: fail-closed defaults are present and mutations happen without local cleanup', () => {
+      const testRoot = process.env.VELA_TEST_ROOT
+      expect(testRoot).toBeTruthy()
+      expect(process.env.VELA_HERDR_SOCKET).toBe('off')
+      expect(process.env.VELA_OPEN_ARTIFACTS).toBe('off')
+      expect(process.env.HC_SOCKET).toBe(expectedHcSocket(testRoot!))
+      expect(getMainLocale()).toBe('en')
+
+      if (process.platform !== 'win32' && Bun.which('hc')) {
+        const res = spawnSync('hc', ['ls', '--json'], {
+          encoding: 'utf8',
+          timeout: 10_000,
+        })
+        expect(res.status).not.toBe(0)
+      }
+
+      process.env.VELA_LEAKED_VAR = 'should-not-persist'
+      process.env.VELA_HERDR_SOCKET = '/tmp/leaked.sock'
+      process.env.HC_SOCKET = '/tmp/leaked-hc.sock'
+      delete process.env.VELA_OPEN_ARTIFACTS
+      setMainLocale('zh-Hans')
+      expect(getMainLocale()).toBe('zh-Hans')
+    })
+
+    test('2: sibling test observes restored process.env and reset main locale', () => {
+      const testRoot = process.env.VELA_TEST_ROOT
+      expect(process.env.VELA_LEAKED_VAR).toBeUndefined()
+      expect(process.env.VELA_HERDR_SOCKET).toBe('off')
+      expect(process.env.VELA_OPEN_ARTIFACTS).toBe('off')
+      expect(process.env.HC_SOCKET).toBe(expectedHcSocket(testRoot!))
+      expect(getMainLocale()).toBe('en')
+    })
+  `)
+  expect(code, output).toBe(0)
+})
