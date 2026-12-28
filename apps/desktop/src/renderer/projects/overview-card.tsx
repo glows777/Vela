@@ -1,22 +1,108 @@
 /**
- * Symmetric right floating `Overview` card (`440px`, `14px` radius paper surface;
- * `<= 980px` drawer overlay) with strictly 3 underline tabs (`Threads`, `Library`
- * slot for E3, `Routines` slot for E3) and in-place pure-conversation drill-down.
+ * Symmetric right floating `Overview` card (`440px` default, `14px` radius paper
+ * surface, freely drag-resizable `340–760px` while preserving center `>= 360px`;
+ * `<= 980px` drawer overlay) with strictly 3 underline tabs (`Threads`, `Library`,
+ * `Routines`) and in-place pure-conversation drill-down.
  */
 
 import { Plus, Search, X } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, type RefObject, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   ProjectRecord,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import {
+  ResizableRightDrawer,
+  useResizableRightDrawer,
+} from '../components/resizable-right-drawer.tsx'
 import { useI18n } from '../i18n.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { ThreadDrilldown } from './thread-drilldown.tsx'
+
+export const PROJECT_OVERVIEW_DEFAULT_WIDTH = 440
+export const PROJECT_OVERVIEW_MIN_WIDTH = 340
+export const PROJECT_OVERVIEW_MAX_WIDTH = 760
+export const PROJECT_OVERVIEW_MAIN_MIN_WIDTH = 360
+export const PROJECT_OVERVIEW_OVERLAY_BREAKPOINT = 980
+export const PROJECT_OVERVIEW_WIDTH_STORAGE_KEY = 'vela.projects.overviewWidth'
+const STRICT_INT_RE = /^\d+$/
+
+export function maxProjectOverviewWidth(containerWidth?: number): number {
+  if (
+    typeof containerWidth !== 'number' ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0
+  ) {
+    return PROJECT_OVERVIEW_MAX_WIDTH
+  }
+  const roomForOverview = Math.round(
+    containerWidth - PROJECT_OVERVIEW_MAIN_MIN_WIDTH,
+  )
+  const bounded = Math.min(PROJECT_OVERVIEW_MAX_WIDTH, roomForOverview)
+  return bounded > 0 ? bounded : PROJECT_OVERVIEW_MIN_WIDTH
+}
+
+export function clampProjectOverviewWidth(
+  width: number,
+  containerWidth?: number,
+): number {
+  const finite = Number.isFinite(width)
+    ? Math.round(width)
+    : PROJECT_OVERVIEW_DEFAULT_WIDTH
+  const max = maxProjectOverviewWidth(containerWidth)
+  const min = Math.min(PROJECT_OVERVIEW_MIN_WIDTH, max)
+  return Math.max(min, Math.min(finite, max))
+}
+
+export function loadProjectOverviewWidth(): number | null {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
+    if (!raw) return null
+    const trimmed = raw.trim()
+    if (!STRICT_INT_RE.test(trimmed)) {
+      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
+      return null
+    }
+    const parsed = Number.parseInt(trimmed, 10)
+    if (
+      !Number.isFinite(parsed) ||
+      parsed < PROJECT_OVERVIEW_MIN_WIDTH ||
+      parsed > PROJECT_OVERVIEW_MAX_WIDTH
+    ) {
+      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function saveProjectOverviewWidth(width: number | null): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (width === null) {
+      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
+    } else if (Number.isFinite(width)) {
+      localStorage.setItem(
+        PROJECT_OVERVIEW_WIDTH_STORAGE_KEY,
+        String(
+          Math.max(
+            PROJECT_OVERVIEW_MIN_WIDTH,
+            Math.min(PROJECT_OVERVIEW_MAX_WIDTH, Math.round(width)),
+          ),
+        ),
+      )
+    }
+  } catch {
+    // Ignore storage quota or security errors safely.
+  }
+}
 
 export type OverviewTabId = 'threads' | 'library' | 'routines'
 
@@ -33,6 +119,7 @@ export function OverviewCard({
   worktreeMetaById,
   librarySlot,
   routinesSlot,
+  shellRef,
   onSelectThread,
   onBackToThreads,
   onOpenNewThread,
@@ -51,6 +138,7 @@ export function OverviewCard({
   worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
   librarySlot?: ReactNode
   routinesSlot?: ReactNode
+  shellRef?: RefObject<HTMLDivElement | null>
   onSelectThread: (threadId: string) => void
   onBackToThreads: () => void
   onOpenNewThread: () => void
@@ -61,6 +149,26 @@ export function OverviewCard({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
+  const drawerResize = useResizableRightDrawer({
+    containerRef: shellRef,
+    overlayBreakpoint: PROJECT_OVERVIEW_OVERLAY_BREAKPOINT,
+    active: open,
+    keyStep: 24,
+    saveOnlyOnMove: true,
+    loadWidth: () => ({ width: loadProjectOverviewWidth(), error: null }),
+    saveWidth: (width) => {
+      saveProjectOverviewWidth(width)
+      return null
+    },
+    resolveWidth: (saved, containerWidth) =>
+      clampProjectOverviewWidth(
+        saved ?? PROJECT_OVERVIEW_DEFAULT_WIDTH,
+        containerWidth,
+      ),
+    maxWidth: (containerWidth) => maxProjectOverviewWidth(containerWidth),
+    minWidth: (maxWidth) => Math.min(PROJECT_OVERVIEW_MIN_WIDTH, maxWidth),
+  })
+
   if (!open) return null
 
   const activeThread = activeThreadId
@@ -70,10 +178,18 @@ export function OverviewCard({
   return (
     <>
       <div className={styles.rightScrim} aria-hidden="true" onClick={onClose} />
-      <aside
+      <ResizableRightDrawer
         className={styles.rightWrap}
+        width={drawerResize.isOverlay ? undefined : drawerResize.width}
         data-project-overview="true"
+        data-dragging={drawerResize.dragging ? 'true' : undefined}
         aria-label={t('projects.v2.overview.aria')}
+        resizerHidden={drawerResize.resizerHidden}
+        resizerLabel={t('projects.v2.overview.resizerLabel')}
+        resizerClassName={styles.rightResizer}
+        resizerDraggingClassName={styles.rightResizerDragging}
+        dragging={drawerResize.dragging}
+        resizerProps={drawerResize.resizerProps}
       >
         <div className={styles.rightCard}>
           {activeThread ? (
@@ -202,7 +318,7 @@ export function OverviewCard({
             </>
           )}
         </div>
-      </aside>
+      </ResizableRightDrawer>
     </>
   )
 }

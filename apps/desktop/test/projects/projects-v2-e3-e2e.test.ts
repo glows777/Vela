@@ -163,6 +163,85 @@ test('Slice E3 Electron E2E: Library tree-table + File Preview jump -> Routines 
     await page.locator('[data-project-settings-v2="vela-core"]').waitFor()
     expect(await page.locator('[data-settings-v2-tab]').count()).toBe(3)
 
+    // 3a. ProjectEngineModelPicker opens in native top-layer popover unclipped, and Escape closes ONLY popover
+    const defaultThreadTrigger = page.locator(
+      '[data-settings-model-trigger="defaultThread"]',
+    )
+    const defaultThreadPopover = page.locator(
+      '[data-settings-model-popover="defaultThread"]',
+    )
+    await defaultThreadTrigger.click()
+    await waitUntil(
+      () => defaultThreadPopover.evaluate((el) => el.matches(':popover-open')),
+      'defaultThread model picker opened as native popover',
+    )
+    await defaultThreadPopover.getByText('GPT-5.4 Mini').waitFor()
+    const popoverMetrics = await defaultThreadPopover.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      const slider = el.querySelector('input[type="range"]')
+      const sliderRect = slider?.getBoundingClientRect()
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        vh: window.innerHeight,
+        vw: window.innerWidth,
+        sliderBottom: sliderRect?.bottom ?? 0,
+      }
+    })
+    expect(popoverMetrics.top).toBeGreaterThanOrEqual(0)
+    expect(popoverMetrics.bottom).toBeLessThanOrEqual(popoverMetrics.vh)
+    expect(popoverMetrics.sliderBottom).toBeLessThanOrEqual(
+      popoverMetrics.bottom + 1,
+    )
+    expect(popoverMetrics.scrollHeight).toBeLessThanOrEqual(
+      popoverMetrics.clientHeight + 2,
+    )
+    // Pressing Escape closes ONLY the model popover, keeping ProjectSettingsV2Dialog open
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      () => defaultThreadPopover.evaluate((el) => !el.matches(':popover-open')),
+      'defaultThread popover closed on Escape',
+    )
+    expect(
+      await page.locator('[data-project-settings-v2="vela-core"]').isVisible(),
+    ).toBe(true)
+
+    // Auto-flip upward when Default thread trigger sits near the bottom of a compact viewport
+    await page.setViewportSize({ width: 960, height: 560 })
+    await defaultThreadTrigger.scrollIntoViewIfNeeded()
+    await defaultThreadTrigger.click()
+    await waitUntil(
+      () => defaultThreadPopover.evaluate((el) => el.matches(':popover-open')),
+      'defaultThread popover opened at compact 560px viewport',
+    )
+    const flippedMetrics = await defaultThreadPopover.evaluate((el) => {
+      const pop = el.getBoundingClientRect()
+      const trig = document
+        .querySelector('[data-settings-model-trigger="defaultThread"]')!
+        .getBoundingClientRect()
+      return {
+        popTop: pop.top,
+        popBottom: pop.bottom,
+        trigTop: trig.top,
+        vh: window.innerHeight,
+      }
+    })
+    expect(flippedMetrics.popTop).toBeGreaterThanOrEqual(0)
+    expect(flippedMetrics.popBottom).toBeLessThanOrEqual(flippedMetrics.vh)
+    expect(flippedMetrics.popBottom).toBeLessThanOrEqual(
+      flippedMetrics.trigTop + 2,
+    )
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      () => defaultThreadPopover.evaluate((el) => !el.matches(':popover-open')),
+      'flipped popover closed on Escape',
+    )
+    await page.setViewportSize({ width: 1280, height: 800 })
+
     // General: active P2P grant pills -> turning off P2P revokes all grants
     await page.locator('[data-settings-p2p-grants="true"]').waitFor()
     await page.locator('[data-settings-p2p-toggle="true"]').click()

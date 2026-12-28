@@ -80,9 +80,11 @@ export const projectStyles = {
   p2pActions: 'flex items-center gap-2 flex-wrap',
   p2pHint: 'ml-auto text-[11.5px] text-subtle',
 
-  // Right Floating Overview Card (symmetric 440px rounded 14px paper card; <=980px drawer overlay)
+  // Right Floating Overview Card (symmetric 440px default, resizable 340–760px, 14px paper card; <=980px drawer overlay)
   rightWrap:
-    'flex-none w-[440px] py-2 pr-2 pl-0 flex max-[980px]:fixed max-[980px]:inset-y-0 max-[980px]:right-0 max-[980px]:z-40 max-[980px]:w-[min(440px,calc(100vw-24px))] max-[980px]:p-2',
+    'relative flex-none py-2 pr-2 pl-0 flex data-[dragging=true]:transition-none max-[980px]:fixed max-[980px]:inset-y-0 max-[980px]:right-0 max-[980px]:z-40 max-[980px]:w-[min(440px,calc(100vw-24px))] max-[980px]:p-2',
+  rightResizer: 'vela-panel-resizer vela-panel-resizer-floating app-no-drag',
+  rightResizerDragging: 'vela-panel-resizer-dragging',
   rightScrim: 'hidden max-[980px]:block fixed inset-0 z-30 bg-scrim',
   rightCard:
     'relative flex-1 min-w-0 flex flex-col bg-paper border border-sidebar-edge rounded-sidebar shadow-paper overflow-hidden',

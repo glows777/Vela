@@ -4,10 +4,11 @@
  * Strictly adheres to Anti-Regression #3 (`projects-v2-design.md` §2.3A & §4):
  * - Header is strictly `Threads › <Title>` breadcrumb + `Pin` / `Resolve` / `⤢` / `×`.
  * - ZERO `engine · host · branch` or `[Chat | Diff | Terminal]` sub-bar!
- * - Pure conversation stream (`1 message forwarded from project chat ›`, native
- *   Todo card ONLY when `todoSummary !== null`, unified `Ask` card with `409`
- *   optimistic lock refresh, conversation messages) + compact `Steer this thread…`
- *   composer with `⤢ Full session` link on the right.
+ * - Pure conversation stream powered by `HerdrTranscriptBody` (`useHerdrConversationSource`
+ *   + `ConversationStage` + `AssistantImageContext`) for both live Herdr transcripts and
+ *   sleeping/offline `projects.read` fallbacks, preserving `1 message forwarded from project
+ *   chat ›`, native Todo card ONLY when `todoSummary !== null`, unified `Ask` card with `409`
+ *   optimistic lock refresh, and compact `Steer this thread…` composer with `⤢ Full session`.
  */
 
 import {
@@ -21,20 +22,23 @@ import {
   Pin,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import { projectMarkdownDisplaySegments } from '../../shared/display-projection/projector.ts'
-import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
+  HerdrTerminal,
+  HerdrTranscriptBinding,
+  HerdrTranscriptState,
+} from '../../shared/herdr.ts'
+import { projectCanonicalTurns } from '../../shared/herdr-projectors/turn-merge.ts'
+import type {
+  ProjectEngineId,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
-import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
 import {
-  herdrAssistantLabel,
+  HerdrTranscriptBody,
   useHerdrTranscript,
 } from '../herdr/herdr-transcript.tsx'
 import { useI18n } from '../i18n.tsx'
@@ -48,6 +52,124 @@ import {
 } from './projects-actions.ts'
 import { getProjectsBridge, setThreadTodoSummary } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
+
+export type DrilldownTranscriptView = {
+  forwardedPrompt: string | null
+  transcriptState: HerdrTranscriptState<Message>
+  baseMessages: readonly Message[]
+}
+
+function fallbackBindingForThread(
+  engine: ProjectEngineId,
+  sessionId: string,
+): HerdrTranscriptBinding {
+  if (engine === 'vela') {
+    return { kind: 'vela-rpc', engine: 'vela', sessionId, source: 'label' }
+  }
+  return { kind: 'file', engine, sessionId, source: 'label' }
+}
+
+/**
+ * Projects live Herdr transcript state or offline `projects.read` messages into one
+ * canonical `HerdrTranscriptState<Message>` so multi-step assistant turns merge cleanly
+ * in both live and sleeping/offline threads while folding the leading forwarded prompt.
+ */
+export function buildDrilldownTranscriptView(
+  thread: Pick<ProjectThreadRef, 'id' | 'terminalAddress' | 'engine'>,
+  liveState: HerdrTranscriptState<Message> | null,
+  readMessages: readonly Message[],
+): DrilldownTranscriptView {
+  const defaultBinding = fallbackBindingForThread(thread.engine, thread.id)
+  const hasLiveMessages = Boolean(liveState && liveState.messages.length > 0)
+
+  if (hasLiveMessages && liveState) {
+    const first = liveState.messages[0]
+    const forwardedPrompt =
+      !liveState.hasEarlier && first?.role === 'user' && first.text.trim()
+        ? first.text.trim()
+        : null
+    const slicedMessages = forwardedPrompt
+      ? liveState.messages.slice(1)
+      : liveState.messages
+    const existingTurns = liveState.canonicalTurns
+    const canonicalTurns = forwardedPrompt
+      ? existingTurns &&
+        existingTurns.length > 0 &&
+        existingTurns[0]?.message.role === 'user' &&
+        existingTurns[0].id === first!.id
+        ? existingTurns.slice(1)
+        : projectCanonicalTurns(slicedMessages)
+      : (existingTurns ?? projectCanonicalTurns(slicedMessages))
+    const binding: HerdrTranscriptBinding =
+      liveState.binding.engine && liveState.binding.kind !== 'unbound'
+        ? liveState.binding
+        : defaultBinding
+    return {
+      forwardedPrompt,
+      baseMessages: liveState.messages,
+      transcriptState: {
+        ...liveState,
+        binding,
+        messages: slicedMessages,
+        canonicalTurns,
+      },
+    }
+  }
+
+  if (readMessages.length > 0) {
+    const first = readMessages[0]
+    const forwardedPrompt =
+      first?.role === 'user' && first.text.trim() ? first.text.trim() : null
+    const slicedMessages = forwardedPrompt
+      ? readMessages.slice(1)
+      : [...readMessages]
+    const canonicalTurns = projectCanonicalTurns(slicedMessages)
+    const binding: HerdrTranscriptBinding =
+      liveState?.binding &&
+      liveState.binding.kind !== 'unbound' &&
+      liveState.binding.engine
+        ? liveState.binding
+        : defaultBinding
+    return {
+      forwardedPrompt,
+      baseMessages: readMessages,
+      transcriptState: {
+        terminal: thread.terminalAddress,
+        binding,
+        messages: slicedMessages,
+        canonicalTurns,
+        hasEarlier: false,
+        totalLines: slicedMessages.length,
+        ...(liveState?.model ? { model: liveState.model } : {}),
+        ...(liveState?.effort ? { effort: liveState.effort } : {}),
+      },
+    }
+  }
+
+  const fallbackState: HerdrTranscriptState<Message> = liveState
+    ? {
+        ...liveState,
+        binding:
+          liveState.binding.engine && liveState.binding.kind !== 'unbound'
+            ? liveState.binding
+            : defaultBinding,
+        canonicalTurns: liveState.canonicalTurns ?? [],
+      }
+    : {
+        terminal: thread.terminalAddress,
+        binding: defaultBinding,
+        messages: [],
+        canonicalTurns: [],
+        hasEarlier: false,
+        totalLines: 0,
+      }
+
+  return {
+    forwardedPrompt: null,
+    baseMessages: [],
+    transcriptState: fallbackState,
+  }
+}
 
 export function NativeTodoList({ todo }: { todo: ProjectThreadTodoSummary }) {
   return (
@@ -111,10 +233,10 @@ export function ThreadDrilldown({
   const [readError, setReadError] = useState<string | null>(null)
   const [loadingRead, setLoadingRead] = useState(false)
   const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const [readSeq, setReadSeq] = useState(0)
 
-  const liveTranscript = useHerdrTranscript(
-    terminal ?? {
+  const fallbackTerminal = useMemo<HerdrTerminal>(
+    () => ({
       address: thread.terminalAddress,
       machine: thread.machine,
       name: thread.title,
@@ -143,12 +265,25 @@ export function ThreadDrilldown({
       template: null,
       identity: '',
       engine: thread.engine,
-    },
-    Boolean(terminal && terminal.state === 'live'),
+    }),
+    [
+      thread.terminalAddress,
+      thread.machine,
+      thread.title,
+      thread.worktreePath,
+      thread.cwd,
+      thread.engine,
+      thread.createdAt,
+    ],
   )
+  const effectiveTerminal = terminal ?? fallbackTerminal
+  const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
+
+  const liveTranscript = useHerdrTranscript(effectiveTerminal, isLiveTerminal)
 
   // Hydrate messages & native todo summary via `projects.read` (covers sleeping/offline threads).
   useEffect(() => {
+    void readSeq
     const bridge = getProjectsBridge()
     if (!bridge || thread.updatedAt < 0) return
     let cancelled = false
@@ -173,7 +308,7 @@ export function ThreadDrilldown({
     return () => {
       cancelled = true
     }
-  }, [projectSlug, thread.id, thread.updatedAt])
+  }, [projectSlug, thread.id, thread.updatedAt, readSeq])
 
   // Layered Escape: retreats from drilled-in Thread back to Threads list when no modal is open.
   useOverlayLayer({
@@ -184,49 +319,24 @@ export function ThreadDrilldown({
     onDismiss: onBack,
   })
 
-  const liveTurns = liveTranscript.state?.canonicalTurns
-  const rawMessages = useMemo<Message[]>(() => {
-    const base =
-      liveTranscript.state && liveTranscript.state.messages.length > 0
-        ? liveTranscript.state.messages
-        : readMessages
-    if (optimisticSteers.length === 0) return base
-    const baseTexts = new Set(base.map((m) => m.text.trim()))
-    const pending = optimisticSteers.filter(
-      (m) => !baseTexts.has(m.text.trim()),
+  const drilldownView = useMemo(
+    () =>
+      buildDrilldownTranscriptView(thread, liveTranscript.state, readMessages),
+    [thread, liveTranscript.state, readMessages],
+  )
+
+  const pendingOptimisticMessages = useMemo<Message[]>(() => {
+    if (optimisticSteers.length === 0) return []
+    const baseTexts = new Set(
+      drilldownView.baseMessages.map((m) => m.text.trim()),
     )
-    return pending.length > 0 ? [...base, ...pending] : base
-  }, [liveTranscript.state, readMessages, optimisticSteers])
+    return optimisticSteers.filter((m) => !baseTexts.has(m.text.trim()))
+  }, [drilldownView.baseMessages, optimisticSteers])
 
-  const forwardedPrompt = useMemo(() => {
-    const firstUser = rawMessages.find((m) => m.role === 'user')
-    return firstUser?.text?.trim() || null
-  }, [rawMessages])
-
-  const streamMessages = useMemo(() => {
-    if (!forwardedPrompt) return rawMessages
-    const firstIdx = rawMessages.findIndex((m) => m.role === 'user')
-    if (firstIdx !== 0) return rawMessages
-    return rawMessages.slice(1)
-  }, [rawMessages, forwardedPrompt])
-
-  const segmentsByMessageId = useMemo(() => {
-    const map = new Map<string, readonly CanonicalDisplaySegment[]>()
-    for (const turn of liveTurns ?? []) {
-      if (turn.displaySegments) map.set(turn.id, turn.displaySegments)
-    }
-    for (const msg of streamMessages) {
-      if (msg.role !== 'assistant' || map.has(msg.id) || !msg.text) continue
-      const projected = projectMarkdownDisplaySegments(msg.text, {
-        baseId: `thread:${thread.id}:${msg.id}`,
-        streaming: false,
-      })
-      if (projected.displaySegments.length > 0) {
-        map.set(msg.id, projected.displaySegments)
-      }
-    }
-    return map
-  }, [liveTurns, streamMessages, thread.id])
+  const handleLoadEarlier = useCallback(async () => {
+    if (!isLiveTerminal) return
+    await liveTranscript.loadEarlier()
+  }, [isLiveTerminal, liveTranscript])
 
   const handleSteer = useCallback(async () => {
     const trimmed = steerText.trim()
@@ -234,7 +344,7 @@ export function ThreadDrilldown({
     setSending(true)
     setActionError(null)
     const optimisticMsg: Message = {
-      id: `pending-steer:${Date.now()}`,
+      id: `pending:steer:${Date.now()}`,
       sessionId: thread.terminalAddress,
       role: 'user',
       text: trimmed,
@@ -244,7 +354,11 @@ export function ThreadDrilldown({
     setSteerText('')
     try {
       await steerProjectThreadV2(projectSlug, thread.id, trimmed)
-      void liveTranscript.refresh()
+      if (isLiveTerminal) {
+        void liveTranscript.refresh()
+      } else {
+        setReadSeq((n) => n + 1)
+      }
     } catch (cause) {
       setOptimisticSteers((prev) =>
         prev.filter((m) => m.id !== optimisticMsg.id),
@@ -260,6 +374,7 @@ export function ThreadDrilldown({
     thread.id,
     thread.terminalAddress,
     projectSlug,
+    isLiveTerminal,
     liveTranscript,
   ])
 
@@ -281,9 +396,74 @@ export function ThreadDrilldown({
     }
   }
 
+  const showReadError = Boolean(
+    readError && !(liveTranscript.state?.messages.length ?? 0),
+  )
+  const hasLeadContent = Boolean(
+    drilldownView.forwardedPrompt ||
+      (todoSummary && todoSummary.total > 0) ||
+      showReadError,
+  )
+  const leadSlots = hasLeadContent ? (
+    <div className="flex flex-col gap-3 -mb-2.5">
+      {drilldownView.forwardedPrompt ? (
+        <div>
+          <button
+            type="button"
+            className={styles.forwardedLink}
+            aria-expanded={forwardedOpen}
+            onClick={() => setForwardedOpen((prev) => !prev)}
+          >
+            <span>{t('projects.v2.thread.forwardedPrompt')}</span>
+            {forwardedOpen ? (
+              <ChevronDown size={13} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={13} aria-hidden="true" />
+            )}
+          </button>
+          {forwardedOpen ? (
+            <div className={styles.forwardedBox}>
+              {drilldownView.forwardedPrompt}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {todoSummary && todoSummary.total > 0 ? (
+        <div
+          className={styles.inlineTasksCard}
+          data-thread-native-todo={thread.id}
+        >
+          <NativeTodoList todo={todoSummary} />
+        </div>
+      ) : null}
+
+      {showReadError ? (
+        <div
+          className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+          role="alert"
+          data-thread-read-error={thread.id}
+        >
+          {readError}
+        </div>
+      ) : null}
+    </div>
+  ) : null
+
+  const hydrating =
+    loadingRead ||
+    (isLiveTerminal &&
+      liveTranscript.loading &&
+      drilldownView.baseMessages.length === 0)
+  const emptyContent =
+    showReadError || hydrating ? null : (
+      <p className="m-0 py-6 text-center text-[12.5px] text-subtle">
+        {t('projects.v2.thread.emptyConversation')}
+      </p>
+    )
+
   const modelLabel =
     liveTranscript.state?.model || agentDisplayName(thread.engine)
-  const assistantLabel = herdrAssistantLabel(thread.engine)
 
   return (
     <div
@@ -361,73 +541,41 @@ export function ThreadDrilldown({
       </header>
 
       <div
-        ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 flex flex-col gap-3"
+        className="flex flex-1 flex-col min-h-0 [--vela-fade-bg:var(--vela-paper)]"
         data-thread-drilldown-stream="true"
       >
-        {forwardedPrompt ? (
-          <div>
-            <button
-              type="button"
-              className={styles.forwardedLink}
-              aria-expanded={forwardedOpen}
-              onClick={() => setForwardedOpen((prev) => !prev)}
-            >
-              <span>{t('projects.v2.thread.forwardedPrompt')}</span>
-              {forwardedOpen ? (
-                <ChevronDown size={13} aria-hidden="true" />
-              ) : (
-                <ChevronRight size={13} aria-hidden="true" />
-              )}
-            </button>
-            {forwardedOpen ? (
-              <div className={styles.forwardedBox}>{forwardedPrompt}</div>
-            ) : null}
-          </div>
-        ) : null}
+        <HerdrTranscriptBody
+          terminal={effectiveTerminal}
+          title={thread.title}
+          state={drilldownView.transcriptState}
+          place={`project-thread:${projectSlug}:${thread.id}`}
+          compact
+          leadSlots={leadSlots}
+          emptyContent={emptyContent}
+          livePreview={isLiveTerminal ? liveTranscript.livePreview : null}
+          loading={hydrating}
+          revalidating={isLiveTerminal && liveTranscript.revalidating}
+          silentSyncSeq={isLiveTerminal ? liveTranscript.silentSyncSeq : 0}
+          optimisticMessages={pendingOptimisticMessages}
+          loadingEarlier={isLiveTerminal && liveTranscript.loadingEarlier}
+          loadEarlierError={
+            isLiveTerminal ? liveTranscript.loadEarlierError : null
+          }
+          onLoadEarlier={handleLoadEarlier}
+        />
+      </div>
 
-        {todoSummary && todoSummary.total > 0 ? (
-          <div
-            className={styles.inlineTasksCard}
-            data-thread-native-todo={thread.id}
-          >
-            <NativeTodoList todo={todoSummary} />
-          </div>
-        ) : null}
-
+      <div className="flex-none px-3 pb-2 max-h-[45%] overflow-y-auto empty:hidden">
         <ThreadAskCard
           projectSlug={projectSlug}
           thread={thread}
           terminal={terminal}
           onOpenFullSession={onOpenFullscreen}
-          onResolved={() => void liveTranscript.refresh()}
+          onResolved={() => {
+            if (isLiveTerminal) void liveTranscript.refresh()
+            else setReadSeq((n) => n + 1)
+          }}
         />
-
-        {readError && !(liveTranscript.state?.messages.length ?? 0) ? (
-          <div
-            className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-            role="alert"
-            data-thread-read-error={thread.id}
-          >
-            {readError}
-          </div>
-        ) : streamMessages.length === 0 && !loadingRead ? (
-          <p className="m-0 py-6 text-center text-[12.5px] text-subtle">
-            {t('projects.v2.thread.emptyConversation')}
-          </p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            {streamMessages.map((msg) => (
-              <MessageView
-                key={msg.id}
-                message={msg}
-                assistantLabel={assistantLabel}
-                displaySegments={segmentsByMessageId.get(msg.id)}
-                hideActions
-              />
-            ))}
-          </div>
-        )}
       </div>
 
       <div className={styles.threadComposerWrap}>

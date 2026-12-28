@@ -76,6 +76,9 @@ export function useResizableRightDrawer({
   minWidth,
 }: UseResizableRightDrawerOptions) {
   const { t } = useI18n()
+  const [viewportWidth, setViewportWidth] = useState<number | undefined>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  )
   const [containerWidth, setContainerWidth] = useState<number | undefined>(
     () =>
       containerRef
@@ -108,10 +111,21 @@ export function useResizableRightDrawer({
       observer.observe(node)
       return () => observer.disconnect()
     }
-    const onResize = () => setContainerWidth(window.innerWidth)
+    const onResize = () => {
+      setContainerWidth(window.innerWidth)
+      setViewportWidth(window.innerWidth)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [containerRef])
+
+  useEffect(() => {
+    if (!containerRef || overlayBreakpoint === undefined) return
+    const onResize = () => setViewportWidth(window.innerWidth)
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [containerRef, overlayBreakpoint])
 
   useEffect(() => {
     return () => {
@@ -119,10 +133,11 @@ export function useResizableRightDrawer({
     }
   }, [])
 
+  const overlayMeasure = containerRef ? viewportWidth : containerWidth
   const isOverlay =
     overlayBreakpoint !== undefined &&
-    containerWidth !== undefined &&
-    containerWidth <= overlayBreakpoint
+    overlayMeasure !== undefined &&
+    overlayMeasure <= overlayBreakpoint
   const resizeDisabled = !active || maximized || isOverlay
 
   useEffect(() => {

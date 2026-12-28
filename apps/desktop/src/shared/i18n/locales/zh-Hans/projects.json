@@ -181,6 +181,7 @@
   "projects.v2.overview.aria": "项目概览",
   "projects.v2.overview.closeAria": "关闭 Overview",
   "projects.v2.overview.librarySlotEmpty": "Library 文件位于 ~/.vela/projects/{slug}/library",
+  "projects.v2.overview.resizerLabel": "调整概览面板宽度",
   "projects.v2.overview.routinesSlotEmpty": "当前项目尚未配置 Routines。",
   "projects.v2.overview.tabLibrary": "Library",
   "projects.v2.overview.tabRoutines": "Routines",

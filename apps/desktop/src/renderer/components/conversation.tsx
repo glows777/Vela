@@ -161,6 +161,7 @@ type ConversationProps = {
   label: string
   place: string
   centered?: boolean
+  compact?: boolean
   /** True while the conversation has an active streaming or working turn. */
   working?: boolean
   /** Suppresses unseen-count increments during history load, revalidation, or `loadEarlier`. */
@@ -352,7 +353,8 @@ export class Conversation extends Component<
     if (
       previous.place !== this.props.place ||
       previous.children !== this.props.children ||
-      previous.centered !== this.props.centered
+      previous.centered !== this.props.centered ||
+      previous.compact !== this.props.compact
     ) {
       this.readScroll()
     }
@@ -369,7 +371,8 @@ export class Conversation extends Component<
     if (
       records.length === 0 &&
       previous.children === this.props.children &&
-      previous.centered === this.props.centered
+      previous.centered === this.props.centered &&
+      previous.compact === this.props.compact
     ) {
       return
     }
@@ -676,7 +679,7 @@ export class Conversation extends Component<
   }
 
   render() {
-    const { label, centered, children, place, working } = this.props
+    const { label, centered, compact, children, place, working } = this.props
     const showWorking = Boolean(working || this.state.liveStreaming)
     return (
       <div
@@ -686,7 +689,11 @@ export class Conversation extends Component<
       >
         <section
           ref={this.box}
-          className={cn(styles.conversation, centered && styles.centered)}
+          className={cn(
+            styles.conversation,
+            centered && !compact && styles.centered,
+            compact && styles.compact,
+          )}
           aria-label={label}
           data-conversation-scroll="true"
           onClickCapture={this.onClickCapture}

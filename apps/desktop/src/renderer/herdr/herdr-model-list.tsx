@@ -5,7 +5,11 @@
 
 import { Search, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { type RefObject, useEffect } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  useEffect,
+} from 'react'
 import type {
   HerdrModelChoice,
   HerdrModelVia,
@@ -74,6 +78,65 @@ function formatEffortTag(efforts: readonly string[], t: TranslateFn): string {
   return efforts.length === 1
     ? localizeHerdrEffort(efforts[0]!, t)
     : t('herdr.model.effortCount', { count: efforts.length })
+}
+
+/** Shared keyboard navigation (`ArrowDown` / `ArrowUp` / `Enter`) for `<dialog>` model pickers hosting `HerdrModelList`. */
+export function handleHerdrModelListKeyDown(
+  event: ReactKeyboardEvent<HTMLDialogElement>,
+  {
+    filteredModels,
+    activeIndex,
+    hasSearch,
+    dialogEl,
+    searchEl,
+    listEl,
+    onActiveIndexChange,
+    onSelect,
+  }: {
+    filteredModels: readonly HerdrModelChoice[]
+    activeIndex: number
+    hasSearch: boolean
+    dialogEl: HTMLDialogElement | null
+    searchEl: HTMLInputElement | null
+    listEl: HTMLDivElement | null
+    onActiveIndexChange: (next: number) => void
+    onSelect: (modelId: string) => void
+  },
+): void {
+  if (filteredModels.length === 0) return
+  const targetEl = event.target instanceof Element ? event.target : null
+  const isSearchTarget = targetEl === searchEl
+  const focusedIndexAttr = targetEl?.getAttribute('data-model-index')
+  const focusedIndex =
+    focusedIndexAttr !== null && focusedIndexAttr !== undefined
+      ? Number(focusedIndexAttr)
+      : -1
+  const isDialogTarget = targetEl === dialogEl
+  const clampedActive =
+    activeIndex >= 0 && activeIndex < filteredModels.length ? activeIndex : -1
+  const baseIndex = focusedIndex >= 0 ? focusedIndex : clampedActive
+
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!isSearchTarget && !isDialogTarget && focusedIndex < 0) return
+    event.preventDefault()
+    const next =
+      event.key === 'ArrowDown'
+        ? (baseIndex + 1) % filteredModels.length
+        : baseIndex <= 0
+          ? filteredModels.length - 1
+          : baseIndex - 1
+    onActiveIndexChange(next)
+    const btn = listEl?.querySelector<HTMLButtonElement>(
+      `[data-model-index="${next}"]`,
+    )
+    btn?.scrollIntoView({ block: 'nearest' })
+    if (!hasSearch) btn?.focus({ preventScroll: true })
+  } else if (event.key === 'Enter' && isSearchTarget) {
+    event.preventDefault()
+    const picked =
+      clampedActive >= 0 ? filteredModels[clampedActive] : filteredModels[0]
+    if (picked) onSelect(picked.id)
+  }
 }
 
 export function HerdrModelList({
