@@ -314,7 +314,6 @@ export const HerdrTranscriptMessageItem = memo(
             messageId={message.id}
             mergedMessageIds={message.mergedMessageIds}
             text={deliverableText}
-            displaySegments={displaySegments}
             target={workspaceTarget}
             cwd={workspaceCwd ?? ''}
             isLocal={Boolean(isLocalWorkspace)}
@@ -363,7 +362,8 @@ export function HerdrLivePreviewLeaf({
     Boolean(displaySegments?.length) &&
     reveal.previewText !== null &&
     rawPreviewText !== undefined &&
-    reveal.previewText === rawPreviewText
+    reveal.previewText === rawPreviewText &&
+    (phase !== 'streaming' || store.isReducedMotion())
   return (
     <HerdrLivePreviewTurn
       text={reveal.previewText ?? ''}

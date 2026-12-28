@@ -69,9 +69,12 @@ export class HerdrRevealStore {
   private readonly machine = new HerdrStreamingRevealState()
   private readonly listeners = new Set<() => void>()
   private current: StreamingRevealOutput = this.machine.snapshot()
+  private reducedMotion = false
   private pendingNotify = false
   private rafId = 0
   private lastTs = 0
+
+  isReducedMotion = (): boolean => this.reducedMotion
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -121,6 +124,7 @@ export class HerdrRevealStore {
   }
 
   sync(input: RevealSyncInput): StreamingRevealOutput {
+    this.reducedMotion = Boolean(input.reducedMotion)
     const next = this.machine.sync({
       ...input,
       nowMs:

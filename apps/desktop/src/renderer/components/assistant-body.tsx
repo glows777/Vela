@@ -306,11 +306,17 @@ export const AssistantBody = memo(function AssistantBody({
       tools,
     )
 
+    const hasProcessNonCommentaryText = processBlocks.some(
+      (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
+    )
     const nonTextAnswerBlocks = answerBlocks.filter(
       (b) => b.type === 'image' || b.type === 'tool',
     )
     const canProjectAnswer =
       useProjectedDisplay &&
+      !hasProcessNonCommentaryText &&
+      (answerBlocks.length > 0 ||
+        (hasProjectCtx && hasProjectInlineSegment(displaySegments))) &&
       (nonTextAnswerBlocks.length === 0 ||
         hasProjectInlineSegment(displaySegments))
     const isAnswerTyping = (live && !message.id) || liveAnswer
@@ -378,7 +384,9 @@ export const AssistantBody = memo(function AssistantBody({
       seenTextBlock = true
     } else if (
       seenTextBlock &&
-      (block.type === 'image' || block.type === 'tool')
+      (block.type === 'image' ||
+        block.type === 'tool' ||
+        (block.type === 'thinking' && block.text.trim().length > 0))
     ) {
       hasNonTextAfterText = true
       break

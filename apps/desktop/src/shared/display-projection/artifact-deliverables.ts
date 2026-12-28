@@ -677,16 +677,11 @@ function normalizeDeliverableCandidateToRelative(
 export function extractDeliverablePaths(
   text: string,
   workspaceCwd?: string,
-  fencedLines?: ReadonlySet<number>,
+  excludePaths?: ReadonlySet<string>,
 ): DeliverableCandidate[] {
   if (!text.trim()) return []
   const normalized = text.replace(/\r\n?/g, '\n')
-  const prose = fencedLines
-    ? normalized
-        .split('\n')
-        .map((line, i) => (fencedLines.has(i) ? '' : line))
-        .join('\n')
-    : stripContainerFencedLines(normalized)
+  const prose = stripContainerFencedLines(normalized)
   const rawMatches: Array<{ index: number; raw: string }> = []
 
   for (const regex of [BACKTICK_PATH_RE, MD_LINK_PATH_RE, PLAIN_PATH_RE]) {
@@ -703,7 +698,7 @@ export function extractDeliverablePaths(
   const seen = new Set<string>()
   for (const { raw } of rawMatches) {
     const relPath = normalizeDeliverableCandidateToRelative(raw, workspaceCwd)
-    if (!relPath || seen.has(relPath)) continue
+    if (!relPath || seen.has(relPath) || excludePaths?.has(relPath)) continue
     const kind = classifyDeliverableKind(relPath)
     if (!kind) continue
     seen.add(relPath)
@@ -715,70 +710,4 @@ export function extractDeliverablePaths(
     if (out.length >= MAX_PROSE_DELIVERABLES_PER_MESSAGE) break
   }
   return out
-}
-
-function deliverableKindToArtifactKind(
-  relPath: string,
-  kind: DeliverableKind,
-): CanonicalDisplayArtifactKind {
-  const detected = detectPreviewableKind(relPath)
-  if (detected) return detected as CanonicalDisplayArtifactKind
-  switch (kind) {
-    case 'pdf':
-      return 'pdf'
-    case 'spreadsheet':
-      return 'spreadsheet'
-    case 'presentation':
-      return 'presentation'
-    case 'archive':
-      return 'archive'
-    case 'report': {
-      const ext = deliverableExtensionOf(relPath)
-      if (ext === 'html' || ext === 'htm') return 'html'
-      if (ext === 'md' || ext === 'markdown') return 'markdown'
-      return 'document'
-    }
-    case 'document':
-    case 'media':
-      return 'document'
-  }
-}
-
-/**
- * Extracts workspace deliverable `artifact_card` entries mentioned in settled
- * assistant prose, deduplicating against `seenKeys` shared with tool-derived
- * workspace artifacts.
- */
-export function extractProseDeliverableArtifactCards(
-  markdown: string,
-  turnId: string,
-  seenKeys: Set<string>,
-  options: {
-    workspaceCwd?: string
-    fencedLines?: ReadonlySet<number>
-  } = {},
-): CanonicalDisplayArtifactCard[] {
-  const candidates = extractDeliverablePaths(
-    markdown,
-    options.workspaceCwd,
-    options.fencedLines,
-  )
-  const cards: CanonicalDisplayArtifactCard[] = []
-  for (const item of candidates) {
-    const dedupeKey = `ws:${item.relPath.toLowerCase()}`
-    if (seenKeys.has(dedupeKey)) continue
-    seenKeys.add(dedupeKey)
-    const ext = deliverableExtensionOf(item.relPath)
-    cards.push({
-      artifactId: `ws:${turnId}:${item.relPath}`,
-      kind: deliverableKindToArtifactKind(item.relPath, item.kind),
-      title: item.name,
-      language: ext || 'file',
-      lineCount: 0,
-      byteLength: 0,
-      previewRef: `workspace:${item.relPath}`,
-      sourcePath: item.relPath,
-    })
-  }
-  return cards
 }

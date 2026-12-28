@@ -19,7 +19,6 @@ import {
   type DeliverableKind,
   extractDeliverablePaths,
 } from '../../shared/display-projection/artifact-deliverables.ts'
-import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
@@ -29,39 +28,10 @@ import { formatByteSize } from '../inspector/files-helpers.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
 import { vela } from '../vela.ts'
 
-export {
-  classifyDeliverableKind,
-  type DeliverableCandidate,
-  extractDeliverablePaths,
-}
+export { classifyDeliverableKind, extractDeliverablePaths }
 
-const MAX_CARDS_PER_MESSAGE = 6
 const EXISTENCE_TTL_MS = 20_000
 const MAX_CACHE_ENTRIES = 128
-
-function extractDeliverablesFromDisplaySegments(
-  segments: readonly CanonicalDisplaySegment[],
-): DeliverableCandidate[] {
-  const out: DeliverableCandidate[] = []
-  const seen = new Set<string>()
-  for (const seg of segments) {
-    if (seg.kind !== 'artifact_card') continue
-    const relPath = seg.card.sourcePath
-    if (!relPath || !seg.card.previewRef?.startsWith('workspace:')) continue
-    if (seen.has(relPath)) continue
-    const kind = classifyDeliverableKind(relPath)
-    if (!kind) continue
-    seen.add(relPath)
-    const slash = relPath.lastIndexOf('/')
-    out.push({
-      relPath,
-      name: slash >= 0 ? relPath.slice(slash + 1) : relPath,
-      kind,
-    })
-    if (out.length >= MAX_CARDS_PER_MESSAGE) break
-  }
-  return out
-}
 
 type CachedCheck = {
   exists: boolean
@@ -135,7 +105,6 @@ export type HerdrFileCardsProps = {
   messageId: string
   mergedMessageIds?: readonly string[]
   text: string
-  displaySegments?: readonly CanonicalDisplaySegment[]
   target: WorkspaceInspectorTarget
   cwd: string
   isLocal: boolean
@@ -148,7 +117,6 @@ export function HerdrFileCards({
   messageId,
   mergedMessageIds,
   text,
-  displaySegments,
   target,
   cwd,
   isLocal,
@@ -169,12 +137,10 @@ export function HerdrFileCards({
     return set
   }, [artifactsCtx, messageId, mergedMessageIds])
 
-  const candidates = useMemo(() => {
-    const raw = displaySegments
-      ? extractDeliverablesFromDisplaySegments(displaySegments)
-      : extractDeliverablePaths(text, cwd)
-    return raw.filter((item) => !existingArtifactPaths.has(item.relPath))
-  }, [displaySegments, text, cwd, existingArtifactPaths])
+  const candidates = useMemo(
+    () => extractDeliverablePaths(text, cwd, existingArtifactPaths),
+    [text, cwd, existingArtifactPaths],
+  )
 
   const [verified, setVerified] = useState<VerifiedDeliverable[]>([])
 

@@ -10,6 +10,7 @@ import {
 import { HerdrLivePreviewLeaf } from '../src/renderer/herdr/herdr-live-preview-turn.tsx'
 import { HerdrRevealStore } from '../src/renderer/herdr/use-herdr-streaming-reveal.ts'
 import type { Message } from '../src/shared/bridge.ts'
+import { extractDeliverablePaths } from '../src/shared/display-projection/artifact-deliverables.ts'
 import {
   projectLivePreviewDisplay,
   projectMarkdownDisplaySegments,
@@ -51,7 +52,7 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
       id: 'm-rollup-1',
       sessionId: 's-2',
       role: 'assistant',
-      text: 'Final answer with `exports/q4.pdf`.',
+      text: 'Final answer with summary.',
       tools: [
         {
           id: 't-bash',
@@ -64,22 +65,11 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
       ],
       blocks: [
         { type: 'tool', id: 't-bash' },
-        { type: 'text', text: 'Final answer with `exports/q4.pdf`.' },
+        { type: 'text', text: 'Final answer with summary.' },
       ],
       createdAt: '2026-12-28T00:00:00.000Z',
     }
     const [turn] = projectCanonicalTurns([msg], { workspaceCwd: '/workspace' })
-
-    // Host projection emits prose + workspace deliverable artifact_card for prose-mentioned PDF!
-    const deliverableCard = turn!.displaySegments!.find(
-      (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
-        s.kind === 'artifact_card' && s.card.sourcePath === 'exports/q4.pdf',
-    )
-    expect(deliverableCard?.card).toMatchObject({
-      kind: 'pdf',
-      title: 'q4.pdf',
-      previewRef: 'workspace:exports/q4.pdf',
-    })
 
     const html = renderToStaticMarkup(
       createElement(AssistantBody, {
@@ -89,8 +79,101 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
     )
 
     expect(html).toContain('data-display-segments="true"')
-    expect(html).toContain('Final answer with')
-    expect(html).toContain('exports/q4.pdf')
+    expect(html).toContain('Final answer with summary.')
+  })
+
+  test('AssistantBody never duplicates pre-tool non-commentary text on [text, tool, text] or answerless [text, tool] turns', () => {
+    // 1. Single-message [text, tool, text] turn
+    const interleavedMsg: Message = {
+      id: 'm-interleaved',
+      sessionId: 's-interleaved',
+      role: 'assistant',
+      text: 'Final post-tool answer.',
+      tools: [
+        {
+          id: 't-check',
+          name: 'bash',
+          input: { command: 'ls' },
+          output: 'ok',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'PRE_TOOL_UNIQUE_MARKER' },
+        { type: 'tool', id: 't-check' },
+        { type: 'text', text: 'POST_TOOL_FINAL_ANSWER' },
+      ],
+      createdAt: '2026-12-28T00:00:00.000Z',
+    }
+    const [interleavedTurn] = projectCanonicalTurns([interleavedMsg])
+    const interleavedHtml = renderToStaticMarkup(
+      createElement(AssistantBody, {
+        message: interleavedMsg,
+        displaySegments: interleavedTurn!.displaySegments,
+        defaultRollupOpen: true,
+      }),
+    )
+    expect(interleavedHtml.split('PRE_TOOL_UNIQUE_MARKER').length - 1).toBe(1)
+    expect(interleavedHtml.split('POST_TOOL_FINAL_ANSWER').length - 1).toBe(1)
+
+    // 2. Answerless single-message [text, tool] turn
+    const answerlessMsg: Message = {
+      id: 'm-answerless',
+      sessionId: 's-answerless',
+      role: 'assistant',
+      text: 'ANSWERLESS_PRE_TOOL_MARKER',
+      tools: [
+        {
+          id: 't-run',
+          name: 'bash',
+          input: { command: 'pwd' },
+          output: '/tmp',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'text', text: 'ANSWERLESS_PRE_TOOL_MARKER' },
+        { type: 'tool', id: 't-run' },
+      ],
+      createdAt: '2026-12-28T00:00:00.000Z',
+    }
+    const [answerlessTurn] = projectCanonicalTurns([answerlessMsg])
+    const answerlessHtml = renderToStaticMarkup(
+      createElement(AssistantBody, {
+        message: answerlessMsg,
+        displaySegments: answerlessTurn!.displaySegments,
+        defaultRollupOpen: true,
+      }),
+    )
+    expect(answerlessHtml.split('ANSWERLESS_PRE_TOOL_MARKER').length - 1).toBe(
+      1,
+    )
+  })
+
+  test('AssistantBody preserves order when thinking appears after a text block', () => {
+    const msg: Message = {
+      id: 'm-post-think',
+      sessionId: 's-post-think',
+      role: 'assistant',
+      text: 'FIRST_TEXT_BLOCK',
+      blocks: [
+        { type: 'text', text: 'FIRST_TEXT_BLOCK' },
+        { type: 'thinking', text: 'Trailing reflection.' },
+      ],
+      createdAt: '2026-12-28T00:00:00.000Z',
+    }
+    const [turn] = projectCanonicalTurns([msg])
+    const html = renderToStaticMarkup(
+      createElement(AssistantBody, {
+        message: msg,
+        displaySegments: turn!.displaySegments,
+      }),
+    )
+    const firstIdx = html.indexOf('FIRST_TEXT_BLOCK')
+    const thinkIdx = html.indexOf('vela-thinking-wrap')
+    expect(firstIdx).toBeGreaterThan(-1)
+    expect(thinkIdx).toBeGreaterThan(firstIdx)
+    expect(html).not.toContain('data-display-segments="true"')
   })
 
   test('AssistantBody falls back cleanly when an inline artifact_card is truncated at 16 KB', () => {
@@ -123,7 +206,7 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
     expect(html).toContain('line_399')
   })
 
-  test('HerdrLivePreviewLeaf uses displaySegments when caught up and falls back mid-Layer-2 reveal', () => {
+  test('HerdrLivePreviewLeaf avoids mid-stream flip when reducedMotion=false and uses displaySegments on settling or reducedMotion', () => {
     const rawPreviewText = 'Streaming reply\n\n```ts\nconst x = 1\n```'
     const projected = projectLivePreviewDisplay(rawPreviewText, {
       terminal: 't-live',
@@ -131,9 +214,9 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
       streaming: true,
     })
 
-    // 1. Caught-up preview (reducedMotion=true => reveal.previewText === rawPreviewText)
-    const caughtUpStore = new HerdrRevealStore()
-    caughtUpStore.sync({
+    // 1. Reduced-motion caught-up preview => renders DisplaySegmentsView
+    const reducedStore = new HerdrRevealStore()
+    reducedStore.sync({
       sessionKey: 't-live',
       loading: false,
       loadingEarlier: false,
@@ -150,9 +233,9 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
       hidden: false,
       nowMs: 1000,
     })
-    const caughtUpHtml = renderToStaticMarkup(
+    const reducedHtml = renderToStaticMarkup(
       createElement(HerdrLivePreviewLeaf, {
-        store: caughtUpStore,
+        store: reducedStore,
         phase: 'streaming',
         source: 'transcript',
         rawPreviewText,
@@ -163,74 +246,100 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
         sessionId: 't-live',
       }),
     )
-    expect(caughtUpHtml).toContain('data-display-segments="true"')
-    expect(caughtUpHtml).toContain('Streaming reply')
+    expect(reducedHtml).toContain('data-display-segments="true"')
+    expect(reducedHtml).toContain('Streaming reply')
 
-    // 2. Mid-Layer-2 reveal (previewText is a shorter prefix than rawPreviewText)
-    const midRevealHtml = renderToStaticMarkup(
+    // 2. Active streaming with reducedMotion=false => stays on ReplyText (no mid-stream remount flip)
+    const activeStreamStore = new HerdrRevealStore()
+    activeStreamStore.sync({
+      sessionKey: 't-live-2',
+      loading: false,
+      loadingEarlier: false,
+      revalidating: false,
+      silentSyncSeq: 0,
+      committedMessageId: null,
+      committedText: '',
+      livePreviewText: rawPreviewText,
+      livePreviewThinking: null,
+      livePreviewPhase: 'streaming',
+      following: true,
+      reducedMotion: false,
+      selecting: false,
+      hidden: false,
+      nowMs: 1000,
+    })
+    const activeStreamHtml = renderToStaticMarkup(
       createElement(HerdrLivePreviewLeaf, {
-        store: caughtUpStore,
+        store: activeStreamStore,
         phase: 'streaming',
         source: 'transcript',
-        rawPreviewText: `${rawPreviewText} more trailing words`,
+        rawPreviewText,
         displaySegments: projected.displaySegments,
         assistantLabel: 'Vela',
         showHeader: true,
-        runId: 'run-1',
-        sessionId: 't-live',
+        runId: 'run-2',
+        sessionId: 't-live-2',
       }),
     )
-    expect(midRevealHtml).not.toContain('data-display-segments="true"')
-    expect(midRevealHtml).toContain('Streaming reply')
+    expect(activeStreamHtml).not.toContain('data-display-segments="true"')
+    expect(activeStreamHtml).toContain('Streaming reply')
+
+    // 3. Settling phase with reducedMotion=false and caught-up text => switches cleanly to DisplaySegmentsView
+    const settlingHtml = renderToStaticMarkup(
+      createElement(HerdrLivePreviewLeaf, {
+        store: activeStreamStore,
+        phase: 'settling',
+        source: 'transcript',
+        rawPreviewText,
+        displaySegments: projected.displaySegments,
+        assistantLabel: 'Vela',
+        showHeader: true,
+        runId: 'run-2',
+        sessionId: 't-live-2',
+      }),
+    )
+    expect(settlingHtml).toContain('data-display-segments="true"')
+    expect(settlingHtml).toContain('Streaming reply')
   })
 
-  test('Host prose-deliverable extraction deduplicates with tool writes and ignores container-nested fences', () => {
+  test('Host projectMessageDisplayTurn never emits unverified prose filenames as workspace artifact_cards; shared extractDeliverablePaths filters exclusions before capping', () => {
     const msg: Message = {
-      id: 'm-deliv',
-      sessionId: 's-deliv',
+      id: 'm-unverified',
+      sessionId: 's-unverified',
       role: 'assistant',
-      text: [
-        'Generated `reports/q4-audit.html` and `exports/metrics.xlsx`.',
-        '',
-        '> Quoted fence should be ignored:',
-        '> ```ts',
-        '> const ignored = "exports/quoted-fake.pdf"',
-        '> ```',
-      ].join('\n'),
-      tools: [
-        {
-          id: 't-write',
-          name: 'write_file',
-          input: {
-            path: '/workspace/reports/q4-audit.html',
-            content: '<!doctype html><h1>Q4 Audit</h1>',
-          },
-          status: 'done',
-        },
-      ],
+      text: 'Deleted `old-summary.md` and checked `exports/hypothetical.pdf`.',
       createdAt: '2026-12-28T00:00:00.000Z',
     }
     const [turn] = projectCanonicalTurns([msg], { workspaceCwd: '/workspace' })
-    const wsCards = (turn!.displaySegments ?? [])
-      .filter(
-        (s): s is Extract<CanonicalDisplaySegment, { kind: 'artifact_card' }> =>
-          s.kind === 'artifact_card' &&
-          Boolean(s.card.previewRef?.startsWith('workspace:')),
-      )
-      .map((s) => s.card)
+    const wsCards = (turn!.displaySegments ?? []).filter(
+      (s) =>
+        s.kind === 'artifact_card' &&
+        Boolean(s.card.previewRef?.startsWith('workspace:')),
+    )
+    expect(wsCards).toHaveLength(0)
 
-    // Tool-written reports/q4-audit.html keeps its inlineSource and is NOT duplicated by prose scan;
-    // prose-only exports/metrics.xlsx is emitted; quoted-fake.pdf inside blockquote fence is ignored!
-    expect(wsCards).toHaveLength(2)
-    expect(wsCards[0]).toMatchObject({
-      sourcePath: 'reports/q4-audit.html',
-      kind: 'html',
-      inlineSource: '<!doctype html><h1>Q4 Audit</h1>',
-    })
-    expect(wsCards[1]).toMatchObject({
-      sourcePath: 'exports/metrics.xlsx',
-      kind: 'spreadsheet',
-    })
+    // Shared container-aware extractDeliverablePaths ignores quoted fences and filters excludePaths BEFORE capping at 6.
+    const proseWithSeven = [
+      'Files: `exports/a.pdf`, `exports/b.pdf`, `exports/c.pdf`, `exports/d.pdf`, `exports/e.pdf`, `exports/f.pdf`, `exports/g.pdf`.',
+      '',
+      '> Quoted fence ignored:',
+      '> ```ts',
+      '> const x = "exports/quoted-fake.pdf"',
+      '> ```',
+    ].join('\n')
+    const extracted = extractDeliverablePaths(
+      proseWithSeven,
+      '/workspace',
+      new Set(['exports/a.pdf']),
+    )
+    expect(extracted.map((d) => d.relPath)).toEqual([
+      'exports/b.pdf',
+      'exports/c.pdf',
+      'exports/d.pdf',
+      'exports/e.pdf',
+      'exports/f.pdf',
+      'exports/g.pdf',
+    ])
   })
 
   test('artifact-discovery extractMarkdownCodeFences uses container-aware fence scanner', () => {
