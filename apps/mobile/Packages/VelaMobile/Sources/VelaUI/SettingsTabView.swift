@@ -79,6 +79,15 @@ public struct SettingsTabView: View {
 
                 hostBridgeSection(colors: colors)
 
+                Section(VelaL10n.r("Usage & Quotas")) {
+                    NavigationLink {
+                        UsageView(session: session)
+                    } label: {
+                        Label(VelaL10n.r("Usage"), systemImage: "chart.bar.xaxis")
+                    }
+                    .accessibilityIdentifier("settingsUsageLink")
+                }
+
                 Section(VelaL10n.r("Appearance (Mono)")) {
                     Picker(VelaL10n.r("Color Scheme"), selection: $session.appearance) {
                         ForEach(MonoAppearance.allCases) { option in
