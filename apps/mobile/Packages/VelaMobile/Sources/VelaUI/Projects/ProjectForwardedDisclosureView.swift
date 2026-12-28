@@ -58,6 +58,7 @@ import SwiftUI
 struct ProjectForwardedDisclosureView: View {
     let item: ParsedProjectForwardedMessage
     let textSize: ChatTextSize
+    var highlighted: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -76,12 +77,12 @@ struct ProjectForwardedDisclosureView: View {
                 HStack(spacing: 5) {
                     Text(verbatim: label)
                         .font(.system(size: max(12, textSize.pointSize - 2)))
-                        .foregroundStyle(colors.inkTertiary)
+                        .foregroundStyle(highlighted ? colors.live : colors.inkTertiary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(colors.inkTertiary)
+                        .foregroundStyle(highlighted ? colors.live : colors.inkTertiary)
                 }
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())

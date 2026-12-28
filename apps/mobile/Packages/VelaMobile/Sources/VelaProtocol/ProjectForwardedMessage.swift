@@ -69,28 +69,152 @@ public struct ParsedProjectForwardedMessage: Sendable, Equatable {
 }
 
 public enum ProjectForwardedParser {
-    private static let threadUpdateHeaderRegex = try! NSRegularExpression(
-        pattern: #"^\[Project Thread Update(?:\s*·\s*(\d+)\s+updates?\s+coalesced)?\]$"#
-    )
-    private static let crossProjectHeaderRegex = try! NSRegularExpression(
-        pattern: #"^\[Cross-Project Message\s*·\s*(notify|ask)\s*·\s*from\s+(.+)\s+\(([a-z0-9][a-z0-9-]*)\)\]$"#
-    )
-    private static let mainHandoffHeaderRegex = try! NSRegularExpression(
-        pattern: #"^# Project Main Coordinator Handoff — (.+) \(`([a-z0-9][a-z0-9-]*)`\)$"#
-    )
-    private static let routineHeaderRegex = try! NSRegularExpression(
-        pattern: #"^\[Routine:\s+(.+)\s+\((cron|webhook|manual)\)\]$"#
-    )
+    private static let threadUpdatePrefix = "[Project Thread Update"
+    private static let crossProjectPrefix = "[Cross-Project Message"
+    private static let mainHandoffPrefix = "# Project Main Coordinator Handoff — "
+    private static let routinePrefix = "[Routine:"
     private static let routineNoOutputFooter =
         "If nothing requires action or reporting, reply with exactly: (no output)"
 
-    private static func capture(_ match: NSTextCheckingResult, at index: Int, in line: String) -> String? {
-        guard index < match.numberOfRanges else { return nil }
-        let range = match.range(at: index)
-        guard range.location != NSNotFound, let swiftRange = Range(range, in: line) else {
+    private static func isAsciiWhitespace(_ scalar: UnicodeScalar) -> Bool {
+        scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{000C}"
+    }
+
+    private static func isValidSlug(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        for (idx, scalar) in value.unicodeScalars.enumerated() {
+            let isLower = scalar.value >= 97 && scalar.value <= 122
+            let isDigit = scalar.value >= 48 && scalar.value <= 57
+            let isHyphen = scalar.value == 45
+            if idx == 0 ? (!isLower && !isDigit) : (!isLower && !isDigit && !isHyphen) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isDigitsOnly(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        return value.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+    }
+
+    private static func parseThreadUpdateHeader(_ firstLine: String) -> Int? {
+        if firstLine == "[Project Thread Update]" {
+            return 0
+        }
+        guard firstLine.hasPrefix(threadUpdatePrefix), firstLine.hasSuffix("]") else {
             return nil
         }
-        return String(line[swiftRange])
+        let inner = String(firstLine.dropFirst(threadUpdatePrefix.count).dropLast())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard inner.hasPrefix("·") else { return nil }
+        let afterDot = String(inner.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix: String
+        if afterDot.hasSuffix("updates coalesced") {
+            suffix = "updates coalesced"
+        } else if afterDot.hasSuffix("update coalesced") {
+            suffix = "update coalesced"
+        } else {
+            return nil
+        }
+        let beforeSuffix = String(afterDot.dropLast(suffix.count))
+        guard let lastScalar = beforeSuffix.unicodeScalars.last, isAsciiWhitespace(lastScalar) else {
+            return nil
+        }
+        let digits = beforeSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isDigitsOnly(digits), let count = Int(digits), count >= 1 else {
+            return nil
+        }
+        return count
+    }
+
+    private static func parseCrossProjectHeader(
+        _ firstLine: String
+    ) -> (mode: String, fromName: String, fromSlug: String)? {
+        guard firstLine.hasPrefix(crossProjectPrefix), firstLine.hasSuffix(")]") else {
+            return nil
+        }
+        let restAfterPrefix = String(firstLine.dropFirst(crossProjectPrefix.count).dropLast())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard restAfterPrefix.hasPrefix("·") else { return nil }
+        let afterFirstDot = String(restAfterPrefix.dropFirst())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let secondDotIdx = afterFirstDot.firstIndex(of: "·") else { return nil }
+        let mode = String(afterFirstDot[..<secondDotIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mode == "notify" || mode == "ask" else { return nil }
+
+        let fromSegment = String(afterFirstDot[afterFirstDot.index(after: secondDotIdx)...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard fromSegment.hasPrefix("from") else { return nil }
+        let afterFrom = fromSegment.dropFirst(4)
+        guard let firstAfterFrom = afterFrom.unicodeScalars.first, isAsciiWhitespace(firstAfterFrom) else {
+            return nil
+        }
+        let nameAndSlug = String(afterFrom).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let openParenIdx = nameAndSlug.lastIndex(of: "("), openParenIdx > nameAndSlug.startIndex else {
+            return nil
+        }
+        let beforeParen = nameAndSlug[..<openParenIdx]
+        guard let charBeforeParen = beforeParen.unicodeScalars.last, isAsciiWhitespace(charBeforeParen) else {
+            return nil
+        }
+        let fromName = String(beforeParen).trimmingCharacters(in: .whitespacesAndNewlines)
+        let slugStart = nameAndSlug.index(after: openParenIdx)
+        let slugEnd = nameAndSlug.index(before: nameAndSlug.endIndex)
+        guard slugStart < slugEnd else { return nil }
+        let fromSlug = String(nameAndSlug[slugStart..<slugEnd])
+        guard !fromName.isEmpty, isValidSlug(fromSlug) else { return nil }
+        return (mode, fromName, fromSlug)
+    }
+
+    private static func parseMainHandoffHeader(
+        _ firstLine: String
+    ) -> (projectName: String, projectSlug: String)? {
+        guard firstLine.hasPrefix(mainHandoffPrefix), firstLine.hasSuffix("`)") else {
+            return nil
+        }
+        let marker = " (`"
+        guard let markerRange = firstLine.range(of: marker, options: .backwards) else {
+            return nil
+        }
+        let nameStart = firstLine.index(firstLine.startIndex, offsetBy: mainHandoffPrefix.count)
+        guard nameStart <= markerRange.lowerBound else { return nil }
+        let projectName = String(firstLine[nameStart..<markerRange.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let slugEnd = firstLine.index(firstLine.endIndex, offsetBy: -2)
+        guard markerRange.upperBound < slugEnd else { return nil }
+        let projectSlug = String(firstLine[markerRange.upperBound..<slugEnd])
+        guard !projectName.isEmpty, isValidSlug(projectSlug) else { return nil }
+        return (projectName, projectSlug)
+    }
+
+    private static func parseRoutineHeader(
+        _ firstLine: String
+    ) -> (routineName: String, triggerKind: ProjectForwardedRoutineTriggerKind)? {
+        guard firstLine.hasPrefix(routinePrefix), firstLine.hasSuffix(")]") else {
+            return nil
+        }
+        let afterPrefix = firstLine.dropFirst(routinePrefix.count)
+        guard let firstScalar = afterPrefix.unicodeScalars.first, isAsciiWhitespace(firstScalar) else {
+            return nil
+        }
+        let inner = String(afterPrefix.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let openParenIdx = inner.lastIndex(of: "("), openParenIdx > inner.startIndex else {
+            return nil
+        }
+        let beforeParen = inner[..<openParenIdx]
+        guard let charBeforeParen = beforeParen.unicodeScalars.last, isAsciiWhitespace(charBeforeParen) else {
+            return nil
+        }
+        let routineName = String(beforeParen).trimmingCharacters(in: .whitespacesAndNewlines)
+        let triggerStart = inner.index(after: openParenIdx)
+        let triggerEnd = inner.index(before: inner.endIndex)
+        guard triggerStart < triggerEnd else { return nil }
+        let rawTrigger = String(inner[triggerStart..<triggerEnd])
+        guard !routineName.isEmpty, let triggerKind = ProjectForwardedRoutineTriggerKind(rawValue: rawTrigger) else {
+            return nil
+        }
+        return (routineName, triggerKind)
     }
 
     private static func parseWakeStateToken(_ token: String?) -> ProjectForwardedWakeState? {
@@ -106,17 +230,42 @@ public enum ProjectForwardedParser {
         }
     }
 
+    private static func splitWakeBullet(
+        _ bulletLine: String
+    ) -> (left: String, state: ProjectForwardedWakeState?)? {
+        let sep = " — "
+        let bodyStart = bulletLine.index(bulletLine.startIndex, offsetBy: min(2, bulletLine.count))
+        var searchStart = bodyStart
+        var fallbackLower: String.Index?
+
+        while searchStart < bulletLine.endIndex,
+            let sepRange = bulletLine.range(of: sep, range: searchStart..<bulletLine.endIndex)
+        {
+            fallbackLower = sepRange.lowerBound
+            let right = String(bulletLine[sepRange.upperBound...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let state = parseWakeStateToken(right.components(separatedBy: " · ").first) {
+                let left = String(bulletLine[bodyStart..<sepRange.lowerBound])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return (left, state)
+            }
+            searchStart = sepRange.upperBound
+        }
+
+        guard let fallbackLower else { return nil }
+        let left = String(bulletLine[bodyStart..<fallbackLower])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (left, nil)
+    }
+
     private static func parseSingleWakeBullet(
         _ bulletLine: String
     ) -> (threadTitle: String?, threadId: String?, routineName: String?, state: ProjectForwardedWakeState?) {
-        guard let sepRange = bulletLine.range(of: " — ") else {
+        guard let split = splitWakeBullet(bulletLine) else {
             return (nil, nil, nil, nil)
         }
-        let bodyStart = bulletLine.index(bulletLine.startIndex, offsetBy: min(2, bulletLine.count))
-        let left = String(bulletLine[bodyStart..<sepRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let right = String(bulletLine[sepRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstMeta = right.components(separatedBy: " · ").first
-        let state = parseWakeStateToken(firstMeta)
+        let left = split.left
+        let state = split.state
 
         if left.hasPrefix("[[thread:"), let closeRange = left.range(of: "]]") {
             let idStart = left.index(left.startIndex, offsetBy: 9)
@@ -144,7 +293,7 @@ public enum ProjectForwardedParser {
     }
 
     /// Parses a runtime-prefixed Projects v2 forwarded/injected `role: 'user'` turn.
-    /// Mirrors `parseProjectForwardedMessage` in `apps/desktop/src/shared/projects-forwarded.ts`.
+    /// Uses strictly linear `O(N)` header parsing mirroring `projects-forwarded.ts`.
     public static func parse(_ rawText: String) -> ParsedProjectForwardedMessage? {
         let normalized = rawText
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -154,13 +303,11 @@ public enum ProjectForwardedParser {
         let lines = normalized.components(separatedBy: "\n")
         let firstLine = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !firstLine.isEmpty else { return nil }
-        let firstRange = NSRange(location: 0, length: (firstLine as NSString).length)
 
-        if let match = threadUpdateHeaderRegex.firstMatch(in: firstLine, range: firstRange) {
+        if let coalescedCount = parseThreadUpdateHeader(firstLine) {
             let bullets = lines.filter { $0.hasPrefix("- ") }
             guard !bullets.isEmpty else { return nil }
-            let parsedCount = capture(match, at: 1, in: firstLine).flatMap(Int.init) ?? 0
-            let count = parsedCount >= 1 ? parsedCount : bullets.count
+            let count = coalescedCount >= 1 ? coalescedCount : bullets.count
             let single = count == 1
                 ? parseSingleWakeBullet(bullets[0])
                 : (threadTitle: nil, threadId: nil, routineName: nil, state: nil)
@@ -175,54 +322,40 @@ public enum ProjectForwardedParser {
             )
         }
 
-        if let match = crossProjectHeaderRegex.firstMatch(in: firstLine, range: firstRange) {
+        if let p2p = parseCrossProjectHeader(firstLine) {
             let secondLine = lines.count > 1 ? lines[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
             guard secondLine.hasPrefix("correlationId: ") else { return nil }
-            guard let mode = capture(match, at: 1, in: firstLine),
-                let fromName = capture(match, at: 2, in: firstLine)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                let fromSlug = capture(match, at: 3, in: firstLine)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !fromName.isEmpty,
-                !fromSlug.isEmpty
-            else { return nil }
             return ParsedProjectForwardedMessage(
                 kind: .crossProject,
-                mode: mode,
-                fromName: fromName,
-                fromSlug: fromSlug,
+                mode: p2p.mode,
+                fromName: p2p.fromName,
+                fromSlug: p2p.fromSlug,
                 body: normalized
             )
         }
 
-        if let match = mainHandoffHeaderRegex.firstMatch(in: firstLine, range: firstRange) {
-            guard lines.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "## Next Steps" }) else {
-                return nil
+        if let handoff = parseMainHandoffHeader(firstLine) {
+            let hasMarker = lines.contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed == "## Next Steps" || trimmed == "## Active work"
             }
-            guard let projectName = capture(match, at: 1, in: firstLine)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                let projectSlug = capture(match, at: 2, in: firstLine)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !projectName.isEmpty,
-                !projectSlug.isEmpty
-            else { return nil }
+            guard hasMarker else { return nil }
             return ParsedProjectForwardedMessage(
                 kind: .mainHandoff,
-                projectName: projectName,
-                projectSlug: projectSlug,
+                projectName: handoff.projectName,
+                projectSlug: handoff.projectSlug,
                 body: normalized
             )
         }
 
-        if let match = routineHeaderRegex.firstMatch(in: firstLine, range: firstRange) {
+        if let routine = parseRoutineHeader(firstLine) {
             guard lines.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == routineNoOutputFooter }) else {
                 return nil
             }
-            guard let routineName = capture(match, at: 1, in: firstLine)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                let rawTrigger = capture(match, at: 2, in: firstLine),
-                let triggerKind = ProjectForwardedRoutineTriggerKind(rawValue: rawTrigger),
-                !routineName.isEmpty
-            else { return nil }
             return ParsedProjectForwardedMessage(
                 kind: .routineTrigger,
-                routineName: routineName,
-                triggerKind: triggerKind,
+                routineName: routine.routineName,
+                triggerKind: routine.triggerKind,
                 body: normalized
             )
         }

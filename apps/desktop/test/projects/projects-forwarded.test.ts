@@ -115,6 +115,34 @@ const MAIN_HANDOFF = [
   '- Run `vela project info` first to load project goal.',
 ].join('\n')
 
+const LEGACY_MAIN_HANDOFF = [
+  '# Project Main Coordinator Handoff — Vela Core (`vela-core`)',
+  '',
+  '## Project Goal',
+  'Ship Projects v2 cleanly.',
+  '',
+  '## Active work',
+  '- [[thread:thr_1]] **Fix auth** (claude)',
+].join('\n')
+
+const EMDASH_TITLE_THREAD_UPDATE = [
+  '[Project Thread Update]',
+  '',
+  '- [[thread:thr_em]] (Refactor auth — phase 2) — completed · claude',
+  '',
+  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+].join('\n')
+
+const HC_QUOTED_THREAD_UPDATE = [
+  '[Project Thread Update]',
+  '',
+  '- [[thread:thr_hc]] (Check subagent output) — completed · claude',
+  '  Output (head 1/3 + tail 2/3):',
+  '  <hc from="sub1">All checks passed</hc>',
+  '',
+  'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
+].join('\n')
+
 const ROUTINE_TRIGGER = [
   '[Routine: Nightly Audit (cron)]',
   'Run dependency checks and summarize regressions.',
@@ -168,6 +196,22 @@ describe('parseProjectForwardedMessage', () => {
       body: MAIN_HANDOFF,
     })
 
+    expect(parseProjectForwardedMessage(LEGACY_MAIN_HANDOFF)).toEqual({
+      kind: 'main_handoff',
+      projectName: 'Vela Core',
+      projectSlug: 'vela-core',
+      body: LEGACY_MAIN_HANDOFF,
+    })
+
+    expect(parseProjectForwardedMessage(EMDASH_TITLE_THREAD_UPDATE)).toEqual({
+      kind: 'thread_update',
+      count: 1,
+      threadId: 'thr_em',
+      threadTitle: 'Refactor auth — phase 2',
+      state: 'completed',
+      body: EMDASH_TITLE_THREAD_UPDATE,
+    })
+
     expect(parseProjectForwardedMessage(ROUTINE_TRIGGER)).toEqual({
       kind: 'routine_trigger',
       routineName: 'Nightly Audit',
@@ -196,6 +240,21 @@ describe('parseProjectForwardedMessage', () => {
     expect(
       parseProjectForwardedMessage('[Routine: Check (manual)]\nhello'),
     ).toBeNull()
+  })
+
+  test('stays strictly linear O(N) on 50 KB adversarial whitespace headers (zero ReDoS)', () => {
+    const spaces = ' '.repeat(50_000)
+    const inputs = [
+      `[Routine: ${spaces}]`,
+      `[Cross-Project Message · ask · from ${spaces}!`,
+      `# Project Main Coordinator Handoff — ${spaces}!`,
+      `[Project Thread Update · ${spaces}!]`,
+    ]
+    const started = performance.now()
+    for (const input of inputs) {
+      expect(parseProjectForwardedMessage(input)).toBeNull()
+    }
+    expect(performance.now() - started).toBeLessThan(50)
   })
 
   test('classifies leading thread prompts while preserving routine trigger metadata', () => {
@@ -273,7 +332,7 @@ describe('ProjectForwardedTurn formatting & default-collapsed rendering', () => 
     )
   })
 
-  test('renders default-collapsed disclosure without data-role=user or expanded body', () => {
+  test('renders default-collapsed disclosure with hidden find-revealable body and no data-role=user', () => {
     const item = parseProjectForwardedMessage(SINGLE_THREAD_UPDATE)!
     const html = renderToStaticMarkup(
       createElement(
@@ -286,8 +345,10 @@ describe('ProjectForwardedTurn formatting & default-collapsed rendering', () => 
     expect(html).toContain('data-project-forwarded="thread_update"')
     expect(html).toContain('aria-expanded="false"')
     expect(html).not.toContain('data-role="user"')
-    expect(html).not.toContain('data-project-forwarded-body=')
-    expect(html).not.toContain('Sign in required')
+    expect(html).toContain('data-find-revealable="true"')
+    expect(html).toContain('data-open="false"')
+    expect(html).toContain('hidden=""')
+    expect(html).toContain('Sign in required')
   })
 })
 
@@ -331,6 +392,16 @@ describe('Herdr message actions exclude folded forwarded turns', () => {
     expect(actions.get('a2')?.onRetry).toBeUndefined()
     expect(actions.has('u3')).toBe(true)
     expect(actions.get('a3')?.onRetry).toBeDefined()
+
+    // Forwarded updates quoting <hc> markup in Output still take precedence and clear lastTurn.
+    const hcQuotedTargets = collectHerdrRetryTargets([
+      makeMsg('h1', 'user', 'Kick off check'),
+      makeMsg('ha1', 'assistant', 'Started.'),
+      makeMsg('h2', 'user', HC_QUOTED_THREAD_UPDATE),
+      makeMsg('ha2', 'assistant', 'Saw subagent completion.'),
+    ])
+    expect(hcQuotedTargets.has('h2')).toBe(false)
+    expect(hcQuotedTargets.has('ha2')).toBe(false)
   })
 
   test('excludes leading forwarded prompt on vela.role=thread when hasEarlier is false', () => {

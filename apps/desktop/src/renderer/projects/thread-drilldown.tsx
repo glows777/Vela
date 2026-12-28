@@ -466,10 +466,17 @@ export function ThreadDrilldown({
   const hasLeadContent = Boolean(
     leadingForwarded || (todoSummary && todoSummary.total > 0) || showReadError,
   )
+  const leadingMessageId = drilldownView.forwardedPrompt
+    ? drilldownView.baseMessages[0]?.id
+    : undefined
   const leadSlots = hasLeadContent ? (
     <div className="flex flex-col gap-3 -mb-2.5">
       {leadingForwarded ? (
-        <ProjectForwardedTurn item={leadingForwarded} />
+        <ProjectForwardedTurn
+          key={leadingMessageId ?? 'forwarded'}
+          messageId={leadingMessageId}
+          item={leadingForwarded}
+        />
       ) : null}
 
       {todoSummary && todoSummary.total > 0 ? (

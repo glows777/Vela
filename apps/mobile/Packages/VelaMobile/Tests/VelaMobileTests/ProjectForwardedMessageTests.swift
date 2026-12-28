@@ -41,6 +41,24 @@ struct ProjectForwardedMessageTests {
     - Run `vela project info` first.
     """
 
+    private static let legacyMainHandoff = """
+    # Project Main Coordinator Handoff — Vela Core (`vela-core`)
+
+    ## Project Goal
+    Ship Projects v2 cleanly.
+
+    ## Active work
+    - [[thread:thr_1]] **Fix auth** (claude)
+    """
+
+    private static let emDashTitleUpdate = """
+    [Project Thread Update]
+
+    - [[thread:thr_em]] (Refactor auth — phase 2) — completed · claude
+
+    Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).
+    """
+
     private static let routineTrigger = """
     [Routine: Nightly Audit (cron)]
     Run dependency checks and summarize regressions.
@@ -72,6 +90,17 @@ struct ProjectForwardedMessageTests {
         #expect(handoff.projectName == "Vela Core")
         #expect(handoff.projectSlug == "vela-core")
 
+        let legacyHandoff = try #require(ProjectForwardedParser.parse(Self.legacyMainHandoff))
+        #expect(legacyHandoff.kind == .mainHandoff)
+        #expect(legacyHandoff.projectName == "Vela Core")
+        #expect(legacyHandoff.projectSlug == "vela-core")
+
+        let emDash = try #require(ProjectForwardedParser.parse(Self.emDashTitleUpdate))
+        #expect(emDash.kind == .threadUpdate)
+        #expect(emDash.threadId == "thr_em")
+        #expect(emDash.threadTitle == "Refactor auth — phase 2")
+        #expect(emDash.state == .completed)
+
         let routine = try #require(ProjectForwardedParser.parse(Self.routineTrigger))
         #expect(routine.kind == .routineTrigger)
         #expect(routine.routineName == "Nightly Audit")
@@ -85,6 +114,22 @@ struct ProjectForwardedMessageTests {
         #expect(ProjectForwardedParser.parse("[Cross-Project Message · notify · from Foo (foo)]\nhi") == nil)
         #expect(ProjectForwardedParser.parse("# Project Main Coordinator Handoff — Foo (`foo`)\nhi") == nil)
         #expect(ProjectForwardedParser.parse("[Routine: Check (manual)]\nhi") == nil)
+    }
+
+    @Test("Stays strictly linear O(N) on 50 KB adversarial whitespace headers")
+    func staysLinearOnAdversarialWhitespace() {
+        let spaces = String(repeating: " ", count: 50_000)
+        let inputs = [
+            "[Routine: \(spaces)]",
+            "[Cross-Project Message · ask · from \(spaces)!",
+            "# Project Main Coordinator Handoff — \(spaces)!",
+            "[Project Thread Update · \(spaces)!]",
+        ]
+        let start = Date()
+        for input in inputs {
+            #expect(ProjectForwardedParser.parse(input) == nil)
+        }
+        #expect(Date().timeIntervalSince(start) < 0.5)
     }
 
     @Test("Classifies leading worker thread prompts with routine precedence")

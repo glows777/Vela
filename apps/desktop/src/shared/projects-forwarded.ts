@@ -1,8 +1,8 @@
 /**
- * Pure classifier for Vela Projects v2 runtime-forwarded and system-injected
- * `role: 'user'` turns (thread wake updates, cross-project P2P deliveries,
- * Main Coordinator handoff bootstraps, routine triggers, and leading thread
- * task prompts).
+ * Pure linear-time classifier for Vela Projects v2 runtime-forwarded and
+ * system-injected `role: 'user'` turns (thread wake updates, cross-project P2P
+ * deliveries, Main Coordinator handoff bootstraps, routine triggers, and leading
+ * thread task prompts).
  *
  * Strictly free of Node, Electron, Bun, DOM, and React imports so Desktop
  * main/renderer, Mobile Bridge, and tests share one exact parser contract.
@@ -52,15 +52,156 @@ export type ParsedProjectForwardedMessage =
       body: string
     }
 
-const THREAD_UPDATE_HEADER_RE =
-  /^\[Project Thread Update(?:\s*·\s*(\d+)\s+updates?\s+coalesced)?\]$/
-const CROSS_PROJECT_HEADER_RE =
-  /^\[Cross-Project Message\s*·\s*(notify|ask)\s*·\s*from\s+(.+)\s+\(([a-z0-9][a-z0-9-]*)\)\]$/
-const MAIN_HANDOFF_HEADER_RE =
-  /^# Project Main Coordinator Handoff — (.+) \(`([a-z0-9][a-z0-9-]*)`\)$/
-const ROUTINE_HEADER_RE = /^\[Routine:\s+(.+)\s+\((cron|webhook|manual)\)\]$/
+const THREAD_UPDATE_PREFIX = '[Project Thread Update'
+const CROSS_PROJECT_PREFIX = '[Cross-Project Message'
+const MAIN_HANDOFF_PREFIX = '# Project Main Coordinator Handoff — '
+const ROUTINE_PREFIX = '[Routine:'
 const ROUTINE_NO_OUTPUT_FOOTER =
   'If nothing requires action or reporting, reply with exactly: (no output)'
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12
+}
+
+function isValidSlug(value: string): boolean {
+  if (!value) return false
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    const isLower = c >= 97 && c <= 122
+    const isDigit = c >= 48 && c <= 57
+    const isHyphen = c === 45
+    if (i === 0 ? !isLower && !isDigit : !isLower && !isDigit && !isHyphen) {
+      return false
+    }
+  }
+  return true
+}
+
+function isDigitsOnly(value: string): boolean {
+  if (!value) return false
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c < 48 || c > 57) return false
+  }
+  return true
+}
+
+function parseThreadUpdateHeader(
+  firstLine: string,
+): { matched: true; coalescedCount: number } | null {
+  if (firstLine === '[Project Thread Update]') {
+    return { matched: true, coalescedCount: 0 }
+  }
+  if (!firstLine.startsWith(THREAD_UPDATE_PREFIX) || !firstLine.endsWith(']')) {
+    return null
+  }
+  const inner = firstLine.slice(THREAD_UPDATE_PREFIX.length, -1).trim()
+  if (!inner.startsWith('·')) return null
+  const afterDot = inner.slice(1).trim()
+  let suffix = ''
+  if (afterDot.endsWith('updates coalesced')) {
+    suffix = 'updates coalesced'
+  } else if (afterDot.endsWith('update coalesced')) {
+    suffix = 'update coalesced'
+  } else {
+    return null
+  }
+  const beforeSuffix = afterDot.slice(0, afterDot.length - suffix.length)
+  if (
+    beforeSuffix.length === 0 ||
+    !isAsciiWhitespace(beforeSuffix.charCodeAt(beforeSuffix.length - 1))
+  ) {
+    return null
+  }
+  const digits = beforeSuffix.trim()
+  if (!isDigitsOnly(digits)) return null
+  const count = Number.parseInt(digits, 10)
+  return Number.isSafeInteger(count) && count >= 1
+    ? { matched: true, coalescedCount: count }
+    : null
+}
+
+function parseCrossProjectHeader(
+  firstLine: string,
+): { mode: 'notify' | 'ask'; fromName: string; fromSlug: string } | null {
+  if (
+    !firstLine.startsWith(CROSS_PROJECT_PREFIX) ||
+    !firstLine.endsWith(')]')
+  ) {
+    return null
+  }
+  const restAfterPrefix = firstLine
+    .slice(CROSS_PROJECT_PREFIX.length, -1)
+    .trim()
+  if (!restAfterPrefix.startsWith('·')) return null
+  const afterFirstDot = restAfterPrefix.slice(1).trim()
+  const secondDotIdx = afterFirstDot.indexOf('·')
+  if (secondDotIdx < 0) return null
+  const mode = afterFirstDot.slice(0, secondDotIdx).trim()
+  if (mode !== 'notify' && mode !== 'ask') return null
+
+  const fromSegment = afterFirstDot.slice(secondDotIdx + 1).trim()
+  if (
+    !fromSegment.startsWith('from') ||
+    fromSegment.length <= 4 ||
+    !isAsciiWhitespace(fromSegment.charCodeAt(4))
+  ) {
+    return null
+  }
+  const nameAndSlug = fromSegment.slice(4).trim()
+  const openParenIdx = nameAndSlug.lastIndexOf('(')
+  if (openParenIdx <= 0) return null
+  if (!isAsciiWhitespace(nameAndSlug.charCodeAt(openParenIdx - 1))) return null
+  const fromName = nameAndSlug.slice(0, openParenIdx).trim()
+  const fromSlug = nameAndSlug.slice(openParenIdx + 1, -1)
+  if (!fromName || !isValidSlug(fromSlug)) return null
+  return { mode, fromName, fromSlug }
+}
+
+function parseMainHandoffHeader(
+  firstLine: string,
+): { projectName: string; projectSlug: string } | null {
+  if (!firstLine.startsWith(MAIN_HANDOFF_PREFIX) || !firstLine.endsWith('`)')) {
+    return null
+  }
+  const slugStartMarker = ' (`'
+  const markerIdx = firstLine.lastIndexOf(slugStartMarker)
+  if (markerIdx < MAIN_HANDOFF_PREFIX.length) return null
+  const projectName = firstLine
+    .slice(MAIN_HANDOFF_PREFIX.length, markerIdx)
+    .trim()
+  const projectSlug = firstLine.slice(markerIdx + slugStartMarker.length, -2)
+  if (!projectName || !isValidSlug(projectSlug)) return null
+  return { projectName, projectSlug }
+}
+
+function parseRoutineHeader(firstLine: string): {
+  routineName: string
+  triggerKind: ProjectForwardedRoutineTriggerKind
+} | null {
+  if (!firstLine.startsWith(ROUTINE_PREFIX) || !firstLine.endsWith(')]')) {
+    return null
+  }
+  if (
+    firstLine.length <= ROUTINE_PREFIX.length + 2 ||
+    !isAsciiWhitespace(firstLine.charCodeAt(ROUTINE_PREFIX.length))
+  ) {
+    return null
+  }
+  const inner = firstLine.slice(ROUTINE_PREFIX.length, -1).trim()
+  const openParenIdx = inner.lastIndexOf('(')
+  if (openParenIdx <= 0) return null
+  if (!isAsciiWhitespace(inner.charCodeAt(openParenIdx - 1))) return null
+  const routineName = inner.slice(0, openParenIdx).trim()
+  const trigger = inner.slice(openParenIdx + 1, -1)
+  if (
+    !routineName ||
+    (trigger !== 'cron' && trigger !== 'webhook' && trigger !== 'manual')
+  ) {
+    return null
+  }
+  return { routineName, triggerKind: trigger }
+}
 
 function parseWakeStateToken(
   token: string | undefined,
@@ -72,17 +213,39 @@ function parseWakeStateToken(
   return undefined
 }
 
+function splitWakeBullet(
+  bulletLine: string,
+): { left: string; state?: ProjectForwardedWakeState } | null {
+  const sep = ' — '
+  let fallbackIdx = -1
+  let searchFrom = 2
+  while (searchFrom < bulletLine.length) {
+    const idx = bulletLine.indexOf(sep, searchFrom)
+    if (idx < 0) break
+    fallbackIdx = idx
+    const right = bulletLine.slice(idx + sep.length).trim()
+    const state = parseWakeStateToken(right.split(' · ')[0])
+    if (state) {
+      return {
+        left: bulletLine.slice(2, idx).trim(),
+        state,
+      }
+    }
+    searchFrom = idx + sep.length
+  }
+  if (fallbackIdx < 0) return null
+  return { left: bulletLine.slice(2, fallbackIdx).trim() }
+}
+
 function parseSingleWakeBullet(bulletLine: string): {
   threadTitle?: string
   threadId?: string
   routineName?: string
   state?: ProjectForwardedWakeState
 } {
-  const sepIdx = bulletLine.indexOf(' — ')
-  if (sepIdx < 0) return {}
-  const left = bulletLine.slice(2, sepIdx).trim()
-  const right = bulletLine.slice(sepIdx + 3).trim()
-  const state = parseWakeStateToken(right.split(' · ')[0])
+  const split = splitWakeBullet(bulletLine)
+  if (!split) return {}
+  const { left, state } = split
 
   if (left.startsWith('[[thread:')) {
     const closeIdx = left.indexOf(']]')
@@ -114,8 +277,8 @@ function parseSingleWakeBullet(bulletLine: string): {
 
 /**
  * Parses a runtime-prefixed Projects v2 forwarded/injected `role: 'user'` message.
- * Requires both the exact runtime header line and its structural envelope marker
- * so ordinary human messages quoting a tag mid-text never false-trigger.
+ * Uses strictly linear `O(N)` header parsing and requires each envelope's structural
+ * body marker so ordinary human messages never false-trigger or stall the UI thread.
  */
 export function parseProjectForwardedMessage(
   rawText: string,
@@ -126,14 +289,13 @@ export function parseProjectForwardedMessage(
   const firstLine = lines[0]?.trim() ?? ''
   if (!firstLine) return null
 
-  const updateMatch = THREAD_UPDATE_HEADER_RE.exec(firstLine)
-  if (updateMatch) {
+  const updateHeader = parseThreadUpdateHeader(firstLine)
+  if (updateHeader) {
     const bullets = lines.filter((line) => line.startsWith('- '))
     if (bullets.length === 0) return null
-    const parsedCount = updateMatch[1] ? Number.parseInt(updateMatch[1], 10) : 0
     const count =
-      Number.isFinite(parsedCount) && parsedCount >= 1
-        ? parsedCount
+      updateHeader.coalescedCount >= 1
+        ? updateHeader.coalescedCount
         : bullets.length
     const single = count === 1 ? parseSingleWakeBullet(bullets[0]!) : {}
     return {
@@ -144,49 +306,39 @@ export function parseProjectForwardedMessage(
     }
   }
 
-  const p2pMatch = CROSS_PROJECT_HEADER_RE.exec(firstLine)
-  if (p2pMatch) {
+  const p2pHeader = parseCrossProjectHeader(firstLine)
+  if (p2pHeader) {
     const secondLine = lines[1]?.trim() ?? ''
     if (!secondLine.startsWith('correlationId: ')) return null
-    const mode = p2pMatch[1] as 'notify' | 'ask'
-    const fromName = p2pMatch[2]!.trim()
-    const fromSlug = p2pMatch[3]!.trim()
-    if (!fromName || !fromSlug) return null
     return {
       kind: 'cross_project',
-      mode,
-      fromName,
-      fromSlug,
+      ...p2pHeader,
       body: normalized,
     }
   }
 
-  const handoffMatch = MAIN_HANDOFF_HEADER_RE.exec(firstLine)
-  if (handoffMatch) {
-    if (!lines.some((line) => line.trim() === '## Next Steps')) return null
-    const projectName = handoffMatch[1]!.trim()
-    const projectSlug = handoffMatch[2]!.trim()
-    if (!projectName || !projectSlug) return null
+  const handoffHeader = parseMainHandoffHeader(firstLine)
+  if (handoffHeader) {
+    const hasMarker = lines.some((line) => {
+      const trimmed = line.trim()
+      return trimmed === '## Next Steps' || trimmed === '## Active work'
+    })
+    if (!hasMarker) return null
     return {
       kind: 'main_handoff',
-      projectName,
-      projectSlug,
+      ...handoffHeader,
       body: normalized,
     }
   }
 
-  const routineMatch = ROUTINE_HEADER_RE.exec(firstLine)
-  if (routineMatch) {
+  const routineHeader = parseRoutineHeader(firstLine)
+  if (routineHeader) {
     if (!lines.some((line) => line.trim() === ROUTINE_NO_OUTPUT_FOOTER)) {
       return null
     }
-    const routineName = routineMatch[1]!.trim()
-    const triggerKind = routineMatch[2] as ProjectForwardedRoutineTriggerKind
-    if (!routineName) return null
     return {
       kind: 'routine_trigger',
-      routineName,
-      triggerKind,
+      ...routineHeader,
       body: normalized,
     }
   }
@@ -199,6 +351,17 @@ export function isProjectThreadTerminal(
   terminal: Pick<HerdrTerminal, 'labels'> | null | undefined,
 ): boolean {
   return terminal?.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'thread'
+}
+
+/** Resolves whether index-0 leading user turn should collapse as a thread's forwarded task prompt. */
+export function resolveFoldLeadingForwardedPrompt(
+  mode: boolean | 'auto' | undefined,
+  terminal: Pick<HerdrTerminal, 'labels'> | null | undefined,
+  hasEarlier: boolean,
+): boolean {
+  if (hasEarlier || mode === false) return false
+  if (mode === true) return true
+  return isProjectThreadTerminal(terminal)
 }
 
 /**

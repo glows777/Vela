@@ -112,6 +112,17 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
         pinned: false,
         archived: false,
         mainTerminalAddress: mainAddr,
+        previousMainSessions: [
+          {
+            id: 'main_prev_1',
+            terminalAddress: 'local/proj-duplex-prev-main',
+            engine: 'agy',
+            model: 'gemini-4-neon-medium',
+            startedAt: now - 120_000,
+            handedOffAt: now - 30_000,
+            readOnly: true,
+          },
+        ],
         createdAt: now - 60_000,
         updatedAt: now - 60_000,
       },
@@ -359,6 +370,24 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
             totalLines: threadMessages.length,
           }
         }
+        if (addr === 'local/proj-duplex-prev-main') {
+          return {
+            terminal: addr,
+            binding: {
+              kind: 'file',
+              engine: 'agy',
+              sessionId: 'sess-prev-main',
+              source: 'label',
+            },
+            messages: [
+              makeMsg(addr, cfg.mainMsgs[0]!, 0),
+              makeMsg(addr, cfg.mainMsgs[4]!, 1),
+              makeMsg(addr, cfg.mainMsgs[2]!, 2),
+            ],
+            hasEarlier: false,
+            totalLines: 3,
+          }
+        }
         return await origGetTx(addr)
       }
       const origInfo = w.vela.projects.info.bind(w.vela.projects)
@@ -450,8 +479,16 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
       ).toBe('false')
     }
     expect(
-      await mainPane.locator('[data-project-forwarded-body]').count(),
+      await mainPane
+        .locator('[data-project-forwarded-body][data-open="true"]')
+        .count(),
     ).toBe(0)
+    expect(
+      await mainPane
+        .locator('[data-project-forwarded-body]')
+        .first()
+        .isVisible(),
+    ).toBe(false)
 
     const mainUserBubbles = mainPane.locator('[data-role="user"]')
     expect(await mainUserBubbles.count()).toBe(1)
@@ -470,7 +507,7 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     const expandedBody = singleUpdateRow.locator(
       '[data-project-forwarded-body="thread_update"]',
     )
-    await expandedBody.waitFor()
+    await expandedBody.waitFor({ state: 'visible' })
     expect(await expandedBody.innerText()).toContain('Sign in required')
     const overflowPx = await expandedBody.evaluate(
       (el) => el.scrollWidth - el.clientWidth,
@@ -478,6 +515,38 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     expect(overflowPx).toBeLessThanOrEqual(1)
     await singleToggle.click()
     expect(await singleToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(await expandedBody.isVisible()).toBe(false)
+
+    // Session Find (⌘F / Ctrl+F) discovers text inside a collapsed forwarded body and auto-reveals it.
+    const findMod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await page.keyboard.press(`${findMod}+KeyF`)
+    const findInput = mainPane.locator('input[placeholder*="Find"]').first()
+    await findInput.waitFor({ state: 'visible' })
+    await findInput.fill('Sign in required')
+    await waitUntil(
+      async () =>
+        (await singleToggle.getAttribute('aria-expanded')) === 'true' &&
+        (await expandedBody.isVisible()),
+      'session find auto-revealed collapsed forwarded message body',
+    )
+    await page.keyboard.press('Escape')
+
+    // Previous main sessions archive dialog also folds runtime-injected forwarded messages.
+    await mainPane.locator('[data-project-more-btn="true"]').click()
+    await page.locator('[data-project-menu-prev-mains="true"]').click()
+    const prevDialog = page.locator('[role="dialog"]').last()
+    await prevDialog.waitFor({ state: 'visible' })
+    await waitUntil(
+      async () =>
+        (await prevDialog.locator('[data-project-forwarded]').count()) === 2,
+      'archived PreviousMainSessionsDialog folded 2 runtime-injected messages',
+    )
+    expect(await prevDialog.locator('[data-role="user"]').count()).toBe(1)
+    await page.keyboard.press('Escape')
+    await waitUntil(
+      async () => (await page.locator('[role="dialog"]').count()) === 0,
+      'PreviousMainSessionsDialog closed',
+    )
 
     // Right-panel ThreadDrilldown folds leading forwarded prompt while keeping human steer as user bubble.
     await page.locator('[data-thread-row="th-1"]').click()
@@ -519,7 +588,7 @@ test('Projects v2 forwarded & runtime-injected messages default-collapse across 
     const fsBody = fullscreen.locator(
       '[data-project-forwarded-body="forwarded_prompt"]',
     )
-    await fsBody.waitFor()
+    await fsBody.waitFor({ state: 'visible' })
     expect(await fsBody.innerText()).toContain('Check timeline.py')
 
     expect(pageErrors).toEqual([])

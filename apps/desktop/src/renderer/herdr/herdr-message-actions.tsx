@@ -24,8 +24,8 @@ import {
 } from '../../shared/herdr.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
-  isProjectThreadTerminal,
   parseProjectForwardedMessage,
+  resolveFoldLeadingForwardedPrompt,
 } from '../../shared/projects-forwarded.ts'
 import {
   composerDraft,
@@ -88,7 +88,6 @@ export function collectHerdrRetryTargets(
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!
     if (message.role === 'user') {
-      if (extractHcReports(message.text).length > 0) continue
       if (
         parseProjectForwardedMessage(message.text) ||
         (options?.foldLeadingUserMessage && index === 0)
@@ -96,6 +95,7 @@ export function collectHerdrRetryTargets(
         lastTurn = undefined
         continue
       }
+      if (extractHcReports(message.text).length > 0) continue
       const cleaned = parseHerdrMessageAttachments(message.text).text.trim()
       if (cleaned) {
         lastTurn = { messageId: message.id, prompt: cleaned }
@@ -224,16 +224,7 @@ export function buildHerdrMessageActions({
 }
 
 /** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
-export function resolveFoldLeadingForwardedPrompt(
-  mode: boolean | 'auto' | undefined,
-  terminal: Pick<HerdrTerminal, 'labels'> | null | undefined,
-  hasEarlier: boolean,
-): boolean {
-  if (hasEarlier || mode === false) return false
-  if (mode === true) return true
-  return isProjectThreadTerminal(terminal)
-}
-
+/** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
 export function buildHerdrTranscriptActionsMap({
   messages,
   assistantLabel,

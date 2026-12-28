@@ -21,6 +21,7 @@ import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
 import {
   classifyLeadingThreadForwardedMessage,
   parseProjectForwardedMessage,
+  resolveFoldLeadingForwardedPrompt,
 } from '../../shared/projects-forwarded.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
@@ -39,7 +40,6 @@ import {
 import {
   buildHerdrTranscriptActionsMap,
   type HerdrMessageActionCallbacks,
-  resolveFoldLeadingForwardedPrompt,
 } from './herdr-message-actions.tsx'
 import { HerdrSlashEchoCard } from './herdr-slash-echo-card.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
@@ -336,17 +336,6 @@ export function useHerdrConversationSource({
           onDismiss: handleDismissEcho,
         })
       }
-      const hcReports =
-        message.role === 'user' ? extractHcReports(message.text) : []
-      if (hcReports.length > 0 && message.role === 'user') {
-        return createElement(HerdrHcReportTurn, {
-          key: message.id,
-          messageId: message.id,
-          reports: hcReports,
-          onSelectTerminal,
-          resolveTarget,
-        })
-      }
       const isPending = optimisticIds.has(message.id)
       if (message.role === 'user') {
         const runtimeForwarded = parseProjectForwardedMessage(message.text)
@@ -366,6 +355,16 @@ export function useHerdrConversationSource({
               item: leading,
             })
           }
+        }
+        const hcReports = extractHcReports(message.text)
+        if (hcReports.length > 0) {
+          return createElement(HerdrHcReportTurn, {
+            key: message.id,
+            messageId: message.id,
+            reports: hcReports,
+            onSelectTerminal,
+            resolveTarget,
+          })
         }
         const parsed = parseHerdrMessageAttachments(message.text)
         const extra = optimisticAttachments?.get(message.id)

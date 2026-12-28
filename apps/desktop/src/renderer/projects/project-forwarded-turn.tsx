@@ -4,13 +4,15 @@
  * Main Coordinator handoff bootstraps, routine triggers, and leading thread
  * task prompts).
  *
- * Intentionally omits `data-role="user"` so keyboard turn-jumping (`⌘⌥↑/↓`)
- * targets human prompts while keeping `data-reading-id` for scroll anchors and
- * in-session find (`⌘F`).
+ * Keeps the collapsed body mounted with `hidden` + `data-find-revealable="true"`
+ * so in-session find (`⌘F`) discovers matches inside collapsed messages and
+ * auto-reveals only the active match. Intentionally omits `data-role="user"` so
+ * keyboard turn-jumping (`⌥⌘↑/↓`) targets human prompts while keeping
+ * `data-reading-id` for scroll anchors and find highlighting.
  */
 
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   ParsedProjectForwardedMessage,
@@ -82,7 +84,16 @@ export function ProjectForwardedTurn({
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const label = formatProjectForwardedLabel(item, t)
+
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    const handleFindReveal = () => setOpen(true)
+    el.addEventListener('vela:find-reveal', handleFindReveal)
+    return () => el.removeEventListener('vela:find-reveal', handleFindReveal)
+  }, [])
 
   return (
     <div
@@ -104,14 +115,17 @@ export function ProjectForwardedTurn({
           <ChevronRight size={13} className="flex-none" aria-hidden="true" />
         )}
       </button>
-      {open ? (
-        <div
-          className={styles.forwardedBox}
-          data-project-forwarded-body={item.kind}
-        >
-          {item.body}
-        </div>
-      ) : null}
+      <div
+        ref={bodyRef}
+        hidden={!open}
+        aria-hidden={!open || undefined}
+        data-find-revealable="true"
+        data-open={open ? 'true' : 'false'}
+        data-project-forwarded-body={item.kind}
+        className={styles.forwardedBox}
+      >
+        {item.body}
+      </div>
     </div>
   )
 }

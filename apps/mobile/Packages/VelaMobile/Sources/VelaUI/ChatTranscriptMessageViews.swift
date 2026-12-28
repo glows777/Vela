@@ -30,7 +30,11 @@ struct ChatUserTurnView: View {
         }()
 
         if let forwarded {
-            ProjectForwardedDisclosureView(item: forwarded, textSize: textSize)
+            ProjectForwardedDisclosureView(
+                item: forwarded,
+                textSize: textSize,
+                highlighted: highlighted
+            )
         } else {
             userTurnContent(sourceText: sourceText, colors: colors)
         }
