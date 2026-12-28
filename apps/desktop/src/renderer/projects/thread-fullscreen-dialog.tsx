@@ -199,6 +199,7 @@ export function ThreadFullscreenDialog({
             snapshot={herdrSnapshot}
             herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
             isMac={isMac}
+            foldLeadingForwardedPrompt
             allowShortcutsInDialog
             topbarExtraRight={extraTopbarControls}
             onRemoved={onClose}

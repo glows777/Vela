@@ -14,6 +14,7 @@ import type {
   ProjectRecord,
   ProjectThreadRef,
 } from '../../shared/projects.ts'
+import { parseProjectForwardedMessage } from '../../shared/projects-forwarded.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { MessageView } from '../components/message.tsx'
@@ -27,6 +28,7 @@ import {
   ProjectFormDialogFooter,
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
+import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { sendP2PMessageV2, spawnProjectThread } from './projects-actions.ts'
 
 const ENGINES: readonly ProjectEngineId[] = [
@@ -265,16 +267,31 @@ export function PreviousMainSessionsDialog({
                   {t('projects.mainHistory.emptyMessages')}
                 </p>
               ) : (
-                messages.map((msg) => (
-                  <MessageView
-                    key={msg.id}
-                    message={msg}
-                    assistantLabel={herdrAssistantLabel(
-                      selected?.engine ?? 'vela',
-                    )}
-                    hideActions
-                  />
-                ))
+                messages.map((msg) => {
+                  const forwarded =
+                    msg.role === 'user'
+                      ? parseProjectForwardedMessage(msg.text)
+                      : null
+                  if (forwarded) {
+                    return (
+                      <ProjectForwardedTurn
+                        key={msg.id}
+                        messageId={msg.id}
+                        item={forwarded}
+                      />
+                    )
+                  }
+                  return (
+                    <MessageView
+                      key={msg.id}
+                      message={msg}
+                      assistantLabel={herdrAssistantLabel(
+                        selected?.engine ?? 'vela',
+                      )}
+                      hideActions
+                    />
+                  )
+                })
               )}
             </div>
           </div>

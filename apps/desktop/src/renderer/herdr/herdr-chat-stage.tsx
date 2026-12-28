@@ -83,6 +83,7 @@ export type HerdrChatViewProps = {
   topbarExtraRight?: ReactNode
   streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
   disableDrawer?: boolean
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   shortcutsDisabled?: boolean
   allowShortcutsInDialog?: boolean
   sidebarCollapsed?: boolean

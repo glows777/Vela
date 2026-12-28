@@ -81,6 +81,7 @@ export function HerdrChatStageBody({
   optimisticAttachments,
   loadingEarlier,
   loadEarlierError,
+  foldLeadingForwardedPrompt = 'auto',
   awaitingTranscript,
   showColdLoading,
   onLoadEarlier,
@@ -110,6 +111,7 @@ export function HerdrChatStageBody({
   optimisticAttachments: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
   loadingEarlier: boolean
   loadEarlierError: string | null
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   awaitingTranscript: boolean
   showColdLoading: boolean
   onLoadEarlier: () => Promise<void>
@@ -147,6 +149,7 @@ export function HerdrChatStageBody({
           terminal={terminal}
           title={title}
           state={effectiveTranscript}
+          foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
           livePreview={livePreview}
           loading={loading}
           revalidating={revalidating}

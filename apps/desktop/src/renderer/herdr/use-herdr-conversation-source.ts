@@ -18,9 +18,15 @@ import type {
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
 import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
+import {
+  classifyLeadingThreadForwardedMessage,
+  parseProjectForwardedMessage,
+  resolveFoldLeadingForwardedPrompt,
+} from '../../shared/projects-forwarded.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'
+import { ProjectForwardedTurn } from '../projects/project-forwarded-turn.tsx'
 import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
@@ -95,6 +101,7 @@ export function useHerdrConversationSource({
   state,
   place,
   compact = false,
+  foldLeadingForwardedPrompt = 'auto',
   leadSlots,
   footerSlots,
   emptyContent,
@@ -117,6 +124,7 @@ export function useHerdrConversationSource({
   state: HerdrTranscriptState<Message>
   place?: string
   compact?: boolean
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   leadSlots?: ReactNode
   footerSlots?: ReactNode
   emptyContent?: ReactNode
@@ -231,6 +239,8 @@ export function useHerdrConversationSource({
         assistantLabel,
         bindingEngine: state.binding.engine,
         terminal,
+        hasEarlier: state.hasEarlier,
+        foldLeadingForwardedPrompt,
         callbacks: messageActionCallbacks,
         t,
       }),
@@ -238,6 +248,8 @@ export function useHerdrConversationSource({
       displayMessages,
       assistantLabel,
       state.binding.engine,
+      state.hasEarlier,
+      foldLeadingForwardedPrompt,
       terminal,
       messageActionCallbacks,
       t,
@@ -302,8 +314,17 @@ export function useHerdrConversationSource({
     [terminal.machine],
   )
 
+  const shouldFoldLeadingThreadPrompt = resolveFoldLeadingForwardedPrompt(
+    foldLeadingForwardedPrompt,
+    terminal,
+    state.hasEarlier,
+  )
+
   const renderSpecialTurn = useCallback(
-    (turn: CanonicalTurn<DisplayMessage>): ReactNode | undefined => {
+    (
+      turn: CanonicalTurn<DisplayMessage>,
+      index: number,
+    ): ReactNode | undefined => {
       const message = turn.message
       const slashEcho = parseSlashEchoMessage(message)
       if (slashEcho) {
@@ -315,19 +336,36 @@ export function useHerdrConversationSource({
           onDismiss: handleDismissEcho,
         })
       }
-      const hcReports =
-        message.role === 'user' ? extractHcReports(message.text) : []
-      if (hcReports.length > 0 && message.role === 'user') {
-        return createElement(HerdrHcReportTurn, {
-          key: message.id,
-          messageId: message.id,
-          reports: hcReports,
-          onSelectTerminal,
-          resolveTarget,
-        })
-      }
       const isPending = optimisticIds.has(message.id)
       if (message.role === 'user') {
+        const runtimeForwarded = parseProjectForwardedMessage(message.text)
+        if (runtimeForwarded) {
+          return createElement(ProjectForwardedTurn, {
+            key: message.id,
+            messageId: message.id,
+            item: runtimeForwarded,
+          })
+        }
+        if (shouldFoldLeadingThreadPrompt && index === 0 && !isPending) {
+          const leading = classifyLeadingThreadForwardedMessage(message.text)
+          if (leading) {
+            return createElement(ProjectForwardedTurn, {
+              key: message.id,
+              messageId: message.id,
+              item: leading,
+            })
+          }
+        }
+        const hcReports = extractHcReports(message.text)
+        if (hcReports.length > 0) {
+          return createElement(HerdrHcReportTurn, {
+            key: message.id,
+            messageId: message.id,
+            reports: hcReports,
+            onSelectTerminal,
+            resolveTarget,
+          })
+        }
         const parsed = parseHerdrMessageAttachments(message.text)
         const extra = optimisticAttachments?.get(message.id)
         const attachments = extra?.length
@@ -359,6 +397,7 @@ export function useHerdrConversationSource({
       optimisticAttachments,
       optimisticIds,
       resolveTarget,
+      shouldFoldLeadingThreadPrompt,
       terminal.address,
       terminal.machine,
     ],
