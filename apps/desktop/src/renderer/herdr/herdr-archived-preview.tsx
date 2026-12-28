@@ -37,7 +37,10 @@ import { NavPill } from '../ui/nav-pill.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
 import { formatHerdrRelativeTime } from './herdr-sidebar-sort.ts'
 import { getHerdrBridge } from './herdr-store.ts'
-import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
+import {
+  extractHerdrSubagents,
+  HerdrSubagentPill,
+} from './herdr-subagent-pill.tsx'
 import { HerdrTranscriptBody } from './herdr-transcript.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 import { formatHerdrCwd } from './view-helpers.ts'
@@ -609,7 +612,14 @@ export function HerdrArchivedPreview({
                 />
               )}
             </div>
-            {state && state.messages.length > 0 ? (
+            {state &&
+            state.messages.length > 0 &&
+            extractHerdrSubagents(
+              state.messages,
+              false,
+              undefined,
+              previewTerminal.address,
+            ).length > 0 ? (
               <div className="flex-none border-t border-hairline/70 pt-1.5">
                 <HerdrSubagentPill
                   terminal={previewTerminal}

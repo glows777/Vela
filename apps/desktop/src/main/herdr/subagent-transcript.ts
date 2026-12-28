@@ -119,7 +119,12 @@ export async function settleBackgroundSubagents(input: {
   }
 
   if (binding.engine === 'claude') {
-    const metas = await readClaudeSubagentMetas(binding.path, on, io)
+    let metas: Awaited<ReturnType<typeof readClaudeSubagentMetas>>
+    try {
+      metas = await readClaudeSubagentMetas(binding.path, on, io)
+    } catch {
+      return [...messages]
+    }
     forEachPendingBackgroundTool(messages, (tool, launchedAtMs) => {
       const meta = metas.get(tool.id)
       const done = !meta?.hasJsonl
@@ -131,7 +136,12 @@ export async function settleBackgroundSubagents(input: {
   }
 
   // binding.engine === 'pi'
-  const records = await listPiSubagentRecords(binding.path, on, io)
+  let records: Awaited<ReturnType<typeof listPiSubagentRecords>>
+  try {
+    records = await listPiSubagentRecords(binding.path, on, io)
+  } catch {
+    return [...messages]
+  }
   const recordByCallId = new Map<string, (typeof records)[number]>()
   for (const rec of records) {
     recordByCallId.set(rec.id, rec)

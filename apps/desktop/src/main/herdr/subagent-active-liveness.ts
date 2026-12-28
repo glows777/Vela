@@ -207,6 +207,54 @@ function toPublicEntry(
 }
 
 /**
+ * Scans `<sessionDir>/subagents/*.meta.json` directly on disk and returns
+ * unfinished recent Claude background subagents (used on cold start when a
+ * huge parent transcript starts past the full-scan byte cap).
+ */
+export function discoverUnfinishedClaudeSidecars(
+  sessionFile: string,
+  nowMs: number,
+): PendingSubagentRecord[] {
+  const dir = claudeSubagentsDirFor(sessionFile)
+  if (!dir) return []
+  const st = lstatSync(dir, { throwIfNoEntry: false })
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return []
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' })
+  } catch {
+    return []
+  }
+  const out: PendingSubagentRecord[] = []
+  for (const ent of entries) {
+    if (ent.isSymbolicLink() || !ent.isFile()) continue
+    const name = String(ent.name)
+    if (!name.endsWith('.meta.json')) continue
+    const raw = readLocalFileNoFollow(join(dir, name), MAX_META_BYTES)
+    const meta = raw ? parseJsonObj(raw) : null
+    if (!meta || meta.finished === true) continue
+    const stem = name.slice(0, -'.meta.json'.length)
+    const jsonl = join(dir, `${stem}.jsonl`)
+    const jst = lstatSync(jsonl, { throwIfNoEntry: false })
+    if (!jst || jst.isSymbolicLink() || !jst.isFile()) continue
+    if (!isWithinStaleWindow(jst.mtimeMs, nowMs)) continue
+    const callId = readStr(meta.toolUseId)
+    const agentId = stem.startsWith('agent-')
+      ? stem.slice('agent-'.length)
+      : stem
+    const description = readStr(meta.description)
+    out.push({
+      kind: 'claude_bg',
+      ...(callId ? { callId } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(description ? { description } : {}),
+      launchedAtMs: Math.round(jst.mtimeMs),
+    })
+  }
+  return out
+}
+
+/**
  * Filters `pending` down to subagents/teammates that are genuinely alive on disk
  * at `nowMs`, bounding every entry by launch grace (`30s`) and stale cap (`30m`).
  */

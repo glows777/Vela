@@ -8,8 +8,16 @@
  * background subagents run, then settle cleanly as soon as they finish.
  */
 
-import { lstatSync } from 'node:fs'
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import {
   type HerdrActiveSubagentsState,
   type HerdrSnapshot,
@@ -20,23 +28,35 @@ import { sameHerdrActiveSubagentsState } from '../../shared/herdr-subagent.ts'
 import type { HerdrClient } from './client.ts'
 import { isTranscriptEngine } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptEngine } from './parsers/types.ts'
-import { readLocalBoundedNoFollow } from './safe-fs.ts'
 import {
+  createPendingSubagentFoldState,
+  discoverUnfinishedClaudeSidecars,
   filterLivePendingSubagents,
+  foldPendingSubagentLine,
+  type PendingSubagentFoldState,
   type PendingSubagentRecord,
-  parsePendingSubagents,
+  snapshotPendingSubagents,
 } from './subagent-active-detect.ts'
+import { parseJsonObj } from './subagent-active-liveness.ts'
 
 const DEFAULT_ACTIVE_RECHECK_MS = 3_000
 const SIDE_CHECK_THROTTLE_MS = 2_000
 const BINDING_CACHE_TTL_MS = 30_000
-const PARENT_TAIL_READ_BYTES = 512 * 1024
+const READ_CHUNK_BYTES = 256 * 1024
+const COLD_START_MAX_BYTES = 32 * 1024 * 1024
 const MAX_CACHE_ENTRIES = 256
 
 type FileSubagentCache = {
   filePath: string
+  engine: TranscriptEngine
+  ino: number
   mtimeMs: number
   size: number
+  byteOffset: number
+  remainder: string
+  needsMidLineSkip: boolean
+  truncatedColdStart: boolean
+  fold: PendingSubagentFoldState
   pending: PendingSubagentRecord[]
   checkedAtMs: number
   state: HerdrActiveSubagentsState | null
@@ -171,18 +191,26 @@ export class HerdrActiveSubagentsService {
     this.paused = paused
     if (paused) {
       this.clearRecheckTimer()
-    } else if (!this.disposed && this.current.size > 0) {
-      this.scheduleRecheck()
+      return
     }
+    if (this.disposed) return
+    this.prevTurnKey.clear()
+    this.observeSnapshot(this.opts.client.getSnapshot(), {
+      forceSideCheck: true,
+    })
   }
 
-  observeSnapshot(snapshot: HerdrSnapshot): void {
+  observeSnapshot(
+    snapshot: HerdrSnapshot,
+    options?: { forceSideCheck?: boolean },
+  ): void {
     if (this.disposed || this.paused) return
     if (snapshot.connection !== 'connected') {
       this.resetOnDisconnect()
       return
     }
 
+    const forceSideCheck = options?.forceSideCheck === true
     const liveAddrs = new Set<string>()
     const queue: HerdrTerminal[] = []
     let publishNeeded = false
@@ -193,14 +221,20 @@ export class HerdrActiveSubagentsService {
       liveAddrs.add(addr)
 
       if (isProtectedFromPromotion(terminal, snapshot)) {
+        this.prevTurnKey.delete(addr)
         if (this.current.delete(addr)) publishNeeded = true
         continue
       }
 
       const turnKey = `${terminal.turn}|${terminal.status?.state ?? ''}|${terminal.status_ms ?? 0}`
-      if (this.prevTurnKey.get(addr) !== turnKey) {
+      if (
+        this.prevTurnKey.get(addr) !== turnKey ||
+        (forceSideCheck && this.current.has(addr))
+      ) {
         this.prevTurnKey.set(addr, turnKey)
-        if (terminal.status?.state !== 'working') queue.push(terminal)
+        if (terminal.status?.state !== 'working' || this.current.has(addr)) {
+          queue.push(terminal)
+        }
       }
     }
 
@@ -212,7 +246,7 @@ export class HerdrActiveSubagentsService {
     if (publishNeeded) this.publish()
 
     for (const terminal of queue) {
-      void this.refreshTerminal(terminal, false).catch(() => {})
+      void this.refreshTerminal(terminal, forceSideCheck).catch(() => {})
     }
     this.syncRecheckTimer()
   }
@@ -330,34 +364,62 @@ export class HerdrActiveSubagentsService {
 
     const mt = st.mtimeMs
     const sz = st.size
+    const ino = st.ino
     let cache = this.fileCache.get(terminal.address)
-    const fileChanged =
+    const needsReset =
       !cache ||
       cache.filePath !== binding.path ||
-      cache.mtimeMs !== mt ||
-      cache.size !== sz
+      cache.engine !== engine ||
+      cache.ino !== ino ||
+      sz < cache.byteOffset
+    const fileChanged =
+      needsReset || cache!.mtimeMs !== mt || cache!.size !== sz
 
-    if (fileChanged) {
-      const rawTail = readLocalBoundedNoFollow(
-        binding.path,
-        PARENT_TAIL_READ_BYTES,
-        { fromTail: true },
-      )
-      const lines = rawTail
-        ? rawTail.split(/\r?\n/).filter((l) => l.trim().length > 0)
-        : []
-      const pending = parsePendingSubagents(engine, lines, mt)
+    if (needsReset) {
+      const startOffset =
+        sz > COLD_START_MAX_BYTES ? sz - COLD_START_MAX_BYTES : 0
       cache = {
         filePath: binding.path,
+        engine,
+        ino,
         mtimeMs: mt,
         size: sz,
-        pending,
+        byteOffset: startOffset,
+        remainder: '',
+        needsMidLineSkip: startOffset > 0,
+        truncatedColdStart: startOffset > 0,
+        fold: createPendingSubagentFoldState(engine),
+        pending: [],
         checkedAtMs: 0,
         state: null,
         lastUsedMs: nowMs,
       }
       this.fileCache.set(terminal.address, cache)
       this.trimFileCache()
+    }
+
+    if (fileChanged) {
+      this.advanceIncrementalFold(cache!, sz, mt)
+      cache!.mtimeMs = mt
+      cache!.size = sz
+      let pending = snapshotPendingSubagents(cache!.fold)
+      if (engine === 'claude' && cache!.truncatedColdStart) {
+        const sidecars = discoverUnfinishedClaudeSidecars(binding.path, nowMs)
+        if (sidecars.length > 0) {
+          const seenCalls = new Set(
+            pending.map((p) => p.callId).filter(Boolean),
+          )
+          const seenAgents = new Set(
+            pending.map((p) => p.agentId).filter(Boolean),
+          )
+          for (const sc of sidecars) {
+            if (sc.callId && seenCalls.has(sc.callId)) continue
+            if (sc.agentId && seenAgents.has(sc.agentId)) continue
+            pending = [...pending, sc]
+          }
+        }
+      }
+      cache!.pending = pending
     }
 
     cache!.lastUsedMs = nowMs
@@ -434,6 +496,78 @@ export class HerdrActiveSubagentsService {
     if (this.recheckTimer !== undefined) {
       clearTimeout(this.recheckTimer)
       this.recheckTimer = undefined
+    }
+  }
+
+  private advanceIncrementalFold(
+    cache: FileSubagentCache,
+    targetSize: number,
+    fallbackMs: number,
+  ): void {
+    if (targetSize <= cache.byteOffset) return
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+    let fd: number | undefined
+    try {
+      fd = openSync(cache.filePath, flags)
+      const fst = fstatSync(fd)
+      if (!fst.isFile()) return
+      const endPos = Math.min(targetSize, fst.size)
+      if (endPos <= cache.byteOffset) return
+
+      const buf = Buffer.allocUnsafe(
+        Math.min(READ_CHUNK_BYTES, endPos - cache.byteOffset),
+      )
+      const decoder = new StringDecoder('utf8')
+      let pos = cache.byteOffset
+
+      while (pos < endPos) {
+        const want = Math.min(buf.length, endPos - pos)
+        const n = readSync(fd, buf, 0, want, pos)
+        if (n <= 0) break
+        pos += n
+        const chunkText = cache.remainder + decoder.write(buf.subarray(0, n))
+        const parts = chunkText.split(/\r?\n/)
+        cache.remainder = parts.pop() ?? ''
+        for (let i = 0; i < parts.length; i++) {
+          if (cache.needsMidLineSkip) {
+            cache.needsMidLineSkip = false
+            continue
+          }
+          const line = parts[i]!
+          if (line.trim()) {
+            foldPendingSubagentLine(cache.fold, line, fallbackMs)
+          }
+        }
+      }
+      const trailing = decoder.end()
+      if (trailing) cache.remainder += trailing
+      if (
+        !cache.needsMidLineSkip &&
+        cache.remainder.trim() &&
+        pos >= fst.size
+      ) {
+        // Complete JSONL lines without trailing newline (flushed tail) fold once valid JSON.
+        const trimmed = cache.remainder.trim()
+        if (
+          trimmed.startsWith('{') &&
+          trimmed.endsWith('}') &&
+          parseJsonObj(trimmed) !== null
+        ) {
+          foldPendingSubagentLine(cache.fold, trimmed, fallbackMs)
+          cache.remainder = ''
+        }
+      }
+      cache.byteOffset = pos
+    } catch {
+      // File may have been rotated/deleted mid-read; next snapshot resets cleanly.
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd)
+        } catch {
+          // Ignore close errors.
+        }
+      }
     }
   }
 

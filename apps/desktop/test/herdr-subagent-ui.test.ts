@@ -87,6 +87,11 @@ describe('Slice 2 (A3) static guardrails, delta round-trip & pure UI helpers', (
       'src/renderer/herdr/herdr-archived-preview.tsx',
       'src/renderer/herdr/herdr-live-preview-turn.tsx',
       'src/renderer/herdr/herdr-chat-stage.tsx',
+      'test/herdr-subagent-active.test.ts',
+      'test/herdr-subagent-rpc.test.ts',
+      'test/herdr-subagent-service.test.ts',
+      'test/herdr-subagent-transcript.test.ts',
+      'test/herdr-subagent-ui.test.ts',
     ]
     for (const rel of files) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')

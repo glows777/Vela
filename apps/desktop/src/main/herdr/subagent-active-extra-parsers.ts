@@ -1,6 +1,6 @@
 /**
- * Pure transcript tail scanners for pending background subagents in Antigravity
- * (`agy`) and Codex (`codex`) transcripts.
+ * Pure incremental transcript fold scanners for pending background subagents in
+ * Antigravity (`agy`) and Codex (`codex`) transcripts.
  */
 
 import { asRecord, extractTextContent } from './parsers/normalize.ts'
@@ -70,32 +70,105 @@ type AgyPendingCall = {
   killIds: string[]
 }
 
-export function parseAgyPendingSubagents(
-  lines: readonly string[],
+type AgyCompactEvent = {
+  step: number
+  typ: 'PLANNER_RESPONSE' | 'GENERIC' | 'SYSTEM_MESSAGE'
+  at: number
+  calls?: AgyPendingCall[]
+  isError?: boolean
+  content?: string
+}
+
+export type AgyPendingFoldState = {
+  kind: 'agy'
+  events: AgyCompactEvent[]
+}
+
+export function createAgyPendingFoldState(): AgyPendingFoldState {
+  return { kind: 'agy', events: [] }
+}
+
+export function foldAgyPendingLine(
+  state: AgyPendingFoldState,
+  raw: string,
   fallbackMs: number,
-): PendingSubagentRecord[] {
-  const parsed: Array<{ step: number; obj: Record<string, unknown> }> = []
-  for (const raw of lines) {
-    const e = parseJsonObj(raw)
-    if (!e) continue
-    if (
-      typeof e.step_index !== 'number' ||
-      !Number.isFinite(e.step_index) ||
-      e.step_index < 0
-    ) {
-      continue
+): void {
+  const e = parseJsonObj(raw)
+  if (!e) return
+  if (
+    typeof e.step_index !== 'number' ||
+    !Number.isFinite(e.step_index) ||
+    e.step_index < 0
+  ) {
+    return
+  }
+  const step = e.step_index
+  // Rewind pruning: drop any previously observed step >= incoming step_index.
+  while (
+    state.events.length > 0 &&
+    state.events[state.events.length - 1]!.step >= step
+  ) {
+    state.events.pop()
+  }
+  const typ = readStr(e.type)
+  const at = timestampMs(e.created_at, fallbackMs)
+
+  if (typ === 'PLANNER_RESPONSE') {
+    const rawCalls = Array.isArray(e.tool_calls) ? e.tool_calls : []
+    const calls: AgyPendingCall[] = []
+    for (const rawCall of rawCalls) {
+      const c = asRecord(rawCall)
+      if (!c) continue
+      const name = readStr(c.name)
+      const args = asRecord(c.args)
+      const pc: AgyPendingCall = {
+        name,
+        recipient: '',
+        action: '',
+        killIds: [],
+      }
+      if (name === 'send_message') {
+        const rec = unwrapAgyArg(args?.Recipient)
+        if (typeof rec === 'string') pc.recipient = rec.trim()
+      } else if (name === 'manage_subagents') {
+        const act = unwrapAgyArg(args?.Action)
+        if (typeof act === 'string') pc.action = act.trim()
+        const list = unwrapAgyArg(args?.ConversationIds)
+        if (Array.isArray(list)) {
+          for (const x of list) {
+            if (typeof x === 'string' && x.trim()) pc.killIds.push(x.trim())
+          }
+        }
+      }
+      calls.push(pc)
     }
-    parsed.push({ step: e.step_index, obj: e })
+    state.events.push({ step, typ: 'PLANNER_RESPONSE', at, calls })
+  } else if (typ === 'GENERIC') {
+    const content = typeof e.content === 'string' ? e.content : ''
+    state.events.push({
+      step,
+      typ: 'GENERIC',
+      at,
+      isError: e.status === 'ERROR',
+      content,
+    })
+  } else if (typ === 'SYSTEM_MESSAGE') {
+    const content = typeof e.content === 'string' ? e.content : ''
+    if (!content) return
+    if (
+      step === 0 ||
+      content.includes(AGY_RESTARTED) ||
+      content.includes('[Message] timestamp=') ||
+      content.includes('Subagent ')
+    ) {
+      state.events.push({ step, typ: 'SYSTEM_MESSAGE', at, content })
+    }
   }
+}
 
-  let floor = Number.POSITIVE_INFINITY
-  const keep = new Array<boolean>(parsed.length).fill(false)
-  for (let i = parsed.length - 1; i >= 0; i--) {
-    const step = parsed[i]!.step
-    keep[i] = step < floor
-    if (step < floor) floor = step
-  }
-
+export function snapshotAgyPending(
+  state: AgyPendingFoldState,
+): PendingSubagentRecord[] {
   const active = createOrderedRecordMap<PendingSubagentRecord>()
   const upsert = (id: string, at: number) => {
     if (!id) return
@@ -110,53 +183,20 @@ export function parseAgyPendingSubagents(
   let parent = ''
   let waiting: AgyPendingCall[] = []
 
-  for (let i = 0; i < parsed.length; i++) {
-    if (!keep[i]) continue
-    const item = parsed[i]!
-    const e = item.obj
-    const at = timestampMs(e.created_at, fallbackMs)
-    const typ = readStr(e.type)
-
-    if (typ === 'PLANNER_RESPONSE') {
-      waiting = []
-      const calls = Array.isArray(e.tool_calls) ? e.tool_calls : []
-      for (const rawCall of calls) {
-        const c = asRecord(rawCall)
-        if (!c) continue
-        const name = readStr(c.name)
-        const args = asRecord(c.args)
-        const pc: AgyPendingCall = {
-          name,
-          recipient: '',
-          action: '',
-          killIds: [],
-        }
-        if (name === 'send_message') {
-          const rec = unwrapAgyArg(args?.Recipient)
-          if (typeof rec === 'string') pc.recipient = rec.trim()
-        } else if (name === 'manage_subagents') {
-          const act = unwrapAgyArg(args?.Action)
-          if (typeof act === 'string') pc.action = act.trim()
-          const list = unwrapAgyArg(args?.ConversationIds)
-          if (Array.isArray(list)) {
-            for (const x of list) {
-              if (typeof x === 'string' && x.trim()) pc.killIds.push(x.trim())
-            }
-          }
-        }
-        waiting.push(pc)
-      }
-    } else if (typ === 'GENERIC') {
+  for (const item of state.events) {
+    if (item.typ === 'PLANNER_RESPONSE') {
+      waiting = [...(item.calls ?? [])]
+    } else if (item.typ === 'GENERIC') {
       if (waiting.length === 0) continue
       const pc = waiting.shift()!
-      if (e.status === 'ERROR') continue
-      const content = typeof e.content === 'string' ? e.content : ''
+      if (item.isError) continue
+      const content = item.content ?? ''
       if (pc.name === 'invoke_subagent') {
         const cid = extractAgyConvId(content)
-        if (cid) upsert(cid, at)
+        if (cid) upsert(cid, item.at)
       } else if (pc.name === 'send_message') {
         if (pc.recipient && pc.recipient !== parent) {
-          upsert(pc.recipient, at)
+          upsert(pc.recipient, item.at)
         }
       } else if (pc.name === 'manage_subagents') {
         if (pc.action === 'kill_all') active.clear()
@@ -164,8 +204,8 @@ export function parseAgyPendingSubagents(
           for (const id of pc.killIds) active.delete(id)
         }
       }
-    } else if (typ === 'SYSTEM_MESSAGE') {
-      const content = typeof e.content === 'string' ? e.content : ''
+    } else if (item.typ === 'SYSTEM_MESSAGE') {
+      const content = item.content ?? ''
       if (!content) continue
       if (content.includes(AGY_RESTARTED)) {
         active.clear()
@@ -241,25 +281,56 @@ function codexOutputText(raw: unknown): string {
   return extractTextContent(raw)
 }
 
-export function parseCodexPendingSubagents(
-  lines: readonly string[],
-  fallbackMs: number,
-): PendingSubagentRecord[] {
-  const calls = new Map<
+export type CodexPendingFoldState = {
+  kind: 'codex'
+  calls: Map<
     string,
     { kind: 'spawn' | 'send' | 'wait' | 'close'; agentId: string }
-  >()
-  const active = createOrderedRecordMap<PendingSubagentRecord>()
+  >
+  active: ReturnType<typeof createOrderedRecordMap<PendingSubagentRecord>>
+}
 
-  const upsert = (id: string, callId: string, at: number) => {
+export function createCodexPendingFoldState(): CodexPendingFoldState {
+  return {
+    kind: 'codex',
+    calls: new Map(),
+    active: createOrderedRecordMap<PendingSubagentRecord>(),
+  }
+}
+
+export function foldCodexPendingLine(
+  state: CodexPendingFoldState,
+  raw: string,
+  fallbackMs: number,
+): void {
+  if (!raw.includes('"response_item"')) return
+  if (
+    !raw.includes('spawn_agent') &&
+    !raw.includes('close_agent') &&
+    !raw.includes('send_input') &&
+    !raw.includes('wait') &&
+    !raw.includes('subagent_notification') &&
+    !raw.includes('"function_call_output"') &&
+    !raw.includes('"custom_tool_call_output"')
+  ) {
+    return
+  }
+  const e = parseJsonObj(raw)
+  if (e?.type !== 'response_item') return
+  const pl = asRecord(e.payload)
+  if (!pl) return
+  const at = timestampMs(e.timestamp, fallbackMs)
+  const ptype = readStr(pl.type)
+
+  const upsert = (id: string, callId: string) => {
     if (!id) return
-    const existing = active.get(id)
+    const existing = state.active.get(id)
     if (existing) {
       existing.launchedAtMs = at
       if (callId) existing.callId = callId
       return
     }
-    active.set(id, {
+    state.active.set(id, {
       kind: 'codex',
       ...(callId ? { callId } : {}),
       agentId: id,
@@ -267,82 +338,68 @@ export function parseCodexPendingSubagents(
     })
   }
 
-  for (const raw of lines) {
-    if (!raw.includes('"response_item"')) continue
-    if (
-      !raw.includes('spawn_agent') &&
-      !raw.includes('close_agent') &&
-      !raw.includes('send_input') &&
-      !raw.includes('wait') &&
-      !raw.includes('subagent_notification') &&
-      !raw.includes('"function_call_output"') &&
-      !raw.includes('"custom_tool_call_output"')
-    ) {
-      continue
+  if (ptype === 'function_call' || ptype === 'custom_tool_call') {
+    const name = readStr(pl.name)
+    const callId = readStr(pl.call_id)
+    const rawArgs = readStr(pl.arguments) || readStr(pl.input)
+    const args = rawArgs ? parseJsonObj(rawArgs) : null
+    if (name === 'spawn_agent' && callId) {
+      state.calls.set(callId, { kind: 'spawn', agentId: '' })
+    } else if (name === 'close_agent') {
+      const aid = codexAgentIdFromObj(args)
+      if (aid) state.active.delete(aid)
+      if (callId) state.calls.set(callId, { kind: 'close', agentId: aid })
+    } else if (name === 'send_input' && callId) {
+      state.calls.set(callId, {
+        kind: 'send',
+        agentId: codexAgentIdFromObj(args),
+      })
+    } else if ((name === 'wait' || name === 'wait_agent') && callId) {
+      state.calls.set(callId, { kind: 'wait', agentId: '' })
     }
-    const e = parseJsonObj(raw)
-    if (e?.type !== 'response_item') continue
-    const pl = asRecord(e.payload)
-    if (!pl) continue
-    const at = timestampMs(e.timestamp, fallbackMs)
-    const ptype = readStr(pl.type)
-
-    if (ptype === 'function_call' || ptype === 'custom_tool_call') {
-      const name = readStr(pl.name)
-      const callId = readStr(pl.call_id)
-      const rawArgs = readStr(pl.arguments) || readStr(pl.input)
-      const args = rawArgs ? parseJsonObj(rawArgs) : null
-      if (name === 'spawn_agent' && callId) {
-        calls.set(callId, { kind: 'spawn', agentId: '' })
-      } else if (name === 'close_agent') {
-        const aid = codexAgentIdFromObj(args)
-        if (aid) active.delete(aid)
-        if (callId) calls.set(callId, { kind: 'close', agentId: aid })
-      } else if (name === 'send_input' && callId) {
-        calls.set(callId, { kind: 'send', agentId: codexAgentIdFromObj(args) })
-      } else if ((name === 'wait' || name === 'wait_agent') && callId) {
-        calls.set(callId, { kind: 'wait', agentId: '' })
+  } else if (
+    ptype === 'function_call_output' ||
+    ptype === 'custom_tool_call_output'
+  ) {
+    const callId = readStr(pl.call_id)
+    const ck = state.calls.get(callId)
+    if (!ck) return
+    const outStr = codexOutputText(pl.output)
+    if (ck.kind === 'spawn') {
+      const aid = codexAgentIdFromObj(parseJsonObj(outStr))
+      if (aid) upsert(aid, callId)
+    } else if (ck.kind === 'send') {
+      if (ck.agentId && !outStr.toLowerCase().includes('"error"')) {
+        upsert(ck.agentId, callId)
       }
-    } else if (
-      ptype === 'function_call_output' ||
-      ptype === 'custom_tool_call_output'
+    } else if (ck.kind === 'close') {
+      if (ck.agentId) state.active.delete(ck.agentId)
+    } else if (ck.kind === 'wait') {
+      const statusMap = asRecord(parseJsonObj(outStr)?.status)
+      if (statusMap) {
+        for (const [aid, statusVal] of Object.entries(statusMap)) {
+          if (codexStatusTerminal(statusVal)) state.active.delete(aid)
+        }
+      }
+    }
+  } else if (ptype === 'message' && pl.role === 'user') {
+    const text = codexOutputText(pl.content)
+    if (!text.includes('<subagent_notification>')) return
+    CODEX_SUBAGENT_NOTIF_RE.lastIndex = 0
+    for (
+      let m = CODEX_SUBAGENT_NOTIF_RE.exec(text);
+      m;
+      m = CODEX_SUBAGENT_NOTIF_RE.exec(text)
     ) {
-      const callId = readStr(pl.call_id)
-      const ck = calls.get(callId)
-      if (!ck) continue
-      const outStr = codexOutputText(pl.output)
-      if (ck.kind === 'spawn') {
-        const aid = codexAgentIdFromObj(parseJsonObj(outStr))
-        if (aid) upsert(aid, callId, at)
-      } else if (ck.kind === 'send') {
-        if (ck.agentId && !outStr.toLowerCase().includes('"error"')) {
-          upsert(ck.agentId, callId, at)
-        }
-      } else if (ck.kind === 'close') {
-        if (ck.agentId) active.delete(ck.agentId)
-      } else if (ck.kind === 'wait') {
-        const statusMap = asRecord(parseJsonObj(outStr)?.status)
-        if (statusMap) {
-          for (const [aid, statusVal] of Object.entries(statusMap)) {
-            if (codexStatusTerminal(statusVal)) active.delete(aid)
-          }
-        }
-      }
-    } else if (ptype === 'message' && pl.role === 'user') {
-      const text = codexOutputText(pl.content)
-      if (!text.includes('<subagent_notification>')) continue
-      CODEX_SUBAGENT_NOTIF_RE.lastIndex = 0
-      for (
-        let m = CODEX_SUBAGENT_NOTIF_RE.exec(text);
-        m;
-        m = CODEX_SUBAGENT_NOTIF_RE.exec(text)
-      ) {
-        const payload = parseJsonObj((m[1] ?? '').trim())
-        const aid = codexAgentIdFromObj(payload)
-        if (aid && codexStatusTerminal(payload?.status)) active.delete(aid)
-      }
+      const payload = parseJsonObj((m[1] ?? '').trim())
+      const aid = codexAgentIdFromObj(payload)
+      if (aid && codexStatusTerminal(payload?.status)) state.active.delete(aid)
     }
   }
+}
 
-  return active.values()
+export function snapshotCodexPending(
+  state: CodexPendingFoldState,
+): PendingSubagentRecord[] {
+  return state.active.values()
 }

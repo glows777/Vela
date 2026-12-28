@@ -204,6 +204,32 @@ function readLocalClaudeSubagentMetas(
   return out
 }
 
+async function runRemoteSubagentProbe(
+  io: TranscriptIO,
+  on: string | null,
+  argv: string[],
+  label: string,
+): Promise<unknown> {
+  const res = await io.exec({
+    on,
+    argv,
+    timeout: REMOTE_EXEC_TIMEOUT_MS,
+  })
+  if (res.code !== 0) {
+    const detail = res.stderr.trim() || `exit code ${res.code}`
+    throw new Error(`${label} failed: ${detail}`)
+  }
+  const trimmed = res.stdout.trim()
+  if (!trimmed) {
+    throw new Error(`${label} returned empty output`)
+  }
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    throw new Error(`${label} returned invalid JSON`)
+  }
+}
+
 export async function readClaudeSubagentMetas(
   sessionFile: string,
   on: string | null,
@@ -213,31 +239,19 @@ export async function readClaudeSubagentMetas(
     return readLocalClaudeSubagentMetas(sessionFile, io.homeDir)
   }
   const out = new Map<string, ClaudeSubagentMeta>()
-  let rel: string
-  try {
-    assertUnderAllowedRoot('claude', sessionFile, io.homeDir, {
-      verifyLocal: false,
-    })
-    rel = toRemoteHomeRelative(sessionFile, io.homeDir)
-  } catch {
-    return out
+  assertUnderAllowedRoot('claude', sessionFile, io.homeDir, {
+    verifyLocal: false,
+  })
+  const rel = toRemoteHomeRelative(sessionFile, io.homeDir)
+  const parsed = await runRemoteSubagentProbe(
+    io,
+    on,
+    ['python3', '-c', REMOTE_CLAUDE_SUBAGENTS_PY, rel],
+    'Remote Claude subagent probe',
+  )
+  if (!Array.isArray(parsed)) {
+    throw new Error('Remote Claude subagent probe returned non-array payload')
   }
-  const res = await io
-    .exec({
-      on,
-      argv: ['python3', '-c', REMOTE_CLAUDE_SUBAGENTS_PY, rel],
-      timeout: REMOTE_EXEC_TIMEOUT_MS,
-    })
-    .catch(() => null)
-  if (res?.code !== 0 || !res.stdout.trim()) return out
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(res.stdout)
-  } catch {
-    return out
-  }
-  if (!Array.isArray(parsed)) return out
   for (const item of parsed) {
     const rec = asRecord(item)
     if (!rec) continue
@@ -485,25 +499,19 @@ export async function findPiSubagent(
     }
   }
 
-  let rel: string
-  try {
-    assertUnderAllowedRoot('pi', sessionFile, io.homeDir, {
-      verifyLocal: false,
-    })
-    rel = toRemoteHomeRelative(sessionFile, io.homeDir)
-  } catch {
-    return null
+  assertUnderAllowedRoot('pi', sessionFile, io.homeDir, { verifyLocal: false })
+  const rel = toRemoteHomeRelative(sessionFile, io.homeDir)
+  const rawParsed = await runRemoteSubagentProbe(
+    io,
+    on,
+    ['python3', '-c', REMOTE_PI_SUBAGENT_PY, 'find', rel, toolCallId],
+    'Remote pi subagent probe',
+  )
+  if (rawParsed === null) return null
+  const parsed = asRecord(rawParsed)
+  if (!parsed) {
+    throw new Error('Remote pi subagent probe returned invalid payload')
   }
-  const res = await io
-    .exec({
-      on,
-      argv: ['python3', '-c', REMOTE_PI_SUBAGENT_PY, 'find', rel, toolCallId],
-      timeout: REMOTE_EXEC_TIMEOUT_MS,
-    })
-    .catch(() => null)
-  if (res?.code !== 0) return null
-  const parsed = parseJsonObject(res.stdout.trim())
-  if (!parsed) return null
   const file = safeString(parsed.file)
   if (!file) return null
   try {
@@ -579,31 +587,17 @@ export async function listPiSubagentRecords(
     return out
   }
 
-  let rel: string
-  try {
-    assertUnderAllowedRoot('pi', sessionFile, io.homeDir, {
-      verifyLocal: false,
-    })
-    rel = toRemoteHomeRelative(sessionFile, io.homeDir)
-  } catch {
-    return []
+  assertUnderAllowedRoot('pi', sessionFile, io.homeDir, { verifyLocal: false })
+  const rel = toRemoteHomeRelative(sessionFile, io.homeDir)
+  const parsed = await runRemoteSubagentProbe(
+    io,
+    on,
+    ['python3', '-c', REMOTE_PI_SUBAGENT_PY, 'list', rel, ''],
+    'Remote pi subagent list probe',
+  )
+  if (!Array.isArray(parsed)) {
+    throw new Error('Remote pi subagent list probe returned non-array payload')
   }
-  const res = await io
-    .exec({
-      on,
-      argv: ['python3', '-c', REMOTE_PI_SUBAGENT_PY, 'list', rel, ''],
-      timeout: REMOTE_EXEC_TIMEOUT_MS,
-    })
-    .catch(() => null)
-  if (res?.code !== 0 || !res.stdout.trim()) return []
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(res.stdout)
-  } catch {
-    return []
-  }
-  if (!Array.isArray(parsed)) return []
   const out: PiSubagentRecordSummary[] = []
   for (const item of parsed) {
     const rec = asRecord(item)
