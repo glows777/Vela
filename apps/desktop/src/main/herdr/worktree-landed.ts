@@ -154,13 +154,16 @@ function pruneEntries(
   return new Map(sorted.slice(0, maxEntries))
 }
 
-function atomicWriteJson0600(filePath: string, payload: LandedCacheFile): void {
+export function atomicWritePrivateUtf8(
+  filePath: string,
+  content: string,
+): void {
   const dir = path.dirname(filePath)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const existing = lstatSync(filePath, { throwIfNoEntry: false })
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
     throw new Error(
-      `Refusing to overwrite symlink or non-regular file at worktree landed cache: ${filePath}`,
+      `Refusing to overwrite symlink or non-regular file: ${filePath}`,
     )
   }
   const tmpPath = path.join(
@@ -172,11 +175,10 @@ function atomicWriteJson0600(filePath: string, payload: LandedCacheFile): void {
     constants.O_CREAT |
     constants.O_EXCL |
     (constants.O_NOFOLLOW ?? 0)
-  const serialized = `${JSON.stringify(payload, null, 2)}\n`
   let fd: number | undefined
   try {
     fd = openSync(tmpPath, flags, 0o600)
-    writeFileSync(fd, serialized, 'utf8')
+    writeFileSync(fd, content, 'utf8')
     closeSync(fd)
     fd = undefined
     renameSync(tmpPath, filePath)
@@ -195,6 +197,10 @@ function atomicWriteJson0600(filePath: string, payload: LandedCacheFile): void {
     }
     throw error
   }
+}
+
+function atomicWriteJson0600(filePath: string, payload: LandedCacheFile): void {
+  atomicWritePrivateUtf8(filePath, `${JSON.stringify(payload, null, 2)}\n`)
 }
 
 /**

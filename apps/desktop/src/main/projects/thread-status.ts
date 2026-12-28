@@ -36,6 +36,8 @@ import {
   resolveTerminalSessionIdentity,
   type SessionIdentityTier,
 } from '../herdr/session-identity.ts'
+import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
+import { isTerminalNotFoundError } from './send-retry.ts'
 
 const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
   'claude',
@@ -419,4 +421,77 @@ export function deriveProjectThreadStatus(
   return terminal.turn > 0
     ? { status: 'ready_for_review', wakeKind: 'completed' }
     : { status: 'working', wakeKind: null }
+}
+
+/** Reclaims a terminal PTY by optionally killing a live process and calling `rm`. */
+export async function reclaimProjectTerminalZeroPty(
+  client: {
+    kill?(address: string): Promise<unknown>
+    rm?(address: string): Promise<unknown>
+  },
+  address: string,
+  isLive: boolean,
+): Promise<string | null> {
+  if ((isLive && !client.kill) || !client.rm) {
+    return 'reclaim_unavailable'
+  }
+  if (isLive) {
+    try {
+      await client.kill!(address)
+    } catch (cause) {
+      if (!isTerminalNotFoundError(cause)) return 'kill_failed'
+    }
+  }
+  try {
+    await client.rm(address)
+  } catch (cause) {
+    if (!isTerminalNotFoundError(cause)) return 'rm_failed'
+  }
+  return null
+}
+
+/**
+ * Resolves effective `bypassPermissions` when waking a thread: preserves any
+ * explicit permission mode observed on the prior terminal (`ask` or `bypass` /
+ * bypass argv flags) before falling back to `defaultBypass`.
+ */
+export function resolveWakeBypassPermissions(
+  currentTerm: { labels?: Record<string, string> } | null | undefined,
+  allowedFlags: readonly string[],
+  defaultBypass: boolean | undefined,
+): boolean | undefined {
+  const priorMode = currentTerm?.labels?.['vela.permission_mode']
+    ?.trim()
+    .toLowerCase()
+  if (priorMode === 'ask') return false
+  if (priorMode === 'bypass') return true
+  const hasObservedBypassFlag =
+    allowedFlags.includes('--dangerously-skip-permissions') ||
+    allowedFlags.includes('--dangerously-bypass-approvals-and-sandbox') ||
+    allowedFlags.includes('--yolo') ||
+    (allowedFlags.includes('--permission-mode') &&
+      allowedFlags[allowedFlags.indexOf('--permission-mode') + 1] ===
+        'bypassPermissions')
+  if (hasObservedBypassFlag) return true
+  return defaultBypass
+}
+
+/** Resolves managed trust policy for a waking Project thread (`worktree` vs `projectDir`). */
+export function resolveProjectThreadWakeTrustPolicy(input: {
+  worktreePath?: string
+  matchedRepoPath?: string
+  wakeCwd: string
+  projectDir: string
+  projectsRoot: string
+}): ManagedTrustPolicy | undefined {
+  if (input.worktreePath?.trim() && input.matchedRepoPath?.trim()) {
+    return { kind: 'inherit', parentRepoPath: input.matchedRepoPath.trim() }
+  }
+  if (input.wakeCwd === input.projectDir) {
+    return {
+      kind: 'vela_owned_project_dir',
+      projectsRoot: input.projectsRoot,
+    }
+  }
+  return undefined
 }

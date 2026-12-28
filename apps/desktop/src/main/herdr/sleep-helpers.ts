@@ -627,6 +627,10 @@ export async function executeSleepingRecordWake(params: {
     rm(address: string): Promise<void>
   }
   launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  prepareShellWakeArgv?: (
+    rec: StoredSleepRecord,
+    resumeArgv: readonly string[],
+  ) => Promise<string[]>
   markTerminalClosed?: (address: string) => void
 }): Promise<
   | { woken: true; terminal: HerdrTerminal; relaunchedFrom?: string }
@@ -647,12 +651,17 @@ export async function executeSleepingRecordWake(params: {
     (await params.client.get(address).catch(() => undefined)) ??
     params.client.getSnapshot().terminals.find((t) => t.address === address)
   if (rec.mode === 'shell-in-place' && current?.state === 'live') {
+    const effectiveResumeArgv = params.prepareShellWakeArgv
+      ? await params
+          .prepareShellWakeArgv(rec, resumeArgv)
+          .catch(() => resumeArgv)
+      : resumeArgv
     const outcome = await wakeShellInPlace({
       client: params.client,
       address,
       current,
       rec,
-      resumeArgv,
+      resumeArgv: effectiveResumeArgv,
       timeoutMs: params.wakeReadyTimeoutMs,
       pollMs: params.pollMs,
       sleep: params.sleep,

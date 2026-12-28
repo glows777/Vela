@@ -34,6 +34,7 @@ import {
 import { HerdrSnoozeService } from './snooze-service.ts'
 import { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
+import { applyManagedDirectoryTrustToArgv } from './worktree-trust.ts'
 
 export function createHerdrLifecycleServices(params: {
   client: HerdrClient
@@ -174,6 +175,26 @@ export function createHerdrLifecycleServices(params: {
   sleepService = new HerdrSleepService({
     client,
     launchTerminal: launchTerminalWithReclamation,
+    prepareShellWakeArgv: launchOptions.worktreeService
+      ?.prepareManagedDirectoryTrust
+      ? (rec, resumeArgv) =>
+          applyManagedDirectoryTrustToArgv({
+            engine: rec.agent,
+            machine: null,
+            cwd: rec.cwd ?? undefined,
+            argv: resumeArgv,
+            home: launchOptions.home ?? homeDir,
+            env: launchOptions.env,
+            prepareTrust: (req) =>
+              launchOptions.worktreeService!.prepareManagedDirectoryTrust!(req),
+            resolveRepoRoot: launchOptions.worktreeService!
+              .resolveManagedWorktreeRepoRoot
+              ? (m, p) =>
+                  launchOptions.worktreeService!
+                    .resolveManagedWorktreeRepoRoot!(m, p)
+              : undefined,
+          })
+      : undefined,
     resolveActiveBinding,
     markTerminalClosed: (address) =>
       transcriptService.markTerminalClosed(address),

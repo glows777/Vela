@@ -386,6 +386,9 @@ export function createDesktopProjectsWiring(
     },
     paths: { agentDir: options.agentDir },
     controllerOwner: options.controllerOwner ?? 'desktop',
+    getDefaultBypassPermissions:
+      options.runtimeOptions?.getDefaultBypassPermissions ??
+      (() => options.herdrRuntime.getSettings().bypassPermissionsByDefault),
     routineExecutor:
       options.runtimeOptions?.routineExecutor === undefined
         ? defaultRoutineExecutor

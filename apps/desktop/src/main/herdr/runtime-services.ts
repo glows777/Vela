@@ -355,7 +355,7 @@ export function createHerdrRuntimeServices(params: {
     getCachedTranscriptMeta: (address) =>
       transcriptMetaCache.get(address) ?? null,
     getSettings,
-    launchOptions: { home: options?.home, env: options?.env },
+    launchOptions,
   })
   const rewindService = new HerdrRewindService({
     client,

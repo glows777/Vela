@@ -147,6 +147,8 @@ export type ProjectRuntimeOptions = {
   controllerOwner?: string
   lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
+  /** Default permission bypass policy (inherited from `HerdrSettings.bypassPermissionsByDefault`). */
+  getDefaultBypassPermissions?: () => boolean
   remoteApiProvider?: ProjectRemoteApiProvider | null
   remoteApiBaseUrl?: string | null
   rpcAuth?: ProjectRpcAuthService

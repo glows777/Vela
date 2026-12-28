@@ -316,7 +316,13 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
   },
   vela: {
     binNames: ['vela'],
-    boolean: new Set(['--verbose', '--offline', '--no-tools']),
+    boolean: new Set([
+      '--verbose',
+      '--offline',
+      '--no-tools',
+      '--approve',
+      '--no-approve',
+    ]),
     value: new Set([
       '--model',
       '--provider',

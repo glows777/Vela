@@ -39,7 +39,6 @@ import type {
   ProjectRemoteApiProvider,
 } from './launcher.ts'
 import { buildProjectEnv } from './launcher-argv.ts'
-import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
   buildProjectThreadLabels,
@@ -47,8 +46,11 @@ import {
   type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
   parseSessionLabelIdentity,
+  reclaimProjectTerminalZeroPty,
   resolveAndWriteThroughIdentity,
   resolveProjectTerminalIdentity,
+  resolveProjectThreadWakeTrustPolicy,
+  resolveWakeBypassPermissions,
 } from './thread-status.ts'
 
 const VELA_SESSION_LABEL_KEY = 'vela.session'
@@ -126,6 +128,7 @@ export type ProjectSleepPolicyOptions = {
   worktreeService: GitWorktreeService
   sleepService?: ProjectSleepServiceAdapter | null
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
+  getDefaultBypassPermissions?: () => boolean
   remoteApiProvider?: ProjectRemoteApiProvider | null
   onRevokeThreadTokens?: (projectSlug: string, threadId: string) => void
   onRevokeMainTokens?: (projectSlug: string) => void
@@ -436,13 +439,18 @@ export class ProjectSleepPolicy {
       const latest = isRemote
         ? await gracefulQuitRemoteTerminal(this.herdrClient, addr)
         : terminal
-      const reclaimErr = await this.reclaimTerminalZeroPty(
+      const reclaimErr = await reclaimProjectTerminalZeroPty(
+        this.herdrClient,
         addr,
         latest === null || latest.state === 'live',
       )
       if (reclaimErr) return skip(reclaimErr)
     } else if (terminal && options?.reclaimZeroPty) {
-      const reclaimErr = await this.reclaimTerminalZeroPty(addr, false)
+      const reclaimErr = await reclaimProjectTerminalZeroPty(
+        this.herdrClient,
+        addr,
+        false,
+      )
       if (reclaimErr) return skip(reclaimErr)
     }
 
@@ -694,6 +702,11 @@ export class ProjectSleepPolicy {
       currentTerm?.cwd?.trim() ||
       matchedRepoPath?.trim() ||
       layout.projectDir
+    const effectiveBypass = resolveWakeBypassPermissions(
+      currentTerm,
+      allowedFlags,
+      this.opts.getDefaultBypassPermissions?.(),
+    )
     const runInput: HerdrRunInput = {
       argv: resumeArgv,
       cwd: wakeCwd,
@@ -702,12 +715,23 @@ export class ProjectSleepPolicy {
       labels: buildProjectThreadLabels(project, thread, sessionLabel),
       background: true,
       keep: true,
+      ...(effectiveBypass !== undefined
+        ? { bypassPermissions: effectiveBypass }
+        : {}),
     }
+    const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
+      worktreePath: thread.worktreePath,
+      matchedRepoPath,
+      wakeCwd,
+      projectDir: layout.projectDir,
+      projectsRoot: this.store.root.projectsRoot,
+    })
     let spawned: HerdrTerminal
     try {
       spawned = await launchHerdrTerminal(this.herdrClient, runInput, {
         ...this.opts.launchOptions,
         worktreeService: this.opts.worktreeService,
+        ...(managedTrustPolicy ? { managedTrustPolicy } : {}),
       })
     } catch (error) {
       this.opts.onRevokeThreadTokens?.(project.slug, thread.id)
@@ -772,27 +796,5 @@ export class ProjectSleepPolicy {
     }
     this.touchActivity(nextAddr)
     return nextAddr
-  }
-
-  private async reclaimTerminalZeroPty(
-    addr: string,
-    isLive: boolean,
-  ): Promise<string | null> {
-    if ((isLive && !this.herdrClient.kill) || !this.herdrClient.rm) {
-      return 'reclaim_unavailable'
-    }
-    if (isLive) {
-      try {
-        await this.herdrClient.kill!(addr)
-      } catch (cause) {
-        if (!isTerminalNotFoundError(cause)) return 'kill_failed'
-      }
-    }
-    try {
-      await this.herdrClient.rm(addr)
-    } catch (cause) {
-      if (!isTerminalNotFoundError(cause)) return 'rm_failed'
-    }
-    return null
   }
 }

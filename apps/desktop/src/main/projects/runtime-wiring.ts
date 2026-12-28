@@ -161,6 +161,7 @@ export function createProjectRuntimeSubsystems(input: {
     worktreeService: herdr.worktreeService,
     herdrClient: herdr.client,
     launchOptions: options.launchOptions,
+    getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     remoteApiProvider: effectiveRemoteApiProvider,
     onLaunchRolledBack: ({ projectSlug, threadId }) => {
       rpcAuth.revokeThreadTokens(projectSlug, threadId)
@@ -205,6 +206,7 @@ export function createProjectRuntimeSubsystems(input: {
     worktreeService: herdr.worktreeService,
     sleepService: herdr.sleepService ?? null,
     launchOptions: options.launchOptions,
+    getDefaultBypassPermissions: options.getDefaultBypassPermissions,
     remoteApiProvider: effectiveRemoteApiProvider,
     onRevokeThreadTokens: (projectSlug, threadId) => {
       rpcAuth.revokeThreadTokens(projectSlug, threadId)

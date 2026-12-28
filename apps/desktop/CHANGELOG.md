@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Five-Engine Managed Worktree Auto-Trust & Projects v2 `bypassPermissionsByDefault` Alignment**: added local and remote SSH managed directory trust inheritance (`worktree-trust.ts`, `worktree-trust-toml.ts`, `worktree-trust-remote.ts`) across `claude`, `codex`, `agy`, `pi`, and `vela` so Vela-managed Git worktrees (`~/.vela/herdr-worktrees/*`) automatically inherit workspace trust only when the parent repository is already trusted in that engine (`claude` `~/.claude.json` and `codex` `~/.codex/config.toml` via per-file serialized `0600`/`O_NOFOLLOW` atomic writes with full TOML escape/multiline/comment preservation and automatic revocation on `removeWorktree`; `agy` via zero-disk `--settings '{"trustedWorkspaces":[...]}'`; `pi` and `vela` via zero-disk `--approve` reading cleanly-closed WAL `vela.db` with `immutable=1`), directly pre-trusted Vela-owned Project Main directories (`~/.vela/projects/<slug>/`), excluded untrusted GitHub PR worktrees (`checkoutPrWorktree`) via a private `<gitDir>/vela-untrusted-pr` sentinel, surfaced trust-preparation errors via actionable diagnostics, and wired `HerdrSettings.bypassPermissionsByDefault` into Projects v2 `launchMain`, `launchWorkerThread`, `handoffMain`, and 0-PTY `wakeThread` across Desktop and Host Bridge while preserving explicit Ask-mode terminals and keeping scoped `project-token` callers blocked (`403`) from passing `bypassPermissions: true` on `spawn`. [#1297](https://github.com/glows777/Vela/issues/1297)
+
 ## [0.16.0] - 2026-12-28
 
 ### Changed
