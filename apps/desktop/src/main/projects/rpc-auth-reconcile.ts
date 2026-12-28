@@ -17,6 +17,11 @@ import type { ReconcileProjectsOptions, ReconcileResult } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
+import {
+  acquireProjectsControllerLock,
+  type ProjectsControllerLock,
+  type ProjectsControllerLockOptions,
+} from './socket-lock.ts'
 import type { ProjectStore } from './store.ts'
 
 function isMissingProjectError(error: unknown): boolean {
@@ -26,13 +31,47 @@ function isMissingProjectError(error: unknown): boolean {
   return msg.includes('does not exist')
 }
 
+export async function acquireAndInitRuntimeLock(input: {
+  store: ProjectStore
+  rpcAuth: ProjectRpcAuthService
+  lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
+  controllerOwner: string
+  isDisposed: () => boolean
+  onLockAcquired: (lock: ProjectsControllerLock | null) => void
+}): Promise<ProjectsControllerLock> {
+  const acquiredLock = await acquireProjectsControllerLock(input.store.root, {
+    ...input.lockOptions,
+    owner: input.controllerOwner,
+  })
+  if (input.isDisposed()) {
+    await acquiredLock.release().catch(() => {})
+    throw new Error('ProjectRuntime was disposed during start().')
+  }
+  input.onLockAcquired(acquiredLock)
+  try {
+    await input.rpcAuth.load()
+    await pruneOfflineInvalidStartupTokens(input.store, input.rpcAuth)
+  } catch (error) {
+    input.onLockAcquired(null)
+    await acquiredLock.release().catch(() => {})
+    throw error
+  }
+  if (input.isDisposed()) {
+    input.onLockAcquired(null)
+    await input.rpcAuth.close().catch(() => {})
+    await acquiredLock.release().catch(() => {})
+    throw new Error('ProjectRuntime was disposed during start().')
+  }
+  return acquiredLock
+}
+
 /**
  * Validates restored persisted tokens against on-disk active projects before
  * `projects.sock` or HTTP RPC accepts traffic (requires no `hc` connection).
  * Revokes any token belonging to an offline-deleted, archived, or recreated
  * (different `projectId`) project.
  */
-export async function pruneOfflineInvalidStartupTokens(
+async function pruneOfflineInvalidStartupTokens(
   store: ProjectStore,
   rpcAuth: ProjectRpcAuthService,
 ): Promise<number> {
@@ -269,6 +308,7 @@ export function createProjectSleepWakeDelegate(input: {
     | { woken: true; terminal: HerdrSnapshot['terminals'][number] }
     | { woken: false; reason: string }
   >
+  onMainTerminalChanged?: (slug: string, address: string) => void
 }): (address: string) => Promise<HerdrWakeTerminalResult | null> {
   return async (address: string): Promise<HerdrWakeTerminalResult | null> => {
     if (input.isDisposed()) return null
@@ -289,6 +329,7 @@ export function createProjectSleepWakeDelegate(input: {
       if (!nextAddr) {
         return { woken: false, reason: 'project_main_wake_failed' }
       }
+      input.onMainTerminalChanged?.(target.project.slug, nextAddr)
       const terminal =
         input.herdr.client
           .getSnapshot()

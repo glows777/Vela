@@ -40,6 +40,8 @@ function createProjectRuntimeHerdrHost(
       resolveApproval: (input) =>
         resolveHerdrApproval(runtime.client, input, { readPendingCalls }),
     },
+    setProjectMainSendDecorator: (decorator) =>
+      runtime.setProjectMainSendDecorator(decorator),
     subscribeSnapshot: (listener) => runtime.subscribeSnapshot(listener),
   }
 }

@@ -211,6 +211,7 @@ export function ProjectsV2RoutinesPage({
                     key={routine.id}
                     projectSlug={group.project.slug}
                     routine={routine}
+                    hasRepos={group.project.repos.length > 0}
                     running={
                       runningKey === `${group.project.slug}:${routine.id}`
                     }

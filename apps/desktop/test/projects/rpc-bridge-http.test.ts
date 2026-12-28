@@ -343,6 +343,71 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
         reply: 'Yes, green across the board!',
       },
     )
+
+    // Fail-closed `projects.report` over remote HTTP POST /v1/projects/rpc:
+    // - role='main' -> 403
+    // - role='thread' cross-project or spoofed threadId -> 403
+    // - role='thread' own project + own threadId -> 200 { accepted: true }
+    const mainReport = await postHttpRpc(
+      bridge.baseUrl,
+      { method: 'report', summary: 'Main cannot call report over HTTP' },
+      `Bearer ${tokA}`,
+    )
+    expect(mainReport.status).toBe(403)
+    expect(mainReport.json.error?.code).toBe('unauthorized')
+
+    const projA = (await runtime.getProject('proj-a'))!
+    const now = Date.now()
+    await runtime.store.upsertThread('proj-a', {
+      id: 'thr_http_1',
+      title: 'Remote worker 1',
+      terminalAddress: 't_http_1',
+      machine: null,
+      engine: 'codex',
+      status: 'working',
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+    const threadHttpTok = runtime.rpcAuth.mintToken({
+      projectId: projA.id,
+      projectSlug: 'proj-a',
+      threadId: 'thr_http_1',
+      role: 'thread',
+    }).token
+
+    const crossProjReport = await postHttpRpc(
+      bridge.baseUrl,
+      {
+        method: 'report',
+        projectSlug: 'proj-b',
+        summary: 'Cross-project HTTP report blocked',
+      },
+      `Bearer ${threadHttpTok}`,
+    )
+    expect(crossProjReport.status).toBe(403)
+
+    const spoofThreadReport = await postHttpRpc(
+      bridge.baseUrl,
+      {
+        method: 'report',
+        threadId: 'thr_other',
+        summary: 'Spoofed thread HTTP report blocked',
+      },
+      `Bearer ${threadHttpTok}`,
+    )
+    expect(spoofThreadReport.status).toBe(403)
+
+    const okThreadReport = await postHttpRpc(
+      bridge.baseUrl,
+      {
+        method: 'report',
+        summary: 'Remote thread escalation delivered cleanly',
+      },
+      `Bearer ${threadHttpTok}`,
+    )
+    expect(okThreadReport.status).toBe(200)
+    expect(okThreadReport.json.data).toEqual({ accepted: true })
   })
 
   test('redacts VELA_PROJECT_TOKEN from every RPC response (launchMain, spawn, startProposedThread, startAllProposedThreads, handoff)', async () => {

@@ -688,6 +688,10 @@ public struct ChatStageView: View {
                 }
             )
 
+            if let pending = projectInlineHandlers?.pendingUpdates, !pending.updates.isEmpty {
+                ProjectPendingUpdatesBar(state: pending)
+            }
+
             if let disconnected {
                 ChatDisconnectedBanner(
                     terminal: terminal,

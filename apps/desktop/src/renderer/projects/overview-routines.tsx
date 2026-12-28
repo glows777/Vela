@@ -29,6 +29,7 @@ import { getProjectsBridge } from './projects-store.ts'
 export function ProjectRoutineCard({
   projectSlug,
   routine,
+  hasRepos,
   running,
   onToggle,
   onRunNow,
@@ -37,6 +38,7 @@ export function ProjectRoutineCard({
 }: {
   projectSlug: string
   routine: ProjectRoutine
+  hasRepos?: boolean
   running: boolean
   onToggle: (nextEnabled: boolean) => void
   onRunNow: () => void
@@ -44,6 +46,9 @@ export function ProjectRoutineCard({
   onDelete: () => void
 }) {
   const { locale, t } = useI18n()
+  const effectiveTarget =
+    routine.target ??
+    (hasRepos === undefined ? undefined : hasRepos ? 'thread' : 'main')
   const isNoOutput =
     routine.lastRunStatus === 'no_output' ||
     routine.lastRunSummary?.trim() === '(no output)'
@@ -126,6 +131,24 @@ export function ProjectRoutineCard({
 
       <div className={styles.routineMeta}>
         <span>{formatRoutineTriggerSummary(routine.trigger)}</span>
+        {effectiveTarget ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span data-routine-target={effectiveTarget}>
+              {effectiveTarget === 'main'
+                ? t('projects.v2.routines.targetMain')
+                : t('projects.v2.routines.targetThread')}
+            </span>
+          </>
+        ) : null}
+        {effectiveTarget === 'thread' && routine.notifyMain ? (
+          <>
+            <span aria-hidden="true">·</span>
+            <span data-routine-notify-main="true">
+              {t('projects.v2.routines.notifyMainBadge')}
+            </span>
+          </>
+        ) : null}
         {routine.engine?.engine ? (
           <>
             <span aria-hidden="true">·</span>
@@ -273,6 +296,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
               key={routine.id}
               projectSlug={project.slug}
               routine={routine}
+              hasRepos={project.repos.length > 0}
               running={runningId === routine.id}
               onToggle={(next) => void handleToggle(routine, next)}
               onRunNow={() => void handleRunNow(routine)}
@@ -288,6 +312,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
 
       <ProjectRoutineDialog
         open={dialogOpen}
+        project={project}
         projectSlug={project.slug}
         editing={
           editing ? { projectSlug: project.slug, routine: editing } : null

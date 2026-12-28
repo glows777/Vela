@@ -262,6 +262,38 @@ public enum ProjectsHelpers {
         scan(livePreview?.displaySegments)
         return ProjectInlineCardIds(proposalIds: proposalIds, p2pRequestIds: p2pIds)
     }
+
+    /// Constructs a `ProjectRoutineTrigger` when saving from the compact iOS routine editor,
+    /// preserving optional fields (`timezone`, `repo`, `filter`) from `existing` when saving in
+    /// the matching trigger mode so editing name, target, or Notify Main never drops them.
+    public static func submittedRoutineTrigger(
+        isCron: Bool,
+        cronExpression: String,
+        webhookEvent: String,
+        existing: ProjectRoutineTrigger?
+    ) -> ProjectRoutineTrigger {
+        if isCron {
+            let existingTimezone: String? = if case .cron(_, let tz) = existing { tz } else { nil }
+            return .cron(
+                expression: cronExpression.trimmingCharacters(in: .whitespacesAndNewlines),
+                timezone: existingTimezone
+            )
+        }
+        let existingRepo: String?
+        let existingFilter: String?
+        if case .webhook(_, let repo, let filter) = existing {
+            existingRepo = repo
+            existingFilter = filter
+        } else {
+            existingRepo = nil
+            existingFilter = nil
+        }
+        return .webhook(
+            event: webhookEvent.trimmingCharacters(in: .whitespacesAndNewlines),
+            repo: existingRepo,
+            filter: existingFilter
+        )
+    }
 }
 
 /// Pure, cross-platform reducer state mirroring `ProjectsSessionModel`'s cached live state so
@@ -273,6 +305,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
     public var proposalsById: [String: ProjectThreadProposal] = [:]
     public var p2pApprovalsById: [String: ProjectP2PApprovalRequest] = [:]
     public var routinesBySlug: [String: ProjectRoutinesListResult] = [:]
+    public var pendingMainUpdatesBySlug: [String: [ProjectPendingMainUpdate]] = [:]
     public var lastNotification: ProjectNotificationEvent?
 
     public init() {}
@@ -290,6 +323,9 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
         for approval in info.pendingP2PApprovals {
             p2pApprovalsById[approval.id] = approval
+        }
+        if let pendingUpdates = info.pendingMainUpdates {
+            pendingMainUpdatesBySlug[slug] = pendingUpdates
         }
     }
 
@@ -337,6 +373,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
             projects.removeAll { $0.slug == slug }
             infoBySlug.removeValue(forKey: slug)
             routinesBySlug.removeValue(forKey: slug)
+            pendingMainUpdatesBySlug.removeValue(forKey: slug)
 
         case .mainLaunched(_, let project, _, _, _):
             upsertProject(project)
@@ -431,6 +468,13 @@ public struct ProjectsLiveState: Sendable, Equatable {
 
         case .projectNotification(let notification):
             lastNotification = notification
+
+        case .pendingMainUpdatesChanged(let slug, let updates):
+            pendingMainUpdatesBySlug[slug] = updates
+            if var info = infoBySlug[slug] {
+                info.pendingMainUpdates = updates
+                infoBySlug[slug] = info
+            }
 
         case .projectReconciled(
             let slug,

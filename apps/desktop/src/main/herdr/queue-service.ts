@@ -40,6 +40,7 @@ import {
   type StoredQueueItem,
   summarizeQueueItem,
 } from './queue-dispatch.ts'
+import type { HerdrMainSendDecorator } from './submit-guard.ts'
 
 export type HerdrQueueClient = Pick<
   HerdrClient,
@@ -51,6 +52,7 @@ export type HerdrQueueClient = Pick<
 export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
   notifySent?: (address: string) => void
+  prepareProjectMainSend?: HerdrMainSendDecorator
   now?: () => number
   maxItemsPerTerminal?: number
   maxAttachmentsPerItem?: number
@@ -85,6 +87,7 @@ type ActiveSendTracker = {
 export class HerdrQueueService {
   private readonly client: HerdrQueueClient
   private readonly notifySent?: (address: string) => void
+  private readonly prepareProjectMainSend?: HerdrMainSendDecorator
   private readonly now: () => number
   private readonly maxItemsPerTerminal: number
   private readonly maxAttachmentsPerItem: number
@@ -104,6 +107,7 @@ export class HerdrQueueService {
   constructor(options: HerdrQueueServiceOptions) {
     this.client = options.client
     this.notifySent = options.notifySent
+    this.prepareProjectMainSend = options.prepareProjectMainSend
     this.now = options.now ?? (() => Date.now())
     this.maxItemsPerTerminal = Math.max(
       1,
@@ -197,6 +201,7 @@ export class HerdrQueueService {
           {
             steerIfWorking: true,
             notifySent: this.notifySent,
+            prepareProjectMainSend: this.prepareProjectMainSend,
             onBeforeSend: () =>
               this.isCurrentEpoch(address, gen, interruptEpoch),
           },
@@ -277,6 +282,7 @@ export class HerdrQueueService {
               steerIfWorking: wasWorking,
               beforeTerminal: live,
               notifySent: this.notifySent,
+              prepareProjectMainSend: this.prepareProjectMainSend,
               onBeforeSend: () =>
                 this.canRestoreTerminal(address, gen) &&
                 this.getInterruptEpoch(address) === interruptEpoch,
@@ -748,6 +754,7 @@ export class HerdrQueueService {
             steerIfWorking: false,
             beforeTerminal: snapshotTerminal,
             notifySent: this.notifySent,
+            prepareProjectMainSend: this.prepareProjectMainSend,
             onBeforeSend: () => {
               if (
                 !this.canRestoreTerminal(address, gen) ||

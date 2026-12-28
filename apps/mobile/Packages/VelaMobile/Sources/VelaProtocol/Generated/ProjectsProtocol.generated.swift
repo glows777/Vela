@@ -95,6 +95,7 @@ public extension GeneratedProtocol {
         case p2pGrantsRevoked(projectSlug: String, removedGrants: Int)
         case routineRun(record: ProjectRoutineRunRecord)
         case projectNotification(notification: ProjectNotificationEvent)
+        case pendingMainUpdatesChanged(projectSlug: String, updates: [ProjectPendingMainUpdate])
         case projectReconciled(projectSlug: String, mainStatus: ProjectReconcileMainStatus, mainTerminalAddress: String?, addedThreads: [ProjectThreadRef], updatedThreads: [ProjectThreadRef], disappearedThreadIds: [String])
 
         enum CodingKeys: String, CodingKey {
@@ -119,6 +120,7 @@ public extension GeneratedProtocol {
             case removedGrants
             case record
             case notification
+            case updates
             case mainStatus
             case mainTerminalAddress
             case addedThreads
@@ -236,6 +238,11 @@ public extension GeneratedProtocol {
                 self = .projectNotification(
                     notification: try container.decode(ProjectNotificationEvent.self, forKey: .notification)
                 )
+            case "pending_main_updates_changed":
+                self = .pendingMainUpdatesChanged(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    updates: try container.decode([ProjectPendingMainUpdate].self, forKey: .updates)
+                )
             case "project_reconciled":
                 self = .projectReconciled(
                     projectSlug: try container.decode(String.self, forKey: .projectSlug),
@@ -343,6 +350,10 @@ public extension GeneratedProtocol {
             case .projectNotification(let notification):
                 try container.encode("project_notification", forKey: .type)
                 try container.encode(notification, forKey: .notification)
+            case .pendingMainUpdatesChanged(let projectSlug, let updates):
+                try container.encode("pending_main_updates_changed", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(updates, forKey: .updates)
             case .projectReconciled(let projectSlug, let mainStatus, let mainTerminalAddress, let addedThreads, let updatedThreads, let disappearedThreadIds):
                 try container.encode("project_reconciled", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -406,6 +417,19 @@ public extension GeneratedProtocol {
             deleted: Bool
         ) {
             self.deleted = deleted
+        }
+    }
+
+    struct ProjectDismissPendingMainUpdatesResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var dismissedCount: Int
+
+        public init(
+            projectSlug: String,
+            dismissedCount: Int
+        ) {
+            self.projectSlug = projectSlug
+            self.dismissedCount = dismissedCount
         }
     }
 
@@ -493,6 +517,7 @@ public extension GeneratedProtocol {
         public var pendingProposals: [ProjectThreadProposal]
         public var pendingP2PApprovals: [ProjectP2PApprovalRequest]
         public var p2pGrants: [ProjectP2PGrant]
+        public var pendingMainUpdates: [ProjectPendingMainUpdate]?
         public var memoryFiles: [ProjectMemoryFileSummary]?
         public var memoryOverviewError: String?
         public var libraryTree: ProjectLibraryTreeResult?
@@ -506,6 +531,7 @@ public extension GeneratedProtocol {
             pendingProposals: [ProjectThreadProposal],
             pendingP2PApprovals: [ProjectP2PApprovalRequest],
             p2pGrants: [ProjectP2PGrant],
+            pendingMainUpdates: [ProjectPendingMainUpdate]? = nil,
             memoryFiles: [ProjectMemoryFileSummary]? = nil,
             memoryOverviewError: String? = nil,
             libraryTree: ProjectLibraryTreeResult? = nil,
@@ -518,6 +544,7 @@ public extension GeneratedProtocol {
             self.pendingProposals = pendingProposals
             self.pendingP2PApprovals = pendingP2PApprovals
             self.p2pGrants = p2pGrants
+            self.pendingMainUpdates = pendingMainUpdates
             self.memoryFiles = memoryFiles
             self.memoryOverviewError = memoryOverviewError
             self.libraryTree = libraryTree
@@ -1416,6 +1443,43 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectPendingMainUpdate: Codable, Sendable, Equatable {
+        public var seq: Int
+        public var projectSlug: String
+        public var threadId: String
+        public var threadTitle: String
+        public var status: ProjectThreadStatus
+        public var kind: ProjectPendingMainUpdateKind
+        public var summary: String
+        public var updatedAt: Int64
+
+        public init(
+            seq: Int,
+            projectSlug: String,
+            threadId: String,
+            threadTitle: String,
+            status: ProjectThreadStatus,
+            kind: ProjectPendingMainUpdateKind,
+            summary: String,
+            updatedAt: Int64
+        ) {
+            self.seq = seq
+            self.projectSlug = projectSlug
+            self.threadId = threadId
+            self.threadTitle = threadTitle
+            self.status = status
+            self.kind = kind
+            self.summary = summary
+            self.updatedAt = updatedAt
+        }
+    }
+
+    enum ProjectPendingMainUpdateKind: String, Codable, Sendable, Equatable {
+        case completed
+        case routine
+        case resolved
+    }
+
     struct ProjectReadThreadResult: Codable, Sendable, Equatable {
         public var projectSlug: String
         public var thread: ProjectThreadRef
@@ -1660,6 +1724,42 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectReportThreadResult: Codable, Sendable, Equatable {
+        case accepted
+        case rateLimited(reason: String, retryAfterMs: Int)
+
+        enum CodingKeys: String, CodingKey {
+            case accepted
+            case reason
+            case retryAfterMs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let accepted = try container.decode(Bool.self, forKey: .accepted)
+            if accepted {
+                self = .accepted
+            } else {
+                self = .rateLimited(
+                    reason: try container.decode(String.self, forKey: .reason),
+                    retryAfterMs: try container.decode(Int.self, forKey: .retryAfterMs)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .accepted:
+                try container.encode(true, forKey: .accepted)
+            case .rateLimited(let reason, let retryAfterMs):
+                try container.encode(false, forKey: .accepted)
+                try container.encode(reason, forKey: .reason)
+                try container.encode(retryAfterMs, forKey: .retryAfterMs)
+            }
+        }
+    }
+
     struct ProjectResolveApprovalResult: Codable, Sendable, Equatable {
         public var ok: Bool
         public var via: ProjectResolveApprovalVia
@@ -1707,6 +1807,8 @@ public extension GeneratedProtocol {
         public var enabled: Bool
         public var trigger: ProjectRoutineTrigger
         public var engine: ProjectEngineTarget?
+        public var target: ProjectRoutineTarget?
+        public var notifyMain: Bool?
         public var lastRunAt: Int64?
         public var lastRunStatus: ProjectRoutineRunStatus?
         public var lastRunSummary: String?
@@ -1720,6 +1822,8 @@ public extension GeneratedProtocol {
             enabled: Bool,
             trigger: ProjectRoutineTrigger,
             engine: ProjectEngineTarget? = nil,
+            target: ProjectRoutineTarget? = nil,
+            notifyMain: Bool? = nil,
             lastRunAt: Int64? = nil,
             lastRunStatus: ProjectRoutineRunStatus? = nil,
             lastRunSummary: String? = nil,
@@ -1732,6 +1836,8 @@ public extension GeneratedProtocol {
             self.enabled = enabled
             self.trigger = trigger
             self.engine = engine
+            self.target = target
+            self.notifyMain = notifyMain
             self.lastRunAt = lastRunAt
             self.lastRunStatus = lastRunStatus
             self.lastRunSummary = lastRunSummary
@@ -1790,6 +1896,11 @@ public extension GeneratedProtocol {
         case ok
         case noOutput = "no_output"
         case error
+    }
+
+    enum ProjectRoutineTarget: String, Codable, Sendable, Equatable {
+        case main
+        case thread
     }
 
     enum ProjectRoutineTrigger: Codable, Sendable, Equatable {
@@ -1994,6 +2105,45 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectSyncPendingMainUpdatesResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var syncedCount: Int
+        public var delivered: Bool
+        public var mainTerminalAddress: String?
+        public var reason: String?
+
+        public init(
+            projectSlug: String,
+            syncedCount: Int,
+            delivered: Bool,
+            mainTerminalAddress: String? = nil,
+            reason: String? = nil
+        ) {
+            self.projectSlug = projectSlug
+            self.syncedCount = syncedCount
+            self.delivered = delivered
+            self.mainTerminalAddress = mainTerminalAddress
+            self.reason = reason
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case projectSlug
+            case syncedCount
+            case delivered
+            case mainTerminalAddress
+            case reason
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(projectSlug, forKey: .projectSlug)
+            try container.encode(syncedCount, forKey: .syncedCount)
+            try container.encode(delivered, forKey: .delivered)
+            try container.encode(mainTerminalAddress, forKey: .mainTerminalAddress)
+            try container.encodeIfPresent(reason, forKey: .reason)
+        }
+    }
+
     struct ProjectTerminalSessionIdentity: Codable, Sendable, Equatable {
         public var engine: ProjectEngineId
         public var sessionId: String
@@ -2044,11 +2194,20 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectThreadOrigin: String, Codable, Sendable, Equatable {
+        case mainSpawn = "main_spawn"
+        case mainPropose = "main_propose"
+        case manual
+        case adopted
+        case routine
+    }
+
     struct ProjectThreadProposal: Codable, Sendable, Equatable {
         public var id: String
         public var projectSlug: String
         public var summary: String?
         public var createdByThreadId: String?
+        public var notifyMain: Bool?
         public var status: ProjectThreadProposalStatus
         public var items: [ProjectThreadProposalItem]
         public var createdAt: Int64
@@ -2059,6 +2218,7 @@ public extension GeneratedProtocol {
             projectSlug: String,
             summary: String? = nil,
             createdByThreadId: String? = nil,
+            notifyMain: Bool? = nil,
             status: ProjectThreadProposalStatus,
             items: [ProjectThreadProposalItem],
             createdAt: Int64,
@@ -2068,6 +2228,7 @@ public extension GeneratedProtocol {
             self.projectSlug = projectSlug
             self.summary = summary
             self.createdByThreadId = createdByThreadId
+            self.notifyMain = notifyMain
             self.status = status
             self.items = items
             self.createdAt = createdAt
@@ -2149,6 +2310,9 @@ public extension GeneratedProtocol {
         public var cwd: String?
         public var branch: String?
         public var baseRef: String?
+        public var origin: ProjectThreadOrigin?
+        public var proposalId: String?
+        public var notifyMainOnComplete: Bool?
         public var status: ProjectThreadStatus
         public var pinned: Bool
         public var createdAt: Int64
@@ -2167,6 +2331,9 @@ public extension GeneratedProtocol {
             cwd: String? = nil,
             branch: String? = nil,
             baseRef: String? = nil,
+            origin: ProjectThreadOrigin? = nil,
+            proposalId: String? = nil,
+            notifyMainOnComplete: Bool? = nil,
             status: ProjectThreadStatus,
             pinned: Bool,
             createdAt: Int64,
@@ -2184,6 +2351,9 @@ public extension GeneratedProtocol {
             self.cwd = cwd
             self.branch = branch
             self.baseRef = baseRef
+            self.origin = origin
+            self.proposalId = proposalId
+            self.notifyMainOnComplete = notifyMainOnComplete
             self.status = status
             self.pinned = pinned
             self.createdAt = createdAt
@@ -2203,6 +2373,9 @@ public extension GeneratedProtocol {
             case cwd
             case branch
             case baseRef
+            case origin
+            case proposalId
+            case notifyMainOnComplete
             case status
             case pinned
             case createdAt
@@ -2223,6 +2396,9 @@ public extension GeneratedProtocol {
             try container.encodeIfPresent(cwd, forKey: .cwd)
             try container.encodeIfPresent(branch, forKey: .branch)
             try container.encodeIfPresent(baseRef, forKey: .baseRef)
+            try container.encodeIfPresent(origin, forKey: .origin)
+            try container.encodeIfPresent(proposalId, forKey: .proposalId)
+            try container.encodeIfPresent(notifyMainOnComplete, forKey: .notifyMainOnComplete)
             try container.encode(status, forKey: .status)
             try container.encode(pinned, forKey: .pinned)
             try container.encode(createdAt, forKey: .createdAt)
@@ -2383,6 +2559,7 @@ public extension GeneratedProtocol {
         case read
         case steer
         case resolve
+        case report
         case getApproval
         case resolveApproval
         case adoptTerminal
@@ -2394,5 +2571,6 @@ public extension GeneratedProtocol {
         case routines
         case handoff
         case instructions
+        case pendingMainUpdates
     }
 }

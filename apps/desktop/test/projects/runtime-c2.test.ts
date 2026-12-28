@@ -297,12 +297,17 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
 
     expect(controllable.sentToMain).toHaveLength(1)
     expect(controllable.sentToMain[0]!.terminal).toBe(main.terminal.address)
+    // tA (`waiting_human`) wakes Main immediately; default tB (`notifyMain: false`) records in pendingMainUpdates
     expect(controllable.sentToMain[0]!.text).toContain(
       `[[thread:${tA!.thread.id}]]`,
     )
-    expect(controllable.sentToMain[0]!.text).toContain(
+    expect(controllable.sentToMain[0]!.text).not.toContain(
       `[[thread:${tB!.thread.id}]]`,
     )
+    expect(
+      runtime.listPendingMainUpdates(proj.slug).map((u) => u.threadId),
+    ).toEqual([tB!.thread.id])
+    // Human notification channel stays decoupled and coalesces BOTH waiting_human + silent completion!
     expect(
       events.some(
         (e) => e.type === 'project_notification' && e.notification.count === 2,
@@ -446,6 +451,7 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     const main = await runtime.launchMain(proj.slug)
     const worker = await runtime.spawnThread(proj.slug, {
       title: 'Ready Worker',
+      notifyMain: true,
     })
 
     // 1. Worker finishes -> reconcile enqueues ready_for_review wake -> hc disconnects

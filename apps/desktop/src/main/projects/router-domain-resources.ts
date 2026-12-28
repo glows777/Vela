@@ -230,6 +230,21 @@ export async function handleProjectsRoutinesRpc(
         : routines
     }
     case 'upsert': {
+      if (req.routine.target === 'thread') {
+        const project = await runtime.store.getProject(slug)
+        if (!project) {
+          throw new BridgeRpcError(
+            'invalid_request',
+            `Project "${slug}" does not exist.`,
+          )
+        }
+        if (project.repos.length === 0) {
+          throw new BridgeRpcError(
+            'invalid_request',
+            `Routine target "thread" requires at least one repository configured on project "${slug}". Add a repository or set target to "main".`,
+          )
+        }
+      }
       const existing = await runtime.store.listRoutines(slug)
       const id =
         req.routine.id ?? `rtn_${randomUUID().replaceAll('-', '').slice(0, 12)}`
@@ -242,6 +257,13 @@ export async function handleProjectsRoutinesRpc(
         enabled: req.routine.enabled,
         trigger: req.routine.trigger,
         ...(req.routine.engine ? { engine: req.routine.engine } : {}),
+        ...(req.routine.target !== undefined
+          ? { target: req.routine.target }
+          : {}),
+        ...(req.routine.notifyMain !== undefined &&
+        req.routine.target !== 'main'
+          ? { notifyMain: req.routine.notifyMain }
+          : {}),
         ...(prev?.lastRunAt !== undefined ? { lastRunAt: prev.lastRunAt } : {}),
         ...(prev?.lastRunStatus !== undefined
           ? { lastRunStatus: prev.lastRunStatus }
@@ -263,5 +285,19 @@ export async function handleProjectsRoutinesRpc(
       return await runtime.routines.runRoutine(slug, req.routineId, {
         triggerKind: 'manual',
       })
+  }
+}
+
+export async function handleProjectsPendingMainUpdatesRpc(
+  runtime: ProjectRuntime,
+  req: Extract<ProjectsContractRequest, { method: 'pendingMainUpdates' }>,
+): Promise<unknown> {
+  switch (req.action) {
+    case 'list':
+      return runtime.listPendingMainUpdates(req.projectSlug)
+    case 'sync':
+      return await runtime.syncPendingMainUpdatesToMain(req.projectSlug)
+    case 'dismiss':
+      return runtime.dismissPendingMainUpdates(req.projectSlug)
   }
 }

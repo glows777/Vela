@@ -380,8 +380,9 @@ export function formatThreadsOutput(data: unknown): string {
 export function formatProposeOutput(data: unknown): string {
   const rec = asRecord(data)
   const items = asArray(rec.items).map(asRecord)
+  const notifyNote = rec.notifyMain === true ? ', notifyMain=on' : ''
   const lines: string[] = [
-    `Proposal ${str(rec.id)} created (${str(rec.status)}, ${items.length} item(s))`,
+    `Proposal ${str(rec.id)} created (${str(rec.status)}, ${items.length} item(s)${notifyNote})`,
   ]
   if (str(rec.summary)) lines.push(`Summary: ${str(rec.summary)}`)
   for (const item of items) {
@@ -400,9 +401,11 @@ export function formatSpawnOutput(data: unknown): string {
   const rec = asRecord(data)
   const thread = asRecord(rec.thread)
   const worktree = asRecord(rec.worktree)
+  const notifyNote =
+    thread.notifyMainOnComplete === true ? ' | Notify Main: on' : ''
   const lines: string[] = [
     `Spawned thread ${str(thread.id)}: ${str(thread.title)}`,
-    `Status: ${str(thread.status)} | Engine: ${str(thread.engine)} | Terminal: ${str(thread.terminalAddress)}`,
+    `Status: ${str(thread.status)} | Engine: ${str(thread.engine)} | Terminal: ${str(thread.terminalAddress)}${notifyNote}`,
   ]
   const wtPath = str(worktree.worktreePath) || str(thread.worktreePath)
   if (wtPath) {
@@ -528,6 +531,23 @@ export function formatResolveOutput(data: unknown): string {
     lines.push(`Summary saved to memory: ${str(summaryMemory.filename)}`)
   }
   return `${lines.join('\n')}\n`
+}
+
+export function formatReportOutput(data: unknown): string {
+  const rec = asRecord(data)
+  if (rec.accepted === true) {
+    return 'Reported summary to Main (queued for batched wake).\n'
+  }
+  const reason = str(rec.reason) || 'rejected'
+  const retryAfterMs = num(rec.retryAfterMs)
+  if (reason === 'rate_limited') {
+    const retryText =
+      retryAfterMs !== undefined
+        ? ` Retry after ${Math.ceil(retryAfterMs / 1000)}s (${retryAfterMs}ms) or on the next turn.`
+        : ' Wait for the next turn before reporting again.'
+    return `Report not delivered (rate_limited).${retryText}\n`
+  }
+  return `Report not delivered (${reason}).\n`
 }
 
 export function formatMemoryOutput(action: string, data: unknown): string {

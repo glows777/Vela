@@ -13,6 +13,7 @@ public struct ProjectOverviewRoutinesTab: View {
     @Environment(\.locale) private var locale
 
     @State private var showCreateSheet = false
+    @State private var editingRoutine: ProjectRoutine?
 
     public init(session: BridgeSessionModel, projectSlug: String) {
         self.session = session
@@ -21,6 +22,10 @@ public struct ProjectOverviewRoutinesTab: View {
 
     private var projectsModel: ProjectsSessionModel {
         session.projects
+    }
+
+    private var hasRepos: Bool {
+        !(projectsModel.project(for: projectSlug)?.repos.isEmpty ?? true)
     }
 
     private var listResult: ProjectRoutinesListResult? {
@@ -114,12 +119,26 @@ public struct ProjectOverviewRoutinesTab: View {
             await projectsModel.refreshRoutines(slug: projectSlug)
         }
         .sheet(isPresented: $showCreateSheet) {
-            ProjectCreateRoutineSheet(session: session, projectSlug: projectSlug)
+            ProjectCreateRoutineSheet(
+                session: session,
+                projectSlug: projectSlug,
+                hasRepos: hasRepos,
+                editing: nil
+            )
+        }
+        .sheet(item: $editingRoutine) { routine in
+            ProjectCreateRoutineSheet(
+                session: session,
+                projectSlug: projectSlug,
+                hasRepos: hasRepos,
+                editing: routine
+            )
         }
     }
 
     private func routineCard(_ routine: ProjectRoutine, colors: VelaMonoColors) -> some View {
         let isRunning = projectsModel.runningRoutineIds.contains(routine.id)
+        let effectiveTarget: ProjectRoutineTarget = routine.target ?? (hasRepos ? .thread : .main)
         let triggerSymbol: String = switch routine.trigger {
         case .cron: "clock"
         case .webhook: "bolt.horizontal"
@@ -158,13 +177,52 @@ public struct ProjectOverviewRoutinesTab: View {
                 .accessibilityIdentifier("routineToggle_\(routine.id)")
             }
 
-            Text(verbatim: ProjectsHelpers.formatRoutineSchedule(routine.trigger))
+            HStack(spacing: 6) {
+                Text(verbatim: ProjectsHelpers.formatRoutineSchedule(routine.trigger))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(colors.inkSecondary)
+                    .lineLimit(1)
+                Text(verbatim: "·")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(colors.inkTertiary)
+                Text(
+                    effectiveTarget == .main
+                        ? VelaL10n.r("Main", locale: locale)
+                        : VelaL10n.r("Thread", locale: locale)
+                )
                 .font(.caption.monospaced())
-                .foregroundStyle(colors.inkSecondary)
+                .foregroundStyle(colors.inkTertiary)
+                .accessibilityIdentifier("routineTarget_\(routine.id)")
+                if effectiveTarget == .thread && routine.notifyMain == true {
+                    Text(verbatim: "·")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(colors.inkTertiary)
+                    Text(VelaL10n.r("Notify Main", locale: locale))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(colors.inkTertiary)
+                        .accessibilityIdentifier("routineNotifyMain_\(routine.id)")
+                }
+            }
 
             HStack(spacing: 8) {
                 lastRunSummaryView(routine, colors: colors)
                 Spacer(minLength: 6)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    editingRoutine = routine
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colors.inkSecondary)
+                        .frame(width: 28, height: 28)
+                        .background(colors.surfaceSubtle, in: Circle())
+                        .overlay(Circle().stroke(colors.hairline, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .disabled(!session.connectionStatus.isConnected)
+                .accessibilityLabel(VelaL10n.r("Edit \(routine.name)", locale: locale))
+                .accessibilityIdentifier("routineEdit_\(routine.id)")
+
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task { await projectsModel.runRoutineNow(slug: projectSlug, routineId: routine.id) }
@@ -250,18 +308,59 @@ private struct ProjectCreateRoutineSheet: View {
 
     @Bindable var session: BridgeSessionModel
     let projectSlug: String
+    let hasRepos: Bool
+    let editing: ProjectRoutine?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name = ""
-    @State private var prompt = ""
-    @State private var triggerMode: TriggerMode = .cron
-    @State private var cronExpression = "0 9 * * *"
-    @State private var webhookEvent = "pull_request.opened"
+    @State private var name: String
+    @State private var prompt: String
+    @State private var triggerMode: TriggerMode
+    @State private var cronExpression: String
+    @State private var webhookEvent: String
+    @State private var routineTarget: ProjectRoutineTarget
+    @State private var notifyMain: Bool
     @State private var isSaving = false
     @State private var errorMessage: String?
+
+    init(
+        session: BridgeSessionModel,
+        projectSlug: String,
+        hasRepos: Bool,
+        editing: ProjectRoutine?
+    ) {
+        self.session = session
+        self.projectSlug = projectSlug
+        self.hasRepos = hasRepos
+        self.editing = editing
+        _name = State(initialValue: editing?.name ?? "")
+        _prompt = State(initialValue: editing?.prompt ?? "")
+        if let trigger = editing?.trigger {
+            switch trigger {
+            case .cron(let expr, _):
+                _triggerMode = State(initialValue: .cron)
+                _cronExpression = State(initialValue: expr)
+                _webhookEvent = State(initialValue: "pull_request.opened")
+            case .webhook(let event, _, _):
+                _triggerMode = State(initialValue: .webhook)
+                _cronExpression = State(initialValue: "0 9 * * *")
+                _webhookEvent = State(initialValue: event)
+            }
+        } else {
+            _triggerMode = State(initialValue: .cron)
+            _cronExpression = State(initialValue: "0 9 * * *")
+            _webhookEvent = State(initialValue: "pull_request.opened")
+        }
+        let defaultTarget: ProjectRoutineTarget = hasRepos ? (editing?.target ?? .thread) : .main
+        _routineTarget = State(initialValue: defaultTarget)
+        _notifyMain = State(initialValue: editing?.notifyMain ?? false)
+    }
+
+    private var effectiveTarget: ProjectRoutineTarget {
+        hasRepos ? routineTarget : .main
+    }
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -294,6 +393,30 @@ private struct ProjectCreateRoutineSheet: View {
                     }
                 }
 
+                Section {
+                    targetSegmentedControl(colors: colors)
+                    if !hasRepos {
+                        Text(VelaL10n.r("Thread requires at least one connected repository.", locale: locale))
+                            .font(.caption)
+                            .foregroundStyle(colors.inkTertiary)
+                            .accessibilityIdentifier("routineThreadRequiresRepoHint")
+                    }
+                    if effectiveTarget == .thread {
+                        Toggle(isOn: $notifyMain) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(VelaL10n.r("Notify Main on output", locale: locale))
+                                    .font(.callout)
+                                Text(VelaL10n.r("Wake Main automatically when this routine produces non-empty output.", locale: locale))
+                                    .font(.caption)
+                                    .foregroundStyle(colors.inkSecondary)
+                            }
+                        }
+                        .accessibilityIdentifier("routineNotifyMainToggle")
+                    }
+                } header: {
+                    Text(VelaL10n.r("Run in", locale: locale))
+                }
+
                 if let errorMessage {
                     Section {
                         Text(verbatim: errorMessage)
@@ -302,7 +425,11 @@ private struct ProjectCreateRoutineSheet: View {
                     }
                 }
             }
-            .navigationTitle(VelaL10n.r("New Routine", locale: locale))
+            .navigationTitle(
+                editing == nil
+                    ? VelaL10n.r("New Routine", locale: locale)
+                    : VelaL10n.r("Edit Routine", locale: locale)
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -330,6 +457,59 @@ private struct ProjectCreateRoutineSheet: View {
         .presentationCornerRadius(36)
     }
 
+    private func targetSegmentedControl(colors: VelaMonoColors) -> some View {
+        HStack(spacing: 3) {
+            targetSegmentButton(
+                target: .main,
+                label: VelaL10n.r("Main", locale: locale),
+                disabled: false,
+                colors: colors
+            )
+            targetSegmentButton(
+                target: .thread,
+                label: VelaL10n.r("Thread", locale: locale),
+                disabled: !hasRepos,
+                colors: colors
+            )
+        }
+        .padding(3)
+        .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func targetSegmentButton(
+        target: ProjectRoutineTarget,
+        label: LocalizedStringResource,
+        disabled: Bool,
+        colors: VelaMonoColors
+    ) -> some View {
+        let selected = effectiveTarget == target
+        return Button {
+            guard !disabled else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.easeInOut(duration: 0.16)) {
+                routineTarget = target
+            }
+        } label: {
+            Text(label)
+                .font(.footnote.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? colors.ink : colors.inkSecondary)
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .background(
+                    selected ? colors.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .stroke(selected ? colors.hairlineStrong : Color.clear, lineWidth: 0.75)
+                )
+                .opacity(disabled ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier("routineTargetOption_\(target.rawValue)")
+    }
+
     private func save() async {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -338,21 +518,25 @@ private struct ProjectCreateRoutineSheet: View {
         errorMessage = nil
         defer { isSaving = false }
 
-        let trigger: ProjectRoutineTrigger = switch triggerMode {
-        case .cron:
-            .cron(expression: cronExpression.trimmingCharacters(in: .whitespacesAndNewlines), timezone: nil)
-        case .webhook:
-            .webhook(event: webhookEvent.trimmingCharacters(in: .whitespacesAndNewlines), repo: nil, filter: nil)
-        }
+        let trigger = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: triggerMode == .cron,
+            cronExpression: cronExpression,
+            webhookEvent: webhookEvent,
+            existing: editing?.trigger
+        )
 
         do {
             _ = try await session.upsertProjectRoutine(
                 slug: projectSlug,
                 routine: ProjectRoutineUpsertInput(
+                    id: editing?.id,
                     name: trimmedName,
                     prompt: trimmedPrompt,
-                    enabled: true,
-                    trigger: trigger
+                    enabled: editing?.enabled ?? true,
+                    trigger: trigger,
+                    engine: editing?.engine,
+                    target: effectiveTarget,
+                    notifyMain: effectiveTarget == .thread ? notifyMain : nil
                 )
             )
             await session.projects.refreshRoutines(slug: projectSlug)

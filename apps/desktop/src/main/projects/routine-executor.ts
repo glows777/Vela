@@ -17,6 +17,7 @@ import type { ProjectRoutineExecutor } from './routines-service.ts'
 import type { ProjectRuntime } from './runtime.ts'
 import { isErroredFinishedTerminal } from './thread-status.ts'
 import { extractThreadOutputExcerpt } from './truncation.ts'
+import { resolveProjectRoutineTarget } from './wake-router.ts'
 
 const DEFAULT_ROUTINE_TIMEOUT_MS = 15 * 60_000
 
@@ -251,6 +252,7 @@ export function createDesktopRoutineExecutor(deps: {
     }
 
     const runtime = getRuntime()
+    const target = resolveProjectRoutineTarget(ctx.routine, ctx.project)
     const prompt = buildDesktopRoutinePrompt(ctx)
     let terminalAddress: string
     let threadId: string | undefined
@@ -261,10 +263,17 @@ export function createDesktopRoutineExecutor(deps: {
     let baselineMsgCount = 0
     let baselineAssistantId: string | null = null
 
-    if (ctx.project.repos.length > 0) {
+    if (target === 'thread') {
+      if (ctx.project.repos.length === 0) {
+        throw new Error(
+          `Routine "${ctx.routine.name}" targets "thread", but project "${ctx.project.slug}" has no repositories configured. Add a repository or switch the routine target to "main".`,
+        )
+      }
       const launched = await runtime.spawnThread(ctx.project.slug, {
         title: ctx.routine.name,
         initialPrompt: prompt,
+        origin: 'routine',
+        notifyMain: false,
         ...(ctx.routine.engine ? { engineOverride: ctx.routine.engine } : {}),
       })
       terminalAddress = launched.terminal.address
@@ -272,9 +281,15 @@ export function createDesktopRoutineExecutor(deps: {
       initialTerminal = launched.terminal
       baselineStatusMs = launched.terminal.status_ms ?? null
     } else {
-      const mainAddr = ctx.project.mainTerminalAddress
+      let mainAddr = ctx.project.mainTerminalAddress
+      if (mainAddr && snap.sleeping?.[mainAddr]) {
+        mainAddr =
+          (await runtime.sleepPolicy.ensureMainAwake(ctx.project.slug)) ??
+          mainAddr
+      }
+      const latestSnap = herdrRuntime.client.getSnapshot()
       const liveMain = mainAddr
-        ? snap.terminals.find(
+        ? latestSnap.terminals.find(
             (term) => term.address === mainAddr && term.state === 'live',
           )
         : undefined
@@ -300,18 +315,27 @@ export function createDesktopRoutineExecutor(deps: {
       }
     }
 
-    const finalTerminal = await waitForRoutineTerminalCompletion({
-      herdrRuntime,
-      terminalAddress,
-      routineName: ctx.routine.name,
-      reusedMain,
-      initialTerminal,
-      baselineTurn,
-      baselineStatusMs,
-      timeoutMs,
-      isDisposed,
-      activeAborts,
-    })
+    let finalTerminal: HerdrTerminal
+    try {
+      finalTerminal = await waitForRoutineTerminalCompletion({
+        herdrRuntime,
+        terminalAddress,
+        routineName: ctx.routine.name,
+        reusedMain,
+        initialTerminal,
+        baselineTurn,
+        baselineStatusMs,
+        timeoutMs,
+        isDisposed,
+        activeAborts,
+      })
+    } catch (cause) {
+      const err = cause instanceof Error ? cause : new Error(String(cause))
+      throw Object.assign(err, {
+        ...(threadId ? { threadId } : {}),
+        terminalAddress,
+      })
+    }
 
     const transcript = await herdrRuntime.transcriptService
       .getTranscript(terminalAddress, false, true)

@@ -11,6 +11,7 @@ import type {
   P2PApprovalRequest,
   P2PGrant,
   ProjectNotificationEvent,
+  ProjectPendingMainUpdate,
   ProjectRecord,
   ProjectThreadProposal,
   ProjectThreadRef,
@@ -34,6 +35,7 @@ export type ProjectDetailState = {
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]
   p2pGrants: P2PGrant[]
+  pendingMainUpdates: ProjectPendingMainUpdate[]
   todosByThreadId: Record<string, ProjectThreadTodoSummary | null>
   loadedAt: number
   loading: boolean
@@ -52,6 +54,7 @@ export type ProjectsV2StoreState = {
   overviewTouchedBySlug: Record<string, boolean>
   resolvedProposalsById: Record<string, ProjectThreadProposal>
   resolvedP2PById: Record<string, P2PApprovalRequest>
+  pendingMainUpdatesBySlug: Record<string, ProjectPendingMainUpdate[]>
   recentNotification: ProjectNotificationEvent | null
 }
 
@@ -67,6 +70,7 @@ const INITIAL_STATE: ProjectsV2StoreState = {
   overviewTouchedBySlug: {},
   resolvedProposalsById: {},
   resolvedP2PById: {},
+  pendingMainUpdatesBySlug: {},
   recentNotification: null,
 }
 
@@ -201,6 +205,8 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
         delete nextOverview[event.slug]
         const nextTouched = { ...prev.overviewTouchedBySlug }
         delete nextTouched[event.slug]
+        const nextPendingUpdates = { ...prev.pendingMainUpdatesBySlug }
+        delete nextPendingUpdates[event.slug]
         return {
           ...prev,
           projects: prev.projects.filter((p) => p.slug !== event.slug),
@@ -208,6 +214,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
           detailErrorsBySlug: nextDetailErrors,
           overviewOpenBySlug: nextOverview,
           overviewTouchedBySlug: nextTouched,
+          pendingMainUpdatesBySlug: nextPendingUpdates,
         }
       })
       return
@@ -399,6 +406,26 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
       }))
       return
     }
+    case 'pending_main_updates_changed': {
+      const { projectSlug, updates } = event
+      updateProjectsStoreState((prev) => {
+        const cur = prev.detailsBySlug[projectSlug]
+        return {
+          ...prev,
+          pendingMainUpdatesBySlug: {
+            ...prev.pendingMainUpdatesBySlug,
+            [projectSlug]: updates,
+          },
+          detailsBySlug: cur
+            ? {
+                ...prev.detailsBySlug,
+                [projectSlug]: { ...cur, pendingMainUpdates: updates },
+              }
+            : prev.detailsBySlug,
+        }
+      })
+      return
+    }
     case 'p2p_grants_revoked':
     case 'approval_resolved':
     case 'thread_slept':
@@ -463,6 +490,11 @@ export async function loadProjectDetail(
         pendingProposals: info.pendingProposals ?? [],
         pendingP2PApprovals: info.pendingP2PApprovals ?? [],
         p2pGrants: info.p2pGrants ?? [],
+        pendingMainUpdates:
+          info.pendingMainUpdates ??
+          state.pendingMainUpdatesBySlug[slug] ??
+          prevDetail?.pendingMainUpdates ??
+          [],
         todosByThreadId: prevDetail?.todosByThreadId ?? {},
         loadedAt: Date.now(),
         loading: false,
@@ -484,6 +516,10 @@ export async function loadProjectDetail(
             info.project,
           ]),
           detailsBySlug: { ...prev.detailsBySlug, [slug]: detail },
+          pendingMainUpdatesBySlug: {
+            ...prev.pendingMainUpdatesBySlug,
+            [slug]: detail.pendingMainUpdates,
+          },
           detailErrorsBySlug: nextDetailErrors,
           overviewOpenBySlug: {
             ...prev.overviewOpenBySlug,
@@ -630,6 +666,35 @@ export function setThreadTodoSummary(
           todosByThreadId: { ...cur.todosByThreadId, [threadId]: todo },
         },
       },
+    }
+  })
+}
+
+export function consumeLocalPendingMainUpdates(
+  slug: string,
+  watermark: number,
+): void {
+  if (watermark <= 0) return
+  updateProjectsStoreState((prev) => {
+    const current =
+      prev.pendingMainUpdatesBySlug[slug] ??
+      prev.detailsBySlug[slug]?.pendingMainUpdates ??
+      []
+    const remaining = current.filter((item) => item.seq > watermark)
+    if (remaining.length === current.length) return prev
+    const curDetail = prev.detailsBySlug[slug]
+    return {
+      ...prev,
+      pendingMainUpdatesBySlug: {
+        ...prev.pendingMainUpdatesBySlug,
+        [slug]: remaining,
+      },
+      detailsBySlug: curDetail
+        ? {
+            ...prev.detailsBySlug,
+            [slug]: { ...curDetail, pendingMainUpdates: remaining },
+          }
+        : prev.detailsBySlug,
     }
   })
 }

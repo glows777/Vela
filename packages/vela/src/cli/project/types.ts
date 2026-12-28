@@ -11,6 +11,7 @@ export const PROJECT_SUBCOMMANDS = [
   'read',
   'steer',
   'resolve',
+  'report',
   'memory',
   'library',
   'message',
@@ -66,6 +67,7 @@ export const PROJECT_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
 export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 export const MAX_INLINE_ARTIFACT_BYTES = 8 * 1024 * 1024
+export const PROJECT_REPORT_SUMMARY_MAX_CHARS = 2_000
 
 interface ProjectCommandBase {
   project?: string
@@ -211,6 +213,7 @@ export type ProjectCommand =
       file?: string
       items: string[]
       summary?: string
+      notifyMain?: boolean
     })
   | (ProjectCommandBase & {
       subcommand: 'spawn'
@@ -225,6 +228,7 @@ export type ProjectCommand =
       machine?: string
       branchName?: string
       baseRef?: string
+      notifyMain?: boolean
       runSetupScript?: boolean
     })
   | (ProjectCommandBase & {
@@ -241,11 +245,18 @@ export type ProjectCommand =
       text?: string
       force?: boolean
       wakeIfSleeping?: boolean
+      notifyMain?: boolean
     })
   | (ProjectCommandBase & {
       subcommand: 'resolve'
       threadId: string
       summary?: string
+    })
+  | (ProjectCommandBase & {
+      subcommand: 'report'
+      summary?: string
+      stdin?: boolean
+      threadId?: string
     })
   | ProjectMemoryCommand
   | ProjectLibraryCommand

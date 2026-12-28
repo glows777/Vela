@@ -15,7 +15,9 @@ import {
   type ProjectRecord,
   type ProjectRepo,
   type ProjectRoutine,
+  type ProjectRoutineTarget,
   type ProjectRoutineTrigger,
+  type ProjectThreadOrigin,
   type ProjectThreadRef,
   type ProjectThreadStatus,
 } from '../../shared/projects.ts'
@@ -34,6 +36,14 @@ const VALID_THREAD_STATUSES = new Set<ProjectThreadStatus>([
   'ready_for_review',
   'done',
 ])
+const VALID_THREAD_ORIGINS = new Set<ProjectThreadOrigin>([
+  'main_spawn',
+  'main_propose',
+  'manual',
+  'adopted',
+  'routine',
+])
+const VALID_ROUTINE_TARGETS = new Set<ProjectRoutineTarget>(['main', 'thread'])
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -412,6 +422,25 @@ export function validateThreadRef(
   const cwd = opt('cwd')
   const branch = opt('branch')
   const baseRef = opt('baseRef')
+  const proposalId = opt('proposalId')
+  let origin: ProjectThreadOrigin | undefined
+  if (raw.origin !== undefined) {
+    if (
+      typeof raw.origin !== 'string' ||
+      !VALID_THREAD_ORIGINS.has(raw.origin as ProjectThreadOrigin)
+    ) {
+      throw new Error(`Invalid ${prefix}.origin in ${filePath}.`)
+    }
+    origin = raw.origin as ProjectThreadOrigin
+  }
+  if (
+    raw.notifyMainOnComplete !== undefined &&
+    typeof raw.notifyMainOnComplete !== 'boolean'
+  ) {
+    throw new Error(
+      `Invalid ${prefix}.notifyMainOnComplete in ${filePath}: expected boolean.`,
+    )
+  }
   const archivedAt =
     raw.archivedAt === undefined
       ? undefined
@@ -428,6 +457,11 @@ export function validateThreadRef(
     ...(cwd !== undefined ? { cwd } : {}),
     ...(branch !== undefined ? { branch } : {}),
     ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+    ...(proposalId !== undefined ? { proposalId } : {}),
+    ...(raw.notifyMainOnComplete !== undefined
+      ? { notifyMainOnComplete: raw.notifyMainOnComplete }
+      : {}),
     status: raw.status as ProjectThreadStatus,
     pinned: raw.pinned,
     createdAt,
@@ -518,6 +552,21 @@ export function validateRoutine(
     raw.engine === undefined
       ? undefined
       : validateEngineTarget(raw.engine, `${prefix}.engine`, filePath)
+  let target: ProjectRoutineTarget | undefined
+  if (raw.target !== undefined) {
+    if (
+      typeof raw.target !== 'string' ||
+      !VALID_ROUTINE_TARGETS.has(raw.target as ProjectRoutineTarget)
+    ) {
+      throw new Error(`Invalid ${prefix}.target in ${filePath}.`)
+    }
+    target = raw.target as ProjectRoutineTarget
+  }
+  if (raw.notifyMain !== undefined && typeof raw.notifyMain !== 'boolean') {
+    throw new Error(
+      `Invalid ${prefix}.notifyMain in ${filePath}: expected boolean.`,
+    )
+  }
   const lastRunAt =
     raw.lastRunAt === undefined
       ? undefined
@@ -558,6 +607,8 @@ export function validateRoutine(
     enabled: raw.enabled,
     trigger,
     ...(engine !== undefined ? { engine } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(raw.notifyMain !== undefined ? { notifyMain: raw.notifyMain } : {}),
     ...(lastRunAt !== undefined ? { lastRunAt } : {}),
     ...(lastRunStatus !== undefined ? { lastRunStatus } : {}),
     ...(raw.lastRunSummary !== undefined

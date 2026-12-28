@@ -7,7 +7,7 @@ vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>
      [-e <extension>]... [--no-extensions] [--no-session]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version] [-- prompt...]
-vela project <info | threads | propose | spawn | read | steer | resolve | memory | library | message | handoff> [options]
+vela project <info | threads | propose | spawn | read | steer | resolve | report | memory | library | message | handoff> [options]
 vela sessions <list | read | delete> [options]
 vela daemon [start | stop | status | run | transfer --confirm]
 vela update [--check]
@@ -212,11 +212,12 @@ When running inside a Project Main Coordinator or Worker terminal, `VELA_PROJECT
 |---|---|
 | `vela project info` | Show project metadata, repos, `instructions.md`, `active-work.md`, active threads, pending proposals, and P2P summary. |
 | `vela project threads [--status <status>] [--proposals]` | List project threads (filter by `waiting_human`, `working`, `ready_for_review`, or `done`) with worktree, branch, PR, and native todo summaries. |
-| `vela project propose (--file <json> \| --item <title\|json>... \| <stdin>) [--summary <text>]` | Submit a `Start new threads` batch proposal card. |
-| `vela project spawn --title <title> [--prompt <text>] [--repo <id>] [--engine <engine>] [--model <model>] [--effort <effort>] [--machine <name>] [--base-ref <ref>]` | Spawn a worker thread in an isolated git worktree (`claude`, `codex`, `agy`, `pi`, or `vela`). |
+| `vela project propose (--file <json> \| --item <title\|json>... \| <stdin>) [--summary <text>] [--notify-main \| --no-notify-main]` | Submit a `Start new threads` batch proposal card (JSON payload also accepts `notifyMain: boolean`; `--notify-main` arms Batch Barrier wake once all started siblings finish). |
+| `vela project spawn --title <title> [--prompt <text>] [--repo <id>] [--engine <engine>] [--model <model>] [--effort <effort>] [--machine <name>] [--base-ref <ref>] [--notify-main]` | Spawn a worker thread in an isolated git worktree (`claude`, `codex`, `agy`, `pi`, or `vela`; `--notify-main` wakes Main once on first `ready_for_review`). |
 | `vela project read <threadId> [--limit <n>] [--screen] [--fresh] [--probe-approval]` | Inspect a thread's status, recent messages, native todo summary, and pending Ask approval. |
-| `vela project steer <threadId> <message>` | Send a steering message to a running (or sleeping) worker thread (`--no-wake`, `--force`). |
+| `vela project steer <threadId> <message> [--no-wake] [--force] [--notify-main \| --no-notify-main]` | Send a steering message to a running (or sleeping) worker thread (`--notify-main` arms a one-shot wake; `--no-notify-main` disarms and releases any waiting Batch Barrier). |
 | `vela project resolve <threadId> [--summary <text>]` | Mark a worker thread `done`; optional `--summary` persists a resolution note to project memory. |
+| `vela project report [<summary> \| --stdin] [--json]` | Thread-only high-bar escalation to wake Main with a trimmed summary (max 2,000 chars, rate-limited per turn / 30s cooldown, rejected with `403` for `main` role tokens). |
 | `vela project memory <list \| read <file> \| search <query> \| save \| add <note> \| delete <file> \| lint>` | Read, search, write, delete, and lint project (or account) memory. |
 | `vela project library <list \| read <path> \| register-artifact <path>>` | Browse the library tree (`--type`, `--sort`), lazily fetch chunked file slices (`--offset`, `--max-bytes`), and register thread artifacts (`--title`, inline upload over local or remote RPC). |
 | `vela project message <notify \| ask \| reply \| pending \| grants>` | Cross-project P2P messaging (`notify <targetSlug> <msg>`, `ask <targetSlug> <msg> [--timeout <ms>]`, `reply (<correlationId> \| --correlation-id <id>) <msg>`, `pending`, `grants`). |

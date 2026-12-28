@@ -537,11 +537,23 @@ export class ProjectRoutinesService {
         })
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
+        const meta =
+          cause && typeof cause === 'object'
+            ? (cause as { threadId?: unknown; terminalAddress?: unknown })
+            : undefined
+        const threadId =
+          typeof meta?.threadId === 'string' ? meta.threadId : undefined
+        const terminalAddress =
+          typeof meta?.terminalAddress === 'string'
+            ? meta.terminalAddress
+            : undefined
         return await this.finalizeRoutineRun(project, routine, {
           triggerKind,
           startedAt,
           finishedAt: this.now(),
           error: message,
+          ...(threadId ? { threadId } : {}),
+          ...(terminalAddress ? { terminalAddress } : {}),
         })
       }
     })()

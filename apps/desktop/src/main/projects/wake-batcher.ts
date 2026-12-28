@@ -15,7 +15,6 @@ import {
 import type { ProjectApprovalLockManager } from './approval-lock.ts'
 import type { ProjectHandoffService } from './handoff.ts'
 import type { ProjectHerdrClient } from './launcher.ts'
-import type { ProjectNotificationCoalescer } from './notifications.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
 import {
   DEFAULT_HERDR_SEND_RETRY_DELAYS_MS,
@@ -101,7 +100,6 @@ export class ProjectWakeBatcher {
       fresh?: boolean,
     ): Promise<HerdrTranscriptState<Message>>
   }
-  private readonly notifications: ProjectNotificationCoalescer | null
   private readonly sleepPolicy: ProjectSleepPolicy | null
   private readonly wakeBatchWindowMs: number
   private readonly wakeExcerptMaxChars: number
@@ -113,6 +111,10 @@ export class ProjectWakeBatcher {
 
   private readonly pending = new Map<string, PendingWakeBucket>()
   private readonly inFlight = new Set<Promise<unknown>>()
+  private readonly inFlightByProject = new Map<
+    string,
+    Set<Promise<MainWakeDispatchResult | null>>
+  >()
   private readonly activeSleepCancels = new Set<() => void>()
   private disposed = false
 
@@ -128,7 +130,6 @@ export class ProjectWakeBatcher {
         fresh?: boolean,
       ): Promise<HerdrTranscriptState<Message>>
     }
-    notifications?: ProjectNotificationCoalescer | null
     sleepPolicy?: ProjectSleepPolicy | null
     wakeBatchWindowMs?: number
     wakeExcerptMaxChars?: number
@@ -143,7 +144,6 @@ export class ProjectWakeBatcher {
     this.herdrClient = deps.herdrClient
     this.approvalLock = deps.approvalLock
     this.transcriptService = deps.transcriptService
-    this.notifications = deps.notifications ?? null
     this.sleepPolicy = deps.sleepPolicy ?? null
     this.wakeBatchWindowMs = Math.max(
       0,
@@ -261,10 +261,6 @@ export class ProjectWakeBatcher {
       else bucket.items.push(item)
     }
 
-    if (this.notifications) {
-      void this.forwardToNotifications(items).catch(() => {})
-    }
-
     for (const slug of touchedProjects) {
       const bucket = this.pending.get(slug)
       if (bucket) this.armBatchTimer(slug, bucket)
@@ -295,11 +291,30 @@ export class ProjectWakeBatcher {
   async flushPendingWakes(
     projectSlug?: string,
   ): Promise<MainWakeDispatchResult[]> {
-    if (projectSlug !== undefined) {
-      const res = await this.flushProject(projectSlug)
-      return res ? [res] : []
-    }
     const results: MainWakeDispatchResult[] = []
+    if (projectSlug !== undefined) {
+      const existing = this.inFlightByProject.get(projectSlug)
+      if (existing && existing.size > 0) {
+        for (const settled of await Promise.allSettled([...existing])) {
+          if (settled.status === 'fulfilled' && settled.value) {
+            results.push(settled.value)
+          }
+        }
+      }
+      const res = await this.flushProject(projectSlug)
+      if (res) results.push(res)
+      return results
+    }
+    const inFlightSlugs = [...this.inFlightByProject.keys()]
+    for (const slug of inFlightSlugs) {
+      const existing = this.inFlightByProject.get(slug)
+      if (!existing || existing.size === 0) continue
+      for (const settled of await Promise.allSettled([...existing])) {
+        if (settled.status === 'fulfilled' && settled.value) {
+          results.push(settled.value)
+        }
+      }
+    }
     for (const slug of [...this.pending.keys()]) {
       const res = await this.flushProject(slug)
       if (res) results.push(res)
@@ -311,10 +326,33 @@ export class ProjectWakeBatcher {
     const task = this.flushProject(projectSlug).catch((cause) => {
       const err = cause instanceof Error ? cause : new Error(String(cause))
       this.onError?.(err)
+      return null
     })
     this.inFlight.add(task)
+    let projectSet = this.inFlightByProject.get(projectSlug)
+    if (!projectSet) {
+      projectSet = new Set()
+      this.inFlightByProject.set(projectSlug, projectSet)
+    }
+    projectSet.add(task)
     void task.finally(() => {
       this.inFlight.delete(task)
+      projectSet?.delete(task)
+      if (projectSet?.size === 0) {
+        this.inFlightByProject.delete(projectSlug)
+      }
+    })
+  }
+
+  /** Dispatches a batch immediately to Main without requeuing on failure. */
+  async dispatchImmediate(
+    projectSlug: string,
+    items: readonly ProjectWakeBatchItem[],
+  ): Promise<MainWakeDispatchResult | null> {
+    if (this.disposed || items.length === 0) return null
+    return await this.deliverBatch(projectSlug, [...items], {
+      allowRequeue: false,
+      priorRequeues: 0,
     })
   }
 
@@ -331,7 +369,17 @@ export class ProjectWakeBatcher {
     const rawItems = [...bucket.items]
     const priorRequeues = bucket.requeueCount
     if (rawItems.length === 0 || this.disposed) return null
+    return await this.deliverBatch(projectSlug, rawItems, {
+      allowRequeue: true,
+      priorRequeues,
+    })
+  }
 
+  private async deliverBatch(
+    projectSlug: string,
+    rawItems: ProjectWakeBatchItem[],
+    opts: { allowRequeue: boolean; priorRequeues: number },
+  ): Promise<MainWakeDispatchResult | null> {
     const enriched = await Promise.all(
       rawItems.map((item) => this.enrichItem(item)),
     )
@@ -394,14 +442,14 @@ export class ProjectWakeBatcher {
         delivered = true
       } else {
         reason = mapSendFailureReason(outcome.kind)
-        if (outcome.kind === 'disconnected') {
-          this.requeueItems(projectSlug, rawItems, priorRequeues, {
+        if (opts.allowRequeue && outcome.kind === 'disconnected') {
+          this.requeueItems(projectSlug, rawItems, opts.priorRequeues, {
             scheduleTimer: false,
             deferredOnDisconnect: true,
           })
-        } else if (outcome.retryable) {
-          if (priorRequeues < this.maxRequeueAttempts) {
-            this.requeueItems(projectSlug, rawItems, priorRequeues + 1, {
+        } else if (opts.allowRequeue && outcome.retryable) {
+          if (opts.priorRequeues < this.maxRequeueAttempts) {
+            this.requeueItems(projectSlug, rawItems, opts.priorRequeues + 1, {
               scheduleTimer: true,
               deferredOnDisconnect: false,
             })
@@ -592,48 +640,5 @@ export class ProjectWakeBatcher {
       'Inspect full details on demand via `vela project read <threadId>` (active-work.md updated).',
     )
     return blocks.join('\n\n')
-  }
-
-  private async forwardToNotifications(
-    items: readonly ProjectWakeBatchItem[],
-  ): Promise<void> {
-    if (!this.notifications) return
-    const nameCache = new Map<string, string>()
-    for (const item of items) {
-      let projectName = nameCache.get(item.projectSlug)
-      if (!projectName) {
-        const proj = await this.store
-          .getProject(item.projectSlug)
-          .catch(() => null)
-        projectName = proj?.name ?? item.projectSlug
-        nameCache.set(item.projectSlug, projectName)
-      }
-      const summary =
-        item.statusMessage ||
-        item.outputExcerpt ||
-        (item.state === 'waiting_human'
-          ? 'Waiting on your input'
-          : item.state === 'failed'
-            ? item.reason || 'Thread failed'
-            : 'Ready for review')
-      this.notifications.enqueue({
-        projectSlug: item.projectSlug,
-        projectId: item.projectId,
-        projectName,
-        item: {
-          ...(item.threadId ? { threadId: item.threadId } : {}),
-          ...(item.threadTitle ? { threadTitle: item.threadTitle } : {}),
-          ...(item.terminalAddress
-            ? { terminalAddress: item.terminalAddress }
-            : {}),
-          ...(item.routineId ? { routineId: item.routineId } : {}),
-          ...(item.routineName ? { routineName: item.routineName } : {}),
-          ...(item.engine ? { engine: item.engine } : {}),
-          kind: item.kind === 'routine' ? 'routine' : item.state,
-          summary: truncateHeadTail(summary, 240).text,
-          observedAt: item.observedAt,
-        },
-      })
-    }
   }
 }

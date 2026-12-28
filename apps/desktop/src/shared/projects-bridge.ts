@@ -13,6 +13,7 @@ import type {
   P2PGrant,
   ProjectMemoryFileSummary,
   ProjectNotificationEvent,
+  ProjectPendingMainUpdate,
   ProjectRecord,
   ProjectRoutineRunRecord,
   ProjectThreadProposal,
@@ -37,6 +38,7 @@ type ProjectInfoSnapshot = {
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]
   p2pGrants: P2PGrant[]
+  pendingMainUpdates?: ProjectPendingMainUpdate[]
   memoryFiles?: ProjectMemoryFileSummary[]
   memoryOverviewError?: string
   libraryTree?: LibraryTreeResult
@@ -77,6 +79,10 @@ type ProjectThreadSteerResult = {
   sent: true
   wokeThread: boolean
 }
+
+type ProjectReportThreadResult =
+  | { accepted: true }
+  | { accepted: false; reason: 'rate_limited'; retryAfterMs: number }
 
 /**
  * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
@@ -119,6 +125,11 @@ export type ProjectsBridgeEvent =
   | { type: 'reconcile_error'; message: string }
   | { type: 'routine_run'; record: ProjectRoutineRunRecord }
   | { type: 'project_notification'; notification: ProjectNotificationEvent }
+  | {
+      type: 'pending_main_updates_changed'
+      projectSlug: string
+      updates: ProjectPendingMainUpdate[]
+    }
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
   | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
@@ -202,6 +213,7 @@ export interface ProjectsRpcBridge {
   read: ProjectsMethodFn<'read', ProjectThreadReadView>
   steer: ProjectsMethodFn<'steer', ProjectThreadSteerResult>
   resolve: ProjectsMethodFn<'resolve'>
+  report: ProjectsMethodFn<'report', ProjectReportThreadResult>
   getApproval: ProjectsMethodFn<'getApproval'>
   resolveApproval: ProjectsMethodFn<'resolveApproval'>
   adoptTerminal: ProjectsMethodFn<'adoptTerminal'>
@@ -216,6 +228,7 @@ export interface ProjectsRpcBridge {
     'instructions',
     ProjectInstructionsReadResult | ProjectInstructionsWriteResult
   >
+  pendingMainUpdates: ProjectsMethodFn<'pendingMainUpdates'>
 }
 
 export interface ProjectsBridge extends ProjectsRpcBridge {

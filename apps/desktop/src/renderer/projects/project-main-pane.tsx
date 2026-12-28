@@ -25,6 +25,7 @@ import { useCallback, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
+  ProjectPendingMainUpdate,
   ProjectRecord,
   ProjectThreadProposal,
 } from '../../shared/projects.ts'
@@ -38,6 +39,7 @@ import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import type { ProjectCardCallbacks } from './project-inline-context.tsx'
+import { ProjectPendingUpdatesBar } from './project-pending-updates-bar.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { launchProjectMain } from './projects-actions.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
@@ -240,6 +242,7 @@ export function ProjectMainPane({
   herdrSnapshot,
   proposals,
   p2pApprovals,
+  pendingMainUpdates,
   projectNameBySlug,
   sidebarCollapsed,
   isMac,
@@ -266,6 +269,7 @@ export function ProjectMainPane({
   herdrSnapshot?: HerdrSnapshot
   proposals: readonly ProjectThreadProposal[]
   p2pApprovals: readonly P2PApprovalRequest[]
+  pendingMainUpdates: readonly ProjectPendingMainUpdate[]
   projectNameBySlug: ReadonlyMap<string, string>
   sidebarCollapsed: boolean
   isMac: boolean
@@ -364,6 +368,14 @@ export function ProjectMainPane({
   )
 
   const combinedError = bannerError || launchError
+  const pendingUpdatesBar =
+    pendingMainUpdates.length > 0 ? (
+      <ProjectPendingUpdatesBar
+        key={project.slug}
+        projectSlug={project.slug}
+        updates={pendingMainUpdates}
+      />
+    ) : null
   const sharedTopbarProps = {
     project,
     sidebarCollapsed,
@@ -414,6 +426,7 @@ export function ProjectMainPane({
           streamFooterSlot={({ inlineProposalIds, inlineP2PIds }) =>
             renderLiveCards(inlineProposalIds, inlineP2PIds)
           }
+          composerTopSlot={pendingUpdatesBar}
         />
       </div>
     )
@@ -478,6 +491,7 @@ export function ProjectMainPane({
 
       <div className="flex-none px-6 pb-4 pt-2">
         <div className="max-w-[720px] mx-auto flex flex-col gap-2">
+          {pendingUpdatesBar}
           <div className="flex items-end gap-2 py-2.5 pr-3 pl-4 rounded-[16px] bg-paper border border-paper-edge shadow-paper focus-within:border-border-strong focus-within:shadow-[0_0_0_3px_var(--vela-focus-ring)]">
             <textarea
               rows={1}

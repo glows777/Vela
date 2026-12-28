@@ -105,6 +105,10 @@ export const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
     true: 'woken',
     false: 'failed',
   },
+  ProjectReportThreadResult: {
+    true: 'accepted',
+    false: 'rateLimited',
+  },
 }
 
 export const UNLABELED_SINGLE_PAYLOAD_ENUMS = new Set([

@@ -22,6 +22,7 @@ import { ProjectMemoryService } from './memory-service.ts'
 import { ProjectNotificationCoalescer } from './notifications.ts'
 import { ProjectOrchestrator } from './orchestrator.ts'
 import { ProjectP2PGateway } from './p2p-gateway.ts'
+import { ProjectPendingMainUpdatesTracker } from './pending-updates.ts'
 import {
   type ProjectSessionIdentityResolver,
   type ReconcileProjectsOptions,
@@ -32,6 +33,7 @@ import { ProjectRoutinesService } from './routines-service.ts'
 import { ProjectRpcAuthService } from './rpc-auth.ts'
 import { reconcileRpcTokensAfterPass } from './rpc-auth-reconcile.ts'
 import {
+  collectWaitingHumanFailureWakes,
   filterFreshReconcileWakes,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
@@ -39,13 +41,14 @@ import {
   type ProjectTodoSource,
   todoSummariesEqual,
 } from './runtime-helpers.ts'
-import { sendWithSettlingRetry } from './send-retry.ts'
+import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
 import {
   projectThreadTodoSummary,
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
+import { ProjectWakeRouter } from './wake-router.ts'
 
 export type ProjectRuntimeSubsystems = {
   store: ProjectStore
@@ -54,9 +57,11 @@ export type ProjectRuntimeSubsystems = {
   rpcAuth: ProjectRpcAuthService
   launcher: ProjectLauncher
   notifications: ProjectNotificationCoalescer
+  pendingUpdates: ProjectPendingMainUpdatesTracker
   handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
   orchestrator: ProjectOrchestrator
+  wakeRouter: ProjectWakeRouter
   routines: ProjectRoutinesService
   p2pGateway: ProjectP2PGateway
   setRemoteApiProvider: (provider: ProjectRemoteApiProvider | null) => void
@@ -175,6 +180,11 @@ export function createProjectRuntimeSubsystems(input: {
       emit({ type: 'project_notification', notification }),
   })
 
+  const pendingUpdates = new ProjectPendingMainUpdatesTracker({
+    onChanged: (projectSlug, updates) =>
+      emit({ type: 'pending_main_updates_changed', projectSlug, updates }),
+  })
+
   const handoff = new ProjectHandoffService({
     store,
     launcher,
@@ -218,6 +228,7 @@ export function createProjectRuntimeSubsystems(input: {
     onEvent: (event) => emit(event),
   })
 
+  let wakeRouter!: ProjectWakeRouter
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
@@ -225,14 +236,24 @@ export function createProjectRuntimeSubsystems(input: {
     herdrClient: herdr.client,
     transcriptService: herdr.transcriptService,
     approval: herdr.approval,
-    notifications,
     sleepPolicy,
     wakeBatchWindowMs: options.wakeBatchWindowMs,
     wakeExcerptMaxChars: options.wakeExcerptMaxChars,
     idGenerator: options.idGenerator,
     now,
+    onThreadResolved: (info) => wakeRouter.handleThreadResolved(info),
     onEvent: (event) => emit(event),
     onError: reportBackgroundError,
+  })
+
+  wakeRouter = new ProjectWakeRouter({
+    store,
+    notifications,
+    pendingUpdates,
+    wakeBatcher: orchestrator,
+    herdrClient: herdr.client,
+    transcriptService: herdr.transcriptService,
+    now,
   })
 
   const routines = new ProjectRoutinesService({
@@ -241,21 +262,12 @@ export function createProjectRuntimeSubsystems(input: {
     pollIntervalMs: options.routinePollIntervalMs,
     idGenerator: options.idGenerator,
     now,
-    onRunRecorded: (record) => emit({ type: 'routine_run', record }),
-    onNonSilentRun: (project, routine, record) => {
-      orchestrator.enqueueRoutineWake({
-        projectSlug: project.slug,
-        projectId: project.id,
-        routineId: routine.id,
-        routineName: routine.name,
-        status: record.status === 'error' ? 'error' : 'ok',
-        output: record.output,
-        error: record.error,
-        threadId: record.threadId,
-        terminalAddress: record.terminalAddress,
-        observedAt: record.finishedAt,
-      })
+    onRunRecorded: (record) => {
+      wakeRouter.onRoutineRunRecorded(record)
+      emit({ type: 'routine_run', record })
     },
+    onNonSilentRun: (project, routine, record) =>
+      wakeRouter.handleRoutineNonSilentRun(project, routine, record),
     onError: reportBackgroundError,
   })
 
@@ -277,9 +289,11 @@ export function createProjectRuntimeSubsystems(input: {
     rpcAuth,
     launcher,
     notifications,
+    pendingUpdates,
     handoff,
     sleepPolicy,
     orchestrator,
+    wakeRouter,
     routines,
     p2pGateway,
     setRemoteApiProvider: (provider) => {
@@ -382,7 +396,13 @@ export class ProjectTodoTracker {
 export async function disposeRuntimeSubsystems(
   subsystems: Pick<
     ProjectRuntimeSubsystems,
-    'routines' | 'orchestrator' | 'sleepPolicy' | 'notifications' | 'p2pGateway'
+    | 'routines'
+    | 'orchestrator'
+    | 'sleepPolicy'
+    | 'notifications'
+    | 'p2pGateway'
+    | 'wakeRouter'
+    | 'pendingUpdates'
   >,
 ): Promise<void> {
   await subsystems.p2pGateway.dispose()
@@ -390,6 +410,8 @@ export async function disposeRuntimeSubsystems(
   await subsystems.orchestrator.dispose()
   subsystems.sleepPolicy.dispose()
   subsystems.notifications.dispose()
+  subsystems.wakeRouter.dispose()
+  subsystems.pendingUpdates.dispose()
 }
 
 export async function readProjectThreadView(input: {
@@ -477,11 +499,15 @@ export async function steerProjectThread(input: {
     thread?: { terminalAddress: string }
     reason?: string
   }>
+  runSerialized?: <T>(fn: () => Promise<T>) => Promise<T>
   slug: string
   threadId: string
   text: string
   force?: boolean
   wakeIfSleeping?: boolean
+  notifyMain?: boolean
+  now?: () => number
+  onNotifyMainDisarmed?: (proposalId: string | undefined) => Promise<void>
 }) {
   const project = await input.store.getProject(input.slug)
   if (!project) throw new Error(`Project "${input.slug}" does not exist.`)
@@ -519,37 +545,105 @@ export async function steerProjectThread(input: {
     wokeThread = woken.mode !== 'already_live'
   }
 
-  const refreshedSnap = input.herdr.client.getSnapshot()
-  const activeTerm = refreshedSnap.terminals.find(
-    (t) => t.address === targetAddress,
-  )
-  if (input.force !== true && activeTerm?.status?.state === 'blocked') {
-    throw new Error(
-      `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
-    )
+  const withSerialize = <T>(fn: () => Promise<T>): Promise<T> =>
+    input.runSerialized ? input.runSerialized(fn) : fn()
+
+  type ArmedMutation = {
+    hadField: boolean
+    previousNotifyMain: boolean | undefined
+    wasArmed: boolean
+    proposalId: string | undefined
   }
 
-  const outcome = await sendWithSettlingRetry({
-    send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
-    address: targetAddress,
-    text: input.text,
-    opts: input.force !== undefined ? { force: input.force } : undefined,
-    beforeAttempt: () => {
-      if (input.force !== true) {
-        const cur = input.herdr.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === targetAddress)
-        if (cur?.status?.state === 'blocked') {
-          throw new Error(
-            `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
-          )
+  let armedMutation: ArmedMutation | null = null
+  const assertNotBlocked = () => {
+    const activeTerm = input.herdr.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === targetAddress)
+    if (input.force !== true && activeTerm?.status?.state === 'blocked') {
+      throw new Error(
+        `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
+      )
+    }
+  }
+
+  if (input.notifyMain !== undefined) {
+    armedMutation = await withSerialize(async () => {
+      assertNotBlocked()
+      const timestamp = (input.now ?? Date.now)()
+      return await input.store.mutateThreads(project.slug, (existing) => {
+        const idx = existing.findIndex((t) => t.id === thread.id)
+        if (idx < 0) return { result: null }
+        const cur = existing[idx]!
+        const next = [...existing]
+        next[idx] = {
+          ...cur,
+          notifyMainOnComplete: input.notifyMain,
+          updatedAt: Math.max(timestamp, cur.updatedAt + 1),
         }
-      }
-      return { ok: true, address: targetAddress }
-    },
-  })
+        return {
+          next,
+          result: {
+            hadField: Object.hasOwn(cur, 'notifyMainOnComplete'),
+            previousNotifyMain: cur.notifyMainOnComplete,
+            wasArmed: cur.notifyMainOnComplete === true,
+            proposalId: cur.proposalId,
+          },
+        }
+      })
+    })
+  } else {
+    assertNotBlocked()
+  }
+
+  const rollbackNotifyMain = async () => {
+    if (!armedMutation) return
+    const saved = armedMutation
+    await withSerialize(async () => {
+      const timestamp = (input.now ?? Date.now)()
+      await input.store.mutateThreads(project.slug, (existing) => {
+        const idx = existing.findIndex((t) => t.id === thread.id)
+        if (idx < 0) return { result: undefined }
+        const cur = existing[idx]!
+        if (cur.notifyMainOnComplete !== input.notifyMain) {
+          return { result: undefined }
+        }
+        const restored = { ...cur }
+        if (saved.hadField) {
+          restored.notifyMainOnComplete = saved.previousNotifyMain
+        } else {
+          delete restored.notifyMainOnComplete
+        }
+        restored.updatedAt = Math.max(timestamp, cur.updatedAt + 1)
+        const next = [...existing]
+        next[idx] = restored
+        return { next, result: undefined }
+      })
+    }).catch(() => {})
+  }
+
+  let outcome: Awaited<ReturnType<typeof sendWithSettlingRetry>>
+  try {
+    outcome = await sendWithSettlingRetry({
+      send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
+      address: targetAddress,
+      text: input.text,
+      opts: input.force !== undefined ? { force: input.force } : undefined,
+      beforeAttempt: () => {
+        assertNotBlocked()
+        return { ok: true, address: targetAddress }
+      },
+    })
+  } catch (error) {
+    await rollbackNotifyMain()
+    throw error
+  }
   if (!outcome.ok) {
+    await rollbackNotifyMain()
     throw outcome.error
+  }
+  if (input.notifyMain === false && armedMutation?.wasArmed) {
+    await input.onNotifyMainDisarmed?.(armedMutation.proposalId)
   }
   input.sleepPolicy.touchActivity(targetAddress)
   return {
@@ -561,6 +655,29 @@ export async function steerProjectThread(input: {
   }
 }
 
+export async function killProjectThread(input: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  rpcAuth: ProjectRpcAuthService
+  slug: string
+  threadId: string
+}): Promise<boolean> {
+  const thread = (await input.store.listThreads(input.slug)).find(
+    (t) => t.id === input.threadId,
+  )
+  if (!thread) return false
+  if (input.herdr.client.kill) {
+    try {
+      await input.herdr.client.kill(thread.terminalAddress)
+    } catch (cause) {
+      if (!isTerminalNotFoundError(cause)) throw cause
+    }
+  }
+  input.rpcAuth.revokeThreadTokens(input.slug, input.threadId)
+  await input.rpcAuth.flush()
+  return true
+}
+
 export async function executeRuntimeReconcilePass(ctx: {
   snapshot: HerdrSnapshot
   options?: ReconcileProjectsOptions
@@ -569,7 +686,7 @@ export async function executeRuntimeReconcilePass(ctx: {
   store: ProjectStore
   herdr: ProjectRuntimeHerdrHost
   handoff: ProjectHandoffService
-  orchestrator: ProjectOrchestrator
+  wakeRouter: ProjectWakeRouter
   rpcAuth: ProjectRpcAuthService
   now: () => number
   resolveSessionIdentity: ProjectSessionIdentityResolver | null
@@ -592,13 +709,27 @@ export async function executeRuntimeReconcilePass(ctx: {
     ...ctx.options,
   })
   if (ctx.isDisposed()) return result
+  for (const diff of result.projects) {
+    ctx.wakeRouter.rememberMainTerminal(
+      diff.projectSlug,
+      diff.mainTerminalAddress,
+    )
+  }
   ctx.onReconciled(result)
   ctx.emit({ type: 'reconciled', result })
 
+  const waitingHumanFailureWakes = await collectWaitingHumanFailureWakes({
+    result,
+    snapshot: ctx.snapshot,
+    store: ctx.store,
+    activeWakeKeyByThread: ctx.activeWakeKeyByThread,
+    now: ctx.now(),
+  })
   const { changedSlugs, freshWakes } = filterFreshReconcileWakes(
     result,
     ctx.snapshot,
     ctx.activeWakeKeyByThread,
+    waitingHumanFailureWakes,
   )
   await reconcileRpcTokensAfterPass({
     snapshot: ctx.snapshot,
@@ -613,7 +744,13 @@ export async function executeRuntimeReconcilePass(ctx: {
   }
   if (freshWakes.length > 0) {
     ctx.emit({ type: 'wake_events', events: freshWakes })
-    ctx.orchestrator.enqueueReconcileWakeEvents(freshWakes)
+    await ctx.wakeRouter.handleReconcileWakeEvents(freshWakes, ctx.snapshot)
+  }
+  if (ctx.options?.catchUpAttention === true) {
+    await ctx.wakeRouter.catchUpProposalBarriers(
+      result.projects.map((p) => p.projectSlug),
+      ctx.snapshot,
+    )
   }
   if (result.errors.length > 0) {
     const err = new Error(
