@@ -6,7 +6,7 @@
  */
 
 import { Folder, Loader2, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrMachine, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   ProjectRecord,
@@ -19,6 +19,7 @@ import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
+import { MacCheckboxTile } from '../ui/mac-checkbox-tile.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import {
@@ -275,21 +276,46 @@ export function DeleteProjectV2Dialog({
   const { t } = useI18n()
   const [checking, setChecking] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [cleanupWorktrees, setCleanupWorktrees] = useState(true)
   const [error, setError] = useState('')
   const [results, setResults] = useState<ProjectWorktreeDeleteCheck[]>([])
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
 
+  const projectSlug = project?.slug ?? null
+  const targetsKey = useMemo(() => {
+    if (!projectSlug) return ''
+    const seen = new Set<string>()
+    const keys: string[] = []
+    for (const thread of threads) {
+      const wt = thread.worktreePath?.trim()
+      if (!wt || thread.worktreeCleanedAt) continue
+      const key = `${thread.machine ?? 'local'}\0${wt.replace(/[\\/]+$/, '')}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      keys.push(key)
+    }
+    return keys.join('\n')
+  }, [projectSlug, threads])
+
+  // Reset user's cleanup checkbox ONLY when opening/switching projects, never on background thread updates.
   useEffect(() => {
-    if (!project) {
+    setCleanupWorktrees(true)
+    setDeleting(false)
+    setError('')
+    if (!projectSlug) {
       setResults([])
       setChecking(false)
-      setDeleting(false)
-      setError('')
-      return
     }
+  }, [projectSlug])
+
+  useEffect(() => {
+    void targetsKey
+    if (!projectSlug) return
     let cancelled = false
     setChecking(true)
     setError('')
-    void inspectProjectWorktreesForDelete(threads)
+    void inspectProjectWorktreesForDelete(threadsRef.current)
       .then((inspected) => {
         if (!cancelled) setResults(inspected)
       })
@@ -299,23 +325,30 @@ export function DeleteProjectV2Dialog({
     return () => {
       cancelled = true
     }
-  }, [project, threads])
+  }, [projectSlug, targetsKey])
 
+  // Keep `risky` and `cleanLanded` strictly disjoint and aligned with backend `worktree-gc.ts`
+  // (`safeToRemove === isWorktree && !dirty && landed`).
   const risky = results.filter(
     (entry) =>
-      entry.inspection &&
-      (entry.inspection.dirty ||
-        entry.inspection.unpushedCount > 0 ||
-        !entry.inspection.landed),
+      entry.inspection && (entry.inspection.dirty || !entry.inspection.landed),
   )
   const failed = results.filter((entry) => Boolean(entry.error))
+  const cleanLanded = results.filter(
+    (entry) =>
+      !entry.error &&
+      entry.inspection?.isWorktree &&
+      entry.inspection.safeToRemove,
+  )
 
   const confirmDelete = async () => {
     if (!project || deleting) return
     setDeleting(true)
     setError('')
     try {
-      await deleteProjectV2(project.slug)
+      await deleteProjectV2(project.slug, {
+        cleanupWorktrees: cleanLanded.length > 0 && cleanupWorktrees,
+      })
       onDeleted(project.slug)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -392,6 +425,24 @@ export function DeleteProjectV2Dialog({
             {t('projects.v2.delete.cleanWorktrees')}
           </p>
         )}
+
+        {!checking && cleanLanded.length > 0 ? (
+          <div data-delete-cleanup-worktrees-checkbox="true">
+            <MacCheckboxTile
+              title={t('projects.v2.delete.cleanupCheckboxTitle', {
+                count: cleanLanded.length,
+              })}
+              description={
+                risky.length > 0 || failed.length > 0
+                  ? t('projects.v2.delete.cleanupCheckboxDescPreserved')
+                  : t('projects.v2.delete.cleanupCheckboxDescAll')
+              }
+              checked={cleanupWorktrees}
+              disabled={deleting}
+              onChange={setCleanupWorktrees}
+            />
+          </div>
+        ) : null}
 
         {error ? (
           <p className="m-0 text-[12px] text-accent-ink" role="alert">

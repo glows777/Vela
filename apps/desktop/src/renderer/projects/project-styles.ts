@@ -129,7 +129,7 @@ export const projectStyles = {
   groupCount: 'text-[12px] opacity-75 tabular-nums',
   threadRowWrap: 'relative',
   threadRow:
-    'flex items-center gap-2 w-full min-h-[38px] px-2.5 py-1.5 rounded-[9px] bg-transparent [transition:background-color_100ms_var(--vela-ease-standard)] hover:bg-menu-hover data-[active=true]:bg-nav-selected/50',
+    'group/row flex items-center gap-2 w-full min-h-[38px] px-2.5 py-1.5 rounded-[9px] bg-transparent [transition:background-color_100ms_var(--vela-ease-standard)] hover:bg-menu-hover data-[active=true]:bg-nav-selected/50',
   threadRowBtn:
     'flex flex-1 min-w-0 items-center gap-2 p-0 border-0 bg-transparent text-left cursor-default focus-visible:outline-none',
   threadRowMain: 'flex-1 min-w-0 flex items-baseline gap-1.5 overflow-hidden',

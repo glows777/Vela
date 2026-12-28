@@ -41,7 +41,16 @@ export async function inspectProjectWorktreesForDelete(
   threads: readonly ProjectThreadRef[],
 ): Promise<ProjectWorktreeDeleteCheck[]> {
   const inspectWorktree = getHerdrBridge()?.inspectWorktree
-  const targets = threads.filter((t) => Boolean(t.worktreePath?.trim()))
+  const seen = new Set<string>()
+  const targets: ProjectThreadRef[] = []
+  for (const t of threads) {
+    const wt = t.worktreePath?.trim()
+    if (!wt || t.worktreeCleanedAt) continue
+    const key = `${t.machine ?? 'local'}\0${wt.replace(/[\\/]+$/, '')}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    targets.push(t)
+  }
   if (targets.length === 0) return []
   if (!inspectWorktree) {
     return targets.map((thread) => ({
@@ -81,7 +90,7 @@ export function useProjectThreadsWorktreeMeta(
       threads
         .map(
           (t) =>
-            `${t.id}:${t.machine ?? ''}:${t.worktreePath ?? t.cwd ?? ''}:${t.branch ?? ''}:${t.status}`,
+            `${t.id}:${t.machine ?? ''}:${t.worktreePath ?? t.cwd ?? ''}:${t.branch ?? ''}:${t.status}:${t.worktreeCleanedAt ?? ''}`,
         )
         .join('|'),
     [threads],
@@ -101,6 +110,7 @@ export function useProjectThreadsWorktreeMeta(
       const next = new Map<string, ProjectThreadWorktreeMeta>()
       for (const thread of threads) {
         if (cancelled) return
+        if (thread.worktreeCleanedAt) continue
         const path = (thread.worktreePath || thread.cwd || '').trim()
         if (!path) continue
         try {

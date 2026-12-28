@@ -19,6 +19,8 @@ import {
   Loader2,
   Maximize2,
   Pin,
+  RotateCcw,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -46,7 +48,9 @@ import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { projectStyles as styles } from './project-styles.ts'
+import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import {
+  reopenProjectThreadV2,
   resolveProjectThreadV2,
   steerProjectThreadV2,
   togglePinProjectThreadV2,
@@ -54,7 +58,10 @@ import {
 } from './projects-actions.ts'
 import { getProjectsBridge, setThreadTodoSummary } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
-import { shouldAutoWakeProjectThread } from './thread-fullscreen-dialog.tsx'
+import {
+  buildFallbackThreadTerminal,
+  shouldAutoWakeProjectThread,
+} from './thread-fullscreen-dialog.tsx'
 
 export type DrilldownTranscriptView = {
   forwardedPrompt: string | null
@@ -233,6 +240,8 @@ export function ThreadDrilldown({
   const [steerText, setSteerText] = useState('')
   const [sending, setSending] = useState(false)
   const [waking, setWaking] = useState(false)
+  const [reopening, setReopening] = useState(false)
+  const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [readMessages, setReadMessages] = useState<Message[]>([])
   const [readError, setReadError] = useState<string | null>(null)
@@ -251,54 +260,24 @@ export function ThreadDrilldown({
     }
   }, [])
 
-  const fallbackTerminal = useMemo<HerdrTerminal>(
-    () => ({
-      address: thread.terminalAddress,
-      machine: thread.machine,
-      name: thread.title,
-      title: thread.title,
-      cwd: thread.worktreePath ?? thread.cwd ?? '',
-      argv: [thread.engine],
-      state: 'finished',
-      created_ms: thread.createdAt,
-      finished_ms: null,
-      pid: null,
-      cols: 80,
-      rows: 24,
-      keep: false,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 0,
-      reported: false,
-      status: null,
-      status_ms: null,
-      parent: null,
-      labels: {},
-      records: {},
-      foreground: null,
-      first_message: null,
-      template: null,
-      identity: '',
-      engine: thread.engine,
-    }),
-    [
-      thread.terminalAddress,
-      thread.machine,
-      thread.title,
-      thread.worktreePath,
-      thread.cwd,
-      thread.engine,
-      thread.createdAt,
-    ],
+  const fallbackTerminal = useMemo(
+    () => buildFallbackThreadTerminal(thread),
+    [thread],
   )
   const effectiveTerminal = terminal ?? fallbackTerminal
   const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
   const terminalState = terminal?.state
 
-  // Auto-resume closed/sleeping/done threads once on open without re-waking after local Resolve.
+  // Clear stale wake/reopen errors once the thread becomes live again (e.g. reopened from Fullscreen).
+  useEffect(() => {
+    if (isLiveTerminal) setActionError(null)
+  }, [isLiveTerminal])
+
+  // Auto-resume closed/sleeping/done threads once on open without re-waking after local Resolve
+  // or recreating a cleaned Done worktree (cleaned Done threads open history read-only).
   const threadId = thread.id
   const threadStatus = thread.status
+  const threadWorktreeCleanedAt = thread.worktreeCleanedAt
   useEffect(() => {
     const attemptKey = `${projectSlug}:${threadId}`
     if (currentKeyRef.current !== attemptKey) {
@@ -310,7 +289,13 @@ export function ThreadDrilldown({
     settledOpenWakeKeyRef.current = attemptKey
     if (
       !shouldAutoWakeProjectThread({
-        thread: { id: threadId, status: threadStatus },
+        thread: {
+          id: threadId,
+          status: threadStatus,
+          ...(threadWorktreeCleanedAt !== undefined
+            ? { worktreeCleanedAt: threadWorktreeCleanedAt }
+            : {}),
+        },
         terminal: terminalState ? { state: terminalState } : undefined,
         sleeping,
       })
@@ -332,7 +317,14 @@ export function ThreadDrilldown({
           setWaking(false)
         }
       })
-  }, [projectSlug, threadId, threadStatus, terminalState, sleeping])
+  }, [
+    projectSlug,
+    threadId,
+    threadStatus,
+    threadWorktreeCleanedAt,
+    terminalState,
+    sleeping,
+  ])
 
   const liveTranscript = useHerdrTranscript(effectiveTerminal, isLiveTerminal)
 
@@ -460,6 +452,25 @@ export function ThreadDrilldown({
         : null,
     [drilldownView.forwardedPrompt],
   )
+
+  const handleReopen = async () => {
+    if (reopening) return
+    setReopening(true)
+    setActionError(null)
+    try {
+      await reopenProjectThreadV2(projectSlug, thread.id)
+      setReadSeq((n) => n + 1)
+    } catch (cause) {
+      if (mountedRef.current) setActionError(errorMessage(cause))
+    } finally {
+      if (mountedRef.current) setReopening(false)
+    }
+  }
+
+  const isDone = thread.status === 'done'
+  const isWorktreeCleaned = isDone && Boolean(thread.worktreeCleanedAt)
+  const canCleanupWorktree =
+    isDone && Boolean(thread.worktreePath?.trim()) && !thread.worktreeCleanedAt
   const showReadError = Boolean(
     readError && !(liveTranscript.state?.messages.length ?? 0),
   )
@@ -557,17 +568,52 @@ export function ThreadDrilldown({
           >
             <Pin size={14} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            disabled={thread.status === 'done'}
-            aria-label={t('projects.v2.thread.resolve')}
-            title={t('projects.v2.thread.resolve')}
-            data-thread-resolve-btn={thread.id}
-            onClick={() => void handleResolve()}
-          >
-            <CheckCircle2 size={14} aria-hidden="true" />
-          </button>
+          {isDone ? (
+            <>
+              {canCleanupWorktree ? (
+                <button
+                  type="button"
+                  className={styles.iconBtn}
+                  aria-label={t('projects.v2.thread.cleanupWorktree')}
+                  title={t('projects.v2.thread.cleanupWorktree')}
+                  data-thread-cleanup-worktree-btn={thread.id}
+                  onClick={() => setCleanupDialogOpen(true)}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={styles.iconBtn}
+                disabled={reopening || sending}
+                aria-label={t('projects.v2.thread.reopen')}
+                title={t('projects.v2.thread.reopen')}
+                data-thread-reopen-btn={thread.id}
+                onClick={() => void handleReopen()}
+              >
+                {reopening ? (
+                  <Loader2
+                    size={14}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <RotateCcw size={14} aria-hidden="true" />
+                )}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label={t('projects.v2.thread.resolve')}
+              title={t('projects.v2.thread.resolve')}
+              data-thread-resolve-btn={thread.id}
+              onClick={() => void handleResolve()}
+            >
+              <CheckCircle2 size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className={styles.iconBtn}
@@ -630,15 +676,38 @@ export function ThreadDrilldown({
       </div>
 
       <div className={styles.threadComposerWrap}>
-        {waking ? (
+        {waking || reopening ? (
           <p
             className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
             role="status"
             data-thread-waking={thread.id}
           >
             <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-            <span>{t('projects.v2.thread.waking')}</span>
+            <span>
+              {reopening
+                ? t('projects.v2.thread.reopening')
+                : t('projects.v2.thread.waking')}
+            </span>
           </p>
+        ) : isWorktreeCleaned ? (
+          <div
+            className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-muted"
+            data-thread-worktree-cleaned-hint={thread.id}
+          >
+            <span className="truncate">
+              {t('projects.v2.thread.worktreeCleanedHint')}
+            </span>
+            <button
+              type="button"
+              className="inline-flex flex-none items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-fill-quiet text-ink text-[11px] font-medium cursor-default hover:bg-sidebar-hover disabled:opacity-45"
+              disabled={reopening || sending}
+              data-thread-reopen-inline={thread.id}
+              onClick={() => void handleReopen()}
+            >
+              <RotateCcw size={10.5} aria-hidden="true" />
+              <span>{t('projects.v2.thread.reopen')}</span>
+            </button>
+          </div>
         ) : null}
         {actionError ? (
           <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
@@ -652,7 +721,7 @@ export function ThreadDrilldown({
             aria-label={t('projects.v2.thread.steerPlaceholder')}
             placeholder={t('projects.v2.thread.steerPlaceholder')}
             value={steerText}
-            disabled={sending}
+            disabled={sending || reopening}
             data-thread-steer-input={thread.id}
             onChange={(e) => setSteerText(e.target.value)}
             onKeyDown={(e) => {
@@ -670,7 +739,7 @@ export function ThreadDrilldown({
             type="button"
             className={styles.sendBtn}
             data-ready={steerText.trim().length > 0 ? 'true' : undefined}
-            disabled={sending || steerText.trim().length === 0}
+            disabled={sending || reopening || steerText.trim().length === 0}
             aria-label={t('projects.v2.thread.steerSend')}
             title={t('projects.v2.thread.steerSend')}
             data-thread-steer-send={thread.id}
@@ -695,6 +764,13 @@ export function ThreadDrilldown({
           </button>
         </div>
       </div>
+
+      <ProjectThreadWorktreeCleanupDialog
+        projectSlug={projectSlug}
+        thread={cleanupDialogOpen ? thread : null}
+        onClose={() => setCleanupDialogOpen(false)}
+        onCleaned={() => setActionError(null)}
+      />
     </div>
   )
 }

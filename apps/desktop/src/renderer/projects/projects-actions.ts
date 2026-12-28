@@ -19,7 +19,10 @@ import type {
   ProjectThreadProposal,
   ProjectThreadRef,
 } from '../../shared/projects.ts'
-import type { ProjectsBridge } from '../../shared/projects-bridge.ts'
+import type {
+  ProjectCleanupWorktreeResult,
+  ProjectsBridge,
+} from '../../shared/projects-bridge.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import {
   applyProjectsBridgeEvent,
@@ -104,9 +107,17 @@ export async function archiveProjectV2(projectSlug: string): Promise<void> {
   }))
 }
 
-export async function deleteProjectV2(projectSlug: string): Promise<boolean> {
+export async function deleteProjectV2(
+  projectSlug: string,
+  options?: { cleanupWorktrees?: boolean },
+): Promise<boolean> {
   const bridge = requireProjectsBridge()
-  const res = await bridge.deleteProject({ projectSlug })
+  const res = await bridge.deleteProject({
+    projectSlug,
+    ...(options?.cleanupWorktrees !== undefined
+      ? { cleanupWorktrees: options.cleanupWorktrees }
+      : {}),
+  })
   if (res.deleted) {
     updateProjectsStoreState((prev) => {
       const nextDetails = { ...prev.detailsBySlug }
@@ -324,6 +335,50 @@ export async function resolveProjectThreadV2(
   return resolved ?? null
 }
 
+export async function reopenProjectThreadV2(
+  projectSlug: string,
+  threadId: string,
+): Promise<ProjectThreadRef | null> {
+  const bridge = requireProjectsBridge()
+  const reopened = (await bridge.reopen({
+    projectSlug,
+    threadId,
+  })) as ProjectThreadRef | undefined
+  if (reopened) {
+    applyProjectsBridgeEvent({
+      type: 'thread_reopened',
+      projectSlug,
+      thread: reopened,
+    })
+  }
+  await loadProjectDetail(projectSlug)
+  return reopened ?? null
+}
+
+export async function cleanupProjectThreadWorktreeV2(
+  projectSlug: string,
+  threadId: string,
+  options?: { deleteBranch?: boolean; force?: boolean },
+): Promise<ProjectCleanupWorktreeResult> {
+  const bridge = requireProjectsBridge()
+  const res = await bridge.cleanupWorktree({
+    projectSlug,
+    threadId,
+    ...(options?.deleteBranch !== undefined
+      ? { deleteBranch: options.deleteBranch }
+      : {}),
+    ...(options?.force ? { force: true } : {}),
+  })
+  if (res.cleaned) {
+    applyProjectsBridgeEvent({
+      type: 'thread_worktree_cleaned',
+      projectSlug,
+      thread: res.thread,
+    })
+  }
+  return res
+}
+
 export async function togglePinProjectThreadV2(
   projectSlug: string,
   thread: ProjectThreadRef,
@@ -357,12 +412,15 @@ export async function steerProjectThreadV2(
   text: string,
 ): Promise<void> {
   const bridge = requireProjectsBridge()
-  await bridge.steer({
+  const res = await bridge.steer({
     projectSlug,
     threadId,
     text,
     wakeIfSleeping: true,
   })
+  if (res?.wokeThread) {
+    await loadProjectDetail(projectSlug)
+  }
 }
 
 export async function wakeProjectThreadV2(
