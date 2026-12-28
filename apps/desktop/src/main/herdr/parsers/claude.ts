@@ -84,6 +84,43 @@ type AssistantDraft = {
   thinkings: string[]
 }
 
+function extractToolUseIds(raw: Record<string, unknown>): string[] {
+  const msg = asRecord(raw.message)
+  const content = msg?.content
+  if (!Array.isArray(content)) return []
+  const ids: string[] = []
+  for (const item of content) {
+    const block = asRecord(item)
+    if (
+      block?.type === 'tool_use' &&
+      typeof block.id === 'string' &&
+      block.id
+    ) {
+      ids.push(block.id)
+    }
+  }
+  return ids
+}
+
+function extractPureToolResultIds(raw: Record<string, unknown>): string[] {
+  const msg = asRecord(raw.message)
+  const content = msg?.content
+  if (!Array.isArray(content) || content.length === 0) return []
+  const ids: string[] = []
+  for (const item of content) {
+    const block = asRecord(item)
+    if (
+      block?.type !== 'tool_result' ||
+      typeof block.tool_use_id !== 'string' ||
+      !block.tool_use_id
+    ) {
+      return []
+    }
+    ids.push(block.tool_use_id)
+  }
+  return ids
+}
+
 function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
   const byUuid = new Map<string, ParsedEntry>()
   let hasParentLinks = false
@@ -106,6 +143,61 @@ function selectActiveBranch(entries: readonly ParsedEntry[]): ParsedEntry[] {
   while (cursor?.uuid && !active.has(cursor.uuid)) {
     active.add(cursor.uuid)
     cursor = cursor.parentUuid ? byUuid.get(cursor.parentUuid) : undefined
+  }
+
+  // Retain sibling pure-tool_result receipts for parallel tool_use calls on the active branch.
+  // Claude Code links earlier parallel tool_results to their own tool_use UUID while continuing
+  // the main parentUuid chain from the final parallel tool_result.
+  const activeToolUseIds = new Set<string>()
+  const activeMatchedToolResultIds = new Set<string>()
+  for (const entry of entries) {
+    if (!entry.uuid || !active.has(entry.uuid)) continue
+    if (entry.type === 'assistant') {
+      for (const id of extractToolUseIds(entry.raw)) activeToolUseIds.add(id)
+    } else if (entry.type === 'user') {
+      const msg = asRecord(entry.raw.message)
+      const content = msg?.content
+      if (!Array.isArray(content)) continue
+      for (const item of content) {
+        const block = asRecord(item)
+        if (
+          block?.type === 'tool_result' &&
+          typeof block.tool_use_id === 'string' &&
+          block.tool_use_id
+        ) {
+          activeMatchedToolResultIds.add(block.tool_use_id)
+        }
+      }
+    }
+  }
+  if (activeToolUseIds.size > 0) {
+    let added = true
+    while (added) {
+      added = false
+      for (const entry of entries) {
+        if (
+          entry.type !== 'user' ||
+          !entry.uuid ||
+          active.has(entry.uuid) ||
+          !entry.parentUuid ||
+          !active.has(entry.parentUuid)
+        ) {
+          continue
+        }
+        const resultIds = extractPureToolResultIds(entry.raw)
+        if (
+          resultIds.length > 0 &&
+          resultIds.every(
+            (id) =>
+              activeToolUseIds.has(id) && !activeMatchedToolResultIds.has(id),
+          )
+        ) {
+          active.add(entry.uuid)
+          for (const id of resultIds) activeMatchedToolResultIds.add(id)
+          added = true
+        }
+      }
+    }
   }
 
   return entries.filter((entry) => !entry.uuid || active.has(entry.uuid))

@@ -303,6 +303,11 @@ function TurnList({
         const isRevealingTarget = Boolean(
           idx === trailing.messageIndex && trailing.committedMessageId,
         )
+        const isTrailingWorkingTurn =
+          source.herdr.working &&
+          idx === turns.length - 1 &&
+          message.role === 'assistant' &&
+          trailing.openAssistantTurn
         return (
           <HerdrTranscriptMessageItem
             key={turn.id}
@@ -311,6 +316,7 @@ function TurnList({
             trailing={isRevealingTarget ? trailing : null}
             assistantLabel={assistantLabel}
             isPending={isPending}
+            activeTurn={isTrailingWorkingTurn}
             messageActions={actionsById?.get(message.id)}
             workspaceTarget={workspaceTarget}
             workspaceCwd={workspaceCwd}

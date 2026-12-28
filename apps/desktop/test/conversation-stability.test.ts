@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  queryAnchorableReadingBlocks,
+  type ReadingAnchor,
+  readingAnchorTarget,
+} from '../src/renderer/components/conversation-anchor.ts'
+import {
   computeStreamingFloor,
   createUnseenTracker,
   DISCLOSURE_LOCK_MS,
@@ -693,5 +698,132 @@ describe('UnseenTrackerState for JumpToBottom badge', () => {
         suppress: false,
       }),
     ).toBe(1)
+  })
+})
+
+describe('queryAnchorableReadingBlocks & readingAnchorTarget clipping safety (#1274)', () => {
+  type FakeBlockEl = {
+    source: string
+    top: number
+    connected: boolean
+    liveWindowFull?: string
+    collapsibleOpen?: string
+    closest(selector: string): { dataset: Record<string, string> } | null
+    getAttribute(name: string): string | null
+    getBoundingClientRect(): { top: number; bottom: number }
+  }
+
+  function makeBlock(opts: {
+    source: string
+    top: number
+    connected?: boolean
+    liveWindowFull?: string
+    collapsibleOpen?: string
+  }): FakeBlockEl {
+    return {
+      source: opts.source,
+      top: opts.top,
+      connected: opts.connected ?? true,
+      liveWindowFull: opts.liveWindowFull,
+      collapsibleOpen: opts.collapsibleOpen,
+      closest(selector: string) {
+        if (
+          selector === '.vela-step-live-window' &&
+          this.liveWindowFull !== undefined
+        ) {
+          return { dataset: { full: this.liveWindowFull } }
+        }
+        if (
+          selector === '.vela-collapsible' &&
+          this.collapsibleOpen !== undefined
+        ) {
+          return { dataset: { open: this.collapsibleOpen } }
+        }
+        return null
+      },
+      getAttribute(name: string) {
+        return name === 'data-source' ? this.source : null
+      },
+      getBoundingClientRect() {
+        return { top: this.top, bottom: this.top + 24 }
+      },
+    }
+  }
+
+  test('skips clipped live-window and closed collapsible blocks and matches unique scoped data-source cleanly', () => {
+    const clippedThinking = makeBlock({
+      source: 'th::0:0:0',
+      top: -12_000,
+      liveWindowFull: 'false',
+      collapsibleOpen: 'true',
+    })
+    const closedThinking = makeBlock({
+      source: 'th::1:0:0',
+      top: 100,
+      collapsibleOpen: 'false',
+    })
+    const visibleAnswer = makeBlock({
+      source: '["t1",0]:0:0',
+      top: 320,
+    })
+
+    const blocks = [clippedThinking, closedThinking, visibleAnswer]
+    const row = {
+      querySelectorAll: () => blocks,
+      querySelector: () => null,
+      contains: (el: unknown) =>
+        blocks.includes(el as FakeBlockEl) && (el as FakeBlockEl).connected,
+      getBoundingClientRect: () => ({ top: 200, bottom: 500 }),
+    } as unknown as HTMLElement
+
+    expect(queryAnchorableReadingBlocks(row)).toEqual([
+      visibleAnswer as unknown as Element,
+    ])
+
+    // When a previously anchored element detaches (e.g. remounted), unique scoped data-source resolves cleanly.
+    const detached = makeBlock({
+      source: '["t1",0]:0:0',
+      top: 0,
+      connected: false,
+    })
+    const anchor: ReadingAnchor = {
+      id: 'm1',
+      offset: 10,
+      bottomOffset: 300,
+      block: {
+        element: new WeakRef(detached as unknown as Element),
+        source: '["t1",0]:0:0',
+        index: 99,
+        fromEnd: 0,
+        offset: 20,
+      },
+    }
+    expect(readingAnchorTarget(row, anchor, false)).toBe(300)
+
+    // If the previously anchored element moves into a clipped live window, do NOT anchor to its negative virtual top.
+    const movedIntoClipped = makeBlock({
+      source: '["t1",0]:0:0',
+      top: -12_000,
+      liveWindowFull: 'false',
+    })
+    const clippedRow = {
+      querySelectorAll: () => [movedIntoClipped],
+      querySelector: () => null,
+      contains: (el: unknown) => el === movedIntoClipped,
+      getBoundingClientRect: () => ({ top: 200, bottom: 500 }),
+    } as unknown as HTMLElement
+    const clippedAnchor: ReadingAnchor = {
+      id: 'm1',
+      offset: 10,
+      bottomOffset: 300,
+      block: {
+        element: new WeakRef(movedIntoClipped as unknown as Element),
+        source: '["t1",0]:0:0',
+        index: 0,
+        fromEnd: 0,
+        offset: 20,
+      },
+    }
+    expect(readingAnchorTarget(clippedRow, clippedAnchor, false)).toBe(190)
   })
 })

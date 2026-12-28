@@ -328,6 +328,7 @@ function markSources(
   index?: number,
   starts?: ReadonlyMap<number, number>,
   baseOffset = 0,
+  sourceScope?: string,
 ) {
   return () => (tree: MarkdownRoot) => {
     const entries = starts?.entries()
@@ -344,7 +345,10 @@ function markSources(
         start = next[1]
         next = entries?.next().value
       }
-      child.properties['data-source'] = `${currentIndex}:${offset - start}`
+      const base = `${currentIndex ?? 0}:${offset - start}`
+      child.properties['data-source'] = sourceScope
+        ? `${sourceScope}:${base}`
+        : `${currentIndex}:${offset - start}`
     }
   }
 }
@@ -472,6 +476,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   baseOffset,
   slices,
   scope,
+  sourceScope,
   isLiveTail = false,
 }: {
   text: string
@@ -480,6 +485,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   baseOffset: number
   slices: readonly InkSlice[]
   scope?: Omit<CodeBlockScope, 'baseOffset'>
+  sourceScope?: string
   isLiveTail?: boolean
 }) {
   const shielded = useMemo(() => shieldNonMathDollars(text), [text])
@@ -509,17 +515,20 @@ const MarkdownBlock = memo(function MarkdownBlock({
   }, [shielded, text])
 
   const rehypePlugins = useMemo<RehypePlugins>(() => {
-    const hasSources = index !== undefined || Boolean(starts)
+    const hasSources =
+      index !== undefined || Boolean(starts) || Boolean(sourceScope)
     const needsCodeLinks = text.includes('`') && /https?:\/\//i.test(text)
     if (!hasSources && slices.length === 0 && !needsCodeLinks) {
       return BASE_REHYPE_PLUGINS
     }
     const list: RehypePlugins = [[rehypeKatex, KATEX_OPTIONS]]
     if (needsCodeLinks) list.push(rehypeCodeLinks)
-    if (hasSources) list.push(markSources(index, starts, baseOffset))
+    if (hasSources) {
+      list.push(markSources(index, starts, baseOffset, sourceScope))
+    }
     if (slices.length > 0) list.push(markFreshSlices(slices))
     return list
-  }, [index, starts, baseOffset, slices, text])
+  }, [index, starts, baseOffset, sourceScope, slices, text])
 
   const blockScope = useMemo(
     () => (scope ? { ...scope, baseOffset } : undefined),
@@ -667,6 +676,7 @@ export const ReplyText = memo(function ReplyText({
         baseOffset={0}
         slices={EMPTY_SLICES}
         scope={scope}
+        sourceScope={blockKey}
         isLiveTail={live}
       />
     )
@@ -705,6 +715,7 @@ export const ReplyText = memo(function ReplyText({
             baseOffset={block.offset}
             slices={EMPTY_SLICES}
             scope={scope}
+            sourceScope={blockKey}
             isLiveTail={false}
           />
         ) : (
@@ -716,6 +727,7 @@ export const ReplyText = memo(function ReplyText({
             baseOffset={rawTail.offset}
             slices={tailSlices}
             scope={scope}
+            sourceScope={blockKey}
             isLiveTail={live}
           />
         ),

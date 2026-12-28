@@ -92,6 +92,7 @@ export const MessageView = memo(function MessageView({
   activeTodoToolId,
   displaySegments,
   liveAnswer = false,
+  activeTurn = false,
 }: {
   message: DisplayMessage
   group?: boolean
@@ -108,6 +109,8 @@ export const MessageView = memo(function MessageView({
   displaySegments?: readonly CanonicalDisplaySegment[]
   /** Marks only the trailing answer prose as actively revealing without unrolling `TurnRollup`. */
   liveAnswer?: boolean
+  /** Marks the trailing Herdr assistant turn as still working so answerless tool waves stay compact. */
+  activeTurn?: boolean
 }) {
   const { locale, t } = useI18n()
   const [enteringUser, setEnteringUser] = useState(() =>
@@ -483,6 +486,7 @@ export const MessageView = memo(function MessageView({
         <>
           <AssistantBody
             message={message}
+            active={activeTurn}
             liveAnswer={liveAnswer}
             activeTodoToolId={activeTodoToolId}
             displaySegments={displaySegments}

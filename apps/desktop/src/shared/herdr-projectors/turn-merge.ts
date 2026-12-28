@@ -84,6 +84,40 @@ function isPureTrailingReceipt(
   )
 }
 
+const INTERACTIVE_QUESTION_TOOL_NAMES = new Set([
+  'AskUserQuestion',
+  'ask_user_question',
+])
+
+/** True when `name` is an interactive user-question tool that pauses for a human answer. */
+export function isInteractiveQuestionToolName(
+  name: string | undefined,
+): boolean {
+  return Boolean(name && INTERACTIVE_QUESTION_TOOL_NAMES.has(name))
+}
+
+function endsWithInteractiveQuestion(msg: Message): boolean {
+  const tools = new Map(msg.tools?.map((t) => [t.id, t]))
+  if (msg.blocks?.length) {
+    for (let idx = msg.blocks.length - 1; idx >= 0; idx--) {
+      const block = msg.blocks[idx]!
+      if (block.type === 'image') continue
+      if (block.type === 'text' && !block.text.trim()) continue
+      return (
+        block.type === 'tool' &&
+        isInteractiveQuestionToolName(tools.get(block.id)?.name)
+      )
+    }
+    return false
+  }
+  const lastTool = msg.tools?.at(-1)
+  return Boolean(
+    lastTool &&
+      isInteractiveQuestionToolName(lastTool.name) &&
+      !msg.text.trim(),
+  )
+}
+
 function endsWithFinalAnswer(msg: Message): boolean {
   if (msg.blocks?.length) {
     for (let idx = msg.blocks.length - 1; idx >= 0; idx--) {
@@ -98,6 +132,10 @@ function endsWithFinalAnswer(msg: Message): boolean {
     return false
   }
   return !msg.tools?.length && Boolean(msg.text.trim())
+}
+
+function endsWithTurnSeal(msg: Message): boolean {
+  return endsWithFinalAnswer(msg) || endsWithInteractiveQuestion(msg)
 }
 
 function blocksOfMessage(
@@ -308,14 +346,14 @@ export function mergeCanonicalDisplayMessages(
     const seenToolIds = new Set<string>()
     collectStepToolIds(first, seenToolIds)
     let j = i + 1
-    let sealed = endsWithFinalAnswer(first)
+    let sealed = endsWithTurnSeal(first)
     while (j < messages.length && messages[j]!.role === 'assistant') {
       const candidate = messages[j]!
       if (sealed && !isPureTrailingReceipt(candidate, seenToolIds)) {
         break
       }
       collectStepToolIds(candidate, seenToolIds)
-      if (!sealed && endsWithFinalAnswer(candidate)) {
+      if (!sealed && endsWithTurnSeal(candidate)) {
         sealed = true
       }
       j++

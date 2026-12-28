@@ -412,6 +412,7 @@ export function HerdrChatView({
     isTerminalMode,
     onExpandTerminal: openInteractiveTerminal,
     onFocusComposer: focusComposer,
+    onApprovalResolved: handleConfirmSend,
   })
 
   const isEmptyLaunch = isHerdrEmptyLaunch({

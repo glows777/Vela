@@ -91,6 +91,7 @@ export const AssistantBody = memo(function AssistantBody({
     list: readonly ReplyBlock[],
     opts: {
       isLiveTurn: boolean
+      thinkingActive?: boolean
       lastBlockIsTyping: boolean
       flatInStepBlock: boolean
       initialPreviousCall?: string
@@ -144,6 +145,11 @@ export const AssistantBody = memo(function AssistantBody({
       const key = keys.has(source) ? `${source}-${i}` : source
       keys.add(source)
       if (block.type === 'thinking') {
+        const isThinkingActive =
+          (opts.thinkingActive ?? active) &&
+          opts.isLiveTurn &&
+          i === lastThinking
+        const thinkingBlockKey = `th:${previousCall}:${i}`
         if (opts.flatInStepBlock) {
           nodes.push(
             <div
@@ -153,8 +159,9 @@ export const AssistantBody = memo(function AssistantBody({
             >
               <ReplyText
                 text={block.text.trim()}
-                live={active && opts.isLiveTurn && i === lastThinking}
+                live={isThinkingActive}
                 inLiveTurn={opts.isLiveTurn}
+                blockKey={thinkingBlockKey}
                 allowMdx={false}
               />
             </div>,
@@ -164,7 +171,7 @@ export const AssistantBody = memo(function AssistantBody({
             <ThinkingBlock
               key={key}
               text={block.text}
-              active={active && opts.isLiveTurn && i === lastThinking}
+              active={isThinkingActive}
               sessionId={message.sessionId}
               blockId={
                 i === lastThinking
@@ -217,7 +224,7 @@ export const AssistantBody = memo(function AssistantBody({
     })
   }
 
-  const split = splitCompletedBlocks(blocks)
+  const split = splitCompletedBlocks(blocks, tools)
   const processBlocks = split.shouldRollup ? split.processBlocks : blocks
   const answerBlocks = split.shouldRollup ? split.answerBlocks : []
 
@@ -292,7 +299,8 @@ export const AssistantBody = memo(function AssistantBody({
           rollup={!stepLive && answerBlocks.length > 0}
         >
           {renderBlocks(processBlocks, {
-            isLiveTurn: live || active || hasRunningTool,
+            isLiveTurn: live || stepLive,
+            thinkingActive: stepLive,
             lastBlockIsTyping: false,
             flatInStepBlock: true,
             initialPreviousCall,
@@ -303,6 +311,7 @@ export const AssistantBody = memo(function AssistantBody({
           (answerBlocks.length > 0
             ? renderBlocks(answerBlocks, {
                 isLiveTurn: live || liveAnswer,
+                thinkingActive: false,
                 lastBlockIsTyping: (live && !message.id) || liveAnswer,
                 flatInStepBlock: false,
                 initialPreviousCall: processCursor.previousCall,
@@ -317,7 +326,8 @@ export const AssistantBody = memo(function AssistantBody({
   if (projected) return projected
 
   return renderBlocks(blocks, {
-    isLiveTurn: live || active || liveAnswer,
+    isLiveTurn: live || liveAnswer,
+    thinkingActive: live,
     lastBlockIsTyping: (live && !message.id) || liveAnswer,
     flatInStepBlock: false,
     initialPreviousCall,

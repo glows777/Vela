@@ -49,7 +49,10 @@ import {
   optionStableKey,
 } from './herdr-approval-options.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
-import { useHerdrUnreportedApprovalPoll } from './use-herdr-approval-poll.ts'
+import {
+  type ApprovalResolutionTracker,
+  useHerdrApprovalSlotState,
+} from './use-herdr-approval-poll.ts'
 import {
   detectHerdrTerminalEngine,
   formatHerdrEngineLabel,
@@ -65,6 +68,8 @@ type HerdrApprovalCardProps = {
   onExpandTerminal?: () => void
   /** Focuses the Herdr Composer when choosing `"Chat about this"` / `"No, and tell..."`. */
   onFocusComposer?: () => void
+  /** Tracks user-submitted resolving actions vs cancel across fast card closes. */
+  approvalAttempt?: ApprovalResolutionTracker
   /** Set when another `TerminalPane` is already visible (Tier 2). */
   hideInlineTerminal?: boolean
   /** Describes where the active `TerminalPane` is shown when `hideInlineTerminal` is true. */
@@ -83,6 +88,7 @@ function HerdrApprovalCard({
   onRefreshUnreported,
   onExpandTerminal,
   onFocusComposer,
+  approvalAttempt,
   hideInlineTerminal = false,
   inlineTerminalLocation = 'above',
 }: HerdrApprovalCardProps) {
@@ -278,6 +284,7 @@ function HerdrApprovalCard({
           return next
         })
       }
+      const attemptToken = approvalAttempt?.begin(action) ?? null
       try {
         const result = await vela.herdr.resolveApproval({
           terminal: currentSnapshot.address,
@@ -292,6 +299,7 @@ function HerdrApprovalCard({
           action,
         })
         if (!result.ok) {
+          approvalAttempt?.finish(attemptToken, false)
           rollbackPendingCheck()
           if (result.stale) {
             setStaleNotice(
@@ -314,12 +322,14 @@ function HerdrApprovalCard({
           return false
         }
         if (action.kind === 'text') setReplyText('')
+        approvalAttempt?.finish(attemptToken, true)
         opts?.onSuccess?.()
         submittingRef.current = false
         setSubmitting(false)
         scheduleFollowUpRefresh()
         return true
       } catch (cause) {
+        approvalAttempt?.finish(attemptToken, false)
         rollbackPendingCheck()
         setError(errorMessage(cause))
         submittingRef.current = false
@@ -327,7 +337,14 @@ function HerdrApprovalCard({
         return false
       }
     },
-    [currentSnapshot, blocked, t, refresh, scheduleFollowUpRefresh],
+    [
+      currentSnapshot,
+      blocked,
+      t,
+      refresh,
+      scheduleFollowUpRefresh,
+      approvalAttempt,
+    ],
   )
 
   const handleChooseOption = useCallback(
@@ -740,29 +757,28 @@ export function useHerdrApprovalSlot(input: {
   isTerminalMode: boolean
   onExpandTerminal: () => void
   onFocusComposer: () => void
+  onApprovalResolved?: () => void
 }): ReactNode {
-  const { approvalSlot, terminal, isLive, isAgent, isGuiChat, isTerminalMode } =
-    input
-  const unreported = useHerdrUnreportedApprovalPoll({
-    terminal,
-    active: approvalSlot === undefined && isLive && isAgent && !isTerminalMode,
+  const slot = useHerdrApprovalSlotState({
+    terminal: input.terminal,
+    enabled: input.approvalSlot === undefined,
+    isLive: input.isLive,
+    isAgent: input.isAgent,
+    isTerminalMode: input.isTerminalMode,
+    onApprovalResolved: input.onApprovalResolved,
   })
-  if (approvalSlot !== undefined) return approvalSlot
-  if (
-    !isLive ||
-    (terminal.status?.state !== 'blocked' && unreported.snapshot === null)
-  ) {
-    return null
-  }
+  if (input.approvalSlot !== undefined) return input.approvalSlot
+  if (!slot.isCardShown) return null
   return (
     <HerdrApprovalCard
-      key={terminal.address}
-      terminal={terminal}
-      unreportedSnapshot={unreported.snapshot}
-      onRefreshUnreported={unreported.refresh}
-      onExpandTerminal={isGuiChat ? input.onExpandTerminal : undefined}
+      key={input.terminal.address}
+      terminal={input.terminal}
+      unreportedSnapshot={slot.unreportedSnapshot}
+      onRefreshUnreported={slot.refreshUnreported}
+      onExpandTerminal={input.isGuiChat ? input.onExpandTerminal : undefined}
       onFocusComposer={input.onFocusComposer}
-      hideInlineTerminal={!isGuiChat}
+      approvalAttempt={slot.approvalAttempt}
+      hideInlineTerminal={!input.isGuiChat}
       inlineTerminalLocation="above"
     />
   )
