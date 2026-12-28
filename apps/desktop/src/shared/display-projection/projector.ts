@@ -78,6 +78,22 @@ function projectCardDedupeKey(inline: CanonicalProjectInline): string | null {
 }
 
 /**
+ * Trims leading/trailing blank lines and trailing whitespace from a prose
+ * segment while preserving CommonMark indented code block indentation
+ * (4+ spaces or a leading tab on the first non-blank line).
+ */
+function trimProseSegment(markdown: string): string {
+  const withoutBlankLines = markdown
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .replace(/(?:\n[ \t]*)+$/, '')
+  if (!withoutBlankLines.trim()) return ''
+  if (/^(?: {4}|\t)/.test(withoutBlankLines)) {
+    return withoutBlankLines.trimEnd()
+  }
+  return withoutBlankLines.trim()
+}
+
+/**
  * Applies pre-signal MDX masking, streaming Markdown tail healing, and partial
  * `[[thread:...` holdback to unfenced prose lines while preserving any
  * container-nested fenced lines (`> ~~~tsx`, `- ```ts`) byte-for-byte intact.
@@ -334,7 +350,7 @@ export function projectMarkdownDisplaySegments(
             safe.markdown,
             safe.fencedLines,
           )
-          const trimmedMd = protectedProse.markdown.trim()
+          const trimmedMd = trimProseSegment(protectedProse.markdown)
           if (!trimmedMd) continue
           displaySegments.push({
             kind: 'prose',

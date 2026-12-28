@@ -750,5 +750,18 @@ describe('artifact_card extraction, dense 4000-token guard, and bounded inlineSo
         url: 'open-artifacts://artifact/art_tool99',
       },
     ])
+
+    // 6. CommonMark 4-space / tab indented code blocks preserve leading indentation
+    const indented = projectMarkdownDisplaySegments(
+      '\n\n    const first = 1\n    const second = 2\n\n',
+      { baseId: 'indent-code', streaming: false },
+    )
+    expect(indented.displaySegments).toEqual([
+      {
+        kind: 'prose',
+        id: 'indent-code:prose:0',
+        markdown: '    const first = 1\n    const second = 2',
+      },
+    ])
   })
 })

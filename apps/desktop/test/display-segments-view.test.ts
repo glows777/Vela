@@ -390,4 +390,34 @@ describe('Slice 1 (#1308): Desktop DisplaySegmentsView, AssistantBody & HerdrLiv
     expect(html).toContain('vela-code-block')
     expect(html).toContain('Dense prose fallback')
   })
+
+  test('AssistantBody preserves leading 4-space CommonMark indented code blocks via host displaySegments', () => {
+    const indentedCode = '    const first = 1\n    const second = 2'
+    const msg: Message = {
+      id: 'm-indented-code',
+      sessionId: 's-indented',
+      role: 'assistant',
+      text: indentedCode,
+      createdAt: '2026-12-28T00:00:00.000Z',
+    }
+    const [turn] = projectCanonicalTurns([msg])
+    expect(turn!.displaySegments).toEqual([
+      {
+        kind: 'prose',
+        id: 'm-indented-code:md:0:prose:0',
+        markdown: indentedCode,
+      },
+    ])
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantBody, {
+        message: msg,
+        displaySegments: turn!.displaySegments,
+      }),
+    )
+    expect(html).toContain('data-display-segments="true"')
+    expect(html).toContain('vela-code-block')
+    expect(html).toContain('const first = 1')
+    expect(html).toContain('const second = 2')
+  })
 })
