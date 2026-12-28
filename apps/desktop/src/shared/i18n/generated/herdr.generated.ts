@@ -155,9 +155,12 @@ export type SimpleMessageKey =
   | "herdr.startup.dismiss" | "herdr.startup.escapeHint" | "herdr.startup.headline.opening"
   | "herdr.startup.headline.sending" | "herdr.startup.openTerminal" | "herdr.startup.showSidebar"
   | "herdr.startup.step.opening" | "herdr.startup.step.sending" | "herdr.subagent.back"
-  | "herdr.subagent.closeAria" | "herdr.subagent.copiedLog" | "herdr.subagent.copyLog"
-  | "herdr.subagent.listAria" | "herdr.subagent.openTerminal" | "herdr.subagent.promptLabel"
-  | "herdr.subagent.statusDone" | "herdr.subagent.statusError" | "herdr.subagent.statusRunning"
+  | "herdr.subagent.backgroundKind" | "herdr.subagent.closeAria" | "herdr.subagent.collapsePrompt"
+  | "herdr.subagent.copiedLog" | "herdr.subagent.copyLog" | "herdr.subagent.expandPrompt"
+  | "herdr.subagent.listAria" | "herdr.subagent.loadFailed" | "herdr.subagent.loadingTranscript"
+  | "herdr.subagent.missingTranscript" | "herdr.subagent.openTerminal"
+  | "herdr.subagent.promptLabel" | "herdr.subagent.readOnly" | "herdr.subagent.statusDone"
+  | "herdr.subagent.statusError" | "herdr.subagent.statusRunning" | "herdr.subagent.teammateKind"
   | "herdr.subagent.waitingOutput" | "herdr.terminal.connecting" | "herdr.terminal.controlsAria"
   | "herdr.terminal.decreaseFontAria" | "herdr.terminal.decreaseFontTitle"
   | "herdr.terminal.disconnected" | "herdr.terminal.dismissLinkErrorAria"
@@ -329,8 +332,10 @@ export interface ParameterizedMessageParams {
   readonly "herdr.startup.remoteMachineTitle": { readonly machine: string | number }
   readonly "herdr.startup.showSidebarTitle": { readonly shortcut: string | number }
   readonly "herdr.startup.step.starting": { readonly engine: string | number }
+  readonly "herdr.subagent.earlierTruncated": { readonly count: string | number }
   readonly "herdr.subagent.pillRecent": { readonly count: number }
   readonly "herdr.subagent.pillRunning": { readonly count: number }
+  readonly "herdr.subagent.toolCalls": { readonly count: number }
   readonly "herdr.terminal.couldNotOpenLink": { readonly error: string | number; readonly url: string | number }
   readonly "herdr.terminal.disconnectedReason": { readonly reason: string | number }
   readonly "herdr.terminal.fontSizeAutoTitle": { readonly size: string | number }

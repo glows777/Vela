@@ -37,6 +37,105 @@ const LOCAL_STDOUT_RE =
 const SET_MODEL_RE = /\bSet model to\s+(?:`([^`]+)`|"([^"]+)"|([^\r\n]+))/i
 const SET_EFFORT_RE =
   /\b(?:Set effort(?: level)? to|Effort(?: level)? set to)\s+(off|none|minimal|extra-low|low|medium|high|xhigh|max)\b/i
+const AGENT_ID_TEXT_RE = /\bagentId\s*[:=]\s*([A-Za-z0-9_-]{1,128})/i
+const TASK_TOOL_USE_ID_RE =
+  /<tool-use-id>\s*([A-Za-z0-9_-]{1,128})\s*<\/tool-use-id>/
+const TASK_ID_RE = /<task-id>\s*([A-Za-z0-9_-]{1,64})\s*<\/task-id>/
+const TASK_STATUS_RE = /<status>\s*([^<\n]+?)\s*<\/status>/i
+const TASK_SUMMARY_RE =
+  /<task-notification>[\s\S]*?<summary>([\s\S]*?)<\/summary>/
+const TASK_RESULT_RE = /<task-notification>[\s\S]*?<result>([\s\S]*?)<\/result>/
+const TASK_OUTPUT_FILE_RE = /<output-file>\s*([^<\n]+?)\s*<\/output-file>/
+
+function unescapeSimpleXml(text: string): string {
+  return text
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&')
+}
+
+function isClaudeSubagentNotification(
+  summary: string,
+  outputFile: string,
+): boolean {
+  if (summary.startsWith('Agent ') || summary.startsWith('Subagent ')) {
+    return true
+  }
+  return outputFile.replaceAll('\\', '/').includes('/subagents/')
+}
+
+type RunningClaudeBgTool = {
+  call: MessageToolCall
+  agentId: string
+}
+
+function settleClaudeTaskNotification(
+  joinedText: string,
+  runningBg: Map<string, RunningClaudeBgTool>,
+  runningBgOrder: string[],
+): void {
+  if (!joinedText.includes('<task-notification>') || runningBg.size === 0) {
+    return
+  }
+  const notifToolUseId = TASK_TOOL_USE_ID_RE.exec(joinedText)?.[1] ?? ''
+  const notifTaskId = TASK_ID_RE.exec(joinedText)?.[1] ?? ''
+  const notifStatus = (TASK_STATUS_RE.exec(joinedText)?.[1] ?? '')
+    .trim()
+    .toLowerCase()
+  const notifSummary = unescapeSimpleXml(
+    TASK_SUMMARY_RE.exec(joinedText)?.[1] ?? '',
+  ).trim()
+  const notifResult = unescapeSimpleXml(
+    TASK_RESULT_RE.exec(joinedText)?.[1] ?? '',
+  ).trim()
+  const notifOut = TASK_OUTPUT_FILE_RE.exec(joinedText)?.[1] ?? ''
+
+  let matchedKey: string | undefined
+  if (notifToolUseId && runningBg.has(notifToolUseId)) {
+    matchedKey = notifToolUseId
+  }
+  if (!matchedKey && notifTaskId) {
+    for (const key of runningBgOrder) {
+      const entry = runningBg.get(key)
+      if (
+        entry &&
+        (entry.agentId === notifTaskId || entry.call.id === notifTaskId)
+      ) {
+        matchedKey = key
+        break
+      }
+    }
+  }
+  if (
+    !matchedKey &&
+    !notifToolUseId &&
+    isClaudeSubagentNotification(notifSummary, notifOut)
+  ) {
+    for (const key of runningBgOrder) {
+      const entry = runningBg.get(key)
+      if (entry && !entry.agentId) {
+        matchedKey = key
+        break
+      }
+    }
+  }
+  if (!matchedKey) return
+  const entry = runningBg.get(matchedKey)
+  runningBg.delete(matchedKey)
+  const idx = runningBgOrder.indexOf(matchedKey)
+  if (idx >= 0) runningBgOrder.splice(idx, 1)
+  if (!entry) return
+
+  const failed = notifStatus === 'failed' || notifStatus === 'error'
+  entry.call.isError = failed
+  entry.call.status = failed ? 'error' : 'done'
+  const detail = notifResult || notifSummary
+  if (detail) {
+    entry.call.output = sanitizeToolOutput(detail)
+  }
+}
 
 function extractClaudeSetModel(raw: string): string | null {
   const m = SET_MODEL_RE.exec(raw)
@@ -223,11 +322,13 @@ function hasAssistantBody(draft: AssistantDraft): boolean {
 export function parseClaudeTranscript(
   lines: readonly IndexedLine[],
   sessionId: string,
+  options?: { includeSidechain?: boolean },
 ): EngineParseResult {
+  const includeSidechain = options?.includeSidechain === true
   const parsed: ParsedEntry[] = []
   for (const line of lines) {
     const raw = parseIndexedLineRecord(line)
-    if (!raw || raw.isSidechain === true) continue
+    if (!raw || (!includeSidechain && raw.isSidechain === true)) continue
     const type = typeof raw.type === 'string' ? raw.type : ''
     parsed.push({
       lineNumber: line.lineNumber,
@@ -246,6 +347,9 @@ export function parseClaudeTranscript(
   const messages: Message[] = []
   const assistantByApiId = new Map<string, AssistantDraft>()
   const pendingTools = new Map<string, MessageToolCall>()
+  const backgroundIntentIds = new Set<string>()
+  const runningBgTools = new Map<string, RunningClaudeBgTool>()
+  const runningBgOrder: string[] = []
   let model: string | undefined
   let effort: string | undefined
   let permissionMode: string | undefined
@@ -305,6 +409,20 @@ export function parseClaudeTranscript(
       entry.raw.permissionMode.trim()
     ) {
       permissionMode = entry.raw.permissionMode.trim()
+    }
+    if (entry.type === 'attachment') {
+      const attachment = asRecord(entry.raw.attachment)
+      if (attachment?.type === 'queued_command') {
+        const promptText = extractTextContent(attachment.prompt)
+        if (promptText) {
+          settleClaudeTaskNotification(
+            promptText,
+            runningBgTools,
+            runningBgOrder,
+          )
+        }
+      }
+      continue
     }
     const createdAt = readTimestamp(entry.raw.timestamp)
     const msg = asRecord(entry.raw.message)
@@ -390,6 +508,16 @@ export function parseClaudeTranscript(
               input: sanitizeInput(block.input),
               status: 'pending',
             }
+            if (block.name === 'Agent' || block.name === 'Task') {
+              const inRec = asRecord(block.input)
+              if (
+                inRec?.run_in_background === true ||
+                inRec?.background === true
+              ) {
+                call.background = true
+                backgroundIntentIds.add(id)
+              }
+            }
             draft.toolIds.add(id)
             draft.tools.push(call)
             draft.blocks.push({ type: 'tool', id })
@@ -411,8 +539,17 @@ export function parseClaudeTranscript(
       if (entry.raw.isMeta === true) continue
       const content = msg.content
       const textParts: string[] = []
+      const rawNotificationTexts: string[] = []
+      const toolUseResult = asRecord(entry.raw.toolUseResult)
+      const trStatus =
+        typeof toolUseResult?.status === 'string' ? toolUseResult.status : ''
+      const trAsync =
+        toolUseResult?.isAsync === true || trStatus === 'async_launched'
 
       if (typeof content === 'string') {
+        if (content.includes('<task-notification>')) {
+          rawNotificationTexts.push(content)
+        }
         const cleaned = formatHcText(sanitizeText(content))
         if (cleaned.trim()) textParts.push(cleaned)
       } else if (Array.isArray(content)) {
@@ -424,17 +561,43 @@ export function parseClaudeTranscript(
               typeof block.tool_use_id === 'string' ? block.tool_use_id : ''
             const target = toolId ? pendingTools.get(toolId) : undefined
             if (!target) continue
-            target.output = sanitizeToolOutput(
-              extractTextContent(block.content),
-            )
+            const rawOutput = extractTextContent(block.content)
+            target.output = sanitizeToolOutput(rawOutput)
             target.isError = block.is_error === true
-            target.status = target.isError ? 'error' : 'done'
+            const isAsyncSubagent =
+              !target.isError &&
+              (target.name === 'Agent' || target.name === 'Task') &&
+              (trAsync || backgroundIntentIds.has(toolId))
+            if (isAsyncSubagent) {
+              target.background = true
+              target.status = 'running'
+              const agentId =
+                AGENT_ID_TEXT_RE.exec(rawOutput)?.[1]?.trim() ||
+                (typeof toolUseResult?.agentId === 'string' &&
+                  toolUseResult.agentId.trim()) ||
+                ''
+              if (!runningBgTools.has(toolId)) runningBgOrder.push(toolId)
+              runningBgTools.set(toolId, { call: target, agentId })
+            } else {
+              target.status = target.isError ? 'error' : 'done'
+            }
             pendingTools.delete(toolId)
           } else if (block.type === 'text' && typeof block.text === 'string') {
+            if (block.text.includes('<task-notification>')) {
+              rawNotificationTexts.push(block.text)
+            }
             const cleaned = formatHcText(sanitizeText(block.text))
             if (cleaned.trim()) textParts.push(cleaned)
           }
         }
+      }
+
+      if (rawNotificationTexts.length > 0) {
+        settleClaudeTaskNotification(
+          rawNotificationTexts.join('\n'),
+          runningBgTools,
+          runningBgOrder,
+        )
       }
 
       const text = textParts.join('\n\n')

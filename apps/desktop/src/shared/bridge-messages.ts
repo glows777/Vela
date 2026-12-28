@@ -19,6 +19,7 @@ export type MessageToolCall = {
   resultBlocks?: ToolOutputBlock[]
   mcpApp?: MessageToolMcpApp
   isError?: boolean
+  background?: boolean
   durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
 }

@@ -25,6 +25,7 @@ import {
   type HerdrSleepServiceOptions,
 } from './sleep-service.ts'
 import { HerdrSnoozeService } from './snooze-service.ts'
+import { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 
 export function createHerdrLifecycleServices(params: {
@@ -62,11 +63,13 @@ export function createHerdrLifecycleServices(params: {
   userDataDir?: string
   homeDir?: string
   transcriptHomeDir?: string
+  agyDataDir?: string
   env?: NodeJS.ProcessEnv
   velaAgentDir?: string
 }): {
   sleepService: HerdrSleepService
   ongoingService: HerdrOngoingService
+  activeSubagentsService: HerdrActiveSubagentsService
   snoozeService: HerdrSnoozeService
   withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
   launchTerminalWithReclamation: (
@@ -92,6 +95,7 @@ export function createHerdrLifecycleServices(params: {
     userDataDir,
     homeDir,
     transcriptHomeDir,
+    agyDataDir,
     env,
     velaAgentDir,
   } = params
@@ -103,6 +107,15 @@ export function createHerdrLifecycleServices(params: {
     homeDir: transcriptHomeDir ?? homeDir,
     env,
     velaAgentDir,
+  })
+
+  const activeSubagentsService = new HerdrActiveSubagentsService({
+    client,
+    resolveActiveBinding,
+    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
+    homeDir: transcriptHomeDir ?? homeDir,
+    agyDataDir,
+    env,
   })
 
   let sleepService!: HerdrSleepService
@@ -152,6 +165,10 @@ export function createHerdrLifecycleServices(params: {
     isOngoing: (address) => ongoingService.isOngoing(address),
     checkOngoingBeforeSleep: (address) =>
       ongoingService.checkIsOngoingFresh(address),
+    hasActiveSubagents: (address) =>
+      activeSubagentsService.hasActiveSubagents(address),
+    checkActiveSubagentsBeforeSleep: (address) =>
+      activeSubagentsService.checkHasActiveSubagentsFresh(address),
     isSnoozeWakeImminent: (address) => snoozeService.isWakeImminent(address),
     getAutoSleepMinutes: () =>
       getSettings().autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
@@ -169,6 +186,7 @@ export function createHerdrLifecycleServices(params: {
   return {
     sleepService,
     ongoingService,
+    activeSubagentsService,
     snoozeService,
     withPtyReclamation,
     launchTerminalWithReclamation,

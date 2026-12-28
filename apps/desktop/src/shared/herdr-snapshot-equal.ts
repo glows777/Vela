@@ -32,8 +32,13 @@ import {
   sameHerdrOngoingState,
   sameHerdrSnoozeState,
 } from './herdr-snooze-ongoing.ts'
+import { sameHerdrActiveSubagentsState } from './herdr-subagent.ts'
 
-export { sameHerdrOngoingState, sameHerdrSnoozeState }
+export {
+  sameHerdrActiveSubagentsState,
+  sameHerdrOngoingState,
+  sameHerdrSnoozeState,
+}
 
 export function sameStringArray(
   a: readonly string[],
@@ -674,6 +679,11 @@ export function reconcileHerdrSnapshot(
     next.ongoing,
     sameHerdrOngoingState,
   )
+  const activeSubagents = reconcileRecord(
+    prev.activeSubagents,
+    next.activeSubagents,
+    sameHerdrActiveSubagentsState,
+  )
   const archivedChats =
     next.archivedChats && prev.archivedChats
       ? reconcileKeyedArray(
@@ -713,6 +723,7 @@ export function reconcileHerdrSnapshot(
     scheduledSends === prev.scheduledSends &&
     snoozed === prev.snoozed &&
     ongoing === prev.ongoing &&
+    activeSubagents === prev.activeSubagents &&
     archivedChats === prev.archivedChats &&
     prev.error === next.error
   ) {
@@ -743,6 +754,9 @@ export function reconcileHerdrSnapshot(
       : {}),
     ...(snoozed && Object.keys(snoozed).length > 0 ? { snoozed } : {}),
     ...(ongoing && Object.keys(ongoing).length > 0 ? { ongoing } : {}),
+    ...(activeSubagents && Object.keys(activeSubagents).length > 0
+      ? { activeSubagents }
+      : {}),
     ...(archivedChats && archivedChats.length > 0 ? { archivedChats } : {}),
     ...(next.error ? { error: next.error } : {}),
   }

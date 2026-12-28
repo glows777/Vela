@@ -260,7 +260,13 @@ export function herdrActiveAgents(
 ): HerdrTerminal[] {
   if (snapshot.connection !== 'connected') return []
   const rank = (terminal: HerdrTerminal) => {
-    const tone = herdrTerminalTone(terminal)
+    const tone = toRendererTone(
+      toneOf(terminal, {
+        activeSubagents: snapshot.activeSubagents?.[terminal.address],
+        sleeping: snapshot.sleeping?.[terminal.address],
+        snoozed: snapshot.snoozed?.[terminal.address],
+      }),
+    )
     if (tone === 'running') return 0
     if (pinnedRunningAddress && terminal.address === pinnedRunningAddress) {
       return 0

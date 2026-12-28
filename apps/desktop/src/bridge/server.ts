@@ -176,6 +176,10 @@ export async function createBridgeServer(
     isTerminalSnoozed: (address) => runtime.snoozeService.isSnoozed(address),
     awaitSnoozeCheck: (address) =>
       runtime.snoozeService.awaitPendingEvaluation(address),
+    isTerminalActiveSubagents: (address) =>
+      runtime.activeSubagentsService.hasActiveSubagents(address),
+    awaitActiveSubagentsCheck: (address) =>
+      runtime.activeSubagentsService.checkHasActiveSubagentsFresh(address),
     env: options.notificationEnv,
     onDeliveryError: (channel, error) => {
       options.onError?.(`webhook:${channel}`, error)

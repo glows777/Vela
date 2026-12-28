@@ -177,6 +177,8 @@ export const HERDR_METHODS = [
   'snoozeTerminal',
   'resumeSnoozedNow',
   'cancelSnooze',
+  // Sidechain subagent JSONL drill-down
+  'getSubagentTranscript',
   // Unified local + remote Git worktrees
   'listWorktreeBranches',
   'inspectWorktree',

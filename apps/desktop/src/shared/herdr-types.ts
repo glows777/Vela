@@ -21,6 +21,7 @@ import type {
   HerdrOngoingState,
   HerdrSnoozeState,
 } from './herdr-snooze-ongoing.ts'
+import type { HerdrActiveSubagentsState } from './herdr-subagent.ts'
 import type { OutputImage } from './images.ts'
 import type {
   HerdrAttachOptionsSchema,
@@ -133,6 +134,7 @@ export type HerdrSnapshot = {
   scheduledSends?: Record<string, HerdrScheduledSend>
   snoozed?: Record<string, HerdrSnoozeState>
   ongoing?: Record<string, HerdrOngoingState>
+  activeSubagents?: Record<string, HerdrActiveSubagentsState>
   archivedChats?: HerdrArchivedChat[]
   error?: string
 }

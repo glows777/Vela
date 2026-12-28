@@ -119,12 +119,17 @@ public struct ChatStageView: View {
         terminal.isLive && terminal.status?.state == "working"
     }
 
+    private var activeSubagentKeepAlive: HerdrActiveSubagentsState? {
+        session.activeSubagentKeepAlive(for: terminal)
+    }
+
     private var activeSubagents: [HerdrSubagentItem] {
         HerdrSubagentExtractor.extract(
             from: currentTurns,
             isWorking: isWorking,
             snapshot: session.snapshot,
-            parentAddress: terminal.address
+            parentAddress: terminal.address,
+            activeSubagents: activeSubagentKeepAlive
         )
     }
 
@@ -343,6 +348,7 @@ public struct ChatStageView: View {
         .sheet(isPresented: $showSubagentSheet) {
             ChatSubagentSheetView(
                 subagents: activeSubagents,
+                terminalAddress: terminal.address,
                 session: session,
                 onRefreshTranscript: {
                     Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }

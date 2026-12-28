@@ -41,6 +41,39 @@ extension BridgeSessionModel {
         HerdrSidebarQueries.ongoingState(for: address, in: snapshot)
     }
 
+    public func activeSubagents(for address: String) -> HerdrActiveSubagentsState? {
+        HerdrSidebarQueries.activeSubagents(for: address, in: snapshot)
+    }
+
+    public func activeSubagentKeepAlive(for terminal: HerdrTerminal) -> HerdrActiveSubagentsState? {
+        guard terminal.isLive,
+            !isTerminalSleeping(terminal.address),
+            snoozeState(for: terminal.address) == nil,
+            !terminal.needsAttention,
+            let state = activeSubagents(for: terminal.address),
+            state.count > 0
+        else { return nil }
+        return state
+    }
+
+    public func getSubagentTranscript(
+        terminal: String,
+        toolUseId: String,
+        limit: Int? = nil
+    ) async throws -> HerdrSubagentTranscriptResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getSubagentTranscript(
+                input: HerdrSubagentTranscriptInput(
+                    terminal: terminal,
+                    toolUseId: toolUseId,
+                    limit: limit
+                )
+            ),
+            as: HerdrSubagentTranscriptResult.self
+        )
+    }
+
     public func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
         try await client.sendRequest(
             scope: .herdr,

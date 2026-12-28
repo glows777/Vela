@@ -8,8 +8,10 @@ import {
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrActiveSubagentsState,
   type HerdrSleepState,
   type HerdrSnapshot,
+  type HerdrSnoozeState,
   type HerdrTerminal,
   normalizeHerdrEngine,
   resolveHerdrDocTitle,
@@ -292,10 +294,55 @@ export function isPinnedOf(terminal: HerdrTerminal): boolean {
   return Boolean(raw && raw !== '0' && raw !== 'false')
 }
 
-export function toneOf(terminal: HerdrTerminal): HerdrSidebarAgentTone {
+export type TerminalProjectionContext = {
+  activeSubagents?: HerdrActiveSubagentsState
+  sleeping?: HerdrSleepState
+  snoozed?: HerdrSnoozeState
+}
+
+export type SidebarSnapshotProjection = Pick<
+  HerdrSnapshot,
+  'docs' | 'sessionTitles' | 'sleeping' | 'snoozed' | 'activeSubagents'
+>
+
+export function terminalProjectionContext(
+  terminal: HerdrTerminal,
+  snapshot?: Pick<HerdrSnapshot, 'sleeping' | 'snoozed' | 'activeSubagents'>,
+): TerminalProjectionContext {
+  return {
+    activeSubagents: snapshot?.activeSubagents?.[terminal.address],
+    sleeping: snapshot?.sleeping?.[terminal.address],
+    snoozed: snapshot?.snoozed?.[terminal.address],
+  }
+}
+
+/**
+ * Returns true when a live, non-sleeping, non-snoozed terminal whose main loop
+ * is not blocked/errored still has active background subagents or teammates.
+ */
+export function hasActiveSubagentWork(
+  terminal: HerdrTerminal,
+  context?: TerminalProjectionContext,
+): boolean {
+  if (!context?.activeSubagents || context.activeSubagents.count <= 0) {
+    return false
+  }
+  if (terminal.state !== 'live' || context.sleeping || context.snoozed) {
+    return false
+  }
+  const state = terminal.status?.state
+  return state !== 'blocked' && state !== 'error'
+}
+
+export function toneOf(
+  terminal: HerdrTerminal,
+  context?: TerminalProjectionContext,
+): HerdrSidebarAgentTone {
   const state = terminal.status?.state
   if (state === 'blocked' || state === 'error') return 'waiting'
-  if (state === 'working') return 'working'
+  if (state === 'working' || hasActiveSubagentWork(terminal, context)) {
+    return 'working'
+  }
   const rawSeen = terminal.labels[HERDR_SEEN_LABEL]?.trim()
   if (rawSeen) {
     const seen = Number(rawSeen)
@@ -306,6 +353,7 @@ export function toneOf(terminal: HerdrTerminal): HerdrSidebarAgentTone {
 
 export function statusMarkOf(
   terminal: HerdrTerminal,
+  context?: TerminalProjectionContext,
 ): HerdrSidebarStatusMarkKind | null {
   const status = terminal.status
   if (status) {
@@ -322,7 +370,8 @@ export function statusMarkOf(
       return hasConcreteWork ? 'working' : 'thinking'
     }
   }
-  return toneOf(terminal) === 'unread' ? 'done' : null
+  if (hasActiveSubagentWork(terminal, context)) return 'working'
+  return toneOf(terminal, context) === 'unread' ? 'done' : null
 }
 
 export function terminalActivityMsOf(terminal: HerdrTerminal): number {

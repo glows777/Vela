@@ -50,7 +50,7 @@ import {
   HerdrFinishedScreen,
   HerdrSleepingBar,
 } from './herdr-finished-bar.tsx'
-import { HerdrLiveStatusRow } from './herdr-live-preview-turn.tsx'
+import { HerdrChatLiveFooter } from './herdr-live-preview-turn.tsx'
 import {
   HerdrEditResendBanner,
   type HerdrMessageActionCallbacks,
@@ -72,7 +72,6 @@ import {
   HerdrStartupBody,
   type HerdrStartupState,
 } from './herdr-startup-card.tsx'
-import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
 import { HerdrSuggestionChip } from './herdr-suggestion-chip.tsx'
 import type { HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
 import {
@@ -127,47 +126,6 @@ function StageNotice({ notice }: { notice: string | null }) {
     <div className={styles.noticeRow} role="alert">
       {notice}
     </div>
-  )
-}
-
-function HerdrChatLiveFooter({
-  terminal,
-  boundTranscript,
-  snapshot,
-  isGuiChat,
-  isWorking,
-  showSubagents,
-  showLiveStatus,
-  onRefreshTranscript,
-  onSelectTerminal,
-}: {
-  terminal: HerdrTerminal
-  boundTranscript: HerdrTranscriptState | null
-  snapshot?: HerdrSnapshot
-  isGuiChat: boolean
-  isWorking: boolean
-  showSubagents: boolean
-  showLiveStatus: boolean
-  onRefreshTranscript?: () => Promise<void>
-  onSelectTerminal?: (address: string) => void
-}) {
-  return (
-    <>
-      {isGuiChat && showSubagents ? (
-        <HerdrSubagentPill
-          terminal={terminal}
-          messages={boundTranscript?.messages ?? []}
-          isWorking={isWorking}
-          snapshot={snapshot}
-          onRefreshTranscript={onRefreshTranscript}
-          onSelectTerminal={onSelectTerminal}
-        />
-      ) : null}
-      <HerdrLiveStatusRow
-        terminal={terminal}
-        visible={isGuiChat && showLiveStatus}
-      />
-    </>
   )
 }
 

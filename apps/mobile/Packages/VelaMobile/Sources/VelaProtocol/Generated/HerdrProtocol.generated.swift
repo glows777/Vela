@@ -644,6 +644,58 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrActiveSubagentEntry: Codable, Sendable, Equatable {
+        public var id: String
+        public var kind: HerdrActiveSubagentKind
+        public var callId: String?
+        public var agentId: String?
+        public var name: String?
+        public var description: String?
+        public var launchedAtMs: Int64
+
+        public init(
+            id: String,
+            kind: HerdrActiveSubagentKind,
+            callId: String? = nil,
+            agentId: String? = nil,
+            name: String? = nil,
+            description: String? = nil,
+            launchedAtMs: Int64
+        ) {
+            self.id = id
+            self.kind = kind
+            self.callId = callId
+            self.agentId = agentId
+            self.name = name
+            self.description = description
+            self.launchedAtMs = launchedAtMs
+        }
+    }
+
+    enum HerdrActiveSubagentKind: String, Codable, Sendable, Equatable {
+        case claudeBg = "claude_bg"
+        case claudeTeammate = "claude_teammate"
+        case pi
+        case agy
+        case codex
+    }
+
+    struct HerdrActiveSubagentsState: Codable, Sendable, Equatable {
+        public var count: Int
+        public var entries: [HerdrActiveSubagentEntry]
+        public var checkedAtMs: Int64
+
+        public init(
+            count: Int,
+            entries: [HerdrActiveSubagentEntry],
+            checkedAtMs: Int64
+        ) {
+            self.count = count
+            self.entries = entries
+            self.checkedAtMs = checkedAtMs
+        }
+    }
+
     struct HerdrAppDoc: Codable, Sendable, Equatable {
         public var machine: String?
         public var version: Int
@@ -3657,6 +3709,7 @@ public extension GeneratedProtocol {
         public var scheduledSends: [String: HerdrScheduledSend]?
         public var snoozed: [String: HerdrSnoozeState]?
         public var ongoing: [String: HerdrOngoingState]?
+        public var activeSubagents: [String: HerdrActiveSubagentsState]?
         public var archivedChats: [HerdrArchivedChat]?
         public var error: String?
 
@@ -3680,6 +3733,7 @@ public extension GeneratedProtocol {
             scheduledSends: [String: HerdrScheduledSend]? = nil,
             snoozed: [String: HerdrSnoozeState]? = nil,
             ongoing: [String: HerdrOngoingState]? = nil,
+            activeSubagents: [String: HerdrActiveSubagentsState]? = nil,
             archivedChats: [HerdrArchivedChat]? = nil,
             error: String? = nil
         ) {
@@ -3702,6 +3756,7 @@ public extension GeneratedProtocol {
             self.scheduledSends = scheduledSends
             self.snoozed = snoozed
             self.ongoing = ongoing
+            self.activeSubagents = activeSubagents
             self.archivedChats = archivedChats
             self.error = error
         }
@@ -3726,6 +3781,7 @@ public extension GeneratedProtocol {
             case scheduledSends
             case snoozed
             case ongoing
+            case activeSubagents
             case archivedChats
             case error
         }
@@ -3751,6 +3807,7 @@ public extension GeneratedProtocol {
             try container.encodeIfPresent(scheduledSends, forKey: .scheduledSends)
             try container.encodeIfPresent(snoozed, forKey: .snoozed)
             try container.encodeIfPresent(ongoing, forKey: .ongoing)
+            try container.encodeIfPresent(activeSubagents, forKey: .activeSubagents)
             try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
             try container.encodeIfPresent(error, forKey: .error)
         }
@@ -3959,6 +4016,69 @@ public extension GeneratedProtocol {
             self.segmentKey = segmentKey
             self.summary = summary
         }
+    }
+
+    struct HerdrSubagentTranscriptInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var toolUseId: String
+        public var limit: Int?
+
+        public init(
+            terminal: String,
+            toolUseId: String,
+            limit: Int? = nil
+        ) {
+            self.terminal = terminal
+            self.toolUseId = toolUseId
+            self.limit = limit
+        }
+    }
+
+    struct HerdrSubagentTranscriptResult: Codable, Sendable, Equatable {
+        public var status: HerdrSubagentTranscriptStatus
+        public var toolUseId: String
+        public var engine: String?
+        public var agentType: String?
+        public var description: String?
+        public var finished: Bool
+        public var messages: [ChatMessage]
+        public var canonicalTurns: [CanonicalTurn]?
+        public var totalLines: Int
+        public var hasEarlier: Bool
+        public var error: String?
+
+        public init(
+            status: HerdrSubagentTranscriptStatus,
+            toolUseId: String,
+            engine: String? = nil,
+            agentType: String? = nil,
+            description: String? = nil,
+            finished: Bool,
+            messages: [ChatMessage],
+            canonicalTurns: [CanonicalTurn]? = nil,
+            totalLines: Int,
+            hasEarlier: Bool,
+            error: String? = nil
+        ) {
+            self.status = status
+            self.toolUseId = toolUseId
+            self.engine = engine
+            self.agentType = agentType
+            self.description = description
+            self.finished = finished
+            self.messages = messages
+            self.canonicalTurns = canonicalTurns
+            self.totalLines = totalLines
+            self.hasEarlier = hasEarlier
+            self.error = error
+        }
+    }
+
+    enum HerdrSubagentTranscriptStatus: String, Codable, Sendable, Equatable {
+        case ready
+        case missing
+        case unsupported
+        case error
     }
 
     struct HerdrTab: Codable, Sendable, Equatable {
@@ -4953,6 +5073,7 @@ public extension GeneratedProtocol {
         public var output: String?
         public var resultBlocks: [ToolOutputBlock]?
         public var isError: Bool?
+        public var background: Bool?
         public var durationMs: Double?
         public var status: MessageToolCallStatus
 
@@ -4963,6 +5084,7 @@ public extension GeneratedProtocol {
             output: String? = nil,
             resultBlocks: [ToolOutputBlock]? = nil,
             isError: Bool? = nil,
+            background: Bool? = nil,
             durationMs: Double? = nil,
             status: MessageToolCallStatus
         ) {
@@ -4972,6 +5094,7 @@ public extension GeneratedProtocol {
             self.output = output
             self.resultBlocks = resultBlocks
             self.isError = isError
+            self.background = background
             self.durationMs = durationMs
             self.status = status
         }
@@ -5342,6 +5465,7 @@ public extension GeneratedProtocol {
         case snoozeTerminal
         case resumeSnoozedNow
         case cancelSnooze
+        case getSubagentTranscript
         case listWorktreeBranches
         case inspectWorktree
         case removeWorktree
