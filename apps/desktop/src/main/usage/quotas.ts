@@ -144,16 +144,19 @@ function hasCustomAnthropicBaseUrl(
     }
   }
   if (checkUrl(env.ANTHROPIC_BASE_URL)) return true
-  const settingsPath = join(homeDir, '.claude', 'settings.json')
-  if (!existsSync(settingsPath)) return false
-  try {
-    const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
-      env?: Record<string, unknown>
+  for (const name of ['settings.local.json', 'settings.json']) {
+    const settingsPath = join(homeDir, '.claude', name)
+    if (!existsSync(settingsPath)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+        env?: Record<string, unknown>
+      }
+      if (checkUrl(parsed?.env?.ANTHROPIC_BASE_URL)) return true
+    } catch {
+      // Ignore unreadable settings file and keep checking.
     }
-    return checkUrl(parsed?.env?.ANTHROPIC_BASE_URL)
-  } catch {
-    return false
   }
+  return false
 }
 
 function readNativeClaudeOAuthToken(
@@ -198,10 +201,12 @@ export class UsageQuotasService {
     fetchedAtMs: number
     card: UsageQuotaCard | null
   } | null = null
+  private agyInFlight: Promise<UsageQuotaCard | null> | null = null
   private claudeCache: {
     fetchedAtMs: number
     card: UsageQuotaCard | null
   } | null = null
+  private claudeInFlight: Promise<UsageQuotaCard | null> | null = null
 
   constructor(options?: UsageQuotasServiceOptions) {
     this.homeDir = options?.homeDir ?? homedir()
@@ -235,18 +240,25 @@ export class UsageQuotasService {
     ) {
       return this.agyCache.card
     }
-    try {
-      const { stdout } = await this.execFileFn('agy', ['usage'], {
-        env: { ...this.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
-        timeout: AGY_TIMEOUT_MS,
-      })
-      const card = parseAgyUsageOutput(stdout, nowMs)
-      this.agyCache = { fetchedAtMs: nowMs, card }
-      return card
-    } catch {
-      this.agyCache = { fetchedAtMs: nowMs, card: null }
-      return null
-    }
+    if (this.agyInFlight) return this.agyInFlight
+    const run = (async () => {
+      try {
+        const { stdout } = await this.execFileFn('agy', ['usage'], {
+          env: { ...this.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+          timeout: AGY_TIMEOUT_MS,
+        })
+        const card = parseAgyUsageOutput(stdout, this.now())
+        this.agyCache = { fetchedAtMs: this.now(), card }
+        return card
+      } catch {
+        this.agyCache = { fetchedAtMs: this.now(), card: null }
+        return null
+      } finally {
+        this.agyInFlight = null
+      }
+    })()
+    this.agyInFlight = run
+    return run
   }
 
   private readCodexQuota(): UsageQuotaCard | null {
@@ -285,26 +297,33 @@ export class UsageQuotasService {
       this.claudeCache = { fetchedAtMs: nowMs, card: null }
       return null
     }
-    try {
-      const res = await this.fetchFn(CLAUDE_OAUTH_USAGE_URL, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'anthropic-beta': 'oauth-2025-04-20',
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS),
-      })
-      if (!res.ok) {
-        this.claudeCache = { fetchedAtMs: nowMs, card: null }
+    if (this.claudeInFlight) return this.claudeInFlight
+    const run = (async () => {
+      try {
+        const res = await this.fetchFn(CLAUDE_OAUTH_USAGE_URL, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'anthropic-beta': 'oauth-2025-04-20',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS),
+        })
+        if (!res.ok) {
+          this.claudeCache = { fetchedAtMs: this.now(), card: null }
+          return null
+        }
+        const card = parseClaudeOAuthUsagePayload(await res.json(), this.now())
+        this.claudeCache = { fetchedAtMs: this.now(), card }
+        return card
+      } catch {
+        this.claudeCache = { fetchedAtMs: this.now(), card: null }
         return null
+      } finally {
+        this.claudeInFlight = null
       }
-      const card = parseClaudeOAuthUsagePayload(await res.json(), nowMs)
-      this.claudeCache = { fetchedAtMs: nowMs, card }
-      return card
-    } catch {
-      this.claudeCache = { fetchedAtMs: nowMs, card: null }
-      return null
-    }
+    })()
+    this.claudeInFlight = run
+    return run
   }
 }

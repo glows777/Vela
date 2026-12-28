@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
@@ -66,6 +66,11 @@ export class UsageStore {
     this.dbPath = dbPath
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(dbPath)
+    try {
+      chmodSync(dbPath, 0o600)
+    } catch {
+      // Best-effort private permissions on SQLite file.
+    }
     this.db.exec(
       'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;',
     )
@@ -167,8 +172,9 @@ export class UsageStore {
     watermark: FileWatermark
     events: readonly NormalizedUsageEvent[]
     resetFile?: boolean
+    purgeCodexFallback?: boolean
   }): void {
-    const { watermark, events, resetFile } = input
+    const { watermark, events, resetFile, purgeCodexFallback } = input
     this.applyBatchDeltas({
       events,
       watermarks: [watermark],
@@ -183,6 +189,13 @@ export class UsageStore {
             ],
           }
         : {}),
+      ...(purgeCodexFallback
+        ? {
+            purgeCodexFallbackFiles: [
+              { host: watermark.host, filePath: watermark.filePath },
+            ],
+          }
+        : {}),
     })
   }
 
@@ -194,6 +207,10 @@ export class UsageStore {
       engine: UsageTrackedEngine
       filePath: string
     }>
+    purgeCodexFallbackFiles?: ReadonlyArray<{
+      host: string
+      filePath: string
+    }>
   }): void {
     this.runInTransaction(() => {
       if (input.resetFiles?.length) {
@@ -202,6 +219,14 @@ export class UsageStore {
         )
         for (const target of input.resetFiles) {
           delStmt.run(target.host, target.engine, target.filePath)
+        }
+      }
+      if (input.purgeCodexFallbackFiles?.length) {
+        const purgeStmt = this.db.prepare(
+          "DELETE FROM usage_events WHERE host = ? AND engine = 'codex' AND file_path = ? AND source_kind = 'token_count_fallback'",
+        )
+        for (const target of input.purgeCodexFallbackFiles) {
+          purgeStmt.run(target.host, target.filePath)
         }
       }
       if (input.events.length > 0) {

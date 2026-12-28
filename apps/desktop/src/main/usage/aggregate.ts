@@ -323,8 +323,7 @@ export function buildUsageStatsResponse(input: {
       row.cacheReadTokens +
       row.cacheWriteTokens
     slice.turns += 1
-    slice.costUsd =
-      Math.round((slice.costUsd + priced.costUsd) * 1_000_000) / 1_000_000
+    slice.costUsd += priced.costUsd
     dayEntry.byEngine[row.engine] = slice
 
     let engAcc = byEngineMap.get(row.engine)
@@ -395,10 +394,17 @@ export function buildUsageStatsResponse(input: {
         byEngine: {},
       }
     }
+    const roundedByEngine: Record<string, UsageDailyEngineSlice> = {}
+    for (const [eng, slice] of Object.entries(entry.byEngine)) {
+      roundedByEngine[eng] = {
+        ...slice,
+        costUsd: Math.round(slice.costUsd * 1_000_000) / 1_000_000,
+      }
+    }
     return {
       date,
       ...finalizeMetrics(entry.metrics),
-      byEngine: entry.byEngine,
+      byEngine: roundedByEngine,
     }
   })
 

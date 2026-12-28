@@ -3,7 +3,7 @@
  * into the Desktop-private `UsageStore` using `node:sqlite` (`{ readOnly: true }`).
  */
 
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { withReadonlyVelaDb } from '../herdr/vela-direct-read.ts'
 import { parseTimestampMs } from './parsers.ts'
@@ -33,22 +33,28 @@ export function syncLocalVelaDb(
   store: UsageStore,
   resolveProjectSlug?: ProjectSlugResolver,
   now = Date.now,
+  isDisposed?: () => boolean,
 ): number {
+  if (isDisposed?.()) return 0
   const dbPath = join(velaAgentDir, 'vela.db')
   if (!existsSync(dbPath)) return 0
 
-  let st: ReturnType<typeof statSync>
+  let st: ReturnType<typeof lstatSync>
   try {
-    st = statSync(dbPath)
-    if (!st.isFile()) return 0
+    const dirStat = lstatSync(velaAgentDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0
+    st = lstatSync(dbPath)
+    if (st.isSymbolicLink() || !st.isFile()) return 0
   } catch {
     return 0
   }
 
   let walSig = 'none'
   try {
-    const walStat = statSync(`${dbPath}-wal`)
-    walSig = `${walStat.mtimeMs}:${walStat.size}`
+    const walStat = lstatSync(`${dbPath}-wal`)
+    if (!walStat.isSymbolicLink() && walStat.isFile()) {
+      walSig = `${walStat.mtimeMs}:${walStat.size}`
+    }
   } catch {
     // No active WAL sidecar.
   }
@@ -162,11 +168,13 @@ export function syncLocalVelaDb(
                 : null,
           })
         }
+        if (isDisposed?.()) return
         store.applyBatchDeltas({ events })
         totalAdded += events.length
         if (rows.length < VELA_DB_PAGE_SIZE) break
       }
 
+      if (isDisposed?.()) return
       store.setMeta(VELA_LAST_ROWID_KEY, String(cursor))
       store.setMeta(VELA_INODE_KEY, String(Math.trunc(st.ino)))
       store.setMeta(VELA_MTIME_KEY, String(st.mtimeMs))

@@ -23,6 +23,18 @@ const USAGE_ENGINE_IDS = [
 ] as const
 const VALID_USAGE_ENGINES = new Set<string>(USAGE_ENGINE_IDS)
 
+function isValidIsoCalendarDay(value: string): boolean {
+  if (!ISO_DAY_RE.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  if (!y || !m || !d) return false
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  )
+}
+
 const UsageEngineSchema = z.enum(USAGE_ENGINE_IDS).meta({ id: 'UsageEngine' })
 
 const UsagePeriodSchema = z
@@ -59,6 +71,10 @@ const SafeFilterTextSchema = (field: string, maxLength = 256) =>
 const IsoDayFilterSchema = z
   .string({ error: 'date must be YYYY-MM-DD' })
   .regex(ISO_DAY_RE, 'date must be formatted as YYYY-MM-DD')
+  .refine(
+    isValidIsoCalendarDay,
+    'date must be a valid YYYY-MM-DD calendar date',
+  )
 
 const TOKEN_METRICS_FIELDS = {
   inputTokens: z.number().int(),

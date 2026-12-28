@@ -23,6 +23,7 @@ export type ParseDeltaContext = {
 export type ParseDeltaResult = {
   events: NormalizedUsageEvent[]
   nextCarry: ParserCarryState
+  purgeCodexFallback?: boolean
 }
 
 function asObj(value: unknown): Record<string, unknown> | null {
@@ -72,6 +73,7 @@ export function decodeCarryState(
     if (totals) {
       carry.codexTotals = {
         hasTokenUsageRecord: totals.hasTokenUsageRecord === true,
+        emittedTokenCount: totals.emittedTokenCount === true,
         inputTokens: nonNegInt(totals.inputTokens),
         cachedInputTokens: nonNegInt(totals.cachedInputTokens),
         cacheWriteTokens: nonNegInt(totals.cacheWriteTokens),
@@ -236,6 +238,7 @@ function parseCodexDelta(
       ? { ...ctx.carry.codexTotals }
       : {
           hasTokenUsageRecord: false,
+          emittedTokenCount: false,
           inputTokens: 0,
           cachedInputTokens: 0,
           cacheWriteTokens: 0,
@@ -245,13 +248,19 @@ function parseCodexDelta(
   }
   const totals: CodexTotalSnapshot = nextCarry.codexTotals!
   const fallbackSession = deriveFileStem(ctx.filePath)
+  let purgeCodexFallback = false
 
   // If this file emits authoritative `token_usage_record` entries, never also
-  // count `event_msg.token_count` frames from the same file.
+  // count `event_msg.token_count` frames from the same file; purge any prior
+  // fallback rows emitted in earlier batches or incremental scans.
   if (!totals.hasTokenUsageRecord) {
     for (const { rec } of records) {
       if (rec.type === 'token_usage_record') {
         totals.hasTokenUsageRecord = true
+        if (totals.emittedTokenCount) {
+          purgeCodexFallback = true
+          totals.emittedTokenCount = false
+        }
         break
       }
     }
@@ -359,7 +368,7 @@ function parseCodexDelta(
         id: `codex-tc:${sessionId}:${totalCounter}:${typeof rec.ordinal === 'number' ? rec.ordinal : `${ctx.startOffsetBytes}-${index}`}`,
         host: ctx.host,
         engine: 'codex',
-        sourceKind: 'main',
+        sourceKind: 'token_count_fallback',
         sessionId,
         filePath: ctx.filePath,
         cwd: nextCarry.cwd,
@@ -373,11 +382,18 @@ function parseCodexDelta(
         reasoningTokens: dReasoning,
         costUsdRaw: null,
       }
-      if (hasAnyUsage(ev)) events.push(ev)
+      if (hasAnyUsage(ev)) {
+        totals.emittedTokenCount = true
+        events.push(ev)
+      }
     }
   }
 
-  return { events, nextCarry }
+  return {
+    events,
+    nextCarry,
+    ...(purgeCodexFallback ? { purgeCodexFallback: true } : {}),
+  }
 }
 
 function parseAgyDelta(
@@ -405,18 +421,20 @@ function parseAgyDelta(
       typeof rec.step_index === 'number' && Number.isFinite(rec.step_index)
         ? String(Math.trunc(rec.step_index))
         : `off-${ctx.startOffsetBytes}-${index}`
+    const sourceKind = rtype === 'CHECKPOINT' ? 'checkpoint' : 'main'
+    const tsMs = parseTimestampMs(rec.created_at, ctx.fallbackTsMs)
 
     const ev: NormalizedUsageEvent = {
-      id: `agy:${conversationId}:${stepKey}`,
+      id: `agy:${conversationId}:${sourceKind}:${stepKey}:${tsMs}`,
       host: ctx.host,
       engine: 'agy',
-      sourceKind: rtype === 'CHECKPOINT' ? 'checkpoint' : 'main',
+      sourceKind,
       sessionId: conversationId,
       filePath: ctx.filePath,
       cwd: nextCarry.cwd,
       projectSlug: null,
       model,
-      tsMs: parseTimestampMs(rec.created_at, ctx.fallbackTsMs),
+      tsMs,
       inputTokens: nonNegInt(rec.input_tokens),
       outputTokens: nonNegInt(rec.output_tokens),
       cacheReadTokens: nonNegInt(rec.cache_read_tokens),

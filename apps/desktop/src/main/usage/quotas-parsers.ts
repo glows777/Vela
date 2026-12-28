@@ -79,11 +79,13 @@ export function parseAgyUsageOutput(
   if (windows.length === 0) return null
 
   windows.sort((a, b) => {
-    const aIs5h = a.windowMinutes === 300 ? 0 : 1
-    const bIs5h = b.windowMinutes === 300 ? 0 : 1
-    return a.label.split(' · ')[0] === b.label.split(' · ')[0]
-      ? aIs5h - bIs5h
-      : 0
+    const aGroup = a.label.split(' · ')[0] ?? ''
+    const bGroup = b.label.split(' · ')[0] ?? ''
+    if (aGroup !== bGroup) return aGroup.localeCompare(bGroup)
+    const rank = (w: UsageQuotaWindow) =>
+      w.windowMinutes === 300 ? 0 : w.windowMinutes === 10_080 ? 1 : 2
+    const delta = rank(a) - rank(b)
+    return delta !== 0 ? delta : a.id.localeCompare(b.id)
   })
 
   return {
@@ -132,7 +134,7 @@ function parseCodexWindow(
     return null
   }
   const usedPercent = clampPercent(rec.used_percent)
-  const remainingPercent = clampPercent(100 - rec.used_percent)
+  const remainingPercent = 100 - usedPercent
   const windowMinutes =
     typeof rec.window_minutes === 'number' &&
     Number.isFinite(rec.window_minutes) &&
@@ -228,7 +230,7 @@ export function parseClaudeOAuthUsagePayload(
       continue
     }
     const usedPercent = clampPercent(b.utilization)
-    const remainingPercent = clampPercent(100 - b.utilization)
+    const remainingPercent = 100 - usedPercent
     const resetsAt = formatEpochSecIso(b.resets_at)
     windows.push({
       id,

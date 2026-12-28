@@ -913,11 +913,12 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
     expect(agyCard).not.toBeNull()
     expect(agyCard!.engine).toBe('agy')
     expect(agyCard!.windows).toHaveLength(3)
-    expect(agyCard!.windows[0]!.label).toBe('Gemini · 5h')
-    expect(agyCard!.windows[0]!.remainingPercent).toBe(78)
-    expect(agyCard!.windows[0]!.usedPercent).toBe(22)
-    expect(agyCard!.windows[1]!.label).toBe('Gemini · Weekly')
-    expect(agyCard!.windows[2]!.remainingPercent).toBe(0)
+    expect(agyCard!.windows[0]!.label).toBe('Claude & GPT · Weekly')
+    expect(agyCard!.windows[0]!.remainingPercent).toBe(0)
+    expect(agyCard!.windows[1]!.label).toBe('Gemini · 5h')
+    expect(agyCard!.windows[1]!.remainingPercent).toBe(78)
+    expect(agyCard!.windows[1]!.usedPercent).toBe(22)
+    expect(agyCard!.windows[2]!.label).toBe('Gemini · Weekly')
 
     // Codex: trailing rate_limits has primary=null, secondary=null -> must skip and pick earlier valid block!
     const codexLines = [
@@ -1033,7 +1034,7 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
     ])
 
     let callsToBoxOk = 0
-    const fakeRemoteExec: RemoteMachineExec = async ({ on, argv }) => {
+    const fakeRemoteExec: RemoteMachineExec = async ({ on, argv, input }) => {
       if (on === 'box-offline') {
         return {
           stdout: '',
@@ -1050,7 +1051,7 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
       }
       callsToBoxOk++
       return await new Promise((resolveExec) => {
-        execFile(
+        const child = execFile(
           argv[0]!,
           argv.slice(1),
           { env: { ...process.env, HOME: remoteHome } },
@@ -1062,6 +1063,7 @@ describe('Slice 1: Usage data core, 5-engine parsers, pricing, quotas, remote sy
             })
           },
         )
+        child.stdin?.end(input ?? '')
       })
     }
 

@@ -6,7 +6,14 @@
  * and preserves incomplete trailing UTF-8 lines until newline.
  */
 
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -38,6 +45,7 @@ export type LocalScanOptions = {
   agyDataDir?: string
   velaAgentDir?: string
   resolveProjectSlug?: ProjectSlugResolver
+  isDisposed?: () => boolean
   now?: () => number
 }
 
@@ -67,6 +75,29 @@ function safeLstat(filePath: string) {
   }
 }
 
+function safeRealpath(dirPath: string): string {
+  try {
+    return realpathSync(dirPath)
+  } catch {
+    return dirPath
+  }
+}
+
+function isSafeDir(dirPath: string): boolean {
+  const st = safeLstat(dirPath)
+  return Boolean(st && !st.isSymbolicLink() && st.isDirectory())
+}
+
+function isSafePathChain(base: string, segments: readonly string[]): boolean {
+  let cur = base
+  if (!isSafeDir(cur)) return false
+  for (const seg of segments) {
+    cur = join(cur, seg)
+    if (!isSafeDir(cur)) return false
+  }
+  return true
+}
+
 function collectJsonlFilesRecursive(
   dir: string,
   engine: FileDeltaEngine,
@@ -89,14 +120,12 @@ function collectJsonlFilesRecursive(
 }
 
 function discoverClaudeFiles(homeDir: string, out: DiscoveredFile[]): void {
+  if (!isSafePathChain(homeDir, ['.claude', 'projects'])) return
   const root = join(homeDir, '.claude', 'projects')
-  const rootStat = safeLstat(root)
-  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return
 
   for (const projectDirName of safeReaddir(root)) {
     const projectDir = join(root, projectDirName)
-    const pStat = safeLstat(projectDir)
-    if (!pStat || pStat.isSymbolicLink() || !pStat.isDirectory()) continue
+    if (!isSafeDir(projectDir)) continue
 
     for (const entry of safeReaddir(projectDir)) {
       const full = join(projectDir, entry)
@@ -106,10 +135,7 @@ function discoverClaudeFiles(homeDir: string, out: DiscoveredFile[]): void {
         out.push({ engine: 'claude', filePath: full })
       } else if (st.isDirectory()) {
         const subagentsDir = join(full, 'subagents')
-        const subStat = safeLstat(subagentsDir)
-        if (!subStat || subStat.isSymbolicLink() || !subStat.isDirectory()) {
-          continue
-        }
+        if (!isSafeDir(subagentsDir)) continue
         for (const subEntry of safeReaddir(subagentsDir)) {
           if (!subEntry.endsWith('.jsonl')) continue
           const subFile = join(subagentsDir, subEntry)
@@ -124,14 +150,12 @@ function discoverClaudeFiles(homeDir: string, out: DiscoveredFile[]): void {
 }
 
 function discoverAgyFiles(agyRoot: string, out: DiscoveredFile[]): void {
+  if (!isSafePathChain(agyRoot, ['brain'])) return
   const brainDir = join(agyRoot, 'brain')
-  const bStat = safeLstat(brainDir)
-  if (!bStat || bStat.isSymbolicLink() || !bStat.isDirectory()) return
 
   for (const convId of safeReaddir(brainDir)) {
     const convDir = join(brainDir, convId)
-    const cStat = safeLstat(convDir)
-    if (!cStat || cStat.isSymbolicLink() || !cStat.isDirectory()) continue
+    if (!isSafePathChain(convDir, ['.system_generated', 'logs'])) continue
     const transcript = join(
       convDir,
       '.system_generated',
@@ -146,14 +170,12 @@ function discoverAgyFiles(agyRoot: string, out: DiscoveredFile[]): void {
 }
 
 function discoverPiFiles(homeDir: string, out: DiscoveredFile[]): void {
+  if (!isSafePathChain(homeDir, ['.pi', 'agent', 'sessions'])) return
   const root = join(homeDir, '.pi', 'agent', 'sessions')
-  const rStat = safeLstat(root)
-  if (!rStat || rStat.isSymbolicLink() || !rStat.isDirectory()) return
 
   for (const bucket of safeReaddir(root)) {
     const bucketDir = join(root, bucket)
-    const bStat = safeLstat(bucketDir)
-    if (!bStat || bStat.isSymbolicLink() || !bStat.isDirectory()) continue
+    if (!isSafeDir(bucketDir)) continue
     for (const file of safeReaddir(bucketDir)) {
       if (!file.endsWith('.jsonl')) continue
       const full = join(bucketDir, file)
@@ -169,21 +191,32 @@ function discoverLocalUsageFiles(options?: {
   homeDir?: string
   agyDataDir?: string
 }): DiscoveredFile[] {
-  const home = options?.homeDir ?? homedir()
-  const agyRoot =
+  const hasExplicitHome = options?.homeDir !== undefined
+  const home = safeRealpath(options?.homeDir ?? homedir())
+  const explicitAgyRoot =
     options?.agyDataDir?.trim() ||
-    process.env.ANTIGRAVITY_APP_DATA_DIR?.trim() ||
-    join(home, '.gemini', 'antigravity-cli')
+    (!hasExplicitHome ? process.env.ANTIGRAVITY_APP_DATA_DIR?.trim() : '') ||
+    ''
+  const agyRoot = explicitAgyRoot
+    ? safeRealpath(explicitAgyRoot)
+    : join(home, '.gemini', 'antigravity-cli')
 
   const files: DiscoveredFile[] = []
   discoverClaudeFiles(home, files)
-  collectJsonlFilesRecursive(join(home, '.codex', 'sessions'), 'codex', files)
-  collectJsonlFilesRecursive(
-    join(home, '.codex', 'archived_sessions'),
-    'codex',
-    files,
-  )
-  discoverAgyFiles(agyRoot, files)
+  if (isSafePathChain(home, ['.codex'])) {
+    collectJsonlFilesRecursive(join(home, '.codex', 'sessions'), 'codex', files)
+    collectJsonlFilesRecursive(
+      join(home, '.codex', 'archived_sessions'),
+      'codex',
+      files,
+    )
+  }
+  if (
+    explicitAgyRoot ||
+    isSafePathChain(home, ['.gemini', 'antigravity-cli'])
+  ) {
+    discoverAgyFiles(agyRoot, files)
+  }
   discoverPiFiles(home, files)
   return files
 }
@@ -265,14 +298,19 @@ export async function scanLocalUsage(
   options?: LocalScanOptions,
 ): Promise<LocalScanResult> {
   const now = options?.now ?? Date.now
+  const isDisposed = options?.isDisposed
+  if (isDisposed?.()) {
+    return { scannedFiles: 0, addedEvents: 0, velaAddedEvents: 0 }
+  }
+  const hasExplicitHome = options?.homeDir !== undefined
   const home = options?.homeDir ?? homedir()
   const velaAgentDir =
     options?.velaAgentDir?.trim() ||
-    process.env.VELA_AGENT_DIR?.trim() ||
+    (!hasExplicitHome ? process.env.VELA_AGENT_DIR?.trim() : '') ||
     join(home, '.vela')
 
   const files = discoverLocalUsageFiles({
-    homeDir: home,
+    homeDir: options?.homeDir,
     agyDataDir: options?.agyDataDir,
   })
   const watermarks = store.listWatermarks('local')
@@ -284,6 +322,9 @@ export async function scanLocalUsage(
     if (i > 0 && i % YIELD_EVERY_FILES === 0) {
       await yieldEventLoop()
     }
+    if (isDisposed?.()) {
+      return { scannedFiles, addedEvents, velaAddedEvents: 0 }
+    }
     const { engine, filePath } = files[i]!
     const st = safeLstat(filePath)
     if (!st || st.isSymbolicLink() || !st.isFile()) continue
@@ -294,8 +335,7 @@ export async function scanLocalUsage(
       prev &&
       prev.inode === st.ino &&
       prev.mtimeMs === st.mtimeMs &&
-      prev.sizeBytes === st.size &&
-      prev.byteOffset === st.size
+      prev.sizeBytes === st.size
     ) {
       continue
     }
@@ -309,6 +349,7 @@ export async function scanLocalUsage(
       : decodeCarryState(prev?.lastModel ?? null, prev?.lastTotalJson ?? null)
 
     const fileEvents: NormalizedUsageEvent[] = []
+    let purgeCodexFallback = false
     let nextByteOffset = startOffset
 
     try {
@@ -325,6 +366,14 @@ export async function scanLocalUsage(
             carry,
           })
           carry = parsed.nextCarry
+          if (parsed.purgeCodexFallback) {
+            purgeCodexFallback = true
+            for (let j = fileEvents.length - 1; j >= 0; j--) {
+              if (fileEvents[j]!.sourceKind === 'token_count_fallback') {
+                fileEvents.splice(j, 1)
+              }
+            }
+          }
           for (const ev of parsed.events) {
             if (options?.resolveProjectSlug) {
               ev.projectSlug = options.resolveProjectSlug(ev.cwd, 'local')
@@ -337,6 +386,10 @@ export async function scanLocalUsage(
     } catch {
       // Skip transient unreadable/vanished file cleanly.
       continue
+    }
+
+    if (isDisposed?.()) {
+      return { scannedFiles, addedEvents, velaAddedEvents: 0 }
     }
 
     const encodedCarry = encodeCarryState(carry)
@@ -357,9 +410,14 @@ export async function scanLocalUsage(
       watermark: nextWatermark,
       events: fileEvents,
       resetFile,
+      purgeCodexFallback,
     })
     scannedFiles++
     addedEvents += fileEvents.length
+  }
+
+  if (isDisposed?.()) {
+    return { scannedFiles, addedEvents, velaAddedEvents: 0 }
   }
 
   const velaAddedEvents = syncLocalVelaDb(
@@ -367,6 +425,7 @@ export async function scanLocalUsage(
     store,
     options?.resolveProjectSlug,
     now,
+    isDisposed,
   )
 
   return { scannedFiles, addedEvents, velaAddedEvents }

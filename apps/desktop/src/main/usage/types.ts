@@ -75,6 +75,7 @@ export type FileWatermark = {
 
 export type CodexTotalSnapshot = {
   hasTokenUsageRecord?: boolean
+  emittedTokenCount?: boolean
   inputTokens: number
   cachedInputTokens: number
   cacheWriteTokens: number
@@ -109,10 +110,13 @@ export type ProjectSlugResolver = (
 export type RemoteMachineExec = (input: {
   on: string
   argv: string[]
+  input?: Uint8Array | string
   timeout?: number
 }) => Promise<{
   stdout: string
   stderr: string
   code: number | null
+  timed_out?: boolean
   timedOut?: boolean
+  truncated?: boolean
 }>

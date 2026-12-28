@@ -1,10 +1,11 @@
 /**
  * 1-RTT SSH incremental usage scanner over `hc exec --on <host>`.
  *
- * Uses argv-only invocation (`['python3', '-c', SCRIPT, specJson]`, zero shell
- * interpolation), enforces symlink rejection and `O_NOFOLLOW` on remote hosts,
- * caches per-host 60s cooldowns with 8s timeout, and degrades cleanly on
- * offline / missing-python hosts without blocking local usage data.
+ * Uses argv-only invocation (`['python3', '-c', SCRIPT]` with JSON spec over
+ * `stdin`, zero shell interpolation), enforces symlink rejection and
+ * `O_NOFOLLOW` on remote hosts, caches per-host 60s cooldowns with 8s timeout,
+ * and degrades cleanly on offline / missing-python hosts without blocking local
+ * usage data.
  */
 
 import type {
@@ -45,6 +46,7 @@ export type RemoteUsageSyncOptions = {
   resolveProjectSlug?: ProjectSlugResolver
   cooldownMs?: number
   timeoutSec?: number
+  maxEventsPerHost?: number
   now?: () => number
 }
 
@@ -54,6 +56,7 @@ export class RemoteUsageSyncer {
   private readonly resolveProjectSlug?: ProjectSlugResolver
   private readonly cooldownMs: number
   private readonly timeoutSec: number
+  private readonly maxEventsPerHost: number
   private readonly now: () => number
   private readonly lastAttemptMs = new Map<string, number>()
 
@@ -63,13 +66,17 @@ export class RemoteUsageSyncer {
     this.resolveProjectSlug = options.resolveProjectSlug
     this.cooldownMs = options.cooldownMs ?? REMOTE_SYNC_COOLDOWN_MS
     this.timeoutSec = options.timeoutSec ?? REMOTE_SYNC_TIMEOUT_SEC
+    this.maxEventsPerHost =
+      options.maxEventsPerHost ?? REMOTE_MAX_EVENTS_PER_HOST
     this.now = options.now ?? Date.now
   }
 
   async syncAll(
     store: UsageStore,
-    options?: { force?: boolean },
+    options?: { force?: boolean; isDisposed?: () => boolean },
   ): Promise<{ hosts: UsageRemoteHostMeta[]; addedEvents: number }> {
+    const isDisposed = options?.isDisposed
+    if (isDisposed?.()) return { hosts: [], addedEvents: 0 }
     const hosts = [...new Set(this.getConnectedHosts())].filter(
       (h) => h && h !== 'local',
     )
@@ -88,9 +95,12 @@ export class RemoteUsageSyncer {
           store,
           prevByHost.get(host),
           options?.force === true,
+          isDisposed,
         ),
       ),
     )
+
+    if (isDisposed?.()) return { hosts: [], addedEvents: 0 }
 
     for (let i = 0; i < hosts.length; i++) {
       const host = hosts[i]!
@@ -124,6 +134,7 @@ export class RemoteUsageSyncer {
     store: UsageStore,
     prevMeta: UsageRemoteHostMeta | undefined,
     force: boolean,
+    isDisposed?: () => boolean,
   ): Promise<{ meta: UsageRemoteHostMeta; addedEvents: number }> {
     const ts = this.now()
     const lastAttempt = this.lastAttemptMs.get(host)
@@ -136,6 +147,13 @@ export class RemoteUsageSyncer {
       return { meta: prevMeta, addedEvents: 0 }
     }
     this.lastAttemptMs.set(host, ts)
+
+    if (isDisposed?.()) {
+      return {
+        meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
+        addedEvents: 0,
+      }
+    }
 
     const existingWms = store.listWatermarks(host)
     const wmSpec: Record<string, unknown> = {}
@@ -157,14 +175,15 @@ export class RemoteUsageSyncer {
       velaLastRowid: Number(store.getMeta(velaRowidKey) ?? '0') || 0,
       velaIno: Number(store.getMeta(velaInoKey) ?? '0') || 0,
       maxFileDeltaBytes: REMOTE_MAX_FILE_DELTA_BYTES,
-      maxEvents: REMOTE_MAX_EVENTS_PER_HOST,
+      maxEvents: this.maxEventsPerHost,
     })
 
     let res: Awaited<ReturnType<RemoteMachineExec>>
     try {
       res = await this.exec({
         on: host,
-        argv: ['python3', '-c', REMOTE_USAGE_PYTHON_SCRIPT, specJson],
+        argv: ['python3', '-c', REMOTE_USAGE_PYTHON_SCRIPT],
+        input: specJson,
         timeout: this.timeoutSec,
       })
     } catch (error) {
@@ -180,17 +199,37 @@ export class RemoteUsageSyncer {
       }
     }
 
-    if (res.timedOut || res.code !== 0) {
+    if (isDisposed?.()) {
+      return {
+        meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
+        addedEvents: 0,
+      }
+    }
+
+    const timedOut = Boolean(res.timed_out || res.timedOut)
+    if (timedOut || res.code !== 0) {
       return {
         meta: {
           host,
-          status: classifyRemoteFailure(res.code, res.stderr, res.timedOut),
+          status: classifyRemoteFailure(res.code, res.stderr, timedOut),
           syncedAtMs: prevMeta?.syncedAtMs ?? null,
           error:
             res.stderr.trim() ||
-            (res.timedOut
+            (timedOut
               ? `Timed out after ${this.timeoutSec}s`
               : `Exited with code ${String(res.code)}`),
+        },
+        addedEvents: 0,
+      }
+    }
+
+    if (res.truncated === true) {
+      return {
+        meta: {
+          host,
+          status: 'error',
+          syncedAtMs: prevMeta?.syncedAtMs ?? null,
+          error: 'Remote usage scanner output truncated; watermarks unchanged',
         },
         addedEvents: 0,
       }
@@ -200,6 +239,7 @@ export class RemoteUsageSyncer {
       events?: Array<Record<string, unknown>>
       watermarks?: Array<Record<string, unknown>>
       resetFiles?: Array<{ engine?: string; filePath?: string }>
+      purgeCodexFallback?: Array<{ filePath?: string }>
       velaMeta?: { ino?: number; lastRowid?: number; reset?: boolean } | null
     }
     try {
@@ -312,7 +352,27 @@ export class RemoteUsageSyncer {
       }
     }
 
-    store.applyBatchDeltas({ events, watermarks, resetFiles })
+    const purgeCodexFallbackFiles: Array<{ host: string; filePath: string }> =
+      []
+    for (const item of parsed.purgeCodexFallback ?? []) {
+      if (typeof item.filePath === 'string' && item.filePath) {
+        purgeCodexFallbackFiles.push({ host, filePath: item.filePath })
+      }
+    }
+
+    if (isDisposed?.()) {
+      return {
+        meta: prevMeta ?? { host, status: 'offline', syncedAtMs: null },
+        addedEvents: 0,
+      }
+    }
+
+    store.applyBatchDeltas({
+      events,
+      watermarks,
+      resetFiles,
+      purgeCodexFallbackFiles,
+    })
 
     if (parsed.velaMeta) {
       if (typeof parsed.velaMeta.lastRowid === 'number') {

@@ -87,12 +87,14 @@ export type UsageServiceOptions = {
   quotasOptions?: UsageQuotasServiceOptions
   remoteCooldownMs?: number
   remoteTimeoutSec?: number
+  maxRemoteEventsPerHost?: number
   timeZone?: string
   now?: () => number
 }
 
 export class UsageService {
   readonly store: UsageStore
+  private readonly explicitHomeDir?: string
   private readonly homeDir: string
   private readonly agyDataDir?: string
   private readonly velaAgentDir: string
@@ -107,16 +109,24 @@ export class UsageService {
   private cachedProjectRoots: CachedProjectRoot[] = []
   private projectRootsFetchedAt = 0
   private lastScannedFiles = 0
-  private activeRefresh: Promise<UsageRefreshResult> | null = null
+  private activeRefresh: {
+    promise: Promise<UsageRefreshResult>
+    includeRemote: boolean
+    forceRemote: boolean
+  } | null = null
+  private pendingRemote: { forceRemote: boolean } | null = null
   private disposed = false
 
   constructor(options: UsageServiceOptions = {}) {
     this.now = options.now ?? Date.now
+    this.explicitHomeDir = options.homeDir
     this.homeDir = options.homeDir ?? homedir()
     this.agyDataDir = options.agyDataDir
     this.velaAgentDir =
       options.velaAgentDir?.trim() ||
-      process.env.VELA_AGENT_DIR?.trim() ||
+      (options.homeDir === undefined
+        ? process.env.VELA_AGENT_DIR?.trim()
+        : '') ||
       join(this.homeDir, '.vela')
     this.timeZone = options.timeZone
     this.getProjectRuntime = options.getProjectRuntime
@@ -157,6 +167,7 @@ export class UsageService {
           resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
           cooldownMs: options.remoteCooldownMs,
           timeoutSec: options.remoteTimeoutSec,
+          maxEventsPerHost: options.maxRemoteEventsPerHost,
           now: this.now,
         })
       : null
@@ -219,39 +230,102 @@ export class UsageService {
     forceRemote?: boolean
   }): Promise<UsageRefreshResult> {
     this.assertUsable()
-    if (this.activeRefresh) return this.activeRefresh
+    const includeRemote = options?.includeRemote !== false
+    const forceRemote = options?.forceRemote === true
 
-    const run = this.performRefresh(options)
-    this.activeRefresh = run
-    try {
-      return await run
-    } finally {
-      if (this.activeRefresh === run) {
-        this.activeRefresh = null
+    if (this.activeRefresh) {
+      const needsUpgrade =
+        (includeRemote && !this.activeRefresh.includeRemote) ||
+        (includeRemote && forceRemote && !this.activeRefresh.forceRemote)
+      if (!needsUpgrade) return this.activeRefresh.promise
+
+      this.pendingRemote = {
+        forceRemote: Boolean(this.pendingRemote?.forceRemote || forceRemote),
       }
+      let firstResult: UsageRefreshResult
+      try {
+        firstResult = await this.activeRefresh.promise
+      } catch (err) {
+        this.pendingRemote = null
+        throw err
+      }
+      if (this.disposed) return firstResult
+      const pending = this.pendingRemote
+      if (pending) {
+        this.pendingRemote = null
+        return this.refresh({
+          includeRemote: true,
+          forceRemote: pending.forceRemote,
+        })
+      }
+      return this.activeRefresh ? this.activeRefresh.promise : firstResult
     }
+
+    const entry: {
+      promise: Promise<UsageRefreshResult>
+      includeRemote: boolean
+      forceRemote: boolean
+    } = {
+      promise: Promise.resolve({} as UsageRefreshResult),
+      includeRemote,
+      forceRemote,
+    }
+    const promise = this.performRefresh({ includeRemote, forceRemote }).finally(
+      () => {
+        if (this.activeRefresh === entry) {
+          this.activeRefresh = null
+        }
+      },
+    )
+    entry.promise = promise
+    this.activeRefresh = entry
+    return promise
   }
 
-  private async performRefresh(options?: {
-    includeRemote?: boolean
-    forceRemote?: boolean
+  private async performRefresh(options: {
+    includeRemote: boolean
+    forceRemote: boolean
   }): Promise<UsageRefreshResult> {
     const startedMs = this.now()
+    const isDisposed = () => this.disposed
     await this.ensureProjectRootsFresh(true)
+    if (this.disposed) {
+      return {
+        syncedAtMs: Math.trunc(this.now()),
+        scannedFiles: 0,
+        addedEvents: 0,
+        velaAddedEvents: 0,
+        remoteHosts: [],
+        durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
+      }
+    }
 
     const local = await scanLocalUsage(this.store, {
-      homeDir: this.homeDir,
+      homeDir: this.explicitHomeDir,
       agyDataDir: this.agyDataDir,
       velaAgentDir: this.velaAgentDir,
       resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+      isDisposed,
       now: this.now,
     })
 
+    if (this.disposed) {
+      return {
+        syncedAtMs: Math.trunc(this.now()),
+        scannedFiles: local.scannedFiles,
+        addedEvents: local.addedEvents,
+        velaAddedEvents: local.velaAddedEvents,
+        remoteHosts: [],
+        durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
+      }
+    }
+
     let remoteHosts: UsageRemoteHostMeta[] = this.store.getRemoteHostStatuses()
     let remoteAdded = 0
-    if (options?.includeRemote !== false && this.remoteSyncer) {
+    if (options.includeRemote && this.remoteSyncer) {
       const remote = await this.remoteSyncer.syncAll(this.store, {
-        force: options?.forceRemote === true,
+        force: options.forceRemote,
+        isDisposed,
       })
       remoteHosts = remote.hosts
       remoteAdded = remote.addedEvents
