@@ -8,8 +8,57 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../shared/bridge.ts'
+import type { CanonicalTurnSegment } from '../../shared/herdr-canonical.ts'
 import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
+import {
+  type HerdrLocalizedSummary,
+  pickLocalizedStepSummary,
+} from '../../shared/herdr-step-summary.ts'
+import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import type { OutputImage } from '../../shared/images.ts'
+
+export type StepGroupSummaryMeta = {
+  segmentKey?: string
+  localizedSummary?: HerdrLocalizedSummary
+}
+
+/** Extracts the primary settled step-group fingerprint & cached summary from host-projected turn segments. */
+export function findTurnStepGroupMeta(
+  segments: readonly CanonicalTurnSegment[] | undefined,
+): StepGroupSummaryMeta | undefined {
+  if (!segments?.length) return undefined
+  for (const seg of segments) {
+    if (seg.kind !== 'steps') continue
+    if (seg.group.segmentKey || seg.group.localizedSummary) {
+      return {
+        ...(seg.group.segmentKey ? { segmentKey: seg.group.segmentKey } : {}),
+        ...(seg.group.localizedSummary
+          ? { localizedSummary: seg.group.localizedSummary }
+          : {}),
+      }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolves a localized 1-line LLM summary ONLY for settled collapsed step groups
+ * (`!live && isCollapsedRollup`), returning `null` to keep deterministic labels when absent.
+ */
+export function resolveSettledStepSummaryLabel(opts: {
+  meta?: StepGroupSummaryMeta
+  summaryMap?: ReadonlyMap<string, HerdrLocalizedSummary>
+  locale: SupportedLocale
+  live: boolean
+  isCollapsedRollup: boolean
+}): string | null {
+  if (opts.live || !opts.isCollapsedRollup || !opts.meta) return null
+  const fromLiveMap = opts.meta.segmentKey
+    ? opts.summaryMap?.get(opts.meta.segmentKey)
+    : undefined
+  const summary = fromLiveMap ?? opts.meta.localizedSummary
+  return pickLocalizedStepSummary(summary, opts.locale)
+}
 
 export type CollapsedStepImage = {
   key: string

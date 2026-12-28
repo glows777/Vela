@@ -31,10 +31,13 @@ export async function dispatchHerdrTranscriptRequest(
         throw new Error('Herdr transcript service is unavailable')
       }
       const watch = req.watch ?? false
-      if (watch && extras?.watchTranscript) {
-        return extras.watchTranscript(sender.id, req.terminal)
-      }
-      return transcriptService.getTranscript(req.terminal, watch)
+      const state =
+        watch && extras?.watchTranscript
+          ? await extras.watchTranscript(sender.id, req.terminal)
+          : await transcriptService.getTranscript(req.terminal, watch)
+      return extras?.intelligenceService
+        ? extras.intelligenceService.enrichTranscript(state)
+        : state
     }
     case 'unwatchTranscript': {
       if (!transcriptService) return
@@ -49,7 +52,10 @@ export async function dispatchHerdrTranscriptRequest(
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      return transcriptService.loadEarlier(req.terminal)
+      const state = await transcriptService.loadEarlier(req.terminal)
+      return extras?.intelligenceService
+        ? extras.intelligenceService.enrichTranscript(state)
+        : state
     }
     case 'listTranscriptCandidates': {
       if (!transcriptService) {
@@ -61,11 +67,14 @@ export async function dispatchHerdrTranscriptRequest(
       if (!transcriptService) {
         throw new Error('Herdr transcript service is unavailable')
       }
-      return transcriptService.bindTranscript(
+      const state = await transcriptService.bindTranscript(
         req.terminal,
         req.sessionId,
         req.path,
       )
+      return extras?.intelligenceService
+        ? extras.intelligenceService.enrichTranscript(state)
+        : state
     }
     case 'getApproval':
       return getHerdrApproval(client, req.terminal, {
@@ -110,5 +119,13 @@ export async function dispatchHerdrTranscriptRequest(
         req as unknown as Record<string, unknown>,
         extras?.slashCommandService,
       )
+    case 'getReplySuggestions':
+      return extras?.intelligenceService
+        ? extras.intelligenceService.getReplySuggestions(req.terminal)
+        : { terminal: req.terminal, turnHash: '', chips: [], pending: false }
+    case 'getStepSummaries':
+      return extras?.intelligenceService
+        ? extras.intelligenceService.getStepSummaries(req.terminal, req.keys)
+        : { summaries: {}, pending: [] }
   }
 }

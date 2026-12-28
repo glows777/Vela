@@ -82,9 +82,9 @@ import {
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
-import { useClaudeSuggestion } from './use-claude-suggestion.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
+import { useReplySuggestions } from './use-reply-suggestions.ts'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 
 export type HerdrChatViewProps = {
@@ -502,25 +502,29 @@ export function HerdrChatComposerDock({
     onQueueEdit,
     onQueueSendNow,
   })
-  const { suggestion: claudeSuggestion, dismissSuggestion } =
-    useClaudeSuggestion({
-      address: terminal.address,
-      engine: detectedEngine,
-      isLive,
-      isGuiChat,
-      isWorking,
-      isBlocked,
-      turn: terminal.turn,
-      statusMs: terminal.status_ms,
-      messageCount: boundTranscript?.messages.length ?? 0,
-    })
+  const {
+    chips: replyChips,
+    primaryIsClaude,
+    dismissSuggestions,
+  } = useReplySuggestions({
+    address: terminal.address,
+    engine: detectedEngine,
+    isLive,
+    isGuiChat,
+    isWorking,
+    isBlocked,
+    isFreshEmpty,
+    messages: boundTranscript?.messages,
+    turn: terminal.turn,
+    statusMs: terminal.status_ms,
+  })
   const composerEmpty =
     !draft.text.trim() &&
     draft.files.length === 0 &&
     draft.replyQuotes.length === 0 &&
     !draft.waiting &&
     !editingResend
-  const visibleSuggestion = composerEmpty ? claudeSuggestion : null
+  const visibleReplyChips = composerEmpty ? replyChips : []
   const isSleeping = Boolean(snapshot?.sleeping?.[terminal.address])
   if (!isLive) {
     const canResume = Boolean(
@@ -657,10 +661,11 @@ export function HerdrChatComposerDock({
             onOpenChange={setScheduleOpen}
           />
           <HerdrSuggestionChip
-            suggestion={visibleSuggestion}
+            suggestions={visibleReplyChips}
+            primaryIsClaude={primaryIsClaude}
             disabled={isWorking || isBlocked}
             onSend={(text) => {
-              dismissSuggestion()
+              dismissSuggestions()
               const targetAddress = terminal.address
               void onSend(
                 text,

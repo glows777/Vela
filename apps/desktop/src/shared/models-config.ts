@@ -34,6 +34,7 @@ export type DirectModelsConfigState = {
   model?: string
   thinkingLevel?: ThinkingLevel | 'max'
   defaultDriver: EngineId
+  utilityModel?: string
   setup: SettingsState['setup']
   providers: SettingsState['providers']
 }
@@ -49,6 +50,7 @@ export type ModelsConfigRequest =
     }
   | { method: 'listDrivers' }
   | { method: 'setDefaultDriver'; driver: EngineId }
+  | { method: 'setUtilityModel'; utilityModel: string | null }
   | { method: 'listVelaModels' }
 
 export interface ModelsConfigBridge {
@@ -66,6 +68,7 @@ export interface ModelsConfigBridge {
   ): Promise<DirectModelsConfigState>
   listDrivers(): Promise<EngineAvailability[]>
   setDefaultDriver(driver: EngineId): Promise<DirectModelsConfigState>
+  setUtilityModel(utilityModel: string | null): Promise<DirectModelsConfigState>
   listVelaModels(): Promise<HerdrModelChoice[]>
 }
 
@@ -88,5 +91,7 @@ export function mergeDirectModelsConfig(
   if (direct.thinkingLevel !== undefined)
     next.thinkingLevel = direct.thinkingLevel
   else delete next.thinkingLevel
+  if (direct.utilityModel !== undefined) next.utilityModel = direct.utilityModel
+  else delete next.utilityModel
   return next
 }

@@ -125,6 +125,7 @@ struct ChatAssistantTurnView: View {
     let isLiveTurn: Bool
     let isLatestAssistantTurn: Bool
     let mcpAppsByToolId: [String: McpAppToolMetadata]
+    var stepSummariesByKey: [String: HerdrLocalizedSummary] = [:]
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
     var onOpenWorkspaceInspector: (() -> Void)? = nil
@@ -160,7 +161,12 @@ struct ChatAssistantTurnView: View {
             ForEach(renderSegs) { segment in
                 switch segment {
                 case .steps(_, let group):
-                    ChatStepGroupCard(group: group, textSize: textSize)
+                    let liveSummary = group.segmentKey.flatMap { stepSummariesByKey[$0] }
+                    ChatStepGroupCard(
+                        group: group,
+                        textSize: textSize,
+                        localizedSummary: liveSummary ?? group.localizedSummary
+                    )
                 case .prose(let segId, let text, let hasMath):
                     VelaMarkdownView(
                         markdown: text,
@@ -247,8 +253,10 @@ struct ChatAssistantTurnView: View {
 struct ChatStepGroupCard: View {
     let group: CanonicalTurnStepGroup
     let textSize: ChatTextSize
+    var localizedSummary: HerdrLocalizedSummary? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @State private var expanded: Bool = false
 
     var body: some View {
@@ -269,7 +277,11 @@ struct ChatStepGroupCard: View {
                         VelaStatusMark(state: .thought, size: 13)
                     }
 
-                    Text(verbatim: VelaL10n.stepGroupSummary(group))
+                    Text(verbatim: VelaL10n.stepGroupSummary(
+                        group,
+                        localizedSummary: localizedSummary,
+                        locale: locale
+                    ))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(colors.inkSecondary)
                         .lineLimit(1)
@@ -522,7 +534,10 @@ struct ChatLivePreviewView: View {
             ForEach(segments) { segment in
                 switch segment {
                 case .steps(_, let group):
-                    ChatStepGroupCard(group: group, textSize: textSize)
+                    ChatStepGroupCard(
+                        group: group,
+                        textSize: textSize
+                    )
                 case .prose(let segId, let md, let hasMath):
                     let isLast = segId == segments.last?.id
                     let renderedMd: String = {

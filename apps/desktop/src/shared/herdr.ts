@@ -47,6 +47,11 @@ import {
 } from './herdr-queue.ts'
 import type * as HerdrRewind from './herdr-rewind.ts'
 import type {
+  HerdrReplySuggestionsState,
+  HerdrStepSummariesResult,
+  HerdrStepSummaryUpdate,
+} from './herdr-step-summary.ts'
+import type {
   HerdrAttachEvent,
   HerdrAttachHandle,
   HerdrAttachOptions,
@@ -82,6 +87,12 @@ export type * from './herdr-model.ts'
 export type * from './herdr-ops-types.ts'
 export type * from './herdr-queue.ts'
 export type * from './herdr-rewind.ts'
+export type {
+  HerdrLocalizedSummary,
+  HerdrReplySuggestionsState,
+  HerdrStepSummariesResult,
+  HerdrStepSummaryUpdate,
+} from './herdr-step-summary.ts'
 export type * from './herdr-types.ts'
 export {
   HERDR_ATTACH_CONTROL,
@@ -90,9 +101,11 @@ export {
   HERDR_LIVE_PREVIEW,
   HERDR_MAX_PUT_BYTES,
   HERDR_NAVIGATE_TERMINAL,
+  HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
   HERDR_SNAPSHOT,
   HERDR_SNAPSHOT_DELTA,
+  HERDR_STEP_SUMMARY,
   HERDR_TRANSCRIPT_UPDATE,
 } from './protocol/methods.ts'
 export {
@@ -227,6 +240,15 @@ export interface HerdrBridge<TMessage = unknown>
     input: HerdrModelChangeInput,
   ): Promise<HerdrModelChangeResult>
   listCommands(terminal: string): Promise<HerdrSlashCommand[]>
+  getReplySuggestions?(terminal: string): Promise<HerdrReplySuggestionsState>
+  getStepSummaries?(
+    terminal: string,
+    keys: string[],
+  ): Promise<HerdrStepSummariesResult>
+  onReplySuggestions?(
+    listener: (state: HerdrReplySuggestionsState) => void,
+  ): () => void
+  onStepSummary?(listener: (update: HerdrStepSummaryUpdate) => void): () => void
   enqueueMessage(
     input: HerdrEnqueueMessageInput,
   ): Promise<HerdrQueuedItemSummary>

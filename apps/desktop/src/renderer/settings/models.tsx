@@ -26,6 +26,7 @@ import { vela } from '../vela.ts'
 import { ModelForm } from './model-form.tsx'
 import { Row } from './row.tsx'
 import { styles } from './settings-page-styles.ts'
+import { UtilityModelSection } from './utility-model-section.tsx'
 
 function engineStatusLabel(
   isVela: boolean,
@@ -186,6 +187,7 @@ export function Models({ settings }: { settings: SettingsState }) {
   const [driversError, setDriversError] = useState('')
   const [driverSeq, setDriverSeq] = useState(0)
   const [savingDriver, setSavingDriver] = useState<EngineId>()
+  const [savingUtilityModel, setSavingUtilityModel] = useState(false)
   const [removingProvider, setRemovingProvider] = useState<string>()
   const [saveError, setSaveError] = useState('')
 
@@ -267,6 +269,25 @@ export function Models({ settings }: { settings: SettingsState }) {
     }
   }
 
+  const selectUtilityModel = async (utilityModel: string | null) => {
+    if (savingUtilityModel) return
+    setSavingUtilityModel(true)
+    setSaveError('')
+    try {
+      if (vela?.modelsConfig?.setUtilityModel) {
+        const next = await vela.modelsConfig.setUtilityModel(utilityModel)
+        setDirectState(next)
+        applyDirectModelsConfig(next)
+      } else {
+        await savePreferences({ utilityModel })
+      }
+    } catch (cause) {
+      setSaveError(errorMessage(cause))
+    } finally {
+      setSavingUtilityModel(false)
+    }
+  }
+
   const removeCustomProvider = async (name: string) => {
     if (!vela?.modelsConfig || removingProvider) return
     setRemovingProvider(name)
@@ -310,6 +331,12 @@ export function Models({ settings }: { settings: SettingsState }) {
         hasDirectBridge={Boolean(vela?.modelsConfig)}
         removingProvider={removingProvider}
         onRemoveProvider={(name) => void removeCustomProvider(name)}
+      />
+
+      <UtilityModelSection
+        settings={effectiveSettings}
+        saving={savingUtilityModel}
+        onSelect={(next) => void selectUtilityModel(next)}
       />
 
       <p className={styles.groupLabel}>{t('settings.models.enginesGroup')}</p>

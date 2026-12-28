@@ -37,6 +37,25 @@ extension BridgeSessionModel {
         )
     }
 
+    public func getReplySuggestions(terminal: String) async throws -> HerdrReplySuggestionsState {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getReplySuggestions(terminal: terminal),
+            as: HerdrReplySuggestionsState.self
+        )
+    }
+
+    public func getStepSummaries(
+        terminal: String,
+        keys: [String]
+    ) async throws -> HerdrStepSummariesResult {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys),
+            as: HerdrStepSummariesResult.self
+        )
+    }
+
     public func resumeTerminal(_ terminal: String) async throws -> HerdrResumeTerminalResult {
         try await client.sendRequest(
             scope: .herdr,

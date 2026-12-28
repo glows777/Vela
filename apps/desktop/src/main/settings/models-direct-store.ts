@@ -18,8 +18,16 @@ import {
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import type { Credential } from '@glows777/vela'
+import type {
+  Credential,
+  CredentialStore,
+  OAuthCredential,
+  OAuthLogin,
+} from '@glows777/vela'
 import type { ProviderApi } from '../../shared/bridge-settings.ts'
+
+const OAUTH_MIN_VALIDITY_MS = 5 * 60 * 1000
+const OAUTH_REFRESH_TIMEOUT_MS = 10_000
 
 const LEGACY_CONFIG_FILES = [
   'settings.json',
@@ -211,4 +219,53 @@ export function updateAuthJson(
     const next = updater(current)
     writePrivateJsonAtomic(agentDir, authPath, next, assertOwned)
   })
+}
+
+function oauthExpiresSoon(credential: OAuthCredential): boolean {
+  return Date.now() + OAUTH_MIN_VALIDITY_MS >= credential.expires
+}
+
+export function detectRotatedOAuth(
+  stored: Credential | undefined,
+  checked: Credential | undefined,
+): Credential | undefined {
+  if (stored?.type !== 'oauth' || checked?.type !== 'oauth') return undefined
+  return checked.access === stored.access && checked.refresh === stored.refresh
+    ? undefined
+    : checked
+}
+
+export async function resolveDirectProviderCredential(
+  store: CredentialStore,
+  provider: string,
+  oauth: OAuthLogin | undefined,
+  options?: { strict?: boolean },
+): Promise<Credential | undefined> {
+  const stored = store.get(provider)
+  if (stored?.type !== 'oauth' || !oauthExpiresSoon(stored)) return stored
+  if (!oauth?.refresh) {
+    if (options?.strict) {
+      throw new Error(
+        `The OAuth token for ${provider} has expired and the provider cannot refresh it; run /login ${provider} to sign in again`,
+      )
+    }
+    return undefined
+  }
+  const refresh = oauth.refresh.bind(oauth)
+  try {
+    return await store.modify(provider, async (current) => {
+      if (current?.type !== 'oauth' || !oauthExpiresSoon(current)) {
+        return undefined
+      }
+      return refresh(current, AbortSignal.timeout(OAUTH_REFRESH_TIMEOUT_MS))
+    })
+  } catch (error) {
+    if (options?.strict) {
+      throw new Error(
+        `Refreshing the OAuth token for ${provider} failed: ${error instanceof Error ? error.message : String(error)}. Run /login ${provider} to sign in again`,
+        { cause: error },
+      )
+    }
+    return undefined
+  }
 }

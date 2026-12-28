@@ -143,12 +143,19 @@ public enum VelaL10n {
         return tr("\(hostPart) · \(liveCount) live", locale: locale, bundle: bundle)
     }
 
-    /// Formats a `CanonicalTurnStepGroup` summary locally using plural catalog entries.
+    /// Formats a `CanonicalTurnStepGroup` summary: prefers a settled localized LLM summary
+    /// when available (`!group.isRunning`), falling back seamlessly to deterministic plural counts.
     public static func stepGroupSummary(
         _ group: CanonicalTurnStepGroup,
+        localizedSummary: HerdrLocalizedSummary? = nil,
         locale: Locale = .current,
         bundle: Bundle = VelaL10n.resourceBundle
     ) -> String {
+        if !group.isRunning,
+            let resolved = (localizedSummary ?? group.localizedSummary)?.localizedText(for: locale)
+        {
+            return resolved
+        }
         var parts: [String] = []
         if group.thoughtCount > 0 {
             parts.append(tr("\(group.thoughtCount) thoughts", locale: locale, bundle: bundle))

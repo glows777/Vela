@@ -13,6 +13,12 @@ import {
   terminalSchema,
 } from './herdr-input-schemas.ts'
 import {
+  HerdrLocalizedSummarySchema,
+  HerdrReplySuggestionsStateSchema,
+  HerdrStepSummariesResultSchema,
+  HerdrStepSummaryUpdateSchema,
+} from './herdr-intelligence-schemas.ts'
+import {
   HerdrApprovalSnapshotSchema,
   HerdrLivePreviewSchema,
   HerdrResolveApprovalResultSchema,
@@ -117,6 +123,27 @@ export const HERDR_TRANSCRIPT_METHODS = {
     }),
     result: z.array(HerdrSlashCommandSchema),
   },
+  getReplySuggestions: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('getReplySuggestions'),
+      terminal: terminalSchema,
+    }),
+    result: HerdrReplySuggestionsStateSchema,
+  },
+  getStepSummaries: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('getStepSummaries'),
+      terminal: terminalSchema,
+      keys: z
+        .array(identifierString('keys', 64), {
+          error: 'keys must be an array of segment keys',
+        })
+        .max(100, { error: 'keys exceeds 100 entries' }),
+    }),
+    result: HerdrStepSummariesResultSchema,
+  },
 }
 
 export const HERDR_TRANSCRIPT_MODELS = {
@@ -124,6 +151,10 @@ export const HERDR_TRANSCRIPT_MODELS = {
   HerdrTranscriptState: HerdrTranscriptStateSchema,
   HerdrTranscriptCandidate: HerdrTranscriptCandidateSchema,
   HerdrSlashCommand: HerdrSlashCommandSchema,
+  HerdrReplySuggestionsState: HerdrReplySuggestionsStateSchema,
+  HerdrLocalizedSummary: HerdrLocalizedSummarySchema,
+  HerdrStepSummaryUpdate: HerdrStepSummaryUpdateSchema,
+  HerdrStepSummariesResult: HerdrStepSummariesResultSchema,
   HerdrApprovalSnapshot: HerdrApprovalSnapshotSchema,
   HerdrResolveApprovalInput: HerdrResolveApprovalInputSchema,
   HerdrResolveApprovalResult: HerdrResolveApprovalResultSchema,

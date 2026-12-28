@@ -190,6 +190,13 @@ const CanonicalStepItemSchema = z
   ])
   .meta({ id: 'CanonicalStepItem' })
 
+export const HerdrLocalizedSummarySchema = z
+  .object({
+    en: z.string(),
+    zh: z.string(),
+  })
+  .meta({ id: 'HerdrLocalizedSummary' })
+
 const CanonicalTurnStepGroupSchema = z
   .object({
     id: z.string(),
@@ -199,6 +206,8 @@ const CanonicalTurnStepGroupSchema = z
     runningCount: z.number().int(),
     errorCount: z.number().int(),
     summaryLabel: z.string(),
+    segmentKey: z.string().optional(),
+    localizedSummary: HerdrLocalizedSummarySchema.optional(),
   })
   .meta({ id: 'CanonicalTurnStepGroup' })
 
@@ -386,6 +395,7 @@ export const CANONICAL_PROTOCOL_MODELS = {
   ChatMessage: ChatMessageSchema,
   ComposerAttachment: ComposerAttachmentSchema,
   CanonicalStepItem: CanonicalStepItemSchema,
+  HerdrLocalizedSummary: HerdrLocalizedSummarySchema,
   CanonicalTurnStepGroup: CanonicalTurnStepGroupSchema,
   CanonicalTurnSegment: CanonicalTurnSegmentSchema,
   CanonicalDisplayArtifactKind: CanonicalDisplayArtifactKindSchema,
