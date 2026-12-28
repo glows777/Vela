@@ -28,10 +28,11 @@ enum UsageVisualStyle {
         }
     }
 
+    /// WCAG AA amber warning tone (`#9A580B` = 5.56:1 on white; `#E8B566` on dark surface).
     static func warningColor(colorScheme: ColorScheme) -> Color {
         colorScheme == .dark
             ? Color(red: 0.910, green: 0.710, blue: 0.400)
-            : Color(red: 0.702, green: 0.420, blue: 0.090)
+            : Color(red: 0.604, green: 0.345, blue: 0.043)
     }
 
     static func quotaColor(

@@ -235,8 +235,12 @@ struct UsageDailyChartCard: View {
                     HStack(spacing: 4) {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
-                        Text(VelaL10n.r("Clear day", locale: locale))
-                            .font(.caption2.weight(.semibold))
+                        Text(
+                            column.isMonthBucket
+                                ? VelaL10n.r("Clear", locale: locale)
+                                : VelaL10n.r("Clear day", locale: locale)
+                        )
+                        .font(.caption2.weight(.semibold))
                     }
                     .foregroundStyle(colors.inkSecondary)
                     .padding(.horizontal, 8)

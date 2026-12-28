@@ -1,17 +1,52 @@
-#if os(iOS)
 import Foundation
-import SwiftUI
+import Observation
 import VelaProtocol
+
+/// Minimal async transport abstraction backing `UsageController` so both live
+/// `BridgeSessionModel` on iOS and deterministic mock transports in SwiftPM tests
+/// exercise the exact same controller state machine.
+@MainActor
+public protocol UsageRPCTransport: AnyObject, Sendable {
+    var isUsageTransportConnected: Bool { get }
+
+    func usageGetStats(
+        period: UsagePeriod?,
+        date: String?,
+        engine: UsageEngine?,
+        host: String?,
+        model: String?
+    ) async throws -> UsageStatsResponse
+
+    func usageGetQuotas(force: Bool?) async throws -> UsageQuotasResponse
+
+    func usageRefresh(
+        includeRemote: Bool?,
+        forceRemote: Bool?
+    ) async throws -> UsageRefreshResult
+
+    func usageGetPreferences() async throws -> UsagePreferences
+
+    func usageSetIncludedEngines(
+        _ includedEngines: [String: Bool]
+    ) async throws -> UsagePreferences
+}
 
 /// Native `@MainActor @Observable` controller for Vela Usage stats, Live Quotas,
 /// interactive day inspection, and flat-rate subscription pricing preferences.
 @MainActor
 @Observable
 public final class UsageController {
-    private let session: BridgeSessionModel
+    private let transport: any UsageRPCTransport
     private var statsGeneration: UInt64 = 0
-    private var dayDrillGeneration: UInt64 = 0
+    private var quotasGeneration: UInt64 = 0
     private var prefsGeneration: UInt64 = 0
+    private var lastConfirmedPrefsGeneration: UInt64 = 0
+    private var dayDrillGeneration: UInt64 = 0
+    private var dayDrillTask: Task<Void, Never>?
+
+    /// Last server-confirmed preferences (updated solely from server responses so rapid
+    /// double-toggles roll back to authoritative state rather than another optimistic write).
+    private var confirmedPreferences: UsagePreferences?
 
     public var filters = UsageFilterState(period: .week)
     public private(set) var periodStats: UsageStatsResponse?
@@ -26,11 +61,21 @@ public final class UsageController {
     public private(set) var errorMessage: String?
     public private(set) var preferencesError: String?
 
-    public init(session: BridgeSessionModel) {
-        self.session = session
+    public init(transport: any UsageRPCTransport) {
+        self.transport = transport
     }
 
+    #if os(iOS)
+    public convenience init(session: BridgeSessionModel) {
+        self.init(transport: session)
+    }
+    #endif
+
     // MARK: - Derived Projections
+
+    public var isConnected: Bool {
+        transport.isUsageTransportConnected
+    }
 
     /// Active stats for KPI cards, breakdowns, and top models: reflects single-day drill-down
     /// when a specific ISO day is inspected, otherwise the full period stats.
@@ -44,9 +89,11 @@ public final class UsageController {
         return periodStats
     }
 
+    /// Always projects against `periodStats.period` (never pending `filters.period`) so switching
+    /// from Year/All to 7D never unrolls hundreds of daily bars mid-flight or on RPC failure.
     public var chartColumns: [UsageChartColumn] {
         guard let periodStats else { return [] }
-        return UsageFormatters.chartColumns(from: periodStats.byDate, period: filters.period)
+        return UsageFormatters.chartColumns(from: periodStats.byDate, period: periodStats.period)
     }
 
     public var selectedColumn: UsageChartColumn? {
@@ -81,7 +128,7 @@ public final class UsageController {
     public var tokenDelta: Double? {
         guard let periodStats else { return nil }
         return UsageFormatters.periodTokenDelta(
-            period: filters.period,
+            period: periodStats.period,
             activityData: periodStats.activityData,
             selectedDate: filters.selectedDate
         )
@@ -90,9 +137,14 @@ public final class UsageController {
     // MARK: - Lifecycle & Queries
 
     public func loadInitial() async {
-        guard session.connectionStatus.isConnected else { return }
+        guard transport.isUsageTransportConnected else { return }
         statsGeneration &+= 1
-        let gen = statsGeneration
+        let sGen = statsGeneration
+        quotasGeneration &+= 1
+        let qGen = quotasGeneration
+        prefsGeneration &+= 1
+        let pGen = prefsGeneration
+
         isLoading = periodStats == nil
         errorMessage = nil
 
@@ -101,53 +153,86 @@ public final class UsageController {
         let host = filters.selectedHost
         let model = filters.selectedModel
 
-        async let statsTask: Result<UsageStatsResponse, Error> = capture {
-            try await self.session.usageGetStats(
+        async let statsDone: Void = fetchInitialStats(
+            period: period,
+            engine: engine,
+            host: host,
+            model: model,
+            generation: sGen
+        )
+        async let quotasDone: Void = fetchInitialQuotas(generation: qGen)
+        async let prefsDone: Void = fetchInitialPreferences(generation: pGen)
+        _ = await (statsDone, quotasDone, prefsDone)
+    }
+
+    private func fetchInitialStats(
+        period: UsagePeriod,
+        engine: UsageEngine?,
+        host: String?,
+        model: String?,
+        generation: UInt64
+    ) async {
+        do {
+            let loaded = try await transport.usageGetStats(
                 period: period,
+                date: nil,
                 engine: engine,
                 host: host,
                 model: model
             )
-        }
-        async let quotasTask: UsageQuotasResponse? = try? self.session.usageGetQuotas(force: false)
-        async let prefsTask: UsagePreferences? = try? self.session.usageGetPreferences()
-
-        let (statsResult, fetchedQuotas, fetchedPrefs) = await (statsTask, quotasTask, prefsTask)
-        guard !Task.isCancelled, gen == statsGeneration else { return }
-
-        isLoading = false
-        if let fetchedQuotas { quotas = fetchedQuotas }
-        if let fetchedPrefs { preferences = fetchedPrefs }
-
-        switch statsResult {
-        case .success(let loaded):
+            guard !Task.isCancelled, generation == statsGeneration else { return }
+            isLoading = false
             periodStats = loaded
             errorMessage = nil
-        case .failure(let error):
+            pruneInvalidSelectedDate()
+        } catch is CancellationError {
+            if generation == statsGeneration { isLoading = false }
+        } catch {
+            guard generation == statsGeneration else { return }
+            isLoading = false
             errorMessage = error.localizedDescription
         }
     }
 
+    private func fetchInitialQuotas(generation: UInt64) async {
+        guard let fetched = try? await transport.usageGetQuotas(force: false) else { return }
+        guard !Task.isCancelled, generation == quotasGeneration else { return }
+        quotas = fetched
+    }
+
+    private func fetchInitialPreferences(generation: UInt64) async {
+        guard let fetched = try? await transport.usageGetPreferences() else { return }
+        guard !Task.isCancelled, generation == prefsGeneration else { return }
+        recordConfirmedPreferences(fetched, generation: generation)
+        preferences = fetched
+    }
+
     public func reloadStats() async {
-        guard session.connectionStatus.isConnected else { return }
+        guard transport.isUsageTransportConnected else { return }
         statsGeneration &+= 1
-        dayDrillGeneration &+= 1
         let gen = statsGeneration
+        cancelDayDrill()
         dayDrillStats = nil
-        isLoadingDayDrill = false
         if periodStats == nil { isLoading = true }
         errorMessage = nil
 
+        let period = filters.period
+        let engine = filters.selectedEngine
+        let host = filters.selectedHost
+        let model = filters.selectedModel
+
         do {
-            let loaded = try await session.usageGetStats(
-                period: filters.period,
-                engine: filters.selectedEngine,
-                host: filters.selectedHost,
-                model: filters.selectedModel
+            let loaded = try await transport.usageGetStats(
+                period: period,
+                date: nil,
+                engine: engine,
+                host: host,
+                model: model
             )
             guard !Task.isCancelled, gen == statsGeneration else { return }
             periodStats = loaded
             errorMessage = nil
+            pruneInvalidSelectedDate()
         } catch is CancellationError {
             return
         } catch {
@@ -187,93 +272,150 @@ public final class UsageController {
     /// single-day breakdowns/models from the host while keeping the period chart intact.
     public func selectChartDate(_ date: String?) async {
         guard let date else {
-            dayDrillGeneration &+= 1
+            cancelDayDrill()
             filters.clearSelectedDay()
             dayDrillStats = nil
-            isLoadingDayDrill = false
+            errorMessage = nil
             return
         }
         guard let column = chartColumns.first(where: { $0.date == date }) else { return }
         filters.selectedDate = date
         if column.isMonthBucket {
-            dayDrillGeneration &+= 1
+            cancelDayDrill()
             dayDrillStats = nil
-            isLoadingDayDrill = false
+            errorMessage = nil
             return
         }
-        if filters.period == .day, periodStats?.startDate == date {
+        if periodStats?.period == .day, periodStats?.startDate == date {
+            cancelDayDrill()
             dayDrillStats = periodStats
-            isLoadingDayDrill = false
+            errorMessage = nil
             return
         }
         await loadDayDrill(isoDay: date)
     }
 
     private func loadDayDrill(isoDay: String) async {
-        guard session.connectionStatus.isConnected else { return }
-        dayDrillGeneration &+= 1
+        guard transport.isUsageTransportConnected else { return }
+        cancelDayDrill()
         let gen = dayDrillGeneration
         isLoadingDayDrill = true
+        errorMessage = nil
 
-        do {
-            let loaded = try await session.usageGetStats(
-                period: .day,
-                date: isoDay,
-                engine: filters.selectedEngine,
-                host: filters.selectedHost,
-                model: filters.selectedModel
-            )
-            guard !Task.isCancelled, gen == dayDrillGeneration, filters.selectedDate == isoDay else { return }
-            dayDrillStats = loaded
-        } catch is CancellationError {
-            return
-        } catch {
-            // Keep period stats visible and surface inline error cleanly.
-            if gen == dayDrillGeneration {
-                errorMessage = error.localizedDescription
+        let engine = filters.selectedEngine
+        let host = filters.selectedHost
+        let model = filters.selectedModel
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.dayDrillGeneration == gen {
+                    self.isLoadingDayDrill = false
+                    self.dayDrillTask = nil
+                }
+            }
+            do {
+                let loaded = try await self.transport.usageGetStats(
+                    period: .day,
+                    date: isoDay,
+                    engine: engine,
+                    host: host,
+                    model: model
+                )
+                guard !Task.isCancelled, gen == self.dayDrillGeneration, self.filters.selectedDate == isoDay else {
+                    return
+                }
+                self.dayDrillStats = loaded
+                self.errorMessage = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                if gen == self.dayDrillGeneration {
+                    self.errorMessage = error.localizedDescription
+                }
             }
         }
-        if gen == dayDrillGeneration {
-            isLoadingDayDrill = false
+        dayDrillTask = task
+        await task.value
+    }
+
+    private func cancelDayDrill() {
+        dayDrillGeneration &+= 1
+        dayDrillTask?.cancel()
+        dayDrillTask = nil
+        isLoadingDayDrill = false
+    }
+
+    private func pruneInvalidSelectedDate() {
+        guard let selected = filters.selectedDate else { return }
+        if !chartColumns.contains(where: { $0.date == selected }) {
+            cancelDayDrill()
+            filters.clearSelectedDay()
+            dayDrillStats = nil
         }
     }
 
     public func refreshAll() async {
-        guard session.connectionStatus.isConnected, !isRefreshing else { return }
+        guard transport.isUsageTransportConnected, !isRefreshing else { return }
         isRefreshing = true
         errorMessage = nil
         defer { isRefreshing = false }
 
-        async let refreshTask: Result<UsageRefreshResult, Error> = capture {
-            try await self.session.usageRefresh(includeRemote: true, forceRemote: true)
-        }
-        async let quotasTask: UsageQuotasResponse? = try? self.session.usageGetQuotas(force: true)
+        quotasGeneration &+= 1
+        let qGen = quotasGeneration
+        prefsGeneration &+= 1
+        let pGen = prefsGeneration
 
-        let (refreshResult, refreshedQuotas) = await (refreshTask, quotasTask)
-        if let refreshedQuotas {
+        async let refreshTask: Result<UsageRefreshResult, Error> = capture {
+            try await self.transport.usageRefresh(includeRemote: true, forceRemote: true)
+        }
+        async let quotasTask: UsageQuotasResponse? = try? self.transport.usageGetQuotas(force: true)
+        async let prefsTask: UsagePreferences? = try? self.transport.usageGetPreferences()
+
+        let (refreshResult, refreshedQuotas, refreshedPrefs) = await (refreshTask, quotasTask, prefsTask)
+        if !Task.isCancelled, qGen == quotasGeneration, let refreshedQuotas {
             quotas = refreshedQuotas
         }
+        if !Task.isCancelled, pGen == prefsGeneration, let refreshedPrefs {
+            recordConfirmedPreferences(refreshedPrefs, generation: pGen)
+            preferences = refreshedPrefs
+            preferencesError = nil
+        }
+
+        let refreshError: String?
         if case .failure(let err) = refreshResult {
-            errorMessage = err.localizedDescription
+            refreshError = err.localizedDescription
+        } else {
+            refreshError = nil
         }
 
         let inspectedDay = filters.selectedDate
         await reloadStats()
-        if let inspectedDay,
-            filters.selectedDate == inspectedDay,
-            let col = chartColumns.first(where: { $0.date == inspectedDay })
-        {
-            if !col.isMonthBucket {
-                await loadDayDrill(isoDay: inspectedDay)
+
+        if let inspectedDay, filters.selectedDate == inspectedDay {
+            if let col = chartColumns.first(where: { $0.date == inspectedDay }) {
+                if !col.isMonthBucket {
+                    await loadDayDrill(isoDay: inspectedDay)
+                }
+            } else {
+                cancelDayDrill()
+                filters.clearSelectedDay()
+                dayDrillStats = nil
             }
+        }
+
+        if errorMessage == nil, let refreshError {
+            errorMessage = refreshError
         }
     }
 
     public func setIncluded(_ included: Bool, for engine: UsageEngine) async {
-        guard session.connectionStatus.isConnected else { return }
+        guard transport.isUsageTransportConnected else {
+            preferencesError = VelaL10n.tr("Host Bridge Offline")
+            return
+        }
         prefsGeneration &+= 1
         let gen = prefsGeneration
-        let previous = preferences
         var updated = effectiveIncludedEngines
         updated[engine.rawValue] = included
         preferences = UsagePreferences(includedEngines: updated)
@@ -281,7 +423,8 @@ public final class UsageController {
         isUpdatingPreferences = true
 
         do {
-            let saved = try await session.usageSetIncludedEngines(updated)
+            let saved = try await transport.usageSetIncludedEngines(updated)
+            recordConfirmedPreferences(saved, generation: gen)
             guard !Task.isCancelled, gen == prefsGeneration else { return }
             preferences = saved
             isUpdatingPreferences = false
@@ -295,12 +438,23 @@ public final class UsageController {
                 await loadDayDrill(isoDay: inspectedDay)
             }
         } catch is CancellationError {
+            if gen == prefsGeneration {
+                preferences = confirmedPreferences
+                isUpdatingPreferences = false
+            }
             return
         } catch {
             guard gen == prefsGeneration else { return }
-            preferences = previous
+            preferences = confirmedPreferences
             preferencesError = error.localizedDescription
             isUpdatingPreferences = false
+        }
+    }
+
+    private func recordConfirmedPreferences(_ prefs: UsagePreferences, generation: UInt64) {
+        if generation >= lastConfirmedPrefsGeneration {
+            lastConfirmedPrefsGeneration = generation
+            confirmedPreferences = prefs
         }
     }
 
@@ -314,4 +468,3 @@ public final class UsageController {
         }
     }
 }
-#endif

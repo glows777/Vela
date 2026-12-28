@@ -44,16 +44,22 @@ struct UsagePlanPricingSheet: View {
                             }
                         }
                         .tint(colors.live)
+                        .disabled(!controller.isConnected)
                         .accessibilityIdentifier("usagePlanToggle_\(engine.rawValue)")
                     }
                 } header: {
                     Text(VelaL10n.r("Subscription vs API pricing", locale: locale))
                 } footer: {
                     Text(
-                        VelaL10n.r(
-                            "Mark flat-rate subscription engines as Included so they stay separate from estimated API spend.",
-                            locale: locale
-                        )
+                        controller.isConnected
+                            ? VelaL10n.r(
+                                "Mark flat-rate subscription engines as Included so they stay separate from estimated API spend.",
+                                locale: locale
+                            )
+                            : VelaL10n.r(
+                                "Reconnect to your Host Bridge to view live usage stats and subscription quotas.",
+                                locale: locale
+                            )
                     )
                 }
 

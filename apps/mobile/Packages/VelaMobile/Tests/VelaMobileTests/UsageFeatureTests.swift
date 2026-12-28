@@ -710,6 +710,25 @@ struct UsageFeatureTests {
                 bundle: bundle
             ) == "即将重置"
         )
+        // Stale rollout reset timestamp (>5 min in the past) returns nil instead of "Soon"
+        #expect(
+            VelaL10n.usageResetCountdown(
+                isoString: "2026-12-28T13:50:00Z",
+                now: now,
+                locale: en,
+                bundle: bundle
+            ) == nil
+        )
+        // >24h reset label includes localized time-of-day (with AM/PM in en_US)
+        let farReset = VelaL10n.usageResetCountdown(
+            isoString: "2026-12-31T15:18:00Z",
+            now: now,
+            locale: Locale(identifier: "en_US"),
+            bundle: bundle
+        )
+        #expect(farReset != nil && !(farReset ?? "").isEmpty)
+        #expect(VelaL10n.tr("Clear", locale: en, bundle: bundle) == "Clear")
+        #expect(VelaL10n.tr("Clear", locale: zh, bundle: bundle) == "清除")
     }
 
     private func compileVelaUIBundle() throws -> Bundle {

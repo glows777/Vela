@@ -302,4 +302,10 @@ extension BridgeSessionModel {
         try await client.usageSetIncludedEngines(includedEngines)
     }
 }
+
+extension BridgeSessionModel: UsageRPCTransport {
+    public var isUsageTransportConnected: Bool {
+        connectionStatus.isConnected
+    }
+}
 #endif

@@ -115,6 +115,7 @@ public extension VelaL10n {
 
     /// Formats a quota window reset timestamp as a compact countdown (`in 2h 14m` / `2小时14分后`)
     /// when within 24 hours, or a concise localized month/day + time when further out.
+    /// Returns `nil` for timestamps more than 5 minutes in the past (stale rollout snapshots).
     static func usageResetCountdown(
         isoString: String?,
         now: Date = Date(),
@@ -123,6 +124,9 @@ public extension VelaL10n {
     ) -> String? {
         guard let target = UsageFormatters.parseISO8601Date(isoString) else { return nil }
         let deltaSeconds = target.timeIntervalSince(now)
+        if deltaSeconds < -300 {
+            return nil
+        }
         if deltaSeconds <= 60 {
             return tr("Soon", locale: locale, bundle: bundle)
         }
@@ -138,7 +142,7 @@ public extension VelaL10n {
         let style = Date.FormatStyle(locale: locale)
             .month(.abbreviated)
             .day()
-            .hour(.twoDigits(amPM: .omitted))
+            .hour(.defaultDigits(amPM: .abbreviated))
             .minute(.twoDigits)
         return target.formatted(style)
     }
