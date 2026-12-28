@@ -1,6 +1,6 @@
 # Vela documentation
 
-Vela is a self-hosted AI coworker and multi-agent workbench. Run **Projects** for your team's Lark group chats or local repositories on a durable SQLite WAL daemon, manage local and remote coding agents across machines in Vela Desktop's **Herdr client**, or use the `pi`-style terminal CLI and TypeScript SDK directly.
+Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop** as a single-core workbench combining file-backed **Projects v2** and a multi-machine **Herdr client** over `herdr-core` (paired with native **Vela for iPhone** over the Mobile Host Bridge), or run the headless `pi`-style terminal **CLI**, TypeScript **SDK**, and SQLite WAL **`vela daemon`** for **Lark** group chats and custom channels.
 
 ## Run Vela in group chats
 
@@ -22,7 +22,7 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 
 ## Run Vela Desktop
 
-- [Vela Desktop](desktop.md): dual-layer Electron workbench combining **Projects (Local + Lark)** (Coordinator Main Session, Threads drawer, multi-engine drivers, managed Git worktrees, decision cards, FTS5 search, memory, and routines) with the multi-machine **Herdr client** (`herdr-core` local & SSH coding agents, live streaming, Model/Effort/Mode controls, `/btw` Side Chat, Context Usage Ring, `/` commands & Skills, multi-pane & `⌘J` Chat/Terminal mode switch, adaptive `Files`/`Changes`/`Commits` right sidebar, and Paper & Ink themes).
+- [Vela Desktop](desktop.md): single-core Electron workbench combining **Projects v2** (`ProjectRuntime`, file-backed under `~/.vela/projects/<slug>/` with symmetric dual floating cards, Main Coordinator, 4-state Threads, Library, Routines, 3-Tab Project Settings, and `vela project` CLI — zero `vela daemon` on cold start) with the multi-machine **Herdr client** (`herdr-core` local & SSH coding agents, pure JSONL + lossless `OSC 7599` live streaming, local/remote Git worktrees with PR/CI badges and safe cleanup, sandboxed **Artifacts** & **MCP Apps**, full-message streaming **Intelligent UI**, `Settings → Integrations` hub, **Mobile Host Bridge**, **Mono** default + multi-theme palettes, and `en` / `zh-Hans` localization).
 
 Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow the [personal Mac installation instructions](upgrading.md#personal-mac-installation) before opening a DMG. The macOS tar archive is for the updater. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory.
 
@@ -30,7 +30,7 @@ Older installations need one manual install of a release with the signed update 
 
 ## Preview Vela on iPhone
 
-Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, and Tailscale Host Bridge pairing. The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
+Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, Tailscale Host Bridge pairing, native **Projects v2** (Main Coordinator, 4-state Threads, Library, Routines, and cross-project P2P approvals), and full **Herdr** chat/terminal parity (host-projected `CanonicalDisplaySegment` rendering, native Intelligent UI & Artifact cards with zero `WKWebView`, Rewind & Branch, Scheduled Send, Sleep/Wake, Archived Chats, and cross-machine transcript search). The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
 
 ## Automate or embed Vela
 
