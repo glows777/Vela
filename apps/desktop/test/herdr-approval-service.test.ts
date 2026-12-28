@@ -2,11 +2,14 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parseLiveScreenPrompt } from '../src/main/herdr/approval-live-screen.ts'
 import { parseApprovalScreen } from '../src/main/herdr/approval-parser.ts'
 import {
   alignApprovalPrompt,
+  buildPromptFromCall,
   encodePromptKey,
   extractPendingToolCalls,
+  hasUnansweredAskUserQuestion,
   resolvePromptOptionIndex,
 } from '../src/main/herdr/approval-prompt-align.ts'
 import {
@@ -891,7 +894,7 @@ describe('Herdr approval service', () => {
     ).rejects.toThrow(TypeError)
   })
 
-  test('AlignPrompt restores clipped >12-line Bash commands, AskUserQuestion headers/descriptions, and local Claude subagent calls', () => {
+  test('AlignPrompt restores clipped >12-line Bash commands, AskUserQuestion/ask_question headers/descriptions, and local Claude subagent calls', async () => {
     const longCmd = Array.from(
       { length: 16 },
       (_, i) => `echo "step-${i + 1}"`,
@@ -957,6 +960,92 @@ describe('Herdr approval service', () => {
     expect(alignedAsk.options?.[0]?.detail).toBe('Safe canary cluster')
     expect(alignedAsk.options?.[1]?.detail).toBe('Live traffic')
     expect(alignedAsk.options?.[2]?.freeText).toBe(true)
+
+    // Antigravity `ask_question` aligns full question/options, supports is_multi_select, and recovers fake-done
+    const agyCalls = [
+      {
+        id: 'agy:s1:t0',
+        name: 'ask_question',
+        input: {
+          questions: [
+            {
+              header: 'Rollout',
+              question: 'Which environments should receive the hotfix build?',
+              is_multi_select: true,
+              options: [
+                'Staging',
+                { label: 'Production', description: 'Live traffic' },
+              ],
+            },
+          ],
+        },
+      },
+    ]
+    expect(hasUnansweredAskUserQuestion(agyCalls)).toBe(true)
+
+    const agyScreen = [
+      'Which environments should receive…',
+      '❯ 1. [ ] Staging',
+      '  2. [ ] Production',
+      'Enter to confirm · Space to toggle · Esc to cancel',
+    ].join('\n')
+    const agyParsed = parseApprovalScreen({
+      screen: agyScreen,
+      kind: 'question',
+      engine: 'agy',
+    })
+    const agyAligned = alignApprovalPrompt(agyParsed, agyCalls)!
+    expect(agyAligned.title).toBe(
+      'Which environments should receive the hotfix build?',
+    )
+    expect(agyAligned.header).toBe('Rollout')
+    expect(agyAligned.options?.[0]?.label).toBe('Staging')
+    expect(agyAligned.options?.[1]?.detail).toBe('Live traffic')
+
+    const agyFromCall = buildPromptFromCall(agyCalls, agyScreen, 'question')!
+    expect(agyFromCall.title).toBe(
+      'Which environments should receive the hotfix build?',
+    )
+    expect(agyFromCall.header).toBe('Rollout')
+    expect(agyFromCall.options).toEqual([
+      {
+        number: '1',
+        label: 'Staging',
+        keys: ['1', 'enter'],
+        checked: false,
+      },
+      {
+        number: '2',
+        label: 'Production',
+        keys: ['2', 'enter'],
+        detail: 'Live traffic',
+        checked: false,
+      },
+    ])
+
+    const fakeDoneAgy = await parseLiveScreenPrompt({
+      screen: agyScreen,
+      terminal: makeTerminal({
+        address: 'agy-q',
+        engine: 'agy',
+        argv: ['agy'],
+        foreground: {
+          pid: 500,
+          name: 'agy',
+          argv: ['agy'],
+          cwd: '/workspace/app',
+        },
+        status: { state: 'done', app: 'agy' },
+      }),
+      allowUnreported: true,
+      readPendingCalls: async () => agyCalls,
+    })
+    expect(fakeDoneAgy.unreported).toBe(true)
+    expect(fakeDoneAgy.statusKind).toBe('question')
+    expect(fakeDoneAgy.parsed?.title).toBe(
+      'Which environments should receive the hotfix build?',
+    )
+    expect(fakeDoneAgy.parsed?.options?.[1]?.detail).toBe('Live traffic')
 
     // Local Claude subagent transcript tail reader handles `isSidechain: true`
     const dir = makeTempDir()

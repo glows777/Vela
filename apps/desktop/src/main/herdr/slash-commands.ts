@@ -283,34 +283,78 @@ function scanMarkdownCommands(
   }
 }
 
+function resolveSkillSubdir(
+  dirRealPath: string,
+  subPath: string,
+  allowedSharedRoot: string | null,
+): { path: string; realRoot: string } | null {
+  let subStat: ReturnType<typeof lstatSync>
+  try {
+    subStat = lstatSync(subPath, { throwIfNoEntry: false })
+  } catch {
+    return null
+  }
+  if (!subStat) return null
+
+  if (subStat.isSymbolicLink()) {
+    // Allow managed home-level skill symlinks (e.g. ~/.gemini/config/skills/<id>
+    // -> ~/.agents/skills/<id>) ONLY when the resolved target is a real directory
+    // strictly inside the verified non-symlink ~/.agents/skills root.
+    if (!allowedSharedRoot) return null
+    let realSub: string
+    try {
+      realSub = realpathSync(subPath)
+    } catch {
+      return null
+    }
+    if (!isStrictlyInside(allowedSharedRoot, realSub)) return null
+    let targetStat: ReturnType<typeof lstatSync>
+    try {
+      targetStat = lstatSync(realSub, { throwIfNoEntry: false })
+    } catch {
+      return null
+    }
+    if (
+      !targetStat ||
+      targetStat.isSymbolicLink() ||
+      !targetStat.isDirectory()
+    ) {
+      return null
+    }
+    return { path: realSub, realRoot: realSub }
+  }
+
+  if (!subStat.isDirectory()) return null
+  let realSub: string
+  try {
+    realSub = realpathSync(subPath)
+  } catch {
+    return null
+  }
+  if (!isStrictlyInside(dirRealPath, realSub)) return null
+  return { path: subPath, realRoot: dirRealPath }
+}
+
 function scanSkillDirectories(
   dir: { path: string; realPath: string },
   prefixSkill: boolean,
   out: HerdrSlashCommand[],
   seenNames: Set<string>,
   maxTotal: number,
+  allowedSharedRoot: string | null,
 ): void {
   for (const entry of listSafeDirEntries(dir.path)) {
     if (out.length >= maxTotal) return
-    const subPath = join(dir.path, entry)
-    let subStat: ReturnType<typeof lstatSync>
-    try {
-      subStat = lstatSync(subPath, { throwIfNoEntry: false })
-    } catch {
-      continue
-    }
-    if (!subStat || subStat.isSymbolicLink() || !subStat.isDirectory()) continue
-    let realSub: string
-    try {
-      realSub = realpathSync(subPath)
-    } catch {
-      continue
-    }
-    if (!isStrictlyInside(dir.realPath, realSub)) continue
+    const target = resolveSkillSubdir(
+      dir.realPath,
+      join(dir.path, entry),
+      allowedSharedRoot,
+    )
+    if (!target) continue
 
     const content = readContainedRegularFile(
-      dir.realPath,
-      join(subPath, 'SKILL.md'),
+      target.realRoot,
+      join(target.path, 'SKILL.md'),
     )
     if (content === null) continue
     const parsed = parseFrontmatterAndBody(content)
@@ -353,6 +397,13 @@ export function discoverLocalHerdrCommands(options: {
     ),
   )
   const prefixSkill = adapter.prefixDiscoveredSkills ?? false
+  const resolvedHome =
+    options.homeDir && isAbsolute(options.homeDir)
+      ? resolve(options.homeDir)
+      : ''
+  const sharedSkillsRoot =
+    resolveContainedDirectory(options.homeDir, ['.agents', 'skills'])
+      ?.realPath ?? null
   const specs = adapter.buildCommandScanSpecs(
     options.homeDir,
     options.cwd?.trim() ?? '',
@@ -364,7 +415,18 @@ export function discoverLocalHerdrCommands(options: {
     if (spec.kind === 'markdown') {
       scanMarkdownCommands(resolved, discovered, seenNames, limit)
     } else {
-      scanSkillDirectories(resolved, prefixSkill, discovered, seenNames, limit)
+      const allowedSharedRoot =
+        resolvedHome && resolve(spec.baseDir) === resolvedHome
+          ? sharedSkillsRoot
+          : null
+      scanSkillDirectories(
+        resolved,
+        prefixSkill,
+        discovered,
+        seenNames,
+        limit,
+        allowedSharedRoot,
+      )
     }
   }
   return [...builtins, ...discovered]

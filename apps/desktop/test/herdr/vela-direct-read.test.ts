@@ -830,4 +830,147 @@ describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 v
     expect(existsSync(`${dbPath}-wal`)).toBe(false)
     expect(existsSync(`${dbPath}-shm`)).toBe(false)
   })
+
+  test('resolves local vela contextUsage maxTokens and percent across config.json, models.json, catalog, heuristic, and unknown models', async () => {
+    const agentDir = makeTempDir('vela-ctx-ring-')
+    const { db } = createRealVelaDb(agentDir)
+    try {
+      const insertSess = db.prepare(
+        `INSERT INTO sessions (id, project_id, kind, driver, name, archived, model, thinking_level, leaf_message_id, state, created_at, updated_at)
+         VALUES (?, NULL, 'chat', 'vela', ?, 0, ?, 'medium', ?, 'idle', '2026-12-28T01:00:00.000Z', '2026-12-28T01:05:00.000Z')`,
+      )
+      const insertMsg = db.prepare(
+        `INSERT INTO vela_messages (session_id, id, parent_id, seq, run_id, kind, role, content_json, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at)
+         VALUES (?, ?, NULL, 1, 'r1', 'message', 'assistant', ?, ?, ?, ?, ?, '2026-12-28T01:01:00.000Z')`,
+      )
+      const addSession = (id: string, model: string | null, tokens: number) => {
+        insertSess.run(id, id, model, `${id}-m1`)
+        insertMsg.run(
+          id,
+          `${id}-m1`,
+          JSON.stringify({
+            role: 'assistant',
+            content: [{ type: 'text', text: 'ok' }],
+          }),
+          tokens,
+          0,
+          0,
+          0,
+        )
+      }
+
+      addSession('s-catalog', 'deepseek/deepseek-flash', 820_000)
+      addSession('s-config', 'magpie/deepseek/deepseek-flash', 860_000)
+      addSession('s-override', 'anthropic/claude-sonnet-4-6', 160_000)
+      addSession('s-legacy', 'local-gw/my-local-model', 54_000)
+      addSession('s-heuristic', 'proxy/gpt-4o-custom', 64_000)
+      addSession('s-unknown', 'custom/unrecognized-model', 42_000)
+      addSession('s-nomodel', null, 12_000)
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    } finally {
+      db.close()
+    }
+
+    writeFileSync(
+      join(agentDir, 'config.json'),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            api: 'openai-completions',
+            baseUrl: 'https://example.invalid/v1',
+            models: [
+              { id: 'deepseek/deepseek-flash', contextWindow: 1_048_576 },
+            ],
+          },
+          anthropic: {
+            models: [{ id: 'claude-sonnet-4-6', contextWindow: 200_000 }],
+          },
+        },
+      }),
+    )
+    writeFileSync(
+      join(agentDir, 'models.json'),
+      JSON.stringify({
+        providers: {
+          'local-gw': {
+            models: [{ id: 'my-local-model', contextWindow: 65_536 }],
+          },
+        },
+      }),
+    )
+
+    const catalog = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-catalog',
+      recent: true,
+    })
+    expect(catalog.contextUsage).toEqual({
+      usedTokens: 820_000,
+      maxTokens: 1_000_000,
+      percent: 82,
+    })
+
+    const configured = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-config',
+      recent: true,
+    })
+    expect(configured.contextUsage).toEqual({
+      usedTokens: 860_000,
+      maxTokens: 1_048_576,
+      percent: 82,
+    })
+
+    // config.json explicit contextWindow overrides built-in catalog (200k instead of 1M)
+    const overridden = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-override',
+      recent: true,
+    })
+    expect(overridden.contextUsage).toEqual({
+      usedTokens: 160_000,
+      maxTokens: 200_000,
+      percent: 80,
+    })
+
+    // Legacy models.json custom contextWindow fallback
+    const legacy = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-legacy',
+      recent: true,
+    })
+    expect(legacy.contextUsage).toEqual({
+      usedTokens: 54_000,
+      maxTokens: 65_536,
+      percent: 82,
+    })
+
+    // Heuristic inferKnownContextWindow fallback for non-catalog known families
+    const heuristic = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-heuristic',
+      recent: true,
+    })
+    expect(heuristic.contextUsage).toEqual({
+      usedTokens: 64_000,
+      maxTokens: 128_000,
+      percent: 50,
+    })
+
+    // Completely unknown / absent model degrades gracefully to null maxTokens & percent
+    const unknown = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-unknown',
+      recent: true,
+    })
+    expect(unknown.contextUsage).toEqual({
+      usedTokens: 42_000,
+      maxTokens: null,
+      percent: null,
+    })
+
+    const noModel = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-nomodel',
+      recent: true,
+    })
+    expect(noModel.contextUsage).toEqual({
+      usedTokens: 12_000,
+      maxTokens: null,
+      percent: null,
+    })
+  })
 })

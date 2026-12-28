@@ -497,6 +497,199 @@ describe('Herdr local Skills and prompt-template discovery', () => {
     expect(discoveredCount).toBe(HERDR_MAX_DISCOVERED_COMMANDS)
   })
 
+  test('discovers agy project ancestor skills/workflows up to .git root, global ~/.gemini/config, user ~/.gemini/skills & ~/.agents/skills, and managed shared symlinks safely', () => {
+    const root = makeTempDir('vela-herdr-agy-cmds-')
+    const home = join(root, 'home')
+    const outside = join(root, 'outside')
+    const repo = join(home, 'work', 'repo')
+    const nestedCwd = join(repo, 'apps', 'desktop')
+    const nonGitCwd = join(home, 'scratch', 'sub')
+
+    // Parent above repo (must NOT be scanned once repo/.git stops the walk)
+    mkdirSync(join(home, 'work', '.agents', 'skills', 'above-git'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, 'work', '.agents', 'skills', 'above-git', 'SKILL.md'),
+      '---\ndescription: Should stop at git root\n---\n',
+    )
+
+    // Git worktree marker (.git as a regular file) at repo root
+    mkdirSync(nestedCwd, { recursive: true })
+    writeFileSync(join(repo, '.git'), 'gitdir: /tmp/fake-gitdir\n')
+
+    // Nested project skills & workflows (highest precedence)
+    mkdirSync(join(nestedCwd, '.agents', 'skills', 'shared-name'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(nestedCwd, '.agents', 'skills', 'shared-name', 'SKILL.md'),
+      '---\ndescription: Nested .agents skill wins\n---\n',
+    )
+    mkdirSync(join(nestedCwd, '_agents', 'skills', 'underscore-skill'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(nestedCwd, '_agents', 'skills', 'underscore-skill', 'SKILL.md'),
+      '---\ndescription: Underscore agents skill\n---\n',
+    )
+    mkdirSync(join(repo, '.agent', 'workflows'), { recursive: true })
+    writeFileSync(
+      join(repo, '.agent', 'workflows', 'deploy.md'),
+      '---\ndescription: Repo deploy workflow\n---\n',
+    )
+    mkdirSync(join(repo, '_agent', 'workflows'), { recursive: true })
+    writeFileSync(
+      join(repo, '_agent', 'workflows', 'triage.md'),
+      '---\ndescription: Repo triage workflow\n---\n',
+    )
+
+    // Global ~/.gemini/config/{skills,global_workflows,workflows}
+    mkdirSync(join(home, '.gemini', 'config', 'skills'), { recursive: true })
+    mkdirSync(join(home, '.gemini', 'config', 'global_workflows'), {
+      recursive: true,
+    })
+    mkdirSync(join(home, '.gemini', 'config', 'workflows'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, '.gemini', 'config', 'global_workflows', 'release.md'),
+      '---\ndescription: Global release workflow\n---\n',
+    )
+    writeFileSync(
+      join(home, '.gemini', 'config', 'workflows', 'lint-fix.md'),
+      '---\ndescription: Config workflows command\n---\n',
+    )
+
+    // User ~/.gemini/skills & canonical ~/.agents/skills
+    mkdirSync(join(home, '.gemini', 'skills', 'gemini-only'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, '.gemini', 'skills', 'gemini-only', 'SKILL.md'),
+      '---\ndescription: User gemini skill\n---\n',
+    )
+    mkdirSync(join(home, '.gemini', 'skills', 'vela-project'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, '.gemini', 'skills', 'vela-project', 'SKILL.md'),
+      '---\ndescription: Stale copy shadowed by ~/.gemini/config/skills symlink\n---\n',
+    )
+    mkdirSync(join(home, '.agents', 'skills', 'vela-project'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, '.agents', 'skills', 'vela-project', 'SKILL.md'),
+      '---\ndescription: Managed shared vela-project skill\n---\n',
+    )
+    mkdirSync(join(home, '.agents', 'skills', 'shared-name'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(home, '.agents', 'skills', 'shared-name', 'SKILL.md'),
+      '---\ndescription: Lower-precedence home skill\n---\n',
+    )
+
+    // Managed symlink (~/.gemini/config/skills/vela-project -> ~/.agents/skills/vela-project)
+    symlinkSync(
+      join(home, '.agents', 'skills', 'vela-project'),
+      join(home, '.gemini', 'config', 'skills', 'vela-project'),
+    )
+
+    // Security checks: outside symlink in ~/.gemini/config/skills & project symlink into ~/.agents/skills must BOTH be rejected
+    mkdirSync(join(outside, 'evil-skill'), { recursive: true })
+    writeFileSync(
+      join(outside, 'evil-skill', 'SKILL.md'),
+      '---\ndescription: Escaped skill\n---\n',
+    )
+    symlinkSync(
+      join(outside, 'evil-skill'),
+      join(home, '.gemini', 'config', 'skills', 'escaped-skill'),
+    )
+    symlinkSync(
+      join(home, '.agents', 'skills', 'vela-project'),
+      join(nestedCwd, '.agents', 'skills', 'proj-symlink'),
+    )
+
+    const agyCmds = discoverLocalHerdrCommands({
+      engine: 'agy',
+      homeDir: home,
+      cwd: nestedCwd,
+    })
+    const byName = new Map(agyCmds.map((c) => [c.name, c]))
+
+    expect(byName.get('shared-name')).toEqual({
+      name: 'shared-name',
+      description: 'Nested .agents skill wins',
+      source: 'skill',
+    })
+    expect(byName.get('underscore-skill')).toEqual({
+      name: 'underscore-skill',
+      description: 'Underscore agents skill',
+      source: 'skill',
+    })
+    expect(byName.get('deploy')).toEqual({
+      name: 'deploy',
+      description: 'Repo deploy workflow',
+      source: 'prompt',
+    })
+    expect(byName.get('triage')).toEqual({
+      name: 'triage',
+      description: 'Repo triage workflow',
+      source: 'prompt',
+    })
+    expect(byName.get('release')).toEqual({
+      name: 'release',
+      description: 'Global release workflow',
+      source: 'prompt',
+    })
+    expect(byName.get('lint-fix')).toEqual({
+      name: 'lint-fix',
+      description: 'Config workflows command',
+      source: 'prompt',
+    })
+    expect(byName.get('gemini-only')).toEqual({
+      name: 'gemini-only',
+      description: 'User gemini skill',
+      source: 'skill',
+    })
+    // Managed symlink in ~/.gemini/config/skills wins over ~/.gemini/skills and is not duplicated
+    expect(byName.get('vela-project')).toEqual({
+      name: 'vela-project',
+      description: 'Managed shared vela-project skill',
+      source: 'skill',
+    })
+    expect(agyCmds.filter((c) => c.name === 'vela-project')).toHaveLength(1)
+
+    // Stopped at repo/.git and rejected unsafe symlinks
+    expect(byName.has('above-git')).toBe(false)
+    expect(byName.has('escaped-skill')).toBe(false)
+    expect(byName.has('proj-symlink')).toBe(false)
+
+    // Non-git cwd inside $HOME must not escape into or above $HOME (preserving global > ~/.agents precedence)
+    mkdirSync(join(nonGitCwd, '.agent', 'skills', 'scratch-skill'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(nonGitCwd, '.agent', 'skills', 'scratch-skill', 'SKILL.md'),
+      '---\ndescription: Non-git scratch skill\n---\n',
+    )
+    const nonGitCmds = discoverLocalHerdrCommands({
+      engine: 'agy',
+      homeDir: home,
+      cwd: nonGitCwd,
+    })
+    const nonGitByName = new Map(nonGitCmds.map((c) => [c.name, c]))
+    expect(nonGitByName.get('scratch-skill')?.description).toBe(
+      'Non-git scratch skill',
+    )
+    expect(nonGitByName.get('vela-project')?.description).toBe(
+      'Managed shared vela-project skill',
+    )
+    expect(nonGitByName.has('above-git')).toBe(false)
+  })
+
   test('caches local discovery for 5 minutes keyed by (engine, cwd) and skips local scans for remote terminals', () => {
     const root = makeTempDir('vela-herdr-cache-')
     const home = join(root, 'home')

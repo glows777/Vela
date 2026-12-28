@@ -87,6 +87,7 @@ function isPureTrailingReceipt(
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set([
   'AskUserQuestion',
   'ask_user_question',
+  'ask_question',
 ])
 
 /** True when `name` is an interactive user-question tool that pauses for a human answer. */

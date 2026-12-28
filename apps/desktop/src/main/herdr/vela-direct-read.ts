@@ -12,15 +12,20 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
+import { loadModels } from '@glows777/vela'
 import type { Message } from '../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../shared/herdr.ts'
 import type { HerdrModelChoice } from '../../shared/herdr-model.ts'
 import {
   asRecord,
+  buildContextUsage,
+  inferKnownContextWindow,
   isValidVelaSessionId,
   normalizeSessionTitle,
+  readPositiveNumber,
 } from './parsers/normalize.ts'
 import type { SessionCandidate } from './parsers/types.ts'
+import { readLocalBoundedNoFollow } from './safe-fs.ts'
 import {
   type BridgedMessage,
   extractContentText,
@@ -37,8 +42,14 @@ import type { RemoteVelaSessionResult } from './vela-rpc-merge.ts'
 
 const MAX_CANDIDATE_LIMIT = 50
 const MAX_LOCAL_VELA_NOTICES = 50
+const MAX_MODEL_CONFIG_BYTES = 2 * 1024 * 1024
 const LEGACY_CHANNEL_PREFIX = 'legacy_session_channel:'
 const WORKTREE_PREFIX = '[Managed worktree] '
+const RESERVED_PROVIDER_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
 
 type RawSessionRow = {
   id: string
@@ -353,9 +364,127 @@ function readFirstUserPreviewDirect(
   return mapped?.text.trim() || undefined
 }
 
+let cachedCatalogWindows: {
+  byRef: Map<string, number>
+  byId: Map<string, number>
+} | null = null
+
+function lookupCatalogContextWindow(
+  provider: string | undefined,
+  modelId: string,
+): number | null {
+  if (!cachedCatalogWindows) {
+    const byRef = new Map<string, number>()
+    const byId = new Map<string, number>()
+    try {
+      for (const [p, def] of Object.entries(
+        loadModels({ agentDir: '', providers: {} }),
+      )) {
+        for (const m of def.models ?? []) {
+          const cw = readPositiveNumber(m.contextWindow)
+          if (cw === null) continue
+          const rounded = Math.round(cw)
+          byRef.set(`${p}/${m.id}`, rounded)
+          if (!byId.has(m.id)) byId.set(m.id, rounded)
+        }
+      }
+    } catch {
+      // Fall back cleanly to heuristic lookup if catalog loading fails.
+    }
+    cachedCatalogWindows = { byRef, byId }
+  }
+  const hit =
+    (provider
+      ? cachedCatalogWindows.byRef.get(`${provider}/${modelId}`)
+      : undefined) ?? cachedCatalogWindows.byId.get(modelId)
+  if (hit !== undefined) return hit
+  if (provider && !RESERVED_PROVIDER_NAMES.has(provider)) {
+    try {
+      const probed = loadModels({
+        agentDir: '',
+        providers: { [provider]: { models: [{ id: modelId }] } },
+      })
+      const cw = readPositiveNumber(
+        probed[provider]?.models?.[0]?.contextWindow,
+      )
+      if (cw !== null) return Math.round(cw)
+    } catch {
+      // Ignore catalog probe error and fall back to heuristic.
+    }
+  }
+  return null
+}
+
+function findConfiguredContextWindow(
+  agentDir: string,
+  provider: string | undefined,
+  modelId: string,
+): number | null {
+  for (const [fileName, allowTopLevel] of [
+    ['config.json', false],
+    ['models.json', true],
+  ] as const) {
+    const raw = readLocalBoundedNoFollow(
+      join(agentDir, fileName),
+      MAX_MODEL_CONFIG_BYTES,
+      { rejectOversize: true },
+    )
+    const parsed = raw ? asRecord(safeJsonParse(raw)) : null
+    const providerMap =
+      asRecord(parsed?.providers) ?? (allowTopLevel ? parsed : null)
+    if (!providerMap) continue
+
+    const buckets: unknown[] = []
+    if (provider) {
+      if (
+        !RESERVED_PROVIDER_NAMES.has(provider) &&
+        Object.hasOwn(providerMap, provider)
+      ) {
+        buckets.push(providerMap[provider])
+      }
+    } else {
+      for (const [key, value] of Object.entries(providerMap)) {
+        if (!RESERVED_PROVIDER_NAMES.has(key)) buckets.push(value)
+      }
+    }
+
+    for (const bucket of buckets) {
+      const models = asRecord(bucket)?.models
+      if (!Array.isArray(models)) continue
+      for (const item of models) {
+        const rec = asRecord(item)
+        if (rec?.id !== modelId) continue
+        const cw = readPositiveNumber(rec.contextWindow)
+        if (cw !== null) return Math.round(cw)
+      }
+    }
+  }
+  return null
+}
+
+function resolveLocalVelaContextWindow(
+  agentDir: string,
+  model: string | null | undefined,
+): number | null {
+  const trimmed = model?.trim()
+  if (!trimmed) return null
+  const slash = trimmed.indexOf('/')
+  const provider = slash > 0 ? trimmed.slice(0, slash) : undefined
+  const modelId = slash > 0 ? trimmed.slice(slash + 1) : trimmed
+  if (!modelId) return null
+
+  return (
+    findConfiguredContextWindow(agentDir, provider, modelId) ??
+    lookupCatalogContextWindow(provider, modelId) ??
+    inferKnownContextWindow(trimmed)
+  )
+}
+
 function readLatestUsageDirect(
   db: DatabaseSync,
   sessionId: string,
+  agentDir: string,
+  model: string | null | undefined,
 ): HerdrContextUsage | undefined {
   const row = db
     .prepare(
@@ -383,11 +512,8 @@ function readLatestUsageDirect(
     (row.cache_read_tokens ?? 0) +
     (row.cache_write_tokens ?? 0)
   if (!Number.isFinite(used) || used <= 0) return undefined
-  return {
-    usedTokens: Math.round(used),
-    maxTokens: null,
-    percent: null,
-  }
+  const maxTokens = resolveLocalVelaContextWindow(agentDir, model)
+  return buildContextUsage(used, maxTokens)
 }
 
 function canonicalCwd(raw: string): string {
@@ -486,7 +612,12 @@ export async function fetchLocalVelaSessionDirect(
       prevCursor,
       model: session.model?.trim() || undefined,
       effort: session.thinking_level?.trim() || undefined,
-      contextUsage: readLatestUsageDirect(db, input.sessionId),
+      contextUsage: readLatestUsageDirect(
+        db,
+        input.sessionId,
+        agentDir,
+        session.model,
+      ),
       title: rawTitle ? normalizeSessionTitle(rawTitle) : undefined,
       unmatchedToolRows,
     })

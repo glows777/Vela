@@ -701,6 +701,167 @@ describe('Agy parser', () => {
     ])
     expect(afterReply.messages.at(-1)?.tools).toBeUndefined()
   })
+
+  test('normalizes agy ask_question inputs and formats GENERIC A1/A2 answer summaries', () => {
+    const questionsPayload = [
+      {
+        header: 'Scope',
+        question: 'Which targets should we run?',
+        options: [
+          'Unit tests',
+          { label: 'Live check', description: 'Run against real CLI' },
+        ],
+        is_multi_select: true,
+      },
+      {
+        question: 'Optional note?',
+        options: ['Skip', 'Add note'],
+        is_multi_select: false,
+      },
+      {
+        question: 'Extra detail?',
+        options: ['None'],
+      },
+    ]
+
+    const lines = jsonl([
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        status: 'DONE',
+        tool_calls: [
+          {
+            name: 'ask_question',
+            args: { questions: JSON.stringify(questionsPayload) },
+          },
+        ],
+      },
+      {
+        type: 'GENERIC',
+        step_index: 2,
+        status: 'DONE',
+        content:
+          'Created At: 2026-12-28T10:00:00Z\nCompleted At: 2026-12-28T10:00:12Z\nDuration: 12s\nA1: Unit tests, Live check\nA2: User Skipped\nA3:   ',
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 3,
+        status: 'DONE',
+        tool_calls: [
+          {
+            name: 'ask_question',
+            args: {
+              questions: [
+                {
+                  question: 'Proceed now?',
+                  options: ['Yes', 'No'],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        type: 'GENERIC',
+        step_index: 4,
+        status: 'DONE',
+        content:
+          'Created At: 2026-12-28T10:01:00Z\nCompleted At: 2026-12-28T10:01:05Z\n\nA1: User Skipped',
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 5,
+        status: 'DONE',
+        tool_calls: [
+          {
+            name: 'ask_question',
+            args: {
+              questions: [{ question: 'Fallback case?', options: ['A'] }],
+            },
+          },
+        ],
+      },
+      {
+        type: 'GENERIC',
+        step_index: 6,
+        status: 'DONE',
+        content:
+          'Created At: 2026-12-28T10:02:00Z\nDuration: 2s\nPrompt cancelled before response',
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 7,
+        status: 'DONE',
+        tool_calls: [
+          {
+            name: 'ask_question',
+            args: {
+              questions: [
+                {
+                  question: 'Still waiting?',
+                  options: ['Option A'],
+                  is_multi_select: true,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ])
+
+    const res = parseAgyTranscript(lines, 'agy-ask')
+    expect(res.messages).toHaveLength(4)
+
+    const first = res.messages[0]!.tools![0]!
+    expect(first.name).toBe('ask_question')
+    expect(first.status).toBe('done')
+    expect(first.input).toEqual({
+      questions: [
+        {
+          header: 'Scope',
+          question: 'Which targets should we run?',
+          options: [
+            { label: 'Unit tests' },
+            { label: 'Live check', description: 'Run against real CLI' },
+          ],
+          is_multi_select: true,
+          multiSelect: true,
+        },
+        {
+          question: 'Optional note?',
+          options: [{ label: 'Skip' }, { label: 'Add note' }],
+          is_multi_select: false,
+          multiSelect: false,
+        },
+        {
+          question: 'Extra detail?',
+          options: [{ label: 'None' }],
+          multiSelect: false,
+        },
+      ],
+    })
+    expect(first.output).toBe(
+      'Your questions have been answered: "Which targets should we run?"="Unit tests, Live check". You can now continue with these answers in mind.',
+    )
+
+    expect(res.messages[1]!.tools![0]!.output).toBe(
+      'The user did not answer the questions.',
+    )
+    expect(res.messages[2]!.tools![0]!.output).toBe(
+      'Prompt cancelled before response',
+    )
+    expect(res.messages[3]!.tools![0]!.status).toBe('pending')
+    expect(res.messages[3]!.tools![0]!.input).toEqual({
+      questions: [
+        {
+          question: 'Still waiting?',
+          options: [{ label: 'Option A' }],
+          is_multi_select: true,
+          multiSelect: true,
+        },
+      ],
+    })
+  })
 })
 
 describe('Pi parser', () => {

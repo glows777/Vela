@@ -23,6 +23,9 @@ const USER_REQUEST_OPEN = '<USER_REQUEST>'
 const USER_REQUEST_CLOSE = '</USER_REQUEST>'
 const METADATA_BLOCK_RE =
   /<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>/g
+const AGY_RESULT_HEAD_RE =
+  /^(?:(?:Created At|Completed At|Duration): [^\r\n]*\r?\n)+(?:\r?\n)?/
+const AGY_ANSWER_LINE_RE = /^A(\d+):\s?(.*)$/
 
 type AgyUsageSource = {
   record: Record<string, unknown>
@@ -73,8 +76,17 @@ export function stripAgyUserEnvelope(raw: string): string {
 }
 
 function unwrapAgyArgs(rawArgs: unknown): unknown {
-  const rec = asRecord(rawArgs)
-  if (!rec) return sanitizeInput(rawArgs)
+  let candidate = rawArgs
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs)
+      if (asRecord(parsed)) candidate = parsed
+    } catch {
+      return sanitizeText(rawArgs)
+    }
+  }
+  const rec = asRecord(candidate)
+  if (!rec) return sanitizeInput(candidate)
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rec)) {
     if (typeof value === 'string') {
@@ -88,6 +100,80 @@ function unwrapAgyArgs(rawArgs: unknown): unknown {
     }
   }
   return out
+}
+
+function normalizeAgyAskQuestionInput(input: unknown): unknown {
+  const rec = asRecord(input)
+  if (!rec || !Array.isArray(rec.questions)) return input
+  const questions: Record<string, unknown>[] = []
+  for (const rawQ of rec.questions) {
+    const q = asRecord(rawQ)
+    if (!q || typeof q.question !== 'string') continue
+    const rawOpts = Array.isArray(q.options) ? q.options : []
+    const options: Record<string, unknown>[] = []
+    for (const rawOpt of rawOpts) {
+      if (typeof rawOpt === 'string') {
+        options.push({ label: rawOpt })
+        continue
+      }
+      const optRec = asRecord(rawOpt)
+      if (!optRec) continue
+      const label =
+        typeof optRec.label === 'string'
+          ? optRec.label
+          : optRec.label !== undefined && optRec.label !== null
+            ? String(optRec.label)
+            : ''
+      options.push({ ...optRec, label })
+    }
+    const multiSelect = q.multiSelect === true || q.is_multi_select === true
+    questions.push({
+      ...q,
+      question: q.question,
+      options,
+      multiSelect,
+    })
+  }
+  return { ...rec, questions }
+}
+
+function formatAgyAskQuestionResult(
+  rawContent: string,
+  input: unknown,
+): string {
+  const stripped = rawContent.replace(AGY_RESULT_HEAD_RE, '').trim()
+  const rec = asRecord(input)
+  const questions = Array.isArray(rec?.questions) ? rec.questions : []
+  const pairs: string[] = []
+  let seenAnswerLine = false
+
+  for (const line of stripped.split(/\r?\n/)) {
+    const match = AGY_ANSWER_LINE_RE.exec(line)
+    if (!match) continue
+    seenAnswerLine = true
+    const idx = Number.parseInt(match[1]!, 10)
+    const q =
+      idx >= 1 && idx <= questions.length ? asRecord(questions[idx - 1]) : null
+    const text = typeof q?.question === 'string' ? q.question : null
+    const answer = match[2]!.trim()
+    if (!text || !answer || answer === 'User Skipped') continue
+    pairs.push(`"${text}"="${answer}"`)
+  }
+
+  if (!seenAnswerLine) return stripped
+  if (pairs.length === 0) return 'The user did not answer the questions.'
+  return `Your questions have been answered: ${pairs.join(', ')}. You can now continue with these answers in mind.`
+}
+
+function formatAgyToolOutput(
+  call: MessageToolCall,
+  rawContent: string,
+): string {
+  const formatted =
+    call.name === 'ask_question'
+      ? formatAgyAskQuestionResult(rawContent, call.input)
+      : rawContent
+  return sanitizeToolOutput(formatted)
 }
 
 function hasTruncatedContent(entry: Record<string, unknown>): boolean {
@@ -293,7 +379,10 @@ export function parseAgyTranscript(
 
     if (exactSequential || exactUnindexed) {
       for (let idx = 0; idx < calls.length; idx++) {
-        calls[idx]!.output = sanitizeToolOutput(generics[idx]!.content)
+        calls[idx]!.output = formatAgyToolOutput(
+          calls[idx]!,
+          generics[idx]!.content,
+        )
         calls[idx]!.status = 'done'
       }
       return
@@ -303,7 +392,7 @@ export function parseAgyTranscript(
     for (const item of generics) {
       const matched = item.toolCallId ? byId.get(item.toolCallId) : undefined
       if (matched) {
-        matched.output = sanitizeToolOutput(item.content)
+        matched.output = formatAgyToolOutput(matched, item.content)
         matched.status = 'done'
       } else {
         emitStandaloneToolOutput(item)
@@ -375,10 +464,14 @@ export function parseAgyTranscript(
         typeof call.id === 'string' && call.id
           ? call.id
           : `agy:${sessionId}:s${step.stepIndex ?? step.lineNumber}:t${idx}`
+      const unwrapped = unwrapAgyArgs(call.args)
       tools.push({
         id,
         name: call.name,
-        input: unwrapAgyArgs(call.args),
+        input:
+          call.name === 'ask_question'
+            ? normalizeAgyAskQuestionInput(unwrapped)
+            : unwrapped,
         status: 'pending',
       })
     }
