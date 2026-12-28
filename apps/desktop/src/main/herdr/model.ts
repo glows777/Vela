@@ -634,17 +634,19 @@ export function prepareRunParams(
         : input.bypassPermissions === true
           ? 'bypass'
           : undefined
-    const injectProjectContext =
+    const rawProjectRole = input.env?.VELA_PROJECT_ROLE
+    const projectContextRole =
       options?.allowProjectContext !== false &&
-      (input.env?.VELA_PROJECT_ROLE === 'main' ||
-        input.env?.VELA_PROJECT_ROLE === 'thread')
+      (rawProjectRole === 'main' || rawProjectRole === 'thread')
+        ? rawProjectRole
+        : undefined
     const prepared = prepareEngineLaunch(engine, {
       argv,
       labels,
       bypassPermissions: input.bypassPermissions === true,
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       injectHostContext: input.injectHostContext === true,
-      ...(injectProjectContext ? { injectProjectContext: true } : {}),
+      ...(projectContextRole ? { projectContextRole } : {}),
       ...(input.on !== undefined ? { on: input.on } : {}),
       ...(options?.home !== undefined ? { home: options.home } : {}),
       ...(options?.env !== undefined ? { env: options.env } : {}),

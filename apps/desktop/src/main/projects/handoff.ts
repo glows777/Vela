@@ -210,7 +210,7 @@ export function renderActiveWorkMarkdown(input: {
  * Builds the concise user-turn handoff summary + CLI pointers for a fresh Main
  * Coordinator during `Handoff Main`. Full `instructions.md`, `MEMORY.md`, and
  * `active-work.md` stay on disk and are loaded on demand via `vela project info`
- * / `memory` / `library` (guided by the static `VELA_PROJECT_SESSION_CONTEXT`
+ * / `memory` / `library` (guided by the static `VELA_PROJECT_MAIN_CONTEXT`
  * pointer and `vela-project` skill).
  */
 function buildMainHandoffBootstrapMessage(input: {
@@ -237,7 +237,7 @@ function buildMainHandoffBootstrapMessage(input: {
   sections.push(
     [
       '## Next Steps',
-      '- Run `vela project info` first to load project goal, `instructions.md`, connected repositories, updated `active-work.md`, active threads, and pending approvals.',
+      '- Run `vela project info` first to load project goal, `instructions.md`, connected repositories, updated `active-work.md`, active threads, memory index, and library overview.',
       `- Use \`vela project memory list\` / \`read MEMORY.md\` / \`search <query>\` for ${memoryScopeNote}, and \`vela project library list\` / \`read <path>\` for library files and \`Artifacts/\`.`,
     ].join('\n'),
   )

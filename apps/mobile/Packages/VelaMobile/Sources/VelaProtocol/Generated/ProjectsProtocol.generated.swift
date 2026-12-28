@@ -493,6 +493,10 @@ public extension GeneratedProtocol {
         public var pendingProposals: [ProjectThreadProposal]
         public var pendingP2PApprovals: [ProjectP2PApprovalRequest]
         public var p2pGrants: [ProjectP2PGrant]
+        public var memoryFiles: [ProjectMemoryFileSummary]?
+        public var memoryOverviewError: String?
+        public var libraryTree: ProjectLibraryTreeResult?
+        public var libraryOverviewError: String?
 
         public init(
             project: ProjectRecord,
@@ -501,7 +505,11 @@ public extension GeneratedProtocol {
             threads: [ProjectThreadRef],
             pendingProposals: [ProjectThreadProposal],
             pendingP2PApprovals: [ProjectP2PApprovalRequest],
-            p2pGrants: [ProjectP2PGrant]
+            p2pGrants: [ProjectP2PGrant],
+            memoryFiles: [ProjectMemoryFileSummary]? = nil,
+            memoryOverviewError: String? = nil,
+            libraryTree: ProjectLibraryTreeResult? = nil,
+            libraryOverviewError: String? = nil
         ) {
             self.project = project
             self.instructions = instructions
@@ -510,6 +518,10 @@ public extension GeneratedProtocol {
             self.pendingProposals = pendingProposals
             self.pendingP2PApprovals = pendingP2PApprovals
             self.p2pGrants = p2pGrants
+            self.memoryFiles = memoryFiles
+            self.memoryOverviewError = memoryOverviewError
+            self.libraryTree = libraryTree
+            self.libraryOverviewError = libraryOverviewError
         }
     }
 

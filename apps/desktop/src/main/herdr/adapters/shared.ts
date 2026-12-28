@@ -101,7 +101,7 @@ export type EngineLaunchPrepInput = {
   readonly bypassPermissions: boolean
   readonly permissionMode?: 'ask' | 'bypass'
   readonly injectHostContext?: boolean
-  readonly injectProjectContext?: boolean
+  readonly projectContextRole?: 'main' | 'thread'
   readonly on?: string
   readonly home?: string
   readonly env?: Record<string, string | undefined>

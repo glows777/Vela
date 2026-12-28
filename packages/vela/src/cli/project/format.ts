@@ -61,6 +61,171 @@ function formatThreadMeta(thread: AnyRecord): string {
   return parts.join(' | ')
 }
 
+const INFO_MEMORY_OVERVIEW_LIMIT = 20
+const INFO_LIBRARY_OVERVIEW_LIMIT = 20
+
+function formatLibraryNodeLine(node: AnyRecord, depth: number): string {
+  const indent = '  '.repeat(depth)
+  const kind = str(node.kind)
+  const name = str(node.name) || str(node.path)
+  if (kind === 'directory') return `${indent}${name}/`
+  if (kind === 'linked_folder') {
+    const broken =
+      node.broken === true
+        ? ` [BROKEN: ${str(node.brokenReason) || 'unavailable'}]`
+        : ` [linked -> ${str(node.linkedHostPath)}]`
+    return `${indent}${name}/ (${str(node.path)})${broken}`
+  }
+  const size = formatBytes(num(node.sizeBytes) ?? 0)
+  const prov: string[] = []
+  if (str(node.sourceThreadId)) prov.push(`thread:${str(node.sourceThreadId)}`)
+  if (str(node.description)) prov.push(str(node.description))
+  const suffix = prov.length > 0 ? ` — ${prov.join(' | ')}` : ''
+  return `${indent}${name} (${size}, ${str(node.path)})${suffix}`
+}
+
+function appendInfoMemorySummary(
+  lines: string[],
+  rawMemoryFiles: unknown,
+  rawError: unknown,
+): void {
+  const err = str(rawError).trim()
+  if (err) {
+    lines.push('')
+    lines.push(
+      `Memory: unavailable (${err}; run \`vela project memory list\` for details)`,
+    )
+    return
+  }
+  if (!Array.isArray(rawMemoryFiles)) return
+  const files = rawMemoryFiles.map(asRecord)
+  const indexLayers = new Set<string>()
+  const topics: AnyRecord[] = []
+  for (const file of files) {
+    const filename = str(file.filename)
+    const kind = str(file.kind)
+    const isIndex = kind === 'index' || filename.toUpperCase() === 'MEMORY.MD'
+    if (isIndex) {
+      indexLayers.add(str(file.layer) || 'project')
+    } else if (filename) {
+      topics.push(file)
+    }
+  }
+  lines.push('')
+  if (topics.length === 0 && indexLayers.size === 0) {
+    lines.push('Memory: (none)')
+    return
+  }
+  const indexNote =
+    indexLayers.size > 0 ? `, MEMORY.md in ${[...indexLayers].join('+')}` : ''
+  lines.push(`Memory (${topics.length} topic(s)${indexNote}):`)
+  if (topics.length === 0) {
+    lines.push(
+      '  (no topic files; run `vela project memory read MEMORY.md` to inspect index)',
+    )
+    return
+  }
+  for (const file of topics.slice(0, INFO_MEMORY_OVERVIEW_LIMIT)) {
+    const layer = str(file.layer) || 'project'
+    const type = str(file.type) ? ` [${str(file.type)}]` : ''
+    const name = str(file.name)
+    const desc = str(file.description) ? ` — ${str(file.description)}` : ''
+    lines.push(
+      `  - ${layer}/${str(file.filename)}${type}${name ? `: ${name}` : ''}${desc}`,
+    )
+  }
+  if (topics.length > INFO_MEMORY_OVERVIEW_LIMIT) {
+    lines.push(
+      `  ... (+${topics.length - INFO_MEMORY_OVERVIEW_LIMIT} more; run \`vela project memory list\`)`,
+    )
+  }
+}
+
+function appendInfoLibrarySummary(
+  lines: string[],
+  rawLibraryTree: unknown,
+  rawError: unknown,
+): void {
+  const err = str(rawError).trim()
+  if (err) {
+    lines.push('')
+    lines.push(
+      `Library overview: unavailable (${err}; run \`vela project library list\` for details)`,
+    )
+    return
+  }
+  if (
+    !rawLibraryTree ||
+    typeof rawLibraryTree !== 'object' ||
+    Array.isArray(rawLibraryTree)
+  ) {
+    return
+  }
+  const tree = asRecord(rawLibraryTree)
+  const totalFiles = num(tree.totalFiles) ?? 0
+  const totalFolders = num(tree.totalFolders) ?? 0
+  const linkedFolderCount = num(tree.linkedFolderCount) ?? 0
+  const brokenLinkedFolders = num(tree.brokenLinkedFolders) ?? 0
+  const brokenNote =
+    brokenLinkedFolders > 0 ? `, ${brokenLinkedFolders} broken` : ''
+  lines.push('')
+  lines.push(
+    `Library overview (shallow, max depth 1; ${totalFiles} shown file(s), ${totalFolders} folder(s), ${linkedFolderCount} linked folder(s)${brokenNote}):`,
+  )
+  const roots = asArray(tree.nodes).map(asRecord)
+  if (roots.length === 0) {
+    lines.push('  (empty)')
+    return
+  }
+
+  // Reserve slots for top-level roots first so large `Artifacts/` listings never
+  // push sibling files or linked/broken folders past the overview line limit.
+  const shownRoots = roots.slice(0, INFO_LIBRARY_OVERVIEW_LIMIT)
+  let remainingChildBudget = Math.max(
+    0,
+    INFO_LIBRARY_OVERVIEW_LIMIT - shownRoots.length,
+  )
+  const omittedTopLevel = Math.max(0, roots.length - shownRoots.length)
+  let omittedChildren = 0
+  let hasUnexpandedSubtree = false
+
+  for (const root of shownRoots) {
+    lines.push(formatLibraryNodeLine(root, 1))
+    const kind = str(root.kind)
+    if (kind === 'linked_folder' && root.broken !== true) {
+      hasUnexpandedSubtree = true
+      continue
+    }
+    if (kind !== 'directory') continue
+    const children = asArray(root.children).map(asRecord)
+    if (children.length === 0) continue
+    for (const child of children) {
+      if (str(child.kind) === 'directory') hasUnexpandedSubtree = true
+    }
+    const take = Math.min(children.length, remainingChildBudget)
+    for (const child of children.slice(0, take)) {
+      lines.push(formatLibraryNodeLine(child, 2))
+    }
+    remainingChildBudget -= take
+    if (children.length > take) {
+      const hidden = children.length - take
+      omittedChildren += hidden
+      lines.push(`    ... (+${hidden} more in ${str(root.name)}/)`)
+    }
+  }
+
+  const totalOmitted = omittedTopLevel + omittedChildren
+  if (totalOmitted > 0) {
+    lines.push(
+      `  ... (+${totalOmitted} more entries omitted; run \`vela project library list\` for full tree)`,
+    )
+  } else if (hasUnexpandedSubtree) {
+    lines.push(
+      '  Note: nested subfolders and linked folders are not expanded here; run `vela project library list` for full contents.',
+    )
+  }
+}
+
 export function formatProjectInfo(data: unknown): string {
   const rec = asRecord(data)
   const project = asRecord(rec.project)
@@ -149,6 +314,9 @@ export function formatProjectInfo(data: unknown): string {
       )
     }
   }
+
+  appendInfoMemorySummary(lines, rec.memoryFiles, rec.memoryOverviewError)
+  appendInfoLibrarySummary(lines, rec.libraryTree, rec.libraryOverviewError)
 
   const grants = asArray(rec.p2pGrants).map(asRecord)
   const pendingP2P = asArray(rec.pendingP2PApprovals).map(asRecord)
@@ -429,32 +597,13 @@ function renderLibraryNodes(
   depth: number,
   out: string[],
 ): void {
-  const indent = '  '.repeat(depth)
   for (const rawNode of nodes) {
     const node = asRecord(rawNode)
     const kind = str(node.kind)
-    const name = str(node.name) || str(node.path)
-    if (kind === 'directory') {
-      out.push(`${indent}${name}/`)
+    out.push(formatLibraryNodeLine(node, depth))
+    if (kind === 'directory' || kind === 'linked_folder') {
       renderLibraryNodes(asArray(node.children), depth + 1, out)
-      continue
     }
-    if (kind === 'linked_folder') {
-      const broken =
-        node.broken === true
-          ? ` [BROKEN: ${str(node.brokenReason) || 'unavailable'}]`
-          : ` [linked -> ${str(node.linkedHostPath)}]`
-      out.push(`${indent}${name}/ (${str(node.path)})${broken}`)
-      renderLibraryNodes(asArray(node.children), depth + 1, out)
-      continue
-    }
-    const size = formatBytes(num(node.sizeBytes) ?? 0)
-    const prov: string[] = []
-    if (str(node.sourceThreadId))
-      prov.push(`thread:${str(node.sourceThreadId)}`)
-    if (str(node.description)) prov.push(str(node.description))
-    const suffix = prov.length > 0 ? ` — ${prov.join(' | ')}` : ''
-    out.push(`${indent}${name} (${size}, ${str(node.path)})${suffix}`)
   }
 }
 

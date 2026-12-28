@@ -140,7 +140,11 @@ describe('vela project command execution & formatting', () => {
 
     const r1 = await execCmd(['info'], client)
     expect(r1.code).toBe(0)
-    expect(calls[0]!.request).toEqual({ method: 'info', projectSlug: 'alpha' })
+    expect(calls[0]!.request).toEqual({
+      method: 'info',
+      projectSlug: 'alpha',
+      includeOverview: true,
+    })
     expect(r1.stdout).toContain('Project: Alpha (alpha)')
     expect(r1.stdout).toContain('Keep changes minimal.')
     expect(r1.stdout).toContain('PR #42 (open)')
@@ -149,10 +153,295 @@ describe('vela project command execution & formatting', () => {
 
     const r2 = await execCmd(['info', '--project', 'beta', '--json'], client)
     expect(r2.code).toBe(0)
-    expect(calls[1]!.request).toEqual({ method: 'info', projectSlug: 'beta' })
+    expect(calls[1]!.request).toEqual({
+      method: 'info',
+      projectSlug: 'beta',
+      includeOverview: true,
+    })
     expect(JSON.parse(r2.stdout)).toMatchObject({
       project: { slug: 'alpha' },
     })
+    // Legacy info payloads without memoryFiles/libraryTree stay clean without spurious sections.
+    expect(r1.stdout).not.toContain('Memory (')
+    expect(r1.stdout).not.toContain('Library (')
+  })
+
+  test('info formats bounded Memory index and Library overview summaries without dumping file contents', async () => {
+    const manyMemoryTopics = Array.from({ length: 23 }, (_, idx) => ({
+      filename: `topic-${idx + 1}.md`,
+      layer: idx === 0 ? 'account' : 'project',
+      kind: 'topic',
+      name: `Topic ${idx + 1}`,
+      description: `Summary ${idx + 1}`,
+      type: idx === 0 ? 'user' : 'project',
+      sizeBytes: 120,
+      updatedAt: 1000 + idx,
+    }))
+    const manyLibraryFiles = Array.from({ length: 22 }, (_, idx) => ({
+      path: `doc-${idx + 1}.md`,
+      name: `doc-${idx + 1}.md`,
+      kind: 'file',
+      sizeBytes: 256,
+      updatedAt: 2000 + idx,
+    }))
+
+    const { client } = createFakeClient(() => ({
+      project: {
+        id: 'p_ov',
+        name: 'Overview',
+        slug: 'overview',
+        repos: [],
+        engineDefaults: {
+          coordinator: { engine: 'claude' },
+          defaultThread: { engine: 'codex' },
+        },
+        useAccountMemory: true,
+        p2pEnabled: false,
+        autoSleepIdleThreads: true,
+        pinned: false,
+        archived: false,
+      },
+      instructions: '',
+      activeWork: '',
+      threads: [],
+      pendingProposals: [],
+      pendingP2PApprovals: [],
+      p2pGrants: [],
+      memoryFiles: [
+        {
+          filename: 'MEMORY.md',
+          layer: 'project',
+          kind: 'index',
+          name: 'MEMORY.md',
+          description: 'Index',
+          sizeBytes: 400,
+          updatedAt: 1000,
+        },
+        ...manyMemoryTopics,
+      ],
+      libraryTree: {
+        rootPath: '/tmp/overview/library',
+        totalFiles: 23,
+        totalFolders: 1,
+        linkedFolderCount: 1,
+        brokenLinkedFolders: 1,
+        nodes: [
+          {
+            path: 'Artifacts',
+            name: 'Artifacts',
+            kind: 'directory',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            children: [
+              {
+                path: 'Artifacts/report.md',
+                name: 'report.md',
+                kind: 'file',
+                sizeBytes: 512,
+                updatedAt: 1000,
+                sourceThreadId: 'thr_9',
+              },
+            ],
+          },
+          {
+            path: '@linked/docs',
+            name: 'Docs',
+            kind: 'linked_folder',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            linkedHostPath: '/missing/docs',
+            broken: true,
+            brokenReason: 'not found',
+          },
+          ...manyLibraryFiles,
+        ],
+      },
+    }))
+
+    const res = await execCmd(['info'], client)
+    expect(res.code).toBe(0)
+    expect(res.stdout).toContain('Memory (23 topic(s), MEMORY.md in project):')
+    expect(res.stdout).toContain(
+      'account/topic-1.md [user]: Topic 1 — Summary 1',
+    )
+    expect(res.stdout).toContain('project/topic-20.md [project]: Topic 20')
+    expect(res.stdout).not.toContain('project/topic-21.md')
+    expect(res.stdout).toContain('(+3 more; run `vela project memory list`)')
+    expect(res.stdout).toContain(
+      'Library overview (shallow, max depth 1; 23 shown file(s), 1 folder(s), 1 linked folder(s), 1 broken):',
+    )
+    expect(res.stdout).toContain('Artifacts/')
+    expect(res.stdout).toContain('[BROKEN: not found]')
+    expect(res.stdout).toContain(
+      'more entries omitted; run `vela project library list` for full tree)',
+    )
+
+    // Shallow overview with 0 top-level files, a nested depth-1 directory, and a healthy linked folder
+    // MUST still label as shallow and prompt `vela project library list` (never look empty).
+    const { client: shallowClient } = createFakeClient(() => ({
+      project: {
+        id: 'p_sh',
+        name: 'Shallow',
+        slug: 'shallow',
+        repos: [],
+        engineDefaults: {
+          coordinator: { engine: 'claude' },
+          defaultThread: { engine: 'codex' },
+        },
+        useAccountMemory: false,
+        p2pEnabled: false,
+        autoSleepIdleThreads: true,
+        pinned: false,
+        archived: false,
+      },
+      instructions: '',
+      activeWork: '',
+      threads: [],
+      pendingProposals: [],
+      pendingP2PApprovals: [],
+      p2pGrants: [],
+      memoryFiles: [
+        {
+          filename: 'MEMORY.md',
+          layer: 'project',
+          kind: 'index',
+          name: 'MEMORY.md',
+          description: 'Index',
+          sizeBytes: 12,
+          updatedAt: 1000,
+        },
+      ],
+      libraryTree: {
+        rootPath: '/tmp/shallow/library',
+        totalFiles: 0,
+        totalFolders: 3,
+        linkedFolderCount: 1,
+        brokenLinkedFolders: 0,
+        nodes: [
+          {
+            path: 'Artifacts',
+            name: 'Artifacts',
+            kind: 'directory',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            children: [],
+          },
+          {
+            path: 'docs',
+            name: 'docs',
+            kind: 'directory',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            children: [
+              {
+                path: 'docs/sub',
+                name: 'sub',
+                kind: 'directory',
+                sizeBytes: 0,
+                updatedAt: 1000,
+                children: [],
+              },
+            ],
+          },
+          {
+            path: '@linked/design',
+            name: 'Design',
+            kind: 'linked_folder',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            linkedHostPath: '/work/design',
+            children: [],
+          },
+        ],
+      },
+    }))
+    const shallowRes = await execCmd(['info'], shallowClient)
+    expect(shallowRes.code).toBe(0)
+    expect(shallowRes.stdout).toContain(
+      '(no topic files; run `vela project memory read MEMORY.md`',
+    )
+    expect(shallowRes.stdout).toContain(
+      'Library overview (shallow, max depth 1; 0 shown file(s)',
+    )
+    expect(shallowRes.stdout).toContain(
+      'Note: nested subfolders and linked folders are not expanded here; run `vela project library list` for full contents.',
+    )
+
+    // Large Artifacts/ child list must not hide sibling top-level files or linked folders,
+    // and isolated overview errors surface loudly without breaking info.
+    const { client: busyAndErrClient } = createFakeClient(() => ({
+      project: {
+        id: 'p_be',
+        name: 'Busy',
+        slug: 'busy',
+        repos: [],
+        engineDefaults: {
+          coordinator: { engine: 'claude' },
+          defaultThread: { engine: 'codex' },
+        },
+        useAccountMemory: false,
+        p2pEnabled: false,
+        autoSleepIdleThreads: true,
+        pinned: false,
+        archived: false,
+      },
+      instructions: 'Stay focused.',
+      activeWork: '',
+      threads: [],
+      pendingProposals: [],
+      pendingP2PApprovals: [],
+      p2pGrants: [],
+      memoryOverviewError: 'Symlink rejected in memory/',
+      libraryTree: {
+        rootPath: '/tmp/busy/library',
+        totalFiles: 26,
+        totalFolders: 1,
+        linkedFolderCount: 1,
+        brokenLinkedFolders: 0,
+        nodes: [
+          {
+            path: 'Artifacts',
+            name: 'Artifacts',
+            kind: 'directory',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            children: Array.from({ length: 25 }, (_, i) => ({
+              path: `Artifacts/a-${i + 1}.md`,
+              name: `a-${i + 1}.md`,
+              kind: 'file',
+              sizeBytes: 10,
+              updatedAt: 1000,
+            })),
+          },
+          {
+            path: 'top-spec.md',
+            name: 'top-spec.md',
+            kind: 'file',
+            sizeBytes: 99,
+            updatedAt: 1000,
+          },
+          {
+            path: '@linked/refs',
+            name: 'Refs',
+            kind: 'linked_folder',
+            sizeBytes: 0,
+            updatedAt: 1000,
+            linkedHostPath: '/work/refs',
+            children: [],
+          },
+        ],
+      },
+    }))
+    const busyRes = await execCmd(['info'], busyAndErrClient)
+    expect(busyRes.code).toBe(0)
+    expect(busyRes.stdout).toContain(
+      'Memory: unavailable (Symlink rejected in memory/; run `vela project memory list` for details)',
+    )
+    expect(busyRes.stdout).toContain('top-spec.md (99 B, top-spec.md)')
+    expect(busyRes.stdout).toContain(
+      'Refs/ (@linked/refs) [linked -> /work/refs]',
+    )
+    expect(busyRes.stdout).toContain('more in Artifacts/')
   })
 
   test('filters threads by --status and supports --proposals', async () => {

@@ -133,6 +133,8 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
+        memoryOverview,
+        libraryOverview,
       ] = await Promise.all([
         runtime.store.readInstructions(slug),
         runtime.store.readActiveWork(slug),
@@ -140,6 +142,27 @@ async function dispatchProjectsRequest(
         runtime.listProposals(slug, { pendingOnly: true }),
         runtime.listPendingP2PApprovals(slug),
         runtime.listP2PGrants(slug),
+        req.includeOverview === true
+          ? runtime.memoryService
+              .listFiles(slug)
+              .then((files) => ({ ok: true as const, files }))
+              .catch((cause: unknown) => ({
+                ok: false as const,
+                error: cause instanceof Error ? cause.message : String(cause),
+              }))
+          : Promise.resolve(null),
+        req.includeOverview === true
+          ? runtime.libraryService
+              .listTree(slug, {
+                maxDepth: 1,
+                includeLinkedContents: false,
+              })
+              .then((tree) => ({ ok: true as const, tree }))
+              .catch((cause: unknown) => ({
+                ok: false as const,
+                error: cause instanceof Error ? cause.message : String(cause),
+              }))
+          : Promise.resolve(null),
       ])
       return {
         project,
@@ -149,6 +172,16 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
+        ...(memoryOverview
+          ? memoryOverview.ok
+            ? { memoryFiles: memoryOverview.files }
+            : { memoryOverviewError: memoryOverview.error }
+          : {}),
+        ...(libraryOverview
+          ? libraryOverview.ok
+            ? { libraryTree: libraryOverview.tree }
+            : { libraryOverviewError: libraryOverview.error }
+          : {}),
       }
     }
     case 'listProjects':

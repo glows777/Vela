@@ -3,7 +3,7 @@
  *
  * Aggregates:
  * 1. `intelligent-ui` and `vela-project` cross-engine skill managers (Decision 2A).
- * 2. Engine hooks (`agy` `vela-desktop-host` v1.3.0 + external Claude/Codex Herdr hooks).
+ * 2. Engine hooks (`agy` `vela-desktop-host` v1.4.0 + external Claude/Codex Herdr hooks).
  * 3. Open Artifacts 5-engine integrations (delegating to `OpenArtifactsAgentBridge`).
  * 4. Packaged Vela CLI launcher (`~/.local/bin/vela`).
  * 5. Read-only list of Vela-internal auto-materialized scripts (`vela-pi-telemetry.mjs`,
