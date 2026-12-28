@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-28
+
 ### Added
 
 - **Projects v2 Safe Lazy 7-Day Worktree GC, Same-Path Transparent Reopen, Manual Cleanup, & Safe `Delete project` Cleanup**: kept Git worktrees intact on **Mark Done** (0-PTY sleep only) and added `ProjectWorktreeGcService` to lazily remove only Vela-managed (`~/.vela/herdr-worktrees/*`), unshared, clean (`!dirty`), `landed` `done` worktrees after 7 days (never auto-deleting dirty, unmerged, unmanaged, or shared worktrees, and properly forgetting finished `relaunch-tab` sleep records); added `GitWorktreeService.recreateWorktreeAtPath` with strict managed-root and symlink containment guards so `reopenThread`, `steerThread`, and `wakeThread` transparently recreate missing or cleaned worktrees at the exact original `worktreePath` (re-attaching existing branches or cutting fresh branches off `baseRef`/default branch with `-r2` collision suffixing, re-running `.vela/worktree-setup.sh`, and re-applying 5-engine auto-trust) so path-keyed `--resume` sessions continue seamlessly; wired `reopen`, `cleanupWorktree`, `deleteProject({ cleanupWorktrees })`, and `worktreeCleanedAt` (`Int64?`) across `ProjectRuntime`, `ProjectsHostDomain`, `rpc-auth-acl`, Mobile Bridge, and generated Swift `ProjectsProtocol.generated.swift`; and updated Desktop UI (`en` + `zh-Hans`) so cleaned `Done` threads open read-only without recreating the worktree, expose an active **Reopen** button and calm inline hint across `ThreadDrilldown` and `ThreadFullscreenDialog`, offer manual `Done` worktree cleanup reusing `WorktreeCleanupDialog`'s Mono preview and `--force` guard, and default-check safe cleanup of clean, landed worktrees in `DeleteProjectV2Dialog`. [#1297](https://github.com/glows777/Vela/issues/1297)
