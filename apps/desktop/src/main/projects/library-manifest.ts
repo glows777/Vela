@@ -69,8 +69,30 @@ export function isIgnoredManagedEntry(name: string): boolean {
   )
 }
 
-export function isIgnoredLinkedEntry(name: string): boolean {
-  return name.toLowerCase() === '.ds_store'
+const IGNORED_LINKED_DIR_NAMES: ReadonlySet<string> = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.cache',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'dist',
+  'build',
+  'target',
+])
+
+export function isIgnoredLinkedEntry(
+  name: string,
+  options?: { isDirectory?: boolean },
+): boolean {
+  if (name.toLowerCase() === '.ds_store' || name === '.git') return true
+  return Boolean(options?.isDirectory && IGNORED_LINKED_DIR_NAMES.has(name))
 }
 
 function isReservedLibrarySegment(segment: string): boolean {

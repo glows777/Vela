@@ -10,10 +10,12 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { extractReferencedPaths } from '../../src/main/projects/memory-format.ts'
 import {
   assertSafeMemoryFilename,
   bm25SearchMemories,
   buildMemoryIndexContent,
+  localPathExists,
   MAX_MEMORY_INDEX_ENTRIES,
   memorySlug,
   ProjectMemoryService,
@@ -405,5 +407,113 @@ describe('ProjectMemoryService', () => {
     await expect(memory.listLayerEntries(target)).rejects.toThrow(
       /symbolic link/i,
     )
+  })
+
+  test('lint preserves multi-char extensions (.json/.tsx/.jsx/.mdx/.yaml), expands ~/ paths, and ignores URLs', async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), 'vela-mem-home-'))
+    scratchDirs.push(fakeHome)
+
+    const { workspaceDir, store, memory } = makeHarness()
+    const proj = await store.createProject({
+      name: 'Path Lint',
+      useAccountMemory: false,
+    })
+    const target = { layer: 'project' as const, slug: proj.slug }
+
+    // Create real workspace files with longer extensions and a real ~/.vela/settings.json
+    mkdirSync(join(workspaceDir, 'src'), { recursive: true })
+    mkdirSync(join(workspaceDir, 'docs'), { recursive: true })
+    writeFileSync(join(workspaceDir, 'src', 'App.tsx'), 'export const A = 1\n')
+    writeFileSync(join(workspaceDir, 'src', 'Btn.jsx'), 'export const B = 2\n')
+    writeFileSync(join(workspaceDir, 'src', 'settings.json'), '{"ok":true}\n')
+    writeFileSync(join(workspaceDir, 'docs', 'guide.mdx'), '# Guide\n')
+    writeFileSync(join(workspaceDir, 'docs', 'config.yaml'), 'mode: strict\n')
+
+    mkdirSync(join(fakeHome, '.vela'), { recursive: true })
+    writeFileSync(join(fakeHome, '.vela', 'settings.json'), '{"v":1}\n')
+
+    // All existing references (including backticks, quotes, parens, and external URLs) must pass with zero lint issues
+    await memory.save(target, {
+      name: 'Valid Extensions And Home',
+      description: 'Valid files with multi-char extensions and tilde paths',
+      type: 'project',
+      content: [
+        'Use `src/App.tsx`, "src/Btn.jsx", (src/settings.json), and \'docs/guide.mdx\'.',
+        'Config lives in docs/config.yaml and `~/.vela/settings.json`.',
+        'Ignore URLs like https://example.com/nonexistent/path.json and [spec](https://github.com/glows777/Vela/blob/main/missing.mdx).',
+        'Ignore non-tracked extensions like foo.jsonl, bar.tsbuildinfo, and baz.ts.bak.',
+      ].join('\n'),
+    })
+
+    const cleanReports = await memory.lint(proj.slug, { homeDir: fakeHome })
+    expect(cleanReports).toEqual([])
+
+    // Missing longer-extension and ~/ paths must report full, non-truncated paths as stale_path
+    await memory.save(target, {
+      name: 'Missing Paths',
+      description: 'Missing files should report exact full paths',
+      type: 'project',
+      content:
+        'Missing `~/.vela/missing.json`, src/Gone.tsx, src/Gone.jsx, docs/gone.mdx, and docs/gone.yaml.',
+    })
+
+    const staleReports = await memory.lint(proj.slug, { homeDir: fakeHome })
+    expect(staleReports).toHaveLength(1)
+    const messages = staleReports[0]!.issues
+      .filter((i) => i.kind === 'stale_path')
+      .map((i) => i.message)
+    expect(messages).toEqual([
+      'Referenced path does not exist: ~/.vela/missing.json',
+      'Referenced path does not exist: src/Gone.tsx',
+      'Referenced path does not exist: src/Gone.jsx',
+      'Referenced path does not exist: docs/gone.mdx',
+      'Referenced path does not exist: docs/gone.yaml',
+    ])
+
+    // Direct helper checks for extractReferencedPaths edge cases & localPathExists ~ / ~/ expansion
+    expect(
+      extractReferencedPaths(
+        [
+          'Paths: `./rel.tsx`, "../up.jsx", (a/b.json), "c.mdx", \'d.yaml\', e.yml, ~/.env, ~/.vela/settings.json.',
+          'Line ref: apps/desktop/src/main/projects/memory-format.ts:39-40',
+          'Ignore URLs: https://example.com/view?file=x.json http://localhost:3000/api.ts file:///tmp/a.md',
+          'Ignore SSH/user-tilde/suffixes: git@github.com:org/repo/a.ts ~other/a.ts foo.jsonl bar.ts.bak dir.js/sub',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      './rel.tsx',
+      '../up.jsx',
+      'a/b.json',
+      'c.mdx',
+      'd.yaml',
+      'e.yml',
+      '~/.env',
+      '~/.vela/settings.json',
+      'apps/desktop/src/main/projects/memory-format.ts',
+    ])
+
+    expect(await localPathExists('~', workspaceDir, fakeHome)).toBe(true)
+    expect(
+      await localPathExists('~/.vela/settings.json', workspaceDir, fakeHome),
+    ).toBe(true)
+    expect(
+      await localPathExists('~/.vela/missing.json', workspaceDir, fakeHome),
+    ).toBe(false)
+    expect(await localPathExists('~', workspaceDir)).toBe(true)
+    expect(
+      await localPathExists('~other/file.json', workspaceDir, fakeHome),
+    ).toBe(false)
+
+    // Constructor-level homeDir option is honored by lint/lintLayer without per-call override
+    const scopedMemory = new ProjectMemoryService({
+      agentDir: store.root.agentDir,
+      env: {},
+      store,
+      defaultProjectDir: workspaceDir,
+      homeDir: fakeHome,
+    })
+    const scopedReports = await scopedMemory.lint(proj.slug)
+    expect(scopedReports).toHaveLength(1)
+    expect(scopedReports[0]!.issues.map((i) => i.message)).toEqual(messages)
   })
 })

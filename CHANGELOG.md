@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Skip standard VCS, dependency, cache, and build noise directories (`.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.cache`, `.next`, `.nuxt`, `.turbo`, `dist`, `build`, `target`, plus `.DS_Store`) when traversing linked local Library folders while preserving regular files, managed `library/` folders, and explicit `readFile` access; fix `memory lint` path extraction so multi-character extensions (`.json`, `.tsx`, `.jsx`, `.mdx`, `.yaml`) and `~/` home paths resolve accurately without truncation or false URL matches. [#1266](https://github.com/glows777/Vela/issues/1266)
+
 ## [0.14.0] - 2026-12-27
 
 ### Breaking Changes

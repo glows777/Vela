@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   assertValidTreeOptions,
+  isIgnoredLinkedEntry,
   validateLibraryManifest,
 } from '../../src/main/projects/library-manifest.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
@@ -716,5 +717,143 @@ describe('ProjectLibraryService tree, mutations, linked folders, and chunked rea
 
     writeFileSync(layout.libraryManifestFile, '{not valid json')
     await expect(library.listTree(proj.slug)).rejects.toThrow(/Malformed JSON/i)
+  })
+
+  test('skips standard dependency/VCS/cache noise directories in linked folders without hiding normal files or blocking explicit readFile', async () => {
+    const { store, library } = makeEnv()
+    const proj = await store.createProject({ name: 'Linked Noise Filter' })
+
+    const workspace = makeTempDir('vela-linked-noise-')
+    const noiseDirs = [
+      '.git',
+      'node_modules',
+      '.venv',
+      'venv',
+      '__pycache__',
+      '.pytest_cache',
+      '.mypy_cache',
+      '.ruff_cache',
+      '.cache',
+      '.next',
+      '.nuxt',
+      '.turbo',
+      'dist',
+      'build',
+      'target',
+    ]
+    for (const dirName of noiseDirs) {
+      mkdirSync(join(workspace, dirName, 'nested'), { recursive: true })
+      writeFileSync(
+        join(workspace, dirName, 'nested', 'noise.js'),
+        `// noise inside ${dirName}\n`,
+      )
+    }
+    writeFileSync(join(workspace, '.DS_Store'), 'finder metadata')
+
+    // Nested noise directories inside a regular workspace directory must also be skipped
+    mkdirSync(join(workspace, 'packages', 'app', 'node_modules', 'pkg'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(workspace, 'packages', 'app', 'node_modules', 'pkg', 'index.js'),
+      'module.exports = {}\n',
+    )
+    mkdirSync(join(workspace, 'packages', 'app', '__pycache__'), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(workspace, 'packages', 'app', '__pycache__', 'mod.pyc'),
+      'bytecode',
+    )
+
+    // Normal workspace content plus regular files sharing directory-only names (e.g. build/dist/target/venv)
+    mkdirSync(join(workspace, 'packages', 'app', 'src'), { recursive: true })
+    writeFileSync(
+      join(workspace, 'packages', 'app', 'src', 'index.ts'),
+      'export const ok = true\n',
+    )
+    mkdirSync(join(workspace, 'docs'), { recursive: true })
+    writeFileSync(join(workspace, 'docs', 'guide.md'), '# Guide\n')
+    writeFileSync(join(workspace, 'docs', 'build'), '#!/bin/sh\necho build\n')
+    writeFileSync(join(workspace, 'docs', 'dist'), 'distribution notes\n')
+    writeFileSync(join(workspace, 'docs', 'target'), 'target notes\n')
+    writeFileSync(join(workspace, 'docs', 'venv'), 'venv notes\n')
+    writeFileSync(join(workspace, 'docs', '.DS_Store'), 'nested finder')
+    writeFileSync(join(workspace, 'docs', '.git'), 'gitdir: /tmp/worktree\n')
+    writeFileSync(join(workspace, 'README.md'), '# Workspace\n')
+
+    // Capitalized user folder named Target in a directory without lowercase target must not be ignored
+    mkdirSync(join(workspace, 'notes', 'Target'), { recursive: true })
+    writeFileSync(
+      join(workspace, 'notes', 'Target', 'roadmap.md'),
+      '# Roadmap\n',
+    )
+
+    // Managed library folders with names like build/dist must remain untouched
+    await library.writeFile(proj.slug, {
+      relativePath: 'build/managed-note.md',
+      content: '# Managed Build Note\n',
+    })
+
+    const linked = await library.linkLocalFolder(proj.slug, {
+      hostPath: workspace,
+      name: 'repo-workspace',
+    })
+
+    const tree = await library.listTree(proj.slug)
+    const managedBuild = tree.nodes.find((n) => n.name === 'build')
+    expect(managedBuild?.kind).toBe('directory')
+    expect(managedBuild?.children?.map((c) => c.name)).toEqual([
+      'managed-note.md',
+    ])
+
+    const linkedNode = tree.nodes.find((n) => n.linkedFolderId === linked.id)!
+    const rootChildNames = linkedNode.children!.map((c) => c.name)
+    expect(rootChildNames).toEqual(['docs', 'notes', 'packages', 'README.md'])
+    for (const dirName of [...noiseDirs, '.DS_Store']) {
+      expect(rootChildNames).not.toContain(dirName)
+    }
+
+    const appDir = linkedNode
+      .children!.find((c) => c.name === 'packages')!
+      .children!.find((c) => c.name === 'app')!
+    expect(appDir.children!.map((c) => c.name)).toEqual(['src'])
+
+    const docsDir = linkedNode.children!.find((c) => c.name === 'docs')!
+    expect(docsDir.children!.map((c) => c.name)).toEqual([
+      'build',
+      'dist',
+      'guide.md',
+      'target',
+      'venv',
+    ])
+
+    const notesDir = linkedNode.children!.find((c) => c.name === 'notes')!
+    expect(notesDir.children!.map((c) => c.name)).toEqual(['Target'])
+    expect(notesDir.children![0]!.children!.map((c) => c.name)).toEqual([
+      'roadmap.md',
+    ])
+
+    // Direct helper checks: directory-only noise names do not hide files; .DS_Store & .git always ignored
+    expect(isIgnoredLinkedEntry('.DS_Store')).toBe(true)
+    expect(isIgnoredLinkedEntry('.git', { isDirectory: false })).toBe(true)
+    expect(isIgnoredLinkedEntry('.git', { isDirectory: true })).toBe(true)
+    for (const dirName of ['build', 'dist', 'target', 'venv', 'node_modules']) {
+      expect(isIgnoredLinkedEntry(dirName, { isDirectory: true })).toBe(true)
+      expect(isIgnoredLinkedEntry(dirName, { isDirectory: false })).toBe(false)
+    }
+    expect(isIgnoredLinkedEntry('Target', { isDirectory: true })).toBe(false)
+
+    // Explicit readFile on paths inside ignored directories must still succeed
+    const directRead = await library.readFile(
+      proj.slug,
+      `@linked/${linked.id}/dist/nested/noise.js`,
+    )
+    expect(directRead.content).toBe('// noise inside dist\n')
+    const gitRead = await library.readFile(
+      proj.slug,
+      `@linked/${linked.id}/.git/nested/noise.js`,
+    )
+    expect(gitRead.content).toBe('// noise inside .git\n')
   })
 })
