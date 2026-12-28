@@ -95,14 +95,64 @@ def open_safe_transcript(root_rel, raw_path):
  * `parseTranscript` (inheriting rewind pruning, dedup, and contract stripping).
  */
 export const REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT = `
-import json, os, stat, sys, unicodedata
+import json, os, re, stat, sys, unicodedata
 
 ${PYTHON_OPEN_SAFE_HELPER}
+
+LINK_RE = re.compile(r'"(uuid|parentUuid|id|parentId)"\\s*:\\s*(null|"([^"\\\\]{1,128})")')
 
 def fold(s):
   if s.isascii():
     return s.lower()
   return "".join(ch for ch in unicodedata.normalize("NFD", s) if not (0x0300 <= ord(ch) <= 0x036F)).lower()
+
+def stub_oversized_link(raw_line):
+  sample = raw_line[:65536].decode("utf-8", "ignore")
+  if len(raw_line) > 65536:
+    sample += "\\n" + raw_line[-16384:].decode("utf-8", "ignore")
+  found = {}
+  for m in LINK_RE.finditer(sample):
+    k = m.group(1)
+    if k not in found:
+      found[k] = None if m.group(2) == "null" else m.group(3)
+  if "uuid" in found and found["uuid"]:
+    stub = {"type": "progress", "uuid": found["uuid"], "parentUuid": found.get("parentUuid")}
+    return json.dumps(stub, separators=(",", ":")).encode("utf-8")
+  if "id" in found and found["id"]:
+    stub = {"type": "custom", "id": found["id"], "parentId": found.get("parentId")}
+    return json.dumps(stub, separators=(",", ":")).encode("utf-8")
+  return None
+
+def collect_json_strings(raw_lines):
+  out = []
+  for ln in raw_lines:
+    try:
+      obj = json.loads(ln.decode("utf-8", "replace"))
+    except Exception:
+      continue
+    stack = [obj]
+    while stack:
+      cur = stack.pop()
+      if isinstance(cur, str):
+        if cur:
+          out.append(cur)
+      elif isinstance(cur, dict):
+        for v in cur.values():
+          if isinstance(v, (str, dict, list)):
+            stack.append(v)
+      elif isinstance(cur, list):
+        for v in cur:
+          if isinstance(v, (str, dict, list)):
+            stack.append(v)
+  return "\\n".join(out)
+
+def matches_terms(raw_text, raw_lines, terms):
+  if all(t in fold(raw_text) for t in terms):
+    return True
+  if "\\\\" not in raw_text:
+    return False
+  decoded = collect_json_strings(raw_lines)
+  return bool(decoded) and all(t in fold(decoded) for t in terms)
 
 spec = json.loads(sys.argv[1])
 targets = spec.get("targets", [])
@@ -152,11 +202,20 @@ for item in targets:
       data = data[nl + 1:]
     if not data:
       continue
-    lines = [ln for ln in data.split(b"\\n") if ln and len(ln) <= max_line_bytes]
+    lines = []
+    for ln in data.split(b"\\n"):
+      if not ln:
+        continue
+      if len(ln) <= max_line_bytes:
+        lines.append(ln)
+      else:
+        stub = stub_oversized_link(ln)
+        if stub:
+          lines.append(stub)
     if not lines:
       continue
     text = b"\\n".join(lines).decode("utf-8", "replace")
-    if not all(t in fold(text) for t in terms):
+    if not matches_terms(text, lines, terms):
       continue
     cap = min(remaining, per_target_cap)
     cand_item = {"address": addr, "text": text}
@@ -183,7 +242,7 @@ for item in targets:
         kept_rev = kept_rev[drop:]
       if not kept_rev or enc > cap:
         continue
-      if not all(t in fold(text) for t in terms):
+      if not matches_terms(text, kept_rev, terms):
         continue
     used_bytes += enc + 1
     candidates.append(cand_item)

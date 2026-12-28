@@ -1080,6 +1080,182 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
     }
   }, 20_000)
 
+  test('remote search preserves parentUuid chain across 270KB oversized tool_result and decodes JSON escapes (quotes & \\uXXXX)', async () => {
+    const pyBin = Bun.which('python3')
+    if (!pyBin) return
+
+    const localHome = makeTempDir('vela-c4-p2-local-')
+    const remoteHome = makeTempDir('vela-c4-p2-remote-')
+    const claudeDir = join(remoteHome, '.claude', 'projects', 'srv')
+    mkdirSync(claudeDir, { recursive: true })
+
+    // 1. Claude transcript with an oversized (270 KiB) tool_result in the middle of the parentUuid chain.
+    writeFileSync(
+      join(claudeDir, 'c-oversize.jsonl'),
+      `${[
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-root',
+          parentUuid: null,
+          message: {
+            role: 'user',
+            content: 'ANCESTOR_BEFORE_OVERSIZE_BLOB check',
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-tool',
+          parentUuid: 'u-root',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'tu-1', name: 'read', input: {} },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-big-result',
+          parentUuid: 'a-tool',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'tu-1',
+                content: 'X'.repeat(270 * 1024),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-final',
+          parentUuid: 'u-big-result',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Done reading huge file.' }],
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // 2. Transcript containing JSON-escaped quotes (\"needle\") and \uXXXX escaped unicode (\u00e9 = é).
+    writeFileSync(
+      join(claudeDir, 'c-escapes.jsonl'),
+      `${[
+        '{"type":"assistant","uuid":"a-esc","parentUuid":null,"message":{"role":"assistant","content":[{"type":"text","text":"Found \\"needle\\" in caf\\u00e9 report"}]}}',
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    const terms = [
+      makeTerminal({
+        address: 'gpu-box/c-over',
+        machine: 'gpu-box',
+        engine: 'claude',
+        foreground: { pid: 401, name: 'claude', argv: ['claude'], cwd: '/srv' },
+      }),
+      makeTerminal({
+        address: 'gpu-box/c-esc',
+        machine: 'gpu-box',
+        engine: 'claude',
+        foreground: { pid: 402, name: 'claude', argv: ['claude'], cwd: '/srv' },
+      }),
+    ]
+    const bindings = new Map<string, SessionBinding>([
+      [
+        'gpu-box/c-over',
+        {
+          kind: 'file',
+          engine: 'claude',
+          path: '.claude/projects/srv/c-oversize.jsonl',
+          sessionId: 'c-over',
+          source: 'label',
+        },
+      ],
+      [
+        'gpu-box/c-esc',
+        {
+          kind: 'file',
+          engine: 'claude',
+          path: '.claude/projects/srv/c-escapes.jsonl',
+          sessionId: 'c-esc',
+          source: 'label',
+        },
+      ],
+    ])
+    const snapshot: HerdrSnapshot = {
+      ...makeSnapshot(terms),
+      machines: [
+        {
+          name: 'gpu-box',
+          host: 'gpu-box.internal',
+          state: 'connected',
+          version: '0.1.23',
+        },
+      ],
+    }
+
+    const service = new HerdrTranscriptSearchService({
+      homeDir: localHome,
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({
+          content: '',
+          total_lines: 0,
+          lines_returned: 0,
+        }),
+        machineExec: async ({ argv }) => {
+          const bin = argv[0] === 'python3' ? pyBin : argv[0]!
+          const res = spawnSync(bin, argv.slice(1), {
+            env: { ...process.env, HOME: remoteHome },
+            encoding: 'utf8',
+            timeout: 5_000,
+          })
+          return {
+            stdout: res.stdout ?? '',
+            stderr: res.stderr ?? '',
+            code: res.status ?? 1,
+            timed_out: false,
+            truncated: false,
+          }
+        },
+      },
+      resolveActiveBinding: async (address) => {
+        const b = bindings.get(address)
+        return b ? { binding: b } : null
+      },
+    })
+
+    try {
+      const oversizeRes = await service.search(
+        { query: 'ANCESTOR_BEFORE_OVERSIZE_BLOB', limit: 10 },
+        1,
+      )
+      expect(oversizeRes.hits.map((h) => h.terminal)).toEqual([
+        'gpu-box/c-over',
+      ])
+
+      const quotedRes = await service.search(
+        { query: '"needle"', limit: 10 },
+        1,
+      )
+      expect(quotedRes.hits.map((h) => h.terminal)).toEqual(['gpu-box/c-esc'])
+
+      const unicodeEscRes = await service.search(
+        { query: 'cafe report', limit: 10 },
+        1,
+      )
+      expect(unicodeEscRes.hits.map((h) => h.terminal)).toEqual([
+        'gpu-box/c-esc',
+      ])
+    } finally {
+      service.dispose()
+    }
+  }, 20_000)
+
   test('IPC dispatch enforces Zod v4 validation on searchTranscripts, getPermissionState, and setPermissionMode', async () => {
     const t1 = makeTerminal({
       address: 't1',
