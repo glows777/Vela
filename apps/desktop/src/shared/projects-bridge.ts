@@ -7,9 +7,11 @@
 
 import type { Message } from './bridge-messages.ts'
 import type {
+  LibraryTreeResult,
   P2PApprovalRequest,
   P2PDeliveryReceipt,
   P2PGrant,
+  ProjectMemoryFileSummary,
   ProjectNotificationEvent,
   ProjectRecord,
   ProjectRoutineRunRecord,
@@ -35,6 +37,10 @@ type ProjectInfoSnapshot = {
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]
   p2pGrants: P2PGrant[]
+  memoryFiles?: ProjectMemoryFileSummary[]
+  memoryOverviewError?: string
+  libraryTree?: LibraryTreeResult
+  libraryOverviewError?: string
 }
 
 type ProjectInstructionsReadResult = {

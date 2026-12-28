@@ -12,7 +12,11 @@ import {
   HerdrTerminalSchema,
 } from './herdr-wire-schemas.ts'
 import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
-import { PROJECTS_RESOURCE_MODELS } from './projects-wire-resources.ts'
+import {
+  PROJECTS_RESOURCE_MODELS,
+  ProjectLibraryTreeResultSchema,
+  ProjectMemoryFileSummarySchema,
+} from './projects-wire-resources.ts'
 import {
   PROJECTS_CORE_MODELS,
   ProjectEngineIdWireSchema,
@@ -40,6 +44,10 @@ const ProjectInfoResultSchema = z
     pendingProposals: z.array(ProjectThreadProposalSchema),
     pendingP2PApprovals: z.array(ProjectP2PApprovalRequestSchema),
     p2pGrants: z.array(ProjectP2PGrantSchema),
+    memoryFiles: z.array(ProjectMemoryFileSummarySchema).optional(),
+    memoryOverviewError: z.string().optional(),
+    libraryTree: ProjectLibraryTreeResultSchema.optional(),
+    libraryOverviewError: z.string().optional(),
   })
   .meta({ id: 'ProjectInfoResult' })
 

@@ -502,7 +502,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await claudeHookRow.getByRole('button', { name: 'Remove' }).click()
   await claudeHookRow.locator('[data-hook-state="absent"]').waitFor()
 
-  // 6. Managed-only Update all (3): upgrades agy 1.0.0 -> 1.3.0 and both managed shared skills, leaving external skills untouched.
+  // 6. Managed-only Update all (3): upgrades agy 1.0.0 -> 1.4.0 and both managed shared skills, leaving external skills untouched.
   const intelligentUiCard = panel.locator(
     '[data-integrations-intelligent-ui="true"]',
   )
@@ -536,7 +536,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
       'utf8',
     ),
   ) as { version: string }
-  expect(agyManifest.version).toBe('1.3.0')
+  expect(agyManifest.version).toBe('1.4.0')
   expect(
     readFileSync(
       join(fakeHome, '.claude', 'skills', 'intelligent-ui', 'SKILL.md'),

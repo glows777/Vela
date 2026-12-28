@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildLaunchContextString,
-  VELA_PROJECT_SESSION_CONTEXT,
+  VELA_PROJECT_MAIN_CONTEXT,
+  VELA_PROJECT_THREAD_CONTEXT,
 } from '../../src/main/herdr/host-context.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
@@ -842,7 +843,7 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
     worktreeService.dispose()
   })
 
-  test('cold-start launchMain and launchWorkerThread inject static VELA_PROJECT_SESSION_CONTEXT without pasting instructions into argv', async () => {
+  test('cold-start launchMain and launchWorkerThread inject role-specific static pointers without pasting instructions into argv', async () => {
     const agentDir = makeTempDir('vela-launch-ptr-agent-')
     const fakeHome = makeTempDir('vela-launch-ptr-home-')
     const repo = initGitRepo('ptr-repo')
@@ -867,9 +868,9 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       'SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK',
     )
 
-    const combined = buildLaunchContextString({
+    const combinedMain = buildLaunchContextString({
       injectHostContext: true,
-      injectProjectContext: true,
+      projectContextRole: 'main',
     })!
 
     for (const engine of ['claude', 'codex', 'pi', 'vela', 'agy'] as const) {
@@ -880,17 +881,18 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       })
       const joined = mainRes.terminal.argv.join(' ')
       expect(joined).not.toContain('SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK')
+      expect(joined).not.toContain(VELA_PROJECT_THREAD_CONTEXT)
       if (engine === 'agy') {
         expect(mainRes.terminal.argv).not.toContain('--append-system-prompt')
         expect(mainRes.env.VELA_PROJECT_ROLE).toBe('main')
       } else if (engine === 'claude') {
-        expect(mainRes.terminal.argv).toContain(combined)
+        expect(mainRes.terminal.argv).toContain(combinedMain)
       } else if (engine === 'codex') {
         expect(mainRes.terminal.argv).toContain(
-          `developer_instructions=${JSON.stringify(combined)}`,
+          `developer_instructions=${JSON.stringify(combinedMain)}`,
         )
       } else {
-        expect(mainRes.terminal.argv).toContain(VELA_PROJECT_SESSION_CONTEXT)
+        expect(mainRes.terminal.argv).toContain(VELA_PROJECT_MAIN_CONTEXT)
       }
     }
 
@@ -902,7 +904,10 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
       runSetupScript: false,
     })
     expect(workerRes.terminal.argv).toContain(
-      `developer_instructions=${JSON.stringify(VELA_PROJECT_SESSION_CONTEXT)}`,
+      `developer_instructions=${JSON.stringify(VELA_PROJECT_THREAD_CONTEXT)}`,
+    )
+    expect(workerRes.terminal.argv.join(' ')).not.toContain(
+      VELA_PROJECT_MAIN_CONTEXT,
     )
     expect(workerRes.terminal.argv.join(' ')).not.toContain(
       'SECRET_LARGE_INSTRUCTIONS_STAY_ON_DISK',

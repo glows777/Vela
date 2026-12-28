@@ -16,7 +16,10 @@ import {
 } from '../../../../packages/vela/src/daemon/probe.ts'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import { HerdrClient } from '../../src/main/herdr/client.ts'
-import { VELA_PROJECT_SESSION_CONTEXT } from '../../src/main/herdr/host-context.ts'
+import {
+  VELA_PROJECT_MAIN_CONTEXT,
+  VELA_PROJECT_THREAD_CONTEXT,
+} from '../../src/main/herdr/host-context.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
@@ -744,7 +747,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       physicalPath(rt1.store.layoutFor(proj.slug).projectDir),
     )
     expect(liveMain.argv).toContain('--append-system-prompt')
-    expect(liveMain.argv).toContain(VELA_PROJECT_SESSION_CONTEXT)
+    expect(liveMain.argv).toContain(VELA_PROJECT_MAIN_CONTEXT)
+    expect(liveMain.argv).not.toContain(VELA_PROJECT_THREAD_CONTEXT)
     expect(liveMain.argv.join(' ')).not.toContain(
       'LIVE_HC_INSTRUCTIONS_STAY_ON_DISK',
     )
@@ -780,7 +784,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       physicalPath(worker.worktree.worktreePath),
     )
     expect(liveTerm.argv).toContain('--append-system-prompt')
-    expect(liveTerm.argv).toContain(VELA_PROJECT_SESSION_CONTEXT)
+    expect(liveTerm.argv).toContain(VELA_PROJECT_THREAD_CONTEXT)
+    expect(liveTerm.argv).not.toContain(VELA_PROJECT_MAIN_CONTEXT)
     expect(liveTerm.argv.join(' ')).not.toContain(
       'LIVE_HC_INSTRUCTIONS_STAY_ON_DISK',
     )
@@ -803,7 +808,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       title: 'Adopted Live Terminal',
     })
     const adoptedLive = await client.get(standalone.address)
-    expect(adoptedLive.argv).not.toContain(VELA_PROJECT_SESSION_CONTEXT)
+    expect(adoptedLive.argv).not.toContain(VELA_PROJECT_MAIN_CONTEXT)
+    expect(adoptedLive.argv).not.toContain(VELA_PROJECT_THREAD_CONTEXT)
     expect(adoptedLive.labels[PROJECT_LABEL_KEY]).toBe(proj.slug)
     expect(adoptedLive.labels[PROJECT_ROLE_LABEL_KEY]).toBe('thread')
     expect(adoptedLive.labels[PROJECT_THREAD_LABEL_KEY]).toBe(adopted.thread.id)

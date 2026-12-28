@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
@@ -470,13 +471,183 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     })
     const threadAToken = threadA.env.VELA_PROJECT_TOKEN!
 
+    // Populate memory (project + account) and library (top-level, Artifacts child, nested grandchild, linked folder)
+    await runtime.memoryService.save(
+      { layer: 'project', slug: 'proj-a' },
+      {
+        name: 'Release rule',
+        description: 'Require explicit sign-off before tagging',
+        type: 'project',
+        content: 'Never cut tags automatically.',
+      },
+    )
+    await runtime.memoryService.save(
+      { layer: 'account' },
+      {
+        name: 'Account secret note',
+        description: 'Hidden when useAccountMemory is false',
+        type: 'user',
+        content: 'Account-level preference.',
+      },
+    )
+    await runtime.libraryService.writeFile('proj-a', {
+      relativePath: 'spec.md',
+      content: '# Spec\n',
+    })
+    await runtime.libraryService.writeFile('proj-a', {
+      relativePath: 'deep/sub/hidden-at-depth-1.md',
+      content: '# Deep\n',
+    })
+    await runtime.libraryService.registerArtifact('proj-a', {
+      relativePath: 'summary.md',
+      content: '# Summary\n',
+      sourceThreadId: threadA.thread.id,
+      description: 'Worker summary',
+    })
+    const linkedHostDir = makeShortTempDir('vela-info-linked-')
+    writeFileSync(join(linkedHostDir, 'secret-inside-link.txt'), 'not walked')
+    const linkedFolder = await runtime.libraryService.linkLocalFolder(
+      'proj-a',
+      {
+        hostPath: linkedHostDir,
+        name: 'External Docs',
+      },
+    )
+
     // 3. Project A Main token: allowed within proj-a, blocked on proj-b & privileged ops
-    const infoA = await sendProjectsSocketRequest({
+    // Default `info` (Desktop/iOS fast path) omits optional memory/library overview fields.
+    const infoFast = await sendProjectsSocketRequest({
       socketPath: sockServer.socketPath,
       token: mainAToken,
       request: { method: 'info' },
     })
+    expect(infoFast.ok).toBe(true)
+    if (infoFast.ok) {
+      const payload = infoFast.data as Record<string, unknown>
+      expect(payload.memoryFiles).toBeUndefined()
+      expect(payload.libraryTree).toBeUndefined()
+    }
+
+    // `includeOverview: true` (CLI one-call overview) returns memoryFiles + shallow libraryTree.
+    const infoA = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: { method: 'info', includeOverview: true },
+    })
     expect(infoA.ok).toBe(true)
+    if (infoA.ok) {
+      const payload = infoA.data as {
+        memoryFiles: Array<{ layer: string; filename: string; kind: string }>
+        libraryTree: {
+          totalFiles: number
+          linkedFolderCount: number
+          nodes: Array<{
+            path: string
+            kind: string
+            children?: Array<{
+              path: string
+              children?: Array<{ path: string }>
+            }>
+          }>
+        }
+      }
+      // Project memory included; account memory strictly excluded while useAccountMemory=false.
+      expect(
+        payload.memoryFiles.some(
+          (f) => f.layer === 'project' && f.kind === 'topic',
+        ),
+      ).toBe(true)
+      expect(payload.memoryFiles.some((f) => f.layer === 'account')).toBe(false)
+      // Shallow libraryTree (maxDepth: 1, includeLinkedContents: false): top-level + Artifacts child + linked root, no deep grandchild or linked children.
+      expect(payload.libraryTree.linkedFolderCount).toBe(1)
+      expect(payload.libraryTree.nodes.some((n) => n.path === 'spec.md')).toBe(
+        true,
+      )
+      const artifactsNode = payload.libraryTree.nodes.find(
+        (n) => n.path === 'Artifacts',
+      )
+      expect(
+        artifactsNode?.children?.some((c) => c.path === 'Artifacts/summary.md'),
+      ).toBe(true)
+      const deepNode = payload.libraryTree.nodes.find((n) => n.path === 'deep')
+      const deepSub = deepNode?.children?.find((c) => c.path === 'deep/sub')
+      expect(deepSub?.children ?? []).toEqual([])
+      const linkedNode = payload.libraryTree.nodes.find(
+        (n) => n.kind === 'linked_folder',
+      )
+      expect(linkedNode?.children ?? []).toEqual([])
+    }
+
+    // Thread token calling `info` with `includeOverview: true` also enforces useAccountMemory=false.
+    const threadInfoA = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: threadAToken,
+      request: { method: 'info', includeOverview: true },
+    })
+    expect(threadInfoA.ok).toBe(true)
+    if (threadInfoA.ok) {
+      const payload = threadInfoA.data as {
+        memoryFiles: Array<{ layer: string; kind: string }>
+      }
+      expect(payload.memoryFiles.some((f) => f.layer === 'account')).toBe(false)
+    }
+
+    // Symlink/corrupt entry in library/ or memory/ MUST NOT take down projects.info core fields;
+    // errors isolate cleanly into libraryOverviewError / memoryOverviewError.
+    const layoutA = runtime.store.layoutFor('proj-a')
+    const rogueTarget = join(linkedHostDir, 'secret-inside-link.txt')
+    const rogueLibLink = join(layoutA.libraryDir, 'bad-link.md')
+    const rogueMemLink = join(layoutA.memoryDir, 'bad-mem.md')
+    symlinkSync(rogueTarget, rogueLibLink)
+    symlinkSync(rogueTarget, rogueMemLink)
+    try {
+      const degradedInfo = await sendProjectsSocketRequest({
+        socketPath: sockServer.socketPath,
+        token: mainAToken,
+        request: { method: 'info', includeOverview: true },
+      })
+      expect(degradedInfo.ok).toBe(true)
+      if (degradedInfo.ok) {
+        const payload = degradedInfo.data as {
+          project: { slug: string }
+          instructions: string
+          memoryFiles?: unknown
+          memoryOverviewError?: string
+          libraryTree?: unknown
+          libraryOverviewError?: string
+        }
+        expect(payload.project.slug).toBe('proj-a')
+        expect(payload.instructions).toContain('Always run tests')
+        expect(payload.memoryFiles).toBeUndefined()
+        expect(payload.memoryOverviewError).toBeTruthy()
+        expect(payload.libraryTree).toBeUndefined()
+        expect(payload.libraryOverviewError).toBeTruthy()
+      }
+    } finally {
+      rmSync(rogueLibLink, { force: true })
+      rmSync(rogueMemLink, { force: true })
+    }
+
+    // Enabling useAccountMemory exposes account memory summaries through projects.info as well.
+    await runtime.updateProject('proj-a', { useAccountMemory: true })
+    const infoAWithAccount = await sendProjectsSocketRequest({
+      socketPath: sockServer.socketPath,
+      token: mainAToken,
+      request: { method: 'info', includeOverview: true },
+    })
+    expect(infoAWithAccount.ok).toBe(true)
+    if (infoAWithAccount.ok) {
+      const payload = infoAWithAccount.data as {
+        memoryFiles: Array<{ layer: string; kind: string }>
+      }
+      expect(
+        payload.memoryFiles.some(
+          (f) => f.layer === 'account' && f.kind === 'topic',
+        ),
+      ).toBe(true)
+    }
+    await runtime.updateProject('proj-a', { useAccountMemory: false })
+    await runtime.libraryService.unlinkLocalFolder('proj-a', linkedFolder.id)
 
     const crossReadB = await sendProjectsSocketRequest({
       socketPath: sockServer.socketPath,

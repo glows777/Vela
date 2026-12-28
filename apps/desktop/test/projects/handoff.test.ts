@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { VELA_PROJECT_SESSION_CONTEXT } from '../../src/main/herdr/host-context.ts'
+import { VELA_PROJECT_MAIN_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import { HcReplyError } from '../../src/main/herdr/transport.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
@@ -366,7 +366,7 @@ describe('## Active work anchor & cross-engine Handoff Main', () => {
       expect(result.launched.argv).not.toContain('--append-system-prompt')
       if (nextEngine !== 'agy') {
         expect(result.launched.terminal.argv.join(' ')).toContain(
-          VELA_PROJECT_SESSION_CONTEXT,
+          VELA_PROJECT_MAIN_CONTEXT,
         )
         expect(result.launched.terminal.argv.join(' ')).not.toContain(
           'Always keep PRs focused and verify live behavior.',

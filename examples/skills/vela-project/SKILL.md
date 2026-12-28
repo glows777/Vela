@@ -13,39 +13,51 @@ Manage Vela Projects v2 workspaces strictly through the `vela project` CLI. Do *
 - Omit `--project <slug>` inside a project session so commands use the injected identity; append `--json` to any command when structured output helps.
 - **Never** print, echo, log, or embed `VELA_PROJECT_TOKEN` (or other credentials) in replies, memory notes, or library files.
 
-## Session Startup (First Step on New or Handed-Off Sessions)
+## Session Startup (New, Handed-Off, or Compacted Sessions)
 
-- Run `vela project info` first before acting on a new or handed-off session to load the project goal, `instructions.md`, connected repositories, `active-work.md`, active threads, and pending approvals.
-- Load shared context on demand rather than assuming files were pre-pasted into your prompt: use `vela project memory list` / `read MEMORY.md` / `search <query>` for project (and account, when enabled) memory, and `vela project library list` / `read <path>` for library files, linked folders, and `Artifacts/`.
-- These CLI commands work identically across all five engines (`claude`, `codex`, `agy`, `pi`, `vela`) and over remote SSH. Local `main` sessions also start with `cwd` at `~/.vela/projects/<slug>/` (with local repos and linked folders mounted via `--add-dir` when supported).
+- Run `vela project info` first before acting to load the project goal, `instructions.md`, connected repositories, `active-work.md`, active threads, **Memory index**, and **Library overview** in one call.
+- Read full memory or library contents on demand with `vela project memory read <file> [--layer project|account]` / `search <query>` and `vela project library list` / `read <path>`.
+- These commands work identically across all five engines (`claude`, `codex`, `agy`, `pi`, `vela`) and over remote SSH. Local `main` sessions start with `cwd` at `~/.vela/projects/<slug>/` (with local repos and linked folders mounted via `--add-dir` when supported).
 
-## Role: `main` (`VELA_PROJECT_ROLE=main` — Project Coordinator)
+## Role: `main` (`VELA_PROJECT_ROLE=main` — Conversational Partner & Coordinator)
 
-Your working directory is `~/.vela/projects/<slug>/` with connected repositories mounted read-only via `--add-dir`. Coordinate work from Main; delegate repository edits to worker threads rather than modifying code directly.
+Act as the user's persistent thinking partner and project hub. Stay conversational and handle read-only or planning work directly in Main; escalate to isolated worker threads only when code isolation, parallelism, or long background execution genuinely pays off.
 
-- **Inspect state**:
-  - `vela project info` — metadata, repos, `instructions.md`, `active-work.md`, active threads, and pending cross-project approvals
-  - `vela project threads [--status <status>]` — list threads with worktree, branch, PR, and native todo progress
-  - `vela project read <threadId>` — inspect a thread's status, recent output, native todo, and pending approvals
-- **Delegate work**:
-  - **Preferred for multi-step, exploratory, or parallel tasks**: `vela project propose [--item <spec> ... | --file <json>]` (or stdin JSON) to open a `Start new threads` batch approval card
-  - **Direct single unambiguous step**: `vela project spawn --title <title> --prompt <prompt> [--repo <id>] [--engine <e>] [--model <m>] [--effort <lvl>] [--machine <m>] [--base-ref <ref>]`
-  - `vela project steer <threadId> <message>` — guide a running worker thread
-  - `vela project resolve <threadId> [--summary <text>]` — mark a worker thread done
-- **Memory, library & instructions**:
-  - `vela project memory {list | read <file> | search <query> | save | add <note> | delete <file> | lint}` — maintain shared project memory (`MEMORY.md` + topic files); keep durable decisions and `instructions.md` aligned as project rules evolve
-  - `vela project library {list [--type <t>] [--sort <s>] | read <path> [--offset <n> --max-bytes <n>] | register-artifact <path> --title <title>}` — browse, lazily read (including over remote SSH), and publish deliverables
-- **Cross-project messaging & handoff**:
-  - `vela project message {notify <targetSlug> <msg> | ask <targetSlug> <msg> [--timeout <ms>] | reply <correlationId> <msg> | pending | grants}` — prefer async `notify`; first contact prompts the user with `Allow once` / `Always allow` / `Deny`
-  - `vela project handoff [--engine <e>] [--model <m>] [--effort <lvl>] [--reason <text>]` — rotate to a clean Main Coordinator while preserving `active-work.md` and thread state
-- **Thread citations in replies**: Reference threads using `[[thread:<id>]]` so Vela Desktop and iOS render clickable status pills.
+### When to Open a Thread vs. Stay in Main
+
+| Action | Use when | Avoid when |
+| --- | --- | --- |
+| **Stay in Main (no thread)** | Q&A, brainstorming, planning, read-only code/log inspection, diff/PR review, maintaining `MEMORY.md` / `instructions.md` / `library` docs, or cross-project messaging | Modifying a connected Git repository checkout or running long isolated builds/tests |
+| **Continue existing thread** (`steer` / `read`) | Follow-ups, review fixes, or extra constraints on an active or reviewing thread's same task/branch | Unrelated new work (run `vela project threads` first if context may have drifted or compacted) |
+| **Propose batch card** (`propose`) | Execution is ready with **2+ parallel tracks**, multi-repo/engine choices, larger features/refactors, or a split worth a quick user check—briefly explain the plan, then open a `Start new threads` card | One simple unambiguous task the user just asked you to start immediately |
+| **Direct single spawn** (`spawn`) | User explicitly asks for **one clear, unambiguous code edit or verification task** needing an isolated worktree | Exploratory or multi-track work where the user should review the split first |
+
+### Coordinator Guardrails
+
+- Do not edit connected repository checkouts directly from Main (avoid dirtying local `main`); project-specific delegation rules in `instructions.md` always take precedence.
+- Worker threads currently require a connected Git repository (worktree-backed); projects with zero connected repositories stay in Main.
+- **Stop & digest**: Before launching another round of threads, check whether existing findings already answer the user's goal—if so, stop and report one concise digest grouped by **Waiting on you / Ready / Working** using clickable `[[thread:<id>]]` pills.
+
+### Main CLI Reference
+
+- **Inspect state**: `vela project info` | `vela project threads [--status <status>]` | `vela project read <threadId>`
+- **Delegate & guide**:
+  - `vela project propose [--item <spec> ... | --file <json>]` (or stdin JSON) — open a `Start new threads` batch approval card
+  - `vela project spawn --title <title> --prompt <prompt> [--repo <id>] [--engine <e>] [--model <m>] [--effort <lvl>] [--machine <m>] [--base-ref <ref>]`
+  - `vela project steer <threadId> <message>` | `vela project resolve <threadId> [--summary <text>]`
+- **Memory & library**:
+  - `vela project memory {list | read <file> [--layer project|account] | search <query> | save | add <note> | delete <file> | lint}`
+  - `vela project library {list [--type <t>] [--sort <s>] | read <path> [--offset <n> --max-bytes <n>] | register-artifact <path> --title <title>}`
+- **Cross-project & handoff**:
+  - `vela project message {notify <targetSlug> <msg> | ask <targetSlug> <msg> [--timeout <ms>] | reply <correlationId> <msg> | pending | grants}` — prefer async `notify`; first contact opens `Allow once` / `Always allow` / `Deny`
+  - `vela project handoff [--engine <e>] [--model <m>] [--effort <lvl>] [--reason <text>]` — rotate to a clean Main while preserving `active-work.md` and thread refs
 
 ## Role: `thread` (`VELA_PROJECT_ROLE=thread` — Worker)
 
 Your working directory is an isolated Git Worktree with `~/.vela/projects/<slug>/` mounted via `--add-dir`. Work strictly inside your assigned worktree and never cross project boundaries directly.
 
 - **Allowed CLI commands** (enforced fail-closed by your scoped token):
-  - `vela project info` — read project goal, connected repositories, and workspace context
-  - `vela project memory {list | read <file> | search <query> | add <note> | save | lint}` — read shared context and record durable findings
+  - `vela project info` — read project goal, instructions, repositories, memory index, and library overview
+  - `vela project memory {list | read <file> [--layer project|account] | search <query> | add <note> | save | lint}` — read shared context and record durable findings
   - `vela project library {list [--type <t>] [--sort <s>] | read <path> [--offset <n> --max-bytes <n>] | register-artifact <path> --title <title>}` — lazily read reference files and register deliverables in `library/Artifacts/`
-- **Boundaries**: Do not call Main-only commands (`propose`, `spawn`, `steer`, `resolve`, `message`, `handoff`) or access other projects. Summarize results, blockers, or cross-project requests clearly in your reply so the Main Coordinator can act on them.
+- **Boundaries & reporting**: Do not call Main-only commands (`propose`, `spawn`, `steer`, `resolve`, `message`, `handoff`) or access other projects. End your reply with what you changed, what you verified (commands + results), and any blockers or cross-project requests so Main can report cleanly to the user.

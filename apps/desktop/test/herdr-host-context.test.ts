@@ -26,8 +26,10 @@ import {
   appendCodexDeveloperInstructionsArgv,
   appendSystemPromptArgv,
   buildLaunchContextString,
+  projectSessionContextForRole,
   VELA_DESKTOP_HOST_CONTEXT,
-  VELA_PROJECT_SESSION_CONTEXT,
+  VELA_PROJECT_MAIN_CONTEXT,
+  VELA_PROJECT_THREAD_CONTEXT,
 } from '../src/main/herdr/host-context.ts'
 import {
   dispatchHerdrRequest,
@@ -135,24 +137,49 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     )
   })
 
-  it('keeps VELA_PROJECT_SESSION_CONTEXT pure ASCII, static, and injects/combines cleanly across engines', () => {
-    expect(VELA_PROJECT_SESSION_CONTEXT.length).toBeGreaterThan(100)
-    expect(VELA_PROJECT_SESSION_CONTEXT.length).toBeLessThan(800)
-    expect(VELA_PROJECT_SESSION_CONTEXT).not.toMatch(/[`$'"\\\n\r]/)
-    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('vela-project skill')
-    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('vela project info')
-    expect(VELA_PROJECT_SESSION_CONTEXT).toContain('VELA_PROJECT_ROLE')
+  it('keeps role-specific project pointers pure ASCII, static, and injects/combines cleanly across engines', () => {
+    for (const pointer of [
+      VELA_PROJECT_MAIN_CONTEXT,
+      VELA_PROJECT_THREAD_CONTEXT,
+    ]) {
+      expect(pointer.length).toBeGreaterThan(150)
+      expect(pointer.length).toBeLessThan(850)
+      expect(pointer).not.toMatch(/[`$'"\\\n\r]/)
+      expect(pointer).toContain('vela-project skill')
+      expect(pointer).toContain('vela project info')
+      expect(pointer).toContain('VELA_PROJECT_SLUG')
+    }
+    expect(VELA_PROJECT_MAIN_CONTEXT).not.toBe(VELA_PROJECT_THREAD_CONTEXT)
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('role is main')
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('directly here in Main')
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('memory index')
+    expect(VELA_PROJECT_MAIN_CONTEXT).toContain('library overview')
+    expect(VELA_PROJECT_THREAD_CONTEXT).toContain('role is thread')
+    expect(VELA_PROJECT_THREAD_CONTEXT).toContain('Main-only commands')
 
-    const combined = buildLaunchContextString({
+    const combinedMain = buildLaunchContextString({
       injectHostContext: true,
-      injectProjectContext: true,
+      projectContextRole: 'main',
     })
-    expect(combined).toBe(
-      `${VELA_DESKTOP_HOST_CONTEXT} ${VELA_PROJECT_SESSION_CONTEXT}`,
+    expect(combinedMain).toBe(
+      `${VELA_DESKTOP_HOST_CONTEXT} ${VELA_PROJECT_MAIN_CONTEXT}`,
+    )
+    const combinedThread = buildLaunchContextString({
+      injectHostContext: true,
+      projectContextRole: 'thread',
+    })
+    expect(combinedThread).toBe(
+      `${VELA_DESKTOP_HOST_CONTEXT} ${VELA_PROJECT_THREAD_CONTEXT}`,
     )
 
-    // Project role alone (even when injectHostContext is false) injects VELA_PROJECT_SESSION_CONTEXT.
+    // Project role alone (even when injectHostContext is false) injects the role-specific static pointer.
     for (const role of ['main', 'thread'] as const) {
+      const expectedPointer = projectSessionContextForRole(role)!
+      const otherPointer =
+        role === 'main'
+          ? VELA_PROJECT_THREAD_CONTEXT
+          : VELA_PROJECT_MAIN_CONTEXT
+
       const claude = prepareRunParams(
         {
           argv: ['claude', '--', 'hello'],
@@ -165,10 +192,11 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         '--session-id',
         'sid-pc',
         '--append-system-prompt',
-        VELA_PROJECT_SESSION_CONTEXT,
+        expectedPointer,
         '--',
         'hello',
       ])
+      expect(claude).not.toContain(otherPointer)
 
       const pi = prepareRunParams(
         {
@@ -177,7 +205,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         },
         { idGenerator: () => 'sid-pp', telemetry: false },
       ).argv as string[]
-      expect(pi).toContain(VELA_PROJECT_SESSION_CONTEXT)
+      expect(pi).toContain(expectedPointer)
+      expect(pi).not.toContain(otherPointer)
 
       const vela = prepareRunParams(
         {
@@ -186,7 +215,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         },
         { idGenerator: () => 'sid-pv', telemetry: false },
       ).argv as string[]
-      expect(vela).toContain(VELA_PROJECT_SESSION_CONTEXT)
+      expect(vela).toContain(expectedPointer)
+      expect(vela).not.toContain(otherPointer)
 
       const codex = prepareRunParams(
         {
@@ -199,7 +229,7 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         'codex',
         '--no-daemon',
         '-c',
-        `developer_instructions=${JSON.stringify(VELA_PROJECT_SESSION_CONTEXT)}`,
+        `developer_instructions=${JSON.stringify(expectedPointer)}`,
         '--',
         'hello',
       ])
@@ -217,7 +247,7 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     expect(
       claudeBoth.filter((arg) => arg === '--append-system-prompt'),
     ).toHaveLength(1)
-    expect(claudeBoth).toContain(combined!)
+    expect(claudeBoth).toContain(combinedMain!)
 
     const codexBoth = prepareRunParams(
       {
@@ -229,7 +259,7 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     ).argv as string[]
     expect(
       codexBoth.filter((arg) => arg.startsWith('developer_instructions=')),
-    ).toEqual([`developer_instructions=${JSON.stringify(combined!)}`])
+    ).toEqual([`developer_instructions=${JSON.stringify(combinedThread!)}`])
 
     // Invalid/archived roles or allowProjectContext=false must NOT inject project context.
     for (const badEnv of [
@@ -418,7 +448,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       expect(
         finalWireArgv.some((a) => a.includes('developer_instructions=')),
       ).toBe(false)
-      expect(finalWireArgv).not.toContain(VELA_PROJECT_SESSION_CONTEXT)
+      expect(finalWireArgv).not.toContain(VELA_PROJECT_MAIN_CONTEXT)
+      expect(finalWireArgv).not.toContain(VELA_PROJECT_THREAD_CONTEXT)
       expect(finalWireArgv).not.toContain(VELA_DESKTOP_HOST_CONTEXT)
     }
   })
@@ -628,12 +659,13 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       'label t99 vela.session=agy:id:conv-large-25k vela.phase=idle',
     ])
 
-    // Project SessionStart inside Vela/Herdr combines host + project context; project-only emits project pointer; invalid role falls back to host/empty.
-    const combinedContext = buildLaunchContextString({
-      injectHostContext: true,
-      injectProjectContext: true,
-    })!
+    // Project SessionStart inside Vela/Herdr combines host + role-specific project pointer; project-only emits role pointer; invalid role falls back to host/empty.
     for (const role of ['main', 'thread'] as const) {
+      const expectedCombined = buildLaunchContextString({
+        injectHostContext: true,
+        projectContextRole: role,
+      })!
+      const expectedOnly = projectSessionContextForRole(role)!
       expect(
         JSON.parse(
           execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
@@ -649,7 +681,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
           }),
         ),
       ).toEqual({
-        injectSteps: [{ systemMessage: { systemMessage: combinedContext } }],
+        injectSteps: [{ systemMessage: { systemMessage: expectedCombined } }],
       })
       expect(
         JSON.parse(
@@ -664,9 +696,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
           }),
         ),
       ).toEqual({
-        injectSteps: [
-          { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
-        ],
+        injectSteps: [{ systemMessage: { systemMessage: expectedOnly } }],
       })
     }
     expect(
@@ -680,8 +710,8 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ),
     ).toEqual({})
 
-    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.3.0.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.3.0')
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.4.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.4.0')
     rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
@@ -699,19 +729,21 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
 
-    // Previously installed v1.2.0 dual-script managed bundle -> detected as outdated and cleanly updated to 1.3.0.
-    writeFileSync(
-      join(expectedDir, 'plugin.json'),
-      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '1.2.0' }),
-      'utf8',
-    )
-    const outdatedV12 = getAgyHostContextHookStatus(opts)
-    expect(outdatedV12.state).toBe('outdated')
-    expect(outdatedV12.installedVersion).toBe('1.2.0')
-    const updatedV12 = manageAgyHostContextHook('update', opts)
-    expect(updatedV12.ok).toBe(true)
-    expect(updatedV12.status.state).toBe('installed')
-    expect(updatedV12.status.installedVersion).toBe('1.3.0')
+    // Previously installed v1.2.0 and v1.3.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.4.0.
+    for (const oldVer of ['1.2.0', '1.3.0'] as const) {
+      writeFileSync(
+        join(expectedDir, 'plugin.json'),
+        JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: oldVer }),
+        'utf8',
+      )
+      const outdatedPrior = getAgyHostContextHookStatus(opts)
+      expect(outdatedPrior.state).toBe('outdated')
+      expect(outdatedPrior.installedVersion).toBe(oldVer)
+      const updatedPrior = manageAgyHostContextHook('update', opts)
+      expect(updatedPrior.ok).toBe(true)
+      expect(updatedPrior.status.state).toBe('installed')
+      expect(updatedPrior.status.installedVersion).toBe('1.4.0')
+    }
 
     // Clean removal restores absent state.
     const removed = manageAgyHostContextHook('remove', opts)
@@ -753,40 +785,41 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ],
     })
 
-    const combinedContext = buildLaunchContextString({
-      injectHostContext: true,
-      injectProjectContext: true,
-    })!
-    expect(
-      JSON.parse(
-        execFileSync(process.execPath, [scriptPath], {
-          cwd: expectedDir,
-          env: {
-            PATH: process.env.PATH ?? '',
-            VELA_DESKTOP: '1',
-            VELA_PROJECT_ROLE: 'main',
-          },
-          input: '',
-          encoding: 'utf8',
-        }),
-      ),
-    ).toEqual({
-      injectSteps: [{ systemMessage: { systemMessage: combinedContext } }],
-    })
-    expect(
-      JSON.parse(
-        execFileSync(process.execPath, [scriptPath], {
-          cwd: expectedDir,
-          env: { PATH: process.env.PATH ?? '', VELA_PROJECT_ROLE: 'thread' },
-          input: '',
-          encoding: 'utf8',
-        }),
-      ),
-    ).toEqual({
-      injectSteps: [
-        { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
-      ],
-    })
+    for (const role of ['main', 'thread'] as const) {
+      const expectedCombined = buildLaunchContextString({
+        injectHostContext: true,
+        projectContextRole: role,
+      })!
+      const expectedOnly = projectSessionContextForRole(role)!
+      expect(
+        JSON.parse(
+          execFileSync(process.execPath, [scriptPath], {
+            cwd: expectedDir,
+            env: {
+              PATH: process.env.PATH ?? '',
+              VELA_DESKTOP: '1',
+              VELA_PROJECT_ROLE: role,
+            },
+            input: '',
+            encoding: 'utf8',
+          }),
+        ),
+      ).toEqual({
+        injectSteps: [{ systemMessage: { systemMessage: expectedCombined } }],
+      })
+      expect(
+        JSON.parse(
+          execFileSync(process.execPath, [scriptPath], {
+            cwd: expectedDir,
+            env: { PATH: process.env.PATH ?? '', VELA_PROJECT_ROLE: role },
+            input: '',
+            encoding: 'utf8',
+          }),
+        ),
+      ).toEqual({
+        injectSteps: [{ systemMessage: { systemMessage: expectedOnly } }],
+      })
+    }
     expect(
       JSON.parse(
         execFileSync(process.execPath, [scriptPath], {
