@@ -16,8 +16,9 @@ export type SimpleMessageKey =
   | "inspector.commit.loadingDetail" | "inspector.commit.localBadge"
   | "inspector.commit.noFileChanges" | "inspector.commit.push" | "inspector.commit.pushedSuccess"
   | "inspector.commit.refresh" | "inspector.commit.selectCommit" | "inspector.diff.ariaLabel"
-  | "inspector.diff.binaryUnavailable" | "inspector.diff.empty" | "inspector.diff.emptyShort"
-  | "inspector.diff.loading" | "inspector.diff.openFile" | "inspector.diff.selectFile"
+  | "inspector.diff.binaryUnavailable" | "inspector.diff.clearSelection" | "inspector.diff.empty"
+  | "inspector.diff.emptyShort" | "inspector.diff.loading" | "inspector.diff.openFile"
+  | "inspector.diff.quoteAction" | "inspector.diff.selectFile" | "inspector.diff.selectLineHint"
   | "inspector.diff.truncated" | "inspector.diff.unifiedAria" | "inspector.dismissError"
   | "inspector.files.ariaLabel" | "inspector.files.clearFilter" | "inspector.files.containsModified"
   | "inspector.files.dirty" | "inspector.files.dirtyTitle" | "inspector.files.emptyWorkspace"
@@ -39,6 +40,8 @@ export interface ParameterizedMessageParams {
   readonly "inspector.change.unstageFileAria": { readonly path: string | number }
   readonly "inspector.commit.aheadBadge": { readonly count: string | number }
   readonly "inspector.commit.aheadTitle": { readonly count: number }
+  readonly "inspector.diff.quotedNotice": { readonly ref: string | number }
+  readonly "inspector.diff.selectedLines": { readonly count: number }
   readonly "inspector.files.binaryUnavailable": { readonly size: string | number }
   readonly "inspector.files.dirtyTitleCount": { readonly count: number }
   readonly "inspector.files.fileTruncated": { readonly count: number }

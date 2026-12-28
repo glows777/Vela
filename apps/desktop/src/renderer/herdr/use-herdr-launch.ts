@@ -29,6 +29,8 @@ export type HerdrLaunchRequest = {
   input?: HerdrRunInput
   engineLabel: string
   title: string
+  /** Optional human-readable `vela.title` persisted via `rename` after launch. */
+  persistTitle?: string
   cwd: string
   machine: string | null
   firstMessage?: string
@@ -170,8 +172,21 @@ export function useHerdrLaunch({
         (created) => {
           if (activeAttemptRef.current !== attempt) return
           evictInspectorScope(herdrScopeKey(created.address))
+          const persistTitle = request.persistTitle?.trim()
+          const launched = persistTitle
+            ? {
+                ...created,
+                labels: {
+                  ...created.labels,
+                  'vela.title': persistTitle,
+                },
+              }
+            : created
+          if (persistTitle && typeof bridge.rename === 'function') {
+            void bridge.rename(created.address, persistTitle).catch(() => {})
+          }
           const trimmedFirst = request.firstMessage?.trim() || ''
-          setLaunchedAgent(created)
+          setLaunchedAgent(launched)
           if (created.first_message?.sent === false) {
             const initialNotice = created.first_message.reason
               ? t('herdr.launch.firstMessageUndeliveredReason', {

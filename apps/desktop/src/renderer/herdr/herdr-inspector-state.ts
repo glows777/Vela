@@ -15,6 +15,7 @@ import { readyFile } from '../components/draft-files.ts'
 import type { ImageAnnotateContextValue } from '../components/image-annotate-context.ts'
 import type { TurnChangesContextValue } from '../components/turn-changes-context.ts'
 import { getLocaleState } from '../i18n.tsx'
+import type { DiffQuotePayload } from '../inspector/diff-quote.ts'
 import { vela } from '../vela.ts'
 import { type HerdrDrawerTab, pathBasename } from './view-helpers.ts'
 
@@ -40,6 +41,7 @@ function useHerdrTurnContexts({
   turnChangesContext: TurnChangesContextValue
   imageAnnotateContext: ImageAnnotateContextValue
   handleMentionFile: (relPath: string) => void
+  handleQuoteDiff: (quote: DiffQuotePayload) => void
 } {
   const [requestedChangePath, setRequestedChangePath] = useState<{
     path?: string
@@ -93,6 +95,14 @@ function useHerdrTurnContexts({
     },
     [address, setViewMode, focusComposer],
   )
+  const handleQuoteDiff = useCallback(
+    (quote: DiffQuotePayload) => {
+      appendHerdrDiffQuote(address, quote.markdown)
+      setViewMode('chat')
+      focusComposer()
+    },
+    [address, setViewMode, focusComposer],
+  )
   return {
     requestedChangePath,
     requestedFilePath,
@@ -100,7 +110,17 @@ function useHerdrTurnContexts({
     turnChangesContext,
     imageAnnotateContext,
     handleMentionFile,
+    handleQuoteDiff,
   }
+}
+
+/** Appends a formatted diff quote markdown block into the Herdr composer draft without clobbering existing text. */
+export function appendHerdrDiffQuote(address: string, markdown: string): void {
+  const trimmed = markdown.trim()
+  if (!trimmed) return
+  const draft = composerDraft(`herdr:${address}`)
+  const existing = draft.text.trimEnd()
+  draft.write(existing ? `${existing}\n\n${trimmed}\n\n` : `${trimmed}\n\n`)
 }
 
 /** Appends `@<relPath> ` into the Herdr composer draft without clobbering existing text. */

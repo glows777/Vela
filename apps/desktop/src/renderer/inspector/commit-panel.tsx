@@ -12,6 +12,7 @@ import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
+import type { DiffQuotePayload } from './diff-quote.ts'
 import {
   InspectorDetailHeader,
   InspectorDiffViewer,
@@ -36,6 +37,7 @@ export interface CommitPanelProps {
   wide: boolean
   initialSha?: string
   onOpenFile?: (relPath: string) => void
+  onQuoteDiff?: (quote: DiffQuotePayload) => void
   onPushed?: () => void
 }
 
@@ -46,6 +48,7 @@ export function CommitPanel({
   wide,
   initialSha,
   onOpenFile,
+  onQuoteDiff,
   onPushed,
 }: CommitPanelProps) {
   const { t } = useI18n()
@@ -637,6 +640,7 @@ export function CommitPanel({
                   error={diffState.error}
                   scrollRef={diffScrollRef}
                   onScroll={handleDiffScroll}
+                  onQuoteDiff={onQuoteDiff}
                   emptyLabel={
                     detail.files.length === 0
                       ? t('inspector.commit.noFileChanges')

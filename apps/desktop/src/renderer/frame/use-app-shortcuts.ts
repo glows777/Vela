@@ -74,7 +74,7 @@ function dispatchComposerEvent(eventName: string): boolean {
   return true
 }
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘L, ⌘S, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘], ⌥⌘A, ⌘1-9, F6). */
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘L, ⇧⌘L, ⌘S, ⇧⌘S, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘], ⌥⌘], ⌥⌘A, ⌘1-9, F6). */
 export function useAppShortcuts({
   ready,
   isMac,
@@ -94,6 +94,7 @@ export function useAppShortcuts({
   onStopSession,
   onJumpNextAttentionAgent,
   onMarkDoneAndJumpNext,
+  onSwitchPreviousWorktree,
   onJumpSidebarIndex,
   onCycleLandmarkFocus,
 }: {
@@ -115,6 +116,7 @@ export function useAppShortcuts({
   onStopSession?: () => boolean
   onJumpNextAttentionAgent?: () => boolean
   onMarkDoneAndJumpNext?: () => void
+  onSwitchPreviousWorktree?: () => void
   onJumpSidebarIndex?: (index1Based: number) => boolean
   onCycleLandmarkFocus?: (direction: 1 | -1) => boolean
 }) {
@@ -124,6 +126,8 @@ export function useAppShortcuts({
   jumpAttentionRef.current = onJumpNextAttentionAgent
   const markDoneRef = useRef(onMarkDoneAndJumpNext)
   markDoneRef.current = onMarkDoneAndJumpNext
+  const switchPrevWorktreeRef = useRef(onSwitchPreviousWorktree)
+  switchPrevWorktreeRef.current = onSwitchPreviousWorktree
   const jumpSidebarRef = useRef(onJumpSidebarIndex)
   jumpSidebarRef.current = onJumpSidebarIndex
   const cycleFocusRef = useRef(onCycleLandmarkFocus)
@@ -255,6 +259,15 @@ export function useAppShortcuts({
         ) {
           event.preventDefault()
           markDoneRef.current()
+        } else if (
+          key === 'l' &&
+          !inEditable &&
+          !inNonComposerTextarea &&
+          !isInsideTerminal(event.target) &&
+          switchPrevWorktreeRef.current
+        ) {
+          event.preventDefault()
+          switchPrevWorktreeRef.current()
         }
         return
       }

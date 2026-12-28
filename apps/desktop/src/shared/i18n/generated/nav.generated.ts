@@ -18,7 +18,8 @@ export type SimpleMessageKey =
   | "nav.home.showLess" | "nav.home.showMore" | "nav.home.startSession" | "nav.markDone.allCaughtUp"
   | "nav.markDone.jumpedNext" | "nav.markDone.noneRemaining" | "nav.newProject.chooseFolder"
   | "nav.newProject.createProject" | "nav.page.home" | "nav.page.memory" | "nav.page.routines"
-  | "nav.page.settings" | "nav.palette.cmd.goHome" | "nav.palette.cmd.goHomeKeywords"
+  | "nav.page.settings" | "nav.palette.cmd.checkoutPr" | "nav.palette.cmd.checkoutPrKeywords"
+  | "nav.palette.cmd.goHome" | "nav.palette.cmd.goHomeKeywords"
   | "nav.palette.cmd.handoffMainKeywords" | "nav.palette.cmd.hideSidebar"
   | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
   | "nav.palette.cmd.newAgentKeywords" | "nav.palette.cmd.newProject"
@@ -30,6 +31,7 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.openRoutines" | "nav.palette.cmd.openRoutinesKeywords"
   | "nav.palette.cmd.openSettings" | "nav.palette.cmd.openSettingsKeywords"
   | "nav.palette.cmd.prevAgent" | "nav.palette.cmd.prevAgentKeywords"
+  | "nav.palette.cmd.previousWorktree" | "nav.palette.cmd.previousWorktreeKeywords"
   | "nav.palette.cmd.projectMemoryKeywords" | "nav.palette.cmd.projectRepositoriesKeywords"
   | "nav.palette.cmd.projectSettingsKeywords" | "nav.palette.cmd.resumeAgentKeywords"
   | "nav.palette.cmd.settingsAbout" | "nav.palette.cmd.settingsAboutKeywords"
@@ -69,7 +71,7 @@ export type SimpleMessageKey =
   | "nav.theme.modeLabel" | "nav.theme.modeLight" | "nav.theme.presetDesc.dusk"
   | "nav.theme.presetDesc.linen" | "nav.theme.presetDesc.mono" | "nav.theme.presetDesc.pacific"
   | "nav.theme.presetDesc.softDark" | "nav.theme.presetDesc.vela" | "nav.theme.switcherAria"
-  | "nav.theme.triggerTitle"
+  | "nav.theme.triggerTitle" | "nav.worktree.noPreviousWorktree"
 
 export interface ParameterizedMessageParams {
   readonly "nav.accent.useSwatch": { readonly label: string | number }

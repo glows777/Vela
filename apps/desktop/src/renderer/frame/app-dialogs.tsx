@@ -6,6 +6,10 @@ import {
   NewAgentDialog,
   type NewAgentPrefill,
 } from '../herdr/new-agent-dialog.tsx'
+import {
+  PrCheckoutDialog,
+  type PrCheckoutPrefill,
+} from '../herdr/pr-checkout-dialog.tsx'
 import type { HerdrLaunchRequest } from '../herdr/use-herdr-launch.ts'
 import {
   MoveToProjectDialog,
@@ -35,9 +39,14 @@ export function AppDialogs({
   isMac = false,
   creatingAgent = false,
   creatingFastAgent = false,
+  checkingOutPr = false,
+  prCheckoutPrefill,
+  defaultHerdrAgent,
+  bypassPermissionsByDefault,
   agentPrefill,
   onCreatingAgentChange,
   onCreatingFastAgentChange,
+  onCheckingOutPrChange,
   onOpenFullAgentDialog,
   onLaunchAgent,
 }: {
@@ -67,9 +76,14 @@ export function AppDialogs({
   isMac?: boolean
   creatingAgent?: boolean
   creatingFastAgent?: boolean
+  checkingOutPr?: boolean
+  prCheckoutPrefill?: PrCheckoutPrefill
+  defaultHerdrAgent?: string
+  bypassPermissionsByDefault?: boolean
   agentPrefill?: NewAgentPrefill
   onCreatingAgentChange?: (open: boolean) => void
   onCreatingFastAgentChange?: (open: boolean) => void
+  onCheckingOutPrChange?: (open: boolean) => void
   onOpenFullAgentDialog?: (prefill?: NewAgentPrefill) => void
   onLaunchAgent?: (request: HerdrLaunchRequest) => void
 }) {
@@ -133,6 +147,19 @@ export function AppDialogs({
           onOpenChange={onCreatingFastAgentChange}
           onLaunch={onLaunchAgent}
           onOpenFullDialog={onOpenFullAgentDialog}
+        />
+      ) : null}
+      {herdrSnapshot && onCheckingOutPrChange && onLaunchAgent ? (
+        <PrCheckoutDialog
+          open={checkingOutPr}
+          snapshot={herdrSnapshot}
+          prefill={prCheckoutPrefill}
+          activeAgentAddress={activeAgentAddress}
+          defaultAgent={defaultHerdrAgent}
+          bypassPermissionsByDefault={bypassPermissionsByDefault}
+          homeDir={settings.homeDir}
+          onOpenChange={onCheckingOutPrChange}
+          onLaunch={onLaunchAgent}
         />
       ) : null}
       <UndoBar />

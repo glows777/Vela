@@ -201,6 +201,8 @@ export async function dispatchValidatedHerdrRequest(
     case 'inspectWorktree':
     case 'removeWorktree':
     case 'getWorktreePrStatus':
+    case 'lookupWorktreePr':
+    case 'checkoutPrWorktree':
       return dispatchHerdrWorktreeRequest(
         extras?.worktreeService,
         req.method,

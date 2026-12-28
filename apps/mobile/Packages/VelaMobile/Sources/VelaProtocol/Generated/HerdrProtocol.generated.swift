@@ -1133,6 +1133,88 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrCheckoutPrWorktreeInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var repoPath: String
+        public var prNumber: Int
+        public var headRefName: String?
+        public var baseRefName: String?
+        public var runSetupScript: Bool?
+        public var idSuffix: String?
+
+        public init(
+            machine: String? = nil,
+            repoPath: String,
+            prNumber: Int,
+            headRefName: String? = nil,
+            baseRefName: String? = nil,
+            runSetupScript: Bool? = nil,
+            idSuffix: String? = nil
+        ) {
+            self.machine = machine
+            self.repoPath = repoPath
+            self.prNumber = prNumber
+            self.headRefName = headRefName
+            self.baseRefName = baseRefName
+            self.runSetupScript = runSetupScript
+            self.idSuffix = idSuffix
+        }
+    }
+
+    struct HerdrCheckoutPrWorktreeResult: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var repoRoot: String
+        public var worktreePath: String
+        public var branchName: String
+        public var prNumber: Int
+        public var commitSha: String
+        public var setupRan: Bool
+        public var setupScriptPath: String?
+
+        public init(
+            machine: String? = nil,
+            repoRoot: String,
+            worktreePath: String,
+            branchName: String,
+            prNumber: Int,
+            commitSha: String,
+            setupRan: Bool,
+            setupScriptPath: String? = nil
+        ) {
+            self.machine = machine
+            self.repoRoot = repoRoot
+            self.worktreePath = worktreePath
+            self.branchName = branchName
+            self.prNumber = prNumber
+            self.commitSha = commitSha
+            self.setupRan = setupRan
+            self.setupScriptPath = setupScriptPath
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case machine
+            case repoRoot
+            case worktreePath
+            case branchName
+            case prNumber
+            case commitSha
+            case setupRan
+            case setupScriptPath
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(repoRoot, forKey: .repoRoot)
+            try container.encode(worktreePath, forKey: .worktreePath)
+            try container.encode(branchName, forKey: .branchName)
+            try container.encode(prNumber, forKey: .prNumber)
+            try container.encode(commitSha, forKey: .commitSha)
+            try container.encode(setupRan, forKey: .setupRan)
+            try container.encodeIfPresent(setupScriptPath, forKey: .setupScriptPath)
+        }
+    }
+
     enum HerdrConnectionState: String, Codable, Sendable, Equatable {
         case connected
         case disconnected
@@ -1527,6 +1609,99 @@ public extension GeneratedProtocol {
         ) {
             self.en = en
             self.zh = zh
+        }
+    }
+
+    struct HerdrLookupWorktreePrInfo: Codable, Sendable, Equatable {
+        public var number: Int
+        public var url: String
+        public var title: String
+        public var state: HerdrWorktreePrState
+        public var isDraft: Bool
+        public var headRefName: String
+        public var baseRefName: String
+        public var authorLogin: String?
+        public var isCrossRepository: Bool
+
+        public init(
+            number: Int,
+            url: String,
+            title: String,
+            state: HerdrWorktreePrState,
+            isDraft: Bool,
+            headRefName: String,
+            baseRefName: String,
+            authorLogin: String? = nil,
+            isCrossRepository: Bool
+        ) {
+            self.number = number
+            self.url = url
+            self.title = title
+            self.state = state
+            self.isDraft = isDraft
+            self.headRefName = headRefName
+            self.baseRefName = baseRefName
+            self.authorLogin = authorLogin
+            self.isCrossRepository = isCrossRepository
+        }
+    }
+
+    struct HerdrLookupWorktreePrInput: Codable, Sendable, Equatable {
+        public var machine: String?
+        public var repoPath: String
+        public var prNumber: Int
+
+        public init(
+            machine: String? = nil,
+            repoPath: String,
+            prNumber: Int
+        ) {
+            self.machine = machine
+            self.repoPath = repoPath
+            self.prNumber = prNumber
+        }
+    }
+
+    enum HerdrLookupWorktreePrReason: String, Codable, Sendable, Equatable {
+        case notFound = "not_found"
+        case ghUnavailable = "gh_unavailable"
+        case unauthenticated
+        case rateLimited = "rate_limited"
+        case notGithub = "not_github"
+        case error
+    }
+
+    struct HerdrLookupWorktreePrResult: Codable, Sendable, Equatable {
+        public var available: Bool
+        public var reason: HerdrLookupWorktreePrReason?
+        public var error: String?
+        public var pr: HerdrLookupWorktreePrInfo?
+
+        public init(
+            available: Bool,
+            reason: HerdrLookupWorktreePrReason? = nil,
+            error: String? = nil,
+            pr: HerdrLookupWorktreePrInfo? = nil
+        ) {
+            self.available = available
+            self.reason = reason
+            self.error = error
+            self.pr = pr
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case available
+            case reason
+            case error
+            case pr
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(available, forKey: .available)
+            try container.encodeIfPresent(reason, forKey: .reason)
+            try container.encodeIfPresent(error, forKey: .error)
+            try container.encode(pr, forKey: .pr)
         }
     }
 
@@ -5156,5 +5331,7 @@ public extension GeneratedProtocol {
         case inspectWorktree
         case removeWorktree
         case getWorktreePrStatus
+        case lookupWorktreePr
+        case checkoutPrWorktree
     }
 }

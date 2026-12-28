@@ -7,14 +7,17 @@
  * - Strictly Electron-free so Desktop main, Mobile Bridge, and tests share one implementation.
  */
 
-import { randomBytes } from 'node:crypto'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import type {
+  HerdrCheckoutPrWorktreeInput,
+  HerdrCheckoutPrWorktreeResult,
   HerdrGetWorktreePrStatusInput,
   HerdrInspectWorktreeInput,
   HerdrListWorktreeBranchesResult,
+  HerdrLookupWorktreePrInput,
+  HerdrLookupWorktreePrResult,
   HerdrRemoveWorktreeInput,
   HerdrRemoveWorktreeResult,
   HerdrWorktreeBranch,
@@ -22,6 +25,14 @@ import type {
   HerdrWorktreeInspection,
   HerdrWorktreePrStatus,
 } from '../../shared/herdr-worktree.ts'
+import {
+  type CreatedWorktreeResult,
+  type CreateWorktreeInput,
+  checkoutPrWorktree as checkoutPrWorktreeImpl,
+  createLinkedWorktree,
+  lookupWorktreePr as lookupWorktreePrImpl,
+  type WorktreeCheckoutDeps,
+} from './worktree-checkout.ts'
 import {
   assertValidGitRef,
   assertValidMachineName,
@@ -40,11 +51,7 @@ import {
   parseWorktreeListPorcelain,
   resolveDefaultBranchFromRefs,
   resolveEffectiveWorktreePath,
-  resolveWorktreesRootDir,
-  runWorktreeSetupScript,
-  sanitizeWorktreeSlug,
   type WorktreeExecContext,
-  type WorktreeSetupResult,
 } from './worktree-exec.ts'
 import {
   checkWorktreeLanded,
@@ -57,25 +64,10 @@ import {
   type WorktreePrServiceOptions,
 } from './worktree-pr.ts'
 
-export type { LocalGitCommandRunner }
-
-export type CreateWorktreeInput = {
-  machine?: string | null
-  repoPath: string
-  branchName?: string
-  baseRef?: string
-  agentHint?: string
-  runSetupScript?: boolean
-  idSuffix?: string
-}
-
-export type CreatedWorktreeResult = {
-  machine: string | null
-  repoRoot: string
-  worktreePath: string
-  branchName: string
-  baseRef: string
-  setup: WorktreeSetupResult
+export type {
+  CreatedWorktreeResult,
+  CreateWorktreeInput,
+  LocalGitCommandRunner,
 }
 
 export type GitWorktreeServiceOptions = {
@@ -356,110 +348,37 @@ export class GitWorktreeService {
     }
   }
 
-  private async rollbackCreatedWorktree(
-    machine: string | null,
-    repoRoot: string,
-    worktreePath: string,
-    branchName: string,
-  ): Promise<void> {
-    await this.runGit(machine, repoRoot, [
-      'worktree',
-      'remove',
-      '--force',
-      worktreePath,
-    ]).catch(() => undefined)
-    await this.runGit(machine, repoRoot, [
-      'branch',
-      '-D',
-      '--',
-      branchName,
-    ]).catch(() => undefined)
+  private checkoutDeps(): WorktreeCheckoutDeps {
+    return {
+      execCtx: this.execCtx,
+      resolveRepoTopLevel: (machine, repoPath) =>
+        this.resolveRepoTopLevel(machine, repoPath),
+      runGit: (machine, cwd, args, options) =>
+        this.runGit(machine, cwd, args, options),
+      runGitStrict: (machine, cwd, args, errorPrefix, options) =>
+        this.runGitStrict(machine, cwd, args, errorPrefix, options),
+    }
   }
 
   async createWorktree(
     input: CreateWorktreeInput,
   ): Promise<CreatedWorktreeResult> {
     this.assertNotDisposed()
-    const machine = assertValidMachineName(input.machine)
-    if (!input.repoPath?.trim()) {
-      throw new Error('Cannot create a Git worktree without a workspace folder')
-    }
-    const repoRoot = await this.resolveRepoTopLevel(machine, input.repoPath)
-    const baseRef = input.baseRef?.trim()
-      ? assertValidGitRef(input.baseRef, 'baseRef')
-      : 'HEAD'
+    return createLinkedWorktree(this.checkoutDeps(), input)
+  }
 
-    const verifyBase = await this.runGit(machine, repoRoot, [
-      'rev-parse',
-      '--verify',
-      `${baseRef}^{commit}`,
-    ])
-    if (verifyBase.timedOut || verifyBase.code !== 0) {
-      if (baseRef === 'HEAD') {
-        throw new Error(
-          'Cannot create a Git worktree before the repository has an initial commit',
-        )
-      }
-      throw new Error(
-        `Base ref "${baseRef}" does not resolve to a valid commit in ${repoRoot}`,
-      )
-    }
+  async lookupPr(
+    input: HerdrLookupWorktreePrInput,
+  ): Promise<HerdrLookupWorktreePrResult> {
+    this.assertNotDisposed()
+    return lookupWorktreePrImpl(this.checkoutDeps(), input)
+  }
 
-    const pathImpl = machine === null ? path : path.posix
-    const repoSlug = sanitizeWorktreeSlug(pathImpl.basename(repoRoot), 'repo')
-    const agentSlug = sanitizeWorktreeSlug(input.agentHint || 'agent', 'agent')
-    const suffix =
-      input.idSuffix?.trim() ||
-      `${Date.now().toString(36).slice(-4)}-${randomBytes(2).toString('hex')}`
-    const branchName = input.branchName?.trim()
-      ? assertValidGitRef(input.branchName, 'branchName')
-      : `herdr/${agentSlug}-${suffix}`
-
-    const dirTag = input.branchName?.trim()
-      ? sanitizeWorktreeSlug(branchName, agentSlug)
-      : agentSlug
-    const worktreesRoot = await resolveWorktreesRootDir(this.execCtx, machine)
-    const worktreePath = pathImpl.join(
-      worktreesRoot,
-      `${repoSlug}-${dirTag}-${suffix}`,
-    )
-
-    await this.runGitStrict(
-      machine,
-      repoRoot,
-      ['worktree', 'add', '-b', branchName, worktreePath, baseRef],
-      'Failed to create Git worktree',
-    )
-
-    let setup: WorktreeSetupResult = { ran: false }
-    if (input.runSetupScript !== false) {
-      try {
-        setup = await runWorktreeSetupScript(this.execCtx, {
-          machine,
-          repoRoot,
-          worktreePath,
-          branchName,
-          baseRef,
-        })
-      } catch (error) {
-        await this.rollbackCreatedWorktree(
-          machine,
-          repoRoot,
-          worktreePath,
-          branchName,
-        )
-        throw error
-      }
-    }
-
-    return {
-      machine,
-      repoRoot,
-      worktreePath,
-      branchName,
-      baseRef,
-      setup,
-    }
+  async checkoutPrWorktree(
+    input: HerdrCheckoutPrWorktreeInput,
+  ): Promise<HerdrCheckoutPrWorktreeResult> {
+    this.assertNotDisposed()
+    return checkoutPrWorktreeImpl(this.checkoutDeps(), input)
   }
 
   async inspectWorktree(

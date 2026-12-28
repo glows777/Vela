@@ -8,6 +8,7 @@ import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
+import type { DiffQuotePayload } from './diff-quote.ts'
 import {
   InspectorDetailHeader,
   InspectorDiffViewer,
@@ -207,11 +208,13 @@ export function BranchDiffView({
   wide,
   loadBranchDiff,
   onOpenFile,
+  onQuoteDiff,
 }: {
   refreshKey: string
   wide: boolean
   loadBranchDiff: (options: SessionDiffOptions) => Promise<SessionDiff>
   onOpenFile?: (relPath: string) => void
+  onQuoteDiff?: (quote: DiffQuotePayload) => void
 }) {
   const { t } = useI18n()
   const split = inspectorSplitClasses(wide)
@@ -327,6 +330,7 @@ export function BranchDiffView({
         binary={selected?.binary}
         loading={diff.loading}
         error={diff.error}
+        onQuoteDiff={onQuoteDiff}
         emptyLabel={
           selected
             ? t('inspector.diff.emptyShort')

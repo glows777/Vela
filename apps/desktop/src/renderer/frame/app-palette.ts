@@ -86,6 +86,8 @@ export function buildAppPaletteItems({
   openAgent,
   resumeAgent,
   openNewAgent,
+  openCheckoutPr,
+  switchPreviousWorktree,
   openAgentInHerdr,
   jumpNextAttentionAgent,
   jumpNextAgent,
@@ -117,6 +119,8 @@ export function buildAppPaletteItems({
   openAgent?: (address: string) => void
   resumeAgent?: (address: string) => void
   openNewAgent?: () => void
+  openCheckoutPr?: () => void
+  switchPreviousWorktree?: () => void
   openAgentInHerdr?: (address: string) => void
   jumpNextAttentionAgent?: () => void
   jumpNextAgent?: () => void
@@ -261,6 +265,39 @@ export function buildAppPaletteItems({
               t('nav.palette.cmd.newAgentKeywords'),
             ),
             onSelect: openNewAgent,
+          },
+        ]
+      : []),
+    ...(herdrConnected && openCheckoutPr
+      ? [
+          {
+            id: 'cmd:checkout-pr',
+            group: 'Commands' as const,
+            label: t('nav.palette.cmd.checkoutPr'),
+            iconKind: 'pr' as const,
+            keywords: bi(
+              tEn('nav.palette.cmd.checkoutPr'),
+              tEn('nav.palette.cmd.checkoutPrKeywords'),
+              t('nav.palette.cmd.checkoutPrKeywords'),
+            ),
+            onSelect: openCheckoutPr,
+          },
+        ]
+      : []),
+    ...(herdrConnected && switchPreviousWorktree
+      ? [
+          {
+            id: 'cmd:previous-worktree',
+            group: 'Commands' as const,
+            label: t('nav.palette.cmd.previousWorktree'),
+            shortcut: `${shiftMod}L`,
+            iconKind: 'worktree' as const,
+            keywords: bi(
+              tEn('nav.palette.cmd.previousWorktree'),
+              tEn('nav.palette.cmd.previousWorktreeKeywords'),
+              t('nav.palette.cmd.previousWorktreeKeywords'),
+            ),
+            onSelect: switchPreviousWorktree,
           },
         ]
       : []),

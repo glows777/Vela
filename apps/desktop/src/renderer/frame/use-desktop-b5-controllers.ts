@@ -22,6 +22,10 @@ import {
 } from '../herdr/herdr-sidebar-sort.ts'
 import { getHerdrBridge, getHerdrSnapshot } from '../herdr/herdr-store.ts'
 import type { HerdrLaunchRequest } from '../herdr/use-herdr-launch.ts'
+import {
+  findPreviousWorktreeAgent,
+  recordVisitedWorktreeTerminal,
+} from '../herdr/worktree-history.ts'
 import { useI18n } from '../i18n.tsx'
 import { showNotice } from '../ui/undo-bar.tsx'
 
@@ -54,6 +58,10 @@ export function useDesktopB5Controllers({
       delete document.documentElement.dataset.reducedMotion
     }
   }, [reducedMotion])
+
+  useEffect(() => {
+    recordVisitedWorktreeTerminal(activeAgent)
+  }, [activeAgent])
 
   const updateInlinePreferences = useCallback(
     (patch: Partial<DesktopPreferences>) => {
@@ -137,6 +145,18 @@ export function useDesktopB5Controllers({
     [activeAgent?.address, openAgent],
   )
 
+  const switchPreviousWorktree = useCallback(() => {
+    const prevAddr = findPreviousWorktreeAgent(
+      getHerdrSnapshot(),
+      activeAgent?.address,
+    )
+    if (prevAddr) {
+      openAgent(prevAddr)
+      return
+    }
+    showNotice({ message: t('nav.worktree.noPreviousWorktree') })
+  }, [activeAgent?.address, openAgent, t])
+
   return {
     reducedMotion,
     herdrSettings,
@@ -146,6 +166,7 @@ export function useDesktopB5Controllers({
     markDoneAndJumpNext,
     jumpNextAttentionAgent,
     jumpAdjacentAgent,
+    switchPreviousWorktree,
     settingsForPalette: snapshot.settings as SettingsState | undefined,
   }
 }

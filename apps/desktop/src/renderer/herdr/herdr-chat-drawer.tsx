@@ -33,9 +33,11 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { ChangePanel } from '../inspector/change-panel.tsx'
 import { CommitPanel } from '../inspector/commit-panel.tsx'
+import type { DiffQuotePayload } from '../inspector/diff-quote.ts'
 import { FilesPanel } from '../inspector/files-panel.tsx'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { showNotice } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
@@ -94,6 +96,7 @@ type HerdrChatDrawerProps = {
   onStatusChange: (address: string, status: WorkspaceGitStatus) => void
   onRefreshStatus: () => void
   onMentionFile?: (relPath: string) => void
+  onQuoteDiff?: (quote: DiffQuotePayload) => void
   requestedChangePath?: { path?: string; seq: number } | null
   requestedFilePath?: { path: string; seq: number } | null
   shellRef: RefObject<HTMLDivElement | null>
@@ -112,6 +115,7 @@ export function HerdrChatDrawer({
   onStatusChange,
   onRefreshStatus,
   onMentionFile,
+  onQuoteDiff,
   requestedChangePath,
   requestedFilePath,
   shellRef,
@@ -267,6 +271,20 @@ export function HerdrChatDrawer({
     onRefreshStatus()
   }, [onRefreshStatus])
 
+  const handleQuoteDiff = useCallback(
+    (quote: DiffQuotePayload) => {
+      if (!onQuoteDiff) return
+      onQuoteDiff(quote)
+      if (maximized) {
+        showNotice({
+          message: t('inspector.diff.quotedNotice', { ref: quote.reference }),
+        })
+      }
+    },
+    [onQuoteDiff, maximized, t],
+  )
+  const effectiveQuoteDiff = onQuoteDiff ? handleQuoteDiff : undefined
+
   const { isWide } = drawerResize
   const artifactsCtx = useSessionArtifactsContext()
   const panelRevision = `${diffRevision}:${refreshSeq}`
@@ -384,6 +402,7 @@ export function HerdrChatDrawer({
                     hasWorktree={isWorktree}
                     loadBranchDiff={loadBranchDiff}
                     onOpenFile={handleOpenFile}
+                    onQuoteDiff={effectiveQuoteDiff}
                     onStatusChange={(next) => {
                       onStatusChange(terminal.address, next)
                       const nextCount = next.files.length
@@ -407,6 +426,7 @@ export function HerdrChatDrawer({
                     wide={isWide}
                     initialSha={commitInitialSha}
                     onOpenFile={handleOpenFile}
+                    onQuoteDiff={effectiveQuoteDiff}
                     onPushed={() => handlePushed(terminal.address)}
                   />
                 ) : (

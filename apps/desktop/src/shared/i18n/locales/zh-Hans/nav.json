@@ -65,6 +65,8 @@
   "nav.page.memory": "记忆",
   "nav.page.routines": "定时唤醒",
   "nav.page.settings": "设置",
+  "nav.palette.cmd.checkoutPr": "检出 Pull Request…",
+  "nav.palette.cmd.checkoutPrKeywords": "检出 拉取请求 审查 分支 代码评审 合并请求",
   "nav.palette.cmd.goHome": "前往首页",
   "nav.palette.cmd.goHomeKeywords": "首页 概览 主页",
   "nav.palette.cmd.handoffMain": "交接主会话（Handoff Main）· {project}",
@@ -91,6 +93,8 @@
   "nav.palette.cmd.openSettingsKeywords": "设置 偏好 通用",
   "nav.palette.cmd.prevAgent": "Agents：上一个 Agent",
   "nav.palette.cmd.prevAgentKeywords": "切换 上一个 活跃 终端",
+  "nav.palette.cmd.previousWorktree": "切换到上一个 Worktree",
+  "nav.palette.cmd.previousWorktreeKeywords": "切换 上一个 最近 分支 工作树",
   "nav.palette.cmd.projectMemory": "项目 Memory 与指令 · {project}",
   "nav.palette.cmd.projectMemoryKeywords": "项目 记忆 指令 规则 笔记",
   "nav.palette.cmd.projectRepositories": "项目仓库设置 · {project}",
@@ -197,5 +201,6 @@
   "nav.theme.presetDesc.softDark": "柔暗防眩",
   "nav.theme.presetDesc.vela": "纸墨书卷",
   "nav.theme.switcherAria": "外观切换器",
-  "nav.theme.triggerTitle": "外观与主题"
+  "nav.theme.triggerTitle": "外观与主题",
+  "nav.worktree.noPreviousWorktree": "没有可切换的上一个 Worktree 会话"
 }

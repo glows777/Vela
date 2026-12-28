@@ -3,6 +3,8 @@ import {
   Bookmark,
   Clock,
   Folder,
+  GitBranch,
+  GitPullRequest,
   House,
   MessageCircle,
   MessageSquare,
@@ -104,6 +106,10 @@ function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
       return <PanelRight size={15} aria-hidden="true" />
     case 'theme':
       return <SunMoon size={15} aria-hidden="true" />
+    case 'pr':
+      return <GitPullRequest size={15} aria-hidden="true" />
+    case 'worktree':
+      return <GitBranch size={15} aria-hidden="true" />
     default:
       return <Plus size={15} aria-hidden="true" />
   }
