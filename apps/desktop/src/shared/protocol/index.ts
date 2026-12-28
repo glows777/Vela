@@ -10,6 +10,7 @@ import { herdrRpcContract } from './herdr-contract.ts'
 import { integrationsRpcContract } from './integrations-contract.ts'
 import { projectsRpcContract } from './projects-contract.ts'
 import { uiRpcContract } from './ui-contract.ts'
+import { usageRpcContract } from './usage-contract.ts'
 import { workspaceRpcContract } from './workspace-contract.ts'
 
 export const HOST_PROTOCOL_CONTRACTS = {
@@ -19,6 +20,7 @@ export const HOST_PROTOCOL_CONTRACTS = {
   ui: uiRpcContract,
   integrations: integrationsRpcContract,
   projects: projectsRpcContract,
+  usage: usageRpcContract,
 } as const
 
 export { CANONICAL_PROTOCOL_MODELS }

@@ -1,0 +1,369 @@
+/**
+ * Electron-free Usage stats & Live Quotas orchestrator (`UsageService`).
+ *
+ * Shared identically by Electron main IPC (`window.vela.usage`) and headless
+ * Mobile Bridge (`scope: 'usage'`) over one `HostServiceRouter`.
+ */
+
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type {
+  UsagePreferences,
+  UsageQuotasResponse,
+  UsageRefreshResult,
+  UsageRemoteHostMeta,
+  UsageStatsQuery,
+  UsageStatsResponse,
+} from '../../shared/usage.ts'
+import type { HerdrRuntime } from '../herdr/runtime.ts'
+import type { ProjectRuntime } from '../projects/runtime.ts'
+import {
+  buildUsageStatsResponse,
+  heatmapQueryStartTsMs,
+  resolvePeriodWindow,
+} from './aggregate.ts'
+import { UsagePricer } from './pricing.ts'
+import { UsageQuotasService, type UsageQuotasServiceOptions } from './quotas.ts'
+import { RemoteUsageSyncer } from './remote-sync.ts'
+import { scanLocalUsage } from './scanner.ts'
+import { recordAuxUsage, resolveUsageDbPath, UsageStore } from './store.ts'
+import type {
+  AuxUsageInput,
+  ProjectSlugResolver,
+  RemoteMachineExec,
+} from './types.ts'
+
+const LAST_SYNC_MS_KEY = 'last_sync_ms'
+const PROJECT_ROOTS_TTL_MS = 10_000
+
+type CachedProjectRoot = {
+  slug: string
+  host: string
+  rootPath: string
+}
+
+function normalizePosixRoot(raw: string): string {
+  const trimmed = raw.trim().replace(/\\/g, '/')
+  if (!trimmed) return ''
+  return trimmed === '/' ? '/' : trimmed.replace(/\/+$/, '')
+}
+
+function matchProjectRoot(
+  cwd: string | null | undefined,
+  host: string,
+  roots: readonly CachedProjectRoot[],
+): string | null {
+  if (!cwd) return null
+  const norm = normalizePosixRoot(cwd)
+  if (!norm) return null
+  let bestSlug: string | null = null
+  let bestLen = -1
+  for (const item of roots) {
+    if (item.host !== host) continue
+    if (
+      norm === item.rootPath ||
+      (item.rootPath !== '/' && norm.startsWith(`${item.rootPath}/`))
+    ) {
+      if (item.rootPath.length > bestLen) {
+        bestLen = item.rootPath.length
+        bestSlug = item.slug
+      }
+    }
+  }
+  return bestSlug
+}
+
+export type UsageServiceOptions = {
+  dbPath?: string
+  userDataDir?: string
+  homeDir?: string
+  agyDataDir?: string
+  velaAgentDir?: string
+  herdrRuntime?: Pick<HerdrRuntime, 'client'>
+  getProjectRuntime?: () => ProjectRuntime | undefined
+  resolveProjectSlug?: ProjectSlugResolver
+  remoteExec?: RemoteMachineExec
+  getConnectedHosts?: () => string[]
+  quotasOptions?: UsageQuotasServiceOptions
+  remoteCooldownMs?: number
+  remoteTimeoutSec?: number
+  timeZone?: string
+  now?: () => number
+}
+
+export class UsageService {
+  readonly store: UsageStore
+  private readonly homeDir: string
+  private readonly agyDataDir?: string
+  private readonly velaAgentDir: string
+  private readonly pricer: UsagePricer
+  private readonly quotas: UsageQuotasService
+  private readonly remoteSyncer: RemoteUsageSyncer | null
+  private readonly getProjectRuntime?: () => ProjectRuntime | undefined
+  private readonly explicitResolver?: ProjectSlugResolver
+  private readonly timeZone?: string
+  private readonly now: () => number
+
+  private cachedProjectRoots: CachedProjectRoot[] = []
+  private projectRootsFetchedAt = 0
+  private lastScannedFiles = 0
+  private activeRefresh: Promise<UsageRefreshResult> | null = null
+  private disposed = false
+
+  constructor(options: UsageServiceOptions = {}) {
+    this.now = options.now ?? Date.now
+    this.homeDir = options.homeDir ?? homedir()
+    this.agyDataDir = options.agyDataDir
+    this.velaAgentDir =
+      options.velaAgentDir?.trim() ||
+      process.env.VELA_AGENT_DIR?.trim() ||
+      join(this.homeDir, '.vela')
+    this.timeZone = options.timeZone
+    this.getProjectRuntime = options.getProjectRuntime
+    this.explicitResolver = options.resolveProjectSlug
+
+    const dbPath =
+      options.dbPath ??
+      resolveUsageDbPath(options.userDataDir ?? this.velaAgentDir)
+    this.store = new UsageStore(dbPath)
+    this.pricer = new UsagePricer({ agentDir: this.velaAgentDir })
+    this.quotas = new UsageQuotasService({
+      homeDir: this.homeDir,
+      now: this.now,
+      ...options.quotasOptions,
+    })
+
+    const remoteExec: RemoteMachineExec | null =
+      options.remoteExec ??
+      (options.herdrRuntime
+        ? (input) => options.herdrRuntime!.client.machineExec(input)
+        : null)
+    const getConnectedHosts =
+      options.getConnectedHosts ??
+      (options.herdrRuntime
+        ? () => {
+            const snap = options.herdrRuntime!.client.getSnapshot()
+            if (snap.connection !== 'connected') return []
+            return snap.machines
+              .filter((m) => m.state === 'connected')
+              .map((m) => m.name)
+          }
+        : () => [])
+
+    this.remoteSyncer = remoteExec
+      ? new RemoteUsageSyncer({
+          exec: remoteExec,
+          getConnectedHosts,
+          resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+          cooldownMs: options.remoteCooldownMs,
+          timeoutSec: options.remoteTimeoutSec,
+          now: this.now,
+        })
+      : null
+  }
+
+  private assertUsable(): void {
+    if (this.disposed) {
+      throw new Error('UsageService is disposed')
+    }
+  }
+
+  private resolveProject(
+    cwd: string | null | undefined,
+    host = 'local',
+  ): string | null {
+    if (this.explicitResolver) {
+      return this.explicitResolver(cwd, host)
+    }
+    return matchProjectRoot(cwd, host, this.cachedProjectRoots)
+  }
+
+  private async ensureProjectRootsFresh(force = false): Promise<void> {
+    if (this.explicitResolver || !this.getProjectRuntime) return
+    const nowMs = this.now()
+    if (!force && nowMs - this.projectRootsFetchedAt < PROJECT_ROOTS_TTL_MS) {
+      return
+    }
+    const runtime = this.getProjectRuntime()
+    if (!runtime) return
+    try {
+      const projects = await runtime.listProjects({ includeArchived: true })
+      const next: CachedProjectRoot[] = []
+      for (const proj of projects) {
+        for (const repo of proj.repos) {
+          const rootPath = normalizePosixRoot(repo.path)
+          if (!rootPath) continue
+          next.push({
+            slug: proj.slug,
+            host: repo.machine ?? 'local',
+            rootPath,
+          })
+        }
+      }
+      this.cachedProjectRoots = next
+      this.projectRootsFetchedAt = nowMs
+    } catch {
+      // Best-effort attribution; never block usage queries.
+    }
+  }
+
+  private getLastSyncMs(): number | null {
+    const raw = this.store.getMeta(LAST_SYNC_MS_KEY)
+    if (!raw) return null
+    const num = Number(raw)
+    return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null
+  }
+
+  async refresh(options?: {
+    includeRemote?: boolean
+    forceRemote?: boolean
+  }): Promise<UsageRefreshResult> {
+    this.assertUsable()
+    if (this.activeRefresh) return this.activeRefresh
+
+    const run = this.performRefresh(options)
+    this.activeRefresh = run
+    try {
+      return await run
+    } finally {
+      if (this.activeRefresh === run) {
+        this.activeRefresh = null
+      }
+    }
+  }
+
+  private async performRefresh(options?: {
+    includeRemote?: boolean
+    forceRemote?: boolean
+  }): Promise<UsageRefreshResult> {
+    const startedMs = this.now()
+    await this.ensureProjectRootsFresh(true)
+
+    const local = await scanLocalUsage(this.store, {
+      homeDir: this.homeDir,
+      agyDataDir: this.agyDataDir,
+      velaAgentDir: this.velaAgentDir,
+      resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+      now: this.now,
+    })
+
+    let remoteHosts: UsageRemoteHostMeta[] = this.store.getRemoteHostStatuses()
+    let remoteAdded = 0
+    if (options?.includeRemote !== false && this.remoteSyncer) {
+      const remote = await this.remoteSyncer.syncAll(this.store, {
+        force: options?.forceRemote === true,
+      })
+      remoteHosts = remote.hosts
+      remoteAdded = remote.addedEvents
+    }
+
+    const syncedAtMs = Math.trunc(this.now())
+    if (!this.disposed) {
+      this.store.setMeta(LAST_SYNC_MS_KEY, String(syncedAtMs))
+      this.lastScannedFiles = local.scannedFiles
+    }
+
+    return {
+      syncedAtMs,
+      scannedFiles: local.scannedFiles,
+      addedEvents: local.addedEvents + remoteAdded,
+      velaAddedEvents: local.velaAddedEvents,
+      remoteHosts,
+      durationMs: Math.max(0, Math.trunc(this.now() - startedMs)),
+    }
+  }
+
+  async getStats(query: UsageStatsQuery = {}): Promise<UsageStatsResponse> {
+    this.assertUsable()
+    if (this.getLastSyncMs() === null) {
+      await this.refresh({ includeRemote: false })
+    } else {
+      await this.ensureProjectRootsFresh(false)
+    }
+    this.assertUsable()
+
+    const nowMs = this.now()
+    const period = query.period ?? 'month'
+    const window = resolvePeriodWindow(period, query.date, nowMs, this.timeZone)
+
+    const baseFilter = {
+      ...(query.engine ? { engine: query.engine } : {}),
+      ...(query.host ? { host: query.host } : {}),
+      ...(query.model ? { model: query.model } : {}),
+    }
+
+    const periodEvents = this.store.queryEvents({
+      ...baseFilter,
+      ...(window.queryStartTsMs !== undefined
+        ? { startTsMs: window.queryStartTsMs }
+        : {}),
+      ...(window.queryEndTsMs !== undefined
+        ? { endTsMs: window.queryEndTsMs }
+        : {}),
+    })
+
+    const heatmapEvents = this.store.queryEvents({
+      ...baseFilter,
+      startTsMs: heatmapQueryStartTsMs(nowMs),
+      endTsMs: nowMs + 26 * 60 * 60 * 1000,
+    })
+
+    const includedEngines = this.store.getIncludedEngines()
+    const remoteHosts = this.store.getRemoteHostStatuses()
+    const filters = this.store.getDistinctFilters()
+
+    return buildUsageStatsResponse({
+      query,
+      periodEvents,
+      heatmapEvents,
+      includedEngines,
+      pricer: this.pricer,
+      filters,
+      remoteHosts,
+      resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+      syncMeta: {
+        lastSyncMs: this.getLastSyncMs(),
+        scanning: this.activeRefresh !== null,
+        scannedFiles: this.lastScannedFiles,
+        totalEvents: this.store.getTotalEventCount(),
+        remoteHosts,
+      },
+      nowMs,
+      timeZone: this.timeZone,
+    })
+  }
+
+  getQuotas(options?: { force?: boolean }): Promise<UsageQuotasResponse> {
+    this.assertUsable()
+    return this.quotas.getQuotas(options)
+  }
+
+  getPreferences(): UsagePreferences {
+    this.assertUsable()
+    return { includedEngines: this.store.getIncludedEngines() }
+  }
+
+  setIncludedEngines(
+    includedEngines: Record<string, boolean>,
+  ): UsagePreferences {
+    this.assertUsable()
+    return { includedEngines: this.store.setIncludedEngines(includedEngines) }
+  }
+
+  recordAuxUsage(input: AuxUsageInput): string {
+    this.assertUsable()
+    return recordAuxUsage(this.store, input)
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.store.close()
+  }
+}
+
+export function createUsageService(
+  options?: UsageServiceOptions,
+): UsageService {
+  return new UsageService(options)
+}

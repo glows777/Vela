@@ -19,6 +19,8 @@ import {
   registerWorkspaceDomain,
   type WorkspaceResolverSource,
 } from '../main/protocol-router/index.ts'
+import { registerUsageDomain } from '../main/usage/router-domain.ts'
+import type { UsageService } from '../main/usage/service.ts'
 import type { BridgeUiCompiler } from './intelligent-ui.ts'
 import {
   type BridgeRequestScope,
@@ -42,6 +44,7 @@ export function mountBridgeRouterSession(params: {
   router?: HostServiceRouter
   runtime: HerdrRuntime
   projectRuntime?: ProjectRuntime
+  usageService?: UsageService
   workspaceResolver: WorkspaceResolverSource
   bridgeHandlers: BridgeDomainHandlers
   uiCompiler: BridgeUiCompiler
@@ -52,6 +55,7 @@ export function mountBridgeRouterSession(params: {
   const {
     runtime,
     projectRuntime,
+    usageService,
     workspaceResolver,
     bridgeHandlers,
     uiCompiler,
@@ -70,6 +74,9 @@ export function mountBridgeRouterSession(params: {
   }
   if (projectRuntime && !router.hasDomain('projects')) {
     ownedHandles.push(registerProjectsDomain(router, projectRuntime))
+  }
+  if (usageService && !router.hasDomain('usage')) {
+    ownedHandles.push(registerUsageDomain(router, usageService))
   }
   ownedHandles.push(
     registerBridgeDomain(router, bridgeHandlers, { replace: true }),

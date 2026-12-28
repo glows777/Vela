@@ -98,6 +98,7 @@ export interface DesktopBridge extends MaintenanceBridge, UpdateBridge {
   openArtifacts: import('./open-artifacts.ts').OpenArtifactsBridge
   mcpApps: import('./mcp-apps.ts').McpAppsBridge
   integrations: import('./integrations.ts').IntegrationsBridge
+  usage: import('./usage.ts').UsageBridge
   onEvent(listener: (event: Event) => void): () => void
 }
 
