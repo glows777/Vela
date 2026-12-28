@@ -261,7 +261,16 @@ public struct InboxTabView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     connectionStatusPill(colors: colors)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        path.append(UsageNavRoute())
+                    } label: {
+                        Image(systemName: "chart.bar.xaxis")
+                            .fontWeight(.semibold)
+                    }
+                    .accessibilityLabel(VelaL10n.r("Usage", locale: locale))
+                    .accessibilityIdentifier("inboxUsageButton")
+
                     Button {
                         onTapNewAgent(nil)
                     } label: {
@@ -279,6 +288,9 @@ public struct InboxTabView: View {
                     initialSearchQuery: route.initialSearchQuery,
                     onNewAgentHere: { onTapNewAgent($0) }
                 )
+            }
+            .navigationDestination(for: UsageNavRoute.self) { _ in
+                UsageView(session: session)
             }
         }
         .terminalActionDialogs(
