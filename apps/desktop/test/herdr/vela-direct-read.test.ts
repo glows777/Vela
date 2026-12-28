@@ -864,6 +864,13 @@ describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 v
       addSession('s-override', 'anthropic/claude-sonnet-4-6', 160_000)
       addSession('s-legacy', 'local-gw/my-local-model', 54_000)
       addSession('s-heuristic', 'proxy/gpt-4o-custom', 64_000)
+      addSession(
+        's-unlisted-builtin',
+        'anthropic/claude-3-5-sonnet-20241022',
+        100_000,
+      )
+      addSession('s-unknown-builtin', 'openai/my-finetuned-model', 100_000)
+      addSession('s-extra-catalog', 'xai/grok-4.5', 100_000)
       addSession('s-unknown', 'custom/unrecognized-model', 42_000)
       addSession('s-nomodel', null, 12_000)
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
@@ -950,6 +957,38 @@ describe('Slice E1: vela-remote decoupling & direct read-only vela.db query (0 v
       usedTokens: 64_000,
       maxTokens: 128_000,
       percent: 50,
+    })
+
+    // Unlisted model under a built-in provider must not pick models[0] from the provider catalog
+    const unlistedBuiltin = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-unlisted-builtin',
+      recent: true,
+    })
+    expect(unlistedBuiltin.contextUsage).toEqual({
+      usedTokens: 100_000,
+      maxTokens: 200_000,
+      percent: 50,
+    })
+
+    const unknownBuiltin = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-unknown-builtin',
+      recent: true,
+    })
+    expect(unknownBuiltin.contextUsage).toEqual({
+      usedTokens: 100_000,
+      maxTokens: null,
+      percent: null,
+    })
+
+    // Non-default catalog provider (e.g. xai) still resolves its exact catalog entry
+    const extraCatalog = await fetchLocalVelaSessionDirect(agentDir, {
+      sessionId: 's-extra-catalog',
+      recent: true,
+    })
+    expect(extraCatalog.contextUsage).toEqual({
+      usedTokens: 100_000,
+      maxTokens: 500_000,
+      percent: 20,
     })
 
     // Completely unknown / absent model degrades gracefully to null maxTokens & percent

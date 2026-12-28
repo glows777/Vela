@@ -404,9 +404,8 @@ function lookupCatalogContextWindow(
         agentDir: '',
         providers: { [provider]: { models: [{ id: modelId }] } },
       })
-      const cw = readPositiveNumber(
-        probed[provider]?.models?.[0]?.contextWindow,
-      )
+      const matched = probed[provider]?.models?.find((m) => m.id === modelId)
+      const cw = readPositiveNumber(matched?.contextWindow)
       if (cw !== null) return Math.round(cw)
     } catch {
       // Ignore catalog probe error and fall back to heuristic.
