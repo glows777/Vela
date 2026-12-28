@@ -206,9 +206,21 @@ export async function executeModelSwitch(
           : 0
   const baselineUnexpectedArgCount =
     via === 'codex' ? countCodexUnexpectedArgLines(baselineScreen) : 0
+  const baselineParsed =
+    via === 'claude' || via === 'vela' || via === 'codex'
+      ? parseAdapterModelScreen(via, baselineScreen)
+      : null
   const baselineText =
     via === 'claude' || via === 'vela'
-      ? (parseAdapterModelScreen(via, baselineScreen).setModelText ?? null)
+      ? (baselineParsed?.setModelText ?? null)
+      : null
+  const baselineCodexFooterModel =
+    via === 'codex'
+      ? resolveCodexModelId(baselineParsed?.model, initialState.models)
+      : null
+  const baselineCodexNoticeModel =
+    via === 'codex'
+      ? resolveCodexModelId(baselineParsed?.setModelText, initialState.models)
       : null
   const baselineMeta =
     via === 'claude' || via === 'pi' || via === 'vela' || via === 'codex'
@@ -367,11 +379,32 @@ export async function executeModelSwitch(
           `Codex opened an interactive selector instead of switching directly to "${targetChoice?.label ?? targetModel}".`,
         )
         if (blocker) return blocker
-        if (countCodexModelChangedLines(screen) > baselineCount) {
-          const notice = parseCodexModelChangedNotice(screen)
+        const notice = parseCodexModelChangedNotice(screen)
+        const noticeModel = resolveCodexModelId(
+          notice?.model,
+          initialState.models,
+        )
+        const parsed = parseAdapterModelScreen('codex', screen)
+        const footerModel = resolveCodexModelId(
+          parsed.model,
+          initialState.models,
+        )
+        const countIncreased =
+          countCodexModelChangedLines(screen) > baselineCount
+        const noticeChanged =
+          baselineCodexNoticeModel !== targetModel &&
+          noticeModel === targetModel
+        const footerChanged =
+          baselineCodexFooterModel !== targetModel &&
+          footerModel === targetModel
+        if (countIncreased || noticeChanged || footerChanged) {
+          const confirmedEffort =
+            countIncreased || noticeChanged
+              ? (notice?.effort ?? parsed.effort ?? undefined)
+              : (parsed.effort ?? undefined)
           return appliedWithState(ctx, terminal, via, screen, {
             model: targetModel,
-            ...(notice?.effort ? { effort: notice.effort } : {}),
+            ...(confirmedEffort ? { effort: confirmedEffort } : {}),
           })
         }
         const meta = await ctx.safeReadTranscriptMeta(terminal.address, true)
@@ -548,8 +581,8 @@ export async function executeEffortChange(
           `Codex opened an interactive selector instead of switching effort to "${targetEffort}".`,
         )
         if (blocker) return blocker
+        const notice = parseCodexModelChangedNotice(screen)
         if (countCodexModelChangedLines(screen) > baselineCount) {
-          const notice = parseCodexModelChangedNotice(screen)
           if (notice?.effort && notice.effort !== targetEffort) {
             const fresh = await ctx.buildState(terminal, via, {
               screen,
@@ -572,7 +605,10 @@ export async function executeEffortChange(
         const footerChanged =
           baselineParsed.effort !== targetEffort &&
           parsed.effort === targetEffort
-        return footerChanged || metaChanged
+        const noticeChanged =
+          baselineParsed.setEffortText !== targetEffort &&
+          notice?.effort === targetEffort
+        return footerChanged || noticeChanged || metaChanged
           ? appliedWithState(ctx, terminal, via, screen, {
               effort: targetEffort,
             })

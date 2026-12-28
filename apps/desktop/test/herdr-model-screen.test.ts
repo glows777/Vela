@@ -270,6 +270,22 @@ describe('parseModelScreen', () => {
       ),
     ).toBe(1)
 
+    // Codex 0.180.0 resumed-session "default" effort footer must parse model cleanly without false draft_present
+    const codexDefaultEffortFooter = [
+      '› Ask Codex to do anything',
+      '',
+      '  GPT-6.3 Astra default · /tmp/work',
+      '  ← for agents · ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerAnchor('codex', codexDefaultEffortFooter)).toBe(true)
+    expect(hasComposerDraft('codex', codexDefaultEffortFooter)).toBe(false)
+    expect(parseModelScreen('codex', codexDefaultEffortFooter)).toEqual({
+      model: 'gpt-6.3 Astra',
+      modelLabel: 'gpt-6.3 Astra',
+      effort: null,
+      mode: 'default',
+    })
+
     // Non-reasoning Codex footer with path separator must not trigger false draft_present
     const codexNoEffortFooter = [
       '› Ask Codex to do anything',
@@ -278,6 +294,61 @@ describe('parseModelScreen', () => {
     ].join('\n')
     expect(hasComposerAnchor('codex', codexNoEffortFooter)).toBe(true)
     expect(hasComposerDraft('codex', codexNoEffortFooter)).toBe(false)
+    expect(parseModelScreen('codex', codexNoEffortFooter)).toMatchObject({
+      model: 'my-fast-model',
+      effort: null,
+      mode: 'default',
+    })
+
+    // Codex 0.180.0 seasonal Braille snowfall overlays across idle composer box must not trigger draft_present,
+    // while real typed drafts alongside Braille snow must still be detected as drafts.
+    const codexBrailleIdle = [
+      '›⠁Ask Codex to do anything         ⠈      ⠁',
+      '       ⢀            ⠠     ⠄         ⠠',
+      '  GPT-6.3 Astra high · /private/tmp/work · Context 0% used · 5h 100% left · weekly 94% left',
+      '  ← for agents · ? for shortcuts   ⠄',
+      '         ⠠      ⠁',
+    ].join('\n')
+    expect(hasComposerAnchor('codex', codexBrailleIdle)).toBe(true)
+    expect(hasComposerDraft('codex', codexBrailleIdle)).toBe(false)
+    expect(parseModelScreen('codex', codexBrailleIdle)).toMatchObject({
+      model: 'gpt-6.3 Astra',
+      effort: 'high',
+      mode: 'default',
+    })
+
+    const codexBrailleTypedDraft = [
+      '›⠁fix auth timeout         ⠈      ⠁',
+      '       ⢀            ⠠     ⠄         ⠠',
+      '  GPT-6.3 Astra high · /private/tmp/work · Context 0% used',
+      '  ← for agents · ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('codex', codexBrailleTypedDraft)).toBe(true)
+
+    const codexBrailleContinuationDraft = [
+      '›⠁Ask Codex to do anything         ⠈',
+      '  second line draft ⢀  ⠠',
+      '  GPT-6.3 Astra high · /private/tmp/work',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('codex', codexBrailleContinuationDraft)).toBe(true)
+
+    // Path-like continuation lines inside an unboxed Codex composer must remain drafts (never misclassified as footer)
+    const codexPathLikeDraft = [
+      '› ',
+      'files to inspect · /tmp/example',
+      '  GPT-6.3 Astra high · /repo',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('codex', codexPathLikeDraft)).toBe(true)
+
+    const codexSingleWordPathDraft = [
+      '› ',
+      'foo · /tmp/example',
+      '  GPT-6.3 Astra high · /repo',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(hasComposerDraft('codex', codexSingleWordPathDraft)).toBe(true)
   })
 
   test('parses Vela footer (standard, planLabel, (no model), slash-in-model, background tasks) and confirmation lines', () => {

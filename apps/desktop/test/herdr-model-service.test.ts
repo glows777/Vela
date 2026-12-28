@@ -953,6 +953,42 @@ describe('HerdrModelControlService', () => {
         effort: 'unsupported',
         mode: 'live',
       })
+
+      // 5. Short pane where prior "Model changed to" notice scrolls off (constant count 1 === 1) + meta: null
+      let shortScreen = [
+        '• Model changed to gpt-6.3-astra high for this session only',
+        '› Ask Codex to do anything',
+        '  GPT-6.3 Astra high · /repo',
+        '  ? for shortcuts',
+      ].join('\n')
+      const h5 = createMockHarness({
+        terminals: [term],
+        screens: () => shortScreen,
+        meta: () => null,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+        onSend: (_t, text) => {
+          if (text === '/model gpt-6.2-astra') {
+            shortScreen = [
+              '• Model changed to gpt-6.2-astra low for this session only',
+              '› Ask Codex to do anything',
+              '  GPT-6.2 Astra low · /repo',
+              '  ? for shortcuts',
+            ].join('\n')
+          }
+        },
+      })
+      const s5 = (await h5.service.read('t-codex-edge'))!
+      const m5 = await h5.service.apply({
+        terminal: 't-codex-edge',
+        binding: s5.binding,
+        change: { kind: 'model', model: 'gpt-6.2-astra' },
+      })
+      expect(m5.ok).toBe(true)
+      if (m5.ok) {
+        expect(m5.applied).toBe(true)
+        expect(m5.state.current.model).toBe('gpt-6.2-astra')
+        expect(m5.state.current.effort).toBe('low')
+      }
     } finally {
       rmSync(codexHome, { recursive: true, force: true })
     }
