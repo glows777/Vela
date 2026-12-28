@@ -157,7 +157,6 @@ export function createProjectRuntimeSubsystems(input: {
 
   const handoff = new ProjectHandoffService({
     store,
-    memoryService,
     launcher,
     herdrClient: herdr.client,
     onMainRolledBack: ({ projectSlug, threadId }) => {

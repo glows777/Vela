@@ -536,7 +536,7 @@ describe('intelligent-ui cross-engine skill manager (Decision 2A)', () => {
   })
 })
 
-describe('unified Desktop engine hooks manager (agy v1.2.0 + external claude/codex)', () => {
+describe('unified Desktop engine hooks manager (agy v1.3.0 + external claude/codex)', () => {
   it('inspects, installs, detects drift, and removes agy, claude, and codex hooks cleanly', () => {
     const home = makeTempDir('vela-hooks-home-')
     const opts = { home, env: { HOME: home }, platform: 'darwin' as const }

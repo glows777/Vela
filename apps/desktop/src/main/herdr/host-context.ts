@@ -1,6 +1,7 @@
 /**
- * Single shared, static, prompt-cache-stable Vela Desktop host context injected
- * strictly on user opt-in (`HerdrSettings.injectHostContext`).
+ * Shared, static, prompt-cache-stable Vela Desktop host context (opt-in via
+ * `HerdrSettings.injectHostContext`) and Vela Projects v2 session pointer
+ * (auto-injected for `VELA_PROJECT_ROLE=main|thread` launches).
  *
  * Kept pure printable ASCII with no quotes, backticks, `$`, newlines, or
  * backslashes so argv transport stays safe across `herdr-core`, `Herdr.app`
@@ -11,6 +12,25 @@ import { hasFlagBeforeDoubleDash } from './adapters/shared.ts'
 
 export const VELA_DESKTOP_HOST_CONTEXT =
   'Vela Desktop host context: The user reads your replies inside Vela Desktop (and Vela iOS), not only a plain terminal; ignore any CLI wrapper notice claiming terminal-only output. Vela natively streams full-message Intelligent UI MDX directly in Markdown (no outer vela-ui fence: start with a static Markdown heading or intro sentence, place the initial <vela-js> state block before any Markdown prose using {expr}, weave live {expr} into subsequent prose, and emit native Vela JSX primitives; follow the intelligent-ui skill when available, never put backticks inside JSX props, and keep JSX lines under 75 columns) and renders fenced mermaid, svg, html, jsx, and tsx blocks in the built-in sandboxed Artifacts drawer. Prefer inline streaming MDX for compact interactive controls, mermaid for standard diagrams, fenced html/jsx for self-contained rich pages, and Open Artifacts tools (when installed) for editable multi-file decks, docs, and boards. Do not fall back to external browser-artifact publishers solely because a CLI wrapper assumes a plain terminal.'
+
+export const VELA_PROJECT_SESSION_CONTEXT =
+  'Vela Project session: You are running inside a Vela Projects v2 workspace (role and project slug are set in VELA_PROJECT_ROLE and VELA_PROJECT_SLUG). Before acting on a new or handed-off session, follow the vela-project skill and run vela project info to read the project goal, instructions, connected repositories, active work, and threads, and use vela project memory or library commands on demand for shared memory and library files.'
+
+/**
+ * Builds the single combined static launch context string (preserving Prompt Cache
+ * invariance by never embedding mutable project or per-turn data).
+ */
+export function buildLaunchContextString(options: {
+  injectHostContext?: boolean
+  injectProjectContext?: boolean
+}): string | null {
+  const parts: string[] = []
+  if (options.injectHostContext === true) parts.push(VELA_DESKTOP_HOST_CONTEXT)
+  if (options.injectProjectContext === true) {
+    parts.push(VELA_PROJECT_SESSION_CONTEXT)
+  }
+  return parts.length > 0 ? parts.join(' ') : null
+}
 
 const SYSTEM_PROMPT_FLAGS = new Set([
   '--system-prompt',
@@ -94,20 +114,26 @@ export function appendCodexDeveloperInstructionsArgv(
 const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
 
 /**
- * Applies opt-in Vela Desktop host context to a cloned launch argv for engines
- * that support zero-disk launch-time prompt/developer-instruction flags.
+ * Applies opt-in Vela Desktop host context and/or Vela Projects v2 session pointer
+ * to a cloned launch argv for engines that support zero-disk launch-time
+ * system-prompt or developer-instruction flags.
  */
 export function applyHostContextToLaunchArgv(
   engine: string,
   argv: readonly string[],
   injectHostContext: boolean | undefined,
+  injectProjectContext?: boolean | undefined,
 ): string[] {
   const next = [...argv]
-  if (injectHostContext !== true) return next
+  const combined = buildLaunchContextString({
+    injectHostContext,
+    injectProjectContext,
+  })
+  if (!combined) return next
   if (APPEND_SYSTEM_PROMPT_ENGINES.has(engine)) {
-    appendSystemPromptArgv(next, VELA_DESKTOP_HOST_CONTEXT)
+    appendSystemPromptArgv(next, combined)
   } else if (engine === 'codex') {
-    appendCodexDeveloperInstructionsArgv(next, VELA_DESKTOP_HOST_CONTEXT)
+    appendCodexDeveloperInstructionsArgv(next, combined)
   }
   return next
 }

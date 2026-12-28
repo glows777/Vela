@@ -7,9 +7,9 @@
  *   stays immune to context compaction amnesia.
  * - `handoffMain(slug, { engine?, model?, effort?, reason? })` spawns a clean fresh
  *   Main Coordinator (supporting switching between any of the 5 engines), delivers
- *   `instructions.md` + `MEMORY.md` index + `active-work.md` + active thread summary
- *   in the initial bootstrap message (0 Prompt Cache system-prefix drift!), relabels
- *   the previous Main as read-only `main_archive`, and records it in
+ *   a concise handoff summary + CLI pointers (`vela project info`, `memory`, `library`)
+ *   so instructions & memory stay on disk instead of bloating the initial chat turn,
+ *   relabels the previous Main as read-only `main_archive`, and records it in
  *   `project.json` (`previousMainSessions`).
  */
 
@@ -41,7 +41,6 @@ import type {
   ProjectRemoteApiCredentials,
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
-import type { ProjectMemoryService } from './memory-service.ts'
 import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import { validateProposalsList } from './store-proposal-schemas.ts'
@@ -54,7 +53,6 @@ import {
 } from './thread-status.ts'
 
 const MAX_RECENT_DONE_IN_ACTIVE_WORK = 10
-const DEFAULT_HANDOFF_MEMORY_INDEX_MAX_CHARS = 4_000
 const ACTIVE_WORK_JSON_MAX_BYTES = 4 * 1024 * 1024
 const ACTIVE_WORK_MD_MAX_BYTES = 2 * 1024 * 1024
 
@@ -69,13 +67,11 @@ export type HandoffMainOptions = {
   extraLabels?: Record<string, string>
   remoteApi?: ProjectRemoteApiCredentials | null
   /**
-   * How to deliver the bootstrap context message to the new Main:
-   * - `'initial_prompt'` (default): passed as the initial user prompt argument
-   *   (zero `--system-prompt` modification -> 0 Prompt Cache system-prefix drift).
+   * How to deliver the concise handoff pointer message to the new Main:
+   * - `'initial_prompt'` (default): passed as the initial user prompt argument.
    * - `'send'`: launched idle and delivered immediately via `herdrClient.send`.
    */
   deliveryMode?: 'initial_prompt' | 'send'
-  memoryIndexMaxChars?: number
 }
 
 export type HandoffMainResult = {
@@ -88,7 +84,6 @@ export type HandoffMainResult = {
 
 export type ProjectHandoffServiceDeps = {
   store: ProjectStore
-  memoryService: ProjectMemoryService
   launcher: ProjectLauncher
   herdrClient: ProjectHerdrClient
   onMainRolledBack?: (context: {
@@ -212,16 +207,14 @@ export function renderActiveWorkMarkdown(input: {
 }
 
 /**
- * Builds the initial user-turn bootstrap message for a fresh Main Coordinator
- * during `Handoff Main`. Keeps system prompts & tool definitions 100% invariant
- * across turns for Prompt Cache stability.
+ * Builds the concise user-turn handoff summary + CLI pointers for a fresh Main
+ * Coordinator during `Handoff Main`. Full `instructions.md`, `MEMORY.md`, and
+ * `active-work.md` stay on disk and are loaded on demand via `vela project info`
+ * / `memory` / `library` (guided by the static `VELA_PROJECT_SESSION_CONTEXT`
+ * pointer and `vela-project` skill).
  */
 function buildMainHandoffBootstrapMessage(input: {
   project: ProjectRecord
-  instructions: string
-  projectMemoryIndex: string
-  accountMemoryIndex?: string | null
-  activeWorkMarkdown: string
   threads: readonly ProjectThreadRef[]
   previousMain?: ProjectMainSessionRecord | null
   reason?: string
@@ -238,36 +231,16 @@ function buildMainHandoffBootstrapMessage(input: {
     sections.push(`Handoff reason: ${input.reason}`)
   }
 
-  if (input.project.goal.trim()) {
-    sections.push(`## Project Goal\n\n${input.project.goal.trim()}`)
-  }
-
-  if (input.project.repos.length > 0) {
-    const repoLines = input.project.repos.map((repo) => {
-      const loc = repo.machine ? `${repo.machine}:${repo.path}` : repo.path
-      const label = repo.label ? ` (${repo.label})` : ''
-      return `- \`${repo.id}\`: \`${loc}\` (default branch \`${repo.defaultBranch}\`)${label}`
-    })
-    sections.push(`## Connected Repositories\n\n${repoLines.join('\n')}`)
-  }
-
-  if (input.instructions.trim()) {
-    sections.push(`## Project Instructions\n\n${input.instructions.trim()}`)
-  }
-
-  if (input.projectMemoryIndex.trim()) {
-    sections.push(
-      `## Project Memory Index (MEMORY.md)\n\n${input.projectMemoryIndex.trim()}`,
-    )
-  }
-
-  if (input.accountMemoryIndex?.trim()) {
-    sections.push(
-      `## Account Memory Index\n\n${input.accountMemoryIndex.trim()}`,
-    )
-  }
-
-  sections.push(input.activeWorkMarkdown.trim())
+  const memoryScopeNote = input.project.useAccountMemory
+    ? 'shared project + account memory'
+    : 'project memory (account memory disabled)'
+  sections.push(
+    [
+      '## Next Steps',
+      '- Run `vela project info` first to load project goal, `instructions.md`, connected repositories, updated `active-work.md`, active threads, and pending approvals.',
+      `- Use \`vela project memory list\` / \`read MEMORY.md\` / \`search <query>\` for ${memoryScopeNote}, and \`vela project library list\` / \`read <path>\` for library files and \`Artifacts/\`.`,
+    ].join('\n'),
+  )
 
   const activeThreads = input.threads.filter((t) => t.status !== 'done')
   if (activeThreads.length > 0) {
@@ -276,7 +249,7 @@ function buildMainHandoffBootstrapMessage(input: {
         `- [[thread:${t.id}]] \`${t.status}\` · ${t.title} · engine=${t.engine} · terminal=\`${t.terminalAddress}\`${t.branch ? ` · branch=\`${t.branch}\`` : ''}`,
     )
     sections.push(
-      `## Active Thread Summary\n\nUse \`vela project read <threadId>\` to inspect a thread on demand (references only; transcripts are not copied into Main).\n\n${summaryLines.join('\n')}`,
+      `## Active Thread References\n\nUse \`vela project read <threadId>\` to inspect any thread on demand (references only; transcripts are not copied into Main).\n\n${summaryLines.join('\n')}`,
     )
   }
 
@@ -289,7 +262,6 @@ function buildMainHandoffBootstrapMessage(input: {
  */
 export class ProjectHandoffService {
   private readonly store: ProjectStore
-  private readonly memoryService: ProjectMemoryService
   private readonly launcher: ProjectLauncher
   private readonly herdrClient: ProjectHerdrClient
   private readonly onMainRolledBack?: (context: {
@@ -305,7 +277,6 @@ export class ProjectHandoffService {
 
   constructor(deps: ProjectHandoffServiceDeps) {
     this.store = deps.store
-    this.memoryService = deps.memoryService
     this.launcher = deps.launcher
     this.herdrClient = deps.herdrClient
     this.onMainRolledBack = deps.onMainRolledBack
@@ -356,8 +327,8 @@ export class ProjectHandoffService {
 
   /**
    * Spawns a clean fresh Main Coordinator (optionally switching engine/model/effort
-   * across any of the 5 engines), delivers `instructions.md` + `MEMORY.md` index +
-   * `active-work.md` + active thread summary via the initial bootstrap message,
+   * across any of the 5 engines), refreshes `active-work.md` on disk, delivers a
+   * concise handoff pointer message (`vela project info` / `memory` / `library`),
    * marks the previous Main read-only (`main_archive`), and records it in
    * `project.json` (`previousMainSessions`).
    */
@@ -376,22 +347,7 @@ export class ProjectHandoffService {
     }
 
     const activeWorkMarkdown = await this.syncActiveWork(project.slug)
-    const [instructions, threads, projectMemoryIndex, accountMemoryIndex] =
-      await Promise.all([
-        this.store.readInstructions(project.slug),
-        this.store.listThreads(project.slug),
-        this.memoryService.loadIndex(
-          { layer: 'project', slug: project.slug },
-          options.memoryIndexMaxChars ?? DEFAULT_HANDOFF_MEMORY_INDEX_MAX_CHARS,
-        ),
-        project.useAccountMemory
-          ? this.memoryService.loadIndex(
-              { layer: 'account' },
-              options.memoryIndexMaxChars ??
-                DEFAULT_HANDOFF_MEMORY_INDEX_MAX_CHARS,
-            )
-          : Promise.resolve(null),
-      ])
+    const threads = await this.store.listThreads(project.slug)
 
     const timestamp = this.now()
     let previousMain: ProjectMainSessionRecord | null = null
@@ -458,10 +414,6 @@ export class ProjectHandoffService {
 
     const bootstrapMessage = buildMainHandoffBootstrapMessage({
       project,
-      instructions,
-      projectMemoryIndex,
-      accountMemoryIndex,
-      activeWorkMarkdown,
       threads,
       previousMain,
       reason: options.reason?.trim(),

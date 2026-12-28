@@ -531,6 +531,7 @@ export async function launchHerdrTerminal(
     env: options.env,
     piTelemetryExtensionPath,
     telemetry: !isTemplate,
+    allowProjectContext: !isTemplate,
   })
   const preparedArgv = Array.isArray(prepared.argv)
     ? (prepared.argv as string[])

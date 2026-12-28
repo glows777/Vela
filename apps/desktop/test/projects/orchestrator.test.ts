@@ -11,7 +11,6 @@ import {
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
-import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
 import {
   type MainWakeDispatchResult,
@@ -90,7 +89,6 @@ function createOrchestratorHarness(opts?: {
   const fakeHome = makeTempDir('vela-orch-home-')
   const repo = initGitRepo('orch-main')
   const store = new ProjectStore({ agentDir, env: {} })
-  const memoryService = new ProjectMemoryService({ store })
   const libraryService = new ProjectLibraryService({ store })
   const worktreeService = new GitWorktreeService({ home: fakeHome })
   cleanupCallbacks.push(() => worktreeService.dispose())
@@ -212,7 +210,6 @@ function createOrchestratorHarness(opts?: {
   })
   const handoff = new ProjectHandoffService({
     store,
-    memoryService,
     launcher,
     herdrClient,
   })

@@ -13,6 +13,12 @@ Manage Vela Projects v2 workspaces strictly through the `vela project` CLI. Do *
 - Omit `--project <slug>` inside a project session so commands use the injected identity; append `--json` to any command when structured output helps.
 - **Never** print, echo, log, or embed `VELA_PROJECT_TOKEN` (or other credentials) in replies, memory notes, or library files.
 
+## Session Startup (First Step on New or Handed-Off Sessions)
+
+- Run `vela project info` first before acting on a new or handed-off session to load the project goal, `instructions.md`, connected repositories, `active-work.md`, active threads, and pending approvals.
+- Load shared context on demand rather than assuming files were pre-pasted into your prompt: use `vela project memory list` / `read MEMORY.md` / `search <query>` for project (and account, when enabled) memory, and `vela project library list` / `read <path>` for library files, linked folders, and `Artifacts/`.
+- These CLI commands work identically across all five engines (`claude`, `codex`, `agy`, `pi`, `vela`) and over remote SSH. Local `main` sessions also start with `cwd` at `~/.vela/projects/<slug>/` (with local repos and linked folders mounted via `--add-dir` when supported).
+
 ## Role: `main` (`VELA_PROJECT_ROLE=main` — Project Coordinator)
 
 Your working directory is `~/.vela/projects/<slug>/` with connected repositories mounted read-only via `--add-dir`. Coordinate work from Main; delegate repository edits to worker threads rather than modifying code directly.

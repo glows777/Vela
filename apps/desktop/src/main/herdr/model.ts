@@ -615,6 +615,7 @@ export function prepareRunParams(
     env?: Record<string, string | undefined>
     piTelemetryExtensionPath?: string
     telemetry?: boolean
+    allowProjectContext?: boolean
   },
 ): Record<string, unknown> {
   const params: Record<string, unknown> = {}
@@ -633,12 +634,17 @@ export function prepareRunParams(
         : input.bypassPermissions === true
           ? 'bypass'
           : undefined
+    const injectProjectContext =
+      options?.allowProjectContext !== false &&
+      (input.env?.VELA_PROJECT_ROLE === 'main' ||
+        input.env?.VELA_PROJECT_ROLE === 'thread')
     const prepared = prepareEngineLaunch(engine, {
       argv,
       labels,
       bypassPermissions: input.bypassPermissions === true,
       ...(permissionMode !== undefined ? { permissionMode } : {}),
       injectHostContext: input.injectHostContext === true,
+      ...(injectProjectContext ? { injectProjectContext: true } : {}),
       ...(input.on !== undefined ? { on: input.on } : {}),
       ...(options?.home !== undefined ? { home: options.home } : {}),
       ...(options?.env !== undefined ? { env: options.env } : {}),
