@@ -385,6 +385,170 @@ describe('Claude parser', () => {
       ),
     ).toEqual(['first', 'second'])
   })
+
+  test('retains sibling parallel tool_result receipts while excluding abandoned rewind branches (#1274)', () => {
+    const entries = jsonl([
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        timestamp: TS,
+        message: { role: 'user', content: 'Inspect both files in parallel' },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-think',
+        parentUuid: 'u1',
+        timestamp: TS,
+        message: {
+          id: 'msg-parallel',
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: 'Run two Bash calls.' }],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-tu1',
+        parentUuid: 'a-think',
+        timestamp: TS,
+        message: {
+          id: 'msg-parallel',
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'call_parallel_1',
+              name: 'Bash',
+              input: { command: 'ls a' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-tu2',
+        parentUuid: 'a-tu1',
+        timestamp: TS,
+        message: {
+          id: 'msg-parallel',
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'call_parallel_2',
+              name: 'Bash',
+              input: { command: 'ls b' },
+            },
+          ],
+        },
+      },
+      // Claude Code links the first parallel tool_result directly to a-tu1 (off the leaf chain).
+      {
+        type: 'user',
+        uuid: 'u-tr1',
+        parentUuid: 'a-tu1',
+        timestamp: TS,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_parallel_1',
+              content: 'file-a.ts',
+              is_error: false,
+            },
+          ],
+        },
+      },
+      // Abandoned rewind branch off u1 with its own tool_use + tool_result must stay excluded.
+      {
+        type: 'assistant',
+        uuid: 'a-abandoned-tu',
+        parentUuid: 'u1',
+        timestamp: TS,
+        message: {
+          id: 'msg-abandoned',
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'call_abandoned',
+              name: 'Bash',
+              input: { command: 'echo dead' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-abandoned-tr',
+        parentUuid: 'a-abandoned-tu',
+        timestamp: TS,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_abandoned',
+              content: 'dead',
+            },
+          ],
+        },
+      },
+      // Main branch continues from the second parallel tool_result -> final assistant text.
+      {
+        type: 'user',
+        uuid: 'u-tr2',
+        parentUuid: 'a-tu2',
+        timestamp: TS,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'call_parallel_2',
+              content: 'file-b.ts',
+              is_error: false,
+            },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-final',
+        parentUuid: 'u-tr2',
+        timestamp: TS,
+        message: {
+          id: 'msg-final',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Both commands finished.' }],
+        },
+      },
+    ])
+
+    const res = parseClaudeTranscript(entries, 'c-parallel')
+    expect(res.messages).toHaveLength(3)
+    const parallelMsg = res.messages[1]!
+    expect(parallelMsg.tools).toEqual([
+      {
+        id: 'call_parallel_1',
+        name: 'Bash',
+        input: { command: 'ls a' },
+        output: 'file-a.ts',
+        isError: false,
+        status: 'done',
+      },
+      {
+        id: 'call_parallel_2',
+        name: 'Bash',
+        input: { command: 'ls b' },
+        output: 'file-b.ts',
+        isError: false,
+        status: 'done',
+      },
+    ])
+    expect(res.messages[2]?.text).toBe('Both commands finished.')
+  })
 })
 
 describe('Agy parser', () => {

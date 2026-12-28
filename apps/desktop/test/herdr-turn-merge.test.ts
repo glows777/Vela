@@ -11,6 +11,7 @@ import {
   serializeReadingIds,
 } from '../src/renderer/components/conversation.tsx'
 import {
+  collectProcessStepMetrics,
   extractRawToolArg,
   normalizeToolDisplay,
   splitCompletedBlocks,
@@ -1640,5 +1641,180 @@ describe('cross-page merge anchor stability and auto-load transcript chrome', ()
       { type: 'image', index: 0, image: { name: 'out.png', ref: imgRef } },
     ])
     expect(edgeMerged[1]!.id).toBe('e-t2')
+  })
+
+  test('seals turns at AskUserQuestion / ask_user_question and preserves preceding analysis outside step rollups (#1274)', () => {
+    const messages: Message[] = [
+      {
+        id: 'u-ask',
+        sessionId: 's-ask',
+        role: 'user',
+        text: 'Analyze portal implementation first',
+        createdAt: '2026-12-28T03:34:18Z',
+      },
+      {
+        id: 'a-step-1',
+        sessionId: 's-ask',
+        role: 'assistant',
+        text: '',
+        thinking: 'Check repo and portal source.',
+        tools: [
+          {
+            id: 't-bash-1',
+            name: 'Bash',
+            input: { command: 'git status' },
+            output: 'clean',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'thinking', text: 'Check repo and portal source.' },
+          { type: 'tool', id: 't-bash-1' },
+        ],
+        createdAt: '2026-12-28T03:34:23Z',
+      },
+      {
+        id: 'a-question',
+        sessionId: 's-ask',
+        role: 'assistant',
+        text: 'Analysis complete. Please decide these rules:',
+        thinking: 'Summarize findings before asking.',
+        tools: [
+          {
+            id: 't-ask-1',
+            name: 'AskUserQuestion',
+            input: { questions: [{ question: 'Dedupe existing memo?' }] },
+            output: 'The user answered: "No, always add"',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'thinking', text: 'Summarize findings before asking.' },
+          {
+            type: 'text',
+            text: 'Analysis complete. Please decide these rules:',
+          },
+          { type: 'tool', id: 't-ask-1' },
+        ],
+        createdAt: '2026-12-28T03:37:31Z',
+      },
+      {
+        id: 'a-post-answer-1',
+        sessionId: 's-ask',
+        role: 'assistant',
+        text: '',
+        thinking: 'User chose always add.',
+        tools: [
+          {
+            id: 't-read-2',
+            name: 'Read',
+            input: { file_path: 'src/memo.ts' },
+            output: 'ok',
+            status: 'done',
+          },
+        ],
+        blocks: [
+          { type: 'thinking', text: 'User chose always add.' },
+          { type: 'tool', id: 't-read-2' },
+        ],
+        createdAt: '2026-12-28T03:39:43Z',
+      },
+      {
+        id: 'a-post-answer-2',
+        sessionId: 's-ask',
+        role: 'assistant',
+        text: 'Implemented memo creation.',
+        blocks: [{ type: 'text', text: 'Implemented memo creation.' }],
+        createdAt: '2026-12-28T03:42:45Z',
+      },
+    ]
+
+    const merged = mergeHerdrAssistantTurns(messages)
+    expect(merged).toHaveLength(3)
+    expect(merged[1]!.mergedMessageIds).toEqual(['a-step-1', 'a-question'])
+    expect(merged[2]!.mergedMessageIds).toEqual([
+      'a-post-answer-1',
+      'a-post-answer-2',
+    ])
+
+    const turn1Tools = new Map(merged[1]!.tools?.map((t) => [t.id, t]))
+    const turn1Split = splitCompletedBlocks(merged[1]!.blocks!, turn1Tools)
+    expect(turn1Split.shouldRollup).toBe(true)
+    expect(turn1Split.processBlocks.map((b) => b.type)).toEqual([
+      'thinking',
+      'tool',
+      'thinking',
+    ])
+    expect(turn1Split.answerBlocks).toEqual([
+      { type: 'text', text: 'Analysis complete. Please decide these rules:' },
+      { type: 'tool', id: 't-ask-1' },
+    ])
+
+    // Agy/Vela `ask_user_question` without preceding prose also rolls up prior tools and seals the turn.
+    const bareQuestionMerged = mergeHerdrAssistantTurns([
+      {
+        id: 'ag-1',
+        sessionId: 's-ag',
+        role: 'assistant',
+        text: '',
+        tools: [
+          { id: 'ag-cmd', name: 'run_command', input: {}, status: 'done' },
+          {
+            id: 'ag-ask',
+            name: 'ask_user_question',
+            input: { questions: [] },
+            status: 'pending',
+          },
+        ],
+        blocks: [
+          { type: 'tool', id: 'ag-cmd' },
+          { type: 'tool', id: 'ag-ask' },
+        ],
+        createdAt: '2026-12-28T03:37:00Z',
+      },
+      {
+        id: 'ag-2',
+        sessionId: 's-ag',
+        role: 'assistant',
+        text: 'Resumed after answer.',
+        blocks: [{ type: 'text', text: 'Resumed after answer.' }],
+        createdAt: '2026-12-28T03:38:00Z',
+      },
+    ])
+    expect(bareQuestionMerged).toHaveLength(2)
+    const bareTools = new Map(
+      bareQuestionMerged[0]!.tools?.map((t) => [t.id, t]),
+    )
+    const bareSplit = splitCompletedBlocks(
+      bareQuestionMerged[0]!.blocks!,
+      bareTools,
+    )
+    expect(bareSplit.shouldRollup).toBe(true)
+    expect(bareSplit.processBlocks).toEqual([{ type: 'tool', id: 'ag-cmd' }])
+    expect(bareSplit.answerBlocks).toEqual([{ type: 'tool', id: 'ag-ask' }])
+
+    // AskUserQuestion with zero prior tools (only thinking + text + AskUserQuestion) does not trigger a step block.
+    const noPriorToolBlocks = [
+      { type: 'thinking' as const, text: 'Quick check' },
+      { type: 'text' as const, text: 'Which option?' },
+      { type: 'tool' as const, id: 't-ask-only' },
+    ]
+    const askOnlyMap = new Map([
+      [
+        't-ask-only',
+        {
+          id: 't-ask-only',
+          name: 'AskUserQuestion',
+          input: {},
+          status: 'pending' as const,
+        },
+      ],
+    ])
+    const noPriorSplit = splitCompletedBlocks(noPriorToolBlocks, askOnlyMap)
+    expect(noPriorSplit.shouldRollup).toBe(false)
+    expect(
+      collectProcessStepMetrics(noPriorToolBlocks, askOnlyMap, false)
+        .nonTodoToolCount,
+    ).toBe(0)
   })
 })

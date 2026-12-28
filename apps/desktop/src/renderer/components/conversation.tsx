@@ -16,7 +16,7 @@ import {
   escapeAttrValue,
   findReadingRow,
   isInsideScrollableDescendantUpward,
-  READING_BLOCKS_SELECTOR,
+  queryAnchorableReadingBlocks,
   type ReadingAnchor,
   readingAnchorTarget,
   readingTop,
@@ -481,11 +481,12 @@ export class Conversation extends Component<
           const block = anchor.block
           const element = block?.element.deref()
           if (block && element && row.contains(element)) {
-            const blocks = Array.from(
-              row.querySelectorAll(READING_BLOCKS_SELECTOR),
-            )
-            block.index = blocks.indexOf(element)
-            block.fromEnd = Math.max(0, blocks.length - 1 - block.index)
+            const blocks = queryAnchorableReadingBlocks(row)
+            const nextIdx = blocks.indexOf(element)
+            if (nextIdx >= 0) {
+              block.index = nextIdx
+              block.fromEnd = Math.max(0, blocks.length - 1 - block.index)
+            }
           }
         }
         if (row.dataset.readingId) anchor.id = row.dataset.readingId

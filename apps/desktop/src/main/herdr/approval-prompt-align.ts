@@ -16,6 +16,7 @@ import type {
   HerdrApprovalOption,
   HerdrParsedApproval,
 } from '../../shared/herdr-interactions.ts'
+import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
 import {
   alignBare,
   alignCommandMatches,
@@ -31,7 +32,6 @@ export type PendingApprovalToolCall = {
   input: Record<string, unknown>
 }
 
-const ASK_TOOL_NAMES = new Set(['AskUserQuestion', 'ask_user_question'])
 const COMMAND_TOOL_NAMES = new Set(['Bash', 'bash', 'run_command', 'shell'])
 const MAX_PENDING_MESSAGES_LOOKBACK = 40
 
@@ -67,7 +67,7 @@ export function extractPendingToolCalls(
 export function hasUnansweredAskUserQuestion(
   calls: readonly PendingApprovalToolCall[],
 ): boolean {
-  return calls.some((call) => ASK_TOOL_NAMES.has(call.name))
+  return calls.some((call) => isInteractiveQuestionToolName(call.name))
 }
 
 function alignSqueezed(s: string): string {
@@ -129,7 +129,7 @@ export function alignApprovalPrompt(
 
   for (let k = calls.length - 1; k >= 0; k--) {
     const call = calls[k]!
-    if (!ASK_TOOL_NAMES.has(call.name)) continue
+    if (!isInteractiveQuestionToolName(call.name)) continue
     const questions = Array.isArray(call.input.questions)
       ? call.input.questions
       : []
@@ -285,7 +285,7 @@ export function buildPromptFromCall(
 ): HerdrParsedApproval | null {
   let call: PendingApprovalToolCall | null = null
   for (let k = calls.length - 1; k >= 0; k--) {
-    if (ASK_TOOL_NAMES.has(calls[k]!.name)) {
+    if (isInteractiveQuestionToolName(calls[k]!.name)) {
       call = calls[k]!
       break
     }

@@ -8,6 +8,7 @@ import type {
   MessageToolCall,
   ReplyBlock,
 } from '../../shared/bridge.ts'
+import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { OutputImage } from '../../shared/images.ts'
 
 export type CollapsedStepImage = {
@@ -90,7 +91,11 @@ export function collectProcessStepMetrics(
           hasBashRunning = true
         }
       }
-      if (tool.name !== 'todo' || tool.isError || tool.status === 'error') {
+      if (
+        (tool.name !== 'todo' && !isInteractiveQuestionToolName(tool.name)) ||
+        tool.isError ||
+        tool.status === 'error'
+      ) {
         nonTodoToolCount++
       }
       if (tool.durationMs !== undefined && Number.isFinite(tool.durationMs)) {
@@ -123,13 +128,27 @@ export type CompletedSplit = {
   answerBlocks: ReplyBlock[]
 }
 
-function trailingAnswerStart(blocks: readonly ReplyBlock[]): number {
+function isInteractiveQuestionBlock(
+  block: ReplyBlock,
+  tools?: ReadonlyMap<string, MessageToolCall>,
+): boolean {
+  return (
+    block.type === 'tool' &&
+    Boolean(tools && isInteractiveQuestionToolName(tools.get(block.id)?.name))
+  )
+}
+
+function trailingAnswerStart(
+  blocks: readonly ReplyBlock[],
+  tools?: ReadonlyMap<string, MessageToolCall>,
+): number {
   let split = blocks.length
   while (split > 0) {
     const prev = blocks[split - 1]!
     if (
       prev.type === 'image' ||
-      (prev.type === 'text' && (!prev.commentary || !prev.text.trim()))
+      (prev.type === 'text' && (!prev.commentary || !prev.text.trim())) ||
+      isInteractiveQuestionBlock(prev, tools)
     ) {
       split--
     } else {
@@ -141,7 +160,9 @@ function trailingAnswerStart(blocks: readonly ReplyBlock[]): number {
 
 /**
  * Splits a completed turn's chronological blocks into intermediate process
- * (thinking, commentary, and tool waves) vs. the trailing final answer.
+ * (thinking, commentary, and tool waves) vs. the trailing final answer
+ * (including any trailing interactive user-question tool boundary such as
+ * `AskUserQuestion` and its preceding explanatory prose).
  *
  * Returns `shouldRollup: false` when there is no final answer (e.g. interrupted
  * or error-only turn) or when the only process is a single thinking block with
@@ -149,17 +170,20 @@ function trailingAnswerStart(blocks: readonly ReplyBlock[]): number {
  */
 export function splitCompletedBlocks(
   blocks: readonly ReplyBlock[],
+  tools?: ReadonlyMap<string, MessageToolCall>,
 ): CompletedSplit {
   if (blocks.length === 0) {
     return { shouldRollup: false, processBlocks: [], answerBlocks: [] }
   }
-  const split = trailingAnswerStart(blocks)
+  const split = trailingAnswerStart(blocks, tools)
   const processBlocks = blocks.slice(0, split)
   const answerBlocks = blocks.slice(split)
 
   const hasAnswer = answerBlocks.some(
     (b) =>
-      b.type === 'image' || (b.type === 'text' && b.text.trim().length > 0),
+      b.type === 'image' ||
+      (b.type === 'text' && b.text.trim().length > 0) ||
+      isInteractiveQuestionBlock(b, tools),
   )
   if (!hasAnswer || processBlocks.length === 0) {
     return {
@@ -341,14 +365,17 @@ export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
   let pending: Message[] = []
 
   for (const part of parts) {
+    const partTools = new Map(part.tools?.map((t) => [t.id, t]))
     const blocks = resolveMessageBlocks(part)
-    const split = splitCompletedBlocks(blocks)
-    const answerStart = trailingAnswerStart(blocks)
+    const split = splitCompletedBlocks(blocks, partTools)
+    const answerStart = trailingAnswerStart(blocks, partTools)
     const hasTrailingAnswer = blocks
       .slice(answerStart)
       .some(
         (b) =>
-          b.type === 'image' || (b.type === 'text' && b.text.trim().length > 0),
+          b.type === 'image' ||
+          (b.type === 'text' && b.text.trim().length > 0) ||
+          isInteractiveQuestionBlock(b, partTools),
       )
 
     if (!hasTrailingAnswer) {

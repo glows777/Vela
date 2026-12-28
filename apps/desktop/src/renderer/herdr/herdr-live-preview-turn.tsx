@@ -12,6 +12,7 @@ import type {
   HerdrLivePreviewSource,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
 import { MessageView } from '../components/message.tsx'
@@ -53,30 +54,27 @@ export type TrailingAssistantTarget = {
   openAssistantTurn: boolean
 }
 
+function idleTrailingTarget(
+  messageIndex: number,
+  openAssistantTurn: boolean,
+): TrailingAssistantTarget {
+  return {
+    messageIndex,
+    committedMessageId: null,
+    committedText: '',
+    blockIndex: -1,
+    openAssistantTurn,
+  }
+}
+
 /** Identifies the trailing assistant prose block eligible for Layer 2 reveal or Layer 1 continuation. */
 export function inspectTrailingAssistant(
   displayMessages: readonly DisplayMessage[],
 ): TrailingAssistantTarget {
   const idx = displayMessages.length - 1
-  if (idx < 0) {
-    return {
-      messageIndex: -1,
-      committedMessageId: null,
-      committedText: '',
-      blockIndex: -1,
-      openAssistantTurn: false,
-    }
-  }
+  if (idx < 0) return idleTrailingTarget(-1, false)
   const last = displayMessages[idx]!
-  if (last.role !== 'assistant') {
-    return {
-      messageIndex: -1,
-      committedMessageId: null,
-      committedText: '',
-      blockIndex: -1,
-      openAssistantTurn: false,
-    }
-  }
+  if (last.role !== 'assistant') return idleTrailingTarget(-1, false)
   if (last.blocks?.length) {
     const bIdx = last.blocks.length - 1
     const tail = last.blocks[bIdx]!
@@ -89,26 +87,26 @@ export function inspectTrailingAssistant(
         openAssistantTurn: false,
       }
     }
-    return {
-      messageIndex: idx,
-      committedMessageId: null,
-      committedText: '',
-      blockIndex: -1,
-      openAssistantTurn: true,
+    if (tail.type === 'tool') {
+      const tool = last.tools?.find((t) => t.id === tail.id)
+      if (isInteractiveQuestionToolName(tool?.name)) {
+        return idleTrailingTarget(idx, false)
+      }
     }
+    return idleTrailingTarget(idx, true)
+  }
+  const lastTool = last.tools?.at(-1)
+  if (
+    lastTool &&
+    isInteractiveQuestionToolName(lastTool.name) &&
+    !last.text.trim()
+  ) {
+    return idleTrailingTarget(idx, false)
   }
   const hasActiveTool = Boolean(
     last.tools?.some((t) => t.status === 'running' || t.status === 'pending'),
   )
-  if (hasActiveTool || !last.text.trim()) {
-    return {
-      messageIndex: idx,
-      committedMessageId: null,
-      committedText: '',
-      blockIndex: -1,
-      openAssistantTurn: true,
-    }
-  }
+  if (hasActiveTool || !last.text.trim()) return idleTrailingTarget(idx, true)
   return {
     messageIndex: idx,
     committedMessageId: last.id,
@@ -239,6 +237,7 @@ export const HerdrTranscriptMessageItem = memo(
     onOpenWorkspaceFile,
     workedDurationMs,
     displaySegments,
+    activeTurn = false,
   }: {
     store: HerdrRevealStore | null
     message: DisplayMessage
@@ -252,6 +251,7 @@ export const HerdrTranscriptMessageItem = memo(
     onOpenWorkspaceFile?: (relPath: string) => void
     workedDurationMs?: number
     displaySegments?: readonly CanonicalDisplaySegment[]
+    activeTurn?: boolean
   }) {
     const reveal = useHerdrRevealSnapshot(store)
     const isRevealingTail = Boolean(
@@ -276,6 +276,7 @@ export const HerdrTranscriptMessageItem = memo(
           message={renderedMessage}
           assistantLabel={assistantLabel}
           liveAnswer={isRevealingTail}
+          activeTurn={activeTurn}
           messageActions={messageActions}
           displaySegments={displaySegments}
           hideActions={isPending || isRevealingTail}

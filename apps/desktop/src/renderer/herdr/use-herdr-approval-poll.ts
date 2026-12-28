@@ -7,10 +7,89 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
+  HerdrApprovalAction,
   HerdrApprovalSnapshot,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { vela } from '../vela.ts'
+
+/** True when `action` submits a resolving approval/question answer (not toggle/scroll/cycle/cancel). */
+export function isResolvingApprovalAction(
+  action: HerdrApprovalAction,
+): boolean {
+  return (
+    action.kind === 'select' ||
+    action.kind === 'inline-text' ||
+    action.kind === 'text' ||
+    action.kind === 'submit' ||
+    action.kind === 'keys'
+  )
+}
+
+/**
+ * Combines unreported-dialog polling with post-answer resolution tracking for
+ * `useHerdrApprovalSlot`, firing `onApprovalResolved` once when an answered card closes.
+ */
+export function useHerdrApprovalSlotState(input: {
+  terminal: HerdrTerminal
+  enabled: boolean
+  isLive: boolean
+  isAgent: boolean
+  isTerminalMode: boolean
+  onApprovalResolved?: () => void
+}): {
+  isCardShown: boolean
+  unreportedSnapshot: HerdrApprovalSnapshot | null
+  refreshUnreported: () => void
+  onResolutionAttempt: (resolved: boolean) => void
+} {
+  const {
+    terminal,
+    enabled,
+    isLive,
+    isAgent,
+    isTerminalMode,
+    onApprovalResolved,
+  } = input
+  const address = terminal.address
+  const unreported = useHerdrUnreportedApprovalPoll({
+    terminal,
+    active: enabled && isLive && isAgent && !isTerminalMode,
+  })
+  const isCardShown =
+    enabled &&
+    isLive &&
+    (terminal.status?.state === 'blocked' || unreported.snapshot !== null)
+  const pendingJumpRef = useRef<string | null>(null)
+  const prevShownRef = useRef({ address, shown: false })
+
+  useEffect(() => {
+    const prev = prevShownRef.current
+    prevShownRef.current = { address, shown: isCardShown }
+    if (prev.address !== address) {
+      pendingJumpRef.current = null
+      return
+    }
+    if (prev.shown && !isCardShown && pendingJumpRef.current === address) {
+      pendingJumpRef.current = null
+      onApprovalResolved?.()
+    }
+  }, [address, isCardShown, onApprovalResolved])
+
+  const onResolutionAttempt = useCallback(
+    (resolved: boolean) => {
+      pendingJumpRef.current = resolved ? address : null
+    },
+    [address],
+  )
+
+  return {
+    isCardShown,
+    unreportedSnapshot: unreported.snapshot,
+    refreshUnreported: unreported.refresh,
+    onResolutionAttempt,
+  }
+}
 
 const UNREPORTED_DIALOG_POLL_MS = 1_500
 
@@ -22,7 +101,7 @@ function isWindowActiveAndVisible(): boolean {
   )
 }
 
-export function useHerdrUnreportedApprovalPoll({
+function useHerdrUnreportedApprovalPoll({
   terminal,
   active,
   pollIntervalMs = UNREPORTED_DIALOG_POLL_MS,

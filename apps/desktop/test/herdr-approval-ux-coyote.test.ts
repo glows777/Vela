@@ -43,6 +43,7 @@ declare global {
       setBlockedApproval: (snapshot: HerdrApprovalSnapshot | null) => void
       setUnreportedApproval: (snapshot: HerdrApprovalSnapshot | null) => void
       setNextResolveResult: (result: HerdrResolveApprovalResult | null) => void
+      emitTranscript: (next: HerdrTranscriptState<Message>) => void
     }
   }
 }
@@ -319,13 +320,16 @@ async function installB2Fixture() {
         structuredClone(sessionApproval),
       ]
       const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
+      const transcriptListeners = new Set<
+        (s: HerdrTranscriptState<Message>) => void
+      >()
 
       const emitSnapshot = () => {
         const clone = structuredClone(currentHerdr)
         for (const listener of snapshotListeners) listener(clone)
       }
 
-      const transcript: HerdrTranscriptState<Message> = {
+      let transcript: HerdrTranscriptState<Message> = {
         terminal: 't-claude',
         binding: {
           kind: 'file',
@@ -372,6 +376,12 @@ async function installB2Fixture() {
         },
         setNextResolveResult: (result) => {
           nextResolveResult = result ? structuredClone(result) : null
+        },
+        emitTranscript: (next) => {
+          transcript = structuredClone(next)
+          for (const listener of transcriptListeners) {
+            listener(structuredClone(transcript))
+          }
         },
       }
 
@@ -471,7 +481,10 @@ async function installB2Fixture() {
         loadEarlierTranscript: async () => structuredClone(transcript),
         listTranscriptCandidates: async () => [],
         bindTranscript: async () => structuredClone(transcript),
-        onTranscriptUpdate: () => () => {},
+        onTranscriptUpdate: (listener) => {
+          transcriptListeners.add(listener)
+          return () => transcriptListeners.delete(listener)
+        },
         onLivePreview: () => () => {},
         listCommands: async () => [],
         getApproval: async (terminal, options) => {
@@ -990,4 +1003,311 @@ test('Slice B2 Electron UI: rich prompt modes, 1500ms typing guard, bare-Enter r
       (n) => n === 2,
     ),
   ).toBe(2)
+}, 45_000)
+
+test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step rollup, restores follow on answer, and keeps working post-answer steps compact', async () => {
+  const now = Date.UTC(2026, 11, 28, 3, 37, 0)
+  await installB2Fixture()
+  await page.setViewportSize({ width: 1200, height: 820 })
+  await openRenderer()
+
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: /Claude B2/ }).click()
+  await page.locator('[data-conversation-scroll="true"]').waitFor()
+
+  const longAnalysis = Array.from(
+    { length: 14 },
+    (_, i) =>
+      `${i + 1}. Analysis finding line ${i + 1} with concrete API and template details before asking the user.`,
+  ).join('\n\n')
+  const priorTools = Array.from({ length: 12 }, (_, i) => ({
+    id: `t-prior-${i + 1}`,
+    name: 'Bash',
+    input: { command: `echo step-${i + 1}` },
+    output: `step-${i + 1}`,
+    status: 'done' as const,
+  }))
+  const fillerHistory: Message[] = Array.from({ length: 6 }, (_, i) => ({
+    id: `hist-${i}`,
+    sessionId: 'sess-claude-b2',
+    role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+    text: `Earlier context message ${i + 1}.\n\n${'Background line.\n'.repeat(6)}`,
+    createdAt: `2026-12-28T03:30:0${i}.000Z`,
+  }))
+  const userTurn: Message = {
+    id: 'u-1274',
+    sessionId: 'sess-claude-b2',
+    role: 'user',
+    text: 'Download portal memo implementation and analyze first.',
+    createdAt: '2026-12-28T03:34:18.000Z',
+  }
+  const preStepsMsg: Message = {
+    id: 'a-1274-pre',
+    sessionId: 'sess-claude-b2',
+    role: 'assistant',
+    text: '',
+    thinking: 'Inspecting repo and downloaded portal files.\n'.repeat(16),
+    tools: priorTools,
+    blocks: [
+      {
+        type: 'thinking',
+        text: 'Inspecting repo and downloaded portal files.\n'.repeat(16),
+      },
+      ...priorTools.map((t) => ({ type: 'tool' as const, id: t.id })),
+    ],
+    createdAt: '2026-12-28T03:34:23.000Z',
+  }
+  const analysisOnlyMsg: Message = {
+    id: 'a-1274-ask',
+    sessionId: 'sess-claude-b2',
+    role: 'assistant',
+    text: longAnalysis,
+    thinking: 'Ready to share analysis and ask questions.',
+    blocks: [
+      { type: 'thinking', text: 'Ready to share analysis and ask questions.' },
+      { type: 'text', text: longAnalysis },
+    ],
+    createdAt: '2026-12-28T03:37:31.000Z',
+  }
+  const analysisWithAskMsg = (status: 'pending' | 'done'): Message => ({
+    ...analysisOnlyMsg,
+    tools: [
+      {
+        id: 't-ask-1274',
+        name: 'AskUserQuestion',
+        input: { questions: [{ question: 'Dedupe existing memo?' }] },
+        ...(status === 'done'
+          ? { output: 'The user answered: "Always add"' }
+          : {}),
+        status,
+      },
+    ],
+    blocks: [...analysisOnlyMsg.blocks!, { type: 'tool', id: 't-ask-1274' }],
+  })
+
+  // 1. Start at analysis-only (working), scroll up to read top of analysis, then AskUserQuestion arrives.
+  await page.evaluate(
+    ({ messages }) => {
+      const api = window.__b2UxTest!
+      api.setBlockedApproval(null)
+      api.setTerminalStatus('t-claude', {
+        state: 'working',
+        app: 'claude-code',
+      })
+      api.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude-b2',
+          source: 'pid',
+        },
+        messages,
+        hasEarlier: false,
+        totalLines: 40,
+      })
+    },
+    { messages: [...fillerHistory, userTurn, preStepsMsg, analysisOnlyMsg] },
+  )
+  await page.getByText('Analysis finding line 14').waitFor()
+
+  const beforeScroll = await page.evaluate(() => {
+    const box = document.querySelector<HTMLElement>(
+      '[data-conversation-scroll="true"]',
+    )!
+    box.scrollTop = Math.max(0, box.scrollTop - 220)
+    return box.scrollTop
+  })
+  await page.waitForTimeout(100)
+
+  const askApproval = makeSimpleBlockedSnapshot(now)
+  askApproval.statusKind = 'question'
+  askApproval.parsed.kind = 'question'
+  askApproval.parsed.title = 'Dedupe existing memo?'
+
+  await page.evaluate(
+    ({ messages, approval }) => {
+      const api = window.__b2UxTest!
+      api.setBlockedApproval(approval)
+      api.setTerminalStatus('t-claude', {
+        state: 'blocked',
+        app: 'claude-code',
+        kind: 'question',
+        msg: 'Dedupe existing memo?',
+      })
+      api.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude-b2',
+          source: 'pid',
+        },
+        messages,
+        hasEarlier: false,
+        totalLines: 41,
+      })
+    },
+    {
+      messages: [
+        ...fillerHistory,
+        userTurn,
+        preStepsMsg,
+        analysisWithAskMsg('pending'),
+      ],
+      approval: askApproval,
+    },
+  )
+  await page.locator('[data-herdr-approval="t-claude"]').waitFor()
+  await page.waitForTimeout(150)
+
+  // Analysis stays outside the collapsed step rollup, and scrollTop stays anchored (no jump to earlier history).
+  const duringAsk = await page.evaluate(() => {
+    const box = document.querySelector<HTMLElement>(
+      '[data-conversation-scroll="true"]',
+    )!
+    const step = document.querySelector<HTMLElement>('[data-step-block="true"]')
+    const trigger = step?.querySelector<HTMLElement>('button[aria-expanded]')
+    const analysisOutside = Array.from(document.querySelectorAll('p, li')).some(
+      (el) =>
+        el.textContent?.includes('Analysis finding line 1 ') &&
+        !el.closest('[data-step-block="true"]'),
+    )
+    return {
+      scrollTop: Math.round(box.scrollTop),
+      following: box.parentElement?.getAttribute('data-following'),
+      stepLive: step?.getAttribute('data-step-live'),
+      stepExpanded: trigger?.getAttribute('aria-expanded'),
+      analysisOutside,
+    }
+  })
+  expect(duringAsk.analysisOutside).toBe(true)
+  expect(duringAsk.stepLive).toBe('false')
+  expect(duringAsk.stepExpanded).toBe('false')
+  expect(duringAsk.following).toBe('false')
+  expect(Math.abs(duringAsk.scrollTop - beforeScroll)).toBeLessThan(80)
+
+  // 2. Canceling while scrolled up does NOT jump to bottom; answering DOES restore bottom-following.
+  await page.locator('[data-herdr-approval-cancel="true"]').click()
+  await page.evaluate(() => {
+    window.__b2UxTest!.setBlockedApproval(null)
+    window.__b2UxTest!.setTerminalStatus('t-claude', {
+      state: 'idle',
+      app: 'claude-code',
+    })
+  })
+  await page
+    .locator('[data-herdr-approval="t-claude"]')
+    .waitFor({ state: 'hidden' })
+  expect(
+    await page
+      .locator('[data-conversation-scroll="true"]')
+      .evaluate((el) => el.parentElement?.getAttribute('data-following')),
+  ).toBe('false')
+
+  // Re-open the question card, submit option 1, and transition to working post-answer turn.
+  await page.evaluate((approval) => {
+    window.__b2UxTest!.setBlockedApproval(approval)
+    window.__b2UxTest!.setTerminalStatus('t-claude', {
+      state: 'blocked',
+      app: 'claude-code',
+      kind: 'question',
+      msg: 'Dedupe existing memo?',
+    })
+  }, askApproval)
+  await page.locator('[data-herdr-approval="t-claude"]').waitFor()
+  await page.locator('[data-herdr-approval-option="0"]').click()
+
+  const postAnswerStep: Message = {
+    id: 'a-1274-post-1',
+    sessionId: 'sess-claude-b2',
+    role: 'assistant',
+    text: '',
+    thinking: 'Applying memo creation step.\n'.repeat(25),
+    tools: [
+      {
+        id: 't-read-post',
+        name: 'Read',
+        input: { file_path: 'src/memo.ts' },
+        output: 'ok',
+        status: 'done',
+      },
+    ],
+    blocks: [
+      {
+        type: 'thinking',
+        text: 'Applying memo creation step.\n'.repeat(25),
+      },
+      { type: 'tool', id: 't-read-post' },
+    ],
+    createdAt: '2026-12-28T03:39:43.000Z',
+  }
+
+  await page.evaluate(
+    ({ messages }) => {
+      const api = window.__b2UxTest!
+      api.setBlockedApproval(null)
+      api.setTerminalStatus('t-claude', {
+        state: 'working',
+        app: 'claude-code',
+      })
+      api.emitTranscript({
+        terminal: 't-claude',
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-claude-b2',
+          source: 'pid',
+        },
+        messages,
+        hasEarlier: false,
+        totalLines: 44,
+      })
+    },
+    {
+      messages: [
+        ...fillerHistory,
+        userTurn,
+        preStepsMsg,
+        analysisWithAskMsg('done'),
+        postAnswerStep,
+      ],
+    },
+  )
+  await page
+    .locator('[data-herdr-approval="t-claude"]')
+    .waitFor({ state: 'hidden' })
+  await page.waitForTimeout(200)
+
+  const afterAnswer = await page.evaluate(() => {
+    const box = document.querySelector<HTMLElement>(
+      '[data-conversation-scroll="true"]',
+    )!
+    const steps = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-step-block="true"]'),
+    ).map((step) => ({
+      live: step.getAttribute('data-step-live'),
+      expanded: step
+        .querySelector<HTMLElement>('button[aria-expanded]')
+        ?.getAttribute('aria-expanded'),
+      full:
+        step
+          .querySelector<HTMLElement>('.vela-step-live-window')
+          ?.getAttribute('data-full') ?? null,
+    }))
+    return {
+      following: box.parentElement?.getAttribute('data-following'),
+      distFromBottom: Math.round(
+        box.scrollHeight - box.clientHeight - box.scrollTop,
+      ),
+      steps,
+    }
+  })
+  expect(afterAnswer.following).toBe('true')
+  expect(afterAnswer.distFromBottom).toBeLessThanOrEqual(4)
+  // Turn 1 remains collapsed; Turn 2 (still working with completed Read tool) stays in compact live window.
+  expect(afterAnswer.steps).toEqual([
+    { live: 'false', expanded: 'false', full: null },
+    { live: 'true', expanded: 'true', full: 'false' },
+  ])
 }, 45_000)

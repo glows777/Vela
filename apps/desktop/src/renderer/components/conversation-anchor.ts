@@ -19,7 +19,7 @@ export type ReadingAnchor = {
   }
 }
 
-export const READING_BLOCKS_SELECTOR = '[data-reading-text] > *'
+const READING_BLOCKS_SELECTOR = '[data-reading-text] > *'
 
 export function escapeAttrValue(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
@@ -85,8 +85,23 @@ export function isInsideScrollableDescendantUpward(
   return false
 }
 
+function isAnchorableReadingBlock(el: Element): boolean {
+  const liveWindow = el.closest<HTMLElement>('.vela-step-live-window')
+  if (liveWindow && liveWindow.dataset.full !== 'true') return false
+  const collapsible = el.closest<HTMLElement>('.vela-collapsible')
+  if (collapsible && collapsible.dataset.open === 'false') return false
+  return true
+}
+
+/** Returns top-level Markdown blocks eligible for outer scroll anchoring (excluding clipped live windows and closed disclosures). */
+export function queryAnchorableReadingBlocks(row: ParentNode): Element[] {
+  return Array.from(row.querySelectorAll(READING_BLOCKS_SELECTOR)).filter(
+    isAnchorableReadingBlock,
+  )
+}
+
 function firstVisible<T extends Element>(
-  elements: NodeListOf<T>,
+  elements: ArrayLike<T>,
   top: number,
   bottom: number,
 ): { element: T; index: number; rect: DOMRect } | undefined {
@@ -112,7 +127,7 @@ function visibleBlock(
   top: number,
   bottom: number,
 ): ReadingAnchor['block'] {
-  const blocks = row.querySelectorAll(READING_BLOCKS_SELECTOR)
+  const blocks = queryAnchorableReadingBlocks(row)
   const hit = firstVisible(blocks, top, bottom)
   if (!hit) return
   return {
@@ -174,18 +189,29 @@ export function readingAnchorTarget(
   const block = anchor.block
   if (block) {
     let element = block.element.deref()
-    if (!element || !row.contains(element)) {
-      const blocks = Array.from(row.querySelectorAll(READING_BLOCKS_SELECTOR))
+    if (
+      !element ||
+      !row.contains(element) ||
+      !isAnchorableReadingBlock(element)
+    ) {
+      const blocks = queryAnchorableReadingBlocks(row)
       if (matchedByMergedId) {
         const tailIdx = blocks.length - 1 - block.fromEnd
         if (tailIdx >= 0 && tailIdx < blocks.length) block.index = tailIdx
+        element = blocks[block.index]
       } else if (block.source) {
         const matches = blocks.filter(
           (el) => el.getAttribute('data-source') === block.source,
         )
-        if (matches.length === 1) block.index = blocks.indexOf(matches[0]!)
+        if (matches.length === 1) {
+          block.index = blocks.indexOf(matches[0]!)
+          element = matches[0]
+        } else {
+          element = undefined
+        }
+      } else {
+        element = blocks[block.index]
       }
-      element = blocks[block.index]
       if (element) block.element = new WeakRef(element)
     }
     if (element) return element.getBoundingClientRect().top - block.offset
