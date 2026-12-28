@@ -133,6 +133,12 @@ export type ProjectsBridgeEvent =
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
   | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
+  | { type: 'thread_reopened'; projectSlug: string; thread: ProjectThreadRef }
+  | {
+      type: 'thread_worktree_cleaned'
+      projectSlug: string
+      thread: ProjectThreadRef
+    }
   | {
       type: 'main_wake_dispatched'
       projectSlug: string
@@ -202,7 +208,24 @@ export interface ProjectsRpcBridge {
   updateProject: ProjectsMethodFn<'updateProject', ProjectRecord>
   archiveProject: ProjectsMethodFn<'archiveProject', ProjectRecord>
   unarchiveProject: ProjectsMethodFn<'unarchiveProject', ProjectRecord>
-  deleteProject: ProjectsMethodFn<'deleteProject', { deleted: boolean }>
+  deleteProject: ProjectsMethodFn<
+    'deleteProject',
+    {
+      deleted: boolean
+      removedWorktrees?: string[]
+      preservedWorktrees?: Array<{
+        worktreePath: string
+        branch?: string
+        reason:
+          | 'dirty'
+          | 'unmerged'
+          | 'in_use'
+          | 'unmanaged_worktree'
+          | 'inspect_failed'
+          | 'remove_failed'
+      }>
+    }
+  >
   launchMain: ProjectsMethodFn<'launchMain'>
   threads: ProjectsMethodFn<'threads'>
   propose: ProjectsMethodFn<'propose', ProjectThreadProposal>
@@ -214,6 +237,8 @@ export interface ProjectsRpcBridge {
   steer: ProjectsMethodFn<'steer', ProjectThreadSteerResult>
   resolve: ProjectsMethodFn<'resolve'>
   report: ProjectsMethodFn<'report', ProjectReportThreadResult>
+  reopen: ProjectsMethodFn<'reopen', ProjectThreadRef>
+  cleanupWorktree: ProjectsMethodFn<'cleanupWorktree'>
   getApproval: ProjectsMethodFn<'getApproval'>
   resolveApproval: ProjectsMethodFn<'resolveApproval'>
   adoptTerminal: ProjectsMethodFn<'adoptTerminal'>

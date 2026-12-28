@@ -5,6 +5,8 @@
 
 import { z } from 'zod'
 import type { LibraryNode } from '../projects.ts'
+import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
+import { ProjectThreadRefSchema } from './projects-wire-schemas.ts'
 
 const ProjectMemoryLayerSchema = z
   .enum(['project', 'account'])
@@ -215,6 +217,62 @@ const ProjectLibraryReadFileResultSchema = z
   })
   .meta({ id: 'ProjectLibraryReadFileResult' })
 
+const ProjectDeletedPreservedWorktreeSchema = z
+  .object({
+    worktreePath: z.string(),
+    branch: z.string().optional(),
+    reason: z.enum([
+      'dirty',
+      'unmerged',
+      'in_use',
+      'unmanaged_worktree',
+      'inspect_failed',
+      'remove_failed',
+    ]),
+  })
+  .meta({ id: 'ProjectDeletedPreservedWorktree' })
+
+const ProjectDeletedResultSchema = z
+  .object({
+    deleted: z.boolean(),
+    removedWorktrees: z.array(z.string()).optional(),
+    preservedWorktrees: z
+      .array(ProjectDeletedPreservedWorktreeSchema)
+      .optional(),
+  })
+  .meta({ id: 'ProjectDeletedResult' })
+
+const ProjectCleanupWorktreeResultSchema = z
+  .discriminatedUnion('cleaned', [
+    z.object({
+      cleaned: z.literal(true),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+      worktreePath: z.string(),
+      alreadyMissing: z.boolean(),
+      branchDeleted: z.boolean(),
+      deletedBranch: z.string().nullable(),
+    }),
+    z.object({
+      cleaned: z.literal(false),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+      reason: z.enum([
+        'no_worktree',
+        'unmanaged_worktree',
+        'in_use',
+        'thread_not_done',
+        'dirty',
+        'unmerged',
+        'inspect_failed',
+        'remove_failed',
+      ]),
+      inspection: HerdrWorktreeInspectionSchema.optional(),
+      error: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'ProjectCleanupWorktreeResult' })
+
 export const PROJECTS_RESOURCE_MODELS = {
   ProjectMemoryLayer: ProjectMemoryLayerSchema,
   ProjectMemoryType: ProjectMemoryTypeSchema,
@@ -239,4 +297,7 @@ export const PROJECTS_RESOURCE_MODELS = {
   ProjectLibraryReadSource: ProjectLibraryReadSourceSchema,
   ProjectLibraryEncoding: ProjectLibraryEncodingSchema,
   ProjectLibraryReadFileResult: ProjectLibraryReadFileResultSchema,
+  ProjectDeletedPreservedWorktree: ProjectDeletedPreservedWorktreeSchema,
+  ProjectDeletedResult: ProjectDeletedResultSchema,
+  ProjectCleanupWorktreeResult: ProjectCleanupWorktreeResultSchema,
 } as const

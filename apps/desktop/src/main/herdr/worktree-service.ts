@@ -64,6 +64,12 @@ import {
   type WorktreePrServiceOptions,
 } from './worktree-pr.ts'
 import {
+  isManagedWorktreePathImpl,
+  type RecreateWorktreeAtPathInput,
+  type RecreateWorktreeAtPathResult,
+  recreateWorktreeAtPath as recreateWorktreeAtPathImpl,
+} from './worktree-recreate.ts'
+import {
   type PrepareManagedTrustInput,
   type PrepareManagedTrustResult,
   prepareManagedDirectoryTrust,
@@ -374,6 +380,21 @@ export class GitWorktreeService {
   ): Promise<CreatedWorktreeResult> {
     this.assertNotDisposed()
     return createLinkedWorktree(this.checkoutDeps(), input)
+  }
+
+  async recreateWorktreeAtPath(
+    input: RecreateWorktreeAtPathInput,
+  ): Promise<RecreateWorktreeAtPathResult> {
+    this.assertNotDisposed()
+    return recreateWorktreeAtPathImpl(this.checkoutDeps(), input)
+  }
+
+  async isManagedWorktreePath(
+    machine: string | null,
+    worktreePath: string,
+  ): Promise<boolean> {
+    this.assertNotDisposed()
+    return isManagedWorktreePathImpl(this.execCtx, machine, worktreePath)
   }
 
   async lookupPr(

@@ -11,6 +11,7 @@ export const TIMESTAMP_INT64_FIELDS = new Set([
   'createdAt',
   'updatedAt',
   'archivedAt',
+  'worktreeCleanedAt',
   'startedAt',
   'finishedAt',
   'handedOffAt',
@@ -92,6 +93,10 @@ export const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {
   HerdrRewindForResendResult: {
     true: 'ok',
     false: 'error',
+  },
+  ProjectCleanupWorktreeResult: {
+    true: 'cleaned',
+    false: 'skipped',
   },
   HerdrBranchResult: {
     true: 'ok',

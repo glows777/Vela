@@ -83,6 +83,8 @@ public extension GeneratedProtocol {
         case threadLaunched(projectSlug: String, thread: ProjectThreadRef)
         case threadAdopted(projectSlug: String, thread: ProjectThreadRef)
         case threadResolved(projectSlug: String, thread: ProjectThreadRef)
+        case threadReopened(projectSlug: String, thread: ProjectThreadRef)
+        case threadWorktreeCleaned(projectSlug: String, thread: ProjectThreadRef)
         case threadSlept(projectSlug: String, threadId: String, terminalAddress: String, sessionLabel: String, mode: ProjectSleepThreadMode)
         case threadWoken(projectSlug: String, mode: ProjectWakeThreadMode, thread: ProjectThreadRef)
         case threadTodoUpdated(projectSlug: String, threadId: String, terminalAddress: String, todo: ProjectThreadTodoSummary?)
@@ -173,6 +175,16 @@ public extension GeneratedProtocol {
                 )
             case "thread_resolved":
                 self = .threadResolved(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    thread: try container.decode(ProjectThreadRef.self, forKey: .thread)
+                )
+            case "thread_reopened":
+                self = .threadReopened(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    thread: try container.decode(ProjectThreadRef.self, forKey: .thread)
+                )
+            case "thread_worktree_cleaned":
+                self = .threadWorktreeCleaned(
                     projectSlug: try container.decode(String.self, forKey: .projectSlug),
                     thread: try container.decode(ProjectThreadRef.self, forKey: .thread)
                 )
@@ -300,6 +312,14 @@ public extension GeneratedProtocol {
                 try container.encode("thread_resolved", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
                 try container.encode(thread, forKey: .thread)
+            case .threadReopened(let projectSlug, let thread):
+                try container.encode("thread_reopened", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(thread, forKey: .thread)
+            case .threadWorktreeCleaned(let projectSlug, let thread):
+                try container.encode("thread_worktree_cleaned", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(thread, forKey: .thread)
             case .threadSlept(let projectSlug, let threadId, let terminalAddress, let sessionLabel, let mode):
                 try container.encode("thread_slept", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -366,6 +386,68 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectCleanupWorktreeResult: Codable, Sendable, Equatable {
+        case cleaned(projectSlug: String, thread: ProjectThreadRef, worktreePath: String, alreadyMissing: Bool, branchDeleted: Bool, deletedBranch: String?)
+        case skipped(projectSlug: String, thread: ProjectThreadRef, reason: String, inspection: HerdrWorktreeInspection?, error: String?)
+
+        enum CodingKeys: String, CodingKey {
+            case cleaned
+            case projectSlug
+            case thread
+            case worktreePath
+            case alreadyMissing
+            case branchDeleted
+            case deletedBranch
+            case reason
+            case inspection
+            case error
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let cleaned = try container.decode(Bool.self, forKey: .cleaned)
+            if cleaned {
+                self = .cleaned(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    thread: try container.decode(ProjectThreadRef.self, forKey: .thread),
+                    worktreePath: try container.decode(String.self, forKey: .worktreePath),
+                    alreadyMissing: try container.decode(Bool.self, forKey: .alreadyMissing),
+                    branchDeleted: try container.decode(Bool.self, forKey: .branchDeleted),
+                    deletedBranch: try container.decodeIfPresent(String.self, forKey: .deletedBranch)
+                )
+            } else {
+                self = .skipped(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    thread: try container.decode(ProjectThreadRef.self, forKey: .thread),
+                    reason: try container.decode(String.self, forKey: .reason),
+                    inspection: try container.decodeIfPresent(HerdrWorktreeInspection.self, forKey: .inspection),
+                    error: try container.decodeIfPresent(String.self, forKey: .error)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .cleaned(let projectSlug, let thread, let worktreePath, let alreadyMissing, let branchDeleted, let deletedBranch):
+                try container.encode(true, forKey: .cleaned)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(thread, forKey: .thread)
+                try container.encode(worktreePath, forKey: .worktreePath)
+                try container.encode(alreadyMissing, forKey: .alreadyMissing)
+                try container.encode(branchDeleted, forKey: .branchDeleted)
+                try container.encode(deletedBranch, forKey: .deletedBranch)
+            case .skipped(let projectSlug, let thread, let reason, let inspection, let error):
+                try container.encode(false, forKey: .cleaned)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(thread, forKey: .thread)
+                try container.encode(reason, forKey: .reason)
+                try container.encodeIfPresent(inspection, forKey: .inspection)
+                try container.encodeIfPresent(error, forKey: .error)
+            }
+        }
+    }
+
     struct ProjectCreatedWorktreeResult: Codable, Sendable, Equatable {
         public var machine: String?
         public var repoRoot: String
@@ -410,13 +492,35 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct ProjectDeletedResult: Codable, Sendable, Equatable {
-        public var deleted: Bool
+    struct ProjectDeletedPreservedWorktree: Codable, Sendable, Equatable {
+        public var worktreePath: String
+        public var branch: String?
+        public var reason: String
 
         public init(
-            deleted: Bool
+            worktreePath: String,
+            branch: String? = nil,
+            reason: String
+        ) {
+            self.worktreePath = worktreePath
+            self.branch = branch
+            self.reason = reason
+        }
+    }
+
+    struct ProjectDeletedResult: Codable, Sendable, Equatable {
+        public var deleted: Bool
+        public var removedWorktrees: [String]?
+        public var preservedWorktrees: [ProjectDeletedPreservedWorktree]?
+
+        public init(
+            deleted: Bool,
+            removedWorktrees: [String]? = nil,
+            preservedWorktrees: [ProjectDeletedPreservedWorktree]? = nil
         ) {
             self.deleted = deleted
+            self.removedWorktrees = removedWorktrees
+            self.preservedWorktrees = preservedWorktrees
         }
     }
 
@@ -2318,6 +2422,7 @@ public extension GeneratedProtocol {
         public var createdAt: Int64
         public var updatedAt: Int64
         public var archivedAt: Int64?
+        public var worktreeCleanedAt: Int64?
 
         public init(
             id: String,
@@ -2338,7 +2443,8 @@ public extension GeneratedProtocol {
             pinned: Bool,
             createdAt: Int64,
             updatedAt: Int64,
-            archivedAt: Int64? = nil
+            archivedAt: Int64? = nil,
+            worktreeCleanedAt: Int64? = nil
         ) {
             self.id = id
             self.title = title
@@ -2359,6 +2465,7 @@ public extension GeneratedProtocol {
             self.createdAt = createdAt
             self.updatedAt = updatedAt
             self.archivedAt = archivedAt
+            self.worktreeCleanedAt = worktreeCleanedAt
         }
 
         enum CodingKeys: String, CodingKey {
@@ -2381,6 +2488,7 @@ public extension GeneratedProtocol {
             case createdAt
             case updatedAt
             case archivedAt
+            case worktreeCleanedAt
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -2404,6 +2512,7 @@ public extension GeneratedProtocol {
             try container.encode(createdAt, forKey: .createdAt)
             try container.encode(updatedAt, forKey: .updatedAt)
             try container.encodeIfPresent(archivedAt, forKey: .archivedAt)
+            try container.encodeIfPresent(worktreeCleanedAt, forKey: .worktreeCleanedAt)
         }
     }
 
@@ -2560,6 +2669,8 @@ public extension GeneratedProtocol {
         case steer
         case resolve
         case report
+        case reopen
+        case cleanupWorktree
         case getApproval
         case resolveApproval
         case adoptTerminal

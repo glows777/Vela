@@ -445,6 +445,14 @@ export function validateThreadRef(
     raw.archivedAt === undefined
       ? undefined
       : assertFiniteTimestamp(raw.archivedAt, `${prefix}.archivedAt`, filePath)
+  const worktreeCleanedAt =
+    raw.worktreeCleanedAt === undefined
+      ? undefined
+      : assertFiniteTimestamp(
+          raw.worktreeCleanedAt,
+          `${prefix}.worktreeCleanedAt`,
+          filePath,
+        )
   return {
     id,
     title,
@@ -467,6 +475,7 @@ export function validateThreadRef(
     createdAt,
     updatedAt,
     ...(archivedAt !== undefined ? { archivedAt } : {}),
+    ...(worktreeCleanedAt !== undefined ? { worktreeCleanedAt } : {}),
   }
 }
 

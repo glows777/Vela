@@ -10,16 +10,11 @@
  */
 
 import type {
-  HerdrRunInput,
   HerdrSleepTerminalResult,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
-import {
-  buildResumedEngineArgv,
-  extractAllowedLaunchFlags,
-} from '../../shared/herdr-ops.ts'
 import {
   PROJECT_ID_LABEL_KEY,
   PROJECT_LABEL_KEY,
@@ -38,19 +33,22 @@ import type {
   ProjectHerdrClient,
   ProjectRemoteApiProvider,
 } from './launcher.ts'
-import { buildProjectEnv } from './launcher-argv.ts'
 import type { ProjectStore } from './store.ts'
 import {
+  applyThreadWakePatch,
   buildProjectThreadLabels,
+  buildProjectWakeEnv,
+  buildZeroPtyWakeLaunchSpec,
+  ensureWakeWorktreeReady,
   gracefulQuitRemoteTerminal,
   type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
   parseSessionLabelIdentity,
   reclaimProjectTerminalZeroPty,
+  requireProjectThread,
   resolveAndWriteThroughIdentity,
   resolveProjectTerminalIdentity,
-  resolveProjectThreadWakeTrustPolicy,
-  resolveWakeBypassPermissions,
+  type ThreadWakePatch,
 } from './thread-status.ts'
 
 const VELA_SESSION_LABEL_KEY = 'vela.session'
@@ -71,6 +69,7 @@ export type ProjectSleepServiceAdapter = {
   ): Promise<HerdrWakeTerminalResult>
   ensureAwakeForSend?(address: string): Promise<string>
   touchActivity?(address: string): void
+  forgetTerminal?(address: string): void
 }
 
 export type ProjectSleepThreadResult =
@@ -221,26 +220,20 @@ export class ProjectSleepPolicy {
     )
   }
 
-  private async buildWakeEnv(input: {
+  forgetSleepingTerminal(address: string): void {
+    this.sleepService?.forgetTerminal?.(address)
+  }
+
+  private buildWakeEnv(input: {
     project: ProjectRecord
     threadId: string
     role: 'main' | 'thread'
     machine?: string | null
   }): Promise<Record<string, string>> {
-    const remoteApi = this.remoteApiProvider
-      ? await this.remoteApiProvider({
-          project: input.project,
-          threadId: input.threadId,
-          role: input.role,
-          machine: input.machine ?? null,
-        })
-      : null
-    return buildProjectEnv({
-      project: input.project,
-      threadId: input.threadId,
-      role: input.role,
+    return buildProjectWakeEnv({
+      ...input,
       projectsSockFile: this.store.root.projectsSockFile,
-      remoteApi,
+      remoteApiProvider: this.remoteApiProvider,
     })
   }
 
@@ -299,24 +292,15 @@ export class ProjectSleepPolicy {
   private async patchThreadRecord(
     slug: string,
     threadId: string,
-    patch: { terminalAddress?: string; sessionLabel?: string },
+    patch: ThreadWakePatch,
     required = false,
   ): Promise<ProjectThreadRef | null> {
     const updated = await this.store.mutateThreads(slug, (existing) => {
       const idx = existing.findIndex((item) => item.id === threadId)
       if (idx < 0) return { result: null }
       const cur = existing[idx]!
-      const nextAddr = patch.terminalAddress ?? cur.terminalAddress
-      const nextLabel = patch.sessionLabel ?? cur.sessionLabel
-      if (nextAddr === cur.terminalAddress && nextLabel === cur.sessionLabel) {
-        return { result: cur }
-      }
-      const nextThread: ProjectThreadRef = {
-        ...cur,
-        terminalAddress: nextAddr,
-        ...(nextLabel ? { sessionLabel: nextLabel } : {}),
-        updatedAt: Math.max(this.now(), cur.updatedAt + 1),
-      }
+      const nextThread = applyThreadWakePatch(cur, patch, this.now())
+      if (!nextThread) return { result: cur }
       const next = [...existing]
       next[idx] = nextThread
       return { next, result: nextThread }
@@ -329,21 +313,8 @@ export class ProjectSleepPolicy {
     return updated
   }
 
-  private async requireProjectThread(
-    slug: string,
-    threadId: string,
-  ): Promise<{ project: ProjectRecord; thread: ProjectThreadRef }> {
-    const project = await this.store.getProject(slug)
-    if (!project) throw new Error(`Project "${slug}" does not exist.`)
-    const thread = (await this.store.listThreads(project.slug)).find(
-      (t) => t.id === threadId,
-    )
-    if (!thread) {
-      throw new Error(
-        `Thread "${threadId}" does not exist in project "${project.slug}".`,
-      )
-    }
-    return { project, thread }
+  private requireProjectThread(slug: string, threadId: string) {
+    return requireProjectThread(this.store, slug, threadId)
   }
 
   /**
@@ -607,35 +578,75 @@ export class ProjectSleepPolicy {
     const addr = thread.terminalAddress
     const snapshot = this.herdrClient.getSnapshot()
     const currentTerm = await this.resolveTerminal(addr, snapshot)
-
-    // 1. Live `HerdrSleepService` sleep record -> wake with freshly minted project env/token.
-    if (
+    const isSleeping = Boolean(
       this.sleepService &&
-      (this.sleepService.isSleeping(addr) || snapshot.sleeping?.[addr])
+        (this.sleepService.isSleeping(addr) || snapshot.sleeping?.[addr]),
+    )
+
+    // Fast path: already live, not sleeping, and worktree not marked cleaned.
+    if (
+      !isSleeping &&
+      currentTerm?.state === 'live' &&
+      thread.worktreeCleanedAt === undefined
     ) {
+      this.touchActivity(currentTerm.address)
+      return {
+        woken: true,
+        mode: 'already_live',
+        thread,
+        terminal: currentTerm,
+      }
+    }
+
+    // Re-materialize cleaned or missing managed worktrees BEFORE sleep-service
+    // wake or minting scoped Bearer tokens so ENOENT / setup failure never leaks tokens.
+    const matchedRepoPath = thread.repoId
+      ? project.repos.find((r) => r.id === thread.repoId)?.path
+      : undefined
+    const ensured = await ensureWakeWorktreeReady({
+      project,
+      thread,
+      matchedRepoPath,
+      worktreeService: this.opts.worktreeService,
+      patchThread: (patch) =>
+        this.patchThreadRecord(project.slug, thread.id, patch, true),
+    })
+    const activeThread = ensured.thread
+
+    // If the worktree had to be recreated while a stale sleep record existed
+    // (e.g. external deletion or post-cleanup wake within sleep prune window),
+    // drop the stale sleep record and fall through to zero-PTY resume so the new
+    // directory inode gets fresh trust + updated branch labels.
+    if (ensured.recreated && isSleeping) {
+      this.sleepService?.forgetTerminal?.(addr)
+      if (currentTerm?.state === 'live') {
+        await reclaimProjectTerminalZeroPty(this.herdrClient, addr, true)
+      }
+    } else if (isSleeping) {
+      // 1. Live `HerdrSleepService` sleep record -> wake with freshly minted project env/token.
       const wakeRes = await this.wakeViaSleepService(
         addr,
         {
           project,
-          threadId: thread.id,
+          threadId: activeThread.id,
           role: 'thread',
-          machine: thread.machine,
+          machine: activeThread.machine,
         },
-        () => this.opts.onRevokeThreadTokens?.(project.slug, thread.id),
+        () => this.opts.onRevokeThreadTokens?.(project.slug, activeThread.id),
       )
       if (!wakeRes.woken) return { woken: false, reason: wakeRes.reason }
       const sessionLabel =
         wakeRes.terminal.labels[VELA_SESSION_LABEL_KEY]?.trim() ||
-        thread.sessionLabel
+        activeThread.sessionLabel
       const relabeled = await this.herdrClient
         .label(
           wakeRes.terminal.address,
-          buildProjectThreadLabels(project, thread, sessionLabel),
+          buildProjectThreadLabels(project, activeThread, sessionLabel),
         )
         .catch(() => wakeRes.terminal)
       const updatedThread = (await this.patchThreadRecord(
         project.slug,
-        thread.id,
+        activeThread.id,
         { terminalAddress: relabeled.address, sessionLabel },
         true,
       ))!
@@ -648,13 +659,13 @@ export class ProjectSleepPolicy {
       })
     }
 
-    // 2. Already live and not sleeping.
-    if (currentTerm?.state === 'live') {
+    // 2. Already live and not sleeping (e.g. live terminal whose worktree stayed intact).
+    if (!ensured.recreated && currentTerm?.state === 'live') {
       this.touchActivity(currentTerm.address)
       return {
         woken: true,
         mode: 'already_live',
-        thread,
+        thread: activeThread,
         terminal: currentTerm,
       }
     }
@@ -669,63 +680,29 @@ export class ProjectSleepPolicy {
         ).identity
       : null
     const identity =
-      fromTerminal ?? parseSessionLabelIdentity(thread.sessionLabel)
+      fromTerminal ?? parseSessionLabelIdentity(activeThread.sessionLabel)
     if (!identity) return { woken: false, reason: 'no_session' }
 
-    const sessionLabel =
-      identity.sessionLabel ?? `${identity.engine}:id:${identity.sessionId}`
-    const sourceArgv = currentTerm?.foreground?.argv.length
-      ? currentTerm.foreground.argv
-      : (currentTerm?.argv ?? [])
-    const allowedFlags = extractAllowedLaunchFlags(identity.engine, sourceArgv)
-    const resumeArgv = buildResumedEngineArgv(
-      identity.engine,
-      identity.sessionId,
-      allowedFlags,
-      identity.path,
-    )
     const layout = this.store.layoutFor(project.slug)
-    this.opts.onRevokeThreadTokens?.(project.slug, thread.id)
+    this.opts.onRevokeThreadTokens?.(project.slug, activeThread.id)
     const env = await this.buildWakeEnv({
       project,
-      threadId: thread.id,
+      threadId: activeThread.id,
       role: 'thread',
-      machine: thread.machine,
+      machine: activeThread.machine,
     })
-    const matchedRepoPath = thread.repoId
-      ? project.repos.find((r) => r.id === thread.repoId)?.path
-      : undefined
-    const wakeCwd =
-      thread.worktreePath?.trim() ||
-      thread.cwd?.trim() ||
-      currentTerm?.foreground?.cwd?.trim() ||
-      currentTerm?.cwd?.trim() ||
-      matchedRepoPath?.trim() ||
-      layout.projectDir
-    const effectiveBypass = resolveWakeBypassPermissions(
-      currentTerm,
-      allowedFlags,
-      this.opts.getDefaultBypassPermissions?.(),
-    )
-    const runInput: HerdrRunInput = {
-      argv: resumeArgv,
-      cwd: wakeCwd,
-      ...(thread.machine ? { on: thread.machine } : {}),
-      env,
-      labels: buildProjectThreadLabels(project, thread, sessionLabel),
-      background: true,
-      keep: true,
-      ...(effectiveBypass !== undefined
-        ? { bypassPermissions: effectiveBypass }
-        : {}),
-    }
-    const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
-      worktreePath: thread.worktreePath,
-      matchedRepoPath,
-      wakeCwd,
-      projectDir: layout.projectDir,
-      projectsRoot: this.store.root.projectsRoot,
-    })
+    const { sessionLabel, runInput, managedTrustPolicy } =
+      buildZeroPtyWakeLaunchSpec({
+        project,
+        thread: activeThread,
+        identity,
+        currentTerm,
+        matchedRepoPath,
+        projectDir: layout.projectDir,
+        projectsRoot: this.store.root.projectsRoot,
+        env,
+        defaultBypassPermissions: this.opts.getDefaultBypassPermissions?.(),
+      })
     let spawned: HerdrTerminal
     try {
       spawned = await launchHerdrTerminal(this.herdrClient, runInput, {
@@ -734,13 +711,13 @@ export class ProjectSleepPolicy {
         ...(managedTrustPolicy ? { managedTrustPolicy } : {}),
       })
     } catch (error) {
-      this.opts.onRevokeThreadTokens?.(project.slug, thread.id)
+      this.opts.onRevokeThreadTokens?.(project.slug, activeThread.id)
       throw error
     }
 
     const updatedThread = (await this.patchThreadRecord(
       project.slug,
-      thread.id,
+      activeThread.id,
       { terminalAddress: spawned.address, sessionLabel },
       true,
     ))!

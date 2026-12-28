@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Projects v2 Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
 struct ProjectsProtocolTests {
-    @Test("ProjectsRpcMethod covers all 29 mobile-safe methods and excludes local-electron-only deleteProject")
+    @Test("ProjectsRpcMethod covers all 31 mobile-safe methods and excludes local-electron-only deleteProject")
     func rpcMethodExposureMatrix() {
         let rawValues = Set(ProjectsRpcMethod.allCases.map(\.rawValue))
         let expected: Set<String> = [
@@ -25,6 +25,8 @@ struct ProjectsProtocolTests {
             "steer",
             "resolve",
             "report",
+            "reopen",
+            "cleanupWorktree",
             "getApproval",
             "resolveApproval",
             "adoptTerminal",
@@ -565,5 +567,100 @@ struct ProjectsProtocolTests {
             from: try JSONEncoder().encode(reportLimited)
         )
         #expect(reencodedLimited == reportLimited)
+    }
+
+    @Test("Round-trips worktreeCleanedAt (Int64), ProjectCleanupWorktreeResult, and worktree lifecycle delta events")
+    func decodeWorktreeCleanupAndReopenParity() throws {
+        let cleanedResultJSON = #"""
+        {
+          "cleaned": true,
+          "projectSlug": "vela-ios",
+          "thread": {
+            "id": "thr_1",
+            "title": "Bridge protocol",
+            "terminalAddress": "t1",
+            "machine": null,
+            "engine": "codex",
+            "worktreePath": "/Users/dev/.vela/herdr-worktrees/vela-ios/thr_1",
+            "branch": "feat/cleanup",
+            "status": "done",
+            "pinned": false,
+            "createdAt": 1798001000000,
+            "updatedAt": 1798005000000,
+            "worktreeCleanedAt": 1798609800000
+          },
+          "worktreePath": "/Users/dev/.vela/herdr-worktrees/vela-ios/thr_1",
+          "alreadyMissing": false,
+          "branchDeleted": true,
+          "deletedBranch": "feat/cleanup"
+        }
+        """#
+        let cleaned = try JSONDecoder().decode(ProjectCleanupWorktreeResult.self, from: Data(cleanedResultJSON.utf8))
+        if case .cleaned(let slug, let thread, _, let alreadyMissing, let branchDeleted, let deletedBranch) = cleaned {
+            #expect(slug == "vela-ios")
+            #expect(thread.worktreeCleanedAt == 1_798_609_800_000)
+            #expect(alreadyMissing == false)
+            #expect(branchDeleted == true)
+            #expect(deletedBranch == "feat/cleanup")
+        } else {
+            Issue.record("Expected .cleaned")
+        }
+
+        let skippedResultJSON = #"""
+        {
+          "cleaned": false,
+          "projectSlug": "vela-ios",
+          "thread": {
+            "id": "thr_2",
+            "title": "Shared wt",
+            "terminalAddress": "t2",
+            "machine": null,
+            "engine": "claude",
+            "status": "done",
+            "pinned": false,
+            "createdAt": 1798001000000,
+            "updatedAt": 1798005000000
+          },
+          "reason": "in_use"
+        }
+        """#
+        let skipped = try JSONDecoder().decode(ProjectCleanupWorktreeResult.self, from: Data(skippedResultJSON.utf8))
+        if case .skipped(let slug, let thread, let reason, _, _) = skipped {
+            #expect(slug == "vela-ios")
+            #expect(thread.id == "thr_2")
+            #expect(reason == "in_use")
+        } else {
+            Issue.record("Expected .skipped")
+        }
+
+        let cleanedEventFrame = #"""
+        {
+          "type": "event",
+          "event": "project",
+          "data": {
+            "type": "thread_worktree_cleaned",
+            "projectSlug": "vela-ios",
+            "thread": {
+              "id": "thr_1",
+              "title": "Bridge protocol",
+              "terminalAddress": "t1",
+              "machine": null,
+              "engine": "codex",
+              "status": "done",
+              "pinned": false,
+              "createdAt": 1798001000000,
+              "updatedAt": 1798005000000,
+              "worktreeCleanedAt": 1798609800000
+            }
+          }
+        }
+        """#
+        let parsedEvent = try BridgeWireParser.parseServerText(cleanedEventFrame)
+        if case .event(.project(.threadWorktreeCleaned(let slug, let thread))) = parsedEvent {
+            #expect(slug == "vela-ios")
+            #expect(thread.worktreeCleanedAt == 1_798_609_800_000)
+        } else {
+            Issue.record("Expected .event(.project(.threadWorktreeCleaned))")
+        }
     }
 }

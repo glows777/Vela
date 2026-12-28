@@ -384,6 +384,8 @@ public struct ProjectsLiveState: Sendable, Equatable {
         case .threadLaunched(let slug, let thread),
              .threadAdopted(let slug, let thread),
              .threadResolved(let slug, let thread),
+             .threadReopened(let slug, let thread),
+             .threadWorktreeCleaned(let slug, let thread),
              .threadWoken(let slug, _, let thread):
             upsertThread(thread, in: slug)
 

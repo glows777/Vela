@@ -227,6 +227,18 @@ export function toProjectsBridgeEvent(
         projectSlug: event.projectSlug,
         thread: event.thread,
       }
+    case 'thread_reopened':
+      return {
+        type: 'thread_reopened',
+        projectSlug: event.projectSlug,
+        thread: event.thread,
+      }
+    case 'thread_worktree_cleaned':
+      return {
+        type: 'thread_worktree_cleaned',
+        projectSlug: event.projectSlug,
+        thread: event.thread,
+      }
     case 'main_wake_dispatched':
       return {
         type: 'main_wake_dispatched',

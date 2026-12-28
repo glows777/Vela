@@ -5,13 +5,19 @@
  * `reconciler.ts`, `handoff.ts`, and `sleep-policy.ts`.
  */
 
+import { existsSync } from 'node:fs'
 import {
   HERDR_PINNED_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrRunInput,
   type HerdrTerminal,
   normalizeHerdrEngine,
   unwrapHerdrShellArgv,
 } from '../../shared/herdr.ts'
+import {
+  buildResumedEngineArgv,
+  extractAllowedLaunchFlags,
+} from '../../shared/herdr-ops.ts'
 import {
   parseHerdrSessionLabel,
   toStaticResumeTarget,
@@ -36,8 +42,11 @@ import {
   resolveTerminalSessionIdentity,
   type SessionIdentityTier,
 } from '../herdr/session-identity.ts'
+import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
+import { buildProjectEnv } from './launcher-argv.ts'
 import { isTerminalNotFoundError } from './send-retry.ts'
+import type { ProjectStore } from './store.ts'
 
 const VALID_PROJECT_ENGINES = new Set<ProjectEngineId>([
   'claude',
@@ -455,10 +464,10 @@ export async function reclaimProjectTerminalZeroPty(
  * explicit permission mode observed on the prior terminal (`ask` or `bypass` /
  * bypass argv flags) before falling back to `defaultBypass`.
  */
-export function resolveWakeBypassPermissions(
+function resolveWakeBypassPermissions(
   currentTerm: { labels?: Record<string, string> } | null | undefined,
   allowedFlags: readonly string[],
-  defaultBypass: boolean | undefined,
+  defaultBypass: boolean | null | undefined,
 ): boolean | undefined {
   const priorMode = currentTerm?.labels?.['vela.permission_mode']
     ?.trim()
@@ -473,13 +482,13 @@ export function resolveWakeBypassPermissions(
       allowedFlags[allowedFlags.indexOf('--permission-mode') + 1] ===
         'bypassPermissions')
   if (hasObservedBypassFlag) return true
-  return defaultBypass
+  return defaultBypass ?? undefined
 }
 
 /** Resolves managed trust policy for a waking Project thread (`worktree` vs `projectDir`). */
-export function resolveProjectThreadWakeTrustPolicy(input: {
+function resolveProjectThreadWakeTrustPolicy(input: {
   worktreePath?: string
-  matchedRepoPath?: string
+  matchedRepoPath?: string | null
   wakeCwd: string
   projectDir: string
   projectsRoot: string
@@ -494,4 +503,245 @@ export function resolveProjectThreadWakeTrustPolicy(input: {
     }
   }
   return undefined
+}
+
+export type ThreadWakePatch = {
+  terminalAddress?: string
+  sessionLabel?: string
+  branch?: string
+  /** Set to `null` to clear `worktreeCleanedAt` after recreating a cleaned worktree. */
+  worktreeCleanedAt?: number | null
+}
+
+/** Applies a wake/recreate patch onto `cur` or returns `null` when unchanged. */
+export function applyThreadWakePatch(
+  cur: ProjectThreadRef,
+  patch: ThreadWakePatch,
+  nowMs: number,
+): ProjectThreadRef | null {
+  const nextAddr = patch.terminalAddress ?? cur.terminalAddress
+  const nextLabel = patch.sessionLabel ?? cur.sessionLabel
+  const nextBranch = patch.branch ?? cur.branch
+  const nextCleanedAt =
+    patch.worktreeCleanedAt === null
+      ? undefined
+      : (patch.worktreeCleanedAt ?? cur.worktreeCleanedAt)
+  if (
+    nextAddr === cur.terminalAddress &&
+    nextLabel === cur.sessionLabel &&
+    nextBranch === cur.branch &&
+    nextCleanedAt === cur.worktreeCleanedAt
+  ) {
+    return null
+  }
+  const nextThread: ProjectThreadRef = {
+    ...cur,
+    terminalAddress: nextAddr,
+    ...(nextLabel ? { sessionLabel: nextLabel } : {}),
+    ...(nextBranch ? { branch: nextBranch } : {}),
+    updatedAt: Math.max(nowMs, cur.updatedAt + 1),
+  }
+  if (nextCleanedAt === undefined) {
+    delete nextThread.worktreeCleanedAt
+  } else {
+    nextThread.worktreeCleanedAt = nextCleanedAt
+  }
+  return nextThread
+}
+
+/**
+ * Transparently re-materializes a thread's cleaned or missing managed worktree
+ * at its EXACT original `worktreePath` before resuming/waking the agent, and
+ * persists updated `branch` / cleared `worktreeCleanedAt` when needed.
+ */
+export async function ensureWakeWorktreeReady(input: {
+  project: ProjectRecord
+  thread: ProjectThreadRef
+  matchedRepoPath?: string
+  worktreeService?: GitWorktreeService
+  patchThread: (patch: ThreadWakePatch) => Promise<ProjectThreadRef | null>
+}): Promise<{ thread: ProjectThreadRef; recreated: boolean }> {
+  const wtPath = input.thread.worktreePath?.trim()
+  if (!wtPath || !input.worktreeService?.recreateWorktreeAtPath) {
+    return { thread: input.thread, recreated: false }
+  }
+  const needsRecreate =
+    input.thread.worktreeCleanedAt !== undefined ||
+    (input.thread.machine === null && !existsSync(wtPath))
+  if (!needsRecreate) return { thread: input.thread, recreated: false }
+
+  const singleRepo =
+    input.project.repos.length === 1 &&
+    input.project.repos[0]?.machine === input.thread.machine
+      ? input.project.repos[0]?.path?.trim()
+      : undefined
+  const repoPath = input.matchedRepoPath?.trim() || singleRepo
+  if (!repoPath) {
+    throw new Error(
+      `Cannot recreate cleaned worktree "${wtPath}" for thread "${input.thread.id}": matching repository is no longer configured on project "${input.project.slug}".`,
+    )
+  }
+
+  const res = await input.worktreeService.recreateWorktreeAtPath({
+    machine: input.thread.machine,
+    repoPath,
+    worktreePath: wtPath,
+    ...(input.thread.branch && input.thread.branch !== 'HEAD'
+      ? { branchName: input.thread.branch }
+      : {}),
+    ...(input.thread.baseRef ? { baseRef: input.thread.baseRef } : {}),
+    runSetupScript: Boolean(input.project.worktreeSetupScript.trim()),
+  })
+  if (res.recreated || input.thread.worktreeCleanedAt !== undefined) {
+    const validBranch =
+      res.branchName && res.branchName !== 'HEAD' ? res.branchName : undefined
+    const patched =
+      (await input.patchThread({
+        ...(validBranch ? { branch: validBranch } : {}),
+        worktreeCleanedAt: null,
+      })) ?? input.thread
+    return { thread: patched, recreated: res.recreated }
+  }
+  return { thread: input.thread, recreated: false }
+}
+
+/** Fetches a project and one of its threads, throwing an actionable error if missing. */
+export async function requireProjectThread(
+  store: ProjectStore,
+  slug: string,
+  threadId: string,
+): Promise<{ project: ProjectRecord; thread: ProjectThreadRef }> {
+  const project = await store.getProject(slug)
+  if (!project) throw new Error(`Project "${slug}" does not exist.`)
+  const thread = (await store.listThreads(project.slug)).find(
+    (t) => t.id === threadId,
+  )
+  if (!thread) {
+    throw new Error(
+      `Thread "${threadId}" does not exist in project "${project.slug}".`,
+    )
+  }
+  return { project, thread }
+}
+
+/** Atomically transforms one thread entry in `threads.json`, throwing if absent. */
+export async function mutateProjectThreadById(
+  store: ProjectStore,
+  slug: string,
+  threadId: string,
+  transform: (cur: ProjectThreadRef) => ProjectThreadRef,
+): Promise<ProjectThreadRef> {
+  return await store.mutateThreads(slug, (existing) => {
+    const idx = existing.findIndex((t) => t.id === threadId)
+    if (idx < 0) {
+      throw new Error(
+        `Thread "${threadId}" does not exist in project "${slug}".`,
+      )
+    }
+    const nextThread = transform(existing[idx]!)
+    const next = [...existing]
+    next[idx] = nextThread
+    return { next, result: nextThread }
+  })
+}
+
+/** Builds per-wake environment variables (with optional fresh scoped remote API token). */
+export async function buildProjectWakeEnv(input: {
+  project: ProjectRecord
+  threadId: string
+  role: 'main' | 'thread'
+  machine?: string | null
+  projectsSockFile: string
+  remoteApiProvider?:
+    | ((ctx: {
+        project: ProjectRecord
+        threadId: string
+        role: 'main' | 'thread'
+        machine: string | null
+      }) =>
+        | Promise<Parameters<typeof buildProjectEnv>[0]['remoteApi']>
+        | Parameters<typeof buildProjectEnv>[0]['remoteApi'])
+    | null
+}): Promise<Record<string, string>> {
+  const remoteApi = input.remoteApiProvider
+    ? await input.remoteApiProvider({
+        project: input.project,
+        threadId: input.threadId,
+        role: input.role,
+        machine: input.machine ?? null,
+      })
+    : null
+  return buildProjectEnv({
+    project: input.project,
+    threadId: input.threadId,
+    role: input.role,
+    projectsSockFile: input.projectsSockFile,
+    remoteApi,
+  })
+}
+
+/** Builds the `HerdrRunInput` and managed trust policy for 0-PTY thread resume. */
+export function buildZeroPtyWakeLaunchSpec(input: {
+  project: ProjectRecord
+  thread: ProjectThreadRef
+  identity: ProjectTerminalSessionIdentity
+  currentTerm: HerdrTerminal | null
+  matchedRepoPath: string | null | undefined
+  projectDir: string
+  projectsRoot: string
+  env: Record<string, string>
+  defaultBypassPermissions: boolean | null | undefined
+}): {
+  sessionLabel: string
+  runInput: HerdrRunInput
+  managedTrustPolicy: ManagedTrustPolicy | undefined
+} {
+  const sessionLabel =
+    input.identity.sessionLabel ??
+    `${input.identity.engine}:id:${input.identity.sessionId}`
+  const sourceArgv = input.currentTerm?.foreground?.argv.length
+    ? input.currentTerm.foreground.argv
+    : (input.currentTerm?.argv ?? [])
+  const allowedFlags = extractAllowedLaunchFlags(
+    input.identity.engine,
+    sourceArgv,
+  )
+  const resumeArgv = buildResumedEngineArgv(
+    input.identity.engine,
+    input.identity.sessionId,
+    allowedFlags,
+    input.identity.path,
+  )
+  const wakeCwd =
+    input.thread.worktreePath?.trim() ||
+    input.thread.cwd?.trim() ||
+    input.currentTerm?.foreground?.cwd?.trim() ||
+    input.currentTerm?.cwd?.trim() ||
+    input.matchedRepoPath?.trim() ||
+    input.projectDir
+  const effectiveBypass = resolveWakeBypassPermissions(
+    input.currentTerm,
+    allowedFlags,
+    input.defaultBypassPermissions,
+  )
+  const runInput: HerdrRunInput = {
+    argv: resumeArgv,
+    cwd: wakeCwd,
+    ...(input.thread.machine ? { on: input.thread.machine } : {}),
+    env: input.env,
+    labels: buildProjectThreadLabels(input.project, input.thread, sessionLabel),
+    background: true,
+    keep: true,
+    ...(effectiveBypass !== undefined
+      ? { bypassPermissions: effectiveBypass }
+      : {}),
+  }
+  const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
+    worktreePath: input.thread.worktreePath,
+    matchedRepoPath: input.matchedRepoPath,
+    wakeCwd,
+    projectDir: input.projectDir,
+    projectsRoot: input.projectsRoot,
+  })
+  return { sessionLabel, runInput, managedTrustPolicy }
 }

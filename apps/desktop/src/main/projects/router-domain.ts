@@ -210,7 +210,9 @@ async function dispatchProjectsRequest(
     case 'unarchiveProject':
       return await runtime.unarchiveProject(req.projectSlug)
     case 'deleteProject':
-      return { deleted: await runtime.deleteProject(req.projectSlug) }
+      return await runtime.deleteProjectDetailed(req.projectSlug, {
+        cleanupWorktrees: req.cleanupWorktrees,
+      })
     case 'launchMain':
       return await runtime.launchMain(req.projectSlug, {
         title: req.title,
@@ -333,6 +335,19 @@ async function dispatchProjectsRequest(
       }
       return await runtime.reportThreadToMain(slug, threadId, req.summary)
     }
+    case 'reopen': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      return await runtime.reopenThread(slug, req.threadId)
+    }
+    case 'cleanupWorktree':
+      return await runtime.cleanupThreadWorktree(
+        req.projectSlug,
+        req.threadId,
+        {
+          force: req.force,
+          deleteBranch: req.deleteBranch,
+        },
+      )
     case 'getApproval': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
       return await runtime.getThreadApproval(slug, req.threadId, {

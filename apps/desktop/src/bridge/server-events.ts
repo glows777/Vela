@@ -79,6 +79,22 @@ function toProjectBridgeEvents(
           thread: event.thread,
         },
       ]
+    case 'thread_reopened':
+      return [
+        {
+          type: 'thread_reopened',
+          projectSlug: event.projectSlug,
+          thread: event.thread,
+        },
+      ]
+    case 'thread_worktree_cleaned':
+      return [
+        {
+          type: 'thread_worktree_cleaned',
+          projectSlug: event.projectSlug,
+          thread: event.thread,
+        },
+      ]
     case 'thread_slept':
       return [
         {

@@ -320,10 +320,6 @@ const ProjectInstructionsWriteResultSchema = z
   })
   .meta({ id: 'ProjectInstructionsWriteResult' })
 
-const ProjectDeletedResultSchema = z
-  .object({ deleted: z.boolean() })
-  .meta({ id: 'ProjectDeletedResult' })
-
 const ProjectRemovedResultSchema = z
   .object({ removed: z.boolean() })
   .meta({ id: 'ProjectRemovedResult' })
@@ -400,6 +396,16 @@ const ProjectBridgeEventSchema = z
     }),
     z.object({
       type: z.literal('thread_resolved'),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+    }),
+    z.object({
+      type: z.literal('thread_reopened'),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+    }),
+    z.object({
+      type: z.literal('thread_worktree_cleaned'),
       projectSlug: z.string(),
       thread: ProjectThreadRefSchema,
     }),
@@ -517,7 +523,6 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectWakeThreadResult: ProjectWakeThreadResultSchema,
   ProjectInstructionsReadResult: ProjectInstructionsReadResultSchema,
   ProjectInstructionsWriteResult: ProjectInstructionsWriteResultSchema,
-  ProjectDeletedResult: ProjectDeletedResultSchema,
   ProjectRemovedResult: ProjectRemovedResultSchema,
   ProjectRevokedResult: ProjectRevokedResultSchema,
   ProjectSyncPendingMainUpdatesResult:

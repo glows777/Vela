@@ -126,6 +126,7 @@ export const ProjectThreadRefSchema = z
     createdAt: z.number().int(),
     updatedAt: z.number().int(),
     archivedAt: z.number().int().optional(),
+    worktreeCleanedAt: z.number().int().optional(),
   })
   .meta({ id: 'ProjectThreadRef' })
 

@@ -74,7 +74,7 @@ function withConfigFileLock<T>(
  * Resolves a local path to its canonical realpath while failing closed (`null`)
  * on any dangling symlink component so symlinks cannot escape managed roots.
  */
-function resolveLocalPathStrict(rawPath: string): string | null {
+export function resolveLocalPathStrict(rawPath: string): string | null {
   const resolved = path.resolve(rawPath)
   const missing: string[] = []
   let cur = resolved
