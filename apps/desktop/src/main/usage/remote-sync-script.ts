@@ -441,9 +441,10 @@ for eng, fpath in discover():
       c_payload["sessionId"] = carry["sessionId"]
     if carry["codexTotals"]:
       c_payload["codexTotals"] = carry["codexTotals"]
-    # When budget stopped mid-file, record size = consumed_off (NOT st.st_size) so
-    # the next sync sees size mismatch and resumes right at consumed_off!
-    wm_size = consumed_off if budget_hit else st.st_size
+    # When budget or maxFileDeltaBytes stopped mid-file, record size = consumed_off
+    # (NOT st.st_size) so the next sync sees size mismatch and resumes right at consumed_off!
+    hit_delta_cap = (start_off + max_delta < st.st_size) and (consumed_off > start_off)
+    wm_size = consumed_off if (budget_hit or hit_delta_cap) else st.st_size
     out_wms.append({"engine": eng, "filePath": rel, "ino": st.st_ino, "mtime_ms": mtime_ms, "size": wm_size, "offset": consumed_off, "last_model": carry["lastModel"], "last_total_json": json.dumps(c_payload) if c_payload else None})
   if budget_hit:
     break

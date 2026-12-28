@@ -779,4 +779,84 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
       else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAgyEnv
     }
   })
+
+  test('R2-B1: remote file exceeding maxFileDeltaBytes resumes on pass 2 and hot-skips on pass 3', async () => {
+    const localHome = makeTempDir('vela-r2b1-local-')
+    const remoteHome = makeTempDir('vela-r2b1-remote-')
+    const nowMs = Date.parse('2026-12-28T10:00:00Z')
+    const pad = 'x'.repeat(45_000)
+
+    // ~90 KiB total (> 65,536 byte maxFileDeltaBytes floor) with 2 events < max_events.
+    writeJsonl(join(remoteHome, '.claude', 'projects', 'p1', 'large.jsonl'), [
+      {
+        type: 'assistant',
+        sessionId: 'rs-r2b1',
+        timestamp: '2026-12-28T05:00:00Z',
+        message: {
+          id: 'big-1',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: pad }],
+          usage: { input_tokens: 111, output_tokens: 11 },
+        },
+      },
+      {
+        type: 'assistant',
+        sessionId: 'rs-r2b1',
+        timestamp: '2026-12-28T05:01:00Z',
+        message: {
+          id: 'big-2',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: pad }],
+          usage: { input_tokens: 222, output_tokens: 22 },
+        },
+      },
+    ])
+
+    const pyExec = makePythonRemoteExec(remoteHome)
+    const emittedWmCounts: number[] = []
+    const cappedExec: RemoteMachineExec = async (req) => {
+      const spec = JSON.parse(String(req.input ?? '{}')) as Record<
+        string,
+        unknown
+      >
+      spec.maxFileDeltaBytes = 65_536
+      const res = await pyExec({ ...req, input: JSON.stringify(spec) })
+      if (res.code === 0) {
+        const parsed = JSON.parse(res.stdout) as { watermarks?: unknown[] }
+        emittedWmCounts.push(parsed.watermarks?.length ?? 0)
+      }
+      return res
+    }
+
+    const service = trackService(
+      createUsageService({
+        userDataDir: join(localHome, 'ud'),
+        homeDir: localHome,
+        remoteExec: cappedExec,
+        getConnectedHosts: () => ['box-r2b1'],
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+
+    // Pass 1 reads chunk 1 (event 1 only) and records wm_size = consumed_off < st.st_size.
+    const r1 = await service.refresh({ includeRemote: true, forceRemote: true })
+    expect(r1.addedEvents).toBe(1)
+    let stats = await service.getStats({ period: 'day' })
+    expect(stats.summary.turns).toBe(1)
+    expect(stats.summary.inputTokens).toBe(111)
+
+    // Pass 2 resumes at consumed_off, ingests event 2, and advances wm_size to st.st_size.
+    const r2 = await service.refresh({ includeRemote: true, forceRemote: true })
+    expect(r2.addedEvents).toBe(1)
+    stats = await service.getStats({ period: 'day' })
+    expect(stats.summary.turns).toBe(2)
+    expect(stats.summary.inputTokens).toBe(333)
+    expect(stats.summary.outputTokens).toBe(33)
+
+    // Pass 3 hot-skips the completed file completely (0 events, 0 watermarks emitted).
+    const r3 = await service.refresh({ includeRemote: true, forceRemote: true })
+    expect(r3.addedEvents).toBe(0)
+    expect(emittedWmCounts).toEqual([1, 1, 0])
+  })
 })
