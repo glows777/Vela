@@ -259,5 +259,53 @@ extension BridgeSessionModel {
         }
         return result
     }
+
+    // MARK: Usage Stats & Live Quotas (`scope: "usage"`)
+
+    public func usageGetStats(
+        period: UsagePeriod? = nil,
+        date: String? = nil,
+        engine: UsageEngine? = nil,
+        host: String? = nil,
+        model: String? = nil
+    ) async throws -> UsageStatsResponse {
+        try await client.usageGetStats(
+            period: period,
+            date: date,
+            engine: engine,
+            host: host,
+            model: model
+        )
+    }
+
+    public func usageGetQuotas(force: Bool? = nil) async throws -> UsageQuotasResponse {
+        try await client.usageGetQuotas(force: force)
+    }
+
+    public func usageRefresh(
+        includeRemote: Bool? = nil,
+        forceRemote: Bool? = nil
+    ) async throws -> UsageRefreshResult {
+        try await client.usageRefresh(
+            includeRemote: includeRemote,
+            forceRemote: forceRemote
+        )
+    }
+
+    public func usageGetPreferences() async throws -> UsagePreferences {
+        try await client.usageGetPreferences()
+    }
+
+    public func usageSetIncludedEngines(
+        _ includedEngines: [String: Bool]
+    ) async throws -> UsagePreferences {
+        try await client.usageSetIncludedEngines(includedEngines)
+    }
+}
+
+extension BridgeSessionModel: UsageRPCTransport {
+    public var isUsageTransportConnected: Bool {
+        connectionStatus.isConnected
+    }
 }
 #endif

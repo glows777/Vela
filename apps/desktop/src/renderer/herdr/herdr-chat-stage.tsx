@@ -1,10 +1,8 @@
 /**
- * Main-stage rendering components for `HerdrChatView`:
- * - `HerdrTerminalStage`: Space Terminals tab strip (`Agent PTY | nr dev | zsh | +`)
- *   plus full-stage interactive `<TerminalPane>` when `viewMode === 'terminal'`
- *   (strictly omitting `Composer`, `HerdrLiveStatusRow`, and starter pills).
- * - `HerdrChatComposerDock`: bottom dock for live GUI chat (`Composer`, side chat,
- *   model/effort/mode picker), finished read-only bar, or Tier 2 notice banner.
+ * Main-stage composer dock & live footer components for `HerdrChatView`:
+ * `HerdrChatComposerDock` (live GUI `Composer`, side chat, model/effort/mode
+ * picker, disconnected recovery banner, finished read-only bar, or sleeping bar)
+ * and shared `HerdrChatViewProps`.
  */
 
 import { Paperclip } from 'lucide-react'
@@ -15,9 +13,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type {
-  HerdrLivePreview,
+  HerdrDisconnectedInfo,
   HerdrScheduledSend,
   HerdrSnapshot,
   HerdrSnoozeState,
@@ -33,28 +31,18 @@ import {
   transferComposerDraft,
 } from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
-import type { ScrollAnchor } from '../components/conversation-stage.tsx'
 import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { useI18n } from '../i18n.tsx'
 import type { InlineCardIdSets } from '../projects/project-inline-context.tsx'
-import { StatusMark } from '../ui/status-mark.tsx'
-import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
 import { useHerdrCompactAndContinue } from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { resolveHerdrComposerHints } from './herdr-composer-hints.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
-import { HerdrEmptyStageHero } from './herdr-empty-stage.tsx'
-import {
-  HerdrFinishedBar,
-  HerdrFinishedScreen,
-  HerdrSleepingBar,
-} from './herdr-finished-bar.tsx'
+import { HerdrDisconnectedBanner } from './herdr-disconnected-banner.tsx'
+import { HerdrFinishedBar, HerdrSleepingBar } from './herdr-finished-bar.tsx'
 import { HerdrChatLiveFooter } from './herdr-live-preview-turn.tsx'
-import {
-  HerdrEditResendBanner,
-  type HerdrMessageActionCallbacks,
-} from './herdr-message-actions.tsx'
+import { HerdrEditResendBanner } from './herdr-message-actions.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
@@ -68,19 +56,10 @@ import {
 } from './herdr-scheduled-send.tsx'
 import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import { HerdrSnoozeBanner } from './herdr-snooze-shelf.tsx'
-import {
-  HerdrStartupBody,
-  type HerdrStartupState,
-} from './herdr-startup-card.tsx'
 import { HerdrSuggestionChip } from './herdr-suggestion-chip.tsx'
 import type { HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
-import {
-  HerdrTranscriptBody,
-  herdrAssistantLabel,
-} from './herdr-transcript.tsx'
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
-import { TerminalPane } from './terminal-pane.tsx'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
 import { useReplySuggestions } from './use-reply-suggestions.ts'
@@ -130,155 +109,6 @@ function StageNotice({ notice }: { notice: string | null }) {
   )
 }
 
-function HerdrChatFallbackBody({
-  address,
-  awaitingTranscript,
-  showColdLoading,
-  isLive,
-}: {
-  address: string
-  awaitingTranscript: boolean
-  showColdLoading: boolean
-  isLive: boolean
-}): ReactNode {
-  const { t } = useI18n()
-  if (awaitingTranscript) {
-    return showColdLoading ? (
-      <div className={styles.loadingBody} role="status" aria-busy="true">
-        <StatusMark state="loading" size={15} />
-        <span>{t('herdr.stage.loadingTranscript')}</span>
-      </div>
-    ) : (
-      <div className={styles.loadingBody} aria-busy="true" />
-    )
-  }
-  if (isLive) {
-    return (
-      <div className={styles.tier2Body}>
-        <TerminalPane address={address} />
-      </div>
-    )
-  }
-  return <HerdrFinishedScreen address={address} />
-}
-
-export function HerdrChatStageBody({
-  terminal,
-  title,
-  detectedEngine,
-  cwd,
-  branch,
-  isLive,
-  isEmptyLaunch,
-  isStartingLaunch,
-  tier1Content,
-  startupState,
-  activeStartup,
-  effectiveTranscript,
-  livePreview,
-  loading,
-  revalidating,
-  silentSyncSeq,
-  optimisticMessages,
-  optimisticAttachments,
-  loadingEarlier,
-  loadEarlierError,
-  foldLeadingForwardedPrompt = 'auto',
-  awaitingTranscript,
-  showColdLoading,
-  onLoadEarlier,
-  onSelectTerminal,
-  onOpenTerminal,
-  onOpenWorkspaceFile,
-  messageActionCallbacks,
-  conversationRef,
-}: {
-  terminal: HerdrTerminal
-  title: string
-  detectedEngine?: string
-  cwd: string
-  branch: string
-  isLive: boolean
-  isEmptyLaunch: boolean
-  isStartingLaunch: boolean
-  tier1Content?: ReactNode
-  startupState: HerdrStartupState | null
-  activeStartup: ActiveHerdrStartup | null
-  effectiveTranscript: HerdrTranscriptState | null
-  livePreview: HerdrLivePreview | null
-  loading: boolean
-  revalidating: boolean
-  silentSyncSeq: number
-  optimisticMessages: Message[]
-  optimisticAttachments: ReadonlyMap<string, readonly HerdrMessageAttachment[]>
-  loadingEarlier: boolean
-  loadEarlierError: string | null
-  foldLeadingForwardedPrompt?: boolean | 'auto'
-  awaitingTranscript: boolean
-  showColdLoading: boolean
-  onLoadEarlier: () => Promise<void>
-  onSelectTerminal?: (address: string) => void
-  onOpenTerminal: () => void
-  onOpenWorkspaceFile?: (path: string, line?: number) => void
-  messageActionCallbacks: HerdrMessageActionCallbacks
-  conversationRef: RefObject<ScrollAnchor | null>
-}): ReactNode {
-  if (isEmptyLaunch && effectiveTranscript) {
-    return (
-      <HerdrEmptyStageHero
-        terminal={terminal}
-        engine={detectedEngine ?? 'agent'}
-        assistantLabel={herdrAssistantLabel(effectiveTranscript.binding.engine)}
-        starting={isStartingLaunch}
-        cwd={cwd}
-        branch={branch}
-      />
-    )
-  }
-  return (
-    <div className={styles.body}>
-      {tier1Content ? (
-        tier1Content
-      ) : startupState && activeStartup ? (
-        <HerdrStartupBody
-          firstMessage={activeStartup.request.firstMessage}
-          state={startupState}
-          startedAtMs={activeStartup.startedAtMs}
-          onOpenTerminal={onOpenTerminal}
-        />
-      ) : effectiveTranscript ? (
-        <HerdrTranscriptBody
-          terminal={terminal}
-          title={title}
-          state={effectiveTranscript}
-          foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
-          livePreview={livePreview}
-          loading={loading}
-          revalidating={revalidating}
-          silentSyncSeq={silentSyncSeq}
-          optimisticMessages={optimisticMessages}
-          optimisticAttachments={optimisticAttachments}
-          loadingEarlier={loadingEarlier}
-          loadEarlierError={loadEarlierError}
-          onLoadEarlier={onLoadEarlier}
-          onSelectTerminal={onSelectTerminal}
-          onOpenTerminal={onOpenTerminal}
-          onOpenWorkspaceFile={onOpenWorkspaceFile}
-          messageActionCallbacks={messageActionCallbacks}
-          conversationRef={conversationRef}
-        />
-      ) : (
-        <HerdrChatFallbackBody
-          address={terminal.address}
-          awaitingTranscript={awaitingTranscript}
-          showColdLoading={showColdLoading}
-          isLive={isLive}
-        />
-      )}
-    </div>
-  )
-}
-
 export function HerdrChatComposerDock({
   terminal,
   snapshot,
@@ -292,6 +122,7 @@ export function HerdrChatComposerDock({
   queueBusy = false,
   scheduledSend,
   snooze,
+  disconnected,
   notice,
   boundTranscript,
   detectedEngine,
@@ -340,6 +171,7 @@ export function HerdrChatComposerDock({
   queueBusy?: boolean
   scheduledSend?: HerdrScheduledSend
   snooze?: HerdrSnoozeState
+  disconnected?: HerdrDisconnectedInfo
   notice: string | null
   boundTranscript: HerdrTranscriptState | null
   detectedEngine?: string
@@ -449,6 +281,9 @@ export function HerdrChatComposerDock({
     !draft.waiting &&
     !editingResend
   const isSleeping = Boolean(snapshot?.sleeping?.[terminal.address])
+  const effectiveDisconnected = isSleeping
+    ? undefined
+    : (disconnected ?? snapshot?.disconnected?.[terminal.address])
   const composerHints = resolveHerdrComposerHints({
     terminal,
     isLive,
@@ -494,6 +329,25 @@ export function HerdrChatComposerDock({
                 onRemoved={onRemoved}
               />
             )}
+          </div>
+        </div>
+      </>
+    )
+  }
+
+  if (effectiveDisconnected) {
+    return (
+      <>
+        {liveFooter}
+        <div className={styles.composerDock}>
+          <div className={styles.composerInner}>
+            <StageNotice notice={notice} />
+            <HerdrDisconnectedBanner
+              terminal={terminal}
+              disconnected={effectiveDisconnected}
+              onOpenTerminal={isGuiChat ? onOpenTerminal : undefined}
+              onReconnected={onResumeTerminal}
+            />
           </div>
         </div>
       </>

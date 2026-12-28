@@ -158,24 +158,63 @@ export async function resolveSessionIdentityWithBinding(input: {
   }
 
   // On a finished shell-wrapped terminal (`sh -lc "codex resume ..."` or `/bin/zsh -l`
-  // with persisted `vela.session` / OSC 7577) or a live `shell-in-place` sleeping agent
-  // parked at its interactive shell, infer the agent engine from static claims.
+  // with persisted `vela.session` / OSC 7577), a live `shell-in-place` sleeping agent,
+  // or a disconnected agent dropped back to a bare shell, infer the engine from claims.
   const isSleeping = Boolean(io.isSleepingTerminal?.(terminal.address))
+  const disconnectedInfo = io.getDisconnectedInfo?.(terminal.address)
   let engine: NormalizedEngine = detectedEngine
   if (engine === 'shell') {
+    const extraDisconnectedClaims: IdentityClaim[] = []
+    if (
+      disconnectedInfo?.sessionId &&
+      (disconnectedInfo.agent === 'claude' ||
+        disconnectedInfo.agent === 'codex' ||
+        disconnectedInfo.agent === 'agy' ||
+        disconnectedInfo.agent === 'pi' ||
+        disconnectedInfo.agent === 'vela')
+    ) {
+      extraDisconnectedClaims.push({
+        engine: disconnectedInfo.agent,
+        sessionId: disconnectedInfo.sessionId,
+        tier: 'P4',
+        source: 'exit_screen_banner',
+      })
+    }
     const staticFallback =
-      !isLive || isSleeping
-        ? resolveSessionIdentity(collectStaticIdentityClaims(terminal), {
-            currentVelaSessionLabel,
-          })
+      !isLive || isSleeping || disconnectedInfo
+        ? resolveSessionIdentity(
+            [
+              ...collectStaticIdentityClaims(terminal),
+              ...extraDisconnectedClaims,
+            ],
+            {
+              currentVelaSessionLabel,
+            },
+          )
         : null
     if (!staticFallback) {
-      return {
-        identity: null,
-        binding: { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' },
+      if (
+        disconnectedInfo &&
+        (disconnectedInfo.agent === 'claude' ||
+          disconnectedInfo.agent === 'codex' ||
+          disconnectedInfo.agent === 'agy' ||
+          disconnectedInfo.agent === 'pi' ||
+          disconnectedInfo.agent === 'vela')
+      ) {
+        engine = disconnectedInfo.agent
+      } else {
+        return {
+          identity: null,
+          binding: {
+            kind: 'unbound',
+            engine: 'shell',
+            reason: 'shell_terminal',
+          },
+        }
       }
+    } else {
+      engine = staticFallback.engine
     }
-    engine = staticFallback.engine
   }
 
   const adapter = getHerdrEngineAdapter(engine)
@@ -199,7 +238,7 @@ export async function resolveSessionIdentityWithBinding(input: {
       : []),
   ]
 
-  const liveAgent = isLive && !isSleeping
+  const liveAgent = isLive && !isSleeping && !disconnectedInfo
   const hasLiveRuntimeProbe =
     liveAgent && (engine === 'claude' || engine === 'codex' || engine === 'agy')
   const hasDirectOsc7577 = Boolean(extractOsc7577Claim(terminal))
@@ -239,7 +278,7 @@ export async function resolveSessionIdentityWithBinding(input: {
 
   // P1 & P2: Real-time OSC 7577 / telemetry hooks & verified live process proofs.
   if (adapter) {
-    if (!isSleeping) {
+    if (!isSleeping && !disconnectedInfo) {
       const liveClaims = await adapter.collectIdentityClaims({
         ...adapterCtx,
         claimPhase: 'live',
@@ -325,6 +364,45 @@ export async function resolveSessionIdentityWithBinding(input: {
       claimPhase: 'fallback',
     })
     claims.push(...fallbackClaims)
+  }
+
+  // P4: Validated bare-shell disconnected screen banner session ID fallback.
+  if (
+    !hasConfirmedClaim(claims) &&
+    disconnectedInfo?.sessionId &&
+    (disconnectedInfo.agent === 'claude' ||
+      disconnectedInfo.agent === 'codex' ||
+      disconnectedInfo.agent === 'agy' ||
+      disconnectedInfo.agent === 'pi' ||
+      disconnectedInfo.agent === 'vela')
+  ) {
+    const bound = await resolveRef(
+      {
+        engine: disconnectedInfo.agent,
+        sessionId: disconnectedInfo.sessionId,
+      },
+      cwd,
+      'label',
+      on,
+      io,
+      false,
+      remoteLook,
+    )
+    if (bound && (bound.kind === 'file' || bound.kind === 'vela-rpc')) {
+      claims.push({
+        engine: bound.engine,
+        sessionId: bound.sessionId,
+        tier: 'P4',
+        source: 'exit_screen_banner',
+        ...(bound.kind === 'file'
+          ? {
+              path: bound.path,
+              ...(bound.fullPath ? { fullPath: bound.fullPath } : {}),
+            }
+          : {}),
+        binding: bound,
+      })
+    }
   }
 
   const identity = resolveSessionIdentity(claims, {

@@ -23,6 +23,7 @@ import type {
   HerdrSidebarTreeMachineGroup,
   HerdrSidebarTreeSpace,
 } from './herdr-canonical.ts'
+import { sameHerdrDisconnectedInfo } from './herdr-disconnected.ts'
 import type {
   HerdrPtyHeadroom,
   HerdrSleepState,
@@ -36,6 +37,7 @@ import { sameHerdrActiveSubagentsState } from './herdr-subagent.ts'
 
 export {
   sameHerdrActiveSubagentsState,
+  sameHerdrDisconnectedInfo,
   sameHerdrOngoingState,
   sameHerdrSnoozeState,
 }
@@ -684,6 +686,11 @@ export function reconcileHerdrSnapshot(
     next.activeSubagents,
     sameHerdrActiveSubagentsState,
   )
+  const disconnected = reconcileRecord(
+    prev.disconnected,
+    next.disconnected,
+    sameHerdrDisconnectedInfo,
+  )
   const archivedChats =
     next.archivedChats && prev.archivedChats
       ? reconcileKeyedArray(
@@ -724,6 +731,7 @@ export function reconcileHerdrSnapshot(
     snoozed === prev.snoozed &&
     ongoing === prev.ongoing &&
     activeSubagents === prev.activeSubagents &&
+    disconnected === prev.disconnected &&
     archivedChats === prev.archivedChats &&
     prev.error === next.error
   ) {
@@ -756,6 +764,9 @@ export function reconcileHerdrSnapshot(
     ...(ongoing && Object.keys(ongoing).length > 0 ? { ongoing } : {}),
     ...(activeSubagents && Object.keys(activeSubagents).length > 0
       ? { activeSubagents }
+      : {}),
+    ...(disconnected && Object.keys(disconnected).length > 0
+      ? { disconnected }
       : {}),
     ...(archivedChats && archivedChats.length > 0 ? { archivedChats } : {}),
     ...(next.error ? { error: next.error } : {}),

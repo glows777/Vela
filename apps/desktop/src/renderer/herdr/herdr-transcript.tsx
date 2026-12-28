@@ -15,6 +15,7 @@ import {
 import type { Message } from '../../shared/bridge.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
+  type HerdrDisconnectedInfo,
   type HerdrLivePreview,
   type HerdrLocalizedSummary,
   type HerdrSleepState,
@@ -97,8 +98,9 @@ export {
 export function isBindableHerdrTerminal(
   terminal: HerdrTerminal,
   sleepState?: HerdrSleepState,
+  disconnectedInfo?: HerdrDisconnectedInfo,
 ): boolean {
-  if (sleepState) return true
+  if (sleepState || disconnectedInfo) return true
   if (isPureShellTerminal(terminal)) return false
   if (
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
@@ -135,8 +137,10 @@ export function useHerdrTranscript(
   terminal: HerdrTerminal,
   enabled = true,
   sleepState?: HerdrSleepState,
+  disconnectedInfo?: HerdrDisconnectedInfo,
 ): HerdrTranscriptController {
-  const isAgent = classifyHerdrTerminal(terminal, sleepState) === 'agent'
+  const isAgent =
+    classifyHerdrTerminal(terminal, sleepState, disconnectedInfo) === 'agent'
   const shouldLoad = enabled && isAgent
   const cacheIdentity = herdrTerminalCacheIdentity(terminal)
   const initialCached = shouldLoad

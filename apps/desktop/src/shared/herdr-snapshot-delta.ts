@@ -7,6 +7,7 @@ import type {
   HerdrActiveSubagentsState,
   HerdrAppDoc,
   HerdrArchivedChat,
+  HerdrDisconnectedInfo,
   HerdrMachine,
   HerdrOngoingState,
   HerdrScheduledSend,
@@ -30,6 +31,7 @@ import {
   sameHerdrActiveSubagentsState,
   sameHerdrAppDoc,
   sameHerdrArchivedChat,
+  sameHerdrDisconnectedInfo,
   sameHerdrMachine,
   sameHerdrOngoingState,
   sameHerdrPtyHeadroom,
@@ -83,6 +85,7 @@ export type HerdrSnapshotDelta = {
     | 'snoozed'
     | 'ongoing'
     | 'activeSubagents'
+    | 'disconnected'
     | 'archivedChats'
     | 'sidebarTree'
   >
@@ -102,6 +105,7 @@ export type HerdrSnapshotDelta = {
     snoozed?: HerdrSnapshotRecordDelta<HerdrSnoozeState>
     ongoing?: HerdrSnapshotRecordDelta<HerdrOngoingState>
     activeSubagents?: HerdrSnapshotRecordDelta<HerdrActiveSubagentsState>
+    disconnected?: HerdrSnapshotRecordDelta<HerdrDisconnectedInfo>
   }
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
 }
@@ -307,7 +311,8 @@ export function diffHerdrSnapshot(
       | 'scheduledSends'
       | 'snoozed'
       | 'ongoing'
-      | 'activeSubagents',
+      | 'activeSubagents'
+      | 'disconnected',
     p: Readonly<Record<string, T>> | undefined,
     n: Readonly<Record<string, T>> | undefined,
     eq: (a: T, b: T) => boolean,
@@ -343,6 +348,12 @@ export function diffHerdrSnapshot(
     prev.activeSubagents,
     next.activeSubagents,
     sameHerdrActiveSubagentsState,
+  )
+  diffOptRecord(
+    'disconnected',
+    prev.disconnected,
+    next.disconnected,
+    sameHerdrDisconnectedInfo,
   )
   const prevArchived = prev.archivedChats ?? []
   const nextArchived = next.archivedChats ?? []
@@ -488,6 +499,14 @@ export function applyHerdrSnapshotDelta(
     )
     if (Object.keys(merged).length > 0) next.activeSubagents = merged
     else delete next.activeSubagents
+  }
+  if (delta.records?.disconnected) {
+    const merged = applyRecordDelta(
+      prev.disconnected,
+      delta.records.disconnected,
+    )
+    if (Object.keys(merged).length > 0) next.disconnected = merged
+    else delete next.disconnected
   }
   if (delta.sidebarTree) {
     const byAddr = new Map(next.terminals.map((t) => [t.address, t]))

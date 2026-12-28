@@ -11,10 +11,17 @@ import type {
 } from '../../shared/herdr.ts'
 import { DEFAULT_AUTO_SLEEP_MINUTES } from '../../shared/herdr-ops.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
+import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
+import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
+import { isGenericApprovalTitle } from './approval-parser.ts'
+import { getHerdrApproval } from './approval-service.ts'
+import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import type { HerdrAttachRegistry } from './attach-registry.ts'
 import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
+import { HerdrDisconnectedService } from './disconnected-service.ts'
 import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
+import type { HerdrNotificationControllerOptions } from './notifications.ts'
 import { HerdrOngoingService } from './ongoing-service.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { runWithPtyReclamation } from './pty-headroom.ts'
@@ -71,6 +78,7 @@ export function createHerdrLifecycleServices(params: {
   ongoingService: HerdrOngoingService
   activeSubagentsService: HerdrActiveSubagentsService
   snoozeService: HerdrSnoozeService
+  disconnectedService: HerdrDisconnectedService
   withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
   launchTerminalWithReclamation: (
     input: HerdrRunInput,
@@ -119,6 +127,7 @@ export function createHerdrLifecycleServices(params: {
   })
 
   let sleepService!: HerdrSleepService
+  let disconnectedService!: HerdrDisconnectedService
   const withPtyReclamation = <T>(action: () => Promise<T>): Promise<T> =>
     runWithPtyReclamation(action, {
       reclaimForLaunch: (need, reason) =>
@@ -131,11 +140,23 @@ export function createHerdrLifecycleServices(params: {
   ): Promise<HerdrTerminal> =>
     withPtyReclamation(() => launchHerdrTerminal(client, input, launchOptions))
 
+  const handleRelaunched = (oldAddress: string, newAddress: string) => {
+    const res = presence.handleRelaunched(oldAddress, newAddress)
+    if (res.activeChanged) onSyncNotificationActiveTerminals()
+    if (res.wasViewed) onNavigateTerminal?.(newAddress)
+  }
+
   const snoozeService = new HerdrSnoozeService({
     client,
     userDataDir,
     readLatestAssistantText,
     ensureAwakeForSend: (address) => sleepService.ensureAwakeForSend(address),
+    reconnectDisconnectedTerminal: async (address) => {
+      const res = await withPtyReclamation(() =>
+        disconnectedService.reconnectDisconnected(address),
+      )
+      return res.reconnected ? res.terminal.address : null
+    },
     resumeFinishedTerminal: async (address) => {
       const res = await withPtyReclamation(() =>
         resumeHerdrTerminal(client, address, {
@@ -173,14 +194,32 @@ export function createHerdrLifecycleServices(params: {
     getAutoSleepMinutes: () =>
       getSettings().autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
     getInjectHostContext: () => getSettings().injectHostContext,
-    onRelaunched: (oldAddress, newAddress) => {
-      const res = presence.handleRelaunched(oldAddress, newAddress)
-      if (res.activeChanged) onSyncNotificationActiveTerminals()
-      if (res.wasViewed) onNavigateTerminal?.(newAddress)
-    },
+    onRelaunched: handleRelaunched,
     stateDir: userDataDir,
     homeDir,
     ...sleepOptions,
+  })
+
+  disconnectedService = new HerdrDisconnectedService({
+    client,
+    launchTerminal: launchTerminalWithReclamation,
+    resumeFinishedTerminal: (address) =>
+      withPtyReclamation(() =>
+        resumeHerdrTerminal(client, address, {
+          transcriptService,
+          getSettings,
+          launchOptions,
+        }),
+      ),
+    wakeSleepingTerminal: (address) => sleepService.wakeTerminal(address),
+    isSleepingOrBusy: (address) => sleepService.isSleepingOrBusy(address),
+    resolveActiveBinding,
+    getCachedBinding: (address) => transcriptService.getCachedBinding(address),
+    getSettings,
+    onRelaunched: handleRelaunched,
+    homeDir,
+    psRunner: sleepOptions?.psRunner,
+    pollMs: sleepOptions?.pollMs,
   })
 
   return {
@@ -188,7 +227,41 @@ export function createHerdrLifecycleServices(params: {
     ongoingService,
     activeSubagentsService,
     snoozeService,
+    disconnectedService,
     withPtyReclamation,
     launchTerminalWithReclamation,
+  }
+}
+
+export function createHerdrNotificationPreviewResolver(
+  client: HerdrClient,
+  transcriptService: HerdrTranscriptService,
+  renderMdxPreview?: MdxPreviewRenderer,
+): NonNullable<HerdrNotificationControllerOptions['resolvePreview']> {
+  return async (terminal, alertState) => {
+    if (alertState === 'done') {
+      const state = await transcriptService.getTranscript(
+        terminal.address,
+        false,
+        true,
+      )
+      return extractLatestAssistantPreviewAsync(
+        state.messages,
+        renderMdxPreview,
+      )
+    }
+    if (alertState === 'blocked') {
+      const approval = await getHerdrApproval(client, terminal.address, {
+        readPendingCalls: (address) =>
+          readPendingApprovalToolCalls(transcriptService, address),
+      })
+      if (!approval) return undefined
+      const parsedTitle = approval.parsed.title.trim()
+      if (parsedTitle && !isGenericApprovalTitle(parsedTitle)) {
+        return parsedTitle
+      }
+      return terminal.status?.msg?.trim() || parsedTitle || undefined
+    }
+    return undefined
   }
 }

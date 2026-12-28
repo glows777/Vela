@@ -156,6 +156,7 @@ export async function dispatchValidatedHerdrRequest(
     case 'resumeTerminal':
     case 'sleepTerminal':
     case 'wakeTerminal':
+    case 'reconnectDisconnected':
     case 'enqueueMessage':
     case 'steerMessage':
     case 'sendQueuedNow':

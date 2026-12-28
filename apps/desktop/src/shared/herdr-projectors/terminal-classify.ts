@@ -9,9 +9,11 @@ import {
   HERDR_SEEN_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrActiveSubagentsState,
+  type HerdrDisconnectedInfo,
   type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrSnoozeState,
+  type HerdrSpace,
   type HerdrTerminal,
   normalizeHerdrEngine,
   resolveHerdrDocTitle,
@@ -22,6 +24,7 @@ import type {
   HerdrSidebarStatusMarkKind,
   HerdrSidebarTerminalKind,
 } from '../herdr-canonical.ts'
+import { isSameOrSubpath, normalizeHerdrFolder } from '../herdr-space.ts'
 
 const SHELL_NAMES = new Set([
   'shell',
@@ -115,8 +118,9 @@ export function isPureShellTerminal(terminal: HerdrTerminal): boolean {
 export function classifyTerminalKind(
   terminal: HerdrTerminal,
   sleepState?: HerdrSleepState,
+  disconnectedInfo?: HerdrDisconnectedInfo,
 ): HerdrSidebarTerminalKind {
-  if (sleepState) return 'agent'
+  if (sleepState || disconnectedInfo) return 'agent'
   if (isPureShellTerminal(terminal)) return 'shell'
   if (
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
@@ -144,8 +148,10 @@ export function classifyTerminalKind(
 export function engineTagOf(
   terminal: HerdrTerminal,
   sleepState?: HerdrSleepState,
+  disconnectedInfo?: HerdrDisconnectedInfo,
 ): string {
   if (sleepState) return sleepState.agent
+  if (disconnectedInfo) return disconnectedInfo.agent
   const fromStatus = normalizeHerdrEngine(terminal.status?.app)
   if (fromStatus) return fromStatus
   const fromEngine = normalizeHerdrEngine(terminal.engine)
@@ -262,7 +268,10 @@ export function processRuntimeTag(
 
 export function displayTitleOf(
   terminal: HerdrTerminal,
-  snapshot?: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
+  snapshot?: Pick<
+    HerdrSnapshot,
+    'docs' | 'sessionTitles' | 'sleeping' | 'disconnected'
+  >,
   fallbackSessionTitle?: string,
 ): string {
   const custom = terminal.labels[HERDR_TITLE_LABEL]?.trim()
@@ -276,6 +285,7 @@ export function displayTitleOf(
   const kind = classifyTerminalKind(
     terminal,
     snapshot?.sleeping?.[terminal.address],
+    snapshot?.disconnected?.[terminal.address],
   )
   const rawTitle = terminal.title.trim()
   const title =
@@ -298,27 +308,41 @@ export type TerminalProjectionContext = {
   activeSubagents?: HerdrActiveSubagentsState
   sleeping?: HerdrSleepState
   snoozed?: HerdrSnoozeState
+  disconnected?: HerdrDisconnectedInfo
 }
 
 export type SidebarSnapshotProjection = Pick<
   HerdrSnapshot,
-  'docs' | 'sessionTitles' | 'sleeping' | 'snoozed' | 'activeSubagents'
+  | 'docs'
+  | 'sessionTitles'
+  | 'sleeping'
+  | 'snoozed'
+  | 'activeSubagents'
+  | 'disconnected'
 >
 
 export function terminalProjectionContext(
   terminal: HerdrTerminal,
-  snapshot?: Pick<HerdrSnapshot, 'sleeping' | 'snoozed' | 'activeSubagents'>,
+  snapshot?: Pick<
+    HerdrSnapshot,
+    'sleeping' | 'snoozed' | 'activeSubagents' | 'disconnected'
+  >,
 ): TerminalProjectionContext {
+  const sleeping = snapshot?.sleeping?.[terminal.address]
   return {
     activeSubagents: snapshot?.activeSubagents?.[terminal.address],
-    sleeping: snapshot?.sleeping?.[terminal.address],
+    sleeping,
     snoozed: snapshot?.snoozed?.[terminal.address],
+    disconnected: sleeping
+      ? undefined
+      : snapshot?.disconnected?.[terminal.address],
   }
 }
 
 /**
- * Returns true when a live, non-sleeping, non-snoozed terminal whose main loop
- * is not blocked/errored still has active background subagents or teammates.
+ * Returns true when a live, non-sleeping, non-snoozed, non-disconnected terminal
+ * whose main loop is not blocked/errored still has active background subagents
+ * or teammates.
  */
 export function hasActiveSubagentWork(
   terminal: HerdrTerminal,
@@ -327,7 +351,12 @@ export function hasActiveSubagentWork(
   if (!context?.activeSubagents || context.activeSubagents.count <= 0) {
     return false
   }
-  if (terminal.state !== 'live' || context.sleeping || context.snoozed) {
+  if (
+    terminal.state !== 'live' ||
+    context.sleeping ||
+    context.snoozed ||
+    context.disconnected
+  ) {
     return false
   }
   const state = terminal.status?.state
@@ -338,6 +367,7 @@ export function toneOf(
   terminal: HerdrTerminal,
   context?: TerminalProjectionContext,
 ): HerdrSidebarAgentTone {
+  if (context?.disconnected) return 'waiting'
   const state = terminal.status?.state
   if (state === 'blocked' || state === 'error') return 'waiting'
   if (state === 'working' || hasActiveSubagentWork(terminal, context)) {
@@ -355,6 +385,7 @@ export function statusMarkOf(
   terminal: HerdrTerminal,
   context?: TerminalProjectionContext,
 ): HerdrSidebarStatusMarkKind | null {
+  if (context?.disconnected) return null
   const status = terminal.status
   if (status) {
     if (status.state === 'blocked' || status.state === 'error') return 'blocked'
@@ -376,4 +407,84 @@ export function statusMarkOf(
 
 export function terminalActivityMsOf(terminal: HerdrTerminal): number {
   return Math.round(terminal.status_ms ?? terminal.created_ms ?? 0)
+}
+
+export function terminalCwdKey(terminal: HerdrTerminal): string {
+  return normalizeHerdrFolder(terminal.foreground?.cwd || terminal.cwd)
+}
+
+export function computeEffectiveSpaceFolder(
+  docSpace: HerdrSpace | undefined,
+  terminals: readonly HerdrTerminal[],
+): string | null {
+  const docFolder = normalizeHerdrFolder(docSpace?.folder)
+  const cwds = terminals.map(terminalCwdKey).filter((c) => c && c !== '/')
+  if (cwds.length > 0) {
+    if (
+      docFolder &&
+      docFolder !== '/' &&
+      cwds.some((cwd) => isSameOrSubpath(cwd, docFolder))
+    ) {
+      return docFolder
+    }
+    const splitList = cwds.map((c) => c.split('/').filter(Boolean))
+    const isAbs = cwds.every((c) => c.startsWith('/'))
+    const minLen = Math.min(...splitList.map((parts) => parts.length))
+    const common: string[] = []
+    for (let i = 0; i < minLen; i++) {
+      const seg = splitList[0]![i]!
+      if (splitList.every((parts) => parts[i] === seg)) common.push(seg)
+      else break
+    }
+    if (
+      common.length >= 2 ||
+      (common.length >= 1 && common.length === minLen)
+    ) {
+      return isAbs ? `/${common.join('/')}` : common.join('/')
+    }
+    if (docFolder && docFolder !== '/') return docFolder
+    return cwds.reduce((best, cur) => (cur.length < best.length ? cur : best))
+  }
+  return docFolder || null
+}
+
+function whereSpaceSegment(terminal: HerdrTerminal): string | undefined {
+  const where = terminal.labels.where?.trim()
+  if (where) {
+    const slash = where.indexOf('/')
+    const seg = (slash >= 0 ? where.slice(0, slash) : where).trim()
+    if (seg) return seg
+  }
+  const legacyWhere = terminal.labels['herdr.where']?.trim()
+  if (!legacyWhere) return undefined
+  const idx = legacyWhere.indexOf(':')
+  const seg = (idx >= 0 ? legacyWhere.slice(0, idx) : legacyWhere).trim()
+  return seg || undefined
+}
+
+export function resolveSpaceName(
+  docSpace: HerdrSpace | undefined,
+  terminals: readonly HerdrTerminal[],
+  effectiveFolder: string | null,
+  fallbackId: string,
+): string {
+  const explicit = docSpace?.name.trim()
+  if (explicit) return explicit
+  for (const terminal of terminals) {
+    const seg = whereSpaceSegment(terminal)
+    if (seg) return seg
+  }
+  if (effectiveFolder) {
+    const base = pathBasename(effectiveFolder).trim()
+    if (base) return base
+  }
+  for (const terminal of terminals) {
+    const base = pathBasename(terminal.foreground?.cwd || terminal.cwd).trim()
+    if (base) return base
+  }
+  if (docSpace?.folder) {
+    const base = pathBasename(docSpace.folder).trim()
+    if (base) return base
+  }
+  return fallbackId || 'Workspace'
 }

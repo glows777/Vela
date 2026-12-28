@@ -11,7 +11,11 @@ import {
   HERDR_PINNED_LABEL,
   HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrAttachHandle,
+  type HerdrAttachOptions,
   type HerdrKeysResult,
+  type HerdrPtyHeadroom,
+  type HerdrReadResult,
   type HerdrRunInput,
   type HerdrSleepState,
   type HerdrSnapshot,
@@ -42,6 +46,25 @@ import {
 } from './shell-rest.ts'
 import { buildNonResizingAttachOptions } from './submit-guard.ts'
 
+export type HerdrSleepClient = {
+  getSnapshot(): HerdrSnapshot
+  get(address: string): Promise<HerdrTerminal>
+  kill(address: string): Promise<HerdrTerminal>
+  rm(address: string): Promise<void>
+  keys(address: string, keys: string[]): Promise<HerdrKeysResult>
+  readScreen(address: string): Promise<HerdrReadResult>
+  label?(address: string, labels: Record<string, string>): Promise<unknown>
+  attach(
+    opts: HerdrAttachOptions,
+    handlers: { onData: (data: Uint8Array) => void },
+  ): Promise<HerdrAttachHandle>
+  setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void
+  setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void
+}
+
+export const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
+
 export function resolveSleepProcessRoots(terminal: HerdrTerminal): number[] {
   const fgPid = terminal.foreground?.pid
   if (fgPid && terminal.pid && fgPid !== terminal.pid) return [fgPid]
@@ -63,7 +86,8 @@ export function isTerminalAutoSleepBlocked(
   },
 ): boolean {
   return Boolean(
-    guards.isViewed?.(addr) ||
+    snapshot.disconnected?.[addr] ||
+      guards.isViewed?.(addr) ||
       guards.hasDraftOrTyping?.(addr) ||
       guards.hasQueuedMessages?.(addr) ||
       guards.isOngoing?.(addr) ||

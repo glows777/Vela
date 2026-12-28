@@ -10,6 +10,7 @@ import type {
   CanonicalTurn,
   HerdrSidebarTree,
 } from './herdr-canonical.ts'
+import type { HerdrDisconnectedInfo } from './herdr-disconnected.ts'
 import type { HerdrArchivedChat, HerdrScheduledSend } from './herdr-extras.ts'
 import type {
   HerdrPtyHeadroom,
@@ -36,6 +37,7 @@ import type {
   HerdrMachineSchema,
   HerdrPutResultSchema,
   HerdrReadResultSchema,
+  HerdrReconnectDisconnectedResultSchema,
   HerdrResumeTerminalResultSchema,
   HerdrSendResultSchema,
   HerdrSlashCommandSchema,
@@ -135,6 +137,7 @@ export type HerdrSnapshot = {
   snoozed?: Record<string, HerdrSnoozeState>
   ongoing?: Record<string, HerdrOngoingState>
   activeSubagents?: Record<string, HerdrActiveSubagentsState>
+  disconnected?: Record<string, HerdrDisconnectedInfo>
   archivedChats?: HerdrArchivedChat[]
   error?: string
 }
@@ -275,6 +278,10 @@ export type HerdrTranscriptCandidate = Omit<
 
 export type HerdrResumeTerminalResult = z.infer<
   typeof HerdrResumeTerminalResultSchema
+>
+
+export type HerdrReconnectDisconnectedResult = z.infer<
+  typeof HerdrReconnectDisconnectedResultSchema
 >
 
 export type HerdrContextUsage = {

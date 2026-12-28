@@ -239,6 +239,9 @@ export function createClientIO(
           isSleepingTerminal(address: string) {
             return Boolean(client.getSnapshot!().sleeping?.[address])
           },
+          getDisconnectedInfo(address: string) {
+            return client.getSnapshot!().disconnected?.[address]
+          },
           listRemoteTerminals(on: string) {
             return client.getSnapshot!()
               .terminals.filter((t) => t.machine === on && t.state === 'live')
