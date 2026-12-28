@@ -4,6 +4,7 @@
  */
 
 import {
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -436,6 +437,11 @@ export function HerdrTranscriptBody({
   terminal,
   title,
   state,
+  place,
+  compact = false,
+  leadSlots,
+  footerSlots,
+  emptyContent,
   livePreview = null,
   loading = false,
   revalidating = false,
@@ -454,6 +460,11 @@ export function HerdrTranscriptBody({
   terminal: HerdrTerminal
   title: string
   state: HerdrTranscriptState<Message>
+  place?: string
+  compact?: boolean
+  leadSlots?: ReactNode
+  footerSlots?: ReactNode
+  emptyContent?: ReactNode
   livePreview?: HerdrLivePreview | null
   loading?: boolean
   revalidating?: boolean
@@ -473,6 +484,11 @@ export function HerdrTranscriptBody({
     terminal,
     title,
     state,
+    place,
+    compact,
+    leadSlots,
+    footerSlots,
+    emptyContent,
     livePreview,
     loading,
     revalidating,

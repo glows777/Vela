@@ -93,6 +93,11 @@ export function useHerdrConversationSource({
   terminal,
   title,
   state,
+  place,
+  compact = false,
+  leadSlots,
+  footerSlots,
+  emptyContent,
   livePreview = null,
   loading = false,
   revalidating = false,
@@ -110,6 +115,11 @@ export function useHerdrConversationSource({
   terminal: HerdrTerminal
   title: string
   state: HerdrTranscriptState<Message>
+  place?: string
+  compact?: boolean
+  leadSlots?: ReactNode
+  footerSlots?: ReactNode
+  emptyContent?: ReactNode
   livePreview?: HerdrLivePreview | null
   loading?: boolean
   revalidating?: boolean
@@ -366,7 +376,7 @@ export function useHerdrConversationSource({
   return {
     kind: 'herdr',
     key: terminal.address,
-    place: `herdr:${terminal.address}`,
+    place: place ?? `herdr:${terminal.address}`,
     label: t('herdr.transcript.ariaLabel', { title }),
     turns,
     liveTurn,
@@ -384,12 +394,18 @@ export function useHerdrConversationSource({
       suppress: loading || loadingEarlier || revalidating || silentSyncBumped,
       currentToolIds,
     },
+    compact,
+    leadSlots,
+    footerSlots,
     errorBanner: state.error,
-    emptyContent: createElement(
-      'div',
-      { className: 'my-auto py-12 text-center text-muted text-[13px]' },
-      emptyPrompt,
-    ),
+    emptyContent:
+      emptyContent !== undefined
+        ? emptyContent
+        : createElement(
+            'div',
+            { className: 'my-auto py-12 text-center text-muted text-[13px]' },
+            emptyPrompt,
+          ),
     renderSpecialTurn,
     herdr: {
       sessionKey: terminal.address,

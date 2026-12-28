@@ -1321,8 +1321,21 @@
   }
 
   .vela-panel-resizer:hover::after,
+  .vela-panel-resizer:focus-visible::after,
   .vela-panel-resizer-dragging::after {
     background: var(--vela-border-strong);
+  }
+
+  .vela-panel-resizer-floating {
+    top: 22px;
+    bottom: 22px;
+    left: -3px;
+    width: 7px;
+  }
+
+  .vela-panel-resizer-floating::after {
+    left: 2.5px;
+    border-radius: var(--vela-radius-pill);
   }
 
   /* session-inspector and threads-drawer overlay breakpoints (inclusive 980px) */

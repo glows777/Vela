@@ -34,6 +34,7 @@ import {
   activeHerdrMeterIndex as activeMeterIndex,
   HERDR_MODEL_ENGINE_TITLES as ENGINE_TITLES,
   HerdrModelList,
+  handleHerdrModelListKeyDown,
   localizeHerdrEffort,
   HERDR_MODEL_METER_BARS as METER_BARS,
 } from './herdr-model-list.tsx'
@@ -345,39 +346,17 @@ export function HerdrModelControl({
       setActiveIndex(-1)
       return
     }
-    if (!canSwitchModel || filteredModels.length === 0) return
-    const isSearchTarget = targetEl === searchRef.current
-    const focusedIndexAttr = targetEl?.getAttribute('data-model-index')
-    const focusedIndex =
-      focusedIndexAttr !== null && focusedIndexAttr !== undefined
-        ? Number(focusedIndexAttr)
-        : -1
-    const isDialogTarget = targetEl === modelPopRef.current
-    const clampedActive =
-      activeIndex >= 0 && activeIndex < filteredModels.length ? activeIndex : -1
-    const baseIndex = focusedIndex >= 0 ? focusedIndex : clampedActive
-
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (!isSearchTarget && !isDialogTarget && focusedIndex < 0) return
-      event.preventDefault()
-      const next =
-        event.key === 'ArrowDown'
-          ? (baseIndex + 1) % filteredModels.length
-          : baseIndex <= 0
-            ? filteredModels.length - 1
-            : baseIndex - 1
-      setActiveIndex(next)
-      const btn = listRef.current?.querySelector<HTMLButtonElement>(
-        `[data-model-index="${next}"]`,
-      )
-      btn?.scrollIntoView({ block: 'nearest' })
-      if (!hasSearch) btn?.focus({ preventScroll: true })
-    } else if (event.key === 'Enter' && isSearchTarget) {
-      event.preventDefault()
-      const picked =
-        clampedActive >= 0 ? filteredModels[clampedActive] : filteredModels[0]
-      if (picked) void handleModelSelect(picked.id)
-    }
+    if (!canSwitchModel) return
+    handleHerdrModelListKeyDown(event, {
+      filteredModels,
+      activeIndex,
+      hasSearch,
+      dialogEl: modelPopRef.current,
+      searchEl: searchRef.current,
+      listEl: listRef.current,
+      onActiveIndexChange: setActiveIndex,
+      onSelect: (id) => void handleModelSelect(id),
+    })
   }
 
   const canOfferContinue = Boolean(

@@ -166,6 +166,34 @@ describe('ResizableRightDrawer & useResizableRightDrawer', () => {
     expect(maximized.state.isWide).toBe(true)
     expect(maximized.state.resizerHidden).toBe(true)
     expect(maximized.html).not.toContain('<hr')
+
+    // Combined containerRef + overlayBreakpoint tracks viewport width for overlay detection
+    const containerRef = { current: null }
+    installMockWindow(1200)
+    const sideBySideWithRef = renderDrawerProbe({
+      containerRef,
+      overlayBreakpoint: 980,
+      loadWidth: () => ({ width: 440, error: null }),
+      saveWidth: () => null,
+      resolveWidth: (saved) => saved ?? 440,
+      maxWidth: () => 760,
+      minWidth: 340,
+    })
+    expect(sideBySideWithRef.state.isOverlay).toBe(false)
+    expect(sideBySideWithRef.state.resizerHidden).toBe(false)
+
+    installMockWindow(980)
+    const overlayWithRef = renderDrawerProbe({
+      containerRef,
+      overlayBreakpoint: 980,
+      loadWidth: () => ({ width: 440, error: null }),
+      saveWidth: () => null,
+      resolveWidth: (saved) => saved ?? 440,
+      maxWidth: () => 760,
+      minWidth: 340,
+    })
+    expect(overlayWithRef.state.isOverlay).toBe(true)
+    expect(overlayWithRef.state.resizerHidden).toBe(true)
   })
 
   test('pointer drag clamps width, cleans up window listeners, and respects saveOnlyOnMove', () => {
