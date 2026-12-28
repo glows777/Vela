@@ -31,7 +31,61 @@ export const BRIDGE_METHODS = [
   'testNotification',
 ] as const
 
-export const UI_METHODS = ['compile'] as const
+export const UI_METHODS = [
+  'compile',
+  'render',
+  'dispatch',
+  'dispose',
+  'disposeScope',
+] as const
+
+export const MODELS_CONFIG_REQUEST = 'vela:models-config:request'
+
+export const MODELS_METHODS = [
+  'getState',
+  'saveModel',
+  'upsertProvider',
+  'removeProvider',
+  'listDrivers',
+  'setDefaultDriver',
+  'setUtilityModel',
+  'listVelaModels',
+] as const
+
+export const ARTIFACTS_REQUEST = 'vela:artifacts:request'
+
+export const ARTIFACTS_METHODS = [
+  'register',
+  'update',
+  'setNetwork',
+  'revoke',
+  'revokeScope',
+  'list',
+  'readText',
+  'openPopout',
+  'openPopoutUrl',
+  'openMcpAppPopout',
+  'openInBrowser',
+  'saveFile',
+  'copyImage',
+] as const
+
+export const OPEN_ARTIFACTS_REQUEST = 'vela:open-artifacts:request'
+
+export const OPEN_ARTIFACTS_METHODS = [
+  'getStatus',
+  'listArtifacts',
+  'view',
+  'sendShellCommand',
+  'getContext',
+  'reconnect',
+  'attachSession',
+  'detachSession',
+  'setSessionStatus',
+  'setTheme',
+  'listAgentIntegrations',
+  'manageAgentIntegration',
+] as const
 
 export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
 
@@ -255,6 +309,9 @@ export type BridgeRequestScope =
   | 'ui'
   | 'projects'
   | 'usage'
+  | 'models'
+  | 'artifacts'
+  | 'openArtifacts'
 
 export const LOCAL_ONLY_HOST_SCOPES = ['integrations'] as const
 

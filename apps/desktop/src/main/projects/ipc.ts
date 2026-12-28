@@ -291,6 +291,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
   const modelsConfigController = setupModelsConfigIpc({
     getAgentDir: () => agentDir,
     getUserDataDir: () => userDataDir,
+    router: herdrController.router,
     broadcastSettingsEvent: true,
     onPreferencesSaved: handlePreferencesChanged,
   })

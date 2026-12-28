@@ -722,7 +722,6 @@ export class OpenArtifactsClient implements OpenArtifactsClientBridge {
         this.nativeBroker.resolveVelaHerdrAddress(sessionKey),
       onWakeDelivered: (artifactUrl, requestTexts) =>
         this.recentWakes.record(artifactUrl, requestTexts),
-      onWakeVelaSession: this.options.onWakeVelaSession,
       onWakeHerdrTerminal: this.options.onWakeHerdrTerminal,
       log: this.log,
     })

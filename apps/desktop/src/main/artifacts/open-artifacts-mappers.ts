@@ -19,7 +19,6 @@ import {
   type OpenArtifactsShellEvent,
   type OpenArtifactsTheme,
   type OpenArtifactsViewResult,
-  type ParsedOpenArtifactsSession,
   parseOpenArtifactsSession,
 } from '../../shared/open-artifacts.ts'
 import { normalizeWorkspacePath } from './open-artifacts-catalog.ts'
@@ -346,25 +345,22 @@ function resolveWakeTarget(
   params: HarnessWakeParams,
   attachedSessions: Iterable<TrackedOpenArtifactsSession>,
   resolveVelaHerdrAddress?: (sessionKey: string) => string | null,
-): { target: ParsedOpenArtifactsSession; matchedRawSession?: string } | null {
+): {
+  target: { kind: 'herdr'; address: string }
+  matchedRawSession?: string
+} | null {
   const direct = parseOpenArtifactsSession(params.session)
   if (direct) {
-    if (direct.kind === 'vela' && params.session && resolveVelaHerdrAddress) {
-      let hasVelaProjectAttach = false
-      for (const entry of attachedSessions) {
-        if (entry.session === params.session) {
-          hasVelaProjectAttach = true
-          break
-        }
-      }
-      if (!hasVelaProjectAttach) {
-        const herdrAddr = resolveVelaHerdrAddress(params.session)
-        if (herdrAddr) {
-          return { target: { kind: 'herdr', address: herdrAddr } }
-        }
+    if (direct.kind === 'herdr') {
+      return { target: direct }
+    }
+    if (params.session && resolveVelaHerdrAddress) {
+      const herdrAddr = resolveVelaHerdrAddress(params.session)
+      if (herdrAddr) {
+        return { target: { kind: 'herdr', address: herdrAddr } }
       }
     }
-    return { target: direct }
+    return null
   }
   // Reject malformed Vela/Herdr session tokens fail-closed; allow null or external CLI session IDs to fall back by exact workspace only.
   if (
@@ -387,7 +383,7 @@ function resolveWakeTarget(
   }
   if (exactMatches.length !== 1 || !exactMatches[0]!.session) return null
   const candidate = parseOpenArtifactsSession(exactMatches[0]!.session)
-  return candidate
+  return candidate?.kind === 'herdr'
     ? { target: candidate, matchedRawSession: exactMatches[0]!.session }
     : null
 }
@@ -420,11 +416,6 @@ export async function dispatchOpenArtifactsWake(
       artifactUrl: string,
       requestTexts: readonly string[],
     ) => void
-    onWakeVelaSession?: (
-      sessionId: string,
-      text: string,
-      route: OpenArtifactsWakeRoute,
-    ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
     onWakeHerdrTerminal?: (
       address: string,
       text: string,
@@ -447,22 +438,9 @@ export async function dispatchOpenArtifactsWake(
   if (!resolved) return { status: 'failed' }
 
   try {
-    const answer =
-      resolved.target.kind === 'vela'
-        ? deps.onWakeVelaSession
-          ? await deps.onWakeVelaSession(
-              resolved.target.sessionId,
-              safeText,
-              route,
-            )
-          : 'failed'
-        : deps.onWakeHerdrTerminal
-          ? await deps.onWakeHerdrTerminal(
-              resolved.target.address,
-              safeText,
-              route,
-            )
-          : 'failed'
+    const answer = deps.onWakeHerdrTerminal
+      ? await deps.onWakeHerdrTerminal(resolved.target.address, safeText, route)
+      : 'failed'
     const normalized = normalizeWakeAnswer(answer, resolved.matchedRawSession)
     if (isDeliveredWakeStatus(normalized)) {
       const requestTexts = extractWakeRequestTexts(params)
@@ -478,10 +456,6 @@ export async function dispatchOpenArtifactsWake(
 }
 
 export type DesktopWakeHandlerDeps = {
-  submitVelaSession?: (
-    sessionId: string,
-    text: string,
-  ) => Promise<'delivered' | 'resumed'>
   getHerdrClient?: () =>
     | {
         getSnapshot(): HerdrSnapshot
@@ -491,17 +465,12 @@ export type DesktopWakeHandlerDeps = {
 }
 
 /**
- * Builds Vela Desktop's production wake callbacks for both Vela Project sessions
- * and Herdr terminals. Enforces the Open Artifacts trust boundary: non-owner wakes
- * (`collaborator`, `system`) are never auto-submitted as user prompts, and blocked
- * or exited Herdr terminals fail cleanly so the daemon retains the wake in its inbox.
+ * Builds Vela Desktop's production wake callback for Herdr terminals. Enforces
+ * the Open Artifacts trust boundary: non-owner wakes (`collaborator`, `system`)
+ * are never auto-submitted as user prompts, and blocked or exited Herdr
+ * terminals fail cleanly so the daemon retains the wake in its inbox.
  */
 export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
-  onWakeVelaSession: (
-    sessionId: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => Promise<OpenArtifactsWakeAnswer>
   onWakeHerdrTerminal: (
     address: string,
     text: string,
@@ -509,16 +478,6 @@ export function createDesktopWakeHandlers(deps: DesktopWakeHandlerDeps): {
   ) => Promise<OpenArtifactsWakeAnswer>
 } {
   return {
-    async onWakeVelaSession(sessionId, text, route) {
-      if (!route.isOwner || !deps.submitVelaSession) return 'failed'
-      const safeText = validateWakeText(text)
-      if (!safeText) return 'failed'
-      try {
-        return await deps.submitVelaSession(sessionId, safeText)
-      } catch {
-        return 'failed'
-      }
-    },
     async onWakeHerdrTerminal(address, text, route) {
       if (!route.isOwner) return 'failed'
       const safeText = validateWakeText(text)

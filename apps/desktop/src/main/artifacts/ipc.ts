@@ -1,16 +1,18 @@
 /**
  * Electron main-process IPC handler for Desktop Artifacts (`window.vela.artifacts`).
- * Restricts IPC invocation strictly to main Desktop frames (rejecting subframes
- * and HUD windows) and delegates validation/execution to `dispatchArtifactsRequest`.
+ * Restricts IPC invocation strictly to main Desktop frames (rejecting subframes,
+ * HUD windows, and artifact popouts) and dispatches through `HostServiceRouter`.
  */
 
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { ARTIFACTS_REQUEST } from '../../shared/artifacts.ts'
 import { isNotificationHudWindow } from '../notification-hud-model.ts'
 import {
-  type ArtifactsDispatchDeps,
-  dispatchArtifactsRequest,
-} from './dispatch.ts'
+  createHostServiceRouter,
+  type HostServiceRouter,
+  registerArtifactsDomain,
+} from '../protocol-router/index.ts'
+import type { ArtifactsDispatchDeps } from './dispatch.ts'
 import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type ArtifactsIpcController = {
@@ -32,10 +34,15 @@ function isMainFrameSender(
   )
 }
 
-/** Registers the Electron `ipcMain` handler for Artifacts requests. */
+/** Registers the Electron `ipcMain` handler for Artifacts requests on `HostServiceRouter`. */
 export function setupArtifactsIpc(
   deps: ArtifactsDispatchDeps,
+  options?: { router?: HostServiceRouter },
 ): ArtifactsIpcController {
+  const router = options?.router ?? createHostServiceRouter()
+  const artifactsDomain = registerArtifactsDomain(router, deps, {
+    replace: true,
+  })
   let disposed = false
 
   ipcMain.handle(ARTIFACTS_REQUEST, (event, request: unknown) => {
@@ -44,7 +51,10 @@ export function setupArtifactsIpc(
     }
     const senderWindow =
       BrowserWindow.fromWebContents(event.sender) ?? undefined
-    return dispatchArtifactsRequest(request, deps, { senderWindow })
+    return router.dispatch('artifacts', request, {
+      caller: 'local-electron-only',
+      sender: senderWindow,
+    })
   })
 
   return {
@@ -52,6 +62,7 @@ export function setupArtifactsIpc(
       if (disposed) return
       disposed = true
       ipcMain.removeHandler(ARTIFACTS_REQUEST)
+      artifactsDomain.dispose()
     },
   }
 }

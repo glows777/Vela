@@ -295,6 +295,9 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/shared/protocol/herdr-ops-rewind-contract.ts',
       'src/shared/protocol/ui-contract.ts',
       'src/shared/protocol/integrations-contract.ts',
+      'src/shared/protocol/models-contract.ts',
+      'src/shared/protocol/artifacts-contract.ts',
+      'src/shared/protocol/open-artifacts-contract.ts',
       'src/shared/protocol/projects-contract.ts',
       'src/shared/protocol/projects-schemas.ts',
       'src/shared/protocol/projects-wire-schemas.ts',
@@ -311,6 +314,9 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/main/protocol-router/router.ts',
       'src/main/protocol-router/domains.ts',
       'src/main/protocol-router/integrations-domain.ts',
+      'src/main/protocol-router/models-domain.ts',
+      'src/main/protocol-router/artifacts-domain.ts',
+      'src/main/protocol-router/open-artifacts-domain.ts',
       'src/main/protocol-router/index.ts',
       'src/main/projects/router-domain.ts',
       'src/main/projects/router-domain-resources.ts',
@@ -335,6 +341,9 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/main/protocol-router/router.ts',
       'src/main/protocol-router/domains.ts',
       'src/main/protocol-router/integrations-domain.ts',
+      'src/main/protocol-router/models-domain.ts',
+      'src/main/protocol-router/artifacts-domain.ts',
+      'src/main/protocol-router/open-artifacts-domain.ts',
       'src/main/herdr/runtime.ts',
       'src/main/herdr/runtime-services.ts',
       'src/main/herdr/ipc-dispatch.ts',
@@ -353,6 +362,10 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/preload/herdr.ts',
       'src/preload/workspace-inspector.ts',
       'src/preload/integrations.ts',
+      'src/preload/models-config.ts',
+      'src/preload/artifacts.ts',
+      'src/preload/open-artifacts.ts',
+      'src/preload/intelligent-ui.ts',
       'src/preload/usage.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectRuntimeZodImports(preloadEntries)).toEqual([])
@@ -436,6 +449,15 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
         'ProjectsRpcMethod',
       ),
       usage: swiftEnum('UsageProtocol.generated.swift', 'UsageRpcMethod'),
+      models: swiftEnum('BridgeProtocol.generated.swift', 'ModelsRpcMethod'),
+      artifacts: swiftEnum(
+        'BridgeProtocol.generated.swift',
+        'ArtifactsRpcMethod',
+      ),
+      openArtifacts: swiftEnum(
+        'BridgeProtocol.generated.swift',
+        'OpenArtifactsRpcMethod',
+      ),
     }
 
     const bridgeExposedCount = { total: 0 }
@@ -570,6 +592,10 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       ['projects', { method: 'listProjects' }],
       ['usage', { method: 'getPreferences' }],
       ['usage', { method: 'getStats', period: 'week' }],
+      ['models', { method: 'getState' }],
+      ['models', { method: 'listDrivers' }],
+      ['artifacts', { method: 'list' }],
+      ['openArtifacts', { method: 'getStatus' }],
     ]
     for (const [scope, payload] of smokeCalls) {
       const res = await client.request(scope, payload)
@@ -580,7 +606,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
 
     await client.close()
     integrationsHandle.dispose()
-  })
+  }, 15_000)
 
   test('supports declarative project-token exposure, custom authorize hook, and clean domain mounting for future projects domain', async () => {
     const router = createHostServiceRouter()

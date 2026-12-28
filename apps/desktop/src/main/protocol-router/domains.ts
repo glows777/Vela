@@ -19,6 +19,7 @@ import {
   mapHerdrValidationError,
 } from '../herdr/ipc-dispatch.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
+import type { IntelligentUiPool } from '../intelligent-ui/pool.ts'
 import { dispatchValidatedWorkspaceInspectorRequest } from '../workspace-inspector/dispatch.ts'
 import type { WorkspaceResolverDeps } from '../workspace-inspector/resolve.ts'
 import type { HostDomainHandle, HostServiceRouter } from './router.ts'
@@ -116,19 +117,47 @@ export function registerBridgeDomain(
   )
 }
 
-export type UiDomainCompiler = {
-  dispatchValidated(req: UiContractRequest): unknown | Promise<unknown>
+type UiDomainCompiler = {
+  dispatchValidated(
+    req: Extract<UiContractRequest, { method: 'compile' }>,
+  ): unknown | Promise<unknown>
 }
+
+type UiDomainDeps =
+  | UiDomainCompiler
+  | {
+      readonly compiler: UiDomainCompiler
+      readonly pool?: IntelligentUiPool
+    }
 
 export function registerUiDomain(
   router: HostServiceRouter,
-  compiler: UiDomainCompiler,
+  deps: UiDomainDeps,
   options?: { replace?: boolean },
 ): HostDomainHandle {
+  const compiler = 'compiler' in deps ? deps.compiler : deps
+  const pool = 'compiler' in deps ? deps.pool : undefined
   return router.registerDomain(
     {
       contract: uiRpcContract,
-      handler: (req) => compiler.dispatchValidated(req),
+      handler: (req) => {
+        if (req.method === 'compile') {
+          return compiler.dispatchValidated(req)
+        }
+        if (!pool) {
+          throw new Error('Intelligent UI sandbox pool is not attached')
+        }
+        switch (req.method) {
+          case 'render':
+            return pool.render(req.input)
+          case 'dispatch':
+            return pool.dispatch(req.input)
+          case 'dispose':
+            return pool.disposeInstance(req.instanceId)
+          case 'disposeScope':
+            return pool.disposeScope(req.scope)
+        }
+      },
     },
     options,
   )

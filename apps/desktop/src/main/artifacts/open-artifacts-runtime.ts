@@ -60,11 +60,6 @@ export type OpenArtifactsClientOptions = {
   allowRemote?: (
     request: OpenArtifactsRemoteRequest,
   ) => boolean | Promise<boolean>
-  onWakeVelaSession?: (
-    sessionId: string,
-    text: string,
-    route: OpenArtifactsWakeRoute,
-  ) => OpenArtifactsWakeAnswer | Promise<OpenArtifactsWakeAnswer>
   onWakeHerdrTerminal?: (
     address: string,
     text: string,

@@ -3,6 +3,10 @@
  */
 
 export {
+  createHeadlessArtifactTextReader,
+  registerArtifactsDomain,
+} from './artifacts-domain.ts'
+export {
   type BridgeDomainHandlers,
   registerBridgeDomain,
   registerHerdrDomain,
@@ -10,6 +14,8 @@ export {
   registerWorkspaceDomain,
   type WorkspaceResolverSource,
 } from './domains.ts'
+export { registerModelsDomain } from './models-domain.ts'
+export { registerOpenArtifactsDomain } from './open-artifacts-domain.ts'
 export {
   createHostServiceRouter,
   type HostDomainHandle,
