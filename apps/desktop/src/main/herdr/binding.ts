@@ -158,21 +158,24 @@ export async function resolveSessionIdentityWithBinding(input: {
   }
 
   // On a finished shell-wrapped terminal (`sh -lc "codex resume ..."` or `/bin/zsh -l`
-  // with persisted `vela.session` / OSC 7577), infer the agent engine from static claims.
+  // with persisted `vela.session` / OSC 7577) or a live `shell-in-place` sleeping agent
+  // parked at its interactive shell, infer the agent engine from static claims.
+  const isSleeping = Boolean(io.isSleepingTerminal?.(terminal.address))
   let engine: NormalizedEngine = detectedEngine
   if (engine === 'shell') {
-    const finishedStatic = !isLive
-      ? resolveSessionIdentity(collectStaticIdentityClaims(terminal), {
-          currentVelaSessionLabel,
-        })
-      : null
-    if (!finishedStatic) {
+    const staticFallback =
+      !isLive || isSleeping
+        ? resolveSessionIdentity(collectStaticIdentityClaims(terminal), {
+            currentVelaSessionLabel,
+          })
+        : null
+    if (!staticFallback) {
       return {
         identity: null,
         binding: { kind: 'unbound', engine: 'shell', reason: 'shell_terminal' },
       }
     }
-    engine = finishedStatic.engine
+    engine = staticFallback.engine
   }
 
   const adapter = getHerdrEngineAdapter(engine)
@@ -196,8 +199,9 @@ export async function resolveSessionIdentityWithBinding(input: {
       : []),
   ]
 
+  const liveAgent = isLive && !isSleeping
   const hasLiveRuntimeProbe =
-    isLive && (engine === 'claude' || engine === 'codex' || engine === 'agy')
+    liveAgent && (engine === 'claude' || engine === 'codex' || engine === 'agy')
   const hasDirectOsc7577 = Boolean(extractOsc7577Claim(terminal))
   const hasDirectStaticLabel = labelChecks.some(
     ([, raw, fallback, fileOnly]) => {
@@ -224,7 +228,7 @@ export async function resolveSessionIdentityWithBinding(input: {
     cwd,
     on,
     io,
-    isLive,
+    isLive: liveAgent,
     isGuiLaunch,
     argv,
     probePid,
@@ -235,11 +239,13 @@ export async function resolveSessionIdentityWithBinding(input: {
 
   // P1 & P2: Real-time OSC 7577 / telemetry hooks & verified live process proofs.
   if (adapter) {
-    const liveClaims = await adapter.collectIdentityClaims({
-      ...adapterCtx,
-      claimPhase: 'live',
-    })
-    claims.push(...liveClaims)
+    if (!isSleeping) {
+      const liveClaims = await adapter.collectIdentityClaims({
+        ...adapterCtx,
+        claimPhase: 'live',
+      })
+      claims.push(...liveClaims)
+    }
   } else {
     const oscClaim = extractOsc7577Claim(terminal)
     if (oscClaim) {
@@ -274,7 +280,7 @@ export async function resolveSessionIdentityWithBinding(input: {
         'label',
         on,
         io,
-        isLive,
+        liveAgent,
         remoteLook,
       )
       if (!bound) continue

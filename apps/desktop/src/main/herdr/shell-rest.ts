@@ -267,17 +267,26 @@ export function isRestingTerminal(
   return false
 }
 
-const SAFE_INTERACTIVE_SHELL_FLAGS = new Set([
-  '-l',
+const SAFE_INTERACTIVE_SHELL_LONG_FLAGS = new Set([
   '--login',
-  '-i',
   '--interactive',
-  '-f',
   '--norc',
   '--no-rcs',
   '--noprofile',
   '--no-globalrcs',
 ])
+
+// Single or combined interactive-only POSIX short shell flags (e.g. `-l`, `-i`,
+// `-f`, `-li`, `-il`, `-lif` emitted by `Herdr.app`'s `exec "$0" -li` wrapper).
+// Strictly excludes `-c`, `-lic`, `-e`, `-s`, `-o`, and any non-interactive flags.
+const SAFE_INTERACTIVE_SHELL_SHORT_FLAGS_RE = /^-[lif]+$/
+
+function isSafeInteractiveShellFlag(arg: string): boolean {
+  return (
+    SAFE_INTERACTIVE_SHELL_LONG_FLAGS.has(arg) ||
+    SAFE_INTERACTIVE_SHELL_SHORT_FLAGS_RE.test(arg)
+  )
+}
 
 /**
  * Resolves the allowlisted interactive shell command line to restore on wake.
@@ -297,7 +306,7 @@ export function resolveRestorableShellArgv(
   const restArgs = argv.slice(1)
   for (const arg of restArgs) {
     if (SHELL_ARG_CONTROL_RE.test(arg)) return null
-    if (!SAFE_INTERACTIVE_SHELL_FLAGS.has(arg)) return null
+    if (!isSafeInteractiveShellFlag(arg)) return null
   }
   if (rawFirst.startsWith('-')) {
     return [strippedFirst, '-l', ...restArgs]

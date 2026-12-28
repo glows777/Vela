@@ -76,7 +76,7 @@ export function normalizeHerdrSettings(
       typeof raw?.autoSleepMinutes === 'number' &&
       Number.isFinite(raw.autoSleepMinutes)
         ? Math.max(0, Math.min(1440, Math.trunc(raw.autoSleepMinutes)))
-        : (DEFAULT_HERDR_SETTINGS.autoSleepMinutes ?? 30),
+        : (DEFAULT_HERDR_SETTINGS.autoSleepMinutes ?? 0),
     autoRetryTransport:
       typeof raw?.autoRetryTransport === 'boolean'
         ? raw.autoRetryTransport

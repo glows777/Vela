@@ -223,16 +223,17 @@ function compareTerminals(
 function makeSidebarItem(
   terminal: HerdrTerminal,
   depth: 0 | 1,
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
   paneDepth: 0 | 1 = 0,
   tabKey?: string,
 ): HerdrSidebarTreeItem<HerdrTerminal> {
-  const kind = classifyTerminalKind(terminal)
+  const sleep = snapshot.sleeping?.[terminal.address]
+  const kind = classifyTerminalKind(terminal, sleep)
   const title = displayTitleOf(terminal, snapshot)
   const engineTag =
     kind === 'process'
       ? processRuntimeTag(terminal, title)
-      : engineTagOf(terminal)
+      : engineTagOf(terminal, sleep)
   const tone = toneOf(terminal)
   return {
     terminal,
@@ -252,7 +253,7 @@ function makeSidebarItem(
 
 function orderAgentItems(
   terminals: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
   docOrder?: ReadonlyMap<string, number>,
   tabMembership?: ReadonlyMap<string, TabMembership>,
 ): HerdrSidebarTreeItem<HerdrTerminal>[] {
@@ -363,7 +364,7 @@ function orderAgentItems(
 
 function orderNonAgentItems(
   terminals: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
   docOrder?: ReadonlyMap<string, number>,
   tabMembership?: ReadonlyMap<string, TabMembership>,
 ): HerdrSidebarTreeItem<HerdrTerminal>[] {
@@ -410,7 +411,7 @@ function labelSpaceDiscriminator(terminal: HerdrTerminal): string {
 
 function computeTabPanesByAddress(
   live: readonly HerdrTerminal[],
-  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
 ): Record<string, HerdrSidebarTabPane[]> {
   const liveByAddr = new Map<string, HerdrTerminal>()
   for (const item of live) liveByAddr.set(item.address, item)
@@ -467,7 +468,7 @@ function computeTabPanesByAddress(
       address: pane.address,
       index: idx + 1,
       title: displayTitleOf(pane, snapshot),
-      kind: classifyTerminalKind(pane),
+      kind: classifyTerminalKind(pane, snapshot.sleeping?.[pane.address]),
     }))
     for (const pane of orderedLive) {
       out[pane.address] = panes
@@ -681,7 +682,8 @@ export function buildHerdrSidebarTree(
       const agents: HerdrTerminal[] = []
       const nonAgents: HerdrTerminal[] = []
       for (const terminal of entry.terminals) {
-        if (classifyTerminalKind(terminal) === 'agent') {
+        const sleep = snapshot.sleeping?.[terminal.address]
+        if (classifyTerminalKind(terminal, sleep) === 'agent') {
           agents.push(terminal)
         } else {
           nonAgents.push(terminal)
@@ -755,12 +757,9 @@ export function buildHerdrSidebarTree(
 
   const otherAgents: HerdrTerminal[] = []
   const otherNonAgents: HerdrTerminal[] = []
-  for (const terminal of otherTerminals) {
-    if (classifyTerminalKind(terminal) === 'agent') {
-      otherAgents.push(terminal)
-    } else {
-      otherNonAgents.push(terminal)
-    }
+  for (const t of otherTerminals) {
+    const kind = classifyTerminalKind(t, snapshot.sleeping?.[t.address])
+    ;(kind === 'agent' ? otherAgents : otherNonAgents).push(t)
   }
   const other = [
     ...orderAgentItems(otherAgents, snapshot),
@@ -768,10 +767,11 @@ export function buildHerdrSidebarTree(
   ]
 
   const attentionAddresses = live
-    .filter((terminal) => {
-      const tone = toneOf(terminal)
+    .filter((t) => {
+      const tone = toneOf(t)
       if (tone === 'waiting') return true
-      return tone === 'unread' && classifyTerminalKind(terminal) === 'agent'
+      const kind = classifyTerminalKind(t, snapshot.sleeping?.[t.address])
+      return tone === 'unread' && kind === 'agent'
     })
     .sort((a, b) => {
       const aRank = toneOf(a) === 'waiting' ? 0 : 1

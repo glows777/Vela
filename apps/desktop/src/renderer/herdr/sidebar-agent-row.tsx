@@ -11,6 +11,7 @@ import {
   BellOff,
   ChevronRight,
   Folder,
+  Moon,
   Pencil,
   Pin,
   Plus,
@@ -190,6 +191,7 @@ export function SidebarAgentRow({
   nextItem,
   current,
   isMuted,
+  isSleeping = false,
   hasDraft,
   jumpIndex,
   showJumpBadges,
@@ -204,6 +206,7 @@ export function SidebarAgentRow({
   nextItem?: HerdrSidebarItem
   current: string
   isMuted: boolean
+  isSleeping?: boolean
   hasDraft: boolean
   jumpIndex?: number
   showJumpBadges: boolean
@@ -250,6 +253,7 @@ export function SidebarAgentRow({
       data-pane-depth={isAgent ? item.paneDepth : undefined}
       data-tab-key={isAgent ? item.tabKey : undefined}
       data-herdr-row={addr}
+      data-sleeping={isAgent && isSleeping ? 'true' : undefined}
       data-settled-row={settled ? 'true' : undefined}
     >
       <button
@@ -299,6 +303,15 @@ export function SidebarAgentRow({
             title={t('herdr.sidebar.unsentDraft')}
           >
             <Pencil size={10} aria-label={t('herdr.sidebar.unsentDraft')} />
+          </span>
+        )}
+        {isAgent && isSleeping && (
+          <span
+            className={styles.muteIcon}
+            data-sleeping-indicator="true"
+            title={t('herdr.sidebar.sleeping')}
+          >
+            <Moon size={10} aria-label={t('herdr.sidebar.sleeping')} />
           </span>
         )}
         {isMuted && (

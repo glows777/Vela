@@ -565,7 +565,7 @@ describe('Herdr finished terminal lifecycle & settings helpers', () => {
       bypassPermissionsByDefault: false,
       injectHostContext: false,
       notifyOnTurnComplete: true,
-      autoSleepMinutes: 30,
+      autoSleepMinutes: 0,
       autoRetryTransport: true,
       mutedTerminals: [],
       mutedSpaces: [],

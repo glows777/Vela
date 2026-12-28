@@ -12,7 +12,7 @@ import { normalizeHerdrEngine, unwrapHerdrShellArgv } from './herdr.ts'
 import type { HerdrPtyHeadroom } from './herdr-ops-types.ts'
 import type { ResumableEngineId } from './herdr-resume.ts'
 
-export const DEFAULT_AUTO_SLEEP_MINUTES = 30
+export const DEFAULT_AUTO_SLEEP_MINUTES = 0
 export const MAX_AUTO_SLEEP_MINUTES = 1440
 export const CHAT_MISS_GRACE_MS = 10_000
 export const DEFAULT_MACOS_PTMX_MAX = 511
@@ -266,7 +266,7 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '-C',
       '--cd',
       '--local-provider',
-      '--add-dir',
+      // Omit `--add-dir`: `codex resume` exits 1 ("Cannot confirm --add-dir in the current workspace before resuming").
       '--enable',
       '--disable',
     ]),

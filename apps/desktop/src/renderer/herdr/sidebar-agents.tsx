@@ -491,6 +491,7 @@ export function SidebarAgents(props: {
   ) => {
     const addr = item.terminal.address
     const isMuted = mutedTerminalSet.has(addr) || Boolean(meta?.mutedSpace)
+    const isSleeping = Boolean(snapshot.sleeping?.[addr])
     const hasDraft = item.kind === 'agent' && hasComposerDraft(`herdr:${addr}`)
     return (
       <SidebarAgentRow
@@ -499,6 +500,7 @@ export function SidebarAgents(props: {
         nextItem={list[index + 1]}
         current={current}
         isMuted={isMuted}
+        isSleeping={isSleeping}
         hasDraft={hasDraft}
         jumpIndex={jumpIndexByAddress.get(addr)}
         showJumpBadges={jumpCtx.showBadges}

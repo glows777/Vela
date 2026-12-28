@@ -417,7 +417,7 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
         updatedAt: ts,
       })
     }, now)
-    // Back to Threads list -> expand Done -> open th-done -> offline projects.read merges multi-step turns too, and Fullscreen makes 0 wakeThread calls
+    // Back to Threads list -> expand Done -> click th-done -> offline projects.read stays readable and click-to-resume calls wakeThread once (no loop)
     await page.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-group-toggle="done"]').click()
     await page.locator('[data-thread-row="th-done"]').click()
@@ -429,12 +429,17 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       'offline projects.read transcript hydrated',
     )
     expect(await doneDrill.locator('[data-turn-header]').count()).toBe(1)
+    await Bun.sleep(150)
+    expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual([
+      'th-done',
+    ])
     await page.locator('[data-thread-fullscreen-btn="th-done"]').click()
     await page.locator('[data-thread-fullscreen-dialog="th-done"]').waitFor()
     await Bun.sleep(150)
-    expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual(
-      [],
-    )
+    expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual([
+      'th-done',
+      'th-done',
+    ])
     await page.keyboard.press('Escape')
     await waitUntil(
       async () =>
@@ -443,7 +448,7 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
           .count()) === 0,
       'done fullscreen dialog closed',
     )
-    // Back to Threads list -> open th-offline -> Fullscreen wakes once, surfaces no_session error, zero loop
+    // Back to Threads list -> open th-offline -> drill-down and Fullscreen each attempt wake once, surfacing no_session with zero loop
     await page.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-row="th-offline"]').click()
     await page.locator('[data-thread-fullscreen-btn="th-offline"]').click()
@@ -455,6 +460,9 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     ).toContain('no_session')
     await Bun.sleep(200)
     expect(await page.evaluate(() => window.__projectsE2E!.wakeCalls)).toEqual([
+      'th-done',
+      'th-done',
+      'th-offline',
       'th-offline',
     ])
     await page.keyboard.press('Escape')

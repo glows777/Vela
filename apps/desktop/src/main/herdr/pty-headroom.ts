@@ -31,6 +31,7 @@ import {
 } from '../../shared/herdr-ops.ts'
 import { normalizeHerdrFolder } from '../../shared/herdr-space.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
+import { PROJECT_ROLE_LABEL_KEY } from '../../shared/projects.ts'
 import { getMainTranslator } from '../i18n.ts'
 import { HcReplyError } from './transport.ts'
 
@@ -270,6 +271,7 @@ export function selectReclaimableSleepingTabs(
     const terminal = liveLocalByAddr.get(entry.address)
     if (!terminal) continue
     if (terminal.machine !== null) continue
+    if (terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main') continue
     const statusState = terminal.status?.state
     if (
       statusState === 'working' ||

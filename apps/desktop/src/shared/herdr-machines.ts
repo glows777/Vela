@@ -70,7 +70,7 @@ export const DEFAULT_HERDR_SETTINGS: HerdrSettings = {
   bypassPermissionsByDefault: false,
   injectHostContext: false,
   notifyOnTurnComplete: true,
-  autoSleepMinutes: 30,
+  autoSleepMinutes: 0,
   autoRetryTransport: true,
   defaultAgent: null,
   mutedTerminals: [],
