@@ -4,6 +4,8 @@
  * unavailable, unauthenticated, or GitHub API rate-limited. Electron-free.
  */
 
+import { lstatSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type {
   HerdrGetWorktreePrStatusInput,
   HerdrWorktreeCiState,
@@ -639,4 +641,84 @@ export class WorktreePrService {
       this.waitQueue.shift()?.reject(error)
     }
   }
+}
+
+/** Marker stored inside a PR worktree's private Git metadata dir (outside the working tree). */
+const UNTRUSTED_PR_WORKTREE_SENTINEL = 'vela-untrusted-pr'
+
+/** Writes the private untrusted-PR sentinel inside `<gitDir>` (local or remote SSH). */
+export async function markPrWorktreeUntrusted(
+  exec: WorktreeCommandExec,
+  input: {
+    machine: string | null
+    worktreePath: string
+    resolvedGitDir: string
+    prNumber: number
+    timeoutMs: number
+  },
+): Promise<void> {
+  const pathImpl = input.machine === null ? path : path.posix
+  const sentinelPath = pathImpl.join(
+    input.resolvedGitDir,
+    UNTRUSTED_PR_WORKTREE_SENTINEL,
+  )
+  if (input.machine === null) {
+    writeFileSync(sentinelPath, `pr:${input.prNumber}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+    return
+  }
+  const markRes = await exec({
+    machine: input.machine,
+    cwd: input.worktreePath,
+    argv: ['sh', '-c', 'printf "pr\\n" > "$1"', '_', sentinelPath],
+    timeoutMs: input.timeoutMs,
+  })
+  if (markRes.timedOut || markRes.code !== 0) {
+    throw new Error(
+      `Failed to mark pull request #${input.prNumber} worktree untrusted`,
+    )
+  }
+}
+
+/**
+ * Returns true if `<gitDir>` carries the untrusted-PR sentinel (or if a remote
+ * check cannot prove its absence, failing closed).
+ */
+export async function hasUntrustedPrWorktreeSentinel(
+  exec: WorktreeCommandExec,
+  input: {
+    machine: string | null
+    worktreePath: string
+    resolvedGitDir: string
+  },
+): Promise<boolean> {
+  if (input.machine === null) {
+    return Boolean(
+      lstatSync(
+        path.join(input.resolvedGitDir, UNTRUSTED_PR_WORKTREE_SENTINEL),
+        { throwIfNoEntry: false },
+      ),
+    )
+  }
+  const sentinel = path.posix.join(
+    input.resolvedGitDir,
+    UNTRUSTED_PR_WORKTREE_SENTINEL,
+  )
+  const checkRes = await exec({
+    machine: input.machine,
+    cwd: input.worktreePath,
+    argv: [
+      'sh',
+      '-c',
+      'if [ -e "$1" ]; then printf untrusted; else printf ok; fi',
+      '_',
+      sentinel,
+    ],
+    timeoutMs: 5_000,
+  })
+  return (
+    checkRes.timedOut || checkRes.code !== 0 || checkRes.stdout.trim() !== 'ok'
+  )
 }

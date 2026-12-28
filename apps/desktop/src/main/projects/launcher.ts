@@ -175,9 +175,16 @@ export type ProjectLauncherDeps = {
   worktreeService: Pick<
     GitWorktreeService,
     'createWorktree' | 'inspectWorktree' | 'removeWorktree'
-  >
+  > &
+    Partial<
+      Pick<
+        GitWorktreeService,
+        'prepareManagedDirectoryTrust' | 'resolveManagedWorktreeRepoRoot'
+      >
+    >
   herdrClient: ProjectHerdrClient
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
+  getDefaultBypassPermissions?: () => boolean
   remoteApiProvider?: ProjectRemoteApiProvider | null
   onLaunchRolledBack?: (context: {
     projectSlug: string
@@ -200,6 +207,7 @@ export class ProjectLauncher {
   private readonly worktreeService: ProjectLauncherDeps['worktreeService']
   private readonly herdrClient: ProjectHerdrClient
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
+  private readonly getDefaultBypassPermissions?: () => boolean
   private remoteApiProvider: ProjectRemoteApiProvider | null
   private readonly onLaunchRolledBack?: (context: {
     projectSlug: string
@@ -218,6 +226,7 @@ export class ProjectLauncher {
     this.worktreeService = deps.worktreeService
     this.herdrClient = deps.herdrClient
     this.launchOptions = deps.launchOptions
+    this.getDefaultBypassPermissions = deps.getDefaultBypassPermissions
     this.remoteApiProvider = deps.remoteApiProvider ?? null
     this.onLaunchRolledBack = deps.onLaunchRolledBack
     this.resolveActiveBinding = deps.resolveActiveBinding ?? null
@@ -285,6 +294,13 @@ export class ProjectLauncher {
     })
   }
 
+  private resolveBypassPermissions(
+    explicit: boolean | undefined,
+  ): boolean | undefined {
+    if (explicit !== undefined) return explicit
+    return this.getDefaultBypassPermissions?.()
+  }
+
   private async resolveRemoteApi(
     explicit: ProjectRemoteApiCredentials | null | undefined,
     context: {
@@ -337,11 +353,14 @@ export class ProjectLauncher {
       this.launchOptions?.home,
     )
 
+    const effectiveBypass = this.resolveBypassPermissions(
+      options.bypassPermissions,
+    )
     const { argv, nativeMountedDirs } = buildProjectEngineArgv({
       target,
       mountDirs: localMountCandidates,
       initialPrompt: options.initialPrompt,
-      bypassPermissions: options.bypassPermissions,
+      bypassPermissions: effectiveBypass,
     })
     const supportsNativeMount =
       ENGINE_CLI_CAPABILITIES[target.engine].supportsAddDir
@@ -375,8 +394,8 @@ export class ProjectLauncher {
       labels,
       background: true,
       keep: true,
-      ...(options.bypassPermissions !== undefined
-        ? { bypassPermissions: options.bypassPermissions }
+      ...(effectiveBypass !== undefined
+        ? { bypassPermissions: effectiveBypass }
         : {}),
       ...(options.injectHostContext !== undefined
         ? { injectHostContext: options.injectHostContext }
@@ -388,6 +407,10 @@ export class ProjectLauncher {
       terminal = await launchHerdrTerminal(this.herdrClient, runInput, {
         ...this.launchOptions,
         worktreeService: this.worktreeService,
+        managedTrustPolicy: {
+          kind: 'vela_owned_project_dir',
+          projectsRoot: this.store.root.projectsRoot,
+        },
       })
     } catch (error) {
       this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })
@@ -490,12 +513,16 @@ export class ProjectLauncher {
     let env: Record<string, string>
     let terminal: HerdrTerminal
 
+    const effectiveBypass = this.resolveBypassPermissions(
+      input.bypassPermissions,
+    )
+
     try {
       const built = buildProjectEngineArgv({
         target,
         mountDirs: localMountCandidates,
         initialPrompt: input.initialPrompt,
-        bypassPermissions: input.bypassPermissions,
+        bypassPermissions: effectiveBypass,
       })
       argv = built.argv
       nativeMountedDirs = built.nativeMountedDirs
@@ -532,8 +559,8 @@ export class ProjectLauncher {
         labels,
         background: true,
         keep: true,
-        ...(input.bypassPermissions !== undefined
-          ? { bypassPermissions: input.bypassPermissions }
+        ...(effectiveBypass !== undefined
+          ? { bypassPermissions: effectiveBypass }
           : {}),
         ...(input.injectHostContext !== undefined
           ? { injectHostContext: input.injectHostContext }
@@ -543,6 +570,10 @@ export class ProjectLauncher {
       terminal = await launchHerdrTerminal(this.herdrClient, runInput, {
         ...this.launchOptions,
         worktreeService: this.worktreeService,
+        managedTrustPolicy: {
+          kind: 'inherit',
+          parentRepoPath: worktree.repoRoot,
+        },
       })
     } catch (error) {
       this.onLaunchRolledBack?.({ projectSlug: project.slug, threadId })

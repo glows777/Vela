@@ -94,6 +94,8 @@ export async function bootstrapBridgeProjectRuntime(options: {
       ? { agentDir: options.velaAgentDir }
       : undefined,
     controllerOwner: options.controllerOwner?.trim() || 'bridge',
+    getDefaultBypassPermissions: () =>
+      options.runtime.getSettings().bypassPermissionsByDefault,
     onError: (error) => options.onError?.('projects:runtime', error),
   })
 

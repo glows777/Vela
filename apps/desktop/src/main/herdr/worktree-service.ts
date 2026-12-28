@@ -63,11 +63,20 @@ import {
   WorktreePrService,
   type WorktreePrServiceOptions,
 } from './worktree-pr.ts'
+import {
+  type PrepareManagedTrustInput,
+  type PrepareManagedTrustResult,
+  prepareManagedDirectoryTrust,
+  resolveLinkedWorktreeRepoRoot,
+  revokeManagedWorktreeTrust,
+} from './worktree-trust.ts'
 
 export type {
   CreatedWorktreeResult,
   CreateWorktreeInput,
   LocalGitCommandRunner,
+  PrepareManagedTrustInput,
+  PrepareManagedTrustResult,
 }
 
 export type GitWorktreeServiceOptions = {
@@ -381,6 +390,40 @@ export class GitWorktreeService {
     return checkoutPrWorktreeImpl(this.checkoutDeps(), input)
   }
 
+  /**
+   * Resolves the parent repository checkout root for a linked worktree path.
+   * Returns `null` when `worktreePath` is not a linked Git worktree.
+   */
+  async resolveManagedWorktreeRepoRoot(
+    machine: string | null,
+    worktreePath: string,
+  ): Promise<string | null> {
+    this.assertNotDisposed()
+    return resolveLinkedWorktreeRepoRoot(
+      this.execCtx,
+      (m, cwd, args) => this.runGit(m, cwd, args),
+      machine,
+      worktreePath,
+    )
+  }
+
+  /** Prepares automatic 5-engine directory trust for a Vela-managed directory. */
+  async prepareManagedDirectoryTrust(
+    input: PrepareManagedTrustInput,
+  ): Promise<PrepareManagedTrustResult> {
+    this.assertNotDisposed()
+    return prepareManagedDirectoryTrust(this.execCtx, input)
+  }
+
+  /** Removes Claude/Codex trust entries for a removed managed worktree. */
+  async revokeManagedWorktreeTrust(input: {
+    machine: string | null
+    worktreePath: string
+  }): Promise<void> {
+    if (this.disposed) return
+    return revokeManagedWorktreeTrust(this.execCtx, input)
+  }
+
   async inspectWorktree(
     input: HerdrInspectWorktreeInput,
   ): Promise<HerdrWorktreeInspection> {
@@ -625,6 +668,13 @@ export class GitWorktreeService {
       ],
       `Failed to remove Git worktree "${inspection.worktreePath}"`,
     )
+
+    // Revoke managed worktree trust immediately after removing the worktree
+    // directory so a subsequent branch-deletion error never leaks stale entries.
+    await this.revokeManagedWorktreeTrust({
+      machine,
+      worktreePath: inspection.worktreePath,
+    }).catch(() => undefined)
 
     let branchDeleted = false
     let deletedBranch: string | null = null

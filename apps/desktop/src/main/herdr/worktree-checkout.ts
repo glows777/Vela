@@ -28,6 +28,7 @@ import {
   assertValidMachineName,
   execWorktreeCommand,
   HEX_SHA_RE,
+  normalizeResolvedPath,
   parseWorktreeListPorcelain,
   resolveWorktreesRootDir,
   runWorktreeSetupScript,
@@ -39,6 +40,7 @@ import type { WorktreeGitExecResult } from './worktree-landed.ts'
 import {
   classifyGhFailure,
   execErrorToCommandResult,
+  markPrWorktreeUntrusted,
   normalizePrState,
   type WorktreeCommandExecResult,
 } from './worktree-pr.ts'
@@ -721,8 +723,37 @@ export async function checkoutPrWorktree(
       ['worktree', 'add', '--', worktreePath, branchName],
       `Failed to create worktree for pull request #${prNumber}`,
     )
+    // Mark this worktree in its private Git metadata dir (unreachable from PR commits)
+    // so auto-trust never inherits parent repo trust for untrusted PR code.
+    const gitDirRes = await deps.runGitStrict(
+      machine,
+      worktreePath,
+      ['rev-parse', '--git-dir'],
+      `Failed to resolve git metadata dir for pull request #${prNumber}`,
+    )
+    const resolvedGitDir = normalizeResolvedPath(
+      worktreePath,
+      gitDirRes.stdout.trim() || '.git',
+      machine,
+    )
+    await markPrWorktreeUntrusted(
+      (req) => execWorktreeCommand(deps.execCtx, req),
+      {
+        machine,
+        worktreePath,
+        resolvedGitDir,
+        prNumber,
+        timeoutMs: deps.execCtx.gitTimeoutMs,
+      },
+    )
   } catch (error) {
-    await rollbackWorktreeAndBranch(deps, machine, repoRoot, null, branchName)
+    await rollbackWorktreeAndBranch(
+      deps,
+      machine,
+      repoRoot,
+      worktreePath,
+      branchName,
+    )
     throw error
   }
 

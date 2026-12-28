@@ -49,6 +49,10 @@ import {
 import { resolveHerdrSocket } from './socket.ts'
 import { createHerdrLaunchWorktree, type GitCommandRunner } from './worktree.ts'
 import type { GitWorktreeService } from './worktree-service.ts'
+import {
+  applyManagedDirectoryTrustToArgv,
+  type ManagedTrustPolicy,
+} from './worktree-trust.ts'
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 5_000
 const DEFAULT_REMOTE_LAUNCH_TIMEOUT_MS = 15_000
@@ -70,7 +74,14 @@ export type HerdrLaunchOptions = FindHerdrAppOptions & {
   userRuntimeDir?: string | null
   piTelemetryExtensionPath?: string
   runGit?: GitCommandRunner
-  worktreeService?: Pick<GitWorktreeService, 'createWorktree'>
+  worktreeService?: Pick<GitWorktreeService, 'createWorktree'> &
+    Partial<
+      Pick<
+        GitWorktreeService,
+        'prepareManagedDirectoryTrust' | 'resolveManagedWorktreeRepoRoot'
+      >
+    >
+  managedTrustPolicy?: ManagedTrustPolicy
 }
 
 export type HerdrLaunchClient = {
@@ -471,6 +482,7 @@ export async function launchHerdrTerminal(
   const snapshot = client.getSnapshot()
   const machine = input.on?.trim() || null
   let worktreeInput = input
+  let createdWorktreeRepoRoot: string | null = null
   if (input.worktree) {
     if (!input.cwd?.trim()) {
       throw new Error('Cannot create a Git worktree without a workspace folder')
@@ -495,6 +507,7 @@ export async function launchHerdrTerminal(
             ? (execOpts) => client.machineExec!(execOpts)
             : undefined,
         })
+    createdWorktreeRepoRoot = created.repoRoot
     worktreeInput = {
       ...input,
       cwd: created.worktreePath,
@@ -537,12 +550,37 @@ export async function launchHerdrTerminal(
     telemetry: !isTemplate,
     allowProjectContext: !isTemplate,
   })
-  const preparedArgv = Array.isArray(prepared.argv)
+  let preparedArgv = Array.isArray(prepared.argv)
     ? (prepared.argv as string[])
     : undefined
   const preparedLabels = isRecord(prepared.labels)
     ? (prepared.labels as Record<string, string>)
     : {}
+
+  const effectiveCwd = worktreeInput.cwd?.trim()
+  if (
+    !isTemplate &&
+    preparedArgv &&
+    effectiveCwd &&
+    options.worktreeService?.prepareManagedDirectoryTrust
+  ) {
+    preparedArgv = await applyManagedDirectoryTrustToArgv({
+      engine: launchEngine,
+      machine,
+      cwd: effectiveCwd,
+      argv: preparedArgv,
+      home: options.home,
+      env: options.env,
+      explicitPolicy: options.managedTrustPolicy,
+      knownRepoRoot: createdWorktreeRepoRoot,
+      prepareTrust: (req) =>
+        options.worktreeService!.prepareManagedDirectoryTrust!(req),
+      resolveRepoRoot: options.worktreeService.resolveManagedWorktreeRepoRoot
+        ? (m, p) =>
+            options.worktreeService!.resolveManagedWorktreeRepoRoot!(m, p)
+        : undefined,
+    })
+  }
   const targetSpace = resolveTargetHerdrSpace(
     snapshot,
     machine,

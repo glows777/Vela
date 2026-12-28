@@ -77,6 +77,10 @@ const SLEEP_FILE_NAME = 'herdr-sleeping.json'
 export type HerdrSleepServiceOptions = {
   client: HerdrSleepClient
   launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  prepareShellWakeArgv?: (
+    rec: StoredSleepRecord,
+    resumeArgv: readonly string[],
+  ) => Promise<string[]>
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
@@ -726,6 +730,7 @@ export class HerdrSleepService {
       sleep: this.sleepFn,
       client: this.opts.client,
       launchTerminal: this.opts.launchTerminal,
+      prepareShellWakeArgv: this.opts.prepareShellWakeArgv,
       markTerminalClosed: this.opts.markTerminalClosed,
     })
     if (!outcome.woken) return outcome
