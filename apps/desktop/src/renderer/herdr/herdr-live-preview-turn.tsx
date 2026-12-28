@@ -474,6 +474,7 @@ export function HerdrAttachmentUserTurn({
   text,
   attachments,
   terminalAddress,
+  isLocal = false,
   assistantLabel,
   isPending,
   messageActions,
@@ -482,6 +483,7 @@ export function HerdrAttachmentUserTurn({
   text: string
   attachments: readonly HerdrMessageAttachment[]
   terminalAddress: string
+  isLocal?: boolean
   assistantLabel: string
   isPending: boolean
   messageActions?: MessageActionHandlers
@@ -497,6 +499,7 @@ export function HerdrAttachmentUserTurn({
       <HerdrAttachmentChips
         attachments={attachments}
         terminalAddress={terminalAddress}
+        isLocal={isLocal}
       />
       {text ? (
         <div className="w-full">

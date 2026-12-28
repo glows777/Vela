@@ -33,6 +33,7 @@ import {
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useDesktopB5Controllers } from './frame/use-desktop-b5-controllers.ts'
 import { sameView } from './frame/view-history.ts'
+import { dispatchHerdrInterrupted } from './herdr/herdr-composer-hints.ts'
 import {
   pendingHerdrLaunchForAddress,
   useHerdrActiveAgentGrace,
@@ -282,6 +283,7 @@ export function App({ resume }: { resume?: Resume }) {
   }, [view, projectsV2.toggleOverview])
   const stopActiveSession = () => {
     if (activeAgent?.status?.state !== 'working') return false
+    dispatchHerdrInterrupted(activeAgent.address)
     void getHerdrBridge()
       ?.interrupt(activeAgent.address)
       .catch(() => {})

@@ -15,6 +15,7 @@ import { getLocaleState, useI18n } from '../i18n.tsx'
 import { Dialog, DialogTrigger } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { AssistantImageContext } from './assistant-image-context.ts'
+import { localFileDragProps } from './file-drag.ts'
 import type { LoadImage } from './image-annotate-context.ts'
 import { ImageAnnotateDialog } from './image-annotate-dialog.tsx'
 import { styles } from './image-preview-styles.ts'
@@ -143,11 +144,13 @@ export function ImageViewer({
   className,
   ariaLabel,
   dataAttributes,
+  localDragPath,
   children,
 }: ViewerImage & {
   className?: string
   ariaLabel?: string
   dataAttributes?: Readonly<Record<string, string | undefined>>
+  localDragPath?: string
   children: ReactNode
 }) {
   const { t } = useI18n()
@@ -155,6 +158,7 @@ export function ImageViewer({
   const [viewerOpen, setViewerOpen] = useState(false)
   const [annotateSrc, setAnnotateSrc] = useState<string | null>(null)
   const label = ariaLabel ?? t('chat.image.viewAria', { name })
+  const dragProps = localFileDragProps(localDragPath)
   if (scope)
     return (
       <button
@@ -163,6 +167,7 @@ export function ImageViewer({
         aria-label={label}
         aria-haspopup="dialog"
         {...dataAttributes}
+        {...dragProps}
         onClick={(event) =>
           scope.openViewer({ name, load, trigger: event.currentTarget })
         }
@@ -178,6 +183,7 @@ export function ImageViewer({
           type="button"
           aria-label={label}
           {...dataAttributes}
+          {...dragProps}
         >
           {children}
         </DialogTrigger>
@@ -239,6 +245,7 @@ export function ImagePreview({
   block = false,
   fallback,
   dataAttributes,
+  localDragPath,
 }: {
   name: string
   load?: LoadImage
@@ -258,6 +265,7 @@ export function ImagePreview({
   /** Optional replacement element rendered instead of the unavailable status box. */
   fallback?: ReactNode
   dataAttributes?: Readonly<Record<string, string | undefined>>
+  localDragPath?: string
 }) {
   const { t } = useI18n()
   const scope = useContext(ImageViewerContext)
@@ -349,7 +357,12 @@ export function ImagePreview({
     >
       {preview && load ? (
         <>
-          <ImageViewer name={name} load={load} className={styles.previewButton}>
+          <ImageViewer
+            name={name}
+            load={load}
+            className={styles.previewButton}
+            localDragPath={localDragPath}
+          >
             <img
               src={preview}
               alt={name}

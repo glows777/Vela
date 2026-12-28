@@ -268,6 +268,8 @@ function readPreferences(filePath: string): {
     notificationsMuted?: unknown
     notificationStyle?: unknown
     mobileBridgeEnabled?: unknown
+    keepAwakeWhileAgentsWork?: unknown
+    keepAwakeForMobile?: unknown
     defaultDriver?: unknown
     utilityModel?: unknown
     defaultTerminal?: unknown
@@ -335,6 +337,8 @@ function readPreferences(filePath: string): {
       notificationsMuted: parsed.notificationsMuted === true,
       notificationStyle,
       mobileBridgeEnabled: parsed.mobileBridgeEnabled === true,
+      keepAwakeWhileAgentsWorkFalse: parsed.keepAwakeWhileAgentsWork === false,
+      keepAwakeForMobile: parsed.keepAwakeForMobile === true,
       defaultDriver,
       utilityModel,
       defaultTerminal,
@@ -370,6 +374,8 @@ function buildSharedPreferenceFields(opts: {
   notificationsMuted: boolean
   notificationStyle?: DesktopPreferences['notificationStyle']
   mobileBridgeEnabled: boolean
+  keepAwakeWhileAgentsWorkFalse: boolean
+  keepAwakeForMobile: boolean
   defaultDriver?: DesktopPreferences['defaultDriver']
   utilityModel?: DesktopPreferences['utilityModel']
   defaultTerminal?: DesktopPreferences['defaultTerminal']
@@ -397,6 +403,10 @@ function buildSharedPreferenceFields(opts: {
       ? { notificationStyle: opts.notificationStyle }
       : {}),
     ...(opts.mobileBridgeEnabled ? { mobileBridgeEnabled: true } : {}),
+    ...(opts.keepAwakeWhileAgentsWorkFalse
+      ? { keepAwakeWhileAgentsWork: false }
+      : {}),
+    ...(opts.keepAwakeForMobile ? { keepAwakeForMobile: true } : {}),
     ...(opts.defaultDriver ? { defaultDriver: opts.defaultDriver } : {}),
     ...(opts.utilityModel ? { utilityModel: opts.utilityModel } : {}),
     ...(opts.defaultTerminal ? { defaultTerminal: opts.defaultTerminal } : {}),
@@ -476,6 +486,14 @@ export function savePreferences(
     typeof patch.mobileBridgeEnabled === 'boolean'
       ? patch.mobileBridgeEnabled
       : current.mobileBridgeEnabled
+  const keepAwakeWhileAgentsWork =
+    typeof patch.keepAwakeWhileAgentsWork === 'boolean'
+      ? patch.keepAwakeWhileAgentsWork
+      : current.keepAwakeWhileAgentsWork
+  const keepAwakeForMobile =
+    typeof patch.keepAwakeForMobile === 'boolean'
+      ? patch.keepAwakeForMobile
+      : current.keepAwakeForMobile
   const defaultDriver: EngineId | undefined =
     patch.defaultDriver !== undefined
       ? isEngine(patch.defaultDriver) && patch.defaultDriver !== 'vela'
@@ -550,6 +568,8 @@ export function savePreferences(
     notificationsMuted: notificationsMuted === true,
     notificationStyle,
     mobileBridgeEnabled: mobileBridgeEnabled === true,
+    keepAwakeWhileAgentsWorkFalse: keepAwakeWhileAgentsWork === false,
+    keepAwakeForMobile: keepAwakeForMobile === true,
     defaultDriver,
     utilityModel,
     defaultTerminal,

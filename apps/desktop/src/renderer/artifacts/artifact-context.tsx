@@ -12,6 +12,8 @@ export type ArtifactFeedbackOutcome = 'sent' | 'drafted'
 export type SessionArtifactsContextValue = {
   scope: string
   workspaceTarget?: WorkspaceInspectorTarget
+  workspaceCwd?: string
+  isLocalWorkspace?: boolean
   artifacts: readonly SessionArtifactItem[]
   activeArtifactId: string | null
   panelOpen: boolean

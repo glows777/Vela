@@ -7,6 +7,7 @@ import {
   type Event,
   REQUEST,
   type Request,
+  START_FILE_DRAG,
 } from '../shared/bridge.ts'
 import { SNAPSHOT, UPDATE } from '../shared/update.ts'
 import { createArtifactsBridge } from './artifacts.ts'
@@ -76,6 +77,9 @@ const api: DesktopBridge = {
   saveMessageTableCsv: (input) => ask({ method: 'saveMessageTableCsv', input }),
   showContextMenu: (items) => ask({ method: 'showContextMenu', items }),
   revealPath: (path) => ask({ method: 'revealPath', path }),
+  startFileDrag: (filePath) => {
+    ipcRenderer.send(START_FILE_DRAG, filePath)
+  },
   databaseSize: () => ask({ method: 'databaseSize' }),
   openFolderInApp: (path, target) =>
     ask({ method: 'openFolderInApp', path, target }),

@@ -276,11 +276,18 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
       watch: true,
     })
 
-    // Open attach streams for both clients.
+    // Open interactive Desktop attach streams for both clients plus an observe-only
+    // stream on Client A to verify observe streams close immediately on disconnect
+    // while non-observe Desktop holds park cleanly and stay isolated from the sender.
     await runtime.handleRequest(clientA.sender, {
       method: 'attach',
       streamId: 'stream-a',
       opts: { terminal: 't2', cols: 80, rows: 24 },
+    })
+    await runtime.handleRequest(clientA.sender, {
+      method: 'attach',
+      streamId: 'stream-a-obs',
+      opts: { terminal: 't2', cols: 0, rows: 0, observe: true },
     })
     await runtime.handleRequest(clientB.sender, {
       method: 'attach',
@@ -291,8 +298,12 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     const streamChannels = [...conn.streams.keys()].filter(
       (ch) => ch !== conn.eventChannel,
     )
-    expect(streamChannels.length).toBe(2)
-    const [channelA, channelB] = streamChannels as [number, number]
+    expect(streamChannels.length).toBe(3)
+    const [channelA, channelAObs, channelB] = streamChannels as [
+      number,
+      number,
+      number,
+    ]
 
     // Unrelated Client C calling unwatchTranscript must not affect active watchers.
     await runtime.handleRequest(clientC.sender, {
@@ -301,16 +312,22 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     })
     expect(unwatchSpy).not.toHaveBeenCalled()
 
-    // Client A disconnects: t2 (exclusive to A) is unwatched and stream-a closes;
-    // t1 remains watched for Client B and stream-b stays open.
+    // Client A disconnects: t2 (exclusive to A) is unwatched, Client A's observe
+    // stream closes immediately, and its non-observe Desktop hold is parked
+    // (isolated from Client A) while Client B's t1 watch & stream-b stay live.
+    const eventsBeforeA = clientA.events.length
     runtime.disconnectClient(clientA.sender.id)
 
     expect(unwatchSpy.mock.calls.map((args) => args[0])).toEqual(['t2'])
     await waitFor(
-      () => conn.streams.get(channelA)?.closed === true,
+      () => conn.streams.get(channelAObs)?.closed === true,
       2000,
-      'client A attach closed',
+      'client A observe attach closed',
     )
+    expect(conn.streams.get(channelA)?.closed).toBe(false)
+    conn.sendStreamData(channelA, 'parked-ignored')
+    await Bun.sleep(20)
+    expect(clientA.events.length).toBe(eventsBeforeA)
     expect(conn.streams.get(channelB)?.closed).toBe(false)
 
     // Client B's attach stream still delivers PTY output and accepts control writes.
@@ -364,12 +381,23 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
       method: 'unwatchTranscript',
       terminal: 't1',
     })
+    const eventsBeforeB = clientB.events.length
     runtime.disconnectClient(clientB.sender.id)
     expect(unwatchSpy.mock.calls.map((args) => args[0])).toEqual(['t2', 't1'])
+    expect(conn.streams.get(channelB)?.closed).toBe(false)
+    conn.sendStreamData(channelB, 'parked-ignored-b')
+    await Bun.sleep(20)
+    expect(clientB.events.length).toBe(eventsBeforeB)
+
+    // Disposing the runtime closes all parked holds with zero leaks.
+    runtime.dispose()
+    expect(runtime.registry.parkedSize).toBe(0)
     await waitFor(
-      () => conn.streams.get(channelB)?.closed === true,
+      () =>
+        conn.streams.get(channelA)?.closed === true &&
+        conn.streams.get(channelB)?.closed === true,
       2000,
-      'client B attach closed',
+      'parked holds closed on dispose',
     )
 
     unsubTranscript()

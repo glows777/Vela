@@ -100,6 +100,7 @@ export function setupMobileBridgeIpc(options: {
   userDataDir?: string
   autoStartAllowed?: boolean
   isVelaDaemonConnected?: () => boolean
+  onActiveChange?: (active: boolean) => void
 }): MobileBridgeIpcController {
   const autoStartAllowed =
     options.autoStartAllowed ??
@@ -117,6 +118,7 @@ export function setupMobileBridgeIpc(options: {
     isVelaDaemonConnected: options.isVelaDaemonConnected,
     onActiveChange: (active) => {
       options.herdrController.setExternalActive(active)
+      options.onActiveChange?.(active)
     },
     onError: (context, error) => {
       console.error(`[mobile-bridge:${context}]`, error)

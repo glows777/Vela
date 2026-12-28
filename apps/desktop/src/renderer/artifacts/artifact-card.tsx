@@ -17,6 +17,7 @@ import {
   Shapes,
 } from 'lucide-react'
 import type { ArtifactKind } from '../../shared/artifacts.ts'
+import { localFileDragProps } from '../components/file-drag.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useSessionArtifactsContext } from './artifact-context.tsx'
@@ -72,6 +73,7 @@ export type ArtifactCardProps = {
   onOpen: () => void
   className?: string
   dataSource?: unknown
+  localDragPath?: string
 }
 
 export function ArtifactCard({
@@ -80,6 +82,7 @@ export function ArtifactCard({
   onOpen,
   className,
   dataSource,
+  localDragPath,
 }: ArtifactCardProps) {
   const { t } = useI18n()
   return (
@@ -89,6 +92,7 @@ export function ArtifactCard({
       data-artifact-kind={artifact.kind}
       data-artifact-open={isOpen ? 'true' : undefined}
       data-source={typeof dataSource === 'string' ? dataSource : undefined}
+      {...localFileDragProps(localDragPath)}
       aria-pressed={isOpen}
       onClick={onOpen}
       className={cn(
@@ -169,6 +173,16 @@ export function MessageArtifactCards({
   const items = ctx.workspaceArtifactsForMessage(messageId, mergedMessageIds)
   if (items.length === 0) return null
 
+  const cleanCwd = ctx.workspaceCwd?.replace(/\/+$/, '') ?? ''
+  const resolveLocalPath = (item: SessionArtifactItem): string | undefined => {
+    if (!ctx.isLocalWorkspace || item.source.kind !== 'workspace') {
+      return undefined
+    }
+    const raw = item.source.path
+    if (raw.startsWith('/')) return raw
+    return cleanCwd ? `${cleanCwd}/${raw}` : undefined
+  }
+
   return (
     <section
       className="flex flex-wrap gap-2.5 my-2.5"
@@ -180,6 +194,7 @@ export function MessageArtifactCards({
           key={item.id}
           artifact={item}
           isOpen={ctx.panelOpen && ctx.activeArtifactId === item.id}
+          localDragPath={resolveLocalPath(item)}
           onOpen={() => ctx.openArtifact(item.id)}
           className={
             items.length > 1 ? 'min-w-[260px] flex-1 basis-[280px]' : undefined

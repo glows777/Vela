@@ -49,6 +49,8 @@
   "chat.composer.chooseFiles": "Choose files",
   "chat.composer.dismissCommandOutput": "Dismiss command output",
   "chat.composer.dropOverlay": "Drop files or images to attach",
+  "chat.composer.enterToContinue": "Press Enter to continue, or type a message",
+  "chat.composer.ghostSuggestionPlaceholder": "{suggestion}   Tab",
   "chat.composer.notSent": "Message not sent. Review the restored draft before sending again.",
   "chat.composer.quotedMessagesAria": "Quoted messages",
   "chat.composer.readFailed": "Read failed",

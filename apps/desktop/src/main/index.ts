@@ -379,6 +379,7 @@ async function startDesktop() {
   singleCore = await setupSingleCoreDesktopSubsystems({
     agentDir: resolvedAgentDir,
     userDataDir: resolvedUserDataDir,
+    mainDir,
     onShowWindow: () => showOrCreateMainWindow(),
     getLocale: getMainLocale,
     presentAlert: notificationHud.presentAlert,

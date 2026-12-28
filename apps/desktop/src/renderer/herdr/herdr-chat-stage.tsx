@@ -38,14 +38,12 @@ import type { ComposerSkillItem } from '../components/mention-trigger.ts'
 import type { SlashCommandItem } from '../components/slash-commands.ts'
 import { useI18n } from '../i18n.tsx'
 import type { InlineCardIdSets } from '../projects/project-inline-context.tsx'
-import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
 import { useHerdrCompactAndContinue } from './herdr-chat-hooks.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { resolveHerdrComposerHints } from './herdr-composer-hints.ts'
 import { HerdrContextRing } from './herdr-context-ring.tsx'
-import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
-import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
 import { HerdrEmptyStageHero } from './herdr-empty-stage.tsx'
 import {
   HerdrFinishedBar,
@@ -170,57 +168,6 @@ function HerdrChatLiveFooter({
         visible={isGuiChat && showLiveStatus}
       />
     </>
-  )
-}
-
-export function HerdrTerminalStage({
-  terminal,
-  drawerCtrl,
-  notice,
-  visible = true,
-}: {
-  terminal: HerdrTerminal
-  drawerCtrl: HerdrDrawerController
-  notice: string | null
-  visible?: boolean
-}) {
-  return (
-    <div
-      className={cn(
-        styles.terminalStage,
-        !visible && styles.terminalStageHidden,
-      )}
-      data-herdr-terminal-stage="true"
-      data-terminal-stage-visible={visible ? 'true' : 'false'}
-      aria-hidden={!visible || undefined}
-      inert={!visible || undefined}
-    >
-      {visible && notice ? (
-        <div className={styles.terminalNoticeSlot}>
-          <div className={styles.noticeRow} role="alert">
-            {notice}
-          </div>
-        </div>
-      ) : null}
-      <HerdrDrawerTerminalTabs
-        terminal={terminal}
-        spaceContext={drawerCtrl.spaceContext}
-        activeAddress={drawerCtrl.activeTerminalAddress}
-        pendingSpawn={drawerCtrl.pendingSpawn}
-        visible={visible}
-        onSelectAddress={drawerCtrl.selectTerminalTab}
-        onSpawnedTerminal={drawerCtrl.onSpawnedTerminal}
-        onKilledAddress={drawerCtrl.onKilledAddress}
-      />
-      <div className={styles.terminalStagePane}>
-        <TerminalPane
-          key={drawerCtrl.activeTerminalAddress}
-          address={drawerCtrl.activeTerminalAddress}
-          autoFocus={visible && drawerCtrl.terminalAutoFocus}
-          visible={visible}
-        />
-      </div>
-    </div>
   )
 }
 
@@ -405,6 +352,7 @@ export function HerdrChatComposerDock({
   onQueueRemove,
   onQueueClear,
   onStop,
+  interruptedLocally = false,
   onOpenTerminal,
   editingResend = false,
   onCancelEdit,
@@ -460,6 +408,7 @@ export function HerdrChatComposerDock({
   onQueueRemove: (id: string) => void
   onQueueClear: () => void
   onStop: () => void
+  interruptedLocally?: boolean
   onOpenTerminal: () => void
   editingResend?: boolean
   onCancelEdit?: () => void
@@ -537,8 +486,25 @@ export function HerdrChatComposerDock({
     draft.replyQuotes.length === 0 &&
     !draft.waiting &&
     !editingResend
-  const visibleReplyChips = composerEmpty ? replyChips : []
   const isSleeping = Boolean(snapshot?.sleeping?.[terminal.address])
+  const composerHints = resolveHerdrComposerHints({
+    terminal,
+    isLive,
+    isGuiChat,
+    isWorking,
+    isBlocked,
+    isSleeping,
+    editingResend,
+    composerEmpty,
+    boundTranscript,
+    queue,
+    transportRetry: snapshot?.transportRetries?.[terminal.address],
+    hasUsageLimit: Boolean(compactAndContinue?.usageLimit),
+    interruptedLocally,
+    replyChips,
+  })
+  const visibleReplyChips =
+    composerEmpty && !composerHints.canEnterContinue ? replyChips : []
   if (!isLive) {
     const canResume = Boolean(
       boundTranscript &&
@@ -685,6 +651,15 @@ export function HerdrChatComposerDock({
             runningPlaceholder={t('herdr.composer.runningPlaceholder', {
               shortcut: steerShortcut,
             })}
+            ghostSuggestion={composerHints.ghostSuggestion}
+            emptyEnterContinue={
+              composerHints.canEnterContinue
+                ? {
+                    placeholder: t('chat.composer.enterToContinue'),
+                    message: 'Continue',
+                  }
+                : undefined
+            }
             draftKey={draftKey}
             focusSignal={composerFocusSignal}
             running={isWorking}

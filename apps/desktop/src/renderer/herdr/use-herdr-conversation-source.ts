@@ -340,6 +340,7 @@ export function useHerdrConversationSource({
             text: parsed.text,
             attachments,
             terminalAddress: terminal.address,
+            isLocal: terminal.machine === null,
             assistantLabel,
             isPending,
             messageActions: actionsById.get(message.id),
@@ -359,6 +360,7 @@ export function useHerdrConversationSource({
       optimisticIds,
       resolveTarget,
       terminal.address,
+      terminal.machine,
     ],
   )
 

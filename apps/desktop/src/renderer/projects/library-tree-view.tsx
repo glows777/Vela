@@ -17,6 +17,7 @@ import {
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import { Field, Input } from '../components/field.tsx'
+import { localFileDragProps } from '../components/file-drag.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
@@ -39,11 +40,38 @@ export function isLibraryFolder(node: LibraryNode): boolean {
 export function resolveLibraryRevealPath(
   rootPath: string | undefined,
   node: LibraryNode,
+  linkedHostById?: ReadonlyMap<string, string>,
 ): string | null {
   if (node.linkedHostPath) return node.linkedHostPath
+  if (node.path.startsWith('@linked/')) {
+    if (!node.linkedFolderId || !linkedHostById) return null
+    const hostRoot = linkedHostById.get(node.linkedFolderId)
+    if (!hostRoot) return null
+    const prefix = `@linked/${node.linkedFolderId}/`
+    if (!node.path.startsWith(prefix)) return null
+    const rel = node.path.slice(prefix.length)
+    if (!rel) return null
+    return `${hostRoot.replace(/\/+$/, '')}/${rel}`
+  }
   if (!rootPath) return null
-  if (node.path.startsWith('@linked/')) return null
   return `${rootPath.replace(/\/+$/, '')}/${node.path}`
+}
+
+export function buildLinkedHostPathMap(
+  nodes: readonly LibraryNode[],
+): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const node of nodes) {
+    if (
+      node.kind === 'linked_folder' &&
+      node.linkedFolderId &&
+      node.linkedHostPath &&
+      !node.broken
+    ) {
+      map.set(node.linkedFolderId, node.linkedHostPath)
+    }
+  }
+  return map
 }
 
 export function NewLibraryFolderDialog({
@@ -121,6 +149,7 @@ export function LibraryTreeRows({
   nodes,
   depth = 0,
   rootPath,
+  linkedHostById,
   threads,
   expandedPaths,
   rowMenuPath,
@@ -135,6 +164,7 @@ export function LibraryTreeRows({
   nodes: readonly LibraryNode[]
   depth?: number
   rootPath?: string
+  linkedHostById?: ReadonlyMap<string, string>
   threads: readonly ProjectThreadRef[]
   expandedPaths: Readonly<Record<string, boolean>>
   rowMenuPath: string | null
@@ -147,6 +177,8 @@ export function LibraryTreeRows({
   onRemoveNode: (node: LibraryNode) => void
 }) {
   const { locale, t } = useI18n()
+  const resolvedLinkedMap =
+    linkedHostById ?? (depth === 0 ? buildLinkedHostPathMap(nodes) : undefined)
 
   return (
     <>
@@ -158,7 +190,12 @@ export function LibraryTreeRows({
           node.kind === 'directory' && node.path === LIBRARY_ARTIFACTS_DIR
         const canRemove =
           !isArtifactsRoot && (!node.readOnly || node.kind === 'linked_folder')
-        const revealPath = resolveLibraryRevealPath(rootPath, node)
+        const revealPath = resolveLibraryRevealPath(
+          rootPath,
+          node,
+          resolvedLinkedMap,
+        )
+        const dragFilePath = !folder && !node.broken ? revealPath : null
         const srcThread = node.sourceThreadId
           ? threads.find((item) => item.id === node.sourceThreadId)
           : undefined
@@ -181,6 +218,7 @@ export function LibraryTreeRows({
                 type="button"
                 className="col-span-3 grid grid-cols-[minmax(0,1fr)_82px_54px] items-center gap-1.5 p-0 border-0 bg-transparent text-left text-inherit cursor-default focus-visible:outline-none"
                 data-library-activate={node.path}
+                {...localFileDragProps(dragFilePath)}
                 onClick={() => {
                   if (folder) onToggleFolder(node.path)
                   else onPreviewFile(node)
@@ -333,6 +371,7 @@ export function LibraryTreeRows({
                 nodes={node.children}
                 depth={depth + 1}
                 rootPath={rootPath}
+                linkedHostById={resolvedLinkedMap}
                 threads={threads}
                 expandedPaths={expandedPaths}
                 rowMenuPath={rowMenuPath}
@@ -354,10 +393,14 @@ export function LibraryTreeRows({
 
 export function LibraryGridView({
   items,
+  rootPath,
+  linkedHostById,
   onToggleFolder,
   onPreviewFile,
 }: {
   items: readonly LibraryNode[]
+  rootPath?: string
+  linkedHostById?: ReadonlyMap<string, string>
   onToggleFolder: (path: string) => void
   onPreviewFile: (node: LibraryNode) => void
 }) {
@@ -366,12 +409,17 @@ export function LibraryGridView({
     <div className={styles.libGrid} data-library-grid="true">
       {items.map((node) => {
         const folder = isLibraryFolder(node)
+        const dragFilePath =
+          !folder && !node.broken
+            ? resolveLibraryRevealPath(rootPath, node, linkedHostById)
+            : null
         return (
           <button
             key={node.path}
             type="button"
             className={styles.libGridCard}
             data-library-grid-card={node.path}
+            {...localFileDragProps(dragFilePath)}
             onClick={() => {
               if (folder) onToggleFolder(node.path)
               else onPreviewFile(node)

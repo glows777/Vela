@@ -47,6 +47,10 @@ export type DesktopPreferences = ThemeAppearance & {
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
   mobileBridgeEnabled?: boolean
+  /** Prevent idle system sleep while local Herdr/Project agents work (default `true`). */
+  keepAwakeWhileAgentsWork?: boolean
+  /** Prevent idle system sleep while Mobile Bridge is running (default `false`). */
+  keepAwakeForMobile?: boolean
   defaultDriver?: EngineId
   /** Optional background utility model (`provider/model`, `'off'`, or `null`/unset for default `'deepseek-flash'`). */
   utilityModel?: string | null
@@ -92,6 +96,8 @@ export type SettingsState = ThemeAppearance & {
   terminalWidthMode?: TerminalWidthMode
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
+  keepAwakeWhileAgentsWork?: boolean
+  keepAwakeForMobile?: boolean
   thinkingLevel?: ThinkingLevel | 'max'
   chatTextSize: ChatTextSize
   reducedMotion?: boolean

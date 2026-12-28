@@ -782,6 +782,21 @@
   }
 }
 
+@keyframes vela-turn-jump-flash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vela-teal) 36%, transparent);
+    border-radius: 12px;
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+    border-radius: 12px;
+  }
+}
+
+[data-turn-jump-flash="true"] {
+  animation: vela-turn-jump-flash 650ms var(--vela-ease-out, ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html:root:root:root *,
   html:root:root:root *::before,

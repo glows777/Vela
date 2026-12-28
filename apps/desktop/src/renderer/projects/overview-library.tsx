@@ -43,6 +43,7 @@ import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
 import {
+  buildLinkedHostPathMap,
   isLibraryFolder,
   LibraryGridView,
   LibraryTreeRows,
@@ -237,9 +238,15 @@ export function OverviewLibraryTab({
     }
   }
 
+  const nodes = tree?.nodes ?? []
+  const linkedHostById = useMemo(() => buildLinkedHostPathMap(nodes), [nodes])
   const handleRevealNode = async (node: LibraryNode) => {
     setRowMenuPath(null)
-    const target = resolveLibraryRevealPath(tree?.rootPath, node)
+    const target = resolveLibraryRevealPath(
+      tree?.rootPath,
+      node,
+      linkedHostById,
+    )
     if (!target) return
     try {
       await vela.revealPath(target)
@@ -299,7 +306,6 @@ export function OverviewLibraryTab({
     }
   }
 
-  const nodes = tree?.nodes ?? []
   const gridItems = useMemo(() => {
     const flat: LibraryNode[] = []
     const walk = (list: readonly LibraryNode[]) => {
@@ -520,6 +526,8 @@ export function OverviewLibraryTab({
       ) : viewMode === 'grid' ? (
         <LibraryGridView
           items={gridItems}
+          rootPath={tree?.rootPath}
+          linkedHostById={linkedHostById}
           onToggleFolder={toggleFolder}
           onPreviewFile={setPreviewNode}
         />
@@ -559,6 +567,7 @@ export function OverviewLibraryTab({
             <LibraryTreeRows
               nodes={nodes}
               rootPath={tree?.rootPath}
+              linkedHostById={linkedHostById}
               threads={threads}
               expandedPaths={expandedPaths}
               rowMenuPath={rowMenuPath}
