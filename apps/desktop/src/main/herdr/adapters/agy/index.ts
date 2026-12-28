@@ -2,7 +2,8 @@
  * Vertical engine adapter for Antigravity (`agy`).
  */
 
-import { join, posix } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { findAgyPresenceLock } from '../../agy-lock.ts'
 import { parseAgyTranscript, stripAgyUserEnvelope } from '../../parsers/agy.ts'
@@ -12,6 +13,7 @@ import {
   UUID_RE,
 } from '../../parsers/normalize.ts'
 import type { FileSessionBinding, TranscriptIO } from '../../parsers/types.ts'
+import { isStrictlyInside } from '../../safe-fs.ts'
 import { runAgyFirstTurn, runAgyFollowUpTurn } from '../../side-chat-agy.ts'
 import { sideChatFail } from '../../side-chat-io.ts'
 import { ADAPTER_CAPABILITIES } from '../capabilities.ts'
@@ -35,6 +37,67 @@ import {
 const AGY_LOG_SUFFIX = '.system_generated/logs/transcript.jsonl'
 const AGY_PATH_RE =
   /\/brain\/([^/]+)\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/
+const MAX_AGY_ANCESTOR_DEPTH = 32
+const AGY_PROJECT_ROOTS = ['.agents', '_agents', '.agent', '_agent'] as const
+
+function tryRealpath(target: string): string {
+  try {
+    return realpathSync(target)
+  } catch {
+    return resolve(target)
+  }
+}
+
+function hasGitMarker(dir: string): boolean {
+  try {
+    const stat = lstatSync(join(dir, '.git'), { throwIfNoEntry: false })
+    return Boolean(stat && (stat.isDirectory() || stat.isFile()))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Walks upward from `cwd` to the first `.git` repository/worktree root (bounded
+ * depth), stopping before `$HOME` whenever `cwd` starts inside `$HOME` so home
+ * directories never shadow global `~/.gemini/config` precedence.
+ */
+function collectAgyProjectAncestors(cwd: string, homeDir: string): string[] {
+  if (!cwd || cwd.includes('\0') || !isAbsolute(cwd)) return []
+  const start = resolve(cwd)
+  const resolvedHome =
+    homeDir && !homeDir.includes('\0') && isAbsolute(homeDir)
+      ? resolve(homeDir)
+      : ''
+  const realHome = resolvedHome ? tryRealpath(resolvedHome) : ''
+  const realStart = tryRealpath(start)
+
+  if (resolvedHome && (start === resolvedHome || realStart === realHome)) {
+    return []
+  }
+
+  const startedInsideHome =
+    Boolean(resolvedHome) &&
+    (isStrictlyInside(resolvedHome, start) ||
+      isStrictlyInside(realHome, realStart))
+
+  const chain: string[] = []
+  let current = start
+  for (let depth = 0; depth < MAX_AGY_ANCESTOR_DEPTH; depth++) {
+    if (
+      startedInsideHome &&
+      (current === resolvedHome || tryRealpath(current) === realHome)
+    ) {
+      break
+    }
+    chain.push(current)
+    if (hasGitMarker(current)) break
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return chain
+}
 
 function builtin(
   name: string,
@@ -117,14 +180,52 @@ export const agyAdapter: HerdrEngineAdapter = {
   buildResumeArgv: buildAgyResumeArgv,
   prepareLaunch: prepareAgyLaunch,
 
-  buildCommandScanSpecs(homeDir: string) {
-    return [
+  buildCommandScanSpecs(homeDir: string, cwd: string) {
+    const specs: ReturnType<HerdrEngineAdapter['buildCommandScanSpecs']> = []
+    for (const dir of collectAgyProjectAncestors(cwd, homeDir)) {
+      for (const root of AGY_PROJECT_ROOTS) {
+        specs.push({
+          baseDir: dir,
+          segments: [root, 'skills'],
+          kind: 'skills',
+        })
+      }
+      for (const root of AGY_PROJECT_ROOTS) {
+        specs.push({
+          baseDir: dir,
+          segments: [root, 'workflows'],
+          kind: 'markdown',
+        })
+      }
+    }
+    specs.push(
+      {
+        baseDir: homeDir,
+        segments: ['.gemini', 'config', 'skills'],
+        kind: 'skills',
+      },
+      {
+        baseDir: homeDir,
+        segments: ['.gemini', 'config', 'global_workflows'],
+        kind: 'markdown',
+      },
+      {
+        baseDir: homeDir,
+        segments: ['.gemini', 'config', 'workflows'],
+        kind: 'markdown',
+      },
+      {
+        baseDir: homeDir,
+        segments: ['.gemini', 'skills'],
+        kind: 'skills',
+      },
       {
         baseDir: homeDir,
         segments: ['.agents', 'skills'],
         kind: 'skills',
       },
-    ]
+    )
+    return specs
   },
 
   idFromPath: agyIdFromPath,

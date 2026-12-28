@@ -5,7 +5,7 @@
  * emitted by native engine harnesses across all 5 engines:
  * - Claude Code: `TodoWrite`, `TaskCreate`, `TaskUpdate`
  * - OpenAI Codex: `update_plan`
- * - Antigravity / Gemini: `write_todos` / `todo_write` / `update_todos`
+ * - Antigravity / Gemini: `update_steps` / `write_todos` / `todo_write` / `update_todos`
  * - Vela / Pi: `todo` (plus any of the native formats above)
  *
  * Anti-regression redline: returns `null` whenever no native Todo/Plan tool calls
@@ -31,6 +31,7 @@ const FULL_REPLACE_TOOL_LIST_KEYS: Readonly<Record<string, readonly string[]>> =
     todo_write: ['todos', 'items'],
     write_todos: ['todos', 'items'],
     update_todos: ['todos', 'items'],
+    update_steps: ['steps'],
     update_plan: ['plan', 'todos', 'items'],
     todo: ['items', 'todos'],
   }
@@ -85,10 +86,12 @@ function normalizeTodoStatus(
     case 'open':
     case 'not_started':
     case 'queued':
+    case 'failed':
       return 'pending'
     case 'deleted':
     case 'cancelled':
     case 'canceled':
+    case 'skipped':
       return 'deleted'
     default:
       return null

@@ -63,7 +63,7 @@ export function extractPendingToolCalls(
   return out
 }
 
-/** True when `calls` includes an unanswered `AskUserQuestion` / `ask_user_question` tool call. */
+/** True when `calls` includes an unanswered interactive question tool call (`AskUserQuestion`, `ask_user_question`, `ask_question`). */
 export function hasUnansweredAskUserQuestion(
   calls: readonly PendingApprovalToolCall[],
 ): boolean {
@@ -112,8 +112,8 @@ function optionFreeTextFlag(
 
 /**
  * Aligns a screen-parsed approval prompt with pending transcript tool calls
- * (`AskUserQuestion`, `ask_user_question`, `Bash`), restoring full clipped commands,
- * option descriptions (`detail`), and question headers cleanly.
+ * (`AskUserQuestion`, `ask_user_question`, `ask_question`, `Bash`), restoring
+ * full clipped commands, option descriptions (`detail`), and question headers cleanly.
  */
 export function alignApprovalPrompt(
   prompt: HerdrParsedApproval | null,
@@ -274,9 +274,9 @@ export function alignApprovalPrompt(
 }
 
 /**
- * Builds a structured approval prompt directly from an unanswered `AskUserQuestion`
- * / `ask_user_question` tool call when the screen cannot be parsed or `herdr-core`
- * prematurely reported `done`.
+ * Builds a structured approval prompt directly from an unanswered interactive
+ * question tool call (`AskUserQuestion`, `ask_user_question`, `ask_question`)
+ * when the screen cannot be parsed or `herdr-core` prematurely reported `done`.
  */
 export function buildPromptFromCall(
   calls: readonly PendingApprovalToolCall[],
@@ -313,7 +313,7 @@ export function buildPromptFromCall(
   }
   if (!q || typeof q.question !== 'string' || !q.question) return null
 
-  const multi = q.multiSelect === true
+  const multi = q.multiSelect === true || q.is_multi_select === true
   const rawChoices = Array.isArray(q.options) ? q.options : []
   const options: HerdrApprovalOption[] = []
 

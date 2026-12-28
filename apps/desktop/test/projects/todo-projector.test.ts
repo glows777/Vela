@@ -329,4 +329,111 @@ describe('passive native Todo/Plan projector (ZERO custom Todo)', () => {
       ],
     })
   })
+
+  test('projects AGY update_steps (JSON-stringified and array args, skipped/failed statuses, rewind, and empty clear)', () => {
+    const agySteps = parseAgyTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            status: 'DONE',
+            created_at: '2026-12-28T05:00:00Z',
+            tool_calls: [
+              {
+                name: 'update_steps',
+                args: {
+                  steps: JSON.stringify([
+                    { title: 'Inspect parser', status: 'done' },
+                    { title: 'Wire todo projector', status: 'in_progress' },
+                    { title: 'Retry flaky check', status: 'failed' },
+                    { title: 'Obsolete step', status: 'skipped' },
+                  ]),
+                },
+              },
+            ],
+          }),
+        },
+        {
+          lineNumber: 2,
+          text: JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 2,
+            status: 'DONE',
+            created_at: '2026-12-28T05:01:00Z',
+            tool_calls: [
+              {
+                name: 'update_steps',
+                args: {
+                  steps: [{ title: 'Abandoned step', status: 'pending' }],
+                },
+              },
+            ],
+          }),
+        },
+        // Rewind to step_index 2 drops the abandoned update_steps call above.
+        {
+          lineNumber: 3,
+          text: JSON.stringify({
+            type: 'USER_INPUT',
+            step_index: 2,
+            status: 'DONE',
+            created_at: '2026-12-28T05:02:00Z',
+            content: '<USER_REQUEST>Continue</USER_REQUEST>',
+          }),
+        },
+      ],
+      'sess-agy-steps',
+    )
+    expect(projectThreadTodoSummary(agySteps.messages)).toEqual({
+      completed: 1,
+      total: 3,
+      items: [
+        { text: 'Inspect parser', status: 'completed' },
+        { text: 'Wire todo projector', status: 'in_progress' },
+        { text: 'Retry flaky check', status: 'pending' },
+      ],
+    })
+
+    // Clearing via empty steps: [] returns null and never fabricates synthetic todos.
+    const agyCleared = parseAgyTranscript(
+      [
+        {
+          lineNumber: 1,
+          text: JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'update_steps',
+                args: {
+                  steps: JSON.stringify([
+                    { title: 'Temporary step', status: 'in_progress' },
+                  ]),
+                },
+              },
+            ],
+          }),
+        },
+        {
+          lineNumber: 2,
+          text: JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 2,
+            status: 'DONE',
+            tool_calls: [
+              {
+                name: 'update_steps',
+                args: { steps: '[]' },
+              },
+            ],
+          }),
+        },
+      ],
+      'sess-agy-clear',
+    )
+    expect(projectThreadTodoSummary(agyCleared.messages)).toBeNull()
+  })
 })
