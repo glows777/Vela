@@ -6,6 +6,7 @@
  */
 
 import type { Message } from './bridge-messages.ts'
+import type { HerdrWorktreeInspection } from './herdr-worktree.ts'
 import type {
   LibraryTreeResult,
   P2PApprovalRequest,
@@ -201,6 +202,33 @@ type ProjectsMethodFn<M extends ProjectsRequest['method'], R = unknown> =
     ? (params?: ProjectsMethodParams<M>) => Promise<R>
     : (params: ProjectsMethodParams<M>) => Promise<R>
 
+export type ProjectCleanupWorktreeResult =
+  | {
+      cleaned: true
+      projectSlug: string
+      thread: ProjectThreadRef
+      worktreePath: string
+      alreadyMissing: boolean
+      branchDeleted: boolean
+      deletedBranch: string | null
+    }
+  | {
+      cleaned: false
+      projectSlug: string
+      thread: ProjectThreadRef
+      reason:
+        | 'no_worktree'
+        | 'unmanaged_worktree'
+        | 'in_use'
+        | 'thread_not_done'
+        | 'dirty'
+        | 'unmerged'
+        | 'inspect_failed'
+        | 'remove_failed'
+      inspection?: HerdrWorktreeInspection
+      error?: string
+    }
+
 export interface ProjectsRpcBridge {
   info: ProjectsMethodFn<'info', ProjectInfoSnapshot>
   listProjects: ProjectsMethodFn<'listProjects', ProjectRecord[]>
@@ -238,7 +266,10 @@ export interface ProjectsRpcBridge {
   resolve: ProjectsMethodFn<'resolve'>
   report: ProjectsMethodFn<'report', ProjectReportThreadResult>
   reopen: ProjectsMethodFn<'reopen', ProjectThreadRef>
-  cleanupWorktree: ProjectsMethodFn<'cleanupWorktree'>
+  cleanupWorktree: ProjectsMethodFn<
+    'cleanupWorktree',
+    ProjectCleanupWorktreeResult
+  >
   getApproval: ProjectsMethodFn<'getApproval'>
   resolveApproval: ProjectsMethodFn<'resolveApproval'>
   adoptTerminal: ProjectsMethodFn<'adoptTerminal'>

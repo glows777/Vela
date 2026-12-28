@@ -7,6 +7,7 @@ import { HerdrSleepingBar } from '../../src/renderer/herdr/herdr-finished-bar.ts
 import { isBindableHerdrTerminal } from '../../src/renderer/herdr/herdr-transcript.tsx'
 import { SidebarAgentRow } from '../../src/renderer/herdr/sidebar-agent-row.tsx'
 import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
+import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads.tsx'
 import { ProjectWorkspacePage } from '../../src/renderer/projects/project-workspace-page.tsx'
 import { wakeProjectThreadV2 } from '../../src/renderer/projects/projects-actions.ts'
 import {
@@ -19,7 +20,11 @@ import {
   totalProjectsWaitingCount,
 } from '../../src/renderer/projects/projects-store.ts'
 import { inspectProjectWorktreesForDelete } from '../../src/renderer/projects/projects-worktree-meta.ts'
-import { shouldAutoWakeProjectThread } from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
+import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.tsx'
+import {
+  shouldAutoWakeProjectThread,
+  ThreadFullscreenDialog,
+} from '../../src/renderer/projects/thread-fullscreen-dialog.tsx'
 import { HerdrAutoSleepRow } from '../../src/renderer/settings/herdr-auto-sleep-row.tsx'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { buildHerdrSidebarTree } from '../../src/shared/herdr-projectors/sidebar-tree.ts'
@@ -71,7 +76,7 @@ describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProje
   test('auto-wakes closed/done/finished/sleeping/missing threads on open; leaves live non-sleeping threads as-is', () => {
     expect(shouldAutoWakeProjectThread({ thread: null })).toBe(false)
 
-    // Closed / sleeping / missing `done` threads auto-resume when clicked!
+    // Closed / sleeping / missing `done` threads WITH intact worktree auto-resume when clicked
     expect(
       shouldAutoWakeProjectThread({
         thread: { id: 't1', status: 'done' },
@@ -79,6 +84,21 @@ describe('Project thread click-to-resume policy, Herdr auto-sleep UI & wakeProje
         sleeping: false,
       }),
     ).toBe(true)
+    // Cleaned `done` threads (`worktreeCleanedAt` set) open history read-only WITHOUT auto-waking
+    expect(
+      shouldAutoWakeProjectThread({
+        thread: { id: 't1c', status: 'done', worktreeCleanedAt: 1_800_000_000 },
+        terminal: undefined,
+        sleeping: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldAutoWakeProjectThread({
+        thread: { id: 't1c', status: 'done', worktreeCleanedAt: 1_800_000_000 },
+        terminal: { state: 'finished' },
+        sleeping: true,
+      }),
+    ).toBe(false)
     expect(
       shouldAutoWakeProjectThread({
         thread: { id: 't1', status: 'done' },
@@ -490,5 +510,168 @@ describe('Fail-loud error surfacing & bilateral P2P grant cache', () => {
     expect(dialogsSrc).toContain('[open, fromProject.slug, action.reset]')
     expect(dialogsSrc).toContain('[open, project.slug, action.reset]')
     expect(dialogsSrc).not.toContain('[open, otherProjects, action.reset]')
+  })
+
+  test('Cleaned Done threads render Reopen + calm inline hint (en + zh-Hans), skip delete inspection, and expose Done manual cleanup', async () => {
+    const now = Date.UTC(2026, 11, 28, 12, 0, 0)
+    const cleanedThread: ProjectThreadRef = {
+      id: 'thr-cleaned',
+      title: 'Cleaned Task',
+      terminalAddress: 'local/t-cleaned',
+      machine: null,
+      engine: 'codex',
+      status: 'done',
+      pinned: false,
+      worktreePath: '/Users/dev/.vela/herdr-worktrees/demo-cleaned',
+      branch: 'feat/cleaned',
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+      worktreeCleanedAt: now,
+    }
+    const uncleanedDoneThread: ProjectThreadRef = {
+      ...cleanedThread,
+      id: 'thr-uncleaned',
+      title: 'Intact Done Task',
+      terminalAddress: 'local/t-uncleaned',
+      worktreePath: '/Users/dev/.vela/herdr-worktrees/demo-intact',
+      worktreeCleanedAt: undefined,
+    }
+
+    // inspectProjectWorktreesForDelete skips already-cleaned threads and deduplicates shared paths
+    let inspectCalls = 0
+    ;(globalThis as { window?: unknown }).window = {
+      vela: {
+        herdr: {
+          inspectWorktree: async ({
+            worktreePath,
+          }: {
+            worktreePath: string
+          }) => {
+            inspectCalls += 1
+            return {
+              machine: null,
+              isGitRepo: true,
+              isWorktree: true,
+              repoRoot: '/repo',
+              worktreePath,
+              branchName: 'feat/shared',
+              detached: false,
+              defaultBranch: 'main',
+              headSha: 'abc',
+              dirty: false,
+              dirtyCount: 0,
+              stagedCount: 0,
+              unstagedCount: 0,
+              untrackedCount: 0,
+              dirtyFiles: [],
+              unpushedCount: 0,
+              aheadOfDefaultCount: 0,
+              landed: true,
+              landedState: {
+                landed: true,
+                reason: 'ancestor',
+                headSha: 'abc',
+                baseRef: 'main',
+                baseSha: 'abc',
+                cached: false,
+              },
+              safeToRemove: true,
+              warnings: [],
+            }
+          },
+        },
+      },
+    }
+    const skipRes = await inspectProjectWorktreesForDelete([cleanedThread])
+    expect(skipRes).toEqual([])
+    expect(inspectCalls).toBe(0)
+
+    const dupThread: ProjectThreadRef = {
+      ...uncleanedDoneThread,
+      id: 'thr-dup-path',
+      worktreePath: `${uncleanedDoneThread.worktreePath}/`,
+    }
+    const dedupRes = await inspectProjectWorktreesForDelete([
+      uncleanedDoneThread,
+      dupThread,
+    ])
+    expect(dedupRes).toHaveLength(1)
+    expect(inspectCalls).toBe(1)
+
+    // ThreadDrilldown: cleaned Done renders Reopen + calm hint (NO Resolve, NO Cleanup button)
+    applyLocalePreference('en', undefined, false)
+    const drillCleanedEn = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: 'demo',
+        thread: cleanedThread,
+        todoSummary: null,
+        fullscreenOpen: false,
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(drillCleanedEn).toContain('data-thread-reopen-btn="thr-cleaned"')
+    expect(drillCleanedEn).toContain(
+      'data-thread-worktree-cleaned-hint="thr-cleaned"',
+    )
+    expect(drillCleanedEn).toContain('data-thread-reopen-inline="thr-cleaned"')
+    expect(drillCleanedEn).not.toContain('data-thread-resolve-btn=')
+    expect(drillCleanedEn).not.toContain('data-thread-cleanup-worktree-btn=')
+
+    // ThreadDrilldown: uncleaned Done renders BOTH Cleanup Worktree + Reopen buttons
+    const drillIntact = renderToStaticMarkup(
+      createElement(ThreadDrilldown, {
+        projectSlug: 'demo',
+        thread: uncleanedDoneThread,
+        todoSummary: null,
+        fullscreenOpen: false,
+        onBack: () => {},
+        onCloseOverview: () => {},
+        onOpenFullscreen: () => {},
+      }),
+    )
+    expect(drillIntact).toContain(
+      'data-thread-cleanup-worktree-btn="thr-uncleaned"',
+    )
+    expect(drillIntact).toContain('data-thread-reopen-btn="thr-uncleaned"')
+    expect(drillIntact).not.toContain('data-thread-worktree-cleaned-hint=')
+
+    // ThreadFullscreenDialog: cleaned Done with no live terminal renders calm notice + Reopen CTA (zh-Hans)
+    applyLocalePreference('zh-Hans', undefined, false)
+    const fsZh = renderToStaticMarkup(
+      createElement(ThreadFullscreenDialog, {
+        projectSlug: 'demo',
+        thread: cleanedThread,
+        isMac: true,
+        onClose: () => {},
+      }),
+    )
+    expect(fsZh).toContain('data-fullscreen-worktree-cleaned="thr-cleaned"')
+    expect(fsZh).toContain('data-fullscreen-reopen-cta="thr-cleaned"')
+    expect(fsZh).toContain('重新打开')
+
+    // OverviewThreadsTab omits cleanup button on working rows
+    applyLocalePreference('en', undefined, false)
+    const workingThread: ProjectThreadRef = {
+      ...uncleanedDoneThread,
+      id: 'thr-working',
+      title: 'Working Task',
+      status: 'working',
+    }
+    const overviewHtml = renderToStaticMarkup(
+      createElement(OverviewThreadsTab, {
+        threads: [workingThread, uncleanedDoneThread, cleanedThread],
+        terminalsByAddress: new Map(),
+        todosByThreadId: {},
+        worktreeMetaById: new Map(),
+        searchOpen: false,
+        searchQuery: '',
+        onSearchQueryChange: () => {},
+        onOpenThread: () => {},
+        onCleanupWorktree: () => {},
+      }),
+    )
+    expect(overviewHtml).not.toContain('data-thread-row-cleanup="thr-working"')
   })
 })

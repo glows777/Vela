@@ -19,6 +19,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import type { ProjectRecord, ProjectThreadRef } from '../../shared/projects.ts'
+import type { ProjectCleanupWorktreeResult } from '../../shared/projects-bridge.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import { resolveLocalPathStrict } from '../herdr/worktree-trust.ts'
 import { isStrictlyInsideDir } from '../herdr/worktree-trust-toml.ts'
@@ -40,32 +41,7 @@ export type CleanupThreadWorktreeOptions = {
   deleteBranch?: boolean
 }
 
-export type CleanupThreadWorktreeResult =
-  | {
-      cleaned: true
-      projectSlug: string
-      thread: ProjectThreadRef
-      worktreePath: string
-      alreadyMissing: boolean
-      branchDeleted: boolean
-      deletedBranch: string | null
-    }
-  | {
-      cleaned: false
-      projectSlug: string
-      thread: ProjectThreadRef
-      reason:
-        | 'no_worktree'
-        | 'unmanaged_worktree'
-        | 'in_use'
-        | 'thread_not_done'
-        | 'dirty'
-        | 'unmerged'
-        | 'inspect_failed'
-        | 'remove_failed'
-      inspection?: HerdrWorktreeInspection
-      error?: string
-    }
+export type CleanupThreadWorktreeResult = ProjectCleanupWorktreeResult
 
 export type ProjectWorktreeGcSweepResult = {
   inspected: number

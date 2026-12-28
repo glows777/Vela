@@ -6,7 +6,7 @@
  */
 
 import { Plus, Search, X } from 'lucide-react'
-import { type ReactNode, type RefObject, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useState } from 'react'
 import type { HerdrSleepState, HerdrTerminal } from '../../shared/herdr.ts'
 import {
   createTranslator,
@@ -25,6 +25,7 @@ import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
+import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { ThreadDrilldown } from './thread-drilldown.tsx'
 
@@ -168,6 +169,21 @@ export function OverviewCard({
   const { t } = useI18n()
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [cleanupTargetThreadId, setCleanupTargetThreadId] = useState<
+    string | null
+  >(null)
+
+  useEffect(() => {
+    void project.slug
+    if (!open || activeThreadId) {
+      setCleanupTargetThreadId(null)
+    }
+  }, [project.slug, open, activeThreadId])
+
+  useEffect(() => {
+    void project.slug
+    setCleanupTargetThreadId(null)
+  }, [project.slug])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,
@@ -191,6 +207,13 @@ export function OverviewCard({
   const activeThread = activeThreadId
     ? (threads.find((item) => item.id === activeThreadId) ?? null)
     : null
+  const cleanupTargetThread =
+    cleanupTargetThreadId && !activeThread
+      ? (threads.find(
+          (item) =>
+            item.id === cleanupTargetThreadId && !item.worktreeCleanedAt,
+        ) ?? null)
+      : null
 
   return (
     <>
@@ -328,6 +351,9 @@ export function OverviewCard({
                     searchQuery={searchQuery}
                     onSearchQueryChange={setSearchQuery}
                     onOpenThread={onSelectThread}
+                    onCleanupWorktree={(thread) =>
+                      setCleanupTargetThreadId(thread.id)
+                    }
                   />
                 </div>
               ) : activeTab === 'library' ? (
@@ -359,6 +385,11 @@ export function OverviewCard({
           )}
         </div>
       </ResizableRightDrawer>
+      <ProjectThreadWorktreeCleanupDialog
+        projectSlug={project.slug}
+        thread={cleanupTargetThread}
+        onClose={() => setCleanupTargetThreadId(null)}
+      />
     </>
   )
 }

@@ -28,24 +28,26 @@ export type SimpleMessageKey =
   | "projects.settings.nav.memory" | "projects.settings.nav.routines"
   | "projects.settings.workerThreads" | "projects.setup.submitVerifySave"
   | "projects.v2.ask.conflictRefreshed" | "projects.v2.ask.heading"
+  | "projects.v2.delete.cleanupCheckboxDescAll" | "projects.v2.delete.cleanupCheckboxDescPreserved"
   | "projects.v2.delete.cleanWorktrees" | "projects.v2.delete.confirmButton"
   | "projects.v2.delete.desc" | "projects.v2.delete.inspectingWorktrees"
   | "projects.v2.delete.unmerged" | "projects.v2.forwarded.stateCompleted"
   | "projects.v2.forwarded.stateFailed" | "projects.v2.forwarded.stateWaiting"
   | "projects.v2.forwarded.threadUpdateGeneric" | "projects.v2.fullscreen.closeAria"
   | "projects.v2.fullscreen.unavailable" | "projects.v2.fullscreen.waking"
-  | "projects.v2.library.addButton" | "projects.v2.library.addMenuAria"
-  | "projects.v2.library.brokenLinked" | "projects.v2.library.collapseFolder"
-  | "projects.v2.library.colModified" | "projects.v2.library.colName"
-  | "projects.v2.library.colSize" | "projects.v2.library.dropHint" | "projects.v2.library.empty"
-  | "projects.v2.library.emptyFiltered" | "projects.v2.library.expandFolder"
-  | "projects.v2.library.filterAll" | "projects.v2.library.filterButton"
-  | "projects.v2.library.filterCode" | "projects.v2.library.filterFolders"
-  | "projects.v2.library.filterImages" | "projects.v2.library.filterJson"
-  | "projects.v2.library.filterMarkdown" | "projects.v2.library.filterOther"
-  | "projects.v2.library.gridView" | "projects.v2.library.linkedBadge"
-  | "projects.v2.library.linkedFolderLabel" | "projects.v2.library.linkLocalFolder"
-  | "projects.v2.library.listView" | "projects.v2.library.loading" | "projects.v2.library.newFolder"
+  | "projects.v2.fullscreen.worktreeCleanedDesc" | "projects.v2.library.addButton"
+  | "projects.v2.library.addMenuAria" | "projects.v2.library.brokenLinked"
+  | "projects.v2.library.collapseFolder" | "projects.v2.library.colModified"
+  | "projects.v2.library.colName" | "projects.v2.library.colSize" | "projects.v2.library.dropHint"
+  | "projects.v2.library.empty" | "projects.v2.library.emptyFiltered"
+  | "projects.v2.library.expandFolder" | "projects.v2.library.filterAll"
+  | "projects.v2.library.filterButton" | "projects.v2.library.filterCode"
+  | "projects.v2.library.filterFolders" | "projects.v2.library.filterImages"
+  | "projects.v2.library.filterJson" | "projects.v2.library.filterMarkdown"
+  | "projects.v2.library.filterOther" | "projects.v2.library.gridView"
+  | "projects.v2.library.linkedBadge" | "projects.v2.library.linkedFolderLabel"
+  | "projects.v2.library.linkLocalFolder" | "projects.v2.library.listView"
+  | "projects.v2.library.loading" | "projects.v2.library.newFolder"
   | "projects.v2.library.newFolderCreate" | "projects.v2.library.newFolderDesc"
   | "projects.v2.library.newFolderLabel" | "projects.v2.library.newFolderPlaceholder"
   | "projects.v2.library.newFolderTitle" | "projects.v2.library.openSourceThread"
@@ -140,11 +142,13 @@ export type SimpleMessageKey =
   | "projects.v2.settings.useAccountMemoryTitle" | "projects.v2.settings.worktreeRuntimeTitle"
   | "projects.v2.sidebar.archive" | "projects.v2.sidebar.delete" | "projects.v2.sidebar.pin"
   | "projects.v2.sidebar.pinnedAria" | "projects.v2.sidebar.rename" | "projects.v2.sidebar.unpin"
-  | "projects.v2.thread.emptyConversation" | "projects.v2.thread.forwardedPrompt"
-  | "projects.v2.thread.fullSession" | "projects.v2.thread.openFullscreenAria"
-  | "projects.v2.thread.openFullSession" | "projects.v2.thread.pin" | "projects.v2.thread.resolve"
-  | "projects.v2.thread.steerPlaceholder" | "projects.v2.thread.steerSend"
-  | "projects.v2.thread.unpin" | "projects.v2.thread.waking" | "projects.v2.threads.empty"
+  | "projects.v2.thread.cleanupWorktree" | "projects.v2.thread.emptyConversation"
+  | "projects.v2.thread.forwardedPrompt" | "projects.v2.thread.fullSession"
+  | "projects.v2.thread.openFullscreenAria" | "projects.v2.thread.openFullSession"
+  | "projects.v2.thread.pin" | "projects.v2.thread.reopen" | "projects.v2.thread.reopening"
+  | "projects.v2.thread.resolve" | "projects.v2.thread.steerPlaceholder"
+  | "projects.v2.thread.steerSend" | "projects.v2.thread.unpin" | "projects.v2.thread.waking"
+  | "projects.v2.thread.worktreeCleanedHint" | "projects.v2.threads.empty"
   | "projects.v2.threads.groupDone" | "projects.v2.threads.groupReady"
   | "projects.v2.threads.groupWaiting" | "projects.v2.threads.groupWorking"
   | "projects.v2.threads.newThreadAria" | "projects.v2.threads.noMatches"
@@ -152,12 +156,17 @@ export type SimpleMessageKey =
   | "projects.v2.threads.sortEngine" | "projects.v2.threads.sortPriority"
   | "projects.v2.threads.stepDone" | "projects.v2.threads.stepReady"
   | "projects.v2.threads.stepWaiting" | "projects.v2.threads.stepWorking"
-  | "projects.v2.threads.tasksAria" | "projects.v2.threads.tasksHeading"
-  | "projects.v2.topbar.handoffHint" | "projects.v2.topbar.handoffMain"
-  | "projects.v2.topbar.messageAnotherProject" | "projects.v2.topbar.moreAria"
-  | "projects.v2.topbar.overview" | "projects.v2.topbar.overviewToggleTitle"
-  | "projects.v2.topbar.previousMains" | "projects.v2.topbar.settingsAria"
-  | "projects.v2.workspace.loading"
+  | "projects.v2.threads.stepWorktreeCleaned" | "projects.v2.threads.tasksAria"
+  | "projects.v2.threads.tasksHeading" | "projects.v2.topbar.handoffHint"
+  | "projects.v2.topbar.handoffMain" | "projects.v2.topbar.messageAnotherProject"
+  | "projects.v2.topbar.moreAria" | "projects.v2.topbar.overview"
+  | "projects.v2.topbar.overviewToggleTitle" | "projects.v2.topbar.previousMains"
+  | "projects.v2.topbar.settingsAria" | "projects.v2.workspace.loading"
+  | "projects.v2.worktreeCleanup.alreadyMissingHint" | "projects.v2.worktreeCleanup.confirmButton"
+  | "projects.v2.worktreeCleanup.errorDirty" | "projects.v2.worktreeCleanup.errorInUse"
+  | "projects.v2.worktreeCleanup.errorNotDone" | "projects.v2.worktreeCleanup.errorUnmanaged"
+  | "projects.v2.worktreeCleanup.errorUnmerged" | "projects.v2.worktreeCleanup.inspectUnavailable"
+  | "projects.v2.worktreeCleanup.title"
 
 export interface ParameterizedMessageParams {
   readonly "projects.memory.editor.deletedUndo": { readonly name: string | number }
@@ -172,6 +181,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.settings.dialogAria": { readonly title: string | number }
   readonly "projects.setup.filesHint": { readonly authFile: string | number; readonly configFile: string | number }
   readonly "projects.v2.ask.lockVersion": { readonly version: string | number }
+  readonly "projects.v2.delete.cleanupCheckboxTitle": { readonly count: number }
   readonly "projects.v2.delete.dirtyFiles": { readonly count: number }
   readonly "projects.v2.delete.inspectionFailed": { readonly count: number }
   readonly "projects.v2.delete.riskyWarning": { readonly count: number }
@@ -216,4 +226,6 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.settings.repoRemoveAria": { readonly path: string | number }
   readonly "projects.v2.settings.saveChanges": { readonly shortcut: string | number }
   readonly "projects.v2.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
+  readonly "projects.v2.worktreeCleanup.desc": { readonly title: string | number }
+  readonly "projects.v2.worktreeCleanup.errorGeneric": { readonly reason: string | number }
 }

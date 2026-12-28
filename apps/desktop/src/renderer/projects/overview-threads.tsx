@@ -10,7 +10,7 @@
  *   when `todoSummary !== null && todoSummary.total > 0` — ZERO placeholder when null!
  */
 
-import { ChevronDown, ChevronRight, GitPullRequest } from 'lucide-react'
+import { ChevronDown, ChevronRight, GitPullRequest, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -112,6 +112,9 @@ function resolveThreadStepText(
   if (effectiveStatus === 'ready_for_review') {
     return thread.branch || t('projects.v2.threads.stepReady')
   }
+  if (thread.worktreeCleanedAt) {
+    return t('projects.v2.threads.stepWorktreeCleaned')
+  }
   return thread.branch || t('projects.v2.threads.stepDone')
 }
 
@@ -124,6 +127,7 @@ export function OverviewThreadsTab({
   searchQuery,
   onSearchQueryChange,
   onOpenThread,
+  onCleanupWorktree,
 }: {
   threads: readonly ProjectThreadRef[]
   terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
@@ -133,6 +137,7 @@ export function OverviewThreadsTab({
   searchQuery: string
   onSearchQueryChange: (next: string) => void
   onOpenThread: (threadId: string) => void
+  onCleanupWorktree?: (thread: ProjectThreadRef) => void
 }) {
   const { t } = useI18n()
   const [sortMode, setSortMode] = useState<ThreadsSortMode>('priority')
@@ -302,109 +307,143 @@ export function OverviewThreadsTab({
               </button>
 
               {!isCollapsed
-                ? group.items.map(({ thread, terminal, step }) => {
-                    const todo = todosByThreadId[thread.id] ?? null
-                    const hasNativeTodo = Boolean(todo && todo.total > 0)
-                    const popOpen =
-                      hasNativeTodo && openTasksPopId === thread.id
-                    const pr = worktreeMetaById.get(thread.id)?.pr ?? null
-                    const activityMs =
-                      terminal?.status_ms ??
-                      thread.updatedAt ??
-                      thread.createdAt
-                    const relTime = formatHerdrRelativeTime(activityMs, now, t)
+                ? group.items.map(
+                    ({ thread, terminal, effectiveStatus, step }) => {
+                      const todo = todosByThreadId[thread.id] ?? null
+                      const hasNativeTodo = Boolean(todo && todo.total > 0)
+                      const popOpen =
+                        hasNativeTodo && openTasksPopId === thread.id
+                      const pr = worktreeMetaById.get(thread.id)?.pr ?? null
+                      const canCleanupRow = Boolean(
+                        effectiveStatus === 'done' &&
+                          thread.worktreePath?.trim() &&
+                          !thread.worktreeCleanedAt &&
+                          onCleanupWorktree,
+                      )
+                      const activityMs =
+                        terminal?.status_ms ??
+                        thread.updatedAt ??
+                        thread.createdAt
+                      const relTime = formatHerdrRelativeTime(
+                        activityMs,
+                        now,
+                        t,
+                      )
 
-                    return (
-                      <div key={thread.id} className={styles.threadRowWrap}>
-                        <div className={styles.threadRow}>
-                          <button
-                            type="button"
-                            className={styles.threadRowBtn}
-                            data-thread-row={thread.id}
-                            onClick={() => onOpenThread(thread.id)}
-                          >
-                            <AgentIcon engine={thread.engine} size={14} />
-                            <div className={styles.threadRowMain}>
-                              <span className={styles.threadRowTitle}>
-                                {thread.title}
-                              </span>
-                              <span className={styles.threadRowStep}>
-                                {step}
-                              </span>
-                            </div>
-                          </button>
-                          <div className={styles.threadRowRight}>
-                            {hasNativeTodo && todo ? (
-                              <button
-                                type="button"
-                                className={styles.progressPill}
-                                data-open={popOpen ? 'true' : undefined}
-                                data-thread-todo-pill={thread.id}
-                                aria-expanded={popOpen}
-                                title={t('projects.v2.threads.todoPillTitle', {
-                                  done: todo.completed,
-                                  total: todo.total,
-                                })}
-                                onClick={() =>
-                                  setOpenTasksPopId((cur) =>
-                                    cur === thread.id ? null : thread.id,
-                                  )
-                                }
-                              >
-                                <ProgressRing
-                                  done={todo.completed}
-                                  total={todo.total}
-                                />
-                                <span>
-                                  {todo.completed}/{todo.total}
+                      return (
+                        <div key={thread.id} className={styles.threadRowWrap}>
+                          <div className={styles.threadRow}>
+                            <button
+                              type="button"
+                              className={styles.threadRowBtn}
+                              data-thread-row={thread.id}
+                              onClick={() => onOpenThread(thread.id)}
+                            >
+                              <AgentIcon engine={thread.engine} size={14} />
+                              <div className={styles.threadRowMain}>
+                                <span className={styles.threadRowTitle}>
+                                  {thread.title}
                                 </span>
-                              </button>
-                            ) : pr ? (
-                              <>
-                                <span
-                                  className={styles.prPill}
-                                  data-thread-pr-pill={pr.number}
-                                  title={`#${pr.number} · ${pr.state}`}
+                                <span className={styles.threadRowStep}>
+                                  {step}
+                                </span>
+                              </div>
+                            </button>
+                            <div className={styles.threadRowRight}>
+                              {hasNativeTodo && todo ? (
+                                <button
+                                  type="button"
+                                  className={styles.progressPill}
+                                  data-open={popOpen ? 'true' : undefined}
+                                  data-thread-todo-pill={thread.id}
+                                  aria-expanded={popOpen}
+                                  title={t(
+                                    'projects.v2.threads.todoPillTitle',
+                                    {
+                                      done: todo.completed,
+                                      total: todo.total,
+                                    },
+                                  )}
+                                  onClick={() =>
+                                    setOpenTasksPopId((cur) =>
+                                      cur === thread.id ? null : thread.id,
+                                    )
+                                  }
                                 >
-                                  <GitPullRequest
-                                    size={11}
-                                    aria-hidden="true"
+                                  <ProgressRing
+                                    done={todo.completed}
+                                    total={todo.total}
                                   />
-                                  <span>#{pr.number}</span>
+                                  <span>
+                                    {todo.completed}/{todo.total}
+                                  </span>
+                                </button>
+                              ) : pr ? (
+                                <>
                                   <span
-                                    className={cn(
-                                      'size-[6px] rounded-full',
-                                      pr.ci === 'failing'
-                                        ? 'bg-accent'
-                                        : pr.ci === 'passing' ||
-                                            pr.state === 'MERGED'
-                                          ? 'bg-done'
-                                          : 'bg-subtle',
-                                    )}
-                                    aria-hidden="true"
-                                  />
-                                </span>
+                                    className={styles.prPill}
+                                    data-thread-pr-pill={pr.number}
+                                    title={`#${pr.number} · ${pr.state}`}
+                                  >
+                                    <GitPullRequest
+                                      size={11}
+                                      aria-hidden="true"
+                                    />
+                                    <span>#{pr.number}</span>
+                                    <span
+                                      className={cn(
+                                        'size-[6px] rounded-full',
+                                        pr.ci === 'failing'
+                                          ? 'bg-accent'
+                                          : pr.ci === 'passing' ||
+                                              pr.state === 'MERGED'
+                                            ? 'bg-done'
+                                            : 'bg-subtle',
+                                      )}
+                                      aria-hidden="true"
+                                    />
+                                  </span>
+                                  <span className={styles.threadRowTime}>
+                                    {relTime}
+                                  </span>
+                                </>
+                              ) : (
                                 <span className={styles.threadRowTime}>
                                   {relTime}
                                 </span>
-                              </>
-                            ) : (
-                              <span className={styles.threadRowTime}>
-                                {relTime}
-                              </span>
-                            )}
+                              )}
+                              {canCleanupRow && onCleanupWorktree ? (
+                                <button
+                                  type="button"
+                                  className="inline-flex items-center justify-center w-0 h-6 p-0 border-0 rounded-[6px] overflow-hidden bg-transparent text-subtle opacity-0 group-hover/row:w-6 group-hover/row:opacity-100 focus-visible:w-6 focus-visible:opacity-100 hover:bg-fill-quiet hover:text-ink cursor-default [transition:opacity_110ms_var(--vela-ease-standard),width_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)]"
+                                  aria-label={t(
+                                    'projects.v2.thread.cleanupWorktree',
+                                  )}
+                                  title={t(
+                                    'projects.v2.thread.cleanupWorktree',
+                                  )}
+                                  data-thread-row-cleanup={thread.id}
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    onCleanupWorktree(thread)
+                                  }}
+                                >
+                                  <Trash2 size={12.5} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
+                          {popOpen && todo ? (
+                            <TasksPopover
+                              threadId={thread.id}
+                              todo={todo}
+                              onClose={() => setOpenTasksPopId(null)}
+                            />
+                          ) : null}
                         </div>
-                        {popOpen && todo ? (
-                          <TasksPopover
-                            threadId={thread.id}
-                            todo={todo}
-                            onClose={() => setOpenTasksPopId(null)}
-                          />
-                        ) : null}
-                      </div>
-                    )
-                  })
+                      )
+                    },
+                  )
                 : null}
             </section>
           )
