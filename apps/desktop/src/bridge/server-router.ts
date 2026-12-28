@@ -126,6 +126,8 @@ export function mountBridgeRouterSession(params: {
     })
     ownedCleanups.push(() => oaClient.dispose())
     ownedHandles.push(registerOpenArtifactsDomain(router, { client: oaClient }))
+    // Never block Bridge startup when the shared local daemon is absent.
+    void oaClient.start()
   }
   ownedHandles.push(
     registerBridgeDomain(router, bridgeHandlers, { replace: true }),

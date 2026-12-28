@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createBridgeUiCompiler } from '../src/bridge/intelligent-ui.ts'
+import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import { createArtifactRegistry } from '../src/main/artifacts/registry.ts'
 import { createArtifactWorkspaceProxy } from '../src/main/artifacts/workspace-proxy.ts'
@@ -23,6 +24,7 @@ import { createPoolMdxPreviewRenderer } from '../src/shared/intelligent-ui/mdx-p
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 const activePools: IntelligentUiPool[] = []
 const activeOaClients: OpenArtifactsClient[] = []
+const activeBridges: BridgeServer[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
@@ -32,6 +34,9 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(async () => {
+  for (const bridge of activeBridges.splice(0)) {
+    await bridge.dispose()
+  }
   for (const pool of activePools.splice(0)) {
     await pool.dispose()
   }
@@ -253,5 +258,45 @@ describe('Slice 4 (#1308): single IntelligentUiPool + Electron-free models/artif
     artifactsHandle.dispose()
     registry.dispose()
     modelsHandle.dispose()
+  })
+
+  test('standalone createBridgeServer resolves default VELA_AGENT_DIR for models domain when velaAgentDir and herdrOptions.home are omitted', async () => {
+    const configDir = makeTempDir('vela-s4-bridge-cfg-')
+    const fallbackAgentDir = makeTempDir('vela-s4-default-agent-')
+    const prevAgentDir = process.env.VELA_AGENT_DIR
+    process.env.VELA_AGENT_DIR = fallbackAgentDir
+    try {
+      const bridge = await createBridgeServer({
+        host: '127.0.0.1',
+        port: 0,
+        serverName: 'Standalone Default AgentDir Test',
+        configOptions: { configPath: join(configDir, 'mobile-bridge.json') },
+        herdrOptions: { socketPath: join(configDir, 'missing.sock') },
+        notificationEnv: { VELA_OPEN_ARTIFACTS: 'off' },
+        heartbeatIntervalMs: 0,
+      })
+      activeBridges.push(bridge)
+
+      expect(bridge.router.hasDomain('models')).toBe(true)
+      expect(bridge.router.hasDomain('artifacts')).toBe(true)
+      expect(bridge.router.hasDomain('openArtifacts')).toBe(true)
+
+      const state = (await bridge.router.dispatch(
+        'models',
+        { method: 'getState' },
+        { caller: 'bridge' },
+      )) as { folder: string }
+      expect(state.folder).toBe(fallbackAgentDir)
+
+      const oaStatus = (await bridge.router.dispatch(
+        'openArtifacts',
+        { method: 'getStatus' },
+        { caller: 'bridge' },
+      )) as { state: string }
+      expect(oaStatus.state).toBe('disabled')
+    } finally {
+      if (prevAgentDir === undefined) delete process.env.VELA_AGENT_DIR
+      else process.env.VELA_AGENT_DIR = prevAgentDir
+    }
   })
 })

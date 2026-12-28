@@ -6,6 +6,7 @@
  */
 
 import type { AddressInfo } from 'node:net'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
@@ -169,10 +170,12 @@ export async function createBridgeServer(
 
   const resolvedUserDataDir = options.userDataDir ?? dirname(configPath)
   const resolvedVelaAgentDir =
-    options.velaAgentDir ??
+    options.velaAgentDir?.trim() ||
     (options.herdrOptions?.home
       ? join(options.herdrOptions.home, '.vela')
-      : undefined)
+      : undefined) ||
+    process.env.VELA_AGENT_DIR?.trim() ||
+    join(homedir(), '.vela')
 
   const needsOwnedUsage =
     !options.usageService && !options.router?.hasDomain('usage')
