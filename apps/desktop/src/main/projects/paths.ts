@@ -46,6 +46,7 @@ export type VelaProjectsRootLayout = {
   accountMemoryIndexFile: string
   p2pGrantsFile: string
   projectsSockFile: string
+  rpcTokensFile: string
 }
 
 export type ProjectLayout = {
@@ -507,6 +508,10 @@ export function resolveProjectsRootLayout(
     agentDir,
     join(agentDir, 'projects.sock'),
   )
+  const rpcTokensFile = assertContainedPath(
+    agentDir,
+    join(agentDir, '.projects-rpc-tokens.json'),
+  )
   return {
     agentDir,
     projectsRoot,
@@ -514,6 +519,7 @@ export function resolveProjectsRootLayout(
     accountMemoryIndexFile,
     p2pGrantsFile,
     projectsSockFile,
+    rpcTokensFile,
   }
 }
 

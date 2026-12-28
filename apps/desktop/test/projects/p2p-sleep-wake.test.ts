@@ -328,5 +328,103 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     expect(
       runtime.rpcAuth.verifyToken(fallbackEnv.VELA_PROJECT_TOKEN!),
     ).toMatchObject({ projectSlug: 'proj-b', role: 'main' })
+
+    // 4. Direct HerdrSleepService.ensureAwakeForSend() / wakeTerminal() on sleeping Project Main & Worker
+    //    delegates through ProjectSleepPolicy (preserving VELA_PROJECT_TOKEN, env, labels & store addresses).
+    const sleptMainForDirect = await sleepService.sleepTerminal(fallbackAddr, {
+      manual: true,
+    })
+    expect(sleptMainForDirect.slept).toBe(true)
+    const directWokenMainAddr =
+      await sleepService.ensureAwakeForSend(fallbackAddr)
+    expect(directWokenMainAddr).not.toBe(fallbackAddr)
+    const directMainEnv = envsByAddr.get(directWokenMainAddr)!
+    expect(directMainEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
+    expect(directMainEnv.VELA_PROJECT_API).toBe('http://127.0.0.1:49999')
+    expect(directMainEnv.VELA_PROJECT_ROLE).toBe('main')
+    expect(directMainEnv.VELA_PROJECT_SLUG).toBe('proj-b')
+    expect(directMainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(directMainEnv.VELA_PROJECT_TOKEN).not.toBe(
+      fallbackEnv.VELA_PROJECT_TOKEN,
+    )
+    expect(
+      runtime.rpcAuth.verifyToken(fallbackEnv.VELA_PROJECT_TOKEN!),
+    ).toBeNull()
+    expect(
+      runtime.rpcAuth.verifyToken(directMainEnv.VELA_PROJECT_TOKEN!),
+    ).toMatchObject({ projectSlug: 'proj-b', role: 'main' })
+    expect(terminals.get(directWokenMainAddr)?.labels['vela.project']).toBe(
+      'proj-b',
+    )
+    expect(terminals.get(directWokenMainAddr)?.labels['vela.role']).toBe('main')
+    expect((await runtime.getProject('proj-b'))?.mainTerminalAddress).toBe(
+      directWokenMainAddr,
+    )
+
+    // Sleep active worker and wake directly via HerdrSleepService.ensureAwakeForSend()
+    expect(wokenWorker.woken).toBe(true)
+    const liveWorkerAddr = wokenWorker.woken ? wokenWorker.terminal.address : ''
+    const prevWorkerToken = envsByAddr.get(liveWorkerAddr)!.VELA_PROJECT_TOKEN!
+    const sleptWorkerForDirect = await runtime.sleepThread(
+      'proj-b',
+      worker.thread.id,
+      { manual: true },
+    )
+    expect(sleptWorkerForDirect.slept).toBe(true)
+    const directWokenWorkerAddr =
+      await sleepService.ensureAwakeForSend(liveWorkerAddr)
+    expect(directWokenWorkerAddr).not.toBe(liveWorkerAddr)
+    const directWorkerEnv = envsByAddr.get(directWokenWorkerAddr)!
+    expect(directWorkerEnv.VELA_PROJECT_SOCK).toBe(
+      runtime.root.projectsSockFile,
+    )
+    expect(directWorkerEnv.VELA_PROJECT_ROLE).toBe('thread')
+    expect(directWorkerEnv.VELA_PROJECT_SLUG).toBe('proj-b')
+    expect(directWorkerEnv.VELA_THREAD_ID).toBe(worker.thread.id)
+    expect(directWorkerEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(directWorkerEnv.VELA_PROJECT_TOKEN).not.toBe(prevWorkerToken)
+    expect(
+      runtime.rpcAuth.verifyToken(directWorkerEnv.VELA_PROJECT_TOKEN!),
+    ).toMatchObject({
+      projectSlug: 'proj-b',
+      threadId: worker.thread.id,
+      role: 'thread',
+    })
+    expect(terminals.get(directWokenWorkerAddr)?.labels['vela.project']).toBe(
+      'proj-b',
+    )
+    expect(terminals.get(directWokenWorkerAddr)?.labels['vela.thread']).toBe(
+      worker.thread.id,
+    )
+    const updatedThreads = await runtime.listThreads('proj-b')
+    expect(
+      updatedThreads.find((t) => t.id === worker.thread.id)?.terminalAddress,
+    ).toBe(directWokenWorkerAddr)
+
+    // 5. Non-project terminal still wakes normally via HerdrSleepService without project env
+    const plainTerm = await runTerm({
+      argv: ['pi'],
+      cwd: repoDir,
+      keep: true,
+    })
+    const sleptPlain = await sleepService.sleepTerminal(plainTerm.address, {
+      manual: true,
+    })
+    expect(sleptPlain.slept).toBe(true)
+    const wokenPlainAddr = await sleepService.ensureAwakeForSend(
+      plainTerm.address,
+    )
+    expect(wokenPlainAddr).not.toBe(plainTerm.address)
+    expect(envsByAddr.get(wokenPlainAddr)?.VELA_PROJECT_TOKEN).toBeUndefined()
+
+    // 6. Archived project sleeping terminal fails closed instead of waking unauthenticated
+    const sleptBeforeArchive = await sleepService.sleepTerminal(
+      directWokenMainAddr,
+      { manual: true },
+    )
+    expect(sleptBeforeArchive.slept).toBe(true)
+    await runtime.archiveProject('proj-b')
+    const archivedWake = await sleepService.wakeTerminal(directWokenMainAddr)
+    expect(archivedWake).toEqual({ woken: false, reason: 'project_archived' })
   })
 })

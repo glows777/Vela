@@ -26,7 +26,18 @@ import {
   timingSafeEqual,
 } from 'node:crypto'
 import type { ProjectRole } from '../../shared/projects.ts'
-import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import {
+  authorizeProjectRpcRequest,
+  ProjectRpcAuthError,
+  type ProjectRpcAuthorizeOptions,
+} from './rpc-auth-acl.ts'
+import {
+  loadPersistedRpcTokens,
+  type ProjectRpcTokenStorage,
+  type ProjectScopedTokenClaims,
+  type StoredRpcTokenEntry,
+  savePersistedRpcTokens,
+} from './rpc-auth-store.ts'
 
 const TOKEN_PREFIX = 'vpt_'
 const TOKEN_RANDOM_BYTES = 32
@@ -34,14 +45,11 @@ const MAX_TOKEN_LENGTH = 256
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars and whitespace in bearer tokens
 const INVALID_TOKEN_CHARS_RE = /[\x00-\x20\x7f]/
 
-export type ProjectScopedTokenClaims = {
-  readonly tokenId: string
-  readonly projectId: string
-  readonly projectSlug: string
-  readonly threadId: string
-  readonly role: ProjectRole
-  readonly issuedAt: number
-  readonly expiresAt?: number
+export {
+  ProjectRpcAuthError,
+  type ProjectRpcAuthorizeOptions,
+  type ProjectRpcTokenStorage,
+  type ProjectScopedTokenClaims,
 }
 
 export type MintProjectTokenInput = {
@@ -57,98 +65,11 @@ export type MintedProjectToken = {
   readonly claims: ProjectScopedTokenClaims
 }
 
-export class ProjectRpcAuthError extends BridgeRpcError {
-  readonly statusCode: 401 | 403
-
-  constructor(statusCode: 401 | 403, message: string) {
-    super('unauthorized', message)
-    this.name = 'ProjectRpcAuthError'
-    this.statusCode = statusCode
-  }
+export type ProjectRpcAuthOptions = {
+  now?: () => number
+  storage?: ProjectRpcTokenStorage | null
+  onPersistError?: (error: Error) => void
 }
-
-type StoredTokenEntry = {
-  readonly digest: Buffer
-  readonly claims: ProjectScopedTokenClaims
-}
-
-const THREAD_ALLOWED_METHODS = new Set<string>([
-  'info',
-  'threads',
-  'read',
-  'memory',
-  'library',
-  'instructions',
-])
-
-const MAIN_ALLOWED_METHODS = new Set<string>([
-  'info',
-  'threads',
-  'propose',
-  'spawn',
-  'read',
-  'steer',
-  'resolve',
-  'getApproval',
-  'sleepThread',
-  'wakeThread',
-  'memory',
-  'library',
-  'message',
-  'routines',
-  'handoff',
-  'instructions',
-])
-
-const THREAD_ALLOWED_MEMORY_ACTIONS = new Set<string>([
-  'list',
-  'read',
-  'search',
-  'save',
-  'quickAdd',
-  'lint',
-])
-
-const MAIN_ALLOWED_MEMORY_ACTIONS = new Set<string>([
-  'list',
-  'read',
-  'search',
-  'save',
-  'quickAdd',
-  'delete',
-  'lint',
-  'dream',
-])
-
-const MEMORY_MUTATING_ACTIONS = new Set<string>([
-  'save',
-  'quickAdd',
-  'delete',
-  'dream',
-])
-
-const THREAD_ALLOWED_LIBRARY_ACTIONS = new Set<string>([
-  'listTree',
-  'readFile',
-  'registerArtifact',
-])
-
-const MAIN_ALLOWED_LIBRARY_ACTIONS = new Set<string>([
-  'listTree',
-  'readFile',
-  'upload',
-  'createFolder',
-  'registerArtifact',
-  'removeEntry',
-])
-
-const MAIN_ALLOWED_MESSAGE_ACTIONS = new Set<string>([
-  'notify',
-  'ask',
-  'reply',
-  'listPendingApprovals',
-  'listGrants',
-])
 
 function sha256Buffer(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest()
@@ -162,43 +83,135 @@ export function extractBearerToken(
   return match?.[1] ?? null
 }
 
-function assertOwnProjectSlug(
-  claims: ProjectScopedTokenClaims,
-  requestedSlug: unknown,
-  fieldLabel: string,
-): void {
-  if (requestedSlug === undefined) return
-  if (
-    typeof requestedSlug !== 'string' ||
-    requestedSlug !== claims.projectSlug
-  ) {
-    throw new ProjectRpcAuthError(
-      403,
-      `Project token scoped to "${claims.projectSlug}" cannot access ${fieldLabel} "${String(requestedSlug)}".`,
-    )
-  }
-}
-
-export type ProjectRpcAuthorizeOptions = {
-  isAccountMemoryEnabled?: (projectSlug: string) => Promise<boolean> | boolean
-}
-
 /**
- * In-memory 256-bit scoped Bearer Token authority and fail-closed ACL enforcer.
+ * 256-bit scoped Bearer Token authority and fail-closed ACL enforcer.
+ * Stores ONLY SHA-256 digests + claims in memory and (optionally) atomically
+ * persists those digests (`0600`) across controller restarts.
  */
 export class ProjectRpcAuthService {
-  private readonly tokensById = new Map<string, StoredTokenEntry>()
+  private readonly tokensById = new Map<string, StoredRpcTokenEntry>()
+  private readonly pendingStartupTokenIds = new Set<string>()
   private readonly now: () => number
+  private readonly storage: ProjectRpcTokenStorage | null
+  private readonly onPersistError?: (error: Error) => void
+  private persistChain: Promise<void> = Promise.resolve()
+  private persistPending = false
+  private lastPersistError: Error | null = null
+  private loaded = false
+  private closing = false
+  private closed = false
 
-  constructor(options?: { now?: () => number }) {
+  constructor(options?: ProjectRpcAuthOptions) {
     this.now = options?.now ?? Date.now
+    this.storage = options?.storage ?? null
+    this.onPersistError = options?.onPersistError
   }
 
   get activeTokenCount(): number {
     return this.tokensById.size
   }
 
+  async load(): Promise<number> {
+    if (!this.storage || this.closed || this.closing || this.loaded) return 0
+    const entries = await loadPersistedRpcTokens(this.storage)
+    if (this.closed || this.closing) return 0
+    const nowMs = this.now()
+    let loadedCount = 0
+    let droppedExpired = false
+    for (const entry of entries) {
+      if (
+        entry.claims.expiresAt !== undefined &&
+        nowMs >= entry.claims.expiresAt
+      ) {
+        droppedExpired = true
+        continue
+      }
+      if (!this.tokensById.has(entry.claims.tokenId)) {
+        this.tokensById.set(entry.claims.tokenId, entry)
+        this.pendingStartupTokenIds.add(entry.claims.tokenId)
+        loadedCount++
+      }
+    }
+    this.loaded = true
+    if (droppedExpired) {
+      this.schedulePersist()
+      await this.flush()
+    }
+    return loadedCount
+  }
+
+  listPendingStartupTokens(): ProjectScopedTokenClaims[] {
+    const out: ProjectScopedTokenClaims[] = []
+    for (const id of this.pendingStartupTokenIds) {
+      const entry = this.tokensById.get(id)
+      if (!entry) {
+        this.pendingStartupTokenIds.delete(id)
+        continue
+      }
+      out.push({ ...entry.claims })
+    }
+    return out
+  }
+
+  markStartupTokenVerified(tokenId: string): void {
+    this.pendingStartupTokenIds.delete(tokenId)
+  }
+
+  async flush(): Promise<void> {
+    if (!this.storage) return
+    while (this.persistPending && !this.closed) {
+      await this.persistChain
+    }
+    await this.persistChain
+    if (this.lastPersistError) {
+      const error = this.lastPersistError
+      this.lastPersistError = null
+      throw error
+    }
+  }
+
+  /**
+   * Graceful controller shutdown: flushes pending token digest updates to disk
+   * and clears in-memory verification state without revoking persisted digests.
+   */
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closing = true
+    try {
+      await this.flush()
+    } finally {
+      this.closed = true
+      this.persistPending = false
+      this.tokensById.clear()
+      this.pendingStartupTokenIds.clear()
+    }
+  }
+
+  private schedulePersist(): void {
+    if (!this.storage || this.closed || this.closing || this.persistPending) {
+      return
+    }
+    this.persistPending = true
+    const storage = this.storage
+    this.persistChain = this.persistChain.then(async () => {
+      if (!this.persistPending || this.closed) return
+      this.persistPending = false
+      const snapshot = [...this.tokensById.values()]
+      try {
+        await savePersistedRpcTokens(storage, snapshot, this.now())
+        this.lastPersistError = null
+      } catch (cause) {
+        const error = cause instanceof Error ? cause : new Error(String(cause))
+        this.lastPersistError = error
+        this.onPersistError?.(error)
+      }
+    })
+  }
+
   mintToken(input: MintProjectTokenInput): MintedProjectToken {
+    if (this.closing || this.closed) {
+      throw new Error('ProjectRpcAuthService is closed and cannot mint tokens.')
+    }
     if (
       !input.projectId.trim() ||
       !input.projectSlug.trim() ||
@@ -230,6 +243,7 @@ export class ProjectRpcAuthService {
       digest: sha256Buffer(token),
       claims,
     })
+    this.schedulePersist()
     return { token, claims }
   }
 
@@ -249,7 +263,7 @@ export class ProjectRpcAuthService {
       return null
     }
     const candidateDigest = sha256Buffer(rawToken)
-    let matched: StoredTokenEntry | null = null
+    let matched: StoredRpcTokenEntry | null = null
     for (const entry of this.tokensById.values()) {
       if (timingSafeEqual(candidateDigest, entry.digest)) {
         matched = entry
@@ -261,6 +275,8 @@ export class ProjectRpcAuthService {
       this.now() >= matched.claims.expiresAt
     ) {
       this.tokensById.delete(matched.claims.tokenId)
+      this.pendingStartupTokenIds.delete(matched.claims.tokenId)
+      this.schedulePersist()
       return null
     }
     return { ...matched.claims }
@@ -275,7 +291,10 @@ export class ProjectRpcAuthService {
   }
 
   revokeToken(tokenId: string): boolean {
-    return this.tokensById.delete(tokenId)
+    const removed = this.tokensById.delete(tokenId)
+    this.pendingStartupTokenIds.delete(tokenId)
+    if (removed) this.schedulePersist()
+    return removed
   }
 
   revokeThreadTokens(projectSlug: string, threadId: string): number {
@@ -286,9 +305,11 @@ export class ProjectRpcAuthService {
         entry.claims.threadId === threadId
       ) {
         this.tokensById.delete(id)
+        this.pendingStartupTokenIds.delete(id)
         removed++
       }
     }
+    if (removed > 0) this.schedulePersist()
     return removed
   }
 
@@ -300,9 +321,11 @@ export class ProjectRpcAuthService {
         entry.claims.projectId === projectSlugOrId
       ) {
         this.tokensById.delete(id)
+        this.pendingStartupTokenIds.delete(id)
         removed++
       }
     }
+    if (removed > 0) this.schedulePersist()
     return removed
   }
 
@@ -319,15 +342,19 @@ export class ProjectRpcAuthService {
         entry.claims.threadId !== exceptThreadId
       ) {
         this.tokensById.delete(id)
+        this.pendingStartupTokenIds.delete(id)
         removed++
       }
     }
+    if (removed > 0) this.schedulePersist()
     return removed
   }
 
   revokeAll(): number {
     const count = this.tokensById.size
     this.tokensById.clear()
+    this.pendingStartupTokenIds.clear()
+    if (count > 0) this.schedulePersist()
     return count
   }
 
@@ -342,196 +369,6 @@ export class ProjectRpcAuthService {
     request: Record<string, unknown>,
     options?: ProjectRpcAuthorizeOptions,
   ): Promise<void> {
-    const allowedMethods =
-      claims.role === 'main' ? MAIN_ALLOWED_METHODS : THREAD_ALLOWED_METHODS
-    if (!allowedMethods.has(method)) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token with role "${claims.role}" is not authorized to invoke "projects.${method}".`,
-      )
-    }
-
-    if (method === 'message') {
-      this.authorizeMessageAction(claims, request)
-      return
-    }
-
-    // All non-P2P methods are strictly confined to the token's bound projectSlug.
-    assertOwnProjectSlug(claims, request.projectSlug, 'project')
-    if (
-      request.projectId !== undefined &&
-      request.projectId !== claims.projectId
-    ) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token scoped to "${claims.projectId}" cannot access projectId "${String(request.projectId)}".`,
-      )
-    }
-
-    if (method === 'spawn') {
-      if (request.repoPath !== undefined) {
-        throw new ProjectRpcAuthError(
-          403,
-          'Scoped project tokens cannot pass arbitrary repoPath; specify a configured repoId.',
-        )
-      }
-      if (request.bypassPermissions === true) {
-        throw new ProjectRpcAuthError(
-          403,
-          'Scoped project tokens cannot pass bypassPermissions: true on spawn.',
-        )
-      }
-      return
-    }
-
-    if (method === 'steer') {
-      if (request.force === true) {
-        throw new ProjectRpcAuthError(
-          403,
-          'Scoped project tokens cannot pass force: true on steer.',
-        )
-      }
-      return
-    }
-
-    if (method === 'propose' && Array.isArray(request.proposals)) {
-      for (const item of request.proposals) {
-        if (
-          item &&
-          typeof item === 'object' &&
-          (item as Record<string, unknown>).repoPath !== undefined
-        ) {
-          throw new ProjectRpcAuthError(
-            403,
-            'Scoped project tokens cannot pass arbitrary repoPath in proposals; specify a configured repoId.',
-          )
-        }
-      }
-      return
-    }
-
-    if (method === 'memory') {
-      await this.authorizeMemoryAction(claims, request, options)
-      return
-    }
-
-    if (method === 'library') {
-      this.authorizeLibraryAction(claims, request)
-      return
-    }
-
-    if (method === 'routines') {
-      const action = String(request.action ?? '')
-      if (action !== 'list') {
-        throw new ProjectRpcAuthError(
-          403,
-          `Scoped project tokens cannot invoke "projects.routines.${action}".`,
-        )
-      }
-      return
-    }
-
-    if (method === 'instructions') {
-      const action = String(request.action ?? '')
-      if (action !== 'read') {
-        throw new ProjectRpcAuthError(
-          403,
-          `Scoped project tokens cannot modify project instructions ("${action}").`,
-        )
-      }
-    }
-  }
-
-  private async authorizeMemoryAction(
-    claims: ProjectScopedTokenClaims,
-    request: Record<string, unknown>,
-    options?: ProjectRpcAuthorizeOptions,
-  ): Promise<void> {
-    const action = String(request.action ?? '')
-    const allowed =
-      claims.role === 'main'
-        ? MAIN_ALLOWED_MEMORY_ACTIONS
-        : THREAD_ALLOWED_MEMORY_ACTIONS
-    if (!allowed.has(action)) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token with role "${claims.role}" is not authorized to invoke "projects.memory.${action}".`,
-      )
-    }
-    if (request.layer === 'account' || request.includeAccount === true) {
-      if (request.layer === 'account' && MEMORY_MUTATING_ACTIONS.has(action)) {
-        throw new ProjectRpcAuthError(
-          403,
-          `Scoped project tokens cannot mutate account-layer memory ("${action}").`,
-        )
-      }
-      const allowedAccountRead = options?.isAccountMemoryEnabled
-        ? await options.isAccountMemoryEnabled(claims.projectSlug)
-        : false
-      if (!allowedAccountRead) {
-        throw new ProjectRpcAuthError(
-          403,
-          `Project "${claims.projectSlug}" does not have useAccountMemory enabled.`,
-        )
-      }
-    }
-  }
-
-  private authorizeLibraryAction(
-    claims: ProjectScopedTokenClaims,
-    request: Record<string, unknown>,
-  ): void {
-    const action = String(request.action ?? '')
-    const allowed =
-      claims.role === 'main'
-        ? MAIN_ALLOWED_LIBRARY_ACTIONS
-        : THREAD_ALLOWED_LIBRARY_ACTIONS
-    if (!allowed.has(action)) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token with role "${claims.role}" is not authorized to invoke "projects.library.${action}".`,
-      )
-    }
-    if (
-      (action === 'upload' || action === 'registerArtifact') &&
-      request.sourcePath !== undefined
-    ) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Scoped project tokens cannot pass host sourcePath on "projects.library.${action}"; send inline content instead.`,
-      )
-    }
-    if (action === 'removeEntry') {
-      const target =
-        typeof request.targetPath === 'string'
-          ? request.targetPath.trim().toLowerCase()
-          : ''
-      if (target === '@linked' || target.startsWith('@linked/')) {
-        throw new ProjectRpcAuthError(
-          403,
-          'Scoped project tokens cannot unlink or remove @linked host folders.',
-        )
-      }
-    }
-  }
-
-  private authorizeMessageAction(
-    claims: ProjectScopedTokenClaims,
-    request: Record<string, unknown>,
-  ): void {
-    const action = String(request.action ?? '')
-    if (claims.role !== 'main' || !MAIN_ALLOWED_MESSAGE_ACTIONS.has(action)) {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token with role "${claims.role}" is not authorized to invoke "projects.message.${action}".`,
-      )
-    }
-    if (action === 'notify' || action === 'ask' || action === 'reply') {
-      assertOwnProjectSlug(claims, request.fromProjectSlug, 'sender project')
-      return
-    }
-    if (action === 'listPendingApprovals' || action === 'listGrants') {
-      assertOwnProjectSlug(claims, request.projectSlug, 'project')
-    }
+    await authorizeProjectRpcRequest(claims, method, request, options)
   }
 }

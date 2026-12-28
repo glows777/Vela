@@ -45,6 +45,7 @@ import {
   detectResumableEngine,
   loadPersistedSleepRecords,
   quitAgentGracefully,
+  resolveRelaunchAliasTarget,
   resolveSleepSessionRef,
   type StoredSleepRecord,
   savePersistedSleepRecords,
@@ -138,6 +139,9 @@ export class HerdrSleepService {
     string,
     { target: string; expiresAtMs: number }
   >()
+  private wakeDelegate:
+    | ((address: string) => Promise<HerdrWakeTerminalResult | null>)
+    | null = null
 
   private sweepTimer: ReturnType<typeof setInterval> | undefined
   private sweeping = false
@@ -442,11 +446,25 @@ export class HerdrSleepService {
     }
   }
 
+  setWakeDelegate(
+    delegate:
+      | ((address: string) => Promise<HerdrWakeTerminalResult | null>)
+      | null,
+  ): void {
+    this.wakeDelegate = delegate
+  }
+
   async wakeTerminal(
     address: string,
     options?: { env?: Record<string, string> },
   ): Promise<HerdrWakeTerminalResult> {
     if (this.disposed) return { woken: false, reason: 'disposed' }
+    if (!options?.env && this.wakeDelegate) {
+      const pendingSleep = this.sleepOps.get(address)
+      if (pendingSleep) await pendingSleep
+      const delegated = await this.wakeDelegate(address)
+      if (delegated !== null) return delegated
+    }
     const existingWake = this.wakeOps.get(address)
     if (existingWake) return existingWake
 
@@ -460,30 +478,12 @@ export class HerdrSleepService {
   }
 
   resolveLiveAlias(address: string): string {
-    const nowMs = this.now()
-    const visited = new Set<string>([address])
-    let current = address
-    while (true) {
-      const entry = this.relaunchAliases.get(current)
-      if (!entry) break
-      if (nowMs >= entry.expiresAtMs) {
-        this.relaunchAliases.delete(current)
-        break
-      }
-      if (visited.has(entry.target)) break
-      visited.add(entry.target)
-      current = entry.target
-    }
-    if (current !== address) {
-      const live = this.opts.client
-        .getSnapshot()
-        .terminals.find((t) => t.address === current)
-      if (live && live.state !== 'live') {
-        this.relaunchAliases.delete(address)
-        return address
-      }
-    }
-    return current
+    return resolveRelaunchAliasTarget(
+      this.relaunchAliases,
+      address,
+      this.now(),
+      this.opts.client.getSnapshot().terminals,
+    )
   }
 
   async ensureAwakeForSend(address: string): Promise<string> {
@@ -673,6 +673,7 @@ export class HerdrSleepService {
     this.sleepOps.clear()
     this.wakeOps.clear()
     this.relaunchAliases.clear()
+    this.wakeDelegate = null
   }
 
   private pruneExpiredAliases(nowMs: number): void {

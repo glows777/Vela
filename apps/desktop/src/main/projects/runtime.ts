@@ -59,6 +59,7 @@ import {
 } from './runtime-helpers.ts'
 import {
   createProjectRuntimeSubsystems,
+  createProjectSleepWakeDelegate,
   disposeRuntimeSubsystems,
   executeRuntimeReconcilePass,
   ProjectTodoTracker,
@@ -114,6 +115,9 @@ export class ProjectRuntime {
   private readonly activeWakeKeyByThread = new Map<string, string>()
   private readonly persistedSessionLabels = new Set<string>()
   private readonly todoTracker: ProjectTodoTracker
+  private readonly sleepWakeDelegate: ReturnType<
+    typeof createProjectSleepWakeDelegate
+  >
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -164,6 +168,13 @@ export class ProjectRuntime {
       store: this.store,
       herdr: this.herdr,
       emit: (event) => this.emit(event),
+    })
+    this.sleepWakeDelegate = createProjectSleepWakeDelegate({
+      isDisposed: () => this.disposed,
+      store: this.store,
+      herdr: this.herdr,
+      sleepPolicy: this.sleepPolicy,
+      wakeThread: (slug, threadId) => this.wakeThread(slug, threadId),
     })
   }
 
@@ -234,7 +245,21 @@ export class ProjectRuntime {
       throw new Error('ProjectRuntime was disposed during start().')
     }
     this.lock = acquiredLock
+    try {
+      await this.rpcAuth.load()
+    } catch (error) {
+      this.lock = null
+      await acquiredLock.release().catch(() => {})
+      throw error
+    }
+    if (this.disposed) {
+      this.lock = null
+      await this.rpcAuth.close().catch(() => {})
+      await acquiredLock.release().catch(() => {})
+      throw new Error('ProjectRuntime was disposed during start().')
+    }
     this.started = true
+    this.herdr.sleepService?.setWakeDelegate?.(this.sleepWakeDelegate)
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const initialSnapshot = this.herdr.client.getSnapshot()
@@ -264,6 +289,7 @@ export class ProjectRuntime {
     this.disposePromise = (async () => {
       this.disposed = true
       this.started = false
+      this.herdr.sleepService?.setWakeDelegate?.(null)
       this.unsubscribeSnapshot?.()
       this.unsubscribeSnapshot = null
       this.unsubscribeTranscript?.()
@@ -423,6 +449,7 @@ export class ProjectRuntime {
     }
     if (patch.archived === true) {
       this.rpcAuth.revokeProjectTokens(project.slug)
+      await this.rpcAuth.flush()
     }
     return project
   }
@@ -430,6 +457,7 @@ export class ProjectRuntime {
   async archiveProject(slug: string) {
     const project = await this.mutateProject(this.store.archiveProject(slug))
     this.rpcAuth.revokeProjectTokens(project.slug)
+    await this.rpcAuth.flush()
     await this.p2pGateway.onProjectP2PDisabled(project.slug)
     return project
   }
@@ -443,6 +471,7 @@ export class ProjectRuntime {
     const deleted = await this.store.deleteProject(slug)
     if (deleted) {
       this.rpcAuth.revokeProjectTokens(slug)
+      await this.rpcAuth.flush()
       await this.p2pGateway.onProjectP2PDisabled(slug)
       this.emit({ type: 'project_deleted', slug })
     }
@@ -458,31 +487,49 @@ export class ProjectRuntime {
 
   launchMain(slug: string, opts?: LaunchMainOptions) {
     return this.runSerialized(async () => {
-      const result = await this.launcher.launchMain(slug, opts)
-      this.rpcAuth.revokeProjectRoleTokens(slug, 'main', result.threadId)
-      this.emit({ type: 'main_launched', result })
-      return result
+      try {
+        const result = await this.launcher.launchMain(slug, opts)
+        this.rpcAuth.revokeProjectRoleTokens(slug, 'main', result.threadId)
+        this.emit({ type: 'main_launched', result })
+        return result
+      } finally {
+        await this.rpcAuth
+          .flush()
+          .catch((cause) => this.reportBackgroundError(cause))
+      }
     })
   }
 
   handoffMain(slug: string, opts?: HandoffMainOptions) {
     return this.runSerialized(async () => {
-      const result = await this.handoff.handoffMain(slug, opts)
-      this.rpcAuth.revokeProjectRoleTokens(
-        slug,
-        'main',
-        result.launched.threadId,
-      )
-      this.emit({ type: 'main_handed_off', result })
-      return result
+      try {
+        const result = await this.handoff.handoffMain(slug, opts)
+        this.rpcAuth.revokeProjectRoleTokens(
+          slug,
+          'main',
+          result.launched.threadId,
+        )
+        this.emit({ type: 'main_handed_off', result })
+        return result
+      } finally {
+        await this.rpcAuth
+          .flush()
+          .catch((cause) => this.reportBackgroundError(cause))
+      }
     })
   }
 
   launchWorkerThread(slug: string, input: LaunchWorkerThreadInput) {
     return this.runSerialized(async () => {
-      const result = await this.orchestrator.spawnThread(slug, input)
-      this.emit({ type: 'thread_launched', result })
-      return result
+      try {
+        const result = await this.orchestrator.spawnThread(slug, input)
+        this.emit({ type: 'thread_launched', result })
+        return result
+      } finally {
+        await this.rpcAuth
+          .flush()
+          .catch((cause) => this.reportBackgroundError(cause))
+      }
     })
   }
 
@@ -589,18 +636,34 @@ export class ProjectRuntime {
     threadId: string,
     opts?: { manual?: boolean; reclaimZeroPty?: boolean },
   ) {
-    return this.runSerialized(() =>
-      this.sleepPolicy.sleepThread(slug, threadId, opts),
-    )
+    return this.runSerialized(async () => {
+      const result = await this.sleepPolicy.sleepThread(slug, threadId, opts)
+      if (result.slept) await this.rpcAuth.flush()
+      return result
+    })
   }
 
-  sweepIdleThreads() {
+  async sweepIdleThreads() {
     this.assertUsable()
-    return this.sleepPolicy.sweepIdleThreads()
+    const result = await this.sleepPolicy.sweepIdleThreads()
+    if (result.slept.length > 0) {
+      await this.rpcAuth
+        .flush()
+        .catch((cause) => this.reportBackgroundError(cause))
+    }
+    return result
   }
 
   wakeThread(slug: string, threadId: string) {
-    return this.runSerialized(() => this.sleepPolicy.wakeThread(slug, threadId))
+    return this.runSerialized(async () => {
+      try {
+        return await this.sleepPolicy.wakeThread(slug, threadId)
+      } finally {
+        await this.rpcAuth
+          .flush()
+          .catch((cause) => this.reportBackgroundError(cause))
+      }
+    })
   }
 
   adoptTerminal(
@@ -680,6 +743,7 @@ export class ProjectRuntime {
         }
       }
       this.rpcAuth.revokeThreadTokens(slug, threadId)
+      await this.rpcAuth.flush()
       return true
     })
   }

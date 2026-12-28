@@ -458,3 +458,32 @@ export async function wakeShellInPlace(input: {
   }
   return { woken: true, terminal: wokenTerminal }
 }
+
+export function resolveRelaunchAliasTarget(
+  aliases: Map<string, { target: string; expiresAtMs: number }>,
+  address: string,
+  nowMs: number,
+  terminals: readonly HerdrTerminal[],
+): string {
+  const visited = new Set<string>([address])
+  let current = address
+  while (true) {
+    const entry = aliases.get(current)
+    if (!entry) break
+    if (nowMs >= entry.expiresAtMs) {
+      aliases.delete(current)
+      break
+    }
+    if (visited.has(entry.target)) break
+    visited.add(entry.target)
+    current = entry.target
+  }
+  if (current !== address) {
+    const live = terminals.find((t) => t.address === current)
+    if (live && live.state !== 'live') {
+      aliases.delete(address)
+      return address
+    }
+  }
+  return current
+}
