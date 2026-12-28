@@ -364,12 +364,12 @@ export class ProjectRuntime {
 
   private trackAuthMutation<T>(fn: () => Promise<T>): Promise<T> {
     this.assertUsable()
-    const op = fn()
-    this.pendingAuthMutations.add(op)
-    void op.finally(() => {
-      this.pendingAuthMutations.delete(op)
+    let tracked!: Promise<T>
+    tracked = fn().finally(() => {
+      this.pendingAuthMutations.delete(tracked)
     })
-    return op
+    this.pendingAuthMutations.add(tracked)
+    return tracked
   }
 
   private assertUsable(): void {

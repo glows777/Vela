@@ -222,6 +222,8 @@ async function resolveProjectWakeTarget(
   if (labeledSlug) {
     const project = await store.getProject(labeledSlug).catch((error) => {
       if (isMissingProjectError(error)) return null
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.includes('Invalid project slug')) return null
       throw error
     })
     if (project) {
@@ -230,17 +232,20 @@ async function resolveProjectWakeTarget(
     }
   }
 
-  const projects = await store.listProjects({ includeArchived: true })
+  let projects: ProjectRecord[]
+  try {
+    projects = await store.listProjects({ includeArchived: true })
+  } catch (error) {
+    if (labeledSlug) throw error
+    return null
+  }
   for (const project of projects) {
     if (project.slug === labeledSlug) continue
     try {
       const hit = await checkProject(project)
       if (hit) return hit
     } catch (error) {
-      if (isMissingProjectError(error)) continue
-      // Only fail loudly if the target terminal itself is labeled for this project;
-      // never let an unrelated corrupt project break non-project Herdr wakes.
-      if (labeledSlug === project.slug) throw error
+      if (!isMissingProjectError(error)) continue
     }
   }
   return null

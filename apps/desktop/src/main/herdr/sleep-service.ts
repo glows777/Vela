@@ -494,26 +494,24 @@ export class HerdrSleepService {
     if (!options?.env && this.wakeDelegate) {
       const existingDelegated = this.delegatedWakeOps.get(address)
       if (existingDelegated) return existingDelegated
-      if (this.records.get(address)?.mode !== 'shell-in-place') {
-        const delegate = this.wakeDelegate
-        const task = (async (): Promise<HerdrWakeTerminalResult> => {
-          const pendingSleep = this.sleepOps.get(address)
-          if (pendingSleep) await pendingSleep
-          if (this.records.get(address)?.mode === 'shell-in-place') {
-            return await this.runTrackedWake(address, options)
-          }
-          const delegated = await delegate(address)
-          return delegated !== null
-            ? delegated
-            : await this.runTrackedWake(address, options)
-        })()
-        this.delegatedWakeOps.set(address, task)
-        try {
-          return await task
-        } finally {
-          if (this.delegatedWakeOps.get(address) === task) {
-            this.delegatedWakeOps.delete(address)
-          }
+      const delegate = this.wakeDelegate
+      const task = (async (): Promise<HerdrWakeTerminalResult> => {
+        const pendingSleep = this.sleepOps.get(address)
+        if (pendingSleep) await pendingSleep
+        if (this.records.get(address)?.mode === 'shell-in-place') {
+          return await this.runTrackedWake(address, options)
+        }
+        const delegated = await delegate(address)
+        return delegated !== null
+          ? delegated
+          : await this.runTrackedWake(address, options)
+      })()
+      this.delegatedWakeOps.set(address, task)
+      try {
+        return await task
+      } finally {
+        if (this.delegatedWakeOps.get(address) === task) {
+          this.delegatedWakeOps.delete(address)
         }
       }
     }

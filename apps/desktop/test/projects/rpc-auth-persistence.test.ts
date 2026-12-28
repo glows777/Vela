@@ -784,5 +784,21 @@ describe('Projects RPC scoped token digest persistence across restarts (#1284)',
     expect(archivedMidRun.ok).toBe(false)
     if (!archivedMidRun.ok) expect(archivedMidRun.status).toBe(401)
     expect(inst2.runtime.rpcAuth.verifyToken(liveWorkerToken)).toBeNull()
+
+    // 6. Rejected tracked auth mutations must never emit an unhandledRejection
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      await expect(
+        inst2.runtime.archiveProject('missing-slug-for-codex-p2'),
+      ).rejects.toThrow(/does not exist/i)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 })
