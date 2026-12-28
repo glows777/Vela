@@ -478,6 +478,43 @@ struct ProjectsV2StateAndFilterTests {
         let routineBody = try #require(routinePayload["routine"] as? [String: Any])
         #expect(routineBody["target"] as? String == "thread")
         #expect(routineBody["notifyMain"] as? Bool == true)
+
+        // Editing an existing routine on iOS must preserve Cron timezone and Webhook repo/filter
+        let cronPreserved = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: true,
+            cronExpression: " 0 10 * * 1-5 ",
+            webhookEvent: "pull_request",
+            existing: .cron(expression: "0 9 * * 1-5", timezone: "Asia/Shanghai")
+        )
+        #expect(cronPreserved == .cron(expression: "0 10 * * 1-5", timezone: "Asia/Shanghai"))
+
+        let webhookPreserved = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: false,
+            cronExpression: "0 9 * * *",
+            webhookEvent: " issues ",
+            existing: .webhook(event: "pull_request", repo: "glows777/Vela", filter: "action=opened,branch=main")
+        )
+        #expect(
+            webhookPreserved
+                == .webhook(event: "issues", repo: "glows777/Vela", filter: "action=opened,branch=main")
+        )
+
+        // Switching trigger modes or creating a new routine starts with clean nil metadata
+        let switchedToWebhook = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: false,
+            cronExpression: "0 9 * * *",
+            webhookEvent: "push",
+            existing: .cron(expression: "0 9 * * *", timezone: "Asia/Shanghai")
+        )
+        #expect(switchedToWebhook == .webhook(event: "push", repo: nil, filter: nil))
+
+        let createdCron = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: true,
+            cronExpression: "0 9 * * *",
+            webhookEvent: "pull_request",
+            existing: nil
+        )
+        #expect(createdCron == .cron(expression: "0 9 * * *", timezone: nil))
     }
 
     @Test("collectInlineCardIds extracts inline proposal and P2P IDs across turns and live preview to prevent dock duplicates")

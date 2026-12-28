@@ -371,6 +371,7 @@ export function ProjectMainPane({
   const pendingUpdatesBar =
     pendingMainUpdates.length > 0 ? (
       <ProjectPendingUpdatesBar
+        key={project.slug}
         projectSlug={project.slug}
         updates={pendingMainUpdates}
       />

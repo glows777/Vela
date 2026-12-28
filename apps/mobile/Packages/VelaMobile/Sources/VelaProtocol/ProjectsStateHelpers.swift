@@ -262,6 +262,38 @@ public enum ProjectsHelpers {
         scan(livePreview?.displaySegments)
         return ProjectInlineCardIds(proposalIds: proposalIds, p2pRequestIds: p2pIds)
     }
+
+    /// Constructs a `ProjectRoutineTrigger` when saving from the compact iOS routine editor,
+    /// preserving optional fields (`timezone`, `repo`, `filter`) from `existing` when saving in
+    /// the matching trigger mode so editing name, target, or Notify Main never drops them.
+    public static func submittedRoutineTrigger(
+        isCron: Bool,
+        cronExpression: String,
+        webhookEvent: String,
+        existing: ProjectRoutineTrigger?
+    ) -> ProjectRoutineTrigger {
+        if isCron {
+            let existingTimezone: String? = if case .cron(_, let tz) = existing { tz } else { nil }
+            return .cron(
+                expression: cronExpression.trimmingCharacters(in: .whitespacesAndNewlines),
+                timezone: existingTimezone
+            )
+        }
+        let existingRepo: String?
+        let existingFilter: String?
+        if case .webhook(_, let repo, let filter) = existing {
+            existingRepo = repo
+            existingFilter = filter
+        } else {
+            existingRepo = nil
+            existingFilter = nil
+        }
+        return .webhook(
+            event: webhookEvent.trimmingCharacters(in: .whitespacesAndNewlines),
+            repo: existingRepo,
+            filter: existingFilter
+        )
+    }
 }
 
 /// Pure, cross-platform reducer state mirroring `ProjectsSessionModel`'s cached live state so

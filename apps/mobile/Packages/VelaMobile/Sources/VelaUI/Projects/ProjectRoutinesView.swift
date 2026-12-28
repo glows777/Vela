@@ -518,12 +518,12 @@ private struct ProjectCreateRoutineSheet: View {
         errorMessage = nil
         defer { isSaving = false }
 
-        let trigger: ProjectRoutineTrigger = switch triggerMode {
-        case .cron:
-            .cron(expression: cronExpression.trimmingCharacters(in: .whitespacesAndNewlines), timezone: nil)
-        case .webhook:
-            .webhook(event: webhookEvent.trimmingCharacters(in: .whitespacesAndNewlines), repo: nil, filter: nil)
-        }
+        let trigger = ProjectsHelpers.submittedRoutineTrigger(
+            isCron: triggerMode == .cron,
+            cronExpression: cronExpression,
+            webhookEvent: webhookEvent,
+            existing: editing?.trigger
+        )
 
         do {
             _ = try await session.upsertProjectRoutine(
