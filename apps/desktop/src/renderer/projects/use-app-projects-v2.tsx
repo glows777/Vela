@@ -283,12 +283,14 @@ export function needsHerdrForView(
   creatingAgent: boolean,
   creatingFastAgent: boolean,
   projectSettingsOpen = false,
+  checkingOutPr = false,
 ): boolean {
   return (
     paletteOpen ||
     creatingAgent ||
     creatingFastAgent ||
     projectSettingsOpen ||
+    checkingOutPr ||
     view.name === 'home' ||
     view.name === 'agent' ||
     view.name === 'archived-agent' ||

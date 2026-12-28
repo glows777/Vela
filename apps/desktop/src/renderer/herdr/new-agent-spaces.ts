@@ -25,7 +25,7 @@ type NewAgentSpacePrefill = {
   spaceId?: string
 }
 
-type NewAgentSpaceOption = {
+export type NewAgentSpaceOption = {
   /** Stable unique key across machines: `<machineKey>::<spaceId>` (`''` for local). */
   key: string
   /** `null` for this computer, machine name for connected remote machines. */
@@ -42,6 +42,24 @@ type NewAgentSpaceOption = {
   inHerdrDoc: boolean
   /** True when present in `Herdr.app` docs with zero live terminals. */
   empty: boolean
+}
+
+const HERDR_WORKTREES_DIR_RE = /(?:^|\/)\.vela\/herdr-worktrees(?:\/|$)/
+
+function resolveCanonicalSpaceFolder(
+  sidebarFolder: string | null,
+  docSpace: HerdrSpace | undefined,
+): string | null {
+  const docFolder = normalizeHerdrFolder(docSpace?.folder)
+  const normSidebar = normalizeHerdrFolder(sidebarFolder)
+  if (
+    docFolder &&
+    docFolder !== '/' &&
+    (!normSidebar || HERDR_WORKTREES_DIR_RE.test(normSidebar))
+  ) {
+    return docFolder
+  }
+  return sidebarFolder
 }
 
 /**
@@ -101,7 +119,11 @@ export function collectNewAgentSpaces(
           continue
         }
         seenLocalIds.add(localId)
-        const normFolder = normalizeHerdrFolder(space.folder)
+        const resolvedFolder = resolveCanonicalSpaceFolder(
+          space.folder,
+          docByLocalId.get(localId),
+        )
+        const normFolder = normalizeHerdrFolder(resolvedFolder)
         if (normFolder) seenFolders.add(normFolder)
         out.push({
           key: `${machineKey}::${localId}`,
@@ -109,7 +131,7 @@ export function collectNewAgentSpaces(
           machineLabel: target.label,
           realSpaceId: localId,
           name: space.name,
-          folder: space.folder,
+          folder: resolvedFolder,
           inHerdrDoc: docByLocalId.has(localId),
           empty: false,
         })

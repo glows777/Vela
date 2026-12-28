@@ -209,6 +209,103 @@ const HerdrWorktreePrStatusSchema = z
   })
   .meta({ id: 'HerdrWorktreePrStatus' })
 
+const prNumberSchema = z
+  .number({ error: 'prNumber must be an integer' })
+  .int({ error: 'prNumber must be an integer' })
+  .min(1, { error: 'prNumber must be an integer in [1, 999999999]' })
+  .max(999_999_999, { error: 'prNumber must be an integer in [1, 999999999]' })
+
+const SAFE_REMOTE_NAME_RE = /^[A-Za-z0-9._/-]{1,128}$/
+
+const safeRemoteNameSchema = z
+  .string({ error: 'remoteName must be a string' })
+  .refine(
+    (value) => {
+      const trimmed = value.trim()
+      return (
+        trimmed.length > 0 &&
+        !trimmed.startsWith('-') &&
+        !trimmed.includes('..') &&
+        SAFE_REMOTE_NAME_RE.test(trimmed)
+      )
+    },
+    { error: 'remoteName is not a valid Git remote name' },
+  )
+
+export const HerdrLookupWorktreePrInputSchema = z
+  .object({
+    machine: optionalMachineSchema,
+    repoPath: safePathSchema('repoPath'),
+    prNumber: prNumberSchema,
+    expectedRepo: boundedString('expectedRepo', 512).optional(),
+  })
+  .meta({ id: 'HerdrLookupWorktreePrInput' })
+
+const HerdrLookupWorktreePrInfoSchema = z
+  .object({
+    number: z.number().int(),
+    url: z.string(),
+    title: z.string(),
+    state: HerdrWorktreePrStateSchema,
+    isDraft: z.boolean(),
+    headRefName: z.string(),
+    baseRefName: z.string(),
+    authorLogin: z.string().optional(),
+    isCrossRepository: z.boolean(),
+  })
+  .meta({ id: 'HerdrLookupWorktreePrInfo' })
+
+const HerdrLookupWorktreePrReasonSchema = z
+  .enum([
+    'not_found',
+    'repo_mismatch',
+    'gh_unavailable',
+    'unauthenticated',
+    'rate_limited',
+    'not_github',
+    'error',
+  ])
+  .meta({ id: 'HerdrLookupWorktreePrReason' })
+
+const HerdrLookupWorktreePrResultSchema = z
+  .object({
+    available: z.boolean(),
+    reason: HerdrLookupWorktreePrReasonSchema.optional(),
+    error: z.string().optional(),
+    remoteName: z.string().optional(),
+    pr: HerdrLookupWorktreePrInfoSchema.nullable(),
+  })
+  .meta({ id: 'HerdrLookupWorktreePrResult' })
+
+export const HerdrCheckoutPrWorktreeInputSchema = z
+  .object({
+    machine: optionalMachineSchema,
+    repoPath: safePathSchema('repoPath'),
+    prNumber: prNumberSchema,
+    remoteName: safeRemoteNameSchema.optional(),
+    expectedRepo: boundedString('expectedRepo', 512).optional(),
+    headRefName: boundedString('headRefName', 256).optional(),
+    baseRefName: safeGitRefSchema('baseRefName').optional(),
+    runSetupScript: z
+      .boolean({ error: 'runSetupScript must be a boolean' })
+      .optional(),
+    idSuffix: boundedString('idSuffix', 32).optional(),
+  })
+  .meta({ id: 'HerdrCheckoutPrWorktreeInput' })
+
+const HerdrCheckoutPrWorktreeResultSchema = z
+  .object({
+    machine: z.string().nullable(),
+    repoRoot: z.string(),
+    worktreePath: z.string(),
+    branchName: z.string(),
+    prNumber: z.number().int(),
+    commitSha: z.string(),
+    setupRan: z.boolean(),
+    setupScriptPath: z.string().optional(),
+  })
+  .meta({ id: 'HerdrCheckoutPrWorktreeResult' })
+
 export const HERDR_WORKTREE_METHODS = {
   listWorktreeBranches: {
     exposure: 'bridge' as const,
@@ -242,6 +339,22 @@ export const HERDR_WORKTREE_METHODS = {
     }),
     result: HerdrWorktreePrStatusSchema,
   },
+  lookupWorktreePr: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('lookupWorktreePr'),
+      input: HerdrLookupWorktreePrInputSchema,
+    }),
+    result: HerdrLookupWorktreePrResultSchema,
+  },
+  checkoutPrWorktree: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('checkoutPrWorktree'),
+      input: HerdrCheckoutPrWorktreeInputSchema,
+    }),
+    result: HerdrCheckoutPrWorktreeResultSchema,
+  },
 }
 
 export const HERDR_WORKTREE_MODELS = {
@@ -262,4 +375,10 @@ export const HERDR_WORKTREE_MODELS = {
   HerdrWorktreePrReason: HerdrWorktreePrReasonSchema,
   HerdrGetWorktreePrStatusInput: HerdrGetWorktreePrStatusInputSchema,
   HerdrWorktreePrStatus: HerdrWorktreePrStatusSchema,
+  HerdrLookupWorktreePrInput: HerdrLookupWorktreePrInputSchema,
+  HerdrLookupWorktreePrInfo: HerdrLookupWorktreePrInfoSchema,
+  HerdrLookupWorktreePrReason: HerdrLookupWorktreePrReasonSchema,
+  HerdrLookupWorktreePrResult: HerdrLookupWorktreePrResultSchema,
+  HerdrCheckoutPrWorktreeInput: HerdrCheckoutPrWorktreeInputSchema,
+  HerdrCheckoutPrWorktreeResult: HerdrCheckoutPrWorktreeResultSchema,
 }

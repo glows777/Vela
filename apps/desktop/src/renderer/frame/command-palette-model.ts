@@ -18,6 +18,8 @@ export type CommandPaletteIconKind =
   | 'new'
   | 'panel'
   | 'theme'
+  | 'pr'
+  | 'worktree'
 
 type CommandPaletteInlineControl =
   | { kind: 'toggle'; checked: boolean; valueLabel?: string }

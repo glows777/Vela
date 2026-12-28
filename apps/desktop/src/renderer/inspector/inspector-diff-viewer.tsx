@@ -1,7 +1,29 @@
-import { ExternalLink } from 'lucide-react'
-import { type ReactNode, type RefObject, useMemo } from 'react'
+import { ExternalLink, Quote, X } from 'lucide-react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { WorkspaceDiffPatch } from '../../shared/workspace-inspector.ts'
 import { useI18n } from '../i18n.tsx'
+import { cn } from '../ui/cn.ts'
+import {
+  type DiffLineKind,
+  type DiffQuotePayload,
+  extractSelectedDiffRowIndices,
+  formatDiffQuote,
+  isQuotableDiffRow,
+  type ParsedDiffRow,
+  parseUnifiedDiff,
+  selectQuotableRange,
+  splitDiffRowText,
+  stripTrailingCr,
+} from './diff-quote.ts'
 import { type HighlightedSpan, languageFromPath } from './files-helpers.ts'
 import { CodeLineSpans } from './files-parts.tsx'
 import { inspectorStyles as styles } from './inspector-styles.ts'
@@ -12,104 +34,6 @@ import {
   type ShikiLanguageId,
   useShikiLanguageReady,
 } from './shiki-highlighter.ts'
-
-type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'ctx'
-
-interface ParsedDiffRow {
-  key: string
-  kind: DiffLineKind
-  oldLine: number | null
-  newLine: number | null
-  text: string
-}
-
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
-
-function isMetaLine(line: string): boolean {
-  return (
-    line.startsWith('diff ') ||
-    line.startsWith('index ') ||
-    line.startsWith('--- ') ||
-    line.startsWith('+++ ') ||
-    line.startsWith('new file mode') ||
-    line.startsWith('deleted file mode') ||
-    line.startsWith('old mode') ||
-    line.startsWith('new mode') ||
-    line.startsWith('rename from ') ||
-    line.startsWith('rename to ') ||
-    line.startsWith('similarity index ') ||
-    line.startsWith('Binary files ') ||
-    line.startsWith('\\ ')
-  )
-}
-
-function parseUnifiedDiff(text: string): ParsedDiffRow[] {
-  if (!text) return []
-  const lines = text.split('\n')
-  if (lines.length > 0 && lines.at(-1) === '') lines.pop()
-  const rows: ParsedDiffRow[] = []
-  const seen = new Map<string, number>()
-  let oldCursor: number | null = null
-  let newCursor: number | null = null
-  let inHunk = false
-
-  for (const line of lines) {
-    let kind: DiffLineKind = 'ctx'
-    let oldLine: number | null = null
-    let newLine: number | null = null
-
-    const hunk = HUNK_HEADER_RE.exec(line)
-    if (hunk) {
-      kind = 'hunk'
-      inHunk = true
-      oldCursor = Number(hunk[1])
-      newCursor = Number(hunk[2])
-    } else if (line.startsWith('diff --git ')) {
-      kind = 'meta'
-      inHunk = false
-      oldCursor = null
-      newCursor = null
-    } else if (!inHunk) {
-      kind = isMetaLine(line) ? 'meta' : 'ctx'
-    } else if (line.startsWith('\\ ')) {
-      kind = 'meta'
-    } else if (line.startsWith('+')) {
-      kind = 'add'
-      if (newCursor !== null) {
-        newLine = newCursor
-        newCursor += 1
-      }
-    } else if (line.startsWith('-')) {
-      kind = 'del'
-      if (oldCursor !== null) {
-        oldLine = oldCursor
-        oldCursor += 1
-      }
-    } else {
-      kind = 'ctx'
-      if (oldCursor !== null) {
-        oldLine = oldCursor
-        oldCursor += 1
-      }
-      if (newCursor !== null) {
-        newLine = newCursor
-        newCursor += 1
-      }
-    }
-
-    const baseKey = `${kind}:${oldLine ?? ''}:${newLine ?? ''}:${line}`
-    const count = (seen.get(baseKey) ?? 0) + 1
-    seen.set(baseKey, count)
-    rows.push({
-      key: `${baseKey}#${count}`,
-      kind,
-      oldLine,
-      newLine,
-      text: line,
-    })
-  }
-  return rows
-}
 
 function rowClassName(kind: DiffLineKind): string {
   switch (kind) {
@@ -135,18 +59,6 @@ function diffSignClassName(kind: 'add' | 'del' | 'ctx'): string {
     default:
       return 'text-subtle select-none'
   }
-}
-
-function splitDiffRowText(row: ParsedDiffRow): { sign: string; body: string } {
-  const prefix = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '
-  if (row.text.startsWith(prefix)) {
-    return { sign: prefix, body: row.text.slice(1) }
-  }
-  return { sign: '', body: row.text }
-}
-
-function stripTrailingCr(line: string): string {
-  return line.endsWith('\r') ? line.slice(0, -1) : line
 }
 
 interface HighlightedDiffBody {
@@ -242,6 +154,39 @@ function highlightDiffRows(
   return result
 }
 
+type DiffSelectionState = {
+  mode: 'gutter' | 'native'
+  anchor: number | null
+  indices: number[]
+}
+
+const EMPTY_SELECTION: DiffSelectionState = {
+  mode: 'gutter',
+  anchor: null,
+  indices: [],
+}
+
+function sameNumberArray(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function clearNativeTableSelection(tableEl: HTMLTableElement | null): void {
+  if (typeof window === 'undefined' || !tableEl) return
+  const winSel = window.getSelection()
+  if (
+    winSel &&
+    !winSel.isCollapsed &&
+    winSel.anchorNode &&
+    tableEl.contains(winSel.anchorNode)
+  ) {
+    winSel.removeAllRanges()
+  }
+}
+
 export interface InspectorDiffViewerProps {
   patch?: WorkspaceDiffPatch | null
   binary?: boolean
@@ -252,6 +197,7 @@ export interface InspectorDiffViewerProps {
   ariaLabel?: string
   scrollRef?: RefObject<HTMLDivElement | null>
   onScroll?: () => void
+  onQuoteDiff?: (quote: DiffQuotePayload) => void
 }
 
 export function InspectorDetailHeader({
@@ -288,7 +234,7 @@ export function InspectorDetailHeader({
   )
 }
 
-/** Shared unified diff viewer with old/new line numbers, truncation, binary, loading, and error states. */
+/** Shared unified diff viewer with old/new line numbers, line-quote selection, truncation, binary, loading, and error states. */
 export function InspectorDiffViewer({
   patch,
   binary = false,
@@ -299,11 +245,14 @@ export function InspectorDiffViewer({
   ariaLabel,
   scrollRef,
   onScroll,
+  onQuoteDiff,
 }: InspectorDiffViewerProps) {
   const { t } = useI18n()
+  const patchText = typeof patch?.text === 'string' ? patch.text : ''
   const rows = useMemo(
-    () => (patch && !patch.binary ? parseUnifiedDiff(patch.text) : []),
-    [patch],
+    () =>
+      patch && !patch.binary && patchText ? parseUnifiedDiff(patchText) : [],
+    [patch, patchText],
   )
   const isBinary = binary || Boolean(patch?.binary)
   const rawLang = patch?.path ? languageFromPath(patch.path) : 'text'
@@ -327,12 +276,169 @@ export function InspectorDiffViewer({
     if (!canHighlight) return null
     return highlightDiffRows(rows, rawLang, shikiLang)
   }, [rows, rawLang, shikiLang, canHighlight, readyTick])
+
+  const canQuote = Boolean(onQuoteDiff && !isBinary && patch && rows.length > 0)
+  const tableRef = useRef<HTMLTableElement | null>(null)
+  const [selection, setSelection] =
+    useState<DiffSelectionState>(EMPTY_SELECTION)
+  const patchKey = patch
+    ? `${patch.path ?? ''}\0${patchText.length}\0${patchText.slice(0, 64)}`
+    : ''
+  const lastPatchKeyRef = useRef(patchKey)
+  if (lastPatchKeyRef.current !== patchKey) {
+    lastPatchKeyRef.current = patchKey
+    if (selection.indices.length > 0 || selection.anchor !== null) {
+      setSelection(EMPTY_SELECTION)
+    }
+  }
+
+  const syncNativeSelection = useCallback(() => {
+    if (!canQuote || typeof window === 'undefined') return
+    const winSel = window.getSelection()
+    const indices = extractSelectedDiffRowIndices(winSel, tableRef.current)
+    setSelection((prev) => {
+      if (indices.length > 0) {
+        if (prev.mode === 'native' && sameNumberArray(prev.indices, indices)) {
+          return prev
+        }
+        return { mode: 'native', anchor: indices[0]!, indices }
+      }
+      if (prev.mode === 'native' && prev.indices.length > 0) {
+        return EMPTY_SELECTION
+      }
+      return prev
+    })
+  }, [canQuote])
+
+  useEffect(() => {
+    if (!canQuote || typeof document === 'undefined') return
+    const onSelectionChange = () => syncNativeSelection()
+    const tableEl = tableRef.current
+    document.addEventListener('selectionchange', onSelectionChange)
+    tableEl?.addEventListener('mouseup', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      tableEl?.removeEventListener('mouseup', onSelectionChange)
+    }
+  }, [canQuote, syncNativeSelection])
+
+  const clearSelection = useCallback(() => {
+    setSelection(EMPTY_SELECTION)
+    clearNativeTableSelection(tableRef.current)
+  }, [])
+
+  const handleGutterClick = useCallback(
+    (rowIndex: number, shiftKey: boolean) => {
+      if (!canQuote) return
+      const row = rows[rowIndex]
+      if (!row || !isQuotableDiffRow(row)) return
+      clearNativeTableSelection(tableRef.current)
+      setSelection((prev) => {
+        if (shiftKey && prev.anchor !== null) {
+          return {
+            mode: 'gutter',
+            anchor: prev.anchor,
+            indices: selectQuotableRange(rows, prev.anchor, rowIndex),
+          }
+        }
+        if (
+          prev.mode === 'gutter' &&
+          prev.indices.length === 1 &&
+          prev.indices[0] === rowIndex
+        ) {
+          return EMPTY_SELECTION
+        }
+        return {
+          mode: 'gutter',
+          anchor: rowIndex,
+          indices: [rowIndex],
+        }
+      })
+    },
+    [canQuote, rows],
+  )
+
+  const selectedSet = useMemo(
+    () => new Set(selection.indices),
+    [selection.indices],
+  )
+
+  const activeQuote = useMemo(() => {
+    if (!canQuote || !patch || selection.indices.length === 0) return null
+    return formatDiffQuote({
+      path: patch.path,
+      rows,
+      selectedIndices: selection.indices,
+    })
+  }, [canQuote, patch, rows, selection.indices])
+
+  const handleQuote = useCallback(() => {
+    if (!activeQuote || !onQuoteDiff) return
+    onQuoteDiff(activeQuote)
+    clearSelection()
+  }, [activeQuote, onQuoteDiff, clearSelection])
+
+  const handlePaneKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key === 'Escape' && selection.indices.length > 0) {
+        event.stopPropagation()
+        clearSelection()
+      }
+    },
+    [selection.indices.length, clearSelection],
+  )
+
   const resolvedEmptyLabel = emptyLabel ?? t('inspector.diff.empty')
   const resolvedAriaLabel = ariaLabel ?? t('inspector.diff.ariaLabel')
 
   return (
-    <section className={styles.detailPane} aria-label={resolvedAriaLabel}>
+    <section
+      className={styles.detailPane}
+      aria-label={resolvedAriaLabel}
+      onKeyDown={handlePaneKeyDown}
+    >
       {header}
+      {activeQuote ? (
+        <div
+          className={styles.quoteBar}
+          data-diff-quote-bar="true"
+          data-diff-quote-mode={activeQuote.isDiff ? 'diff' : 'code'}
+        >
+          <span className={styles.quoteMeta}>
+            <span className={styles.quoteRange}>{activeQuote.rangeLabel}</span>
+            {activeQuote.isDiff ? (
+              <span className={styles.quoteTag}>diff</span>
+            ) : null}
+            <span className="truncate">
+              {t('inspector.diff.selectedLines', {
+                count: activeQuote.lineCount,
+              })}
+            </span>
+          </span>
+          <span className="flex flex-none items-center gap-1">
+            <button
+              type="button"
+              className={styles.quoteBtn}
+              data-diff-quote-btn="true"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={handleQuote}
+            >
+              <Quote size={11} aria-hidden="true" />
+              <span>{t('inspector.diff.quoteAction')}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.rowActionBtn}
+              aria-label={t('inspector.diff.clearSelection')}
+              title={t('inspector.diff.clearSelection')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={clearSelection}
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      ) : null}
       {isBinary ? (
         <div className={styles.emptyState}>
           {t('inspector.diff.binaryUnavailable')}
@@ -360,25 +466,69 @@ export function InspectorDiffViewer({
             className={styles.codeScroll}
           >
             <table
+              ref={tableRef}
               className={styles.codeTable}
               aria-label={t('inspector.diff.unifiedAria')}
             >
               <tbody>
                 {rows.map((row, rowIndex) => {
                   const highlighted = highlightedByRow?.get(rowIndex)
+                  const quotable = canQuote && isQuotableDiffRow(row)
+                  const selected = selectedSet.has(rowIndex)
+                  const gutterClass = cn(
+                    styles.gutter,
+                    quotable && styles.gutterSelectable,
+                  )
+                  const gutterTitle = quotable
+                    ? t('inspector.diff.selectLineHint')
+                    : undefined
                   return (
                     <tr
                       key={row.key}
-                      className={rowClassName(row.kind)}
+                      className={cn(
+                        rowClassName(row.kind),
+                        selected && styles.diffLineSelected,
+                        selected &&
+                          row.kind === 'ctx' &&
+                          styles.diffLineSelectedCtx,
+                      )}
                       data-diff-kind={row.kind}
+                      data-diff-row-index={rowIndex}
+                      data-diff-quotable={quotable ? 'true' : undefined}
+                      data-diff-selected={selected ? 'true' : undefined}
                     >
-                      <td className={styles.gutter} aria-hidden="true">
+                      <td
+                        className={gutterClass}
+                        aria-hidden="true"
+                        title={gutterTitle}
+                        data-diff-gutter={quotable ? 'old' : undefined}
+                        onClick={
+                          quotable
+                            ? (event) =>
+                                handleGutterClick(rowIndex, event.shiftKey)
+                            : undefined
+                        }
+                      >
                         {row.oldLine ?? ''}
                       </td>
-                      <td className={styles.gutter} aria-hidden="true">
+                      <td
+                        className={gutterClass}
+                        aria-hidden="true"
+                        title={gutterTitle}
+                        data-diff-gutter={quotable ? 'new' : undefined}
+                        onClick={
+                          quotable
+                            ? (event) =>
+                                handleGutterClick(rowIndex, event.shiftKey)
+                            : undefined
+                        }
+                      >
                         {row.newLine ?? ''}
                       </td>
-                      <td className={styles.codeCell}>
+                      <td
+                        className={styles.codeCell}
+                        data-diff-code-cell="true"
+                      >
                         {highlighted &&
                         (row.kind === 'add' ||
                           row.kind === 'del' ||

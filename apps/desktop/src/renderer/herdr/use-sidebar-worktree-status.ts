@@ -14,6 +14,7 @@ import type {
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import { classifyHerdrTerminal } from './view-helpers.ts'
+import { recordWorktreeKnowledge } from './worktree-history.ts'
 
 export type SidebarWorktreeRowStatus = {
   isGitRepo: boolean
@@ -273,6 +274,13 @@ export function useSidebarWorktreeStatus(
               })
             : null
           if (!mountedRef.current) return
+          if (inspection) {
+            recordWorktreeKnowledge(
+              target.machine,
+              target.cwd,
+              inspection.isWorktree,
+            )
+          }
 
           let pr: HerdrWorktreePrInfo | null = null
           if (

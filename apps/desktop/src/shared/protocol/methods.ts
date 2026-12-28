@@ -182,6 +182,8 @@ export const HERDR_METHODS = [
   'inspectWorktree',
   'removeWorktree',
   'getWorktreePrStatus',
+  'lookupWorktreePr',
+  'checkoutPrWorktree',
 ] as const
 
 export const HERDR_CONNECTION_STATES = [

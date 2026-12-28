@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import { useI18n } from '../i18n.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
+import { recordWorktreeKnowledge } from './worktree-history.ts'
 
 export function useHerdrWorktreeInspection({
   enabled,
@@ -52,6 +53,7 @@ export function useHerdrWorktreeInspection({
     void inspect({ machine, worktreePath: trimmedCwd }).then(
       (result) => {
         if (!active || seqRef.current !== seq) return
+        recordWorktreeKnowledge(machine, trimmedCwd, result.isWorktree)
         setInspection(result)
       },
       () => {

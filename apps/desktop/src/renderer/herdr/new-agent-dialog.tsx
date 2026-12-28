@@ -6,20 +6,22 @@
  * Codex automatically receives `--no-daemon` in `main/herdr/model.ts`.
  */
 
-import { Folder, Plus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrRunInput, HerdrSnapshot } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
-import { shortHomePath } from '../format.ts'
 import { styles as formStyles } from '../frame/form-dialog-styles.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
-import { Select, type SelectOption } from '../ui/select.tsx'
+import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import {
+  formatHerdrSpacePath,
+  HerdrSpaceFolderFields,
+} from './herdr-space-picker.tsx'
 import {
   CUSTOM_SPACE_VALUE,
   collectNewAgentSpaces,
@@ -48,7 +50,7 @@ export type NewAgentPrefill = {
 
 const TEMPLATE_PREFIX = 'template:'
 
-const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
+export const BUILTIN_AGENTS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'claude', label: 'Claude Code (claude)' },
   { value: 'agy', label: 'Antigravity (agy)' },
   { value: 'codex', label: 'Codex (codex)' },
@@ -76,10 +78,6 @@ export function herdrEngineDisplayName(agent: string): string {
 
 const textareaClass =
   'box-border w-full min-h-[78px] resize-y py-[8px] px-[10px] border border-line rounded-control bg-paper text-ink text-[length:var(--vela-text-sm)] leading-[1.45] placeholder:text-subtle focus:outline-none focus:border-teal'
-const remoteDotClass =
-  'size-[6px] flex-none rounded-[var(--vela-radius-round)] bg-live-dot'
-const machinePillClass =
-  'inline-flex items-center gap-[5px] rounded-[var(--vela-radius-pill)] bg-paper px-[7px] py-px text-[11px] font-normal text-muted shadow-[0_0_0_0.5px_var(--vela-line)]'
 const bypassBoxClass =
   'flex flex-col gap-1 rounded-[var(--vela-radius-md)] bg-canvas px-2.5 py-2 shadow-[0_0_0_0.5px_var(--vela-hairline)]'
 const bypassSwitchClass =
@@ -167,15 +165,6 @@ export function buildHerdrRunInput({
       ? { worktreeBaseRef: worktreeBaseRef.trim() }
       : {}),
   }
-}
-
-function formatSpacePath(
-  folder: string | null,
-  machine: string | null,
-  homeDir?: string,
-): string | undefined {
-  if (!folder) return undefined
-  return machine === null ? shortHomePath(folder, homeDir) : folder
 }
 
 export function NewAgentDialog({
@@ -291,69 +280,6 @@ export function NewAgentDialog({
     ? (selectedSpace.machine ?? LOCAL_MACHINE_VALUE)
     : machine
 
-  const spaceOptions = useMemo<SelectOption<string>[]>(() => {
-    const existing: SelectOption<string>[] = spaces.map((space) => ({
-      value: space.key,
-      label: space.name,
-      detail: formatSpacePath(space.folder, space.machine, homeDir),
-      badge: space.empty
-        ? t('herdr.newAgent.badgeEmpty')
-        : !space.inHerdrDoc
-          ? t('herdr.newAgent.badgeFolder')
-          : undefined,
-      group: space.machineLabel,
-      groupIcon:
-        space.machine !== null ? (
-          <span className={remoteDotClass} />
-        ) : undefined,
-      icon: (
-        <Folder
-          size={13}
-          className="text-subtle [[data-active]_&]:text-inherit"
-        />
-      ),
-    }))
-    return [
-      ...existing,
-      {
-        value: CUSTOM_SPACE_VALUE,
-        label: t('herdr.newAgent.customSpaceOption'),
-        dividerBefore: existing.length > 0,
-        icon: (
-          <Plus
-            size={13}
-            className="text-teal [[data-active]_&]:text-inherit"
-          />
-        ),
-      },
-    ]
-  }, [spaces, homeDir, t])
-
-  const machineOptions = useMemo(() => {
-    const connectedRemotes = snapshot.machines
-      .filter((m) => m.state === 'connected')
-      .map((m) => ({
-        value: m.name,
-        label: m.host && m.host !== m.name ? `${m.name} (${m.host})` : m.name,
-        icon: <span className={remoteDotClass} />,
-      }))
-    const extras =
-      machine !== LOCAL_MACHINE_VALUE &&
-      !connectedRemotes.some((m) => m.value === machine)
-        ? [
-            {
-              value: machine,
-              label: t('herdr.newAgent.machineOffline', { machine }),
-            },
-          ]
-        : []
-    return [
-      { value: LOCAL_MACHINE_VALUE, label: t('herdr.newAgent.thisComputer') },
-      ...connectedRemotes,
-      ...extras,
-    ]
-  }, [snapshot.machines, machine, t])
-
   const agentOptions = useMemo(() => {
     const validTemplates = snapshot.templates
       .filter((tpl) => !tpl.error && tpl.name.trim().length > 0)
@@ -400,7 +326,7 @@ export function NewAgentDialog({
 
   const spaceNote = useMemo(() => {
     if (!selectedSpace) return undefined
-    const displayPath = formatSpacePath(
+    const displayPath = formatHerdrSpacePath(
       selectedSpace.folder,
       selectedSpace.machine,
       homeDir,
@@ -584,83 +510,29 @@ export function NewAgentDialog({
             handleSubmit()
           }}
         >
-          <Field
-            label={t('herdr.newAgent.spaceLabel')}
-            htmlFor="new-agent-space"
-            note={spaceNote}
-          >
-            <Select
-              id="new-agent-space"
-              label={t('herdr.newAgent.spaceLabel')}
-              value={effectiveSpaceKey}
-              options={spaceOptions}
-              displayLabel={
-                selectedSpace
-                  ? selectedSpace.name
-                  : t('herdr.newAgent.customSpaceSelected')
-              }
-              displaySuffix={
-                selectedSpace ? (
-                  <span className={machinePillClass}>
-                    {selectedSpace.machine !== null ? (
-                      <span className={remoteDotClass} aria-hidden="true" />
-                    ) : null}
-                    <span>{selectedSpace.machineLabel}</span>
-                  </span>
-                ) : undefined
-              }
-              menuClassName="w-[anchor-size(width)]"
-              onChange={handleSpaceChange}
-            />
-          </Field>
-
-          {isCustomSpace ? (
-            <>
-              <Field
-                label={t('herdr.newAgent.machineLabel')}
-                htmlFor="new-agent-machine"
-              >
-                <Select
-                  id="new-agent-machine"
-                  label={t('herdr.newAgent.machineLabel')}
-                  value={machine}
-                  options={machineOptions}
-                  onChange={handleMachineChange}
-                />
-              </Field>
-
-              <Field
-                label={t('herdr.newAgent.folderLabel')}
-                htmlFor="new-agent-folder"
-                note={
-                  isLocal
-                    ? t('herdr.newAgent.folderNoteLocal')
-                    : t('herdr.newAgent.folderNoteRemote')
-                }
-              >
-                <div className={formStyles.row}>
-                  <Input
-                    id="new-agent-folder"
-                    className={formStyles.grow}
-                    value={folder}
-                    onChange={(event) => handleFolderChange(event.target.value)}
-                    placeholder={isLocal ? '/path/to/repo' : '/srv/app'}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  {isLocal ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => void handleChooseFolder()}
-                    >
-                      {t('herdr.newAgent.chooseFolder')}
-                    </Button>
-                  ) : null}
-                </div>
-              </Field>
-            </>
-          ) : null}
+          <HerdrSpaceFolderFields
+            idPrefix="new-agent"
+            spaceLabel={t('herdr.newAgent.spaceLabel')}
+            spaceNote={spaceNote}
+            folderNote={
+              isLocal
+                ? t('herdr.newAgent.folderNoteLocal')
+                : t('herdr.newAgent.folderNoteRemote')
+            }
+            includeSpaceBadges
+            spaces={spaces}
+            selectedSpace={selectedSpace}
+            effectiveSpaceKey={effectiveSpaceKey}
+            machine={machine}
+            folder={folder}
+            isLocal={isLocal}
+            machines={snapshot.machines}
+            homeDir={homeDir}
+            onSpaceChange={handleSpaceChange}
+            onMachineChange={handleMachineChange}
+            onFolderChange={handleFolderChange}
+            onChooseFolder={() => void handleChooseFolder()}
+          />
 
           <Field
             label={t('herdr.newAgent.agentTemplateLabel')}

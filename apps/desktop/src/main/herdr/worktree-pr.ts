@@ -145,7 +145,7 @@ export function rollupCiState(checks: unknown): HerdrWorktreeCiState {
   return 'none'
 }
 
-function normalizePrState(raw: unknown): HerdrWorktreePrState | null {
+export function normalizePrState(raw: unknown): HerdrWorktreePrState | null {
   if (typeof raw !== 'string') return null
   const upper = raw.trim().toUpperCase()
   if (upper === 'OPEN' || upper === 'MERGED' || upper === 'CLOSED') {
@@ -211,7 +211,7 @@ export function parseGhPrListOutput(
   return candidates[0]!
 }
 
-function classifyGhFailure(result: WorktreeCommandExecResult): {
+export function classifyGhFailure(result: WorktreeCommandExecResult): {
   reason: Extract<
     HerdrWorktreePrReason,
     | 'gh_unavailable'
@@ -275,6 +275,26 @@ function classifyGhFailure(result: WorktreeCommandExecResult): {
   return {
     reason: 'error',
     error: stderr || `gh pr list failed with exit code ${result.code ?? 1}`,
+  }
+}
+
+/** Converts a rejected command execution into a structured `WorktreeCommandExecResult`. */
+export function execErrorToCommandResult(
+  error: unknown,
+): WorktreeCommandExecResult {
+  const message = error instanceof Error ? error.message : String(error)
+  const lower = message.toLowerCase()
+  const missingBinary =
+    lower.includes('enoent') ||
+    lower.includes('no such file or directory') ||
+    lower.includes('executable file not found') ||
+    lower.includes('command not found')
+  return {
+    stdout: '',
+    stderr: message,
+    code: missingBinary ? 127 : null,
+    timedOut: lower.includes('timed out') || lower.includes('timeout'),
+    ...(missingBinary ? { spawnErrorCode: 'ENOENT' } : {}),
   }
 }
 
@@ -513,20 +533,7 @@ export class WorktreePrService {
       if (this.disposed) {
         throw new Error('WorktreePrService is disposed')
       }
-      const message = error instanceof Error ? error.message : String(error)
-      const lower = message.toLowerCase()
-      const missingBinary =
-        lower.includes('enoent') ||
-        lower.includes('no such file or directory') ||
-        lower.includes('executable file not found') ||
-        lower.includes('command not found')
-      res = {
-        stdout: '',
-        stderr: message,
-        code: missingBinary ? 127 : null,
-        timedOut: lower.includes('timed out') || lower.includes('timeout'),
-        ...(missingBinary ? { spawnErrorCode: 'ENOENT' } : {}),
-      }
+      res = execErrorToCommandResult(error)
     }
 
     if (this.disposed) {

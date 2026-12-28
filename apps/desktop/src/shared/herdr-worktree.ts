@@ -145,6 +145,69 @@ export type HerdrWorktreePrStatus = {
   cached: boolean
 }
 
+export type HerdrLookupWorktreePrInput = {
+  machine?: string | null
+  repoPath: string
+  prNumber: number
+  /** Optional explicit repository target (`host/owner/repo`, `owner/repo`, or PR URL) to bind remote & lookup. */
+  expectedRepo?: string
+}
+
+export type HerdrLookupWorktreePrInfo = {
+  number: number
+  url: string
+  title: string
+  state: HerdrWorktreePrState
+  isDraft: boolean
+  headRefName: string
+  baseRefName: string
+  authorLogin?: string
+  isCrossRepository: boolean
+}
+
+export type HerdrLookupWorktreePrReason =
+  | 'not_found'
+  | 'repo_mismatch'
+  | 'gh_unavailable'
+  | 'unauthenticated'
+  | 'rate_limited'
+  | 'not_github'
+  | 'error'
+
+export type HerdrLookupWorktreePrResult = {
+  available: boolean
+  reason?: HerdrLookupWorktreePrReason
+  error?: string
+  /** Matched configured Git remote name (`origin`, `upstream`, etc.) bound to this PR. */
+  remoteName?: string
+  pr: HerdrLookupWorktreePrInfo | null
+}
+
+export type HerdrCheckoutPrWorktreeInput = {
+  machine?: string | null
+  repoPath: string
+  prNumber: number
+  /** Configured Git remote name to fetch `refs/pull/<N>/head` from (e.g. `origin` or `upstream`). */
+  remoteName?: string
+  /** Expected repository target (`host/owner/repo`, `owner/repo`, or PR URL) verified against configured remotes. */
+  expectedRepo?: string
+  headRefName?: string
+  baseRefName?: string
+  runSetupScript?: boolean
+  idSuffix?: string
+}
+
+export type HerdrCheckoutPrWorktreeResult = {
+  machine: string | null
+  repoRoot: string
+  worktreePath: string
+  branchName: string
+  prNumber: number
+  commitSha: string
+  setupRan: boolean
+  setupScriptPath?: string
+}
+
 export interface HerdrWorktreeBridge {
   listWorktreeBranches?(
     input: HerdrListWorktreeBranchesInput,
@@ -158,4 +221,10 @@ export interface HerdrWorktreeBridge {
   getWorktreePrStatus?(
     input: HerdrGetWorktreePrStatusInput,
   ): Promise<HerdrWorktreePrStatus>
+  lookupWorktreePr?(
+    input: HerdrLookupWorktreePrInput,
+  ): Promise<HerdrLookupWorktreePrResult>
+  checkoutPrWorktree?(
+    input: HerdrCheckoutPrWorktreeInput,
+  ): Promise<HerdrCheckoutPrWorktreeResult>
 }

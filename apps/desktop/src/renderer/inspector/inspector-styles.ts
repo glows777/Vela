@@ -74,12 +74,25 @@ export const inspectorStyles = {
   codeTable: 'w-full min-w-max border-collapse',
   gutter:
     'w-10 px-2 text-right text-subtle text-[11px] tabular-nums select-none align-top border-r border-hairline',
+  gutterSelectable:
+    'cursor-pointer transition-colors duration-micro hover:text-ink',
   codeCell: 'px-3 whitespace-pre align-top',
   diffLineAdd: 'bg-live-soft text-live',
   diffLineDel: 'bg-accent-soft text-accent-ink',
   diffLineHunk: 'bg-fill-quiet text-teal',
   diffLineMeta: 'text-subtle',
   diffLineCtx: 'text-ink',
+  diffLineSelected:
+    'shadow-[inset_2px_0_0_var(--vela-teal)] [&_td:first-child]:text-ink [&_td:nth-child(2)]:text-ink',
+  diffLineSelectedCtx: 'bg-fill-quiet',
+  quoteBar:
+    'flex flex-none items-center justify-between gap-2 px-3 py-1 border-b border-hairline bg-canvas text-[11px] select-none',
+  quoteMeta: 'flex min-w-0 items-center gap-1.5 text-muted',
+  quoteRange: 'font-mono font-medium text-ink tabular-nums',
+  quoteTag:
+    'inline-flex items-center px-1.5 py-px rounded-[var(--vela-radius-pill)] bg-fill-quiet font-mono text-[10px] text-muted',
+  quoteBtn:
+    'inline-flex flex-none items-center gap-1 h-6 px-2 rounded-control border border-border-strong bg-paper text-ink text-[11px] font-medium cursor-default transition-[background-color,border-color,color] duration-micro ease-standard hover:bg-fill-quiet active:bg-surface-active',
 } as const
 
 export const SYNTAX_TOKEN_CLASS: Record<

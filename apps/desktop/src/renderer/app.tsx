@@ -47,6 +47,7 @@ import {
   useHerdrSelector,
 } from './herdr/herdr-store.ts'
 import type { NewAgentPrefill } from './herdr/new-agent-dialog.tsx'
+import type { PrCheckoutPrefill } from './herdr/pr-checkout-dialog.tsx'
 import { SidebarAgents, SidebarHerdrFooter } from './herdr/sidebar-agents.tsx'
 import { useHerdrLaunch } from './herdr/use-herdr-launch.ts'
 import { buildHomeHerdrLaunch } from './home/home-helpers.ts'
@@ -81,6 +82,9 @@ export function App({ resume }: { resume?: Resume }) {
   const herdrReady = useHerdrReady()
   const [creatingAgent, setCreatingAgent] = useState(false)
   const [creatingFastAgent, setCreatingFastAgent] = useState(false)
+  const [checkingOutPr, setCheckingOutPr] = useState(false)
+  const [prCheckoutPrefill, setPrCheckoutPrefill] =
+    useState<PrCheckoutPrefill>()
   const [agentPrefill, setAgentPrefill] = useState<NewAgentPrefill>()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [themePreviewOpen, setThemePreviewOpen] = useState(false)
@@ -109,6 +113,7 @@ export function App({ resume }: { resume?: Resume }) {
       creatingAgent,
       creatingFastAgent,
       Boolean(projectsV2.dialogsProps.settingsTarget),
+      checkingOutPr,
     )
       ? s
       : undefined,
@@ -209,9 +214,26 @@ export function App({ resume }: { resume?: Resume }) {
 
   const openNewAgent = useCallback((prefill?: NewAgentPrefill) => {
     setCreatingFastAgent(false)
+    setCheckingOutPr(false)
     setAgentPrefill(prefill)
     setCreatingAgent(true)
   }, [])
+
+  const openCheckoutPr = useCallback(() => {
+    setCreatingFastAgent(false)
+    setCreatingAgent(false)
+    const activeProject =
+      view.name === 'project-v2'
+        ? projectsV2.projects.find((item) => item.slug === view.slug)
+        : undefined
+    const primaryRepo = activeProject?.repos[0]
+    setPrCheckoutPrefill(
+      primaryRepo
+        ? { machine: primaryRepo.machine ?? null, cwd: primaryRepo.path }
+        : undefined,
+    )
+    setCheckingOutPr(true)
+  }, [view, projectsV2.projects])
 
   const handleLaunchHerdrAgent = useCallback(
     async (
@@ -275,6 +297,7 @@ export function App({ resume }: { resume?: Resume }) {
       themePreviewOpen ||
       creatingAgent ||
       creatingFastAgent ||
+      checkingOutPr ||
       projectsV2.hasModalOpen,
   })
 
@@ -297,6 +320,7 @@ export function App({ resume }: { resume?: Resume }) {
     onStopSession: stopActiveSession,
     onJumpNextAttentionAgent: b5.jumpNextAttentionAgent,
     onMarkDoneAndJumpNext: b5.markDoneAndJumpNext,
+    onSwitchPreviousWorktree: b5.switchPreviousWorktree,
     onJumpSidebarIndex: invokeSidebarJumpTarget,
     onCycleLandmarkFocus: (dir) => cycleLandmarkFocus(dir) !== null,
   })
@@ -339,6 +363,8 @@ export function App({ resume }: { resume?: Resume }) {
           )
         },
         openNewAgent: () => openNewAgent(),
+        openCheckoutPr,
+        switchPreviousWorktree: b5.switchPreviousWorktree,
         openAgentInHerdr,
         jumpNextAttentionAgent: b5.jumpNextAttentionAgent,
         jumpNextAgent: () => b5.jumpAdjacentAgent(1),
@@ -483,9 +509,16 @@ export function App({ resume }: { resume?: Resume }) {
           isMac={isMac}
           creatingAgent={creatingAgent}
           creatingFastAgent={creatingFastAgent}
+          checkingOutPr={checkingOutPr}
+          prCheckoutPrefill={prCheckoutPrefill}
+          defaultHerdrAgent={b5.herdrSettings.defaultAgent ?? undefined}
+          bypassPermissionsByDefault={
+            b5.herdrSettings.bypassPermissionsByDefault
+          }
           agentPrefill={agentPrefill}
           onCreatingAgentChange={setCreatingAgent}
           onCreatingFastAgentChange={setCreatingFastAgent}
+          onCheckingOutPrChange={setCheckingOutPr}
           onOpenFullAgentDialog={openNewAgent}
           onLaunchAgent={herdrLaunch.startLaunch}
         />

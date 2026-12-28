@@ -75,19 +75,25 @@ export type SimpleMessageKey =
   | "herdr.permission.autoLabel" | "herdr.permission.bypassDetail" | "herdr.permission.bypassLabel"
   | "herdr.permission.heading" | "herdr.permission.lazyEmptyNote" | "herdr.permission.lazyNote"
   | "herdr.permission.liveNote" | "herdr.permission.tipAsk" | "herdr.permission.tipAuto"
-  | "herdr.permission.tipBypass" | "herdr.permission.velaNote" | "herdr.pty.exhaustedGeneric"
-  | "herdr.queue.clear" | "herdr.queue.dockAria" | "herdr.queue.editTitle"
-  | "herdr.queue.fallbackItem" | "herdr.queue.listAria" | "herdr.queue.removeTitle"
-  | "herdr.queue.resolveApprovalBeforeSend" | "herdr.queue.resolveApprovalFirst"
-  | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow" | "herdr.queue.steer"
-  | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable" | "herdr.rename.saving"
-  | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote" | "herdr.renameAgent.placeholder"
-  | "herdr.renameAgent.title" | "herdr.rewind.action" | "herdr.rewind.agyConversationRequiresGit"
-  | "herdr.rewind.agyNativeCodeNotice" | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly"
-  | "herdr.rewind.badgeCodeAndChat" | "herdr.rewind.badgeCodeOnly" | "herdr.rewind.binaryFile"
-  | "herdr.rewind.busy" | "herdr.rewind.checkingDiff" | "herdr.rewind.chooseDescription"
-  | "herdr.rewind.confirmCodeDesc" | "herdr.rewind.description" | "herdr.rewind.doneBoth"
-  | "herdr.rewind.doneChat" | "herdr.rewind.fileStatus.added" | "herdr.rewind.fileStatus.deleted"
+  | "herdr.permission.tipBypass" | "herdr.permission.velaNote" | "herdr.prCheckout.agentLabel"
+  | "herdr.prCheckout.checkingOut" | "herdr.prCheckout.description" | "herdr.prCheckout.forkBadge"
+  | "herdr.prCheckout.invalidFormat" | "herdr.prCheckout.lookupFailed" | "herdr.prCheckout.prHint"
+  | "herdr.prCheckout.prLabel" | "herdr.prCheckout.prPlaceholder" | "herdr.prCheckout.repoLabel"
+  | "herdr.prCheckout.stateClosed" | "herdr.prCheckout.stateDraft" | "herdr.prCheckout.stateMerged"
+  | "herdr.prCheckout.stateOpen" | "herdr.prCheckout.submitButton" | "herdr.prCheckout.title"
+  | "herdr.pty.exhaustedGeneric" | "herdr.queue.clear" | "herdr.queue.dockAria"
+  | "herdr.queue.editTitle" | "herdr.queue.fallbackItem" | "herdr.queue.listAria"
+  | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
+  | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
+  | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
+  | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
+  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.rewind.action"
+  | "herdr.rewind.agyConversationRequiresGit" | "herdr.rewind.agyNativeCodeNotice"
+  | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly" | "herdr.rewind.badgeCodeAndChat"
+  | "herdr.rewind.badgeCodeOnly" | "herdr.rewind.binaryFile" | "herdr.rewind.busy"
+  | "herdr.rewind.checkingDiff" | "herdr.rewind.chooseDescription" | "herdr.rewind.confirmCodeDesc"
+  | "herdr.rewind.description" | "herdr.rewind.doneBoth" | "herdr.rewind.doneChat"
+  | "herdr.rewind.fileStatus.added" | "herdr.rewind.fileStatus.deleted"
   | "herdr.rewind.fileStatus.modified" | "herdr.rewind.loading" | "herdr.rewind.modeBothDesc"
   | "herdr.rewind.modeBothLabel" | "herdr.rewind.modeChatDesc" | "herdr.rewind.modeChatLabel"
   | "herdr.rewind.modeCodeDesc" | "herdr.rewind.modeCodeLabel" | "herdr.rewind.modesAria"
@@ -251,6 +257,10 @@ export interface ParameterizedMessageParams {
   readonly "herdr.ongoing.sidebarTooltipLoopNext": { readonly when: string | number }
   readonly "herdr.permission.restartNote": { readonly engine: string | number }
   readonly "herdr.permission.tipReadOnly": { readonly tier: string | number }
+  readonly "herdr.prCheckout.directGitFallback": { readonly number: string | number }
+  readonly "herdr.prCheckout.lookingUp": { readonly number: string | number }
+  readonly "herdr.prCheckout.notFound": { readonly number: string | number }
+  readonly "herdr.prCheckout.repoMismatch": { readonly repo: string | number }
   readonly "herdr.pty.exhaustedWithCounts": { readonly max: string | number; readonly used: string | number }
   readonly "herdr.queue.actionAria": { readonly action: string | number; readonly preview: string | number }
   readonly "herdr.queue.editAria": { readonly preview: string | number }

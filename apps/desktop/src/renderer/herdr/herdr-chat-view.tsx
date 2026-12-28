@@ -698,6 +698,9 @@ export function HerdrChatView({
           onMentionFile={
             isGuiChat && isLive ? inspectorStatus.handleMentionFile : undefined
           }
+          onQuoteDiff={
+            isGuiChat && isLive ? inspectorStatus.handleQuoteDiff : undefined
+          }
           requestedChangePath={inspectorStatus.requestedChangePath}
           requestedFilePath={inspectorStatus.requestedFilePath}
           shellRef={shellRef}

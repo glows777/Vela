@@ -69,6 +69,8 @@
   "nav.page.memory": "Memory",
   "nav.page.routines": "Routines",
   "nav.page.settings": "Settings",
+  "nav.palette.cmd.checkoutPr": "Check out pull request…",
+  "nav.palette.cmd.checkoutPrKeywords": "pr pull request checkout review branch worktree github",
   "nav.palette.cmd.goHome": "Go to Home",
   "nav.palette.cmd.goHomeKeywords": "overview dashboard",
   "nav.palette.cmd.handoffMain": "Handoff Main · {project}",
@@ -95,6 +97,8 @@
   "nav.palette.cmd.openSettingsKeywords": "preferences general",
   "nav.palette.cmd.prevAgent": "Agents: Previous agent",
   "nav.palette.cmd.prevAgentKeywords": "herdr cycle switch previous live agent",
+  "nav.palette.cmd.previousWorktree": "Switch to previous worktree",
+  "nav.palette.cmd.previousWorktreeKeywords": "worktree previous toggle recent branch switch",
   "nav.palette.cmd.projectMemory": "Project Memory & Instructions · {project}",
   "nav.palette.cmd.projectMemoryKeywords": "project memory instructions.md memory.md rules notes",
   "nav.palette.cmd.projectRepositories": "Project Repositories · {project}",
@@ -203,5 +207,6 @@
   "nav.theme.presetDesc.softDark": "Anti-halation dark",
   "nav.theme.presetDesc.vela": "Paper & ink",
   "nav.theme.switcherAria": "Appearance switcher",
-  "nav.theme.triggerTitle": "Appearance & theme"
+  "nav.theme.triggerTitle": "Appearance & theme",
+  "nav.worktree.noPreviousWorktree": "No previous worktree session to switch to"
 }

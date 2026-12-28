@@ -26,6 +26,7 @@ import {
   fileSelectionKey,
   unstagePathsForFile,
 } from './change-branch-diff.tsx'
+import type { DiffQuotePayload } from './diff-quote.ts'
 import {
   InspectorDetailHeader,
   InspectorDiffViewer,
@@ -50,6 +51,7 @@ export interface ChangePanelProps {
   hasWorktree?: boolean
   loadBranchDiff?: (options: SessionDiffOptions) => Promise<SessionDiff>
   onOpenFile?: (relPath: string) => void
+  onQuoteDiff?: (quote: DiffQuotePayload) => void
   onStatusChange?: (status: WorkspaceGitStatus) => void
   onCommitted?: (sha: string) => void
 }
@@ -63,6 +65,7 @@ export function ChangePanel({
   hasWorktree = false,
   loadBranchDiff,
   onOpenFile,
+  onQuoteDiff,
   onStatusChange,
   onCommitted,
 }: ChangePanelProps) {
@@ -512,6 +515,7 @@ export function ChangePanel({
           wide={wide}
           loadBranchDiff={loadBranchDiff}
           onOpenFile={onOpenFile}
+          onQuoteDiff={onQuoteDiff}
         />
       ) : statusError && !status ? (
         <div className={styles.alert} role="alert">
@@ -584,6 +588,7 @@ export function ChangePanel({
               error={diffState.error}
               scrollRef={diffScrollRef}
               onScroll={handleDiffScroll}
+              onQuoteDiff={onQuoteDiff}
               emptyLabel={
                 selectedFile
                   ? t('inspector.diff.emptyShort')

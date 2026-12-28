@@ -55,11 +55,18 @@
   "inspector.commit.selectCommit": "选择一条提交记录以查看其变更。",
   "inspector.diff.ariaLabel": "文件 Diff",
   "inspector.diff.binaryUnavailable": "二进制文件，无法预览 Diff。",
+  "inspector.diff.clearSelection": "清除选择",
   "inspector.diff.empty": "暂无 Diff 可显示。",
   "inspector.diff.emptyShort": "Diff 为空。",
   "inspector.diff.loading": "正在加载 Diff…",
   "inspector.diff.openFile": "打开文件",
+  "inspector.diff.quoteAction": "引用",
+  "inspector.diff.quotedNotice": "已引用 {ref} 到输入框",
   "inspector.diff.selectFile": "选择一个文件以查看其 Diff。",
+  "inspector.diff.selectLineHint": "点击或按住 Shift 点击行号选择要引用的代码行",
+  "inspector.diff.selectedLines": {
+    "other": "已选 {count} 行"
+  },
   "inspector.diff.truncated": "仅显示截断后的 Diff。",
   "inspector.diff.unifiedAria": "统一 Diff",
   "inspector.dismissError": "关闭错误提示",

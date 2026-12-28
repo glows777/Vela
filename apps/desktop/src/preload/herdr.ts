@@ -157,6 +157,8 @@ const HERDR_PROXY_METHODS: Readonly<
   inspectWorktree: ['input'],
   removeWorktree: ['input'],
   getWorktreePrStatus: ['input'],
+  lookupWorktreePr: ['input'],
+  checkoutPrWorktree: ['input'],
 }
 
 type StreamSlot = {

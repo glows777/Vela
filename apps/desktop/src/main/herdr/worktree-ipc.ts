@@ -5,9 +5,11 @@
 
 import type { z } from 'zod'
 import {
+  HerdrCheckoutPrWorktreeInputSchema,
   HerdrGetWorktreePrStatusInputSchema,
   HerdrInspectWorktreeInputSchema,
   HerdrListWorktreeBranchesInputSchema,
+  HerdrLookupWorktreePrInputSchema,
   HerdrRemoveWorktreeInputSchema,
 } from '../../shared/protocol/herdr-worktree-schemas.ts'
 import type { GitWorktreeService } from './worktree-service.ts'
@@ -17,10 +19,17 @@ export type HerdrWorktreeRequestMethod =
   | 'inspectWorktree'
   | 'removeWorktree'
   | 'getWorktreePrStatus'
+  | 'lookupWorktreePr'
+  | 'checkoutPrWorktree'
 
 export type HerdrWorktreeServiceLike = Pick<
   GitWorktreeService,
-  'listBranches' | 'inspectWorktree' | 'removeWorktree' | 'getPrStatus'
+  | 'listBranches'
+  | 'inspectWorktree'
+  | 'removeWorktree'
+  | 'getPrStatus'
+  | 'lookupPr'
+  | 'checkoutPrWorktree'
 >
 
 function parseWorktreeInput<T>(
@@ -31,7 +40,10 @@ function parseWorktreeInput<T>(
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
     const message = parsed.error.issues[0]?.message ?? fallback
-    if (message.includes('exceeds')) {
+    if (
+      message.includes('exceeds') ||
+      message.includes('must be an integer in [')
+    ) {
       throw new RangeError(message)
     }
     throw new TypeError(message)
@@ -79,6 +91,22 @@ export function dispatchHerdrWorktreeRequest(
         'getWorktreePrStatus input must be an object',
       )
       return service.getPrStatus(input)
+    }
+    case 'lookupWorktreePr': {
+      const input = parseWorktreeInput(
+        HerdrLookupWorktreePrInputSchema,
+        request.input,
+        'lookupWorktreePr input must be an object',
+      )
+      return service.lookupPr(input)
+    }
+    case 'checkoutPrWorktree': {
+      const input = parseWorktreeInput(
+        HerdrCheckoutPrWorktreeInputSchema,
+        request.input,
+        'checkoutPrWorktree input must be an object',
+      )
+      return service.checkoutPrWorktree(input)
     }
   }
 }
