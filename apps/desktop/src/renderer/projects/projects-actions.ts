@@ -23,7 +23,9 @@ import type { ProjectsBridge } from '../../shared/projects-bridge.ts'
 import { getHerdrBridge } from '../herdr/herdr-store.ts'
 import {
   applyProjectsBridgeEvent,
+  consumeLocalPendingMainUpdates,
   getProjectsBridge,
+  getProjectsStoreSnapshot,
   loadProjectDetail,
   setProjectOverviewOpen,
   sortProjectsV2,
@@ -180,12 +182,14 @@ export async function startProposedThreadV2(
   projectSlug: string,
   proposalId: string,
   itemId: string,
+  overrides?: { notifyMain?: boolean },
 ): Promise<ProjectThreadRef | null> {
   const bridge = requireProjectsBridge()
   const res = (await bridge.startProposedThread({
     projectSlug,
     proposalId,
     itemId,
+    ...(overrides ? { overrides } : {}),
   })) as {
     proposal?: ProjectThreadProposal
     launched?: { thread?: ProjectThreadRef }
@@ -204,11 +208,13 @@ export async function startProposedThreadV2(
 export async function startAllProposedThreadsV2(
   projectSlug: string,
   proposalId: string,
+  overrides?: { notifyMain?: boolean },
 ): Promise<{ startedCount: number; failedCount: number }> {
   const bridge = requireProjectsBridge()
   const res = (await bridge.startAllProposedThreads({
     projectSlug,
     proposalId,
+    ...(overrides ? { overrides } : {}),
   })) as {
     proposal?: ProjectThreadProposal
     started?: unknown[]
@@ -225,6 +231,61 @@ export async function startAllProposedThreadsV2(
   return {
     startedCount: res?.started?.length ?? 0,
     failedCount: res?.failed?.length ?? 0,
+  }
+}
+
+export type ProjectSyncPendingMainUpdatesResult = {
+  projectSlug: string
+  syncedCount: number
+  delivered: boolean
+  mainTerminalAddress: string | null
+  reason?: string
+}
+
+function currentPendingUpdatesWatermark(projectSlug: string): number {
+  const snap = getProjectsStoreSnapshot()
+  const current =
+    snap.pendingMainUpdatesBySlug[projectSlug] ??
+    snap.detailsBySlug[projectSlug]?.pendingMainUpdates ??
+    []
+  return current.reduce((max, item) => Math.max(max, item.seq), 0)
+}
+
+export async function syncPendingMainUpdatesV2(
+  projectSlug: string,
+): Promise<ProjectSyncPendingMainUpdatesResult> {
+  const bridge = requireProjectsBridge()
+  const watermark = currentPendingUpdatesWatermark(projectSlug)
+  const res = (await bridge.pendingMainUpdates({
+    action: 'sync',
+    projectSlug,
+  })) as ProjectSyncPendingMainUpdatesResult | undefined
+  const normalized: ProjectSyncPendingMainUpdatesResult = res ?? {
+    projectSlug,
+    syncedCount: 0,
+    delivered: false,
+    mainTerminalAddress: null,
+    reason: 'empty_response',
+  }
+  if (normalized.delivered || normalized.reason === 'no_pending_updates') {
+    consumeLocalPendingMainUpdates(projectSlug, watermark)
+  }
+  return normalized
+}
+
+export async function dismissPendingMainUpdatesV2(
+  projectSlug: string,
+): Promise<{ projectSlug: string; dismissedCount: number }> {
+  const bridge = requireProjectsBridge()
+  const watermark = currentPendingUpdatesWatermark(projectSlug)
+  const res = (await bridge.pendingMainUpdates({
+    action: 'dismiss',
+    projectSlug,
+  })) as { projectSlug?: string; dismissedCount?: number } | undefined
+  consumeLocalPendingMainUpdates(projectSlug, watermark)
+  return {
+    projectSlug: res?.projectSlug ?? projectSlug,
+    dismissedCount: res?.dismissedCount ?? 0,
   }
 }
 

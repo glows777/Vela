@@ -371,6 +371,21 @@ struct ProjectsV2StateAndFilterTests {
         #expect(state.routinesBySlug["alpha"]?.routines.first?.lastRunStatus == .noOutput)
         #expect(state.routinesBySlug["alpha"]?.recentRuns.first?.silent == true)
 
+        // Clean up pending main updates when project is deleted
+        let pendingUpdate = ProjectPendingMainUpdate(
+            seq: 4,
+            projectSlug: "alpha",
+            threadId: "thr_1",
+            threadTitle: "API Wire",
+            status: .readyForReview,
+            kind: .completed,
+            summary: "Finished API wire tests",
+            updatedAt: 200
+        )
+        state.apply(.pendingMainUpdatesChanged(projectSlug: "alpha", updates: [pendingUpdate]))
+        #expect(state.pendingMainUpdatesBySlug["alpha"] == [pendingUpdate])
+        #expect(state.infoBySlug["alpha"]?.pendingMainUpdates == [pendingUpdate])
+
         // Reconcile removes disappeared threads and updates main address
         state.apply(
             .projectReconciled(
@@ -385,6 +400,84 @@ struct ProjectsV2StateAndFilterTests {
         #expect(state.infoBySlug["alpha"]?.project.mainTerminalAddress == "t-main-new")
         #expect(state.infoBySlug["alpha"]?.threads.map(\.id) == ["thr_1"])
         #expect(state.indicator(for: "alpha", snapshot: nil) == .working)
+
+        state.apply(.projectDeleted(slug: "alpha"))
+        #expect(state.pendingMainUpdatesBySlug["alpha"] == nil)
+    }
+
+    @Test("Slice 3 Selective Wake RPCs encode notifyMain overrides, pendingMainUpdates actions, and routine target/notifyMain")
+    func selectiveWakeRpcEncodingAndL10nParity() throws {
+        // 1. startProposedThread / startAllProposedThreads overrides.notifyMain
+        let startItemWire = try BridgeWireParser.encodeRequest(
+            id: "sw1",
+            scope: .projects,
+            payload: ProjectsScopeRequest.startProposedThread(
+                projectSlug: "alpha",
+                proposalId: "prop_1",
+                itemId: "item_1",
+                overrides: ProjectStartProposedOverrides(notifyMain: true)
+            )
+        )
+        let startItemObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(startItemWire.utf8)) as? [String: Any]
+        )
+        let startItemPayload = try #require(startItemObj["payload"] as? [String: Any])
+        let startItemOverrides = try #require(startItemPayload["overrides"] as? [String: Any])
+        #expect(startItemOverrides["notifyMain"] as? Bool == true)
+
+        let startAllWire = try BridgeWireParser.encodeRequest(
+            id: "sw2",
+            scope: .projects,
+            payload: ProjectsScopeRequest.startAllProposedThreads(
+                projectSlug: "alpha",
+                proposalId: "prop_1",
+                overrides: ProjectStartProposedOverrides(notifyMain: false)
+            )
+        )
+        let startAllObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(startAllWire.utf8)) as? [String: Any]
+        )
+        let startAllPayload = try #require(startAllObj["payload"] as? [String: Any])
+        let startAllOverrides = try #require(startAllPayload["overrides"] as? [String: Any])
+        #expect(startAllOverrides["notifyMain"] as? Bool == false)
+
+        // 2. pendingMainUpdates list / sync / dismiss
+        for (req, expectedAction): (ProjectsScopeRequest, String) in [
+            (.pendingMainUpdatesList(projectSlug: "alpha"), "list"),
+            (.pendingMainUpdatesSync(projectSlug: "alpha"), "sync"),
+            (.pendingMainUpdatesDismiss(projectSlug: "alpha"), "dismiss"),
+        ] {
+            let wire = try BridgeWireParser.encodeRequest(id: "pmu-\(expectedAction)", scope: .projects, payload: req)
+            let obj = try #require(try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
+            let payload = try #require(obj["payload"] as? [String: Any])
+            #expect(payload["method"] as? String == "pendingMainUpdates")
+            #expect(payload["action"] as? String == expectedAction)
+            #expect(payload["projectSlug"] as? String == "alpha")
+        }
+
+        // 3. routinesUpsert target & notifyMain
+        let routineWire = try BridgeWireParser.encodeRequest(
+            id: "rtn-sw",
+            scope: .projects,
+            payload: ProjectsScopeRequest.routinesUpsert(
+                projectSlug: "alpha",
+                routine: ProjectRoutineUpsertInput(
+                    name: "Nightly Audit",
+                    prompt: "Check main",
+                    enabled: true,
+                    trigger: .cron(expression: "0 9 * * *", timezone: nil),
+                    target: .thread,
+                    notifyMain: true
+                )
+            )
+        )
+        let routineObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(routineWire.utf8)) as? [String: Any]
+        )
+        let routinePayload = try #require(routineObj["payload"] as? [String: Any])
+        let routineBody = try #require(routinePayload["routine"] as? [String: Any])
+        #expect(routineBody["target"] as? String == "thread")
+        #expect(routineBody["notifyMain"] as? Bool == true)
     }
 
     @Test("collectInlineCardIds extracts inline proposal and P2P IDs across turns and live preview to prevent dock duplicates")

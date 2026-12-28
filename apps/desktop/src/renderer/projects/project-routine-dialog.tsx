@@ -10,11 +10,13 @@ import type {
   ProjectEngineTarget,
   ProjectRecord,
   ProjectRoutine,
+  ProjectRoutineTarget,
   ProjectRoutineTrigger,
 } from '../../shared/projects.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { useI18n } from '../i18n.tsx'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
@@ -24,6 +26,7 @@ import {
 } from './project-dialog-footer.tsx'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import { upsertProjectRoutine } from './projects-resources-actions.ts'
+import { shallowEqual, useProjectsSelector } from './projects-store.ts'
 
 const ENGINES: readonly ProjectEngineId[] = [
   'claude',
@@ -54,8 +57,17 @@ export function resolveSubmittedRoutineEngine(
   return { engine: selectedEngine as ProjectEngineId }
 }
 
+export function resolveInitialRoutineTarget(
+  routineTarget: ProjectRoutineTarget | undefined,
+  hasRepos: boolean,
+): ProjectRoutineTarget {
+  if (!hasRepos) return 'main'
+  return routineTarget ?? 'thread'
+}
+
 export function ProjectRoutineDialog({
   open,
+  project,
   projectSlug,
   projects,
   editing,
@@ -63,6 +75,8 @@ export function ProjectRoutineDialog({
   onSaved,
 }: {
   open: boolean
+  /** Fixed project record when opened from `Overview › Routines`. */
+  project?: ProjectRecord
   /** Fixed project slug when opened from `Overview › Routines`; omit to choose from `projects`. */
   projectSlug?: string
   projects?: readonly ProjectRecord[]
@@ -71,8 +85,12 @@ export function ProjectRoutineDialog({
   onSaved: (slug: string, routine: ProjectRoutine) => void
 }) {
   const { t } = useI18n()
+  const storeProjects = useProjectsSelector(
+    (snap) => snap.projects,
+    shallowEqual,
+  )
   const [selectedSlug, setSelectedSlug] = useState(
-    projectSlug ?? projects?.[0]?.slug ?? '',
+    project?.slug ?? projectSlug ?? projects?.[0]?.slug ?? '',
   )
   const [name, setName] = useState('')
   const [triggerKind, setTriggerKind] = useState<'cron' | 'webhook'>('cron')
@@ -86,15 +104,32 @@ export function ProjectRoutineDialog({
   const [initialEngineTarget, setInitialEngineTarget] = useState<
     ProjectEngineTarget | undefined
   >(undefined)
+  const [routineTarget, setRoutineTarget] =
+    useState<ProjectRoutineTarget>('thread')
+  const [targetTouched, setTargetTouched] = useState(false)
+  const [notifyMain, setNotifyMain] = useState(false)
   const [enabled, setEnabled] = useState(true)
   const action = useProjectDialogAsync()
   const initializedKeyRef = useRef<string | null>(null)
-  const latestPropsRef = useRef({ editing, projectSlug, projects })
-  latestPropsRef.current = { editing, projectSlug, projects }
+  const latestPropsRef = useRef({
+    editing,
+    project,
+    projectSlug,
+    projects,
+    storeProjects,
+  })
+  latestPropsRef.current = {
+    editing,
+    project,
+    projectSlug,
+    projects,
+    storeProjects,
+  }
   const editingSlug = editing?.projectSlug ?? ''
   const editingId = editing?.routine.id ?? ''
+  const resolvedFixedSlug = project?.slug ?? projectSlug ?? ''
   const sessionKey = open
-    ? `${editingSlug || projectSlug || ''}:${editingId || 'new'}`
+    ? `${editingSlug || resolvedFixedSlug}:${editingId || 'new'}`
     : null
 
   useEffect(() => {
@@ -106,12 +141,18 @@ export function ProjectRoutineDialog({
     initializedKeyRef.current = sessionKey
     const current = latestPropsRef.current
     const target = current.editing?.routine
-    setSelectedSlug(
+    const nextSlug =
       current.editing?.projectSlug ??
-        current.projectSlug ??
-        current.projects?.[0]?.slug ??
-        '',
-    )
+      current.project?.slug ??
+      current.projectSlug ??
+      current.projects?.[0]?.slug ??
+      ''
+    const nextProject =
+      (current.project?.slug === nextSlug ? current.project : undefined) ??
+      current.projects?.find((p) => p.slug === nextSlug) ??
+      current.storeProjects.find((p) => p.slug === nextSlug)
+    const nextHasRepos = nextProject ? nextProject.repos.length > 0 : true
+    setSelectedSlug(nextSlug)
     setName(target?.name ?? '')
     setTriggerKind(target?.trigger.kind ?? 'cron')
     setCronExpr(
@@ -134,11 +175,36 @@ export function ProjectRoutineDialog({
     setPrompt(target?.prompt ?? '')
     setEngine(target?.engine?.engine ?? '__default__')
     setInitialEngineTarget(target?.engine)
+    setRoutineTarget(resolveInitialRoutineTarget(target?.target, nextHasRepos))
+    setTargetTouched(false)
+    setNotifyMain(Boolean(target?.notifyMain))
     setEnabled(target?.enabled ?? true)
     action.reset()
   }, [sessionKey, action.reset])
 
-  const effectiveSlug = editing?.projectSlug ?? projectSlug ?? selectedSlug
+  const effectiveSlug =
+    editing?.projectSlug ?? project?.slug ?? projectSlug ?? selectedSlug
+  const activeProject =
+    (project?.slug === effectiveSlug ? project : undefined) ??
+    projects?.find((p) => p.slug === effectiveSlug) ??
+    storeProjects.find((p) => p.slug === effectiveSlug)
+  const hasRepos = activeProject ? activeProject.repos.length > 0 : true
+  const effectiveTarget: ProjectRoutineTarget = hasRepos
+    ? routineTarget
+    : 'main'
+
+  const handleProjectChange = (nextSlug: string) => {
+    setSelectedSlug(nextSlug)
+    const nextProject =
+      projects?.find((p) => p.slug === nextSlug) ??
+      storeProjects.find((p) => p.slug === nextSlug)
+    const nextHasRepos = nextProject ? nextProject.repos.length > 0 : true
+    if (!nextHasRepos) {
+      setRoutineTarget('main')
+    } else if (!targetTouched) {
+      setRoutineTarget('thread')
+    }
+  }
   const triggerValid =
     triggerKind === 'cron'
       ? cronExpr.trim().length > 0
@@ -173,6 +239,8 @@ export function ProjectRoutineDialog({
         prompt: prompt.trim(),
         enabled,
         trigger,
+        target: effectiveTarget,
+        ...(effectiveTarget === 'thread' ? { notifyMain } : {}),
         ...(resolvedEngine ? { engine: resolvedEngine } : {}),
       }),
     )
@@ -201,7 +269,11 @@ export function ProjectRoutineDialog({
             void submit()
           }}
         >
-          {!projectSlug && !editing && projects && projects.length > 0 ? (
+          {!project &&
+          !projectSlug &&
+          !editing &&
+          projects &&
+          projects.length > 0 ? (
             <Field
               label={t('projects.v2.routines.projectLabel')}
               htmlFor="proj-v2-routine-project"
@@ -214,7 +286,7 @@ export function ProjectRoutineDialog({
                   value: p.slug,
                   label: p.name,
                 }))}
-                onChange={setSelectedSlug}
+                onChange={handleProjectChange}
               />
             </Field>
           ) : null}
@@ -358,6 +430,73 @@ export function ProjectRoutineDialog({
               onChange={(e) => setPrompt(e.target.value)}
             />
           </Field>
+
+          <div
+            className="flex flex-col gap-1.5"
+            data-routine-target-section="true"
+          >
+            <span className="text-[12.5px] font-medium text-ink">
+              {t('projects.v2.routines.targetLabel')}
+            </span>
+            <MacSegmented
+              label={t('projects.v2.routines.targetLabel')}
+              value={effectiveTarget}
+              fullWidth
+              options={[
+                {
+                  value: 'main',
+                  label: t('projects.v2.routines.targetMain'),
+                },
+                {
+                  value: 'thread',
+                  label: t('projects.v2.routines.targetThread'),
+                  disabled: !hasRepos,
+                  title: !hasRepos
+                    ? t('projects.v2.routines.targetThreadRequiresRepo')
+                    : undefined,
+                },
+              ]}
+              onChange={(next) => {
+                setTargetTouched(true)
+                setRoutineTarget(next as ProjectRoutineTarget)
+              }}
+            />
+            {!hasRepos ? (
+              <p
+                className="m-0 text-[11.5px] text-subtle"
+                data-routine-thread-requires-repo="true"
+              >
+                {t('projects.v2.routines.targetThreadRequiresRepo')}
+              </p>
+            ) : null}
+            <Collapsible open={effectiveTarget === 'thread'}>
+              <div
+                className="flex items-center justify-between gap-3 pt-2"
+                data-routine-notify-main-row="true"
+              >
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor="routine-notify-main-switch"
+                    className="block text-[12.5px] font-medium text-ink select-none"
+                  >
+                    {t('projects.v2.routines.notifyMainLabel')}
+                  </label>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-subtle">
+                    {t('projects.v2.routines.notifyMainHint')}
+                  </p>
+                </div>
+                <SwitchPrimitive.Root
+                  id="routine-notify-main-switch"
+                  checked={notifyMain}
+                  onCheckedChange={setNotifyMain}
+                  data-routine-notify-main-switch="true"
+                  className={styles.macSwitch}
+                >
+                  <SwitchPrimitive.Thumb className={styles.macSwitchThumb} />
+                </SwitchPrimitive.Root>
+              </div>
+            </Collapsible>
+          </div>
 
           <div className="flex items-center justify-between gap-3">
             <div className="flex-1 min-w-0">
