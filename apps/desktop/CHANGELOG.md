@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Antigravity (`agy`) `ask_question`, `update_steps` Todos, skills/workflows discovery, and local `vela` Context Ring percentage**: normalized `agy` `ask_question` tool inputs (`is_multi_select` -> `multiSelect`, string and `{ label, description }` options) and `GENERIC` `A1:`/`A2:` answer summaries (stripping `Created At:`/`Completed At:`/`Duration:` headers and filtering empty or `"User Skipped"` entries); added `ask_question` to interactive question turn-sealing and approval alignment (`alignApprovalPrompt`, `buildPromptFromCall`, fake-`done` recovery); projected native `agy` `update_steps` lists (including `failed`/`skipped` statuses and empty `steps: []` clears) in Projects v2 Todos; expanded `agy` slash-command discovery across project ancestors up to the first `.git` root (`.agents`/`_agents`/`.agent`/`_agent` `skills` and `workflows`), `~/.gemini/config/{skills,global_workflows,workflows}`, `~/.gemini/skills`, and `~/.agents/skills` while safely resolving home-level managed symlinks into `~/.agents/skills`; and resolved local `vela` Context Ring `maxTokens` and percentage from `~/.vela/{config,models}.json`, the built-in Vela model catalog, and known-family heuristics with graceful `null` fallback for unknown models. [#1277](https://github.com/glows777/Vela/issues/1277)
+
 ## [0.15.1] - 2026-12-28
 
 ### Fixed
