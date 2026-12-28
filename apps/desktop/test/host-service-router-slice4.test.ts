@@ -146,10 +146,10 @@ describe('Slice 4 (#1308): single IntelligentUiPool + Electron-free models/artif
 
     const updatedDriver = (await router.dispatch(
       'models',
-      { method: 'setDefaultDriver', driver: 'codex' },
+      { method: 'setDefaultDriver', driver: 'vela' },
       { caller: 'bridge' },
     )) as { defaultDriver: string }
-    expect(updatedDriver.defaultDriver).toBe('codex')
+    expect(updatedDriver.defaultDriver).toBe('vela')
     expect(mutatedCount).toBe(1)
 
     const drivers = (await router.dispatch(
