@@ -65,6 +65,22 @@
         }
       }
     },
+    "%@ exited to shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ exited to shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已退出到 Shell"
+          }
+        }
+      }
+    },
     "%lld active days": {
       "localizations": {
         "en": {
@@ -3701,6 +3717,22 @@
         }
       }
     },
+    "Could not reconnect this session. Open Terminal to inspect the shell.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reconnect this session. Open Terminal to inspect the shell."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重新连接此会话，请打开终端查看 Shell 状态。"
+          }
+        }
+      }
+    },
     "Couldn't load subagent transcript": {
       "localizations": {
         "en": {
@@ -4673,6 +4705,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "执行模式"
+          }
+        }
+      }
+    },
+    "Exited to shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exited to shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出到 Shell"
           }
         }
       }
@@ -7989,6 +8037,22 @@
         }
       }
     },
+    "No resumable session ID was found. Open Terminal to continue manually.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No resumable session ID was found. Open Terminal to continue manually."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到可恢复的会话 ID，请打开终端手动继续。"
+          }
+        }
+      }
+    },
     "No rows": {
       "localizations": {
         "en": {
@@ -9557,6 +9621,22 @@
         }
       }
     },
+    "Reconnect timed out waiting for the agent to start. Check Terminal for details.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect timed out waiting for the agent to start. Check Terminal for details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待 Agent 重新启动超时，请打开终端查看详情。"
+          }
+        }
+      }
+    },
     "Reconnect to your Host Bridge to view live usage stats and subscription quotas.": {
       "localizations": {
         "en": {
@@ -9569,6 +9649,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新连接宿主桥接以查看实时用量统计与订阅配额。"
+          }
+        }
+      }
+    },
+    "Reconnecting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重连…"
           }
         }
       }

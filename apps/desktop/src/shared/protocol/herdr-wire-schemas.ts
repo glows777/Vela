@@ -13,6 +13,10 @@ import {
 } from './canonical-models.ts'
 import { HerdrConnectionStateSchema } from './common.ts'
 import {
+  HerdrDisconnectedInfoSchema,
+  HerdrReconnectDisconnectedModeSchema,
+} from './herdr-disconnected-schemas.ts'
+import {
   HerdrArchivedChatSchema,
   HerdrScheduledSendSchema,
 } from './herdr-extras-schemas.ts'
@@ -30,7 +34,9 @@ import {
 import { HerdrActiveSubagentsStateSchema } from './herdr-subagent-schemas.ts'
 
 export {
+  HerdrDisconnectedInfoSchema,
   HerdrPtyHeadroomSchema,
+  HerdrReconnectDisconnectedModeSchema,
   HerdrSleepStateSchema,
   HerdrSleepTerminalResultSchema,
   HerdrTransportRetryStateSchema,
@@ -256,6 +262,7 @@ export const HerdrSnapshotSchema = z
     activeSubagents: z
       .record(z.string(), HerdrActiveSubagentsStateSchema)
       .optional(),
+    disconnected: z.record(z.string(), HerdrDisconnectedInfoSchema).optional(),
     archivedChats: z.array(HerdrArchivedChatSchema).optional(),
     error: z.string().optional(),
   })
@@ -392,6 +399,20 @@ export const HerdrWakeTerminalResultSchema = z
     }),
   ])
   .meta({ id: 'HerdrWakeTerminalResult' })
+
+export const HerdrReconnectDisconnectedResultSchema = z
+  .discriminatedUnion('reconnected', [
+    z.object({
+      reconnected: z.literal(true),
+      terminal: HerdrTerminalSchema,
+      mode: HerdrReconnectDisconnectedModeSchema,
+    }),
+    z.object({
+      reconnected: z.literal(false),
+      reason: z.string(),
+    }),
+  ])
+  .meta({ id: 'HerdrReconnectDisconnectedResult' })
 
 const HerdrContextUsageSchema = z
   .object({

@@ -6,11 +6,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  HerdrAttachHandle,
-  HerdrAttachOptions,
-  HerdrKeysResult,
   HerdrPtyHeadroom,
-  HerdrReadResult,
   HerdrRunInput,
   HerdrSleepState,
   HerdrSleepTerminalResult,
@@ -45,8 +41,10 @@ import {
 import {
   buildSleepDraftRecord,
   checkAutoSleepGuardReason,
+  defaultSleep,
   detectResumableEngine,
   executeSleepingRecordWake,
+  type HerdrSleepClient,
   isTerminalAutoSleepBlocked,
   loadPersistedSleepRecords,
   quitAgentGracefully,
@@ -75,22 +73,6 @@ const DEFAULT_WAKE_READY_TIMEOUT_MS = 15_000
 const RELAUNCH_ALIAS_TTL_MS = 60_000
 const POLL_STEP_MS = 150
 const SLEEP_FILE_NAME = 'herdr-sleeping.json'
-
-type HerdrSleepClient = {
-  getSnapshot(): HerdrSnapshot
-  get(address: string): Promise<HerdrTerminal>
-  kill(address: string): Promise<HerdrTerminal>
-  rm(address: string): Promise<void>
-  keys(address: string, keys: string[]): Promise<HerdrKeysResult>
-  readScreen(address: string): Promise<HerdrReadResult>
-  label?(address: string, labels: Record<string, string>): Promise<unknown>
-  attach(
-    opts: HerdrAttachOptions,
-    handlers: { onData: (data: Uint8Array) => void },
-  ): Promise<HerdrAttachHandle>
-  setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void
-  setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void
-}
 
 export type HerdrSleepServiceOptions = {
   client: HerdrSleepClient
@@ -126,9 +108,6 @@ export type HerdrSleepServiceOptions = {
   readPtyUsage?: () => Promise<PtyUsageSample | null>
   killProcessGroup?: (pid: number, signal: NodeJS.Signals) => void
 }
-
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
 
 export class HerdrSleepService {
   private readonly opts: HerdrSleepServiceOptions
@@ -194,6 +173,15 @@ export class HerdrSleepService {
 
   isSleeping(address: string): boolean {
     return this.records.get(address)?.asleep === true
+  }
+
+  /** True when `address` is asleep OR actively transitioning through sleep/wake. */
+  isSleepingOrBusy(address: string): boolean {
+    return (
+      this.records.get(address)?.asleep === true ||
+      this.sleepOps.has(address) ||
+      this.isWakeBusy(address)
+    )
   }
 
   getRecord(address: string): StoredSleepRecord | undefined {
@@ -287,12 +275,7 @@ export class HerdrSleepService {
       // Project-owned terminals (Main + workers) are governed solely by `ProjectSleepPolicy`.
       if (terminal.labels[PROJECT_LABEL_KEY]?.trim()) continue
       const addr = terminal.address
-      if (
-        this.records.has(addr) ||
-        this.sleepOps.has(addr) ||
-        this.isWakeBusy(addr)
-      )
-        continue
+      if (this.records.has(addr) || this.isSleepingOrBusy(addr)) continue
       const busyUntil = this.sleepBusyUntilMs.get(addr)
       if (busyUntil !== undefined && nowMs < busyUntil) continue
       const st = terminal.status?.state
@@ -339,6 +322,9 @@ export class HerdrSleepService {
     if (!terminal) return { slept: false, reason: 'not_found' }
     if (terminal.machine !== null) return { slept: false, reason: 'remote' }
     if (terminal.state !== 'live') return { slept: false, reason: 'not_live' }
+    if (snapshot.disconnected?.[address]) {
+      return { slept: false, reason: 'disconnected' }
+    }
     if (
       !options?.manual &&
       terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main'

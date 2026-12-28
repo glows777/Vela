@@ -61,6 +61,7 @@ export type HerdrSnoozeServiceOptions = {
   userDataDir?: string
   readLatestAssistantText?: (address: string) => Promise<string | null>
   ensureAwakeForSend?: (address: string) => Promise<string>
+  reconnectDisconnectedTerminal?: (address: string) => Promise<string | null>
   resumeFinishedTerminal?: (address: string) => Promise<string | null>
   deliverPrompt?: (address: string, text: string) => Promise<unknown>
   notifySent?: (address: string) => void
@@ -655,10 +656,23 @@ export class HerdrSnoozeService {
     if (this.opts.ensureAwakeForSend) {
       targetAddr = await this.opts.ensureAwakeForSend(address)
     }
-    const snapTerm = this.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === targetAddr)
-    if (
+    const snap = this.client.getSnapshot()
+    const snapTerm = snap.terminals.find((t) => t.address === targetAddr)
+    if (snap.disconnected?.[targetAddr]) {
+      if (!this.opts.reconnectDisconnectedTerminal) {
+        throw new Error(
+          `Cannot auto-resume disconnected terminal ${targetAddr}: reconnect unavailable`,
+        )
+      }
+      const reconnected =
+        await this.opts.reconnectDisconnectedTerminal(targetAddr)
+      if (!reconnected) {
+        throw new Error(
+          `Could not reconnect disconnected terminal ${targetAddr} before resuming`,
+        )
+      }
+      targetAddr = reconnected
+    } else if (
       snapTerm &&
       snapTerm.state !== 'live' &&
       this.opts.resumeFinishedTerminal

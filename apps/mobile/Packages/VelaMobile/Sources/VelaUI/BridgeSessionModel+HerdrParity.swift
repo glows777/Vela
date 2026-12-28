@@ -48,6 +48,7 @@ extension BridgeSessionModel {
     public func activeSubagentKeepAlive(for terminal: HerdrTerminal) -> HerdrActiveSubagentsState? {
         guard terminal.isLive,
             !isTerminalSleeping(terminal.address),
+            !isTerminalDisconnected(terminal.address),
             snoozeState(for: terminal.address) == nil,
             !terminal.needsAttention,
             let state = activeSubagents(for: terminal.address),
@@ -72,6 +73,14 @@ extension BridgeSessionModel {
             ),
             as: HerdrSubagentTranscriptResult.self
         )
+    }
+
+    public func disconnectedInfo(for address: String) -> HerdrDisconnectedInfo? {
+        HerdrSidebarQueries.disconnectedInfo(for: address, in: snapshot)
+    }
+
+    public func isTerminalDisconnected(_ address: String) -> Bool {
+        HerdrSidebarQueries.isDisconnected(address, in: snapshot)
     }
 
     public func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
@@ -128,6 +137,19 @@ extension BridgeSessionModel {
         )
         if case .true(let woken) = result {
             recentlyCreatedTerminals[woken.address] = woken
+        }
+        return result
+    }
+
+    public func reconnectDisconnected(_ terminal: String) async throws -> HerdrReconnectDisconnectedResult {
+        let result: HerdrReconnectDisconnectedResult = try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.reconnectDisconnected(terminal: terminal),
+            as: HerdrReconnectDisconnectedResult.self,
+            timeoutSeconds: Self.wakeTimeoutSeconds
+        )
+        if case .true(let resumed, _) = result {
+            recentlyCreatedTerminals[resumed.address] = resumed
         }
         return result
     }

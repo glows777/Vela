@@ -105,6 +105,22 @@ public struct AgentDetailShellView: View {
                     }
 
                     if effectiveMode == .terminal {
+                        if let disconnected = session.disconnectedInfo(for: terminal.address) {
+                            ChatDisconnectedBanner(
+                                terminal: terminal,
+                                disconnected: disconnected,
+                                session: session,
+                                compact: true,
+                                onOpenTerminal: nil,
+                                onReconnected: { resumed in
+                                    if resumed.address != terminal.address {
+                                        activeAddress = resumed.address
+                                    }
+                                }
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
                         TerminalStageView(
                             session: session,
                             terminal: terminal,

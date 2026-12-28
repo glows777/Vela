@@ -52,6 +52,16 @@ export async function dispatchHerdrOpsRewindRequest(
           reason: 'unavailable',
         }
       )
+    case 'reconnectDisconnected': {
+      if (!extras?.disconnectedService) {
+        return { reconnected: false, reason: 'unavailable' }
+      }
+      const doReconnect = () =>
+        extras.disconnectedService!.reconnectDisconnected(req.terminal)
+      return extras?.withPtyReclamation
+        ? extras.withPtyReclamation(doReconnect)
+        : doReconnect()
+    }
     case 'enqueueMessage':
     case 'steerMessage':
     case 'sendQueuedNow':
@@ -158,6 +168,7 @@ export async function dispatchHerdrOpsRewindRequest(
       transcriptService?.markTerminalClosed(req.terminal)
       extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)
+      extras?.disconnectedService?.forgetTerminal(req.terminal)
       extras?.transportRetryService?.cancel(req.terminal)
       return archived
     }

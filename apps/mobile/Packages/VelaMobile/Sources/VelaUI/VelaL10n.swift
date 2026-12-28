@@ -636,4 +636,43 @@ public enum VelaL10n {
         case .complete: return tr("Complete", locale: locale, bundle: bundle)
         }
     }
+
+    // MARK: - Disconnected Bare-Shell Recovery Formatters
+
+    public static func disconnectedAgentDisplayName(_ raw: String) -> String {
+        switch HerdrEngine.normalize(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "pi": return "pi"
+        case "agy": return "Antigravity"
+        case "vela": return "Vela"
+        default:
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Agent" : trimmed
+        }
+    }
+
+    public static func formatDisconnectedTitle(
+        agent: String,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let agentName = disconnectedAgentDisplayName(agent)
+        return tr("\(agentName) exited to shell", locale: locale, bundle: bundle)
+    }
+
+    public static func disconnectedReconnectError(
+        reason: String,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch reason {
+        case "no_session":
+            return tr("No resumable session ID was found. Open Terminal to continue manually.", locale: locale, bundle: bundle)
+        case "reconnect_timeout":
+            return tr("Reconnect timed out waiting for the agent to start. Check Terminal for details.", locale: locale, bundle: bundle)
+        default:
+            return tr("Could not reconnect this session. Open Terminal to inspect the shell.", locale: locale, bundle: bundle)
+        }
+    }
 }

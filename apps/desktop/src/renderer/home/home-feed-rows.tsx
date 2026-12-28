@@ -34,8 +34,10 @@ export function HomeHerdrNeedsRow({
   onOpenAgent?: (address: string) => void
 }) {
   const { locale, t } = useI18n()
-  const isError = terminal.status?.state === 'error'
-  const stampMs = terminal.status_ms ?? terminal.created_ms
+  const disconnected = herdrSnapshot?.disconnected?.[terminal.address]
+  const isError = !disconnected && terminal.status?.state === 'error'
+  const stampMs =
+    disconnected?.detectedAtMs ?? terminal.status_ms ?? terminal.created_ms
   const stampIso = stampMs ? new Date(stampMs).toISOString() : ''
   const when = stampIso ? formatApprovalAge(stampIso, undefined, locale) : ''
   const displayTitle = herdrDisplayTitle(terminal, herdrSnapshot)
@@ -43,13 +45,21 @@ export function HomeHerdrNeedsRow({
   const cleanStatusTitle = rawStatusTitle
     ? stripAgentTitlePrefix(rawStatusTitle)
     : ''
-  const title = terminal.status?.msg || cleanStatusTitle || displayTitle
-  const engineTag = herdrEngineTag(terminal)
+  const title =
+    disconnected?.reason ||
+    terminal.status?.msg ||
+    cleanStatusTitle ||
+    displayTitle
+  const engineTag = disconnected?.agent || herdrEngineTag(terminal)
   const meta = [
     displayTitle,
     agentDisplayName(engineTag),
     terminal.machine ?? t('common.channel.local'),
-    isError ? t('common.status.error') : t('nav.home.needsInput'),
+    disconnected
+      ? t('herdr.sidebar.disconnected')
+      : isError
+        ? t('common.status.error')
+        : t('nav.home.needsInput'),
   ]
     .filter(Boolean)
     .join(' · ')
@@ -77,9 +87,11 @@ export function HomeHerdrNeedsRow({
           </time>
         ) : null}
         <span className={styles.go}>
-          {isError
-            ? t('nav.home.approvalActionInspect')
-            : t('nav.home.approvalActionReview')}
+          {disconnected
+            ? t('herdr.disconnected.reconnect')
+            : isError
+              ? t('nav.home.approvalActionInspect')
+              : t('nav.home.approvalActionReview')}
         </span>
       </button>
     </li>

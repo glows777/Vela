@@ -474,6 +474,7 @@ public struct AgentsTabView: View {
         )
         let panes = HerdrSidebarQueries.tabPanes(for: item.terminal, in: session.snapshot)
         let paneIndex = panes.first(where: { $0.address == item.terminal.address })?.index
+        let disconnected = session.disconnectedInfo(for: item.terminal.address)
 
         return Button {
             path.append(TerminalNavRoute(address: item.terminal.address))
@@ -503,6 +504,11 @@ public struct AgentsTabView: View {
                         Text(spaceSubtitle)
                             .font(.caption)
                             .foregroundStyle(colors.inkSecondary)
+                            .lineLimit(1)
+                    } else if let disconnected {
+                        Text(verbatim: disconnected.reason)
+                            .font(.caption)
+                            .foregroundStyle(colors.blocked)
                             .lineLimit(1)
                     } else if let msg = item.terminal.status?.msg, !msg.isEmpty {
                         Text(msg)
@@ -544,6 +550,11 @@ public struct AgentsTabView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(colors.inkTertiary)
                             .accessibilityLabel(VelaL10n.r("Snoozed"))
+                    } else if disconnected != nil {
+                        Image(systemName: "bolt.slash")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(colors.blocked)
+                            .accessibilityLabel(VelaL10n.r("Exited to shell"))
                     } else if let mark = item.statusMark {
                         VelaStatusMark(state: mark.statusMarkState, size: 14)
                     }

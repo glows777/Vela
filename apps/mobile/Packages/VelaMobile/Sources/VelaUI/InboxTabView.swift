@@ -320,11 +320,20 @@ public struct InboxTabView: View {
     private func urgentCard(_ item: HerdrSidebarTreeItem, colors: VelaMonoColors) -> some View {
         let terminal = item.terminal
         let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-        let badge = VelaL10n.statusBadgeLabel(kind: terminal.status?.kind, state: terminal.status?.state)
+        let disconnected = session.disconnectedInfo(for: terminal.address)
+        let badge = disconnected != nil
+            ? VelaL10n.tr("Exited to shell", locale: locale)
+            : VelaL10n.statusBadgeLabel(kind: terminal.status?.kind, state: terminal.status?.state)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                VelaStatusMark(state: .blocked, size: 14)
+                if disconnected != nil {
+                    Image(systemName: "bolt.slash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colors.blocked)
+                } else {
+                    VelaStatusMark(state: .blocked, size: 14)
+                }
                 EngineIcon(engine: item.engineTag, size: 17)
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
@@ -338,7 +347,7 @@ public struct InboxTabView: View {
                     .padding(.vertical, 3)
                     .background(colors.blockedSoft, in: Capsule())
             }
-            if let message = terminal.status?.msg, !message.isEmpty {
+            if let message = disconnected?.reason ?? terminal.status?.msg, !message.isEmpty {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(colors.inkSecondary)

@@ -508,6 +508,7 @@ export function SidebarAgents(props: {
         worktreeStatus={worktreeStatusByAddress.get(addr)}
         ongoing={snapshot.ongoing?.[addr]}
         isSnoozed={Boolean(snapshot.snoozed?.[addr])}
+        disconnected={snapshot.disconnected?.[addr]}
         meta={meta}
         onSelect={onSelectAgent}
         onContextMenu={(target, trigger) => {
