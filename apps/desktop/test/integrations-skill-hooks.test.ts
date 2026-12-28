@@ -375,16 +375,18 @@ describe('intelligent-ui cross-engine skill manager (Decision 2A)', () => {
       devPath!.endsWith(join('examples', 'skills', 'vela-project', 'SKILL.md')),
     ).toBe(true)
 
-    // Verify bundled vela-project SKILL.md invariants: <=100 lines, static, valid frontmatter, role split.
+    // Verify bundled vela-project SKILL.md invariants: <85 lines, static, valid frontmatter, role split.
     const rawSkill = readFileSync(devPath!, 'utf8')
     const lineCount = rawSkill.trimEnd().split('\n').length
-    expect(lineCount).toBeLessThanOrEqual(100)
+    expect(lineCount).toBeLessThan(85)
     expect(rawSkill).not.toMatch(/\{\{|\$\{/)
     expect(rawSkill).toContain('VELA_PROJECT_ROLE=main')
     expect(rawSkill).toContain('VELA_PROJECT_ROLE=thread')
     expect(rawSkill).toContain('[[thread:<id>]]')
     expect(rawSkill).toContain('vela project propose')
     expect(rawSkill).toContain('vela project spawn')
+    expect(rawSkill).toContain('--notify-main')
+    expect(rawSkill).toContain('vela project report')
     expect(rawSkill).toContain('vela project memory')
     expect(rawSkill).toContain('vela project library')
     expect(rawSkill).toContain('vela project message')

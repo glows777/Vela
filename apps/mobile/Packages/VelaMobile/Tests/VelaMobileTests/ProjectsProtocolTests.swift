@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Projects v2 Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
 struct ProjectsProtocolTests {
-    @Test("ProjectsRpcMethod covers all 28 mobile-safe methods and excludes local-electron-only deleteProject")
+    @Test("ProjectsRpcMethod covers all 29 mobile-safe methods and excludes local-electron-only deleteProject")
     func rpcMethodExposureMatrix() {
         let rawValues = Set(ProjectsRpcMethod.allCases.map(\.rawValue))
         let expected: Set<String> = [
@@ -24,6 +24,7 @@ struct ProjectsProtocolTests {
             "read",
             "steer",
             "resolve",
+            "report",
             "getApproval",
             "resolveApproval",
             "adoptTerminal",
@@ -542,5 +543,27 @@ struct ProjectsProtocolTests {
         let routine = try JSONDecoder().decode(ProjectRoutine.self, from: Data(routineJSON.utf8))
         #expect(routine.target == .thread)
         #expect(routine.notifyMain == true)
+
+        let reportAccepted = try JSONDecoder().decode(
+            ProjectReportThreadResult.self,
+            from: Data(#"{"accepted":true}"#.utf8)
+        )
+        #expect(reportAccepted == .accepted)
+        let reencodedAccepted = try JSONDecoder().decode(
+            ProjectReportThreadResult.self,
+            from: try JSONEncoder().encode(reportAccepted)
+        )
+        #expect(reencodedAccepted == .accepted)
+
+        let reportLimited = try JSONDecoder().decode(
+            ProjectReportThreadResult.self,
+            from: Data(#"{"accepted":false,"reason":"rate_limited","retryAfterMs":12500}"#.utf8)
+        )
+        #expect(reportLimited == .rateLimited(reason: "rate_limited", retryAfterMs: 12500))
+        let reencodedLimited = try JSONDecoder().decode(
+            ProjectReportThreadResult.self,
+            from: try JSONEncoder().encode(reportLimited)
+        )
+        #expect(reencodedLimited == reportLimited)
     }
 }

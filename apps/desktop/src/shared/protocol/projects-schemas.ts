@@ -13,6 +13,7 @@ import {
   PROJECT_GOAL_MAX_CHARS,
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
+  PROJECT_REPORT_SUMMARY_MAX_CHARS,
 } from '../projects.ts'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
 
@@ -435,4 +436,9 @@ export const ProjectPendingMainUpdatesParamsSchema = z.discriminatedUnion(
 export const PROJECT_GOAL_SCHEMA = SafeTextSchema(
   'goal',
   PROJECT_GOAL_MAX_CHARS,
+)
+
+export const PROJECT_REPORT_SUMMARY_SCHEMA = NonEmptyTextSchema(
+  'report summary',
+  PROJECT_REPORT_SUMMARY_MAX_CHARS,
 )

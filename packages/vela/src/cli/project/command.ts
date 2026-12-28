@@ -17,6 +17,7 @@ import {
   formatProjectInfo,
   formatProposeOutput,
   formatReadOutput,
+  formatReportOutput,
   formatResolveOutput,
   formatSpawnOutput,
   formatSteerOutput,
@@ -32,6 +33,7 @@ import {
 } from './transport.ts'
 import {
   PROJECT_ENGINES,
+  PROJECT_REPORT_SUMMARY_MAX_CHARS,
   type ProjectCommand,
   type ProjectEngineId,
 } from './types.ts'
@@ -142,9 +144,14 @@ function normalizeProposalItem(
 async function resolveProposePayload(
   options: RunProjectCommandOptions,
   command: Extract<ProjectCommand, { subcommand: 'propose' }>,
-): Promise<{ proposals: Record<string, unknown>[]; summary?: string }> {
+): Promise<{
+  proposals: Record<string, unknown>[]
+  summary?: string
+  notifyMain?: boolean
+}> {
   let rawItems: unknown[] = []
   let fileSummary: string | undefined
+  let fileNotifyMain: boolean | undefined
 
   if (command.items.length > 0) {
     rawItems = command.items.map((spec, idx) => {
@@ -191,6 +198,14 @@ async function resolveProposePayload(
       if (typeof obj.summary === 'string' && obj.summary.trim()) {
         fileSummary = obj.summary.trim()
       }
+      if (obj.notifyMain !== undefined) {
+        if (typeof obj.notifyMain !== 'boolean') {
+          throw new ProjectInputError(
+            'Proposal JSON "notifyMain" field must be a boolean',
+          )
+        }
+        fileNotifyMain = obj.notifyMain
+      }
     } else {
       throw new ProjectInputError(
         'Proposal JSON must be an array of items or an object with a "proposals" array',
@@ -203,9 +218,11 @@ async function resolveProposePayload(
       `Proposal must include between 1 and 32 items (got ${rawItems.length})`,
     )
   }
+  const notifyMain = command.notifyMain ?? fileNotifyMain
   return {
     proposals: rawItems.map(normalizeProposalItem),
     summary: command.summary ?? fileSummary,
+    ...(notifyMain !== undefined ? { notifyMain } : {}),
   }
 }
 
@@ -257,7 +274,7 @@ async function dispatchProjectCommand(
       return { data, text: formatThreadsOutput(data) }
     }
     case 'propose': {
-      const { proposals, summary } = await resolveProposePayload(
+      const { proposals, summary, notifyMain } = await resolveProposePayload(
         options,
         command,
       )
@@ -266,6 +283,7 @@ async function dispatchProjectCommand(
         ...slugField,
         proposals,
         ...(summary ? { summary } : {}),
+        ...(notifyMain !== undefined ? { notifyMain } : {}),
         ...(client.envContext.threadId
           ? { createdByThreadId: client.envContext.threadId }
           : {}),
@@ -306,6 +324,9 @@ async function dispatchProjectCommand(
           ...(command.branchName ? { branchName: command.branchName } : {}),
           ...(command.baseRef ? { baseRef: command.baseRef } : {}),
           ...(engineOverride ? { engineOverride } : {}),
+          ...(command.notifyMain !== undefined
+            ? { notifyMain: command.notifyMain }
+            : {}),
           ...(command.runSetupScript !== undefined
             ? { runSetupScript: command.runSetupScript }
             : {}),
@@ -380,6 +401,9 @@ async function dispatchProjectCommand(
         ...(command.wakeIfSleeping !== undefined
           ? { wakeIfSleeping: command.wakeIfSleeping }
           : {}),
+        ...(command.notifyMain !== undefined
+          ? { notifyMain: command.notifyMain }
+          : {}),
       })
       return { data, text: formatSteerOutput(data) }
     }
@@ -425,6 +449,34 @@ async function dispatchProjectCommand(
         summaryMemory,
       }
       return { data: combined, text: formatResolveOutput(combined) }
+    }
+    case 'report': {
+      const rawSummary = await readTextInput(
+        options,
+        command.summary,
+        command.stdin ? '-' : undefined,
+        'report summary',
+      )
+      const summary = rawSummary.trim()
+      if (!summary) {
+        throw new ProjectInputError('Report summary cannot be empty')
+      }
+      if (summary.includes('\0')) {
+        throw new ProjectInputError('Report summary cannot contain NUL bytes')
+      }
+      if (summary.length > PROJECT_REPORT_SUMMARY_MAX_CHARS) {
+        throw new ProjectInputError(
+          `Report summary exceeds maximum length of ${PROJECT_REPORT_SUMMARY_MAX_CHARS} characters (got ${summary.length})`,
+        )
+      }
+      const threadId = command.threadId ?? client.envContext.threadId
+      const data = await client.call({
+        method: 'report',
+        ...slugField,
+        ...(threadId ? { threadId } : {}),
+        summary,
+      })
+      return { data, text: formatReportOutput(data) }
     }
     case 'memory':
       return await executeMemoryCommand(options, client, command, projectSlug)

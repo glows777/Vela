@@ -80,6 +80,10 @@ type ProjectThreadSteerResult = {
   wokeThread: boolean
 }
 
+type ProjectReportThreadResult =
+  | { accepted: true }
+  | { accepted: false; reason: 'rate_limited'; retryAfterMs: number }
+
 /**
  * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
  * `PROJECTS_EVENT` to Desktop renderer windows.
@@ -209,6 +213,7 @@ export interface ProjectsRpcBridge {
   read: ProjectsMethodFn<'read', ProjectThreadReadView>
   steer: ProjectsMethodFn<'steer', ProjectThreadSteerResult>
   resolve: ProjectsMethodFn<'resolve'>
+  report: ProjectsMethodFn<'report', ProjectReportThreadResult>
   getApproval: ProjectsMethodFn<'getApproval'>
   resolveApproval: ProjectsMethodFn<'resolveApproval'>
   adoptTerminal: ProjectsMethodFn<'adoptTerminal'>

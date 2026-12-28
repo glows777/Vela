@@ -948,4 +948,198 @@ describe('vela project command execution & formatting', () => {
       'Previous Main archived (read-only): main_1',
     )
   })
+
+  test('propose, spawn, and steer forward --notify-main / --no-notify-main and proposal JSON notifyMain', async () => {
+    const dir = makeTempDir('vp-notify-')
+    const jsonPath = join(dir, 'batch.json')
+    writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        summary: 'Parallel fan-out',
+        notifyMain: true,
+        proposals: [{ title: 'Track 1' }, { title: 'Track 2' }],
+      }),
+    )
+    const badNotifyPath = join(dir, 'bad-notify.json')
+    writeFileSync(
+      badNotifyPath,
+      JSON.stringify({
+        notifyMain: 'yes',
+        proposals: [{ title: 'Track 1' }],
+      }),
+    )
+
+    const { client, calls } = createFakeClient((req) => {
+      if (req.method === 'propose') {
+        return {
+          id: 'prop_notify',
+          status: 'pending',
+          summary: req.summary,
+          notifyMain: req.notifyMain,
+          items: (req.proposals as Array<{ title: string }>).map((p, idx) => ({
+            id: `pitem_${idx + 1}`,
+            status: 'pending',
+            ...p,
+          })),
+        }
+      }
+      if (req.method === 'spawn') {
+        return {
+          thread: {
+            id: 'thr_armed',
+            title: req.title,
+            status: 'working',
+            engine: 'codex',
+            terminalAddress: 't5',
+            notifyMainOnComplete: req.notifyMain,
+          },
+          worktree: {
+            worktreePath: '/tmp/wt-armed',
+            branchName: 'feat/armed',
+            baseRef: 'main',
+          },
+        }
+      }
+      if (req.method === 'steer') {
+        return {
+          projectSlug: 'alpha',
+          threadId: req.threadId,
+          terminalAddress: 't5',
+          sent: true,
+          wokeThread: false,
+        }
+      }
+      return {}
+    })
+
+    const propJson = await execCmd(['propose', '--file', jsonPath], client)
+    expect(propJson.code).toBe(0)
+    expect(calls[0]!.request.notifyMain).toBe(true)
+    expect(propJson.stdout).toContain('notifyMain=on')
+
+    const propOverrideOff = await execCmd(
+      ['propose', '--file', jsonPath, '--no-notify-main'],
+      client,
+    )
+    expect(propOverrideOff.code).toBe(0)
+    expect(calls[1]!.request.notifyMain).toBe(false)
+    expect(propOverrideOff.stdout).not.toContain('notifyMain=on')
+
+    const propFlagOn = await execCmd(
+      ['propose', '--item', 'Solo', '--notify-main'],
+      client,
+    )
+    expect(propFlagOn.code).toBe(0)
+    expect(calls[2]!.request.notifyMain).toBe(true)
+
+    const badNotify = await execCmd(
+      ['propose', '--file', badNotifyPath],
+      client,
+    )
+    expect(badNotify.code).toBe(2)
+    expect(badNotify.stderr).toContain('"notifyMain" field must be a boolean')
+
+    const spawnArmed = await execCmd(
+      ['spawn', '--title', 'Armed worker', '--notify-main'],
+      client,
+    )
+    expect(spawnArmed.code).toBe(0)
+    expect(calls[3]!.request.notifyMain).toBe(true)
+    expect(spawnArmed.stdout).toContain('Notify Main: on')
+
+    const steerArmed = await execCmd(
+      ['steer', 'thr_armed', 'Please summarize when done', '--notify-main'],
+      client,
+    )
+    expect(steerArmed.code).toBe(0)
+    expect(calls[4]!.request.notifyMain).toBe(true)
+
+    const steerDisarmed = await execCmd(
+      ['steer', 'thr_armed', 'Keep silent now', '--no-notify-main'],
+      client,
+    )
+    expect(steerDisarmed.code).toBe(0)
+    expect(calls[5]!.request.notifyMain).toBe(false)
+  })
+
+  test('report supports positional summary and --stdin, enforces 2000-char/non-empty limits, and formats accepted vs rate_limited and 403', async () => {
+    let callCount = 0
+    const { client, calls } = createFakeClient(
+      (req) => {
+        if (req.method !== 'report') throw new Error('unexpected method')
+        callCount++
+        if (callCount === 1) return { accepted: true }
+        if (callCount === 2) {
+          return {
+            accepted: false,
+            reason: 'rate_limited',
+            retryAfterMs: 14_200,
+          }
+        }
+        throw new ProjectRpcError({
+          kind: 'rpc',
+          status: 403,
+          message:
+            'Project token with role "main" is not authorized to invoke "projects.report".',
+        })
+      },
+      {
+        projectSlug: 'alpha',
+        projectId: 'proj_alpha',
+        threadId: 'thr_worker_1',
+        role: 'thread',
+      },
+    )
+
+    const okRes = await execCmd(
+      ['report', 'Cross-thread contract conflict found'],
+      client,
+    )
+    expect(okRes.code).toBe(0)
+    expect(calls[0]!.request).toEqual({
+      method: 'report',
+      projectSlug: 'alpha',
+      threadId: 'thr_worker_1',
+      summary: 'Cross-thread contract conflict found',
+    })
+    expect(okRes.stdout).toContain('Reported summary to Main')
+
+    const rateRes = await execCmd(['report', '--stdin'], client, {
+      stdin: Buffer.from('  Second escalation in same turn  \n', 'utf8'),
+    })
+    expect(rateRes.code).toBe(0)
+    expect(calls[1]!.request).toEqual({
+      method: 'report',
+      projectSlug: 'alpha',
+      threadId: 'thr_worker_1',
+      summary: 'Second escalation in same turn',
+    })
+    expect(rateRes.stdout).toContain('rate_limited')
+    expect(rateRes.stdout).toContain('15s (14200ms)')
+
+    const forbiddenRes = await execCmd(
+      ['report', 'Main forbidden test'],
+      client,
+    )
+    expect(forbiddenRes.code).toBe(4)
+    expect(forbiddenRes.stderr).toContain('[403 Forbidden]')
+
+    const callsBeforeValidation = calls.length
+    const emptyStdin = await execCmd(['report', '--stdin'], client, {
+      stdin: Buffer.from('   \n  ', 'utf8'),
+    })
+    expect(emptyStdin.code).toBe(2)
+    expect(emptyStdin.stderr).toContain('Empty report summary')
+
+    const oversizedStdin = await execCmd(['report', '--stdin'], client, {
+      stdin: Buffer.from('z'.repeat(2_001), 'utf8'),
+    })
+    expect(oversizedStdin.code).toBe(2)
+    expect(oversizedStdin.stderr).toContain('2000 characters')
+
+    const missingTTY = await execCmd(['report'], client, { isStdinTTY: true })
+    expect(missingTTY.code).toBe(2)
+    expect(missingTTY.stderr).toContain('Missing report summary')
+    expect(calls.length).toBe(callsBeforeValidation)
+  })
 })

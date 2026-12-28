@@ -1,5 +1,5 @@
 /**
- * Help text for `vela project` and each of its 11 subcommands.
+ * Help text for `vela project` and each of its 12 subcommands.
  */
 
 import type { ProjectSubcommand } from './types.ts'
@@ -9,11 +9,12 @@ export const PROJECT_HELP = `vela project - control-plane CLI for Vela Projects
 Usage:
   vela project info [options]
   vela project threads [--status <status>] [--proposals] [options]
-  vela project propose (--file <json> | --item <title|json>... | <stdin>) [--summary <text>] [options]
-  vela project spawn --title <title> [--prompt <text>] [--repo <id>] [--engine <engine>] [--model <model>] [--effort <effort>] [--machine <name>] [--base-ref <ref>] [options]
+  vela project propose (--file <json> | --item <title|json>... | <stdin>) [--summary <text>] [--notify-main] [options]
+  vela project spawn --title <title> [--prompt <text>] [--repo <id>] [--engine <engine>] [--model <model>] [--effort <effort>] [--machine <name>] [--base-ref <ref>] [--notify-main] [options]
   vela project read <threadId> [--limit <n>] [--screen] [--fresh] [--probe-approval] [options]
-  vela project steer <threadId> <message> [--no-wake] [--force] [options]
+  vela project steer <threadId> <message> [--no-wake] [--force] [--notify-main | --no-notify-main] [options]
   vela project resolve <threadId> [--summary <text>] [options]
+  vela project report [<summary> | --stdin] [options]
   vela project memory <list | read | search | save | add | delete | lint> [options]
   vela project library <list | read | register-artifact> [options]
   vela project message <notify | ask | reply | pending | grants> [options]
@@ -64,14 +65,16 @@ Options:
   propose: `vela project propose - submit a batch "Start new threads" proposal card
 
 Usage:
-  vela project propose --file <path> [--summary <text>] [--project <slug>] [--json]
-  vela project propose --item <title|json> [--item ...] [--summary <text>] [--project <slug>] [--json]
-  cat proposals.json | vela project propose [--summary <text>] [--project <slug>] [--json]
+  vela project propose --file <path> [--summary <text>] [--notify-main] [--project <slug>] [--json]
+  vela project propose --item <title|json> [--item ...] [--summary <text>] [--notify-main] [--project <slug>] [--json]
+  cat proposals.json | vela project propose [--summary <text>] [--notify-main] [--project <slug>] [--json]
 
 Options:
-  --file <path>         JSON file (or "-" for stdin) containing an array of items or { summary, proposals }
+  --file <path>         JSON file (or "-" for stdin) containing an array of items or { summary, notifyMain, proposals }
   --item <title|json>   Repeatable proposal item (plain title string or JSON object)
   --summary <text>      Optional summary shown on the proposal card
+  --notify-main         Wake Main once via Batch Barrier when all started threads in this proposal finish
+  --no-notify-main      Override notifyMain: true from proposal JSON (keep default silent piggyback)
   --project <slug>      Override VELA_PROJECT_SLUG
   --json                Write JSON to stdout
 `,
@@ -92,6 +95,7 @@ Options:
   --machine <name>      Target Herdr machine name for remote SSH repos
   --branch <name>       Explicit git branch name
   --base-ref <ref>      Git base ref to branch from
+  --notify-main         Wake Main once when this thread first enters ready_for_review (default: silent piggyback)
   --no-setup-script     Skip .vela/worktree-setup.sh
   --run-setup-script    Run .vela/worktree-setup.sh
   --project <slug>      Override VELA_PROJECT_SLUG
@@ -113,13 +117,15 @@ Options:
   steer: `vela project steer - send a steering message to a running (or sleeping) worker thread
 
 Usage:
-  vela project steer <threadId> <message...> [--no-wake] [--force] [--project <slug>] [--json]
-  echo "message" | vela project steer <threadId> [--project <slug>] [--json]
+  vela project steer <threadId> <message...> [--no-wake] [--force] [--notify-main | --no-notify-main] [--project <slug>] [--json]
+  echo "message" | vela project steer <threadId> [--notify-main | --no-notify-main] [--project <slug>] [--json]
 
 Options:
   --message <text>      Explicit message text (alternative to positional arguments or stdin)
   --no-wake             Do not auto-wake a sleeping thread
   --force               Force send even if blocked (controller-only)
+  --notify-main         Arm one-shot Main wake when this thread next enters ready_for_review
+  --no-notify-main      Disarm pending Main wake for this thread (and release any blocked Batch Barrier)
   --project <slug>      Override VELA_PROJECT_SLUG
   --json                Write JSON to stdout
 `,
@@ -132,6 +138,22 @@ Options:
   --summary <text>      Optional resolution summary saved to project memory
   --project <slug>      Override VELA_PROJECT_SLUG
   --json                Write JSON to stdout
+`,
+  report: `vela project report - escalate a high-bar summary from a worker thread to Main
+
+Usage:
+  vela project report <summary...> [--json]
+  echo "summary" | vela project report [--stdin] [--json]
+
+Options:
+  --stdin               Read report summary from stdin (max 2,000 characters)
+  --thread <threadId>   Target thread ID (must match VELA_THREAD_ID / scoped token claims; required for local controller)
+  --project <slug>      Override VELA_PROJECT_SLUG (must match scoped token claims)
+  --json                Write JSON to stdout
+
+Notes:
+  Thread-only escalation channel (rejected with 403 for role=main tokens).
+  Rate-limited to once per turn (or 30s fallback cooldown) and suppresses duplicate completion wakes.
 `,
   memory: `vela project memory - read, search, write, and lint project or account memory
 

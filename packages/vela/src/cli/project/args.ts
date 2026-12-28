@@ -27,6 +27,7 @@ import { getProjectSubcommandHelp, PROJECT_HELP } from './help.ts'
 import {
   PROJECT_DELIVERY_MODES,
   PROJECT_ENGINES,
+  PROJECT_REPORT_SUMMARY_MAX_CHARS,
   PROJECT_SUBCOMMANDS,
   PROJECT_THREAD_STATUSES,
   type ProjectDeliveryMode,
@@ -58,6 +59,30 @@ function matchEngineTargetFlag(
   }
   if (flag === '--effort') {
     target.effort = assertNonEmpty(takeValue(state, flag), flag)
+    return true
+  }
+  return false
+}
+
+function matchNotifyMainFlag(
+  flag: string,
+  state: Parameters<Parameters<typeof scanArgs>[2]>[1],
+  target: { notifyMain?: boolean },
+): boolean {
+  if (flag === '--notify-main') {
+    rejectInlineValue(state, flag)
+    if (target.notifyMain === false) {
+      throw new Error('Use only one of --notify-main and --no-notify-main')
+    }
+    target.notifyMain = true
+    return true
+  }
+  if (flag === '--no-notify-main') {
+    rejectInlineValue(state, flag)
+    if (target.notifyMain === true) {
+      throw new Error('Use only one of --notify-main and --no-notify-main')
+    }
+    target.notifyMain = false
     return true
   }
   return false
@@ -105,6 +130,7 @@ function parseProposeArgs(tokens: readonly string[]): ParsedProjectArgs {
   let file: string | undefined
   const items: string[] = []
   let summary: string | undefined
+  const notifyTarget: { notifyMain?: boolean } = {}
   const state = scanArgs(tokens, 'project propose', (flag, s) => {
     if (flag === '--file') {
       file = assertNonEmpty(takeValue(s, flag), flag)
@@ -118,7 +144,7 @@ function parseProposeArgs(tokens: readonly string[]): ParsedProjectArgs {
       summary = assertNonEmpty(takeValue(s, flag), flag)
       return true
     }
-    return false
+    return matchNotifyMainFlag(flag, s, notifyTarget)
   })
   if (state.common.help) return { help: getProjectSubcommandHelp('propose') }
   rejectExtraPositionals(state.positionals, 0, 'propose')
@@ -135,6 +161,9 @@ function parseProposeArgs(tokens: readonly string[]): ParsedProjectArgs {
       ...(file !== undefined ? { file } : {}),
       items,
       ...(summary !== undefined ? { summary } : {}),
+      ...(notifyTarget.notifyMain !== undefined
+        ? { notifyMain: notifyTarget.notifyMain }
+        : {}),
     },
   }
 }
@@ -149,6 +178,7 @@ function parseSpawnArgs(tokens: readonly string[]): ParsedProjectArgs {
   let machine: string | undefined
   let branchName: string | undefined
   let baseRef: string | undefined
+  let notifyMain: boolean | undefined
   let runSetupScript: boolean | undefined
 
   const state = scanArgs(tokens, 'project spawn', (flag, s) => {
@@ -183,6 +213,11 @@ function parseSpawnArgs(tokens: readonly string[]): ParsedProjectArgs {
     }
     if (flag === '--base-ref') {
       baseRef = assertNonEmpty(takeValue(s, flag), flag)
+      return true
+    }
+    if (flag === '--notify-main') {
+      rejectInlineValue(s, flag)
+      notifyMain = true
       return true
     }
     if (flag === '--no-setup-script') {
@@ -229,6 +264,7 @@ function parseSpawnArgs(tokens: readonly string[]): ParsedProjectArgs {
       ...(machine !== undefined ? { machine } : {}),
       ...(branchName !== undefined ? { branchName } : {}),
       ...(baseRef !== undefined ? { baseRef } : {}),
+      ...(notifyMain !== undefined ? { notifyMain } : {}),
       ...(runSetupScript !== undefined ? { runSetupScript } : {}),
     },
   }
@@ -285,6 +321,7 @@ function parseSteerArgs(tokens: readonly string[]): ParsedProjectArgs {
   let explicitMessage: string | undefined
   let force = false
   let wakeIfSleeping: boolean | undefined
+  const notifyTarget: { notifyMain?: boolean } = {}
   const state = scanArgs(tokens, 'project steer', (flag, s) => {
     if (flag === '--message') {
       explicitMessage = assertNonEmpty(takeValue(s, flag), flag)
@@ -300,7 +337,7 @@ function parseSteerArgs(tokens: readonly string[]): ParsedProjectArgs {
       wakeIfSleeping = false
       return true
     }
-    return false
+    return matchNotifyMainFlag(flag, s, notifyTarget)
   })
   if (state.common.help) return { help: getProjectSubcommandHelp('steer') }
   const threadId = state.positionals[0]?.trim()
@@ -323,6 +360,9 @@ function parseSteerArgs(tokens: readonly string[]): ParsedProjectArgs {
       ...(text !== undefined ? { text } : {}),
       ...(force ? { force: true } : {}),
       ...(wakeIfSleeping !== undefined ? { wakeIfSleeping } : {}),
+      ...(notifyTarget.notifyMain !== undefined
+        ? { notifyMain: notifyTarget.notifyMain }
+        : {}),
     },
   }
 }
@@ -349,6 +389,57 @@ function parseResolveArgs(tokens: readonly string[]): ParsedProjectArgs {
       ...commonBase(state.common),
       threadId,
       ...(summary !== undefined ? { summary } : {}),
+    },
+  }
+}
+
+function parseReportArgs(tokens: readonly string[]): ParsedProjectArgs {
+  let stdin = false
+  let threadId: string | undefined
+  const state = scanArgs(tokens, 'project report', (flag, s) => {
+    if (flag === '--stdin') {
+      rejectInlineValue(s, flag)
+      stdin = true
+      return true
+    }
+    if (flag === '--thread') {
+      threadId = assertNonEmpty(takeValue(s, flag), flag)
+      return true
+    }
+    return false
+  })
+  if (state.common.help) return { help: getProjectSubcommandHelp('report') }
+
+  let summary: string | undefined
+  if (state.positionals.length > 0) {
+    if (stdin) {
+      throw new Error(
+        'Pass report summary via positional argument or --stdin, not both',
+      )
+    }
+    const joined = state.positionals.join(' ').trim()
+    if (!joined) {
+      throw new Error('vela project report requires a non-empty summary')
+    }
+    if (joined.includes('\0')) {
+      throw new Error('Report summary cannot contain NUL bytes')
+    }
+    if (joined.length > PROJECT_REPORT_SUMMARY_MAX_CHARS) {
+      throw new Error(
+        `Report summary exceeds maximum length of ${PROJECT_REPORT_SUMMARY_MAX_CHARS} characters (got ${joined.length})`,
+      )
+    }
+    summary = joined
+  }
+
+  return {
+    agentDir: state.common.agentDir,
+    command: {
+      subcommand: 'report',
+      ...commonBase(state.common),
+      ...(summary !== undefined ? { summary } : {}),
+      ...(stdin ? { stdin: true } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
     },
   }
 }
@@ -456,6 +547,9 @@ export function parseProjectArgs(rest: readonly string[]): ParsedProjectArgs {
       break
     case 'resolve':
       parsed = parseResolveArgs(tail)
+      break
+    case 'report':
+      parsed = parseReportArgs(tail)
       break
     case 'memory':
       parsed = parseMemoryArgs(tail)

@@ -81,13 +81,25 @@ describe('vela project argument parsing', () => {
         '{"title":"Task B","engine":"codex"}',
         '--summary',
         'Split work',
+        '--notify-main',
       ]),
     ).toMatchObject({
       project: {
         subcommand: 'propose',
         items: ['Task A', '{"title":"Task B","engine":"codex"}'],
         summary: 'Split work',
+        notifyMain: true,
         json: false,
+      },
+    })
+
+    expect(
+      parseArgs(['project', 'propose', '--item', 'Task C', '--no-notify-main']),
+    ).toMatchObject({
+      project: {
+        subcommand: 'propose',
+        items: ['Task C'],
+        notifyMain: false,
       },
     })
 
@@ -113,6 +125,7 @@ describe('vela project argument parsing', () => {
         'feat/auth',
         '--base-ref',
         'main',
+        '--notify-main',
         '--no-setup-script',
       ]),
     ).toMatchObject({
@@ -127,6 +140,7 @@ describe('vela project argument parsing', () => {
         machine: 'mbp',
         branchName: 'feat/auth',
         baseRef: 'main',
+        notifyMain: true,
         runSetupScript: false,
       },
     })
@@ -159,6 +173,7 @@ describe('vela project argument parsing', () => {
         'steer',
         'thr_1',
         '--no-wake',
+        '--notify-main',
         '--',
         '--keep-going',
       ]),
@@ -168,6 +183,24 @@ describe('vela project argument parsing', () => {
         threadId: 'thr_1',
         text: '--keep-going',
         wakeIfSleeping: false,
+        notifyMain: true,
+      },
+    })
+
+    expect(
+      parseArgs([
+        'project',
+        'steer',
+        'thr_1',
+        'Quiet follow-up',
+        '--no-notify-main',
+      ]),
+    ).toMatchObject({
+      project: {
+        subcommand: 'steer',
+        threadId: 'thr_1',
+        text: 'Quiet follow-up',
+        notifyMain: false,
       },
     })
 
@@ -178,6 +211,33 @@ describe('vela project argument parsing', () => {
         subcommand: 'resolve',
         threadId: 'thr_1',
         summary: 'Landed PR #42',
+      },
+    })
+
+    expect(
+      parseArgs([
+        'project',
+        'report',
+        'Found',
+        'cross-thread',
+        'blocker',
+        '--json',
+      ]),
+    ).toMatchObject({
+      project: {
+        subcommand: 'report',
+        summary: 'Found cross-thread blocker',
+        json: true,
+      },
+    })
+
+    expect(
+      parseArgs(['project', 'report', '--stdin', '--thread', 'thr_7']),
+    ).toMatchObject({
+      project: {
+        subcommand: 'report',
+        stdin: true,
+        threadId: 'thr_7',
       },
     })
 
@@ -479,5 +539,40 @@ describe('vela project argument parsing', () => {
     expect(() =>
       parseArgs(['project', 'handoff', '--delivery-mode', 'magic']),
     ).toThrow('--delivery-mode must be one of')
+    expect(() =>
+      parseArgs([
+        'project',
+        'propose',
+        '--item',
+        'A',
+        '--notify-main',
+        '--no-notify-main',
+      ]),
+    ).toThrow('Use only one of --notify-main and --no-notify-main')
+    expect(() =>
+      parseArgs([
+        'project',
+        'steer',
+        'thr_1',
+        'hi',
+        '--notify-main',
+        '--no-notify-main',
+      ]),
+    ).toThrow('Use only one of --notify-main and --no-notify-main')
+    expect(() =>
+      parseArgs(['project', 'spawn', '--title', 'x', '--notify-main=true']),
+    ).toThrow('--notify-main does not accept a value')
+    expect(() =>
+      parseArgs(['project', 'report', '--stdin', 'Also positional']),
+    ).toThrow('Pass report summary via positional argument or --stdin')
+    expect(() => parseArgs(['project', 'report', '   '])).toThrow(
+      'requires a non-empty summary',
+    )
+    expect(() => parseArgs(['project', 'report', 'x'.repeat(2_001)])).toThrow(
+      'exceeds maximum length of 2000 characters',
+    )
+    expect(() => parseArgs(['project', 'report', 'bad\0summary'])).toThrow(
+      'cannot contain NUL bytes',
+    )
   })
 })
