@@ -5,8 +5,8 @@ import type { BridgeUiCompileResponse } from '../src/bridge/intelligent-ui.ts'
 import { createBridgeServer } from '../src/bridge/server.ts'
 import type { HerdrTranscriptState } from '../src/shared/herdr.ts'
 import { withTimeout } from './verification-timeout.ts'
-import { providers } from './verify-herdr-live.ts'
-import { type CoreRun, startCore } from './verify-surfaces-live.ts'
+import { type CoreRun, startCore } from './verify-electron-harness.ts'
+import { providers } from './verify-herdr-providers.ts'
 
 // Called by apps/mobile/scripts/verify-simulator.sh with a private scratch
 // directory and HOME. The simulator replays the host replies saved here.

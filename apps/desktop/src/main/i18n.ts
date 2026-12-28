@@ -15,6 +15,14 @@ import {
 
 let activeMainLocale: SupportedLocale = DEFAULT_LOCALE
 
+const TEST_RESET_HOOKS_KEY = Symbol.for('vela.test.afterEachResetHooks')
+const testResetHooks = (
+  globalThis as Record<symbol, Set<() => void> | undefined>
+)[TEST_RESET_HOOKS_KEY]
+testResetHooks?.add(() => {
+  activeMainLocale = DEFAULT_LOCALE
+})
+
 export function getMainLocale(): SupportedLocale {
   return activeMainLocale
 }
