@@ -87,8 +87,11 @@ struct SnoozedShelfCard: View {
             ?? session.snapshot?.sessionTitles[entry.terminal]
             ?? entry.terminal
         let engine = terminal.map { HerdrSidebarQueries.engineTag(for: $0, in: session.snapshot) }
+        let failedError = entry.lastError?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFailure = failedError?.isEmpty == false
         let countdownText = VelaL10n.formatSnoozeResumesIn(
             resumeAtMs: entry.resumeAtMs,
+            lastError: entry.lastError,
             now: now,
             locale: locale
         )
@@ -108,8 +111,14 @@ struct SnoozedShelfCard: View {
                         Text(verbatim: countdownText)
                             .font(.caption.monospaced())
                             .monospacedDigit()
-                            .foregroundStyle(colors.inkSecondary)
+                            .foregroundStyle(hasFailure ? colors.ink : colors.inkSecondary)
                             .lineLimit(1)
+                        if let failedError, !failedError.isEmpty {
+                            Text(verbatim: failedError)
+                                .font(.caption2)
+                                .foregroundStyle(colors.inkTertiary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 4)
                 }

@@ -12,6 +12,7 @@
 
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { StringDecoder } from 'node:string_decoder'
 import {
   type HerdrOngoingState,
   type HerdrSnapshot,
@@ -49,7 +50,6 @@ const AGY_SCREEN_TTL_MS = 5_000
 const AGY_SCREEN_PRUNE_MS = 60_000
 const MAX_SCAN_ENTRIES = 512
 const READ_CHUNK_BYTES = 256 * 1024
-const MAX_INITIAL_TAIL_BYTES = 4 * 1024 * 1024
 
 type ScanKind = 'claude' | 'codex' | 'agy' | 'pi'
 
@@ -58,6 +58,7 @@ type FileScanEntry =
       kind: 'claude'
       offset: number
       partial: string
+      decoder: StringDecoder
       state: ClaudeOngoingFoldState
       lastUsedMs: number
     }
@@ -65,6 +66,7 @@ type FileScanEntry =
       kind: 'codex'
       offset: number
       partial: string
+      decoder: StringDecoder
       state: CodexOngoingFoldState
       lastUsedMs: number
     }
@@ -72,6 +74,7 @@ type FileScanEntry =
       kind: 'agy'
       offset: number
       partial: string
+      decoder: StringDecoder
       state: AgyOngoingFoldState
       lastUsedMs: number
     }
@@ -79,6 +82,7 @@ type FileScanEntry =
       kind: 'pi'
       offset: number
       partial: string
+      decoder: StringDecoder
       state: PiOngoingFoldState
       lastUsedMs: number
     }
@@ -108,12 +112,14 @@ export type HerdrOngoingServiceOptions = {
 }
 
 function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
+  const decoder = new StringDecoder('utf8')
   switch (kind) {
     case 'claude':
       return {
         kind,
         offset: 0,
         partial: '',
+        decoder,
         state: createClaudeOngoingFoldState(),
         lastUsedMs: nowMs,
       }
@@ -122,6 +128,7 @@ function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
         kind,
         offset: 0,
         partial: '',
+        decoder,
         state: createCodexOngoingFoldState(),
         lastUsedMs: nowMs,
       }
@@ -130,6 +137,7 @@ function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
         kind,
         offset: 0,
         partial: '',
+        decoder,
         state: createAgyOngoingFoldState(),
         lastUsedMs: nowMs,
       }
@@ -138,6 +146,7 @@ function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
         kind,
         offset: 0,
         partial: '',
+        decoder,
         state: createPiOngoingFoldState(),
         lastUsedMs: nowMs,
       }
@@ -175,7 +184,7 @@ function readVelaSessionEvents(
       withReadonlyVelaDb(agentDir, (db) => {
         const rows = db
           .prepare(
-            "SELECT type, payload_json, created_at FROM session_events WHERE session_id = ? AND type IN ('mode_change', 'loop_scheduled', 'cron_scheduled', 'loop_cancelled', 'cron_cancelled') ORDER BY seq ASC",
+            "SELECT type, payload_json, created_at FROM events WHERE session_id = ? AND type IN ('mode_change', 'loop_scheduled', 'cron_scheduled', 'loop_cancelled', 'cron_cancelled') ORDER BY seq ASC",
           )
           .all(sessionId) as Array<{
           type?: unknown
@@ -192,7 +201,13 @@ function readVelaSessionEvents(
           }))
       }) ?? []
     )
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      console.error(
+        `[HerdrOngoingService] Failed reading Vela events for session ${sessionId}:`,
+        error,
+      )
+    }
     return []
   }
 }
@@ -550,13 +565,8 @@ export class HerdrOngoingService {
 
     const key = `${kind}:${filePath}`
     let entry = this.scans.get(key)
-    let jumpedToTail = false
     if (!entry || size < entry.offset) {
       entry = createFreshScanEntry(kind, nowMs)
-      if (size > MAX_INITIAL_TAIL_BYTES) {
-        entry.offset = size - MAX_INITIAL_TAIL_BYTES
-        jumpedToTail = true
-      }
       this.scans.set(key, entry)
     }
     entry.lastUsedMs = nowMs
@@ -569,21 +579,16 @@ export class HerdrOngoingService {
           Math.min(READ_CHUNK_BYTES, size - entry.offset),
         )
         let pos = entry.offset
-        let skipFirstPartial = jumpedToTail
         while (pos < size) {
           const toRead = Math.min(buf.length, size - pos)
           const bytesRead = readSync(fd, buf, 0, toRead, pos)
           if (bytesRead <= 0) break
           pos += bytesRead
           const chunk =
-            entry.partial + buf.subarray(0, bytesRead).toString('utf8')
+            entry.partial + entry.decoder.write(buf.subarray(0, bytesRead))
           const lines = chunk.split('\n')
           entry.partial = lines.pop() ?? ''
           for (let i = 0; i < lines.length; i++) {
-            if (skipFirstPartial && i === 0) {
-              skipFirstPartial = false
-              continue
-            }
             foldLineForEntry(entry, lines[i]!, nowMs)
           }
         }

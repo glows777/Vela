@@ -132,6 +132,7 @@ export type SimpleMessageKey =
   | "herdr.slashEcho.copy" | "herdr.slashEcho.dismiss" | "herdr.slashEcho.emptyOutput"
   | "herdr.slashEcho.openTerminal" | "herdr.slashEcho.terminalOutput" | "herdr.sleeping.banner"
   | "herdr.sleeping.wake" | "herdr.sleeping.wakeFailed" | "herdr.sleeping.waking"
+  | "herdr.snooze.autoResumeFailed" | "herdr.snooze.bannerAutoResumeFailed"
   | "herdr.snooze.bannerResumingSoon" | "herdr.snooze.cancel" | "herdr.snooze.cancelAria"
   | "herdr.snooze.countdown.soon" | "herdr.snooze.resumeNow" | "herdr.snooze.resumingSoon"
   | "herdr.snooze.shelfAria" | "herdr.snooze.shelfTitle" | "herdr.sort.ariaLabel"

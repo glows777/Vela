@@ -289,6 +289,43 @@ struct HerdrSnoozeOngoingTests {
                 VelaL10n.formatSnoozeBannerTitle(resumeAtMs: resumeAtMs, now: now, locale: zh, bundle: bundle)
                     == "已休眠等待 · 2 小时 15 分后恢复"
             )
+            let pastResumeAtMs = Int64(1_767_000_000_000 - 5_000)
+            #expect(
+                VelaL10n.formatSnoozeResumesIn(
+                    resumeAtMs: pastResumeAtMs,
+                    lastError: "PTY wake timed out",
+                    now: now,
+                    locale: en,
+                    bundle: bundle
+                ) == "Auto-resume failed"
+            )
+            #expect(
+                VelaL10n.formatSnoozeResumesIn(
+                    resumeAtMs: pastResumeAtMs,
+                    lastError: "PTY wake timed out",
+                    now: now,
+                    locale: zh,
+                    bundle: bundle
+                ) == "自动恢复失败"
+            )
+            #expect(
+                VelaL10n.formatSnoozeBannerTitle(
+                    resumeAtMs: pastResumeAtMs,
+                    lastError: "PTY wake timed out",
+                    now: now,
+                    locale: en,
+                    bundle: bundle
+                ) == "Snoozed · auto-resume failed"
+            )
+            #expect(
+                VelaL10n.formatSnoozeBannerTitle(
+                    resumeAtMs: pastResumeAtMs,
+                    lastError: "PTY wake timed out",
+                    now: now,
+                    locale: zh,
+                    bundle: bundle
+                ) == "已休眠等待 · 自动恢复失败"
+            )
             #expect(
                 VelaL10n.ongoingGoalStatusLabel(.usageLimited, locale: en, bundle: bundle) == "Rate limited"
             )

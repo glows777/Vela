@@ -477,6 +477,8 @@
   "herdr.sleeping.wakeFailed": "无法唤醒休眠会话。",
   "herdr.sleeping.waking": "正在唤醒会话…",
   "herdr.snooze.attempt": "第 {attempt}/{max} 次",
+  "herdr.snooze.autoResumeFailed": "自动恢复失败",
+  "herdr.snooze.bannerAutoResumeFailed": "已休眠等待 · 自动恢复失败",
   "herdr.snooze.bannerResumesIn": "已休眠等待 · {countdown}后恢复",
   "herdr.snooze.bannerResumingSoon": "已休眠等待 · 即将恢复",
   "herdr.snooze.cancel": "取消",

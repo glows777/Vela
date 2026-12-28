@@ -604,4 +604,126 @@ describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () =
     snoozeSvc.dispose()
     notifications.dispose()
   })
+
+  test('escalates identical unknown-reset HTTP 429 across attempts 1->2->3->stop and known-reset 60s bounce', async () => {
+    const dir = makeTempDir()
+    let nowMs = 20_000_000
+    const fake = makeFakeClient([
+      makeTerminal('t-http429', { engine: 'codex' }),
+    ])
+    const delivered: string[] = []
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliverPrompt: async (_addr, text) => {
+        delivered.push(text)
+      },
+    })
+
+    // Exact same unknown-reset error string across attempts 1 -> 2 -> 3 -> 4 (stop)
+    const msg = 'HTTP 429 Too Many Requests'
+    for (let i = 0; i < SNOOZE_UNKNOWN_BACKOFF_MS.length; i++) {
+      const parsed = parseRateLimitText(msg, nowMs, true)!
+      const state = svc.observeRateLimit('t-http429', parsed)
+      expect(state).not.toBeNull()
+      expect(state!.attempt).toBe(i + 1)
+      expect(state!.maxAttempts).toBe(3)
+      expect(state!.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[i]!)
+
+      // Fire attempt i+1
+      nowMs += SNOOZE_UNKNOWN_BACKOFF_MS[i]! + 100
+      svc.checkDue()
+      await new Promise((r) => setTimeout(r, 15))
+      expect(delivered).toHaveLength(i + 1)
+
+      // Stale pre-wake observation on the same turn stays deduped
+      expect(svc.observeRateLimit('t-http429', parsed)).toBeNull()
+
+      // Terminal resumes working briefly, then fails with the exact same HTTP 429 within 60s
+      nowMs += 5_000
+      svc.cancelBecauseWorking('t-http429')
+      nowMs += 5_000
+    }
+
+    // Attempt 4 exceeds maxAttempts (3) -> returns null and surfaces to user
+    const parsed4 = parseRateLimitText(msg, nowMs, true)!
+    expect(svc.observeRateLimit('t-http429', parsed4)).toBeNull()
+
+    // Known-reset bounce with identical reset notice within 60s escalates instead of dropping
+    let t2Now = Date.UTC(2026, 11, 28, 7, 0, 0)
+    const fake2 = makeFakeClient([
+      makeTerminal('t-known', { engine: 'claude' }),
+    ])
+    const svc2 = new HerdrSnoozeService({
+      client: fake2.client,
+      userDataDir: makeTempDir(),
+      now: () => t2Now,
+      deliverPrompt: async () => {},
+    })
+    const knownLimit = parseRateLimitText(
+      "You've hit your limit · resets 5pm (Asia/Shanghai)",
+      t2Now,
+    )!
+    const k1 = svc2.observeRateLimit('t-known', knownLimit)!
+    expect(k1.resumeAtMs).toBe(knownLimit.resetAtMs! + SNOOZE_RESET_MARGIN_MS)
+    t2Now = k1.resumeAtMs + 100
+    svc2.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    t2Now += 3_000
+    svc2.cancelBecauseWorking('t-known')
+    t2Now += 5_000
+    const k2 = svc2.observeRateLimit('t-known', knownLimit)
+    expect(k2).not.toBeNull()
+    expect(k2!.resumeAtMs).toBe(t2Now + SNOOZE_UNKNOWN_BACKOFF_MS[1])
+    expect(k2!.attempt).toBe(2)
+
+    svc.dispose()
+    svc2.dispose()
+  })
+
+  test('retains sleeping-only snoozed terminals and carries autoRuns across relaunched addresses', async () => {
+    const dir = makeTempDir()
+    let nowMs = 30_000_000
+    const fake = makeFakeClient([makeTerminal('t-old', { engine: 'codex' })])
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      ensureAwakeForSend: async () => 't-new',
+      deliverPrompt: async () => {},
+    })
+
+    const limit = parseRateLimitText('HTTP 429 Too Many Requests', nowMs, true)!
+    const s1 = svc.observeRateLimit('t-old', limit)!
+    expect(s1.attempt).toBe(1)
+
+    // Sleeping relaunch-tab terminal transiently missing from terminals[] but present in sleeping{}
+    svc.observeSnapshot({
+      ...fake.getSnapshot(),
+      terminals: [],
+      sleeping: {
+        't-old': {
+          address: 't-old',
+          agent: 'codex',
+          mode: 'relaunch-tab',
+          resting: false,
+          sleptAtMs: nowMs,
+        },
+      },
+    })
+    expect(svc.isSnoozed('t-old')).toBe(true)
+
+    // Wake relaunches t-old -> t-new and carries autoRuns bounce guard to t-new
+    nowMs = s1.resumeAtMs + 100
+    svc.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    nowMs += 5_000
+    svc.cancelBecauseWorking('t-new')
+    nowMs += 5_000
+    const s2 = svc.observeRateLimit('t-new', limit)
+    expect(s2?.attempt).toBe(2)
+    expect(s2?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[1])
+    svc.dispose()
+  })
 })

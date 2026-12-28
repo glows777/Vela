@@ -162,7 +162,10 @@ export function HerdrSnoozedShelf({
     [allEntries, optimisticHidden],
   )
   const resumeTargets = useMemo(
-    () => visible.map((e) => e.snooze.resumeAtMs),
+    () =>
+      visible
+        .filter((e) => !e.snooze.lastError?.trim())
+        .map((e) => e.snooze.resumeAtMs),
     [visible],
   )
   const nowMs = useLiveCountdownNow(resumeTargets)
@@ -290,19 +293,25 @@ function SnoozedShelfRow({
   const { snooze, title, engineTag } = entry
   const addr = snooze.terminal
   const isCurrent = current === `agent:${addr}`
+  const failedError = snooze.lastError?.trim() || null
   const parts = splitSnoozeCountdown(snooze.resumeAtMs, nowMs)
-  const countdownLabel =
-    parts.kind === 'soon'
+  const countdownLabel = failedError
+    ? `${t('herdr.snooze.autoResumeFailed')} · ${failedError}`
+    : parts.kind === 'soon'
       ? t('herdr.snooze.resumingSoon')
       : t('herdr.snooze.resumesIn', {
           countdown: formatHerdrSnoozeCountdown(snooze.resumeAtMs, nowMs, t),
         })
-  const tooltip = [title, countdownLabel, snooze.detail, snooze.lastError]
+  const tooltip = [title, countdownLabel, snooze.detail]
     .filter(Boolean)
     .join(' · ')
 
   return (
-    <li className={styles.rowItem} data-herdr-snoozed-item={addr}>
+    <li
+      className={styles.rowItem}
+      data-herdr-snoozed-item={addr}
+      data-snooze-failed={failedError ? 'true' : undefined}
+    >
       <button
         type="button"
         className={cn(
@@ -322,7 +331,10 @@ function SnoozedShelfRow({
         <span className="flex min-w-0 flex-1 flex-col gap-[1px]">
           <span className="truncate leading-[1.3]">{title}</span>
           <span
-            className="truncate font-mono text-[10.5px] leading-[1.25] tabular-nums text-subtle"
+            className={cn(
+              'truncate font-mono text-[10.5px] leading-[1.25] tabular-nums',
+              failedError ? 'text-muted' : 'text-subtle',
+            )}
             data-snooze-countdown={addr}
           >
             {countdownLabel}
@@ -383,7 +395,10 @@ export function HerdrSnoozeBanner({
 }) {
   const { t } = useI18n()
   const [busy, setBusy] = useState(false)
-  const targets = useMemo(() => (snooze ? [snooze.resumeAtMs] : []), [snooze])
+  const targets = useMemo(
+    () => (snooze && !snooze.lastError?.trim() ? [snooze.resumeAtMs] : []),
+    [snooze],
+  )
   const nowMs = useLiveCountdownNow(targets)
 
   const handleResumeNow = useCallback(async () => {
@@ -416,9 +431,11 @@ export function HerdrSnoozeBanner({
 
   if (!snooze) return null
 
+  const failedError = snooze.lastError?.trim() || null
   const parts = splitSnoozeCountdown(snooze.resumeAtMs, nowMs)
-  const summary =
-    parts.kind === 'soon'
+  const summary = failedError
+    ? t('herdr.snooze.bannerAutoResumeFailed')
+    : parts.kind === 'soon'
       ? t('herdr.snooze.bannerResumingSoon')
       : t('herdr.snooze.bannerResumesIn', {
           countdown: formatHerdrSnoozeCountdown(snooze.resumeAtMs, nowMs, t),
@@ -430,7 +447,7 @@ export function HerdrSnoozeBanner({
           max: snooze.maxAttempts,
         })
       : null
-  const tooltip = [summary, attemptNote, snooze.detail, snooze.lastError]
+  const tooltip = [summary, attemptNote, failedError, snooze.detail]
     .filter(Boolean)
     .join(' — ')
 
@@ -439,13 +456,22 @@ export function HerdrSnoozeBanner({
       className={snoozeBannerStyles.root}
       data-herdr-snooze-banner="true"
       data-snooze-resume-at={snooze.resumeAtMs}
+      data-snooze-failed={failedError ? 'true' : undefined}
       role="status"
       title={tooltip}
     >
       <Moon size={13} className={snoozeBannerStyles.icon} aria-hidden="true" />
       <span className={snoozeBannerStyles.label}>
         {summary}
-        {attemptNote ? (
+        {failedError ? (
+          <span
+            className="font-normal text-subtle"
+            data-snooze-banner-error="true"
+          >
+            {' — '}
+            {failedError}
+          </span>
+        ) : attemptNote ? (
           <span className={snoozeBannerStyles.meta}> · {attemptNote}</span>
         ) : null}
       </span>

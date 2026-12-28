@@ -254,8 +254,10 @@ export class HerdrSnoozeService {
 
   /**
    * Cancels any pending snooze when `terminal` resumes `working`.
-   * Preserves `fired`/`autoRuns` during the `60s` bounce-guard window so a
-   * rapid `working -> rate_limit` bounce escalates backoff instead of looping.
+   * Clears stale pre-wake `fired`/`dismissed` markers so genuine post-wake
+   * failures (even with an identical error string) are never swallowed, while
+   * preserving `autoRuns` during the `60s` bounce-guard window so rapid
+   * `working -> rate_limit` bounces escalate `[5m, 15m, 30m]` backoff cleanly.
    */
   cancelBecauseWorking(terminal: string): void {
     if (this.disposed) return
@@ -271,11 +273,9 @@ export class HerdrSnoozeService {
       nowMs - lastFireAt < SNOOZE_BOUNCE_GUARD_MS
 
     let changed = hadItem
-    if (!inBounceGuard) {
-      if (this.dismissed.delete(terminal)) changed = true
-      if (this.fired.delete(terminal)) changed = true
-      if (this.autoRuns.delete(terminal)) changed = true
-    }
+    if (this.dismissed.delete(terminal)) changed = true
+    if (this.fired.delete(terminal)) changed = true
+    if (!inBounceGuard && this.autoRuns.delete(terminal)) changed = true
     if (changed) this.persist()
     if (hadItem) {
       this.publish()
@@ -291,6 +291,7 @@ export class HerdrSnoozeService {
   observeRateLimit(
     terminal: string,
     limit: ParsedRateLimit,
+    meta?: { turn?: number; statusMs?: number },
   ): HerdrSnoozeState | null {
     if (this.disposed) return null
     if (this.opts.isEnabled?.() === false) return null
@@ -308,7 +309,14 @@ export class HerdrSnoozeService {
       const dis = this.dismissed.get(terminal)
       if (dis && dis.key === incKey && dis.atMs > cutoff) return null
       const fir = this.fired.get(terminal)
-      if (fir && fir.key === incKey && fir.atMs > cutoff) return null
+      const isNewPostWakeEvent =
+        fir !== undefined &&
+        ((fir.turn !== undefined &&
+          meta?.turn !== undefined &&
+          meta.turn !== fir.turn) ||
+          (meta?.statusMs !== undefined && meta.statusMs > fir.atMs))
+      if (fir && fir.key === incKey && fir.atMs > cutoff && !isNewPostWakeEvent)
+        return null
     }
 
     const prevRun = this.autoRuns.get(terminal)
@@ -389,9 +397,9 @@ export class HerdrSnoozeService {
     if (this.disposed || this.publishing) return
     if (snapshot.connection !== 'connected') return
 
-    const liveOrSleeping = new Set<string>()
+    const liveOrSleeping = new Set<string>(Object.keys(snapshot.sleeping ?? {}))
     for (const t of snapshot.terminals) {
-      if (t.state === 'live' || snapshot.sleeping?.[t.address]) {
+      if (t.state === 'live') {
         liveOrSleeping.add(t.address)
       }
     }
@@ -437,7 +445,10 @@ export class HerdrSnoozeService {
           next === 'error' || next === 'blocked',
         )
         if (directLimit) {
-          this.observeRateLimit(addr, directLimit)
+          this.observeRateLimit(addr, directLimit, {
+            turn: terminal.turn,
+            statusMs: terminal.status_ms ?? undefined,
+          })
           continue
         }
       }
@@ -554,7 +565,10 @@ export class HerdrSnoozeService {
     ) {
       return
     }
-    this.observeRateLimit(addr, detected)
+    this.observeRateLimit(addr, detected, {
+      turn: latest.turn,
+      statusMs: latest.status_ms ?? undefined,
+    })
   }
 
   private async fireEntry(item: StoredSnoozeItem): Promise<void> {
@@ -565,10 +579,16 @@ export class HerdrSnoozeService {
 
     this.inFlightWakes.add(addr)
     const nowMs = this.now()
+    const snapshot = this.client.getSnapshot()
+    const liveTerm = snapshot.terminals.find((t) => t.address === addr)
 
     // Record fired + auto-run count immediately so bounce guard is armed.
     if (item.incidentKey) {
-      this.fired.set(addr, { key: item.incidentKey, atMs: nowMs })
+      this.fired.set(addr, {
+        key: item.incidentKey,
+        atMs: nowMs,
+        ...(liveTerm ? { turn: liveTerm.turn } : {}),
+      })
     }
     if (item.auto) {
       const prev = this.autoRuns.get(addr)
@@ -578,8 +598,6 @@ export class HerdrSnoozeService {
     }
 
     try {
-      const snapshot = this.client.getSnapshot()
-      const liveTerm = snapshot.terminals.find((t) => t.address === addr)
       if (liveTerm?.state === 'live' && liveTerm.status?.state === 'working') {
         this.items.delete(addr)
         this.persist()
@@ -590,8 +608,23 @@ export class HerdrSnoozeService {
       const shouldPrompt =
         item.reason !== 'manual' || Boolean(item.prompt?.trim())
       const prompt = item.prompt?.trim() || DEFAULT_RESUME_PROMPT
-      await this.performWake(addr, shouldPrompt ? prompt : null)
+      const targetAddr = await this.performWake(
+        addr,
+        shouldPrompt ? prompt : null,
+      )
       if (this.disposed) return
+      if (targetAddr !== addr) {
+        const firedMark = this.fired.get(addr)
+        if (firedMark) {
+          this.fired.delete(addr)
+          this.fired.set(targetAddr, firedMark)
+        }
+        const runMark = this.autoRuns.get(addr)
+        if (runMark) {
+          this.autoRuns.delete(addr)
+          this.autoRuns.set(targetAddr, runMark)
+        }
+      }
       const after = this.items.get(addr)
       if (after && after.snoozedAtMs === item.snoozedAtMs) {
         this.items.delete(addr)
@@ -617,7 +650,7 @@ export class HerdrSnoozeService {
   private async performWake(
     address: string,
     prompt: string | null,
-  ): Promise<void> {
+  ): Promise<string> {
     let targetAddr = address
     if (this.opts.ensureAwakeForSend) {
       targetAddr = await this.opts.ensureAwakeForSend(address)
@@ -634,7 +667,7 @@ export class HerdrSnoozeService {
       if (resumed) targetAddr = resumed
     }
 
-    if (!prompt) return
+    if (!prompt) return targetAddr
 
     const targetTerm = this.client
       .getSnapshot()
@@ -667,6 +700,7 @@ export class HerdrSnoozeService {
 
     await this.deliver(targetAddr, prompt)
     this.opts.notifySent?.(targetAddr)
+    return targetAddr
   }
 
   private nextWakeDelayMs(nowMs: number): number | null {

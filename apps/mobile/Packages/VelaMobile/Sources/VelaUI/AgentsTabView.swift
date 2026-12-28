@@ -518,7 +518,8 @@ public struct AgentsTabView: View {
                     if let ongoing = session.ongoingState(for: item.terminal.address), ongoing.blocksAutoSleep {
                         VelaOngoingRowBadge(ongoing: ongoing)
                     }
-                    if session.isTerminalSleeping(item.terminal.address) {
+                    if session.isTerminalSleeping(item.terminal.address)
+                        && session.snoozeState(for: item.terminal.address) == nil {
                         Image(systemName: "moon.zzz")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(colors.inkTertiary)

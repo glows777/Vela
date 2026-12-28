@@ -1757,6 +1757,22 @@
         }
       }
     },
+    "Auto-resume failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-resume failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动恢复失败"
+          }
+        }
+      }
+    },
     "Auto-sleep idle threads": {
       "localizations": {
         "en": {
@@ -10797,6 +10813,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已休眠"
+          }
+        }
+      }
+    },
+    "Snoozed · auto-resume failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snoozed · auto-resume failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已休眠等待 · 自动恢复失败"
           }
         }
       }

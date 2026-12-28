@@ -653,7 +653,7 @@ public struct ChatStageView: View {
                 }
             }
 
-            if let snooze = session.snoozeState(for: terminal.address) {
+            if let snooze {
                 ChatSnoozeStatusBanner(snooze: snooze, session: session) { controller.composerError = $0 }
             }
             if let scheduled {

@@ -129,6 +129,7 @@ struct ChatSnoozeStatusBanner: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let summary = VelaL10n.formatSnoozeBannerTitle(
                 resumeAtMs: snooze.resumeAtMs,
+                lastError: snooze.lastError,
                 now: context.date,
                 locale: locale
             )

@@ -19,7 +19,7 @@ export const SNOOZE_STATE_TTL_MS = 35 * 24 * 60 * 60_000
 const SNOOZE_STALE_RESTORE_MS = 12 * 60 * 60_000
 const SNOOZE_RELOAD_DELAY_MS = 5_000
 
-export type IncidentMark = { key: string; atMs: number }
+export type IncidentMark = { key: string; atMs: number; turn?: number }
 export type AutoRunMark = { count: number; atMs: number }
 
 export type StoredSnoozeItem = HerdrSnoozeState & {
@@ -62,7 +62,13 @@ function sanitizeMarks(
       Number.isFinite(rec.atMs) &&
       rec.atMs > cutoffMs
     ) {
-      out.set(addr, { key: rec.key, atMs: Math.round(rec.atMs) })
+      out.set(addr, {
+        key: rec.key,
+        atMs: Math.round(rec.atMs),
+        ...(typeof rec.turn === 'number' && Number.isInteger(rec.turn)
+          ? { turn: rec.turn }
+          : {}),
+      })
     }
   }
   return out

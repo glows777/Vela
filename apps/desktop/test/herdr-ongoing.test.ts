@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -93,6 +100,49 @@ function makeTerminal(
   }
 }
 
+function makeSnapshot(
+  terminals: HerdrTerminal[],
+  extra: Partial<HerdrSnapshot> = {},
+): HerdrSnapshot {
+  return {
+    connection: 'connected',
+    socketPath: '/tmp/fake.sock',
+    version: '0.1.24',
+    coreName: 'fake',
+    features: [],
+    terminals,
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+    ...extra,
+  }
+}
+
+const claudeToolLine = (
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  timestamp: number,
+) =>
+  JSON.stringify({
+    type: 'assistant',
+    timestamp,
+    message: { content: [{ type: 'tool_use', id, name, input }] },
+  })
+
+const claudeResultLine = (
+  tool_use_id: string,
+  content: string,
+  timestamp: number,
+) =>
+  JSON.stringify({
+    type: 'user',
+    timestamp,
+    message: { content: [{ type: 'tool_result', tool_use_id, content }] },
+  })
+
 describe('POSIX cron next-fire math', () => {
   test('computes next fire for step, weekday, and @hourly expressions', () => {
     const base = new Date(2026, 11, 28, 10, 7, 30, 0).getTime()
@@ -130,37 +180,21 @@ describe('cross-engine /goal & /loop ongoing detection across all 5 engines', ()
     // CronCreate + tool_result
     foldClaudeOngoingLine(
       st,
-      JSON.stringify({
-        type: 'assistant',
-        timestamp: now - 30_000,
-        message: {
-          content: [
-            {
-              type: 'tool_use',
-              id: 'call-cron-1',
-              name: 'CronCreate',
-              input: { cron: '*/10 * * * *', prompt: 'Check CI status' },
-            },
-          ],
-        },
-      }),
+      claudeToolLine(
+        'call-cron-1',
+        'CronCreate',
+        { cron: '*/10 * * * *', prompt: 'Check CI status' },
+        now - 30_000,
+      ),
       now,
     )
     foldClaudeOngoingLine(
       st,
-      JSON.stringify({
-        type: 'user',
-        timestamp: now - 29_000,
-        message: {
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: 'call-cron-1',
-              content: 'Scheduled recurring job job-42.',
-            },
-          ],
-        },
-      }),
+      claudeResultLine(
+        'call-cron-1',
+        'Scheduled recurring job job-42.',
+        now - 29_000,
+      ),
       now,
     )
 
@@ -175,37 +209,12 @@ describe('cross-engine /goal & /loop ongoing detection across all 5 engines', ()
     // Delete cron and mark goal met -> no longer blocks auto-sleep
     foldClaudeOngoingLine(
       st,
-      JSON.stringify({
-        type: 'assistant',
-        timestamp: now - 5_000,
-        message: {
-          content: [
-            {
-              type: 'tool_use',
-              id: 'call-del-1',
-              name: 'CronDelete',
-              input: { id: 'job-42' },
-            },
-          ],
-        },
-      }),
+      claudeToolLine('call-del-1', 'CronDelete', { id: 'job-42' }, now - 5_000),
       now,
     )
     foldClaudeOngoingLine(
       st,
-      JSON.stringify({
-        type: 'user',
-        timestamp: now - 4_000,
-        message: {
-          content: [
-            {
-              type: 'tool_result',
-              tool_use_id: 'call-del-1',
-              content: 'Deleted.',
-            },
-          ],
-        },
-      }),
+      claudeResultLine('call-del-1', 'Deleted.', now - 4_000),
       now,
     )
     foldClaudeOngoingLine(
@@ -383,20 +392,7 @@ describe('cross-engine /goal & /loop ongoing detection across all 5 engines', ()
       status: { state: 'idle', app: 'antigravity' },
     })
     const client: HerdrOngoingClient = {
-      getSnapshot: () => ({
-        connection: 'connected',
-        socketPath: '/tmp/fake.sock',
-        version: '0.1.24',
-        coreName: 'fake',
-        features: [],
-        terminals: [agyTerm],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-        ongoing: published,
-      }),
+      getSnapshot: () => makeSnapshot([agyTerm], { ongoing: published }),
       readScreen: async () => {
         readScreenCalls += 1
         return {
@@ -512,18 +508,7 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
     let ongoingActive = true
     let snoozeImminent = false
 
-    const snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.24',
-      coreName: 'fake',
-      features: [],
-      terminals: [ongoingTerm, idleTerm],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
+    const snapshot = makeSnapshot([ongoingTerm, idleTerm], {
       ongoing: {
         't-goal': {
           goal: {
@@ -535,7 +520,7 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
           blocksAutoSleep: true,
         },
       },
-    }
+    })
 
     const sleepSvc = new HerdrSleepService({
       client: {
@@ -699,5 +684,109 @@ describe('HerdrSleepService auto-sleep guard for ongoing work and imminent snooz
         timeout: 5_000,
       })
     }
+  })
+
+  test('reads local vela.db real events table read-only with zero sidecars and scans >4.5 MiB transcripts from offset 0', async () => {
+    const dir = makeTempDir('vela-ongoing-reg-')
+    const now = Date.UTC(2026, 11, 28, 8, 0, 0)
+
+    // 1. Real temp vela.db using the production `events` table schema
+    const agentDir = join(dir, 'agent')
+    mkdirSync(agentDir, { recursive: true })
+    const velaDbPath = join(agentDir, 'vela.db')
+    const db = new DatabaseSync(velaDbPath)
+    db.exec(
+      'CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, project_id TEXT, run_id TEXT, type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL);',
+    )
+    db.prepare(
+      'INSERT INTO events (session_id, type, payload_json, created_at) VALUES (?, ?, ?, ?)',
+    ).run(
+      'vela-sess-1',
+      'loop_scheduled',
+      JSON.stringify({ cron: '*/10 * * * *', prompt: 'Check CI health' }),
+      new Date(now - 60_000).toISOString(),
+    )
+    db.close()
+
+    // 2. >4.5 MiB Claude transcript with CJK CronCreate at offset 0 (past the old 4 MiB tail window)
+    const bigTranscript = join(dir, 'big-claude.jsonl')
+    const cronLines = `${claudeToolLine(
+      'tu-big-1',
+      'CronCreate',
+      {
+        cron: '*/5 * * * *',
+        prompt: '检查持续运行任务状态并汇报',
+        recurring: true,
+      },
+      now - 120_000,
+    )}\n${claudeResultLine(
+      'tu-big-1',
+      'Scheduled recurring job job-big-1.',
+      now - 119_000,
+    )}\n`
+    const fillerLine = `${JSON.stringify({
+      type: 'assistant',
+      timestamp: now - 10_000,
+      message: { content: [{ type: 'text', text: 'x'.repeat(1024) }] },
+    })}\n`
+    writeFileSync(bigTranscript, cronLines + fillerLine.repeat(4_600), 'utf8')
+
+    const velaTerm = makeTerminal('t-vela-db', {
+      engine: 'vela',
+      labels: { 'vela.session': 'vela:id:vela-sess-1' },
+    })
+    const bigTerm = makeTerminal('t-claude-big', {
+      engine: 'claude',
+      labels: {
+        'vela.session': 'claude:id:11111111-2222-4333-8444-555555555599',
+      },
+    })
+    const snap = makeSnapshot([velaTerm, bigTerm])
+    const svc = new HerdrOngoingService({
+      client: {
+        getSnapshot: () => snap,
+        readScreen: async () => ({
+          text: '',
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        setOngoing: () => {},
+      },
+      velaAgentDir: agentDir,
+      pollIntervalMs: 0,
+      now: () => now,
+      resolveActiveBinding: async (addr) =>
+        addr === 't-vela-db'
+          ? {
+              binding: {
+                kind: 'vela-rpc',
+                engine: 'vela',
+                sessionId: 'vela-sess-1',
+              },
+            }
+          : addr === 't-claude-big'
+            ? {
+                binding: {
+                  kind: 'file',
+                  engine: 'claude',
+                  path: bigTranscript,
+                  sessionId: '11111111-2222-4333-8444-555555555599',
+                },
+              }
+            : null,
+    })
+
+    await svc.refreshAll()
+    expect(svc.isOngoing('t-vela-db')).toBe(true)
+    expect(svc.getSnapshot()['t-vela-db']?.loop?.cron).toBe('*/10 * * * *')
+    expect(readdirSync(agentDir).sort()).toEqual(['vela.db'])
+
+    expect(svc.isOngoing('t-claude-big')).toBe(true)
+    expect(svc.getSnapshot()['t-claude-big']?.loop?.prompt).toBe(
+      '检查持续运行任务状态并汇报',
+    )
+    expect(await svc.checkIsOngoingFresh('t-claude-big')).toBe(true)
+    svc.dispose()
   })
 })

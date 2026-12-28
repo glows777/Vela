@@ -491,6 +491,8 @@
   "herdr.sleeping.wakeFailed": "Could not wake sleeping session.",
   "herdr.sleeping.waking": "Waking session…",
   "herdr.snooze.attempt": "attempt {attempt}/{max}",
+  "herdr.snooze.autoResumeFailed": "Auto-resume failed",
+  "herdr.snooze.bannerAutoResumeFailed": "Snoozed · auto-resume failed",
   "herdr.snooze.bannerResumesIn": "Snoozed · resumes in {countdown}",
   "herdr.snooze.bannerResumingSoon": "Snoozed · resuming soon",
   "herdr.snooze.cancel": "Cancel",

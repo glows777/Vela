@@ -672,7 +672,35 @@ test('Slice 5 end-to-end in real Electron: Snoozed shelf, Snooze banner, Ongoing
   expect(await snoozeBanner.textContent()).toContain('Snoozed · resumes in')
   expect(await page.locator('[data-herdr-usage-limit="true"]').count()).toBe(0)
 
-  // 5. Clicking inline Resume now invokes resumeSnoozedNow and clears the shelf + banner.
+  // 4b. Failed auto-resume (`lastError`) surfaces explicit error on both shelf and banner instead of "resuming soon".
+  const failedSnap: HerdrSnapshot = {
+    ...enrichedSnap,
+    snoozed: {
+      't-snoozed': {
+        ...enrichedSnap.snoozed!['t-snoozed']!,
+        resumeAtMs: now - 5_000,
+        lastError: 'PTY wake timed out',
+      },
+    },
+  }
+  await page.evaluate((snap: HerdrSnapshot) => {
+    window.__herdrSnoozeUiTest?.emitSnapshot(snap)
+  }, failedSnap)
+  await page
+    .locator('[data-herdr-snoozed-item="t-snoozed"][data-snooze-failed="true"]')
+    .waitFor({ state: 'visible' })
+  const failedRowText = await page
+    .locator('[data-snooze-countdown="t-snoozed"]')
+    .textContent()
+  expect(failedRowText).toContain('Auto-resume failed')
+  expect(failedRowText).toContain('PTY wake timed out')
+  expect(failedRowText).not.toContain('resuming soon')
+  const failedBannerText = await snoozeBanner.textContent()
+  expect(failedBannerText).toContain('Snoozed · auto-resume failed')
+  expect(failedBannerText).toContain('PTY wake timed out')
+  expect(failedBannerText).not.toContain('resuming soon')
+
+  // 5. Clicking inline Resume now invokes resumeSnoozedNow (manual retry) and clears the shelf + banner.
   await page.locator('[data-snooze-banner-action="resume-now"]').click()
   await shelf.waitFor({ state: 'hidden' })
   const harness = await page.evaluate(() => ({

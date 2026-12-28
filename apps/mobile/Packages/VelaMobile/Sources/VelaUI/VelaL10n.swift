@@ -538,10 +538,14 @@ public enum VelaL10n {
 
     public static func formatSnoozeResumesIn(
         resumeAtMs: Int64,
+        lastError: String? = nil,
         now: Date = Date(),
         locale: Locale = .current,
         bundle: Bundle = VelaL10n.resourceBundle
     ) -> String {
+        if let err = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+            return tr("Auto-resume failed", locale: locale, bundle: bundle)
+        }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         if resumeAtMs - nowMs <= 0 {
             return tr("resuming soon", locale: locale, bundle: bundle)
@@ -552,10 +556,14 @@ public enum VelaL10n {
 
     public static func formatSnoozeBannerTitle(
         resumeAtMs: Int64,
+        lastError: String? = nil,
         now: Date = Date(),
         locale: Locale = .current,
         bundle: Bundle = VelaL10n.resourceBundle
     ) -> String {
+        if let err = lastError?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+            return tr("Snoozed · auto-resume failed", locale: locale, bundle: bundle)
+        }
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         if resumeAtMs - nowMs <= 0 {
             return tr("Snoozed · resuming soon", locale: locale, bundle: bundle)
