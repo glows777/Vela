@@ -171,12 +171,13 @@ public struct ProjectThreadDetailView: View {
                         } else {
                             let lastTurnId = turns.last?.id
                             let lastAssistantId = turns.last(where: { $0.message.role == .assistant })?.id
-                            ForEach(turns) { turn in
+                            ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                                 if turn.message.role == .user {
                                     ChatUserTurnView(
                                         display: turn,
                                         textSize: session.chatTextSize,
                                         highlighted: false,
+                                        isLeadingThreadPrompt: !hasEarlier && index == 0,
                                         onJumpToSubagent: { _ in }
                                     )
                                     .id(turn.id)

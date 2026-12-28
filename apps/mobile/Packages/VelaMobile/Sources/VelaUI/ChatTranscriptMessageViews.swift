@@ -9,6 +9,7 @@ struct ChatUserTurnView: View {
     let display: CanonicalTurn
     let textSize: ChatTextSize
     let highlighted: Bool
+    var isLeadingThreadPrompt: Bool = false
     let onJumpToSubagent: (String) -> Void
     var onRewindHere: (() -> Void)? = nil
     var onBranchHere: (() -> Void)? = nil
@@ -18,6 +19,25 @@ struct ChatUserTurnView: View {
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let sourceText = display.resolvedDisplayText
+        let forwarded: ParsedProjectForwardedMessage? = {
+            if let runtime = ProjectForwardedParser.parse(sourceText) {
+                return runtime
+            }
+            if isLeadingThreadPrompt {
+                return ProjectForwardedParser.classifyLeadingThreadPrompt(sourceText)
+            }
+            return nil
+        }()
+
+        if let forwarded {
+            ProjectForwardedDisclosureView(item: forwarded, textSize: textSize)
+        } else {
+            userTurnContent(sourceText: sourceText, colors: colors)
+        }
+    }
+
+    @ViewBuilder
+    private func userTurnContent(sourceText: String, colors: VelaMonoColors) -> some View {
         let reports = HerdrHcParser.extractReports(from: sourceText)
         let bodyText = reports.isEmpty
             ? sourceText.trimmingCharacters(in: .whitespacesAndNewlines)

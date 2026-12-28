@@ -95,6 +95,7 @@ export function HerdrChatView({
   topbarExtraRight,
   streamFooterSlot,
   disableDrawer = false,
+  foldLeadingForwardedPrompt = 'auto',
   shortcutsDisabled = false,
   allowShortcutsInDialog = false,
   sidebarCollapsed = false,
@@ -622,6 +623,7 @@ export function HerdrChatView({
                     optimisticAttachments={optimistic.attachmentsById}
                     loadingEarlier={autoTranscript.loadingEarlier}
                     loadEarlierError={autoTranscript.loadEarlierError}
+                    foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
                     awaitingTranscript={awaitingTranscript}
                     showColdLoading={showColdLoading}
                     onLoadEarlier={autoTranscript.loadEarlier}

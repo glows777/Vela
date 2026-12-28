@@ -30,7 +30,9 @@ export type SimpleMessageKey =
   | "projects.v2.ask.conflictRefreshed" | "projects.v2.ask.heading"
   | "projects.v2.delete.cleanWorktrees" | "projects.v2.delete.confirmButton"
   | "projects.v2.delete.desc" | "projects.v2.delete.inspectingWorktrees"
-  | "projects.v2.delete.unmerged" | "projects.v2.fullscreen.closeAria"
+  | "projects.v2.delete.unmerged" | "projects.v2.forwarded.stateCompleted"
+  | "projects.v2.forwarded.stateFailed" | "projects.v2.forwarded.stateWaiting"
+  | "projects.v2.forwarded.threadUpdateGeneric" | "projects.v2.fullscreen.closeAria"
   | "projects.v2.fullscreen.unavailable" | "projects.v2.fullscreen.waking"
   | "projects.v2.library.addButton" | "projects.v2.library.addMenuAria"
   | "projects.v2.library.brokenLinked" | "projects.v2.library.collapseFolder"
@@ -167,6 +169,12 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.delete.inspectionFailed": { readonly count: number }
   readonly "projects.v2.delete.riskyWarning": { readonly count: number }
   readonly "projects.v2.delete.title": { readonly name: string | number }
+  readonly "projects.v2.forwarded.crossProject": { readonly project: string | number }
+  readonly "projects.v2.forwarded.mainHandoff": { readonly project: string | number }
+  readonly "projects.v2.forwarded.routineTrigger": { readonly name: string | number }
+  readonly "projects.v2.forwarded.threadUpdate": { readonly target: string | number }
+  readonly "projects.v2.forwarded.threadUpdatesCoalesced": { readonly count: string | number }
+  readonly "projects.v2.forwarded.threadUpdateWithState": { readonly state: string | number; readonly target: string | number }
   readonly "projects.v2.library.binaryDesc": { readonly mime: string | number; readonly size: string | number }
   readonly "projects.v2.library.fileCount": { readonly count: number }
   readonly "projects.v2.library.fileTooLarge": { readonly limit: string | number; readonly name: string | number }

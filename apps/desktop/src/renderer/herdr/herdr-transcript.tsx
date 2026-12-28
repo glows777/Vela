@@ -448,6 +448,7 @@ export function HerdrTranscriptBody({
   state,
   place,
   compact = false,
+  foldLeadingForwardedPrompt = 'auto',
   leadSlots,
   footerSlots,
   emptyContent,
@@ -471,6 +472,7 @@ export function HerdrTranscriptBody({
   state: HerdrTranscriptState<Message>
   place?: string
   compact?: boolean
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   leadSlots?: ReactNode
   footerSlots?: ReactNode
   emptyContent?: ReactNode
@@ -495,6 +497,7 @@ export function HerdrTranscriptBody({
     state,
     place,
     compact,
+    foldLeadingForwardedPrompt,
     leadSlots,
     footerSlots,
     emptyContent,

@@ -373,25 +373,24 @@ public struct ChatStageView: View {
     ) -> some View {
         let lastAssistantTurnId = turns.last(where: { $0.message.role == .assistant })?.id
         let lastTurnId = turns.last?.id
-        let workspaceRoot: String? = {
-            if let fgCwd = terminal.foreground?.cwd, !fgCwd.isEmpty {
-                return fgCwd
-            }
-            return terminal.cwd.isEmpty ? nil : terminal.cwd
-        }()
+        let foldFirstTurn = !hasEarlier && ProjectForwardedParser.isProjectThreadTerminal(terminal)
+        let workspaceRoot = (terminal.foreground?.cwd).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (terminal.cwd.isEmpty ? nil : terminal.cwd)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 stageStatusHeader(isSleeping: isSleeping, hasEarlier: hasEarlier, colors: colors, proxy: proxy)
 
-                ForEach(turns) { turn in
+                ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     turnRow(
                         turn: turn,
                         engine: engine,
                         workspaceRoot: workspaceRoot,
                         isMatch: turn.id == currentHighlightedTurnID,
                         isLiveTurn: isWorking && turn.id == lastTurnId,
-                        isLatestAssistantTurn: turn.id == lastAssistantTurnId
+                        isLatestAssistantTurn: turn.id == lastAssistantTurnId,
+                        isLeadingThreadPrompt: foldFirstTurn && index == 0
+                            && !controller.optimisticMessages.contains(where: { $0.id == turn.id })
                     )
                     .id(turn.id)
                 }
@@ -587,14 +586,17 @@ public struct ChatStageView: View {
         workspaceRoot: String?,
         isMatch: Bool,
         isLiveTurn: Bool,
-        isLatestAssistantTurn: Bool
+        isLatestAssistantTurn: Bool,
+        isLeadingThreadPrompt: Bool = false
     ) -> some View {
         if turn.message.role == .user {
-            let localIdle = terminal.machine == nil && terminal.isLive && !isWorking && !terminal.isBlocked
+            let isForwarded = isLeadingThreadPrompt || ProjectForwardedParser.parse(turn.resolvedDisplayText) != nil
+            let localIdle = !isForwarded && terminal.machine == nil && terminal.isLive && !isWorking && !terminal.isBlocked
             ChatUserTurnView(
                 display: turn,
                 textSize: session.chatTextSize,
                 highlighted: isMatch,
+                isLeadingThreadPrompt: isLeadingThreadPrompt,
                 onJumpToSubagent: onJumpToTerminal,
                 onRewindHere: localIdle && HerdrRewindGating.isNativeRewindEngine(engine) ? {
                     rewindTargetMessageId = turn.id

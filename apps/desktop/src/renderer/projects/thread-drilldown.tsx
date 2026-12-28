@@ -13,8 +13,6 @@
 
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Circle,
   CircleDashed,
   CornerDownLeft,
@@ -36,6 +34,7 @@ import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import { classifyLeadingThreadForwardedMessage } from '../../shared/projects-forwarded.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import {
@@ -45,6 +44,7 @@ import {
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   resolveProjectThreadV2,
@@ -230,7 +230,6 @@ export function ThreadDrilldown({
   onOpenFullscreen: () => void
 }) {
   const { t } = useI18n()
-  const [forwardedOpen, setForwardedOpen] = useState(false)
   const [steerText, setSteerText] = useState('')
   const [sending, setSending] = useState(false)
   const [waking, setWaking] = useState(false)
@@ -454,37 +453,23 @@ export function ThreadDrilldown({
     }
   }
 
+  const leadingForwarded = useMemo(
+    () =>
+      drilldownView.forwardedPrompt
+        ? classifyLeadingThreadForwardedMessage(drilldownView.forwardedPrompt)
+        : null,
+    [drilldownView.forwardedPrompt],
+  )
   const showReadError = Boolean(
     readError && !(liveTranscript.state?.messages.length ?? 0),
   )
   const hasLeadContent = Boolean(
-    drilldownView.forwardedPrompt ||
-      (todoSummary && todoSummary.total > 0) ||
-      showReadError,
+    leadingForwarded || (todoSummary && todoSummary.total > 0) || showReadError,
   )
   const leadSlots = hasLeadContent ? (
     <div className="flex flex-col gap-3 -mb-2.5">
-      {drilldownView.forwardedPrompt ? (
-        <div>
-          <button
-            type="button"
-            className={styles.forwardedLink}
-            aria-expanded={forwardedOpen}
-            onClick={() => setForwardedOpen((prev) => !prev)}
-          >
-            <span>{t('projects.v2.thread.forwardedPrompt')}</span>
-            {forwardedOpen ? (
-              <ChevronDown size={13} aria-hidden="true" />
-            ) : (
-              <ChevronRight size={13} aria-hidden="true" />
-            )}
-          </button>
-          {forwardedOpen ? (
-            <div className={styles.forwardedBox}>
-              {drilldownView.forwardedPrompt}
-            </div>
-          ) : null}
-        </div>
+      {leadingForwarded ? (
+        <ProjectForwardedTurn item={leadingForwarded} />
       ) : null}
 
       {todoSummary && todoSummary.total > 0 ? (
@@ -608,6 +593,7 @@ export function ThreadDrilldown({
           state={drilldownView.transcriptState}
           place={`project-thread:${projectSlug}:${thread.id}`}
           compact
+          foldLeadingForwardedPrompt={false}
           leadSlots={leadSlots}
           emptyContent={emptyContent}
           livePreview={isLiveTerminal ? liveTranscript.livePreview : null}

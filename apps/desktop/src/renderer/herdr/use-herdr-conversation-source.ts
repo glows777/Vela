@@ -18,9 +18,14 @@ import type {
   CanonicalTurn,
 } from '../../shared/herdr-canonical.ts'
 import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
+import {
+  classifyLeadingThreadForwardedMessage,
+  parseProjectForwardedMessage,
+} from '../../shared/projects-forwarded.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'
+import { ProjectForwardedTurn } from '../projects/project-forwarded-turn.tsx'
 import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
@@ -34,6 +39,7 @@ import {
 import {
   buildHerdrTranscriptActionsMap,
   type HerdrMessageActionCallbacks,
+  resolveFoldLeadingForwardedPrompt,
 } from './herdr-message-actions.tsx'
 import { HerdrSlashEchoCard } from './herdr-slash-echo-card.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
@@ -95,6 +101,7 @@ export function useHerdrConversationSource({
   state,
   place,
   compact = false,
+  foldLeadingForwardedPrompt = 'auto',
   leadSlots,
   footerSlots,
   emptyContent,
@@ -117,6 +124,7 @@ export function useHerdrConversationSource({
   state: HerdrTranscriptState<Message>
   place?: string
   compact?: boolean
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   leadSlots?: ReactNode
   footerSlots?: ReactNode
   emptyContent?: ReactNode
@@ -231,6 +239,8 @@ export function useHerdrConversationSource({
         assistantLabel,
         bindingEngine: state.binding.engine,
         terminal,
+        hasEarlier: state.hasEarlier,
+        foldLeadingForwardedPrompt,
         callbacks: messageActionCallbacks,
         t,
       }),
@@ -238,6 +248,8 @@ export function useHerdrConversationSource({
       displayMessages,
       assistantLabel,
       state.binding.engine,
+      state.hasEarlier,
+      foldLeadingForwardedPrompt,
       terminal,
       messageActionCallbacks,
       t,
@@ -302,8 +314,17 @@ export function useHerdrConversationSource({
     [terminal.machine],
   )
 
+  const shouldFoldLeadingThreadPrompt = resolveFoldLeadingForwardedPrompt(
+    foldLeadingForwardedPrompt,
+    terminal,
+    state.hasEarlier,
+  )
+
   const renderSpecialTurn = useCallback(
-    (turn: CanonicalTurn<DisplayMessage>): ReactNode | undefined => {
+    (
+      turn: CanonicalTurn<DisplayMessage>,
+      index: number,
+    ): ReactNode | undefined => {
       const message = turn.message
       const slashEcho = parseSlashEchoMessage(message)
       if (slashEcho) {
@@ -328,6 +349,24 @@ export function useHerdrConversationSource({
       }
       const isPending = optimisticIds.has(message.id)
       if (message.role === 'user') {
+        const runtimeForwarded = parseProjectForwardedMessage(message.text)
+        if (runtimeForwarded) {
+          return createElement(ProjectForwardedTurn, {
+            key: message.id,
+            messageId: message.id,
+            item: runtimeForwarded,
+          })
+        }
+        if (shouldFoldLeadingThreadPrompt && index === 0 && !isPending) {
+          const leading = classifyLeadingThreadForwardedMessage(message.text)
+          if (leading) {
+            return createElement(ProjectForwardedTurn, {
+              key: message.id,
+              messageId: message.id,
+              item: leading,
+            })
+          }
+        }
         const parsed = parseHerdrMessageAttachments(message.text)
         const extra = optimisticAttachments?.get(message.id)
         const attachments = extra?.length
@@ -359,6 +398,7 @@ export function useHerdrConversationSource({
       optimisticAttachments,
       optimisticIds,
       resolveTarget,
+      shouldFoldLeadingThreadPrompt,
       terminal.address,
       terminal.machine,
     ],

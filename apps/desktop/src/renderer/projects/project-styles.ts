@@ -138,9 +138,9 @@ export const projectStyles = {
   crumbSep: 'text-subtle opacity-60 flex-none',
   crumbCurrent: 'font-semibold text-ink truncate',
   forwardedLink:
-    'w-full py-1 px-0.5 border-0 bg-transparent text-subtle text-[12.5px] text-left flex items-center gap-1 cursor-default hover:text-ink',
+    'inline-flex max-w-full py-1 px-0.5 border-0 bg-transparent text-subtle text-[12.5px] text-left items-center gap-1 cursor-default hover:text-ink',
   forwardedBox:
-    'px-2.5 py-2 rounded-[9px] bg-surface-subtle text-[12.5px] text-muted border-l-2 border-l-border-strong whitespace-pre-wrap selectable',
+    'mt-1.5 px-2.5 py-2 rounded-[9px] bg-surface-subtle text-[12.5px] text-muted border-l-2 border-l-border-strong whitespace-pre-wrap break-words overflow-x-auto max-w-full selectable',
   inlineTasksCard:
     'px-3 py-2.5 rounded-[12px] bg-paper border border-hairline flex flex-col gap-1.5',
   askCard:
