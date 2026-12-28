@@ -11,7 +11,6 @@ import {
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
-import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
 import {
   type MainWakeDispatchResult,
   type ProjectApprovalAdapter,
@@ -213,9 +212,6 @@ function createOrchestratorHarness(opts?: {
     launcher,
     herdrClient,
   })
-  const notifications = new ProjectNotificationCoalescer({
-    coalesceWindowMs: 25,
-  })
   const dispatchedWakes: MainWakeDispatchResult[] = []
 
   const orchestrator = new ProjectOrchestrator({
@@ -237,7 +233,6 @@ function createOrchestratorHarness(opts?: {
       },
     },
     approval: approvalAdapter,
-    notifications,
     wakeBatchWindowMs: opts?.wakeBatchWindowMs ?? 40,
     wakeExcerptMaxChars: opts?.wakeExcerptMaxChars ?? 300,
     wakeSendRetryDelaysMs: opts?.wakeSendRetryDelaysMs,
@@ -255,7 +250,6 @@ function createOrchestratorHarness(opts?: {
 
   cleanupCallbacks.push(async () => {
     await orchestrator.dispose()
-    notifications.dispose()
   })
 
   return {

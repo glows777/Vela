@@ -132,6 +132,11 @@ export function validateProposal(
           `${prefix}.createdByThreadId`,
           filePath,
         )
+  if (raw.notifyMain !== undefined && typeof raw.notifyMain !== 'boolean') {
+    throw new Error(
+      `Invalid ${prefix}.notifyMain in ${filePath}: expected boolean.`,
+    )
+  }
   const createdAt = assertFiniteTimestamp(
     raw.createdAt,
     `${prefix}.createdAt`,
@@ -147,6 +152,7 @@ export function validateProposal(
     projectSlug,
     ...(summary !== undefined ? { summary } : {}),
     ...(createdByThreadId !== undefined ? { createdByThreadId } : {}),
+    ...(raw.notifyMain !== undefined ? { notifyMain: raw.notifyMain } : {}),
     status: raw.status as ProjectThreadProposalStatus,
     items,
     createdAt,

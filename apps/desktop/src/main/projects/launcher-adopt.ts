@@ -240,6 +240,8 @@ export async function adoptProjectTerminal(ctx: {
     ...(!worktreePath && effectiveCwd ? { cwd: effectiveCwd } : {}),
     ...(branch ? { branch } : {}),
     ...(baseRef ? { baseRef } : {}),
+    origin: 'adopted',
+    notifyMainOnComplete: false,
     status: derived.status,
     pinned: options.pinned ?? false,
     createdAt:

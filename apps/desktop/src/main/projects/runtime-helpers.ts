@@ -13,12 +13,14 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   type ProjectNotificationEvent,
+  type ProjectPendingMainUpdate,
   type ProjectRecord,
   type ProjectRoutineRunRecord,
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
+import type { HerdrMainSendDecorator } from '../herdr/submit-guard.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { HandoffMainResult } from './handoff.ts'
@@ -91,6 +93,7 @@ export type ProjectRuntimeHerdrHost = {
     checkHasActiveSubagentsFresh(address: string): Promise<boolean>
   } | null
   readonly approval?: ProjectApprovalAdapter | null
+  setProjectMainSendDecorator?(decorator: HerdrMainSendDecorator | null): void
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
 }
 
@@ -109,6 +112,11 @@ export type ProjectRuntimeEvent =
   | { type: 'wake_events'; events: ReconcileWakeEvent[] }
   | { type: 'routine_run'; record: ProjectRoutineRunRecord }
   | { type: 'project_notification'; notification: ProjectNotificationEvent }
+  | {
+      type: 'pending_main_updates_changed'
+      projectSlug: string
+      updates: ProjectPendingMainUpdate[]
+    }
   | ProjectOrchestratorEvent
   | ProjectSleepPolicyEvent
   | ProjectP2PGatewayEvent

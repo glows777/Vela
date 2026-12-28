@@ -30,6 +30,8 @@ export const PROJECT_MAIN_ARCHIVE_ROLE = 'main_archive'
 export const PROJECT_DEFAULT_WAKE_BATCH_MS = 8_000
 export const PROJECT_DEFAULT_WAKE_EXCERPT_MAX_CHARS = 1_200
 export const PROJECT_DEFAULT_NOTIFICATION_COALESCE_MS = 2_500
+export const PROJECT_PENDING_UPDATE_SUMMARY_MAX_CHARS = 240
+export const PROJECT_REPORT_SUMMARY_MAX_CHARS = 2_000
 
 export const P2P_MAX_HOPS = 3
 export const P2P_DEFAULT_ASK_TIMEOUT_MS = 120_000
@@ -112,6 +114,13 @@ export type ProjectThreadTodoSummary = {
   items: ProjectThreadTodoItem[]
 }
 
+export type ProjectThreadOrigin =
+  | 'main_spawn'
+  | 'main_propose'
+  | 'manual'
+  | 'adopted'
+  | 'routine'
+
 export type ProjectThreadRef = {
   id: string
   title: string
@@ -127,11 +136,25 @@ export type ProjectThreadRef = {
   cwd?: string
   branch?: string
   baseRef?: string
+  origin?: ProjectThreadOrigin
+  proposalId?: string
+  notifyMainOnComplete?: boolean
   status: ProjectThreadStatus
   pinned: boolean
   createdAt: number
   updatedAt: number
   archivedAt?: number
+}
+
+export type ProjectPendingMainUpdate = {
+  seq: number
+  projectSlug: string
+  threadId: string
+  threadTitle: string
+  status: ProjectThreadStatus
+  kind: 'completed' | 'routine' | 'resolved'
+  summary: string
+  updatedAt: number
 }
 
 export type ProjectThreadProposalItemStatus =
@@ -164,6 +187,7 @@ export type ProjectThreadProposal = {
   projectSlug: string
   summary?: string
   createdByThreadId?: string
+  notifyMain?: boolean
   status: ProjectThreadProposalStatus
   items: ProjectThreadProposalItem[]
   createdAt: number
@@ -351,6 +375,8 @@ export type ProjectRoutineTrigger =
 
 type ProjectRoutineRunStatus = 'ok' | 'no_output' | 'error'
 
+export type ProjectRoutineTarget = 'main' | 'thread'
+
 export type ProjectRoutine = {
   id: string
   name: string
@@ -358,6 +384,8 @@ export type ProjectRoutine = {
   enabled: boolean
   trigger: ProjectRoutineTrigger
   engine?: ProjectEngineTarget
+  target?: ProjectRoutineTarget
+  notifyMain?: boolean
   lastRunAt?: number
   lastRunStatus?: ProjectRoutineRunStatus
   lastRunSummary?: string

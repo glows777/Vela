@@ -36,6 +36,7 @@ import {
   type ProjectEngineTarget,
   type ProjectRecord,
   type ProjectRole,
+  type ProjectThreadOrigin,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import {
@@ -148,6 +149,9 @@ export type LaunchWorkerThreadInput = {
   threadId?: string
   engineOverride?: Partial<ProjectEngineTarget>
   initialPrompt?: string
+  origin?: ProjectThreadOrigin
+  proposalId?: string
+  notifyMain?: boolean
   runSetupScript?: boolean
   bypassPermissions?: boolean
   injectHostContext?: boolean
@@ -565,6 +569,11 @@ export class ProjectLauncher {
       worktreePath: worktree.worktreePath,
       branch: worktree.branchName,
       baseRef: worktree.baseRef,
+      origin: input.origin ?? 'manual',
+      ...(input.proposalId?.trim()
+        ? { proposalId: input.proposalId.trim() }
+        : {}),
+      notifyMainOnComplete: input.notifyMain === true,
       status: derived.status,
       pinned: false,
       createdAt: now,

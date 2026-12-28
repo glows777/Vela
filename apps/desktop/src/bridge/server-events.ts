@@ -156,6 +156,14 @@ function toProjectBridgeEvents(
       return [
         { type: 'project_notification', notification: event.notification },
       ]
+    case 'pending_main_updates_changed':
+      return [
+        {
+          type: 'pending_main_updates_changed',
+          projectSlug: event.projectSlug,
+          updates: event.updates,
+        },
+      ]
     case 'reconciled': {
       const deltas: ProjectBridgeEvent[] = []
       for (const diff of event.result.projects) {

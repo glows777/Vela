@@ -101,6 +101,10 @@ export const ProjectThreadTodoSummarySchema = z
   })
   .meta({ id: 'ProjectThreadTodoSummary' })
 
+const ProjectThreadOriginSchema = z
+  .enum(['main_spawn', 'main_propose', 'manual', 'adopted', 'routine'])
+  .meta({ id: 'ProjectThreadOrigin' })
+
 export const ProjectThreadRefSchema = z
   .object({
     id: z.string(),
@@ -114,6 +118,9 @@ export const ProjectThreadRefSchema = z
     cwd: z.string().optional(),
     branch: z.string().optional(),
     baseRef: z.string().optional(),
+    origin: ProjectThreadOriginSchema.optional(),
+    proposalId: z.string().optional(),
+    notifyMainOnComplete: z.boolean().optional(),
     status: ProjectThreadStatusSchema,
     pinned: z.boolean(),
     createdAt: z.number().int(),
@@ -121,6 +128,23 @@ export const ProjectThreadRefSchema = z
     archivedAt: z.number().int().optional(),
   })
   .meta({ id: 'ProjectThreadRef' })
+
+const ProjectPendingMainUpdateKindSchema = z
+  .enum(['completed', 'routine', 'resolved'])
+  .meta({ id: 'ProjectPendingMainUpdateKind' })
+
+export const ProjectPendingMainUpdateSchema = z
+  .object({
+    seq: z.number().int(),
+    projectSlug: z.string(),
+    threadId: z.string(),
+    threadTitle: z.string(),
+    status: ProjectThreadStatusSchema,
+    kind: ProjectPendingMainUpdateKindSchema,
+    summary: z.string(),
+    updatedAt: z.number().int(),
+  })
+  .meta({ id: 'ProjectPendingMainUpdate' })
 
 const ProjectThreadProposalItemStatusSchema = z
   .enum(['pending', 'started', 'dismissed', 'failed'])
@@ -155,6 +179,7 @@ export const ProjectThreadProposalSchema = z
     projectSlug: z.string(),
     summary: z.string().optional(),
     createdByThreadId: z.string().optional(),
+    notifyMain: z.boolean().optional(),
     status: ProjectThreadProposalStatusSchema,
     items: z.array(ProjectThreadProposalItemSchema),
     createdAt: z.number().int(),
@@ -186,6 +211,10 @@ const ProjectRoutineTriggerKindSchema = z
   .enum(['cron', 'webhook', 'manual'])
   .meta({ id: 'ProjectRoutineTriggerKind' })
 
+const ProjectRoutineTargetSchema = z
+  .enum(['main', 'thread'])
+  .meta({ id: 'ProjectRoutineTarget' })
+
 const ProjectRoutineSchema = z
   .object({
     id: z.string(),
@@ -194,6 +223,8 @@ const ProjectRoutineSchema = z
     enabled: z.boolean(),
     trigger: ProjectRoutineTriggerWireSchema,
     engine: ProjectEngineTargetWireSchema.optional(),
+    target: ProjectRoutineTargetSchema.optional(),
+    notifyMain: z.boolean().optional(),
     lastRunAt: z.number().int().optional(),
     lastRunStatus: ProjectRoutineRunStatusSchema.optional(),
     lastRunSummary: z.string().optional(),
@@ -361,12 +392,16 @@ export const PROJECTS_CORE_MODELS = {
   ProjectThreadTodoStatus: ProjectThreadTodoStatusSchema,
   ProjectThreadTodoItem: ProjectThreadTodoItemSchema,
   ProjectThreadTodoSummary: ProjectThreadTodoSummarySchema,
+  ProjectThreadOrigin: ProjectThreadOriginSchema,
   ProjectThreadRef: ProjectThreadRefSchema,
+  ProjectPendingMainUpdateKind: ProjectPendingMainUpdateKindSchema,
+  ProjectPendingMainUpdate: ProjectPendingMainUpdateSchema,
   ProjectThreadProposalItemStatus: ProjectThreadProposalItemStatusSchema,
   ProjectThreadProposalItem: ProjectThreadProposalItemSchema,
   ProjectThreadProposalStatus: ProjectThreadProposalStatusSchema,
   ProjectThreadProposal: ProjectThreadProposalSchema,
   ProjectRoutineTrigger: ProjectRoutineTriggerWireSchema,
+  ProjectRoutineTarget: ProjectRoutineTargetSchema,
   ProjectRoutineRunStatus: ProjectRoutineRunStatusSchema,
   ProjectRoutineTriggerKind: ProjectRoutineTriggerKindSchema,
   ProjectRoutine: ProjectRoutineSchema,

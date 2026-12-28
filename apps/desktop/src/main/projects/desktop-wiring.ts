@@ -211,6 +211,12 @@ export function toProjectsBridgeEvent(
         type: 'project_notification',
         notification: event.notification,
       }
+    case 'pending_main_updates_changed':
+      return {
+        type: 'pending_main_updates_changed',
+        projectSlug: event.projectSlug,
+        updates: event.updates,
+      }
     case 'proposal_created':
       return { type: 'proposal_created', proposal: event.proposal }
     case 'proposal_updated':
@@ -373,6 +379,8 @@ export function createDesktopProjectsWiring(
             readPendingCalls,
           }),
       },
+      setProjectMainSendDecorator: (decorator) =>
+        options.herdrRuntime.setProjectMainSendDecorator(decorator),
       subscribeSnapshot: (listener) =>
         options.herdrRuntime.subscribeSnapshot(listener),
     },

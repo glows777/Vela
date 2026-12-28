@@ -61,6 +61,7 @@ import {
 } from './snooze-wiring.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
+import type { HerdrMainSendDecorator } from './submit-guard.ts'
 import { HerdrTranscriptSearchService } from './transcript-search.ts'
 import {
   HerdrTranscriptService,
@@ -143,6 +144,7 @@ export type HerdrRuntimeServices = {
   readonly worktreeService: GitWorktreeService
   readonly notificationController?: HerdrNotificationController
   readonly dispatchExtras: HerdrDispatchExtras
+  setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   rememberTranscriptMeta(state: HerdrTranscriptState<Message>): void
@@ -216,7 +218,14 @@ export function createHerdrRuntimeServices(params: {
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,
   })
-  const queueService = new HerdrQueueService({ client, notifySent })
+  let projectMainSendDecorator: HerdrMainSendDecorator | null = null
+  const prepareProjectMainSend: HerdrMainSendDecorator = (address, text) =>
+    projectMainSendDecorator?.(address, text) ?? null
+  const queueService = new HerdrQueueService({
+    client,
+    notifySent,
+    prepareProjectMainSend,
+  })
   const checkpointBaseDir = extras?.userDataDir
     ? join(extras.userDataDir, 'herdr-checkpoints')
     : join(tmpdir(), 'vela-herdr-checkpoints')
@@ -241,6 +250,7 @@ export function createHerdrRuntimeServices(params: {
     client,
     userDataDir: extras?.userDataDir,
     notifySent,
+    prepareProjectMainSend,
   })
   const attachmentImageReader = createHerdrAttachmentImageReader({
     client,
@@ -474,6 +484,7 @@ export function createHerdrRuntimeServices(params: {
     transportRetryService,
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
+    prepareProjectMainSend,
   }
 
   return {
@@ -496,6 +507,9 @@ export function createHerdrRuntimeServices(params: {
     worktreeService,
     notificationController,
     dispatchExtras,
+    setProjectMainSendDecorator(decorator) {
+      projectMainSendDecorator = decorator
+    },
     getSettings,
     saveSettings,
     rememberTranscriptMeta,

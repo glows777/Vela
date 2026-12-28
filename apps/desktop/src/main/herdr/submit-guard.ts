@@ -137,6 +137,11 @@ function resolveTerminalEngine(
  * Builds terminal control bytes to clear a stale CLI draft (`\x15\x0b`, capped at 12 lines,
  * with a leading `\x1b` only when dismissing `pi`'s slash autocomplete popup — never `Ctrl+C`).
  */
+export type HerdrMainSendDecorator = (
+  address: string,
+  text: string,
+) => { wireText: string; onDelivered: () => void } | null
+
 export function clearDraftBytes(draft: string, piSlash: boolean): string {
   const lines = Math.min(
     MAX_CLEAR_DRAFT_LINES,
