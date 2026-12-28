@@ -18,9 +18,6 @@ export type HerdrAdapterCapabilities = {
   readonly unsupportedModelHint?: string
 }
 
-const CODEX_TERMINAL_HINT =
-  'Switch Codex model or reasoning effort in Terminal (/model).'
-
 export const ADAPTER_CAPABILITIES: Readonly<
   Record<'claude' | 'codex' | 'agy' | 'pi' | 'vela', HerdrAdapterCapabilities>
 > = {
@@ -63,9 +60,8 @@ export const ADAPTER_CAPABILITIES: Readonly<
     bypassFlag: '--dangerously-bypass-approvals-and-sandbox',
     closesMention: true,
     supportsModes: true,
-    supportsModelSwitch: false,
-    supportsEffortSwitch: false,
-    unsupportedModelHint: CODEX_TERMINAL_HINT,
+    supportsModelSwitch: true,
+    supportsEffortSwitch: true,
   },
   agy: {
     liveStreamMode: 'jsonl',

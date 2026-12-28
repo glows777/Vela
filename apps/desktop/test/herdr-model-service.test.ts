@@ -1,11 +1,14 @@
 import { describe, expect, spyOn, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
   dispatchHerdrRequest,
   HerdrAttachRegistry,
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
-import { CODEX_TERMINAL_HINT } from '../src/main/herdr/model-catalog.ts'
+import type { HerdrModelCatalogOptions } from '../src/main/herdr/model-catalog.ts'
 import type { TranscriptModelMeta } from '../src/main/herdr/model-match.ts'
 import {
   type HerdrModelClient,
@@ -144,6 +147,7 @@ function createMockHarness(opts: {
   terminals: HerdrTerminal[]
   screens: () => string
   meta?: (fresh?: boolean) => TranscriptModelMeta | null
+  catalogOptions?: Omit<HerdrModelCatalogOptions, 'client'>
   onSend?: (terminal: string, text: string, sendOpts?: HerdrSendOptions) => void
   onKeys?: (terminal: string, keys: string[]) => void
   onExec?: (
@@ -210,7 +214,7 @@ function createMockHarness(opts: {
     client,
     readTranscriptMeta: async (_addr, metaOpts) =>
       opts.meta?.(metaOpts?.fresh) ?? null,
-    catalogOptions: { resolveBinary: () => null },
+    catalogOptions: { resolveBinary: () => null, ...opts.catalogOptions },
     pollIntervalMs: 10,
     confirmTimeoutMs: 100,
     modeStepDelayMs: 0,
@@ -660,72 +664,334 @@ describe('HerdrModelControlService', () => {
     if (!res.ok) expect(res.code).toBe('timeout')
   })
 
-  test('Codex: marks model/effort terminal_only and switches mode live via /plan and shift+tab', async () => {
-    let screen = '› \n  GPT-5.4 high · 95% left\n  ? for shortcuts'
-    const codexTerm = makeTerminal('t-codex', {
-      engine: 'codex',
-      argv: ['codex'],
-      status: { state: 'idle', app: 'codex' },
-      foreground: { pid: 800, name: 'codex', argv: ['codex'], cwd: '/repo' },
-    })
-    const { service, sends, keyCalls } = createMockHarness({
-      terminals: [codexTerm],
-      screens: () => screen,
-      onSend: (_t, text) => {
-        if (text === '/plan') {
-          screen =
-            '› \n  Plan mode · shift+tab to cycle\n  GPT-5.4 high · 95% left\n  ? for shortcuts'
-        }
-      },
-      onKeys: (_t, keys) => {
-        if (keys[0] === 'shift+tab') {
-          screen = '› \n  GPT-5.4 high · 95% left\n  ? for shortcuts'
-        }
-      },
-    })
+  test('Codex: live model, reasoning effort, and mode switching via /model, /plan, and shift+tab', async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'vela-codex-svc-'))
+    try {
+      writeFileSync(
+        join(codexHome, 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-6.3-astra',
+              display_name: 'GPT-6.3-Astra',
+              visibility: 'list',
+              default_reasoning_level: 'low',
+              supported_reasoning_levels: [
+                { effort: 'low' },
+                { effort: 'medium' },
+                { effort: 'high' },
+                { effort: 'xhigh' },
+                { effort: 'ultra' },
+              ],
+            },
+            {
+              slug: 'gpt-6.2-astra',
+              display_name: 'GPT-6.2-Astra',
+              visibility: 'list',
+              default_reasoning_level: 'low',
+              supported_reasoning_levels: [
+                { effort: 'low' },
+                { effort: 'medium' },
+                { effort: 'high' },
+              ],
+            },
+            {
+              slug: 'gpt-no-think',
+              display_name: 'GPT No Think',
+              visibility: 'list',
+              supported_reasoning_levels: [],
+            },
+          ],
+        }),
+      )
 
-    const state = await service.read('t-codex')
-    expect(state?.capabilities).toEqual({
-      model: 'terminal_only',
-      effort: 'terminal_only',
-      mode: 'live',
-    })
-    expect(state?.terminalHint).toBe(CODEX_TERMINAL_HINT)
-    expect(state?.current).toEqual({
-      model: 'gpt-5.4',
-      effort: 'high',
-      mode: 'default',
-    })
+      let screen =
+        '› Ask Codex to do anything\n\n  GPT-6.3 Astra high · /repo\n  ← for agents · ? for shortcuts'
+      const codexTerm = makeTerminal('t-codex', {
+        engine: 'codex',
+        argv: ['codex'],
+        status: { state: 'idle', app: 'codex' },
+        foreground: { pid: 800, name: 'codex', argv: ['codex'], cwd: '/repo' },
+      })
+      const { service, sends, keyCalls } = createMockHarness({
+        terminals: [codexTerm],
+        screens: () => screen,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+        onSend: (_t, text) => {
+          if (text === '/model gpt-6.2-astra') {
+            screen =
+              '• Model changed to gpt-6.2-astra low for this session only\n› Ask Codex to do anything\n\n  GPT-6.2 Astra low · /repo\n  ← for agents · ? for shortcuts'
+          } else if (text === '/model gpt-6.2-astra --reasoning=medium') {
+            screen =
+              '• Model changed to gpt-6.2-astra low for this session only\n• Model changed to gpt-6.2-astra medium for this session only\n› Ask Codex to do anything\n\n  GPT-6.2 Astra medium · /repo\n  ← for agents · ? for shortcuts'
+          } else if (text === '/plan') {
+            screen =
+              '› \n  Plan mode · shift+tab to cycle\n  GPT-6.2 Astra medium · /repo\n  ? for shortcuts'
+          }
+        },
+        onKeys: (_t, keys) => {
+          if (keys[0] === 'shift+tab') {
+            screen = '› \n  GPT-6.2 Astra medium · /repo\n  ? for shortcuts'
+          }
+        },
+      })
 
-    const modelRefused = await service.apply({
-      terminal: 't-codex',
-      binding: state!.binding,
-      change: { kind: 'model', model: 'o3' },
-    })
-    expect(modelRefused.ok).toBe(false)
-    if (!modelRefused.ok) {
-      expect(modelRefused.code).toBe('unsupported')
-      expect(modelRefused.message).toBe(CODEX_TERMINAL_HINT)
+      const state = await service.read('t-codex')
+      expect(state?.capabilities).toEqual({
+        model: 'live',
+        effort: 'live',
+        mode: 'live',
+      })
+      expect(state?.persistsDefault).toBe(false)
+      expect(state?.terminalHint).toBeUndefined()
+      expect(state?.current).toEqual({
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        mode: 'default',
+      })
+      expect(state?.efforts).toEqual([
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'ultra',
+      ])
+
+      // Live model switch via `/model <slug>`
+      const modelRes = await service.apply({
+        terminal: 't-codex',
+        binding: state!.binding,
+        change: { kind: 'model', model: 'gpt-6.2-astra' },
+      })
+      expect(modelRes.ok).toBe(true)
+      if (modelRes.ok) {
+        expect(modelRes.applied).toBe(true)
+        expect(modelRes.state.current).toEqual({
+          model: 'gpt-6.2-astra',
+          effort: 'low',
+          mode: 'default',
+        })
+        expect(modelRes.state.efforts).toEqual(['low', 'medium', 'high'])
+      }
+
+      // Live effort switch via `/model <currentModel> --reasoning=<effort>`
+      const effortRes = await service.apply({
+        terminal: 't-codex',
+        binding: state!.binding,
+        change: { kind: 'effort', effort: 'medium' },
+      })
+      expect(effortRes.ok).toBe(true)
+      if (effortRes.ok) {
+        expect(effortRes.applied).toBe(true)
+        expect(effortRes.state.current.effort).toBe('medium')
+      }
+
+      // Live mode switching (`/plan` and `shift+tab`)
+      const planRes = await service.apply({
+        terminal: 't-codex',
+        binding: state!.binding,
+        change: { kind: 'mode', mode: 'plan' },
+      })
+      expect(planRes.ok).toBe(true)
+      if (planRes.ok) expect(planRes.state.current.mode).toBe('plan')
+
+      const defaultRes = await service.apply({
+        terminal: 't-codex',
+        binding: state!.binding,
+        change: { kind: 'mode', mode: 'default' },
+      })
+      expect(defaultRes.ok).toBe(true)
+      if (defaultRes.ok) expect(defaultRes.state.current.mode).toBe('default')
+
+      expect(sends.map((s) => s.text)).toEqual([
+        '/model gpt-6.2-astra',
+        '/model gpt-6.2-astra --reasoning=medium',
+        '/plan',
+      ])
+      expect(keyCalls).toEqual([{ terminal: 't-codex', keys: ['shift+tab'] }])
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true })
     }
-    expect(sends).toHaveLength(0)
+  })
 
-    const planRes = await service.apply({
-      terminal: 't-codex',
-      binding: state!.binding,
-      change: { kind: 'mode', mode: 'plan' },
-    })
-    expect(planRes.ok).toBe(true)
-    if (planRes.ok) expect(planRes.state.current.mode).toBe('plan')
-    expect(sends.map((s) => s.text)).toEqual(['/plan'])
+  test('Codex: dual transcript confirmation, Unexpected argument fast-fail, unknown current model refusal, and empty/unlisted efforts', async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'vela-codex-edge-'))
+    try {
+      mkdirSync(codexHome, { recursive: true })
+      writeFileSync(
+        join(codexHome, 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-6.3-astra',
+              display_name: 'GPT-6.3-Astra',
+              visibility: 'list',
+              supported_reasoning_levels: [
+                { effort: 'low' },
+                { effort: 'high' },
+              ],
+            },
+            {
+              slug: 'gpt-6.2-astra',
+              display_name: 'GPT-6.2-Astra',
+              visibility: 'list',
+              supported_reasoning_levels: [
+                { effort: 'low' },
+                { effort: 'high' },
+              ],
+            },
+            {
+              slug: 'gpt-no-think',
+              display_name: 'GPT No Think',
+              visibility: 'list',
+              supported_reasoning_levels: [],
+            },
+          ],
+        }),
+      )
 
-    const defaultRes = await service.apply({
-      terminal: 't-codex',
-      binding: state!.binding,
-      change: { kind: 'mode', mode: 'default' },
-    })
-    expect(defaultRes.ok).toBe(true)
-    if (defaultRes.ok) expect(defaultRes.state.current.mode).toBe('default')
-    expect(keyCalls).toEqual([{ terminal: 't-codex', keys: ['shift+tab'] }])
+      // 1. Transcript-only confirmation (thread_settings_applied) when screen notice is absent
+      let screen = '› \n  GPT-6.3 Astra low · /repo\n  ? for shortcuts'
+      let meta: TranscriptModelMeta = { model: 'gpt-6.3-astra', effort: 'low' }
+      const term = makeTerminal('t-codex-edge', {
+        engine: 'codex',
+        argv: ['codex'],
+        status: { state: 'idle', app: 'codex' },
+        foreground: { pid: 801, name: 'codex', argv: ['codex'], cwd: '/repo' },
+      })
+      const h1 = createMockHarness({
+        terminals: [term],
+        screens: () => screen,
+        meta: () => meta,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+        onSend: (_t, text) => {
+          if (text === '/model gpt-6.2-astra') {
+            meta = { model: 'gpt-6.2-astra', effort: 'high' }
+          } else if (text === '/model gpt-6.2-astra --reasoning=low') {
+            meta = { model: 'gpt-6.2-astra', effort: 'low' }
+          }
+        },
+      })
+      const s1 = (await h1.service.read('t-codex-edge'))!
+      const m1 = await h1.service.apply({
+        terminal: 't-codex-edge',
+        binding: s1.binding,
+        change: { kind: 'model', model: 'gpt-6.2-astra' },
+      })
+      expect(m1.ok).toBe(true)
+      if (m1.ok) {
+        expect(m1.state.current.model).toBe('gpt-6.2-astra')
+        expect(m1.state.current.effort).toBe('high')
+      }
+      screen = '› \n  GPT-6.2 Astra high · /repo\n  ? for shortcuts'
+      const e1 = await h1.service.apply({
+        terminal: 't-codex-edge',
+        binding: s1.binding,
+        change: { kind: 'effort', effort: 'low' },
+      })
+      expect(e1.ok).toBe(true)
+      if (e1.ok) expect(e1.state.current.effort).toBe('low')
+
+      // 2. Older Codex "Unexpected argument" fails fast with code 'unsupported'
+      let oldScreen = '› \n  GPT-6.3 Astra high · /repo\n  ? for shortcuts'
+      const h2 = createMockHarness({
+        terminals: [term],
+        screens: () => oldScreen,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+        onSend: () => {
+          oldScreen =
+            'Unexpected argument: /model takes no arguments\n› \n  GPT-6.3 Astra high · /repo\n  ? for shortcuts'
+        },
+      })
+      const s2 = (await h2.service.read('t-codex-edge'))!
+      const oldModelRes = await h2.service.apply({
+        terminal: 't-codex-edge',
+        binding: s2.binding,
+        change: { kind: 'model', model: 'gpt-6.2-astra' },
+      })
+      expect(oldModelRes.ok).toBe(false)
+      if (!oldModelRes.ok) {
+        expect(oldModelRes.code).toBe('unsupported')
+        expect(oldModelRes.message).toContain('Terminal')
+      }
+
+      // 3. Effort switch with unknown current model fails honestly without sending
+      const unknownScreen = '› Ask Codex to do anything\n  ? for shortcuts'
+      const h3 = createMockHarness({
+        terminals: [term],
+        screens: () => unknownScreen,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+      })
+      const s3 = (await h3.service.read('t-codex-edge'))!
+      expect(s3.current.model).toBeNull()
+      expect(s3.efforts).toEqual(['low', 'medium', 'high', 'xhigh'])
+      const unknownEffRes = await h3.service.apply({
+        terminal: 't-codex-edge',
+        binding: s3.binding,
+        change: { kind: 'effort', effort: 'high' },
+      })
+      expect(unknownEffRes.ok).toBe(false)
+      if (!unknownEffRes.ok) {
+        expect(unknownEffRes.code).toBe('failed')
+        expect(unknownEffRes.message).toContain('Terminal')
+      }
+      expect(h3.sends).toHaveLength(0)
+
+      // 4. Model with explicit empty efforts exposes effort capability 'unsupported'
+      const noThinkScreen =
+        '› Ask Codex to do anything\n  gpt-no-think · /repo\n  ? for shortcuts'
+      const h4 = createMockHarness({
+        terminals: [term],
+        screens: () => noThinkScreen,
+        meta: () => ({ model: 'gpt-no-think' }),
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+      })
+      const s4 = (await h4.service.read('t-codex-edge'))!
+      expect(s4.efforts).toEqual([])
+      expect(s4.capabilities).toEqual({
+        model: 'live',
+        effort: 'unsupported',
+        mode: 'live',
+      })
+
+      // 5. Short pane where prior "Model changed to" notice scrolls off (constant count 1 === 1) + meta: null
+      let shortScreen = [
+        '• Model changed to gpt-6.3-astra high for this session only',
+        '› Ask Codex to do anything',
+        '  GPT-6.3 Astra high · /repo',
+        '  ? for shortcuts',
+      ].join('\n')
+      const h5 = createMockHarness({
+        terminals: [term],
+        screens: () => shortScreen,
+        meta: () => null,
+        catalogOptions: { localEnv: { CODEX_HOME: codexHome } },
+        onSend: (_t, text) => {
+          if (text === '/model gpt-6.2-astra') {
+            shortScreen = [
+              '• Model changed to gpt-6.2-astra low for this session only',
+              '› Ask Codex to do anything',
+              '  GPT-6.2 Astra low · /repo',
+              '  ? for shortcuts',
+            ].join('\n')
+          }
+        },
+      })
+      const s5 = (await h5.service.read('t-codex-edge'))!
+      const m5 = await h5.service.apply({
+        terminal: 't-codex-edge',
+        binding: s5.binding,
+        change: { kind: 'model', model: 'gpt-6.2-astra' },
+      })
+      expect(m5.ok).toBe(true)
+      if (m5.ok) {
+        expect(m5.applied).toBe(true)
+        expect(m5.state.current.model).toBe('gpt-6.2-astra')
+        expect(m5.state.current.effort).toBe('low')
+      }
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true })
+    }
   })
 
   test('write gate refuses busy, blocked, draft_present, stale PID, and times out honestly', async () => {
