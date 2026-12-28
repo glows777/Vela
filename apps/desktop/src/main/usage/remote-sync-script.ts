@@ -145,38 +145,54 @@ def discover():
 
 def read_delta_lines(path, expected_st, offset, size):
   if not is_under_home(path):
-    return [], offset
+    return [], offset, False
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   fd = os.open(path, flags)
   try:
     fst = os.fstat(fd)
     if not stat.S_ISREG(fst.st_mode) or fst.st_dev != expected_st.st_dev or fst.st_ino != expected_st.st_ino:
-      return [], offset
-    end = min(size, offset + max_delta)
-    if end <= offset:
-      return [], offset
-    buf = bytearray()
-    pos = offset
-    while pos < end:
-      chunk = os.pread(fd, min(262144, end - pos), pos)
-      if not chunk:
-        break
-      buf.extend(chunk)
-      pos += len(chunk)
-    last_nl = buf.rfind(b"\\n")
-    if last_nl < 0:
-      return [], offset
-    lines_with_end = []
-    cur = 0
-    limit = last_nl + 1
-    while cur < limit:
-      nl = buf.find(b"\\n", cur, limit)
-      if nl < 0:
-        break
-      raw_end = nl - 1 if nl > cur and buf[nl - 1] == 13 else nl
-      lines_with_end.append((bytes(buf[cur:raw_end]).decode("utf-8", "replace"), offset + nl + 1))
-      cur = nl + 1
-    return lines_with_end, offset + limit
+      return [], offset, False
+    cur_off = offset
+    while cur_off < size:
+      end = min(size, cur_off + max_delta)
+      buf = bytearray()
+      pos = cur_off
+      while pos < end:
+        chunk = os.pread(fd, min(262144, end - pos), pos)
+        if not chunk:
+          break
+        buf.extend(chunk)
+        pos += len(chunk)
+      last_nl = buf.rfind(b"\\n")
+      if last_nl >= 0:
+        lines_with_end = []
+        cur = 0
+        limit = last_nl + 1
+        while cur < limit:
+          nl = buf.find(b"\\n", cur, limit)
+          if nl < 0:
+            break
+          raw_end = nl - 1 if nl > cur and buf[nl - 1] == 13 else nl
+          lines_with_end.append((bytes(buf[cur:raw_end]).decode("utf-8", "replace"), cur_off + nl + 1))
+          cur = nl + 1
+        return lines_with_end, cur_off + limit, end < size
+      if end >= size:
+        return [], cur_off, False
+      scan_pos = pos
+      found_nl = -1
+      while scan_pos < size:
+        chunk = os.pread(fd, min(262144, size - scan_pos), scan_pos)
+        if not chunk:
+          break
+        nl_idx = chunk.find(b"\\n")
+        if nl_idx >= 0:
+          found_nl = scan_pos + nl_idx
+          break
+        scan_pos += len(chunk)
+      if found_nl < 0:
+        return [], cur_off, False
+      cur_off = found_nl + 1
+    return [], cur_off, False
   finally:
     os.close(fd)
 
@@ -206,7 +222,7 @@ for eng, fpath in discover():
     except Exception:
       pass
   try:
-    lines_with_end, full_next_off = read_delta_lines(fpath, st, start_off, st.st_size)
+    lines_with_end, full_next_off, has_more = read_delta_lines(fpath, st, start_off, st.st_size)
   except OSError:
     continue
 
@@ -443,17 +459,18 @@ for eng, fpath in discover():
       c_payload["codexTotals"] = carry["codexTotals"]
     # When budget or maxFileDeltaBytes stopped mid-file, record size = consumed_off
     # (NOT st.st_size) so the next sync sees size mismatch and resumes right at consumed_off!
-    hit_delta_cap = (start_off + max_delta < st.st_size) and (consumed_off > start_off)
-    wm_size = consumed_off if (budget_hit or hit_delta_cap) else st.st_size
+    wm_size = consumed_off if (budget_hit or has_more) else st.st_size
     out_wms.append({"engine": eng, "filePath": rel, "ino": st.st_ino, "mtime_ms": mtime_ms, "size": wm_size, "offset": consumed_off, "last_model": carry["lastModel"], "last_total_json": json.dumps(c_payload) if c_payload else None})
   if budget_hit:
     break
 
 vela_meta = None
+vela_error = None
 vela_dir = os.path.join(home, ".vela")
 vela_path = os.path.join(vela_dir, "vela.db")
 vst = safe_lstat(vela_path) if is_safe_dir(vela_dir) else None
 if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_under_home(vela_path) and len(events) < max_events:
+  conn = None
   try:
     conn = sqlite3.connect(f"file:{quote(vela_path, safe='/')}?mode=ro", uri=True, timeout=1.5)
     cur = conn.cursor()
@@ -485,9 +502,15 @@ if vst and not stat.S_ISLNK(vst.st_mode) and stat.S_ISREG(vst.st_mode) and is_un
             pass
         events.append({"id": f"vela:{row[1]}", "engine": "vela", "sourceKind": row[3] or "main", "sessionId": row[2] or "vela", "filePath": None, "cwd": rcwd, "model": (row[4] or "unknown").strip(), "tsMs": parse_ts(row[10], vst.st_mtime * 1000.0), "inputTokens": non_neg_int(row[5]), "outputTokens": non_neg_int(row[6]), "cacheReadTokens": non_neg_int(row[7]), "cacheWriteTokens": non_neg_int(row[8]), "reasoningTokens": 0, "costUsdRaw": float(row[9]) if isinstance(row[9], (int, float)) and row[9] >= 0 else None})
       vela_meta = {"ino": vst.st_ino, "lastRowid": last_seen, "reset": v_reset}
-    conn.close()
-  except Exception:
-    pass
+  except Exception as exc:
+    if os.path.exists(vela_path):
+      vela_error = str(exc) or exc.__class__.__name__
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
 
-print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta}, separators=(",", ":")))
+print(json.dumps({"events": events, "watermarks": out_wms, "resetFiles": reset_files, "purgeCodexFallback": purge_codex_fallback, "velaMeta": vela_meta, "velaError": vela_error}, separators=(",", ":")))
 `.trim()

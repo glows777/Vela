@@ -28,6 +28,18 @@ function parseSessionCwd(locationJson: string | null): string | null {
   }
 }
 
+function isMissingFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+function formatVelaSyncError(dbPath: string, error: unknown): Error {
+  const msg = error instanceof Error ? error.message : String(error)
+  return new Error(`Failed to sync Vela database at ${dbPath}: ${msg}`, {
+    cause: error,
+  })
+}
+
 export function syncLocalVelaDb(
   velaAgentDir: string,
   store: UsageStore,
@@ -37,7 +49,6 @@ export function syncLocalVelaDb(
 ): number {
   if (isDisposed?.()) return 0
   const dbPath = join(velaAgentDir, 'vela.db')
-  if (!existsSync(dbPath)) return 0
 
   let st: ReturnType<typeof lstatSync>
   try {
@@ -45,8 +56,9 @@ export function syncLocalVelaDb(
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0
     st = lstatSync(dbPath)
     if (st.isSymbolicLink() || !st.isFile()) return 0
-  } catch {
-    return 0
+  } catch (error) {
+    if (isMissingFsError(error)) return 0
+    throw formatVelaSyncError(dbPath, error)
   }
 
   let walSig = 'none'
@@ -180,8 +192,10 @@ export function syncLocalVelaDb(
       store.setMeta(VELA_MTIME_KEY, String(st.mtimeMs))
       store.setMeta(VELA_SIG_KEY, sig)
     })
-  } catch {
-    // Missing, locked, or unreadable vela.db degrades cleanly without aborting local scan.
+  } catch (error) {
+    if (isDisposed?.()) return 0
+    if (isMissingFsError(error) || !existsSync(dbPath)) return 0
+    throw formatVelaSyncError(dbPath, error)
   }
 
   return totalAdded

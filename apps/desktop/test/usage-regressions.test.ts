@@ -859,4 +859,232 @@ describe('Slice 1 adversarial review regressions (B1-B7 + polish)', () => {
     expect(r3.addedEvents).toBe(0)
     expect(emittedWmCounts).toEqual([1, 1, 0])
   })
+
+  test('Codex P1: corrupt local vela.db fails loudly without advancing last_sync_ms, while absent vela.db succeeds cleanly', async () => {
+    const nowMs = Date.parse('2026-12-28T10:00:00Z')
+
+    // Absent optional vela.db succeeds cleanly and updates last_sync_ms.
+    const cleanHome = makeTempDir('vela-p1-absent-')
+    const cleanSvc = trackService(
+      createUsageService({
+        userDataDir: join(cleanHome, 'ud'),
+        homeDir: cleanHome,
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    const cleanRes = await cleanSvc.refresh({ includeRemote: false })
+    expect(cleanRes.velaAddedEvents).toBe(0)
+    expect(cleanSvc.store.getMeta('last_sync_ms')).toBe(String(nowMs))
+
+    // Existing corrupt vela.db throws actionable error and does NOT set last_sync_ms.
+    const corruptHome = makeTempDir('vela-p1-corrupt-')
+    mkdirSync(join(corruptHome, '.vela'), { recursive: true })
+    writeFileSync(
+      join(corruptHome, '.vela', 'vela.db'),
+      'not a valid sqlite database file at all',
+      'utf8',
+    )
+    const corruptSvc = trackService(
+      createUsageService({
+        userDataDir: join(corruptHome, 'ud'),
+        homeDir: corruptHome,
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    await expect(corruptSvc.refresh({ includeRemote: false })).rejects.toThrow(
+      /Failed to sync Vela database at .*vela\.db/,
+    )
+    expect(corruptSvc.store.getMeta('last_sync_ms')).toBeNull()
+  })
+
+  test('Codex P1: corrupt remote vela.db surfaces host error without dropping already-parsed remote JSONL events', async () => {
+    const localHome = makeTempDir('vela-p1-remloc-')
+    const remoteHome = makeTempDir('vela-p1-remhost-')
+    const nowMs = Date.parse('2026-12-28T10:00:00Z')
+
+    writeJsonl(join(remoteHome, '.claude', 'projects', 'p1', 'ok.jsonl'), [
+      {
+        type: 'assistant',
+        sessionId: 'rs-ok',
+        timestamp: '2026-12-28T05:00:00Z',
+        message: {
+          id: 'ok-1',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 420, output_tokens: 42 },
+        },
+      },
+    ])
+    mkdirSync(join(remoteHome, '.vela'), { recursive: true })
+    writeFileSync(
+      join(remoteHome, '.vela', 'vela.db'),
+      'corrupt-remote-sqlite-bytes',
+      'utf8',
+    )
+
+    const svc = trackService(
+      createUsageService({
+        userDataDir: join(localHome, 'ud'),
+        homeDir: localHome,
+        remoteExec: makePythonRemoteExec(remoteHome),
+        getConnectedHosts: () => ['box-corrupt-vela'],
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+
+    const res = await svc.refresh({ includeRemote: true, forceRemote: true })
+    const hostMeta = res.remoteHosts.find((h) => h.host === 'box-corrupt-vela')
+    expect(hostMeta?.status).toBe('error')
+    expect(hostMeta?.error).toContain('vela.db')
+    // Already-parsed Claude JSONL event from the same remote host was still persisted.
+    const stats = await svc.getStats({ period: 'day' })
+    expect(stats.summary.turns).toBe(1)
+    expect(stats.summary.inputTokens).toBe(420)
+  })
+
+  test('Codex P2: remote oversized JSONL line (> maxFileDeltaBytes) is skipped in O(1) memory for Cases A, B, and C', async () => {
+    const nowMs = Date.parse('2026-12-28T10:00:00Z')
+    const hugeUserLine = JSON.stringify({
+      type: 'user',
+      sessionId: 'rs-huge',
+      timestamp: '2026-12-28T05:00:00Z',
+      message: { role: 'user', content: 'u'.repeat(100_000) },
+    })
+    const makeAssistant = (id: string, input: number, output: number) =>
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'rs-huge',
+        timestamp: '2026-12-28T05:01:00Z',
+        message: {
+          id,
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: input, output_tokens: output },
+        },
+      })
+
+    const makeCappedExec = (
+      remoteHome: string,
+      emittedWmCounts: number[],
+    ): RemoteMachineExec => {
+      const pyExec = makePythonRemoteExec(remoteHome)
+      return async (req) => {
+        const spec = JSON.parse(String(req.input ?? '{}')) as Record<
+          string,
+          unknown
+        >
+        spec.maxFileDeltaBytes = 65_536
+        const res = await pyExec({ ...req, input: JSON.stringify(spec) })
+        if (res.code === 0) {
+          const parsed = JSON.parse(res.stdout) as { watermarks?: unknown[] }
+          emittedWmCounts.push(parsed.watermarks?.length ?? 0)
+        }
+        return res
+      }
+    }
+
+    // Case A: [100 KiB complete line \n][valid assistant line \n] -> single pass skips oversized line & emits event.
+    const locA = makeTempDir('vela-p2-locA-')
+    const remA = makeTempDir('vela-p2-remA-')
+    writeJsonl(join(remA, '.claude', 'projects', 'p1', 'caseA.jsonl'), [
+      hugeUserLine,
+      makeAssistant('a-1', 150, 15),
+    ])
+    const wmA: number[] = []
+    const svcA = trackService(
+      createUsageService({
+        userDataDir: join(locA, 'ud'),
+        homeDir: locA,
+        remoteExec: makeCappedExec(remA, wmA),
+        getConnectedHosts: () => ['box-a'],
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    const a1 = await svcA.refresh({ includeRemote: true, forceRemote: true })
+    expect(a1.addedEvents).toBe(1)
+    expect((await svcA.getStats({ period: 'day' })).summary.inputTokens).toBe(
+      150,
+    )
+    const a2 = await svcA.refresh({ includeRemote: true, forceRemote: true })
+    expect(a2.addedEvents).toBe(0)
+    expect(wmA).toEqual([1, 0])
+
+    // Case B: [valid 1 \n][100 KiB complete line \n][valid 2 \n] -> pass 1 gets 1, pass 2 skips huge & gets 2, pass 3 hot-skips.
+    const locB = makeTempDir('vela-p2-locB-')
+    const remB = makeTempDir('vela-p2-remB-')
+    writeJsonl(join(remB, '.claude', 'projects', 'p1', 'caseB.jsonl'), [
+      makeAssistant('b-1', 100, 10),
+      hugeUserLine,
+      makeAssistant('b-2', 200, 20),
+    ])
+    const wmB: number[] = []
+    const svcB = trackService(
+      createUsageService({
+        userDataDir: join(locB, 'ud'),
+        homeDir: locB,
+        remoteExec: makeCappedExec(remB, wmB),
+        getConnectedHosts: () => ['box-b'],
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    expect(
+      (await svcB.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(1)
+    expect(
+      (await svcB.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(1)
+    const statsB = await svcB.getStats({ period: 'day' })
+    expect(statsB.summary.turns).toBe(2)
+    expect(statsB.summary.inputTokens).toBe(300)
+    expect(statsB.summary.outputTokens).toBe(30)
+    expect(
+      (await svcB.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(0)
+    expect(wmB).toEqual([1, 1, 0])
+
+    // Case C: [100 KiB incomplete line without \n] -> hot-skips while unchanged, then ingests appended valid line.
+    const locC = makeTempDir('vela-p2-locC-')
+    const remC = makeTempDir('vela-p2-remC-')
+    const fileC = join(remC, '.claude', 'projects', 'p1', 'caseC.jsonl')
+    mkdirSync(dirname(fileC), { recursive: true })
+    writeFileSync(fileC, hugeUserLine, 'utf8') // intentionally NO trailing newline
+    const wmC: number[] = []
+    const svcC = trackService(
+      createUsageService({
+        userDataDir: join(locC, 'ud'),
+        homeDir: locC,
+        remoteExec: makeCappedExec(remC, wmC),
+        getConnectedHosts: () => ['box-c'],
+        timeZone: 'UTC',
+        now: () => nowMs,
+      }),
+    )
+    expect(
+      (await svcC.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(0)
+    // Unchanged incomplete oversized line hot-skips cleanly (0 watermarks emitted, no infinite loop).
+    expect(
+      (await svcC.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(0)
+    expect(wmC).toEqual([1, 0])
+
+    // Once newline + valid assistant line arrive, next scan skips oversized line and ingests event.
+    appendFileSync(fileC, `\n${makeAssistant('c-1', 333, 33)}\n`, 'utf8')
+    expect(
+      (await svcC.refresh({ includeRemote: true, forceRemote: true }))
+        .addedEvents,
+    ).toBe(1)
+    const statsC = await svcC.getStats({ period: 'day' })
+    expect(statsC.summary.turns).toBe(1)
+    expect(statsC.summary.inputTokens).toBe(333)
+    expect(statsC.summary.outputTokens).toBe(33)
+  })
 })

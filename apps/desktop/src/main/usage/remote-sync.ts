@@ -241,6 +241,7 @@ export class RemoteUsageSyncer {
       resetFiles?: Array<{ engine?: string; filePath?: string }>
       purgeCodexFallback?: Array<{ filePath?: string }>
       velaMeta?: { ino?: number; lastRowid?: number; reset?: boolean } | null
+      velaError?: string | null
     }
     try {
       parsed = JSON.parse(res.stdout) as typeof parsed
@@ -383,6 +384,18 @@ export class RemoteUsageSyncer {
       }
       if (typeof parsed.velaMeta.ino === 'number') {
         store.setMeta(velaInoKey, String(Math.trunc(parsed.velaMeta.ino)))
+      }
+    }
+
+    if (typeof parsed.velaError === 'string' && parsed.velaError.trim()) {
+      return {
+        meta: {
+          host,
+          status: 'error',
+          syncedAtMs: prevMeta?.syncedAtMs ?? null,
+          error: `Failed to sync remote vela.db: ${parsed.velaError.trim()}`,
+        },
+        addedEvents: events.length,
       }
     }
 
