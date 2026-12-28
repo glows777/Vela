@@ -32,6 +32,13 @@ import {
   permissionTierFromArgv,
 } from '../src/main/herdr/permission-service.ts'
 import { DEFAULT_HERDR_SETTINGS } from '../src/main/herdr/preferences.ts'
+import {
+  isPythonUnavailable,
+  isPythonUnavailableError,
+  normalizeRemoteTranscriptPath,
+} from '../src/main/herdr/remote-probe/exec.ts'
+import { createPerIoHostCache } from '../src/main/herdr/remote-probe/host-cache.ts'
+import { PYTHON_OPEN_SAFE_HELPER } from '../src/main/herdr/remote-probe/scripts.ts'
 import { resolveHerdrSocket } from '../src/main/herdr/socket.ts'
 import {
   extractChatMessagesFromRecord,
@@ -671,6 +678,578 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
         'gpu-box/t-homerel',
         'gpu-box/t-symhome',
         'gpu-box/t-tilde',
+      ])
+    } finally {
+      service.dispose()
+    }
+  }, 20_000)
+
+  test('remote-probe host-cache deduplicates in-flight probes, respects TTL/eviction, and exec helpers validate python3/paths', async () => {
+    const cache = createPerIoHostCache<string>({ ttlMs: 50, maxEntries: 2 })
+    const ioA = {}
+    const ioB = {}
+    let calls = 0
+    const [r1, r2] = await Promise.all([
+      cache.getOrResolve(ioA, 'h1', async () => {
+        calls++
+        await Bun.sleep(10)
+        return '/home/a'
+      }),
+      cache.getOrResolve(ioA, 'h1', async () => {
+        calls++
+        return '/home/b'
+      }),
+    ])
+    expect(r1).toBe('/home/a')
+    expect(r2).toBe('/home/a')
+    expect(calls).toBe(1)
+
+    // Separate IO instance does not share cache; null results are never cached.
+    expect(await cache.getOrResolve(ioB, 'h1', async () => null)).toBeNull()
+    expect(await cache.getOrResolve(ioB, 'h1', async () => '/home/b')).toBe(
+      '/home/b',
+    )
+
+    // Bounded eviction at maxEntries=2.
+    await cache.getOrResolve(ioA, 'h2', async () => '/home/2')
+    await cache.getOrResolve(ioA, 'h3', async () => '/home/3')
+    let h1Reloaded = false
+    expect(
+      await cache.getOrResolve(ioA, 'h1', async () => {
+        h1Reloaded = true
+        return '/home/a-new'
+      }),
+    ).toBe('/home/a-new')
+    expect(h1Reloaded).toBe(true)
+
+    expect(isPythonUnavailable(127, '')).toBe(true)
+    expect(isPythonUnavailable(1, 'sh: python3: not found')).toBe(true)
+    expect(isPythonUnavailable(1, 'syntax error')).toBe(false)
+    expect(isPythonUnavailableError(new Error('spawn python3 ENOENT'))).toBe(
+      true,
+    )
+    expect(
+      normalizeRemoteTranscriptPath(
+        '~/.pi/agent/sessions/a/b.jsonl',
+        '.pi/agent/sessions',
+      ),
+    ).toBe('.pi/agent/sessions/a/b.jsonl')
+    expect(
+      normalizeRemoteTranscriptPath(
+        '.pi/agent/sessions/../etc/passwd',
+        '.pi/agent/sessions',
+      ),
+    ).toBeNull()
+    expect(
+      normalizeRemoteTranscriptPath('.claude//tmp/foo', '.claude/projects'),
+    ).toBeNull()
+    expect(
+      normalizeRemoteTranscriptPath(
+        '.claude/projects//tmp/foo',
+        '.claude/projects',
+      ),
+    ).toBeNull()
+
+    // Concurrent cold-start probes on a fresh IO instance must not overwrite each other.
+    const coldIo = {}
+    const [coldA, coldB] = await Promise.all([
+      cache.getOrResolve(coldIo, 'host-a', async () => {
+        await Bun.sleep(10)
+        return '/home/a'
+      }),
+      cache.getOrResolve(coldIo, 'host-b', async () => {
+        await Bun.sleep(5)
+        return '/home/b'
+      }),
+    ])
+    expect(coldA).toBe('/home/a')
+    expect(coldB).toBe('/home/b')
+    let hitB = true
+    expect(
+      await cache.getOrResolve(coldIo, 'host-b', async () => {
+        hitB = false
+        return '/home/b-miss'
+      }),
+    ).toBe('/home/b')
+    expect(hitB).toBe(true)
+
+    // Direct Python open_safe_transcript regression: double-slash rel must fail with code 10 before opening.
+    const pyBin = Bun.which('python3')
+    if (pyBin) {
+      const fakeHome = makeTempDir('vela-c4-dblslash-')
+      mkdirSync(join(fakeHome, '.claude', 'projects'), { recursive: true })
+      const probeScript = [
+        'import os, stat, sys',
+        PYTHON_OPEN_SAFE_HELPER,
+        'fd, fst, err = open_safe_transcript(sys.argv[1], sys.argv[2])',
+        'if fd is not None: os.close(fd)',
+        'print(err)',
+      ].join('\n')
+      const res = spawnSync(
+        pyBin,
+        ['-c', probeScript, '.claude/projects', '.claude/projects//etc/hosts'],
+        { env: { ...process.env, HOME: fakeHome }, encoding: 'utf8' },
+      )
+      expect(res.status).toBe(0)
+      expect(res.stdout.trim()).toBe('10')
+    }
+  })
+
+  test('remote search delegates to canonical host parseTranscript and ignores rewound/abandoned turns across all 4 engines', async () => {
+    const pyBin = Bun.which('python3')
+    if (!pyBin) return
+
+    const localHome = makeTempDir('vela-c4-rewind-local-')
+    const remoteHome = makeTempDir('vela-c4-rewind-remote-')
+
+    const claudeDir = join(remoteHome, '.claude', 'projects', 'srv')
+    const codexDir = join(remoteHome, '.codex', 'sessions', '2026', '12', '28')
+    const agyDir = join(remoteHome, '.gemini', 'antigravity-cli', 'brain', 's1')
+    const piDir = join(remoteHome, '.pi', 'agent', 'sessions', 'srv')
+    mkdirSync(claudeDir, { recursive: true })
+    mkdirSync(codexDir, { recursive: true })
+    mkdirSync(agyDir, { recursive: true })
+    mkdirSync(piDir, { recursive: true })
+
+    // 1. Claude: parentUuid rewind drops abandoned branch containing REWOUND_GHOST_TOKEN
+    writeFileSync(
+      join(claudeDir, 'c-rewind.jsonl'),
+      `${[
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          message: { role: 'user', content: 'Root prompt' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-dead',
+          parentUuid: 'u1',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'REWOUND_GHOST_TOKEN claude' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-live',
+          parentUuid: 'u1',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'ACTIVE_BRANCH_TOKEN claude' }],
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // 2. Codex: thread_rolled_back drops abandoned turn containing REWOUND_GHOST_TOKEN
+    writeFileSync(
+      join(codexDir, 'rollout-rewind.jsonl'),
+      `${[
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-28T00:00:01Z',
+          payload: { type: 'user_message', message: 'Turn 1' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-28T00:00:02Z',
+          payload: {
+            type: 'agent_message',
+            message: 'REWOUND_GHOST_TOKEN codex',
+          },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-28T00:00:03Z',
+          payload: { type: 'thread_rolled_back', num_turns: 1 },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-28T00:00:04Z',
+          payload: { type: 'user_message', message: 'Turn 1 redone' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-28T00:00:05Z',
+          payload: {
+            type: 'agent_message',
+            message: 'ACTIVE_BRANCH_TOKEN codex',
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // 3. Agy: reused step_index drops abandoned step containing REWOUND_GHOST_TOKEN
+    writeFileSync(
+      join(agyDir, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({
+          step_index: 1,
+          type: 'USER_INPUT',
+          status: 'DONE',
+          content: '<USER_REQUEST>First prompt</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'REWOUND_GHOST_TOKEN agy',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'ACTIVE_BRANCH_TOKEN agy',
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // 4. Pi: parentId branch walk drops abandoned branch containing REWOUND_GHOST_TOKEN
+    writeFileSync(
+      join(piDir, 'p-rewind.jsonl'),
+      `${[
+        JSON.stringify({
+          type: 'message',
+          id: 'e1',
+          parentId: null,
+          message: { role: 'user', content: 'Root pi prompt' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e-dead',
+          parentId: 'e1',
+          message: { role: 'assistant', content: 'REWOUND_GHOST_TOKEN pi' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e-live',
+          parentId: 'e1',
+          message: {
+            role: 'assistant',
+            content: 'ACTIVE_BRANCH_TOKEN pi バグ修正とデプロイ完了',
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    const terms = [
+      makeTerminal({
+        address: 'gpu-box/c',
+        machine: 'gpu-box',
+        engine: 'claude',
+        foreground: { pid: 301, name: 'claude', argv: ['claude'], cwd: '/srv' },
+      }),
+      makeTerminal({
+        address: 'gpu-box/x',
+        machine: 'gpu-box',
+        engine: 'codex',
+        foreground: { pid: 302, name: 'codex', argv: ['codex'], cwd: '/srv' },
+      }),
+      makeTerminal({
+        address: 'gpu-box/a',
+        machine: 'gpu-box',
+        engine: 'agy',
+        foreground: { pid: 303, name: 'agy', argv: ['agy'], cwd: '/srv' },
+      }),
+      makeTerminal({
+        address: 'gpu-box/p',
+        machine: 'gpu-box',
+        engine: 'pi',
+        foreground: { pid: 304, name: 'pi', argv: ['pi'], cwd: '/srv' },
+      }),
+    ]
+    const bindings = new Map<string, SessionBinding>([
+      [
+        'gpu-box/c',
+        {
+          kind: 'file',
+          engine: 'claude',
+          path: '.claude/projects/srv/c-rewind.jsonl',
+          sessionId: 'c-rewind',
+          source: 'label',
+        },
+      ],
+      [
+        'gpu-box/x',
+        {
+          kind: 'file',
+          engine: 'codex',
+          path: '.codex/sessions/2026/12/28/rollout-rewind.jsonl',
+          sessionId: 'x-rewind',
+          source: 'label',
+        },
+      ],
+      [
+        'gpu-box/a',
+        {
+          kind: 'file',
+          engine: 'agy',
+          path: '.gemini/antigravity-cli/brain/s1/transcript.jsonl',
+          sessionId: 'a-rewind',
+          source: 'label',
+        },
+      ],
+      [
+        'gpu-box/p',
+        {
+          kind: 'file',
+          engine: 'pi',
+          path: '.pi/agent/sessions/srv/p-rewind.jsonl',
+          sessionId: 'p-rewind',
+          source: 'label',
+        },
+      ],
+    ])
+
+    const snapshot: HerdrSnapshot = {
+      ...makeSnapshot(terms),
+      machines: [
+        {
+          name: 'gpu-box',
+          host: 'gpu-box.internal',
+          state: 'connected',
+          version: '0.1.23',
+        },
+      ],
+    }
+
+    const service = new HerdrTranscriptSearchService({
+      homeDir: localHome,
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({
+          content: '',
+          total_lines: 0,
+          lines_returned: 0,
+        }),
+        machineExec: async ({ argv }) => {
+          const bin = argv[0] === 'python3' ? pyBin : argv[0]!
+          const res = spawnSync(bin, argv.slice(1), {
+            env: { ...process.env, HOME: remoteHome },
+            encoding: 'utf8',
+            timeout: 5_000,
+          })
+          return {
+            stdout: res.stdout ?? '',
+            stderr: res.stderr ?? '',
+            code: res.status ?? 1,
+            timed_out: false,
+            truncated: false,
+          }
+        },
+      },
+      resolveActiveBinding: async (address) => {
+        const b = bindings.get(address)
+        return b ? { binding: b } : null
+      },
+    })
+
+    try {
+      // Rewound/abandoned turns must NOT match on any of the 4 engines!
+      const ghostRes = await service.search(
+        { query: 'REWOUND_GHOST_TOKEN', limit: 10 },
+        1,
+      )
+      expect(ghostRes.hits).toEqual([])
+
+      // Active post-rewind turns MUST match on all 4 engines!
+      const activeRes = await service.search(
+        { query: 'ACTIVE_BRANCH_TOKEN', limit: 10 },
+        1,
+      )
+      expect(activeRes.hits.map((h) => h.terminal).sort()).toEqual([
+        'gpu-box/a',
+        'gpu-box/c',
+        'gpu-box/p',
+        'gpu-box/x',
+      ])
+
+      // Non-Latin combining marks (Japanese dakuten バグ / デプロイ) MUST match in remote Python search!
+      const jpRes = await service.search(
+        { query: 'バグ デプロイ', limit: 10 },
+        1,
+      )
+      expect(jpRes.hits.map((h) => h.terminal)).toEqual(['gpu-box/p'])
+    } finally {
+      service.dispose()
+    }
+  }, 20_000)
+
+  test('remote search preserves parentUuid chain across 270KB oversized tool_result and decodes JSON escapes (quotes & \\uXXXX)', async () => {
+    const pyBin = Bun.which('python3')
+    if (!pyBin) return
+
+    const localHome = makeTempDir('vela-c4-p2-local-')
+    const remoteHome = makeTempDir('vela-c4-p2-remote-')
+    const claudeDir = join(remoteHome, '.claude', 'projects', 'srv')
+    mkdirSync(claudeDir, { recursive: true })
+
+    // 1. Claude transcript with an oversized (270 KiB) tool_result in the middle of the parentUuid chain.
+    writeFileSync(
+      join(claudeDir, 'c-oversize.jsonl'),
+      `${[
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-root',
+          parentUuid: null,
+          message: {
+            role: 'user',
+            content: 'ANCESTOR_BEFORE_OVERSIZE_BLOB check',
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-tool',
+          parentUuid: 'u-root',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'tu-1', name: 'read', input: {} },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-big-result',
+          parentUuid: 'a-tool',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'tu-1',
+                content: 'X'.repeat(270 * 1024),
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-final',
+          parentUuid: 'u-big-result',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Done reading huge file.' }],
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // 2. Transcript containing JSON-escaped quotes (\"needle\") and \uXXXX escaped unicode (\u00e9 = é).
+    writeFileSync(
+      join(claudeDir, 'c-escapes.jsonl'),
+      `${[
+        '{"type":"assistant","uuid":"a-esc","parentUuid":null,"message":{"role":"assistant","content":[{"type":"text","text":"Found \\"needle\\" in caf\\u00e9 report"}]}}',
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    const terms = [
+      makeTerminal({
+        address: 'gpu-box/c-over',
+        machine: 'gpu-box',
+        engine: 'claude',
+        foreground: { pid: 401, name: 'claude', argv: ['claude'], cwd: '/srv' },
+      }),
+      makeTerminal({
+        address: 'gpu-box/c-esc',
+        machine: 'gpu-box',
+        engine: 'claude',
+        foreground: { pid: 402, name: 'claude', argv: ['claude'], cwd: '/srv' },
+      }),
+    ]
+    const bindings = new Map<string, SessionBinding>([
+      [
+        'gpu-box/c-over',
+        {
+          kind: 'file',
+          engine: 'claude',
+          path: '.claude/projects/srv/c-oversize.jsonl',
+          sessionId: 'c-over',
+          source: 'label',
+        },
+      ],
+      [
+        'gpu-box/c-esc',
+        {
+          kind: 'file',
+          engine: 'claude',
+          path: '.claude/projects/srv/c-escapes.jsonl',
+          sessionId: 'c-esc',
+          source: 'label',
+        },
+      ],
+    ])
+    const snapshot: HerdrSnapshot = {
+      ...makeSnapshot(terms),
+      machines: [
+        {
+          name: 'gpu-box',
+          host: 'gpu-box.internal',
+          state: 'connected',
+          version: '0.1.23',
+        },
+      ],
+    }
+
+    const service = new HerdrTranscriptSearchService({
+      homeDir: localHome,
+      client: {
+        getSnapshot: () => snapshot,
+        fileRead: async () => ({
+          content: '',
+          total_lines: 0,
+          lines_returned: 0,
+        }),
+        machineExec: async ({ argv }) => {
+          const bin = argv[0] === 'python3' ? pyBin : argv[0]!
+          const res = spawnSync(bin, argv.slice(1), {
+            env: { ...process.env, HOME: remoteHome },
+            encoding: 'utf8',
+            timeout: 5_000,
+          })
+          return {
+            stdout: res.stdout ?? '',
+            stderr: res.stderr ?? '',
+            code: res.status ?? 1,
+            timed_out: false,
+            truncated: false,
+          }
+        },
+      },
+      resolveActiveBinding: async (address) => {
+        const b = bindings.get(address)
+        return b ? { binding: b } : null
+      },
+    })
+
+    try {
+      const oversizeRes = await service.search(
+        { query: 'ANCESTOR_BEFORE_OVERSIZE_BLOB', limit: 10 },
+        1,
+      )
+      expect(oversizeRes.hits.map((h) => h.terminal)).toEqual([
+        'gpu-box/c-over',
+      ])
+
+      const quotedRes = await service.search(
+        { query: '"needle"', limit: 10 },
+        1,
+      )
+      expect(quotedRes.hits.map((h) => h.terminal)).toEqual(['gpu-box/c-esc'])
+
+      const unicodeEscRes = await service.search(
+        { query: 'cafe report', limit: 10 },
+        1,
+      )
+      expect(unicodeEscRes.hits.map((h) => h.terminal)).toEqual([
+        'gpu-box/c-esc',
       ])
     } finally {
       service.dispose()

@@ -11,6 +11,10 @@ import type {
   TranscriptIO,
 } from './parsers/types.ts'
 import {
+  isPythonUnavailable,
+  isPythonUnavailableError,
+} from './remote-probe/exec.ts'
+import {
   adaptiveFirstChunkBytes,
   type ByteWindowIdentity,
   type ByteWindowPage,
@@ -34,8 +38,6 @@ const MIN_POSIX_WINDOW_BYTES = 512 * 1024
 const MAX_OVERSIZE_SKIP_BYTES = 64 * 1024 * 1024
 const OVERSIZE_HEAD_BYTES = 64 * 1024
 const OVERSIZE_TAIL_BYTES = 4 * 1024
-const PYTHON_MISSING_RE =
-  /\bpython3\b.*(?:not found|no such file or directory)|\benoent\b/i
 
 const POSIX_IDENTITY: ByteWindowIdentity = { dev: 'posix', ino: 'posix' }
 
@@ -43,10 +45,6 @@ class TruncatedExecError extends Error {
   constructor() {
     super(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
   }
-}
-
-function isPythonUnavailable(code: number | null, stderr: string): boolean {
-  return code === 127 || PYTHON_MISSING_RE.test(stderr)
 }
 
 function decodeRemoteLines(
@@ -719,8 +717,7 @@ export async function readRemoteByteWindow(input: {
       timeout: REMOTE_EXEC_TIMEOUT_SEC,
     })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    if (PYTHON_MISSING_RE.test(msg)) pythonMissing = true
+    if (isPythonUnavailableError(err)) pythonMissing = true
     else throw new Error(LARGE_TRANSCRIPT_UNREADABLE_MESSAGE)
   }
 

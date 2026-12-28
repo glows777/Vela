@@ -1,14 +1,8 @@
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../../shared/bridge.ts'
+import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import type { HerdrContextUsage } from '../../../shared/herdr.ts'
 import {
   asRecord,
-  buildContextUsage,
   formatHcText,
-  inferKnownContextWindow,
   parseIndexedLineRecord,
   readNonNegativeNumber,
   readPositiveNumber,
@@ -17,6 +11,16 @@ import {
   sanitizeText,
   sanitizeToolOutput,
 } from './normalize.ts'
+import {
+  appendAssistantText,
+  appendAssistantThinking,
+  appendAssistantToolCall,
+  computeAdditiveContextUsage,
+  createAssistantDraft,
+  hasAssistantBody,
+  pruneRewoundStepsByIndex,
+  syncAssistantDraft,
+} from './turn-reducer.ts'
 import type { EngineParseResult, IndexedLine } from './types.ts'
 
 const USER_REQUEST_OPEN = '<USER_REQUEST>'
@@ -198,8 +202,6 @@ const AGY_TOKEN_KEYS = [
   'totalTokens',
 ] as const
 
-const CLAUDE_MODEL_RE = /(?:^|\/)claude-/i
-
 function hasAgyTokenField(rec: Record<string, unknown>): boolean {
   return AGY_TOKEN_KEYS.some((key) => readNonNegativeNumber(rec[key]) !== null)
 }
@@ -243,29 +245,23 @@ function buildAgyUsage(
     readNonNegativeNumber(usage.cache_creation_tokens) ??
     readNonNegativeNumber(usage.cacheWrite) ??
     0
-  const inputSum = input + cacheRead + cacheWrite
-  const used =
-    inputSum > 0
-      ? inputSum
-      : (readPositiveNumber(usage.total_tokens) ??
-        readPositiveNumber(usage.totalTokens) ??
-        0)
-  if (used <= 0) return undefined
+  const fallbackTotal =
+    readPositiveNumber(usage.total_tokens) ??
+    readPositiveNumber(usage.totalTokens) ??
+    0
   const explicitMax =
     readPositiveNumber(usage.context_window) ??
     readPositiveNumber(usage.contextWindow) ??
     (!source.topLevel ? readPositiveNumber(usage.max_tokens) : null)
-  let maxTokens = explicitMax ?? inferKnownContextWindow(model)
-  if (
-    explicitMax === null &&
-    maxTokens === 200_000 &&
-    used > 200_000 &&
-    model &&
-    CLAUDE_MODEL_RE.test(model.trim())
-  ) {
-    maxTokens = 1_000_000
-  }
-  return buildContextUsage(used, maxTokens)
+  return computeAdditiveContextUsage({
+    input,
+    cacheRead,
+    cacheWrite,
+    fallbackTotal,
+    explicitMax,
+    model,
+    promoteClaudeToOneMillion: true,
+  })
 }
 
 /**
@@ -317,21 +313,10 @@ export function parseAgyTranscript(
       ...(rawUsage ? { rawUsage } : {}),
     }
 
-    if (stepIndex !== null) {
-      // `agy` appends rewound steps reusing an earlier `step_index` without truncating
-      // the file; discard all retained steps at or after `stepIndex` (including when a
-      // paginated tail rewinds past `firstLine`).
-      let cut = steps.length
-      for (let idx = steps.length - 1; idx >= 0; idx--) {
-        const prevIndex = steps[idx]!.stepIndex
-        if (prevIndex === null) continue
-        if (prevIndex < stepIndex) break
-        cut = idx
-      }
-      if (cut < steps.length) {
-        steps.length = cut
-      }
-    }
+    // `agy` appends rewound steps reusing an earlier `step_index` without truncating
+    // the file; discard all retained steps at or after `stepIndex` (including when a
+    // paginated tail rewinds past `firstLine`).
+    pruneRewoundStepsByIndex(steps, stepIndex, (item) => item.stepIndex)
     steps.push(step)
   }
 
@@ -451,12 +436,16 @@ export function parseAgyTranscript(
     if (step.type !== 'PLANNER_RESPONSE') continue
     if (step.model) model = step.model
 
+    const draft = createAssistantDraft(
+      `agy:${sessionId}:L${step.lineNumber}`,
+      sessionId,
+      step.createdAt,
+    )
     const thinking = sanitizeText(step.thinking)
     const text = sanitizeText(step.content)
-    const tools: MessageToolCall[] = []
-    const blocks: ReplyBlock[] = []
+    const parsedTools: MessageToolCall[] = []
 
-    if (thinking.trim()) blocks.push({ type: 'thinking', text: thinking })
+    appendAssistantThinking(draft, thinking)
     for (let idx = 0; idx < step.toolCalls.length; idx++) {
       const call = asRecord(step.toolCalls[idx])
       if (!call || typeof call.name !== 'string' || !call.name) continue
@@ -465,7 +454,7 @@ export function parseAgyTranscript(
           ? call.id
           : `agy:${sessionId}:s${step.stepIndex ?? step.lineNumber}:t${idx}`
       const unwrapped = unwrapAgyArgs(call.args)
-      tools.push({
+      parsedTools.push({
         id,
         name: call.name,
         input:
@@ -476,31 +465,22 @@ export function parseAgyTranscript(
       })
     }
 
-    if (text.trim() && tools.length > 0) {
-      blocks.push({ type: 'text', text, commentary: true })
+    if (parsedTools.length > 0) {
+      appendAssistantText(draft, text, { commentary: true })
+      for (const tool of parsedTools) {
+        appendAssistantToolCall(draft, tool)
+      }
+    } else {
+      appendAssistantText(draft, text)
     }
-    for (const tool of tools) {
-      blocks.push({ type: 'tool', id: tool.id })
-    }
-    if (text.trim() && tools.length === 0) {
-      blocks.push({ type: 'text', text })
-    }
+    syncAssistantDraft(draft)
 
-    if (thinking.trim() || text.trim() || tools.length > 0) {
-      messages.push({
-        id: `agy:${sessionId}:L${step.lineNumber}`,
-        sessionId,
-        role: 'assistant',
-        text: text.trim() ? text : '',
-        ...(thinking.trim() ? { thinking } : {}),
-        ...(tools.length > 0 ? { tools } : {}),
-        ...(blocks.length > 0 ? { blocks } : {}),
-        createdAt: step.createdAt,
-      })
-      if (tools.length > 0) {
+    if (hasAssistantBody(draft)) {
+      messages.push(draft.message)
+      if (draft.tools.length > 0) {
         pendingBatch = {
           plannerStepIndex: step.stepIndex,
-          calls: tools,
+          calls: draft.tools,
           generics: [],
         }
       }

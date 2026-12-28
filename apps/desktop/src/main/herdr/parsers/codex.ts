@@ -1,8 +1,4 @@
-import type {
-  Message,
-  MessageToolCall,
-  ReplyBlock,
-} from '../../../shared/bridge.ts'
+import type { Message, MessageToolCall } from '../../../shared/bridge.ts'
 import {
   asRecord,
   buildContextUsage,
@@ -14,24 +10,26 @@ import {
   readTimestamp,
   sanitizeInput,
   sanitizeText,
-  sanitizeToolOutput,
 } from './normalize.ts'
+import {
+  type AssistantDraft,
+  appendAssistantText,
+  appendAssistantThinking,
+  appendAssistantToolCall,
+  createAssistantDraft,
+  PendingToolTracker,
+  resolveSubsetUsedTokens,
+  rollbackTurnHistory,
+  syncAssistantDraft,
+  type TextReplyBlock,
+  type UserTurnBoundary,
+} from './turn-reducer.ts'
 import type { EngineParseResult, IndexedLine } from './types.ts'
 
 const CONTEXT_ONLY_RE =
   /^(?:# AGENTS\.md instructions(?: for [^\r\n]+)?\r?\n\s*<INSTRUCTIONS>[\s\S]*<\/INSTRUCTIONS>(?:\s*<environment_context>[\s\S]*<\/environment_context>)?|<(environment_context|permissions instructions|turn_aborted|subagent_notification)>[\s\S]*<\/\1>)$/
 const MEMORY_CITATION_RE = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/g
 const IMAGE_OPEN_RE = /^<image name=\[Image #\d+\](?: path="[^"\r\n]+")?>$/
-
-type AssistantDraft = {
-  message: Message
-  blocks: ReplyBlock[]
-  tools: MessageToolCall[]
-  texts: string[]
-  thinkings: string[]
-}
-
-type TextReplyBlock = Extract<ReplyBlock, { text: string }>
 
 type SeenText = {
   role: 'user' | 'assistant'
@@ -41,11 +39,6 @@ type SeenText = {
   ts: string
   paired: boolean
   block?: TextReplyBlock
-}
-
-type UserTurnBoundary = {
-  messageIndex: number
-  tokensBefore: number | null
 }
 
 function isContextOnly(text: string): boolean {
@@ -127,14 +120,6 @@ function timestampsClose(a: string, b: string): boolean {
   )
 }
 
-function syncAssistant(draft: AssistantDraft): void {
-  draft.message.text = draft.texts.filter((t) => t.trim()).join('\n\n')
-  const thinking = draft.thinkings.filter((t) => t.trim()).join('\n\n')
-  if (thinking) draft.message.thinking = thinking
-  if (draft.tools.length > 0) draft.message.tools = draft.tools
-  if (draft.blocks.length > 0) draft.message.blocks = draft.blocks
-}
-
 /** Parse Codex rollout JSONL lines, deduplicating paired `event_msg` and `response_item` rows. */
 export function parseCodexTranscript(
   lines: readonly IndexedLine[],
@@ -142,7 +127,7 @@ export function parseCodexTranscript(
 ): EngineParseResult {
   const messages: Message[] = []
   const userTurns: UserTurnBoundary[] = []
-  const pendingTools = new Map<string, MessageToolCall>()
+  const pendingTools = new PendingToolTracker()
   const recent: SeenText[] = []
   let currentAssistant: AssistantDraft | null = null
   let model: string | undefined
@@ -162,28 +147,21 @@ export function parseCodexTranscript(
     if (win !== null) contextWindow = win
     const last = asRecord(info?.last_token_usage)
     if (!last) return
-    const total = readPositiveNumber(last.total_tokens)
-    const input = readNonNegativeNumber(last.input_tokens)
-    const output = readNonNegativeNumber(last.output_tokens)
-    const used = total ?? (input !== null ? input + (output ?? 0) : null)
-    if (used !== null && used > 0) latestUsedTokens = used
+    const used = resolveSubsetUsedTokens({
+      totalTokens: readPositiveNumber(last.total_tokens),
+      inputTokens: readNonNegativeNumber(last.input_tokens),
+      outputTokens: readNonNegativeNumber(last.output_tokens),
+    })
+    if (used !== null) latestUsedTokens = used
   }
 
   const ensureAssistant = (lineNumber: number, ts: string): AssistantDraft => {
     if (!currentAssistant) {
-      currentAssistant = {
-        message: {
-          id: `codex:${sessionId}:L${lineNumber}`,
-          sessionId,
-          role: 'assistant',
-          text: '',
-          createdAt: ts,
-        },
-        blocks: [],
-        tools: [],
-        texts: [],
-        thinkings: [],
-      }
+      currentAssistant = createAssistantDraft(
+        `codex:${sessionId}:L${lineNumber}`,
+        sessionId,
+        ts,
+      )
       messages.push(currentAssistant.message)
     } else if (ts) {
       currentAssistant.message.createdAt = ts
@@ -195,10 +173,9 @@ export function parseCodexTranscript(
     const cleaned = sanitizeText(text)
     if (!cleaned.trim()) return
     const draft = ensureAssistant(lineNumber, ts)
-    if (draft.thinkings.at(-1) === cleaned) return
-    draft.thinkings.push(cleaned)
-    draft.blocks.push({ type: 'thinking', text: cleaned })
-    syncAssistant(draft)
+    if (appendAssistantThinking(draft, cleaned, { dedupeLast: true })) {
+      syncAssistantDraft(draft)
+    }
   }
 
   const pushText = (
@@ -249,15 +226,18 @@ export function parseCodexTranscript(
       recent.push({ role, text: body, source, ts, paired: false })
     } else {
       const draft = ensureAssistant(lineNumber, ts)
-      const block: TextReplyBlock = {
-        type: 'text',
+      const block = appendAssistantText(draft, body, {
+        commentary: phase === 'commentary',
+      })
+      syncAssistantDraft(draft)
+      recent.push({
+        role,
         text: body,
-        ...(phase === 'commentary' ? { commentary: true } : {}),
-      }
-      draft.texts.push(body)
-      draft.blocks.push(block)
-      syncAssistant(draft)
-      recent.push({ role, text: body, source, ts, paired: false, block })
+        source,
+        ts,
+        paired: false,
+        ...(block ? { block } : {}),
+      })
     }
     if (recent.length > 8) recent.shift()
   }
@@ -297,26 +277,14 @@ export function parseCodexTranscript(
   }
 
   const rollbackTurns = (numTurns: number): void => {
-    let cut = 0
-    let restoredTokens: number | null = null
-    if (numTurns <= userTurns.length) {
-      const cutIdx = userTurns.length - numTurns
-      const boundary = userTurns[cutIdx]!
-      cut = boundary.messageIndex
-      restoredTokens = boundary.tokensBefore
-      userTurns.length = cutIdx
-    } else {
-      userTurns.length = 0
-    }
-    for (let idx = cut; idx < messages.length; idx++) {
-      for (const tool of messages[idx]!.tools ?? []) {
-        pendingTools.delete(tool.id)
-      }
-    }
-    messages.length = cut
+    latestUsedTokens = rollbackTurnHistory({
+      messages,
+      userTurns,
+      numTurns,
+      pendingTools,
+    })
     currentAssistant = null
     recent.length = 0
-    latestUsedTokens = cut === 0 ? null : restoredTokens
   }
 
   const observeCodexSettings = (
@@ -499,22 +467,18 @@ export function parseCodexTranscript(
         status: 'pending',
       }
       const draft = ensureAssistant(line.lineNumber, ts)
-      draft.tools.push(call)
-      draft.blocks.push({ type: 'tool', id: callId })
-      syncAssistant(draft)
-      pendingTools.set(callId, call)
+      appendAssistantToolCall(draft, call)
+      syncAssistantDraft(draft)
+      pendingTools.register(call)
     } else if (
       itemType === 'function_call_output' ||
       itemType === 'custom_tool_call_output'
     ) {
       const callId = typeof payload.call_id === 'string' ? payload.call_id : ''
-      const target = callId ? pendingTools.get(callId) : undefined
-      if (!target) continue
-      const output = sanitizeToolOutput(extractCodexText(payload.output))
-      target.output = output
-      target.isError = codexCallFailed(output)
-      target.status = target.isError ? 'error' : 'done'
-      pendingTools.delete(callId)
+      pendingTools.settle(callId, {
+        output: extractCodexText(payload.output),
+        isError: codexCallFailed,
+      })
     }
   }
 

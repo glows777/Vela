@@ -32,6 +32,23 @@ import {
   truncateUtf16,
 } from '../src/main/herdr/parsers/normalize.ts'
 import { parsePiTranscript } from '../src/main/herdr/parsers/pi.ts'
+import {
+  appendAssistantText,
+  appendAssistantThinking,
+  appendAssistantToolCall,
+  computeAdditiveContextUsage,
+  createAssistantDraft,
+  hasAssistantBody,
+  hasAssistantMessageBody,
+  PendingToolTracker,
+  pruneRewoundStepsByIndex,
+  resolveSubsetUsedTokens,
+  retainParallelToolResultSiblings,
+  rollbackTurnHistory,
+  syncAssistantDraft,
+  type UserTurnBoundary,
+  walkActiveParentChain,
+} from '../src/main/herdr/parsers/turn-reducer.ts'
 import type {
   FileSessionBinding,
   TranscriptIO,
@@ -2360,5 +2377,190 @@ describe('contextUsage extraction and preservation', () => {
       ['assistant', 'Answer 1'],
       ['user', 'Rewound 2'],
     ])
+  })
+})
+
+describe('Stage-2 turn-reducer primitives', () => {
+  test('accumulates AssistantDraft blocks, deduplicates thinking/tool IDs, and tracks body presence', () => {
+    const draft = createAssistantDraft('m1', 's1', TS)
+    expect(hasAssistantBody(draft)).toBe(false)
+    expect(hasAssistantMessageBody(draft.message)).toBe(false)
+
+    expect(appendAssistantText(draft, '   ')).toBeNull()
+    expect(appendAssistantThinking(draft, 'Step 1', { dedupeLast: true })).toBe(
+      true,
+    )
+    expect(appendAssistantThinking(draft, 'Step 1', { dedupeLast: true })).toBe(
+      false,
+    )
+    const commentary = appendAssistantText(draft, 'Checking files', {
+      commentary: true,
+    })
+    expect(commentary).toEqual({
+      type: 'text',
+      text: 'Checking files',
+      commentary: true,
+    })
+
+    const tracker = new PendingToolTracker()
+    const call = {
+      id: 't1',
+      name: 'bash',
+      input: { cmd: 'ls' },
+      status: 'pending' as const,
+    }
+    expect(appendAssistantToolCall(draft, call, { dedupeById: true })).toBe(
+      true,
+    )
+    expect(appendAssistantToolCall(draft, call, { dedupeById: true })).toBe(
+      false,
+    )
+    tracker.register(call)
+
+    const settled = tracker.settle('t1', {
+      output: 'Exit code: 1\nboom',
+      isError: (out) => out.includes('Exit code: 1'),
+    })
+    expect(settled).toBe(call)
+    expect(call.status).toBe('error')
+    expect(call.isError).toBe(true)
+    expect(call.output).toBe('Exit code: 1\nboom')
+
+    syncAssistantDraft(draft)
+    expect(hasAssistantBody(draft)).toBe(true)
+    expect(hasAssistantMessageBody(draft.message)).toBe(true)
+    expect(draft.message.thinking).toBe('Step 1')
+    expect(draft.message.text).toBe('Checking files')
+    expect(draft.message.blocks).toEqual([
+      { type: 'thinking', text: 'Step 1' },
+      { type: 'text', text: 'Checking files', commentary: true },
+      { type: 'tool', id: 't1' },
+    ])
+  })
+
+  test('walks active parent chains, retains parallel tool_result siblings (#1275), prunes rewound indices, and rolls back turns', () => {
+    type Node = {
+      id: string | null
+      parent: string | null
+      role: 'user' | 'assistant'
+      uses?: string[]
+      results?: string[]
+      pureResults?: string[]
+    }
+    const nodes: Node[] = [
+      { id: 'a1', parent: null, role: 'assistant', uses: ['t1', 't2'] },
+      {
+        id: 'u-t1',
+        parent: 'a1',
+        role: 'user',
+        results: ['t1'],
+        pureResults: ['t1'],
+      },
+      {
+        id: 'u-t2',
+        parent: 'a1',
+        role: 'user',
+        results: ['t2'],
+        pureResults: ['t2'],
+      },
+      { id: 'u-dead', parent: 'a1', role: 'user' },
+      { id: 'a2', parent: 'u-t2', role: 'assistant' },
+    ]
+    const active = walkActiveParentChain(nodes, {
+      getId: (n) => n.id,
+      getParentId: (n) => n.parent,
+      isLeafCandidate: () => true,
+      expandActiveIds: (all, ids) =>
+        retainParallelToolResultSiblings(all, ids, {
+          getId: (n) => n.id,
+          getParentId: (n) => n.parent,
+          isAssistant: (n) => n.role === 'assistant',
+          isUser: (n) => n.role === 'user',
+          getToolUseIds: (n) => n.uses ?? [],
+          getToolResultIds: (n) => n.results ?? [],
+          getPureToolResultIds: (n) => n.pureResults ?? [],
+        }),
+    })
+    expect(active.map((n) => n.id)).toEqual(['a1', 'u-t1', 'u-t2', 'a2'])
+
+    const steps = [{ idx: 1 }, { idx: 2 }, { idx: 3 }]
+    pruneRewoundStepsByIndex(steps, 2, (s) => s.idx)
+    expect(steps).toEqual([{ idx: 1 }])
+
+    const tracker = new PendingToolTracker()
+    const tool = { id: 'c2', name: 'sh', status: 'pending' as const }
+    tracker.register(tool)
+    const msgs = [
+      {
+        id: 'u1',
+        sessionId: 's',
+        role: 'user' as const,
+        text: 'hi',
+        createdAt: TS,
+      },
+      {
+        id: 'u2',
+        sessionId: 's',
+        role: 'user' as const,
+        text: 'bye',
+        createdAt: TS,
+      },
+      {
+        id: 'a2',
+        sessionId: 's',
+        role: 'assistant' as const,
+        text: '',
+        tools: [tool],
+        createdAt: TS,
+      },
+    ]
+    const boundaries: UserTurnBoundary[] = [
+      { messageIndex: 0, tokensBefore: null },
+      { messageIndex: 1, tokensBefore: 1200 },
+    ]
+    const restored = rollbackTurnHistory({
+      messages: msgs,
+      userTurns: boundaries,
+      numTurns: 1,
+      pendingTools: tracker,
+    })
+    expect(restored).toBe(1200)
+    expect(msgs.map((m) => m.id)).toEqual(['u1'])
+    expect(tracker.take('c2')).toBeUndefined()
+  })
+
+  test('computes additive and subset context usage accurately', () => {
+    expect(
+      computeAdditiveContextUsage({
+        input: 10_000,
+        cacheRead: 240_000,
+        cacheWrite: 10_000,
+        model: 'claude-sonnet-4-6',
+        promoteClaudeToOneMillion: true,
+      }),
+    ).toEqual({ usedTokens: 260_000, maxTokens: 1_000_000, percent: 26 })
+
+    expect(
+      computeAdditiveContextUsage({
+        input: 0,
+        fallbackTotal: 50_000,
+        explicitMax: 100_000,
+      }),
+    ).toEqual({ usedTokens: 50_000, maxTokens: 100_000, percent: 50 })
+
+    expect(
+      resolveSubsetUsedTokens({
+        totalTokens: null,
+        inputTokens: 1200,
+        outputTokens: 300,
+      }),
+    ).toBe(1500)
+    expect(
+      resolveSubsetUsedTokens({
+        totalTokens: 9000,
+        inputTokens: 1200,
+        outputTokens: 300,
+      }),
+    ).toBe(9000)
   })
 })
