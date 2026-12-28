@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-28
+
 ### Fixed
 
 - **Fix `AskUserQuestion` transcript scroll-to-top trap, mid-working step-block explosion, and dropped Claude parallel `tool_result` rows**: retained sibling pure-`tool_result` receipts in Claude `selectActiveBranch` so parallel tool calls no longer stay stuck in `Running …` forever; sealed assistant turns at `AskUserQuestion` / `ask_user_question` and kept preceding explanatory prose outside the collapsed step block; propagated active `working` state to the trailing Herdr assistant turn so answerless gaps between tool calls stay in the compact live window instead of auto-expanding to full height; restored bottom-following after submitting an approval/question card; and scoped Markdown `data-source` / reading-anchor resolution to exclude clipped live windows and closed disclosures. [#1274](https://github.com/glows777/Vela/issues/1274)
