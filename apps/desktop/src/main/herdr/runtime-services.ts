@@ -13,10 +13,6 @@ import type {
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
-import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
-import { isGenericApprovalTitle } from './approval-parser.ts'
-import { getHerdrApproval } from './approval-service.ts'
-import { readPendingApprovalToolCalls } from './approval-subagent-calls.ts'
 import { HerdrArchiveService } from './archive-service.ts'
 import { createHerdrAssistantImageReader } from './assistant-images.ts'
 import type { HerdrAttachRegistry } from './attach-registry.ts'
@@ -30,6 +26,7 @@ import { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import { deliverTerminalPrompt } from './commands.ts'
+import type { HerdrDisconnectedService } from './disconnected-service.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import {
   createHerdrIntelligenceServices,
@@ -58,7 +55,10 @@ import type {
   HerdrSleepServiceOptions,
 } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
-import { createHerdrLifecycleServices } from './snooze-wiring.ts'
+import {
+  createHerdrLifecycleServices,
+  createHerdrNotificationPreviewResolver,
+} from './snooze-wiring.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
 import { HerdrTranscriptSearchService } from './transcript-search.ts'
@@ -134,6 +134,7 @@ export type HerdrRuntimeServices = {
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
   readonly activeSubagentsService: HerdrActiveSubagentsService
+  readonly disconnectedService: HerdrDisconnectedService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
@@ -368,33 +369,11 @@ export function createHerdrRuntimeServices(params: {
     homeDir: options?.home,
   })
 
-  const resolveNotificationPreview: NonNullable<
-    HerdrNotificationControllerOptions['resolvePreview']
-  > = async (terminal, alertState) => {
-    if (alertState === 'done') {
-      const state = await transcriptService.getTranscript(
-        terminal.address,
-        false,
-        true,
-      )
-      return extractLatestAssistantPreviewAsync(
-        state.messages,
-        extras?.renderMdxPreview,
-      )
-    }
-    if (alertState === 'blocked') {
-      const approval = await getHerdrApproval(client, terminal.address, {
-        readPendingCalls: (address) =>
-          readPendingApprovalToolCalls(transcriptService, address),
-      })
-      if (!approval) return undefined
-      const parsedTitle = approval.parsed.title.trim()
-      if (parsedTitle && !isGenericApprovalTitle(parsedTitle))
-        return parsedTitle
-      return terminal.status?.msg?.trim() || parsedTitle || undefined
-    }
-    return undefined
-  }
+  const resolveNotificationPreview = createHerdrNotificationPreviewResolver(
+    client,
+    transcriptService,
+    extras?.renderMdxPreview,
+  )
 
   let notificationController: HerdrNotificationController | undefined
   const syncNotificationActiveTerminals = () => {
@@ -405,6 +384,7 @@ export function createHerdrRuntimeServices(params: {
     ongoingService,
     activeSubagentsService,
     snoozeService,
+    disconnectedService,
     withPtyReclamation,
     launchTerminalWithReclamation,
   } = createHerdrLifecycleServices({
@@ -490,6 +470,7 @@ export function createHerdrRuntimeServices(params: {
     launchOptions,
     sleepService,
     snoozeService,
+    disconnectedService,
     transportRetryService,
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
@@ -505,6 +486,7 @@ export function createHerdrRuntimeServices(params: {
     sleepService,
     ongoingService,
     activeSubagentsService,
+    disconnectedService,
     transportRetryService,
     scheduledSendService,
     snoozeService,
@@ -526,6 +508,7 @@ export function createHerdrRuntimeServices(params: {
       snoozeService.dispose()
       ongoingService.dispose()
       activeSubagentsService.dispose()
+      disconnectedService.dispose()
       transportRetryService.dispose()
       notificationController?.dispose()
       modelControlService.dispose()

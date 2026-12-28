@@ -24,6 +24,10 @@ import {
 } from '../../shared/herdr.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
+  parseProjectForwardedMessage,
+  resolveFoldLeadingForwardedPrompt,
+} from '../../shared/projects-forwarded.ts'
+import {
   composerDraft,
   type ReplyQuote,
 } from '../components/composer-drafts.ts'
@@ -77,11 +81,20 @@ export type HerdrRetryTarget = {
 /** Maps each Herdr transcript message to its turn's user message ID and clean prompt. */
 export function collectHerdrRetryTargets(
   messages: readonly DisplayMessage[],
+  options?: { foldLeadingUserMessage?: boolean },
 ): Map<string, HerdrRetryTarget> {
   const map = new Map<string, HerdrRetryTarget>()
   let lastTurn: HerdrRetryTarget | undefined
-  for (const message of messages) {
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!
     if (message.role === 'user') {
+      if (
+        parseProjectForwardedMessage(message.text) ||
+        (options?.foldLeadingUserMessage && index === 0)
+      ) {
+        lastTurn = undefined
+        continue
+      }
       if (extractHcReports(message.text).length > 0) continue
       const cleaned = parseHerdrMessageAttachments(message.text).text.trim()
       if (cleaned) {
@@ -211,11 +224,14 @@ export function buildHerdrMessageActions({
 }
 
 /** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
+/** Builds a memoizable per-message action map for all display messages in a Herdr transcript. */
 export function buildHerdrTranscriptActionsMap({
   messages,
   assistantLabel,
   bindingEngine,
   terminal,
+  hasEarlier = false,
+  foldLeadingForwardedPrompt = 'auto',
   callbacks,
   t = createTranslator(getLocaleState().locale),
 }: {
@@ -223,6 +239,8 @@ export function buildHerdrTranscriptActionsMap({
   assistantLabel: string
   bindingEngine: string
   terminal: HerdrTerminal
+  hasEarlier?: boolean
+  foldLeadingForwardedPrompt?: boolean | 'auto'
   callbacks?: HerdrMessageActionCallbacks
   t?: TranslateFn
 }): Map<string, MessageActionHandlers> {
@@ -235,10 +253,25 @@ export function buildHerdrTranscriptActionsMap({
     terminal.state === 'live' && terminal.status?.state === 'working'
   const isBlocked =
     terminal.state === 'live' && terminal.status?.state === 'blocked'
-  const retryTargets = collectHerdrRetryTargets(messages)
+  const foldLeadingUser = resolveFoldLeadingForwardedPrompt(
+    foldLeadingForwardedPrompt,
+    terminal,
+    hasEarlier,
+  )
+  const retryTargets = collectHerdrRetryTargets(messages, {
+    foldLeadingUserMessage: foldLeadingUser,
+  })
   const map = new Map<string, MessageActionHandlers>()
-  for (const message of messages) {
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!
     if (message.role === 'system') continue
+    if (
+      message.role === 'user' &&
+      (parseProjectForwardedMessage(message.text) ||
+        (foldLeadingUser && index === 0))
+    ) {
+      continue
+    }
     const cleanText =
       message.role === 'user'
         ? parseHerdrMessageAttachments(message.text).text

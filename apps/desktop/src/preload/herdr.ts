@@ -77,6 +77,7 @@ const HERDR_PROXY_METHODS: Readonly<
   resumeTerminal: ['terminal'],
   sleepTerminal: ['terminal'],
   wakeTerminal: ['terminal'],
+  reconnectDisconnected: ['terminal'],
   get: ['terminal'],
   kill: ['terminal'],
   rm: ['terminal'],

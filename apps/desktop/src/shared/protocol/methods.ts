@@ -155,10 +155,11 @@ export const HERDR_METHODS = [
   // Model / effort / mode control
   'getModelControl',
   'applyModelChange',
-  // Operations (resume/sleep/wake), follow-up queue, rewind/branch, scheduled send, archive
+  // Operations (resume/sleep/wake/reconnect), follow-up queue, rewind/branch, scheduled send, archive
   'resumeTerminal',
   'sleepTerminal',
   'wakeTerminal',
+  'reconnectDisconnected',
   'enqueueMessage',
   'steerMessage',
   'sendQueuedNow',

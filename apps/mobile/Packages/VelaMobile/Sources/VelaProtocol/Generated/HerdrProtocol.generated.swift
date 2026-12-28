@@ -1315,6 +1315,28 @@ public extension GeneratedProtocol {
         case unsupported
     }
 
+    struct HerdrDisconnectedInfo: Codable, Sendable, Equatable {
+        public var agent: String
+        public var sessionId: String?
+        public var command: String?
+        public var reason: String
+        public var detectedAtMs: Int64?
+
+        public init(
+            agent: String,
+            sessionId: String? = nil,
+            command: String? = nil,
+            reason: String,
+            detectedAtMs: Int64? = nil
+        ) {
+            self.agent = agent
+            self.sessionId = sessionId
+            self.command = command
+            self.reason = reason
+            self.detectedAtMs = detectedAtMs
+        }
+    }
+
     struct HerdrEnqueueMessageInput: Codable, Sendable, Equatable {
         public var terminal: String
         public var text: String
@@ -2465,6 +2487,52 @@ public extension GeneratedProtocol {
             try container.encode(complete, forKey: .complete)
             try container.encode(how, forKey: .how)
             try container.encode(why, forKey: .why)
+        }
+    }
+
+    enum HerdrReconnectDisconnectedMode: String, Codable, Sendable, Equatable {
+        case inPlace = "in-place"
+        case relaunch
+        case reused
+    }
+
+    enum HerdrReconnectDisconnectedResult: Codable, Sendable, Equatable {
+        case `true`(terminal: HerdrTerminal, mode: HerdrReconnectDisconnectedMode)
+        case `false`(reason: String)
+
+        enum CodingKeys: String, CodingKey {
+            case reconnected
+            case terminal
+            case mode
+            case reason
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let reconnected = try container.decode(Bool.self, forKey: .reconnected)
+            if reconnected {
+                self = .`true`(
+                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
+                    mode: try container.decode(HerdrReconnectDisconnectedMode.self, forKey: .mode)
+                )
+            } else {
+                self = .`false`(
+                    reason: try container.decode(String.self, forKey: .reason)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let terminal, let mode):
+                try container.encode(true, forKey: .reconnected)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(mode, forKey: .mode)
+            case .`false`(let reason):
+                try container.encode(false, forKey: .reconnected)
+                try container.encode(reason, forKey: .reason)
+            }
         }
     }
 
@@ -3710,6 +3778,7 @@ public extension GeneratedProtocol {
         public var snoozed: [String: HerdrSnoozeState]?
         public var ongoing: [String: HerdrOngoingState]?
         public var activeSubagents: [String: HerdrActiveSubagentsState]?
+        public var disconnected: [String: HerdrDisconnectedInfo]?
         public var archivedChats: [HerdrArchivedChat]?
         public var error: String?
 
@@ -3734,6 +3803,7 @@ public extension GeneratedProtocol {
             snoozed: [String: HerdrSnoozeState]? = nil,
             ongoing: [String: HerdrOngoingState]? = nil,
             activeSubagents: [String: HerdrActiveSubagentsState]? = nil,
+            disconnected: [String: HerdrDisconnectedInfo]? = nil,
             archivedChats: [HerdrArchivedChat]? = nil,
             error: String? = nil
         ) {
@@ -3757,6 +3827,7 @@ public extension GeneratedProtocol {
             self.snoozed = snoozed
             self.ongoing = ongoing
             self.activeSubagents = activeSubagents
+            self.disconnected = disconnected
             self.archivedChats = archivedChats
             self.error = error
         }
@@ -3782,6 +3853,7 @@ public extension GeneratedProtocol {
             case snoozed
             case ongoing
             case activeSubagents
+            case disconnected
             case archivedChats
             case error
         }
@@ -3808,6 +3880,7 @@ public extension GeneratedProtocol {
             try container.encodeIfPresent(snoozed, forKey: .snoozed)
             try container.encodeIfPresent(ongoing, forKey: .ongoing)
             try container.encodeIfPresent(activeSubagents, forKey: .activeSubagents)
+            try container.encodeIfPresent(disconnected, forKey: .disconnected)
             try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
             try container.encodeIfPresent(error, forKey: .error)
         }
@@ -5439,6 +5512,7 @@ public extension GeneratedProtocol {
         case resumeTerminal
         case sleepTerminal
         case wakeTerminal
+        case reconnectDisconnected
         case enqueueMessage
         case steerMessage
         case sendQueuedNow

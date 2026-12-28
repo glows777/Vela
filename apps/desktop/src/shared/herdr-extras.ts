@@ -4,10 +4,12 @@
  * with zero circular dependencies.
  */
 
+import type { HerdrDisconnectedBridge } from './herdr-disconnected.ts'
 import type { HerdrSearchPermBridge } from './herdr-search-perm.ts'
 import type { HerdrSnoozeBridge } from './herdr-snooze-ongoing.ts'
 import type { HerdrWorktreeBridge } from './herdr-worktree.ts'
 
+export type { HerdrDisconnectedInfo } from './herdr-disconnected.ts'
 export type * from './herdr-search-perm.ts'
 export type * from './herdr-snooze-ongoing.ts'
 export type * from './herdr-subagent.ts'
@@ -49,7 +51,8 @@ export interface HerdrExtrasBridge<
   TTranscript = unknown,
   TResume = unknown,
   TTerminal = unknown,
-> extends HerdrSearchPermBridge<TTerminal>,
+> extends HerdrDisconnectedBridge<TTerminal>,
+    HerdrSearchPermBridge<TTerminal>,
     HerdrSnoozeBridge,
     HerdrWorktreeBridge {
   setScheduledSend?(

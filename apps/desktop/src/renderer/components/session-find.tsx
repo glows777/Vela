@@ -297,13 +297,25 @@ export function SessionFindBar({
         else CSS.highlights.delete(HIGHLIGHT_CURRENT)
       }
       if (active) {
-        const host =
-          (active.startContainer instanceof Element
+        const startEl =
+          active.startContainer instanceof Element
             ? active.startContainer
             : active.startContainer.parentElement
-          )?.closest('[data-reading-id]') ?? null
+        const revealable = startEl?.closest<HTMLElement>(
+          '[data-find-revealable="true"][hidden]',
+        )
+        if (revealable) {
+          revealable.dispatchEvent(new Event('vela:find-reveal'))
+        }
+        const host = startEl?.closest('[data-reading-id]') ?? null
         host?.setAttribute('data-find-current', 'true')
-        if (scroll) scrollRangeIntoView(box, active)
+        if (scroll) {
+          if (revealable && typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => scrollRangeIntoView(box, active))
+          } else {
+            scrollRangeIntoView(box, active)
+          }
+        }
       }
     },
     [containerRef],

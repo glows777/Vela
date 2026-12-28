@@ -65,6 +65,56 @@
         }
       }
     },
+    "%@ exited to shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ exited to shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已退出到 Shell"
+          }
+        }
+      }
+    },
+    "%lld active days": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld active day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld active days"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 个活跃日"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld commands": {
       "localizations": {
         "en": {
@@ -262,6 +312,40 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld 台主机"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld in plan": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld in plan"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld in plan"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 项订阅包含"
                 }
               }
             }
@@ -521,6 +605,74 @@
         }
       }
     },
+    "%lld turns": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld turn"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld turns"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 轮"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld unpriced": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unpriced"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld unpriced"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 项未定价"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld urgent": {
       "localizations": {
         "en": {
@@ -583,6 +735,38 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld%% cache": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% cache"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% 缓存"
+          }
+        }
+      }
+    },
+    "%lld%% left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %lld%%"
           }
         }
       }
@@ -877,6 +1061,38 @@
         }
       }
     },
+    "30D": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30D"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 30 天"
+          }
+        }
+      }
+    },
+    "7D": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7D"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 7 天"
+          }
+        }
+      }
+    },
     "A long-running script was stopped cleanly without freezing the app. You can inspect the code or ask the agent to fix it.": {
       "localizations": {
         "en": {
@@ -1033,6 +1249,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已启用的双向授权"
+          }
+        }
+      }
+    },
+    "Active Turns": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active Turns"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "活跃轮次"
           }
         }
       }
@@ -1261,6 +1493,22 @@
         }
       }
     },
+    "All": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
     "All active agents currently need your input above.": {
       "localizations": {
         "en": {
@@ -1273,6 +1521,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "当前所有活跃的 Agents 都在上方等待你的确认。"
+          }
+        }
+      }
+    },
+    "All Engines": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Engines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部引擎"
+          }
+        }
+      }
+    },
+    "All Machines": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Machines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部机器"
           }
         }
       }
@@ -1417,6 +1697,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "“%@”（%@）中运行的所有进程都将停止。"
+          }
+        }
+      }
+    },
+    "API est.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API est."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API 估算"
           }
         }
       }
@@ -1805,6 +2101,22 @@
         }
       }
     },
+    "Auxiliary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auxiliary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辅助调用"
+          }
+        }
+      }
+    },
     "Awaiting cross-project approval.": {
       "localizations": {
         "en": {
@@ -2029,6 +2341,22 @@
         }
       }
     },
+    "Breakdown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Breakdown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分组"
+          }
+        }
+      }
+    },
     "Bridge URL": {
       "localizations": {
         "en": {
@@ -2061,6 +2389,22 @@
         }
       }
     },
+    "By Engine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By Engine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按引擎分布"
+          }
+        }
+      }
+    },
     "By name": {
       "localizations": {
         "en": {
@@ -2073,6 +2417,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "按名称"
+          }
+        }
+      }
+    },
+    "By Project & Machine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By Project & Machine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按项目与机器"
           }
         }
       }
@@ -2169,6 +2529,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过权限确认"
+          }
+        }
+      }
+    },
+    "Cache Hit Rate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cache Hit Rate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存命中率"
           }
         }
       }
@@ -2457,6 +2833,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择一条提示以回退对话或工作区文件，或分支到并行新会话。"
+          }
+        }
+      }
+    },
+    "Clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除"
+          }
+        }
+      }
+    },
+    "Clear day": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear day"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除选中日"
           }
         }
       }
@@ -3277,6 +3685,22 @@
         }
       }
     },
+    "Cost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cost"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "费用"
+          }
+        }
+      }
+    },
     "Could not inspect Git status for this workspace.": {
       "localizations": {
         "en": {
@@ -3289,6 +3713,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法获取此工作区的 Git 状态。"
+          }
+        }
+      }
+    },
+    "Could not reconnect this session. Open Terminal to inspect the shell.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reconnect this session. Open Terminal to inspect the shell."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重新连接此会话，请打开终端查看 Shell 状态。"
           }
         }
       }
@@ -3465,6 +3905,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "守护进程未启动"
+          }
+        }
+      }
+    },
+    "Daily Usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daily Usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每日用量"
           }
         }
       }
@@ -4141,6 +4597,22 @@
         }
       }
     },
+    "Engine filter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Engine filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引擎筛选"
+          }
+        }
+      }
+    },
     "Enter a --via command.": {
       "localizations": {
         "en": {
@@ -4205,6 +4677,22 @@
         }
       }
     },
+    "Est. Cost": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Est. Cost"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "估算费用"
+          }
+        }
+      }
+    },
     "Execution Mode": {
       "localizations": {
         "en": {
@@ -4217,6 +4705,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "执行模式"
+          }
+        }
+      }
+    },
+    "Exited to shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exited to shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出到 Shell"
           }
         }
       }
@@ -4893,6 +5397,54 @@
         }
       }
     },
+    "In %@ · Out %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In %@ · Out %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 %@ · 输出 %@"
+          }
+        }
+      }
+    },
+    "in %lldh %lldm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "in %lldh %lldm"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小时%lld分后"
+          }
+        }
+      }
+    },
+    "in %lldm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "in %lldm"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld分钟后"
+          }
+        }
+      }
+    },
     "In Agent Chats": {
       "localizations": {
         "en": {
@@ -4941,6 +5493,22 @@
         }
       }
     },
+    "Included": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Included"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅包含"
+          }
+        }
+      }
+    },
     "Initial prompt (optional)": {
       "localizations": {
         "en": {
@@ -4985,6 +5553,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入发送失败：%@"
+          }
+        }
+      }
+    },
+    "Inspecting %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspecting %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查看 %@"
           }
         }
       }
@@ -5533,6 +6117,22 @@
         }
       }
     },
+    "Live Quotas": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live Quotas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时订阅配额"
+          }
+        }
+      }
+    },
     "Load earlier messages": {
       "localizations": {
         "en": {
@@ -5789,6 +6389,22 @@
         }
       }
     },
+    "Loading plan pricing…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading plan pricing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载订阅计价…"
+          }
+        }
+      }
+    },
     "Loading projects…": {
       "localizations": {
         "en": {
@@ -5885,6 +6501,22 @@
         }
       }
     },
+    "Loading usage stats…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading usage stats…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载用量数据…"
+          }
+        }
+      }
+    },
     "Local and remote Herdr spaces appear automatically once an agent or shell starts.": {
       "localizations": {
         "en": {
@@ -5961,6 +6593,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "低"
+          }
+        }
+      }
+    },
+    "Machine filter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machine filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "机器筛选"
+          }
+        }
+      }
+    },
+    "Machines": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Machines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "机器"
           }
         }
       }
@@ -6073,6 +6737,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "主机名称须以字母或数字开头，仅支持字母、数字、'.'、'-' 或 '_'。"
+          }
+        }
+      }
+    },
+    "Mark flat-rate subscription engines as Included so they stay separate from estimated API spend.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mark flat-rate subscription engines as Included so they stay separate from estimated API spend."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将包月订阅引擎标记为「订阅包含」，与按量估算费用分开统计，避免失真。"
           }
         }
       }
@@ -6265,6 +6945,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已达成"
+          }
+        }
+      }
+    },
+    "Metric": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metric"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指标"
           }
         }
       }
@@ -6941,6 +7637,22 @@
         }
       }
     },
+    "No matching models": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无匹配模型"
+          }
+        }
+      }
+    },
     "No Matching Sessions": {
       "localizations": {
         "en": {
@@ -6985,6 +7697,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂无 Projects"
+          }
+        }
+      }
+    },
+    "No Python": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Python"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无 Python"
           }
         }
       }
@@ -7309,6 +8037,22 @@
         }
       }
     },
+    "No resumable session ID was found. Open Terminal to continue manually.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No resumable session ID was found. Open Terminal to continue manually."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到可恢复的会话 ID，请打开终端手动继续。"
+          }
+        }
+      }
+    },
     "No rows": {
       "localizations": {
         "en": {
@@ -7421,6 +8165,22 @@
         }
       }
     },
+    "No Usage Recorded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Usage Recorded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无用量记录"
+          }
+        }
+      }
+    },
     "No workspace file changes to restore for this checkpoint.": {
       "localizations": {
         "en": {
@@ -7465,6 +8225,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "非 Git 仓库"
+          }
+        }
+      }
+    },
+    "Not synced yet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not synced yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未同步"
           }
         }
       }
@@ -7949,6 +8725,22 @@
         }
       }
     },
+    "Period": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Period"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周期"
+          }
+        }
+      }
+    },
     "Permission": {
       "localizations": {
         "en": {
@@ -8089,6 +8881,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "计划模式"
+          }
+        }
+      }
+    },
+    "Plan pricing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan pricing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅计价"
+          }
+        }
+      }
+    },
+    "Plan pricing (%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan pricing (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅计价 (%lld)"
+          }
+        }
+      }
+    },
+    "Plan pricing preferences have not finished loading. Retry before changing subscription settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan pricing preferences have not finished loading. Retry before changing subscription settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅计价配置尚未加载完成，请重试后再修改订阅设置。"
           }
         }
       }
@@ -8557,6 +9397,22 @@
         }
       }
     },
+    "Read %@ · ≥84%%": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read %@ · ≥84%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取 %@ · ≥84%%"
+          }
+        }
+      }
+    },
     "Read every thread": {
       "localizations": {
         "en": {
@@ -8765,6 +9621,54 @@
         }
       }
     },
+    "Reconnect timed out waiting for the agent to start. Check Terminal for details.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect timed out waiting for the agent to start. Check Terminal for details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待 Agent 重新启动超时，请打开终端查看详情。"
+          }
+        }
+      }
+    },
+    "Reconnect to your Host Bridge to view live usage stats and subscription quotas.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect to your Host Bridge to view live usage stats and subscription quotas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连接宿主桥接以查看实时用量统计与订阅配额。"
+          }
+        }
+      }
+    },
+    "Reconnecting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重连…"
+          }
+        }
+      }
+    },
     "Reference": {
       "localizations": {
         "en": {
@@ -8857,6 +9761,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新模型选项"
+          }
+        }
+      }
+    },
+    "Refresh usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新用量"
           }
         }
       }
@@ -9161,6 +10081,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要 Git 仓库才能在回溯 Antigravity 对话时保留工作区文件。"
+          }
+        }
+      }
+    },
+    "Reset filters": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset filters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置筛选"
           }
         }
       }
@@ -9519,6 +10455,22 @@
         }
       }
     },
+    "rollout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "rollout"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "rollout 直读"
+          }
+        }
+      }
+    },
     "Routine": {
       "localizations": {
         "en": {
@@ -9563,6 +10515,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Routines"
+          }
+        }
+      }
+    },
+    "Run agents on your connected hosts or adjust filters to see cross-engine usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run agents on your connected hosts or adjust filters to see cross-engine usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在已连接主机上运行 Agent，或调整筛选条件以查看跨引擎用量。"
           }
         }
       }
@@ -9615,6 +10583,56 @@
         }
       }
     },
+    "Show all %lld models": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Show %lld model"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Show all %lld models"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "展开全部 %lld 个模型"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Soon": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soon"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即将重置"
+          }
+        }
+      }
+    },
     "SSH Host": {
       "localizations": {
         "en": {
@@ -9659,6 +10677,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "SSH 目标地址不能以 '-' 开头。"
+          }
+        }
+      }
+    },
+    "Standalone Agents": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standalone Agents"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立代理"
           }
         }
       }
@@ -11155,6 +12189,22 @@
         }
       }
     },
+    "Subscription vs API pricing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscription vs API pricing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包月订阅 vs API 计价"
+          }
+        }
+      }
+    },
     "Switch in Terminal (>_)": {
       "localizations": {
         "en": {
@@ -11219,6 +12269,38 @@
         }
       }
     },
+    "Synced %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synced %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@已同步"
+          }
+        }
+      }
+    },
+    "Syncing usage…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing usage…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步用量…"
+          }
+        }
+      }
+    },
     "Syntax": {
       "localizations": {
         "en": {
@@ -11247,6 +12329,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随系统"
+          }
+        }
+      }
+    },
+    "Tap a bar to inspect that day": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a bar to inspect that day"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按柱条查看该日明细"
+          }
+        }
+      }
+    },
+    "Tap a bar to inspect that month": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a bar to inspect that month"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按柱条查看该月读数"
           }
         }
       }
@@ -11747,6 +12861,22 @@
         }
       }
     },
+    "Tokens": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Token"
+          }
+        }
+      }
+    },
     "Tool": {
       "localizations": {
         "en": {
@@ -11759,6 +12889,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "工具"
+          }
+        }
+      }
+    },
+    "Top Models": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Top Models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型明细"
+          }
+        }
+      }
+    },
+    "Total Tokens": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总 Token"
           }
         }
       }
@@ -11871,6 +13033,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "本轮文件变更"
+          }
+        }
+      }
+    },
+    "Turns": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turns"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轮次"
           }
         }
       }
@@ -12019,6 +13197,22 @@
         }
       }
     },
+    "Unable to load quotas": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load quotas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载实时配额"
+          }
+        }
+      }
+    },
     "Unable to Load Status": {
       "localizations": {
         "en": {
@@ -12031,6 +13225,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载状态"
+          }
+        }
+      }
+    },
+    "Unable to Load Usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Load Usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载用量数据"
           }
         }
       }
@@ -12303,6 +13513,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未暂存 (%lld)"
+          }
+        }
+      }
+    },
+    "Usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用量统计"
+          }
+        }
+      }
+    },
+    "Usage & Quotas": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usage & Quotas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用量与配额"
           }
         }
       }
@@ -12773,6 +14015,22 @@
         }
       }
     },
+    "Year": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Year"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今年"
+          }
+        }
+      }
+    },
     "Yesterday": {
       "localizations": {
         "en": {
@@ -13155,6 +14413,182 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "1 message forwarded from project chat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 message forwarded from project chat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条来自项目主对话的转发消息"
+          }
+        }
+      }
+    },
+    "1 thread update forwarded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 thread update forwarded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条线程进展转发"
+          }
+        }
+      }
+    },
+    "%lld thread updates forwarded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld thread updates forwarded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条线程进展转发"
+          }
+        }
+      }
+    },
+    "Thread update · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thread update · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线程进展转发 · %@"
+          }
+        }
+      }
+    },
+    "Thread update · %@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thread update · %@ (%@)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线程进展转发 · %@（%@）"
+          }
+        }
+      }
+    },
+    "Message forwarded from %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message forwarded from %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自 %@ 的跨项目转发消息"
+          }
+        }
+      }
+    },
+    "Main handoff context · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main handoff context · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目主对话交接上下文 · %@"
+          }
+        }
+      }
+    },
+    "Routine triggered · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routine triggered · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务触发 · %@"
+          }
+        }
+      }
+    },
+    "waiting for input": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "waiting for input"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待确认"
+          }
+        }
+      }
+    },
+    "completed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "completed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成"
+          }
+        }
+      }
+    },
+    "failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败"
           }
         }
       }

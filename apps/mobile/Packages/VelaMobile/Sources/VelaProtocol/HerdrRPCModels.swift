@@ -107,6 +107,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case resumeTerminal(terminal: String)
     case sleepTerminal(terminal: String)
     case wakeTerminal(terminal: String)
+    case reconnectDisconnected(terminal: String)
     case listRewindPoints(terminal: String)
     case previewRewind(terminal: String, messageId: String)
     case executeRewind(input: HerdrRewindInput)
@@ -283,6 +284,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
         case .wakeTerminal(let terminal):
             try container.encode("wakeTerminal", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .reconnectDisconnected(let terminal):
+            try container.encode("reconnectDisconnected", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
         case .listRewindPoints(let terminal):
             try container.encode("listRewindPoints", forKey: .method)

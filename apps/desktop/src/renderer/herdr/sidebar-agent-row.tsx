@@ -16,10 +16,15 @@ import {
   Pin,
   Plus,
   Terminal,
+  Unplug,
   X,
 } from 'lucide-react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import type { HerdrOngoingState, HerdrSnapshot } from '../../shared/herdr.ts'
+import type {
+  HerdrDisconnectedInfo,
+  HerdrOngoingState,
+  HerdrSnapshot,
+} from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import {
   AgentIcon,
@@ -199,6 +204,7 @@ export function SidebarAgentRow({
   worktreeStatus,
   ongoing,
   isSnoozed = false,
+  disconnected,
   meta,
   onSelect,
   onContextMenu,
@@ -216,6 +222,7 @@ export function SidebarAgentRow({
   worktreeStatus?: SidebarWorktreeRowStatus
   ongoing?: HerdrOngoingState
   isSnoozed?: boolean
+  disconnected?: HerdrDisconnectedInfo
   meta?: SidebarRowMeta
   onSelect: (address: string) => void
   onContextMenu: (item: HerdrSidebarItem, trigger: HTMLButtonElement) => void
@@ -244,9 +251,13 @@ export function SidebarAgentRow({
     isAgent && isKnownAgentIconEngine(item.engineTag)
       ? agentDisplayName(item.engineTag)
       : null
-  const rowTitle = meta?.titleContext
+  const baseTitle = meta?.titleContext
     ? `${item.title} · ${meta.titleContext} (${addr})`
     : `${item.title} (${addr})`
+  const rowTitle =
+    isAgent && disconnected
+      ? `${baseTitle} — ${t('herdr.sidebar.disconnected')}: ${disconnected.reason}`
+      : baseTitle
 
   const stop = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
@@ -259,12 +270,19 @@ export function SidebarAgentRow({
       data-tab-key={isAgent ? item.tabKey : undefined}
       data-herdr-row={addr}
       data-sleeping={isAgent && isSleeping ? 'true' : undefined}
+      data-disconnected={isAgent && disconnected ? 'true' : undefined}
       data-settled-row={settled ? 'true' : undefined}
     >
       <button
         type="button"
         className={btnClass}
-        data-agent-status={isAgent ? (item.statusMark ?? 'idle') : undefined}
+        data-agent-status={
+          isAgent
+            ? disconnected
+              ? 'disconnected'
+              : (item.statusMark ?? 'idle')
+            : undefined
+        }
         data-terminal-kind={isAgent ? undefined : item.kind}
         data-sidebar-jump-index={jumpIndex}
         aria-current={isCurrent ? 'page' : undefined}
@@ -296,9 +314,11 @@ export function SidebarAgentRow({
         <span className={styles.agentTitle}>{item.title}</span>
         {isAgent && (
           <span className={sidebarStyles.srOnly}>
-            {item.statusMark
-              ? `${engineLabel ?? item.engineTag}, ${statusMarkSrLabel(item.statusMark, t)}`
-              : (engineLabel ?? item.engineTag)}
+            {disconnected
+              ? `${engineLabel ?? item.engineTag}, ${t('herdr.sidebar.statusSr.disconnected')}`
+              : item.statusMark
+                ? `${engineLabel ?? item.engineTag}, ${statusMarkSrLabel(item.statusMark, t)}`
+                : (engineLabel ?? item.engineTag)}
           </span>
         )}
         {showDraftPencil && (
@@ -363,6 +383,13 @@ export function SidebarAgentRow({
                   size={11}
                   className="relative z-[1] flex-none text-subtle group-aria-[current=page]/nav-row:text-on-nav-selected-hint"
                   aria-label={t('herdr.snooze.shelfTitle')}
+                />
+              ) : disconnected ? (
+                <Unplug
+                  size={12}
+                  className="relative z-[1] flex-none text-accent-ink opacity-85 group-aria-[current=page]/nav-row:text-on-nav-selected-hint"
+                  data-disconnected-indicator="true"
+                  aria-label={t('herdr.sidebar.disconnected')}
                 />
               ) : item.statusMark ? (
                 <StatusMark

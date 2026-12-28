@@ -13,6 +13,7 @@ import {
   type HerdrAttachHandle,
   type HerdrAttachOptions,
   type HerdrConnectionState,
+  type HerdrDisconnectedInfo,
   type HerdrExecOptions,
   type HerdrExecResult,
   type HerdrFileReadOptions,
@@ -41,7 +42,9 @@ import {
   buildReconciledHerdrSnapshot,
   collectConnectedDocTargets,
   createEmptyHerdrOverlays,
+  DEFAULT_HERDR_CLIENT_CONFIG,
   type HerdrClientOverlays,
+  type HerdrMapOverlayKey,
   type HerdrSnapshotBuildState,
   HerdrSnapshotCoalescer,
   type HerdrSnapshotDeltaUpdate,
@@ -89,21 +92,8 @@ import { HcReplyError, HerdrTransport } from './transport.ts'
 
 export { HcReplyError }
 
-const DEFAULT_CLIENT_CONFIG = {
-  rpcTimeoutMs: 15_000,
-  helloTimeoutMs: 10_000,
-  /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
-  heartbeatTimeoutMs: 45_000,
-  reconnectBaseMs: 500,
-  reconnectMaxMs: 15_000,
-  eventCreditThresholdBytes: 32 * 1024,
-  attachFlushMs: 16,
-  attachMaxBytes: 64 * 1024,
-  snapshotCoalesceMs: 16,
-} as const
-
 export type HerdrClientOptions = Partial<
-  Record<keyof typeof DEFAULT_CLIENT_CONFIG, number>
+  Record<keyof typeof DEFAULT_HERDR_CLIENT_CONFIG, number>
 > & {
   socketPath?: string
   env?: Record<string, string | undefined>
@@ -112,7 +102,7 @@ export type HerdrClientOptions = Partial<
 
 export class HerdrClient {
   private readonly cfg: {
-    -readonly [K in keyof typeof DEFAULT_CLIENT_CONFIG]: number
+    -readonly [K in keyof typeof DEFAULT_HERDR_CLIENT_CONFIG]: number
   }
 
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
@@ -143,6 +133,8 @@ export class HerdrClient {
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined
   private started = false
   private stopped = true
+  private notifying = false
+  private pendingReemit = false
   private connectGen = 0
   private attempt = 0
   private lastSeq = -1
@@ -150,10 +142,10 @@ export class HerdrClient {
   private docGen = 0
 
   constructor(private readonly options: HerdrClientOptions = {}) {
-    this.cfg = { ...DEFAULT_CLIENT_CONFIG }
+    this.cfg = { ...DEFAULT_HERDR_CLIENT_CONFIG }
     for (const key of Object.keys(
-      DEFAULT_CLIENT_CONFIG,
-    ) as (keyof typeof DEFAULT_CLIENT_CONFIG)[]) {
+      DEFAULT_HERDR_CLIENT_CONFIG,
+    ) as (keyof typeof DEFAULT_HERDR_CLIENT_CONFIG)[]) {
       const value = options[key]
       if (value !== undefined) this.cfg[key] = value
     }
@@ -165,8 +157,17 @@ export class HerdrClient {
       this.cfg.snapshotCoalesceMs,
       (update) => {
         this.snapshot = update.snapshot
-        for (const listener of this.listeners) listener(update.snapshot)
-        for (const listener of this.deltaListeners) listener(update)
+        this.notifying = true
+        try {
+          for (const listener of this.deltaListeners) listener(update)
+          for (const listener of this.listeners) listener(update.snapshot)
+        } finally {
+          this.notifying = false
+        }
+        if (this.pendingReemit) {
+          this.pendingReemit = false
+          this.emitSnapshot('immediate')
+        }
       },
     )
     this.snapshot = buildReconciledHerdrSnapshot(null, this.snapshotState())
@@ -213,10 +214,12 @@ export class HerdrClient {
   }
 
   getSnapshot(): HerdrSnapshot {
-    this.snapshot = this.snapshotCoalescer.flushPending(
-      () => this.snapshot,
-      () => this.snapshotState(),
-    )
+    if (!this.notifying) {
+      this.snapshotCoalescer.flushPending(
+        () => this.snapshot,
+        () => this.snapshotState(),
+      )
+    }
     return this.snapshot
   }
 
@@ -240,46 +243,44 @@ export class HerdrClient {
     return () => void this.removedListeners.delete(listener)
   }
 
-  setSessionTitles(next: Readonly<Record<string, string>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'sessionTitles', next)) {
+  private setMapOverlay<K extends HerdrMapOverlayKey>(
+    key: K,
+    next: Readonly<HerdrClientOverlays[K]>,
+    skipEmpty = false,
+  ): void {
+    if (applyHerdrMapOverlay(this.overlays, key, next, skipEmpty)) {
       this.emitSnapshot('immediate')
     }
+  }
+  setSessionTitles(next: Readonly<Record<string, string>>): void {
+    this.setMapOverlay('sessionTitles', next)
   }
   setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'queues', next, true)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('queues', next, true)
   }
   setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'sleeping', next)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('sleeping', next)
   }
   setTransportRetries(
     next: Readonly<Record<string, HerdrTransportRetryState>>,
   ): void {
-    if (applyHerdrMapOverlay(this.overlays, 'transportRetries', next)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('transportRetries', next)
   }
   setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void {
     this.overlays.ptyHeadroom = headroom
     this.emitSnapshot('immediate')
   }
   setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'scheduledSends', next, true)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('scheduledSends', next, true)
   }
   setSnoozed(next: Readonly<Record<string, HerdrSnoozeState>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'snoozed', next, true)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('snoozed', next, true)
   }
   setOngoing(next: Readonly<Record<string, HerdrOngoingState>>): void {
-    if (applyHerdrMapOverlay(this.overlays, 'ongoing', next, true)) {
-      this.emitSnapshot('immediate')
-    }
+    this.setMapOverlay('ongoing', next, true)
+  }
+  setDisconnected(next: Readonly<Record<string, HerdrDisconnectedInfo>>): void {
+    this.setMapOverlay('disconnected', next, true)
   }
   setActiveSubagents(
     next: Readonly<Record<string, HerdrActiveSubagentsState>>,
@@ -786,7 +787,11 @@ export class HerdrClient {
   }
 
   private emitSnapshot(mode: 'immediate' | 'coalesced' = 'immediate'): void {
-    this.snapshot = this.snapshotCoalescer.publish(
+    if (this.notifying) {
+      this.pendingReemit = true
+      return
+    }
+    this.snapshotCoalescer.publish(
       () => this.snapshot,
       () => this.snapshotState(),
       mode,

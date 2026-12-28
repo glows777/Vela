@@ -22,7 +22,11 @@ export type SimpleMessageKey =
   | "herdr.composer.steerNow" | "herdr.composer.steerTitleMac" | "herdr.composer.steerTitleOther"
   | "herdr.composer.suggestionEditTitle" | "herdr.composer.suggestionHint"
   | "herdr.connection.connected" | "herdr.connection.disabled" | "herdr.connection.disconnected"
-  | "herdr.connection.unavailable" | "herdr.context.clickToCompact" | "herdr.drawer.aria.artifacts"
+  | "herdr.connection.unavailable" | "herdr.context.clickToCompact"
+  | "herdr.disconnected.bannerAria" | "herdr.disconnected.noSession"
+  | "herdr.disconnected.openTerminal" | "herdr.disconnected.reconnect"
+  | "herdr.disconnected.reconnectFailed" | "herdr.disconnected.reconnecting"
+  | "herdr.disconnected.reconnectTimeout" | "herdr.drawer.aria.artifacts"
   | "herdr.drawer.aria.change" | "herdr.drawer.aria.commit" | "herdr.drawer.aria.files"
   | "herdr.drawer.close" | "herdr.drawer.expand" | "herdr.drawer.expandDrawer"
   | "herdr.drawer.resizerLabel" | "herdr.drawer.restoreSplit" | "herdr.drawer.restoreSplitView"
@@ -111,18 +115,19 @@ export type SimpleMessageKey =
   | "herdr.scheduledSend.errorEmpty" | "herdr.scheduledSend.errorInvalidTime"
   | "herdr.scheduledSend.promptLabel" | "herdr.scheduledSend.scheduleAction"
   | "herdr.scheduledSend.sendNow" | "herdr.scheduledSend.timeAria" | "herdr.scheduledSend.whenLabel"
-  | "herdr.sidebar.agents" | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.footer.offline"
-  | "herdr.sidebar.footer.openSettings" | "herdr.sidebar.menu.archive"
-  | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.fixCi" | "herdr.sidebar.menu.interrupt"
-  | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread" | "herdr.sidebar.menu.moveToProject"
-  | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr" | "herdr.sidebar.menu.pin"
-  | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute" | "herdr.sidebar.menu.unpin"
-  | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents" | "herdr.sidebar.notificationsMuted"
-  | "herdr.sidebar.offlineHintPrefix" | "herdr.sidebar.offlineHintSuffix"
-  | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other" | "herdr.sidebar.pinned"
-  | "herdr.sidebar.prCi.failing" | "herdr.sidebar.prCi.none" | "herdr.sidebar.prCi.passing"
-  | "herdr.sidebar.prCi.pending" | "herdr.sidebar.prState.CLOSED" | "herdr.sidebar.prState.MERGED"
-  | "herdr.sidebar.prState.OPEN" | "herdr.sidebar.sleeping" | "herdr.sidebar.statusSr.blocked"
+  | "herdr.sidebar.agents" | "herdr.sidebar.closeAgentTitle" | "herdr.sidebar.disconnected"
+  | "herdr.sidebar.footer.offline" | "herdr.sidebar.footer.openSettings"
+  | "herdr.sidebar.menu.archive" | "herdr.sidebar.menu.copyAddress" | "herdr.sidebar.menu.fixCi"
+  | "herdr.sidebar.menu.interrupt" | "herdr.sidebar.menu.kill" | "herdr.sidebar.menu.markUnread"
+  | "herdr.sidebar.menu.moveToProject" | "herdr.sidebar.menu.mute" | "herdr.sidebar.menu.openHerdr"
+  | "herdr.sidebar.menu.pin" | "herdr.sidebar.menu.rename" | "herdr.sidebar.menu.unmute"
+  | "herdr.sidebar.menu.unpin" | "herdr.sidebar.newAgent" | "herdr.sidebar.noLiveAgents"
+  | "herdr.sidebar.notificationsMuted" | "herdr.sidebar.offlineHintPrefix"
+  | "herdr.sidebar.offlineHintSuffix" | "herdr.sidebar.offlineTitle" | "herdr.sidebar.other"
+  | "herdr.sidebar.pinned" | "herdr.sidebar.prCi.failing" | "herdr.sidebar.prCi.none"
+  | "herdr.sidebar.prCi.passing" | "herdr.sidebar.prCi.pending" | "herdr.sidebar.prState.CLOSED"
+  | "herdr.sidebar.prState.MERGED" | "herdr.sidebar.prState.OPEN" | "herdr.sidebar.sleeping"
+  | "herdr.sidebar.statusSr.blocked" | "herdr.sidebar.statusSr.disconnected"
   | "herdr.sidebar.statusSr.done" | "herdr.sidebar.statusSr.thinking"
   | "herdr.sidebar.statusSr.working" | "herdr.sidebar.terminals" | "herdr.sidebar.unreadEmpty"
   | "herdr.sidebar.unreadShowAll" | "herdr.sidebar.unsentDraft" | "herdr.sidebar.worktreeLanded"
@@ -218,6 +223,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.context.compactAria": { readonly summary: string | number }
   readonly "herdr.context.tooltipUsedOnly": { readonly used: string | number }
   readonly "herdr.context.tooltipWithMax": { readonly max: string | number; readonly percent: string | number; readonly used: string | number }
+  readonly "herdr.disconnected.title": { readonly agent: string | number }
   readonly "herdr.drawer.ahead": { readonly count: string | number }
   readonly "herdr.empty.starting": { readonly assistant: string | number }
   readonly "herdr.empty.startWith": { readonly assistant: string | number }

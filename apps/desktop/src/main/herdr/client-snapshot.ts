@@ -9,6 +9,7 @@ import {
   type HerdrAppDoc,
   type HerdrArchivedChat,
   type HerdrConnectionState,
+  type HerdrDisconnectedInfo,
   type HerdrMachine,
   type HerdrOngoingState,
   type HerdrPtyHeadroom,
@@ -28,6 +29,23 @@ import {
   reconcileHerdrSnapshot,
 } from '../../shared/herdr-snapshot-delta.ts'
 import { dropLeftStatus } from './model.ts'
+import {
+  isResumableDisconnectedEngine,
+  isValidDisconnectedSessionId,
+} from './pane-disconnected.ts'
+
+export const DEFAULT_HERDR_CLIENT_CONFIG = {
+  rpcTimeoutMs: 15_000,
+  helloTimeoutMs: 10_000,
+  /** Core emits heartbeats every 15s when idle; 45s tolerates scheduling jitter. */
+  heartbeatTimeoutMs: 45_000,
+  reconnectBaseMs: 500,
+  reconnectMaxMs: 15_000,
+  eventCreditThresholdBytes: 32 * 1024,
+  attachFlushMs: 16,
+  attachMaxBytes: 64 * 1024,
+  snapshotCoalesceMs: 16,
+} as const
 
 const COALESCED_EVENT_TYPES = new Set([
   'status',
@@ -80,6 +98,7 @@ export type HerdrClientOverlays = {
   snoozed: Record<string, HerdrSnoozeState>
   ongoing: Record<string, HerdrOngoingState>
   activeSubagents: Record<string, HerdrActiveSubagentsState>
+  disconnected: Record<string, HerdrDisconnectedInfo>
   archivedChats: HerdrArchivedChat[]
 }
 
@@ -93,6 +112,7 @@ export function createEmptyHerdrOverlays(): HerdrClientOverlays {
     snoozed: {},
     ongoing: {},
     activeSubagents: {},
+    disconnected: {},
     archivedChats: [],
   }
 }
@@ -105,19 +125,21 @@ export function resetVolatileHerdrOverlays(
   overlays.transportRetries = {}
   overlays.ongoing = {}
   overlays.activeSubagents = {}
+  overlays.disconnected = {}
 }
 
-export function applyHerdrMapOverlay<
-  K extends
-    | 'sessionTitles'
-    | 'queues'
-    | 'sleeping'
-    | 'transportRetries'
-    | 'scheduledSends'
-    | 'snoozed'
-    | 'ongoing'
-    | 'activeSubagents',
->(
+export type HerdrMapOverlayKey =
+  | 'sessionTitles'
+  | 'queues'
+  | 'sleeping'
+  | 'transportRetries'
+  | 'scheduledSends'
+  | 'snoozed'
+  | 'ongoing'
+  | 'activeSubagents'
+  | 'disconnected'
+
+export function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
   overlays: HerdrClientOverlays,
   key: K,
   next: Readonly<HerdrClientOverlays[K]>,
@@ -154,6 +176,7 @@ export type HerdrSnapshotBuildState = {
   snoozed?: Readonly<Record<string, HerdrSnoozeState>>
   ongoing?: Readonly<Record<string, HerdrOngoingState>>
   activeSubagents?: Readonly<Record<string, HerdrActiveSubagentsState>>
+  disconnected?: Readonly<Record<string, HerdrDisconnectedInfo>>
   archivedChats?: readonly HerdrArchivedChat[]
   lastError?: string
 }
@@ -192,6 +215,35 @@ function overlaySleepingTerminal(
 }
 
 /**
+ * Overlays disconnected agent metadata onto a live bare-shell terminal whose
+ * agent exited/disconnected unexpectedly so sidebar trees, Desktop chat, and
+ * Mobile Bridge keep rendering it as a disconnected agent instead of a shell.
+ */
+function overlayDisconnectedTerminal(
+  terminal: HerdrTerminal,
+  disconnected: HerdrDisconnectedInfo | undefined,
+): HerdrTerminal {
+  if (!disconnected) return terminal
+  const canLabelSession =
+    Boolean(disconnected.sessionId) &&
+    isResumableDisconnectedEngine(disconnected.agent) &&
+    isValidDisconnectedSessionId(disconnected.agent, disconnected.sessionId) &&
+    !terminal.labels['vela.session']?.trim()
+  const nextLabels = canLabelSession
+    ? {
+        ...terminal.labels,
+        'vela.session': `${disconnected.agent}:id:${disconnected.sessionId}`,
+      }
+    : terminal.labels
+  return {
+    ...terminal,
+    engine: disconnected.agent,
+    status: null,
+    labels: nextLabels,
+  }
+}
+
+/**
  * Builds and structurally reconciles the next `HerdrSnapshot` against `prev`,
  * preserving object references for all unchanged terminals, records, and
  * `sidebarTree` subtrees. Returns `prev` itself when nothing changed.
@@ -203,9 +255,14 @@ export function buildReconciledHerdrSnapshot(
   const terminals: HerdrTerminal[] = []
   for (const raw of state.terminals) {
     const cleaned = dropLeftStatus(raw)
-    terminals.push(
-      overlaySleepingTerminal(cleaned, state.sleeping[cleaned.address]),
-    )
+    const sleep = state.sleeping[cleaned.address]
+    const projected = sleep
+      ? overlaySleepingTerminal(cleaned, sleep)
+      : overlayDisconnectedTerminal(
+          cleaned,
+          state.disconnected?.[cleaned.address],
+        )
+    terminals.push(projected)
   }
   const hasQueues = Object.keys(state.queues).length > 0
   const hasSleeping = Object.keys(state.sleeping).length > 0
@@ -220,6 +277,9 @@ export function buildReconciledHerdrSnapshot(
   const hasActiveSubagents =
     state.activeSubagents !== undefined &&
     Object.keys(state.activeSubagents).length > 0
+  const hasDisconnected =
+    state.disconnected !== undefined &&
+    Object.keys(state.disconnected).length > 0
   const hasArchivedChats =
     state.archivedChats !== undefined && state.archivedChats.length > 0
   const base: Omit<HerdrSnapshot, 'sidebarTree'> = {
@@ -246,6 +306,7 @@ export function buildReconciledHerdrSnapshot(
     ...(hasActiveSubagents
       ? { activeSubagents: { ...state.activeSubagents } }
       : {}),
+    ...(hasDisconnected ? { disconnected: { ...state.disconnected } } : {}),
     ...(hasArchivedChats ? { archivedChats: [...state.archivedChats!] } : {}),
     ...(state.lastError ? { error: state.lastError } : {}),
   }
