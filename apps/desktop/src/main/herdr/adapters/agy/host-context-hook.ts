@@ -7,10 +7,12 @@
  * When explicitly installed by the user, this plugin at
  * `~/.gemini/config/plugins/vela-desktop-host`:
  * - On `SessionStart`: binds `vela.session=agy:id:<conversationId>` via `hc label`
- *   when running inside `hc` (`HC_TERMINAL_ID`), and injects
- *   `VELA_DESKTOP_HOST_CONTEXT` once inside Vela/Herdr (`VELA_DESKTOP=1`,
- *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`); fails open (`{}`)
- *   everywhere else with zero tokens or side effects.
+ *   when running inside `hc` (`HC_TERMINAL_ID`), injects
+ *   `VELA_DESKTOP_HOST_CONTEXT` inside Vela/Herdr (`VELA_DESKTOP=1`,
+ *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and injects
+ *   `VELA_PROJECT_SESSION_CONTEXT` (combined when both apply) when
+ *   `VELA_PROJECT_ROLE` is `main` or `thread`; fails open (`{}`) everywhere
+ *   else with zero tokens or side effects.
  * - On `PreInvocation`: when `HC_TERMINAL_ID` is set and `invocationNum` is `0`
  *   (or omitted in protojson), refreshes `vela.session=agy:id:<conversationId>`
  *   (covering `/resume` conversation switches) while always emitting `{}` (zero
@@ -241,7 +243,7 @@ try {
         process.env.HERDR_PANE_ID?.trim() ||
         process.env.HERDR_ENV?.trim(),
     )
-  const role = process.env.VELA_PROJECT_ROLE?.trim() || ''
+  const role = process.env.VELA_PROJECT_ROLE ?? ''
   const inProject = role === 'main' || role === 'thread'
   const out = inVelaOrHerdr
     ? inProject

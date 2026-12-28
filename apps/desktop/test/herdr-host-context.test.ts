@@ -375,8 +375,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
     )
   })
 
-  it('never leaks injectHostContext into herdr-core templates named after an engine on fallback', async () => {
-    for (const tplName of ['claude', 'codex']) {
+  it('never leaks injectHostContext or project context into herdr-core templates named after an engine on fallback (Pass 1 & Pass 2)', async () => {
+    for (const tplName of ['claude', 'codex', 'pi', 'vela']) {
       let fallbackInput: HerdrRunInput | null = null
       let finalWireArgv: string[] = []
       const client: HerdrLaunchClient = {
@@ -389,12 +389,12 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
               error: null,
             },
           ]),
-        run: async (input) => {
+        run: async (input, prepareOptions) => {
           fallbackInput = input
-          // Simulate real HerdrClient.run -> runTerminal -> prepareRunParams.
+          // Simulate real HerdrClient.run -> runTerminal -> prepareRunParams(input, prepareOptions).
           const wireParams = prepareRunParams(input, {
             idGenerator: () => 'sid-fallback',
-            telemetry: false,
+            ...prepareOptions,
           })
           finalWireArgv = (wireParams.argv as string[]) ?? []
           return makeTerminal('t1', finalWireArgv)
@@ -406,6 +406,7 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
         client,
         {
           argv: [tplName, 'Review PR'],
+          env: { VELA_PROJECT_ROLE: 'main', VELA_PROJECT_SLUG: 'demo' },
           bypassPermissions: true,
           injectHostContext: true,
         },
@@ -417,6 +418,8 @@ describe('VELA_DESKTOP_HOST_CONTEXT safety & launch injection', () => {
       expect(
         finalWireArgv.some((a) => a.includes('developer_instructions=')),
       ).toBe(false)
+      expect(finalWireArgv).not.toContain(VELA_PROJECT_SESSION_CONTEXT)
+      expect(finalWireArgv).not.toContain(VELA_DESKTOP_HOST_CONTEXT)
     }
   })
 })
@@ -696,6 +699,20 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
 
+    // Previously installed v1.2.0 dual-script managed bundle -> detected as outdated and cleanly updated to 1.3.0.
+    writeFileSync(
+      join(expectedDir, 'plugin.json'),
+      JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: '1.2.0' }),
+      'utf8',
+    )
+    const outdatedV12 = getAgyHostContextHookStatus(opts)
+    expect(outdatedV12.state).toBe('outdated')
+    expect(outdatedV12.installedVersion).toBe('1.2.0')
+    const updatedV12 = manageAgyHostContextHook('update', opts)
+    expect(updatedV12.ok).toBe(true)
+    expect(updatedV12.status.state).toBe('installed')
+    expect(updatedV12.status.installedVersion).toBe('1.3.0')
+
     // Clean removal restores absent state.
     const removed = manageAgyHostContextHook('remove', opts)
     expect(removed.ok).toBe(true)
@@ -770,6 +787,19 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
         { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
       ],
     })
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [scriptPath], {
+          cwd: expectedDir,
+          env: {
+            PATH: process.env.PATH ?? '',
+            VELA_PROJECT_ROLE: 'main_archive',
+          },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
 
     const winBinDir = makeTempDir('vela-agy-win-fake-hc-')
     const winHcLog = join(winBinDir, 'hc.log')

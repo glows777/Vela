@@ -55,6 +55,7 @@ import {
   labelTerminal,
   putTerminal,
   qualifyHerdrTerminalAddress,
+  type RunTerminalPrepareOptions,
   readRemoteFile,
   readTerminalScreen,
   renameMachineRpc,
@@ -279,8 +280,11 @@ export class HerdrClient {
     this.emitSnapshot('immediate')
   }
 
-  async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-    return runTerminal(this.requireTransport(), input)
+  async run(
+    input: HerdrRunInput,
+    prepareOptions?: RunTerminalPrepareOptions,
+  ): Promise<HerdrTerminal> {
+    return runTerminal(this.requireTransport(), input, prepareOptions)
   }
   async get(terminal: string): Promise<HerdrTerminal> {
     return getTerminal(this.requireTransport(), terminal)
