@@ -31,6 +31,14 @@ export const TIMESTAMP_INT64_FIELDS = new Set([
   'sleptAtMs',
   'nextRetryAtMs',
   'checkedAtMs',
+  'resumeAtMs',
+  'snoozedAtMs',
+  'untilMs',
+  'atMs',
+  'sinceMs',
+  'updatedAtMs',
+  'nextAtMs',
+  'lastAtMs',
 ])
 
 export const ENUM_CASE_OVERRIDES: Record<string, Record<string, string>> = {

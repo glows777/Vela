@@ -70,6 +70,34 @@ public struct AgentsTabView: View {
                         }
                     }
 
+                    if !session.snoozedEntries.isEmpty {
+                        SnoozedShelfCard(
+                            entries: session.snoozedEntries,
+                            session: session,
+                            onSelect: { addr in
+                                path.append(TerminalNavRoute(address: addr))
+                            },
+                            onResumeNow: { entry in
+                                Task {
+                                    do {
+                                        _ = try await session.resumeSnoozedNow(terminal: entry.terminal)
+                                    } catch {
+                                        actions.actionError = error.localizedDescription
+                                    }
+                                }
+                            },
+                            onCancel: { entry in
+                                Task {
+                                    do {
+                                        _ = try await session.cancelSnooze(terminal: entry.terminal)
+                                    } catch {
+                                        actions.actionError = error.localizedDescription
+                                    }
+                                }
+                            }
+                        )
+                    }
+
                     if !session.archivedChats.isEmpty {
                         ArchivedChatsShelfCard(
                             archivedChats: session.archivedChats,
@@ -487,6 +515,9 @@ public struct AgentsTabView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 7) {
+                    if let ongoing = session.ongoingState(for: item.terminal.address), ongoing.blocksAutoSleep {
+                        VelaOngoingRowBadge(ongoing: ongoing)
+                    }
                     if session.isTerminalSleeping(item.terminal.address) {
                         Image(systemName: "moon.zzz")
                             .font(.caption2.weight(.semibold))
@@ -507,7 +538,12 @@ public struct AgentsTabView: View {
                             .padding(.vertical, 2)
                             .background(colors.surfaceSubtle, in: Capsule())
                     }
-                    if let mark = item.statusMark {
+                    if session.snoozeState(for: item.terminal.address) != nil {
+                        Image(systemName: "moon")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(colors.inkTertiary)
+                            .accessibilityLabel(VelaL10n.r("Snoozed"))
+                    } else if let mark = item.statusMark {
                         VelaStatusMark(state: mark.statusMarkState, size: 14)
                     }
                     Text(relTime)

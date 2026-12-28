@@ -1,0 +1,140 @@
+/**
+ * Zod v4 wire DTO schemas and RPC contract subdomain for Herdr Rate-Limit
+ * `Snoozed` Auto-Resume and `/goal`/`/loop` Ongoing Autonomous Work awareness.
+ */
+
+import { z } from 'zod'
+import {
+  boundedString,
+  MAX_TEXT_LENGTH,
+  terminalSchema,
+} from './herdr-input-schemas.ts'
+
+const HerdrSnoozeReasonSchema = z
+  .enum(['usage_limit', 'manual'])
+  .meta({ id: 'HerdrSnoozeReason' })
+
+const HerdrUsageLimitWindowSchema = z
+  .enum(['five_hour', 'session', 'daily', 'weekly', 'monthly'])
+  .meta({ id: 'HerdrUsageLimitWindow' })
+
+export const HerdrSnoozeStateSchema = z
+  .object({
+    terminal: z.string(),
+    resumeAtMs: z.number().int(),
+    snoozedAtMs: z.number().int(),
+    reason: HerdrSnoozeReasonSchema,
+    auto: z.boolean(),
+    prompt: z.string().optional(),
+    detail: z.string().optional(),
+    windowKind: HerdrUsageLimitWindowSchema.optional(),
+    attempt: z.number().int().optional(),
+    maxAttempts: z.number().int().optional(),
+    lastError: z.string().optional(),
+  })
+  .meta({ id: 'HerdrSnoozeState' })
+
+export const HerdrSnoozeTerminalInputSchema = z
+  .object({
+    terminal: terminalSchema,
+    untilMs: z
+      .number({ error: 'untilMs must be an integer timestamp' })
+      .int({ error: 'untilMs must be an integer timestamp' })
+      .min(0, { error: 'untilMs must be >= 0' }),
+    prompt: boundedString('prompt', MAX_TEXT_LENGTH).optional(),
+  })
+  .meta({ id: 'HerdrSnoozeTerminalInput' })
+
+const HerdrOngoingGoalStatusSchema = z
+  .enum([
+    'active',
+    'met',
+    'failed',
+    'paused',
+    'blocked',
+    'usage_limited',
+    'budget_limited',
+    'complete',
+  ])
+  .meta({ id: 'HerdrOngoingGoalStatus' })
+
+const HerdrOngoingGoalCheckSchema = z
+  .object({
+    atMs: z.number().int(),
+    met: z.boolean(),
+    reason: z.string(),
+  })
+  .meta({ id: 'HerdrOngoingGoalCheck' })
+
+const HerdrOngoingGoalSchema = z
+  .object({
+    objective: z.string(),
+    status: HerdrOngoingGoalStatusSchema,
+    sinceMs: z.number().int(),
+    updatedAtMs: z.number().int(),
+    checks: z.number().int().optional(),
+    lastCheck: HerdrOngoingGoalCheckSchema.optional(),
+    tokenBudget: z.number().int().optional(),
+    tokensUsed: z.number().int().optional(),
+    timeUsedSeconds: z.number().int().optional(),
+  })
+  .meta({ id: 'HerdrOngoingGoal' })
+
+const HerdrOngoingLoopSchema = z
+  .object({
+    prompt: z.string(),
+    everySeconds: z.number().int().optional(),
+    cron: z.string().optional(),
+    nextAtMs: z.number().int().optional(),
+    runs: z.number().int().optional(),
+    sinceMs: z.number().int(),
+    lastAtMs: z.number().int().optional(),
+  })
+  .meta({ id: 'HerdrOngoingLoop' })
+
+export const HerdrOngoingStateSchema = z
+  .object({
+    goal: HerdrOngoingGoalSchema.optional(),
+    loop: HerdrOngoingLoopSchema.optional(),
+    blocksAutoSleep: z.boolean(),
+  })
+  .meta({ id: 'HerdrOngoingState' })
+
+export const HERDR_SNOOZE_METHODS = {
+  snoozeTerminal: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('snoozeTerminal'),
+      input: HerdrSnoozeTerminalInputSchema,
+    }),
+    result: HerdrSnoozeStateSchema,
+  },
+  resumeSnoozedNow: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('resumeSnoozedNow'),
+      terminal: terminalSchema,
+    }),
+    result: z.boolean(),
+  },
+  cancelSnooze: {
+    exposure: 'bridge' as const,
+    params: z.object({
+      method: z.literal('cancelSnooze'),
+      terminal: terminalSchema,
+    }),
+    result: z.boolean(),
+  },
+}
+
+export const HERDR_SNOOZE_MODELS = {
+  HerdrSnoozeReason: HerdrSnoozeReasonSchema,
+  HerdrUsageLimitWindow: HerdrUsageLimitWindowSchema,
+  HerdrSnoozeState: HerdrSnoozeStateSchema,
+  HerdrSnoozeTerminalInput: HerdrSnoozeTerminalInputSchema,
+  HerdrOngoingGoalStatus: HerdrOngoingGoalStatusSchema,
+  HerdrOngoingGoalCheck: HerdrOngoingGoalCheckSchema,
+  HerdrOngoingGoal: HerdrOngoingGoalSchema,
+  HerdrOngoingLoop: HerdrOngoingLoopSchema,
+  HerdrOngoingState: HerdrOngoingStateSchema,
+}

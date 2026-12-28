@@ -5,9 +5,11 @@
  */
 
 import type { HerdrSearchPermBridge } from './herdr-search-perm.ts'
+import type { HerdrSnoozeBridge } from './herdr-snooze-ongoing.ts'
 import type { HerdrWorktreeBridge } from './herdr-worktree.ts'
 
 export type * from './herdr-search-perm.ts'
+export type * from './herdr-snooze-ongoing.ts'
 export type * from './herdr-worktree.ts'
 
 export type HerdrScheduledSend = {
@@ -47,6 +49,7 @@ export interface HerdrExtrasBridge<
   TResume = unknown,
   TTerminal = unknown,
 > extends HerdrSearchPermBridge<TTerminal>,
+    HerdrSnoozeBridge,
     HerdrWorktreeBridge {
   setScheduledSend?(
     input: HerdrSetScheduledSendInput,

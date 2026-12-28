@@ -187,4 +187,31 @@ private struct DoneCheckMark: View {
         }
     }
 }
+
+/// Subtle muted row indicator for sessions with active `/goal` or `/loop` schedules
+/// whose auto-sleep timer is paused.
+public struct VelaOngoingRowBadge: View {
+    public let ongoing: HerdrOngoingState
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(ongoing: HerdrOngoingState) {
+        self.ongoing = ongoing
+    }
+
+    public var body: some View {
+        if ongoing.blocksAutoSleep {
+            let colors = VelaMonoColors.palette(for: colorScheme)
+            let isGoal = ongoing.goal?.status == .active
+            Image(systemName: isGoal ? "target" : "repeat")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(colors.inkTertiary)
+                .accessibilityLabel(
+                    isGoal
+                        ? VelaL10n.r("Active /goal, auto-sleep paused")
+                        : VelaL10n.r("Active /loop schedule, auto-sleep paused")
+                )
+        }
+    }
+}
 #endif

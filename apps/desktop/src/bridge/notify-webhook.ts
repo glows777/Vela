@@ -324,6 +324,8 @@ export type BridgeWebhookNotifierOptions = {
   getHerdrSettings: () => HerdrSettings
   fetchFn?: typeof fetch
   isHerdrFrontmost?: () => Promise<boolean>
+  isTerminalSnoozed?: (address: string) => boolean
+  awaitSnoozeCheck?: (address: string) => Promise<boolean>
   env?: Record<string, string | undefined>
   onDeliveryError?: (channel: BridgeNotificationChannel, error: unknown) => void
 }
@@ -354,6 +356,8 @@ export class BridgeWebhookNotifier {
         if (!this.hasAnyWebhookConfigured()) return true
         return checkHerdrFrontmost()
       },
+      isTerminalSnoozed: options.isTerminalSnoozed,
+      awaitSnoozeCheck: options.awaitSnoozeCheck,
       env: options.env,
     })
   }

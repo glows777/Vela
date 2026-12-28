@@ -416,8 +416,20 @@ public typealias HerdrTranscriptSearchRole = GeneratedProtocol.HerdrTranscriptSe
 public typealias HerdrTranscriptSearchInput = GeneratedProtocol.HerdrTranscriptSearchInput
 public typealias HerdrTranscriptSearchHit = GeneratedProtocol.HerdrTranscriptSearchHit
 public typealias HerdrTranscriptSearchResult = GeneratedProtocol.HerdrTranscriptSearchResult
+public typealias HerdrSnoozeReason = GeneratedProtocol.HerdrSnoozeReason
+public typealias HerdrUsageLimitWindow = GeneratedProtocol.HerdrUsageLimitWindow
+public typealias HerdrSnoozeState = GeneratedProtocol.HerdrSnoozeState
+public typealias HerdrSnoozeTerminalInput = GeneratedProtocol.HerdrSnoozeTerminalInput
+public typealias HerdrOngoingGoalStatus = GeneratedProtocol.HerdrOngoingGoalStatus
+public typealias HerdrOngoingGoalCheck = GeneratedProtocol.HerdrOngoingGoalCheck
+public typealias HerdrOngoingGoal = GeneratedProtocol.HerdrOngoingGoal
+public typealias HerdrOngoingLoop = GeneratedProtocol.HerdrOngoingLoop
+public typealias HerdrOngoingState = GeneratedProtocol.HerdrOngoingState
 
 extension HerdrArchivedChat: Identifiable {}
+extension HerdrSnoozeState: Identifiable {
+    public var id: String { terminal }
+}
 extension HerdrRewindPoint: Identifiable {}
 extension HerdrRewindFilePreview: Identifiable {
     public var id: String { path }

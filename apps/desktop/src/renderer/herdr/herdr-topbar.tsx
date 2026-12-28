@@ -18,13 +18,14 @@ import {
   Terminal as TerminalIcon,
 } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrOngoingState, HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
+import { HerdrOngoingChip } from './herdr-ongoing-chip.tsx'
 import { useHerdrSelector } from './herdr-store.ts'
 import type { HerdrTabPaneInfo } from './herdr-tab-panes.ts'
 import { HerdrTopbarMenu } from './herdr-topbar-menu.tsx'
@@ -146,6 +147,7 @@ export function HerdrTopbar({
   effectiveDrawer,
   artifactCount = 0,
   changedCount = 0,
+  ongoing,
   herdrAppAvailable,
   sidebarCollapsed,
   isMac,
@@ -172,6 +174,7 @@ export function HerdrTopbar({
   effectiveDrawer: HerdrDrawerTab | null
   artifactCount?: number
   changedCount?: number
+  ongoing?: HerdrOngoingState
   herdrAppAvailable?: boolean
   sidebarCollapsed: boolean
   isMac: boolean
@@ -264,6 +267,9 @@ export function HerdrTopbar({
               >
                 {terminal.machine}
               </span>
+            ) : null}
+            {ongoing ? (
+              <HerdrOngoingChip key={terminal.address} ongoing={ongoing} />
             ) : null}
             {recordEntries.length > 0 ? (
               <HerdrBgTasksPopover

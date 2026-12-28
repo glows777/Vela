@@ -112,6 +112,99 @@ struct ChatSleepStatusBanner: View {
     }
 }
 
+/// Calm muted rate-limit `Snoozed` status banner with live `monospacedDigit()` countdown
+/// and inline `Resume now` / `Cancel` actions.
+struct ChatSnoozeStatusBanner: View {
+    let snooze: HerdrSnoozeState
+    let session: BridgeSessionModel
+    let onError: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @State private var isBusy = false
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let summary = VelaL10n.formatSnoozeBannerTitle(
+                resumeAtMs: snooze.resumeAtMs,
+                now: context.date,
+                locale: locale
+            )
+            HStack(spacing: 8) {
+                Image(systemName: "moon")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colors.inkSecondary)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: summary)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(colors.ink)
+                        .lineLimit(1)
+                    if let detail = snooze.lastError ?? snooze.detail, !detail.isEmpty {
+                        Text(verbatim: detail)
+                            .font(.caption2)
+                            .foregroundStyle(colors.inkTertiary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    runAction { _ = try await session.resumeSnoozedNow(terminal: snooze.terminal) }
+                } label: {
+                    Text(VelaL10n.r("Resume now"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(colors.ink)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(colors.surfaceSubtle, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+                .accessibilityIdentifier("chatSnoozeResumeNowButton")
+
+                Button {
+                    runAction { _ = try await session.cancelSnooze(terminal: snooze.terminal) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(colors.inkSecondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+                .accessibilityLabel(VelaL10n.r("Cancel snooze"))
+                .accessibilityIdentifier("chatSnoozeCancelButton")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(colors.hairline, lineWidth: 0.75)
+            )
+            .accessibilityIdentifier("chatSnoozeStatusBanner")
+        }
+    }
+
+    private func runAction(_ work: @escaping @Sendable () async throws -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            do {
+                try await work()
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
+    }
+}
+
 /// Finished read-only session banner (`ChatStageView`).
 struct ChatFinishedSessionBanner: View {
     let terminal: HerdrTerminal

@@ -173,6 +173,10 @@ export const HERDR_METHODS = [
   'searchTranscripts',
   'getPermissionState',
   'setPermissionMode',
+  // Rate-limit snoozed auto-resume
+  'snoozeTerminal',
+  'resumeSnoozedNow',
+  'cancelSnooze',
   // Unified local + remote Git worktrees
   'listWorktreeBranches',
   'inspectWorktree',

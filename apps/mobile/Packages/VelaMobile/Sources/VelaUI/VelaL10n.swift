@@ -502,4 +502,130 @@ public enum VelaL10n {
         case .error: return tr("Error", locale: locale, bundle: bundle)
         }
     }
+
+    // MARK: - Snooze & Ongoing Work Formatters
+
+    public static func formatSnoozeCountdown(
+        resumeAtMs: Int64,
+        now: Date = Date(),
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let remMs = resumeAtMs - nowMs
+        if remMs <= 0 {
+            return tr("soon", locale: locale, bundle: bundle)
+        }
+        let totalSeconds = Int((remMs + 999) / 1000)
+        let days = totalSeconds / 86_400
+        let hours = (totalSeconds % 86_400) / 3_600
+        let minutes = (totalSeconds % 3_600) / 60
+        let seconds = totalSeconds % 60
+        if days > 0 {
+            return tr("\(days)d \(hours)h", locale: locale, bundle: bundle)
+        }
+        if hours > 0 && minutes > 0 {
+            return tr("\(hours)h \(minutes)m", locale: locale, bundle: bundle)
+        }
+        if hours > 0 {
+            return tr("\(hours)h", locale: locale, bundle: bundle)
+        }
+        if minutes > 0 {
+            return tr("\(minutes)m", locale: locale, bundle: bundle)
+        }
+        return tr("\(seconds)s", locale: locale, bundle: bundle)
+    }
+
+    public static func formatSnoozeResumesIn(
+        resumeAtMs: Int64,
+        now: Date = Date(),
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        if resumeAtMs - nowMs <= 0 {
+            return tr("resuming soon", locale: locale, bundle: bundle)
+        }
+        let countdown = formatSnoozeCountdown(resumeAtMs: resumeAtMs, now: now, locale: locale, bundle: bundle)
+        return tr("resumes in \(countdown)", locale: locale, bundle: bundle)
+    }
+
+    public static func formatSnoozeBannerTitle(
+        resumeAtMs: Int64,
+        now: Date = Date(),
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        if resumeAtMs - nowMs <= 0 {
+            return tr("Snoozed · resuming soon", locale: locale, bundle: bundle)
+        }
+        let countdown = formatSnoozeCountdown(resumeAtMs: resumeAtMs, now: now, locale: locale, bundle: bundle)
+        return tr("Snoozed · resumes in \(countdown)", locale: locale, bundle: bundle)
+    }
+
+    public static func formatOngoingElapsed(
+        sinceMs: Int64,
+        now: Date = Date(),
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let mins = Int(max(0, nowMs - sinceMs) / 60_000)
+        if mins < 1 {
+            return tr("<1m", locale: locale, bundle: bundle)
+        }
+        if mins < 60 {
+            return tr("\(mins)m", locale: locale, bundle: bundle)
+        }
+        let hours = mins / 60
+        if hours < 24 {
+            let remMins = mins % 60
+            return tr("\(hours)h \(remMins)m", locale: locale, bundle: bundle)
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        return tr("\(days)d \(remHours)h", locale: locale, bundle: bundle)
+    }
+
+    public static func formatOngoingInterval(
+        everySeconds: Int,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        if everySeconds >= 60 && everySeconds % 60 == 0 {
+            let mins = everySeconds / 60
+            return tr("every \(mins)m", locale: locale, bundle: bundle)
+        }
+        let secs = max(1, everySeconds)
+        return tr("every \(secs)s", locale: locale, bundle: bundle)
+    }
+
+    public static func formatOngoingClock(
+        epochMs: Int64,
+        locale: Locale = .current
+    ) -> String {
+        let date = Date(timeIntervalSince1970: Double(epochMs) / 1000.0)
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    public static func ongoingGoalStatusLabel(
+        _ status: HerdrOngoingGoalStatus,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch status {
+        case .active: return tr("Active", locale: locale, bundle: bundle)
+        case .met: return tr("Met", locale: locale, bundle: bundle)
+        case .failed: return tr("Failed", locale: locale, bundle: bundle)
+        case .paused: return tr("Paused", locale: locale, bundle: bundle)
+        case .blocked: return tr("Blocked", locale: locale, bundle: bundle)
+        case .usageLimited: return tr("Rate limited", locale: locale, bundle: bundle)
+        case .budgetLimited: return tr("Budget cap", locale: locale, bundle: bundle)
+        case .complete: return tr("Complete", locale: locale, bundle: bundle)
+        }
+    }
 }

@@ -64,24 +64,30 @@ export type SimpleMessageKey =
   | "herdr.newAgent.namePlaceholder" | "herdr.newAgent.spaceLabel"
   | "herdr.newAgent.spaceNoteDocLocal" | "herdr.newAgent.spaceNoteFolderLocal"
   | "herdr.newAgent.startsWithPrefix" | "herdr.newAgent.startsWithSuffix"
-  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.permission.askDetail"
-  | "herdr.permission.askLabel" | "herdr.permission.autoDetail" | "herdr.permission.autoLabel"
-  | "herdr.permission.bypassDetail" | "herdr.permission.bypassLabel" | "herdr.permission.heading"
-  | "herdr.permission.lazyEmptyNote" | "herdr.permission.lazyNote" | "herdr.permission.liveNote"
-  | "herdr.permission.tipAsk" | "herdr.permission.tipAuto" | "herdr.permission.tipBypass"
-  | "herdr.permission.velaNote" | "herdr.pty.exhaustedGeneric" | "herdr.queue.clear"
-  | "herdr.queue.dockAria" | "herdr.queue.editTitle" | "herdr.queue.fallbackItem"
-  | "herdr.queue.listAria" | "herdr.queue.removeTitle" | "herdr.queue.resolveApprovalBeforeSend"
-  | "herdr.queue.resolveApprovalFirst" | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow"
-  | "herdr.queue.steer" | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable"
-  | "herdr.rename.saving" | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote"
-  | "herdr.renameAgent.placeholder" | "herdr.renameAgent.title" | "herdr.rewind.action"
-  | "herdr.rewind.agyConversationRequiresGit" | "herdr.rewind.agyNativeCodeNotice"
-  | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly" | "herdr.rewind.badgeCodeAndChat"
-  | "herdr.rewind.badgeCodeOnly" | "herdr.rewind.binaryFile" | "herdr.rewind.busy"
-  | "herdr.rewind.checkingDiff" | "herdr.rewind.chooseDescription" | "herdr.rewind.confirmCodeDesc"
-  | "herdr.rewind.description" | "herdr.rewind.doneBoth" | "herdr.rewind.doneChat"
-  | "herdr.rewind.fileStatus.added" | "herdr.rewind.fileStatus.deleted"
+  | "herdr.newAgent.thisComputer" | "herdr.newAgent.title" | "herdr.ongoing.autoSleepProtected"
+  | "herdr.ongoing.elapsedUnderMinute" | "herdr.ongoing.goalHeader" | "herdr.ongoing.loopHeader"
+  | "herdr.ongoing.popoverAria" | "herdr.ongoing.sidebarTooltipGoal"
+  | "herdr.ongoing.sidebarTooltipLoop" | "herdr.ongoing.status.active"
+  | "herdr.ongoing.status.blocked" | "herdr.ongoing.status.budget_limited"
+  | "herdr.ongoing.status.complete" | "herdr.ongoing.status.failed" | "herdr.ongoing.status.met"
+  | "herdr.ongoing.status.paused" | "herdr.ongoing.status.usage_limited"
+  | "herdr.permission.askDetail" | "herdr.permission.askLabel" | "herdr.permission.autoDetail"
+  | "herdr.permission.autoLabel" | "herdr.permission.bypassDetail" | "herdr.permission.bypassLabel"
+  | "herdr.permission.heading" | "herdr.permission.lazyEmptyNote" | "herdr.permission.lazyNote"
+  | "herdr.permission.liveNote" | "herdr.permission.tipAsk" | "herdr.permission.tipAuto"
+  | "herdr.permission.tipBypass" | "herdr.permission.velaNote" | "herdr.pty.exhaustedGeneric"
+  | "herdr.queue.clear" | "herdr.queue.dockAria" | "herdr.queue.editTitle"
+  | "herdr.queue.fallbackItem" | "herdr.queue.listAria" | "herdr.queue.removeTitle"
+  | "herdr.queue.resolveApprovalBeforeSend" | "herdr.queue.resolveApprovalFirst"
+  | "herdr.queue.sendNextTitle" | "herdr.queue.sendNow" | "herdr.queue.steer"
+  | "herdr.queue.steerTitle" | "herdr.rename.integrationUnavailable" | "herdr.rename.saving"
+  | "herdr.renameAgent.fieldLabel" | "herdr.renameAgent.fieldNote" | "herdr.renameAgent.placeholder"
+  | "herdr.renameAgent.title" | "herdr.rewind.action" | "herdr.rewind.agyConversationRequiresGit"
+  | "herdr.rewind.agyNativeCodeNotice" | "herdr.rewind.back" | "herdr.rewind.badgeChatOnly"
+  | "herdr.rewind.badgeCodeAndChat" | "herdr.rewind.badgeCodeOnly" | "herdr.rewind.binaryFile"
+  | "herdr.rewind.busy" | "herdr.rewind.checkingDiff" | "herdr.rewind.chooseDescription"
+  | "herdr.rewind.confirmCodeDesc" | "herdr.rewind.description" | "herdr.rewind.doneBoth"
+  | "herdr.rewind.doneChat" | "herdr.rewind.fileStatus.added" | "herdr.rewind.fileStatus.deleted"
   | "herdr.rewind.fileStatus.modified" | "herdr.rewind.loading" | "herdr.rewind.modeBothDesc"
   | "herdr.rewind.modeBothLabel" | "herdr.rewind.modeChatDesc" | "herdr.rewind.modeChatLabel"
   | "herdr.rewind.modeCodeDesc" | "herdr.rewind.modeCodeLabel" | "herdr.rewind.modesAria"
@@ -126,14 +132,16 @@ export type SimpleMessageKey =
   | "herdr.slashEcho.copy" | "herdr.slashEcho.dismiss" | "herdr.slashEcho.emptyOutput"
   | "herdr.slashEcho.openTerminal" | "herdr.slashEcho.terminalOutput" | "herdr.sleeping.banner"
   | "herdr.sleeping.wake" | "herdr.sleeping.wakeFailed" | "herdr.sleeping.waking"
-  | "herdr.sort.ariaLabel" | "herdr.sort.bucket.earlier" | "herdr.sort.bucket.pinned"
-  | "herdr.sort.bucket.today" | "herdr.sort.bucket.yesterday" | "herdr.sort.option.name"
-  | "herdr.sort.option.space" | "herdr.sort.option.status" | "herdr.sort.option.time"
-  | "herdr.sort.short.name" | "herdr.sort.short.space" | "herdr.sort.short.status"
-  | "herdr.sort.short.time" | "herdr.sort.status.idle" | "herdr.sort.status.running"
-  | "herdr.sort.status.unread" | "herdr.sort.status.waiting" | "herdr.sort.time.now"
-  | "herdr.spaceMenu.copyFolderPath" | "herdr.spaceMenu.newAgent"
-  | "herdr.spaceMenu.newAgentWorktree" | "herdr.spaceMenu.newTerminal"
+  | "herdr.snooze.bannerResumingSoon" | "herdr.snooze.cancel" | "herdr.snooze.cancelAria"
+  | "herdr.snooze.countdown.soon" | "herdr.snooze.resumeNow" | "herdr.snooze.resumingSoon"
+  | "herdr.snooze.shelfAria" | "herdr.snooze.shelfTitle" | "herdr.sort.ariaLabel"
+  | "herdr.sort.bucket.earlier" | "herdr.sort.bucket.pinned" | "herdr.sort.bucket.today"
+  | "herdr.sort.bucket.yesterday" | "herdr.sort.option.name" | "herdr.sort.option.space"
+  | "herdr.sort.option.status" | "herdr.sort.option.time" | "herdr.sort.short.name"
+  | "herdr.sort.short.space" | "herdr.sort.short.status" | "herdr.sort.short.time"
+  | "herdr.sort.status.idle" | "herdr.sort.status.running" | "herdr.sort.status.unread"
+  | "herdr.sort.status.waiting" | "herdr.sort.time.now" | "herdr.spaceMenu.copyFolderPath"
+  | "herdr.spaceMenu.newAgent" | "herdr.spaceMenu.newAgentWorktree" | "herdr.spaceMenu.newTerminal"
   | "herdr.spaceMenu.renameFieldLabel" | "herdr.spaceMenu.renameFieldNote"
   | "herdr.spaceMenu.renamePlaceholder" | "herdr.spaceMenu.renameSpace"
   | "herdr.spaceMenu.renameTitle" | "herdr.stage.loadingTranscript" | "herdr.startup.cardAria"
@@ -224,6 +232,22 @@ export interface ParameterizedMessageParams {
   readonly "herdr.newAgent.spaceNoteFolderRemote": { readonly machine: string | number }
   readonly "herdr.newAgent.spaceNoteFolderRemotePath": { readonly machine: string | number; readonly path: string | number }
   readonly "herdr.newAgent.templateOption": { readonly name: string | number }
+  readonly "herdr.ongoing.budget": { readonly budget: string | number; readonly used: string | number }
+  readonly "herdr.ongoing.checks": { readonly count: number }
+  readonly "herdr.ongoing.cronLabel": { readonly cron: string | number }
+  readonly "herdr.ongoing.elapsedDaysHours": { readonly days: string | number; readonly hours: string | number }
+  readonly "herdr.ongoing.elapsedHoursMinutes": { readonly hours: string | number; readonly minutes: string | number }
+  readonly "herdr.ongoing.elapsedMinutes": { readonly minutes: string | number }
+  readonly "herdr.ongoing.everyMinutes": { readonly count: string | number }
+  readonly "herdr.ongoing.everySeconds": { readonly count: string | number }
+  readonly "herdr.ongoing.goalChipActive": { readonly elapsed: string | number }
+  readonly "herdr.ongoing.goalChipStatus": { readonly status: string | number }
+  readonly "herdr.ongoing.loopChipEvery": { readonly interval: string | number }
+  readonly "herdr.ongoing.loopChipNext": { readonly when: string | number }
+  readonly "herdr.ongoing.nextAt": { readonly when: string | number }
+  readonly "herdr.ongoing.runs": { readonly count: number }
+  readonly "herdr.ongoing.sidebarTooltipGoalObjective": { readonly objective: string | number }
+  readonly "herdr.ongoing.sidebarTooltipLoopNext": { readonly when: string | number }
   readonly "herdr.permission.restartNote": { readonly engine: string | number }
   readonly "herdr.permission.tipReadOnly": { readonly tier: string | number }
   readonly "herdr.pty.exhaustedWithCounts": { readonly max: string | number; readonly used: string | number }
@@ -269,6 +293,15 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.worktreeLandedTitle": { readonly base: string | number; readonly branch: string | number }
   readonly "herdr.sidebar.worktreeUnmergedTitle": { readonly branch: string | number }
   readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
+  readonly "herdr.snooze.attempt": { readonly attempt: string | number; readonly max: string | number }
+  readonly "herdr.snooze.bannerResumesIn": { readonly countdown: string | number }
+  readonly "herdr.snooze.countdown.daysHours": { readonly days: string | number; readonly hours: string | number }
+  readonly "herdr.snooze.countdown.hours": { readonly hours: string | number }
+  readonly "herdr.snooze.countdown.hoursMinutes": { readonly hours: string | number; readonly minutes: string | number }
+  readonly "herdr.snooze.countdown.minutes": { readonly minutes: string | number }
+  readonly "herdr.snooze.countdown.seconds": { readonly seconds: string | number }
+  readonly "herdr.snooze.resumeNowAria": { readonly title: string | number }
+  readonly "herdr.snooze.resumesIn": { readonly countdown: string | number }
   readonly "herdr.sort.buttonLabel": { readonly mode: string | number }
   readonly "herdr.sort.time.days": { readonly count: string | number }
   readonly "herdr.sort.time.hours": { readonly count: string | number }

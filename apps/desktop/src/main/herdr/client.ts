@@ -20,27 +20,32 @@ import {
   type HerdrKeysResult,
   type HerdrMachine,
   type HerdrMachineAddInput,
+  type HerdrOngoingState,
   type HerdrPtyHeadroom,
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
   type HerdrScheduledSend,
   type HerdrSendOptions,
-  type HerdrSendResult,
   type HerdrSleepState,
   type HerdrSnapshot,
+  type HerdrSnoozeState,
   type HerdrTemplate,
   type HerdrTerminal,
   type HerdrTerminalQueueState,
   type HerdrTransportRetryState,
 } from '../../shared/herdr.ts'
 import {
+  applyHerdrMapOverlay,
   buildReconciledHerdrSnapshot,
   collectConnectedDocTargets,
+  createEmptyHerdrOverlays,
+  type HerdrClientOverlays,
   type HerdrSnapshotBuildState,
   HerdrSnapshotCoalescer,
   type HerdrSnapshotDeltaUpdate,
   isCoalescedHerdrEventType,
+  resetVolatileHerdrOverlays,
 } from './client-snapshot.ts'
 import {
   AttachSizeRegistry,
@@ -127,13 +132,7 @@ export class HerdrClient {
   private machines: HerdrMachine[] = []
   private docs: Record<string, HerdrAppDoc> = {}
   private templates: HerdrTemplate[] = []
-  private sessionTitles: Record<string, string> = {}
-  private queues: Record<string, HerdrTerminalQueueState> = {}
-  private sleeping: Record<string, HerdrSleepState> = {}
-  private transportRetries: Record<string, HerdrTransportRetryState> = {}
-  private ptyHeadroom: HerdrPtyHeadroom | undefined
-  private scheduledSends: Record<string, HerdrScheduledSend> = {}
-  private archivedChats: HerdrArchivedChat[] = []
+  private overlays: HerdrClientOverlays = createEmptyHerdrOverlays()
   private herdrAppAvailable: boolean
   private lastError: string | undefined
   private snapshot: HerdrSnapshot
@@ -241,71 +240,68 @@ export class HerdrClient {
   }
 
   setSessionTitles(next: Readonly<Record<string, string>>): void {
-    this.sessionTitles = { ...next }
-    this.emitSnapshot('immediate')
+    if (applyHerdrMapOverlay(this.overlays, 'sessionTitles', next)) {
+      this.emitSnapshot('immediate')
+    }
   }
   setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
-    if (Object.keys(this.queues).length === 0 && Object.keys(next).length === 0)
-      return
-    this.queues = { ...next }
-    this.emitSnapshot('immediate')
+    if (applyHerdrMapOverlay(this.overlays, 'queues', next, true)) {
+      this.emitSnapshot('immediate')
+    }
   }
   setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void {
-    this.sleeping = { ...next }
-    this.emitSnapshot('immediate')
+    if (applyHerdrMapOverlay(this.overlays, 'sleeping', next)) {
+      this.emitSnapshot('immediate')
+    }
   }
   setTransportRetries(
     next: Readonly<Record<string, HerdrTransportRetryState>>,
   ): void {
-    this.transportRetries = { ...next }
-    this.emitSnapshot('immediate')
+    if (applyHerdrMapOverlay(this.overlays, 'transportRetries', next)) {
+      this.emitSnapshot('immediate')
+    }
   }
   setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void {
-    this.ptyHeadroom = headroom
+    this.overlays.ptyHeadroom = headroom
     this.emitSnapshot('immediate')
   }
   setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
-    if (
-      Object.keys(this.scheduledSends).length === 0 &&
-      Object.keys(next).length === 0
-    ) {
-      return
+    if (applyHerdrMapOverlay(this.overlays, 'scheduledSends', next, true)) {
+      this.emitSnapshot('immediate')
     }
-    this.scheduledSends = { ...next }
-    this.emitSnapshot('immediate')
+  }
+  setSnoozed(next: Readonly<Record<string, HerdrSnoozeState>>): void {
+    if (applyHerdrMapOverlay(this.overlays, 'snoozed', next, true)) {
+      this.emitSnapshot('immediate')
+    }
+  }
+  setOngoing(next: Readonly<Record<string, HerdrOngoingState>>): void {
+    if (applyHerdrMapOverlay(this.overlays, 'ongoing', next, true)) {
+      this.emitSnapshot('immediate')
+    }
   }
   setArchivedChats(next: readonly HerdrArchivedChat[]): void {
-    if (this.archivedChats.length === 0 && next.length === 0) return
-    this.archivedChats = [...next]
+    if (this.overlays.archivedChats.length === 0 && next.length === 0) return
+    this.overlays.archivedChats = [...next]
     this.emitSnapshot('immediate')
   }
 
-  async run(
-    input: HerdrRunInput,
-    prepareOptions?: RunTerminalPrepareOptions,
-  ): Promise<HerdrTerminal> {
+  async run(input: HerdrRunInput, prepareOptions?: RunTerminalPrepareOptions) {
     return runTerminal(this.requireTransport(), input, prepareOptions)
   }
-  async get(terminal: string): Promise<HerdrTerminal> {
+  async get(terminal: string) {
     return getTerminal(this.requireTransport(), terminal)
   }
-  async kill(terminal: string): Promise<HerdrTerminal> {
+  async kill(terminal: string) {
     return killTerminal(this.requireTransport(), terminal)
   }
-  async rm(terminal: string): Promise<void> {
+  async rm(terminal: string) {
     await this.requireTransport().call('terminal.rm', { terminal })
   }
-  async label(
-    terminal: string,
-    labels: Record<string, string>,
-  ): Promise<HerdrTerminal> {
+  async label(terminal: string, labels: Record<string, string>) {
     return labelTerminal(this.requireTransport(), terminal, labels)
   }
-  async send(
-    terminal: string,
-    text: string,
-    opts?: HerdrSendOptions,
-  ): Promise<HerdrSendResult> {
+  async send(terminal: string, text: string, opts?: HerdrSendOptions) {
     return sendTerminal(
       this.requireTransport(),
       this.cfg.rpcTimeoutMs,
@@ -728,9 +724,7 @@ export class HerdrClient {
     this.machines = []
     this.docs = {}
     this.templates = []
-    this.sessionTitles = {}
-    this.queues = {}
-    this.transportRetries = {}
+    resetVolatileHerdrOverlays(this.overlays)
     this.version = null
     this.coreName = null
     this.features = []
@@ -778,13 +772,7 @@ export class HerdrClient {
       docs: this.docs,
       templates: this.templates,
       herdrAppAvailable: this.herdrAppAvailable,
-      sessionTitles: this.sessionTitles,
-      queues: this.queues,
-      sleeping: this.sleeping,
-      transportRetries: this.transportRetries,
-      ptyHeadroom: this.ptyHeadroom,
-      scheduledSends: this.scheduledSends,
-      archivedChats: this.archivedChats,
+      ...this.overlays,
       lastError: this.lastError,
     }
   }
