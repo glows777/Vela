@@ -71,6 +71,7 @@ export function parsePersistedView(
   if (!isPlainRecord(raw) || typeof raw.name !== 'string') return undefined
   switch (raw.name) {
     case 'home':
+    case 'usage':
     case 'routines':
     case 'memory':
     case 'settings':

@@ -30,6 +30,7 @@ import {
   SettingsPage,
   type SettingsSection,
 } from '../settings/settings-page.tsx'
+import { UsagePage } from '../usage/usage-page.tsx'
 import type { View } from './view-history.ts'
 
 export function AppStage({
@@ -49,6 +50,7 @@ export function AppStage({
   settingsRequest,
   focusSignal,
   onNavigateHome,
+  onOpenUsage,
   onAgentRemoved,
   onOpenAgent,
   onOpenNewProject,
@@ -75,6 +77,7 @@ export function AppStage({
   settingsRequest: { section: SettingsSection; seq: number }
   focusSignal: number
   onNavigateHome: () => void
+  onOpenUsage?: () => void
   onAgentRemoved?: () => void
   onOpenAgent: (address: string) => void
   onOpenNewProject: () => void
@@ -145,7 +148,9 @@ export function AppStage({
     <div className={styles.main}>
       {headerBar}
       <main className={styles.content}>
-        {view.name === 'routines' ? (
+        {view.name === 'usage' ? (
+          <UsagePage />
+        ) : view.name === 'routines' ? (
           <RoutinesPage onOpenProjectV2={onOpenProjectV2} />
         ) : view.name === 'memory' ? (
           <MemoryPage
@@ -162,6 +167,7 @@ export function AppStage({
             snapshot={snapshot}
             herdrSnapshot={herdrSnapshot ?? getHerdrSnapshot()}
             focusSignal={focusSignal}
+            onOpenUsage={onOpenUsage}
             onOpenProjectV2={onOpenProjectV2}
             onOpenAgent={onOpenAgent}
             onNewProject={onOpenNewProject}

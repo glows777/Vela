@@ -1,0 +1,337 @@
+/* Vela Usage (Direction A · Ledger) theme-scoped data visualization tokens & motion primitives.
+ * All custom properties use `--vela-usage-*` and inherit canonical `--vela-*` easings/durations. */
+
+:root {
+  --vela-usage-warning: #9a580b;
+
+  --vela-usage-eng-claude: #c86446;
+  --vela-usage-eng-codex: #202024;
+  --vela-usage-eng-agy: #3c6e8f;
+  --vela-usage-eng-vela: #2a735c;
+  --vela-usage-eng-pi: #9b825d;
+  --vela-usage-eng-aux: #70707a;
+
+  --vela-usage-heat-0: #ebecf0;
+  --vela-usage-heat-1: #d0d2d9;
+  --vela-usage-heat-2: #9b9fa9;
+  --vela-usage-heat-3: #575a64;
+  --vela-usage-heat-4: #141416;
+  --vela-usage-heat-stroke: rgba(0, 0, 0, 0.06);
+}
+
+/* Vela Paper & Ink light preset (zero-specificity :where exclusions so system dark/HC always win). */
+:root:where(
+  :not([data-theme="dark"]):not([data-theme="high-contrast"]):not(
+    [data-theme-preset]
+  )
+) {
+  --vela-usage-warning: #9a580b;
+  --vela-usage-eng-claude: #c96848;
+  --vela-usage-eng-codex: #183a3c;
+  --vela-usage-eng-agy: #397288;
+  --vela-usage-eng-vela: #3a946e;
+  --vela-usage-eng-pi: #9b845e;
+  --vela-usage-eng-aux: #5d716e;
+
+  --vela-usage-heat-0: #ecf1ee;
+  --vela-usage-heat-1: #bfe2cc;
+  --vela-usage-heat-2: #7eba9a;
+  --vela-usage-heat-3: #3c8669;
+  --vela-usage-heat-4: #122f30;
+  --vela-usage-heat-stroke: rgba(18, 47, 48, 0.07);
+}
+
+:root[data-theme="dark"] {
+  --vela-usage-warning: #e8b566;
+
+  --vela-usage-eng-claude: #df8464;
+  --vela-usage-eng-codex: #dcdce2;
+  --vela-usage-eng-agy: #70a7cc;
+  --vela-usage-eng-vela: #68bf9e;
+  --vela-usage-eng-pi: #c4a97d;
+  --vela-usage-eng-aux: #9a9ca8;
+
+  --vela-usage-heat-0: #1d1d22;
+  --vela-usage-heat-1: #30313a;
+  --vela-usage-heat-2: #545664;
+  --vela-usage-heat-3: #9093a3;
+  --vela-usage-heat-4: #f0f0f4;
+  --vela-usage-heat-stroke: rgba(255, 255, 255, 0.05);
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: no-preference) and (
+    forced-colors: none
+  ) {
+  :root:not([data-theme]) {
+    --vela-usage-warning: #e8b566;
+
+    --vela-usage-eng-claude: #df8464;
+    --vela-usage-eng-codex: #dcdce2;
+    --vela-usage-eng-agy: #70a7cc;
+    --vela-usage-eng-vela: #68bf9e;
+    --vela-usage-eng-pi: #c4a97d;
+    --vela-usage-eng-aux: #9a9ca8;
+
+    --vela-usage-heat-0: #1d1d22;
+    --vela-usage-heat-1: #30313a;
+    --vela-usage-heat-2: #545664;
+    --vela-usage-heat-3: #9093a3;
+    --vela-usage-heat-4: #f0f0f4;
+    --vela-usage-heat-stroke: rgba(255, 255, 255, 0.05);
+  }
+}
+
+:root[data-theme="high-contrast"] {
+  --vela-usage-warning: #7a4100;
+
+  --vela-usage-eng-claude: #a62900;
+  --vela-usage-eng-codex: #000000;
+  --vela-usage-eng-agy: #004b7a;
+  --vela-usage-eng-vela: #005c38;
+  --vela-usage-eng-pi: #5c4300;
+  --vela-usage-eng-aux: #444444;
+
+  --vela-usage-heat-0: #ffffff;
+  --vela-usage-heat-1: #c6c6c6;
+  --vela-usage-heat-2: #888888;
+  --vela-usage-heat-3: #444444;
+  --vela-usage-heat-4: #000000;
+  --vela-usage-heat-stroke: var(--vela-border-strong);
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root:not([data-theme]) {
+    --vela-usage-warning: #7a4100;
+
+    --vela-usage-eng-claude: #a62900;
+    --vela-usage-eng-codex: #000000;
+    --vela-usage-eng-agy: #004b7a;
+    --vela-usage-eng-vela: #005c38;
+    --vela-usage-eng-pi: #5c4300;
+    --vela-usage-eng-aux: #444444;
+
+    --vela-usage-heat-0: #ffffff;
+    --vela-usage-heat-1: #c6c6c6;
+    --vela-usage-heat-2: #888888;
+    --vela-usage-heat-3: #444444;
+    --vela-usage-heat-4: #000000;
+    --vela-usage-heat-stroke: var(--vela-border-strong);
+  }
+}
+
+@layer components {
+  .vela-usage-canvas {
+    container-type: inline-size;
+    container-name: usage-stage;
+  }
+
+  .vela-usage-quotas-grid {
+    --vela-usage-quota-cols: 3;
+    display: grid;
+    grid-template-columns: repeat(var(--vela-usage-quota-cols), minmax(0, 1fr));
+  }
+
+  .vela-usage-quota-cell + .vela-usage-quota-cell {
+    border-left: 0.5px solid var(--vela-hairline);
+  }
+
+  .vela-usage-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .vela-usage-kpi-cell + .vela-usage-kpi-cell {
+    border-left: 0.5px solid var(--vela-hairline);
+  }
+
+  .vela-usage-breakdown-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  @container usage-stage (max-width: 760px) {
+    .vela-usage-quotas-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .vela-usage-quota-cell + .vela-usage-quota-cell {
+      border-left: 0;
+      border-top: 0.5px solid var(--vela-hairline);
+    }
+
+    .vela-usage-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .vela-usage-kpi-cell:nth-child(3) {
+      border-left: 0;
+      border-top: 0.5px solid var(--vela-hairline);
+    }
+
+    .vela-usage-kpi-cell:nth-child(4) {
+      border-top: 0.5px solid var(--vela-hairline);
+    }
+
+    .vela-usage-breakdown-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Anchored Plan Pricing popover (220ms --vela-ease-spring enter, 105ms exit). */
+  .vela-usage-popover {
+    transform-origin: top right;
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition:
+      opacity 140ms var(--vela-ease-calm),
+      transform 220ms var(--vela-ease-spring);
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.975);
+    }
+  }
+
+  .vela-usage-popover[data-state="closed"] {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+    pointer-events: none;
+    transition:
+      opacity 105ms var(--vela-ease-standard),
+      transform 105ms var(--vela-ease-standard);
+  }
+
+  /* Refresh icon -> green checkmark morph (mirrors .vela-status-slot). */
+  .vela-usage-refresh-slot {
+    position: relative;
+    width: 13px;
+    height: 13px;
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+
+  .vela-usage-refresh-icon,
+  .vela-usage-refresh-done {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    transition:
+      opacity 190ms var(--vela-ease-calm),
+      transform 220ms var(--vela-ease-spring);
+  }
+
+  .vela-usage-refresh-done {
+    opacity: 0;
+    transform: scale(0.55);
+    color: var(--vela-done);
+  }
+
+  .vela-usage-refresh-slot[data-state="spinning"] .vela-usage-refresh-icon svg {
+    animation: vela-busy-spin 0.75s linear infinite;
+  }
+
+  .vela-usage-refresh-slot[data-state="done"] .vela-usage-refresh-icon {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+
+  .vela-usage-refresh-slot[data-state="done"] .vela-usage-refresh-done {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  /* Daily stacked bar chart: persistent keyed rects morphing in place at 220ms ease-out. */
+  .vela-usage-bar-hit {
+    fill: transparent;
+    transition: fill 120ms var(--vela-ease-standard);
+  }
+
+  .vela-usage-bar-hit[data-interactive="true"]:hover {
+    fill: var(--vela-fill-quiet);
+  }
+
+  .vela-usage-bar-hit[data-selected="true"] {
+    fill: var(--vela-sidebar-selected);
+  }
+
+  .vela-usage-bar-seg {
+    pointer-events: none;
+    transition:
+      y 220ms var(--vela-ease-out),
+      height 220ms var(--vela-ease-out),
+      opacity 160ms var(--vela-ease-standard);
+  }
+
+  .vela-usage-bar-seg[data-dim="true"] {
+    opacity: 0.2;
+  }
+
+  .vela-usage-bar-fill {
+    transition: width 220ms var(--vela-ease-out);
+  }
+
+  /* Smooth pointer-following chart & heatmap tooltip. */
+  .vela-usage-tooltip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    z-index: 25;
+    min-width: 204px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--vela-popover-bg);
+    box-shadow: var(--vela-popover-shadow);
+    backdrop-filter: blur(14px);
+    font-size: 11.5px;
+    opacity: 0;
+    will-change: transform, opacity;
+    transition:
+      opacity 140ms var(--vela-ease-calm),
+      transform 110ms var(--vela-ease-out);
+  }
+
+  .vela-usage-tooltip[data-visible="true"] {
+    opacity: 1;
+  }
+
+  /* 52-week local calendar heatmap cells. */
+  .vela-usage-heat-cell {
+    stroke: var(--vela-usage-heat-stroke);
+    stroke-width: 1;
+    transition:
+      fill 200ms var(--vela-ease-out),
+      stroke 110ms var(--vela-ease-standard);
+  }
+
+  .vela-usage-heat-cell:hover {
+    stroke: var(--vela-ink);
+    stroke-width: 1.25;
+  }
+
+  .vela-usage-heat-cell[data-selected="true"] {
+    stroke: var(--vela-accent);
+    stroke-width: 1.65;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-usage-popover,
+    .vela-usage-popover[data-state="closed"],
+    .vela-usage-refresh-icon,
+    .vela-usage-refresh-done,
+    .vela-usage-bar-hit,
+    .vela-usage-bar-seg,
+    .vela-usage-bar-fill,
+    .vela-usage-tooltip,
+    .vela-usage-heat-cell,
+    .vela-usage-refresh-slot[data-state="spinning"]
+      .vela-usage-refresh-icon
+      svg {
+      transition: none;
+      animation: none;
+    }
+  }
+}

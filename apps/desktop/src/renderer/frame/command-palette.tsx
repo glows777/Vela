@@ -1,5 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import {
+  BarChart3,
   Bookmark,
   Clock,
   Folder,
@@ -94,6 +95,8 @@ function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
       return <MessageSquare size={15} aria-hidden="true" />
     case 'home':
       return <House size={15} aria-hidden="true" />
+    case 'usage':
+      return <BarChart3 size={15} aria-hidden="true" />
     case 'routines':
       return <Clock size={15} aria-hidden="true" />
     case 'memory':

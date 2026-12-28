@@ -29,6 +29,8 @@ import {
   UI_SLASH_COMMAND,
 } from '../intelligent-ui/ui-command.ts'
 import { Select } from '../ui/select.tsx'
+import { formatCompactTokens } from '../usage/usage-format.ts'
+import { useUsageTodayTokens } from '../usage/usage-today-store.ts'
 import { HomeHerdrNeedsRow, HomeHerdrRecentRow } from './home-feed-rows.tsx'
 import {
   HERDR_HOME_TARGETS,
@@ -63,6 +65,7 @@ export function Home({
   snapshot,
   herdrSnapshot,
   focusSignal,
+  onOpenUsage,
   onOpenProjectV2,
   onOpenAgent,
   onNewProject,
@@ -72,6 +75,7 @@ export function Home({
   snapshot: DesktopSnapshot
   herdrSnapshot?: HerdrSnapshot
   focusSignal: number
+  onOpenUsage?: () => void
   onOpenProjectV2?: (slug: string, threadId?: string) => void
   onOpenAgent?: (address: string) => void
   onNewProject?: () => void
@@ -79,6 +83,7 @@ export function Home({
   onLaunchHerdrAgent?: (input: HomeHerdrLaunchPayload) => Promise<boolean>
 }) {
   const { locale, t } = useI18n()
+  const usageTodayTokens = useUsageTodayTokens()
   const herdrConnected = herdrSnapshot?.connection === 'connected'
   const herdrNeeds = useMemo(
     () => (herdrSnapshot ? herdrNeedsYou(herdrSnapshot) : []),
@@ -290,6 +295,21 @@ export function Home({
                 projectCount: projectsV2Home.projects.length,
                 workingCount: workingV2Count,
               })}
+              {onOpenUsage && usageTodayTokens && usageTodayTokens > 0 ? (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className="border-0 bg-transparent p-0 text-inherit tabular-nums cursor-default transition-[color] duration-[120ms] ease-standard hover:text-ink hover:underline underline-offset-2"
+                    data-home-usage-link="true"
+                    onClick={onOpenUsage}
+                  >
+                    {t('nav.home.usageToday', {
+                      tokens: formatCompactTokens(usageTodayTokens),
+                    })}
+                  </button>
+                </>
+              ) : null}
             </p>
           </header>
 

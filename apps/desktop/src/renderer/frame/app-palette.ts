@@ -95,6 +95,7 @@ export function buildAppPaletteItems({
   newSession,
   openNewProject,
   goHome,
+  goUsage,
   goRoutines,
   goMemory,
   toggleSidebar,
@@ -128,6 +129,7 @@ export function buildAppPaletteItems({
   newSession: () => void
   openNewProject: () => void
   goHome: () => void
+  goUsage?: () => void
   goRoutines: () => void
   goMemory: () => void
   toggleSidebar: () => void
@@ -387,6 +389,22 @@ export function buildAppPaletteItems({
       ),
       onSelect: goHome,
     },
+    ...(goUsage
+      ? [
+          {
+            id: 'cmd:usage',
+            group: 'Commands' as const,
+            label: t('nav.palette.cmd.openUsage'),
+            iconKind: 'usage' as const,
+            keywords: bi(
+              tEn('nav.palette.cmd.openUsage'),
+              tEn('nav.palette.cmd.openUsageKeywords'),
+              t('nav.palette.cmd.openUsageKeywords'),
+            ),
+            onSelect: goUsage,
+          },
+        ]
+      : []),
     {
       id: 'cmd:routines',
       group: 'Commands',

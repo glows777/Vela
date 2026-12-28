@@ -12,6 +12,7 @@ export type CommandPaletteIconKind =
   | 'agent'
   | 'session'
   | 'home'
+  | 'usage'
   | 'routines'
   | 'memory'
   | 'settings'
