@@ -56,9 +56,13 @@ public final class UsageController {
 
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
+    public private(set) var isLoadingQuotas = false
+    public private(set) var isLoadingPreferences = false
     public private(set) var isLoadingDayDrill = false
     public private(set) var isUpdatingPreferences = false
     public private(set) var errorMessage: String?
+    public private(set) var quotasError: String?
+    public private(set) var preferencesLoadError: String?
     public private(set) var preferencesError: String?
 
     public init(transport: any UsageRPCTransport) {
@@ -75,6 +79,10 @@ public final class UsageController {
 
     public var isConnected: Bool {
         transport.isUsageTransportConnected
+    }
+
+    public var hasConfirmedPreferences: Bool {
+        confirmedPreferences != nil
     }
 
     /// Active stats for KPI cards, breakdowns, and top models: reflects single-day drill-down
@@ -160,8 +168,8 @@ public final class UsageController {
             model: model,
             generation: sGen
         )
-        async let quotasDone: Void = fetchInitialQuotas(generation: qGen)
-        async let prefsDone: Void = fetchInitialPreferences(generation: pGen)
+        async let quotasDone: Void = fetchQuotas(force: false, generation: qGen)
+        async let prefsDone: Void = fetchPreferences(generation: pGen)
         _ = await (statsDone, quotasDone, prefsDone)
     }
 
@@ -194,17 +202,66 @@ public final class UsageController {
         }
     }
 
-    private func fetchInitialQuotas(generation: UInt64) async {
-        guard let fetched = try? await transport.usageGetQuotas(force: false) else { return }
-        guard !Task.isCancelled, generation == quotasGeneration else { return }
-        quotas = fetched
+    private func fetchQuotas(force: Bool, generation: UInt64) async {
+        isLoadingQuotas = true
+        quotasError = nil
+        do {
+            let fetched = try await transport.usageGetQuotas(force: force)
+            guard !Task.isCancelled, generation == quotasGeneration else { return }
+            quotas = fetched
+            quotasError = nil
+            isLoadingQuotas = false
+        } catch is CancellationError {
+            if generation == quotasGeneration {
+                isLoadingQuotas = false
+            }
+        } catch {
+            guard generation == quotasGeneration else { return }
+            quotasError = error.localizedDescription
+            isLoadingQuotas = false
+        }
     }
 
-    private func fetchInitialPreferences(generation: UInt64) async {
-        guard let fetched = try? await transport.usageGetPreferences() else { return }
-        guard !Task.isCancelled, generation == prefsGeneration else { return }
-        recordConfirmedPreferences(fetched, generation: generation)
-        preferences = fetched
+    private func fetchPreferences(generation: UInt64) async {
+        isLoadingPreferences = true
+        preferencesLoadError = nil
+        do {
+            let fetched = try await transport.usageGetPreferences()
+            guard !Task.isCancelled, generation == prefsGeneration else { return }
+            recordConfirmedPreferences(fetched, generation: generation)
+            preferences = fetched
+            preferencesLoadError = nil
+            preferencesError = nil
+            isLoadingPreferences = false
+        } catch is CancellationError {
+            if generation == prefsGeneration {
+                isLoadingPreferences = false
+            }
+        } catch {
+            guard generation == prefsGeneration else { return }
+            preferencesLoadError = error.localizedDescription
+            isLoadingPreferences = false
+        }
+    }
+
+    public func retryQuotas() async {
+        guard transport.isUsageTransportConnected else {
+            quotasError = VelaL10n.tr("Host Bridge Offline")
+            return
+        }
+        quotasGeneration &+= 1
+        let qGen = quotasGeneration
+        await fetchQuotas(force: true, generation: qGen)
+    }
+
+    public func retryPreferences() async {
+        guard transport.isUsageTransportConnected else {
+            preferencesLoadError = VelaL10n.tr("Host Bridge Offline")
+            return
+        }
+        prefsGeneration &+= 1
+        let pGen = prefsGeneration
+        await fetchPreferences(generation: pGen)
     }
 
     public func reloadStats() async {
@@ -369,18 +426,10 @@ public final class UsageController {
         async let refreshTask: Result<UsageRefreshResult, Error> = capture {
             try await self.transport.usageRefresh(includeRemote: true, forceRemote: true)
         }
-        async let quotasTask: UsageQuotasResponse? = try? self.transport.usageGetQuotas(force: true)
-        async let prefsTask: UsagePreferences? = try? self.transport.usageGetPreferences()
+        async let quotasDone: Void = fetchQuotas(force: true, generation: qGen)
+        async let prefsDone: Void = fetchPreferences(generation: pGen)
 
-        let (refreshResult, refreshedQuotas, refreshedPrefs) = await (refreshTask, quotasTask, prefsTask)
-        if !Task.isCancelled, qGen == quotasGeneration, let refreshedQuotas {
-            quotas = refreshedQuotas
-        }
-        if !Task.isCancelled, pGen == prefsGeneration, let refreshedPrefs {
-            recordConfirmedPreferences(refreshedPrefs, generation: pGen)
-            preferences = refreshedPrefs
-            preferencesError = nil
-        }
+        let (refreshResult, _, _) = await (refreshTask, quotasDone, prefsDone)
 
         let refreshError: String?
         if case .failure(let err) = refreshResult {
@@ -414,9 +463,15 @@ public final class UsageController {
             preferencesError = VelaL10n.tr("Host Bridge Offline")
             return
         }
+        guard let authoritative = confirmedPreferences else {
+            preferencesError = VelaL10n.tr(
+                "Plan pricing preferences have not finished loading. Retry before changing subscription settings."
+            )
+            return
+        }
         prefsGeneration &+= 1
         let gen = prefsGeneration
-        var updated = effectiveIncludedEngines
+        var updated = preferences?.includedEngines ?? authoritative.includedEngines
         updated[engine.rawValue] = included
         preferences = UsagePreferences(includedEngines: updated)
         preferencesError = nil

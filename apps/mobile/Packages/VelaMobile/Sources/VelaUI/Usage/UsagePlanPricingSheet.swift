@@ -9,11 +9,46 @@ struct UsagePlanPricingSheet: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
+    private var togglesDisabled: Bool {
+        !controller.isConnected || !controller.hasConfirmedPreferences
+    }
+
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
         NavigationStack {
             List {
+                if controller.isLoadingPreferences && !controller.hasConfirmedPreferences {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(VelaL10n.r("Loading plan pricing…", locale: locale))
+                                .font(.subheadline)
+                                .foregroundStyle(colors.inkSecondary)
+                        }
+                    }
+                } else if let loadError = controller.preferencesLoadError {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            VelaStatusDot(state: .blocked, size: 7)
+                                .padding(.top, 5)
+                            Text(verbatim: loadError)
+                                .font(.footnote)
+                                .foregroundStyle(colors.blocked)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 6)
+                            Button(VelaL10n.r("Retry", locale: locale)) {
+                                Task { await controller.retryPreferences() }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(colors.ink)
+                            .disabled(controller.isLoadingPreferences)
+                            .accessibilityIdentifier("usagePlanPricingRetryButton")
+                        }
+                    }
+                }
+
                 Section {
                     ForEach(UsageEngine.trackedEngines) { engine in
                         let isIncluded = controller.effectiveIncludedEngines[engine.rawValue] == true
@@ -44,7 +79,7 @@ struct UsagePlanPricingSheet: View {
                             }
                         }
                         .tint(colors.live)
-                        .disabled(!controller.isConnected)
+                        .disabled(togglesDisabled)
                         .accessibilityIdentifier("usagePlanToggle_\(engine.rawValue)")
                     }
                 } header: {
@@ -78,6 +113,11 @@ struct UsagePlanPricingSheet: View {
                     Button(VelaL10n.r("Done", locale: locale)) {
                         dismiss()
                     }
+                }
+            }
+            .task {
+                if controller.isConnected && !controller.hasConfirmedPreferences && !controller.isLoadingPreferences {
+                    await controller.retryPreferences()
                 }
             }
         }

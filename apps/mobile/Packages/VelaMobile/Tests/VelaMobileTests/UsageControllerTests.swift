@@ -266,13 +266,14 @@ struct UsageControllerTests {
 
     // MARK: - B3: Decoupled generations, confirmedPreferences rollback & refresh sync
 
-    @Test("B3a: Early filter change during slow loadInitial quotas still populates quotas and never clobbers newer toggle")
+    @Test("B3a: Early filter change during slow loadInitial quotas still populates quotas, and slower refresh prefs never clobber newer toggle")
     func decoupledGenerationsDuringLoadInitial() async {
         let transport = MockUsageTransport()
         var quotasCont: CheckedContinuation<UsageQuotasResponse, Error>?
         var quotasStarted: CheckedContinuation<Void, Never>?
         var prefsCont: CheckedContinuation<UsagePreferences, Error>?
         var prefsStarted: CheckedContinuation<Void, Never>?
+        var suspendPrefs = false
 
         transport.onGetQuotas = { _ in
             try await withCheckedThrowingContinuation { cont in
@@ -282,7 +283,10 @@ struct UsageControllerTests {
             }
         }
         transport.onGetPreferences = {
-            try await withCheckedThrowingContinuation { cont in
+            if !suspendPrefs {
+                return UsagePreferences(includedEngines: ["codex": false])
+            }
+            return try await withCheckedThrowingContinuation { cont in
                 prefsCont = cont
                 prefsStarted?.resume()
                 prefsStarted = nil
@@ -300,16 +304,11 @@ struct UsageControllerTests {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             if quotasCont != nil { cont.resume() } else { quotasStarted = cont }
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            if prefsCont != nil { cont.resume() } else { prefsStarted = cont }
-        }
 
-        // Switch engine filter (bumps statsGeneration) AND toggle codex (bumps prefsGeneration)
+        // Switch engine filter (bumps statsGeneration) while loadInitial quotas is still running
         await controller.selectEngine(.claude)
-        await controller.setIncluded(true, for: .codex)
-        #expect(controller.effectiveIncludedEngines["codex"] == true)
 
-        // Now resolve loadInitial's slow quotas (must apply!) and stale prefs (must NOT overwrite toggle!)
+        // Resolve loadInitial's slow quotas -> must still populate despite statsGeneration bump
         let expectedCard = UsageQuotaCard(
             engine: .codex,
             label: "Codex",
@@ -318,11 +317,26 @@ struct UsageControllerTests {
             windows: [UsageQuotaWindow(id: "primary", label: "5h", remainingPercent: 72, usedPercent: 28)]
         )
         quotasCont?.resume(returning: UsageQuotasResponse(fetchedAtMs: 1_798_448_400_000, cards: [expectedCard]))
-        prefsCont?.resume(returning: UsagePreferences(includedEngines: ["codex": false]))
         await initialTask.value
 
         #expect(controller.quotas?.cards.count == 1)
         #expect(controller.quotas?.cards.first?.engine == .codex)
+        #expect(controller.hasConfirmedPreferences)
+
+        // Start a slower retryPreferences while user toggles codex=true -> stale prefs must NOT overwrite toggle
+        suspendPrefs = true
+        let slowPrefsTask = Task { @MainActor in
+            await controller.retryPreferences()
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if prefsCont != nil { cont.resume() } else { prefsStarted = cont }
+        }
+
+        await controller.setIncluded(true, for: .codex)
+        #expect(controller.effectiveIncludedEngines["codex"] == true)
+
+        prefsCont?.resume(returning: UsagePreferences(includedEngines: ["codex": false]))
+        await slowPrefsTask.value
         #expect(controller.effectiveIncludedEngines["codex"] == true)
     }
 
@@ -484,5 +498,123 @@ struct UsageControllerTests {
         #expect(controller.filters.selectedDate == nil)
         #expect(controller.dayDrillStats == nil)
         #expect(controller.errorMessage == nil)
+    }
+
+    // MARK: - Codex PR #1298 Findings (P1: Quota Error Surfacing, P2: Authoritative Prefs Guard)
+
+    @Test("P1: usageGetQuotas failures surface quotasError on loadInitial & refreshAll, preserve stale quotas, and clear on retryQuotas")
+    func quotasFailureSurfacesErrorPreservesStaleCardsAndRecoversOnRetry() async {
+        let transport = MockUsageTransport()
+        let codexCard = UsageQuotaCard(
+            engine: .codex,
+            label: "Codex",
+            source: .transcript,
+            fetchedAtMs: 1_798_448_400_000,
+            windows: [UsageQuotaWindow(id: "primary", label: "5h", remainingPercent: 80, usedPercent: 20)]
+        )
+        var quotaOutcome: Result<UsageQuotasResponse, Error> = .failure(
+            MockUsageError(message: "agy CLI timed out")
+        )
+        transport.onGetQuotas = { _ in
+            try quotaOutcome.get()
+        }
+
+        let controller = UsageController(transport: transport)
+
+        // 1. Initial load failure surfaces quotasError instead of hiding it silently
+        await controller.loadInitial()
+        #expect(controller.quotas == nil)
+        #expect(controller.quotasError == "agy CLI timed out")
+        #expect(!controller.isLoadingQuotas)
+
+        // 2. retryQuotas() recovers and clears quotasError
+        quotaOutcome = .success(UsageQuotasResponse(fetchedAtMs: 1_798_448_410_000, cards: [codexCard]))
+        await controller.retryQuotas()
+        #expect(controller.quotasError == nil)
+        #expect(controller.quotas?.cards.count == 1)
+        #expect(controller.quotas?.cards.first?.engine == .codex)
+
+        // 3. Subsequent refreshAll() quota failure keeps stale cards visible AND surfaces quotasError
+        quotaOutcome = .failure(MockUsageError(message: "Bridge quota probe failed"))
+        await controller.refreshAll()
+        #expect(controller.quotas?.cards.count == 1)
+        #expect(controller.quotasError == "Bridge quota probe failed")
+
+        // 4. Retry clears quotasError again
+        quotaOutcome = .success(UsageQuotasResponse(fetchedAtMs: 1_798_448_420_000, cards: [codexCard]))
+        await controller.retryQuotas()
+        #expect(controller.quotasError == nil)
+    }
+
+    @Test("P2: setIncluded refuses partial-map overwrite when getPreferences failed or is pending, and unlocks after retryPreferences")
+    func setIncludedRequiresConfirmedPreferencesBeforeMutatingServerMap() async {
+        let transport = MockUsageTransport()
+        var setIncludedCalls = 0
+        var lastWrittenMap: [String: Bool]?
+        var prefsShouldFail = true
+
+        // Stats contain only `claude`, while server preferences actually include inactive `agy: true`
+        transport.onGetStats = { period, date, _, _, _ in
+            var stats = MockUsageTransport.makeStats(period: period ?? .week, selectedDate: date)
+            stats.byEngine = [
+                UsageEngineBreakdown(
+                    engine: .claude,
+                    included: false,
+                    share: 1.0,
+                    inputTokens: 1000,
+                    outputTokens: 500,
+                    cacheReadTokens: 8000,
+                    cacheWriteTokens: 0,
+                    reasoningTokens: 0,
+                    totalTokens: 9500,
+                    cacheHitRate: 0.88,
+                    turns: 4,
+                    costUsd: 0.5,
+                    pricedTurns: 4,
+                    includedTurns: 0,
+                    unknownTurns: 0,
+                    costStatus: .priced
+                ),
+            ]
+            return stats
+        }
+        transport.onGetPreferences = {
+            if prefsShouldFail {
+                throw MockUsageError(message: "Preferences store unavailable")
+            }
+            return UsagePreferences(includedEngines: ["agy": true, "codex": false])
+        }
+        transport.onSetIncludedEngines = { map in
+            setIncludedCalls += 1
+            lastWrittenMap = map
+            return UsagePreferences(includedEngines: map)
+        }
+
+        let controller = UsageController(transport: transport)
+        await controller.loadInitial()
+
+        #expect(!controller.hasConfirmedPreferences)
+        #expect(controller.preferencesLoadError == "Preferences store unavailable")
+        #expect(!controller.isLoadingPreferences)
+
+        // Attempting to toggle MUST NOT send a partial map that would wipe inactive `agy: true`
+        await controller.setIncluded(true, for: .codex)
+        #expect(setIncludedCalls == 0)
+        #expect(controller.preferencesError != nil)
+        #expect(controller.preferences == nil)
+
+        // retryPreferences loads the authoritative map and unlocks edits preserving `agy: true`
+        prefsShouldFail = false
+        await controller.retryPreferences()
+        #expect(controller.hasConfirmedPreferences)
+        #expect(controller.preferencesLoadError == nil)
+        #expect(controller.preferencesError == nil)
+        #expect(controller.effectiveIncludedEngines["agy"] == true)
+
+        await controller.setIncluded(true, for: .codex)
+        #expect(setIncludedCalls == 1)
+        #expect(lastWrittenMap == ["agy": true, "codex": true])
+        #expect(controller.effectiveIncludedEngines["agy"] == true)
+        #expect(controller.effectiveIncludedEngines["codex"] == true)
     }
 }

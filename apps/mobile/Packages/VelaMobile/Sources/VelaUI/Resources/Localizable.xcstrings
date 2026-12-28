@@ -6421,6 +6421,22 @@
         }
       }
     },
+    "Loading plan pricing…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading plan pricing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载订阅计价…"
+          }
+        }
+      }
+    },
     "Loading project…": {
       "localizations": {
         "en": {
@@ -8913,6 +8929,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "订阅计价 (%lld)"
+          }
+        }
+      }
+    },
+    "Plan pricing preferences have not finished loading. Retry before changing subscription settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plan pricing preferences have not finished loading. Retry before changing subscription settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅计价配置尚未加载完成，请重试后再修改订阅设置。"
           }
         }
       }
@@ -13289,6 +13321,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载 Diff"
+          }
+        }
+      }
+    },
+    "Unable to load quotas": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load quotas"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载实时配额"
           }
         }
       }

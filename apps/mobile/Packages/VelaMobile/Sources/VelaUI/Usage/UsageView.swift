@@ -49,6 +49,10 @@ public struct UsageView: View {
                         UsageQuotasCard(cards: quotaCards)
                     }
 
+                    if let quotasError = controller.quotasError {
+                        quotasErrorBanner(message: quotasError, colors: colors)
+                    }
+
                     if let stats = controller.activeStats {
                         let periodIsEmpty = (controller.periodStats?.summary.totalTokens ?? 0) == 0
                         if periodIsEmpty {
@@ -416,6 +420,37 @@ public struct UsageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .usageMonoCard(colors: colors, padding: 16)
+    }
+
+    private func quotasErrorBanner(message: String, colors: VelaMonoColors) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            VelaStatusDot(state: .blocked, size: 7)
+                .padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(VelaL10n.r("Unable to load quotas", locale: locale))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colors.blocked)
+                Text(verbatim: message)
+                    .font(.caption2)
+                    .foregroundStyle(colors.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Button(VelaL10n.r("Retry", locale: locale)) {
+                Task { await controller.retryQuotas() }
+            }
+            .font(.caption.weight(.bold))
+            .foregroundStyle(colors.ink)
+            .disabled(controller.isLoadingQuotas)
+            .accessibilityIdentifier("usageQuotasRetryButton")
+        }
+        .padding(12)
+        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(colors.blockedRing, lineWidth: 0.75)
+        )
+        .accessibilityIdentifier("usageQuotasErrorBanner")
     }
 
     private func inlineErrorBanner(message: String, colors: VelaMonoColors) -> some View {
