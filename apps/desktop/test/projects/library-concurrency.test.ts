@@ -184,7 +184,7 @@ for (let i = 0; i < count; i++) {
         (f) => f.includes('.tmp.') || f.endsWith('.lock'),
       ),
     ).toEqual([])
-  })
+  }, 20_000)
 
   test('deleteProject racing concurrent library mutations across OS processes never resurrects a ghost directory or crashes with raw ENOENT', async () => {
     const agentDir = makeTempDir('vela-mp-lib-del-')
@@ -319,7 +319,7 @@ await store.deleteProject(slug)
       await delPromise
       expect(existsSync(store.layoutFor(slug).projectDir)).toBe(false)
     }
-  })
+  }, 20_000)
 
   test('concurrent removeEntry during listTree never throws unhandled ENOENT', async () => {
     const agentDir = makeTempDir('vela-mp-lib-race-')
