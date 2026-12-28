@@ -1,4 +1,3 @@
-import { X } from 'lucide-react'
 import {
   type PointerEvent as ReactPointerEvent,
   useMemo,
@@ -7,8 +6,6 @@ import {
 } from 'react'
 import type { UsageEngine, UsageSummary } from '../../shared/usage.ts'
 import { useI18n } from '../i18n.tsx'
-import { cn } from '../ui/cn.ts'
-import { Collapsible } from '../ui/collapsible.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import {
@@ -18,13 +15,13 @@ import {
   type UsageChartBucket,
   type UsageChartMetric,
 } from './usage-chart-model.ts'
+import { UsageDayInspector } from './usage-day-inspector.tsx'
 import {
   engineColorVar,
   engineDisplayLabel,
   formatCompactTokens,
   formatCostUsd,
   formatCount,
-  formatPercent,
   TRACKED_ENGINES,
 } from './usage-format.ts'
 import { styles } from './usage-styles.ts'
@@ -384,50 +381,12 @@ export function UsageDailyChart({
           </UsageChartTooltip>
         </div>
 
-        <Collapsible open={Boolean(selectedDate)} animateOnMount>
-          {drillDate && drillSummary ? (
-            <div className={styles.drillBanner} data-usage-day-inspector="true">
-              <div className={styles.drillLeft}>
-                <span className={styles.drillDate}>
-                  {t('nav.usage.inspectingDay', { date: drillDate })}
-                </span>
-                <div className={styles.drillStats}>
-                  <span>
-                    <strong className="font-semibold text-ink">
-                      {formatCompactTokens(drillSummary.totalTokens)}
-                    </strong>{' '}
-                    {t('nav.usage.metricTokens')}
-                  </span>
-                  <span>
-                    <strong className="font-semibold text-ink">
-                      {formatPercent(drillSummary.cacheHitRate)}
-                    </strong>{' '}
-                    {t('nav.usage.colCachePct')}
-                  </span>
-                  <span>
-                    <strong className="font-semibold text-ink">
-                      {formatCostUsd(drillSummary.costUsd)}
-                    </strong>
-                  </span>
-                  <span>
-                    {t('nav.usage.tooltipTurns', {
-                      count: formatCount(drillSummary.turns),
-                    })}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={cn(styles.quietBtn, 'vela-tactile')}
-                data-usage-clear-day="true"
-                onClick={onClearDate}
-              >
-                <X size={12} aria-hidden="true" />
-                <span>{t('nav.usage.clearDay')}</span>
-              </button>
-            </div>
-          ) : null}
-        </Collapsible>
+        <UsageDayInspector
+          open={Boolean(selectedDate)}
+          drillDate={drillDate}
+          drillSummary={drillSummary}
+          onClearDate={onClearDate}
+        />
       </div>
     </section>
   )

@@ -1173,13 +1173,14 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
       ).includes('用量统计'),
     )
 
-    // 12. Verify empty state hides Live Quotas and renders empty card cleanly.
+    // 12. Verify empty state (no annual history) hides Live Quotas & Heatmap and renders empty card cleanly.
     await page.evaluate(() => window.__usageE2e?.setMode('empty'))
     await page.locator('[data-usage-refresh="true"]').click()
     await page
       .locator('[data-usage-empty="true"]')
       .waitFor({ state: 'visible' })
     expect(await page.locator('[data-usage-quotas="true"]').count()).toBe(0)
+    expect(await page.locator('[data-usage-heatmap="true"]').count()).toBe(0)
 
     // 13. Verify error state surfaces loud alert banner & recovers on Retry.
     await page.evaluate(() => window.__usageE2e?.setMode('error'))
@@ -1200,6 +1201,451 @@ test('Usage Slice 2 real Electron 45 E2E: navigation, Light/Dark 1280x820 overfl
     await page.locator('[data-usage-page="true"] [role="alert"] button').click()
     await page
       .locator('[data-usage-kpi-ribbon="true"]')
+      .waitFor({ state: 'visible' })
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    page.off('console', onConsole)
+    page.off('pageerror', onPageError)
+    await script.dispose()
+  }
+}, 45_000)
+
+test('Usage Slice 2 Codex regressions (P1 confirmed prefs + quotas error surfacing, P2 empty period preserves heatmap & historical drill)', async () => {
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  const onConsole = (msg: { type(): string; text(): string }) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  }
+  const onPageError = (err: Error) => {
+    pageErrors.push(err.message)
+  }
+  page.on('console', onConsole)
+  page.on('pageerror', onPageError)
+
+  const script = await page.addInitScript(
+    ({ settings }: { settings: SettingsState }) => {
+      const listeners = new Set<(event: Event) => void>()
+      let failPrefs = true
+      let failQuotas = true
+      let includedEngines: Record<string, boolean> = {
+        claude: false,
+        codex: true,
+        agy: true,
+        vela: false,
+        pi: false,
+      }
+      const includedUpdates: Array<Record<string, boolean>> = []
+      const win = window as unknown as {
+        __codexReg?: {
+          includedUpdates: Array<Record<string, boolean>>
+          setFailPrefs: (v: boolean) => void
+          setFailQuotas: (v: boolean) => void
+        }
+      }
+      win.__codexReg = {
+        includedUpdates,
+        setFailPrefs: (v) => {
+          failPrefs = v
+        },
+        setFailQuotas: (v) => {
+          failQuotas = v
+        },
+      }
+
+      const activityData = Array.from({ length: 365 }, (_, idx) => {
+        const d = new Date(Date.UTC(2026, 0, 1 + idx))
+        const iso = d.toISOString().slice(0, 10)
+        const isHist = iso === '2026-12-20'
+        return {
+          date: iso,
+          totalTokens: isHist ? 1_850_000 : idx < 350 ? (idx % 4) * 150_000 : 0,
+          turns: isHist ? 42 : idx < 350 ? (idx % 4) * 5 : 0,
+          costUsd: isHist ? 3.2 : idx < 350 ? (idx % 4) * 0.25 : 0,
+          level: isHist ? 4 : idx < 350 ? idx % 4 : 0,
+        }
+      })
+
+      const noopAsync = async () => {}
+      const noopSub = () => () => {}
+
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => ({ ...settings }),
+        savePreferences: async () => ({ ...settings }),
+        onEvent: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        usage: {
+          getStats: async (query = {}): Promise<UsageStatsResponse> => {
+            const nowMs = Date.now()
+            if (query.date === '2026-12-20') {
+              return {
+                period: 'day',
+                startDate: '2026-12-20',
+                endDate: '2026-12-20',
+                selectedDate: '2026-12-20',
+                summary: {
+                  inputTokens: 150_000,
+                  outputTokens: 40_000,
+                  cacheReadTokens: 1_660_000,
+                  cacheWriteTokens: 0,
+                  reasoningTokens: 0,
+                  totalTokens: 1_850_000,
+                  cacheHitRate: 0.917,
+                  turns: 42,
+                  costUsd: 3.2,
+                  pricedTurns: 42,
+                  includedTurns: 0,
+                  unknownTurns: 0,
+                  costStatus: 'priced',
+                  unpricedModelCount: 0,
+                  activeDays: 1,
+                  engineCount: 1,
+                  hostCount: 1,
+                },
+                byDate: [],
+                activityData,
+                byEngine: [
+                  {
+                    engine: 'claude',
+                    included: includedEngines.claude === true,
+                    share: 1,
+                    inputTokens: 150_000,
+                    outputTokens: 40_000,
+                    cacheReadTokens: 1_660_000,
+                    cacheWriteTokens: 0,
+                    reasoningTokens: 0,
+                    totalTokens: 1_850_000,
+                    cacheHitRate: 0.917,
+                    turns: 42,
+                    costUsd: includedEngines.claude ? 0 : 3.2,
+                    pricedTurns: includedEngines.claude ? 0 : 42,
+                    includedTurns: includedEngines.claude ? 42 : 0,
+                    unknownTurns: 0,
+                    costStatus: includedEngines.claude ? 'included' : 'priced',
+                  },
+                ],
+                byProject: [],
+                byMachine: [],
+                byModel: [
+                  {
+                    model: 'claude-opus-5-5',
+                    engine: 'claude',
+                    provider: 'anthropic',
+                    share: 1,
+                    inputTokens: 150_000,
+                    outputTokens: 40_000,
+                    cacheReadTokens: 1_660_000,
+                    cacheWriteTokens: 0,
+                    reasoningTokens: 0,
+                    totalTokens: 1_850_000,
+                    cacheHitRate: 0.917,
+                    turns: 42,
+                    costUsd: includedEngines.claude ? 0 : 3.2,
+                    pricedTurns: includedEngines.claude ? 0 : 42,
+                    includedTurns: includedEngines.claude ? 42 : 0,
+                    unknownTurns: 0,
+                    costStatus: includedEngines.claude ? 'included' : 'priced',
+                  },
+                ],
+                filters: {
+                  engines: ['claude'],
+                  hosts: ['local'],
+                  models: ['claude-opus-5-5'],
+                },
+                syncMeta: {
+                  lastSyncMs: nowMs - 2000,
+                  scanning: false,
+                  scannedFiles: 10,
+                  totalEvents: 42,
+                  remoteHosts: [],
+                },
+              }
+            }
+            // Empty selected period (e.g. Today before first turn) WITH annual history in activityData!
+            return {
+              period: query.period ?? 'month',
+              startDate: '2026-12-28',
+              endDate: '2026-12-28',
+              selectedDate: null,
+              summary: {
+                inputTokens: 0,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                totalTokens: 0,
+                cacheHitRate: 0,
+                turns: 0,
+                costUsd: 0,
+                pricedTurns: 0,
+                includedTurns: 0,
+                unknownTurns: 0,
+                costStatus: 'priced',
+                unpricedModelCount: 0,
+                activeDays: 0,
+                engineCount: 0,
+                hostCount: 1,
+              },
+              byDate: [],
+              activityData,
+              byEngine: [],
+              byProject: [],
+              byMachine: [],
+              byModel: [],
+              filters: { engines: [], hosts: ['local'], models: [] },
+              syncMeta: {
+                lastSyncMs: nowMs - 2000,
+                scanning: false,
+                scannedFiles: 10,
+                totalEvents: 0,
+                remoteHosts: [],
+              },
+            }
+          },
+          getQuotas: async (): Promise<UsageQuotasResponse> => {
+            if (failQuotas) throw new Error('Simulated quotas failure')
+            return {
+              fetchedAtMs: Date.now(),
+              cards: [
+                {
+                  engine: 'codex',
+                  label: 'Codex',
+                  planLabel: 'Plus',
+                  source: 'transcript',
+                  fetchedAtMs: Date.now(),
+                  windows: [
+                    {
+                      id: 'codex-5h',
+                      label: '5-hour window',
+                      remainingPercent: 82,
+                      usedPercent: 18,
+                    },
+                  ],
+                },
+              ],
+            }
+          },
+          refresh: async () => ({
+            syncedAtMs: Date.now(),
+            scannedFiles: 10,
+            addedEvents: 0,
+            velaAddedEvents: 0,
+            remoteHosts: [],
+            durationMs: 5,
+          }),
+          getPreferences: async (): Promise<UsagePreferences> => {
+            if (failPrefs) {
+              throw new Error('Simulated preferences read failure')
+            }
+            return { includedEngines: { ...includedEngines } }
+          },
+          setIncludedEngines: async (next): Promise<UsagePreferences> => {
+            includedUpdates.push({ ...next })
+            includedEngines = { ...next }
+            return { includedEngines: { ...includedEngines } }
+          },
+        },
+        herdr: {
+          getSnapshot: async () => ({
+            connection: 'disconnected' as const,
+            socketPath: '/tmp/herdr.sock',
+            version: '0.1.23',
+            coreName: 'herdr-core',
+            features: [],
+            herdrAppAvailable: false,
+            machines: [],
+            templates: [],
+            docs: {},
+            terminals: [],
+            sessionTitles: {},
+          }),
+          onSnapshot: noopSub,
+          reconnect: noopAsync,
+          markSeen: noopAsync,
+          onNavigateTerminal: noopSub,
+          getSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+          saveSettings: async () => ({
+            notificationsEnabled: true,
+            suppressWhenHerdrFrontmost: true,
+            defaultBypassPermissions: false,
+            mutedTerminals: [],
+          }),
+        } as unknown as DesktopBridge['herdr'],
+        integrations: {
+          getBadge: async () => ({
+            outdatedCount: 0,
+            repairCount: 0,
+            checkedAtMs: Date.now(),
+          }),
+        } as unknown as DesktopBridge['integrations'],
+      }
+
+      window.vela = {
+        ...window.vela,
+        ...bridge,
+      } as DesktopBridge
+    },
+    { settings: initialSettings },
+  )
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await openRenderer()
+
+    const sidebarUsageBtn = page
+      .locator('aside[data-vela-sidebar="true"] button')
+      .filter({ hasText: 'Usage' })
+      .first()
+    await sidebarUsageBtn.waitFor({ state: 'visible' })
+    await sidebarUsageBtn.click()
+    await page.locator('[data-usage-page="true"]').waitFor({ state: 'visible' })
+
+    // P1a: Failed initial getQuotas surfaces error + Retry instead of hiding silently.
+    await page
+      .locator('[data-usage-quotas-error="true"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-usage-quotas-error="true"]').textContent(),
+    ).toContain('Simulated quotas failure')
+
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __codexReg?: { setFailQuotas: (v: boolean) => void }
+        }
+      ).__codexReg?.setFailQuotas(false)
+    })
+    await page.locator('[data-usage-quotas-retry="true"]').click()
+    await page
+      .locator('[data-usage-quotas-error="true"]')
+      .waitFor({ state: 'detached' })
+    await page
+      .locator('[data-usage-quotas="true"]')
+      .waitFor({ state: 'visible' })
+
+    // P1b: Failed initial getPreferences disables Plan switches, shows Retry, and sends 0 writes until confirmed.
+    expect(
+      await page.locator('[data-usage-plan-trigger="true"]').textContent(),
+    ).not.toContain('(0)')
+    await page.locator('[data-usage-plan-trigger="true"]').click()
+    await page
+      .locator('[data-usage-plan-error="true"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-usage-plan-error="true"]').textContent(),
+    ).toContain('Simulated preferences read failure')
+    expect(await page.locator('[data-plan-switch="claude"]').isDisabled()).toBe(
+      true,
+    )
+    expect(await page.locator('[data-plan-switch="codex"]').isDisabled()).toBe(
+      true,
+    )
+    // Attempt forced click while disabled -> 0 writes sent.
+    await page.locator('[data-plan-switch="claude"]').click({ force: true })
+    expect(
+      await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __codexReg?: { includedUpdates: Array<Record<string, boolean>> }
+            }
+          ).__codexReg?.includedUpdates.length ?? -1,
+      ),
+    ).toBe(0)
+
+    // Retry loads confirmed { codex: true, agy: true } and enables switches without wiping other engines!
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __codexReg?: { setFailPrefs: (v: boolean) => void }
+        }
+      ).__codexReg?.setFailPrefs(false)
+    })
+    await page.locator('[data-usage-plan-retry="true"]').click()
+    await page
+      .locator('[data-usage-plan-error="true"]')
+      .waitFor({ state: 'detached' })
+    expect(
+      await page
+        .locator('[data-plan-switch="codex"]')
+        .getAttribute('aria-checked'),
+    ).toBe('true')
+    expect(
+      await page
+        .locator('[data-plan-switch="agy"]')
+        .getAttribute('aria-checked'),
+    ).toBe('true')
+    await page.locator('[data-plan-switch="claude"]').click()
+    await page.waitForFunction(() => {
+      const updates =
+        (
+          window as unknown as {
+            __codexReg?: { includedUpdates: Array<Record<string, boolean>> }
+          }
+        ).__codexReg?.includedUpdates ?? []
+      return updates.length === 1
+    })
+    const savedPayload = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __codexReg?: { includedUpdates: Array<Record<string, boolean>> }
+          }
+        ).__codexReg?.includedUpdates[0],
+    )
+    expect(savedPayload).toEqual({
+      claude: true,
+      codex: true,
+      agy: true,
+      vela: false,
+      pi: false,
+    })
+    await page.keyboard.press('Escape')
+    await page
+      .locator('[data-usage-plan-popover="true"]')
+      .waitFor({ state: 'detached' })
+
+    // P2: Empty period WITH non-empty activityData preserves both empty period card AND 52-week heatmap,
+    // and clicking a historical day cell opens Day Inspector + KPI + Model Table cleanly!
+    await page
+      .locator('[data-usage-empty="true"]')
+      .waitFor({ state: 'visible' })
+    await page
+      .locator('[data-usage-heatmap="true"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-usage-empty="true"]').textContent(),
+    ).toContain('No usage in this period')
+
+    await page.locator('[data-heat-date="2026-12-20"]').click()
+    await page
+      .locator('[data-usage-day-inspector="true"]')
+      .waitFor({ state: 'visible' })
+    expect(
+      await page.locator('[data-usage-day-inspector="true"]').textContent(),
+    ).toContain('2026-12-20')
+    await page
+      .locator('[data-usage-kpi-ribbon="true"]')
+      .waitFor({ state: 'visible' })
+    await page
+      .locator('[data-usage-model-row="claude:claude-opus-5-5"]')
+      .waitFor({ state: 'visible' })
+    expect(await page.locator('[data-usage-empty="true"]').count()).toBe(0)
+
+    await page.locator('[data-usage-clear-day="true"]').click()
+    await page
+      .locator('[data-usage-empty="true"]')
+      .waitFor({ state: 'visible' })
+    await page
+      .locator('[data-usage-heatmap="true"]')
       .waitFor({ state: 'visible' })
 
     expect(consoleErrors).toEqual([])

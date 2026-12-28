@@ -10,11 +10,14 @@ import { createPortal } from 'react-dom'
 import type { UsageTrackedEngine } from '../../shared/usage.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
+import { Button } from '../ui/button.tsx'
 import { useDialogPresence } from '../ui/dialog.tsx'
 import { hasUnmanagedOpenDialog, useOverlayLayer } from '../ui/overlay-stack.ts'
+import { StatusMark } from '../ui/status-mark.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { engineDisplayLabel, TRACKED_ENGINES } from './usage-format.ts'
 import { styles } from './usage-styles.ts'
+import type { UsagePreferencesStatus } from './use-usage-plan-pricing.ts'
 
 const POPOVER_WIDTH = 296
 const EDGE_MARGIN = 12
@@ -29,14 +32,20 @@ export function UsagePlanPopover({
   open,
   onOpenChange,
   includedEngines,
+  preferencesStatus = 'ready',
+  preferencesError = '',
   saving,
   onToggleEngine,
+  onRetryPreferences,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   includedEngines: Readonly<Record<string, boolean>>
+  preferencesStatus?: UsagePreferencesStatus
+  preferencesError?: string
   saving: boolean
   onToggleEngine: (engine: UsageTrackedEngine, included: boolean) => void
+  onRetryPreferences?: () => void
 }) {
   const { t } = useI18n()
   const popoverId = useId()
@@ -150,6 +159,41 @@ export function UsagePlanPopover({
     >
       <div className={styles.popoverTitle}>{t('nav.usage.planTitle')}</div>
       <div className={styles.popoverDesc}>{t('nav.usage.planDesc')}</div>
+      {preferencesStatus === 'loading' ? (
+        <div
+          className={styles.popoverNotice}
+          role="status"
+          aria-busy="true"
+          data-usage-plan-loading="true"
+        >
+          <StatusMark state="loading" size={13} />
+          <span>{t('nav.usage.planLoading')}</span>
+        </div>
+      ) : null}
+      {preferencesStatus === 'error' ? (
+        <div
+          className={styles.popoverError}
+          role="alert"
+          data-usage-plan-error="true"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">{t('nav.usage.planLoadError')}</div>
+            {preferencesError ? (
+              <div className="opacity-85 break-words">{preferencesError}</div>
+            ) : null}
+          </div>
+          {onRetryPreferences ? (
+            <Button
+              type="button"
+              size="sm"
+              data-usage-plan-retry="true"
+              onClick={onRetryPreferences}
+            >
+              {t('common.action.retry')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-[2px]">
         {TRACKED_ENGINES.map((engine) => {
           const checked = includedEngines[engine] === true
@@ -167,7 +211,7 @@ export function UsagePlanPopover({
               </div>
               <Switch
                 checked={checked}
-                disabled={saving}
+                disabled={saving || preferencesStatus !== 'ready'}
                 label={t('nav.usage.planToggleAria', { engine: name })}
                 className="gap-0 [&>label]:sr-only"
                 data-plan-switch={engine}
@@ -194,7 +238,9 @@ export function UsagePlanPopover({
         onClick={() => onOpenChange(!open)}
       >
         <span>{t('nav.usage.planPricing')}</span>
-        <span className="tabular-nums opacity-75">({includedCount})</span>
+        {preferencesStatus === 'ready' ? (
+          <span className="tabular-nums opacity-75">({includedCount})</span>
+        ) : null}
       </button>
 
       {panel && typeof document !== 'undefined'

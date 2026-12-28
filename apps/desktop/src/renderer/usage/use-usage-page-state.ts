@@ -3,7 +3,6 @@ import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import type {
   UsageEngine,
   UsagePeriod,
-  UsageQuotasResponse,
   UsageStatsResponse,
 } from '../../shared/usage.ts'
 import { errorMessage } from '../errors.ts'
@@ -23,6 +22,7 @@ import {
   refreshUsageTodayTokens,
 } from './usage-today-store.ts'
 import { useUsagePlanPricing } from './use-usage-plan-pricing.ts'
+import { useUsageQuotas } from './use-usage-quotas.ts'
 import { useUsageShortcuts } from './use-usage-shortcuts.ts'
 
 export { ALL_USAGE_FILTER }
@@ -55,7 +55,6 @@ export function useUsagePageState(locale: SupportedLocale) {
     filterSig: string
     response: UsageStatsResponse
   } | null>(null)
-  const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [planOpen, setPlanOpen] = useState(false)
@@ -143,6 +142,8 @@ export function useUsagePageState(locale: SupportedLocale) {
     }
   }, [])
 
+  const quotasState = useUsageQuotas(() => setNowMs(Date.now()))
+
   const refetchActiveViews = useCallback(async () => {
     await fetchPeriodStats()
     const activeDay = latestQueryRef.current.selectedDate
@@ -150,10 +151,11 @@ export function useUsagePageState(locale: SupportedLocale) {
   }, [fetchPeriodStats, fetchDayStats])
 
   const plan = useUsagePlanPricing({
-    mountedRef,
     onSyncedChange: refetchActiveViews,
     onError: setError,
   })
+  const preferencesStatusRef = useRef(plan.preferencesStatus)
+  preferencesStatusRef.current = plan.preferencesStatus
 
   const currentFilterSig = usageFilterSig({
     engineFilter,
@@ -175,21 +177,6 @@ export function useUsagePageState(locale: SupportedLocale) {
 
   useEffect(() => {
     mountedRef.current = true
-    const bridge = vela?.usage
-    if (bridge) {
-      void bridge
-        .getPreferences()
-        .then((prefs) => plan.applyServerPreferences(prefs.includedEngines))
-        .catch(() => {})
-      void bridge
-        .getQuotas()
-        .then((next) => {
-          if (!mountedRef.current) return
-          setQuotas(next)
-          setNowMs(Date.now())
-        })
-        .catch(() => {})
-    }
     return () => {
       mountedRef.current = false
       statsReqRef.current += 1
@@ -199,7 +186,7 @@ export function useUsagePageState(locale: SupportedLocale) {
         refreshDoneTimerRef.current = null
       }
     }
-  }, [plan.applyServerPreferences])
+  }, [])
 
   const invalidateDayDrill = useCallback((clearErr = false) => {
     dayReqRef.current += 1
@@ -275,20 +262,18 @@ export function useUsagePageState(locale: SupportedLocale) {
     setRefreshState('spinning')
     setError('')
     try {
-      const [, nextQuotas, nextPrefs] = await Promise.all([
+      const [, quotasOk, prefsOk] = await Promise.all([
         bridge.refresh({ includeRemote: true, forceRemote: true }),
-        bridge.getQuotas({ force: true }).catch(() => null),
-        bridge.getPreferences().catch(() => null),
+        quotasState.fetchQuotas({ force: true }),
+        plan.loadPreferences(),
       ])
       if (!mountedRef.current) return
-      if (nextQuotas) setQuotas(nextQuotas)
-      if (nextPrefs) plan.applyServerPreferences(nextPrefs.includedEngines)
       const periodOk = await fetchPeriodStats()
       if (!mountedRef.current) return
       const activeDay = latestQueryRef.current.selectedDate
       const dayOk = activeDay ? await fetchDayStats(activeDay) : true
       if (!mountedRef.current) return
-      if (!periodOk || !dayOk) {
+      if (!periodOk || !dayOk || !quotasOk || !prefsOk) {
         setRefreshState('idle')
         return
       }
@@ -313,7 +298,12 @@ export function useUsagePageState(locale: SupportedLocale) {
     } finally {
       refreshInFlightRef.current = false
     }
-  }, [fetchPeriodStats, fetchDayStats, plan.applyServerPreferences])
+  }, [
+    fetchPeriodStats,
+    fetchDayStats,
+    quotasState.fetchQuotas,
+    plan.loadPreferences,
+  ])
 
   const retryLoad = useCallback(() => {
     if (!periodStats) setLoading(true)
@@ -321,7 +311,17 @@ export function useUsagePageState(locale: SupportedLocale) {
     void fetchPeriodStats()
     const activeDay = latestQueryRef.current.selectedDate
     if (activeDay) void fetchDayStats(activeDay)
-  }, [periodStats, fetchPeriodStats, fetchDayStats])
+    if (preferencesStatusRef.current !== 'ready') void plan.loadPreferences()
+    if (quotasState.hasQuotasError())
+      void quotasState.fetchQuotas({ force: true })
+  }, [
+    periodStats,
+    fetchPeriodStats,
+    fetchDayStats,
+    quotasState.fetchQuotas,
+    quotasState.hasQuotasError,
+    plan.loadPreferences,
+  ])
 
   const matchedDayStats =
     selectedDate &&
@@ -378,6 +378,19 @@ export function useUsagePageState(locale: SupportedLocale) {
   }, [])
 
   const isColdLoading = loading && !periodStats
+  const hasAnnualHistory = useMemo(
+    () =>
+      Boolean(
+        periodStats?.activityData.some((d) => d.totalTokens > 0 || d.turns > 0),
+      ),
+    [periodStats],
+  )
+  const isPeriodEmpty = Boolean(
+    periodStats &&
+      !isColdLoading &&
+      periodStats.summary.turns === 0 &&
+      periodStats.summary.totalTokens === 0,
+  )
   const remoteHosts = periodStats?.syncMeta.remoteHosts ?? []
 
   return {
@@ -404,8 +417,13 @@ export function useUsagePageState(locale: SupportedLocale) {
     chartSeries,
     tokenDelta,
     includedModelCount,
-    quotas,
+    quotas: quotasState.quotas,
+    quotasError: quotasState.quotasError,
+    retryQuotas: quotasState.retryQuotas,
     includedEngines: plan.includedEngines,
+    preferencesStatus: plan.preferencesStatus,
+    preferencesError: plan.preferencesError,
+    retryPreferences: plan.retryPreferences,
     planOpen,
     setPlanOpen,
     savingPlan: plan.savingPlan,
@@ -422,9 +440,8 @@ export function useUsagePageState(locale: SupportedLocale) {
     offlineHosts: remoteHosts.filter((h) => h.status !== 'ok'),
     totalHosts: Math.max(1, 1 + remoteHosts.length),
     isColdLoading,
-    isEmpty: Boolean(
-      periodStats && !isColdLoading && periodStats.summary.turns === 0,
-    ),
+    hasAnnualHistory,
+    isEmpty: isPeriodEmpty,
     error,
     nowMs,
   }

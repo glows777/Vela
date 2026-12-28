@@ -33,6 +33,10 @@ export const styles = {
     'vela-usage-popover fixed z-[60] w-[296px] max-w-[calc(100vw-24px)] p-[12px] rounded-[12px] bg-popover shadow-popover backdrop-blur-[18px] flex flex-col gap-[8px] focus:outline-none',
   popoverTitle: 'text-[12px] font-semibold text-ink',
   popoverDesc: 'text-[11.5px] text-muted leading-[1.45]',
+  popoverNotice:
+    'flex items-center gap-[7px] px-[8px] py-[6px] rounded-[8px] bg-surface-subtle text-[11.5px] text-muted',
+  popoverError:
+    'flex items-center justify-between gap-[8px] px-[9px] py-[7px] rounded-[8px] bg-accent-soft text-accent-ink text-[11.5px] leading-[1.4]',
   planRow:
     'flex items-center justify-between gap-[8px] px-[8px] py-[6px] rounded-[8px] transition-[background-color] duration-[120ms] ease-standard hover:bg-menu-hover',
   planRowLeft: 'flex items-center gap-[8px] min-w-0',

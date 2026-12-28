@@ -59,12 +59,34 @@ export function resolveDrillSummary(
     return dayStatsState.response.summary
   }
   const bucket = periodStats?.byDate.find((b) => b.date === targetDate)
-  if (!bucket) return null
+  if (bucket) {
+    return {
+      ...bucket,
+      unpricedModelCount: 0,
+      activeDays: bucket.turns > 0 ? 1 : 0,
+      engineCount: Object.keys(bucket.byEngine).length,
+      hostCount: 0,
+    }
+  }
+  const activity = periodStats?.activityData.find((d) => d.date === targetDate)
+  if (!activity) return null
   return {
-    ...bucket,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: activity.totalTokens,
+    cacheHitRate: 0,
+    turns: activity.turns,
+    costUsd: activity.costUsd,
+    pricedTurns: activity.turns,
+    includedTurns: 0,
+    unknownTurns: 0,
+    costStatus: 'priced',
     unpricedModelCount: 0,
-    activeDays: bucket.turns > 0 ? 1 : 0,
-    engineCount: Object.keys(bucket.byEngine).length,
+    activeDays: activity.turns > 0 ? 1 : 0,
+    engineCount: 0,
     hostCount: 0,
   }
 }

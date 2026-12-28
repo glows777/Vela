@@ -14,6 +14,7 @@ import {
   buildChartSeries,
   computeStackedSegments,
   computeVisibleLabelIndices,
+  resolveDrillSummary,
 } from '../src/renderer/usage/usage-chart-model.ts'
 import { UsageDailyChart } from '../src/renderer/usage/usage-daily-chart.tsx'
 import {
@@ -687,6 +688,100 @@ describe('Usage UI components markup & localization', () => {
     expect(emptyTableHtml).toContain('No activity')
 
     expect(isTextEditableTarget(null)).toBe(false)
+
+    // Codex P1: Plan popover loading & error states lock switches and surface inline Retry.
+    const planLoadingHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsagePlanPopover, {
+          open: true,
+          onOpenChange: () => {},
+          includedEngines: {},
+          preferencesStatus: 'loading',
+          saving: false,
+          onToggleEngine: () => {},
+        }),
+      ),
+    )
+    expect(planLoadingHtml).toContain('data-usage-plan-loading="true"')
+    expect(planLoadingHtml).toContain('disabled=""')
+    expect(planLoadingHtml).not.toContain('(0)')
+
+    const planErrorHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsagePlanPopover, {
+          open: true,
+          onOpenChange: () => {},
+          includedEngines: {},
+          preferencesStatus: 'error',
+          preferencesError: 'EACCES preferences.json',
+          saving: false,
+          onToggleEngine: () => {},
+          onRetryPreferences: () => {},
+        }),
+      ),
+    )
+    expect(planErrorHtml).toContain('data-usage-plan-error="true"')
+    expect(planErrorHtml).toContain('EACCES preferences.json')
+    expect(planErrorHtml).toContain('data-usage-plan-retry="true"')
+
+    // Codex P1: Quotas strip surfaces error + Retry when getQuotas fails instead of hiding silently.
+    const quotasErrorHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(UsageQuotasStrip, {
+          cards: [],
+          nowMs: Date.now(),
+          error: 'OAuth refresh failed',
+          onRetry: () => {},
+        }),
+      ),
+    )
+    expect(quotasErrorHtml).toContain('data-usage-quotas-error="true"')
+    expect(quotasErrorHtml).toContain('OAuth refresh failed')
+    expect(quotasErrorHtml).toContain('data-usage-quotas-retry="true"')
+
+    // Codex P2: resolveDrillSummary falls back to activityData when byDate is empty (empty period + annual history).
+    const fallbackSummary = resolveDrillSummary(
+      '2026-12-20',
+      '__all__\0__all__\0__all__',
+      null,
+      {
+        period: 'day',
+        startDate: '2026-12-28',
+        endDate: '2026-12-28',
+        selectedDate: null,
+        summary: { ...SAMPLE_SUMMARY, totalTokens: 0, turns: 0 },
+        byDate: [],
+        activityData: [
+          {
+            date: '2026-12-20',
+            totalTokens: 1_250_000,
+            turns: 32,
+            costUsd: 2.4,
+            level: 3,
+          },
+        ],
+        byEngine: [],
+        byProject: [],
+        byMachine: [],
+        byModel: [],
+        filters: { engines: [], hosts: ['local'], models: [] },
+        syncMeta: {
+          lastSyncMs: null,
+          scanning: false,
+          scannedFiles: 0,
+          totalEvents: 0,
+          remoteHosts: [],
+        },
+      },
+    )
+    expect(fallbackSummary?.totalTokens).toBe(1_250_000)
+    expect(fallbackSummary?.turns).toBe(32)
 
     // Verify zh-Hans localization renders cleanly.
     applyLocalePreference('zh-Hans', 'zh-Hans', false)

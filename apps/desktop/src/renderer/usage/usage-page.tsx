@@ -10,6 +10,7 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { TurningText } from '../ui/turning-text.tsx'
 import { UsageBreakdowns } from './usage-breakdowns.tsx'
 import { UsageDailyChart } from './usage-daily-chart.tsx'
+import { UsageDayInspector } from './usage-day-inspector.tsx'
 import {
   engineDisplayLabel,
   formatMachineLabel,
@@ -105,10 +106,13 @@ export function UsagePage() {
                 open={state.planOpen}
                 onOpenChange={state.setPlanOpen}
                 includedEngines={state.includedEngines}
+                preferencesStatus={state.preferencesStatus}
+                preferencesError={state.preferencesError}
                 saving={state.savingPlan}
                 onToggleEngine={(eng, inc) =>
                   void state.handleTogglePlanEngine(eng, inc)
                 }
+                onRetryPreferences={state.retryPreferences}
               />
               <button
                 type="button"
@@ -187,9 +191,12 @@ export function UsagePage() {
           </div>
         ) : null}
 
-        {state.quotas ? (
-          <UsageQuotasStrip cards={state.quotas.cards} nowMs={state.nowMs} />
-        ) : null}
+        <UsageQuotasStrip
+          cards={state.quotas?.cards ?? []}
+          nowMs={state.nowMs}
+          error={state.quotasError}
+          onRetry={state.retryQuotas}
+        />
 
         {state.isColdLoading ? (
           <div
@@ -201,33 +208,58 @@ export function UsagePage() {
             <StatusMark state="loading" size={18} />
             <p className={styles.stateDesc}>{t('nav.usage.loading')}</p>
           </div>
-        ) : state.isEmpty ? (
-          <div
-            className={cn(styles.paperCard, styles.stateCard)}
-            data-usage-empty="true"
-          >
-            <h2 className={styles.stateTitle}>{t('nav.usage.emptyTitle')}</h2>
-            <p className={styles.stateDesc}>
-              {state.hasActiveFilters
-                ? t('nav.usage.emptyFiltered')
-                : t('nav.usage.emptyUnfiltered')}
-            </p>
-            {state.hasActiveFilters ? (
-              <Button type="button" size="sm" onClick={state.resetFilters}>
-                {t('nav.usage.resetFilters')}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void state.handleRefresh()}
-              >
-                {t('common.action.refresh')}
-              </Button>
-            )}
-          </div>
+        ) : state.isEmpty && !state.selectedDate ? (
+          <>
+            <div
+              className={cn(styles.paperCard, styles.stateCard)}
+              data-usage-empty="true"
+            >
+              <h2 className={styles.stateTitle}>
+                {state.hasAnnualHistory
+                  ? t('nav.usage.emptyPeriodTitle')
+                  : t('nav.usage.emptyTitle')}
+              </h2>
+              <p className={styles.stateDesc}>
+                {state.hasActiveFilters
+                  ? t('nav.usage.emptyFiltered')
+                  : state.hasAnnualHistory
+                    ? t('nav.usage.emptyPeriodDesc')
+                    : t('nav.usage.emptyUnfiltered')}
+              </p>
+              {state.hasActiveFilters ? (
+                <Button type="button" size="sm" onClick={state.resetFilters}>
+                  {t('nav.usage.resetFilters')}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void state.handleRefresh()}
+                >
+                  {t('common.action.refresh')}
+                </Button>
+              )}
+            </div>
+            {state.hasAnnualHistory && state.periodStats ? (
+              <UsageHeatmap
+                activityData={state.periodStats.activityData}
+                selectedDate={state.selectedDate}
+                onSelectDate={state.handleSelectDate}
+              />
+            ) : null}
+          </>
         ) : state.activeStats && state.periodStats ? (
           <>
+            {state.isEmpty && state.selectedDate ? (
+              <UsageDayInspector
+                open
+                drillDate={state.drillDate}
+                drillSummary={state.drillSummary}
+                onClearDate={state.clearDate}
+                className="mt-0"
+              />
+            ) : null}
+
             <UsageKpiRibbon
               summary={state.activeStats.summary}
               tokenDelta={state.tokenDelta}
@@ -235,19 +267,21 @@ export function UsagePage() {
               onOpenPlanPricing={() => state.setPlanOpen((cur) => !cur)}
             />
 
-            <UsageDailyChart
-              series={state.chartSeries}
-              metric={state.metric}
-              onMetricChange={state.setMetric}
-              highlightEngine={state.highlightEngine}
-              onToggleLockEngine={state.toggleLockEngine}
-              onHoverEngine={state.setHoveredEngine}
-              selectedDate={state.selectedDate}
-              drillDate={state.drillDate}
-              drillSummary={state.drillSummary}
-              onSelectDate={state.handleSelectDate}
-              onClearDate={state.clearDate}
-            />
+            {!state.isEmpty ? (
+              <UsageDailyChart
+                series={state.chartSeries}
+                metric={state.metric}
+                onMetricChange={state.setMetric}
+                highlightEngine={state.highlightEngine}
+                onToggleLockEngine={state.toggleLockEngine}
+                onHoverEngine={state.setHoveredEngine}
+                selectedDate={state.selectedDate}
+                drillDate={state.drillDate}
+                drillSummary={state.drillSummary}
+                onSelectDate={state.handleSelectDate}
+                onClearDate={state.clearDate}
+              />
+            ) : null}
 
             <UsageHeatmap
               activityData={state.periodStats.activityData}
