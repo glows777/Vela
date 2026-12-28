@@ -66,8 +66,7 @@ const REMOTE_SETUP_SYMLINK_SENTINEL = '__VELA_WORKTREE_SETUP_SYMLINK_97__'
 
 const REMOTE_SETUP_SCRIPT = [
   'set -eu',
-  'wt="$1"',
-  'repo="$2"',
+  'wt="$1"; repo="$2"; repo_only="$3"',
   'pick_script() {',
   '  dir="$1"',
   '  if [ -L "$dir/.vela" ] || [ -L "$dir/.vela/worktree-setup.sh" ]; then',
@@ -84,13 +83,13 @@ const REMOTE_SETUP_SCRIPT = [
   '  fi',
   '  return 1',
   '}',
-  'script=""',
-  'rc=0',
-  'script="$(pick_script "$wt")" || rc=$?',
-  'if [ "$rc" -eq 97 ]; then exit 97; fi',
+  'script=""; rc=1',
+  'if [ "$repo_only" != "1" ]; then',
+  '  rc=0; script="$(pick_script "$wt")" || rc=$?',
+  '  if [ "$rc" -eq 97 ]; then exit 97; fi',
+  'fi',
   'if [ "$rc" -ne 0 ]; then',
-  '  rc=0',
-  '  script="$(pick_script "$repo")" || rc=$?',
+  '  rc=0; script="$(pick_script "$repo")" || rc=$?',
   '  if [ "$rc" -eq 97 ]; then exit 97; fi',
   `  if [ "$rc" -ne 0 ]; then printf "${REMOTE_SETUP_MISSING_SENTINEL}\\n"; exit 96; fi`,
   'fi',
@@ -430,6 +429,8 @@ export async function runWorktreeSetupScript(
     worktreePath: string
     branchName: string
     baseRef: string
+    /** When true, only run `.vela/worktree-setup.sh` from trusted `repoRoot` (never untrusted PR worktree). */
+    trustedRepoRootOnly?: boolean
   },
 ): Promise<WorktreeSetupResult> {
   const setupEnv: Record<string, string> = {
@@ -442,7 +443,10 @@ export async function runWorktreeSetupScript(
   if (input.machine === null) {
     let scriptPath: string | null = null
     let isExecutable = false
-    for (const base of [input.worktreePath, input.repoRoot]) {
+    const searchRoots = input.trustedRepoRootOnly
+      ? [input.repoRoot]
+      : [input.worktreePath, input.repoRoot]
+    for (const base of searchRoots) {
       const velaDir = path.join(base, '.vela')
       const candidate = path.join(velaDir, 'worktree-setup.sh')
       const dirStat = lstatSync(velaDir, { throwIfNoEntry: false })
@@ -502,6 +506,7 @@ export async function runWorktreeSetupScript(
       '_',
       input.worktreePath,
       input.repoRoot,
+      input.trustedRepoRootOnly ? '1' : '0',
     ],
     env: setupEnv,
     timeoutMs: ctx.setupTimeoutMs,
@@ -532,7 +537,7 @@ export async function runWorktreeSetupScript(
   return {
     ran: true,
     scriptPath: path.posix.join(
-      input.worktreePath,
+      input.trustedRepoRootOnly ? input.repoRoot : input.worktreePath,
       '.vela',
       'worktree-setup.sh',
     ),

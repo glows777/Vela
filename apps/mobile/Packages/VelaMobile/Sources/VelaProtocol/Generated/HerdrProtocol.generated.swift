@@ -1137,6 +1137,8 @@ public extension GeneratedProtocol {
         public var machine: String?
         public var repoPath: String
         public var prNumber: Int
+        public var remoteName: String?
+        public var expectedRepo: String?
         public var headRefName: String?
         public var baseRefName: String?
         public var runSetupScript: Bool?
@@ -1146,6 +1148,8 @@ public extension GeneratedProtocol {
             machine: String? = nil,
             repoPath: String,
             prNumber: Int,
+            remoteName: String? = nil,
+            expectedRepo: String? = nil,
             headRefName: String? = nil,
             baseRefName: String? = nil,
             runSetupScript: Bool? = nil,
@@ -1154,6 +1158,8 @@ public extension GeneratedProtocol {
             self.machine = machine
             self.repoPath = repoPath
             self.prNumber = prNumber
+            self.remoteName = remoteName
+            self.expectedRepo = expectedRepo
             self.headRefName = headRefName
             self.baseRefName = baseRefName
             self.runSetupScript = runSetupScript
@@ -1650,20 +1656,24 @@ public extension GeneratedProtocol {
         public var machine: String?
         public var repoPath: String
         public var prNumber: Int
+        public var expectedRepo: String?
 
         public init(
             machine: String? = nil,
             repoPath: String,
-            prNumber: Int
+            prNumber: Int,
+            expectedRepo: String? = nil
         ) {
             self.machine = machine
             self.repoPath = repoPath
             self.prNumber = prNumber
+            self.expectedRepo = expectedRepo
         }
     }
 
     enum HerdrLookupWorktreePrReason: String, Codable, Sendable, Equatable {
         case notFound = "not_found"
+        case repoMismatch = "repo_mismatch"
         case ghUnavailable = "gh_unavailable"
         case unauthenticated
         case rateLimited = "rate_limited"
@@ -1675,17 +1685,20 @@ public extension GeneratedProtocol {
         public var available: Bool
         public var reason: HerdrLookupWorktreePrReason?
         public var error: String?
+        public var remoteName: String?
         public var pr: HerdrLookupWorktreePrInfo?
 
         public init(
             available: Bool,
             reason: HerdrLookupWorktreePrReason? = nil,
             error: String? = nil,
+            remoteName: String? = nil,
             pr: HerdrLookupWorktreePrInfo? = nil
         ) {
             self.available = available
             self.reason = reason
             self.error = error
+            self.remoteName = remoteName
             self.pr = pr
         }
 
@@ -1693,6 +1706,7 @@ public extension GeneratedProtocol {
             case available
             case reason
             case error
+            case remoteName
             case pr
         }
 
@@ -1701,6 +1715,7 @@ public extension GeneratedProtocol {
             try container.encode(available, forKey: .available)
             try container.encodeIfPresent(reason, forKey: .reason)
             try container.encodeIfPresent(error, forKey: .error)
+            try container.encodeIfPresent(remoteName, forKey: .remoteName)
             try container.encode(pr, forKey: .pr)
         }
     }

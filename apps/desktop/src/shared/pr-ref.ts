@@ -11,11 +11,34 @@ export type ParsedPrRef = {
   host?: string
 }
 
+export type ParsedGitRemoteRepo = {
+  host: string
+  owner: string
+  repo: string
+}
+
+export type ExpectedPrRepo = {
+  host?: string
+  owner: string
+  repo: string
+}
+
+export type ParsedConfiguredGitRemote = {
+  name: string
+  url: string
+  parsed: ParsedGitRemoteRepo | null
+}
+
 const MAX_PR_NUMBER = 999_999_999
 
 const PLAIN_NUMBER_RE = /^#?([1-9]\d{0,8})$/
 const PR_URL_RE =
   /^https?:\/\/([^/\s?#]+)\/([^/\s?#]+)\/([^/\s?#]+)\/pull\/([1-9]\d{0,8})(?:[/?#].*)?$/i
+const REMOTE_URL_SCHEME_RE =
+  /^(?:https?|ssh|git):\/\/(?:[^/\s@]+@)?([^/\s:?#]+)(?::\d+)?\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?$/i
+const REMOTE_URL_SCP_RE =
+  /^(?:[^/\s@]+@)?([^/\s:@]+):\/?([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/
+const GIT_CONFIG_REMOTE_LINE_RE = /^remote\.(.+)\.url\s+(.+)$/
 const GH_CHECKOUT_PREFIX_RE = /^(?:gh\s+)?pr\s+checkout\s+(.+)$/i
 const GH_REPO_FLAG_RE = /(?:^|\s)(?:-R|--repo)(?:\s+|=)([^\s'"]+)/i
 
@@ -134,4 +157,125 @@ export function prRefMatchesResolvedUrl(
     parsed.owner.toLowerCase() === resolved.owner.toLowerCase() &&
     parsed.repo.toLowerCase() === resolved.repo.toLowerCase()
   )
+}
+
+/**
+ * Formats an explicit repository target from a parsed PR reference (`host/owner/repo`
+ * or `owner/repo`), or returns `undefined` when the input had no repository qualifier.
+ */
+export function formatExpectedPrRepo(
+  parsed: Pick<ParsedPrRef, 'host' | 'owner' | 'repo'> | null | undefined,
+): string | undefined {
+  if (!parsed?.owner || !parsed.repo) return undefined
+  return parsed.host
+    ? `${parsed.host.toLowerCase()}/${parsed.owner}/${parsed.repo}`
+    : `${parsed.owner}/${parsed.repo}`
+}
+
+/**
+ * Parses a Git remote URL (HTTPS, HTTP, `ssh://`, `git://`, or SCP-style `git@host:owner/repo.git`)
+ * into normalized `{ host, owner, repo }`, returning `null` for local filesystem paths or non-repo URLs.
+ */
+export function parseGitRemoteUrl(rawUrl: string): ParsedGitRemoteRepo | null {
+  const trimmed = rawUrl.trim()
+  if (
+    !trimmed ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('file://') ||
+    /^[A-Za-z]:[\\/]/.test(trimmed)
+  ) {
+    return null
+  }
+  const schemeMatch = REMOTE_URL_SCHEME_RE.exec(trimmed)
+  if (schemeMatch) {
+    const host = schemeMatch[1]!.toLowerCase()
+    const owner = schemeMatch[2]!
+    const repo = schemeMatch[3]!.replace(/\.git$/i, '')
+    if (!host || !owner || !repo || repo.includes('/')) return null
+    return { host, owner, repo }
+  }
+  if (trimmed.includes('://')) return null
+  const scpMatch = REMOTE_URL_SCP_RE.exec(trimmed)
+  if (!scpMatch) return null
+  const host = scpMatch[1]!.toLowerCase()
+  const owner = scpMatch[2]!
+  const repo = scpMatch[3]!.replace(/\.git$/i, '')
+  if (!host || !owner || !repo || owner.includes('/') || repo.includes('/')) {
+    return null
+  }
+  return { host, owner, repo }
+}
+
+/**
+ * Parses `git config --get-regexp '^remote\..*\.url$'` stdout into typed remotes.
+ */
+export function parseGitConfigRemotes(
+  stdout: string,
+): ParsedConfiguredGitRemote[] {
+  const byName = new Map<string, ParsedConfiguredGitRemote>()
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const match = GIT_CONFIG_REMOTE_LINE_RE.exec(line)
+    if (!match) continue
+    const name = match[1]!.trim()
+    const url = match[2]!.trim()
+    if (!name || !url) continue
+    byName.set(name, { name, url, parsed: parseGitRemoteUrl(url) })
+  }
+  return [...byName.values()]
+}
+
+/**
+ * Parses an expected repository specifier from a PR URL, Git remote URL,
+ * `host/owner/repo`, or `owner/repo`.
+ */
+export function parseExpectedPrRepo(raw: string): ExpectedPrRepo | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 1024) return null
+  const fromPrUrl = parsePrUrl(trimmed)
+  if (fromPrUrl?.owner && fromPrUrl.repo) {
+    return {
+      ...(fromPrUrl.host ? { host: fromPrUrl.host } : {}),
+      owner: fromPrUrl.owner,
+      repo: fromPrUrl.repo,
+    }
+  }
+  const fromRemote = parseGitRemoteUrl(trimmed)
+  if (fromRemote) return fromRemote
+  return parseRepoSlug(trimmed)
+}
+
+/** Returns true when a configured Git remote matches the expected repository target. */
+export function remoteMatchesExpectedPrRepo(
+  remote: ParsedGitRemoteRepo,
+  expected: ExpectedPrRepo,
+): boolean {
+  if (
+    expected.host &&
+    remote.host.toLowerCase() !== expected.host.toLowerCase()
+  ) {
+    return false
+  }
+  return (
+    remote.owner.toLowerCase() === expected.owner.toLowerCase() &&
+    remote.repo.toLowerCase() === expected.repo.toLowerCase()
+  )
+}
+
+/**
+ * Selects the configured Git remote matching `expected`, preferring `origin`
+ * when multiple remotes point at the same repository. Returns `null` if none match.
+ */
+export function selectRemoteForExpectedPrRepo(
+  remotes: readonly ParsedConfiguredGitRemote[],
+  expected: ExpectedPrRepo,
+): ParsedConfiguredGitRemote | null {
+  const matches = remotes.filter(
+    (remote) =>
+      remote.parsed !== null &&
+      remoteMatchesExpectedPrRepo(remote.parsed, expected),
+  )
+  if (matches.length === 0) return null
+  return matches.find((remote) => remote.name === 'origin') ?? matches[0]!
 }

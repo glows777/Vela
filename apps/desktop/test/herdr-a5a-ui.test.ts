@@ -133,6 +133,7 @@ describe('Slice 1 (A5a) static <=800-line & Mono token guardrails', () => {
       'src/renderer/frame/app-palette.ts',
       'test/herdr-a5a-ui.test.ts',
       'test/herdr/a5a-diffquote-prwt.test.ts',
+      'test/herdr/a5a-pr-security-regressions.test.ts',
     ]
     for (const rel of files) {
       const src = readFileSync(resolve(desktopRoot, rel), 'utf8')
@@ -163,38 +164,22 @@ const { openRenderer } = setupRendererHarness((p) => {
 
 test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits + native drag), PR Checkout dialog, and Cmd+Shift+L previous worktree', async () => {
   const now = Date.UTC(2026, 11, 28, 8, 0, 0)
-  const wtA = makeTerminal('wt-a', {
-    title: 'Worktree A',
-    cwd: '/Users/tester/.vela/herdr-worktrees/vela-wt-a',
-    labels: {
-      'herdr.space': 'sp-vela',
-      'vela.gui': '1',
-      'vela.title': 'Worktree A',
-    },
-    foreground: {
-      pid: 201,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/Users/tester/.vela/herdr-worktrees/vela-wt-a',
-    },
-    status_ms: now - 10_000,
-  })
-  const wtB = makeTerminal('wt-b', {
-    title: 'Worktree B',
-    cwd: '/Users/tester/.vela/herdr-worktrees/vela-wt-b',
-    labels: {
-      'herdr.space': 'sp-vela',
-      'vela.gui': '1',
-      'vela.title': 'Worktree B',
-    },
-    foreground: {
-      pid: 202,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/Users/tester/.vela/herdr-worktrees/vela-wt-b',
-    },
-    status_ms: now - 5_000,
-  })
+  const makeWt = (addr: string, title: string, pid: number, delta: number) => {
+    const cwd = `/Users/tester/.vela/herdr-worktrees/vela-${addr}`
+    return makeTerminal(addr, {
+      title,
+      cwd,
+      labels: {
+        'herdr.space': 'sp-vela',
+        'vela.gui': '1',
+        'vela.title': title,
+      },
+      foreground: { pid, name: 'claude', argv: ['claude'], cwd },
+      status_ms: now - delta,
+    })
+  }
+  const wtA = makeWt('wt-a', 'Worktree A', 201, 10_000)
+  const wtB = makeWt('wt-b', 'Worktree B', 202, 5_000)
 
   const snapshot: HerdrSnapshot = {
     connection: 'connected',
@@ -281,6 +266,15 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
         for (const fn of listeners) fn(clone)
       }
 
+      const commitItem = {
+        sha: '1234567890abcdef',
+        shortSha: '1234567',
+        subject: 'Harden auth check',
+        body: '',
+        author: 'Vela Test',
+        relativeTime: '2m ago',
+        unpushed: true,
+      }
       const workspaceInspector = {
         gitStatus: async () => statusArg,
         gitDiff: async () => patchArg,
@@ -295,28 +289,10 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
           branch: 'feat/a5a',
           ahead: 1,
           behind: 0,
-          commits: [
-            {
-              sha: '1234567890abcdef',
-              shortSha: '1234567',
-              subject: 'Harden auth check',
-              body: '',
-              author: 'Vela Test',
-              relativeTime: '2m ago',
-              unpushed: true,
-            },
-          ],
+          commits: [commitItem],
         }),
         gitCommitDetail: async () => ({
-          commit: {
-            sha: '1234567890abcdef',
-            shortSha: '1234567',
-            subject: 'Harden auth check',
-            body: '',
-            author: 'Vela Test',
-            relativeTime: '2m ago',
-            unpushed: true,
-          },
+          commit: commitItem,
           files: statusArg.files,
         }),
         gitCommitDiff: async () => patchArg,
@@ -536,6 +512,19 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
           input: HerdrLookupWorktreePrInput,
         ): Promise<HerdrLookupWorktreePrResult> => {
           lookupCalls.push(input)
+          const expLower = input.expectedRepo?.toLowerCase()
+          if (expLower?.includes('unverified/repo')) {
+            // Simulate gh unavailable without a verified remoteName -> dialog MUST still block submit!
+            return { available: false, reason: 'gh_unavailable', pr: null }
+          }
+          if (expLower && !expLower.includes('glows777/vela')) {
+            return {
+              available: false,
+              reason: 'repo_mismatch',
+              error: `Repository does not match ${input.expectedRepo}`,
+              pr: null,
+            }
+          }
           if (input.prNumber === 404) {
             return {
               available: false,
@@ -546,6 +535,7 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
           }
           return {
             available: true,
+            remoteName: 'origin',
             pr: {
               number: input.prNumber,
               url: `https://github.com/glows777/Vela/pull/${input.prNumber}`,
@@ -575,17 +565,19 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
         },
       }
 
+      const noopAsync = async () => {}
+      const emptyArr = async () => []
       const bridge: Partial<DesktopBridge> = {
         channels: async () => [{ name: 'local', description: 'Local' }],
         connection: async (channel) => ({ connected: channel === 'local' }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
+        legacyProjects: emptyArr,
+        sessions: emptyArr,
         messages: async () => ({ messages: [] }),
-        listApprovals: async () => [],
+        listApprovals: emptyArr,
         settings: async () => ({ ...settingsArg }),
         savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
         listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
+        listMemory: emptyArr,
         listDrivers: async () => [
           { id: 'vela', label: 'Vela', available: true },
         ],
@@ -594,9 +586,9 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
           models: [{ id: 'test-provider/original', name: 'Original' }],
           thinkingLevels: ['off', 'medium', 'high'],
         }),
-        listEnvironments: async () => [],
-        searchMessages: async () => [],
-        copyMessageCode: async () => {},
+        listEnvironments: emptyArr,
+        searchMessages: emptyArr,
+        copyMessageCode: noopAsync,
         onEvent: () => () => {},
         herdr: herdr as unknown as DesktopBridge['herdr'],
         workspaceInspector:
@@ -729,18 +721,20 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
     timeout: 5_000,
   })
 
-  // Cross-repo URL mismatch blocks submit with alert.
-  await page.fill(
-    '[data-pr-checkout-input="true"]',
+  // Cross-repo URL mismatch (and direct-Git fallback without verified remote) blocks submit with alert.
+  for (const badUrl of [
     'https://github.com/other/repo/pull/42',
-  )
-  await page.waitForSelector(
-    '[data-pr-checkout-dialog="true"] [role="alert"]',
-    { timeout: 5_000 },
-  )
-  expect(
-    await page.locator('[data-pr-checkout-submit="true"]').isDisabled(),
-  ).toBe(true)
+    'https://github.com/unverified/repo/pull/42',
+  ]) {
+    await page.fill('[data-pr-checkout-input="true"]', badUrl)
+    await page.waitForSelector(
+      '[data-pr-checkout-dialog="true"] [role="alert"]',
+      { timeout: 5_000 },
+    )
+    expect(
+      await page.locator('[data-pr-checkout-submit="true"]').isDisabled(),
+    ).toBe(true)
+  }
 
   // Valid PR URL resolves preview card and enables submit.
   await page.fill(
@@ -780,6 +774,8 @@ test('Slice 1 (A5a) end-to-end in Electron: diff line-quote (Changes + Commits +
   expect(calls.checkoutCalls[0]).toMatchObject({
     repoPath: '/fixture/vela-app',
     prNumber: 42,
+    remoteName: 'origin',
+    expectedRepo: 'https://github.com/glows777/Vela/pull/42',
     headRefName: 'fix/auth-token',
     baseRefName: 'main',
   })

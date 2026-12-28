@@ -215,11 +215,29 @@ const prNumberSchema = z
   .min(1, { error: 'prNumber must be an integer in [1, 999999999]' })
   .max(999_999_999, { error: 'prNumber must be an integer in [1, 999999999]' })
 
+const SAFE_REMOTE_NAME_RE = /^[A-Za-z0-9._/-]{1,128}$/
+
+const safeRemoteNameSchema = z
+  .string({ error: 'remoteName must be a string' })
+  .refine(
+    (value) => {
+      const trimmed = value.trim()
+      return (
+        trimmed.length > 0 &&
+        !trimmed.startsWith('-') &&
+        !trimmed.includes('..') &&
+        SAFE_REMOTE_NAME_RE.test(trimmed)
+      )
+    },
+    { error: 'remoteName is not a valid Git remote name' },
+  )
+
 export const HerdrLookupWorktreePrInputSchema = z
   .object({
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),
     prNumber: prNumberSchema,
+    expectedRepo: boundedString('expectedRepo', 512).optional(),
   })
   .meta({ id: 'HerdrLookupWorktreePrInput' })
 
@@ -240,6 +258,7 @@ const HerdrLookupWorktreePrInfoSchema = z
 const HerdrLookupWorktreePrReasonSchema = z
   .enum([
     'not_found',
+    'repo_mismatch',
     'gh_unavailable',
     'unauthenticated',
     'rate_limited',
@@ -253,6 +272,7 @@ const HerdrLookupWorktreePrResultSchema = z
     available: z.boolean(),
     reason: HerdrLookupWorktreePrReasonSchema.optional(),
     error: z.string().optional(),
+    remoteName: z.string().optional(),
     pr: HerdrLookupWorktreePrInfoSchema.nullable(),
   })
   .meta({ id: 'HerdrLookupWorktreePrResult' })
@@ -262,6 +282,8 @@ export const HerdrCheckoutPrWorktreeInputSchema = z
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),
     prNumber: prNumberSchema,
+    remoteName: safeRemoteNameSchema.optional(),
+    expectedRepo: boundedString('expectedRepo', 512).optional(),
     headRefName: boundedString('headRefName', 256).optional(),
     baseRefName: safeGitRefSchema('baseRefName').optional(),
     runSetupScript: z

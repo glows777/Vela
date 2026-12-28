@@ -338,14 +338,30 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
       machine: string | null
       argv: readonly string[]
     }> = []
+    const cmdOk = (stdout: string) => ({
+      stdout,
+      stderr: '',
+      code: 0,
+      timedOut: false,
+    })
     const execCommand: WorktreeCommandExec = async (input) => {
       seenArgvs.push({ machine: input.machine, argv: input.argv })
-      if (input.argv[0] === 'git' && input.argv[1] === 'rev-parse') {
-        return { stdout: '/srv/repo\n', stderr: '', code: 0, timedOut: false }
+      if (input.argv[0] === 'git') {
+        if (input.argv[1] === 'rev-parse') return cmdOk('/srv/repo\n')
+        if (input.argv[1] === 'worktree') {
+          return cmdOk(
+            'worktree /srv/repo\nHEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbranch refs/heads/main\n',
+          )
+        }
+        if (input.argv[1] === 'config') {
+          return cmdOk(
+            'remote.origin.url https://github.com/glows777/Vela.git\n',
+          )
+        }
       }
       if (input.argv[0] === 'gh' && input.argv[3] === '42') {
-        return {
-          stdout: JSON.stringify({
+        return cmdOk(
+          JSON.stringify({
             number: 42,
             url: 'https://github.com/glows777/Vela/pull/42',
             title: 'Add diff quoting',
@@ -356,10 +372,7 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
             author: { login: 'octocat' },
             isCrossRepository: true,
           }),
-          stderr: '',
-          code: 0,
-          timedOut: false,
-        }
+        )
       }
       if (input.argv[0] === 'gh' && input.argv[3] === '404') {
         return {
@@ -389,6 +402,7 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
     })
     expect(found).toEqual({
       available: true,
+      remoteName: 'origin',
       pr: {
         number: 42,
         url: 'https://github.com/glows777/Vela/pull/42',
@@ -445,7 +459,15 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
     git(originDir, ['init', '--bare', '-q'])
     git(scratch, ['clone', '-q', originDir, repoDir])
     writeFileSync(join(repoDir, 'README.md'), 'main baseline\n', 'utf8')
-    git(repoDir, ['add', 'README.md'])
+    mkdirSync(join(repoDir, '.vela'), { recursive: true })
+    const setupScript = join(repoDir, '.vela', 'worktree-setup.sh')
+    writeFileSync(
+      setupScript,
+      '#!/bin/sh\nprintf "%s|%s|%s" "$VELA_WORKTREE_BRANCH" "$VELA_WORKTREE_BASE_REF" "$VELA_WORKTREE_PATH" > "$VELA_WORKTREE_PATH/.setup-marker"\n',
+      'utf8',
+    )
+    chmodSync(setupScript, 0o755)
+    git(repoDir, ['add', 'README.md', '.vela/worktree-setup.sh'])
     git(repoDir, ['commit', '-q', '-m', 'initial'])
     git(repoDir, ['branch', '-M', 'main'])
     git(repoDir, ['push', '-q', '-u', 'origin', 'main'])
@@ -455,15 +477,7 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
     // publish it ONLY under refs/pull/42/head on bare origin, then return primary checkout to clean main.
     git(repoDir, ['checkout', '-q', '-b', 'tmp-fork-pr'])
     writeFileSync(join(repoDir, 'pr42.txt'), 'from fork PR #42\n', 'utf8')
-    mkdirSync(join(repoDir, '.vela'), { recursive: true })
-    const setupScript = join(repoDir, '.vela', 'worktree-setup.sh')
-    writeFileSync(
-      setupScript,
-      '#!/bin/sh\nprintf "%s|%s|%s" "$VELA_WORKTREE_BRANCH" "$VELA_WORKTREE_BASE_REF" "$VELA_WORKTREE_PATH" > "$VELA_WORKTREE_PATH/.setup-marker"\n',
-      'utf8',
-    )
-    chmodSync(setupScript, 0o755)
-    git(repoDir, ['add', 'pr42.txt', '.vela/worktree-setup.sh'])
+    git(repoDir, ['add', 'pr42.txt'])
     git(repoDir, ['commit', '-q', '-m', 'PR 42 commit'])
     const pr42Sha = git(repoDir, ['rev-parse', 'HEAD'])
     git(repoDir, ['push', '-q', 'origin', 'HEAD:refs/pull/42/head'])
@@ -518,20 +532,16 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
     expect(second.worktreePath).not.toBe(first.worktreePath)
     expect(second.commitSha).toBe(pr42Sha)
 
-    // Failing setup script in PR #43 rolls back BOTH worktree directory AND fetched local branch.
+    // Failing trusted setup script in primary checkout rolls back BOTH worktree directory AND fetched local branch.
     git(repoDir, ['checkout', '-q', '-b', 'tmp-pr43'])
-    mkdirSync(join(repoDir, '.vela'), { recursive: true })
-    writeFileSync(
-      join(repoDir, '.vela', 'worktree-setup.sh'),
-      '#!/bin/sh\necho "boom" >&2\nexit 1\n',
-      'utf8',
-    )
-    chmodSync(join(repoDir, '.vela', 'worktree-setup.sh'), 0o755)
-    git(repoDir, ['add', '.vela/worktree-setup.sh'])
-    git(repoDir, ['commit', '-q', '-m', 'PR 43 failing setup'])
+    writeFileSync(join(repoDir, 'pr43.txt'), 'pr43\n', 'utf8')
+    git(repoDir, ['add', 'pr43.txt'])
+    git(repoDir, ['commit', '-q', '-m', 'PR 43 commit'])
     git(repoDir, ['push', '-q', 'origin', 'HEAD:refs/pull/43/head'])
     git(repoDir, ['checkout', '-q', 'main'])
     git(repoDir, ['branch', '-q', '-D', 'tmp-pr43'])
+    writeFileSync(setupScript, '#!/bin/sh\necho "boom" >&2\nexit 1\n', 'utf8')
+    chmodSync(setupScript, 0o755)
 
     await expect(
       svc.checkoutPrWorktree({
@@ -553,19 +563,14 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
     const branchesAfterFail = git(repoDir, ['branch', '--list', 'pr/43*'])
     expect(branchesAfterFail).toBe('')
 
-    // Clean up created worktrees through service.
-    await svc.removeWorktree({
-      machine: null,
-      worktreePath: first.worktreePath,
-      deleteBranch: true,
-      force: true,
-    })
-    await svc.removeWorktree({
-      machine: null,
-      worktreePath: second.worktreePath,
-      deleteBranch: true,
-      force: true,
-    })
+    for (const wt of [first, second]) {
+      await svc.removeWorktree({
+        machine: null,
+        worktreePath: wt.worktreePath,
+        deleteBranch: true,
+        force: true,
+      })
+    }
   }, 20_000)
 
   test('executes remote SSH checkoutPrWorktree using strict argv arrays via machineExec and validates IPC schemas', async () => {
@@ -593,7 +598,12 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
       if (cmd === 'git') {
         if (a1 === 'rev-parse' && a2 === '--show-toplevel')
           return ok('/srv/app\n')
-        if (a1 === 'remote') return ok('git@github.com:glows777/Vela.git\n')
+        if (a1 === 'worktree')
+          return ok(
+            'worktree /srv/app\nHEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbranch refs/heads/main\n',
+          )
+        if (a1 === 'config')
+          return ok('remote.origin.url git@github.com:glows777/Vela.git\n')
         if (a1 === 'show-ref') return ok('', 1)
         if (a1 === 'rev-parse' && a2 === '--verify')
           return ok(`${'a'.repeat(40)}\n`)

@@ -11,7 +11,11 @@ import type {
   HerdrLookupWorktreePrInfo,
   HerdrLookupWorktreePrResult,
 } from '../../shared/herdr-worktree.ts'
-import { parsePrInput, prRefMatchesResolvedUrl } from '../../shared/pr-ref.ts'
+import {
+  formatExpectedPrRepo,
+  parsePrInput,
+  prRefMatchesResolvedUrl,
+} from '../../shared/pr-ref.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { errorMessage } from '../errors.ts'
@@ -201,9 +205,10 @@ export function PrCheckoutDialog({
   ).trim()
 
   const parsedPr = useMemo(() => parsePrInput(prInput), [prInput])
+  const expectedRepo = useMemo(() => formatExpectedPrRepo(parsedPr), [parsedPr])
   const lookupKey =
     open && parsedPr && effectiveFolder
-      ? `${effectiveMachineOrNull ?? ''}::${effectiveFolder}::${parsedPr.number}`
+      ? `${effectiveMachineOrNull ?? ''}::${effectiveFolder}::${parsedPr.number}::${expectedRepo ?? ''}`
       : ''
 
   useEffect(() => {
@@ -218,7 +223,7 @@ export function PrCheckoutDialog({
         loading: false,
         result: {
           available: false,
-          reason: 'gh_unavailable',
+          reason: expectedRepo ? 'repo_mismatch' : 'gh_unavailable',
           pr: null,
         },
         error: null,
@@ -237,6 +242,7 @@ export function PrCheckoutDialog({
         machine: effectiveMachineOrNull,
         repoPath: effectiveFolder,
         prNumber: parsedPr.number,
+        ...(expectedRepo ? { expectedRepo } : {}),
       }).then(
         (result) => {
           if (lookupSeqRef.current !== seq) return
@@ -263,7 +269,14 @@ export function PrCheckoutDialog({
       window.clearTimeout(timer)
       lookupSeqRef.current += 1
     }
-  }, [open, lookupKey, parsedPr, effectiveFolder, effectiveMachineOrNull])
+  }, [
+    open,
+    lookupKey,
+    parsedPr,
+    expectedRepo,
+    effectiveFolder,
+    effectiveMachineOrNull,
+  ])
 
   const agentOptions = useMemo(
     () =>
@@ -280,10 +293,12 @@ export function PrCheckoutDialog({
   const resolvedPr = currentLookup?.result?.available
     ? currentLookup.result.pr
     : null
+  const resolvedRemoteName = currentLookup?.result?.remoteName
   const repoMismatch = Boolean(
-    parsedPr &&
-      resolvedPr &&
-      !prRefMatchesResolvedUrl(parsedPr, resolvedPr.url),
+    currentLookup?.result?.reason === 'repo_mismatch' ||
+      (parsedPr &&
+        resolvedPr &&
+        !prRefMatchesResolvedUrl(parsedPr, resolvedPr.url)),
   )
   const fallbackDirectGit = Boolean(
     currentLookup &&
@@ -291,12 +306,33 @@ export function PrCheckoutDialog({
       currentLookup.result &&
       !currentLookup.result.available &&
       (currentLookup.result.reason === 'gh_unavailable' ||
-        currentLookup.result.reason === 'unauthenticated'),
+        currentLookup.result.reason === 'unauthenticated') &&
+      (!expectedRepo || Boolean(resolvedRemoteName)),
   )
   const lookupBlockingError = (() => {
-    if (repoMismatch && parsedPr?.owner && parsedPr.repo) {
+    if (repoMismatch) {
+      if (parsedPr?.owner && parsedPr.repo) {
+        return t('herdr.prCheckout.repoMismatch', {
+          repo: `${parsedPr.owner}/${parsedPr.repo}`,
+        })
+      }
+      return currentLookup?.result?.error || t('herdr.prCheckout.lookupFailed')
+    }
+    if (
+      expectedRepo &&
+      !resolvedRemoteName &&
+      currentLookup &&
+      !currentLookup.loading &&
+      currentLookup.result &&
+      !currentLookup.result.available &&
+      (currentLookup.result.reason === 'gh_unavailable' ||
+        currentLookup.result.reason === 'unauthenticated')
+    ) {
       return t('herdr.prCheckout.repoMismatch', {
-        repo: `${parsedPr.owner}/${parsedPr.repo}`,
+        repo:
+          parsedPr?.owner && parsedPr.repo
+            ? `${parsedPr.owner}/${parsedPr.repo}`
+            : expectedRepo,
       })
     }
     if (currentLookup?.error) return currentLookup.error
@@ -344,10 +380,13 @@ export function PrCheckoutDialog({
     setCheckingOut(true)
     setCheckoutError(null)
     try {
+      const checkoutExpectedRepo = resolvedPr?.url || expectedRepo
       const created = await checkoutFn({
         machine: effectiveMachineOrNull,
         repoPath: effectiveFolder,
         prNumber: parsedPr.number,
+        ...(resolvedRemoteName ? { remoteName: resolvedRemoteName } : {}),
+        ...(checkoutExpectedRepo ? { expectedRepo: checkoutExpectedRepo } : {}),
         ...(resolvedPr?.headRefName
           ? { headRefName: resolvedPr.headRefName }
           : {}),
