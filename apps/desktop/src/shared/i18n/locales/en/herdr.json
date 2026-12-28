@@ -566,10 +566,17 @@
   "herdr.startup.step.sending": "Sending message",
   "herdr.startup.step.starting": "Starting {engine}",
   "herdr.subagent.back": "Back to subagents",
+  "herdr.subagent.backgroundKind": "background",
   "herdr.subagent.closeAria": "Close subagents panel",
+  "herdr.subagent.collapsePrompt": "Show less",
   "herdr.subagent.copiedLog": "Copied",
   "herdr.subagent.copyLog": "Copy log",
+  "herdr.subagent.earlierTruncated": "Showing latest {count} lines",
+  "herdr.subagent.expandPrompt": "Show full task",
   "herdr.subagent.listAria": "Subagents",
+  "herdr.subagent.loadFailed": "Couldn't load subagent transcript",
+  "herdr.subagent.loadingTranscript": "Loading subagent transcript…",
+  "herdr.subagent.missingTranscript": "No sidechain transcript available for this subagent.",
   "herdr.subagent.openTerminal": "Terminal",
   "herdr.subagent.pillRecent": {
     "one": "{count} subagent",
@@ -580,9 +587,15 @@
     "other": "{count} subagents running"
   },
   "herdr.subagent.promptLabel": "Task",
+  "herdr.subagent.readOnly": "Read-only",
   "herdr.subagent.statusDone": "Done",
   "herdr.subagent.statusError": "Failed",
   "herdr.subagent.statusRunning": "Running",
+  "herdr.subagent.teammateKind": "teammate",
+  "herdr.subagent.toolCalls": {
+    "one": "{count} tool call",
+    "other": "{count} tool calls"
+  },
   "herdr.subagent.waitingOutput": "Waiting for subagent output…",
   "herdr.terminal.connecting": "Connecting…",
   "herdr.terminal.controlsAria": "Terminal display controls",

@@ -4,7 +4,7 @@
  * and worktree services). Kept strictly free of `electron` imports.
  */
 
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Message } from '../../shared/bridge.ts'
 import type {
@@ -59,12 +59,15 @@ import type {
 } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
 import { createHerdrLifecycleServices } from './snooze-wiring.ts'
+import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
+import { HerdrSubagentTranscriptService } from './subagent-transcript.ts'
 import { HerdrTranscriptSearchService } from './transcript-search.ts'
 import {
   HerdrTranscriptService,
   type HerdrTranscriptServiceOptions,
   type VelaMessagesFetcher,
 } from './transcript-service.ts'
+import { createClientIO } from './transcript-watch.ts'
 import {
   extractLatestAssistantErrorCandidate,
   HerdrTransportRetryService,
@@ -130,6 +133,7 @@ export type HerdrRuntimeServices = {
   readonly sleepService: HerdrSleepService
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
+  readonly activeSubagentsService: HerdrActiveSubagentsService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
@@ -288,6 +292,30 @@ export function createHerdrRuntimeServices(params: {
     agyDataDir: extras?.transcriptOptions?.agyDataDir,
     io: extras?.transcriptOptions?.io,
   })
+  const transcriptHomeDir =
+    extras?.transcriptOptions?.homeDir ?? options?.home ?? homedir()
+  const agyDataDir =
+    extras?.transcriptOptions?.agyDataDir ??
+    process.env.ANTIGRAVITY_APP_DATA_DIR
+  const sharedTranscriptIo =
+    extras?.transcriptOptions?.io ??
+    createClientIO(client, transcriptHomeDir, agyDataDir)
+  const subagentTranscriptService = new HerdrSubagentTranscriptService({
+    io: sharedTranscriptIo,
+    resolveLiveTarget: async (address) => {
+      const resolved = await resolveActiveBinding(address)
+      if (!resolved) return null
+      return {
+        engine: resolved.binding.engine,
+        binding: resolved.binding,
+        machine: resolved.terminal.machine,
+        cwd: resolved.terminal.foreground?.cwd || resolved.terminal.cwd,
+        isArchived: false,
+      }
+    },
+    resolveArchivedTarget: (archiveId) =>
+      archiveService.resolveArchivedSubagentTarget(archiveId),
+  })
   const transcriptMetaCache = new Map<
     string,
     { permissionMode?: string; messageCount: number }
@@ -375,6 +403,7 @@ export function createHerdrRuntimeServices(params: {
   const {
     sleepService,
     ongoingService,
+    activeSubagentsService,
     snoozeService,
     withPtyReclamation,
     launchTerminalWithReclamation,
@@ -397,6 +426,7 @@ export function createHerdrRuntimeServices(params: {
     userDataDir: extras?.userDataDir,
     homeDir: options?.home,
     transcriptHomeDir: extras?.transcriptOptions?.homeDir,
+    agyDataDir,
     env: options?.env,
     velaAgentDir: extras?.velaAgentDir,
   })
@@ -409,6 +439,10 @@ export function createHerdrRuntimeServices(params: {
         isTerminalSnoozed: (address) => snoozeService.isSnoozed(address),
         awaitSnoozeCheck: (address) =>
           snoozeService.awaitPendingEvaluation(address),
+        isTerminalActiveSubagents: (address) =>
+          activeSubagentsService.hasActiveSubagents(address),
+        awaitActiveSubagentsCheck: (address) =>
+          activeSubagentsService.checkHasActiveSubagentsFresh(address),
         getSettings,
       })
     : undefined
@@ -447,6 +481,7 @@ export function createHerdrRuntimeServices(params: {
     branchService,
     scheduledSendService,
     archiveService,
+    subagentTranscriptService,
     transcriptSearchService,
     permissionService,
     worktreeService,
@@ -469,6 +504,7 @@ export function createHerdrRuntimeServices(params: {
     checkpointStore,
     sleepService,
     ongoingService,
+    activeSubagentsService,
     transportRetryService,
     scheduledSendService,
     snoozeService,
@@ -489,6 +525,7 @@ export function createHerdrRuntimeServices(params: {
       sleepService.dispose()
       snoozeService.dispose()
       ongoingService.dispose()
+      activeSubagentsService.dispose()
       transportRetryService.dispose()
       notificationController?.dispose()
       modelControlService.dispose()

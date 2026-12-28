@@ -122,6 +122,16 @@ export function HerdrChatView({
   const isAgent = classifyHerdrTerminal(terminal, sleepState) === 'agent'
   const isBindable = isBindableHerdrTerminal(terminal, sleepState)
   const isWorking = isLive && terminal.status?.state === 'working'
+  const rawActiveSubagents = snapshot?.activeSubagents?.[terminal.address]
+  const activeSubagents =
+    isLive &&
+    !sleepState &&
+    !snapshot?.snoozed?.[terminal.address] &&
+    terminal.status?.state !== 'blocked' &&
+    terminal.status?.state !== 'error' &&
+    (rawActiveSubagents?.count ?? 0) > 0
+      ? rawActiveSubagents
+      : undefined
   const autoTranscript = useHerdrTranscript(terminal, !tier1Content, sleepState)
   const boundTranscript =
     autoTranscript.state?.binding.kind !== 'unbound'
@@ -672,7 +682,9 @@ export function HerdrChatView({
                     isFreshEmpty={isEmptyLaunch}
                     showSubagents={!isEmptyLaunch && !startupState}
                     showLiveStatus={
-                      isWorking && !isStartingLaunch && !startupState
+                      (isWorking || Boolean(activeSubagents)) &&
+                      !isStartingLaunch &&
+                      !startupState
                     }
                     onRefreshTranscript={autoTranscript.refresh}
                     onSelectTerminal={onSelectTerminal}

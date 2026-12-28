@@ -40,6 +40,7 @@ import {
 import type { HerdrScheduledSendService } from './scheduled-send.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
+import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
 import type { HerdrTranscriptSearchService } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
@@ -56,6 +57,7 @@ export type HerdrRuntime = {
   readonly sleepService: HerdrSleepService
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
+  readonly activeSubagentsService: HerdrActiveSubagentsService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
   readonly archiveService: HerdrArchiveService
@@ -205,6 +207,7 @@ export function createHerdrRuntime(
     sleepService,
     snoozeService,
     ongoingService,
+    activeSubagentsService,
     transportRetryService,
     scheduledSendService,
     archiveService,
@@ -260,6 +263,7 @@ export function createHerdrRuntime(
     sleepService.forgetTerminal(address)
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
+    activeSubagentsService.forgetTerminal(address)
     transportRetryService.cancel(address)
     intelligenceService.replySuggestionService.cancelTerminal(address)
   })
@@ -315,6 +319,7 @@ export function createHerdrRuntime(
     sleepService.observeSnapshot(snapshot)
     snoozeService.observeSnapshot(snapshot)
     ongoingService.observeSnapshot(snapshot)
+    activeSubagentsService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
     notificationController?.observeSnapshot(snapshot)
@@ -334,6 +339,7 @@ export function createHerdrRuntime(
     sleepService,
     snoozeService,
     ongoingService,
+    activeSubagentsService,
     transportRetryService,
     scheduledSendService,
     archiveService,
@@ -422,6 +428,7 @@ export function createHerdrRuntime(
         paused = true
         sleepService.setPaused(true)
         ongoingService.setPaused(true)
+        activeSubagentsService.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         presence.clearActive()
@@ -433,6 +440,7 @@ export function createHerdrRuntime(
       if (wasPaused) {
         sleepService.setPaused(false)
         ongoingService.setPaused(false)
+        activeSubagentsService.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
       }

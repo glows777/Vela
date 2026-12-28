@@ -326,6 +326,8 @@ export type BridgeWebhookNotifierOptions = {
   isHerdrFrontmost?: () => Promise<boolean>
   isTerminalSnoozed?: (address: string) => boolean
   awaitSnoozeCheck?: (address: string) => Promise<boolean>
+  isTerminalActiveSubagents?: (address: string) => boolean
+  awaitActiveSubagentsCheck?: (address: string) => Promise<boolean>
   env?: Record<string, string | undefined>
   onDeliveryError?: (channel: BridgeNotificationChannel, error: unknown) => void
 }
@@ -358,6 +360,8 @@ export class BridgeWebhookNotifier {
       },
       isTerminalSnoozed: options.isTerminalSnoozed,
       awaitSnoozeCheck: options.awaitSnoozeCheck,
+      isTerminalActiveSubagents: options.isTerminalActiveSubagents,
+      awaitActiveSubagentsCheck: options.awaitActiveSubagentsCheck,
       env: options.env,
     })
   }

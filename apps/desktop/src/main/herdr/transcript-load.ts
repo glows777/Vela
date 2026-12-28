@@ -37,6 +37,7 @@ import {
   createTranscriptSlashEchoTracker,
   type HerdrSlashEchoTracker,
 } from './slash-echo.ts'
+import { settleParsedTranscript } from './subagent-transcript.ts'
 import { sanitizeTranscriptError } from './transcript-byte-io.ts'
 import { projectTranscriptStateForTerminal } from './transcript-projection.ts'
 import {
@@ -206,9 +207,12 @@ async function loadFileTranscriptState(input: {
       ...(input.pageSize ? { pageSize: input.pageSize } : {}),
     })
   try {
-    const parsed = input.cachedReader
-      ? await reader.tail()
-      : await reader.open()
+    const parsed = await settleParsedTranscript(
+      input.cachedReader ? await reader.tail() : await reader.open(),
+      input.binding,
+      input.terminal.machine,
+      input.io,
+    )
     return {
       state: parsedToTranscriptState(
         input.address,
@@ -698,7 +702,12 @@ export async function executeLoadEarlier(input: {
     let state: HerdrTranscriptState<Message>
     let failed = false
     try {
-      const parsed = await cached.reader.loadEarlier()
+      const parsed = await settleParsedTranscript(
+        await cached.reader.loadEarlier(),
+        cached.binding,
+        terminal?.machine ?? null,
+        io,
+      )
       const base = parsedToTranscriptState(
         address,
         cached.binding,

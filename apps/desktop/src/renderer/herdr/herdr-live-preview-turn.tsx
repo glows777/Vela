@@ -8,10 +8,17 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { DisplayMessage } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import type {
+  HerdrActiveSubagentsState,
   HerdrLivePreviewPhase,
   HerdrLivePreviewSource,
+  HerdrSnapshot,
   HerdrTerminal,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
+import {
+  hasActiveSubagentWork,
+  terminalProjectionContext,
+} from '../../shared/herdr-projectors/terminal-classify.ts'
 import { isInteractiveQuestionToolName } from '../../shared/herdr-projectors/turn-merge.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
@@ -38,6 +45,7 @@ import {
 import { chatStyles } from './herdr-chat-styles.ts'
 import { HerdrFileCards } from './herdr-file-cards.tsx'
 import type { extractHcReports } from './herdr-hc-reports.ts'
+import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
 import { HerdrWorkedDivider } from './herdr-worked-divider.tsx'
 import {
   type HerdrRevealStore,
@@ -348,15 +356,36 @@ export function HerdrLivePreviewLeaf({
 /** Smooth `0fr <-> 1fr` disclosure for the Herdr live working status row (zero 28px jump on settle). */
 export function HerdrLiveStatusRow({
   terminal,
+  activeSubagents,
   visible = true,
 }: {
   terminal: HerdrTerminal
+  activeSubagents?: HerdrActiveSubagentsState
   visible?: boolean
 }) {
   const { t } = useI18n()
-  const startedMs = terminal.status_ms
+  const mainWorking = terminal.status?.state === 'working'
+  const bgSubagentCount = activeSubagents?.count ?? 0
+  const bgWorking =
+    !mainWorking &&
+    bgSubagentCount > 0 &&
+    terminal.state === 'live' &&
+    terminal.status?.state !== 'blocked' &&
+    terminal.status?.state !== 'error'
+  const earliestBgMs = bgWorking
+    ? activeSubagents?.entries.reduce<number | undefined>(
+        (min, entry) =>
+          entry.launchedAtMs > 0
+            ? min === undefined
+              ? entry.launchedAtMs
+              : Math.min(min, entry.launchedAtMs)
+            : min,
+        undefined,
+      )
+    : undefined
+  const startedMs = mainWorking ? terminal.status_ms : earliestBgMs
   const [now, setNow] = useState(() => Date.now())
-  const isWorking = visible && terminal.status?.state === 'working'
+  const isWorking = visible && (mainWorking || bgWorking)
   const lastAddressRef = useRef(terminal.address)
   const lastContentRef = useRef<{
     markState: ReturnType<typeof resolveHerdrLiveStatus>['state']
@@ -378,7 +407,7 @@ export function HerdrLiveStatusRow({
     return () => clearInterval(timer)
   }, [isWorking, startedMs])
 
-  if (isWorking && terminal.status) {
+  if (isWorking && mainWorking && terminal.status) {
     const recordCount = Object.keys(terminal.records).length
     const elapsed = startedMs ? formatHerdrElapsed(now - startedMs, t) : ''
     const rawTitle = terminal.status.title
@@ -394,6 +423,22 @@ export function HerdrLiveStatusRow({
       liveLabel,
       progress: terminal.status.progress,
       recordCount,
+      elapsed,
+    }
+  } else if (isWorking && bgWorking) {
+    const elapsed = startedMs ? formatHerdrElapsed(now - startedMs, t) : ''
+    const first = activeSubagents?.entries[0]
+    const liveLabel =
+      bgSubagentCount === 1
+        ? first?.description ||
+          first?.name ||
+          t('herdr.subagent.pillRunning', { count: 1 })
+        : t('herdr.subagent.pillRunning', { count: bgSubagentCount })
+    lastContentRef.current = {
+      markState: 'working',
+      liveLabel,
+      progress: null,
+      recordCount: 0,
       elapsed,
     }
   }
@@ -420,6 +465,53 @@ export function HerdrLiveStatusRow({
         ) : null}
       </div>
     </Collapsible>
+  )
+}
+
+export function HerdrChatLiveFooter({
+  terminal,
+  boundTranscript,
+  snapshot,
+  isGuiChat,
+  isWorking,
+  showSubagents,
+  showLiveStatus,
+  onRefreshTranscript,
+  onSelectTerminal,
+}: {
+  terminal: HerdrTerminal
+  boundTranscript: HerdrTranscriptState | null
+  snapshot?: HerdrSnapshot
+  isGuiChat: boolean
+  isWorking: boolean
+  showSubagents: boolean
+  showLiveStatus: boolean
+  onRefreshTranscript?: () => Promise<void>
+  onSelectTerminal?: (address: string) => void
+}) {
+  const ctx = terminalProjectionContext(terminal, snapshot)
+  const activeSubagents = hasActiveSubagentWork(terminal, ctx)
+    ? ctx.activeSubagents
+    : undefined
+  return (
+    <>
+      {isGuiChat && showSubagents ? (
+        <HerdrSubagentPill
+          terminal={terminal}
+          messages={boundTranscript?.messages ?? []}
+          isWorking={isWorking}
+          snapshot={snapshot}
+          activeSubagents={activeSubagents}
+          onRefreshTranscript={onRefreshTranscript}
+          onSelectTerminal={onSelectTerminal}
+        />
+      ) : null}
+      <HerdrLiveStatusRow
+        terminal={terminal}
+        activeSubagents={activeSubagents}
+        visible={isGuiChat && showLiveStatus}
+      />
+    </>
   )
 }
 

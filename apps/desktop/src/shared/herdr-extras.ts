@@ -10,6 +10,7 @@ import type { HerdrWorktreeBridge } from './herdr-worktree.ts'
 
 export type * from './herdr-search-perm.ts'
 export type * from './herdr-snooze-ongoing.ts'
+export type * from './herdr-subagent.ts'
 export type * from './herdr-worktree.ts'
 
 export type HerdrScheduledSend = {

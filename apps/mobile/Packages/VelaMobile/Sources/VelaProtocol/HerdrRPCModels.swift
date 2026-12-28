@@ -91,6 +91,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case detach(streamId: String)
     case setActiveTerminal(terminal: String?)
     case getTranscript(terminal: String, watch: Bool = true)
+    case getSubagentTranscript(input: HerdrSubagentTranscriptInput)
     case unwatchTranscript(terminal: String)
     case loadEarlierTranscript(terminal: String)
     case listTranscriptCandidates(terminal: String)
@@ -227,6 +228,9 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode("getTranscript", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
             try container.encode(watch, forKey: .watch)
+        case .getSubagentTranscript(let input):
+            try container.encode("getSubagentTranscript", forKey: .method)
+            try container.encode(input, forKey: .input)
         case .unwatchTranscript(let terminal):
             try container.encode("unwatchTranscript", forKey: .method)
             try container.encode(terminal, forKey: .terminal)

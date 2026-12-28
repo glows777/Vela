@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Subagent Live Pill Extraction & ANSI Stripping
+// MARK: - Subagent Live Pill Extraction, Sidechain Formatting & ANSI Stripping
 // Pure Swift counterpart to `apps/desktop/src/renderer/herdr/herdr-subagent-pill.tsx`.
 
 public struct HerdrSubagentItem: Sendable, Equatable, Identifiable {
@@ -11,9 +11,11 @@ public struct HerdrSubagentItem: Sendable, Equatable, Identifiable {
     }
 
     public var id: String
+    public var toolUseId: String?
     public var title: String
     public var agentKind: String
     public var status: Status
+    public var background: Bool
     public var prompt: String
     public var output: String
     public var startedAtMs: Int64?
@@ -22,9 +24,11 @@ public struct HerdrSubagentItem: Sendable, Equatable, Identifiable {
 
     public init(
         id: String,
+        toolUseId: String? = nil,
         title: String,
         agentKind: String = "",
         status: Status,
+        background: Bool = false,
         prompt: String = "",
         output: String = "",
         startedAtMs: Int64? = nil,
@@ -32,9 +36,11 @@ public struct HerdrSubagentItem: Sendable, Equatable, Identifiable {
         childTerminalAddress: String? = nil
     ) {
         self.id = id
+        self.toolUseId = toolUseId
         self.title = title
         self.agentKind = agentKind
         self.status = status
+        self.background = background
         self.prompt = prompt
         self.output = output
         self.startedAtMs = startedAtMs
@@ -73,19 +79,31 @@ public enum HerdrSubagentExtractor {
         )
     }
 
-    /// Extracts active and recent subagents from transcript tool calls and child `HerdrTerminal`s
-    /// whose `parent == parentAddress`.
+    /// Extracts active and recent subagents from transcript tool calls, active background
+    /// subagent keep-alive entries, and child `HerdrTerminal`s (`parent == parentAddress`).
     public static func extract(
         from turns: [CanonicalTurn],
         isWorking: Bool,
         snapshot: HerdrSnapshot?,
-        parentAddress: String
+        parentAddress: String,
+        activeSubagents: HerdrActiveSubagentsState? = nil
     ) -> [HerdrSubagentItem] {
         var items: [HerdrSubagentItem] = []
         var seenIds = Set<String>()
+        var matchedActiveIds = Set<String>()
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let fallbackIso = ISO8601DateFormatter()
+
+        let activeEntries = activeSubagents?.entries
+            ?? snapshot?.activeSubagents?[parentAddress]?.entries
+            ?? []
+        var activeByCallId: [String: HerdrActiveSubagentEntry] = [:]
+        for entry in activeEntries {
+            if let callId = entry.callId, !callId.isEmpty {
+                activeByCallId[callId] = entry
+            }
+        }
 
         for turn in turns where turn.message.role == .assistant {
             let startedAtMs: Int64? = {
@@ -101,6 +119,11 @@ public enum HerdrSubagentExtractor {
                 let id = "tool:\(tool.id)"
                 guard seenIds.insert(id).inserted else { continue }
 
+                let activeMatch = activeByCallId[tool.id]
+                if let activeMatch {
+                    matchedActiveIds.insert(activeMatch.id)
+                }
+
                 let prompt = readInputString(
                     tool.input,
                     keys: ["prompt", "task", "instructions", "message", "query"]
@@ -110,8 +133,13 @@ public enum HerdrSubagentExtractor {
                     keys: ["subagent_type", "agent", "agent_type", "role", "model"]
                 )
                 let title = deriveTitle(tool: tool, prompt: prompt)
+                let isBg = tool.background == true || activeMatch != nil
+                let isBgRunning = activeMatch != nil
+                    || (tool.background == true && (tool.status == .running || tool.status == .pending))
                 let status: HerdrSubagentItem.Status
-                if tool.status == .running || tool.status == .pending {
+                if isBgRunning {
+                    status = .running
+                } else if tool.status == .running || tool.status == .pending {
                     status = isWorking ? .running : .done
                 } else if tool.status == .error || tool.isError == true {
                     status = .error
@@ -121,16 +149,46 @@ public enum HerdrSubagentExtractor {
                 items.append(
                     HerdrSubagentItem(
                         id: id,
+                        toolUseId: tool.id,
                         title: title,
                         agentKind: agentKind,
                         status: status,
+                        background: isBg,
                         prompt: prompt,
                         output: extractOutputText(from: tool),
-                        startedAtMs: startedAtMs,
+                        startedAtMs: activeMatch?.launchedAtMs ?? startedAtMs,
                         durationMs: tool.durationMs
                     )
                 )
             }
+        }
+
+        for entry in activeEntries where !matchedActiveIds.contains(entry.id) {
+            let id = entry.callId.map { "tool:\($0)" } ?? "active:\(entry.id)"
+            guard seenIds.insert(id).inserted else { continue }
+            let rawTitle = (entry.kind == .claudeTeammate ? entry.name : nil)
+                ?? entry.description
+                ?? entry.name
+                ?? entry.agentId
+            let title = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Subagent"
+            let kindLabel: String = switch entry.kind {
+            case .claudeTeammate: "teammate"
+            case .claudeBg: "background"
+            case .pi: "pi"
+            case .agy: "agy"
+            case .codex: "codex"
+            }
+            items.append(
+                HerdrSubagentItem(
+                    id: id,
+                    toolUseId: entry.callId,
+                    title: title.isEmpty ? "Subagent" : title,
+                    agentKind: kindLabel,
+                    status: .running,
+                    background: true,
+                    startedAtMs: entry.launchedAtMs > 0 ? entry.launchedAtMs : nil
+                )
+            )
         }
 
         let childTerminals = (snapshot?.terminals ?? []).filter { $0.parent == parentAddress }
@@ -166,6 +224,68 @@ public enum HerdrSubagentExtractor {
         let nonRunning = items.filter { $0.status != .running }
         let keepRecent = max(0, maxDisplayedSubagents - running.count)
         return Array(nonRunning.suffix(keepRecent)) + running
+    }
+
+    /// Counts total tool calls across a sidechain subagent's canonical turns.
+    public static func countToolCalls(in turns: [CanonicalTurn]) -> Int {
+        var count = 0
+        for turn in turns {
+            for seg in turn.segments {
+                if case .steps(_, let group) = seg {
+                    for item in group.items {
+                        if case .tool = item { count += 1 }
+                    }
+                }
+            }
+        }
+        return count
+    }
+
+    /// Formats a ready sidechain subagent transcript into plain text for Copy Log.
+    public static func formatTranscriptForCopy(
+        _ result: HerdrSubagentTranscriptResult,
+        fallbackOutput: String
+    ) -> String {
+        guard result.status == .ready else { return fallbackOutput }
+        let turns = result.canonicalTurns ?? result.messages.map {
+            HerdrChatHelpers.canonicalTurn(for: $0)
+        }
+        var parts: [String] = []
+        for turn in turns {
+            if turn.message.role == .user {
+                let text = turn.resolvedDisplayText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { parts.append("Task:\n\(text)") }
+                continue
+            }
+            for seg in turn.segments {
+                switch seg {
+                case .steps(_, let group):
+                    for item in group.items {
+                        switch item {
+                        case .tool(_, let call):
+                            let arg = readInputString(
+                                call.input,
+                                keys: ["path", "file_path", "command", "pattern", "query", "description"]
+                            )
+                            let header = arg.isEmpty ? "[\(call.name)]" : "[\(call.name)] \(arg)"
+                            let out = extractOutputText(from: call)
+                            parts.append(out.isEmpty ? header : "\(header)\n\(out)")
+                        case .commentary(_, let text):
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { parts.append(trimmed) }
+                        case .thought:
+                            break
+                        }
+                    }
+                case .markdown(_, let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { parts.append(trimmed) }
+                case .image:
+                    break
+                }
+            }
+        }
+        return parts.isEmpty ? fallbackOutput : parts.joined(separator: "\n\n")
     }
 
     private static func collectTools(from turn: CanonicalTurn) -> [MessageToolCall] {
