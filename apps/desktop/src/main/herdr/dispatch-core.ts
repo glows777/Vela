@@ -171,15 +171,21 @@ export async function dispatchHerdrCoreRequest(
         extras?.snoozeService?.cancelOnManualInput(targetAddress)
       }
       await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
+      const piggyback = extras?.prepareProjectMainSend?.(
+        targetAddress,
+        req.text,
+      )
+      const withUpdates = piggyback ? piggyback.wireText : req.text
       const text = shouldCloseMentionForAddress(client, targetAddress)
-        ? closeMention(req.text)
-        : req.text
+        ? closeMention(withUpdates)
+        : withUpdates
       const preEcho = transcriptService
         ? await captureSlashEchoBeforeSend(client, targetAddress, text)
         : null
       const result = await deliverTerminalPrompt(client, targetAddress, text, {
         sendOpts: req.opts,
       })
+      piggyback?.onDelivered()
       if (preEcho) transcriptService?.scheduleSlashEcho(targetAddress, preEcho)
       transcriptService?.notifySent(targetAddress)
       return result

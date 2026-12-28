@@ -13,12 +13,14 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   type ProjectNotificationEvent,
+  type ProjectPendingMainUpdate,
   type ProjectRecord,
   type ProjectRoutineRunRecord,
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
+import type { HerdrMainSendDecorator } from '../herdr/submit-guard.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { HandoffMainResult } from './handoff.ts'
@@ -63,6 +65,7 @@ import type {
   ProjectsControllerLockOptions,
 } from './socket-lock.ts'
 import type { ProjectStore } from './store.ts'
+import { isErroredFinishedTerminal } from './thread-status.ts'
 
 export type ProjectRuntimeHerdrHost = {
   readonly client: ProjectHerdrClient
@@ -91,6 +94,7 @@ export type ProjectRuntimeHerdrHost = {
     checkHasActiveSubagentsFresh(address: string): Promise<boolean>
   } | null
   readonly approval?: ProjectApprovalAdapter | null
+  setProjectMainSendDecorator?(decorator: HerdrMainSendDecorator | null): void
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
 }
 
@@ -109,6 +113,11 @@ export type ProjectRuntimeEvent =
   | { type: 'wake_events'; events: ReconcileWakeEvent[] }
   | { type: 'routine_run'; record: ProjectRoutineRunRecord }
   | { type: 'project_notification'; notification: ProjectNotificationEvent }
+  | {
+      type: 'pending_main_updates_changed'
+      projectSlug: string
+      updates: ProjectPendingMainUpdate[]
+    }
   | ProjectOrchestratorEvent
   | ProjectSleepPolicyEvent
   | ProjectP2PGatewayEvent
@@ -204,10 +213,91 @@ export function buildReconcileTriggerSignature(
   ].join('|')
 }
 
+export async function collectWaitingHumanFailureWakes(ctx: {
+  result: ReconcileResult
+  snapshot: HerdrSnapshot
+  store: ProjectStore
+  activeWakeKeyByThread: ReadonlyMap<string, string>
+  now: number
+}): Promise<ReconcileWakeEvent[]> {
+  if (ctx.result.projects.length === 0) return []
+  const emittedKeys = new Set(
+    ctx.result.wakeEvents.map((e) => `${e.projectSlug}:${e.threadId}`),
+  )
+  const terminalByAddr = new Map(
+    ctx.snapshot.terminals.map((t) => [t.address, t]),
+  )
+  const synthesized: ReconcileWakeEvent[] = []
+
+  for (const diff of ctx.result.projects) {
+    const disappearedIds = new Set(diff.disappearedThreads.map((t) => t.id))
+    const threads = await ctx.store
+      .listThreads(diff.projectSlug)
+      .catch(() => [])
+    for (const thread of threads) {
+      if (thread.status !== 'waiting_human') continue
+      const threadKey = `${diff.projectSlug}:${thread.id}`
+      if (emittedKeys.has(threadKey)) continue
+      const prevKind = ctx.activeWakeKeyByThread.get(threadKey)?.split('|')[3]
+      if (prevKind === 'error' || prevKind === 'disappeared') continue
+
+      if (disappearedIds.has(thread.id)) {
+        synthesized.push({
+          projectSlug: diff.projectSlug,
+          projectId: diff.projectId,
+          threadId: thread.id,
+          threadTitle: thread.title,
+          terminalAddress: thread.terminalAddress,
+          machine: thread.machine,
+          engine: thread.engine,
+          kind: 'disappeared',
+          previousStatus: 'waiting_human',
+          nextStatus: 'waiting_human',
+          reason: 'terminal_not_found',
+          observedAt: ctx.now,
+        })
+        continue
+      }
+
+      if (ctx.snapshot.sleeping?.[thread.terminalAddress]) continue
+      const terminal = terminalByAddr.get(thread.terminalAddress)
+      if (!terminal) continue
+      const isErrored =
+        (terminal.state === 'finished' &&
+          isErroredFinishedTerminal(terminal)) ||
+        (terminal.state === 'live' && terminal.status?.state === 'error')
+      if (!isErrored) continue
+
+      const statusMessage = terminal.status?.msg?.trim()
+      synthesized.push({
+        projectSlug: diff.projectSlug,
+        projectId: diff.projectId,
+        threadId: thread.id,
+        threadTitle: thread.title,
+        terminalAddress: thread.terminalAddress,
+        machine: thread.machine,
+        engine: thread.engine,
+        kind: 'error',
+        previousStatus: 'waiting_human',
+        nextStatus: 'waiting_human',
+        ...(terminal.exit_code !== null
+          ? { exitCode: terminal.exit_code }
+          : {}),
+        ...(terminal.signal !== null ? { signal: terminal.signal } : {}),
+        ...(terminal.reason ? { reason: terminal.reason } : {}),
+        ...(statusMessage ? { statusMessage } : {}),
+        observedAt: ctx.now,
+      })
+    }
+  }
+  return synthesized
+}
+
 export function filterFreshReconcileWakes(
   result: ReconcileResult,
   snapshot: HerdrSnapshot,
   activeWakeKeyByThread: Map<string, string>,
+  extraWakes: readonly ReconcileWakeEvent[] = [],
 ): { changedSlugs: Set<string>; freshWakes: ReconcileWakeEvent[] } {
   const changedSlugs = new Set<string>()
   for (const diff of result.projects) {
@@ -236,7 +326,7 @@ export function filterFreshReconcileWakes(
 
   const terminalByAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
   const freshWakes: ReconcileWakeEvent[] = []
-  for (const event of result.wakeEvents) {
+  for (const event of [...result.wakeEvents, ...extraWakes]) {
     const threadKey = `${event.projectSlug}:${event.threadId}`
     const terminal = terminalByAddr.get(event.terminalAddress)
     const key = [

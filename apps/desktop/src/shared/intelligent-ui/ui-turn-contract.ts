@@ -43,6 +43,25 @@ export function hasUiTurnContract(text: string): boolean {
   return text.includes(UI_TURN_CONTRACT_PREFIX)
 }
 
+/** Strips a trailing mid-prefix truncated hidden turn trailer (e.g. bounded SQLite/search previews). */
+export function stripTruncatedTrailerPrefix(
+  text: string,
+  sentinel: string,
+  fullPrefix: string,
+): string {
+  const sentinelIdx = text.lastIndexOf(sentinel)
+  if (sentinelIdx < 0) return text
+  const tail = text.slice(sentinelIdx).replace(/(?:…|\.{3})$/, '')
+  if (tail.length >= fullPrefix.length || !fullPrefix.startsWith(tail)) {
+    return text
+  }
+  const before = text.slice(0, sentinelIdx)
+  if (before.length === 0 || /[\s\r\n]$/.test(before)) {
+    return before.replace(/(?:\r?\n|[ \t])+$/, '')
+  }
+  return text
+}
+
 /**
  * Strips the hidden per-turn `/ui` Intelligent UI contract from a user message,
  * session title, or bounded SQLite preview while preserving the user's request,
@@ -53,19 +72,10 @@ export function stripUiTurnContract(text: string): string {
   let cleaned = text.includes(UI_TURN_CONTRACT_PREFIX)
     ? text.replace(UI_TURN_CONTRACT_BLOCK_RE, '')
     : text
-  // Handle bounded previews (e.g. 180-char SQLite activity slices or 78-char search excerpts with trailing `…`) truncated mid-prefix.
-  const sentinelIdx = cleaned.lastIndexOf(UI_TURN_CONTRACT_SENTINEL)
-  if (sentinelIdx >= 0) {
-    const tail = cleaned.slice(sentinelIdx).replace(/(?:…|\.{3})$/, '')
-    if (
-      tail.length < UI_TURN_CONTRACT_PREFIX.length &&
-      UI_TURN_CONTRACT_PREFIX.startsWith(tail)
-    ) {
-      const before = cleaned.slice(0, sentinelIdx)
-      if (before.length === 0 || /[\s\r\n]$/.test(before)) {
-        cleaned = before.replace(/(?:\r?\n|[ \t])+$/, '')
-      }
-    }
-  }
+  cleaned = stripTruncatedTrailerPrefix(
+    cleaned,
+    UI_TURN_CONTRACT_SENTINEL,
+    UI_TURN_CONTRACT_PREFIX,
+  )
   return cleaned === text ? text : cleaned.trim()
 }

@@ -254,7 +254,7 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
     }
 
     expect(projectTokenCount).toBe(16)
-    expect(bridgeExposedCount).toBe(27)
+    expect(bridgeExposedCount).toBe(28)
     expect(localOnlyCount).toBe(1)
   })
 })

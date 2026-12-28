@@ -86,6 +86,7 @@ export const PROJECTS_METHODS = [
   'routines',
   'handoff',
   'instructions',
+  'pendingMainUpdates',
 ] as const
 
 export const HERDR_REQUEST = 'vela:herdr-request'

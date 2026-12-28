@@ -18,6 +18,7 @@ import type {
 import {
   handleProjectsLibraryRpc,
   handleProjectsMemoryRpc,
+  handleProjectsPendingMainUpdatesRpc,
   handleProjectsRoutinesRpc,
   resolveScopedProjectSlug,
 } from './router-domain-resources.ts'
@@ -172,6 +173,7 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
+        pendingMainUpdates: runtime.listPendingMainUpdates(slug),
         ...(memoryOverview
           ? memoryOverview.ok
             ? { memoryFiles: memoryOverview.files }
@@ -228,6 +230,7 @@ async function dispatchProjectsRequest(
       return await runtime.proposeThreads(slug, req.proposals, {
         summary: req.summary,
         createdByThreadId: claims ? claims.threadId : req.createdByThreadId,
+        notifyMain: req.notifyMain,
       })
     }
     case 'startProposedThread':
@@ -260,6 +263,8 @@ async function dispatchProjectsRequest(
         baseRef: req.baseRef,
         engineOverride: req.engineOverride,
         initialPrompt: req.initialPrompt,
+        origin: claims?.role === 'main' ? 'main_spawn' : 'manual',
+        notifyMain: req.notifyMain,
         runSetupScript: req.runSetupScript,
         bypassPermissions: req.bypassPermissions,
       })
@@ -278,11 +283,14 @@ async function dispatchProjectsRequest(
         text: req.text,
         force: req.force,
         wakeIfSleeping: req.wakeIfSleeping,
+        notifyMain: req.notifyMain,
       })
     }
     case 'resolve': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
-      return await runtime.resolveThread(slug, req.threadId)
+      return await runtime.resolveThread(slug, req.threadId, {
+        skipPendingUpdate: claims?.role === 'main',
+      })
     }
     case 'getApproval': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
@@ -350,6 +358,8 @@ async function dispatchProjectsRequest(
       await runtime.store.writeInstructions(slug, req.content)
       return { projectSlug: slug, saved: true, length: req.content.length }
     }
+    case 'pendingMainUpdates':
+      return await handleProjectsPendingMainUpdatesRpc(runtime, req)
   }
 }
 
