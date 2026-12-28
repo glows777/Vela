@@ -101,16 +101,28 @@ export async function dispatchScopedProjectTokenRpc(params: {
   payload: unknown
 }): Promise<unknown> {
   const { router, runtime, claims, payload } = params
+  // Fail-closed live project identity binding: reject tokens whose project was
+  // archived, deleted, or recreated under the same slug with a new projectId.
+  const boundProject = await runtime.store.getProject(claims.projectSlug)
+  if (
+    !boundProject ||
+    boundProject.archived ||
+    boundProject.id !== claims.projectId
+  ) {
+    runtime.rpcAuth.revokeToken(claims.tokenId)
+    await runtime.rpcAuth.flush().catch(() => {})
+    throw new ProjectRpcAuthError(
+      401,
+      'Invalid, expired, or revoked project token.',
+    )
+  }
   return await router.dispatch('projects', payload, {
     caller: 'project-token',
     projectId: claims.projectId,
     sender: claims,
     authorize: ({ method, request }) =>
       runtime.rpcAuth.authorizeRequest(claims, method, request, {
-        isAccountMemoryEnabled: async (slug) => {
-          const project = await runtime.store.getProject(slug)
-          return project?.useAccountMemory === true
-        },
+        isAccountMemoryEnabled: () => boundProject.useAccountMemory === true,
       }),
   })
 }

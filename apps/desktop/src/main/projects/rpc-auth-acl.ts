@@ -1,0 +1,320 @@
+/**
+ * Stateless fail-closed Role & Project ACL enforcer for Vela Projects v2
+ * scoped Bearer tokens (`project-token` caller).
+ */
+
+import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
+
+export class ProjectRpcAuthError extends BridgeRpcError {
+  readonly statusCode: 401 | 403
+
+  constructor(statusCode: 401 | 403, message: string) {
+    super('unauthorized', message)
+    this.name = 'ProjectRpcAuthError'
+    this.statusCode = statusCode
+  }
+}
+
+export type ProjectRpcAuthorizeOptions = {
+  isAccountMemoryEnabled?: (projectSlug: string) => Promise<boolean> | boolean
+}
+
+const THREAD_ALLOWED_METHODS = new Set<string>([
+  'info',
+  'threads',
+  'read',
+  'memory',
+  'library',
+  'instructions',
+])
+
+const MAIN_ALLOWED_METHODS = new Set<string>([
+  'info',
+  'threads',
+  'propose',
+  'spawn',
+  'read',
+  'steer',
+  'resolve',
+  'getApproval',
+  'sleepThread',
+  'wakeThread',
+  'memory',
+  'library',
+  'message',
+  'routines',
+  'handoff',
+  'instructions',
+])
+
+const THREAD_ALLOWED_MEMORY_ACTIONS = new Set<string>([
+  'list',
+  'read',
+  'search',
+  'save',
+  'quickAdd',
+  'lint',
+])
+
+const MAIN_ALLOWED_MEMORY_ACTIONS = new Set<string>([
+  'list',
+  'read',
+  'search',
+  'save',
+  'quickAdd',
+  'delete',
+  'lint',
+  'dream',
+])
+
+const MEMORY_MUTATING_ACTIONS = new Set<string>([
+  'save',
+  'quickAdd',
+  'delete',
+  'dream',
+])
+
+const THREAD_ALLOWED_LIBRARY_ACTIONS = new Set<string>([
+  'listTree',
+  'readFile',
+  'registerArtifact',
+])
+
+const MAIN_ALLOWED_LIBRARY_ACTIONS = new Set<string>([
+  'listTree',
+  'readFile',
+  'upload',
+  'createFolder',
+  'registerArtifact',
+  'removeEntry',
+])
+
+const MAIN_ALLOWED_MESSAGE_ACTIONS = new Set<string>([
+  'notify',
+  'ask',
+  'reply',
+  'listPendingApprovals',
+  'listGrants',
+])
+
+function assertOwnProjectSlug(
+  claims: ProjectScopedTokenClaims,
+  requestedSlug: unknown,
+  fieldLabel: string,
+): void {
+  if (requestedSlug === undefined) return
+  if (
+    typeof requestedSlug !== 'string' ||
+    requestedSlug !== claims.projectSlug
+  ) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token scoped to "${claims.projectSlug}" cannot access ${fieldLabel} "${String(requestedSlug)}".`,
+    )
+  }
+}
+
+async function authorizeMemoryAction(
+  claims: ProjectScopedTokenClaims,
+  request: Record<string, unknown>,
+  options?: ProjectRpcAuthorizeOptions,
+): Promise<void> {
+  const action = String(request.action ?? '')
+  const allowed =
+    claims.role === 'main'
+      ? MAIN_ALLOWED_MEMORY_ACTIONS
+      : THREAD_ALLOWED_MEMORY_ACTIONS
+  if (!allowed.has(action)) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token with role "${claims.role}" is not authorized to invoke "projects.memory.${action}".`,
+    )
+  }
+  if (request.layer === 'account' || request.includeAccount === true) {
+    if (request.layer === 'account' && MEMORY_MUTATING_ACTIONS.has(action)) {
+      throw new ProjectRpcAuthError(
+        403,
+        `Scoped project tokens cannot mutate account-layer memory ("${action}").`,
+      )
+    }
+    const allowedAccountRead = options?.isAccountMemoryEnabled
+      ? await options.isAccountMemoryEnabled(claims.projectSlug)
+      : false
+    if (!allowedAccountRead) {
+      throw new ProjectRpcAuthError(
+        403,
+        `Project "${claims.projectSlug}" does not have useAccountMemory enabled.`,
+      )
+    }
+  }
+}
+
+function authorizeLibraryAction(
+  claims: ProjectScopedTokenClaims,
+  request: Record<string, unknown>,
+): void {
+  const action = String(request.action ?? '')
+  const allowed =
+    claims.role === 'main'
+      ? MAIN_ALLOWED_LIBRARY_ACTIONS
+      : THREAD_ALLOWED_LIBRARY_ACTIONS
+  if (!allowed.has(action)) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token with role "${claims.role}" is not authorized to invoke "projects.library.${action}".`,
+    )
+  }
+  if (
+    (action === 'upload' || action === 'registerArtifact') &&
+    request.sourcePath !== undefined
+  ) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Scoped project tokens cannot pass host sourcePath on "projects.library.${action}"; send inline content instead.`,
+    )
+  }
+  if (action === 'removeEntry') {
+    const target =
+      typeof request.targetPath === 'string'
+        ? request.targetPath.trim().toLowerCase()
+        : ''
+    if (target === '@linked' || target.startsWith('@linked/')) {
+      throw new ProjectRpcAuthError(
+        403,
+        'Scoped project tokens cannot unlink or remove @linked host folders.',
+      )
+    }
+  }
+}
+
+function authorizeMessageAction(
+  claims: ProjectScopedTokenClaims,
+  request: Record<string, unknown>,
+): void {
+  const action = String(request.action ?? '')
+  if (claims.role !== 'main' || !MAIN_ALLOWED_MESSAGE_ACTIONS.has(action)) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token with role "${claims.role}" is not authorized to invoke "projects.message.${action}".`,
+    )
+  }
+  if (action === 'notify' || action === 'ask' || action === 'reply') {
+    assertOwnProjectSlug(claims, request.fromProjectSlug, 'sender project')
+    return
+  }
+  if (action === 'listPendingApprovals' || action === 'listGrants') {
+    assertOwnProjectSlug(claims, request.projectSlug, 'project')
+  }
+}
+
+/**
+ * Fail-closed authorization check for a verified `project-token` caller.
+ * Throws `ProjectRpcAuthError(403, ...)` on ANY cross-project, role, or
+ * privileged sub-action violation.
+ */
+export async function authorizeProjectRpcRequest(
+  claims: ProjectScopedTokenClaims,
+  method: string,
+  request: Record<string, unknown>,
+  options?: ProjectRpcAuthorizeOptions,
+): Promise<void> {
+  const allowedMethods =
+    claims.role === 'main' ? MAIN_ALLOWED_METHODS : THREAD_ALLOWED_METHODS
+  if (!allowedMethods.has(method)) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token with role "${claims.role}" is not authorized to invoke "projects.${method}".`,
+    )
+  }
+
+  if (method === 'message') {
+    authorizeMessageAction(claims, request)
+    return
+  }
+
+  // All non-P2P methods are strictly confined to the token's bound projectSlug.
+  assertOwnProjectSlug(claims, request.projectSlug, 'project')
+  if (
+    request.projectId !== undefined &&
+    request.projectId !== claims.projectId
+  ) {
+    throw new ProjectRpcAuthError(
+      403,
+      `Project token scoped to "${claims.projectId}" cannot access projectId "${String(request.projectId)}".`,
+    )
+  }
+
+  if (method === 'spawn') {
+    if (request.repoPath !== undefined) {
+      throw new ProjectRpcAuthError(
+        403,
+        'Scoped project tokens cannot pass arbitrary repoPath; specify a configured repoId.',
+      )
+    }
+    if (request.bypassPermissions === true) {
+      throw new ProjectRpcAuthError(
+        403,
+        'Scoped project tokens cannot pass bypassPermissions: true on spawn.',
+      )
+    }
+    return
+  }
+
+  if (method === 'steer') {
+    if (request.force === true) {
+      throw new ProjectRpcAuthError(
+        403,
+        'Scoped project tokens cannot pass force: true on steer.',
+      )
+    }
+    return
+  }
+
+  if (method === 'propose' && Array.isArray(request.proposals)) {
+    for (const item of request.proposals) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        (item as Record<string, unknown>).repoPath !== undefined
+      ) {
+        throw new ProjectRpcAuthError(
+          403,
+          'Scoped project tokens cannot pass arbitrary repoPath in proposals; specify a configured repoId.',
+        )
+      }
+    }
+    return
+  }
+
+  if (method === 'memory') {
+    await authorizeMemoryAction(claims, request, options)
+    return
+  }
+
+  if (method === 'library') {
+    authorizeLibraryAction(claims, request)
+    return
+  }
+
+  if (method === 'routines') {
+    const action = String(request.action ?? '')
+    if (action !== 'list') {
+      throw new ProjectRpcAuthError(
+        403,
+        `Scoped project tokens cannot invoke "projects.routines.${action}".`,
+      )
+    }
+    return
+  }
+
+  if (method === 'instructions') {
+    const action = String(request.action ?? '')
+    if (action !== 'read') {
+      throw new ProjectRpcAuthError(
+        403,
+        `Scoped project tokens cannot modify project instructions ("${action}").`,
+      )
+    }
+  }
+}

@@ -30,6 +30,7 @@ import {
 } from './reconciler.ts'
 import { ProjectRoutinesService } from './routines-service.ts'
 import { ProjectRpcAuthService } from './rpc-auth.ts'
+import { reconcileRpcTokensAfterPass } from './rpc-auth-reconcile.ts'
 import {
   filterFreshReconcileWakes,
   type ProjectRuntimeEvent,
@@ -68,6 +69,7 @@ export function createProjectRuntimeSubsystems(input: {
   now: () => number
   persistedSessionLabels: Set<string>
   launchMain: (slug: string) => Promise<LaunchMainResult>
+  serializeMainWake: <T>(fn: () => Promise<T>) => Promise<T>
   emit: (event: ProjectRuntimeEvent) => void
   reportBackgroundError: (cause: unknown) => void
 }): ProjectRuntimeSubsystems {
@@ -76,6 +78,7 @@ export function createProjectRuntimeSubsystems(input: {
     now,
     persistedSessionLabels,
     launchMain,
+    serializeMainWake,
     emit,
     reportBackgroundError,
   } = input
@@ -95,34 +98,51 @@ export function createProjectRuntimeSubsystems(input: {
       ...options.libraryOptions,
       store,
     })
-  const rpcAuth = options.rpcAuth ?? new ProjectRpcAuthService({ now })
+  const rpcAuth =
+    options.rpcAuth ??
+    new ProjectRpcAuthService({
+      now,
+      storage: {
+        filePath: store.root.rpcTokensFile,
+        rootBoundary: store.root.agentDir,
+      },
+      onPersistError: reportBackgroundError,
+    })
 
   let customRemoteApiProvider: ProjectRemoteApiProvider | null =
     options.remoteApiProvider ?? null
   let remoteApiBaseUrl: string | null = options.remoteApiBaseUrl?.trim() || null
 
-  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
-    if (customRemoteApiProvider) {
-      const custom = await customRemoteApiProvider(ctx)
-      if (custom === null) return null
-      if (custom.token?.trim()) return custom
-      const minted = rpcAuth.mintToken({
-        projectId: ctx.project.id,
-        projectSlug: ctx.project.slug,
-        threadId: ctx.threadId,
-        role: ctx.role,
-      })
-      return { ...custom, token: minted.token }
-    }
+  const mintAndFlush = async (ctx: {
+    project: { id: string; slug: string }
+    threadId: string
+    role: 'main' | 'thread'
+  }): Promise<string> => {
     const minted = rpcAuth.mintToken({
       projectId: ctx.project.id,
       projectSlug: ctx.project.slug,
       threadId: ctx.threadId,
       role: ctx.role,
     })
+    try {
+      await rpcAuth.flush()
+    } catch (error) {
+      rpcAuth.revokeToken(minted.claims.tokenId)
+      throw error
+    }
+    return minted.token
+  }
+
+  const effectiveRemoteApiProvider: ProjectRemoteApiProvider = async (ctx) => {
+    if (customRemoteApiProvider) {
+      const custom = await customRemoteApiProvider(ctx)
+      if (custom === null) return null
+      if (custom.token?.trim()) return custom
+      return { ...custom, token: await mintAndFlush(ctx) }
+    }
     return {
       ...(remoteApiBaseUrl ? { apiUrl: remoteApiBaseUrl } : {}),
-      token: minted.token,
+      token: await mintAndFlush(ctx),
     }
   }
 
@@ -182,6 +202,7 @@ export function createProjectRuntimeSubsystems(input: {
     onRevokeMainTokens: (projectSlug) => {
       rpcAuth.revokeProjectRoleTokens(projectSlug, 'main')
     },
+    serializeMainWake,
     resolveActiveBinding,
     resolveSessionIdentity: options.resolveSessionIdentity ?? null,
     persistedSessionLabels,
@@ -354,12 +375,7 @@ export class ProjectTodoTracker {
 export async function disposeRuntimeSubsystems(
   subsystems: Pick<
     ProjectRuntimeSubsystems,
-    | 'routines'
-    | 'orchestrator'
-    | 'sleepPolicy'
-    | 'notifications'
-    | 'p2pGateway'
-    | 'rpcAuth'
+    'routines' | 'orchestrator' | 'sleepPolicy' | 'notifications' | 'p2pGateway'
   >,
 ): Promise<void> {
   await subsystems.p2pGateway.dispose()
@@ -367,7 +383,6 @@ export async function disposeRuntimeSubsystems(
   await subsystems.orchestrator.dispose()
   subsystems.sleepPolicy.dispose()
   subsystems.notifications.dispose()
-  subsystems.rpcAuth.revokeAll()
 }
 
 export async function readProjectThreadView(input: {
@@ -578,20 +593,14 @@ export async function executeRuntimeReconcilePass(ctx: {
     ctx.snapshot,
     ctx.activeWakeKeyByThread,
   )
-  for (const diff of result.projects) {
-    for (const missing of diff.disappearedThreads) {
-      ctx.rpcAuth.revokeThreadTokens(diff.projectSlug, missing.id)
-    }
-  }
-  for (const term of ctx.snapshot.terminals) {
-    if (term.state === 'finished' && !ctx.snapshot.sleeping?.[term.address]) {
-      const slug = term.labels[PROJECT_LABEL_KEY]?.trim()
-      const threadId = term.labels['vela.thread']?.trim()
-      if (slug && threadId) {
-        ctx.rpcAuth.revokeThreadTokens(slug, threadId)
-      }
-    }
-  }
+  await reconcileRpcTokensAfterPass({
+    snapshot: ctx.snapshot,
+    result,
+    options: ctx.options,
+    store: ctx.store,
+    rpcAuth: ctx.rpcAuth,
+    reportBackgroundError: ctx.reportBackgroundError,
+  })
   for (const slug of changedSlugs) {
     await ctx.handoff.syncActiveWork(slug).catch(() => {})
   }

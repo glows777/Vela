@@ -50,6 +50,10 @@ import type {
 } from './routines-service.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
+  createProjectSleepWakeDelegate,
+  pruneOfflineInvalidStartupTokens,
+} from './rpc-auth-reconcile.ts'
+import {
   buildReconcileTriggerSignature,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
@@ -113,7 +117,11 @@ export class ProjectRuntime {
   private readonly listeners = new Set<(event: ProjectRuntimeEvent) => void>()
   private readonly activeWakeKeyByThread = new Map<string, string>()
   private readonly persistedSessionLabels = new Set<string>()
+  private readonly pendingAuthMutations = new Set<Promise<unknown>>()
   private readonly todoTracker: ProjectTodoTracker
+  private readonly sleepWakeDelegate: ReturnType<
+    typeof createProjectSleepWakeDelegate
+  >
 
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
@@ -142,6 +150,7 @@ export class ProjectRuntime {
       now: this.now,
       persistedSessionLabels: this.persistedSessionLabels,
       launchMain: (slug) => this.launchMain(slug),
+      serializeMainWake: (fn) => this.runSerializedWithAuthFlush(fn),
       emit: (event) => this.emit(event),
       reportBackgroundError: (cause) => this.reportBackgroundError(cause),
     })
@@ -164,6 +173,13 @@ export class ProjectRuntime {
       store: this.store,
       herdr: this.herdr,
       emit: (event) => this.emit(event),
+    })
+    this.sleepWakeDelegate = createProjectSleepWakeDelegate({
+      isDisposed: () => this.disposed,
+      store: this.store,
+      herdr: this.herdr,
+      sleepPolicy: this.sleepPolicy,
+      wakeThread: (slug, threadId) => this.wakeThread(slug, threadId),
     })
   }
 
@@ -234,7 +250,22 @@ export class ProjectRuntime {
       throw new Error('ProjectRuntime was disposed during start().')
     }
     this.lock = acquiredLock
+    try {
+      await this.rpcAuth.load()
+      await pruneOfflineInvalidStartupTokens(this.store, this.rpcAuth)
+    } catch (error) {
+      this.lock = null
+      await acquiredLock.release().catch(() => {})
+      throw error
+    }
+    if (this.disposed) {
+      this.lock = null
+      await this.rpcAuth.close().catch(() => {})
+      await acquiredLock.release().catch(() => {})
+      throw new Error('ProjectRuntime was disposed during start().')
+    }
     this.started = true
+    this.herdr.sleepService?.setWakeDelegate?.(this.sleepWakeDelegate)
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const initialSnapshot = this.herdr.client.getSnapshot()
@@ -264,6 +295,7 @@ export class ProjectRuntime {
     this.disposePromise = (async () => {
       this.disposed = true
       this.started = false
+      this.herdr.sleepService?.setWakeDelegate?.(null)
       this.unsubscribeSnapshot?.()
       this.unsubscribeSnapshot = null
       this.unsubscribeTranscript?.()
@@ -271,6 +303,10 @@ export class ProjectRuntime {
       await disposeRuntimeSubsystems(this)
       await this.startPromise?.catch(() => {})
       await this.opQueue.catch(() => {})
+      await Promise.allSettled([...this.pendingAuthMutations])
+      // Close rpcAuth ONLY after startPromise, opQueue, and tracked mutations drain
+      // so in-flight revocations (killThread, archiveProject, handoffMain, sleepThread) persist.
+      await this.rpcAuth.close().catch(() => {})
       const heldLock = this.lock
       this.lock = null
       if (heldLock) await heldLock.release()
@@ -312,6 +348,28 @@ export class ProjectRuntime {
           : null
       return result
     })
+  }
+
+  private runSerializedWithAuthFlush<T>(fn: () => Promise<T>): Promise<T> {
+    return this.runSerialized(async () => {
+      try {
+        return await fn()
+      } finally {
+        await this.rpcAuth
+          .flush()
+          .catch((cause) => this.reportBackgroundError(cause))
+      }
+    })
+  }
+
+  private trackAuthMutation<T>(fn: () => Promise<T>): Promise<T> {
+    this.assertUsable()
+    let tracked!: Promise<T>
+    tracked = fn().finally(() => {
+      this.pendingAuthMutations.delete(tracked)
+    })
+    this.pendingAuthMutations.add(tracked)
+    return tracked
   }
 
   private assertUsable(): void {
@@ -414,39 +472,47 @@ export class ProjectRuntime {
     return this.store.listProjects(options)
   }
 
-  async updateProject(slug: string, patch: UpdateProjectInput) {
-    const project = await this.mutateProject(
-      this.store.updateProject(slug, patch),
-    )
-    if (patch.p2pEnabled === false || patch.archived === true) {
-      await this.p2pGateway.onProjectP2PDisabled(project.slug)
-    }
-    if (patch.archived === true) {
-      this.rpcAuth.revokeProjectTokens(project.slug)
-    }
-    return project
+  updateProject(slug: string, patch: UpdateProjectInput) {
+    return this.trackAuthMutation(async () => {
+      const project = await this.mutateProject(
+        this.store.updateProject(slug, patch),
+      )
+      if (patch.p2pEnabled === false || patch.archived === true) {
+        await this.p2pGateway.onProjectP2PDisabled(project.slug)
+      }
+      if (patch.archived === true) {
+        this.rpcAuth.revokeProjectTokens(project.slug)
+        await this.rpcAuth.flush()
+      }
+      return project
+    })
   }
 
-  async archiveProject(slug: string) {
-    const project = await this.mutateProject(this.store.archiveProject(slug))
-    this.rpcAuth.revokeProjectTokens(project.slug)
-    await this.p2pGateway.onProjectP2PDisabled(project.slug)
-    return project
+  archiveProject(slug: string) {
+    return this.trackAuthMutation(async () => {
+      const project = await this.mutateProject(this.store.archiveProject(slug))
+      this.rpcAuth.revokeProjectTokens(project.slug)
+      await this.rpcAuth.flush()
+      await this.p2pGateway.onProjectP2PDisabled(project.slug)
+      return project
+    })
   }
 
   unarchiveProject(slug: string) {
     return this.mutateProject(this.store.unarchiveProject(slug))
   }
 
-  async deleteProject(slug: string) {
-    this.assertUsable()
-    const deleted = await this.store.deleteProject(slug)
-    if (deleted) {
-      this.rpcAuth.revokeProjectTokens(slug)
-      await this.p2pGateway.onProjectP2PDisabled(slug)
-      this.emit({ type: 'project_deleted', slug })
-    }
-    return deleted
+  deleteProject(slug: string) {
+    return this.trackAuthMutation(async () => {
+      const deleted = await this.store.deleteProject(slug)
+      if (deleted) {
+        this.rpcAuth.revokeProjectTokens(slug)
+        await this.rpcAuth.flush()
+        await this.p2pGateway.onProjectP2PDisabled(slug)
+        this.emit({ type: 'project_deleted', slug })
+      }
+      return deleted
+    })
   }
 
   listThreads(slug: string) {
@@ -457,7 +523,7 @@ export class ProjectRuntime {
   // --- Launch, adoption, orchestration, handoff, routines & sleep ---
 
   launchMain(slug: string, opts?: LaunchMainOptions) {
-    return this.runSerialized(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const result = await this.launcher.launchMain(slug, opts)
       this.rpcAuth.revokeProjectRoleTokens(slug, 'main', result.threadId)
       this.emit({ type: 'main_launched', result })
@@ -466,7 +532,7 @@ export class ProjectRuntime {
   }
 
   handoffMain(slug: string, opts?: HandoffMainOptions) {
-    return this.runSerialized(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const result = await this.handoff.handoffMain(slug, opts)
       this.rpcAuth.revokeProjectRoleTokens(
         slug,
@@ -479,7 +545,7 @@ export class ProjectRuntime {
   }
 
   launchWorkerThread(slug: string, input: LaunchWorkerThreadInput) {
-    return this.runSerialized(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const result = await this.orchestrator.spawnThread(slug, input)
       this.emit({ type: 'thread_launched', result })
       return result
@@ -510,7 +576,7 @@ export class ProjectRuntime {
     itemId: string,
     overrides?: StartProposedThreadOverrides,
   ) {
-    return this.runSerialized(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const res = await this.orchestrator.startProposedThread(
         slug,
         proposalId,
@@ -532,7 +598,7 @@ export class ProjectRuntime {
     proposalId: string,
     overrides?: StartProposedThreadOverrides,
   ) {
-    return this.runSerialized(async () => {
+    return this.runSerializedWithAuthFlush(async () => {
       const res = await this.orchestrator.startAllProposedThreads(
         slug,
         proposalId,
@@ -589,18 +655,28 @@ export class ProjectRuntime {
     threadId: string,
     opts?: { manual?: boolean; reclaimZeroPty?: boolean },
   ) {
-    return this.runSerialized(() =>
-      this.sleepPolicy.sleepThread(slug, threadId, opts),
-    )
+    return this.runSerialized(async () => {
+      const result = await this.sleepPolicy.sleepThread(slug, threadId, opts)
+      if (result.slept) await this.rpcAuth.flush()
+      return result
+    })
   }
 
-  sweepIdleThreads() {
+  async sweepIdleThreads() {
     this.assertUsable()
-    return this.sleepPolicy.sweepIdleThreads()
+    const result = await this.sleepPolicy.sweepIdleThreads()
+    if (result.slept.length > 0) {
+      await this.rpcAuth
+        .flush()
+        .catch((cause) => this.reportBackgroundError(cause))
+    }
+    return result
   }
 
   wakeThread(slug: string, threadId: string) {
-    return this.runSerialized(() => this.sleepPolicy.wakeThread(slug, threadId))
+    return this.runSerializedWithAuthFlush(() =>
+      this.sleepPolicy.wakeThread(slug, threadId),
+    )
   }
 
   adoptTerminal(
@@ -680,6 +756,7 @@ export class ProjectRuntime {
         }
       }
       this.rpcAuth.revokeThreadTokens(slug, threadId)
+      await this.rpcAuth.flush()
       return true
     })
   }

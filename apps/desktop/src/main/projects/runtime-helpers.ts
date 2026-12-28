@@ -4,7 +4,11 @@
  */
 
 import type { Message } from '../../shared/bridge-messages.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type {
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrWakeTerminalResult,
+} from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
@@ -71,7 +75,15 @@ export type ProjectRuntimeHerdrHost = {
       address: string,
     ): Promise<{ binding: SessionBinding } | null>
   }
-  readonly sleepService?: ProjectSleepServiceAdapter | null
+  readonly sleepService?:
+    | (ProjectSleepServiceAdapter & {
+        setWakeDelegate?(
+          delegate:
+            | ((address: string) => Promise<HerdrWakeTerminalResult | null>)
+            | null,
+        ): void
+      })
+    | null
   readonly approval?: ProjectApprovalAdapter | null
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
 }
