@@ -75,8 +75,15 @@ export function ProjectThreadWorktreeCleanupDialog({
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   const threadId = thread?.id ?? null
+  const threadStatus = thread?.status ?? null
   const worktreePath = thread?.worktreePath?.trim() ?? ''
   const machine = thread?.machine ?? null
+
+  useEffect(() => {
+    if (threadStatus !== 'done') {
+      setConfirmForce(false)
+    }
+  }, [threadStatus])
 
   useEffect(() => {
     if (!threadId || !worktreePath) {
@@ -126,6 +133,7 @@ export function ProjectThreadWorktreeCleanupDialog({
 
   if (!thread) return null
 
+  const isThreadDone = thread.status === 'done'
   const isAlreadyMissing = Boolean(
     inspectError && MISSING_WORKTREE_RE.test(inspectError),
   )
@@ -140,7 +148,8 @@ export function ProjectThreadWorktreeCleanupDialog({
   const needsForce = Boolean(
     isWorktree && inspection && !inspection.safeToRemove,
   )
-  const canConfirm = isAlreadyMissing || Boolean(isWorktree && inspection)
+  const canConfirm =
+    isThreadDone && (isAlreadyMissing || Boolean(isWorktree && inspection))
   const confirmDisabled =
     submitting || loading || !canConfirm || (needsForce && !confirmForce)
 
@@ -189,7 +198,15 @@ export function ProjectThreadWorktreeCleanupDialog({
           className="flex flex-col gap-3"
           data-project-worktree-cleanup-dialog={thread.id}
         >
-          {loading ? (
+          {!isThreadDone ? (
+            <p
+              className="m-0 text-[length:var(--vela-text-xs)] text-accent-ink"
+              role="alert"
+              data-project-worktree-not-done={thread.id}
+            >
+              {t('projects.v2.worktreeCleanup.errorNotDone')}
+            </p>
+          ) : loading ? (
             <div
               className="flex items-center gap-2 rounded-[var(--vela-radius-md)] border border-hairline bg-canvas px-3 py-2.5 text-[length:var(--vela-text-xs)] text-muted"
               role="status"

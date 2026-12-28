@@ -516,6 +516,62 @@ test('Slice 3 Electron E2E: cleaned Done read-only -> Reopen -> manual dirty cle
       .locator('[data-worktree-force-warning="true"] label')
       .click()
     expect(await confirmCleanupBtn.isDisabled()).toBe(false)
+
+    // Codex P2 regression: if the thread leaves Done while the dialog is open,
+    // Confirm disables, errorNotDone renders, and confirmForce resets cleanly.
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'thread_reopened',
+        projectSlug: 'vela-website',
+        thread: {
+          id: 'th-dirty-done',
+          title: 'Dirty Done Task',
+          terminalAddress: 'local/proj-vela-website-th-dirty-done',
+          machine: null,
+          engine: 'claude',
+          status: 'working',
+          pinned: false,
+          branch: 'feat/dirty-done',
+          worktreePath: '/fixture/wt/vela-website/th-dirty-done',
+          createdAt: ts - 20_000,
+          updatedAt: ts + 6_000,
+        },
+      })
+    }, now)
+    await cleanupDialog
+      .locator('[data-project-worktree-not-done="th-dirty-done"]')
+      .waitFor()
+    expect(await confirmCleanupBtn.isDisabled()).toBe(true)
+
+    await page.evaluate((ts) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'thread_resolved',
+        projectSlug: 'vela-website',
+        thread: {
+          id: 'th-dirty-done',
+          title: 'Dirty Done Task',
+          terminalAddress: 'local/proj-vela-website-th-dirty-done',
+          machine: null,
+          engine: 'claude',
+          status: 'done',
+          pinned: false,
+          branch: 'feat/dirty-done',
+          worktreePath: '/fixture/wt/vela-website/th-dirty-done',
+          createdAt: ts - 20_000,
+          updatedAt: ts + 7_000,
+        },
+      })
+    }, now)
+    await cleanupDialog
+      .locator('[data-worktree-force-warning="true"]')
+      .waitFor()
+    // confirmForce MUST have reset so Confirm stays disabled until re-checked.
+    expect(await confirmCleanupBtn.isDisabled()).toBe(true)
+
+    await cleanupDialog
+      .locator('[data-worktree-force-warning="true"] label')
+      .click()
+    expect(await confirmCleanupBtn.isDisabled()).toBe(false)
     await confirmCleanupBtn.click()
     await waitUntil(
       async () => (await cleanupDialog.count()) === 0,
