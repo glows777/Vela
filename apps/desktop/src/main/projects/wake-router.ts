@@ -374,7 +374,11 @@ export class ProjectWakeRouter {
         info.thread.proposalId,
       )
     }
-    if (info.skipPendingUpdate === true || info.previousStatus === 'done') {
+    if (info.skipPendingUpdate === true) {
+      this.pendingUpdates.removeThreads(info.projectSlug, [info.thread.id])
+      return
+    }
+    if (info.previousStatus === 'done') {
       return
     }
     const threadKey = `${info.projectSlug}:${info.thread.id}`

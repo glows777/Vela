@@ -499,6 +499,7 @@ export async function steerProjectThread(input: {
     thread?: { terminalAddress: string }
     reason?: string
   }>
+  runSerialized?: <T>(fn: () => Promise<T>) => Promise<T>
   slug: string
   threadId: string
   text: string
@@ -544,43 +545,33 @@ export async function steerProjectThread(input: {
     wokeThread = woken.mode !== 'already_live'
   }
 
-  const refreshedSnap = input.herdr.client.getSnapshot()
-  const activeTerm = refreshedSnap.terminals.find(
-    (t) => t.address === targetAddress,
-  )
-  if (input.force !== true && activeTerm?.status?.state === 'blocked') {
-    throw new Error(
-      `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
-    )
+  const withSerialize = <T>(fn: () => Promise<T>): Promise<T> =>
+    input.runSerialized ? input.runSerialized(fn) : fn()
+
+  type ArmedMutation = {
+    hadField: boolean
+    previousNotifyMain: boolean | undefined
+    wasArmed: boolean
+    proposalId: string | undefined
   }
 
-  const outcome = await sendWithSettlingRetry({
-    send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
-    address: targetAddress,
-    text: input.text,
-    opts: input.force !== undefined ? { force: input.force } : undefined,
-    beforeAttempt: () => {
-      if (input.force !== true) {
-        const cur = input.herdr.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === targetAddress)
-        if (cur?.status?.state === 'blocked') {
-          throw new Error(
-            `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
-          )
-        }
-      }
-      return { ok: true, address: targetAddress }
-    },
-  })
-  if (!outcome.ok) {
-    throw outcome.error
+  let armedMutation: ArmedMutation | null = null
+  const assertNotBlocked = () => {
+    const activeTerm = input.herdr.client
+      .getSnapshot()
+      .terminals.find((t) => t.address === targetAddress)
+    if (input.force !== true && activeTerm?.status?.state === 'blocked') {
+      throw new Error(
+        `Cannot steer thread "${thread.id}": terminal "${targetAddress}" is blocked waiting for human approval.`,
+      )
+    }
   }
+
   if (input.notifyMain !== undefined) {
-    const timestamp = (input.now ?? Date.now)()
-    const disarmInfo = await input.store.mutateThreads(
-      project.slug,
-      (existing) => {
+    armedMutation = await withSerialize(async () => {
+      assertNotBlocked()
+      const timestamp = (input.now ?? Date.now)()
+      return await input.store.mutateThreads(project.slug, (existing) => {
         const idx = existing.findIndex((t) => t.id === thread.id)
         if (idx < 0) return { result: null }
         const cur = existing[idx]!
@@ -593,15 +584,66 @@ export async function steerProjectThread(input: {
         return {
           next,
           result: {
+            hadField: Object.hasOwn(cur, 'notifyMainOnComplete'),
+            previousNotifyMain: cur.notifyMainOnComplete,
             wasArmed: cur.notifyMainOnComplete === true,
             proposalId: cur.proposalId,
           },
         }
+      })
+    })
+  } else {
+    assertNotBlocked()
+  }
+
+  const rollbackNotifyMain = async () => {
+    if (!armedMutation) return
+    const saved = armedMutation
+    await withSerialize(async () => {
+      const timestamp = (input.now ?? Date.now)()
+      await input.store.mutateThreads(project.slug, (existing) => {
+        const idx = existing.findIndex((t) => t.id === thread.id)
+        if (idx < 0) return { result: undefined }
+        const cur = existing[idx]!
+        if (cur.notifyMainOnComplete !== input.notifyMain) {
+          return { result: undefined }
+        }
+        const restored = { ...cur }
+        if (saved.hadField) {
+          restored.notifyMainOnComplete = saved.previousNotifyMain
+        } else {
+          delete restored.notifyMainOnComplete
+        }
+        restored.updatedAt = Math.max(timestamp, cur.updatedAt + 1)
+        const next = [...existing]
+        next[idx] = restored
+        return { next, result: undefined }
+      })
+    }).catch(() => {})
+  }
+
+  let outcome: Awaited<ReturnType<typeof sendWithSettlingRetry>>
+  try {
+    outcome = await sendWithSettlingRetry({
+      send: (addr, text, opts) => input.herdr.client.send!(addr, text, opts),
+      address: targetAddress,
+      text: input.text,
+      opts: input.force !== undefined ? { force: input.force } : undefined,
+      beforeAttempt: () => {
+        assertNotBlocked()
+        return { ok: true, address: targetAddress }
       },
-    )
-    if (input.notifyMain === false && disarmInfo?.wasArmed) {
-      await input.onNotifyMainDisarmed?.(disarmInfo.proposalId)
-    }
+    })
+  } catch (error) {
+    await rollbackNotifyMain()
+    throw error
+  }
+  if (!outcome.ok) {
+    await rollbackNotifyMain()
+    throw outcome.error
+  }
+  if (input.notifyMain === false && armedMutation?.wasArmed) {
+    await input.onNotifyMainDisarmed?.(armedMutation.proposalId)
   }
   input.sleepPolicy.touchActivity(targetAddress)
   return {

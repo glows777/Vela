@@ -758,6 +758,7 @@ export class ProjectRuntime {
       herdr: this.herdr,
       sleepPolicy: this.sleepPolicy,
       wakeThread: (s, id) => this.wakeThread(s, id),
+      runSerialized: (fn) => this.enqueueOp(fn),
       now: this.now,
       onNotifyMainDisarmed: (proposalId) =>
         this.wakeRouter.handleThreadSteeredNotifyChanged(slug, proposalId),

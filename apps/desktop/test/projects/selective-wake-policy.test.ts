@@ -353,6 +353,90 @@ describe('Projects v2 selective Main wake policy (Epic #1300 Slice 1)', () => {
       (t) => t.id === armed.thread.id,
     )!
     expect(disarmedAgain.notifyMainOnComplete).toBe(false)
+
+    // Main resolving a silent completed thread (`skipPendingUpdate: true`) MUST clear its stale pendingMainUpdates entry!
+    fake.updateTerminal(silent.terminal.address, {
+      status: { state: 'working' },
+      turn: 3,
+    })
+    await runtime.reconcileNow()
+    fake.updateTerminal(silent.terminal.address, {
+      status: { state: 'done', msg: 'Silent turn ready before Main resolve' },
+      turn: 4,
+    })
+    await runtime.reconcileNow()
+    expect(
+      runtime.listPendingMainUpdates(proj.slug).map((u) => u.threadId),
+    ).toContain(silent.thread.id)
+    await runtime.resolveThread(proj.slug, silent.thread.id, {
+      skipPendingUpdate: true,
+    })
+    expect(
+      runtime.listPendingMainUpdates(proj.slug).map((u) => u.threadId),
+    ).not.toContain(silent.thread.id)
+
+    // Fast steered completion DURING `send` MUST still wake Main and NEVER leave stale notifyMainOnComplete: true!
+    fake.updateTerminal(armed.terminal.address, {
+      status: { state: 'working' },
+      turn: 3,
+    })
+    await runtime.reconcileNow()
+    const origSend = fake.host.client.send!
+    const wakesBeforeFastSteer = fake.sentMessages.filter(
+      (m) => m.terminal === main.terminal.address,
+    ).length
+    fake.host.client.send = async (addr, text, opts) => {
+      const res = await origSend(addr, text, opts)
+      if (addr === armed.terminal.address) {
+        fake.updateTerminal(armed.terminal.address, {
+          status: { state: 'done', msg: 'Fast steered finish mid-send' },
+          turn: 4,
+        })
+        await runtime.reconcileNow()
+      }
+      return res
+    }
+    try {
+      await runtime.steerThread(proj.slug, armed.thread.id, {
+        text: 'Fast mid-send check',
+        notifyMain: true,
+      })
+    } finally {
+      fake.host.client.send = origSend
+    }
+    await runtime.flushPendingWakes(proj.slug)
+    const mainWakesAfterFastSteer = fake.sentMessages.filter(
+      (m) => m.terminal === main.terminal.address,
+    )
+    expect(mainWakesAfterFastSteer).toHaveLength(wakesBeforeFastSteer + 1)
+    expect(mainWakesAfterFastSteer.at(-1)!.text).toContain(
+      'Fast steered finish mid-send',
+    )
+    expect(
+      (await runtime.listThreads(proj.slug)).find(
+        (t) => t.id === armed.thread.id,
+      )?.notifyMainOnComplete,
+    ).toBe(false)
+
+    // Failed steer MUST roll back notifyMainOnComplete to its prior value (`false`)!
+    fake.host.client.send = async () => {
+      throw new Error('Synthetic PTY send failure')
+    }
+    try {
+      await expect(
+        runtime.steerThread(proj.slug, armed.thread.id, {
+          text: 'Should fail and rollback',
+          notifyMain: true,
+        }),
+      ).rejects.toThrow('Synthetic PTY send failure')
+    } finally {
+      fake.host.client.send = origSend
+    }
+    expect(
+      (await runtime.listThreads(proj.slug)).find(
+        (t) => t.id === armed.thread.id,
+      )?.notifyMainOnComplete,
+    ).toBe(false)
   })
 
   test('propose Batch Barrier wakes Main ONCE for 3 siblings, handles waiting_human mid-batch, failure mid-batch, partial start, resolveThread, and restart catch-up', async () => {
