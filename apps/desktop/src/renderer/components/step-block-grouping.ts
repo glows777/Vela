@@ -92,9 +92,8 @@ export function collectProcessStepMetrics(
         }
       }
       if (
-        (tool.name !== 'todo' && !isInteractiveQuestionToolName(tool.name)) ||
-        tool.isError ||
-        tool.status === 'error'
+        !isInteractiveQuestionToolName(tool.name) &&
+        (tool.name !== 'todo' || tool.isError || tool.status === 'error')
       ) {
         nonTodoToolCount++
       }

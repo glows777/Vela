@@ -305,9 +305,9 @@ function TurnList({
         )
         const isTrailingWorkingTurn =
           source.herdr.working &&
-          !hasRawLivePreview &&
           idx === turns.length - 1 &&
-          message.role === 'assistant'
+          message.role === 'assistant' &&
+          trailing.openAssistantTurn
         return (
           <HerdrTranscriptMessageItem
             key={turn.id}

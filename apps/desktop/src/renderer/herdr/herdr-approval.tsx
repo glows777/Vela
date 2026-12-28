@@ -50,7 +50,7 @@ import {
 } from './herdr-approval-options.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import {
-  isResolvingApprovalAction,
+  type ApprovalResolutionTracker,
   useHerdrApprovalSlotState,
 } from './use-herdr-approval-poll.ts'
 import {
@@ -68,8 +68,8 @@ type HerdrApprovalCardProps = {
   onExpandTerminal?: () => void
   /** Focuses the Herdr Composer when choosing `"Chat about this"` / `"No, and tell..."`. */
   onFocusComposer?: () => void
-  /** Notifies parent when the user submits a resolving choice/answer vs cancels. */
-  onResolutionAttempt?: (resolved: boolean) => void
+  /** Tracks user-submitted resolving actions vs cancel across fast card closes. */
+  approvalAttempt?: ApprovalResolutionTracker
   /** Set when another `TerminalPane` is already visible (Tier 2). */
   hideInlineTerminal?: boolean
   /** Describes where the active `TerminalPane` is shown when `hideInlineTerminal` is true. */
@@ -88,7 +88,7 @@ function HerdrApprovalCard({
   onRefreshUnreported,
   onExpandTerminal,
   onFocusComposer,
-  onResolutionAttempt,
+  approvalAttempt,
   hideInlineTerminal = false,
   inlineTerminalLocation = 'above',
 }: HerdrApprovalCardProps) {
@@ -284,6 +284,7 @@ function HerdrApprovalCard({
           return next
         })
       }
+      const attemptToken = approvalAttempt?.begin(action) ?? null
       try {
         const result = await vela.herdr.resolveApproval({
           terminal: currentSnapshot.address,
@@ -298,6 +299,7 @@ function HerdrApprovalCard({
           action,
         })
         if (!result.ok) {
+          approvalAttempt?.finish(attemptToken, false)
           rollbackPendingCheck()
           if (result.stale) {
             setStaleNotice(
@@ -320,14 +322,14 @@ function HerdrApprovalCard({
           return false
         }
         if (action.kind === 'text') setReplyText('')
-        if (action.kind === 'cancel') onResolutionAttempt?.(false)
-        else if (isResolvingApprovalAction(action)) onResolutionAttempt?.(true)
+        approvalAttempt?.finish(attemptToken, true)
         opts?.onSuccess?.()
         submittingRef.current = false
         setSubmitting(false)
         scheduleFollowUpRefresh()
         return true
       } catch (cause) {
+        approvalAttempt?.finish(attemptToken, false)
         rollbackPendingCheck()
         setError(errorMessage(cause))
         submittingRef.current = false
@@ -341,7 +343,7 @@ function HerdrApprovalCard({
       t,
       refresh,
       scheduleFollowUpRefresh,
-      onResolutionAttempt,
+      approvalAttempt,
     ],
   )
 
@@ -775,7 +777,7 @@ export function useHerdrApprovalSlot(input: {
       onRefreshUnreported={slot.refreshUnreported}
       onExpandTerminal={input.isGuiChat ? input.onExpandTerminal : undefined}
       onFocusComposer={input.onFocusComposer}
-      onResolutionAttempt={slot.onResolutionAttempt}
+      approvalAttempt={slot.approvalAttempt}
       hideInlineTerminal={!input.isGuiChat}
       inlineTerminalLocation="above"
     />

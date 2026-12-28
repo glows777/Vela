@@ -11,6 +11,7 @@ import type {
 import type {
   HerdrApprovalSnapshot,
   HerdrBridge,
+  HerdrLivePreview,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
   HerdrSnapshot,
@@ -43,7 +44,10 @@ declare global {
       setBlockedApproval: (snapshot: HerdrApprovalSnapshot | null) => void
       setUnreportedApproval: (snapshot: HerdrApprovalSnapshot | null) => void
       setNextResolveResult: (result: HerdrResolveApprovalResult | null) => void
+      holdNextResolve: () => void
+      finishHeldResolve: (result?: HerdrResolveApprovalResult) => void
       emitTranscript: (next: HerdrTranscriptState<Message>) => void
+      emitLivePreview: (preview: HerdrLivePreview) => void
     }
   }
 }
@@ -316,6 +320,8 @@ async function installB2Fixture() {
         structuredClone(initialBlocked)
       let unreportedApproval: HerdrApprovalSnapshot | null = null
       let nextResolveResult: HerdrResolveApprovalResult | null = null
+      let holdNextResolveFlag = false
+      let heldResolve: ((res: HerdrResolveApprovalResult) => void) | null = null
       let activeSessionApprovals: PendingApproval[] = [
         structuredClone(sessionApproval),
       ]
@@ -323,6 +329,7 @@ async function installB2Fixture() {
       const transcriptListeners = new Set<
         (s: HerdrTranscriptState<Message>) => void
       >()
+      const livePreviewListeners = new Set<(p: HerdrLivePreview) => void>()
 
       const emitSnapshot = () => {
         const clone = structuredClone(currentHerdr)
@@ -377,10 +384,26 @@ async function installB2Fixture() {
         setNextResolveResult: (result) => {
           nextResolveResult = result ? structuredClone(result) : null
         },
+        holdNextResolve: () => {
+          holdNextResolveFlag = true
+        },
+        finishHeldResolve: (result) => {
+          const resolve = heldResolve
+          heldResolve = null
+          resolve?.(
+            result ? structuredClone(result) : { ok: true, via: 'keys' },
+          )
+        },
         emitTranscript: (next) => {
           transcript = structuredClone(next)
           for (const listener of transcriptListeners) {
             listener(structuredClone(transcript))
+          }
+        },
+        emitLivePreview: (preview) => {
+          const clone = structuredClone(preview)
+          for (const listener of livePreviewListeners) {
+            listener(clone)
           }
         },
       }
@@ -485,7 +508,10 @@ async function installB2Fixture() {
           transcriptListeners.add(listener)
           return () => transcriptListeners.delete(listener)
         },
-        onLivePreview: () => () => {},
+        onLivePreview: (listener) => {
+          livePreviewListeners.add(listener)
+          return () => livePreviewListeners.delete(listener)
+        },
         listCommands: async () => [],
         getApproval: async (terminal, options) => {
           const probeUnreported = options?.probeUnreported === true
@@ -499,6 +525,12 @@ async function installB2Fixture() {
         },
         resolveApproval: async (input) => {
           resolveHerdrCalls.push(structuredClone(input))
+          if (holdNextResolveFlag) {
+            holdNextResolveFlag = false
+            return await new Promise<HerdrResolveApprovalResult>((resolve) => {
+              heldResolve = resolve
+            })
+          }
           if (nextResolveResult) {
             const out = nextResolveResult
             nextResolveResult = null
@@ -1187,7 +1219,13 @@ test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step r
   expect(duringAsk.following).toBe('false')
   expect(Math.abs(duringAsk.scrollTop - beforeScroll)).toBeLessThan(80)
 
-  // 2. Canceling while scrolled up does NOT jump to bottom; answering DOES restore bottom-following.
+  // 2. Answering Q1 of a multi-question card then fast-closing Cancel on Q2 while scrolled up does NOT jump.
+  await page.locator('[data-herdr-approval-option="0"]').click()
+  await page.waitForTimeout(80)
+  // Card stays open (simulating Q2); now hold Cancel's resolveApproval so terminal closes before IPC returns.
+  await page.evaluate(() => {
+    window.__b2UxTest!.holdNextResolve()
+  })
   await page.locator('[data-herdr-approval-cancel="true"]').click()
   await page.evaluate(() => {
     window.__b2UxTest!.setBlockedApproval(null)
@@ -1199,13 +1237,18 @@ test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step r
   await page
     .locator('[data-herdr-approval="t-claude"]')
     .waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    window.__b2UxTest!.finishHeldResolve({ ok: true, via: 'keys' })
+  })
+  await page.waitForTimeout(80)
   expect(
     await page
       .locator('[data-conversation-scroll="true"]')
       .evaluate((el) => el.parentElement?.getAttribute('data-following')),
   ).toBe('false')
 
-  // Re-open the question card, submit option 1, and transition to working post-answer turn.
+  // 3. Fast-close race on answering: terminal transitions blocked -> working (card closes) BEFORE
+  //    resolveApproval returns; finishing resolveApproval({ ok: true }) still restores bottom-following.
   await page.evaluate((approval) => {
     window.__b2UxTest!.setBlockedApproval(approval)
     window.__b2UxTest!.setTerminalStatus('t-claude', {
@@ -1214,6 +1257,7 @@ test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step r
       kind: 'question',
       msg: 'Dedupe existing memo?',
     })
+    window.__b2UxTest!.holdNextResolve()
   }, askApproval)
   await page.locator('[data-herdr-approval="t-claude"]').waitFor()
   await page.locator('[data-herdr-approval-option="0"]').click()
@@ -1277,36 +1321,66 @@ test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step r
   await page
     .locator('[data-herdr-approval="t-claude"]')
     .waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    window.__b2UxTest!.finishHeldResolve({ ok: true, via: 'keys' })
+  })
   await page.waitForTimeout(200)
 
-  const afterAnswer = await page.evaluate(() => {
-    const box = document.querySelector<HTMLElement>(
-      '[data-conversation-scroll="true"]',
-    )!
-    const steps = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-step-block="true"]'),
-    ).map((step) => ({
-      live: step.getAttribute('data-step-live'),
-      expanded: step
-        .querySelector<HTMLElement>('button[aria-expanded]')
-        ?.getAttribute('aria-expanded'),
-      full:
-        step
-          .querySelector<HTMLElement>('.vela-step-live-window')
-          ?.getAttribute('data-full') ?? null,
-    }))
-    return {
-      following: box.parentElement?.getAttribute('data-following'),
-      distFromBottom: Math.round(
-        box.scrollHeight - box.clientHeight - box.scrollTop,
-      ),
-      steps,
-    }
-  })
+  const readSteps = () =>
+    page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>(
+        '[data-conversation-scroll="true"]',
+      )!
+      const steps = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-step-block="true"]'),
+      ).map((step) => ({
+        live: step.getAttribute('data-step-live'),
+        expanded: step
+          .querySelector<HTMLElement>('button[aria-expanded]')
+          ?.getAttribute('aria-expanded'),
+        full:
+          step
+            .querySelector<HTMLElement>('.vela-step-live-window')
+            ?.getAttribute('data-full') ?? null,
+      }))
+      return {
+        following: box.parentElement?.getAttribute('data-following'),
+        distFromBottom: Math.round(
+          box.scrollHeight - box.clientHeight - box.scrollTop,
+        ),
+        steps,
+      }
+    })
+
+  const afterAnswer = await readSteps()
   expect(afterAnswer.following).toBe('true')
   expect(afterAnswer.distFromBottom).toBeLessThanOrEqual(4)
   // Turn 1 remains collapsed; Turn 2 (still working with completed Read tool) stays in compact live window.
   expect(afterAnswer.steps).toEqual([
+    { live: 'false', expanded: 'false', full: null },
+    { live: 'true', expanded: 'true', full: 'false' },
+  ])
+
+  // 4. Streaming livePreview (thinking/prose before JSONL commits) must NOT explode Turn 2's step window.
+  await page.evaluate(() => {
+    window.__b2UxTest!.emitLivePreview({
+      terminal: 't-claude',
+      engine: 'claude',
+      text: 'Creating the memo now...',
+      thinking: 'Checking final response',
+      source: 'pty',
+      phase: 'streaming',
+      baseTotalLines: 44,
+      baseLastMessageId: 'a-1274-post-1',
+      turn: 2,
+      updatedAt: Date.now(),
+    })
+  })
+  await page.getByText('Creating the memo now...').waitFor()
+  await page.waitForTimeout(150)
+
+  const duringLivePreview = await readSteps()
+  expect(duringLivePreview.steps).toEqual([
     { live: 'false', expanded: 'false', full: null },
     { live: 'true', expanded: 'true', full: 'false' },
   ])

@@ -325,16 +325,9 @@ export const AssistantBody = memo(function AssistantBody({
   const projected = renderProjectedInline()
   if (projected) return projected
 
-  const hasVisibleAnswer = blocks.some(
-    (b) =>
-      b.type === 'image' ||
-      (b.type === 'text' && !b.commentary && b.text.trim().length > 0),
-  )
-  const plainActive = active && !hasVisibleAnswer
-
   return renderBlocks(blocks, {
-    isLiveTurn: live || plainActive || liveAnswer,
-    thinkingActive: plainActive,
+    isLiveTurn: live || liveAnswer,
+    thinkingActive: live,
     lastBlockIsTyping: (live && !message.id) || liveAnswer,
     flatInStepBlock: false,
     initialPreviousCall,

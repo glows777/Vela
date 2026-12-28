@@ -1816,5 +1816,43 @@ describe('cross-page merge anchor stability and auto-load transcript chrome', ()
       collectProcessStepMetrics(noPriorToolBlocks, askOnlyMap, false)
         .nonTodoToolCount,
     ).toBe(0)
+
+    // Errored/cancelled AskUserQuestion with zero prior tools also must not wrap preceding prose in a step block,
+    // while a failed todo tool still falls back to a step tool.
+    const erroredAskMap = new Map([
+      [
+        't-ask-only',
+        {
+          id: 't-ask-only',
+          name: 'AskUserQuestion',
+          input: {},
+          status: 'error' as const,
+          isError: true,
+        },
+      ],
+    ])
+    expect(
+      collectProcessStepMetrics(noPriorToolBlocks, erroredAskMap, false)
+        .nonTodoToolCount,
+    ).toBe(0)
+    const erroredTodoMap = new Map([
+      [
+        't-todo-err',
+        {
+          id: 't-todo-err',
+          name: 'todo',
+          input: {},
+          status: 'error' as const,
+          isError: true,
+        },
+      ],
+    ])
+    expect(
+      collectProcessStepMetrics(
+        [{ type: 'tool', id: 't-todo-err' }],
+        erroredTodoMap,
+        false,
+      ).nonTodoToolCount,
+    ).toBe(1)
   })
 })

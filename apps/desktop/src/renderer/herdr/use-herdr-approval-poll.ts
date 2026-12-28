@@ -5,7 +5,7 @@
  * and Claude unanswered `AskUserQuestion` where `herdr-core` prematurely reported `done`.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   HerdrApprovalAction,
   HerdrApprovalSnapshot,
@@ -14,9 +14,7 @@ import type {
 import { vela } from '../vela.ts'
 
 /** True when `action` submits a resolving approval/question answer (not toggle/scroll/cycle/cancel). */
-export function isResolvingApprovalAction(
-  action: HerdrApprovalAction,
-): boolean {
+function isResolvingApprovalAction(action: HerdrApprovalAction): boolean {
   return (
     action.kind === 'select' ||
     action.kind === 'inline-text' ||
@@ -26,9 +24,17 @@ export function isResolvingApprovalAction(
   )
 }
 
+export type ApprovalResolutionTracker = {
+  /** Call before dispatching `resolveApproval`; returns an attempt token for resolving actions. */
+  begin: (action: HerdrApprovalAction) => number | null
+  /** Call after `resolveApproval` completes (`ok === false` disarms the pending jump). */
+  finish: (token: number | null, ok: boolean) => void
+}
+
 /**
  * Combines unreported-dialog polling with post-answer resolution tracking for
- * `useHerdrApprovalSlot`, firing `onApprovalResolved` once when an answered card closes.
+ * `useHerdrApprovalSlot`, firing `onApprovalResolved` once when an answered card closes
+ * (including when the terminal unblocks before the `resolveApproval` IPC promise resolves).
  */
 export function useHerdrApprovalSlotState(input: {
   terminal: HerdrTerminal
@@ -41,7 +47,7 @@ export function useHerdrApprovalSlotState(input: {
   isCardShown: boolean
   unreportedSnapshot: HerdrApprovalSnapshot | null
   refreshUnreported: () => void
-  onResolutionAttempt: (resolved: boolean) => void
+  approvalAttempt: ApprovalResolutionTracker
 } {
   const {
     terminal,
@@ -60,34 +66,114 @@ export function useHerdrApprovalSlotState(input: {
     enabled &&
     isLive &&
     (terminal.status?.state === 'blocked' || unreported.snapshot !== null)
-  const pendingJumpRef = useRef<string | null>(null)
-  const prevShownRef = useRef({ address, shown: false })
+
+  const liveRef = useRef({
+    address,
+    shown: isCardShown,
+    isLive,
+    isTerminalMode,
+    onApprovalResolved,
+  })
+  liveRef.current = {
+    address,
+    shown: isCardShown,
+    isLive,
+    isTerminalMode,
+    onApprovalResolved,
+  }
+  const cardEpochRef = useRef(isCardShown ? 1 : 0)
+  const prevCardRef = useRef({ address, shown: isCardShown })
+  const nextTokenRef = useRef(0)
+  const pendingRef = useRef<{
+    address: string
+    epoch: number
+    token: number
+    confirmed: boolean
+    closedDuringFlight: boolean
+  } | null>(null)
 
   useEffect(() => {
-    const prev = prevShownRef.current
-    prevShownRef.current = { address, shown: isCardShown }
-    if (prev.address !== address) {
-      pendingJumpRef.current = null
+    const prev = prevCardRef.current
+    prevCardRef.current = { address, shown: isCardShown }
+    if (prev.address !== address || (!prev.shown && isCardShown)) {
+      cardEpochRef.current += 1
+      pendingRef.current = null
       return
     }
-    if (prev.shown && !isCardShown && pendingJumpRef.current === address) {
-      pendingJumpRef.current = null
-      onApprovalResolved?.()
+    if (prev.shown && !isCardShown) {
+      const pending = pendingRef.current
+      if (
+        !pending ||
+        pending.address !== address ||
+        pending.epoch !== cardEpochRef.current ||
+        !isLive ||
+        isTerminalMode
+      ) {
+        pendingRef.current = null
+        return
+      }
+      if (pending.confirmed) {
+        pendingRef.current = null
+        onApprovalResolved?.()
+      } else {
+        pending.closedDuringFlight = true
+      }
     }
-  }, [address, isCardShown, onApprovalResolved])
+  }, [address, isCardShown, isLive, isTerminalMode, onApprovalResolved])
 
-  const onResolutionAttempt = useCallback(
-    (resolved: boolean) => {
-      pendingJumpRef.current = resolved ? address : null
-    },
-    [address],
+  const begin = useCallback((action: HerdrApprovalAction): number | null => {
+    if (action.kind === 'cancel') {
+      pendingRef.current = null
+      return null
+    }
+    if (!isResolvingApprovalAction(action)) return null
+    const token = ++nextTokenRef.current
+    pendingRef.current = {
+      address: liveRef.current.address,
+      epoch: cardEpochRef.current,
+      token,
+      confirmed: false,
+      closedDuringFlight: false,
+    }
+    return token
+  }, [])
+
+  const finish = useCallback((token: number | null, ok: boolean) => {
+    if (token === null) return
+    const pending = pendingRef.current
+    if (!pending || pending.token !== token) return
+    if (!ok) {
+      pendingRef.current = null
+      return
+    }
+    const live = liveRef.current
+    if (
+      live.address !== pending.address ||
+      cardEpochRef.current !== pending.epoch ||
+      !live.isLive ||
+      live.isTerminalMode
+    ) {
+      pendingRef.current = null
+      return
+    }
+    if (pending.closedDuringFlight || !live.shown) {
+      pendingRef.current = null
+      live.onApprovalResolved?.()
+      return
+    }
+    pending.confirmed = true
+  }, [])
+
+  const approvalAttempt = useMemo<ApprovalResolutionTracker>(
+    () => ({ begin, finish }),
+    [begin, finish],
   )
 
   return {
     isCardShown,
     unreportedSnapshot: unreported.snapshot,
     refreshUnreported: unreported.refresh,
-    onResolutionAttempt,
+    approvalAttempt,
   }
 }
 
