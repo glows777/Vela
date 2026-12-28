@@ -138,6 +138,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
   let failSendCount = 0
   let failSendError = 'not ready'
   let failRunOnce = false
+  let keepWorkingOnInterrupt = false
   let readScreenHandler: (address: string) => Promise<{
     text: string
     complete: boolean
@@ -189,6 +190,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
   const client: HerdrRewindClient & {
     setFailSend: (count: number, message?: string) => void
     setFailRunOnce: (value: boolean) => void
+    setKeepWorkingOnInterrupt: (value: boolean) => void
     setTerminalStatus: (address: string, state: string) => void
     setReadScreen: (
       fn: (address: string) => Promise<{
@@ -236,11 +238,13 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     },
     interrupt: async (addr) => {
       interrupted.push(addr)
-      terminals = terminals.map((t) =>
-        t.address === addr
-          ? { ...t, status: { state: 'done', app: t.engine } }
-          : t,
-      )
+      if (!keepWorkingOnInterrupt) {
+        terminals = terminals.map((t) =>
+          t.address === addr
+            ? { ...t, status: { state: 'done', app: t.engine } }
+            : t,
+        )
+      }
       return { outcome: 'sent', key: 'ctrl+c' }
     },
     put: async (terminal, name, dataBase64) => {
@@ -286,6 +290,9 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     },
     setFailRunOnce: (value) => {
       failRunOnce = value
+    },
+    setKeepWorkingOnInterrupt: (value) => {
+      keepWorkingOnInterrupt = value
     },
     setTerminalStatus: (address, state) => {
       terminals = terminals.map((t) =>
@@ -741,7 +748,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     })
 
     // Snapshot between turn 1 (10:00:10) and turn 2 (10:01:10) so turn 2 has a git-shadow checkpoint!
-    await checkpoints.snapshot(repo, true)
+    await checkpoints.snapshot(repo, { force: true })
     // Simulate agent modifying app.ts during turn 2.
     writeFileSync(join(repo, 'app.ts'), 'export const version = 2\n', 'utf8')
 
@@ -1080,7 +1087,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     })
     const linkPath = join(repo, 'escape-link')
     execFileSync('ln', ['-s', secret, linkPath])
-    await checkpoints.snapshot(repo, true)
+    await checkpoints.snapshot(repo, { force: true })
     rmSync(linkPath)
 
     const liveTerm = makeTerminal('t-live', 'claude', repo)
@@ -1489,6 +1496,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
         confirmSettleMs: 0,
       },
       resendInitialSettleMs: 0,
+      stopWaitTimeoutMs: 20,
     })
 
     const gitNoCpInfo = await service.listRewindPoints('t-agy-git')
@@ -1560,15 +1568,15 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       }
     })
 
-    // 4. Git `conversation`-only: snapshots dirty file before keystrokes, agy reverts disk on Enter,
-    //    and HerdrRewindService immediately restores the kept edit!
+    // 4. Git `conversation`-only: takes a fresh non-coalesced snapshot even within 1500ms
+    //    of an earlier turn-edge snapshot, so recent edits survive agy's disk revert!
     await checkpoints.snapshot(repo)
     writeFileSync(
       join(repo, 'app.ts'),
       'export const version = 2 // keep me\n',
       'utf8',
     )
-    clock = Date.parse('2026-12-20T10:05:00.000Z')
+    clock += 100 // Strictly inside CHECKPOINT_COALESCE_MS (1500ms)
     const convRes = await service.executeRewind({
       terminal: 't-agy-git',
       messageId: gitNoCpInfo.points[1]!.id,
@@ -1591,6 +1599,74 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       ['enter'],
       ['ctrl+u'],
     ])
+
+    // 4b. Trailing `ctrl+u` failure after confirming Enter still restores `keep.tree`!
+    writeFileSync(
+      join(repo, 'app.ts'),
+      'export const version = 2.5 // keep after trailing ctrl+u error\n',
+      'utf8',
+    )
+    clock += 100
+    let confirmedEnterSeen = false
+    const prevOnKeys = (_addr: string, keys: string[]) => {
+      if (keys.length === 1 && keys[0] === 'enter') {
+        if (!pickerOpen) {
+          pickerOpen = true
+          pickerCursor = 2
+        } else {
+          pickerOpen = false
+          confirmedEnterSeen = true
+          if (agyRevertsDiskOnConfirm) {
+            writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
+          }
+        }
+      } else if (keys.every((k) => k === 'up') && pickerOpen) {
+        pickerCursor = Math.max(0, pickerCursor - keys.length)
+      } else if (keys.length === 1 && keys[0] === 'esc') {
+        pickerOpen = false
+      } else if (
+        confirmedEnterSeen &&
+        keys.length === 1 &&
+        keys[0] === 'ctrl+u'
+      ) {
+        throw new Error('simulated transient ctrl+u failure')
+      }
+    }
+    fake.client.setOnKeys(prevOnKeys)
+    const trailingErrRes = await service.executeRewind({
+      terminal: 't-agy-git',
+      messageId: gitNoCpInfo.points[1]!.id,
+      mode: 'conversation',
+    })
+    expect(trailingErrRes.ok).toBe(true)
+    expect(readFileSync(join(repo, 'app.ts'), 'utf8')).toBe(
+      'export const version = 2.5 // keep after trailing ctrl+u error\n',
+    )
+    confirmedEnterSeen = false
+    // Restore clean handler for remaining assertions.
+    fake.client.setOnKeys((_addr, keys) => {
+      if (keys.length === 1 && keys[0] === 'enter') {
+        if (!pickerOpen) {
+          pickerOpen = true
+          pickerCursor = 2
+        } else {
+          pickerOpen = false
+          if (agyRevertsDiskOnConfirm) {
+            writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
+          }
+        }
+      } else if (keys.every((k) => k === 'up') && pickerOpen) {
+        pickerCursor = Math.max(0, pickerCursor - keys.length)
+      } else if (keys.length === 1 && keys[0] === 'esc') {
+        pickerOpen = false
+      }
+    })
+    writeFileSync(
+      join(repo, 'app.ts'),
+      'export const version = 2 // keep me\n',
+      'utf8',
+    )
+    clock = Date.parse('2026-12-20T10:05:00.000Z')
 
     // 5. Mandatory mismatch guardrail: sends `esc`, NEVER sends confirming `enter`, leaves files untouched!
     fake.keyCalls.length = 0
@@ -1661,6 +1737,28 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       terminal: 't-agy-git',
       text: 'Edited Agy prompt',
     })
+
+    // 8b. `rewindForResend({ stopIfWorking: true })` on agy refuses with `agent_busy` and 0 `/rewind` keystrokes
+    //     when stopping a working terminal times out.
+    fake.keyCalls.length = 0
+    fake.attachWrites.length = 0
+    fake.client.setTerminalStatus('t-agy-git', 'working')
+    fake.client.setKeepWorkingOnInterrupt(true)
+    const busyTimeoutResend = await service.rewindForResend({
+      terminal: 't-agy-git',
+      messageId: gitNoCpInfo.points[1]!.id,
+      text: 'Should not run while working',
+      stopIfWorking: true,
+    })
+    fake.client.setKeepWorkingOnInterrupt(false)
+    fake.client.setTerminalStatus('t-agy-git', 'done')
+    expect(busyTimeoutResend.ok).toBe(false)
+    if (!busyTimeoutResend.ok) {
+      expect(busyTimeoutResend.code).toBe('agent_busy')
+      expect(busyTimeoutResend.rewound).toBe(false)
+    }
+    expect(fake.keyCalls.length).toBe(0)
+    expect(fake.attachWrites.length).toBe(0)
 
     // 9. Branching remains honestly unsupported for agy.
     const agyBranch = await branchHerdrSession(

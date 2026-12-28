@@ -296,13 +296,18 @@ export class HerdrCheckpointStore {
   }
 
   /** Captures a worktree snapshot into its shadow git repository; returns null if not a git repo or too large. */
-  async snapshot(cwd: string): Promise<WorktreeCheckpoint | null> {
+  async snapshot(
+    cwd: string,
+    options?: { force?: boolean },
+  ): Promise<WorktreeCheckpoint | null> {
     const repo = await this.resolveRepo(cwd)
     if (!repo) return null
     const now = this.now()
-    const prev = this.recent.get(repo.root)
-    if (prev && now - prev.at < CHECKPOINT_COALESCE_MS) {
-      return prev.promise
+    if (!options?.force) {
+      const prev = this.recent.get(repo.root)
+      if (prev && now - prev.at < CHECKPOINT_COALESCE_MS) {
+        return prev.promise
+      }
     }
     const promise = this.serialize(repo.root, () => this.take(repo, true))
     this.recent.set(repo.root, { at: now, promise })

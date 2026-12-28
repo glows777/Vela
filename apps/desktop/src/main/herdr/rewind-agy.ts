@@ -194,7 +194,10 @@ async function executeAgyRewindKeystrokes(input: {
     // 6. Confirmed match: press Enter, wait 800ms, and clear agy's input box.
     await client.keys(address, ['enter'])
     if (timing.confirmSettleMs > 0) await sleep(timing.confirmSettleMs)
-    await client.keys(address, ['ctrl+u'])
+    // Once confirming Enter succeeded, agy has already rewound both conversation
+    // and its file edits; keep trailing input-box clearing best-effort so callers
+    // never skip restoring `keep.tree` after a transient `ctrl+u` error.
+    await client.keys(address, ['ctrl+u']).catch(() => {})
     return { ok: true }
   } catch (error) {
     return {
@@ -235,6 +238,13 @@ export async function executeAgyRewindMode(input: {
       message: t('main.herdr.rewind.terminalGone'),
     }
   }
+  if (terminal.status?.state === 'working') {
+    return {
+      ok: false,
+      code: 'agent_busy',
+      message: t('main.herdr.rewind.agentBusy', { agent: 'agy' }),
+    }
+  }
   if (terminal.status?.state === 'blocked') {
     return {
       ok: false,
@@ -243,7 +253,7 @@ export async function executeAgyRewindMode(input: {
     }
   }
 
-  // For `conversation`-only rewind, snapshot workspace BEFORE sending any keystrokes!
+  // For `conversation`-only rewind, capture a fresh non-coalesced snapshot BEFORE sending any keystrokes!
   let keep: WorktreeCheckpoint | null = null
   if (mode === 'conversation') {
     if (!cwd) {
@@ -254,7 +264,7 @@ export async function executeAgyRewindMode(input: {
       }
     }
     try {
-      keep = await input.checkpoints.snapshot(cwd)
+      keep = await input.checkpoints.snapshot(cwd, { force: true })
     } catch (error) {
       return {
         ok: false,
