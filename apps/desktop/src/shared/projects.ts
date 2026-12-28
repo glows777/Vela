@@ -144,6 +144,8 @@ export type ProjectThreadRef = {
   createdAt: number
   updatedAt: number
   archivedAt?: number
+  /** Timestamp when this thread's managed worktree was removed on disk while preserving history. */
+  worktreeCleanedAt?: number
 }
 
 export type ProjectPendingMainUpdate = {

@@ -66,6 +66,7 @@ import type {
 } from './socket-lock.ts'
 import type { ProjectStore } from './store.ts'
 import { isErroredFinishedTerminal } from './thread-status.ts'
+import type { ProjectWorktreeGcEvent } from './worktree-gc.ts'
 
 export type ProjectRuntimeHerdrHost = {
   readonly client: ProjectHerdrClient
@@ -120,6 +121,7 @@ export type ProjectRuntimeEvent =
     }
   | ProjectOrchestratorEvent
   | ProjectSleepPolicyEvent
+  | ProjectWorktreeGcEvent
   | ProjectP2PGatewayEvent
   | {
       type: 'thread_todo_updated'
@@ -171,6 +173,10 @@ export type ProjectRuntimeOptions = {
     sweepIntervalMs?: number
     maxSleepPerSweep?: number
     isTerminalViewed?: (address: string) => boolean
+  }
+  worktreeGcOptions?: {
+    graceMs?: number
+    sweepIntervalMs?: number
   }
   onError?: (error: Error) => void
   idGenerator?: () => string

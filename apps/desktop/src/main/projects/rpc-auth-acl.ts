@@ -38,6 +38,7 @@ const MAIN_ALLOWED_METHODS = new Set<string>([
   'read',
   'steer',
   'resolve',
+  'reopen',
   'getApproval',
   'sleepThread',
   'wakeThread',

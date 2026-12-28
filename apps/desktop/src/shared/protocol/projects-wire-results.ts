@@ -320,9 +320,36 @@ const ProjectInstructionsWriteResultSchema = z
   })
   .meta({ id: 'ProjectInstructionsWriteResult' })
 
-const ProjectDeletedResultSchema = z
-  .object({ deleted: z.boolean() })
-  .meta({ id: 'ProjectDeletedResult' })
+const ProjectCleanupWorktreeResultSchema = z
+  .discriminatedUnion('cleaned', [
+    z.object({
+      cleaned: z.literal(true),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+      worktreePath: z.string(),
+      alreadyMissing: z.boolean(),
+      branchDeleted: z.boolean(),
+      deletedBranch: z.string().nullable(),
+    }),
+    z.object({
+      cleaned: z.literal(false),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+      reason: z.enum([
+        'no_worktree',
+        'unmanaged_worktree',
+        'in_use',
+        'thread_not_done',
+        'dirty',
+        'unmerged',
+        'inspect_failed',
+        'remove_failed',
+      ]),
+      inspection: HerdrWorktreeInspectionSchema.optional(),
+      error: z.string().optional(),
+    }),
+  ])
+  .meta({ id: 'ProjectCleanupWorktreeResult' })
 
 const ProjectRemovedResultSchema = z
   .object({ removed: z.boolean() })
@@ -400,6 +427,16 @@ const ProjectBridgeEventSchema = z
     }),
     z.object({
       type: z.literal('thread_resolved'),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+    }),
+    z.object({
+      type: z.literal('thread_reopened'),
+      projectSlug: z.string(),
+      thread: ProjectThreadRefSchema,
+    }),
+    z.object({
+      type: z.literal('thread_worktree_cleaned'),
       projectSlug: z.string(),
       thread: ProjectThreadRefSchema,
     }),
@@ -517,7 +554,7 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectWakeThreadResult: ProjectWakeThreadResultSchema,
   ProjectInstructionsReadResult: ProjectInstructionsReadResultSchema,
   ProjectInstructionsWriteResult: ProjectInstructionsWriteResultSchema,
-  ProjectDeletedResult: ProjectDeletedResultSchema,
+  ProjectCleanupWorktreeResult: ProjectCleanupWorktreeResultSchema,
   ProjectRemovedResult: ProjectRemovedResultSchema,
   ProjectRevokedResult: ProjectRevokedResultSchema,
   ProjectSyncPendingMainUpdatesResult:

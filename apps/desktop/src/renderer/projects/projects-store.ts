@@ -271,7 +271,9 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
       })
       return
     }
-    case 'thread_resolved': {
+    case 'thread_resolved':
+    case 'thread_reopened':
+    case 'thread_worktree_cleaned': {
       const slug = event.projectSlug
       updateProjectsStoreState((prev) => {
         const cur = prev.detailsBySlug[slug]

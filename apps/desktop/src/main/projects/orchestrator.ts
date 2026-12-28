@@ -40,6 +40,7 @@ import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
+import { mutateProjectThreadById } from './thread-status.ts'
 import {
   type MainWakeDispatchResult,
   ProjectWakeBatcher,
@@ -101,6 +102,7 @@ export type ProjectOrchestratorEvent =
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
   | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
+  | { type: 'thread_reopened'; projectSlug: string; thread: ProjectThreadRef }
   | { type: 'main_wake_dispatched'; result: MainWakeDispatchResult }
   | {
       type: 'approval_resolved'
@@ -617,6 +619,59 @@ export class ProjectOrchestrator {
       }
     }
     return resolved
+  }
+
+  async reopenThread(
+    slug: string,
+    threadId: string,
+  ): Promise<ProjectThreadRef> {
+    const project = await this.store.getProject(slug)
+    if (!project) throw new Error(`Project "${slug}" does not exist.`)
+    if (project.archived) {
+      throw new Error(
+        `Project "${project.slug}" is archived. Unarchive it before reopening threads.`,
+      )
+    }
+    const existingThread = (await this.store.listThreads(project.slug)).find(
+      (t) => t.id === threadId,
+    )
+    if (!existingThread) {
+      throw new Error(
+        `Thread "${threadId}" does not exist in project "${project.slug}".`,
+      )
+    }
+    if (this.sleepPolicy) {
+      const woken = await this.sleepPolicy.wakeThread(project.slug, threadId)
+      if (!woken.woken) {
+        throw new Error(
+          `Cannot reopen thread "${threadId}": failed to wake session (${woken.reason}).`,
+        )
+      }
+    }
+    const timestamp = this.now()
+    const wokeViaSleepPolicy = Boolean(this.sleepPolicy)
+    const reopened = await mutateProjectThreadById(
+      this.store,
+      project.slug,
+      threadId,
+      (cur) => {
+        const nextThread: ProjectThreadRef = {
+          ...cur,
+          status: cur.status === 'done' ? 'working' : cur.status,
+          updatedAt: Math.max(timestamp, cur.updatedAt + 1),
+        }
+        if (wokeViaSleepPolicy) delete nextThread.worktreeCleanedAt
+        return nextThread
+      },
+    )
+    this.sleepPolicy?.touchActivity(reopened.terminalAddress, timestamp)
+    await this.handoff.syncActiveWork(project.slug)
+    this.onEvent?.({
+      type: 'thread_reopened',
+      projectSlug: project.slug,
+      thread: reopened,
+    })
+    return reopened
   }
 
   enqueueReconcileWakeEvents(events: readonly ReconcileWakeEvent[]): void {

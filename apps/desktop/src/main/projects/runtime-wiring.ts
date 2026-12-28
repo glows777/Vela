@@ -9,6 +9,7 @@ import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
+  type ProjectThreadRef,
   type ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { ProjectHandoffService } from './handoff.ts'
@@ -49,6 +50,7 @@ import {
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
 import { ProjectWakeRouter } from './wake-router.ts'
+import { ProjectWorktreeGcService } from './worktree-gc.ts'
 
 export type ProjectRuntimeSubsystems = {
   store: ProjectStore
@@ -60,6 +62,7 @@ export type ProjectRuntimeSubsystems = {
   pendingUpdates: ProjectPendingMainUpdatesTracker
   handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
+  worktreeGc: ProjectWorktreeGcService
   orchestrator: ProjectOrchestrator
   wakeRouter: ProjectWakeRouter
   routines: ProjectRoutinesService
@@ -231,6 +234,21 @@ export function createProjectRuntimeSubsystems(input: {
   })
 
   let wakeRouter!: ProjectWakeRouter
+
+  const worktreeGc = new ProjectWorktreeGcService({
+    store,
+    herdrClient: herdr.client,
+    worktreeService: herdr.worktreeService,
+    sleepPolicy,
+    serializeCleanup: serializeMainWake,
+    onRevokeThreadTokens: (projectSlug, threadId) => {
+      rpcAuth.revokeThreadTokens(projectSlug, threadId)
+    },
+    ...options.worktreeGcOptions,
+    now,
+    onEvent: (event) => emit(event),
+    onError: reportBackgroundError,
+  })
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
@@ -294,6 +312,7 @@ export function createProjectRuntimeSubsystems(input: {
     pendingUpdates,
     handoff,
     sleepPolicy,
+    worktreeGc,
     orchestrator,
     wakeRouter,
     routines,
@@ -401,6 +420,7 @@ export async function disposeRuntimeSubsystems(
     | 'routines'
     | 'orchestrator'
     | 'sleepPolicy'
+    | 'worktreeGc'
     | 'notifications'
     | 'p2pGateway'
     | 'wakeRouter'
@@ -410,10 +430,41 @@ export async function disposeRuntimeSubsystems(
   await subsystems.p2pGateway.dispose()
   await subsystems.routines.dispose()
   await subsystems.orchestrator.dispose()
+  subsystems.worktreeGc.dispose()
   subsystems.sleepPolicy.dispose()
   subsystems.notifications.dispose()
   subsystems.wakeRouter.dispose()
   subsystems.pendingUpdates.dispose()
+}
+
+export async function executeDeleteProject(input: {
+  store: ProjectStore
+  worktreeGc: ProjectWorktreeGcService
+  cleanupDeactivatedProject: (slug: string) => Promise<void>
+  emit: (event: ProjectRuntimeEvent) => void
+  slug: string
+  cleanupWorktrees?: boolean
+}) {
+  const capturedProject =
+    input.cleanupWorktrees === true
+      ? await input.store.getProject(input.slug)
+      : null
+  const capturedThreads =
+    capturedProject && input.cleanupWorktrees === true
+      ? await input.store.listThreads(capturedProject.slug).catch(() => [])
+      : []
+  const deleted = await input.store.deleteProject(input.slug)
+  if (!deleted) return { deleted: false }
+  await input.cleanupDeactivatedProject(input.slug)
+  input.emit({ type: 'project_deleted', slug: input.slug })
+  const cleanup =
+    capturedProject && input.cleanupWorktrees === true
+      ? await input.worktreeGc.cleanupCapturedProjectWorktreesOnDelete(
+          capturedProject,
+          capturedThreads,
+        )
+      : undefined
+  return { deleted: true, ...(cleanup ?? {}) }
 }
 
 export async function readProjectThreadView(input: {
@@ -502,6 +553,7 @@ export async function steerProjectThread(input: {
     reason?: string
   }>
   runSerialized?: <T>(fn: () => Promise<T>) => Promise<T>
+  reopenThread?: (slug: string, threadId: string) => Promise<ProjectThreadRef>
   slug: string
   threadId: string
   text: string
@@ -532,19 +584,29 @@ export async function steerProjectThread(input: {
 
   let targetAddress = thread.terminalAddress
   let wokeThread = false
-  const snap = input.herdr.client.getSnapshot()
-  const liveTerm = snap.terminals.find((t) => t.address === targetAddress)
-  const needsWake =
-    Boolean(snap.sleeping?.[targetAddress]) || liveTerm?.state !== 'live'
-  if (needsWake && input.wakeIfSleeping !== false) {
-    const woken = await input.wakeThread(project.slug, thread.id)
-    if (!woken.woken || !woken.thread) {
-      throw new Error(
-        `Cannot steer thread "${thread.id}": failed to wake terminal (${woken.reason ?? 'unknown'}).`,
-      )
+  if (
+    thread.status === 'done' &&
+    input.wakeIfSleeping !== false &&
+    input.reopenThread
+  ) {
+    const reopened = await input.reopenThread(project.slug, thread.id)
+    targetAddress = reopened.terminalAddress
+    wokeThread = true
+  } else {
+    const snap = input.herdr.client.getSnapshot()
+    const liveTerm = snap.terminals.find((t) => t.address === targetAddress)
+    const needsWake =
+      Boolean(snap.sleeping?.[targetAddress]) || liveTerm?.state !== 'live'
+    if (needsWake && input.wakeIfSleeping !== false) {
+      const woken = await input.wakeThread(project.slug, thread.id)
+      if (!woken.woken || !woken.thread) {
+        throw new Error(
+          `Cannot steer thread "${thread.id}": failed to wake terminal (${woken.reason ?? 'unknown'}).`,
+        )
+      }
+      targetAddress = woken.thread.terminalAddress
+      wokeThread = woken.mode !== 'already_live'
     }
-    targetAddress = woken.thread.terminalAddress
-    wokeThread = woken.mode !== 'already_live'
   }
 
   const withSerialize = <T>(fn: () => Promise<T>): Promise<T> =>

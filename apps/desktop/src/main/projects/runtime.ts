@@ -65,6 +65,7 @@ import {
 import {
   createProjectRuntimeSubsystems,
   disposeRuntimeSubsystems,
+  executeDeleteProject,
   executeRuntimeReconcilePass,
   killProjectThread,
   ProjectTodoTracker,
@@ -79,6 +80,10 @@ import type {
   UpdateProjectInput,
 } from './store.ts'
 import type { ProjectWakeRouter } from './wake-router.ts'
+import type {
+  CleanupThreadWorktreeOptions,
+  ProjectWorktreeGcService,
+} from './worktree-gc.ts'
 
 export type {
   ProjectRuntimeEvent,
@@ -100,6 +105,7 @@ export class ProjectRuntime {
   readonly notifications: ProjectNotificationCoalescer
   readonly pendingUpdates: ProjectPendingMainUpdatesTracker
   readonly sleepPolicy: ProjectSleepPolicy
+  readonly worktreeGc: ProjectWorktreeGcService
   readonly orchestrator: ProjectOrchestrator
   readonly routines: ProjectRoutinesService
   readonly p2pGateway: ProjectP2PGateway
@@ -165,6 +171,7 @@ export class ProjectRuntime {
     this.pendingUpdates = s.pendingUpdates
     this.handoff = s.handoff
     this.sleepPolicy = s.sleepPolicy
+    this.worktreeGc = s.worktreeGc
     this.orchestrator = s.orchestrator
     this.wakeRouter = s.wakeRouter
     this.routines = s.routines
@@ -265,6 +272,7 @@ export class ProjectRuntime {
     this.lastConnection = initialSnapshot.connection
     this.sleepPolicy.observeSnapshot(initialSnapshot)
     this.sleepPolicy.start()
+    this.worktreeGc.start()
     this.routines.start()
     this.unsubscribeSnapshot = this.herdr.subscribeSnapshot((snap) =>
       this.handleSnapshot(snap),
@@ -503,15 +511,24 @@ export class ProjectRuntime {
     })
   }
 
-  deleteProject(slug: string) {
-    return this.trackAuthMutation(async () => {
-      const deleted = await this.store.deleteProject(slug)
-      if (deleted) {
-        await this.cleanupDeactivatedProject(slug)
-        this.emit({ type: 'project_deleted', slug })
-      }
-      return deleted
-    })
+  deleteProjectDetailed(slug: string, opts?: { cleanupWorktrees?: boolean }) {
+    return this.runSerializedWithAuthFlush(() =>
+      executeDeleteProject({
+        store: this.store,
+        worktreeGc: this.worktreeGc,
+        cleanupDeactivatedProject: (s) => this.cleanupDeactivatedProject(s),
+        emit: (event) => this.emit(event),
+        slug,
+        cleanupWorktrees: opts?.cleanupWorktrees,
+      }),
+    )
+  }
+
+  async deleteProject(
+    slug: string,
+    opts?: { cleanupWorktrees?: boolean },
+  ): Promise<boolean> {
+    return (await this.deleteProjectDetailed(slug, opts)).deleted
   }
 
   // --- Launch, adoption, orchestration, handoff, routines & sleep ---
@@ -624,6 +641,20 @@ export class ProjectRuntime {
     )
   }
 
+  reopenThread = (slug: string, threadId: string) =>
+    this.runSerializedWithAuthFlush(() =>
+      this.orchestrator.reopenThread(slug, threadId),
+    )
+  cleanupThreadWorktree = (
+    slug: string,
+    threadId: string,
+    opts?: CleanupThreadWorktreeOptions,
+  ) =>
+    this.runSerializedWithAuthFlush(() =>
+      this.worktreeGc.cleanupThreadWorktree(slug, threadId, opts),
+    )
+  sweepCleanableWorktrees = () =>
+    this.usable(() => this.worktreeGc.sweepCleanableWorktrees())
   listPendingMainUpdates = (slug: string) =>
     this.usable(() => this.pendingUpdates.list(slug))
   peekPendingMainUpdates = (slug: string) =>
@@ -759,6 +790,7 @@ export class ProjectRuntime {
       sleepPolicy: this.sleepPolicy,
       wakeThread: (s, id) => this.wakeThread(s, id),
       runSerialized: (fn) => this.enqueueOp(fn),
+      reopenThread: (s, id) => this.reopenThread(s, id),
       now: this.now,
       onNotifyMainDisarmed: (proposalId) =>
         this.wakeRouter.handleThreadSteeredNotifyChanged(slug, proposalId),

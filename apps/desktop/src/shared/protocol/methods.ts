@@ -76,6 +76,8 @@ export const PROJECTS_METHODS = [
   'steer',
   'resolve',
   'report',
+  'reopen',
+  'cleanupWorktree',
   'getApproval',
   'resolveApproval',
   'adoptTerminal',

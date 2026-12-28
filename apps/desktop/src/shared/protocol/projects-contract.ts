@@ -125,6 +125,7 @@ export const projectsRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('deleteProject'),
         projectSlug: ProjectSlugSchema,
+        cleanupWorktrees: z.boolean().optional(),
       }),
       result: z.unknown(),
     },
@@ -252,6 +253,26 @@ export const projectsRpcContract = defineRpcContract({
         projectSlug: ProjectSlugSchema.optional(),
         threadId: NonEmptyIdentifierSchema.optional(),
         summary: PROJECT_REPORT_SUMMARY_SCHEMA,
+      }),
+      result: z.unknown(),
+    },
+    reopen: {
+      exposure: ALL_CALLERS,
+      params: z.object({
+        method: z.literal('reopen'),
+        projectSlug: ProjectSlugSchema.optional(),
+        threadId: NonEmptyIdentifierSchema,
+      }),
+      result: z.unknown(),
+    },
+    cleanupWorktree: {
+      exposure: LOCAL_AND_BRIDGE,
+      params: z.object({
+        method: z.literal('cleanupWorktree'),
+        projectSlug: ProjectSlugSchema,
+        threadId: NonEmptyIdentifierSchema,
+        force: z.boolean().optional(),
+        deleteBranch: z.boolean().optional(),
       }),
       result: z.unknown(),
     },

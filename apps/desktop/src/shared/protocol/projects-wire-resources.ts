@@ -215,6 +215,31 @@ const ProjectLibraryReadFileResultSchema = z
   })
   .meta({ id: 'ProjectLibraryReadFileResult' })
 
+const ProjectDeletedPreservedWorktreeSchema = z
+  .object({
+    worktreePath: z.string(),
+    branch: z.string().optional(),
+    reason: z.enum([
+      'dirty',
+      'unmerged',
+      'in_use',
+      'unmanaged_worktree',
+      'inspect_failed',
+      'remove_failed',
+    ]),
+  })
+  .meta({ id: 'ProjectDeletedPreservedWorktree' })
+
+const ProjectDeletedResultSchema = z
+  .object({
+    deleted: z.boolean(),
+    removedWorktrees: z.array(z.string()).optional(),
+    preservedWorktrees: z
+      .array(ProjectDeletedPreservedWorktreeSchema)
+      .optional(),
+  })
+  .meta({ id: 'ProjectDeletedResult' })
+
 export const PROJECTS_RESOURCE_MODELS = {
   ProjectMemoryLayer: ProjectMemoryLayerSchema,
   ProjectMemoryType: ProjectMemoryTypeSchema,
@@ -239,4 +264,6 @@ export const PROJECTS_RESOURCE_MODELS = {
   ProjectLibraryReadSource: ProjectLibraryReadSourceSchema,
   ProjectLibraryEncoding: ProjectLibraryEncodingSchema,
   ProjectLibraryReadFileResult: ProjectLibraryReadFileResultSchema,
+  ProjectDeletedPreservedWorktree: ProjectDeletedPreservedWorktreeSchema,
+  ProjectDeletedResult: ProjectDeletedResultSchema,
 } as const
