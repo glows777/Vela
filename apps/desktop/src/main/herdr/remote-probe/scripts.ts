@@ -5,10 +5,11 @@
 
 /**
  * Reusable Python helper `open_safe_transcript(root_rel, raw_path)` enforcing:
- * - No NUL bytes, backslashes, or `..` segments
+ * - No NUL bytes, backslashes, empty/`..`/`.` segments, or leading-slash `rel`
  * - Allowed-root containment under `$HOME/<root_rel>` (supporting symlinked `$HOME`
  *   and `~/` prefix while rejecting any symlink inside `<root_rel>` or its descendants)
- * - Segment-by-segment `os.lstat` symlink rejection
+ * - Segment-by-segment `os.lstat` symlink rejection with `cand = cur` derived strictly
+ *   from the validated walk
  * - `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, `st_nlink == 1`, `fstat` dev/ino match,
  *   and `os.path.realpath` `commonpath` containment
  *
@@ -43,11 +44,13 @@ def open_safe_transcript(root_rel, raw_path):
     if not raw_path.startswith(root_rel + "/"):
       return None, None, 10
     rel = raw_path[len(root_rel) + 1:]
-  if not rel:
+  if not rel or rel.startswith("/") or os.path.isabs(rel):
     return None, None, 10
-  cand = os.path.join(root, rel)
+  segs = rel.split("/")
+  if any(not s or s in (".", "..") for s in segs):
+    return None, None, 10
   cur = root
-  for seg in [s for s in rel.split("/") if s]:
+  for seg in segs:
     cur = os.path.join(cur, seg)
     try:
       st = os.lstat(cur)
@@ -57,6 +60,7 @@ def open_safe_transcript(root_rel, raw_path):
       return None, None, 12
     if stat.S_ISLNK(st.st_mode):
       return None, None, 10
+  cand = cur
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   try:
     lst = os.lstat(cand)
@@ -84,35 +88,42 @@ def open_safe_transcript(root_rel, raw_path):
 
 /**
  * Thin, engine-agnostic bounded tail pre-filter script for remote SSH transcript search.
- * Enforces `open_safe_transcript` containment, scans the bounded tail for case-insensitive /
- * diacritic-folded term hits, and returns raw bounded JSONL tails for matching files so the
- * host runs canonical TypeScript `parseTranscript` (inheriting rewind pruning, dedup, and
- * contract stripping with zero Python parser duplication).
+ * Enforces `open_safe_transcript` containment, filters oversized individual lines (e.g. base64
+ * blobs), scans the bounded tail with Unicode folding aligned to host `COMBINING_MARKS_RE`
+ * (`U+0300..U+036F`), budgets against actual UTF-8 encoded JSON bytes with a per-target cap,
+ * and returns raw bounded JSONL tails for matching files so the host runs canonical TypeScript
+ * `parseTranscript` (inheriting rewind pruning, dedup, and contract stripping).
  */
 export const REMOTE_PYTHON_SEARCH_PREFILTER_SCRIPT = `
 import json, os, stat, sys, unicodedata
 
 ${PYTHON_OPEN_SAFE_HELPER}
 
+def fold(s):
+  if s.isascii():
+    return s.lower()
+  return "".join(ch for ch in unicodedata.normalize("NFD", s) if not (0x0300 <= ord(ch) <= 0x036F)).lower()
+
 spec = json.loads(sys.argv[1])
 targets = spec.get("targets", [])
-terms = [t for t in spec.get("terms", []) if isinstance(t, str) and t]
+terms = [fold(t) for t in spec.get("terms", []) if isinstance(t, str) and t]
 max_bytes = max(65536, min(8 * 1024 * 1024, int(spec.get("maxFileBytes", 4194304))))
-max_response = max(131072, min(6 * 1024 * 1024, int(spec.get("maxResponseBytes", 3145728))))
+max_response = max(131072, min(4 * 1024 * 1024, int(spec.get("maxResponseBytes", 3145728))))
+max_line_bytes = max(16384, min(1024 * 1024, int(spec.get("maxLineBytes", 262144))))
+per_target_cap = max(65536, min(max_response, int(spec.get("maxPerTargetBytes", 786432))))
 if not targets or not terms:
   print(json.dumps({"candidates": []}))
   sys.exit(0)
 
-def fold(s):
-  if s.isascii():
-    return s.lower()
-  return "".join(ch for ch in unicodedata.normalize("NFD", s) if not unicodedata.combining(ch)).lower()
+def encoded_len(item):
+  return len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 candidates = []
-used_bytes = 0
+used_bytes = 32
 
 for item in targets:
-  if used_bytes >= max_response:
+  remaining = max_response - used_bytes
+  if remaining < 128:
     break
   addr = item.get("address", "")
   root_rel = item.get("rootRel", "")
@@ -141,24 +152,43 @@ for item in targets:
       data = data[nl + 1:]
     if not data:
       continue
-    text = data.decode("utf-8", "replace")
-    folded = fold(text)
-    if not all(t in folded for t in terms):
+    lines = [ln for ln in data.split(b"\\n") if ln and len(ln) <= max_line_bytes]
+    if not lines:
       continue
-    remaining = max_response - used_bytes
-    if len(data) > remaining:
-      sliced = data[-remaining:]
-      nl = sliced.find(b"\\n")
-      if nl < 0:
+    text = b"\\n".join(lines).decode("utf-8", "replace")
+    if not all(t in fold(text) for t in terms):
+      continue
+    cap = min(remaining, per_target_cap)
+    cand_item = {"address": addr, "text": text}
+    enc = encoded_len(cand_item)
+    if enc > cap:
+      kept_rev = []
+      approx = 0
+      # Keep newest lines that fit comfortably within cap, then refine against exact JSON byte length.
+      for ln in reversed(lines):
+        if approx + len(ln) + 1 > cap:
+          if kept_rev:
+            break
+          continue
+        kept_rev.append(ln)
+        approx += len(ln) + 1
+      kept_rev.reverse()
+      while kept_rev:
+        text = b"\\n".join(kept_rev).decode("utf-8", "replace")
+        cand_item = {"address": addr, "text": text}
+        enc = encoded_len(cand_item)
+        if enc <= cap:
+          break
+        drop = max(1, len(kept_rev) // 4)
+        kept_rev = kept_rev[drop:]
+      if not kept_rev or enc > cap:
         continue
-      data = sliced[nl + 1:]
-      if not data:
+      if not all(t in fold(text) for t in terms):
         continue
-      text = data.decode("utf-8", "replace")
-    used_bytes += len(data)
-    candidates.append({"address": addr, "text": text})
+    used_bytes += enc + 1
+    candidates.append(cand_item)
   finally:
     os.close(fd)
 
-print(json.dumps({"candidates": candidates}, separators=(",", ":")))
+print(json.dumps({"candidates": candidates}, ensure_ascii=False, separators=(",", ":")))
 `.trim()

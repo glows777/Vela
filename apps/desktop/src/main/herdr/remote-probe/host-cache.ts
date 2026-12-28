@@ -31,8 +31,7 @@ export function createPerIoHostCache<T>(options: {
   return {
     async getOrResolve(io, host, resolver) {
       const now = Date.now()
-      let cache = cacheByIo.get(io)
-      const hit = cache?.get(host)
+      const hit = cacheByIo.get(io)?.get(host)
       if (hit && hit.expiresAt > now) return hit.value
 
       let inFlight = inFlightByIo.get(io)
@@ -47,15 +46,16 @@ export function createPerIoHostCache<T>(options: {
       const pending = (async (): Promise<T | null> => {
         const value = await resolver()
         if (value !== null) {
-          if (!cache) {
-            cache = new Map()
-            cacheByIo.set(io, cache)
+          let activeCache = cacheByIo.get(io)
+          if (!activeCache) {
+            activeCache = new Map()
+            cacheByIo.set(io, activeCache)
           }
-          if (cache.size >= maxEntries) {
-            const oldest = cache.keys().next().value
-            if (oldest !== undefined) cache.delete(oldest)
+          if (activeCache.size >= maxEntries) {
+            const oldest = activeCache.keys().next().value
+            if (oldest !== undefined) activeCache.delete(oldest)
           }
-          cache.set(host, { value, expiresAt: Date.now() + ttlMs })
+          activeCache.set(host, { value, expiresAt: Date.now() + ttlMs })
         }
         return value
       })()

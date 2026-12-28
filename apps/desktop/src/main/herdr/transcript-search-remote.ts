@@ -31,6 +31,8 @@ import { readRemoteByteWindow } from './transcript-byte-remote.ts'
 const REMOTE_SEARCH_TIMEOUT_SEC = 5
 const REMOTE_SEARCH_MAX_FILE_BYTES = 4 * 1024 * 1024
 const REMOTE_SEARCH_MAX_RESPONSE_BYTES = 3 * 1024 * 1024
+const REMOTE_SEARCH_MAX_LINE_BYTES = 256 * 1024
+const REMOTE_SEARCH_MAX_PER_TARGET_BYTES = 768 * 1024
 const REMOTE_SEARCH_MAX_TARGETS_PER_HOST = 24
 const REMOTE_SEARCH_FALLBACK_PAGE_SIZE = 200
 
@@ -116,6 +118,8 @@ export async function searchRemoteMachineTranscripts(input: {
     terms,
     maxFileBytes: REMOTE_SEARCH_MAX_FILE_BYTES,
     maxResponseBytes: REMOTE_SEARCH_MAX_RESPONSE_BYTES,
+    maxLineBytes: REMOTE_SEARCH_MAX_LINE_BYTES,
+    maxPerTargetBytes: REMOTE_SEARCH_MAX_PER_TARGET_BYTES,
   })
 
   let pyRes: Awaited<ReturnType<TranscriptIO['exec']>> | null = null
@@ -135,9 +139,11 @@ export async function searchRemoteMachineTranscripts(input: {
 
   if (
     pythonUnavailable ||
-    (pyRes && isPythonUnavailable(pyRes.code, pyRes.stderr))
+    (pyRes &&
+      (pyRes.truncated === true ||
+        isPythonUnavailable(pyRes.code, pyRes.stderr)))
   ) {
-    // Fallback for minimal POSIX hosts without python3: bounded remote byte-window tail.
+    // Fallback for minimal POSIX hosts without python3 or truncated batch stdout: bounded byte-window tail.
     const hits: RemoteSearchRawHit[] = []
     for (const target of safeTargets.slice(0, 8)) {
       if (signal?.aborted) break

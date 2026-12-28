@@ -42,11 +42,16 @@ export function normalizeRemoteTranscriptPath(
   rawPath: string,
   rootRel: string,
 ): string | null {
-  if (!rawPath || REMOTE_PATH_CTRL_RE.test(rawPath) || rawPath.includes('\\')) {
+  if (
+    !rawPath ||
+    REMOTE_PATH_CTRL_RE.test(rawPath) ||
+    rawPath.includes('\\') ||
+    rawPath.includes('//')
+  ) {
     return null
   }
   const parts = rawPath.split('/')
-  if (parts.includes('..')) return null
+  if (parts.includes('..') || parts.includes('.')) return null
 
   const strippedTilde = rawPath.startsWith('~/') ? rawPath.slice(2) : rawPath
   if (!strippedTilde.startsWith('/')) {
@@ -57,11 +62,15 @@ export function normalizeRemoteTranscriptPath(
     ) {
       return null
     }
+    const rel = strippedTilde.slice(prefix.length)
+    if (!rel || rel.startsWith('/') || rel.endsWith('/')) return null
     return strippedTilde
   }
 
   const marker = `/${rootRel}/`
   const idx = strippedTilde.indexOf(marker)
   if (idx < 0 || idx + marker.length >= strippedTilde.length) return null
+  const rel = strippedTilde.slice(idx + marker.length)
+  if (!rel || rel.startsWith('/') || rel.endsWith('/')) return null
   return strippedTilde
 }

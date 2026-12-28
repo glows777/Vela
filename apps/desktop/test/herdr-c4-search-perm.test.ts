@@ -38,6 +38,7 @@ import {
   normalizeRemoteTranscriptPath,
 } from '../src/main/herdr/remote-probe/exec.ts'
 import { createPerIoHostCache } from '../src/main/herdr/remote-probe/host-cache.ts'
+import { PYTHON_OPEN_SAFE_HELPER } from '../src/main/herdr/remote-probe/scripts.ts'
 import { resolveHerdrSocket } from '../src/main/herdr/socket.ts'
 import {
   extractChatMessagesFromRecord,
@@ -739,6 +740,59 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
         '.pi/agent/sessions',
       ),
     ).toBeNull()
+    expect(
+      normalizeRemoteTranscriptPath('.claude//tmp/foo', '.claude/projects'),
+    ).toBeNull()
+    expect(
+      normalizeRemoteTranscriptPath(
+        '.claude/projects//tmp/foo',
+        '.claude/projects',
+      ),
+    ).toBeNull()
+
+    // Concurrent cold-start probes on a fresh IO instance must not overwrite each other.
+    const coldIo = {}
+    const [coldA, coldB] = await Promise.all([
+      cache.getOrResolve(coldIo, 'host-a', async () => {
+        await Bun.sleep(10)
+        return '/home/a'
+      }),
+      cache.getOrResolve(coldIo, 'host-b', async () => {
+        await Bun.sleep(5)
+        return '/home/b'
+      }),
+    ])
+    expect(coldA).toBe('/home/a')
+    expect(coldB).toBe('/home/b')
+    let hitB = true
+    expect(
+      await cache.getOrResolve(coldIo, 'host-b', async () => {
+        hitB = false
+        return '/home/b-miss'
+      }),
+    ).toBe('/home/b')
+    expect(hitB).toBe(true)
+
+    // Direct Python open_safe_transcript regression: double-slash rel must fail with code 10 before opening.
+    const pyBin = Bun.which('python3')
+    if (pyBin) {
+      const fakeHome = makeTempDir('vela-c4-dblslash-')
+      mkdirSync(join(fakeHome, '.claude', 'projects'), { recursive: true })
+      const probeScript = [
+        'import os, stat, sys',
+        PYTHON_OPEN_SAFE_HELPER,
+        'fd, fst, err = open_safe_transcript(sys.argv[1], sys.argv[2])',
+        'if fd is not None: os.close(fd)',
+        'print(err)',
+      ].join('\n')
+      const res = spawnSync(
+        pyBin,
+        ['-c', probeScript, '.claude/projects', '.claude/projects//etc/hosts'],
+        { env: { ...process.env, HOME: fakeHome }, encoding: 'utf8' },
+      )
+      expect(res.status).toBe(0)
+      expect(res.stdout.trim()).toBe('10')
+    }
   })
 
   test('remote search delegates to canonical host parseTranscript and ignores rewound/abandoned turns across all 4 engines', async () => {
@@ -874,7 +928,10 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
           type: 'message',
           id: 'e-live',
           parentId: 'e1',
-          message: { role: 'assistant', content: 'ACTIVE_BRANCH_TOKEN pi' },
+          message: {
+            role: 'assistant',
+            content: 'ACTIVE_BRANCH_TOKEN pi バグ修正とデプロイ完了',
+          },
         }),
       ].join('\n')}\n`,
       'utf8',
@@ -1011,6 +1068,13 @@ describe('Slice C4 Group 1: Cross-host Herdr transcript search + snippet/highlig
         'gpu-box/p',
         'gpu-box/x',
       ])
+
+      // Non-Latin combining marks (Japanese dakuten バグ / デプロイ) MUST match in remote Python search!
+      const jpRes = await service.search(
+        { query: 'バグ デプロイ', limit: 10 },
+        1,
+      )
+      expect(jpRes.hits.map((h) => h.terminal)).toEqual(['gpu-box/p'])
     } finally {
       service.dispose()
     }
