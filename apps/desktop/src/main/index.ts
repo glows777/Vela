@@ -122,7 +122,7 @@ let singleCore: SingleCoreDesktopSubsystems | undefined
 let artifactRegistry: ArtifactRegistry | undefined
 let artifactProtocol: ArtifactProtocolController | undefined
 let artifactBundle: DesktopArtifactBundle | undefined
-let hudPreviewPool: IntelligentUiPool | undefined
+let intelligentUiPool: IntelligentUiPool | undefined
 let notificationHud: NotificationHudController | undefined
 let appIdentity: AppIdentityController | undefined
 let activeZoomLevel = 0
@@ -176,12 +176,12 @@ const disposeDesktopSubsystems = async () => {
   closeLayerCoordinator.dispose()
   notificationHud?.dispose()
   await artifactBundle?.dispose()
-  await hudPreviewPool?.dispose()
+  await intelligentUiPool?.dispose()
   artifactProtocol?.dispose()
   artifactRegistry?.dispose()
   await singleCore?.dispose()
   artifactBundle = undefined
-  hudPreviewPool = undefined
+  intelligentUiPool = undefined
   artifactProtocol = undefined
   artifactRegistry = undefined
   singleCore = undefined
@@ -319,8 +319,8 @@ async function startDesktop() {
   const resolvedAgentDir = environment.agentDir
   const resolvedUserDataDir = safeUserDataDir()
   const initialLocale = syncMainLocale(resolvedUserDataDir)
-  hudPreviewPool = createIntelligentUiPool({ mainDir, maxInstances: 2 })
-  const renderMdxPreview = createPoolMdxPreviewRenderer(() => hudPreviewPool)
+  intelligentUiPool = createIntelligentUiPool({ mainDir })
+  const renderMdxPreview = createPoolMdxPreviewRenderer(() => intelligentUiPool)
   notificationHud = createNotificationHudController({
     mainDir,
     getThemeAppearance: () => loadPreferences(resolvedUserDataDir),
@@ -414,6 +414,7 @@ async function startDesktop() {
     workspaceProxy: artifactWorkspaceProxy,
     getWorkspaceResolver: singleCore.getWorkspaceResolver,
     herdrController: singleCore.herdrController,
+    intelligentUiPool,
   })
 
   createWindow(loadPreferences(resolvedUserDataDir))

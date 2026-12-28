@@ -210,6 +210,9 @@ public enum GeneratedProtocol {
         case ui
         case projects
         case usage
+        case models
+        case artifacts
+        case openArtifacts
     }
 
     public struct BridgeTestNotificationError: Codable, Sendable, Equatable {
@@ -256,5 +259,39 @@ public enum GeneratedProtocol {
 
     public enum UiRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
         case compile
+    }
+
+    public enum ModelsRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case getState
+        case saveModel
+        case upsertProvider
+        case removeProvider
+        case listDrivers
+        case setDefaultDriver
+        case setUtilityModel
+        case listVelaModels
+    }
+
+    public enum ArtifactsRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case register
+        case update
+        case setNetwork
+        case revoke
+        case revokeScope
+        case list
+        case readText
+    }
+
+    public enum OpenArtifactsRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
+        case getStatus
+        case listArtifacts
+        case view
+        case sendShellCommand
+        case getContext
+        case reconnect
+        case attachSession
+        case detachSession
+        case setSessionStatus
+        case setTheme
     }
 }

@@ -892,19 +892,14 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
     await waitFor(() => client.getStatusSync().error === undefined)
   })
 
-  test('routes Herdr vela CLI native bindings to Herdr terminal, preserves Project precedence, and deduplicates follow-up Ask comment_summon (#1112)', async () => {
+  test('routes Herdr vela CLI native bindings to Herdr terminal, rejects unbound vela sessions, and deduplicates follow-up Ask comment_summon (#1112)', async () => {
     const fake = await trackDaemon()
-    const velaWakes: Array<{ sessionId: string; text: string }> = []
     const herdrWakes: Array<{ address: string; text: string }> = []
     const shellEvents: OpenArtifactsEvent[] = []
     const client = trackClient(
       new OpenArtifactsClient({
         home: fake.home,
         env: {},
-        onWakeVelaSession: (sessionId, text) => {
-          velaWakes.push({ sessionId, text })
-          return 'delivered'
-        },
         onWakeHerdrTerminal: (address, text) => {
           herdrWakes.push({ address, text })
           return 'delivered'
@@ -944,7 +939,6 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
     expect(cliWake).toEqual({ status: 'delivered' })
     expect(herdrWakes).toHaveLength(1)
     expect(herdrWakes[0]!.address).toBe('t20')
-    expect(velaWakes).toHaveLength(0)
 
     // Follow-up Ask-pane `comment_summon` with the same user text is suppressed (no double-send),
     // while a fresh un-waked `comment_summon` (e.g. unowned artifact) still passes through cleanly.
@@ -970,7 +964,7 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
       ),
     ).toHaveLength(1)
 
-    // When a Vela Project directly owns `vela:proj-1`, wakes route to `onWakeVelaSession`.
+    // Unbound legacy `vela:` sessions without a Herdr binding fail cleanly.
     await client.attachSession({
       session: formatVelaOpenArtifactsSession('proj-1'),
       workspace: '/repo/vela',
@@ -980,9 +974,8 @@ describe('OpenArtifactsClient lifecycle, shell bridge, and teardown', () => {
       workspace: '/repo/vela',
       text: 'Tighten slide 2 copy',
     })
-    expect(projWake).toEqual({ status: 'delivered' })
-    expect(velaWakes).toHaveLength(1)
-    expect(velaWakes[0]!.sessionId).toBe('proj-1')
+    expect(projWake).toEqual({ status: 'failed' })
+    expect(herdrWakes).toHaveLength(1)
 
     // Pure inline comment wakes (with daemon footer boilerplate) MUST NOT suppress a later short Ask `comment_summon`.
     const commentWake = await fake.wake({

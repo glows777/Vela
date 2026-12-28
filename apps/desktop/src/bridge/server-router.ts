@@ -4,17 +4,24 @@
  * Bridge WebSocket requests with `caller: 'bridge'` exposure enforcement.
  */
 
+import { OpenArtifactsClient } from '../main/artifacts/open-artifacts-client.ts'
+import { createArtifactRegistry } from '../main/artifacts/registry.ts'
+import { createArtifactWorkspaceProxy } from '../main/artifacts/workspace-proxy.ts'
 import { isRecord } from '../main/herdr/model.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import { registerProjectsDomain } from '../main/projects/router-domain.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import {
   type BridgeDomainHandlers,
+  createHeadlessArtifactTextReader,
   createHostServiceRouter,
   type HostDomainHandle,
   type HostServiceRouter,
+  registerArtifactsDomain,
   registerBridgeDomain,
   registerHerdrDomain,
+  registerModelsDomain,
+  registerOpenArtifactsDomain,
   registerUiDomain,
   registerWorkspaceDomain,
   type WorkspaceResolverSource,
@@ -37,7 +44,7 @@ export type BridgeRouterSession = {
     scope: BridgeRequestScope,
     payload: unknown,
   ): Promise<void>
-  dispose(): void
+  dispose(): Promise<void>
 }
 
 export function mountBridgeRouterSession(params: {
@@ -48,6 +55,9 @@ export function mountBridgeRouterSession(params: {
   workspaceResolver: WorkspaceResolverSource
   bridgeHandlers: BridgeDomainHandlers
   uiCompiler: BridgeUiCompiler
+  velaAgentDir?: string
+  userDataDir?: string
+  env?: Record<string, string | undefined>
   syncConfigFromDisk: () => void
   syncActiveTerminals: () => void
   onError?: (context: string, error: unknown) => void
@@ -59,12 +69,16 @@ export function mountBridgeRouterSession(params: {
     workspaceResolver,
     bridgeHandlers,
     uiCompiler,
+    velaAgentDir,
+    userDataDir,
+    env,
     syncConfigFromDisk,
     syncActiveTerminals,
     onError,
   } = params
   const router = params.router ?? createHostServiceRouter()
   const ownedHandles: HostDomainHandle[] = []
+  const ownedCleanups: Array<() => void | Promise<void>> = []
 
   if (!router.hasDomain('herdr')) {
     ownedHandles.push(registerHerdrDomain(router, runtime))
@@ -78,10 +92,47 @@ export function mountBridgeRouterSession(params: {
   if (usageService && !router.hasDomain('usage')) {
     ownedHandles.push(registerUsageDomain(router, usageService))
   }
+  if (velaAgentDir && !router.hasDomain('models')) {
+    ownedHandles.push(
+      registerModelsDomain(router, {
+        getOptions: () => ({
+          agentDir: velaAgentDir,
+          userDataDir,
+          env,
+        }),
+      }),
+    )
+  }
+  if (!router.hasDomain('artifacts')) {
+    const resolveWorkspace = () =>
+      typeof workspaceResolver === 'function'
+        ? workspaceResolver()
+        : workspaceResolver
+    const registry = createArtifactRegistry()
+    const workspaceProxy = createArtifactWorkspaceProxy(resolveWorkspace)
+    ownedCleanups.push(() => registry.dispose())
+    ownedHandles.push(
+      registerArtifactsDomain(router, {
+        registry,
+        getWorkspaceResolver: resolveWorkspace,
+        readText: createHeadlessArtifactTextReader(registry, workspaceProxy),
+      }),
+    )
+  }
+  if (!router.hasDomain('openArtifacts')) {
+    const oaClient = new OpenArtifactsClient({
+      autoStart: false,
+      env: env ?? process.env,
+    })
+    ownedCleanups.push(() => oaClient.dispose())
+    ownedHandles.push(registerOpenArtifactsDomain(router, { client: oaClient }))
+  }
   ownedHandles.push(
     registerBridgeDomain(router, bridgeHandlers, { replace: true }),
   )
-  ownedHandles.push(registerUiDomain(router, uiCompiler, { replace: true }))
+  if (!router.hasDomain('ui')) {
+    ownedHandles.push(registerUiDomain(router, uiCompiler))
+  }
 
   let nextWatchToken = 0
 
@@ -180,9 +231,12 @@ export function mountBridgeRouterSession(params: {
         )
       }
     },
-    dispose() {
+    async dispose() {
       for (const handle of ownedHandles.splice(0)) {
         handle.dispose()
+      }
+      for (const cleanup of ownedCleanups.splice(0)) {
+        await cleanup()
       }
     },
   }

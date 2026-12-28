@@ -643,6 +643,21 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
             HOST_PROTOCOL_CONTRACTS.ui.methods,
             true,
           ),
+          renderRpcMethodEnum(
+            'ModelsRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.models.methods,
+            true,
+          ),
+          renderRpcMethodEnum(
+            'ArtifactsRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.artifacts.methods,
+            true,
+          ),
+          renderRpcMethodEnum(
+            'OpenArtifactsRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.openArtifacts.methods,
+            true,
+          ),
         ],
         true,
       ),

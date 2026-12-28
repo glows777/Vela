@@ -26,10 +26,7 @@ import {
   resolveLocale,
   type SupportedLocale,
 } from '../../shared/i18n/index.ts'
-import {
-  MODELS_CONFIG_REQUEST,
-  type ModelsConfigRequest,
-} from '../../shared/models-config.ts'
+import { MODELS_CONFIG_REQUEST } from '../../shared/models-config.ts'
 import { getAppInfo, openExternalHttpUrl } from '../app-identity.ts'
 import * as attachments from '../attachments.ts'
 import { readClipboardAttachments } from '../clipboard-files.ts'
@@ -49,18 +46,19 @@ import { readLocalVelaOutputImage } from '../herdr/vela-output-images.ts'
 import { setMainLocale } from '../i18n.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
+import {
+  createHostServiceRouter,
+  type HostServiceRouter,
+  registerModelsDomain,
+} from '../protocol-router/index.ts'
 import { handleTerminal } from '../terminal-request.ts'
 import { applyWindowTheme } from '../window-material.ts'
 import {
   type DirectModelsConfigOptions,
   listDirectDrivers,
-  listLocalVelaModelsDirect,
   readDirectModelsConfig,
-  removeDirectProvider,
   saveDirectModelSetup,
   setDirectDefaultDriver,
-  setDirectUtilityModel,
-  upsertDirectProvider,
 } from './models-direct.ts'
 
 export type ModelsConfigIpcController = {
@@ -88,6 +86,7 @@ function toSettingsState(
 export function setupModelsConfigIpc(options: {
   getAgentDir: () => string
   getUserDataDir: () => string
+  router?: HostServiceRouter
   broadcastSettingsEvent?: boolean
   onPreferencesSaved?: (saved: DesktopPreferences) => void
   onSettingsUpdated?: (state: SettingsState) => void
@@ -109,76 +108,31 @@ export function setupModelsConfigIpc(options: {
     }
   }
 
+  const router = options.router ?? createHostServiceRouter()
+  const modelsDomain = registerModelsDomain(
+    router,
+    {
+      getOptions: currentOpts,
+      onPreferencesMutated: () => {
+        options.onPreferencesSaved?.(loadPreferences(options.getUserDataDir()))
+      },
+      onConfigMutated: notifyUpdated,
+    },
+    { replace: true },
+  )
+
   const handler = registerContractIpcHandler({
     channel: MODELS_CONFIG_REQUEST,
     unauthorizedMessage:
       'Rejected Models config IPC request from unauthorized frame',
-    onRequest: async (_sender, rawRequest) => {
-      if (
-        !rawRequest ||
-        typeof rawRequest !== 'object' ||
-        typeof (rawRequest as { method?: unknown }).method !== 'string'
-      ) {
-        throw new TypeError('Invalid Models config IPC request')
-      }
-      const req = rawRequest as ModelsConfigRequest
-      const opts = currentOpts()
-      switch (req.method) {
-        case 'getState':
-          return readDirectModelsConfig(opts)
-        case 'saveModel': {
-          const next = await saveDirectModelSetup(opts, req.input, {
-            verify: typeof req.verify === 'boolean' ? req.verify : undefined,
-          })
-          notifyUpdated()
-          return next
-        }
-        case 'upsertProvider': {
-          const next = upsertDirectProvider(opts, req.input)
-          notifyUpdated()
-          return next
-        }
-        case 'removeProvider': {
-          const next = removeDirectProvider(opts, req.provider, {
-            removeCredential:
-              typeof req.removeCredential === 'boolean'
-                ? req.removeCredential
-                : undefined,
-          })
-          notifyUpdated()
-          return next
-        }
-        case 'listDrivers':
-          return listDirectDrivers(opts)
-        case 'setDefaultDriver': {
-          const next = setDirectDefaultDriver(opts, req.driver)
-          options.onPreferencesSaved?.(
-            loadPreferences(options.getUserDataDir()),
-          )
-          notifyUpdated()
-          return next
-        }
-        case 'setUtilityModel': {
-          const next = setDirectUtilityModel(opts, req.utilityModel)
-          options.onPreferencesSaved?.(
-            loadPreferences(options.getUserDataDir()),
-          )
-          notifyUpdated()
-          return next
-        }
-        case 'listVelaModels':
-          return listLocalVelaModelsDirect(opts)
-        default:
-          throw new Error(
-            `Unsupported Models config IPC method: ${String((req as { method?: unknown }).method)}`,
-          )
-      }
-    },
+    onRequest: (_sender, rawRequest) =>
+      router.dispatch('models', rawRequest, { caller: 'local-electron-only' }),
   })
 
   return {
     dispose() {
       handler.dispose()
+      modelsDomain.dispose()
     },
   }
 }

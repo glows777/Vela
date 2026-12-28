@@ -7,6 +7,7 @@ import type { DesktopPreferences } from '../../shared/bridge.ts'
 import type { HerdrIpcController } from '../herdr/ipc.ts'
 import { setupIntegrationsIpc } from '../integrations/ipc.ts'
 import { setupIntelligentUiIpc } from '../intelligent-ui/ipc.ts'
+import type { IntelligentUiPool } from '../intelligent-ui/pool.ts'
 import { loadPreferences } from '../preferences.ts'
 import type { WorkspaceResolverDeps } from '../workspace-inspector/resolve.ts'
 import { setupArtifactsIpc } from './ipc.ts'
@@ -42,6 +43,7 @@ export function setupDesktopArtifactBundle(options: {
   workspaceProxy: ArtifactWorkspaceProxy
   getWorkspaceResolver: () => WorkspaceResolverDeps
   herdrController: HerdrIpcController
+  intelligentUiPool: IntelligentUiPool
 }): DesktopArtifactBundle {
   const {
     mainDir,
@@ -51,11 +53,13 @@ export function setupDesktopArtifactBundle(options: {
     workspaceProxy,
     getWorkspaceResolver,
     herdrController,
+    intelligentUiPool,
   } = options
 
   const openArtifactsController = setupOpenArtifactsIpc({
     initialAppearance: loadPreferences(userDataDir),
     getHerdrClient: () => herdrController.client,
+    router: herdrController.router,
   })
 
   const popout = createArtifactPopoutController({
@@ -69,22 +73,29 @@ export function setupDesktopArtifactBundle(options: {
       ),
   })
 
-  const artifactsIpcController = setupArtifactsIpc({
-    registry,
-    getWorkspaceResolver,
-    getOpenArtifactsOrigin: () => openArtifactsController.getActiveOrigin(),
-    openPopout: (handle, title) => popout.open(handle, title),
-    openPopoutUrl: (input) => popout.openUrl(input),
-    openMcpAppPopout: (input) => popout.openMcpApp(input),
-    closePopoutByToken: (token) => popout.closeByToken(token),
-    closePopoutByScope: (scope) => popout.closeByScope(scope),
-    openInBrowser: (token) => popout.openInBrowser(token),
-    readText: (token) => popout.readText(token),
-    saveFile: (input, context) => popout.saveFile(input, context),
-    copyImage: (input) => popout.copyImage(input),
-  })
+  const artifactsIpcController = setupArtifactsIpc(
+    {
+      registry,
+      getWorkspaceResolver,
+      getOpenArtifactsOrigin: () => openArtifactsController.getActiveOrigin(),
+      openPopout: (handle, title) => popout.open(handle, title),
+      openPopoutUrl: (input) => popout.openUrl(input),
+      openMcpAppPopout: (input) => popout.openMcpApp(input),
+      closePopoutByToken: (token) => popout.closeByToken(token),
+      closePopoutByScope: (scope) => popout.closeByScope(scope),
+      openInBrowser: (token) => popout.openInBrowser(token),
+      readText: (token) => popout.readText(token),
+      saveFile: (input, context) => popout.saveFile(input, context),
+      copyImage: (input) => popout.copyImage(input),
+    },
+    { router: herdrController.router },
+  )
 
-  const intelligentUiController = setupIntelligentUiIpc({ mainDir })
+  const intelligentUiController = setupIntelligentUiIpc({
+    mainDir,
+    pool: intelligentUiPool,
+    router: herdrController.router,
+  })
   const mcpAppsIpcController = setupMcpAppsIpc({
     registry,
     getAgentDir: () => agentDir,

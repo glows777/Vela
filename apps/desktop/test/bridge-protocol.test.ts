@@ -59,9 +59,12 @@ import {
   HOST_PROTOCOL_CONTRACTS,
 } from '../src/shared/protocol/index.ts'
 import {
+  ARTIFACTS_METHODS,
   BRIDGE_METHODS,
   HERDR_METHODS,
   INTEGRATIONS_METHODS,
+  MODELS_METHODS,
+  OPEN_ARTIFACTS_METHODS,
   PROJECTS_METHODS,
   UI_METHODS,
   USAGE_METHODS,
@@ -522,6 +525,15 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     ])
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.usage.methods)).toEqual([
       ...USAGE_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.models.methods)).toEqual([
+      ...MODELS_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.artifacts.methods)).toEqual([
+      ...ARTIFACTS_METHODS,
+    ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.openArtifacts.methods)).toEqual([
+      ...OPEN_ARTIFACTS_METHODS,
     ])
     for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
       for (const schema of Object.values(contract.models)) {

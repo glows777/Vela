@@ -2,12 +2,16 @@
  * Electron main-process IPC bridge for Vela Intelligent UI (`window.vela.intelligentUi`).
  *
  * Restricts IPC invocation strictly to main Desktop frames (rejecting subframes,
- * HUD windows, and artifact popouts), delegates payload validation/execution to
- * `dispatchIntelligentUiRequest`, and broadcasts timer-driven sandbox updates to
- * live main windows.
+ * HUD windows, and artifact popouts), mounts the shared `IntelligentUiPool` onto
+ * `HostServiceRouter`'s `ui` domain (alongside the Bridge `ui.compile` compiler),
+ * and broadcasts timer-driven sandbox updates to live main windows.
  */
 
 import { BrowserWindow, ipcMain } from 'electron'
+import {
+  type BridgeUiCompiler,
+  createBridgeUiCompiler,
+} from '../../bridge/intelligent-ui.ts'
 import {
   INTELLIGENT_UI_EVENT,
   INTELLIGENT_UI_REQUEST,
@@ -15,8 +19,12 @@ import {
 } from '../../shared/intelligent-ui/types.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import {
+  createHostServiceRouter,
+  type HostServiceRouter,
+  registerUiDomain,
+} from '../protocol-router/index.ts'
+import {
   createIntelligentUiPool,
-  dispatchIntelligentUiRequest,
   type IntelligentUiPool,
   type IntelligentUiPoolOptions,
 } from './pool.ts'
@@ -26,11 +34,28 @@ export type IntelligentUiIpcController = {
   dispose(): Promise<void>
 }
 
+export type SetupIntelligentUiIpcOptions = IntelligentUiPoolOptions & {
+  /** Shared `IntelligentUiPool` instance owned by Desktop main (e.g. shared with HUD previews). */
+  readonly pool?: IntelligentUiPool
+  /** Shared `HostServiceRouter` instance (reused by Electron IPC and Mobile Bridge). */
+  readonly router?: HostServiceRouter
+  /** Optional `BridgeUiCompiler` instance mounted alongside `pool` on the `ui` domain. */
+  readonly compiler?: BridgeUiCompiler
+}
+
 /** Registers Electron `ipcMain` handlers for Intelligent UI and forwards sandbox updates. */
 export function setupIntelligentUiIpc(
-  options: IntelligentUiPoolOptions = {},
+  options: SetupIntelligentUiIpcOptions = {},
 ): IntelligentUiIpcController {
-  const pool = createIntelligentUiPool(options)
+  const ownsPool = !options.pool
+  const pool = options.pool ?? createIntelligentUiPool(options)
+  const router = options.router ?? createHostServiceRouter()
+  const compiler = options.compiler ?? createBridgeUiCompiler()
+  const uiDomain = registerUiDomain(
+    router,
+    { compiler, pool },
+    { replace: true },
+  )
   let disposed = false
 
   const broadcast = (event: VelaUiEvent) => {
@@ -55,7 +80,7 @@ export function setupIntelligentUiIpc(
         'Rejected Intelligent UI IPC request from unauthorized frame',
       )
     }
-    return dispatchIntelligentUiRequest(pool, request)
+    return router.dispatch('ui', request, { caller: 'local-electron-only' })
   })
 
   return {
@@ -65,7 +90,10 @@ export function setupIntelligentUiIpc(
       disposed = true
       unsubscribe()
       ipcMain.removeHandler(INTELLIGENT_UI_REQUEST)
-      await pool.dispose()
+      uiDomain.dispose()
+      if (ownsPool) {
+        await pool.dispose()
+      }
     },
   }
 }

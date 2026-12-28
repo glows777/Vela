@@ -253,10 +253,6 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
       new OpenArtifactsClient({
         home: fake.home,
         env: {},
-        onWakeVelaSession: (_id, text) => {
-          delivered.push(text)
-          return 'resumed'
-        },
         onWakeHerdrTerminal: (_addr, text) => {
           delivered.push(text)
           return 'delivered'
@@ -299,13 +295,8 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     expect(delivered).toEqual([validText])
   })
 
-  test('routes wakes to Vela Project sessions and real Herdr live/finished/blocked states with trust guards', async () => {
+  test('routes wakes to real Herdr live/finished/blocked states with trust guards', async () => {
     const fake = await trackDaemon()
-    const velaWakes: Array<{
-      sessionId: string
-      text: string
-      route: OpenArtifactsWakeRoute
-    }> = []
     const herdrWakes: Array<{
       address: string
       text: string
@@ -316,10 +307,6 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
       new OpenArtifactsClient({
         home: fake.home,
         env: {},
-        onWakeVelaSession: (sessionId, text, route) => {
-          velaWakes.push({ sessionId, text, route })
-          return 'resumed'
-        },
         onWakeHerdrTerminal: (address, text, route) => {
           herdrWakes.push({ address, text, route })
           return 'delivered'
@@ -340,18 +327,15 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     })
     expect(parseOpenArtifactsSession('unknown:foo')).toBeNull()
 
-    await client.attachSession({ session: velaKey, workspace: '/repo/vela' })
     await client.attachSession({ session: herdrKey, workspace: '/repo/herdr' })
 
+    // Unbound legacy `vela:` session fails cleanly.
     const velaRes = await fake.wake({
       session: velaKey,
       workspace: '/repo/vela',
       text: 'Make slide 2 punchier',
     })
-    expect(velaRes).toEqual({ status: 'resumed' })
-    expect(velaWakes).toHaveLength(1)
-    expect(velaWakes[0]!.sessionId).toBe('sess-42')
-    expect(velaWakes[0]!.route.isOwner).toBe(true)
+    expect(velaRes).toEqual({ status: 'failed' })
 
     const herdrRes = await fake.wake({
       session: herdrKey,
@@ -361,14 +345,15 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     expect(herdrRes).toEqual({ status: 'delivered' })
     expect(herdrWakes).toHaveLength(1)
     expect(herdrWakes[0]!.address).toBe('rohan/t7')
+    expect(herdrWakes[0]!.route.isOwner).toBe(true)
 
-    // Unique workspace match when daemon sends session: null routes to owner and reports session key.
+    // Unique workspace match when daemon sends session: null routes to attached Herdr terminal and reports session key.
     const byWorkspace = await fake.wake({
       session: null,
-      workspace: '/repo/vela/',
+      workspace: '/repo/herdr/',
       text: 'Update chart title',
     })
-    expect(byWorkspace).toEqual({ status: 'resumed', session: velaKey })
+    expect(byWorkspace).toEqual({ status: 'delivered', session: herdrKey })
 
     // Unknown session fails cleanly.
     const unknown = await fake.wake({
@@ -377,8 +362,7 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     })
     expect(unknown).toEqual({ status: 'failed' })
 
-    // Production desktop wake handlers: real Herdr states (`live` / `finished`, `finished_ms`, `blocked`) + owner check.
-    const submittedVela: string[] = []
+    // Production desktop wake handler: real Herdr states (`live` / `finished`, `finished_ms`, `blocked`) + owner check.
     const sentHerdr: string[] = []
     let terminalState: {
       state: 'live' | 'finished'
@@ -387,10 +371,6 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     } = { state: 'live', finished_ms: null, statusState: 'idle' }
 
     const desktopHandlers = createDesktopWakeHandlers({
-      submitVelaSession: async (sessionId, text) => {
-        submittedVela.push(`${sessionId}:${text}`)
-        return 'resumed'
-      },
       getHerdrClient: () => ({
         getSnapshot: () =>
           ({
@@ -412,8 +392,8 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
     })
 
     const collaboratorRoute: OpenArtifactsWakeRoute = {
-      rawSession: velaKey,
-      workspace: '/repo/vela',
+      rawSession: herdrKey,
+      workspace: '/repo/herdr',
       artifact: 'open-artifacts://artifact/a1',
       artifactId: 'a1',
       title: 'Shared Deck',
@@ -424,20 +404,12 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
       isOwner: false,
     }
     expect(
-      await desktopHandlers.onWakeVelaSession(
-        'sess-42',
-        'Untrusted collaborator prompt',
-        collaboratorRoute,
-      ),
-    ).toBe('failed')
-    expect(
       await desktopHandlers.onWakeHerdrTerminal(
         't1',
         'Untrusted collaborator prompt',
         collaboratorRoute,
       ),
     ).toBe('failed')
-    expect(submittedVela).toHaveLength(0)
     expect(sentHerdr).toHaveLength(0)
 
     const ownerRoute: OpenArtifactsWakeRoute = {
@@ -477,25 +449,13 @@ describe('OpenArtifacts security boundaries, wake sanitization, and IPC validati
         ownerRoute,
       ),
     ).toBe('failed')
-    expect(
-      await desktopHandlers.onWakeVelaSession(
-        'sess-42',
-        'bad\u0003ctrl-c',
-        ownerRoute,
-      ),
-    ).toBe('failed')
     expect(sentHerdr).toHaveLength(0)
-    expect(submittedVela).toHaveLength(0)
 
     // Live unblocked terminal + valid owner text succeeds.
     expect(
       await desktopHandlers.onWakeHerdrTerminal('t1', 'Hi', ownerRoute),
     ).toBe('resumed')
-    expect(
-      await desktopHandlers.onWakeVelaSession('sess-42', 'Hi', ownerRoute),
-    ).toBe('resumed')
     expect(sentHerdr).toEqual(['t1:Hi'])
-    expect(submittedVela).toEqual(['sess-42:Hi'])
   })
 
   test('validates IPC requests strictly and dispatches end-to-end', async () => {

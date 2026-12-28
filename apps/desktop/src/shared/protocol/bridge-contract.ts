@@ -110,7 +110,17 @@ const BridgeTestNotificationResultSchema = z
   .meta({ id: 'BridgeTestNotificationResult' })
 
 const BridgeRequestScopeSchema = z
-  .enum(['herdr', 'workspace', 'bridge', 'ui', 'projects', 'usage'])
+  .enum([
+    'herdr',
+    'workspace',
+    'bridge',
+    'ui',
+    'projects',
+    'usage',
+    'models',
+    'artifacts',
+    'openArtifacts',
+  ])
   .meta({ id: 'BridgeRequestScope' })
 
 export type BridgeErrorPayload = z.infer<typeof BridgeErrorPayloadSchema>
@@ -282,14 +292,7 @@ const BridgeClientReqFrameSchema = z.object({
     }
   }),
   scope: z.unknown().superRefine((val, ctx) => {
-    if (
-      val !== 'herdr' &&
-      val !== 'workspace' &&
-      val !== 'bridge' &&
-      val !== 'ui' &&
-      val !== 'projects' &&
-      val !== 'usage'
-    ) {
+    if (!BridgeRequestScopeSchema.safeParse(val).success) {
       ctx.addIssue({
         code: 'custom',
         message: `Unsupported request scope: ${String(val)}`,

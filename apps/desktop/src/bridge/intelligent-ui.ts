@@ -35,7 +35,9 @@ export type BridgeUiCompilerOptions = {
 
 export type BridgeUiCompiler = {
   dispatch(payload: unknown): BridgeUiCompileResponse
-  dispatchValidated(req: UiContractRequest): BridgeUiCompileResponse
+  dispatchValidated(
+    req: Extract<UiContractRequest, { method: 'compile' }>,
+  ): BridgeUiCompileResponse
   size(): number
 }
 
@@ -72,7 +74,7 @@ export function createBridgeUiCompiler(
   }
 
   const dispatchValidated = (
-    req: UiContractRequest,
+    req: Extract<UiContractRequest, { method: 'compile' }>,
   ): BridgeUiCompileResponse => {
     const source = req.source
     const streaming = req.streaming ?? false
@@ -126,7 +128,11 @@ export function createBridgeUiCompiler(
 
   return {
     dispatch(payload: unknown): BridgeUiCompileResponse {
-      return dispatchValidated(parseContractRequest(uiRpcContract, payload))
+      const parsed = parseContractRequest(uiRpcContract, payload)
+      if (parsed.method !== 'compile') {
+        throw new Error(`Unsupported bridge ui method: ${parsed.method}`)
+      }
+      return dispatchValidated(parsed)
     },
     dispatchValidated,
     size(): number {

@@ -167,17 +167,20 @@ export async function createBridgeServer(
   }
   const projectRuntime = projectBootstrap.projectRuntime
 
+  const resolvedUserDataDir = options.userDataDir ?? dirname(configPath)
+  const resolvedVelaAgentDir =
+    options.velaAgentDir ??
+    (options.herdrOptions?.home
+      ? join(options.herdrOptions.home, '.vela')
+      : undefined)
+
   const needsOwnedUsage =
     !options.usageService && !options.router?.hasDomain('usage')
   const ownedUsageService = needsOwnedUsage
     ? createUsageService({
-        userDataDir: options.userDataDir ?? dirname(configPath),
+        userDataDir: resolvedUserDataDir,
         homeDir: options.herdrOptions?.home,
-        velaAgentDir:
-          options.velaAgentDir ??
-          (options.herdrOptions?.home
-            ? join(options.herdrOptions.home, '.vela')
-            : undefined),
+        velaAgentDir: resolvedVelaAgentDir,
         herdrRuntime: runtime,
         getProjectRuntime: () => projectRuntime,
       })
@@ -301,6 +304,9 @@ export async function createBridgeServer(
     usageService,
     workspaceResolver,
     uiCompiler,
+    velaAgentDir: resolvedVelaAgentDir,
+    userDataDir: resolvedUserDataDir,
+    env: options.notificationEnv,
     syncConfigFromDisk,
     syncActiveTerminals,
     onError: options.onError,
@@ -375,7 +381,7 @@ export async function createBridgeServer(
     disposed = true
     heartbeat.dispose()
     runtimeEvents.dispose()
-    routerSession.dispose()
+    await routerSession.dispose()
     try {
       wss.close()
     } catch {
@@ -464,7 +470,7 @@ export async function createBridgeServer(
       for (const timer of pendingTerminateTimers) clearTimeout(timer)
       pendingTerminateTimers.clear()
       runtimeEvents.dispose()
-      routerSession.dispose()
+      await routerSession.dispose()
       for (const client of [...clients.values()]) {
         try {
           client.ws.close(1001, 'Bridge shutting down')

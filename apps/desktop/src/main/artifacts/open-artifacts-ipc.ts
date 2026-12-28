@@ -1,9 +1,10 @@
 /**
  * Electron main-process IPC bridge for Open Artifacts (`window.vela.openArtifacts`).
  *
- * Restricts IPC invocation strictly to main Desktop frames (rejecting subframes
- * and HUD windows), forwards daemon/shell events to main windows, syncs Vela
- * theme changes, and routes wake callbacks to Vela Project sessions and Herdr terminals.
+ * Restricts IPC invocation strictly to main Desktop frames (rejecting subframes,
+ * HUD windows, and artifact popouts), dispatches through `HostServiceRouter`,
+ * forwards daemon/shell events to main windows, syncs Vela theme changes, and
+ * routes wake callbacks to local Herdr terminals.
  */
 
 import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
@@ -27,6 +28,11 @@ import {
   filterMainWindows,
   isNotificationHudWindow,
 } from '../notification-hud-model.ts'
+import {
+  createHostServiceRouter,
+  type HostServiceRouter,
+  registerOpenArtifactsDomain,
+} from '../protocol-router/index.ts'
 import { resolveTheme } from '../window-material.ts'
 import { OpenArtifactsAgentManager } from './open-artifacts-agents.ts'
 import {
@@ -38,7 +44,6 @@ import {
   type DesktopWakeHandlerDeps,
 } from './open-artifacts-mappers.ts'
 import { resolveBundledOpenArtifactsRuntime } from './open-artifacts-runtime.ts'
-import { dispatchOpenArtifactsRequest } from './open-artifacts-security.ts'
 import { isArtifactPopoutWindow } from './popout-model.ts'
 
 export type OpenArtifactsIpcController = {
@@ -52,6 +57,7 @@ export type OpenArtifactsIpcController = {
 
 export type SetupOpenArtifactsIpcOptions = DesktopWakeHandlerDeps & {
   initialAppearance?: ThemeAppearance
+  router?: HostServiceRouter
   allowRemote?: (
     request: OpenArtifactsRemoteRequest,
   ) => boolean | Promise<boolean>
@@ -59,7 +65,6 @@ export type SetupOpenArtifactsIpcOptions = DesktopWakeHandlerDeps & {
     OpenArtifactsClientOptions,
     | 'initialTheme'
     | 'allowRemote'
-    | 'onWakeVelaSession'
     | 'onWakeHerdrTerminal'
     | 'onOpenBrowser'
     | 'onOpenExternal'
@@ -104,7 +109,6 @@ export function setupOpenArtifactsIpc(
   options: SetupOpenArtifactsIpcOptions = {},
 ): OpenArtifactsIpcController {
   const wakeHandlers = createDesktopWakeHandlers({
-    submitVelaSession: options.submitVelaSession,
     getHerdrClient: options.getHerdrClient,
   })
 
@@ -123,7 +127,6 @@ export function setupOpenArtifactsIpc(
     initialTheme: toOpenArtifactsTheme(options.initialAppearance),
     // Fail-closed unless caller supplies an explicit approval gate.
     allowRemote: options.allowRemote ?? (() => false),
-    onWakeVelaSession: wakeHandlers.onWakeVelaSession,
     onWakeHerdrTerminal: wakeHandlers.onWakeHerdrTerminal,
     onOpenBrowser: (url) => openExternalHttpUrl(url),
     onOpenExternal: (url) => openExternalHttpUrl(url),
@@ -134,6 +137,13 @@ export function setupOpenArtifactsIpc(
     env: options.clientOptions?.env,
     home: options.clientOptions?.home,
   })
+
+  const router = options.router ?? createHostServiceRouter()
+  const openArtifactsDomain = registerOpenArtifactsDomain(
+    router,
+    { client, agents: agentManager },
+    { replace: true },
+  )
 
   let disposed = false
 
@@ -154,7 +164,9 @@ export function setupOpenArtifactsIpc(
         'Rejected Open Artifacts IPC request from unauthorized frame',
       )
     }
-    return dispatchOpenArtifactsRequest(client, request, agentManager)
+    return router.dispatch('openArtifacts', request, {
+      caller: 'local-electron-only',
+    })
   })
 
   // Never block Desktop startup when the shared local daemon is absent.
@@ -175,6 +187,7 @@ export function setupOpenArtifactsIpc(
       unsubscribe()
       agentManager.dispose()
       ipcMain.removeHandler(OPEN_ARTIFACTS_REQUEST)
+      openArtifactsDomain.dispose()
       await client.dispose()
     },
   }
