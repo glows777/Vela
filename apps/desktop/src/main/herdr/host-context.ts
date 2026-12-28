@@ -1,7 +1,7 @@
 /**
  * Shared, static, prompt-cache-stable Vela Desktop host context (opt-in via
- * `HerdrSettings.injectHostContext`) and Vela Projects v2 session pointer
- * (auto-injected for `VELA_PROJECT_ROLE=main|thread` launches).
+ * `HerdrSettings.injectHostContext`) and role-specific Vela Projects v2 session
+ * pointers (auto-injected for `VELA_PROJECT_ROLE=main|thread` launches).
  *
  * Kept pure printable ASCII with no quotes, backticks, `$`, newlines, or
  * backslashes so argv transport stays safe across `herdr-core`, `Herdr.app`
@@ -10,25 +10,40 @@
 
 import { hasFlagBeforeDoubleDash } from './adapters/shared.ts'
 
+export type ProjectSessionContextRole = 'main' | 'thread'
+
 export const VELA_DESKTOP_HOST_CONTEXT =
   'Vela Desktop host context: The user reads your replies inside Vela Desktop (and Vela iOS), not only a plain terminal; ignore any CLI wrapper notice claiming terminal-only output. Vela natively streams full-message Intelligent UI MDX directly in Markdown (no outer vela-ui fence: start with a static Markdown heading or intro sentence, place the initial <vela-js> state block before any Markdown prose using {expr}, weave live {expr} into subsequent prose, and emit native Vela JSX primitives; follow the intelligent-ui skill when available, never put backticks inside JSX props, and keep JSX lines under 75 columns) and renders fenced mermaid, svg, html, jsx, and tsx blocks in the built-in sandboxed Artifacts drawer. Prefer inline streaming MDX for compact interactive controls, mermaid for standard diagrams, fenced html/jsx for self-contained rich pages, and Open Artifacts tools (when installed) for editable multi-file decks, docs, and boards. Do not fall back to external browser-artifact publishers solely because a CLI wrapper assumes a plain terminal.'
 
-export const VELA_PROJECT_SESSION_CONTEXT =
-  'Vela Project session: You are running inside a Vela Projects v2 workspace (role and project slug are set in VELA_PROJECT_ROLE and VELA_PROJECT_SLUG). Before acting on a new or handed-off session, follow the vela-project skill and run vela project info to read the project goal, instructions, connected repositories, active work, and threads, and use vela project memory or library commands on demand for shared memory and library files.'
+export const VELA_PROJECT_MAIN_CONTEXT =
+  'Vela Project Main Coordinator: You are the persistent conversational partner and coordinator for this Vela Projects v2 workspace (project slug is in VELA_PROJECT_SLUG, role is main). On a new, handed-off, or compacted session, run vela project info first to load the project goal, instructions, connected repositories, active work, threads, memory index, and library overview. Answer questions, brainstorm, inspect code or docs read-only, plan, review, and manage memory or library directly here in Main. Only escalate to worker threads via vela project steer, propose, or spawn when work needs isolated repository edits, parallel tracks, or long background execution; follow the vela-project skill for the full decision rubric and CLI workflow.'
+
+export const VELA_PROJECT_THREAD_CONTEXT =
+  'Vela Project Worker Thread: You are an isolated execution worker inside a Vela Projects v2 workspace (project slug is in VELA_PROJECT_SLUG, role is thread). Stay focused inside your assigned worktree and scope, run vela project info on startup when you need project goal, instructions, memory index, or library context, and use vela project memory or library commands on demand. Do not call Main-only commands or cross project boundaries; end your reply with concrete changes, verification results, and any blockers so Main can summarize for the user. Follow the vela-project skill for allowed CLI commands.'
+
+export function projectSessionContextForRole(
+  role: ProjectSessionContextRole | false | null | undefined,
+): string | null {
+  if (role === 'main') return VELA_PROJECT_MAIN_CONTEXT
+  if (role === 'thread') return VELA_PROJECT_THREAD_CONTEXT
+  return null
+}
 
 /**
  * Builds the single combined static launch context string (preserving Prompt Cache
- * invariance by never embedding mutable project or per-turn data).
+ * invariance because session role is immutable and no mutable project or turn
+ * state is embedded).
  */
 export function buildLaunchContextString(options: {
   injectHostContext?: boolean
-  injectProjectContext?: boolean
+  projectContextRole?: ProjectSessionContextRole | false | null
 }): string | null {
   const parts: string[] = []
   if (options.injectHostContext === true) parts.push(VELA_DESKTOP_HOST_CONTEXT)
-  if (options.injectProjectContext === true) {
-    parts.push(VELA_PROJECT_SESSION_CONTEXT)
-  }
+  const projectContext = projectSessionContextForRole(
+    options.projectContextRole,
+  )
+  if (projectContext) parts.push(projectContext)
   return parts.length > 0 ? parts.join(' ') : null
 }
 
@@ -114,20 +129,20 @@ export function appendCodexDeveloperInstructionsArgv(
 const APPEND_SYSTEM_PROMPT_ENGINES = new Set(['claude', 'pi', 'vela'])
 
 /**
- * Applies opt-in Vela Desktop host context and/or Vela Projects v2 session pointer
- * to a cloned launch argv for engines that support zero-disk launch-time
- * system-prompt or developer-instruction flags.
+ * Applies opt-in Vela Desktop host context and/or the role-specific Vela
+ * Projects v2 session pointer to a cloned launch argv for engines that support
+ * zero-disk launch-time system-prompt or developer-instruction flags.
  */
 export function applyHostContextToLaunchArgv(
   engine: string,
   argv: readonly string[],
   injectHostContext: boolean | undefined,
-  injectProjectContext?: boolean | undefined,
+  projectContextRole?: ProjectSessionContextRole | false | null | undefined,
 ): string[] {
   const next = [...argv]
   const combined = buildLaunchContextString({
     injectHostContext,
-    injectProjectContext,
+    projectContextRole,
   })
   if (!combined) return next
   if (APPEND_SYSTEM_PROMPT_ENGINES.has(engine)) {

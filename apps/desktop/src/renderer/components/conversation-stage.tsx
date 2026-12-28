@@ -37,6 +37,7 @@ import {
   useLiveMotionScopeValue,
 } from './live-motion-context.ts'
 import type { MessageView } from './message.tsx'
+import { findTurnStepGroupMeta } from './tool-summary.ts'
 
 export type ScrollAnchor = Conversation
 
@@ -324,6 +325,7 @@ function TurnList({
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             workedDurationMs={workedDurationsById?.get(message.id)}
             displaySegments={turn.displaySegments}
+            stepGroupMeta={findTurnStepGroupMeta(turn.segments)}
           />
         )
       })}

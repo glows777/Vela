@@ -23,7 +23,10 @@ import {
 } from './message-actions.tsx'
 import { styles } from './message-styles.ts'
 import { TurnRollup } from './tool-group.tsx'
-import { groupCompletedParts } from './tool-summary.ts'
+import {
+  groupCompletedParts,
+  type StepGroupSummaryMeta,
+} from './tool-summary.ts'
 import { TurnChangesPanel, TurnChangesPill } from './turn-changes-footer.tsx'
 
 type UserIdentity = Pick<
@@ -91,6 +94,7 @@ export const MessageView = memo(function MessageView({
   partAnchor,
   activeTodoToolId,
   displaySegments,
+  stepGroupMeta,
   liveAnswer = false,
   activeTurn = false,
 }: {
@@ -107,6 +111,7 @@ export const MessageView = memo(function MessageView({
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
   activeTodoToolId?: string | null
   displaySegments?: readonly CanonicalDisplaySegment[]
+  stepGroupMeta?: StepGroupSummaryMeta
   /** Marks only the trailing answer prose as actively revealing without unrolling `TurnRollup`. */
   liveAnswer?: boolean
   /** Marks the trailing Herdr assistant turn as still working so answerless tool waves stay compact. */
@@ -490,6 +495,7 @@ export const MessageView = memo(function MessageView({
             liveAnswer={liveAnswer}
             activeTodoToolId={activeTodoToolId}
             displaySegments={displaySegments}
+            stepGroupMeta={stepGroupMeta}
             defaultRollupOpen={Boolean(
               partAnchor &&
                 partAnchor.id !== message.id &&

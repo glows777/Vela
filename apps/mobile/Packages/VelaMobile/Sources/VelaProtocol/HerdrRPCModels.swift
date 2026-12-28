@@ -100,6 +100,8 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case getModelControl(terminal: String, refresh: Bool = false)
     case applyModelChange(input: HerdrModelChangeInput)
     case listCommands(terminal: String)
+    case getReplySuggestions(terminal: String)
+    case getStepSummaries(terminal: String, keys: [String])
     case readScreen(terminal: String, styled: Bool? = nil)
     case resumeTerminal(terminal: String)
     case sleepTerminal(terminal: String)
@@ -153,6 +155,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case styled
         case messageId
         case archiveId
+        case keys
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -254,6 +257,13 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case .listCommands(let terminal):
             try container.encode("listCommands", forKey: .method)
             try container.encode(terminal, forKey: .terminal)
+        case .getReplySuggestions(let terminal):
+            try container.encode("getReplySuggestions", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+        case .getStepSummaries(let terminal, let keys):
+            try container.encode("getStepSummaries", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(keys, forKey: .keys)
         case .readScreen(let terminal, let styled):
             try container.encode("readScreen", forKey: .method)
             try container.encode(terminal, forKey: .terminal)

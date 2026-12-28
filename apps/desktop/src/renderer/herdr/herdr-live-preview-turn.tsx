@@ -25,6 +25,7 @@ import { styles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
+import type { StepGroupSummaryMeta } from '../components/tool-summary.ts'
 import { formatClock } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -237,6 +238,7 @@ export const HerdrTranscriptMessageItem = memo(
     onOpenWorkspaceFile,
     workedDurationMs,
     displaySegments,
+    stepGroupMeta,
     activeTurn = false,
   }: {
     store: HerdrRevealStore | null
@@ -251,6 +253,7 @@ export const HerdrTranscriptMessageItem = memo(
     onOpenWorkspaceFile?: (relPath: string) => void
     workedDurationMs?: number
     displaySegments?: readonly CanonicalDisplaySegment[]
+    stepGroupMeta?: StepGroupSummaryMeta
     activeTurn?: boolean
   }) {
     const reveal = useHerdrRevealSnapshot(store)
@@ -279,6 +282,7 @@ export const HerdrTranscriptMessageItem = memo(
           activeTurn={activeTurn}
           messageActions={messageActions}
           displaySegments={displaySegments}
+          stepGroupMeta={stepGroupMeta}
           hideActions={isPending || isRevealingTail}
         />
         {isSettledAssistant && workspaceTarget && deliverableText ? (

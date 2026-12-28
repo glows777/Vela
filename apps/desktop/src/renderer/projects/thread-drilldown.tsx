@@ -18,11 +18,12 @@ import {
   Circle,
   CircleDashed,
   CornerDownLeft,
+  Loader2,
   Maximize2,
   Pin,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrTerminal,
@@ -49,9 +50,11 @@ import {
   resolveProjectThreadV2,
   steerProjectThreadV2,
   togglePinProjectThreadV2,
+  wakeProjectThreadV2,
 } from './projects-actions.ts'
 import { getProjectsBridge, setThreadTodoSummary } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
+import { shouldAutoWakeProjectThread } from './thread-fullscreen-dialog.tsx'
 
 export type DrilldownTranscriptView = {
   forwardedPrompt: string | null
@@ -209,6 +212,7 @@ export function ThreadDrilldown({
   projectSlug,
   thread,
   terminal,
+  sleeping = false,
   todoSummary,
   fullscreenOpen,
   onBack,
@@ -218,6 +222,7 @@ export function ThreadDrilldown({
   projectSlug: string
   thread: ProjectThreadRef
   terminal?: HerdrTerminal
+  sleeping?: boolean
   todoSummary: ProjectThreadTodoSummary | null
   fullscreenOpen: boolean
   onBack: () => void
@@ -228,12 +233,24 @@ export function ThreadDrilldown({
   const [forwardedOpen, setForwardedOpen] = useState(false)
   const [steerText, setSteerText] = useState('')
   const [sending, setSending] = useState(false)
+  const [waking, setWaking] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [readMessages, setReadMessages] = useState<Message[]>([])
   const [readError, setReadError] = useState<string | null>(null)
   const [loadingRead, setLoadingRead] = useState(false)
   const [optimisticSteers, setOptimisticSteers] = useState<Message[]>([])
   const [readSeq, setReadSeq] = useState(0)
+  const settledOpenWakeKeyRef = useRef<string | null>(null)
+  const currentKeyRef = useRef<string | null>(null)
+  const resolvedLocallyRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const fallbackTerminal = useMemo<HerdrTerminal>(
     () => ({
@@ -278,6 +295,45 @@ export function ThreadDrilldown({
   )
   const effectiveTerminal = terminal ?? fallbackTerminal
   const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
+  const terminalState = terminal?.state
+
+  // Auto-resume closed/sleeping/done threads once on open without re-waking after local Resolve.
+  const threadId = thread.id
+  const threadStatus = thread.status
+  useEffect(() => {
+    const attemptKey = `${projectSlug}:${threadId}`
+    if (currentKeyRef.current !== attemptKey) {
+      currentKeyRef.current = attemptKey
+      resolvedLocallyRef.current = false
+    }
+    if (resolvedLocallyRef.current) return
+    if (settledOpenWakeKeyRef.current === attemptKey) return
+    settledOpenWakeKeyRef.current = attemptKey
+    if (
+      !shouldAutoWakeProjectThread({
+        thread: { id: threadId, status: threadStatus },
+        terminal: terminalState ? { state: terminalState } : undefined,
+        sleeping,
+      })
+    ) {
+      setWaking(false)
+      return
+    }
+    if (!getProjectsBridge()) return
+    setWaking(true)
+    setActionError(null)
+    void wakeProjectThreadV2(projectSlug, threadId)
+      .catch((cause) => {
+        if (mountedRef.current && currentKeyRef.current === attemptKey) {
+          setActionError(errorMessage(cause))
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && currentKeyRef.current === attemptKey) {
+          setWaking(false)
+        }
+      })
+  }, [projectSlug, threadId, threadStatus, terminalState, sleeping])
 
   const liveTranscript = useHerdrTranscript(effectiveTerminal, isLiveTerminal)
 
@@ -388,10 +444,12 @@ export function ThreadDrilldown({
   }
 
   const handleResolve = async () => {
+    resolvedLocallyRef.current = true
     setActionError(null)
     try {
       await resolveProjectThreadV2(projectSlug, thread.id)
     } catch (cause) {
+      resolvedLocallyRef.current = false
       setActionError(errorMessage(cause))
     }
   }
@@ -579,6 +637,16 @@ export function ThreadDrilldown({
       </div>
 
       <div className={styles.threadComposerWrap}>
+        {waking ? (
+          <p
+            className="m-0 px-1 inline-flex items-center gap-1.5 text-[11.5px] text-muted"
+            role="status"
+            data-thread-waking={thread.id}
+          >
+            <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+            <span>{t('projects.v2.thread.waking')}</span>
+          </p>
+        ) : null}
         {actionError ? (
           <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
             {actionError}

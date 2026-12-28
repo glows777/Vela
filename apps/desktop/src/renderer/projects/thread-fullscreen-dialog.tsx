@@ -21,11 +21,11 @@ import {
 } from './projects-actions.ts'
 
 /**
- * Determines whether opening Fullscreen (`⤢`) should automatically invoke
- * `wakeThread`. Completed (`done`) threads and already-present `finished`
- * terminals render read-only in `<HerdrChatView />` without respawning a CLI.
+ * Determines whether opening a Project thread (in-place drill-down or Fullscreen `⤢`)
+ * should automatically invoke `wakeThread`. Closed (`done` / `finished`), sleeping,
+ * or 0-PTY reclaimed threads auto-resume when clicked; live non-sleeping threads stay as-is.
  */
-export function shouldAutoWakeFullscreenThread({
+export function shouldAutoWakeProjectThread({
   thread,
   terminal,
   sleeping,
@@ -34,11 +34,10 @@ export function shouldAutoWakeFullscreenThread({
   terminal?: Pick<HerdrTerminal, 'state'>
   sleeping?: boolean
 }): boolean {
-  if (!thread || thread.status === 'done') return false
+  if (!thread) return false
   if (sleeping) return true
   if (!terminal) return true
-  if (terminal.state === 'live' || terminal.state === 'finished') return false
-  return false
+  return terminal.state !== 'live'
 }
 
 export function ThreadFullscreenDialog({
@@ -60,7 +59,17 @@ export function ThreadFullscreenDialog({
   const [waking, setWaking] = useState(false)
   const [wakeError, setWakeError] = useState<string | null>(null)
   const attemptedWakeKeyRef = useRef<string | null>(null)
+  const currentKeyRef = useRef<string | null>(null)
+  const resolvedLocallyRef = useRef(false)
+  const mountedRef = useRef(true)
   const open = thread !== null
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useOverlayLayer({
     id: 'project-thread-fullscreen-dialog',
@@ -80,46 +89,55 @@ export function ThreadFullscreenDialog({
   useEffect(() => {
     if (!threadId || !threadStatus) {
       attemptedWakeKeyRef.current = null
-      setWaking(false)
-      setWakeError(null)
-      return
-    }
-    const shouldWake = shouldAutoWakeFullscreenThread({
-      thread: { id: threadId, status: threadStatus },
-      terminal: terminalState ? { state: terminalState } : undefined,
-      sleeping: isSleeping,
-    })
-    if (!shouldWake) {
+      currentKeyRef.current = null
+      resolvedLocallyRef.current = false
       setWaking(false)
       setWakeError(null)
       return
     }
     const attemptKey = `${projectSlug}:${threadId}`
+    if (currentKeyRef.current !== attemptKey) {
+      currentKeyRef.current = attemptKey
+      resolvedLocallyRef.current = false
+    }
+    if (resolvedLocallyRef.current) return
     if (attemptedWakeKeyRef.current === attemptKey) return
+    const shouldWake = shouldAutoWakeProjectThread({
+      thread: { id: threadId, status: threadStatus },
+      terminal: terminalState ? { state: terminalState } : undefined,
+      sleeping: isSleeping,
+    })
     attemptedWakeKeyRef.current = attemptKey
+    if (!shouldWake) {
+      setWaking(false)
+      setWakeError(null)
+      return
+    }
 
-    let cancelled = false
     setWaking(true)
     setWakeError(null)
     void wakeProjectThreadV2(projectSlug, threadId)
       .catch((cause) => {
-        if (!cancelled) setWakeError(errorMessage(cause))
+        if (mountedRef.current && currentKeyRef.current === attemptKey) {
+          setWakeError(errorMessage(cause))
+        }
       })
       .finally(() => {
-        if (!cancelled) setWaking(false)
+        if (mountedRef.current && currentKeyRef.current === attemptKey) {
+          setWaking(false)
+        }
       })
-    return () => {
-      cancelled = true
-    }
   }, [projectSlug, threadId, threadStatus, terminalState, isSleeping])
 
   if (!thread) return null
 
   const handleResolve = async () => {
+    resolvedLocallyRef.current = true
     try {
       await resolveProjectThreadV2(projectSlug, thread.id)
       onClose()
     } catch (cause) {
+      resolvedLocallyRef.current = false
       setWakeError(errorMessage(cause))
     }
   }

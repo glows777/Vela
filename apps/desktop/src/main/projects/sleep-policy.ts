@@ -9,18 +9,18 @@
  *   `O(1)` across both live `HerdrSleepService` sleep and 0-PTY host restarts.
  */
 
-import {
-  HERDR_PINNED_LABEL,
-  HERDR_TITLE_LABEL,
-  type HerdrRunInput,
-  type HerdrSleepTerminalResult,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-  type HerdrWakeTerminalResult,
+import type {
+  HerdrRunInput,
+  HerdrSleepTerminalResult,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
-import { buildResumedEngineArgv } from '../../shared/herdr-ops.ts'
 import {
-  PROJECT_GIT_BRANCH_LABEL_KEY,
+  buildResumedEngineArgv,
+  extractAllowedLaunchFlags,
+} from '../../shared/herdr-ops.ts'
+import {
   PROJECT_ID_LABEL_KEY,
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
@@ -41,6 +41,8 @@ import { buildProjectEnv } from './launcher-argv.ts'
 import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectStore } from './store.ts'
 import {
+  buildProjectThreadLabels,
+  gracefulQuitRemoteTerminal,
   type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
   parseSessionLabelIdentity,
@@ -50,7 +52,6 @@ import {
 
 const VELA_SESSION_LABEL_KEY = 'vela.session'
 const DEFAULT_DONE_IDLE_MS = 5 * 60_000
-const DEFAULT_READY_IDLE_MS = 15 * 60_000
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000
 const DEFAULT_MAX_SLEEP_PER_SWEEP = 4
 
@@ -138,23 +139,6 @@ export type ProjectSleepPolicyOptions = {
   maxSleepPerSweep?: number
   now?: () => number
   onEvent?: (event: ProjectSleepPolicyEvent) => void
-}
-
-function buildThreadLabels(
-  project: ProjectRecord,
-  thread: ProjectThreadRef,
-  sessionLabel?: string,
-): Record<string, string> {
-  return {
-    [PROJECT_LABEL_KEY]: project.slug,
-    [PROJECT_ROLE_LABEL_KEY]: 'thread',
-    [PROJECT_THREAD_LABEL_KEY]: thread.id,
-    [PROJECT_ID_LABEL_KEY]: project.id,
-    [HERDR_TITLE_LABEL]: thread.title,
-    ...(thread.branch ? { [PROJECT_GIT_BRANCH_LABEL_KEY]: thread.branch } : {}),
-    ...(thread.pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
-    ...(sessionLabel ? { [VELA_SESSION_LABEL_KEY]: sessionLabel } : {}),
-  }
 }
 
 /**
@@ -382,8 +366,10 @@ export class ProjectSleepPolicy {
 
     const snapshot = this.herdrClient.getSnapshot()
     const terminal = await this.resolveTerminal(addr, snapshot)
-
-    if (terminal && terminal.machine !== null) return skip('remote')
+    const isRemote = Boolean(terminal && terminal.machine !== null)
+    if (isRemote && !(options?.reclaimZeroPty && thread.status === 'done')) {
+      return skip('remote')
+    }
 
     if (
       terminal?.state === 'live' &&
@@ -418,7 +404,7 @@ export class ProjectSleepPolicy {
     await this.patchThreadRecord(project.slug, thread.id, { sessionLabel })
 
     if (terminal?.state === 'live') {
-      if (this.sleepService) {
+      if (!isRemote && this.sleepService) {
         const res = await this.sleepService.sleepTerminal(addr, {
           manual: options?.manual === true || thread.status === 'done',
         })
@@ -434,7 +420,13 @@ export class ProjectSleepPolicy {
       }
 
       if (!options?.reclaimZeroPty) return skip('sleep_service_unavailable')
-      const reclaimErr = await this.reclaimTerminalZeroPty(addr, true)
+      const latest = isRemote
+        ? await gracefulQuitRemoteTerminal(this.herdrClient, addr)
+        : terminal
+      const reclaimErr = await this.reclaimTerminalZeroPty(
+        addr,
+        latest === null || latest.state === 'live',
+      )
       if (reclaimErr) return skip(reclaimErr)
     } else if (terminal && options?.reclaimZeroPty) {
       const reclaimErr = await this.reclaimTerminalZeroPty(addr, false)
@@ -451,7 +443,7 @@ export class ProjectSleepPolicy {
     })
   }
 
-  /** Sweeps idle / `Done` worker threads across all projects with `autoSleepIdleThreads: true`. */
+  /** Sweeps idle `Done` worker threads across all projects with `autoSleepIdleThreads: true`. */
   async sweepIdleThreads(): Promise<ProjectSleepSweepResult> {
     if (this.disposed || this.sweeping) {
       return { slept: [], skipped: [] }
@@ -479,10 +471,6 @@ export class ProjectSleepPolicy {
         0,
         this.opts.doneIdleMs ?? DEFAULT_DONE_IDLE_MS,
       )
-      const idleThreadMs = Math.max(
-        0,
-        this.opts.idleThreadMs ?? DEFAULT_READY_IDLE_MS,
-      )
 
       for (const project of projects) {
         if (this.disposed || slept.length >= maxSleep) break
@@ -491,13 +479,7 @@ export class ProjectSleepPolicy {
         const threads = await this.store.listThreads(project.slug)
         for (const thread of threads) {
           if (this.disposed || slept.length >= maxSleep) break
-          if (thread.machine !== null) continue
-          if (
-            thread.status !== 'done' &&
-            thread.status !== 'ready_for_review'
-          ) {
-            continue
-          }
+          if (thread.status !== 'done') continue
           const addr = thread.terminalAddress
           if (
             this.sleepService?.isSleeping(addr) ||
@@ -521,10 +503,11 @@ export class ProjectSleepPolicy {
             term.created_ms ?? 0,
             thread.updatedAt,
           )
-          const threshold = thread.status === 'done' ? doneIdleMs : idleThreadMs
-          if (nowMs - lastActive < threshold) continue
+          if (nowMs - lastActive < doneIdleMs) continue
 
-          const outcome = await this.sleepThread(project.slug, thread.id)
+          const outcome = await this.sleepThread(project.slug, thread.id, {
+            reclaimZeroPty: thread.machine !== null,
+          })
           if (outcome.slept) {
             slept.push(outcome)
           } else {
@@ -624,7 +607,7 @@ export class ProjectSleepPolicy {
       const relabeled = await this.herdrClient
         .label(
           wakeRes.terminal.address,
-          buildThreadLabels(project, thread, sessionLabel),
+          buildProjectThreadLabels(project, thread, sessionLabel),
         )
         .catch(() => wakeRes.terminal)
       const updatedThread = (await this.patchThreadRecord(
@@ -668,10 +651,14 @@ export class ProjectSleepPolicy {
 
     const sessionLabel =
       identity.sessionLabel ?? `${identity.engine}:id:${identity.sessionId}`
+    const sourceArgv = currentTerm?.foreground?.argv.length
+      ? currentTerm.foreground.argv
+      : (currentTerm?.argv ?? [])
+    const allowedFlags = extractAllowedLaunchFlags(identity.engine, sourceArgv)
     const resumeArgv = buildResumedEngineArgv(
       identity.engine,
       identity.sessionId,
-      [],
+      allowedFlags,
       identity.path,
     )
     const layout = this.store.layoutFor(project.slug)
@@ -697,7 +684,7 @@ export class ProjectSleepPolicy {
       cwd: wakeCwd,
       ...(thread.machine ? { on: thread.machine } : {}),
       env,
-      labels: buildThreadLabels(project, thread, sessionLabel),
+      labels: buildProjectThreadLabels(project, thread, sessionLabel),
       background: true,
       keep: true,
     }

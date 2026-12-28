@@ -4,6 +4,7 @@
 
 import type { Message, MessageToolCall } from './bridge-messages.ts'
 import type { CanonicalDisplaySegment } from './display-projection/types.ts'
+import type { HerdrLocalizedSummary } from './herdr-step-summary.ts'
 import type { OutputImage } from './images.ts'
 
 export type CanonicalStepItem<TTool = MessageToolCall> =
@@ -19,6 +20,8 @@ export type CanonicalTurnStepGroup<TTool = MessageToolCall> = {
   runningCount: number
   errorCount: number
   summaryLabel: string
+  segmentKey?: string
+  localizedSummary?: HerdrLocalizedSummary
 }
 
 export type CanonicalTurnSegment<

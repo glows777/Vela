@@ -45,7 +45,7 @@ Exit codes:
 `
 
 const SUBCOMMAND_HELP: Record<ProjectSubcommand, string> = {
-  info: `vela project info - show project metadata, repos, instructions, active work, threads, and P2P summary
+  info: `vela project info - show project metadata, repos, instructions, active work, threads, memory index, library overview, and P2P summary
 
 Usage:
   vela project info [--project <slug>] [--agent-dir <dir>] [--json]

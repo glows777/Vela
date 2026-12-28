@@ -7,6 +7,10 @@ public typealias HerdrTranscriptCandidate = GeneratedProtocol.HerdrTranscriptCan
 public typealias HerdrContextUsage = GeneratedProtocol.HerdrContextUsage
 public typealias HerdrSlashCommandSource = GeneratedProtocol.HerdrSlashCommandSource
 public typealias HerdrSlashCommand = GeneratedProtocol.HerdrSlashCommand
+public typealias HerdrLocalizedSummary = GeneratedProtocol.HerdrLocalizedSummary
+public typealias HerdrReplySuggestionsState = GeneratedProtocol.HerdrReplySuggestionsState
+public typealias HerdrStepSummaryUpdate = GeneratedProtocol.HerdrStepSummaryUpdate
+public typealias HerdrStepSummariesResult = GeneratedProtocol.HerdrStepSummariesResult
 public typealias HerdrLivePreviewPhase = GeneratedProtocol.HerdrLivePreviewPhase
 public typealias HerdrLivePreviewSource = GeneratedProtocol.HerdrLivePreviewSource
 public typealias HerdrLivePreview = GeneratedProtocol.HerdrLivePreview
@@ -212,6 +216,18 @@ public extension HerdrLivePreview {
 public extension CanonicalTurnStepGroup {
     var isRunning: Bool { runningCount > 0 }
     var hasError: Bool { errorCount > 0 }
+}
+
+public extension HerdrLocalizedSummary {
+    /// Selects `zh` vs `en` matching `locale`, falling back to the non-empty sibling.
+    func localizedText(for locale: Locale = .current) -> String? {
+        let isChinese = locale.language.languageCode?.identifier.lowercased().hasPrefix("zh") == true
+            || locale.identifier.lowercased().hasPrefix("zh")
+        let preferred = (isChinese ? zh : en).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preferred.isEmpty { return preferred }
+        let fallback = (isChinese ? en : zh).trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? nil : fallback
+    }
 }
 
 public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendable {

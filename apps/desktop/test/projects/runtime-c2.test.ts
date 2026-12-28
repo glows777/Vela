@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { VELA_PROJECT_SESSION_CONTEXT } from '../../src/main/herdr/host-context.ts'
+import { VELA_PROJECT_MAIN_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectConflictError } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -365,7 +365,7 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     expect(handedOff.bootstrapMessage).not.toContain('Never skip tests.')
     expect(handedOff.activeWorkMarkdown).toContain('## Active work')
     expect(handedOff.launched.terminal.argv.join(' ')).toContain(
-      VELA_PROJECT_SESSION_CONTEXT,
+      VELA_PROJECT_MAIN_CONTEXT,
     )
 
     // Routine `(no output)` stays completely silent

@@ -741,7 +741,7 @@ public final class BridgeSessionModel {
         case .project(let projectEvent):
             guard credentials != nil else { return }
             projects.apply(projectEvent)
-        case .transcript, .livePreview, .attachEvent, .ptyFrame:
+        case .transcript, .livePreview, .replySuggestions, .stepSummary, .attachEvent, .ptyFrame:
             break
         }
     }

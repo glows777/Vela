@@ -8,6 +8,7 @@ import {
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
   HERDR_TITLE_LABEL,
+  type HerdrSleepState,
   type HerdrSnapshot,
   type HerdrTerminal,
   normalizeHerdrEngine,
@@ -111,7 +112,9 @@ export function isPureShellTerminal(terminal: HerdrTerminal): boolean {
  */
 export function classifyTerminalKind(
   terminal: HerdrTerminal,
+  sleepState?: HerdrSleepState,
 ): HerdrSidebarTerminalKind {
+  if (sleepState) return 'agent'
   if (isPureShellTerminal(terminal)) return 'shell'
   if (
     terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
@@ -136,7 +139,11 @@ export function classifyTerminalKind(
   return 'process'
 }
 
-export function engineTagOf(terminal: HerdrTerminal): string {
+export function engineTagOf(
+  terminal: HerdrTerminal,
+  sleepState?: HerdrSleepState,
+): string {
+  if (sleepState) return sleepState.agent
   const fromStatus = normalizeHerdrEngine(terminal.status?.app)
   if (fromStatus) return fromStatus
   const fromEngine = normalizeHerdrEngine(terminal.engine)
@@ -253,7 +260,7 @@ export function processRuntimeTag(
 
 export function displayTitleOf(
   terminal: HerdrTerminal,
-  snapshot?: Pick<HerdrSnapshot, 'docs' | 'sessionTitles'>,
+  snapshot?: Pick<HerdrSnapshot, 'docs' | 'sessionTitles' | 'sleeping'>,
   fallbackSessionTitle?: string,
 ): string {
   const custom = terminal.labels[HERDR_TITLE_LABEL]?.trim()
@@ -264,7 +271,10 @@ export function displayTitleOf(
     snapshot?.sessionTitles?.[terminal.address]?.trim() ||
     fallbackSessionTitle?.trim()
   if (sessionTitle) return sessionTitle
-  const kind = classifyTerminalKind(terminal)
+  const kind = classifyTerminalKind(
+    terminal,
+    snapshot?.sleeping?.[terminal.address],
+  )
   const rawTitle = terminal.title.trim()
   const title =
     kind === 'agent' && rawTitle ? stripAgentTitlePrefix(rawTitle) : rawTitle

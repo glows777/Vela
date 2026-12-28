@@ -34,7 +34,7 @@ const ProjectMemoryFileKindSchema = z
   .enum(['index', 'topic'])
   .meta({ id: 'ProjectMemoryFileKind' })
 
-const ProjectMemoryFileSummarySchema = z
+export const ProjectMemoryFileSummarySchema = z
   .object({
     filename: z.string(),
     layer: ProjectMemoryLayerSchema,
@@ -172,7 +172,7 @@ const ProjectLibraryNodeSchema: z.ZodType<LibraryNode> = z
   )
   .meta({ id: 'ProjectLibraryNode' })
 
-const ProjectLibraryTreeResultSchema = z
+export const ProjectLibraryTreeResultSchema = z
   .object({
     rootPath: z.string(),
     totalFiles: z.number().int(),

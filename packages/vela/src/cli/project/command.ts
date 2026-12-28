@@ -219,7 +219,11 @@ async function dispatchProjectCommand(
 
   switch (command.subcommand) {
     case 'info': {
-      const data = await client.call({ method: 'info', ...slugField })
+      const data = await client.call({
+        method: 'info',
+        ...slugField,
+        includeOverview: true,
+      })
       return { data, text: formatProjectInfo(data) }
     }
     case 'threads': {

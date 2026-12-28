@@ -9,10 +9,11 @@
  * - On `SessionStart`: binds `vela.session=agy:id:<conversationId>` via `hc label`
  *   when running inside `hc` (`HC_TERMINAL_ID`), injects
  *   `VELA_DESKTOP_HOST_CONTEXT` inside Vela/Herdr (`VELA_DESKTOP=1`,
- *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and injects
- *   `VELA_PROJECT_SESSION_CONTEXT` (combined when both apply) when
- *   `VELA_PROJECT_ROLE` is `main` or `thread`; fails open (`{}`) everywhere
- *   else with zero tokens or side effects.
+ *   `HC_TERMINAL_ID`, `HERDR_PANE_ID`, or `HERDR_ENV`), and injects the
+ *   role-specific static project pointer (`VELA_PROJECT_MAIN_CONTEXT` for
+ *   `main` or `VELA_PROJECT_THREAD_CONTEXT` for `thread`, combined with host
+ *   context when both apply); fails open (`{}`) everywhere else with zero
+ *   tokens or side effects.
  * - On `PreInvocation`: when `HC_TERMINAL_ID` is set and `invocationNum` is `0`
  *   (or omitted in protojson), refreshes `vela.session=agy:id:<conversationId>`
  *   (covering `/resume` conversation switches) while always emitting `{}` (zero
@@ -42,12 +43,13 @@ import { getMainTranslator } from '../../../i18n.ts'
 import {
   buildLaunchContextString,
   VELA_DESKTOP_HOST_CONTEXT,
-  VELA_PROJECT_SESSION_CONTEXT,
+  VELA_PROJECT_MAIN_CONTEXT,
+  VELA_PROJECT_THREAD_CONTEXT,
 } from '../../host-context.ts'
 import { readLocalBoundedNoFollow } from '../../safe-fs.ts'
 
 export const AGY_HOST_CONTEXT_PLUGIN_NAME = 'vela-desktop-host'
-export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.3.0'
+export const AGY_HOST_CONTEXT_PLUGIN_VERSION = '1.4.0'
 
 const MAX_PLUGIN_FILE_BYTES = 64 * 1024
 const MANAGED_SH_MARKER = '# managed-by: vela-desktop-host'
@@ -81,19 +83,38 @@ const SESSION_START_PAYLOAD_JSON = JSON.stringify({
   ],
 })
 
-const SESSION_START_PROJECT_ONLY_PAYLOAD_JSON = JSON.stringify({
+const SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON = JSON.stringify({
   injectSteps: [
-    { systemMessage: { systemMessage: VELA_PROJECT_SESSION_CONTEXT } },
+    { systemMessage: { systemMessage: VELA_PROJECT_MAIN_CONTEXT } },
   ],
 })
 
-const SESSION_START_COMBINED_PAYLOAD_JSON = JSON.stringify({
+const SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON = JSON.stringify({
+  injectSteps: [
+    { systemMessage: { systemMessage: VELA_PROJECT_THREAD_CONTEXT } },
+  ],
+})
+
+const SESSION_START_COMBINED_MAIN_PAYLOAD_JSON = JSON.stringify({
   injectSteps: [
     {
       systemMessage: {
         systemMessage: buildLaunchContextString({
           injectHostContext: true,
-          injectProjectContext: true,
+          projectContextRole: 'main',
+        })!,
+      },
+    },
+  ],
+})
+
+const SESSION_START_COMBINED_THREAD_PAYLOAD_JSON = JSON.stringify({
+  injectSteps: [
+    {
+      systemMessage: {
+        systemMessage: buildLaunchContextString({
+          injectHostContext: true,
+          projectContextRole: 'thread',
         })!,
       },
     },
@@ -155,8 +176,11 @@ if [ -n "\${HC_TERMINAL_ID:-}" ] && command -v hc >/dev/null 2>&1; then
 fi
 if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${HERDR_PANE_ID:-}" ] || [ -n "\${HERDR_ENV:-}" ]; then
   case "\${VELA_PROJECT_ROLE:-}" in
-    main|thread)
-      printf '%s\\n' '${SESSION_START_COMBINED_PAYLOAD_JSON}'
+    main)
+      printf '%s\\n' '${SESSION_START_COMBINED_MAIN_PAYLOAD_JSON}'
+      ;;
+    thread)
+      printf '%s\\n' '${SESSION_START_COMBINED_THREAD_PAYLOAD_JSON}'
       ;;
     *)
       printf '%s\\n' '${SESSION_START_PAYLOAD_JSON}'
@@ -164,8 +188,11 @@ if [ "\${VELA_DESKTOP:-}" = "1" ] || [ -n "\${HC_TERMINAL_ID:-}" ] || [ -n "\${H
   esac
 else
   case "\${VELA_PROJECT_ROLE:-}" in
-    main|thread)
-      printf '%s\\n' '${SESSION_START_PROJECT_ONLY_PAYLOAD_JSON}'
+    main)
+      printf '%s\\n' '${SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON}'
+      ;;
+    thread)
+      printf '%s\\n' '${SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON}'
       ;;
     *)
       printf '{}\\n'
@@ -207,8 +234,10 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
 const PAYLOAD = ${JSON.stringify(SESSION_START_PAYLOAD_JSON)}
-const PROJECT_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_ONLY_PAYLOAD_JSON)}
-const COMBINED_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_PAYLOAD_JSON)}
+const PROJECT_MAIN_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_MAIN_ONLY_PAYLOAD_JSON)}
+const PROJECT_THREAD_ONLY_PAYLOAD = ${JSON.stringify(SESSION_START_PROJECT_THREAD_ONLY_PAYLOAD_JSON)}
+const COMBINED_MAIN_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_MAIN_PAYLOAD_JSON)}
+const COMBINED_THREAD_PAYLOAD = ${JSON.stringify(SESSION_START_COMBINED_THREAD_PAYLOAD_JSON)}
 const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/
 
 try {
@@ -244,14 +273,17 @@ try {
         process.env.HERDR_ENV?.trim(),
     )
   const role = process.env.VELA_PROJECT_ROLE ?? ''
-  const inProject = role === 'main' || role === 'thread'
   const out = inVelaOrHerdr
-    ? inProject
-      ? COMBINED_PAYLOAD
-      : PAYLOAD
-    : inProject
-      ? PROJECT_ONLY_PAYLOAD
-      : '{}'
+    ? role === 'main'
+      ? COMBINED_MAIN_PAYLOAD
+      : role === 'thread'
+        ? COMBINED_THREAD_PAYLOAD
+        : PAYLOAD
+    : role === 'main'
+      ? PROJECT_MAIN_ONLY_PAYLOAD
+      : role === 'thread'
+        ? PROJECT_THREAD_ONLY_PAYLOAD
+        : '{}'
   process.stdout.write(out + '\\n')
 } catch {
   process.stdout.write('{}\\n')

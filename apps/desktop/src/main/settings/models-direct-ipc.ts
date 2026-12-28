@@ -59,6 +59,7 @@ import {
   removeDirectProvider,
   saveDirectModelSetup,
   setDirectDefaultDriver,
+  setDirectUtilityModel,
   upsertDirectProvider,
 } from './models-direct.ts'
 
@@ -151,6 +152,14 @@ export function setupModelsConfigIpc(options: {
           return listDirectDrivers(opts)
         case 'setDefaultDriver': {
           const next = setDirectDefaultDriver(opts, req.driver)
+          options.onPreferencesSaved?.(
+            loadPreferences(options.getUserDataDir()),
+          )
+          notifyUpdated()
+          return next
+        }
+        case 'setUtilityModel': {
+          const next = setDirectUtilityModel(opts, req.utilityModel)
           options.onPreferencesSaved?.(
             loadPreferences(options.getUserDataDir()),
           )

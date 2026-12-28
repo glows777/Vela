@@ -130,6 +130,8 @@ export async function dispatchValidatedHerdrRequest(
     case 'cancelSideChat':
     case 'closeSideChat':
     case 'listCommands':
+    case 'getReplySuggestions':
+    case 'getStepSummaries':
       return dispatchHerdrTranscriptRequest(
         client,
         sender,

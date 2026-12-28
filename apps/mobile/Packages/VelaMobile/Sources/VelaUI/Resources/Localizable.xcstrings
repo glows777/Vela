@@ -3805,6 +3805,22 @@
         }
       }
     },
+    "Edit in Composer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit in Composer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填入输入框编辑"
+          }
+        }
+      }
+    },
     "Effort": {
       "localizations": {
         "en": {
@@ -8201,6 +8217,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "快速切换就绪"
+          }
+        }
+      }
+    },
+    "Quick reply: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick reply: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷回复：%@"
           }
         }
       }

@@ -8,6 +8,7 @@ import {
   useProjectInlineContext,
 } from '../projects/project-inline-context.tsx'
 import { TranscriptImage } from './image-preview.tsx'
+import { useStepSummaryMap } from './step-summary-context.ts'
 import { ReplyText } from './streaming-markdown.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
@@ -20,6 +21,8 @@ import {
   formatStepBlockLabel,
   pickStepBlockIcon,
   resolveMessageBlocks,
+  resolveSettledStepSummaryLabel,
+  type StepGroupSummaryMeta,
   splitCompletedBlocks,
 } from './tool-summary.ts'
 
@@ -51,6 +54,7 @@ export const AssistantBody = memo(function AssistantBody({
   defaultRollupOpen = false,
   activeTodoToolId,
   displaySegments,
+  stepGroupMeta,
   initialPreviousCall,
   initialTextOrdinal,
 }: {
@@ -73,10 +77,12 @@ export const AssistantBody = memo(function AssistantBody({
   defaultRollupOpen?: boolean
   activeTodoToolId?: string | null
   displaySegments?: readonly CanonicalDisplaySegment[]
+  stepGroupMeta?: StepGroupSummaryMeta
   initialPreviousCall?: string
   initialTextOrdinal?: number
 }) {
   const { locale } = useI18n()
+  const stepSummaryMap = useStepSummaryMap()
   const projectInlineCtx = useProjectInlineContext()
   const useProjectedProjectInline = Boolean(
     !inStepBlock &&
@@ -256,16 +262,26 @@ export const AssistantBody = memo(function AssistantBody({
       )
     const durationMs =
       message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
-    const label = formatStepBlockLabel(
-      {
-        tools: stepTools,
-        hasThinking,
-        hasCommentary,
-        durationMs: stepLive ? undefined : durationMs,
-        live: stepLive,
-      },
+    const isCollapsedRollup = !stepLive && answerBlocks.length > 0
+    const llmSummary = resolveSettledStepSummaryLabel({
+      meta: stepGroupMeta,
+      summaryMap: stepSummaryMap,
       locale,
-    )
+      live: stepLive,
+      isCollapsedRollup,
+    })
+    const label =
+      llmSummary ??
+      formatStepBlockLabel(
+        {
+          tools: stepTools,
+          hasThinking,
+          hasCommentary,
+          durationMs: stepLive ? undefined : durationMs,
+          live: stepLive,
+        },
+        locale,
+      )
     const processCursor = advanceBlockCursor(
       processBlocks,
       initialPreviousCall,

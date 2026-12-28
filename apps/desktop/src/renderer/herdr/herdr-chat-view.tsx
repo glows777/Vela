@@ -117,10 +117,11 @@ export function HerdrChatView({
     herdrTabPanesForTerminal,
   )
   const isLive = terminal.state === 'live'
-  const isAgent = classifyHerdrTerminal(terminal) === 'agent'
-  const isBindable = isBindableHerdrTerminal(terminal)
+  const sleepState = snapshot?.sleeping?.[terminal.address]
+  const isAgent = classifyHerdrTerminal(terminal, sleepState) === 'agent'
+  const isBindable = isBindableHerdrTerminal(terminal, sleepState)
   const isWorking = isLive && terminal.status?.state === 'working'
-  const autoTranscript = useHerdrTranscript(terminal, !tier1Content)
+  const autoTranscript = useHerdrTranscript(terminal, !tier1Content, sleepState)
   const boundTranscript =
     autoTranscript.state?.binding.kind !== 'unbound'
       ? (autoTranscript.state ?? null)

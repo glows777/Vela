@@ -67,6 +67,7 @@ export const projectsRpcContract = defineRpcContract({
       params: z.object({
         method: z.literal('info'),
         projectSlug: ProjectSlugSchema.optional(),
+        includeOverview: z.boolean().optional(),
       }),
       result: z.unknown(),
     },

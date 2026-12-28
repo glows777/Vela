@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,6 +11,11 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
+import { resolveSessionBinding } from '../src/main/herdr/binding.ts'
+import { HerdrClient } from '../src/main/herdr/client.ts'
+import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
+import { selectReclaimableSleepingTabs } from '../src/main/herdr/pty-headroom.ts'
 import {
   buildRestExecCommand,
   buildSignedOsc7577Frame,
@@ -29,6 +34,13 @@ import {
   wakeRestingShell,
 } from '../src/main/herdr/shell-rest.ts'
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
+import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
+import { ProjectHandoffService } from '../src/main/projects/handoff.ts'
+import { ProjectLauncher } from '../src/main/projects/launcher.ts'
+import { ProjectLibraryService } from '../src/main/projects/library-service.ts'
+import { ProjectOrchestrator } from '../src/main/projects/orchestrator.ts'
+import { ProjectSleepPolicy } from '../src/main/projects/sleep-policy.ts'
+import { ProjectStore } from '../src/main/projects/store.ts'
 import type {
   HerdrAttachHandle,
   HerdrSleepState,
@@ -175,16 +187,9 @@ describe('Slice C3: Explicit per-engine CLI launch flag allowlist', () => {
         '--add-dir',
         '/extra',
       ]),
-    ).toEqual([
-      '--model',
-      'o3',
-      '-s',
-      'workspace-write',
-      '--full-auto',
-      '--add-dir',
-      '/extra',
-    ])
+    ).toEqual(['--model', 'o3', '-s', 'workspace-write', '--full-auto'])
 
+    // Codex rejects `--add-dir` on `codex resume` ("Cannot confirm --add-dir in the current workspace before resuming").
     expect(
       extractAllowedLaunchFlags('codex', [
         'codex',
@@ -193,7 +198,7 @@ describe('Slice C3: Explicit per-engine CLI launch flag allowlist', () => {
         'resume',
         UUID_1,
       ]),
-    ).toEqual(['--add-dir', '/work'])
+    ).toEqual([])
 
     expect(
       extractAllowedLaunchFlags('codex', [
@@ -217,7 +222,7 @@ describe('Slice C3: Explicit per-engine CLI launch flag allowlist', () => {
         '--model',
         'o3',
       ]),
-    ).toEqual(['--add-dir', '/a', '--add-dir', '/b', '--model', 'o3'])
+    ).toEqual(['--model', 'o3'])
 
     expect(
       extractAllowedLaunchFlags('claude', [
@@ -801,7 +806,8 @@ describe('Slice C3: Signed OSC 7577 In-Place Shell Resting (shell-rest.ts)', () 
       ),
     )
 
-    // Restorable shell argv allows login/interactive shells and rejects -c / scripts.
+    // Restorable shell argv allows login/interactive shells (including combined `-li`/`-il`/`-lif`)
+    // and strictly rejects `-c`, `-lic`, `-e`, or unknown flags.
     expect(
       resolveRestorableShellArgv({
         pid: 100,
@@ -813,12 +819,52 @@ describe('Slice C3: Signed OSC 7577 In-Place Shell Resting (shell-rest.ts)', () 
         pid: 100,
         foreground: {
           pid: 100,
-          name: 'sh',
-          argv: ['/bin/sh', '-c', 'sleep 60'],
+          name: 'zsh',
+          argv: ['/bin/zsh', '-li'],
           cwd: '/tmp',
         },
       }),
-    ).toBeNull()
+    ).toEqual(['/bin/zsh', '-li'])
+    expect(
+      resolveRestorableShellArgv({
+        pid: 100,
+        foreground: {
+          pid: 100,
+          name: 'zsh',
+          argv: ['/bin/zsh', '-il'],
+          cwd: '/tmp',
+        },
+      }),
+    ).toEqual(['/bin/zsh', '-il'])
+    expect(
+      resolveRestorableShellArgv({
+        pid: 100,
+        foreground: {
+          pid: 100,
+          name: 'bash',
+          argv: ['/bin/bash', '-lif'],
+          cwd: '/tmp',
+        },
+      }),
+    ).toEqual(['/bin/bash', '-lif'])
+    for (const rejectedArgv of [
+      ['/bin/sh', '-c', 'sleep 60'],
+      ['/bin/zsh', '-lic', 'agy'],
+      ['/bin/zsh', '-e'],
+      ['/bin/zsh', '-lo'],
+    ]) {
+      expect(
+        resolveRestorableShellArgv({
+          pid: 100,
+          foreground: {
+            pid: 100,
+            name: 'zsh',
+            argv: rejectedArgv,
+            cwd: '/tmp',
+          },
+        }),
+      ).toBeNull()
+    }
 
     // Blocking prompts MUST abort resting.
     for (const prompt of [
@@ -1030,4 +1076,489 @@ describe('Slice C3: Signed OSC 7577 In-Place Shell Resting (shell-rest.ts)', () 
     expect(withoutToken.stdout).not.toContain('\x1b]7577;')
     expect(withoutToken.stdout.trim()).toBe('FAIL_CLOSED_EXEC')
   })
+
+  test('defaults auto-sleep off, never auto-sleeps/reclaims Project Main, and cleanly sleeps+wakes Herdr.app -li shell-hosted agy', async () => {
+    const dir = makeTempDir()
+    const nowMs = 60 * 60_000
+    const mainTerm = makeTerminal({
+      address: 't-main',
+      status_ms: 1_000,
+      labels: {
+        'vela.project': 'demo',
+        'vela.role': 'main',
+        'vela.session': `agy:id:${UUID_1}`,
+      },
+    })
+    const projectWorkerTerm = makeTerminal({
+      address: 't-proj-worker',
+      status_ms: 1_000,
+      labels: {
+        'vela.project': 'demo',
+        'vela.role': 'thread',
+        'vela.thread': 'thr_review',
+        'vela.session': `agy:id:${UUID_1}`,
+      },
+    })
+    let agyTerm = makeTerminal({
+      address: 't-agy-li',
+      engine: 'agy',
+      pid: 100,
+      cwd: '/workspace/app',
+      status: { state: 'idle', app: 'antigravity' },
+      status_ms: 1_000,
+      argv: [
+        '/bin/zsh',
+        '-lic',
+        '"$@"; exec "$0" -li',
+        '/bin/zsh',
+        'agy',
+        '--dangerously-skip-permissions',
+      ],
+      labels: { 'vela.session': `agy:id:${UUID_2}` },
+      foreground: {
+        pid: 200,
+        name: 'agy',
+        argv: ['agy', '--dangerously-skip-permissions'],
+        cwd: '/workspace/app',
+      },
+    })
+    const snapshot = makeSnapshot([mainTerm, projectWorkerTerm, agyTerm])
+    const written: string[] = []
+
+    const defaultOffService = new HerdrSleepService({
+      client: {
+        getSnapshot: () => makeSnapshot([mainTerm, projectWorkerTerm, agyTerm]),
+        get: async (addr) =>
+          addr === 't-main'
+            ? mainTerm
+            : addr === 't-proj-worker'
+              ? projectWorkerTerm
+              : agyTerm,
+        keys: async () => ({ sent: true }),
+        kill: async () => agyTerm,
+        rm: async () => {},
+        readScreen: async () => ({ text: '> ', cols: 80, rows: 24 }),
+        attach: async () => {
+          throw new Error('unused')
+        },
+        setSleeping: () => {},
+        setPtyHeadroom: () => {},
+      },
+      launchTerminal: async () => agyTerm,
+      stateDir: dir,
+      now: () => nowMs,
+    })
+    // Default auto-sleep is 0 (disabled).
+    expect(defaultOffService.pickSleepableTerminals(snapshot, nowMs)).toEqual(
+      [],
+    )
+    defaultOffService.dispose()
+
+    const enabledService = new HerdrSleepService({
+      client: {
+        getSnapshot: () => makeSnapshot([mainTerm, agyTerm]),
+        get: async (addr) => (addr === 't-main' ? mainTerm : agyTerm),
+        keys: async (addr, keys) => {
+          if (addr === 't-agy-li' && keys.includes('ctrl+c')) {
+            // Simulate Herdr.app `exec "$0" -li` dropping back to `/bin/zsh -li`.
+            agyTerm = {
+              ...agyTerm,
+              status: null,
+              foreground: {
+                pid: 100,
+                name: 'zsh',
+                argv: ['/bin/zsh', '-li'],
+                cwd: '/workspace/app',
+              },
+            }
+          }
+          return { sent: true }
+        },
+        kill: async () => agyTerm,
+        rm: async () => {},
+        readScreen: async () => ({ text: '> ', cols: 80, rows: 24 }),
+        attach: async () => ({
+          terminal: 't-agy-li',
+          cols: 80,
+          rows: 24,
+          automaticInput: true,
+          write: (data) => {
+            const text =
+              typeof data === 'string'
+                ? data
+                : Buffer.from(data).toString('utf8')
+            written.push(text)
+            if (text.includes('agy')) {
+              agyTerm = {
+                ...agyTerm,
+                status: { state: 'idle', app: 'antigravity' },
+                foreground: {
+                  pid: 300,
+                  name: 'agy',
+                  argv: [
+                    'agy',
+                    '--dangerously-skip-permissions',
+                    '--resume',
+                    UUID_2,
+                  ],
+                  cwd: '/workspace/app',
+                },
+              }
+            }
+          },
+          resize: () => {},
+          focus: () => {},
+          close: async () => {},
+        }),
+        setSleeping: () => {},
+        setPtyHeadroom: () => {},
+      },
+      launchTerminal: async () => agyTerm,
+      stateDir: dir,
+      getAutoSleepMinutes: () => 30,
+      psRunner: async () =>
+        '  100     1 01:00:00 /bin/zsh -li\n  200   100 00:10:00 agy --dangerously-skip-permissions\n',
+      now: () => nowMs,
+      sleep: async () => {},
+      pollMs: 1,
+      quitGraceMs: 20,
+      wakeReadyTimeoutMs: 20,
+    })
+
+    // Project Main AND Project worker threads are skipped by Herdr automatic sweep
+    // (Project threads are governed solely by ProjectSleepPolicy); Main is also refused by non-manual sleepTerminal.
+    expect(
+      enabledService
+        .pickSleepableTerminals(snapshot, nowMs)
+        .map((t) => t.address),
+    ).toEqual(['t-agy-li'])
+    expect(await enabledService.sleepTerminal('t-main')).toEqual({
+      slept: false,
+      reason: 'project_main',
+    })
+
+    // PTY headroom reclamation also strictly protects Project Main.
+    expect(
+      selectReclaimableSleepingTabs({
+        snapshot: makeSnapshot([mainTerm, agyTerm]),
+        sleeping: [
+          { address: 't-main', sleptAtMs: 1, lastActiveMs: 1, asleep: true },
+          { address: 't-agy-li', sleptAtMs: 2, lastActiveMs: 2, asleep: true },
+        ],
+        need: 2,
+        isViewed: () => false,
+        hasDraftOrTyping: () => false,
+        isBusyOp: () => false,
+      }),
+    ).toEqual(['t-agy-li'])
+
+    // `-li` shell-hosted agy sleeps cleanly (no quit_timeout) and wakes with `--resume`.
+    const slept = await enabledService.sleepTerminal('t-agy-li')
+    expect(slept.slept).toBe(true)
+    expect(enabledService.isSleeping('t-agy-li')).toBe(true)
+    const wokenAddr = await enabledService.ensureAwakeForSend('t-agy-li')
+    expect(wokenAddr).toBe('t-agy-li')
+    expect(
+      written.some(
+        (line) =>
+          line.includes('agy --dangerously-skip-permissions --resume') &&
+          line.includes(UUID_2),
+      ),
+    ).toBe(true)
+    enabledService.dispose()
+
+    // B1 regression: live `shell-in-place` sleeping `/bin/zsh -li` terminal binds cleanly
+    // via persisted `vela.session` instead of falling back to `shell_terminal` (which would
+    // expose raw `<TerminalPane>` and hide `<HerdrSleepingBar>`).
+    const codexHome = makeTempDir('vela-sleep-bind-')
+    const codexSessionDir = join(codexHome, '.codex', 'sessions', '2026', '12')
+    mkdirSync(codexSessionDir, { recursive: true })
+    const codexRollout = join(
+      codexSessionDir,
+      `rollout-2026-12-28T00-00-00-${UUID_2}.jsonl`,
+    )
+    writeFileSync(
+      codexRollout,
+      `${JSON.stringify({ type: 'session_meta', payload: { id: UUID_2, cwd: '/workspace/app' } })}\n`,
+      'utf8',
+    )
+    const sleepingShellTerm = makeTerminal({
+      address: 't-shell-sleep',
+      engine: 'codex',
+      state: 'live',
+      cwd: '/workspace/app',
+      argv: ['/bin/zsh', '-lic', '"$@"; exec "$0" -li', '/bin/zsh', 'codex'],
+      foreground: {
+        pid: 100,
+        name: 'zsh',
+        argv: ['/bin/zsh', '-li'],
+        cwd: '/workspace/app',
+      },
+      status: null,
+      labels: { 'vela.session': `codex:id:${UUID_2}` },
+    })
+    const makeBindIo = (sleeping: boolean): TranscriptIO => ({
+      homeDir: codexHome,
+      isLocal: () => true,
+      isSleepingTerminal: () => sleeping,
+      readLines: async () => ({ text: '', first: 0, last: 0, lines: 0 }),
+      readLocalFile: async (p) => {
+        try {
+          return readFileSync(p, 'utf8')
+        } catch {
+          return null
+        }
+      },
+      exec: async () => ({ code: 1, stdout: '', stderr: '' }),
+    })
+    const boundWhenSleeping = await resolveSessionBinding({
+      terminal: sleepingShellTerm,
+      io: makeBindIo(true),
+    })
+    expect(boundWhenSleeping.kind).toBe('file')
+    expect(boundWhenSleeping.engine).toBe('codex')
+    if (boundWhenSleeping.kind === 'file') {
+      expect(boundWhenSleeping.sessionId).toBe(UUID_2)
+    }
+    // Non-sleeping `/bin/zsh -li` (user manually quit codex) still unbinds to `shell_terminal`.
+    const unboundWhenAwakeShell = await resolveSessionBinding({
+      terminal: sleepingShellTerm,
+      io: makeBindIo(false),
+    })
+    expect(unboundWhenAwakeShell).toEqual({
+      kind: 'unbound',
+      engine: 'shell',
+      reason: 'shell_terminal',
+    })
+  })
+
+  test('real isolated herdr-core: -li shell-hosted agent sleeps/wakes cleanly and Project resolveThread closes Done while protecting Main (#1278)', async () => {
+    if (process.platform === 'win32') return
+    const isoHc = await startIsolatedHerdrCore({
+      prefix: 'sleep-1278-',
+      explicitSocket: true,
+      createdAt: import.meta.path,
+    })
+    if (!isoHc) return
+
+    const scratch = makeTempDir('vela-1278-hc-')
+    const stateDir = join(scratch, 'sleep-state')
+    const agentDir = join(scratch, 'vela-agent')
+    const repoDir = join(scratch, 'repo')
+    execFileSync('git', ['init', '-b', 'main', repoDir], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 't@vela.local'])
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Vela'])
+    writeFileSync(join(repoDir, 'README.md'), '# test\n')
+    execFileSync('git', ['-C', repoDir, 'add', 'README.md'])
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], {
+      stdio: 'ignore',
+    })
+
+    // Interactive idle agent fixture hosted inside real `/bin/zsh -li` and direct `hc run --keep`
+    // so the test is deterministic and credential-free in CI while exercising real PTYs, signals,
+    // foreground inspection, and `hc` process lifecycles.
+    const shimScript = join(scratch, 'idle-agent.mjs')
+    writeFileSync(
+      shimScript,
+      `
+process.stdout.write('\\x1b]7501;state=idle:app=antigravity\\x1b\\\\')
+process.stdout.write('ready\\r\\n> ')
+if (process.stdin.isTTY) process.stdin.setRawMode(true)
+process.stdin.resume()
+let cc = 0
+process.stdin.on('data', (d) => {
+  if (d.includes(3)) {
+    cc++
+    if (cc >= 2) process.exit(0)
+  }
+})
+setInterval(() => {}, 10_000)
+`,
+      'utf8',
+    )
+
+    const client = new HerdrClient({
+      env: { ...isoHc.env, VELA_HERDR_SOCKET: isoHc.socketPath },
+    })
+    const worktreeService = new GitWorktreeService({ home: scratch })
+    let sleepService: HerdrSleepService | null = null
+    let sleepPolicy: ProjectSleepPolicy | null = null
+    let orchestrator: ProjectOrchestrator | null = null
+
+    const waitUntil = async (
+      predicate: () => Promise<boolean> | boolean,
+      timeoutMs = 15_000,
+    ) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (await predicate()) return
+        await Bun.sleep(100)
+      }
+      throw new Error('Timed out waiting for isolated herdr-core state')
+    }
+
+    try {
+      client.start()
+      await waitUntil(() => client.getSnapshot().connection === 'connected')
+      expect(client.getSnapshot().socketPath).toBe(isoHc.socketPath)
+
+      // 1. Exact Herdr.app `-li` shell wrapper: sleep -> shell-in-place `/bin/zsh -li` -> persisted!
+      const liTerm = await client.run({
+        argv: [
+          '/bin/zsh',
+          '-lic',
+          '"$@"; exec "$0" -li',
+          '/bin/zsh',
+          process.execPath,
+          shimScript,
+        ],
+        cwd: repoDir,
+        keep: true,
+        labels: { 'vela.session': `agy:id:${UUID_1}` },
+      })
+      await waitUntil(async () => {
+        const t = await client.get(liTerm.address)
+        return t.status?.state === 'idle' && t.foreground?.pid !== t.pid
+      })
+
+      sleepService = new HerdrSleepService({
+        client,
+        launchTerminal: (input) => client.run(input),
+        stateDir,
+        sweepIntervalMs: 0,
+        getAutoSleepMinutes: () => 30,
+      })
+
+      const sleptLi = await sleepService.sleepTerminal(liTerm.address, {
+        manual: true,
+      })
+      expect(sleptLi.slept).toBe(true)
+      expect(sleepService.isSleeping(liTerm.address)).toBe(true)
+      const afterLiSleep = await client.get(liTerm.address)
+      const restorable = resolveRestorableShellArgv(afterLiSleep)
+      expect(restorable).not.toBeNull()
+      expect(restorable).toContain('-li')
+      const persisted = JSON.parse(
+        readFileSync(join(stateDir, 'herdr-sleeping.json'), 'utf8'),
+      ) as { terminals: Array<{ address: string; mode: string }> }
+      expect(
+        persisted.terminals.some(
+          (r) => r.address === liTerm.address && r.mode === 'shell-in-place',
+        ),
+      ).toBe(true)
+
+      // 2. Project Main never auto-sleeps; ready_for_review is not swept; resolveThread closes Done.
+      const store = new ProjectStore({ agentDir, env: {} })
+      const project = await store.createProject({
+        name: 'Real HC 1278',
+        autoSleepIdleThreads: true,
+        repos: [
+          { id: 'r1', path: repoDir, machine: null, defaultBranch: 'main' },
+        ],
+      })
+      const mainTerm = await client.run({
+        argv: [process.execPath, shimScript],
+        cwd: repoDir,
+        keep: true,
+        labels: {
+          'vela.project': project.slug,
+          'vela.role': 'main',
+          'vela.session': `agy:id:${UUID_1}`,
+        },
+      })
+      const workerTerm = await client.run({
+        argv: [process.execPath, shimScript],
+        cwd: repoDir,
+        keep: true,
+        labels: {
+          'vela.project': project.slug,
+          'vela.role': 'thread',
+          'vela.thread': 'thr_hc_1',
+          'vela.session': `agy:id:${UUID_2}`,
+        },
+      })
+      await store.updateProject(project.slug, {
+        mainTerminalAddress: mainTerm.address,
+      })
+      await store.upsertThread(project.slug, {
+        id: 'thr_hc_1',
+        title: 'Worker HC',
+        terminalAddress: workerTerm.address,
+        machine: null,
+        engine: 'agy',
+        sessionLabel: `agy:id:${UUID_2}`,
+        worktreePath: repoDir,
+        status: 'ready_for_review',
+        pinned: false,
+        createdAt: Date.now() - 60 * 60_000,
+        updatedAt: Date.now() - 60 * 60_000,
+      })
+      await waitUntil(async () => {
+        const [m, w] = await Promise.all([
+          client.get(mainTerm.address),
+          client.get(workerTerm.address),
+        ])
+        return m.status?.state === 'idle' && w.status?.state === 'idle'
+      })
+
+      expect(await sleepService.sleepTerminal(mainTerm.address)).toEqual({
+        slept: false,
+        reason: 'project_main',
+      })
+
+      sleepPolicy = new ProjectSleepPolicy({
+        store,
+        herdrClient: client,
+        worktreeService,
+        sleepService,
+        doneIdleMs: 0,
+        sweepIntervalMs: 0,
+      })
+      const libraryService = new ProjectLibraryService({ store })
+      const launcher = new ProjectLauncher({
+        store,
+        libraryService,
+        worktreeService,
+        herdrClient: client,
+      })
+      const handoff = new ProjectHandoffService({
+        store,
+        launcher,
+        herdrClient: client,
+      })
+      orchestrator = new ProjectOrchestrator({
+        store,
+        launcher,
+        handoff,
+        herdrClient: client,
+        sleepPolicy,
+      })
+
+      const sweepBefore = await sleepPolicy.sweepIdleThreads()
+      expect(sweepBefore.slept).toHaveLength(0)
+      expect((await client.get(workerTerm.address)).state).toBe('live')
+
+      const resolved = await orchestrator.resolveThread(
+        project.slug,
+        'thr_hc_1',
+      )
+      expect(resolved.status).toBe('done')
+      expect(sleepService.isSleeping(workerTerm.address)).toBe(true)
+      const workerAfter = await client.get(workerTerm.address)
+      expect(workerAfter.state).toBe('finished')
+      expect(workerAfter.exit_code).toBe(0)
+      expect((await client.get(mainTerm.address)).state).toBe('live')
+    } finally {
+      if (orchestrator) await orchestrator.dispose().catch(() => {})
+      sleepPolicy?.dispose()
+      sleepService?.dispose()
+      worktreeService.dispose()
+      for (const t of client.getSnapshot().terminals) {
+        await client.kill(t.address).catch(() => {})
+        await client.rm(t.address).catch(() => {})
+      }
+      client.stop()
+      await isoHc.stop().catch(() => {})
+    }
+  }, 30_000)
 })

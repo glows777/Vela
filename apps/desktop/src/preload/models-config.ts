@@ -40,6 +40,7 @@ const MODELS_CONFIG_PROXY_METHODS: Readonly<
   },
   listDrivers: [],
   setDefaultDriver: ['driver'],
+  setUtilityModel: ['utilityModel'],
   listVelaModels: [],
 }
 

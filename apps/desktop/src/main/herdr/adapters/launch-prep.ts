@@ -35,7 +35,7 @@ export function prepareEngineLaunch(
     norm,
     input.argv,
     input.injectHostContext,
-    input.injectProjectContext,
+    input.projectContextRole,
   )
   return prepare({ ...input, argv })
 }

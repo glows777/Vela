@@ -46,7 +46,11 @@ import { HerdrContextRing } from './herdr-context-ring.tsx'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
 import { HerdrEmptyStageHero } from './herdr-empty-stage.tsx'
-import { HerdrFinishedBar, HerdrFinishedScreen } from './herdr-finished-bar.tsx'
+import {
+  HerdrFinishedBar,
+  HerdrFinishedScreen,
+  HerdrSleepingBar,
+} from './herdr-finished-bar.tsx'
 import { HerdrLiveStatusRow } from './herdr-live-preview-turn.tsx'
 import {
   HerdrEditResendBanner,
@@ -78,9 +82,9 @@ import {
 import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
-import { useClaudeSuggestion } from './use-claude-suggestion.ts'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
+import { useReplySuggestions } from './use-reply-suggestions.ts'
 import type { HerdrDrawerTab, HerdrViewMode } from './view-helpers.ts'
 
 export type HerdrChatViewProps = {
@@ -498,25 +502,30 @@ export function HerdrChatComposerDock({
     onQueueEdit,
     onQueueSendNow,
   })
-  const { suggestion: claudeSuggestion, dismissSuggestion } =
-    useClaudeSuggestion({
-      address: terminal.address,
-      engine: detectedEngine,
-      isLive,
-      isGuiChat,
-      isWorking,
-      isBlocked,
-      turn: terminal.turn,
-      statusMs: terminal.status_ms,
-      messageCount: boundTranscript?.messages.length ?? 0,
-    })
+  const {
+    chips: replyChips,
+    primaryIsClaude,
+    dismissSuggestions,
+  } = useReplySuggestions({
+    address: terminal.address,
+    engine: detectedEngine,
+    isLive,
+    isGuiChat,
+    isWorking,
+    isBlocked,
+    isFreshEmpty,
+    messages: boundTranscript?.messages,
+    turn: terminal.turn,
+    statusMs: terminal.status_ms,
+  })
   const composerEmpty =
     !draft.text.trim() &&
     draft.files.length === 0 &&
     draft.replyQuotes.length === 0 &&
     !draft.waiting &&
     !editingResend
-  const visibleSuggestion = composerEmpty ? claudeSuggestion : null
+  const visibleReplyChips = composerEmpty ? replyChips : []
+  const isSleeping = Boolean(snapshot?.sleeping?.[terminal.address])
   if (!isLive) {
     const canResume = Boolean(
       boundTranscript &&
@@ -533,14 +542,21 @@ export function HerdrChatComposerDock({
                 {notice}
               </div>
             ) : null}
-            <HerdrFinishedBar
-              terminal={terminal}
-              snapshot={snapshot}
-              canResume={canResume || undefined}
-              onResumeTerminal={onResumeTerminal}
-              onNewAgent={onNewAgent}
-              onRemoved={onRemoved}
-            />
+            {isSleeping ? (
+              <HerdrSleepingBar
+                terminal={terminal}
+                onWakeTerminal={onResumeTerminal}
+              />
+            ) : (
+              <HerdrFinishedBar
+                terminal={terminal}
+                snapshot={snapshot}
+                canResume={canResume || undefined}
+                onResumeTerminal={onResumeTerminal}
+                onNewAgent={onNewAgent}
+                onRemoved={onRemoved}
+              />
+            )}
           </div>
         </div>
       </>
@@ -548,11 +564,21 @@ export function HerdrChatComposerDock({
   }
 
   if (!isGuiChat) {
-    if (!notice) return null
+    if (!notice && !isSleeping) return null
     return (
       <div className={styles.composerDock}>
-        <div className={styles.noticeRow} role="alert">
-          {notice}
+        <div className={styles.composerInner}>
+          {notice ? (
+            <div className={styles.noticeRow} role="alert">
+              {notice}
+            </div>
+          ) : null}
+          {isSleeping ? (
+            <HerdrSleepingBar
+              terminal={terminal}
+              onWakeTerminal={onResumeTerminal}
+            />
+          ) : null}
         </div>
       </div>
     )
@@ -584,6 +610,14 @@ export function HerdrChatComposerDock({
           {notice ? (
             <div className={styles.noticeRow} role="alert">
               {notice}
+            </div>
+          ) : null}
+          {isSleeping ? (
+            <div className="mb-2">
+              <HerdrSleepingBar
+                terminal={terminal}
+                onWakeTerminal={onResumeTerminal}
+              />
             </div>
           ) : null}
           <HerdrSideChatStack
@@ -627,10 +661,11 @@ export function HerdrChatComposerDock({
             onOpenChange={setScheduleOpen}
           />
           <HerdrSuggestionChip
-            suggestion={visibleSuggestion}
+            suggestions={visibleReplyChips}
+            primaryIsClaude={primaryIsClaude}
             disabled={isWorking || isBlocked}
             onSend={(text) => {
-              dismissSuggestion()
+              dismissSuggestions()
               const targetAddress = terminal.address
               void onSend(
                 text,
