@@ -404,4 +404,71 @@ struct HerdrParityWaveTests {
         #expect(SafeMarkdownGuard.sanitizeUnsafeImageSchemes("![x](<file:///etc/passwd>)") == "x")
         #expect(SafeMarkdownGuard.sanitizeUnsafeImageSchemes("![ok](<https://example.com/a.png>)") == "![ok](<https://example.com/a.png>)")
     }
+
+    @Test("HerdrRewindGating honestly gates 5 engines, remote SSH, agy native both without Git snapshot, and vela code-only")
+    func rewindAndBranchHonestEngineGating() {
+        for engine in ["claude", "codex", "pi"] {
+            #expect(HerdrRewindGating.isNativeRewindEngine(engine))
+            #expect(HerdrRewindGating.isConversationResendEngine(engine))
+            #expect(HerdrRewindGating.isBranchableEngine(engine))
+        }
+        #expect(HerdrRewindGating.isNativeRewindEngine("agy"))
+        #expect(HerdrRewindGating.isNativeRewindEngine("Antigravity"))
+        #expect(HerdrRewindGating.isConversationResendEngine("agy"))
+        #expect(!HerdrRewindGating.isBranchableEngine("agy"))
+
+        #expect(HerdrRewindGating.isNativeRewindEngine("vela"))
+        #expect(!HerdrRewindGating.isConversationResendEngine("vela"))
+        #expect(!HerdrRewindGating.isBranchableEngine("vela"))
+
+        #expect(!HerdrRewindGating.isNativeRewindEngine("shell"))
+        #expect(!HerdrRewindGating.isConversationResendEngine("shell"))
+        #expect(!HerdrRewindGating.isBranchableEngine("shell"))
+
+        // Remote SSH, working, blocked, and finished terminals never enable rewind/resend/branch.
+        #expect(!HerdrRewindGating.canRewind(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canConversationResend(engine: "claude", isLocal: false, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: true, isBlocked: false))
+        #expect(!HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: true))
+        #expect(HerdrRewindGating.canRewind(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "agy", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(HerdrRewindGating.canRewind(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canConversationResend(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+        #expect(!HerdrRewindGating.canBranch(engine: "vela", isLocal: true, isLive: true, isWorking: false, isBlocked: false))
+
+        // agy non-git point (`modes: [.both]`, `canRestoreCode: false`) must NOT block on Git diff preview.
+        let agyNonGitPoint = HerdrRewindPoint(
+            id: "agy:s1:L3",
+            text: "Edit app.ts",
+            canRestoreCode: false,
+            modes: [.both]
+        )
+        #expect(!HerdrRewindGating.expectsCodePreview(mode: .both, point: agyNonGitPoint))
+        #expect(HerdrRewindGating.isNativeCodeRewindWithoutPreview(mode: .both, point: agyNonGitPoint))
+        #expect(HerdrRewindGating.checkpointBadgeKind(for: agyNonGitPoint) == .codeAndChat)
+
+        // Codex/Claude point with `canRestoreCode: true` still requires preview before enabling Submit.
+        let codexCodePoint = HerdrRewindPoint(
+            id: "codex:s1:L5",
+            text: "Fix bug",
+            canRestoreCode: true,
+            modes: [.both, .conversation, .code]
+        )
+        #expect(HerdrRewindGating.expectsCodePreview(mode: .both, point: codexCodePoint))
+        #expect(!HerdrRewindGating.isNativeCodeRewindWithoutPreview(mode: .both, point: codexCodePoint))
+
+        // Single-core Vela code-only point shows `.codeOnly` badge.
+        let velaCodeOnlyPoint = HerdrRewindPoint(
+            id: "vu2",
+            text: "Run tests",
+            canRestoreCode: true,
+            modes: [.code]
+        )
+        #expect(HerdrRewindGating.checkpointBadgeKind(for: velaCodeOnlyPoint) == .codeOnly)
+
+        // Agy non-git conversation disabled subtitle explains Git repo requirement.
+        let agyHint = VelaL10n.rewindModeSubtitle(.conversation, available: false, agent: "agy", locale: Locale(identifier: "en"))
+        #expect(agyHint.contains("Git repository"))
+    }
 }

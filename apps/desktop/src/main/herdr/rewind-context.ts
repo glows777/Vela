@@ -3,6 +3,8 @@
  * (`main/herdr/rewind-context.ts`), keeping `rewind.ts` concise and cycle-free.
  */
 
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type HerdrRewindCheckpointSource,
@@ -45,6 +47,7 @@ export type LoadedRewindContext = {
   binding: Extract<SessionBinding, { kind: 'file' | 'vela-rpc' }>
   discovered: DiscoveredTranscriptPoints
   gitCheckpoints: WorktreeCheckpoint[]
+  canSnapshotGit: boolean
 }
 
 export type LoadRewindContextResult =
@@ -58,6 +61,8 @@ export type LoadRewindContextResult =
       canRestoreConversation: boolean
     }
 
+const GIT_PROBE_TIMEOUT_MS = 3_000
+
 function resolveClaudeConfigDir(
   homeDir: string,
   env?: Record<string, string | undefined>,
@@ -66,12 +71,37 @@ function resolveClaudeConfigDir(
   return raw || join(homeDir, '.claude')
 }
 
+/** Read-only check for whether `cwd` resides inside a local Git work tree (0 side effects). */
+function isLocalGitWorkTree(cwd: string): Promise<boolean> {
+  if (!cwd || !existsSync(cwd)) return Promise.resolve(false)
+  return new Promise((resolvePromise) => {
+    execFile(
+      'git',
+      ['rev-parse', '--is-inside-work-tree'],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_OPTIONAL_LOCKS: '0',
+        },
+        timeout: GIT_PROBE_TIMEOUT_MS,
+        encoding: 'utf8',
+      },
+      (error, stdout) => {
+        resolvePromise(!error && stdout.trim() === 'true')
+      },
+    )
+  })
+}
+
 export async function loadRewindContext(input: {
   terminalAddress: string
   terminals: readonly HerdrTerminal[]
   supportedEngines: ReadonlySet<string>
   checkpoints: HerdrCheckpointStore
   homeDir: string
+  agyDataDir?: string
   resolveBinding: (terminal: HerdrTerminal) => Promise<SessionBinding | null>
   fetchVelaMessages?: VelaMessagesFetcher
 }): Promise<LoadRewindContextResult> {
@@ -123,17 +153,6 @@ export async function loadRewindContext(input: {
       ),
     }
   }
-  if (binding.kind === 'file' && binding.engine === 'agy') {
-    return {
-      ok: false,
-      code: 'unsupported_agent',
-      reason: 'unsupported_agent',
-      message: t('main.herdr.rewind.agyUnsupported'),
-      agent: 'agy',
-      canRestoreConversation: false,
-    }
-  }
-
   let discovered: DiscoveredTranscriptPoints
   try {
     if (binding.kind === 'vela-rpc') {
@@ -156,20 +175,24 @@ export async function loadRewindContext(input: {
     } else if (
       binding.engine === 'claude' ||
       binding.engine === 'codex' ||
-      binding.engine === 'pi'
+      binding.engine === 'pi' ||
+      binding.engine === 'agy'
     ) {
       discovered = discoverFileRewindPoints({
         engine: binding.engine,
         sessionId: binding.sessionId,
         filePath: binding.path,
         homeDir: input.homeDir,
+        ...(input.agyDataDir ? { agyDataDir: input.agyDataDir } : {}),
       })
     } else {
       return {
         ok: false,
         code: 'unsupported_agent',
         reason: 'unsupported_agent',
-        message: t('main.herdr.rewind.agyUnsupported'),
+        message: t('main.herdr.rewind.unsupportedAgent', {
+          agent: binding.engine,
+        }),
         agent: binding.engine,
         canRestoreConversation: false,
       }
@@ -191,6 +214,9 @@ export async function loadRewindContext(input: {
   const gitCheckpoints = cwd
     ? await input.checkpoints.list(cwd).catch(() => [])
     : []
+  const canSnapshotGit =
+    gitCheckpoints.length > 0 ||
+    (binding.engine === 'agy' && cwd ? await isLocalGitWorkTree(cwd) : false)
 
   return {
     ok: true,
@@ -201,6 +227,7 @@ export async function loadRewindContext(input: {
       binding,
       discovered,
       gitCheckpoints,
+      canSnapshotGit,
     },
   }
 }
@@ -216,6 +243,7 @@ export function detectCodeCheckpointSource(
   if (selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)) {
     return 'git-shadow'
   }
+  if (ctx.engine === 'agy') return null
   if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
     try {
       const plan = buildClaudeFileHistoryPlan({
@@ -264,6 +292,7 @@ export function resolveCodeCheckpointForPoint(
   const { afterMs, beforeMs } = checkpointWindowForPoint(point)
   const gitCp = selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)
   if (gitCp) return { kind: 'git-shadow', tree: gitCp.tree }
+  if (ctx.engine === 'agy') return null
   if (ctx.binding.kind === 'file' && ctx.binding.engine === 'claude') {
     const fhPlan = buildClaudeFileHistoryPlan({
       transcriptLines: ctx.discovered.rawLines,

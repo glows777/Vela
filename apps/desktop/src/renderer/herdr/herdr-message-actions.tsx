@@ -41,7 +41,8 @@ import { HerdrRewindDialog } from './herdr-rewind-dialog.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
-const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+const NATIVE_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'agy', 'vela'])
+const CONVERSATION_RESEND_ENGINES = new Set(['claude', 'codex', 'pi', 'agy'])
 const BRANCHABLE_ENGINES = new Set(['claude', 'codex', 'pi'])
 
 export function isHerdrNativeRewindEngine(
@@ -50,6 +51,14 @@ export function isHerdrNativeRewindEngine(
   const normalized =
     normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
   return Boolean(normalized && NATIVE_REWIND_ENGINES.has(normalized))
+}
+
+export function isHerdrConversationResendEngine(
+  engine: string | null | undefined,
+): boolean {
+  const normalized =
+    normalizeHerdrEngine(engine) ?? engine?.trim().toLowerCase()
+  return Boolean(normalized && CONVERSATION_RESEND_ENGINES.has(normalized))
 }
 
 export function isHerdrBranchableEngine(
@@ -132,6 +141,7 @@ export function buildHerdrMessageActions({
   const isLive = terminalState === 'live'
   const canAct = isLive && !isWorking && !isBlocked
   const canNativeRewind = canAct && isLocal && isHerdrNativeRewindEngine(engine)
+  const canResend = canAct && isLocal && isHerdrConversationResendEngine(engine)
   const canBranch = canAct && isLocal && isHerdrBranchableEngine(engine)
   const turnUserMessageId =
     message.role === 'user' ? message.id : retryTarget?.messageId
@@ -148,11 +158,11 @@ export function buildHerdrMessageActions({
           })
       : undefined
   const onRetry =
-    canAct && retryTarget && callbacks?.onRetry
+    canResend && retryTarget && callbacks?.onRetry
       ? () => callbacks.onRetry?.(retryTarget)
       : undefined
   const onEdit =
-    canAct && message.role === 'user' && copyMarkdown && callbacks?.onEdit
+    canResend && message.role === 'user' && copyMarkdown && callbacks?.onEdit
       ? () => callbacks.onEdit?.(message.id, copyMarkdown)
       : undefined
   const onRewind =

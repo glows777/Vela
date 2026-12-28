@@ -23,7 +23,8 @@ export type SimpleMessageKey =
   | "main.herdr.permission.finished" | "main.herdr.permission.labelFailed"
   | "main.herdr.permission.noSession" | "main.herdr.permission.relaunchFailed"
   | "main.herdr.permission.terminalNotRunning" | "main.herdr.permission.velaManaged"
-  | "main.herdr.rewind.agyUnsupported" | "main.herdr.rewind.cannotLocateMessage"
+  | "main.herdr.rewind.agyConversationRequiresGit" | "main.herdr.rewind.agyListNotOpened"
+  | "main.herdr.rewind.agyRowMismatch" | "main.herdr.rewind.cannotLocateMessage"
   | "main.herdr.rewind.messageNotFound" | "main.herdr.rewind.noCheckpoint"
   | "main.herdr.rewind.noTranscript" | "main.herdr.rewind.noWorkspace"
   | "main.herdr.rewind.remoteUnsupported" | "main.herdr.rewind.resendRemoteUnsupported"
@@ -62,6 +63,7 @@ export interface ParameterizedMessageParams {
   readonly "main.herdr.permission.notAvailable": { readonly address: string | number }
   readonly "main.herdr.permission.restartUnsupported": { readonly engine: string | number }
   readonly "main.herdr.permission.unsupported": { readonly engine: string | number }
+  readonly "main.herdr.rewind.agentBlocked": { readonly agent: string | number }
   readonly "main.herdr.rewind.agentBusy": { readonly agent: string | number }
   readonly "main.herdr.rewind.cannotReopen": { readonly agent: string | number }
   readonly "main.herdr.rewind.resendSendFailedDetail": { readonly detail: string | number }

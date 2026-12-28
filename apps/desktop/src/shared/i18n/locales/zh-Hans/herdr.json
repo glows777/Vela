@@ -271,9 +271,12 @@
   "herdr.rewind.actionConfirmFiles": {
     "other": "恢复 {count} 个文件并回溯"
   },
+  "herdr.rewind.agyConversationRequiresGit": "需要 Git 仓库才能在回溯 Antigravity 对话时保留工作区文件。",
+  "herdr.rewind.agyNativeCodeNotice": "Antigravity 会直接同时回退对话及其自身的文件修改；此检查点暂无 Git 差异预览。",
   "herdr.rewind.back": "更换检查点",
   "herdr.rewind.badgeChatOnly": "仅对话",
   "herdr.rewind.badgeCodeAndChat": "代码 + 对话",
+  "herdr.rewind.badgeCodeOnly": "仅代码",
   "herdr.rewind.binaryFile": "二进制文件",
   "herdr.rewind.busy": "正在回溯…",
   "herdr.rewind.checkingDiff": "正在检查代码变更…",

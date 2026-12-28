@@ -186,10 +186,14 @@ export function HerdrRewindDialog({
 
   const choosingCheckpoint = selectedPoint === null
   const touchesCode = mode === 'both' || mode === 'code'
-  const codeFilesChanged = touchesCode ? (preview?.filesChanged ?? 0) : 0
-  const needsCodeConfirm = touchesCode && codeFilesChanged > 0
+  const expectsCodePreview =
+    touchesCode && Boolean(selectedPoint?.canRestoreCode)
+  const isNativeEngineCodeRewind =
+    mode === 'both' && selectedPoint !== null && !selectedPoint.canRestoreCode
+  const codeFilesChanged = expectsCodePreview ? (preview?.filesChanged ?? 0) : 0
+  const needsCodeConfirm = expectsCodePreview && codeFilesChanged > 0
   const previewBlocked =
-    touchesCode &&
+    expectsCodePreview &&
     (previewLoading || !preview || !preview.available || Boolean(preview.error))
 
   const canSubmit = Boolean(
@@ -384,14 +388,16 @@ export function HerdrRewindDialog({
                     <span
                       className={cn(
                         'flex-none rounded-full px-2 py-0.5 text-[10.5px] font-medium',
-                        pt.canRestoreCode
+                        pt.modes.includes('both') || pt.modes.includes('code')
                           ? 'bg-fill-quiet text-ink'
                           : 'bg-group-bg text-muted',
                       )}
                     >
-                      {pt.canRestoreCode
+                      {pt.modes.includes('both')
                         ? t('herdr.rewind.badgeCodeAndChat')
-                        : t('herdr.rewind.badgeChatOnly')}
+                        : pt.modes.includes('conversation')
+                          ? t('herdr.rewind.badgeChatOnly')
+                          : t('herdr.rewind.badgeCodeOnly')}
                     </span>
                     {clock ? (
                       <span className="flex-none text-[11px] text-subtle tabular-nums">
@@ -429,7 +435,9 @@ export function HerdrRewindDialog({
                 const available = selectedPoint.modes.includes(m)
                 const disabledReason =
                   m === 'conversation'
-                    ? t('herdr.rewind.noConversationSupport')
+                    ? info?.agent === 'agy'
+                      ? t('herdr.rewind.agyConversationRequiresGit')
+                      : t('herdr.rewind.noConversationSupport')
                     : !selectedPoint.canRestoreCode
                       ? t('herdr.rewind.noCodeSnapshot')
                       : t('herdr.rewind.noConversationSupport')
@@ -457,7 +465,11 @@ export function HerdrRewindDialog({
                 className="flex flex-col gap-2 rounded-[var(--vela-radius-md)] border border-line bg-group-bg/50 p-2.5"
                 data-rewind-preview="true"
               >
-                {previewLoading ? (
+                {isNativeEngineCodeRewind ? (
+                  <p className="m-0 text-[12px] leading-[1.45] text-muted">
+                    {t('herdr.rewind.agyNativeCodeNotice')}
+                  </p>
+                ) : previewLoading ? (
                   <div
                     className="flex items-center gap-2 text-[12px] text-muted"
                     role="status"

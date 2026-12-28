@@ -91,6 +91,10 @@ async function installActionsFixture() {
     makeTerminal('t-pi', 'pi', { title: 'Pi Agent' }),
     makeTerminal('t-vela', 'vela', { title: 'Vela Agent' }),
     makeTerminal('t-agy', 'agy', { title: 'AGY Agent' }),
+    makeTerminal('box:t-remote', 'claude', {
+      title: 'Remote Claude',
+      machine: 'box',
+    }),
     makeTerminal('t-busy', 'claude', {
       title: 'Working Claude',
       status: { state: 'working', app: 'claude', msg: 'Running tests' },
@@ -370,20 +374,36 @@ async function installActionsFixture() {
           clearQueue: async () => {},
           listRewindPoints: async (addr) => {
             const term = liveSnapshot.terminals.find((t) => t.address === addr)
-            if (!term || term.engine === 'agy') {
+            if (!term) {
               return {
                 supported: false,
-                reason: 'unsupported_agent',
-                agent: term?.engine,
+                reason: 'terminal_not_found',
                 canRestoreConversation: false,
                 canRestoreCode: false,
                 points: [],
               }
             }
+            if (term.engine === 'agy') {
+              return {
+                supported: true,
+                agent: 'agy',
+                canRestoreConversation: true,
+                canRestoreCode: false,
+                points: [
+                  {
+                    id: `${addr}-u1`,
+                    text: `Prompt for **${term.engine}**`,
+                    time: '2026-12-20T10:10:00.000Z',
+                    canRestoreCode: false,
+                    modes: ['both'],
+                  },
+                ],
+              }
+            }
             return {
               supported: true,
               agent: term.engine,
-              canRestoreConversation: true,
+              canRestoreConversation: term.engine !== 'vela',
               canRestoreCode: true,
               points: [
                 {
@@ -391,7 +411,10 @@ async function installActionsFixture() {
                   text: `Prompt for **${term.engine}**`,
                   time: '2026-12-20T10:10:00.000Z',
                   canRestoreCode: true,
-                  modes: ['both', 'conversation', 'code'],
+                  modes:
+                    term.engine === 'vela'
+                      ? ['code']
+                      : ['both', 'conversation', 'code'],
                   checkpointSource: 'git-shadow',
                 },
               ],
@@ -455,7 +478,7 @@ async function installActionsFixture() {
                 (t) => t.address === input.terminal,
               ) ?? liveSnapshot.terminals[0]!
             const nextTerm =
-              input.mode === 'code'
+              input.mode === 'code' || base.engine === 'agy'
                 ? base
                 : addMockTerminal(
                     input.terminal,
@@ -487,7 +510,8 @@ async function installActionsFixture() {
                 ok: false,
                 rewound: false,
                 code: 'unsupported_agent',
-                message: 'Antigravity does not support conversation rewind.',
+                message:
+                  'Antigravity can only rewind conversation without code inside a Git repository.',
               }
             }
             if (state.failNextResend) {
@@ -756,8 +780,19 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     expect(await piBranchComposer.inputValue()).toBe('Prompt for **pi**')
 
     await sidebar.getByRole('button', { name: /Vela Agent/ }).click()
+    const velaUser = page.locator('[data-reading-id="t-vela-u1"]')
     const velaAsst = page.locator('[data-reading-id="t-vela-a1"]')
     await velaAsst.waitFor()
+    // Vela honestly omits Retry, Edit & resend, and Create Branch while keeping code-only Rewind to here.
+    expect(
+      await velaUser.getByRole('button', { name: 'Retry message' }).count(),
+    ).toBe(0)
+    expect(
+      await velaUser.getByRole('button', { name: 'Edit & resend' }).count(),
+    ).toBe(0)
+    expect(
+      await velaUser.getByRole('button', { name: 'Rewind to here' }).count(),
+    ).toBe(1)
     await velaAsst.hover()
     await velaAsst.getByRole('button', { name: 'More message actions' }).click()
     const velaMenu = page.getByRole('menu', { name: 'Message actions' })
@@ -771,13 +806,14 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
       await page.evaluate(() => window.__msgActionTest!.herdrBranches),
     ).toEqual([{ terminal: 't-pi', messageId: 't-pi-u1', mode: 'before' }])
 
-    // 5. AGY live idle: Rewind & Create Branch honestly omitted; Retry surfaces explicit unsupported error without silent herdr.send.
+    // 5. AGY live idle: native GUI Rewind works (including `both` without Git diff preview);
+    //    Create Branch honestly omitted; Retry surfaces explicit Git-repo error when non-git without silent herdr.send.
     await sidebar.getByRole('button', { name: /AGY Agent/ }).click()
     const agyUser = page.locator('[data-reading-id="t-agy-u1"]')
     await agyUser.waitFor()
     expect(
       await agyUser.getByRole('button', { name: 'Rewind to here' }).count(),
-    ).toBe(0)
+    ).toBe(1)
     await agyUser.hover()
     await agyUser.getByRole('button', { name: 'More message actions' }).click()
     const agyMenu = page.getByRole('menu', { name: 'Message actions' })
@@ -788,14 +824,62 @@ test('Herdr Chat: native GUI RewindDialog, /rewind interception, destructive Ret
     await page.keyboard.press('Escape')
     await agyMenu.waitFor({ state: 'hidden' })
 
+    // Open RewindDialog on non-git AGY point (`modes: ['both']`, `canRestoreCode: false`):
+    // shows native notice, enables Rewind submit button without blocking on missing Git preview.
+    await agyUser.hover()
+    await agyUser.getByRole('button', { name: 'Rewind to here' }).click()
+    await rewindDialog.waitFor()
+    expect(await rewindDialog.textContent()).toContain(
+      'Antigravity reverts both conversation and its own file edits directly',
+    )
+    expect(await rewindDialog.textContent()).toContain(
+      'Requires a Git repository to keep workspace files while rewinding Antigravity',
+    )
+    const agyRewindSubmit = rewindDialog.getByRole('button', {
+      name: 'Rewind',
+      exact: true,
+    })
+    expect(await agyRewindSubmit.isDisabled()).toBe(false)
+    await agyRewindSubmit.click()
+    await rewindDialog.waitFor({ state: 'hidden' })
+    expect(
+      await page.evaluate(() => window.__msgActionTest!.herdrRewinds.at(-1)),
+    ).toEqual({ terminal: 't-agy', messageId: 't-agy-u1', mode: 'both' })
+
     await agyUser.hover()
     await agyUser.getByRole('button', { name: 'Retry message' }).click()
     await page
-      .getByText('Antigravity does not support conversation rewind.')
+      .getByText(
+        'Antigravity can only rewind conversation without code inside a Git repository.',
+      )
       .waitFor()
     expect(
       await page.evaluate(() => window.__msgActionTest!.herdrSends.length),
     ).toBe(1)
+
+    // 5b. Remote SSH terminal honestly omits Retry, Edit & resend, Rewind, and Create Branch (keeps Copy & Reply).
+    await page.evaluate(() =>
+      window.__msgActionTest!.navigateTerminal('box:t-remote'),
+    )
+    const remoteUser = page.locator('[data-reading-id="box:t-remote-u1"]')
+    await remoteUser.waitFor()
+    expect(
+      await remoteUser.getByRole('button', { name: 'Copy message' }).count(),
+    ).toBe(1)
+    expect(
+      await remoteUser
+        .getByRole('button', { name: 'Reply to message' })
+        .count(),
+    ).toBe(1)
+    expect(
+      await remoteUser.getByRole('button', { name: 'Retry message' }).count(),
+    ).toBe(0)
+    expect(
+      await remoteUser.getByRole('button', { name: 'Edit & resend' }).count(),
+    ).toBe(0)
+    expect(
+      await remoteUser.getByRole('button', { name: 'Rewind to here' }).count(),
+    ).toBe(0)
 
     // 6. Working terminal: Copy & Reply present; Retry, Edit, Rewind omitted.
     await sidebar.getByRole('button', { name: /Working Claude/ }).click()

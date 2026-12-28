@@ -38,6 +38,7 @@ import {
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { resolveExplicitSpaceIdForTerminal } from './resume-terminal.ts'
+import { type AgyRewindTiming, executeAgyRewindMode } from './rewind-agy.ts'
 import {
   applyResolvedCodeCheckpoint,
   detectCodeCheckpointSource,
@@ -61,8 +62,19 @@ import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { VelaMessagesFetcher } from './vela-remote.ts'
 import { WorkspaceContainmentError } from './workspace-path-guard.ts'
 
-const FILE_CONVERSATION_REWIND_ENGINES = new Set(['claude', 'codex', 'pi'])
-const CONVERSATION_REWIND_ENGINES = new Set(['claude', 'codex', 'pi', 'vela'])
+const FILE_CONVERSATION_REWIND_ENGINES = new Set([
+  'claude',
+  'codex',
+  'pi',
+  'agy',
+])
+const CONVERSATION_REWIND_ENGINES = new Set([
+  'claude',
+  'codex',
+  'pi',
+  'agy',
+  'vela',
+])
 const DIRECT_AGENT_COMMANDS = new Set(['claude', 'codex', 'pi', 'vela', 'agy'])
 
 const STOP_WAIT_TIMEOUT_MS = 6_000
@@ -90,10 +102,12 @@ export type HerdrRewindServiceOptions = {
   }
   launchOptions?: HerdrLaunchOptions
   homeDir?: string
+  agyDataDir?: string
   backupDir?: string
   env?: Record<string, string | undefined>
   now?: () => Date
   sleep?: (ms: number) => Promise<void>
+  agyTiming?: Partial<AgyRewindTiming>
   resendInitialSettleMs?: number
   resendReadyTimeoutMs?: number
   stopWaitTimeoutMs?: number
@@ -138,10 +152,12 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
   private readonly getSettings?: HerdrRewindServiceOptions['getSettings']
   private readonly launchOptions?: HerdrLaunchOptions
   private readonly homeDir: string
+  private readonly agyDataDir?: string
   private readonly backupDir?: string
   private readonly env?: Record<string, string | undefined>
   private readonly now: () => Date
   private readonly sleep: (ms: number) => Promise<void>
+  private readonly agyTiming?: Partial<AgyRewindTiming>
   private readonly resendInitialSettleMs: number
   private readonly resendReadyTimeoutMs: number
   private readonly stopWaitTimeoutMs: number
@@ -158,8 +174,13 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
     this.homeDir = options.homeDir ?? options.launchOptions?.home ?? homedir()
     this.backupDir = options.backupDir
     this.env = options.env ?? options.launchOptions?.env
+    this.agyDataDir =
+      options.agyDataDir ??
+      this.env?.ANTIGRAVITY_APP_DATA_DIR ??
+      process.env.ANTIGRAVITY_APP_DATA_DIR
     this.now = options.now ?? (() => new Date())
     this.sleep = options.sleep ?? defaultSleep
+    this.agyTiming = options.agyTiming
     this.resendInitialSettleMs =
       options.resendInitialSettleMs ?? RESEND_INITIAL_SETTLE_MS
     this.resendReadyTimeoutMs =
@@ -197,6 +218,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       }
     }
     const ctx = loaded.ctx
+    const isAgy = ctx.engine === 'agy'
     const canConv =
       CONVERSATION_REWIND_ENGINES.has(ctx.engine) &&
       (ctx.binding.kind !== 'vela-rpc' || Boolean(this.forkLocalVelaSession))
@@ -211,9 +233,17 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       const canCode = codeSource !== null
       if (canCode) anyCode = true
       const modes: HerdrRewindMode[] = []
-      if (canConv && canCode) modes.push('both')
-      if (canConv) modes.push('conversation')
-      if (canCode) modes.push('code')
+      if (isAgy) {
+        // agy's native `/rewind` always reverts both conversation and its own edits;
+        // `conversation`-only requires a Git repo to snapshot & restore code around it.
+        modes.push('both')
+        if (ctx.canSnapshotGit) modes.push('conversation')
+        if (canCode) modes.push('code')
+      } else {
+        if (canConv && canCode) modes.push('both')
+        if (canConv) modes.push('conversation')
+        if (canCode) modes.push('code')
+      }
       return {
         id: pt.id,
         text: pt.text,
@@ -386,23 +416,28 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       )
     }
 
+    const isAgy = ctx.engine === 'agy'
     let codeCheckpoint: ResolvedCodeCheckpoint | null = null
     if (wantCode) {
-      if (!ctx.cwd) {
-        return rewindFail('no_checkpoint', t('main.herdr.rewind.noWorkspace'))
+      if (ctx.cwd) {
+        try {
+          codeCheckpoint = resolveCodeCheckpointForPoint(
+            ctx,
+            point,
+            this.homeDir,
+            this.env,
+          )
+        } catch (error) {
+          return this.mapRestoreError(error)
+        }
       }
-      try {
-        codeCheckpoint = resolveCodeCheckpointForPoint(
-          ctx,
-          point,
-          this.homeDir,
-          this.env,
+      if (!codeCheckpoint && !(isAgy && wantConversation)) {
+        return rewindFail(
+          'no_checkpoint',
+          !ctx.cwd
+            ? t('main.herdr.rewind.noWorkspace')
+            : t('main.herdr.rewind.noCheckpoint'),
         )
-      } catch (error) {
-        return this.mapRestoreError(error)
-      }
-      if (!codeCheckpoint) {
-        return rewindFail('no_checkpoint', t('main.herdr.rewind.noCheckpoint'))
       }
     }
 
@@ -424,6 +459,23 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       } catch (error) {
         return this.mapRestoreError(error)
       }
+    }
+
+    if (isAgy) {
+      return executeAgyRewindMode({
+        client: this.client,
+        checkpoints: this.checkpoints,
+        terminal: ctx.terminal,
+        cwd: ctx.cwd,
+        mode: input.mode === 'conversation' ? 'conversation' : 'both',
+        back: ctx.discovered.points.length - pointIndex,
+        targetText: point.text,
+        codeCheckpoint,
+        backupDir: this.backupDir,
+        sleep: this.sleep,
+        timing: this.agyTiming,
+        mapRestoreError: (error) => this.mapRestoreError(error),
+      })
     }
 
     const adapter = getHerdrEngineAdapter(ctx.engine)
@@ -677,6 +729,7 @@ export class HerdrRewindService implements HerdrRewindServiceLike {
       supportedEngines: this.supportedConversationEngines(),
       checkpoints: this.checkpoints,
       homeDir: this.homeDir,
+      agyDataDir: this.agyDataDir,
       resolveBinding: (terminal) => this.resolveBinding(terminal),
       fetchVelaMessages: this.fetchVelaMessages,
     })
