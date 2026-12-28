@@ -19,6 +19,7 @@ import { createMobileBridge } from './mobile-bridge.ts'
 import { createModelsConfigBridge } from './models-config.ts'
 import { createOpenArtifactsBridge } from './open-artifacts.ts'
 import { createProjectsBridge } from './projects.ts'
+import { createUsageBridge } from './usage.ts'
 import { createWorkspaceInspectorBridge } from './workspace-inspector.ts'
 
 const ask = <T>(request: Request) =>
@@ -96,6 +97,7 @@ const api: DesktopBridge = {
   openArtifacts: createOpenArtifactsBridge(),
   mcpApps: createMcpAppsBridge(),
   integrations: createIntegrationsBridge(),
+  usage: createUsageBridge(),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)

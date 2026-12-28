@@ -353,6 +353,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       'src/preload/herdr.ts',
       'src/preload/workspace-inspector.ts',
       'src/preload/integrations.ts',
+      'src/preload/usage.ts',
     ].map((rel) => resolve(DESKTOP_ROOT, rel))
     expect(collectRuntimeZodImports(preloadEntries)).toEqual([])
   })
@@ -434,6 +435,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
         'ProjectsProtocol.generated.swift',
         'ProjectsRpcMethod',
       ),
+      usage: swiftEnum('UsageProtocol.generated.swift', 'UsageRpcMethod'),
     }
 
     const bridgeExposedCount = { total: 0 }
@@ -566,6 +568,8 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       ['ui', { method: 'compile', source: 'return (<Text>router ok</Text>)' }],
       ['bridge', { method: 'getBridgeInfo' }],
       ['projects', { method: 'listProjects' }],
+      ['usage', { method: 'getPreferences' }],
+      ['usage', { method: 'getStats', period: 'week' }],
     ]
     for (const [scope, payload] of smokeCalls) {
       const res = await client.request(scope, payload)

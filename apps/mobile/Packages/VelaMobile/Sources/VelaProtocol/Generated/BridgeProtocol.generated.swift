@@ -209,6 +209,7 @@ public enum GeneratedProtocol {
         case bridge
         case ui
         case projects
+        case usage
     }
 
     public struct BridgeTestNotificationError: Codable, Sendable, Equatable {

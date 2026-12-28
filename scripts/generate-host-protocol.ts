@@ -573,6 +573,7 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
     ...HOST_PROTOCOL_CONTRACTS.workspace.models,
     ...HOST_PROTOCOL_CONTRACTS.herdr.models,
     ...HOST_PROTOCOL_CONTRACTS.projects.models,
+    ...HOST_PROTOCOL_CONTRACTS.usage.models,
     ...CANONICAL_PROTOCOL_MODELS,
   }
   const rootSchema = z.toJSONSchema(z.object(combined), {
@@ -584,16 +585,21 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
   const projectModelSet = new Set(
     Object.keys(HOST_PROTOCOL_CONTRACTS.projects.models),
   )
+  const usageModelSet = new Set(
+    Object.keys(HOST_PROTOCOL_CONTRACTS.usage.models),
+  )
   const bridgeNames = sortedNames.filter((name) => name.startsWith('Bridge'))
   const workspaceNames = sortedNames.filter((name) =>
     name.startsWith('Workspace'),
   )
   const projectNames = sortedNames.filter((name) => projectModelSet.has(name))
+  const usageNames = sortedNames.filter((name) => usageModelSet.has(name))
   const herdrNames = sortedNames.filter(
     (name) =>
       !name.startsWith('Bridge') &&
       !name.startsWith('Workspace') &&
-      !projectModelSet.has(name),
+      !projectModelSet.has(name) &&
+      !usageModelSet.has(name),
   )
 
   const header = [
@@ -677,6 +683,20 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
           renderRpcMethodEnum(
             'ProjectsRpcMethod',
             HOST_PROTOCOL_CONTRACTS.projects.methods,
+            false,
+          ),
+        ],
+        false,
+      ),
+    },
+    {
+      path: resolve(GENERATED_DIR, 'UsageProtocol.generated.swift'),
+      content: renderFile(
+        usageNames,
+        [
+          renderRpcMethodEnum(
+            'UsageRpcMethod',
+            HOST_PROTOCOL_CONTRACTS.usage.methods,
             false,
           ),
         ],

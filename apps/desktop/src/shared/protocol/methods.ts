@@ -45,6 +45,16 @@ export const INTEGRATIONS_METHODS = [
   'updateAll',
 ] as const
 
+export const USAGE_REQUEST = 'vela:usage:request'
+
+export const USAGE_METHODS = [
+  'getStats',
+  'getQuotas',
+  'refresh',
+  'getPreferences',
+  'setIncludedEngines',
+] as const
+
 export const PROJECTS_REQUEST = 'vela:projects:request'
 
 export const PROJECTS_METHODS = [
@@ -237,6 +247,7 @@ export type BridgeRequestScope =
   | 'bridge'
   | 'ui'
   | 'projects'
+  | 'usage'
 
 export const LOCAL_ONLY_HOST_SCOPES = ['integrations'] as const
 

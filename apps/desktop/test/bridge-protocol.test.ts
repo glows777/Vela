@@ -64,6 +64,7 @@ import {
   INTEGRATIONS_METHODS,
   PROJECTS_METHODS,
   UI_METHODS,
+  USAGE_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
 
@@ -519,6 +520,9 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     expect(Object.keys(HOST_PROTOCOL_CONTRACTS.projects.methods)).toEqual([
       ...PROJECTS_METHODS,
     ])
+    expect(Object.keys(HOST_PROTOCOL_CONTRACTS.usage.methods)).toEqual([
+      ...USAGE_METHODS,
+    ])
     for (const contract of Object.values(HOST_PROTOCOL_CONTRACTS)) {
       for (const schema of Object.values(contract.models)) {
         const jsonSchema = z.toJSONSchema(schema, { io: 'input' })
@@ -534,11 +538,17 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
       '../src/preload/workspace-inspector.ts',
     )
     const herdrPreload = resolve(import.meta.dir, '../src/preload/herdr.ts')
+    const usagePreload = resolve(import.meta.dir, '../src/preload/usage.ts')
     const methodsFile = resolve(
       import.meta.dir,
       '../src/shared/protocol/methods.ts',
     )
-    for (const file of [workspacePreload, herdrPreload, methodsFile]) {
+    for (const file of [
+      workspacePreload,
+      herdrPreload,
+      usagePreload,
+      methodsFile,
+    ]) {
       const source = readFileSync(file, 'utf8')
       const { importedFiles } = ts.preProcessFile(source, true, true)
       expect(importedFiles.some((imp) => imp.fileName === 'zod')).toBe(false)

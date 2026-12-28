@@ -6,11 +6,13 @@
  */
 
 import type { AddressInfo } from 'node:net'
+import { dirname, join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import type { HostServiceRouter } from '../main/protocol-router/index.ts'
+import { createUsageService, type UsageService } from '../main/usage/service.ts'
 import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
 import {
   type BridgeConfig,
@@ -66,6 +68,8 @@ export type BridgeServerOptions = {
   runtime?: HerdrRuntime
   /** Optional `ProjectRuntime` mounted on `HostServiceRouter` + `POST /v1/projects/rpc`. */
   projectRuntime?: ProjectRuntime
+  /** Optional shared `UsageService` mounted on `HostServiceRouter` (`scope: 'usage'`). */
+  usageService?: UsageService
   /** Start an owned headless `ProjectRuntime` alongside `HerdrRuntime` (respecting the PID lock). */
   enableProjects?: boolean
   /** Start local `projects.sock` alongside an owned headless `ProjectRuntime` (default `true`). */
@@ -162,6 +166,23 @@ export async function createBridgeServer(
     throw error
   }
   const projectRuntime = projectBootstrap.projectRuntime
+
+  const needsOwnedUsage =
+    !options.usageService && !options.router?.hasDomain('usage')
+  const ownedUsageService = needsOwnedUsage
+    ? createUsageService({
+        userDataDir: options.userDataDir ?? dirname(configPath),
+        homeDir: options.herdrOptions?.home,
+        velaAgentDir:
+          options.velaAgentDir ??
+          (options.herdrOptions?.home
+            ? join(options.herdrOptions.home, '.vela')
+            : undefined),
+        herdrRuntime: runtime,
+        getProjectRuntime: () => projectRuntime,
+      })
+    : undefined
+  const usageService = options.usageService ?? ownedUsageService
 
   const workspaceResolver: BridgeWorkspaceResolver =
     options.workspaceResolver ??
@@ -273,6 +294,7 @@ export async function createBridgeServer(
     router: options.router,
     runtime,
     projectRuntime,
+    usageService,
     workspaceResolver,
     uiCompiler,
     syncConfigFromDisk,
@@ -361,6 +383,7 @@ export async function createBridgeServer(
       // Ignore cleanup errors on failed bind.
     }
     notifier.dispose()
+    ownedUsageService?.dispose()
     await projectBootstrap.dispose()
     if (ownsRuntime) runtime.dispose()
     throw error
@@ -448,6 +471,7 @@ export async function createBridgeServer(
       }
       await closeBridgeServersBounded(httpServer, wss)
       notifier.dispose()
+      ownedUsageService?.dispose()
       await projectBootstrap.dispose()
       if (ownsRuntime) runtime.dispose()
     },

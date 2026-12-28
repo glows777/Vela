@@ -43,6 +43,7 @@ import {
   setupDesktopShellIpc,
   setupModelsConfigIpc,
 } from '../settings/models-direct-ipc.ts'
+import { setupUsageIpc, type UsageIpcController } from '../usage/ipc.ts'
 import {
   setupWorkspaceInspectorIpc,
   type WorkspaceInspectorIpcController,
@@ -213,6 +214,7 @@ export type SingleCoreDesktopSubsystems = {
   readonly workspaceInspectorController: WorkspaceInspectorIpcController
   readonly mobileBridgeController: MobileBridgeIpcController
   readonly modelsConfigController: ModelsConfigIpcController
+  readonly usageController: UsageIpcController
   readonly getWorkspaceResolver: () => {
     getHerdrClient: () => HerdrIpcController['client'] | undefined
   }
@@ -357,9 +359,18 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     { router: herdrController.router },
   )
 
+  const usageController = setupUsageIpc({
+    router: herdrController.router,
+    herdrRuntime: herdrController.runtime,
+    getProjectRuntime: () => projectsController.getActiveRuntime(),
+    agentDir,
+    userDataDir,
+  })
+
   const mobileBridgeController = setupMobileBridgeIpc({
     herdrController,
     projectRuntime: projectsController.getActiveRuntime(),
+    usageService: usageController.service,
     workspaceResolver: getWorkspaceResolver,
     userDataDir,
     isVelaDaemonConnected: () => false,
@@ -374,6 +385,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     workspaceInspectorController,
     mobileBridgeController,
     modelsConfigController,
+    usageController,
     getWorkspaceResolver,
     async dispose() {
       detachFileDrag()
@@ -382,6 +394,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
       modelsConfigController.dispose()
       shellIpc.dispose()
       await mobileBridgeController.dispose()
+      usageController.dispose()
       await projectsController.dispose()
       workspaceInspectorController.dispose()
       herdrController.dispose()
