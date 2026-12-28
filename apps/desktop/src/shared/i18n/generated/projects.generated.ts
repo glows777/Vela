@@ -180,6 +180,8 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.moveToProject.desc": { readonly name: string | number }
   readonly "projects.v2.newProject.repoPathAria": { readonly index: string | number }
   readonly "projects.v2.overview.librarySlotEmpty": { readonly slug: string | number }
+  readonly "projects.v2.overview.widthLoadFailed": { readonly detail: string | number }
+  readonly "projects.v2.overview.widthSaveFailed": { readonly detail: string | number }
   readonly "projects.v2.p2p.settledAlways": { readonly from: string | number; readonly to: string | number }
   readonly "projects.v2.p2p.settledOnce": { readonly target: string | number }
   readonly "projects.v2.p2pDialog.desc": { readonly name: string | number }

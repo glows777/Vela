@@ -422,22 +422,43 @@ describe('Fix 3: OverviewCard drag-resizable width clamping, persistence & overl
 
     // localStorage persistence, reset, and invalid-value cleanup
     const store = installMockStorage()
-    expect(loadProjectOverviewWidth()).toBeNull()
-    saveProjectOverviewWidth(560)
+    expect(loadProjectOverviewWidth()).toEqual({ width: null, error: null })
+    expect(saveProjectOverviewWidth(560)).toBeNull()
     expect(store.get(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)).toBe('560')
-    expect(loadProjectOverviewWidth()).toBe(560)
+    expect(loadProjectOverviewWidth()).toEqual({ width: 560, error: null })
 
-    saveProjectOverviewWidth(null)
+    expect(saveProjectOverviewWidth(null)).toBeNull()
     expect(store.has(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)).toBe(false)
-    expect(loadProjectOverviewWidth()).toBeNull()
+    expect(loadProjectOverviewWidth()).toEqual({ width: null, error: null })
 
     store.set(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY, 'not-a-number')
-    expect(loadProjectOverviewWidth()).toBeNull()
+    expect(loadProjectOverviewWidth()).toEqual({ width: null, error: null })
     expect(store.has(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)).toBe(false)
 
     store.set(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY, '9999')
-    expect(loadProjectOverviewWidth()).toBeNull()
+    expect(loadProjectOverviewWidth()).toEqual({ width: null, error: null })
     expect(store.has(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)).toBe(false)
+
+    // Throwing localStorage surfaces actionable read/save errors instead of swallowing them
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => {
+          throw new Error('storage read blocked')
+        },
+        setItem: () => {
+          throw new Error('QuotaExceededError')
+        },
+        removeItem: () => {
+          throw new Error('storage remove blocked')
+        },
+      },
+    })
+    const loadErr = loadProjectOverviewWidth()
+    expect(loadErr.width).toBeNull()
+    expect(loadErr.error).toContain('storage read blocked')
+    expect(saveProjectOverviewWidth(560)).toContain('QuotaExceededError')
+    expect(saveProjectOverviewWidth(null)).toContain('storage remove blocked')
   })
 
   test('OverviewCard renders floating resizer handle above 980px and hides it in overlay mode (<= 980px)', () => {
@@ -478,5 +499,23 @@ describe('Fix 3: OverviewCard drag-resizable width clamping, persistence & overl
     )
     expect(overlayHtml).not.toContain('<hr')
     expect(overlayHtml).not.toContain('width:520px')
+
+    // Throwing localStorage renders a dismissible role="alert" banner inside OverviewCard
+    installMockWindowWidth(1280)
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => {
+          throw new Error('SecurityError: storage denied')
+        },
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    })
+    const errHtml = renderToStaticMarkup(createElement(OverviewCard, baseProps))
+    expect(errHtml).toContain('data-overview-storage-error="true"')
+    expect(errHtml).toContain('role="alert"')
+    expect(errHtml).toContain('SecurityError: storage denied')
+    expect(errHtml).toContain('aria-label="Dismiss"')
   })
 })

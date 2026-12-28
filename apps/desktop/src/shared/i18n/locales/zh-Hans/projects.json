@@ -187,6 +187,8 @@
   "projects.v2.overview.tabRoutines": "Routines",
   "projects.v2.overview.tabThreads": "Threads",
   "projects.v2.overview.tabsAria": "Overview 分栏",
+  "projects.v2.overview.widthLoadFailed": "无法读取已保存的概览面板宽度（{detail}）。",
+  "projects.v2.overview.widthSaveFailed": "无法保存概览面板宽度（{detail}）。",
   "projects.v2.p2p.allowOnce": "仅允许本次",
   "projects.v2.p2p.alwaysAllow": "始终允许",
   "projects.v2.p2p.alwaysAllowHint": "始终允许将建立永久双向通道",

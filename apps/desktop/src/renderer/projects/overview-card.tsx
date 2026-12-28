@@ -8,6 +8,10 @@
 import { Plus, Search, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import {
+  createTranslator,
+  type TranslateFn,
+} from '../../shared/i18n/translate.ts'
 import type {
   ProjectRecord,
   ProjectThreadRef,
@@ -17,7 +21,8 @@ import {
   ResizableRightDrawer,
   useResizableRightDrawer,
 } from '../components/resizable-right-drawer.tsx'
-import { useI18n } from '../i18n.tsx'
+import { errorMessage } from '../errors.ts'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
@@ -58,15 +63,17 @@ export function clampProjectOverviewWidth(
   return Math.max(min, Math.min(finite, max))
 }
 
-export function loadProjectOverviewWidth(): number | null {
-  if (typeof localStorage === 'undefined') return null
+export function loadProjectOverviewWidth(
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): { width: number | null; error: string | null } {
+  if (typeof localStorage === 'undefined') return { width: null, error: null }
   try {
     const raw = localStorage.getItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-    if (!raw) return null
+    if (!raw) return { width: null, error: null }
     const trimmed = raw.trim()
     if (!STRICT_INT_RE.test(trimmed)) {
       localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-      return null
+      return { width: null, error: null }
     }
     const parsed = Number.parseInt(trimmed, 10)
     if (
@@ -75,16 +82,24 @@ export function loadProjectOverviewWidth(): number | null {
       parsed > PROJECT_OVERVIEW_MAX_WIDTH
     ) {
       localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-      return null
+      return { width: null, error: null }
     }
-    return parsed
-  } catch {
-    return null
+    return { width: parsed, error: null }
+  } catch (cause) {
+    return {
+      width: null,
+      error: t('projects.v2.overview.widthLoadFailed', {
+        detail: errorMessage(cause),
+      }),
+    }
   }
 }
 
-export function saveProjectOverviewWidth(width: number | null): void {
-  if (typeof localStorage === 'undefined') return
+export function saveProjectOverviewWidth(
+  width: number | null,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+): string | null {
+  if (typeof localStorage === 'undefined') return null
   try {
     if (width === null) {
       localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
@@ -99,8 +114,11 @@ export function saveProjectOverviewWidth(width: number | null): void {
         ),
       )
     }
-  } catch {
-    // Ignore storage quota or security errors safely.
+    return null
+  } catch (cause) {
+    return t('projects.v2.overview.widthSaveFailed', {
+      detail: errorMessage(cause),
+    })
   }
 }
 
@@ -155,11 +173,8 @@ export function OverviewCard({
     active: open,
     keyStep: 24,
     saveOnlyOnMove: true,
-    loadWidth: () => ({ width: loadProjectOverviewWidth(), error: null }),
-    saveWidth: (width) => {
-      saveProjectOverviewWidth(width)
-      return null
-    },
+    loadWidth: () => loadProjectOverviewWidth(t),
+    saveWidth: (width) => saveProjectOverviewWidth(width, t),
     resolveWidth: (saved, containerWidth) =>
       clampProjectOverviewWidth(
         saved ?? PROJECT_OVERVIEW_DEFAULT_WIDTH,
@@ -192,6 +207,26 @@ export function OverviewCard({
         resizerProps={drawerResize.resizerProps}
       >
         <div className={styles.rightCard}>
+          {drawerResize.storageError ? (
+            <div
+              className="flex flex-none items-center justify-between gap-2 px-3.5 py-1.5 border-b border-b-need-ring bg-need-soft text-accent-ink text-[11.5px]"
+              role="alert"
+              data-overview-storage-error="true"
+            >
+              <span className="min-w-0 truncate">
+                {drawerResize.storageError}
+              </span>
+              <button
+                type="button"
+                className="grid flex-none place-items-center size-5 p-0 border-0 rounded-[5px] bg-transparent text-accent-ink hover:bg-accent-soft cursor-default"
+                aria-label={t('common.action.dismiss')}
+                title={t('common.action.dismiss')}
+                onClick={drawerResize.dismissStorageError}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
           {activeThread ? (
             <ThreadDrilldown
               key={activeThread.id}

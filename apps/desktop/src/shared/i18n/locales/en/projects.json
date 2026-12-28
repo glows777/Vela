@@ -194,6 +194,8 @@
   "projects.v2.overview.tabRoutines": "Routines",
   "projects.v2.overview.tabThreads": "Threads",
   "projects.v2.overview.tabsAria": "Overview sections",
+  "projects.v2.overview.widthLoadFailed": "Could not read saved Overview width ({detail}).",
+  "projects.v2.overview.widthSaveFailed": "Could not save Overview width ({detail}).",
   "projects.v2.p2p.allowOnce": "Allow once",
   "projects.v2.p2p.alwaysAllow": "Always allow",
   "projects.v2.p2p.alwaysAllowHint": "Always allow enables a permanent bidirectional channel",
