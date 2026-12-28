@@ -108,6 +108,7 @@ export function ProjectWorkspacePage({
     effectiveInitialThreadId,
   )
   const appliedJumpSeqRef = useRef<number>(initialThreadRequest?.seq ?? 0)
+  const shellRef = useRef<HTMLDivElement>(null)
   const [fullscreenThreadId, setFullscreenThreadId] = useState<string | null>(
     null,
   )
@@ -365,7 +366,11 @@ export function ProjectWorkspacePage({
 
   return (
     <ProjectInlineContext.Provider value={inlineContextValue}>
-      <div className={styles.shell} data-project-workspace={project.slug}>
+      <div
+        ref={shellRef}
+        className={styles.shell}
+        data-project-workspace={project.slug}
+      >
         <ProjectMainPane
           project={project}
           mainTerminal={mainTerminal}
@@ -405,6 +410,7 @@ export function ProjectWorkspacePage({
           terminalsByAddress={terminalsByAddress}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
+          shellRef={shellRef}
           librarySlot={
             librarySlot ?? (
               <OverviewLibraryTab

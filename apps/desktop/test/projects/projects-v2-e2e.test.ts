@@ -245,13 +245,76 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     // 5. Click inline `• Thread` pill in Main -> drills into right pure-conversation view
     await page.locator('[data-project-thread-pill="th-1"]').click()
     await page.locator('[data-project-thread-drilldown="th-1"]').waitFor()
-    const drillText = await page
-      .locator('[data-project-thread-drilldown="th-1"]')
-      .innerText()
+    const drillLocator = page.locator('[data-project-thread-drilldown="th-1"]')
+    const drillText = await drillLocator.innerText()
     expect(drillText).toContain('Auth Policy')
+    expect(drillText).toContain(
+      'Executing Auth Policy inside isolated worktree.',
+    )
+    // Multi-step assistant messages merge into ONE canonical turn header
+    expect(await drillLocator.locator('[data-turn-header]').count()).toBe(1)
     // Anti-Regression #3: NO `engine · host · branch` or `[Chat | Diff | Terminal]` sub-bar
     expect(drillText).not.toContain('feat/th-1')
     expect(drillText).not.toContain('Diff')
+
+    // 5b. Drag-resize OverviewCard, verify localStorage persistence, double-click reset & keyboard resize
+    const overviewEl = page.locator('[data-project-overview="true"]')
+    const resizerEl = overviewEl.locator(
+      'hr[aria-label="Resize Overview panel"]',
+    )
+    await resizerEl.waitFor()
+    const initialWidth = Math.round((await overviewEl.boundingBox())!.width)
+    expect(initialWidth).toBe(440)
+    const rBox = (await resizerEl.boundingBox())!
+    await page.mouse.move(rBox.x + rBox.width / 2, rBox.y + rBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(
+      rBox.x + rBox.width / 2 - 120,
+      rBox.y + rBox.height / 2,
+    )
+    await page.mouse.up()
+    await waitUntil(
+      async () =>
+        Math.abs(((await overviewEl.boundingBox())?.width ?? 0) - 560) <= 2,
+      'OverviewCard widened to 560px via drag',
+    )
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('vela.projects.overviewWidth'),
+      ),
+    ).toBe('560')
+    await resizerEl.dblclick()
+    await waitUntil(
+      async () =>
+        Math.abs(((await overviewEl.boundingBox())?.width ?? 0) - 440) <= 2,
+      'OverviewCard reset to 440px via double-click',
+    )
+    expect(
+      await page.evaluate(() =>
+        localStorage.getItem('vela.projects.overviewWidth'),
+      ),
+    ).toBeNull()
+    await resizerEl.focus()
+    await page.keyboard.press('ArrowLeft')
+    await waitUntil(
+      async () =>
+        Math.abs(((await overviewEl.boundingBox())?.width ?? 0) - 464) <= 2,
+      'OverviewCard widened via ArrowLeft',
+    )
+    await page.keyboard.press('Home')
+    await waitUntil(
+      async () =>
+        Math.abs(((await overviewEl.boundingBox())?.width ?? 0) - 440) <= 2,
+      'OverviewCard reset via Home key',
+    )
+    // Overlay breakpoint (<= 980px) hides resizer handle cleanly
+    await page.setViewportSize({ width: 920, height: 800 })
+    await waitUntil(
+      async () => (await resizerEl.count()) === 0,
+      'OverviewCard hides resizer in <=980px overlay mode',
+    )
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await resizerEl.waitFor()
 
     // 6. Unified Ask card with v1 -> 409 conflict refresh -> v2
     await page.locator('[data-project-ask-card="th-1"]').waitFor()
@@ -303,17 +366,45 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
 
     // 9. Verify Fullscreen wake guards: done thread -> 0 wakes; offline working thread returning no_session -> exactly 1 wake + error alert (no loop!)
     await page.evaluate((ts) => {
-      window.__projectsE2E!.pushThread('vela-core', {
-        id: 'th-done',
-        title: 'Completed Migration',
-        terminalAddress: 'local/proj-vela-core-th-done',
-        machine: null,
-        engine: 'codex',
-        status: 'done',
-        pinned: false,
-        createdAt: ts,
-        updatedAt: ts,
-      })
+      const doneAddr = 'local/proj-vela-core-th-done'
+      window.__projectsE2E!.pushThread(
+        'vela-core',
+        {
+          id: 'th-done',
+          title: 'Completed Migration',
+          terminalAddress: doneAddr,
+          machine: null,
+          engine: 'codex',
+          status: 'done',
+          pinned: false,
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        [
+          {
+            id: 'done-u1',
+            sessionId: doneAddr,
+            role: 'user',
+            text: 'Forwarded offline migration task',
+            createdAt: new Date(ts).toISOString(),
+          },
+          {
+            id: 'done-a1',
+            sessionId: doneAddr,
+            role: 'assistant',
+            text: '',
+            tools: [{ id: 'done-t1', name: 'bash', status: 'done' }],
+            createdAt: new Date(ts + 1000).toISOString(),
+          },
+          {
+            id: 'done-a2',
+            sessionId: doneAddr,
+            role: 'assistant',
+            text: 'Offline migration verified.',
+            createdAt: new Date(ts + 2500).toISOString(),
+          },
+        ],
+      )
       window.__projectsE2E!.pushThread('vela-core', {
         id: 'th-offline',
         title: 'Reclaimed Worker',
@@ -326,10 +417,18 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
         updatedAt: ts,
       })
     }, now)
-    // Back to Threads list -> expand Done -> open th-done -> Fullscreen makes 0 wakeThread calls
+    // Back to Threads list -> expand Done -> open th-done -> offline projects.read merges multi-step turns too, and Fullscreen makes 0 wakeThread calls
     await page.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-group-toggle="done"]').click()
     await page.locator('[data-thread-row="th-done"]').click()
+    const doneDrill = page.locator('[data-project-thread-drilldown="th-done"]')
+    await doneDrill.waitFor()
+    await waitUntil(
+      async () =>
+        (await doneDrill.innerText()).includes('Offline migration verified.'),
+      'offline projects.read transcript hydrated',
+    )
+    expect(await doneDrill.locator('[data-turn-header]').count()).toBe(1)
     await page.locator('[data-thread-fullscreen-btn="th-done"]').click()
     await page.locator('[data-thread-fullscreen-dialog="th-done"]').waitFor()
     await Bun.sleep(150)

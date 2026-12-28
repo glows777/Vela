@@ -71,7 +71,9 @@ export type HerdrConversationSource = {
   motion: ConversationMotionConfig
   errorBanner?: string | null
   emptyContent?: ReactNode
+  compact?: boolean
   headerSlots?: ReactNode
+  leadSlots?: ReactNode
   footerSlots?: ReactNode
   composer?: ReactNode
   renderSpecialTurn?: (
@@ -363,6 +365,7 @@ function HerdrConversationBody({
         showLoadingEarlier={showLoadingEarlier}
         onManualEarlier={onManualEarlier}
       />
+      {source.leadSlots}
       {source.errorBanner ? (
         <div
           className="px-3 py-2 rounded-inner border border-hairline bg-paper text-accent-ink text-[12px]"
@@ -525,7 +528,8 @@ export function ConversationStage({
         ref={activeScrollRef}
         label={source.label}
         place={source.place}
-        centered
+        centered={!source.compact}
+        compact={source.compact}
         working={Boolean(source.liveTurn) || source.herdr.working}
         suppressUnseen={
           source.paging.loadingEarlier ||

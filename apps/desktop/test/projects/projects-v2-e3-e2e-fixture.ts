@@ -493,7 +493,35 @@ export function installProjectsV2E3Bridge(seed: E3FixtureSeed): void {
     setActiveTerminal: noopAsync,
     markSeen: noopAsync,
     setLabel: noopAsync,
-    getModelControl: async () => null,
+    getModelControl: async () => ({
+      terminal: 'local/proj-vela-core-th-1',
+      via: 'codex',
+      supported: true,
+      capabilities: {
+        model: 'live',
+        effort: 'live',
+        mode: 'unsupported',
+      },
+      current: { model: 'gpt-5.4', effort: 'high' },
+      models: [
+        {
+          id: 'gpt-5.4',
+          label: 'GPT-5.4',
+          efforts: ['low', 'medium', 'high', 'max'],
+        },
+        {
+          id: 'gpt-5.4-mini',
+          label: 'GPT-5.4 Mini',
+          efforts: ['low', 'medium', 'high'],
+        },
+        {
+          id: 'o4-mini',
+          label: 'o4-mini',
+          efforts: ['low', 'medium', 'high'],
+        },
+      ],
+      modes: [],
+    }),
     listCommands: async () => [],
     setPinned: async () => ({ pinned: true }),
     inspectWorktree: async () => structuredClone(dirtyInspection),

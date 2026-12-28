@@ -25,12 +25,17 @@ import type {
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../src/shared/projects-bridge.ts'
+import type { WorkspaceGitStatus } from '../../src/shared/workspace-inspector.ts'
 
 export type ProjectsE2EHarness = {
   emitProjectEvent: (event: ProjectsBridgeEvent) => void
   pushProposal: (slug: string, proposal: ProjectThreadProposal) => void
   pushP2PApproval: (slug: string, req: P2PApprovalRequest) => void
-  pushThread: (slug: string, thread: ProjectThreadRef) => void
+  pushThread: (
+    slug: string,
+    thread: ProjectThreadRef,
+    offlineMessages?: Message[],
+  ) => void
   setNextContextMenuAction: (action: string | null) => void
   steered: Array<{ projectSlug: string; threadId: string; text: string }>
   adopted: Array<{ projectSlug: string; terminalAddress: string }>
@@ -69,55 +74,16 @@ export function installProjectsV2E2EBridge({
   baseTerminal: HerdrTerminal
   dirtyInspection: HerdrWorktreeInspection
   prStatus: HerdrWorktreePrStatus
-  gitStatus: {
-    isRepo: true
-    branch: string
-    ahead: number
-    behind: number
-    files: Array<{
-      path: string
-      status: 'M'
-      staged: boolean
-      additions: number
-      deletions: number
-      binary: boolean
-    }>
-    totalAdditions: number
-    totalDeletions: number
-  }
+  gitStatus: WorkspaceGitStatus
 }): void {
   const noopUnsub = () => () => {}
   const noopAsync = async () => {}
 
-  const makeProjectRec = (
-    slug: string,
-    name: string,
-    repos: ProjectRecord['repos'],
-    goal = '',
-    createdAt = nowMs,
-  ): ProjectRecord => ({
-    ...structuredClone(baseProject),
-    id: `proj-${slug}`,
-    slug,
-    name,
-    goal,
-    repos,
-    mainTerminalAddress: null,
-    createdAt,
-    updatedAt: createdAt,
-  })
-
   const projects: ProjectRecord[] = [structuredClone(baseProject)]
-
-  const threadsBySlug = new Map<string, ProjectThreadRef[]>([
-    [baseProject.slug, []],
-  ])
-  const proposalsBySlug = new Map<string, ProjectThreadProposal[]>([
-    [baseProject.slug, []],
-  ])
-  const p2pBySlug = new Map<string, P2PApprovalRequest[]>([
-    [baseProject.slug, []],
-  ])
+  const slugMap = <T>() => new Map<string, T[]>([[baseProject.slug, []]])
+  const threadsBySlug = slugMap<ProjectThreadRef>()
+  const proposalsBySlug = slugMap<ProjectThreadProposal>()
+  const p2pBySlug = slugMap<P2PApprovalRequest>()
   const todosByThread = new Map<string, ProjectThreadTodoSummary | null>()
   const projectListeners = new Set<(ev: ProjectsBridgeEvent) => void>()
   const emitProjectEvent = (ev: ProjectsBridgeEvent) => {
@@ -163,6 +129,7 @@ export function installProjectsV2E2EBridge({
   }
 
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
+  const offlineMessagesByAddr = new Map<string, Message[]>()
   const steered: ProjectsE2EHarness['steered'] = []
   const adopted: ProjectsE2EHarness['adopted'] = []
   const p2pDecisions: ProjectsE2EHarness['p2pDecisions'] = []
@@ -172,6 +139,13 @@ export function installProjectsV2E2EBridge({
   let nextContextMenuAction: string | null = null
   let lastContextMenuItems: ContextMenuItem[] = []
   let askVersion = 1
+
+  const pushTo = <T>(map: Map<string, T[]>, slug: string, item: T) => {
+    const list = map.get(slug) ?? []
+    list.push(item)
+    map.set(slug, list)
+  }
+  const iso = (offsetMs = 0) => new Date(nowMs + offsetMs).toISOString()
 
   const spawnThreadInternal = (
     slug: string,
@@ -253,17 +227,26 @@ export function installProjectsV2E2EBridge({
           sessionId: addr,
           role: 'user',
           text: `Forwarded task for ${title}`,
-          createdAt: new Date(nowMs).toISOString(),
+          createdAt: iso(),
         },
         {
           id: `${id}-a1`,
           sessionId: addr,
           role: 'assistant',
+          text: '',
+          thinking: `Inspecting ${title}`,
+          tools: [{ id: `${id}-t1`, name: 'read', status: 'done' }],
+          createdAt: iso(1000),
+        },
+        {
+          id: `${id}-a2`,
+          sessionId: addr,
+          role: 'assistant',
           text: `Executing ${title} inside isolated worktree.`,
-          createdAt: new Date(nowMs + 1000).toISOString(),
+          createdAt: iso(3000),
         },
       ],
-      totalLines: 2,
+      totalLines: 3,
       hasEarlier: false,
     })
     emitHerdr()
@@ -323,7 +306,17 @@ export function installProjectsV2E2EBridge({
       repos?: ProjectRecord['repos']
     }) => {
       const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-      const created = makeProjectRec(slug, input.name, input.repos ?? [])
+      const created: ProjectRecord = {
+        ...structuredClone(baseProject),
+        id: `proj-${slug}`,
+        slug,
+        name: input.name,
+        goal: '',
+        repos: input.repos ?? [],
+        mainTerminalAddress: null,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      }
       projects.push(created)
       threadsBySlug.set(slug, [])
       proposalsBySlug.set(slug, [])
@@ -547,11 +540,14 @@ export function installProjectsV2E2EBridge({
     read: async (p: SlugArg & { threadId?: string }) => {
       const th = findThread(p.projectSlug, p.threadId)
       const tr = th ? transcripts.get(th.terminalAddress) : undefined
+      const offline = th
+        ? offlineMessagesByAddr.get(th.terminalAddress)
+        : undefined
       return {
         projectSlug: p.projectSlug,
         thread: th!,
         terminal: null,
-        messages: structuredClone(tr?.messages ?? []),
+        messages: structuredClone(tr?.messages ?? offline ?? []),
         todo: p.threadId ? (todosByThread.get(p.threadId) ?? null) : null,
       }
     },
@@ -754,27 +750,24 @@ export function installProjectsV2E2EBridge({
   window.__projectsE2E = {
     emitProjectEvent,
     pushProposal: (slug, proposal) => {
-      const list = proposalsBySlug.get(slug) ?? []
-      list.push(proposal)
-      proposalsBySlug.set(slug, list)
+      pushTo(proposalsBySlug, slug, proposal)
       emitProjectEvent({
         type: 'proposal_created',
         proposal: structuredClone(proposal),
       })
     },
     pushP2PApproval: (slug, req) => {
-      const list = p2pBySlug.get(slug) ?? []
-      list.push(req)
-      p2pBySlug.set(slug, list)
+      pushTo(p2pBySlug, slug, req)
       emitProjectEvent({
         type: 'p2p_approval_requested',
         request: structuredClone(req),
       })
     },
-    pushThread: (slug, thread) => {
-      const list = threadsBySlug.get(slug) ?? []
-      list.push(thread)
-      threadsBySlug.set(slug, list)
+    pushThread: (slug, thread, offlineMessages) => {
+      pushTo(threadsBySlug, slug, thread)
+      if (offlineMessages) {
+        offlineMessagesByAddr.set(thread.terminalAddress, offlineMessages)
+      }
       emitProjectEvent({
         type: 'thread_launched',
         projectSlug: slug,
