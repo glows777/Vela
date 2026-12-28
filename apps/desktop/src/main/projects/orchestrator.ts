@@ -565,17 +565,26 @@ export class ProjectOrchestrator {
     this.approvalLock.clearThread(slug, threadId)
     this.sleepPolicy?.touchActivity(resolved.terminalAddress, timestamp)
     await this.handoff.syncActiveWork(slug)
-    const project = await this.store.getProject(slug)
-    if (project?.autoSleepIdleThreads && this.sleepPolicy) {
-      await this.sleepPolicy
-        .sleepThread(slug, threadId, { manual: true, reclaimZeroPty: true })
-        .catch(() => {})
-    }
     this.onEvent?.({
       type: 'thread_resolved',
       projectSlug: slug,
       thread: resolved,
     })
+    const project = await this.store.getProject(slug)
+    if (project?.autoSleepIdleThreads && this.sleepPolicy) {
+      try {
+        await this.sleepPolicy.sleepThread(slug, threadId, {
+          manual: true,
+          reclaimZeroPty: true,
+        })
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause)
+        throw new Error(
+          `Marked thread "${threadId}" done, but failed to close its terminal: ${detail}`,
+          { cause },
+        )
+      }
+    }
     return resolved
   }
 

@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectNotificationCoalescer } from '../../src/main/projects/notifications.ts'
+import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
   parseSessionLabelIdentity,
@@ -832,5 +834,46 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     expect(getCalls).toBeGreaterThanOrEqual(2)
     expect(killCalls).toEqual([])
     expect(rmCalls).toEqual(['box/t-remote-graceful'])
+
+    // Regression (Codex P1): resolveThread surfaces close failures loudly while preserving persisted `done` status & event.
+    await store.upsertThread(enabledProj.slug, {
+      id: 'thr_fail_close',
+      title: 'Close Failure Thread',
+      terminalAddress: 't-fail-close',
+      machine: null,
+      engine: 'agy',
+      worktreePath: repo,
+      status: 'ready_for_review',
+      pinned: false,
+      createdAt: 100_000,
+      updatedAt: 100_000,
+    })
+    const events: string[] = []
+    const handoff = new ProjectHandoffService({ store, launcher, herdrClient })
+    const failingSleepPolicy = {
+      touchActivity: () => {},
+      sleepThread: async () => {
+        throw new Error('disk write denied')
+      },
+    } as unknown as ProjectSleepPolicy
+    const orch = new ProjectOrchestrator({
+      store,
+      launcher,
+      handoff,
+      herdrClient,
+      sleepPolicy: failingSleepPolicy,
+      onEvent: (ev) => events.push(ev.type),
+    })
+    cleanupCallbacks.push(() => orch.dispose())
+    await expect(
+      orch.resolveThread(enabledProj.slug, 'thr_fail_close'),
+    ).rejects.toThrow(
+      'Marked thread "thr_fail_close" done, but failed to close its terminal: disk write denied',
+    )
+    expect(events).toContain('thread_resolved')
+    const afterFail = (await store.listThreads(enabledProj.slug)).find(
+      (t) => t.id === 'thr_fail_close',
+    )
+    expect(afterFail?.status).toBe('done')
   })
 })
