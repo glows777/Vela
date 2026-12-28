@@ -253,8 +253,8 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       ).rejects.toMatchObject({ code: 'unauthorized' })
     }
 
-    expect(projectTokenCount).toBe(17)
-    expect(bridgeExposedCount).toBe(29)
+    expect(projectTokenCount).toBe(18)
+    expect(bridgeExposedCount).toBe(31)
     expect(localOnlyCount).toBe(1)
 
     // `projects.report` boundary validation & fail-closed caller handling:

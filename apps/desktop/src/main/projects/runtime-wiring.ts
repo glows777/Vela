@@ -5,12 +5,10 @@
 
 import type { Message } from '../../shared/bridge-messages.ts'
 import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
-import type { HerdrSnapshot, HerdrTranscriptState } from '../../shared/herdr.ts'
-import {
-  PROJECT_LABEL_KEY,
-  PROJECT_ROLE_LABEL_KEY,
-  type ProjectThreadRef,
-  type ProjectThreadTodoSummary,
+import type { HerdrSnapshot } from '../../shared/herdr.ts'
+import type {
+  ProjectThreadRef,
+  ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { ProjectHandoffService } from './handoff.ts'
 import {
@@ -39,16 +37,11 @@ import {
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
   type ProjectRuntimeOptions,
-  type ProjectTodoSource,
-  todoSummariesEqual,
+  type ProjectTodoTracker,
 } from './runtime-helpers.ts'
 import { isTerminalNotFoundError, sendWithSettlingRetry } from './send-retry.ts'
 import { ProjectSleepPolicy } from './sleep-policy.ts'
 import { ProjectStore } from './store.ts'
-import {
-  projectThreadTodoSummary,
-  projectTranscriptTodoSummary,
-} from './todo-projector.ts'
 import { ProjectWakeRouter } from './wake-router.ts'
 import { ProjectWorktreeGcService } from './worktree-gc.ts'
 
@@ -324,93 +317,6 @@ export function createProjectRuntimeSubsystems(input: {
       remoteApiBaseUrl = url?.trim() || null
     },
     getRemoteApiBaseUrl: () => remoteApiBaseUrl,
-  }
-}
-
-export class ProjectTodoTracker {
-  private readonly store: ProjectStore
-  private readonly herdr: ProjectRuntimeHerdrHost
-  private readonly emit: (event: ProjectRuntimeEvent) => void
-  private readonly todoByAddress = new Map<
-    string,
-    ProjectThreadTodoSummary | null
-  >()
-
-  constructor(deps: {
-    store: ProjectStore
-    herdr: ProjectRuntimeHerdrHost
-    emit: (event: ProjectRuntimeEvent) => void
-  }) {
-    this.store = deps.store
-    this.herdr = deps.herdr
-    this.emit = deps.emit
-  }
-
-  project(source: ProjectTodoSource): ProjectThreadTodoSummary | null {
-    if (!source) return null
-    if (Array.isArray(source)) return projectThreadTodoSummary(source)
-    return projectTranscriptTodoSummary(
-      source as Pick<HerdrTranscriptState<Message>, 'messages'>,
-    )
-  }
-
-  async getForThread(
-    slug: string,
-    threadId: string,
-    options?: { fresh?: boolean },
-  ): Promise<ProjectThreadTodoSummary | null> {
-    const thread = (await this.store.listThreads(slug)).find(
-      (t) => t.id === threadId,
-    )
-    if (!thread) {
-      throw new Error(
-        `Thread "${threadId}" does not exist in project "${slug}".`,
-      )
-    }
-    if (!options?.fresh && this.todoByAddress.has(thread.terminalAddress)) {
-      return this.todoByAddress.get(thread.terminalAddress) ?? null
-    }
-    if (!this.herdr.transcriptService) return null
-    const transcript = await this.herdr.transcriptService.getTranscript(
-      thread.terminalAddress,
-      false,
-      options?.fresh ?? false,
-    )
-    const summary = projectTranscriptTodoSummary(transcript)
-    this.todoByAddress.set(thread.terminalAddress, summary)
-    return summary
-  }
-
-  handleTranscriptUpdate(state: HerdrTranscriptState<Message>): void {
-    const terminal = this.herdr.client
-      .getSnapshot()
-      .terminals.find((t) => t.address === state.terminal)
-    const slug = terminal?.labels[PROJECT_LABEL_KEY]?.trim()
-    if (!slug) return
-    if (terminal?.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main') return
-    const threadId = terminal?.labels['vela.thread']?.trim()
-    if (!threadId) return
-
-    const nextTodo = projectTranscriptTodoSummary(state)
-    const prevTodo = this.todoByAddress.get(state.terminal)
-    if (
-      this.todoByAddress.has(state.terminal) &&
-      todoSummariesEqual(prevTodo, nextTodo)
-    ) {
-      return
-    }
-    this.todoByAddress.set(state.terminal, nextTodo)
-    this.emit({
-      type: 'thread_todo_updated',
-      projectSlug: slug,
-      threadId,
-      terminalAddress: state.terminal,
-      todo: nextTodo,
-    })
-  }
-
-  clear(): void {
-    this.todoByAddress.clear()
   }
 }
 

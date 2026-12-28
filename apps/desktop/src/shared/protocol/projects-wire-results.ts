@@ -320,37 +320,6 @@ const ProjectInstructionsWriteResultSchema = z
   })
   .meta({ id: 'ProjectInstructionsWriteResult' })
 
-const ProjectCleanupWorktreeResultSchema = z
-  .discriminatedUnion('cleaned', [
-    z.object({
-      cleaned: z.literal(true),
-      projectSlug: z.string(),
-      thread: ProjectThreadRefSchema,
-      worktreePath: z.string(),
-      alreadyMissing: z.boolean(),
-      branchDeleted: z.boolean(),
-      deletedBranch: z.string().nullable(),
-    }),
-    z.object({
-      cleaned: z.literal(false),
-      projectSlug: z.string(),
-      thread: ProjectThreadRefSchema,
-      reason: z.enum([
-        'no_worktree',
-        'unmanaged_worktree',
-        'in_use',
-        'thread_not_done',
-        'dirty',
-        'unmerged',
-        'inspect_failed',
-        'remove_failed',
-      ]),
-      inspection: HerdrWorktreeInspectionSchema.optional(),
-      error: z.string().optional(),
-    }),
-  ])
-  .meta({ id: 'ProjectCleanupWorktreeResult' })
-
 const ProjectRemovedResultSchema = z
   .object({ removed: z.boolean() })
   .meta({ id: 'ProjectRemovedResult' })
@@ -554,7 +523,6 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectWakeThreadResult: ProjectWakeThreadResultSchema,
   ProjectInstructionsReadResult: ProjectInstructionsReadResultSchema,
   ProjectInstructionsWriteResult: ProjectInstructionsWriteResultSchema,
-  ProjectCleanupWorktreeResult: ProjectCleanupWorktreeResultSchema,
   ProjectRemovedResult: ProjectRemovedResultSchema,
   ProjectRevokedResult: ProjectRevokedResultSchema,
   ProjectSyncPendingMainUpdatesResult:

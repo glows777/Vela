@@ -24,9 +24,7 @@ import {
   type ProjectApprovalAdapter,
   ProjectApprovalLockManager,
   ProjectConflictError,
-  type ProjectThreadApproval,
   type ResolveThreadApprovalInput,
-  type ResolveThreadApprovalResult,
 } from './approval-lock.ts'
 import type { ProjectHandoffService } from './handoff.ts'
 import type {
@@ -52,10 +50,8 @@ export {
   type MainWakeDispatchResult,
   type ProjectApprovalAdapter,
   ProjectConflictError,
-  type ProjectThreadApproval,
   type ProjectWakeBatchItem,
   type ResolveThreadApprovalInput,
-  type ResolveThreadApprovalResult,
 }
 
 export type ProposeThreadItemInput = {
@@ -228,13 +224,10 @@ export class ProjectOrchestrator {
     this.approvalLock.syncBlockedTerminals(liveBlocked)
   }
 
-  async listProposals(
-    slug: string,
-    options?: { pendingOnly?: boolean },
-  ): Promise<ProjectThreadProposal[]> {
+  async listProposals(slug: string, options?: { pendingOnly?: boolean }) {
     const all = await this.store.listProposals(slug)
     return options?.pendingOnly
-      ? all.filter((proposal) => proposal.status === 'pending')
+      ? all.filter((p) => p.status === 'pending')
       : all
   }
 
@@ -546,10 +539,7 @@ export class ProjectOrchestrator {
     }
   }
 
-  async spawnThread(
-    slug: string,
-    input: LaunchWorkerThreadInput,
-  ): Promise<LaunchWorkerThreadResult> {
+  async spawnThread(slug: string, input: LaunchWorkerThreadInput) {
     const launched = await this.launcher.launchWorkerThread(slug, input)
     await this.handoff.syncActiveWork(slug)
     return launched
@@ -674,48 +664,29 @@ export class ProjectOrchestrator {
     return reopened
   }
 
-  enqueueReconcileWakeEvents(events: readonly ReconcileWakeEvent[]): void {
+  enqueueReconcileWakeEvents = (events: readonly ReconcileWakeEvent[]) =>
     this.wakeBatcher.enqueueReconcileWakeEvents(events)
-  }
-
-  enqueueRoutineWake(
+  enqueueRoutineWake = (
     input: Parameters<ProjectWakeBatcher['enqueueRoutineWake']>[0],
-  ): void {
-    this.wakeBatcher.enqueueRoutineWake(input)
-  }
-
-  enqueueWakeItems(items: readonly ProjectWakeBatchItem[]): void {
+  ) => this.wakeBatcher.enqueueRoutineWake(input)
+  enqueueWakeItems = (items: readonly ProjectWakeBatchItem[]) =>
     this.wakeBatcher.enqueueWakeItems(items)
-  }
-
-  async dispatchImmediate(
+  dispatchImmediate = (
     projectSlug: string,
     items: readonly ProjectWakeBatchItem[],
-  ): Promise<MainWakeDispatchResult | null> {
-    return await this.wakeBatcher.dispatchImmediate(projectSlug, items)
-  }
-
-  async flushPendingWakes(
-    projectSlug?: string,
-  ): Promise<MainWakeDispatchResult[]> {
-    return await this.wakeBatcher.flushPendingWakes(projectSlug)
-  }
-
-  async getThreadApproval(
+  ) => this.wakeBatcher.dispatchImmediate(projectSlug, items)
+  flushPendingWakes = (projectSlug?: string) =>
+    this.wakeBatcher.flushPendingWakes(projectSlug)
+  getThreadApproval = (
     slug: string,
     threadId: string,
     options?: { probeUnreported?: boolean },
-  ): Promise<ProjectThreadApproval | null> {
-    return await this.approvalLock.getThreadApproval(slug, threadId, options)
-  }
-
-  async resolveThreadApproval(
+  ) => this.approvalLock.getThreadApproval(slug, threadId, options)
+  resolveThreadApproval = (
     slug: string,
     threadId: string,
     input: ResolveThreadApprovalInput,
-  ): Promise<ResolveThreadApprovalResult> {
-    return await this.approvalLock.resolveThreadApproval(slug, threadId, input)
-  }
+  ) => this.approvalLock.resolveThreadApproval(slug, threadId, input)
 
   private proposalItemToLaunchInput(
     proposal: ProjectThreadProposal,

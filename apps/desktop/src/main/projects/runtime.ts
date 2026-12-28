@@ -61,6 +61,7 @@ import {
   type ProjectRuntimeOptions,
   type ProjectRuntimeState,
   type ProjectTodoSource,
+  ProjectTodoTracker,
 } from './runtime-helpers.ts'
 import {
   createProjectRuntimeSubsystems,
@@ -68,7 +69,6 @@ import {
   executeDeleteProject,
   executeRuntimeReconcilePass,
   killProjectThread,
-  ProjectTodoTracker,
   readProjectThreadView,
   steerProjectThread,
 } from './runtime-wiring.ts'
@@ -210,17 +210,11 @@ export class ProjectRuntime {
     }
   }
 
-  setRemoteApiProvider(provider: ProjectRemoteApiProvider | null): void {
+  setRemoteApiProvider = (provider: ProjectRemoteApiProvider | null) =>
     this.remoteApiCtrl.setRemoteApiProvider(provider)
-  }
-
-  setRemoteApiBaseUrl(url: string | null): void {
+  setRemoteApiBaseUrl = (url: string | null) =>
     this.remoteApiCtrl.setRemoteApiBaseUrl(url)
-  }
-
-  getRemoteApiBaseUrl(): string | null {
-    return this.remoteApiCtrl.getRemoteApiBaseUrl()
-  }
+  getRemoteApiBaseUrl = () => this.remoteApiCtrl.getRemoteApiBaseUrl()
 
   setSessionIdentityResolver(
     resolver: ProjectSessionIdentityResolver | null,
@@ -524,12 +518,8 @@ export class ProjectRuntime {
     )
   }
 
-  async deleteProject(
-    slug: string,
-    opts?: { cleanupWorktrees?: boolean },
-  ): Promise<boolean> {
-    return (await this.deleteProjectDetailed(slug, opts)).deleted
-  }
+  deleteProject = async (slug: string, opts?: { cleanupWorktrees?: boolean }) =>
+    (await this.deleteProjectDetailed(slug, opts)).deleted
 
   // --- Launch, adoption, orchestration, handoff, routines & sleep ---
 
@@ -571,23 +561,20 @@ export class ProjectRuntime {
     })
   }
 
-  spawnThread(slug: string, input: LaunchWorkerThreadInput) {
-    return this.launchWorkerThread(slug, input)
-  }
-
-  proposeThreads(
+  spawnThread = (slug: string, input: LaunchWorkerThreadInput) =>
+    this.launchWorkerThread(slug, input)
+  proposeThreads = (
     slug: string,
     proposals: readonly ProposeThreadItemInput[],
     opts?: ProposeThreadsOptions,
-  ) {
-    return this.usable(() =>
-      this.orchestrator.proposeThreads(slug, proposals, opts),
+  ) =>
+    this.usable(() => this.orchestrator.proposeThreads(slug, proposals, opts))
+  listProposals = (slug: string, opts?: { pendingOnly?: boolean }) =>
+    this.usable(() => this.orchestrator.listProposals(slug, opts))
+  dismissProposedThread = (slug: string, proposalId: string, itemId?: string) =>
+    this.usable(() =>
+      this.orchestrator.dismissProposedThread(slug, proposalId, itemId),
     )
-  }
-
-  listProposals(slug: string, opts?: { pendingOnly?: boolean }) {
-    return this.usable(() => this.orchestrator.listProposals(slug, opts))
-  }
 
   startProposedThread(
     slug: string,
@@ -605,12 +592,6 @@ export class ProjectRuntime {
       this.emit({ type: 'thread_launched', result: res.launched })
       return res
     })
-  }
-
-  dismissProposedThread(slug: string, proposalId: string, itemId?: string) {
-    return this.usable(() =>
-      this.orchestrator.dismissProposedThread(slug, proposalId, itemId),
-    )
   }
 
   startAllProposedThreads(
@@ -631,15 +612,14 @@ export class ProjectRuntime {
     })
   }
 
-  resolveThread(
+  resolveThread = (
     slug: string,
     threadId: string,
     opts?: { skipPendingUpdate?: boolean },
-  ) {
-    return this.runSerialized(() =>
+  ) =>
+    this.runSerialized(() =>
       this.orchestrator.resolveThread(slug, threadId, opts),
     )
-  }
 
   reopenThread = (slug: string, threadId: string) =>
     this.runSerializedWithAuthFlush(() =>
@@ -681,25 +661,29 @@ export class ProjectRuntime {
   projectThreadTodo = (source: ProjectTodoSource) =>
     this.todoTracker.project(source)
 
-  getThreadApproval(
+  getThreadApproval = (
     slug: string,
     threadId: string,
     opts?: { probeUnreported?: boolean },
-  ) {
-    return this.usable(() =>
-      this.orchestrator.getThreadApproval(slug, threadId, opts),
-    )
-  }
-
-  resolveThreadApproval(
+  ) =>
+    this.usable(() => this.orchestrator.getThreadApproval(slug, threadId, opts))
+  resolveThreadApproval = (
     slug: string,
     threadId: string,
     input: ResolveThreadApprovalInput,
-  ) {
-    return this.usable(() =>
+  ) =>
+    this.usable(() =>
       this.orchestrator.resolveThreadApproval(slug, threadId, input),
     )
-  }
+  wakeThread = (slug: string, threadId: string) =>
+    this.runSerializedWithAuthFlush(() =>
+      this.sleepPolicy.wakeThread(slug, threadId),
+    )
+  getThreadTodoSummary = (
+    slug: string,
+    threadId: string,
+    opts?: { fresh?: boolean },
+  ) => this.usable(() => this.todoTracker.getForThread(slug, threadId, opts))
 
   sleepThread(
     slug: string,
@@ -724,12 +708,6 @@ export class ProjectRuntime {
     return result
   }
 
-  wakeThread(slug: string, threadId: string) {
-    return this.runSerializedWithAuthFlush(() =>
-      this.sleepPolicy.wakeThread(slug, threadId),
-    )
-  }
-
   adoptTerminal(
     slug: string,
     terminalAddress: string,
@@ -745,16 +723,6 @@ export class ProjectRuntime {
       this.emit({ type: 'thread_adopted', result })
       return result
     })
-  }
-
-  getThreadTodoSummary(
-    slug: string,
-    threadId: string,
-    opts?: { fresh?: boolean },
-  ) {
-    return this.usable(() =>
-      this.todoTracker.getForThread(slug, threadId, opts),
-    )
   }
 
   readThread(
@@ -800,8 +768,8 @@ export class ProjectRuntime {
     })
   }
 
-  killThread(slug: string, threadId: string): Promise<boolean> {
-    return this.runSerialized(() =>
+  killThread = (slug: string, threadId: string): Promise<boolean> =>
+    this.runSerialized(() =>
       killProjectThread({
         store: this.store,
         herdr: this.herdr,
@@ -810,7 +778,6 @@ export class ProjectRuntime {
         threadId,
       }),
     )
-  }
 
   // --- Cross-Project P2P Gateway ---
 
