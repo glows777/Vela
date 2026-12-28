@@ -82,6 +82,7 @@ export type HerdrChatViewProps = {
   topbarSlot?: (ctx: HerdrTopbarSlotCtx) => ReactNode
   topbarExtraRight?: ReactNode
   streamFooterSlot?: ReactNode | ((ctx: InlineCardIdSets) => ReactNode)
+  composerTopSlot?: ReactNode
   disableDrawer?: boolean
   foldLeadingForwardedPrompt?: boolean | 'auto'
   shortcutsDisabled?: boolean
@@ -158,6 +159,7 @@ export function HerdrChatComposerDock({
   onNewAgent,
   onRemoved,
   onScheduleError,
+  composerTopSlot,
 }: {
   terminal: HerdrTerminal
   snapshot?: HerdrSnapshot
@@ -215,6 +217,7 @@ export function HerdrChatComposerDock({
   onNewAgent?: (prefill?: NewAgentPrefill) => void
   onRemoved?: () => void
   onScheduleError?: (message: string) => void
+  composerTopSlot?: ReactNode
 }): ReactNode {
   const { t } = useI18n()
   const [scheduleOpen, setScheduleOpen] = useState(false)
@@ -418,6 +421,7 @@ export function HerdrChatComposerDock({
           ) : null}
           <HerdrSnoozeBanner snooze={snooze} onError={onScheduleError} />
           <div ref={onSetModelErrorSlot} className="mb-2 empty:hidden" />
+          {composerTopSlot}
           <HerdrQueueDock
             queue={queue}
             isWorking={isWorking}

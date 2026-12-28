@@ -242,6 +242,21 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: en, bundle: bundle) == "2 dependent child sessions")
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: zh, bundle: bundle) == "2 个关联子会话")
 
+            // Slice 3 Projects v2 selective Main wake policy strings & plurals
+            #expect(VelaL10n.tr("Report to Main when done", locale: en, bundle: bundle) == "Report to Main when done")
+            #expect(VelaL10n.tr("Report to Main when done", locale: zh, bundle: bundle) == "完成后向主对话汇报")
+            #expect(VelaL10n.tr("\(1) thread updates ready", locale: en, bundle: bundle) == "1 thread update ready")
+            #expect(VelaL10n.tr("\(3) thread updates ready", locale: en, bundle: bundle) == "3 thread updates ready")
+            #expect(VelaL10n.tr("\(3) thread updates ready", locale: zh, bundle: bundle) == "3 条线程更新待同步")
+            #expect(VelaL10n.tr("Summarize in Main", locale: zh, bundle: bundle) == "汇总到主对话")
+            #expect(VelaL10n.tr("Run in", locale: zh, bundle: bundle) == "运行位置")
+            #expect(VelaL10n.tr("Main", locale: zh, bundle: bundle) == "主对话")
+            #expect(VelaL10n.tr("Notify Main on output", locale: zh, bundle: bundle) == "有输出时通知 Main")
+            #expect(
+                VelaL10n.tr("Thread requires at least one connected repository.", locale: zh, bundle: bundle)
+                    == "Thread 模式需要项目至少连接一个仓库。"
+            )
+
             let group = CanonicalTurnStepGroup(
                 id: "g1",
                 items: [],

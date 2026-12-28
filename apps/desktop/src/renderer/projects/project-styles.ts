@@ -57,9 +57,28 @@ export const projectStyles = {
   proposalMeta:
     'mt-1.5 inline-flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-subtle',
   proposalActions: 'flex items-center gap-1 flex-none',
-  proposalFooter: 'pt-2 flex items-center gap-2.5 flex-wrap',
+  proposalFooter:
+    'pt-2.5 mt-0.5 border-t border-t-hairline flex items-center justify-between gap-2.5 flex-wrap',
+  proposalNotifyToggle:
+    'relative inline-flex items-center gap-2 min-w-0 text-[12px] text-muted select-none cursor-default hover:text-ink has-[>input:focus-visible]:outline-[2px] has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus-ring has-[>input:focus-visible]:rounded-[5px] has-[>input:disabled]:opacity-50',
+  proposalNotifyBox:
+    'inline-flex size-[15px] flex-none items-center justify-center rounded-[4px] border text-on-button [transition:background-color_110ms_var(--vela-ease-standard),border-color_110ms_var(--vela-ease-standard)]',
   proposalDoneNote:
     'text-[12.5px] text-done font-medium inline-flex items-center gap-1.5',
+  // Quiet Main pending-updates bar directly above the Main composer
+  pendingBar:
+    'mb-2 flex items-center justify-between gap-2 rounded-[12px] border border-hairline bg-paper px-3 py-1.5 text-[12px] text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] hc:border-border-strong select-none',
+  pendingBarMain: 'flex min-w-0 flex-1 items-center gap-2',
+  pendingBarDot: 'size-[6px] flex-none rounded-full bg-done',
+  pendingBarCount:
+    'flex-none text-[12px] font-medium text-ink tabular-nums whitespace-nowrap',
+  pendingBarTitles:
+    'hidden @[460px]:inline min-w-0 truncate text-[11.5px] text-subtle',
+  pendingBarActions: 'flex flex-none items-center gap-1',
+  pendingBarBtn:
+    'inline-flex flex-none items-center gap-1.5 h-[22px] px-2.5 border-0 rounded-[var(--vela-radius-pill)] bg-fill-quiet text-ink text-[11px] font-medium leading-none cursor-default [transition:background-color_120ms_var(--vela-ease-standard)] hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active disabled:opacity-45',
+  pendingBarDismiss:
+    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-menu-hover hover:text-ink disabled:opacity-45',
   btnOutline:
     'inline-flex items-center justify-center gap-1.5 h-[28px] px-[11px] border border-paper-edge rounded-[8px] bg-paper text-ink text-[12.5px] font-medium cursor-default [transition:background-color_110ms_var(--vela-ease-standard)] hover:bg-fill-quiet disabled:opacity-45',
   btnPrimary:

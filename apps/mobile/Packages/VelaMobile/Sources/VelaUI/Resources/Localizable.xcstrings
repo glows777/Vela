@@ -571,6 +571,40 @@
         }
       }
     },
+    "%lld thread updates ready": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld thread update ready"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld thread updates ready"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 条线程更新待同步"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld tool calls": {
       "localizations": {
         "en": {
@@ -3733,6 +3767,22 @@
         }
       }
     },
+    "Could not sync updates to Main (%@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not sync updates to Main (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将更新同步到主对话（%@）。"
+          }
+        }
+      }
+    },
     "Couldn't load subagent transcript": {
       "localizations": {
         "en": {
@@ -4389,6 +4439,22 @@
         }
       }
     },
+    "Dismiss pending updates": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss pending updates"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略待同步更新"
+          }
+        }
+      }
+    },
     "Dismiss proposal": {
       "localizations": {
         "en": {
@@ -4469,6 +4535,22 @@
         }
       }
     },
+    "Edit %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑 %@"
+          }
+        }
+      }
+    },
     "Edit in Composer": {
       "localizations": {
         "en": {
@@ -4481,6 +4563,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "填入输入框编辑"
+          }
+        }
+      }
+    },
+    "Edit Routine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Routine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑 Routine"
           }
         }
       }
@@ -6629,6 +6727,22 @@
         }
       }
     },
+    "Main": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主对话"
+          }
+        }
+      }
+    },
     "MANUAL BRIDGE SETUP": {
       "localizations": {
         "en": {
@@ -8289,6 +8403,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "通知"
+          }
+        }
+      }
+    },
+    "Notify Main": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify Main"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "汇报给 Main"
+          }
+        }
+      }
+    },
+    "Notify Main on output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify Main on output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有输出时通知 Main"
           }
         }
       }
@@ -9989,6 +10135,22 @@
         }
       }
     },
+    "Report to Main when done": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Report to Main when done"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成后向主对话汇报"
+          }
+        }
+      }
+    },
     "Repositories": {
       "localizations": {
         "en": {
@@ -10531,6 +10693,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在已连接主机上运行 Agent，或调整筛选条件以查看跨引擎用量。"
+          }
+        }
+      }
+    },
+    "Run in": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行位置"
           }
         }
       }
@@ -12205,6 +12383,22 @@
         }
       }
     },
+    "Summarize in Main": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarize in Main"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "汇总到主对话"
+          }
+        }
+      }
+    },
     "Switch in Terminal (>_)": {
       "localizations": {
         "en": {
@@ -12297,6 +12491,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在同步用量…"
+          }
+        }
+      }
+    },
+    "Syncing…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步…"
           }
         }
       }
@@ -12777,6 +12987,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "线程"
+          }
+        }
+      }
+    },
+    "Thread requires at least one connected repository.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thread requires at least one connected repository."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thread 模式需要项目至少连接一个仓库。"
           }
         }
       }
@@ -13721,6 +13947,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "唤醒"
+          }
+        }
+      }
+    },
+    "Wake Main automatically when this routine produces non-empty output.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wake Main automatically when this routine produces non-empty output."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当此 Routine 产出非空结果时自动唤醒 Main。"
           }
         }
       }

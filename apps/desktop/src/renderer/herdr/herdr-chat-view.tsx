@@ -91,6 +91,7 @@ export function HerdrChatView({
   topbarSlot,
   topbarExtraRight,
   streamFooterSlot,
+  composerTopSlot,
   disableDrawer = false,
   foldLeadingForwardedPrompt = 'auto',
   shortcutsDisabled = false,
@@ -693,6 +694,7 @@ export function HerdrChatView({
                     onNewAgent={onNewAgent}
                     onRemoved={onRemoved}
                     onScheduleError={setNotice}
+                    composerTopSlot={composerTopSlot}
                   />
                   {isEmptyLaunch ? (
                     <HerdrEmptyStarterPills

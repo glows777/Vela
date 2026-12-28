@@ -103,6 +103,7 @@ public struct ProjectStartProposedOverrides: Encodable, Sendable, Equatable {
     public var branchName: String?
     public var baseRef: String?
     public var engineOverride: ProjectEngineTargetPatch?
+    public var notifyMain: Bool?
     public var runSetupScript: Bool?
     public var bypassPermissions: Bool?
 
@@ -111,6 +112,7 @@ public struct ProjectStartProposedOverrides: Encodable, Sendable, Equatable {
         branchName: String? = nil,
         baseRef: String? = nil,
         engineOverride: ProjectEngineTargetPatch? = nil,
+        notifyMain: Bool? = nil,
         runSetupScript: Bool? = nil,
         bypassPermissions: Bool? = nil
     ) {
@@ -118,6 +120,7 @@ public struct ProjectStartProposedOverrides: Encodable, Sendable, Equatable {
         self.branchName = branchName
         self.baseRef = baseRef
         self.engineOverride = engineOverride
+        self.notifyMain = notifyMain
         self.runSetupScript = runSetupScript
         self.bypassPermissions = bypassPermissions
     }
@@ -130,6 +133,8 @@ public struct ProjectRoutineUpsertInput: Encodable, Sendable, Equatable {
     public var enabled: Bool
     public var trigger: ProjectRoutineTrigger
     public var engine: ProjectEngineTarget?
+    public var target: ProjectRoutineTarget?
+    public var notifyMain: Bool?
 
     public init(
         id: String? = nil,
@@ -137,7 +142,9 @@ public struct ProjectRoutineUpsertInput: Encodable, Sendable, Equatable {
         prompt: String,
         enabled: Bool = true,
         trigger: ProjectRoutineTrigger,
-        engine: ProjectEngineTarget? = nil
+        engine: ProjectEngineTarget? = nil,
+        target: ProjectRoutineTarget? = nil,
+        notifyMain: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -145,6 +152,8 @@ public struct ProjectRoutineUpsertInput: Encodable, Sendable, Equatable {
         self.enabled = enabled
         self.trigger = trigger
         self.engine = engine
+        self.target = target
+        self.notifyMain = notifyMain
     }
 }
 
@@ -385,6 +394,9 @@ public enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
     )
     case instructionsRead(projectSlug: String)
     case instructionsWrite(projectSlug: String, content: String)
+    case pendingMainUpdatesList(projectSlug: String)
+    case pendingMainUpdatesSync(projectSlug: String)
+    case pendingMainUpdatesDismiss(projectSlug: String)
 
     enum CodingKeys: String, CodingKey {
         case method, action, projectSlug, includeArchived, name, slug, goal, repos
@@ -739,6 +751,18 @@ public enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
             try c.encode("write", forKey: .action)
             try c.encode(projectSlug, forKey: .projectSlug)
             try c.encode(content, forKey: .content)
+        case .pendingMainUpdatesList(let projectSlug):
+            try c.encode("pendingMainUpdates", forKey: .method)
+            try c.encode("list", forKey: .action)
+            try c.encode(projectSlug, forKey: .projectSlug)
+        case .pendingMainUpdatesSync(let projectSlug):
+            try c.encode("pendingMainUpdates", forKey: .method)
+            try c.encode("sync", forKey: .action)
+            try c.encode(projectSlug, forKey: .projectSlug)
+        case .pendingMainUpdatesDismiss(let projectSlug):
+            try c.encode("pendingMainUpdates", forKey: .method)
+            try c.encode("dismiss", forKey: .action)
+            try c.encode(projectSlug, forKey: .projectSlug)
         }
     }
 }

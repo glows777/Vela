@@ -645,6 +645,33 @@ extension BridgeSessionModel {
         )
     }
 
+    // MARK: - Pending Main Updates
+
+    public func listPendingMainUpdates(slug: String) async throws -> [ProjectPendingMainUpdate] {
+        try await client.sendRequest(
+            scope: .projects,
+            payload: ProjectsScopeRequest.pendingMainUpdatesList(projectSlug: slug),
+            as: [ProjectPendingMainUpdate].self
+        )
+    }
+
+    public func syncPendingMainUpdates(slug: String) async throws -> ProjectSyncPendingMainUpdatesResult {
+        try await client.sendRequest(
+            scope: .projects,
+            payload: ProjectsScopeRequest.pendingMainUpdatesSync(projectSlug: slug),
+            as: ProjectSyncPendingMainUpdatesResult.self,
+            timeoutSeconds: Self.projectLaunchTimeoutSeconds
+        )
+    }
+
+    public func dismissPendingMainUpdates(slug: String) async throws -> ProjectDismissPendingMainUpdatesResult {
+        try await client.sendRequest(
+            scope: .projects,
+            payload: ProjectsScopeRequest.pendingMainUpdatesDismiss(projectSlug: slug),
+            as: ProjectDismissPendingMainUpdatesResult.self
+        )
+    }
+
     // MARK: - Worktree PR / CI Badge (`scope: "herdr"`)
 
     public func getWorktreePrStatus(

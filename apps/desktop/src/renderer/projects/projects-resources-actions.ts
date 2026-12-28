@@ -23,6 +23,7 @@ import type {
   ProjectMemoryType,
   ProjectRoutine,
   ProjectRoutineRunRecord,
+  ProjectRoutineTarget,
   ProjectRoutineTrigger,
 } from '../../shared/projects.ts'
 import type { ProjectsBridge } from '../../shared/projects-bridge.ts'
@@ -203,6 +204,8 @@ export async function upsertProjectRoutine(
     enabled: boolean
     trigger: ProjectRoutineTrigger
     engine?: ProjectEngineTarget
+    target?: ProjectRoutineTarget
+    notifyMain?: boolean
   },
 ): Promise<ProjectRoutine> {
   const bridge = requireProjectsBridge()
@@ -225,6 +228,10 @@ export function toggleProjectRoutineEnabled(
     enabled,
     trigger: routine.trigger,
     ...(routine.engine ? { engine: routine.engine } : {}),
+    ...(routine.target ? { target: routine.target } : {}),
+    ...(routine.notifyMain !== undefined && routine.target !== 'main'
+      ? { notifyMain: routine.notifyMain }
+      : {}),
   })
 }
 

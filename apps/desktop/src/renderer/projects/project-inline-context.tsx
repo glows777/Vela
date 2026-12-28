@@ -21,14 +21,24 @@ import type {
 import { styles as msgStyles } from '../components/message-styles.ts'
 import { ReplyText } from '../components/streaming-markdown.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
-import { ProposeThreadsCard } from './propose-threads-card.tsx'
+import {
+  type ProposalStartOverrides,
+  ProposeThreadsCard,
+} from './propose-threads-card.tsx'
 import { ThreadInlinePill } from './thread-inline-pill.tsx'
 
 export type ProjectCardCallbacks = {
   onOpenThread: (threadId: string) => void
-  onStartProposalItem: (proposalId: string, itemId: string) => Promise<void>
+  onStartProposalItem: (
+    proposalId: string,
+    itemId: string,
+    overrides?: ProposalStartOverrides,
+  ) => Promise<void>
   onDismissProposalItem: (proposalId: string, itemId: string) => Promise<void>
-  onStartAllProposal: (proposalId: string) => Promise<void>
+  onStartAllProposal: (
+    proposalId: string,
+    overrides?: ProposalStartOverrides,
+  ) => Promise<void>
   onResolveP2P: (
     approvalId: string,
     decision: P2PApprovalDecision,
