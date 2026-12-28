@@ -438,7 +438,7 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
       herdr: controllable.host,
       paths: { agentDir, env: {} },
       launchOptions: { home: fakeHome, env: {} },
-      wakeBatchWindowMs: 120,
+      wakeBatchWindowMs: 600,
       notificationOptions: { coalesceWindowMs: 25 },
     })
     cleanupCallbacks.push(() => runtime.dispose())

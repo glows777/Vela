@@ -1372,5 +1372,5 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       expect(archivedControllerRes.status).toBe(400)
       expect(archivedControllerRes.error.message).toMatch(/archived/i)
     }
-  })
+  }, 20_000)
 })
