@@ -93,6 +93,19 @@ const ProjectSteerThreadResultSchema = z
   })
   .meta({ id: 'ProjectSteerThreadResult' })
 
+const ProjectReportThreadResultSchema = z
+  .discriminatedUnion('accepted', [
+    z.object({
+      accepted: z.literal(true),
+    }),
+    z.object({
+      accepted: z.literal(false),
+      reason: z.literal('rate_limited'),
+      retryAfterMs: z.number().int().min(0),
+    }),
+  ])
+  .meta({ id: 'ProjectReportThreadResult' })
+
 const ProjectThreadApprovalSchema = z
   .object({
     projectSlug: z.string(),
@@ -479,6 +492,7 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectReadThreadTerminalSummary: ProjectReadThreadTerminalSummarySchema,
   ProjectReadThreadResult: ProjectReadThreadResultSchema,
   ProjectSteerThreadResult: ProjectSteerThreadResultSchema,
+  ProjectReportThreadResult: ProjectReportThreadResultSchema,
   ProjectThreadApproval: ProjectThreadApprovalSchema,
   ProjectResolveApprovalVia: ProjectResolveApprovalViaSchema,
   ProjectResolveApprovalResult: ProjectResolveApprovalResultSchema,

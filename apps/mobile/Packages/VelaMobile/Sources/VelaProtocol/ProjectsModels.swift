@@ -69,6 +69,7 @@ public typealias ProjectThreadsWithProposalsResult = GeneratedProtocol.ProjectTh
 public typealias ProjectReadThreadTerminalSummary = GeneratedProtocol.ProjectReadThreadTerminalSummary
 public typealias ProjectReadThreadResult = GeneratedProtocol.ProjectReadThreadResult
 public typealias ProjectSteerThreadResult = GeneratedProtocol.ProjectSteerThreadResult
+public typealias ProjectReportThreadResult = GeneratedProtocol.ProjectReportThreadResult
 public typealias ProjectThreadApproval = GeneratedProtocol.ProjectThreadApproval
 public typealias ProjectResolveApprovalVia = GeneratedProtocol.ProjectResolveApprovalVia
 public typealias ProjectResolveApprovalResult = GeneratedProtocol.ProjectResolveApprovalResult

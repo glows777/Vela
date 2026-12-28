@@ -292,6 +292,47 @@ async function dispatchProjectsRequest(
         skipPendingUpdate: claims?.role === 'main',
       })
     }
+    case 'report': {
+      const slug = resolveScopedProjectSlug(req.projectSlug, claims)
+      let threadId: string
+      if (claims) {
+        if (claims.role !== 'thread') {
+          throw new ProjectRpcAuthError(
+            403,
+            `Project token with role "${claims.role}" is not authorized to invoke "projects.report".`,
+          )
+        }
+        if (req.threadId !== undefined && req.threadId !== claims.threadId) {
+          throw new ProjectRpcAuthError(
+            403,
+            `Project token scoped to thread "${claims.threadId}" cannot report for thread "${req.threadId}".`,
+          )
+        }
+        threadId = claims.threadId
+      } else {
+        if (!req.threadId) {
+          throw new BridgeRpcError(
+            'invalid_request',
+            'threadId is required for this request.',
+          )
+        }
+        threadId = req.threadId
+      }
+      const project = await runtime.getProject(slug)
+      if (!project) {
+        throw new BridgeRpcError(
+          'invalid_request',
+          `Project "${slug}" does not exist.`,
+        )
+      }
+      if (project.archived) {
+        throw new BridgeRpcError(
+          'invalid_request',
+          `Project "${project.slug}" is archived. Unarchive it before reporting to Main.`,
+        )
+      }
+      return await runtime.reportThreadToMain(slug, threadId, req.summary)
+    }
     case 'getApproval': {
       const slug = resolveScopedProjectSlug(req.projectSlug, claims)
       return await runtime.getThreadApproval(slug, req.threadId, {

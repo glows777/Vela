@@ -75,6 +75,7 @@ export const PROJECTS_METHODS = [
   'read',
   'steer',
   'resolve',
+  'report',
   'getApproval',
   'resolveApproval',
   'adoptTerminal',

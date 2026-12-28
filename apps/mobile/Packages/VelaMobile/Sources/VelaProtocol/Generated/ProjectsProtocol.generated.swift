@@ -1724,6 +1724,42 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectReportThreadResult: Codable, Sendable, Equatable {
+        case accepted
+        case rateLimited(reason: String, retryAfterMs: Int)
+
+        enum CodingKeys: String, CodingKey {
+            case accepted
+            case reason
+            case retryAfterMs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let accepted = try container.decode(Bool.self, forKey: .accepted)
+            if accepted {
+                self = .accepted
+            } else {
+                self = .rateLimited(
+                    reason: try container.decode(String.self, forKey: .reason),
+                    retryAfterMs: try container.decode(Int.self, forKey: .retryAfterMs)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .accepted:
+                try container.encode(true, forKey: .accepted)
+            case .rateLimited(let reason, let retryAfterMs):
+                try container.encode(false, forKey: .accepted)
+                try container.encode(reason, forKey: .reason)
+                try container.encode(retryAfterMs, forKey: .retryAfterMs)
+            }
+        }
+    }
+
     struct ProjectResolveApprovalResult: Codable, Sendable, Equatable {
         public var ok: Bool
         public var via: ProjectResolveApprovalVia
@@ -2523,6 +2559,7 @@ public extension GeneratedProtocol {
         case read
         case steer
         case resolve
+        case report
         case getApproval
         case resolveApproval
         case adoptTerminal
