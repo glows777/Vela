@@ -515,6 +515,7 @@ export class ProjectV3Harness {
       .getSnapshot()
       .terminals.find(
         (t) =>
+          t.state === 'live' &&
           t.labels[PROJECT_LABEL_KEY]?.trim() === projectSlug &&
           t.labels[PROJECT_THREAD_LABEL_KEY]?.trim() === target.threadId,
       )
