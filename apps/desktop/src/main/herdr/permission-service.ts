@@ -41,6 +41,7 @@ import {
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { validateSafeLocalPiPath } from './resume-terminal.ts'
 import { resolveTerminalSessionIdentity } from './session-identity.ts'
 import { createKeyedLock } from './side-chat-io.ts'
@@ -333,6 +334,8 @@ export type HerdrPermissionServiceOptions = {
   ) => { permissionMode?: string; messageCount: number } | null
   getSettings?: () => { injectHostContext?: boolean }
   launchOptions?: HerdrLaunchOptions
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  onRelaunched?: (oldAddress: string, newAddress: string) => void
 }
 
 export type HerdrPermissionServiceLike = Pick<
@@ -369,6 +372,11 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
   private readonly getCachedTranscriptMeta?: HerdrPermissionServiceOptions['getCachedTranscriptMeta']
   private readonly getSettings?: HerdrPermissionServiceOptions['getSettings']
   private readonly launchOptions?: HerdrLaunchOptions
+  private readonly replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  private readonly onRelaunched?: (
+    oldAddress: string,
+    newAddress: string,
+  ) => void
   private readonly lock = createKeyedLock()
   private disposed = false
 
@@ -378,6 +386,8 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     this.getCachedTranscriptMeta = options.getCachedTranscriptMeta
     this.getSettings = options.getSettings
     this.launchOptions = options.launchOptions
+    this.replaceProjectTerminal = options.replaceProjectTerminal
+    this.onRelaunched = options.onRelaunched
   }
 
   async getPermissionState(
@@ -584,32 +594,61 @@ export class HerdrPermissionService implements HerdrPermissionServiceLike {
     }
 
     // Stop the previous process before resuming to avoid session-file/lock contention.
-    try {
-      await this.client.kill(address)
-    } catch {
-      // Terminal may already have exited.
+    const stopPriorTerminal = async () => {
+      try {
+        await this.client.kill(address)
+      } catch {
+        // Terminal may already have exited.
+      }
+      try {
+        await this.client.rm(address)
+      } catch {
+        // Terminal may already have been removed.
+      }
     }
-    try {
-      await this.client.rm(address)
-    } catch {
-      // Terminal may already have been removed.
+    const baseRunInput = {
+      argv,
+      keep: true,
+      labels,
+      ...(live.machine ? { on: live.machine } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(spaceId ? { spaceId } : {}),
+      bypassPermissions: tier === 'bypass',
+      injectHostContext,
     }
 
     try {
-      const spawned = await launchHerdrTerminal(
-        this.client,
-        {
-          argv,
-          keep: true,
-          labels,
-          ...(live.machine ? { on: live.machine } : {}),
-          ...(cwd ? { cwd } : {}),
-          ...(spaceId ? { spaceId } : {}),
-          bypassPermissions: tier === 'bypass',
-          injectHostContext,
-        },
-        this.launchOptions,
-      )
+      const projectReplaced = this.replaceProjectTerminal
+        ? await this.replaceProjectTerminal({
+            sourceTerminal: live,
+            engine,
+            sessionId: !isFreshEmpty && boundRef ? boundRef.sessionId : null,
+            ...(safePiPath ? { piPath: safePiPath } : {}),
+            baseRunInput,
+            beforeSpawn: stopPriorTerminal,
+            spawn: (runInput, extra) =>
+              launchHerdrTerminal(this.client, runInput, {
+                ...this.launchOptions,
+                ...(extra?.managedTrustPolicy
+                  ? { managedTrustPolicy: extra.managedTrustPolicy }
+                  : {}),
+              }),
+          })
+        : null
+      let spawned: HerdrTerminal
+      if (projectReplaced) {
+        spawned = projectReplaced
+      } else {
+        await stopPriorTerminal()
+        spawned = await launchHerdrTerminal(
+          this.client,
+          baseRunInput,
+          this.launchOptions,
+        )
+      }
+      if (spawned.address !== address) {
+        this.onRelaunched?.(address, spawned.address)
+      }
       return {
         ok: true,
         tier,

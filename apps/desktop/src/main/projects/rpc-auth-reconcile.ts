@@ -5,10 +5,15 @@
 
 import type {
   HerdrSnapshot,
+  HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
 import {
+  PROJECT_ID_LABEL_KEY,
   PROJECT_LABEL_KEY,
+  PROJECT_MAIN_ARCHIVE_ROLE,
+  PROJECT_READONLY_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectRecord,
   type ProjectThreadRef,
@@ -16,6 +21,7 @@ import {
 import type { ReconcileProjectsOptions, ReconcileResult } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
+import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import {
   acquireProjectsControllerLock,
@@ -31,9 +37,67 @@ function isMissingProjectError(error: unknown): boolean {
   return msg.includes('does not exist')
 }
 
+export class ProjectThreadTokenTracker {
+  private readonly idsByKey = new Map<string, Set<string>>()
+
+  private key(projectSlug: string, threadId: string): string {
+    return `${projectSlug}\0${threadId}`
+  }
+
+  recordClaims(claims: {
+    tokenId: string
+    projectSlug: string
+    threadId: string
+  }): void {
+    const k = this.key(claims.projectSlug, claims.threadId)
+    let set = this.idsByKey.get(k)
+    if (!set) {
+      set = new Set()
+      this.idsByKey.set(k, set)
+    }
+    set.add(claims.tokenId)
+  }
+
+  recordRawToken(
+    rpcAuth: ProjectRpcAuthService,
+    rawToken: string | undefined,
+  ): string | null {
+    const claims = rpcAuth.verifyToken(rawToken)
+    if (!claims) return null
+    this.recordClaims(claims)
+    return claims.tokenId
+  }
+
+  forgetToken(projectSlug: string, threadId: string, tokenId: string): void {
+    const k = this.key(projectSlug, threadId)
+    const set = this.idsByKey.get(k)
+    if (!set) return
+    set.delete(tokenId)
+    if (set.size === 0) this.idsByKey.delete(k)
+  }
+
+  revokeSupersededThreadTokens(
+    rpcAuth: ProjectRpcAuthService,
+    projectSlug: string,
+    threadId: string,
+    keepTokenId: string,
+  ): void {
+    const k = this.key(projectSlug, threadId)
+    const existing = this.idsByKey.get(k)
+    if (!existing) return
+    for (const tokenId of [...existing]) {
+      if (tokenId === keepTokenId) continue
+      rpcAuth.revokeToken(tokenId)
+      existing.delete(tokenId)
+    }
+    if (existing.size === 0) this.idsByKey.delete(k)
+  }
+}
+
 export async function acquireAndInitRuntimeLock(input: {
   store: ProjectStore
   rpcAuth: ProjectRpcAuthService
+  tokenTracker?: ProjectThreadTokenTracker
   lockOptions?: Omit<ProjectsControllerLockOptions, 'owner'>
   controllerOwner: string
   isDisposed: () => boolean
@@ -51,6 +115,11 @@ export async function acquireAndInitRuntimeLock(input: {
   try {
     await input.rpcAuth.load()
     await pruneOfflineInvalidStartupTokens(input.store, input.rpcAuth)
+    if (input.tokenTracker) {
+      for (const claims of input.rpcAuth.listPendingStartupTokens()) {
+        input.tokenTracker.recordClaims(claims)
+      }
+    }
   } catch (error) {
     input.onLockAcquired(null)
     await acquiredLock.release().catch(() => {})
@@ -225,15 +294,24 @@ export async function reconcileRpcTokensAfterPass(ctx: {
   }
 }
 
-async function resolveProjectWakeTarget(
+export async function resolveProjectWakeTarget(
   store: ProjectStore,
   snapshot: HerdrSnapshot,
   address: string,
+  fallbackTerminal?: HerdrSnapshot['terminals'][number],
 ): Promise<
   | { kind: 'main'; project: ProjectRecord }
   | { kind: 'thread'; project: ProjectRecord; thread: ProjectThreadRef }
   | null
 > {
+  const snapTerm =
+    snapshot.terminals.find((t) => t.address === address) ?? fallbackTerminal
+  const labeledSlug = snapTerm?.labels[PROJECT_LABEL_KEY]?.trim()
+  const labeledRole = snapTerm?.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
+  const isReadonlyMain =
+    labeledRole === PROJECT_MAIN_ARCHIVE_ROLE ||
+    snapTerm?.labels[PROJECT_READONLY_LABEL_KEY]?.trim() === '1'
+
   const checkProject = async (
     project: ProjectRecord,
   ): Promise<
@@ -252,12 +330,31 @@ async function resolveProjectWakeTarget(
       throw error
     }
     const matched = threads.find((t) => t.terminalAddress === address)
-    return matched ? { kind: 'thread', project, thread: matched } : null
+    if (matched) {
+      return { kind: 'thread', project, thread: matched }
+    }
+    if (
+      labeledSlug === project.slug &&
+      labeledRole === 'main' &&
+      !isReadonlyMain &&
+      !(project.previousMainSessions ?? []).some(
+        (entry) => entry.terminalAddress === address,
+      )
+    ) {
+      const activeMainLive = Boolean(
+        project.mainTerminalAddress &&
+          snapshot.terminals.find(
+            (t) => t.address === project.mainTerminalAddress,
+          )?.state === 'live',
+      )
+      if (!activeMainLive) {
+        return { kind: 'main', project }
+      }
+    }
+    return null
   }
 
   // Fast path: inspect the labeled project directly when `vela.project` is present.
-  const snapTerm = snapshot.terminals.find((t) => t.address === address)
-  const labeledSlug = snapTerm?.labels[PROJECT_LABEL_KEY]?.trim()
   if (labeledSlug) {
     const project = await store.getProject(labeledSlug).catch((error) => {
       if (isMissingProjectError(error)) return null
@@ -349,5 +446,210 @@ export function createProjectSleepWakeDelegate(input: {
       woken: false,
       reason: woken.woken ? 'not_sleeping' : woken.reason,
     }
+  }
+}
+
+const PROJECT_IDENTITY_LABELS_CLEAR: Readonly<Record<string, string>> = {
+  [PROJECT_LABEL_KEY]: '',
+  [PROJECT_ROLE_LABEL_KEY]: '',
+  [PROJECT_THREAD_LABEL_KEY]: '',
+  [PROJECT_ID_LABEL_KEY]: '',
+  [PROJECT_READONLY_LABEL_KEY]: '',
+}
+
+type PendingSupersededDetach = {
+  clearLabels: boolean
+  removeTerminal: boolean
+  machine: string | null
+  createdMs: number
+  identity: string
+  projectSlug: string | null
+  threadLabel: string | null
+}
+
+function matchesSupersededTerminal(
+  term: HerdrTerminal,
+  state: PendingSupersededDetach,
+): boolean {
+  if (state.machine !== term.machine) return false
+  if (
+    state.createdMs > 0 &&
+    term.created_ms > 0 &&
+    term.created_ms !== state.createdMs
+  ) {
+    return false
+  }
+  if (state.identity && term.identity && term.identity !== state.identity) {
+    return false
+  }
+  if (state.removeTerminal && term.state === 'live') {
+    return false
+  }
+  if (state.clearLabels) {
+    const termSlug = term.labels[PROJECT_LABEL_KEY]?.trim() || null
+    const termThread = term.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || null
+    if (termSlug !== state.projectSlug) return false
+    if (state.threadLabel !== null && termThread !== state.threadLabel) {
+      return false
+    }
+  }
+  return true
+}
+
+export type SupersededTerminalDetacher = {
+  detach(sourceTerminal: HerdrTerminal, spawnedAddress: string): Promise<void>
+  forgetAddress(address: string): void
+  isPendingSuperseded(terminal: HerdrTerminal): boolean
+  prepareReconcileSnapshot(snapshot: HerdrSnapshot): Promise<HerdrSnapshot>
+  clear(): void
+}
+
+/**
+ * Tracks superseded Project terminals whose `vela.project*` label removal or
+ * finished-terminal cleanup failed transiently, masking them from
+ * `reconcileProjects` and retrying detachment once the host/machine is
+ * connected — fingerprinted by terminal instance so recycled `hc` addresses
+ * after a fresh daemon restart are never touched.
+ */
+export function createSupersededTerminalDetacher(deps: {
+  herdr: ProjectRuntimeHerdrHost
+  sleepPolicy: ProjectSleepPolicy
+  reportBackgroundError: (cause: unknown) => void
+}): SupersededTerminalDetacher {
+  const pending = new Map<string, PendingSupersededDetach>()
+
+  const reportError = (action: string, address: string, cause: unknown) => {
+    deps.reportBackgroundError(
+      new Error(
+        `Failed to ${action} superseded terminal "${address}": ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        { cause },
+      ),
+    )
+  }
+
+  const tryDetachAddress = async (
+    address: string,
+    state: PendingSupersededDetach,
+  ): Promise<void> => {
+    if (state.clearLabels) {
+      try {
+        await deps.herdr.client.label(address, {
+          ...PROJECT_IDENTITY_LABELS_CLEAR,
+        })
+        state.clearLabels = false
+      } catch (cause) {
+        if (isTerminalNotFoundError(cause)) {
+          pending.delete(address)
+          return
+        }
+        reportError('clear Project labels on', address, cause)
+        pending.set(address, state)
+        return
+      }
+    }
+    if (state.removeTerminal) {
+      if (deps.herdr.client.rm) {
+        try {
+          await deps.herdr.client.rm(address)
+          state.removeTerminal = false
+          pending.delete(address)
+          return
+        } catch (cause) {
+          if (isTerminalNotFoundError(cause)) {
+            pending.delete(address)
+            return
+          }
+          reportError('remove finished', address, cause)
+          pending.set(address, state)
+          return
+        }
+      }
+      state.removeTerminal = false
+    }
+    if (!state.clearLabels && !state.removeTerminal) {
+      pending.delete(address)
+    } else {
+      pending.set(address, state)
+    }
+  }
+
+  return {
+    async detach(
+      sourceTerminal: HerdrTerminal,
+      spawnedAddress: string,
+    ): Promise<void> {
+      deps.sleepPolicy.forgetSleepingTerminal(sourceTerminal.address)
+      if (spawnedAddress === sourceTerminal.address) return
+      const state: PendingSupersededDetach = {
+        clearLabels: true,
+        removeTerminal: sourceTerminal.state !== 'live',
+        machine: sourceTerminal.machine,
+        createdMs: sourceTerminal.created_ms,
+        identity: sourceTerminal.identity,
+        projectSlug: sourceTerminal.labels[PROJECT_LABEL_KEY]?.trim() || null,
+        threadLabel:
+          sourceTerminal.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || null,
+      }
+      pending.set(sourceTerminal.address, state)
+      await tryDetachAddress(sourceTerminal.address, state)
+    },
+    forgetAddress(address: string): void {
+      pending.delete(address)
+    },
+    isPendingSuperseded(terminal: HerdrTerminal): boolean {
+      const state = pending.get(terminal.address)
+      return Boolean(state && matchesSupersededTerminal(terminal, state))
+    },
+    async prepareReconcileSnapshot(
+      snapshot: HerdrSnapshot,
+    ): Promise<HerdrSnapshot> {
+      if (pending.size === 0 || snapshot.connection !== 'connected') {
+        return snapshot
+      }
+      const connectedMachines = new Set(
+        snapshot.machines
+          .filter((m) => m.state === 'connected')
+          .map((m) => m.name),
+      )
+      const maskedLabels = new Set<string>()
+      const maskedRemoved = new Set<string>()
+      for (const [address, state] of [...pending.entries()]) {
+        const machineConnected =
+          state.machine === null || connectedMachines.has(state.machine)
+        const term = snapshot.terminals.find((t) => t.address === address)
+        if (!term) {
+          if (machineConnected) pending.delete(address)
+          continue
+        }
+        if (!matchesSupersededTerminal(term, state)) {
+          pending.delete(address)
+          continue
+        }
+        maskedLabels.add(address)
+        if (state.removeTerminal) maskedRemoved.add(address)
+        if (machineConnected) {
+          await tryDetachAddress(address, state)
+        }
+      }
+      if (maskedLabels.size === 0 && maskedRemoved.size === 0) return snapshot
+      return {
+        ...snapshot,
+        terminals: snapshot.terminals
+          .filter((t) => !maskedRemoved.has(t.address))
+          .map((t) => {
+            if (!maskedLabels.has(t.address)) return t
+            const nextLabels = { ...t.labels }
+            for (const key of Object.keys(PROJECT_IDENTITY_LABELS_CLEAR)) {
+              delete nextLabels[key]
+            }
+            return { ...t, labels: nextLabels }
+          }),
+      }
+    },
+    clear(): void {
+      pending.clear()
+    },
   }
 }

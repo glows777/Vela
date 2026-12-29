@@ -7,6 +7,8 @@
 import type { Message } from '../../shared/bridge.ts'
 import {
   encodeApprovalPromptKey,
+  isAgyWriteInLabel,
+  isFreeTextPlaceholderLabel,
   rowOfApprovalOption,
   sameScrolledApprovalList,
 } from '../../shared/herdr-approval-scroll.ts'
@@ -101,7 +103,7 @@ function optionFreeTextFlag(
   options: readonly HerdrApprovalOption[],
   hasSubmit: boolean,
 ): boolean {
-  if (option.label.startsWith('Type something')) return true
+  if (isFreeTextPlaceholderLabel(option.label)) return true
   if (!hasSubmit || option.checked === undefined) return false
   let lastChecked = -1
   for (let k = 0; k < options.length; k++) {
@@ -471,7 +473,9 @@ function promptOptionKey(
           : o.checked
             ? 'true'
             : 'false'
-      return `${o.number ?? ''}\0${o.label}\0${checked}`
+      const label =
+        !includeChecked && isAgyWriteInLabel(o.label) ? 'Write-in...' : o.label
+      return `${o.number ?? ''}\0${label}\0${checked}`
     })
     .join('\x01')
 }

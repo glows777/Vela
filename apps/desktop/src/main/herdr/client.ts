@@ -44,6 +44,8 @@ import {
   buildReconciledHerdrSnapshot,
   collectConnectedDocTargets,
   createEmptyHerdrOverlays,
+  fetchAndApplyHerdrDoc,
+  type HerdrArbitratedStatusOverride,
   type HerdrClientConfig,
   type HerdrClientOverlays,
   type HerdrMapOverlayKey,
@@ -51,6 +53,8 @@ import {
   HerdrSnapshotCoalescer,
   type HerdrSnapshotDeltaUpdate,
   isCoalescedHerdrEventType,
+  normalizeFetchedMachines,
+  normalizeFetchedTemplates,
   resetVolatileHerdrOverlays,
   resolveHerdrClientConfig,
 } from './client-snapshot.ts'
@@ -77,10 +81,7 @@ import {
 import { LineReader } from './framing.ts'
 import {
   applyTerminalEvent,
-  normalizeMachine,
-  normalizeTemplate,
   normalizeTerminal,
-  parseHerdrAppDoc,
   parseHerdrEventLine,
 } from './model.ts'
 import { isHerdrAppAvailable } from './open-herdr.ts'
@@ -217,6 +218,11 @@ export class HerdrClient {
     return this.snapshot
   }
 
+  /** Unprojected raw terminals as reported by `herdr-core` before host overlays. */
+  getRawTerminals(): Iterable<HerdrTerminal> {
+    return this.terminals.values()
+  }
+
   subscribe(listener: (snapshot: HerdrSnapshot) => void): () => void {
     this.listeners.add(listener)
     return () => void this.listeners.delete(listener)
@@ -273,6 +279,11 @@ export class HerdrClient {
   }
   setDisconnected(next: Readonly<Record<string, HerdrDisconnectedInfo>>): void {
     this.setMapOverlay('disconnected', next, true)
+  }
+  setStatusOverrides(
+    next: Readonly<Record<string, HerdrArbitratedStatusOverride>>,
+  ): void {
+    this.setMapOverlay('statusOverrides', next, true)
   }
   setActiveSubagents(
     next: Readonly<Record<string, HerdrActiveSubagentsState>>,
@@ -633,21 +644,13 @@ export class HerdrClient {
     ) {
       return
     }
-    if (
-      machinesRes.status === 'fulfilled' &&
-      Array.isArray(machinesRes.value?.machines)
-    ) {
-      this.machines = machinesRes.value.machines
-        .map((entry) => normalizeMachine(entry))
-        .filter((m): m is HerdrMachine => m !== null)
+    if (machinesRes.status === 'fulfilled') {
+      const next = normalizeFetchedMachines(machinesRes.value?.machines)
+      if (next) this.machines = next
     }
-    if (
-      templatesRes.status === 'fulfilled' &&
-      Array.isArray(templatesRes.value?.templates)
-    ) {
-      this.templates = templatesRes.value.templates
-        .map(normalizeTemplate)
-        .filter((t): t is HerdrTemplate => t !== null)
+    if (templatesRes.status === 'fulfilled') {
+      const next = normalizeFetchedTemplates(templatesRes.value?.templates)
+      if (next) this.templates = next
     }
     const targets = collectConnectedDocTargets(
       this.machines,
@@ -664,27 +667,19 @@ export class HerdrClient {
     transport: HerdrTransport,
     machine: string | null,
   ): Promise<void> {
-    const key = machine ?? ''
-    const gen = ++this.docGen
-    const params: Record<string, unknown> = { name: HERDR_APP_DOC }
-    if (machine !== null) params.on = machine
-    try {
-      const result = await transport.call<{
-        value?: unknown
-        version?: number
-      }>('doc.get', params)
-      if (this.stopped || this.transport !== transport) return
-      if (gen < (this.appliedDocGen.get(key) ?? 0)) return
-      this.appliedDocGen.set(key, gen)
-      const version = typeof result?.version === 'number' ? result.version : 0
-      this.docs = {
-        ...this.docs,
-        [key]: parseHerdrAppDoc(machine, result?.value, version),
-      }
-      this.emitSnapshot()
-    } catch {
-      // If disconnected, reconnect refreshes everything; otherwise keep prior doc.
-    }
+    await fetchAndApplyHerdrDoc({
+      call: (method, args) => transport.call(method, args),
+      docName: HERDR_APP_DOC,
+      machine,
+      gen: ++this.docGen,
+      isCurrent: () => !this.stopped && this.transport === transport,
+      appliedDocGen: this.appliedDocGen,
+      getDocs: () => this.docs,
+      setDocs: (next) => {
+        this.docs = next
+      },
+      onApplied: () => this.emitSnapshot(),
+    })
   }
 
   private handleTransportClose(

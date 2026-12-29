@@ -32,6 +32,7 @@ import {
 import { SeenTracker } from './labels.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
 import type { HerdrPermissionService } from './permission-service.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { invalidateRemoteMachineLook } from './remote-look.ts'
 import {
@@ -97,6 +98,9 @@ export type HerdrRuntime = {
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
   setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
+  setProjectTerminalReplacer(
+    replacer: HerdrProjectTerminalReplacer | null,
+  ): void
   dispose(): void
 }
 
@@ -212,6 +216,7 @@ export function createHerdrRuntime(
     snoozeService,
     ongoingService,
     activeSubagentsService,
+    agyStatusArbitrator,
     disconnectedService,
     transportRetryService,
     scheduledSendService,
@@ -269,6 +274,7 @@ export function createHerdrRuntime(
     snoozeService.forgetTerminal(address)
     ongoingService.forgetTerminal(address)
     activeSubagentsService.forgetTerminal(address)
+    agyStatusArbitrator.forgetTerminal(address)
     disconnectedService.forgetTerminal(address)
     transportRetryService.cancel(address)
     intelligenceService.replySuggestionService.cancelTerminal(address)
@@ -326,6 +332,7 @@ export function createHerdrRuntime(
     snoozeService.observeSnapshot(snapshot)
     ongoingService.observeSnapshot(snapshot)
     activeSubagentsService.observeSnapshot(snapshot)
+    agyStatusArbitrator.observeSnapshot(snapshot)
     disconnectedService.observeSnapshot(snapshot)
     transportRetryService.observeSnapshot(snapshot)
     sessionTitleService.observeSnapshot(snapshot)
@@ -438,6 +445,7 @@ export function createHerdrRuntime(
         sleepService.setPaused(true)
         ongoingService.setPaused(true)
         activeSubagentsService.setPaused(true)
+        agyStatusArbitrator.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         archiveService.setPaused(true)
@@ -451,6 +459,7 @@ export function createHerdrRuntime(
         sleepService.setPaused(false)
         ongoingService.setPaused(false)
         activeSubagentsService.setPaused(false)
+        agyStatusArbitrator.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
         archiveService.setPaused(false)
@@ -480,6 +489,7 @@ export function createHerdrRuntime(
     getSettings: services.getSettings,
     saveSettings: services.saveSettings,
     setProjectMainSendDecorator: services.setProjectMainSendDecorator,
+    setProjectTerminalReplacer: services.setProjectTerminalReplacer,
     dispose(): void {
       if (disposed) return
       disposed = true

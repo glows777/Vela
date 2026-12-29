@@ -827,4 +827,134 @@ describe('HerdrNotificationController', () => {
     expect(presentCalls).toBe(0)
     controller.dispose()
   })
+
+  test('G1: suppresses false Agy Needs input notifications and converts working -> false-blocked into a single Finished alert', async () => {
+    const shown: HerdrNotificationPayload[] = []
+    let blockedClassification:
+      | 'blocked'
+      | 'false-blocked-busy'
+      | 'false-blocked-done' = 'false-blocked-done'
+
+    const controller = new HerdrNotificationController({
+      present: (payload) => {
+        shown.push(payload)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      classifyBlockedAlert: async () => blockedClassification,
+      resolvePreview: async (_terminal, alertState) =>
+        alertState === 'done'
+          ? 'Completed CI diagnosis with 4 recommendations.'
+          : 'Run command?',
+      env: {},
+    })
+
+    const agyWorking = makeTerminal({
+      address: 't1md',
+      engine: 'agy',
+      title: 'cicd',
+      status: { state: 'working', app: 'agy' },
+      status_ms: 100,
+      turn: 114,
+    })
+    controller.observeSnapshot(makeSnapshot([agyWorking]))
+
+    // 1. working -> false-blocked-done emits 'done' ('Finished') ONCE and suppresses 'blocked' ('Needs input')
+    const agyFalseBlocked = {
+      ...agyWorking,
+      status: { state: 'blocked', app: 'agy', kind: 'permission' },
+      status_ms: 200,
+    }
+    controller.observeSnapshot(makeSnapshot([agyFalseBlocked]))
+    await waitUntil(() => shown.length >= 1, 'converted done notification')
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({
+      address: 't1md',
+      state: 'done',
+      stateLabel: 'Finished',
+      body: 'Completed CI diagnosis with 4 recommendations.',
+    })
+
+    // Host overlay later projecting 'done' on the same turn/status_ms MUST NOT emit a duplicate 'done' alert
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyFalseBlocked,
+          status: { state: 'done', app: 'agy' },
+        },
+      ]),
+    )
+    await Bun.sleep(20)
+    expect(shown).toHaveLength(1)
+
+    // 2. idle -> false-blocked-done suppresses 'blocked' WITHOUT emitting a spurious 'done'
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyWorking,
+          status: { state: 'idle', app: 'agy' },
+          status_ms: 300,
+          turn: 115,
+        },
+      ]),
+    )
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyWorking,
+          status: { state: 'blocked', app: 'agy', kind: 'permission' },
+          status_ms: 350,
+          turn: 115,
+        },
+      ]),
+    )
+    await Bun.sleep(25)
+    expect(shown).toHaveLength(1)
+
+    // 3. working -> false-blocked-busy suppresses 'blocked' and preserves 'working' so real 'done' still notifies!
+    blockedClassification = 'false-blocked-busy'
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyWorking,
+          status: { state: 'working', app: 'agy' },
+          status_ms: 400,
+          turn: 116,
+        },
+      ]),
+    )
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyWorking,
+          status: { state: 'blocked', app: 'agy', kind: 'permission' },
+          status_ms: 450,
+          turn: 116,
+        },
+      ]),
+    )
+    await Bun.sleep(25)
+    expect(shown).toHaveLength(1)
+
+    controller.observeSnapshot(
+      makeSnapshot([
+        {
+          ...agyWorking,
+          status: { state: 'done', app: 'agy' },
+          status_ms: 500,
+          turn: 116,
+        },
+      ]),
+    )
+    await waitUntil(
+      () => shown.length >= 2,
+      'real done after false-blocked-busy',
+    )
+    expect(shown).toHaveLength(2)
+    expect(shown[1]?.state).toBe('done')
+
+    controller.dispose()
+  })
 })

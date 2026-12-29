@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
+import { APPROVAL_FOLLOW_UP_DELAYS_MS } from '../src/renderer/herdr/use-herdr-approval-poll.ts'
 import type {
   DesktopBridge,
   Message,
@@ -1384,4 +1385,118 @@ test('#1274 Electron UI: AskUserQuestion keeps preceding analysis outside step r
     { live: 'false', expanded: 'false', full: null },
     { live: 'true', expanded: 'true', full: 'false' },
   ])
+
+  // 5. G1 + G2 + G10:
+  //    - G1: false-blocked (`getApproval -> null`) renders ZERO empty red approval box and unlocks actions
+  //    - G2: clicking `Write-in...` opens inline input with empty draft `""` (not `"Write-in..."`)
+  //    - G10: `[150, 350, 700, 1500]ms` follow-up poll catches Question 1/2 -> 2/2 arriving at ~650ms
+  expect(APPROVAL_FOLLOW_UP_DELAYS_MS).toEqual([150, 350, 700, 1_500])
+
+  await page.evaluate(() => {
+    const api = window.__b2UxTest!
+    api.setBlockedApproval(null)
+    api.setTerminalStatus('t-claude', {
+      state: 'blocked',
+      app: 'agy',
+      kind: 'permission',
+    })
+  })
+  await page.waitForTimeout(420)
+  expect(await page.locator('[data-herdr-approval="t-claude"]').count()).toBe(0)
+
+  // G2 + G10: Question 1/2 with `3. Write-in...` -> empty draft -> submit -> Question 2/2 arrives 650ms later
+  const q1WriteIn: HerdrApprovalSnapshot = {
+    address: 't-claude',
+    foregroundPid: 3001,
+    turn: 9,
+    statusKind: 'question',
+    observedAtMs: Date.now(),
+    promptKey: 'agy-q1-of-2',
+    parsed: {
+      kind: 'question',
+      mode: 'numbered',
+      title: 'Question 1/2: Which colour?',
+      screen: 'Question 1/2: Which colour?',
+      cursor: 0,
+      cancel: true,
+      options: [
+        {
+          number: '1',
+          label: 'Red',
+          keys: ['1', 'enter'],
+          selected: true,
+          primary: true,
+        },
+        {
+          number: '2',
+          label: 'Blue',
+          keys: ['2', 'enter'],
+        },
+        {
+          number: '3',
+          label: 'Write-in...',
+          keys: ['3', 'enter'],
+          freeText: true,
+        },
+      ],
+    },
+  }
+  const q2FollowUp: HerdrApprovalSnapshot = {
+    ...q1WriteIn,
+    observedAtMs: Date.now() + 700,
+    promptKey: 'agy-q2-of-2',
+    parsed: {
+      ...q1WriteIn.parsed,
+      title: 'Question 2/2: Which size?',
+      screen: 'Question 2/2: Which size?',
+      options: [
+        {
+          number: '1',
+          label: 'Compact',
+          keys: ['1', 'enter'],
+          selected: true,
+          primary: true,
+        },
+        {
+          number: '2',
+          label: 'Full',
+          keys: ['2', 'enter'],
+        },
+      ],
+    },
+  }
+
+  await page.evaluate((snap) => {
+    const api = window.__b2UxTest!
+    api.setBlockedApproval(snap)
+    api.setTerminalStatus('t-claude', {
+      state: 'blocked',
+      app: 'agy',
+      kind: 'question',
+      msg: 'Question 1/2',
+    })
+  }, q1WriteIn)
+
+  await page
+    .getByRole('heading', { name: 'Question 1/2: Which colour?' })
+    .waitFor()
+  await page.locator('[data-herdr-approval-option="2"]').click()
+  const writeInInput = page.locator(
+    '[data-herdr-approval-inline-edit="true"] input',
+  )
+  await writeInInput.waitFor()
+  expect(await writeInInput.inputValue()).toBe('')
+
+  // Schedule Question 2/2 to land 650ms after answer (beyond legacy 480ms window, caught by 700ms/1500ms step)
+  await page.evaluate((nextSnap) => {
+    setTimeout(() => {
+      window.__b2UxTest!.setBlockedApproval(nextSnap)
+    }, 650)
+  }, q2FollowUp)
+  await writeInInput.fill('teal 2')
+  await writeInInput.press('Enter')
+
+  await page
+    .getByRole('heading', { name: 'Question 2/2: Which size?' })
+    .waitFor({ timeout: 3_000 })
 }, 45_000)
