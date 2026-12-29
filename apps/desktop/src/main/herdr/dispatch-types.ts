@@ -20,6 +20,7 @@ import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
 import type { HerdrModelServiceLike } from './model-ipc.ts'
 import type { HerdrPermissionServiceLike } from './permission-service.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
 import type { HerdrRewindServiceLike } from './rewind.ts'
 import type { HerdrScheduledSendServiceLike } from './scheduled-send.ts'
@@ -84,4 +85,6 @@ export type HerdrDispatchExtras = {
   launchTerminal?: (input: HerdrRunInput) => Promise<HerdrTerminal>
   withPtyReclamation?: <T>(action: () => Promise<T>) => Promise<T>
   prepareProjectMainSend?: HerdrMainSendDecorator
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
+  onTerminalRelaunched?: (oldAddress: string, newAddress: string) => void
 }

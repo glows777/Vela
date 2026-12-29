@@ -42,12 +42,14 @@ import {
   parseScreenDisconnected,
 } from './pane-disconnected.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { validateSafeLocalPiPath } from './resume-terminal.ts'
 import {
   formatVelaSessionLabel,
   resolveTerminalSessionIdentity,
 } from './session-identity.ts'
 import { isRestingTerminal } from './shell-rest.ts'
+import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 const DEFAULT_RECONNECT_TIMEOUT_MS = 12_000
 const DEFAULT_POLL_MS = 150
@@ -59,7 +61,11 @@ type HerdrDisconnectedClient = DisconnectedReconnectClient & {
 
 export type HerdrDisconnectedServiceOptions = {
   client: HerdrDisconnectedClient
-  launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  launchTerminal: (
+    input: HerdrRunInput,
+    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
+  ) => Promise<HerdrTerminal>
+  replaceProjectTerminal?: HerdrProjectTerminalReplacer
   resumeFinishedTerminal?: (
     address: string,
   ) => Promise<HerdrResumeTerminalResult>
@@ -724,6 +730,7 @@ export class HerdrDisconnectedService {
       safePiPath,
       settings: this.opts.getSettings?.(),
       launchTerminal: this.opts.launchTerminal,
+      replaceProjectTerminal: this.opts.replaceProjectTerminal,
     })
     this.clearProbeRetry(address)
     if (spawned.address !== address) {

@@ -465,7 +465,7 @@ export async function reclaimProjectTerminalZeroPty(
  * explicit permission mode observed on the prior terminal (`ask` or `bypass` /
  * bypass argv flags) before falling back to `defaultBypass`.
  */
-function resolveWakeBypassPermissions(
+export function resolveWakeBypassPermissions(
   currentTerm: { labels?: Record<string, string> } | null | undefined,
   allowedFlags: readonly string[],
   defaultBypass: boolean | null | undefined,
