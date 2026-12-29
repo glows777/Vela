@@ -55,7 +55,11 @@ import {
   togglePinProjectThreadV2,
   wakeProjectThreadV2,
 } from './projects-actions.ts'
-import { getProjectsBridge, setThreadTodoSummary } from './projects-store.ts'
+import {
+  getProjectsBridge,
+  setThreadTodoSummary,
+  splitProjectKey,
+} from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
 import {
   buildDrilldownTranscriptView,
@@ -70,6 +74,7 @@ export { buildDrilldownTranscriptView, NativeTodoList }
 
 export function ThreadDrilldown({
   projectSlug,
+  isRemoteProject = false,
   thread,
   terminal,
   sleeping = false,
@@ -81,6 +86,7 @@ export function ThreadDrilldown({
   onOpenFullscreen,
 }: {
   projectSlug: string
+  isRemoteProject?: boolean
   thread: ProjectThreadRef
   terminal?: HerdrTerminal
   sleeping?: boolean
@@ -92,6 +98,8 @@ export function ThreadDrilldown({
   onOpenFullscreen: () => void
 }) {
   const { t } = useI18n()
+  const parsedProject = splitProjectKey(projectSlug)
+  const isRemote = isRemoteProject || parsedProject.isRemote
   const [viewMode, setViewMode] =
     useState<ProjectConversationViewMode>(initialViewMode)
   const [trackedThreadId, setTrackedThreadId] = useState(thread.id)
@@ -206,13 +214,18 @@ export function ThreadDrilldown({
     setLoadingRead(true)
     setReadError(null)
     void bridge
-      .read({ projectSlug, threadId: thread.id, limit: 80 })
+      .read({
+        projectSlug: parsedProject.projectSlug,
+        ...(parsedProject.hostId ? { hostId: parsedProject.hostId } : {}),
+        threadId: thread.id,
+        limit: 80,
+      })
       .then((view) => {
         if (cancelled) return
         setReadMessages(view.messages ?? [])
         setReadError(null)
         if (view.todo !== undefined) {
-          setThreadTodoSummary(projectSlug, thread.id, view.todo)
+          setThreadTodoSummary(parsedProject.key, thread.id, view.todo)
         }
       })
       .catch((cause) => {
@@ -224,7 +237,14 @@ export function ThreadDrilldown({
     return () => {
       cancelled = true
     }
-  }, [projectSlug, thread.id, thread.updatedAt, readSeq])
+  }, [
+    parsedProject.hostId,
+    parsedProject.key,
+    parsedProject.projectSlug,
+    thread.id,
+    thread.updatedAt,
+    readSeq,
+  ])
 
   useOverlayLayer({
     id: `project-thread-drilldown-${projectSlug}-${thread.id}`,
@@ -346,7 +366,10 @@ export function ThreadDrilldown({
   const isDone = thread.status === 'done'
   const isWorktreeCleaned = isDone && Boolean(thread.worktreeCleanedAt)
   const canCleanupWorktree =
-    isDone && Boolean(thread.worktreePath?.trim()) && !thread.worktreeCleanedAt
+    !isRemote &&
+    isDone &&
+    Boolean(thread.worktreePath?.trim()) &&
+    !thread.worktreeCleanedAt
   const showReadError = Boolean(
     readError && !(liveTranscript.state?.messages.length ?? 0),
   )

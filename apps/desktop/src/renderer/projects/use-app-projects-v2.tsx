@@ -1,8 +1,10 @@
 /**
- * App-level Projects v2 integration hook extracted from `app.tsx` so `app.tsx`
- * stays strictly below 800 lines while cleanly wiring Projects v2 routing,
- * sidebar badges, `NewProjectV2Dialog`, `ProjectSettingsV2Dialog`,
- * `Move to Project…` adoption, `⌘K` palette context, and coalesced HUD clicks.
+ * App-level Projects v2/v3 integration hook extracted from `app.tsx` so
+ * `app.tsx` stays strictly below 800 lines while cleanly wiring multi-host
+ * Projects routing (`ProjectKey`: local `<slug>`, remote `@<hostId>/<slug>`),
+ * sidebar groups & badges, host-targeted `NewProjectV2Dialog`,
+ * `ProjectSettingsV2Dialog`, same-host `Move to Project…` adoption, `⌘K`
+ * palette context, and cross-host HUD clicks.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -12,7 +14,13 @@ import {
   PROJECT_ROLE_LABEL_KEY,
   type ProjectRecord,
 } from '../../shared/projects.ts'
-import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
+import {
+  formatProjectKey,
+  isLocalProjectHostId,
+  type ProjectKey,
+  parseBridgeTerminalAddress,
+  parseProjectKey,
+} from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import type { View } from '../frame/view-history.ts'
 import { getHerdrSnapshot, useHerdrSelector } from '../herdr/herdr-store.ts'
@@ -27,6 +35,7 @@ import {
   getProjectsBridge,
   getProjectsStoreSnapshot,
   hasProjectsV2Bridge,
+  projectRecordKey,
   setProjectOverviewOpen,
   shallowEqual,
   startProjectsStore,
@@ -34,6 +43,10 @@ import {
   updateProjectsStoreState,
   useProjectsSelector,
 } from './projects-store.ts'
+import {
+  startRemoteHostsStore,
+  useRemoteHostsSelector,
+} from './remote-hosts-store.ts'
 import { SidebarProjectsV2 } from './sidebar-projects.tsx'
 
 export function useAppProjectsV2({
@@ -45,8 +58,9 @@ export function useAppProjectsV2({
 }) {
   const hasBridge = hasProjectsV2Bridge()
   const [creatingV2, setCreatingV2] = useState(false)
-  const [initialThreadBySlug, setInitialThreadBySlug] = useState<
-    Record<string, { threadId: string | null; seq: number }>
+  const [creatingHostId, setCreatingHostId] = useState<string | null>(null)
+  const [initialThreadByKey, setInitialThreadByKey] = useState<
+    Record<ProjectKey, { threadId: string | null; seq: number }>
   >({})
   const threadJumpSeqRef = useRef(0)
   const [moveTerminalTarget, setMoveTerminalTarget] = useState<{
@@ -54,32 +68,33 @@ export function useAppProjectsV2({
     title: string
   } | null>(null)
   const [settingsTarget, setSettingsTarget] = useState<{
-    slug: string
+    slug: ProjectKey
     tab: ProjectSettingsV2Tab
   } | null>(null)
 
   useEffect(() => {
     if (hasBridge) {
+      startRemoteHostsStore()
       startProjectsStore()
     }
   }, [hasBridge])
 
-  const prevProjectSlugRef = useRef<string | null>(
+  const prevProjectKeyRef = useRef<ProjectKey | null>(
     view.name === 'project-v2' ? view.slug : null,
   )
   useEffect(() => {
     if (!hasBridge) return
-    const nextSlug = view.name === 'project-v2' ? view.slug : null
-    const prevSlug = prevProjectSlugRef.current
-    if (prevSlug && prevSlug !== nextSlug) {
-      setProjectMainMessagesDraft(prevSlug, null, false)
-      reportProjectPresenceView(prevSlug, {
+    const nextKey = view.name === 'project-v2' ? view.slug : null
+    const prevKey = prevProjectKeyRef.current
+    if (prevKey && prevKey !== nextKey) {
+      setProjectMainMessagesDraft(prevKey, null, false)
+      reportProjectPresenceView(prevKey, {
         view: 'none',
         threadId: null,
         hasMainDraft: false,
       })
     }
-    prevProjectSlugRef.current = nextSlug
+    prevProjectKeyRef.current = nextKey
   }, [hasBridge, view])
 
   const projectsCore = useProjectsSelector(
@@ -91,6 +106,10 @@ export function useAppProjectsV2({
             projects: snap.projects,
           }
         : { ready: true, error: null, projects: [] },
+    shallowEqual,
+  )
+  const remoteHostsCore = useRemoteHostsSelector(
+    (snap) => ({ ready: snap.ready, hosts: snap.hosts }),
     shallowEqual,
   )
 
@@ -105,37 +124,45 @@ export function useAppProjectsV2({
   )
 
   const openProjectV2 = useCallback(
-    (slug: string, threadId?: string) => {
+    (projectKey: ProjectKey, threadId?: string) => {
       const seq = ++threadJumpSeqRef.current
-      if (threadId) setProjectOverviewOpen(slug, true)
-      setInitialThreadBySlug((prev) => ({
+      if (threadId) setProjectOverviewOpen(projectKey, true)
+      setInitialThreadByKey((prev) => ({
         ...prev,
-        [slug]: { threadId: threadId ?? null, seq },
+        [projectKey]: { threadId: threadId ?? null, seq },
       }))
-      navigate({ name: 'project-v2', slug })
+      navigate({ name: 'project-v2', slug: projectKey })
     },
     [navigate],
   )
 
-  // Handle coalesced Desktop Notification HUD click -> jump straight to Project/Thread.
+  const openNewProjectV2 = useCallback((hostId?: string) => {
+    setCreatingHostId(hostId && !isLocalProjectHostId(hostId) ? hostId : null)
+    setCreatingV2(true)
+  }, [])
+
+  const handleCreatingChange = useCallback((open: boolean) => {
+    setCreatingV2(open)
+    if (!open) setCreatingHostId(null)
+  }, [])
+
+  // Handle coalesced Desktop Notification HUD click (local & remote hosts) -> jump straight to Project/Thread.
   useEffect(() => {
     if (!hasBridge) return
     const bridge = getProjectsBridge()
     if (!bridge) return
     return bridge.onEvent((event) => {
-      if (
-        event.type === 'navigate_project' &&
-        isLocalProjectHostId(event.hostId)
-      ) {
-        openProjectV2(event.projectSlug, event.threadId)
+      if (event.type === 'navigate_project') {
+        const key = formatProjectKey(event.hostId, event.projectSlug)
+        openProjectV2(key, event.threadId)
       }
     })
   }, [hasBridge, openProjectV2])
 
   const handleProjectV2Removed = useCallback(
-    (slug: string) => {
-      setSettingsTarget((cur) => (cur?.slug === slug ? null : cur))
-      if (view.name === 'project-v2' && view.slug === slug) {
+    (projectKey: ProjectKey) => {
+      setSettingsTarget((cur) => (cur?.slug === projectKey ? null : cur))
+      if (view.name === 'project-v2' && view.slug === projectKey) {
         navigate({ name: 'home' })
       }
     },
@@ -148,8 +175,22 @@ export function useAppProjectsV2({
       projectsCore.ready &&
       !projectsCore.error &&
       view.name === 'project-v2' &&
-      !projectsCore.projects.some((p) => p.slug === view.slug)
+      !projectsCore.projects.some((p) => projectRecordKey(p) === view.slug)
     ) {
+      const parsed = parseProjectKey(view.slug)
+      // Do NOT bounce away from a remote project while its host is still
+      // loading/configured (connecting/reconnecting/disconnected/auth_required)
+      // or while cached detail exists for read-only viewing.
+      if (!isLocalProjectHostId(parsed.hostId)) {
+        if (!remoteHostsCore.ready) return
+        const hostConfigured = remoteHostsCore.hosts.some(
+          (host) => host.id === parsed.hostId,
+        )
+        const hasCachedDetail = Boolean(
+          getProjectsStoreSnapshot().detailsByKey[view.slug],
+        )
+        if (hostConfigured || hasCachedDetail) return
+      }
       navigate({ name: 'home' })
     }
   }, [
@@ -157,13 +198,15 @@ export function useAppProjectsV2({
     projectsCore.ready,
     projectsCore.error,
     projectsCore.projects,
+    remoteHostsCore.ready,
+    remoteHostsCore.hosts,
     view,
     navigate,
   ])
 
   const openV2Settings = useCallback(
-    (slug: string, tab: ProjectSettingsV2Tab = 'general') => {
-      setSettingsTarget({ slug, tab })
+    (projectKey: ProjectKey, tab: ProjectSettingsV2Tab = 'general') => {
+      setSettingsTarget({ slug: projectKey, tab })
     },
     [],
   )
@@ -171,19 +214,19 @@ export function useAppProjectsV2({
   const closeV2Settings = useCallback(() => setSettingsTarget(null), [])
   const closeMoveToProject = useCallback(() => setMoveTerminalTarget(null), [])
 
-  const handoffMain = useCallback((slug: string) => {
-    void handoffProjectMain(slug).catch((cause) => {
+  const handoffMain = useCallback((projectKey: ProjectKey) => {
+    void handoffProjectMain(projectKey).catch((cause) => {
       const msg = errorMessage(cause)
       updateProjectsStoreState((prev) => {
-        const cur = prev.detailsBySlug[slug]
+        const cur = prev.detailsByKey[projectKey]
         return {
           ...prev,
-          detailErrorsBySlug: { ...prev.detailErrorsBySlug, [slug]: msg },
+          detailErrorsByKey: { ...prev.detailErrorsByKey, [projectKey]: msg },
           ...(cur
             ? {
-                detailsBySlug: {
-                  ...prev.detailsBySlug,
-                  [slug]: { ...cur, error: msg },
+                detailsByKey: {
+                  ...prev.detailsByKey,
+                  [projectKey]: { ...cur, error: msg },
                 },
               }
             : {}),
@@ -192,21 +235,23 @@ export function useAppProjectsV2({
     })
   }, [])
 
-  const toggleOverview = useCallback((slug: string) => {
-    const cur = Boolean(getProjectsStoreSnapshot().overviewOpenBySlug[slug])
-    setProjectOverviewOpen(slug, !cur)
+  const toggleOverview = useCallback((projectKey: ProjectKey) => {
+    const cur = Boolean(
+      getProjectsStoreSnapshot().overviewOpenByKey[projectKey],
+    )
+    setProjectOverviewOpen(projectKey, !cur)
   }, [])
 
   const openTerminalIfProjectMain = useCallback(
     (address: string): boolean => {
       if (!enabled) return false
-      const slug = resolveProjectMainSlugForTerminal(
+      const key = resolveProjectMainSlugForTerminal(
         address,
         getProjectsStoreSnapshot().projects,
         getHerdrSnapshot().terminals,
       )
-      if (!slug) return false
-      openProjectV2(slug)
+      if (!key) return false
+      openProjectV2(key)
       return true
     },
     [enabled, openProjectV2],
@@ -237,11 +282,11 @@ export function useAppProjectsV2({
     waitingCount,
     hasModalOpen:
       creatingV2 || Boolean(moveTerminalTarget) || Boolean(settingsTarget),
-    openNewProjectV2: () => setCreatingV2(true),
+    openNewProjectV2,
     openProjectV2,
     initialThreadRequestForView: (activeView: View) =>
       activeView.name === 'project-v2'
-        ? (initialThreadBySlug[activeView.slug] ?? null)
+        ? (initialThreadByKey[activeView.slug] ?? null)
         : null,
     openV2Settings,
     toggleOverview,
@@ -254,14 +299,14 @@ export function useAppProjectsV2({
     renderSidebarSection: (
       sidebarCurrent: string,
       showJumpBadges: boolean,
-      onNewProject: () => void,
+      onNewProject: (hostId?: string) => void,
     ) =>
       enabled ? (
         <SidebarProjectsV2
           current={sidebarCurrent}
           showJumpBadges={showJumpBadges}
           herdrTerminals={herdrTerminals}
-          onSelectProject={(slug) => openProjectV2(slug)}
+          onSelectProject={(projectKey) => openProjectV2(projectKey)}
           onNewProject={onNewProject}
           onOpenProjectSettings={openV2Settings}
           onProjectRemoved={handleProjectV2Removed}
@@ -271,8 +316,9 @@ export function useAppProjectsV2({
       enabled,
       projects: enabled ? projectsCore.projects : [],
       creating: creatingV2,
-      onCreatingChange: setCreatingV2,
-      onCreated: (slug: string) => openProjectV2(slug),
+      creatingHostId,
+      onCreatingChange: handleCreatingChange,
+      onCreated: (projectKey: ProjectKey) => openProjectV2(projectKey),
       moveTarget: moveTerminalTarget,
       onCloseMoveTarget: closeMoveToProject,
       onAdopted: openProjectV2,
@@ -287,13 +333,14 @@ export function resolveProjectMainSlugForTerminal(
   address: string,
   projects: readonly ProjectRecord[],
   terminals: readonly HerdrTerminal[],
-): string | null {
+): ProjectKey | null {
   const byMain = projects.find((p) => p.mainTerminalAddress === address)
-  if (byMain) return byMain.slug
+  if (byMain) return projectRecordKey(byMain)
   const term = terminals.find((t) => t.address === address)
   const slug = term?.labels[PROJECT_LABEL_KEY]?.trim()
   if (slug && term?.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main') {
-    return slug
+    const parsedBridge = parseBridgeTerminalAddress(address)
+    return parsedBridge ? formatProjectKey(parsedBridge.hostId, slug) : slug
   }
   return null
 }

@@ -2,6 +2,7 @@ import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ThemeAppearance } from '../shared/bridge.ts'
 import type { LocalePreference } from '../shared/i18n/index.ts'
+import { isLocalProjectHostId } from '../shared/remote-hosts.ts'
 import { styles } from './app-styles.ts'
 import {
   refresh,
@@ -55,6 +56,7 @@ import { useHerdrLaunch } from './herdr/use-herdr-launch.ts'
 import { buildHomeHerdrLaunch } from './home/home-helpers.ts'
 import { useI18n } from './i18n.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
+import { projectRecordKey } from './projects/projects-store.ts'
 import {
   needsHerdrForView,
   sidebarCurrentForView,
@@ -231,9 +233,14 @@ export function App({ resume }: { resume?: Resume }) {
     setCreatingAgent(false)
     const activeProject =
       view.name === 'project-v2'
-        ? projectsV2.projects.find((item) => item.slug === view.slug)
+        ? projectsV2.projects.find(
+            (item) => projectRecordKey(item) === view.slug,
+          )
         : undefined
-    const primaryRepo = activeProject?.repos[0]
+    const primaryRepo =
+      activeProject && isLocalProjectHostId(activeProject.hostId)
+        ? activeProject.repos[0]
+        : undefined
     setPrCheckoutPrefill(
       primaryRepo
         ? { machine: primaryRepo.machine ?? null, cwd: primaryRepo.path }
@@ -500,6 +507,7 @@ export function App({ resume }: { resume?: Resume }) {
           onLaunchHerdrAgent={handleLaunchHerdrAgent}
           onOpenProjectV2={projectsV2.openProjectV2}
           onOpenProjectV2Settings={projectsV2.openV2Settings}
+          onOpenRemoteHostsSettings={() => settingsNav.openSection('devices')}
           projectV2InitialThreadRequest={projectsV2.initialThreadRequestForView(
             view,
           )}

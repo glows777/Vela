@@ -59,6 +59,7 @@ export function AppStage({
   onLaunchHerdrAgent,
   onOpenProjectV2,
   onOpenProjectV2Settings,
+  onOpenRemoteHostsSettings,
   projectV2InitialThreadRequest,
   onToggleSidebar,
 }: {
@@ -87,6 +88,7 @@ export function AppStage({
   onLaunchHerdrAgent: (payload: HomeHerdrLaunchPayload) => Promise<boolean>
   onOpenProjectV2?: (slug: string, threadId?: string) => void
   onOpenProjectV2Settings?: (slug: string) => void
+  onOpenRemoteHostsSettings?: () => void
   projectV2InitialThreadRequest?: {
     threadId: string | null
     seq: number
@@ -145,6 +147,7 @@ export function AppStage({
         isMac={isMac}
         onToggleSidebar={onToggleSidebar}
         onOpenProjectSettings={onOpenProjectV2Settings}
+        onOpenRemoteHostsSettings={onOpenRemoteHostsSettings}
       />
     )
   }

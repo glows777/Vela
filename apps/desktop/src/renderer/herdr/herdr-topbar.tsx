@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
 import type { HerdrOngoingState, HerdrTerminal } from '../../shared/herdr.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
@@ -197,7 +198,9 @@ export function HerdrTopbar({
 }) {
   const { t } = useI18n()
   const storeHerdrAppAvailable = useHerdrSelector((s) => s.herdrAppAvailable)
-  const resolvedHerdrAppAvailable = herdrAppAvailable ?? storeHerdrAppAvailable
+  const resolvedHerdrAppAvailable = isBridgeTerminalAddress(terminal.address)
+    ? false
+    : (herdrAppAvailable ?? storeHerdrAppAvailable)
   const recordEntries = useMemo(
     () => Object.entries(terminal.records),
     [terminal.records],

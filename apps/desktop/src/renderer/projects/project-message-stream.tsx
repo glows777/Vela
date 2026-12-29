@@ -64,8 +64,12 @@ function ProjectAttachedOutputs({
     setOutputError(null)
     const err = await openAttachedOutput(output, {
       sourceThreadId,
+      isRemote: inlineCtx?.isRemote,
       invalidUrlMessage: t('projects.v3.outputs.invalidUrl'),
       invalidPathMessage: t('projects.v3.outputs.invalidPath'),
+      remoteFileUnavailableMessage: t(
+        'projects.v3.outputs.remoteFileUnavailable',
+      ),
       onOpenArtifact: inlineCtx?.onOpenArtifact,
     })
     if (err) setOutputError(err)

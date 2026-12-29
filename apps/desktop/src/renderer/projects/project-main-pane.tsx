@@ -26,6 +26,12 @@ import type {
   ProjectRecord,
   ProjectThreadProposal,
 } from '../../shared/projects.ts'
+import {
+  isBridgeTerminalAddress,
+  isLocalProjectHostId,
+  type ProjectKey,
+  type RemoteHostSummary,
+} from '../../shared/remote-hosts.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
@@ -51,10 +57,15 @@ import {
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
+import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
+import { RemoteHostStatusDot, RemoteHostStrip } from './remote-host-strip.tsx'
 
 function ProjectMainTopbar({
   project,
+  projectKey,
+  remoteHost,
+  isRemoteOffline,
   sidebarCollapsed,
   isMac,
   paneMode,
@@ -76,6 +87,9 @@ function ProjectMainTopbar({
   onOpenSendP2P,
 }: {
   project: ProjectRecord
+  projectKey: ProjectKey
+  remoteHost?: RemoteHostSummary
+  isRemoteOffline: boolean
   sidebarCollapsed: boolean
   isMac: boolean
   paneMode: ProjectConversationViewMode
@@ -91,7 +105,7 @@ function ProjectMainTopbar({
   handoffBusy: boolean
   onToggleSidebar?: () => void
   onToggleOverview: () => void
-  onOpenSettings?: (slug: string) => void
+  onOpenSettings?: (projectKey: ProjectKey) => void
   onHandoffMain: () => void
   onOpenPreviousMains: () => void
   onOpenSendP2P: () => void
@@ -101,11 +115,15 @@ function ProjectMainTopbar({
   const primaryRepo = project.repos[0]
   const repoSubtitle = primaryRepo ? formatHerdrCwd(primaryRepo.path) : ''
   const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
+  const isRemote = !isLocalProjectHostId(project.hostId)
+  const hostChipLabel = isRemote
+    ? remoteHost?.name || project.hostName || project.hostId
+    : null
 
   return (
     <header
       className={styles.mainHeader}
-      data-project-main-topbar={project.slug}
+      data-project-main-topbar={projectKey}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
       data-mac={isMac ? 'true' : undefined}
     >
@@ -125,6 +143,18 @@ function ProjectMainTopbar({
         ) : null}
         <div className={styles.titleWrap}>
           <h1 className={styles.projectTitle}>{project.name}</h1>
+          {hostChipLabel ? (
+            <span
+              className={styles.hostChip}
+              data-project-host-chip={project.hostId}
+              title={remoteHost?.baseUrl || hostChipLabel}
+            >
+              <RemoteHostStatusDot
+                state={remoteHost?.status.state ?? 'connected'}
+              />
+              <span className="truncate">{hostChipLabel}</span>
+            </span>
+          ) : null}
           {repoSubtitle ? (
             <span className={styles.projectSubtitle} title={primaryRepo?.path}>
               {repoSubtitle}
@@ -138,7 +168,7 @@ function ProjectMainTopbar({
           value={paneMode}
           onChange={onChangePaneMode}
           sessionDisabled={!canInspectSession}
-          dataAttr={`main:${project.slug}`}
+          dataAttr={`main:${projectKey}`}
         />
 
         {paneMode === 'session' && canToggleViewMode ? (
@@ -174,8 +204,8 @@ function ProjectMainTopbar({
           className={styles.iconBtn}
           aria-label={t('projects.v2.topbar.settingsAria')}
           title={t('projects.v2.topbar.settingsAria')}
-          data-project-settings-btn={project.slug}
-          onClick={() => onOpenSettings?.(project.slug)}
+          data-project-settings-btn={projectKey}
+          onClick={() => onOpenSettings?.(projectKey)}
         >
           <Settings size={15} aria-hidden="true" />
         </button>
@@ -211,7 +241,7 @@ function ProjectMainTopbar({
                 type="button"
                 role="menuitem"
                 className={styles.dropdownItem}
-                disabled={handoffBusy}
+                disabled={handoffBusy || isRemoteOffline}
                 data-project-menu-handoff="true"
                 onClick={() => {
                   menu.setOpen(false)
@@ -241,7 +271,7 @@ function ProjectMainTopbar({
                 type="button"
                 role="menuitem"
                 className={styles.dropdownItem}
-                disabled={!hasOtherProjects}
+                disabled={!hasOtherProjects || isRemoteOffline}
                 data-project-menu-p2p="true"
                 onClick={() => {
                   menu.setOpen(false)
@@ -297,6 +327,7 @@ function ProjectMainApprovalSlot({
 
 export function ProjectMainPane({
   project,
+  remoteHost,
   mainTerminal,
   herdrSnapshot,
   proposals,
@@ -313,6 +344,7 @@ export function ProjectMainPane({
   onToggleSidebar,
   onToggleOverview,
   onOpenSettings,
+  onOpenRemoteHostsSettings,
   onHandoffMain,
   onOpenPreviousMains,
   onOpenSendP2P,
@@ -324,6 +356,7 @@ export function ProjectMainPane({
   onResolveP2P,
 }: ProjectCardCallbacks & {
   project: ProjectRecord
+  remoteHost?: RemoteHostSummary
   mainTerminal?: HerdrTerminal
   herdrSnapshot?: HerdrSnapshot
   proposals: readonly ProjectThreadProposal[]
@@ -339,7 +372,8 @@ export function ProjectMainPane({
   bannerError: string | null
   onToggleSidebar?: () => void
   onToggleOverview: () => void
-  onOpenSettings?: (slug: string) => void
+  onOpenSettings?: (projectKey: ProjectKey) => void
+  onOpenRemoteHostsSettings?: () => void
   onHandoffMain: () => void
   onOpenPreviousMains: () => void
   onOpenSendP2P: () => void
@@ -347,13 +381,18 @@ export function ProjectMainPane({
 }) {
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement | null>(null)
+  const projectKey = projectRecordKey(project)
+  const isRemote = !isLocalProjectHostId(project.hostId)
+  const isRemoteOffline = Boolean(
+    isRemote && remoteHost && remoteHost.status.state !== 'connected',
+  )
   const [paneMode, setPaneMode] =
     useState<ProjectConversationViewMode>('messages')
   const [sessionInitialView, setSessionInitialView] =
     useState<HerdrViewMode>('chat')
-  const [trackedSlug, setTrackedSlug] = useState(project.slug)
-  if (trackedSlug !== project.slug) {
-    setTrackedSlug(project.slug)
+  const [trackedKey, setTrackedKey] = useState(projectKey)
+  if (trackedKey !== projectKey) {
+    setTrackedKey(projectKey)
     setPaneMode('messages')
     setSessionInitialView('chat')
   }
@@ -377,14 +416,14 @@ export function ProjectMainPane({
       ?.focus()
   }, [])
 
-  const feedKey = projectMessageFeedKey(project.slug, 'channel')
+  const feedKey = projectMessageFeedKey(projectKey, 'channel')
   const feed = useProjectMessagesSelector(
     (snap) => snap.feedsByKey[feedKey] ?? EMPTY_MESSAGE_FEED,
   )
 
   useEffect(() => {
-    void loadProjectMessages(project.slug, 'channel')
-  }, [project.slug])
+    void loadProjectMessages(projectKey, 'channel')
+  }, [projectKey])
 
   const effectivePaneMode: ProjectConversationViewMode =
     paneMode === 'session' && mainTerminal ? 'session' : 'messages'
@@ -392,18 +431,18 @@ export function ProjectMainPane({
 
   const handleSendChannelMessage = useCallback(
     async (text: string) => {
-      await sendProjectMessageV3(project.slug, 'channel', text)
+      await sendProjectMessageV3(projectKey, 'channel', text)
     },
-    [project.slug],
+    [projectKey],
   )
 
   const handleLoadEarlier = useCallback(() => {
     const first = feed.messages[0]
     if (!first || feed.loadingEarlier) return
-    void loadProjectMessages(project.slug, 'channel', {
+    void loadProjectMessages(projectKey, 'channel', {
       beforeMessageId: first.id,
     })
-  }, [feed.messages, feed.loadingEarlier, project.slug])
+  }, [feed.messages, feed.loadingEarlier, projectKey])
 
   const inlineCardIds = useMemo(
     () => collectProjectMessagesInlineCardIds(feed.messages),
@@ -474,6 +513,9 @@ export function ProjectMainPane({
 
   const sharedTopbarProps = {
     project,
+    projectKey,
+    remoteHost,
+    isRemoteOffline,
     sidebarCollapsed,
     isMac,
     paneMode: effectivePaneMode,
@@ -492,17 +534,28 @@ export function ProjectMainPane({
     onOpenSendP2P,
   }
 
+  const remoteStrip = isRemote ? (
+    <RemoteHostStrip
+      host={remoteHost}
+      onOpenSettings={onOpenRemoteHostsSettings}
+    />
+  ) : null
+
   if (effectivePaneMode === 'session' && mainTerminal) {
+    const canOpenInHerdr =
+      isRemote || isBridgeTerminalAddress(mainTerminal.address)
+        ? false
+        : herdrSnapshot?.herdrAppAvailable
     return (
       <div
         className={styles.mainCol}
-        data-project-main-pane={project.slug}
+        data-project-main-pane={projectKey}
         data-project-main-mode="session"
       >
         <HerdrChatView
           terminal={mainTerminal}
           snapshot={herdrSnapshot}
-          herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
+          herdrAppAvailable={canOpenInHerdr}
           sidebarCollapsed={sidebarCollapsed}
           isMac={isMac}
           onToggleSidebar={onToggleSidebar}
@@ -510,12 +563,17 @@ export function ProjectMainPane({
           disableDrawer
           shortcutsDisabled={shortcutsDisabled}
           bannerSlot={
-            bannerError ? (
-              <div
-                className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                role="alert"
-              >
-                {bannerError}
+            remoteStrip || bannerError ? (
+              <div className="flex flex-col gap-2">
+                {remoteStrip}
+                {bannerError ? (
+                  <div
+                    className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
+                    role="alert"
+                  >
+                    {bannerError}
+                  </div>
+                ) : null}
               </div>
             ) : undefined
           }
@@ -553,7 +611,7 @@ export function ProjectMainPane({
     <main
       ref={mainRef}
       className={styles.mainCol}
-      data-project-main-pane={project.slug}
+      data-project-main-pane={projectKey}
       data-project-main-mode="messages"
     >
       <ProjectMainTopbar
@@ -562,6 +620,8 @@ export function ProjectMainPane({
         viewMode="chat"
         onChangeViewMode={() => {}}
       />
+
+      {remoteStrip}
 
       {isFreshEmptyProject ? (
         <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
@@ -609,14 +669,14 @@ export function ProjectMainPane({
         </div>
       ) : (
         <ProjectMessageStream
-          projectSlug={project.slug}
+          projectSlug={projectKey}
           target="channel"
           messages={feed.messages}
           hasMore={feed.hasMore}
           loading={feed.loading}
           loadingEarlier={feed.loadingEarlier}
           loaded={feed.loaded}
-          error={bannerError || feed.error}
+          error={isRemoteOffline ? null : bannerError || feed.error}
           legacySessionHint={
             hasLegacyMain && mainTerminal
               ? t('projects.v3.messages.legacyMainHint')
@@ -626,14 +686,16 @@ export function ProjectMainPane({
             mainTerminal ? () => handleChangePaneMode('session') : undefined
           }
           onLoadEarlier={handleLoadEarlier}
-          onSendFollowUp={handleSendChannelMessage}
+          onSendFollowUp={
+            isRemoteOffline ? undefined : handleSendChannelMessage
+          }
           footerSlot={liveCards}
         />
       )}
 
-      {mainTerminal && mainTerminal.state === 'live' ? (
+      {mainTerminal && mainTerminal.state === 'live' && !isRemoteOffline ? (
         <ProjectMainApprovalSlot
-          projectSlug={project.slug}
+          projectSlug={projectKey}
           terminal={mainTerminal}
           queue={herdrSnapshot?.queues?.[mainTerminal.address]}
           onOpenSessionTerminal={handleOpenSessionTerminal}
@@ -642,12 +704,13 @@ export function ProjectMainPane({
       ) : null}
 
       <ProjectMessageComposer
-        key={`channel:${project.slug}`}
-        draftKey={`${project.slug}:channel`}
+        key={`channel:${projectKey}`}
+        draftKey={`${projectKey}:channel`}
         placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
         sendAria={t('projects.v3.messages.sendAria')}
-        inputDataAttr={`channel:${project.slug}`}
-        sendDataAttr={`channel:${project.slug}`}
+        disabled={isRemoteOffline}
+        inputDataAttr={`channel:${projectKey}`}
+        sendDataAttr={`channel:${projectKey}`}
         onSend={handleSendChannelMessage}
         onDraftChange={onMainDraftChange}
         footerLeft={

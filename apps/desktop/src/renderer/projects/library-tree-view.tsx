@@ -255,6 +255,7 @@ export function LibraryTreeRows({
   depth = 0,
   rootPath,
   linkedHostById,
+  isRemote = false,
   threads,
   expandedPaths,
   rowMenuPath,
@@ -270,6 +271,7 @@ export function LibraryTreeRows({
   depth?: number
   rootPath?: string
   linkedHostById?: ReadonlyMap<string, string>
+  isRemote?: boolean
   threads: readonly ProjectThreadRef[]
   expandedPaths: Readonly<Record<string, boolean>>
   rowMenuPath: string | null
@@ -293,14 +295,17 @@ export function LibraryTreeRows({
         const menuOpen = rowMenuPath === node.path
         const isArtifactsRoot =
           node.kind === 'directory' && node.path === LIBRARY_ARTIFACTS_DIR
+        const isLinkedEntry =
+          node.kind === 'linked_folder' || node.path.startsWith('@linked')
         const canRemove =
-          !isArtifactsRoot && (!node.readOnly || node.kind === 'linked_folder')
-        const revealPath = resolveLibraryRevealPath(
-          rootPath,
-          node,
-          resolvedLinkedMap,
-        )
-        const dragFilePath = !folder && !node.broken ? revealPath : null
+          !isArtifactsRoot &&
+          !(isRemote && isLinkedEntry) &&
+          (!node.readOnly || node.kind === 'linked_folder')
+        const revealPath = isRemote
+          ? null
+          : resolveLibraryRevealPath(rootPath, node, resolvedLinkedMap)
+        const dragFilePath =
+          !isRemote && !folder && !node.broken ? revealPath : null
         const srcThread = node.sourceThreadId
           ? threads.find((item) => item.id === node.sourceThreadId)
           : undefined
@@ -424,6 +429,7 @@ export function LibraryTreeRows({
                     depth={depth + 1}
                     rootPath={rootPath}
                     linkedHostById={resolvedLinkedMap}
+                    isRemote={isRemote}
                     threads={threads}
                     expandedPaths={expandedPaths}
                     rowMenuPath={rowMenuPath}
@@ -449,12 +455,14 @@ export function LibraryGridView({
   items,
   rootPath,
   linkedHostById,
+  isRemote = false,
   onToggleFolder,
   onPreviewFile,
 }: {
   items: readonly LibraryNode[]
   rootPath?: string
   linkedHostById?: ReadonlyMap<string, string>
+  isRemote?: boolean
   onToggleFolder: (path: string) => void
   onPreviewFile: (node: LibraryNode) => void
 }) {
@@ -464,7 +472,7 @@ export function LibraryGridView({
       {items.map((node) => {
         const folder = isLibraryFolder(node)
         const dragFilePath =
-          !folder && !node.broken
+          !isRemote && !folder && !node.broken
             ? resolveLibraryRevealPath(rootPath, node, linkedHostById)
             : null
         return (

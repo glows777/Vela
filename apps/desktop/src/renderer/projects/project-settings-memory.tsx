@@ -36,6 +36,7 @@ import {
   readProjectMemoryFile,
   writeProjectInstructions,
 } from './projects-resources-actions.ts'
+import { projectRecordKey } from './projects-store.ts'
 
 export function ProjectSettingsMemoryTab({
   project,
@@ -51,6 +52,7 @@ export function ProjectSettingsMemoryTab({
   onActiveFileChange: (filename: string | null) => void
 }) {
   const { locale, t } = useI18n()
+  const projectKey = projectRecordKey(project)
   const reduced = useReducedMotion() ?? false
   const prevActiveFileRef = useRef<string | null>(activeFile)
   const shouldAnimateDrill =
@@ -75,19 +77,19 @@ export function ProjectSettingsMemoryTab({
 
   const loadInstructions = useCallback(async () => {
     try {
-      const content = await readProjectInstructions(project.slug)
+      const content = await readProjectInstructions(projectKey)
       setSavedInst(content)
       setInstDraft(content)
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [project.slug])
+  }, [projectKey])
 
   const loadFiles = useCallback(async () => {
     try {
       const list = await listProjectMemoryFiles({
         layer: 'project',
-        projectSlug: project.slug,
+        projectSlug: projectKey,
         includeAccount: false,
       })
       setFiles(list.filter((item) => item.layer === 'project'))
@@ -96,7 +98,7 @@ export function ProjectSettingsMemoryTab({
     } finally {
       setLoadingFiles(false)
     }
-  }, [project.slug])
+  }, [projectKey])
 
   useEffect(() => {
     setLoadingFiles(true)
@@ -121,7 +123,7 @@ export function ProjectSettingsMemoryTab({
       if (isIndex) {
         const list = await listProjectMemoryFiles({
           layer: 'project',
-          projectSlug: project.slug,
+          projectSlug: projectKey,
           includeAccount: false,
         })
         const topics = list.filter(
@@ -131,7 +133,7 @@ export function ProjectSettingsMemoryTab({
           topics.map((item) =>
             readProjectMemoryFile({
               layer: 'project',
-              projectSlug: project.slug,
+              projectSlug: projectKey,
               filename: item.filename,
             }),
           ),
@@ -141,14 +143,14 @@ export function ProjectSettingsMemoryTab({
         )
         const indexDoc = await readProjectMemoryFile({
           layer: 'project',
-          projectSlug: project.slug,
+          projectSlug: projectKey,
           filename: PROJECT_MEMORY_INDEX_FILE,
         })
         setDetail(indexDoc)
       } else {
         const doc = await readProjectMemoryFile({
           layer: 'project',
-          projectSlug: project.slug,
+          projectSlug: projectKey,
           filename: activeFile,
         })
         setDetail(doc)
@@ -159,7 +161,7 @@ export function ProjectSettingsMemoryTab({
     } finally {
       setLoadingDetail(false)
     }
-  }, [activeFile, project.slug])
+  }, [activeFile, projectKey])
 
   useEffect(() => {
     void topicFilenamesKey
@@ -175,7 +177,7 @@ export function ProjectSettingsMemoryTab({
     setSavingInst(true)
     setError(null)
     try {
-      await writeProjectInstructions(project.slug, submitted)
+      await writeProjectInstructions(projectKey, submitted)
       setSavedInst(submitted)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -187,7 +189,7 @@ export function ProjectSettingsMemoryTab({
   const handleToggleAccountMemory = async (enabled: boolean) => {
     setError(null)
     try {
-      await updateProjectV2(project.slug, { useAccountMemory: enabled })
+      await updateProjectV2(projectKey, { useAccountMemory: enabled })
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -201,7 +203,7 @@ export function ProjectSettingsMemoryTab({
     try {
       await quickAddProjectMemoryNote({
         layer: 'project',
-        projectSlug: project.slug,
+        projectSlug: projectKey,
         text: clean,
       })
       setQuickNote('')
@@ -224,7 +226,7 @@ export function ProjectSettingsMemoryTab({
     try {
       await deleteProjectMemoryEntry({
         layer: 'project',
-        projectSlug: project.slug,
+        projectSlug: projectKey,
         filename,
       })
       await loadFiles()

@@ -40,14 +40,14 @@ export type SimpleMessageKey =
   | "projects.v2.library.collapseFolder" | "projects.v2.library.colModified"
   | "projects.v2.library.colName" | "projects.v2.library.colSize" | "projects.v2.library.dropHint"
   | "projects.v2.library.empty" | "projects.v2.library.emptyFiltered"
-  | "projects.v2.library.expandFolder" | "projects.v2.library.filterAll"
-  | "projects.v2.library.filterButton" | "projects.v2.library.filterCode"
-  | "projects.v2.library.filterFolders" | "projects.v2.library.filterImages"
-  | "projects.v2.library.filterJson" | "projects.v2.library.filterMarkdown"
-  | "projects.v2.library.filterOther" | "projects.v2.library.gridView"
-  | "projects.v2.library.linkedBadge" | "projects.v2.library.linkedFolderLabel"
-  | "projects.v2.library.linkLocalFolder" | "projects.v2.library.listView"
-  | "projects.v2.library.loading" | "projects.v2.library.newFolder"
+  | "projects.v2.library.emptyRemote" | "projects.v2.library.expandFolder"
+  | "projects.v2.library.filterAll" | "projects.v2.library.filterButton"
+  | "projects.v2.library.filterCode" | "projects.v2.library.filterFolders"
+  | "projects.v2.library.filterImages" | "projects.v2.library.filterJson"
+  | "projects.v2.library.filterMarkdown" | "projects.v2.library.filterOther"
+  | "projects.v2.library.gridView" | "projects.v2.library.linkedBadge"
+  | "projects.v2.library.linkedFolderLabel" | "projects.v2.library.linkLocalFolder"
+  | "projects.v2.library.listView" | "projects.v2.library.loading" | "projects.v2.library.newFolder"
   | "projects.v2.library.newFolderCreate" | "projects.v2.library.newFolderDesc"
   | "projects.v2.library.newFolderLabel" | "projects.v2.library.newFolderPlaceholder"
   | "projects.v2.library.newFolderTitle" | "projects.v2.library.openSourceThread"
@@ -83,45 +83,49 @@ export type SimpleMessageKey =
   | "projects.v2.previousMains.empty" | "projects.v2.previousMains.title"
   | "projects.v2.proposal.allStarted" | "projects.v2.proposal.autoWorktree"
   | "projects.v2.proposal.dismiss" | "projects.v2.proposal.heading" | "projects.v2.proposal.open"
-  | "projects.v2.proposal.start" | "projects.v2.rename.fieldLabel" | "projects.v2.rename.title"
-  | "projects.v2.routines.addButton" | "projects.v2.routines.cronExprLabel"
-  | "projects.v2.routines.cronExprPlaceholder" | "projects.v2.routines.cronPresetDaily"
-  | "projects.v2.routines.cronPresetHourly" | "projects.v2.routines.cronPresetWeekdays"
-  | "projects.v2.routines.cronPresetWeekly" | "projects.v2.routines.cronTzLabel"
-  | "projects.v2.routines.cronTzPlaceholder" | "projects.v2.routines.dialogDesc"
-  | "projects.v2.routines.disabled" | "projects.v2.routines.editTitle"
-  | "projects.v2.routines.empty" | "projects.v2.routines.enabledLabel"
-  | "projects.v2.routines.engineDefault" | "projects.v2.routines.engineLabel"
-  | "projects.v2.routines.globalMeta" | "projects.v2.routines.heading"
-  | "projects.v2.routines.nameLabel" | "projects.v2.routines.namePlaceholder"
-  | "projects.v2.routines.neverRun" | "projects.v2.routines.newTitle"
-  | "projects.v2.routines.noOutput" | "projects.v2.routines.projectLabel"
-  | "projects.v2.routines.promptHint" | "projects.v2.routines.promptLabel"
-  | "projects.v2.routines.promptPlaceholder" | "projects.v2.routines.runNow"
-  | "projects.v2.routines.saveButton" | "projects.v2.routines.targetLabel"
-  | "projects.v2.routines.targetMain" | "projects.v2.routines.targetThread"
-  | "projects.v2.routines.targetThreadRequiresRepo" | "projects.v2.routines.triggerCron"
-  | "projects.v2.routines.triggerLabel" | "projects.v2.routines.triggerWebhook"
-  | "projects.v2.routines.webhookEventLabel" | "projects.v2.routines.webhookEventPlaceholder"
-  | "projects.v2.routines.webhookFilterLabel" | "projects.v2.routines.webhookFilterPlaceholder"
-  | "projects.v2.routines.webhookRepoLabel" | "projects.v2.routines.webhookRepoPlaceholder"
-  | "projects.v2.settings.archiveButton" | "projects.v2.settings.archiveDesc"
-  | "projects.v2.settings.archiveTitle" | "projects.v2.settings.autoMemoryDesc"
-  | "projects.v2.settings.autoMemoryTitle" | "projects.v2.settings.autoSleepDesc"
-  | "projects.v2.settings.autoSleepTitle" | "projects.v2.settings.closeAria"
-  | "projects.v2.settings.coordinatorDesc" | "projects.v2.settings.coordinatorTitle"
-  | "projects.v2.settings.defaultEffort" | "projects.v2.settings.defaultModel"
-  | "projects.v2.settings.defaultThreadDesc" | "projects.v2.settings.defaultThreadTitle"
-  | "projects.v2.settings.deleteButton" | "projects.v2.settings.deleteDesc"
-  | "projects.v2.settings.deleteTitle" | "projects.v2.settings.discardChanges"
-  | "projects.v2.settings.effortAria" | "projects.v2.settings.engineAria"
-  | "projects.v2.settings.goalDesc" | "projects.v2.settings.goalPlaceholder"
-  | "projects.v2.settings.goalTitle" | "projects.v2.settings.instructionsDesc"
-  | "projects.v2.settings.instructionsPlaceholder" | "projects.v2.settings.instructionsTitle"
-  | "projects.v2.settings.memoryBack" | "projects.v2.settings.memoryDeleteEntry"
-  | "projects.v2.settings.memoryEmptyEntries" | "projects.v2.settings.memoryEmptyFiles"
-  | "projects.v2.settings.memoryFilesLabel" | "projects.v2.settings.memoryIndexSubtitle"
-  | "projects.v2.settings.memoryQuickAddAria" | "projects.v2.settings.memoryQuickAddPlaceholder"
+  | "projects.v2.proposal.start" | "projects.v2.remote.noProjectsOnHost"
+  | "projects.v2.remote.openSettings" | "projects.v2.remote.statusAuthRequired"
+  | "projects.v2.remote.statusConnected" | "projects.v2.remote.statusConnecting"
+  | "projects.v2.remote.statusOffline" | "projects.v2.remote.statusReconnecting"
+  | "projects.v2.rename.fieldLabel" | "projects.v2.rename.title" | "projects.v2.routines.addButton"
+  | "projects.v2.routines.cronExprLabel" | "projects.v2.routines.cronExprPlaceholder"
+  | "projects.v2.routines.cronPresetDaily" | "projects.v2.routines.cronPresetHourly"
+  | "projects.v2.routines.cronPresetWeekdays" | "projects.v2.routines.cronPresetWeekly"
+  | "projects.v2.routines.cronTzLabel" | "projects.v2.routines.cronTzPlaceholder"
+  | "projects.v2.routines.dialogDesc" | "projects.v2.routines.disabled"
+  | "projects.v2.routines.editTitle" | "projects.v2.routines.empty"
+  | "projects.v2.routines.enabledLabel" | "projects.v2.routines.engineDefault"
+  | "projects.v2.routines.engineLabel" | "projects.v2.routines.globalMeta"
+  | "projects.v2.routines.heading" | "projects.v2.routines.nameLabel"
+  | "projects.v2.routines.namePlaceholder" | "projects.v2.routines.neverRun"
+  | "projects.v2.routines.newTitle" | "projects.v2.routines.noOutput"
+  | "projects.v2.routines.projectLabel" | "projects.v2.routines.promptHint"
+  | "projects.v2.routines.promptLabel" | "projects.v2.routines.promptPlaceholder"
+  | "projects.v2.routines.runNow" | "projects.v2.routines.saveButton"
+  | "projects.v2.routines.targetLabel" | "projects.v2.routines.targetMain"
+  | "projects.v2.routines.targetThread" | "projects.v2.routines.targetThreadRequiresRepo"
+  | "projects.v2.routines.triggerCron" | "projects.v2.routines.triggerLabel"
+  | "projects.v2.routines.triggerWebhook" | "projects.v2.routines.webhookEventLabel"
+  | "projects.v2.routines.webhookEventPlaceholder" | "projects.v2.routines.webhookFilterLabel"
+  | "projects.v2.routines.webhookFilterPlaceholder" | "projects.v2.routines.webhookRepoLabel"
+  | "projects.v2.routines.webhookRepoPlaceholder" | "projects.v2.settings.archiveButton"
+  | "projects.v2.settings.archiveDesc" | "projects.v2.settings.archiveTitle"
+  | "projects.v2.settings.autoMemoryDesc" | "projects.v2.settings.autoMemoryTitle"
+  | "projects.v2.settings.autoSleepDesc" | "projects.v2.settings.autoSleepTitle"
+  | "projects.v2.settings.closeAria" | "projects.v2.settings.coordinatorDesc"
+  | "projects.v2.settings.coordinatorTitle" | "projects.v2.settings.defaultEffort"
+  | "projects.v2.settings.defaultModel" | "projects.v2.settings.defaultThreadDesc"
+  | "projects.v2.settings.defaultThreadTitle" | "projects.v2.settings.deleteButton"
+  | "projects.v2.settings.deleteDesc" | "projects.v2.settings.deleteTitle"
+  | "projects.v2.settings.discardChanges" | "projects.v2.settings.effortAria"
+  | "projects.v2.settings.engineAria" | "projects.v2.settings.goalDesc"
+  | "projects.v2.settings.goalPlaceholder" | "projects.v2.settings.goalTitle"
+  | "projects.v2.settings.instructionsDesc" | "projects.v2.settings.instructionsPlaceholder"
+  | "projects.v2.settings.instructionsTitle" | "projects.v2.settings.memoryBack"
+  | "projects.v2.settings.memoryDeleteEntry" | "projects.v2.settings.memoryEmptyEntries"
+  | "projects.v2.settings.memoryEmptyFiles" | "projects.v2.settings.memoryFilesLabel"
+  | "projects.v2.settings.memoryIndexSubtitle" | "projects.v2.settings.memoryQuickAddAria"
+  | "projects.v2.settings.memoryQuickAddPlaceholder"
   | "projects.v2.settings.memoryQuickAddSubmitAria" | "projects.v2.settings.memoryReadEveryThread"
   | "projects.v2.settings.modelCustomPlaceholder" | "projects.v2.settings.modelPickerAria"
   | "projects.v2.settings.modelsTitle" | "projects.v2.settings.nameTitle"
@@ -175,9 +179,9 @@ export type SimpleMessageKey =
   | "projects.v3.mode.messages" | "projects.v3.mode.session" | "projects.v3.mode.sessionUnavailable"
   | "projects.v3.outputs.artifactKind" | "projects.v3.outputs.fileKind"
   | "projects.v3.outputs.invalidPath" | "projects.v3.outputs.invalidUrl"
-  | "projects.v3.outputs.urlKind" | "projects.v3.subscriptions.aria"
-  | "projects.v3.thread.quotedRootLabel" | "projects.v3.thread.showLess"
-  | "projects.v3.thread.showMore"
+  | "projects.v3.outputs.remoteFileUnavailable" | "projects.v3.outputs.urlKind"
+  | "projects.v3.subscriptions.aria" | "projects.v3.thread.quotedRootLabel"
+  | "projects.v3.thread.showLess" | "projects.v3.thread.showMore"
 
 export interface ParameterizedMessageParams {
   readonly "projects.memory.editor.deletedUndo": { readonly name: string | number }
@@ -204,6 +208,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.forwarded.threadUpdatesCoalesced": { readonly count: string | number }
   readonly "projects.v2.forwarded.threadUpdateWithState": { readonly state: string | number; readonly target: string | number }
   readonly "projects.v2.library.binaryDesc": { readonly mime: string | number; readonly size: string | number }
+  readonly "projects.v2.library.binaryDescRemote": { readonly mime: string | number; readonly size: string | number }
   readonly "projects.v2.library.fileCount": { readonly count: number }
   readonly "projects.v2.library.fileTooLarge": { readonly limit: string | number; readonly name: string | number }
   readonly "projects.v2.library.folderItemCount": { readonly count: number }
@@ -215,6 +220,8 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.main.sshRepoTag": { readonly machine: string | number }
   readonly "projects.v2.memory.indexMeta": { readonly count: string | number }
   readonly "projects.v2.moveToProject.desc": { readonly name: string | number }
+  readonly "projects.v2.newProject.remoteHostBadge": { readonly host: string | number }
+  readonly "projects.v2.newProject.remoteRepoPathPlaceholder": { readonly host: string | number }
   readonly "projects.v2.newProject.repoPathAria": { readonly index: string | number }
   readonly "projects.v2.overview.librarySlotEmpty": { readonly slug: string | number }
   readonly "projects.v2.overview.widthLoadFailed": { readonly detail: string | number }
@@ -224,7 +231,17 @@ export interface ParameterizedMessageParams {
   readonly "projects.v2.p2pDialog.desc": { readonly name: string | number }
   readonly "projects.v2.pill.openInOverview": { readonly title: string | number }
   readonly "projects.v2.proposal.dismissAria": { readonly title: string | number }
+  readonly "projects.v2.proposal.pendingCount": { readonly count: number }
   readonly "projects.v2.proposal.startBatch": { readonly count: number }
+  readonly "projects.v2.remote.authRequired": { readonly host: string | number }
+  readonly "projects.v2.remote.connecting": { readonly host: string | number }
+  readonly "projects.v2.remote.disconnected": { readonly host: string | number }
+  readonly "projects.v2.remote.disconnectedWithError": { readonly error: string | number; readonly host: string | number }
+  readonly "projects.v2.remote.hostOfflineTitle": { readonly host: string | number }
+  readonly "projects.v2.remote.newProjectAria": { readonly host: string | number }
+  readonly "projects.v2.remote.projectsError": { readonly error: string | number; readonly host: string | number }
+  readonly "projects.v2.remote.reconnecting": { readonly host: string | number }
+  readonly "projects.v2.remote.toggleHostAria": { readonly host: string | number }
   readonly "projects.v2.routines.deleteAria": { readonly name: string | number }
   readonly "projects.v2.routines.editAria": { readonly name: string | number }
   readonly "projects.v2.routines.runNowAria": { readonly name: string | number }

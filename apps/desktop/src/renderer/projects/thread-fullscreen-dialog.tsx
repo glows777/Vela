@@ -14,6 +14,7 @@ import { CheckCircle2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
@@ -36,6 +37,7 @@ import {
   resolveProjectThreadV2,
   wakeProjectThreadV2,
 } from './projects-actions.ts'
+import { splitProjectKey } from './projects-store.ts'
 import { ThreadAskCard } from './thread-ask-card.tsx'
 
 /**
@@ -108,6 +110,7 @@ export function buildFallbackThreadTerminal(
 
 export function ThreadFullscreenDialog({
   projectSlug,
+  isRemoteProject = false,
   thread,
   terminal,
   herdrSnapshot,
@@ -115,6 +118,7 @@ export function ThreadFullscreenDialog({
   onClose,
 }: {
   projectSlug: string
+  isRemoteProject?: boolean
   thread: ProjectThreadRef | null
   terminal?: HerdrTerminal
   herdrSnapshot?: HerdrSnapshot
@@ -122,6 +126,7 @@ export function ThreadFullscreenDialog({
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const isRemote = isRemoteProject || splitProjectKey(projectSlug).isRemote
   const [viewMode, setViewMode] =
     useState<ProjectConversationViewMode>('messages')
   const [waking, setWaking] = useState(false)
@@ -486,7 +491,11 @@ export function ThreadFullscreenDialog({
               <HerdrChatView
                 terminal={activeTerminal}
                 snapshot={herdrSnapshot}
-                herdrAppAvailable={herdrSnapshot?.herdrAppAvailable}
+                herdrAppAvailable={
+                  isRemote || isBridgeTerminalAddress(activeTerminal.address)
+                    ? false
+                    : herdrSnapshot?.herdrAppAvailable
+                }
                 isMac={isMac}
                 foldLeadingForwardedPrompt
                 allowShortcutsInDialog

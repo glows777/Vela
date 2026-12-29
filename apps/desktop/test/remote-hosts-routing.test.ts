@@ -986,7 +986,7 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
     expect(readFileSync(registryPath, 'utf8')).toBe(rawOriginal)
   })
 
-  test('keeps unmigrated renderer projects-store isolated to local host so same-slug remote events cannot corrupt local state before Slice 3', async () => {
+  test('isolates same-slug local and remote projects in renderer projects-store via composite ProjectKey', async () => {
     const listCalls: unknown[] = []
     const localProj: ProjectRecord = {
       schemaVersion: 1,
@@ -1012,7 +1012,7 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
     const remoteProj: ProjectRecord = {
       ...localProj,
       id: 'proj-remote-1',
-      name: 'Remote Demo Hijack',
+      name: 'Remote Demo',
       hostId: 'macb',
       hostName: 'Mac B',
       mainTerminalAddress: 'bridge:macb:t-remote-main',
@@ -1023,10 +1023,10 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
       const fakeBridge = {
         listProjects: async (params?: unknown) => {
           listCalls.push(params)
-          return [localProj]
+          return [localProj, remoteProj]
         },
-        info: async () => ({
-          project: localProj,
+        info: async (params: { projectSlug: string; hostId?: string }) => ({
+          project: params.hostId === 'macb' ? remoteProj : localProj,
           instructions: '',
           activeWork: '',
           threads: [],
@@ -1041,22 +1041,40 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
       }
 
       await refreshProjectsList()
-      expect(listCalls).toEqual([{ includeArchived: false, hostId: 'local' }])
-      expect(getProjectsStoreSnapshot().projects).toEqual([localProj])
+      expect(listCalls).toEqual([{ includeArchived: false }])
+      expect(getProjectsStoreSnapshot().projects).toHaveLength(2)
+      expect(getProjectsStoreSnapshot().detailsByKey.demo?.project.name).toBe(
+        'Local Demo',
+      )
+      expect(
+        getProjectsStoreSnapshot().detailsByKey['@macb/demo']?.project.name,
+      ).toBe('Remote Demo')
 
-      // Remote events with same slug `demo` MUST be ignored before Slice 3 migrates to ProjectKey.
+      // Remote events with same slug `demo` update ONLY `@macb/demo` without touching local `demo`.
       applyProjectsBridgeEvent({
         type: 'project_updated',
-        project: remoteProj,
+        project: { ...remoteProj, name: 'Remote Demo Updated' },
         hostId: 'macb',
       })
+      expect(getProjectsStoreSnapshot().detailsByKey.demo?.project.name).toBe(
+        'Local Demo',
+      )
+      expect(
+        getProjectsStoreSnapshot().detailsByKey['@macb/demo']?.project.name,
+      ).toBe('Remote Demo Updated')
+
       applyProjectsBridgeEvent({
         type: 'project_deleted',
         slug: 'demo',
         hostId: 'macb',
       })
       expect(getProjectsStoreSnapshot().projects).toEqual([localProj])
-      expect(getProjectsStoreSnapshot().projects[0]?.name).toBe('Local Demo')
+      expect(getProjectsStoreSnapshot().detailsByKey.demo?.project.name).toBe(
+        'Local Demo',
+      )
+      expect(
+        getProjectsStoreSnapshot().detailsByKey['@macb/demo'],
+      ).toBeUndefined()
     } finally {
       resetProjectsStoreForTest()
       if (prevWindow === undefined) {

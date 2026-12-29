@@ -12,6 +12,7 @@ import type {
 } from '../../shared/herdr.ts'
 import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import {
@@ -276,7 +277,10 @@ export function buildAppPaletteItems({
       ? herdrDisplayTitle(activeAgent, herdrSnapshot)
       : ''
   const agentContextualCommands: CommandPaletteItem[] =
-    activeAgent && herdrSnapshot?.herdrAppAvailable && openAgentInHerdr
+    activeAgent &&
+    herdrSnapshot?.herdrAppAvailable &&
+    !isBridgeTerminalAddress(activeAgent.address) &&
+    openAgentInHerdr
       ? [
           {
             id: 'cmd:open-in-herdr',

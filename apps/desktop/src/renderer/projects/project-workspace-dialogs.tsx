@@ -30,6 +30,7 @@ import {
 } from './project-dialog-footer.tsx'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { sendP2PMessageV2, spawnProjectThread } from './projects-actions.ts'
+import { projectRecordKey } from './projects-store.ts'
 
 const ENGINES: readonly ProjectEngineId[] = [
   'claude',
@@ -51,6 +52,7 @@ export function NewThreadDialog({
   onCreated: (thread: ProjectThreadRef) => void
 }) {
   const { t } = useI18n()
+  const projectKey = projectRecordKey(project)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [engine, setEngine] = useState<ProjectEngineId>(
@@ -64,19 +66,19 @@ export function NewThreadDialog({
   defaultRepoIdRef.current = project.repos[0]?.id ?? ''
 
   useEffect(() => {
-    if (!open || !project.slug) return
+    if (!open || !projectKey) return
     setTitle('')
     setPrompt('')
     setEngine(defaultEngineRef.current)
     setRepoId(defaultRepoIdRef.current)
     action.reset()
-  }, [open, project.slug, action.reset])
+  }, [open, projectKey, action.reset])
 
   const submit = async () => {
     const cleanTitle = title.trim()
     if (!cleanTitle || action.pending) return
     const created = await action.run(() =>
-      spawnProjectThread(project.slug, {
+      spawnProjectThread(projectKey, {
         title: cleanTitle,
         ...(prompt.trim() ? { initialPrompt: prompt.trim() } : {}),
         ...(repoId ? { repoId } : {}),
@@ -309,6 +311,7 @@ export function SendP2PMessageDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useI18n()
+  const fromProjectKey = projectRecordKey(fromProject)
   const [targetSlug, setTargetSlug] = useState(otherProjects[0]?.slug ?? '')
   const [mode, setMode] = useState<'notify' | 'ask'>('notify')
   const [body, setBody] = useState('')
@@ -317,12 +320,12 @@ export function SendP2PMessageDialog({
   otherProjectsRef.current = otherProjects
 
   useEffect(() => {
-    if (!open || !fromProject.slug) return
+    if (!open || !fromProjectKey) return
     setTargetSlug(otherProjectsRef.current[0]?.slug ?? '')
     setMode('notify')
     setBody('')
     action.reset()
-  }, [open, fromProject.slug, action.reset])
+  }, [open, fromProjectKey, action.reset])
 
   useEffect(() => {
     if (!open) return
@@ -337,7 +340,7 @@ export function SendP2PMessageDialog({
     if (!targetSlug || !body.trim() || action.pending) return
     const result = await action.run(async () => {
       await sendP2PMessageV2({
-        fromProjectSlug: fromProject.slug,
+        fromProjectSlug: fromProjectKey,
         toProjectSlug: targetSlug,
         mode,
         body: body.trim(),

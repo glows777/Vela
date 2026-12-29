@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { type RefObject, useCallback, useRef, useState } from 'react'
 import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
+import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { transferComposerDraft } from '../components/composer-drafts.ts'
 import { useStoreSelector } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
@@ -57,7 +58,9 @@ export function useHerdrTerminalActions(
     (state) => state.settings?.defaultTerminal,
   )
   const { snapshot: terminalProfile } = useTerminalProfile(defaultTerminal)
-  const canOpenLocalFolder = machine === null && Boolean(cwd)
+  const isBridgeAddress = isBridgeTerminalAddress(address)
+  const canOpenLocalFolder =
+    !isBridgeAddress && machine === null && Boolean(cwd)
   const openFolderTerminalLabel = canOpenLocalFolder
     ? t('herdr.spaceMenu.openFolderIn', {
         terminal: resolveExternalTerminalName(terminalProfile),
@@ -204,6 +207,8 @@ export function HerdrTopbarMenu({
 
   const shortcutHint = isMac ? '⌘J' : 'Ctrl+J'
   const moreActionsLabel = t('herdr.topbar.moreActions')
+  const canOpenInHerdr =
+    herdrAppAvailable && !isBridgeTerminalAddress(terminalAddress)
 
   return (
     <div ref={wrapRef} className={styles.moreWrap}>
@@ -229,7 +234,7 @@ export function HerdrTopbarMenu({
           role="menu"
           aria-label={moreActionsLabel}
         >
-          {herdrAppAvailable ? (
+          {canOpenInHerdr ? (
             <button
               type="button"
               role="menuitem"

@@ -24,7 +24,12 @@ import {
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
 import { upsertProjectRoutine } from './projects-resources-actions.ts'
-import { shallowEqual, useProjectsSelector } from './projects-store.ts'
+import {
+  projectRecordKey,
+  shallowEqual,
+  useProjectsSelector,
+} from './projects-store.ts'
+import { remoteHostDisplayLabel } from './remote-hosts-store.ts'
 
 const ENGINES: readonly ProjectEngineId[] = [
   'claude',
@@ -88,7 +93,9 @@ export function ProjectRoutineDialog({
     shallowEqual,
   )
   const [selectedSlug, setSelectedSlug] = useState(
-    project?.slug ?? projectSlug ?? projects?.[0]?.slug ?? '',
+    (project ? projectRecordKey(project) : undefined) ??
+      projectSlug ??
+      (projects?.[0] ? projectRecordKey(projects[0]) : ''),
   )
   const [name, setName] = useState('')
   const [triggerKind, setTriggerKind] = useState<'cron' | 'webhook'>('cron')
@@ -124,7 +131,8 @@ export function ProjectRoutineDialog({
   }
   const editingSlug = editing?.projectSlug ?? ''
   const editingId = editing?.routine.id ?? ''
-  const resolvedFixedSlug = project?.slug ?? projectSlug ?? ''
+  const resolvedFixedSlug =
+    (project ? projectRecordKey(project) : undefined) ?? projectSlug ?? ''
   const sessionKey = open
     ? `${editingSlug || resolvedFixedSlug}:${editingId || 'new'}`
     : null
@@ -140,14 +148,15 @@ export function ProjectRoutineDialog({
     const target = current.editing?.routine
     const nextSlug =
       current.editing?.projectSlug ??
-      current.project?.slug ??
+      (current.project ? projectRecordKey(current.project) : undefined) ??
       current.projectSlug ??
-      current.projects?.[0]?.slug ??
-      ''
+      (current.projects?.[0] ? projectRecordKey(current.projects[0]) : '')
     const nextProject =
-      (current.project?.slug === nextSlug ? current.project : undefined) ??
-      current.projects?.find((p) => p.slug === nextSlug) ??
-      current.storeProjects.find((p) => p.slug === nextSlug)
+      (current.project && projectRecordKey(current.project) === nextSlug
+        ? current.project
+        : undefined) ??
+      current.projects?.find((p) => projectRecordKey(p) === nextSlug) ??
+      current.storeProjects.find((p) => projectRecordKey(p) === nextSlug)
     const nextHasRepos = nextProject ? nextProject.repos.length > 0 : true
     setSelectedSlug(nextSlug)
     setName(target?.name ?? '')
@@ -179,11 +188,16 @@ export function ProjectRoutineDialog({
   }, [sessionKey, action.reset])
 
   const effectiveSlug =
-    editing?.projectSlug ?? project?.slug ?? projectSlug ?? selectedSlug
+    editing?.projectSlug ??
+    (project ? projectRecordKey(project) : undefined) ??
+    projectSlug ??
+    selectedSlug
   const activeProject =
-    (project?.slug === effectiveSlug ? project : undefined) ??
-    projects?.find((p) => p.slug === effectiveSlug) ??
-    storeProjects.find((p) => p.slug === effectiveSlug)
+    (project && projectRecordKey(project) === effectiveSlug
+      ? project
+      : undefined) ??
+    projects?.find((p) => projectRecordKey(p) === effectiveSlug) ??
+    storeProjects.find((p) => projectRecordKey(p) === effectiveSlug)
   const hasRepos = activeProject ? activeProject.repos.length > 0 : true
   const effectiveTarget: ProjectRoutineTarget = hasRepos
     ? routineTarget
@@ -192,8 +206,8 @@ export function ProjectRoutineDialog({
   const handleProjectChange = (nextSlug: string) => {
     setSelectedSlug(nextSlug)
     const nextProject =
-      projects?.find((p) => p.slug === nextSlug) ??
-      storeProjects.find((p) => p.slug === nextSlug)
+      projects?.find((p) => projectRecordKey(p) === nextSlug) ??
+      storeProjects.find((p) => projectRecordKey(p) === nextSlug)
     const nextHasRepos = nextProject ? nextProject.repos.length > 0 : true
     if (!nextHasRepos) {
       setRoutineTarget('main')
@@ -277,10 +291,13 @@ export function ProjectRoutineDialog({
                 id="proj-v2-routine-project"
                 label={t('projects.v2.routines.projectLabel')}
                 value={selectedSlug}
-                options={projects.map((p) => ({
-                  value: p.slug,
-                  label: p.name,
-                }))}
+                options={projects.map((p) => {
+                  const hostLabel = remoteHostDisplayLabel(p.hostId, p.hostName)
+                  return {
+                    value: projectRecordKey(p),
+                    label: hostLabel ? `${p.name} · ${hostLabel}` : p.name,
+                  }
+                })}
                 onChange={handleProjectChange}
               />
             </Field>

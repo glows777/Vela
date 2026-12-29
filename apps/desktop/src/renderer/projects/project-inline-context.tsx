@@ -37,6 +37,7 @@ export type ProjectCardCallbacks = {
 export type ProjectInlineContextValue = ProjectCardCallbacks & {
   projectSlug: string
   projectName: string
+  isRemote?: boolean
   projectNameBySlug: ReadonlyMap<string, string>
   defaultThreadEngine: string
   activeThreadId: string | null

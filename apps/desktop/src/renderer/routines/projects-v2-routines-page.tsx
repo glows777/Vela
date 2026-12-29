@@ -22,9 +22,11 @@ import {
 } from '../projects/projects-resources-actions.ts'
 import {
   getProjectsBridge,
+  projectRecordKey,
   shallowEqual,
   useProjectsSelector,
 } from '../projects/projects-store.ts'
+import { remoteHostDisplayLabel } from '../projects/remote-hosts-store.ts'
 import { Button } from '../ui/button.tsx'
 import { styles } from './routines-page-styles.ts'
 
@@ -57,7 +59,9 @@ export function ProjectsV2RoutinesPage({
     const settled = await Promise.all(
       projects.map(async (project): Promise<RoutineGroup> => {
         try {
-          const { routines } = await listProjectRoutines(project.slug)
+          const { routines } = await listProjectRoutines(
+            projectRecordKey(project),
+          )
           return { project, routines }
         } catch (cause) {
           return { project, routines: [], error: errorMessage(cause) }
@@ -81,14 +85,14 @@ export function ProjectsV2RoutinesPage({
   }, [loadAll])
 
   const handleToggle = async (
-    slug: string,
+    projectKey: string,
     routine: ProjectRoutine,
     enabled: boolean,
   ) => {
     setActionError(null)
     setGroups((prev) =>
       prev.map((g) =>
-        g.project.slug === slug
+        projectRecordKey(g.project) === projectKey
           ? {
               ...g,
               routines: g.routines.map((r) =>
@@ -99,7 +103,7 @@ export function ProjectsV2RoutinesPage({
       ),
     )
     try {
-      await toggleProjectRoutineEnabled(slug, routine, enabled)
+      await toggleProjectRoutineEnabled(projectKey, routine, enabled)
     } catch (cause) {
       setActionError(errorMessage(cause))
       void loadAll()
@@ -178,62 +182,68 @@ export function ProjectsV2RoutinesPage({
           </p>
         ) : null}
 
-        {groups.map((group) => (
-          <section
-            key={group.project.slug}
-            className={styles.group}
-            aria-label={group.project.name}
-            data-routines-v2-group={group.project.slug}
-          >
-            <h2 className={styles.groupHead}>
-              {onOpenProjectV2 ? (
-                <button
-                  type="button"
-                  className="p-0 border-0 bg-transparent text-inherit font-inherit cursor-default hover:underline"
-                  onClick={() => onOpenProjectV2(group.project.slug)}
-                >
-                  {group.project.name}
-                </button>
+        {groups.map((group) => {
+          const projectKey = projectRecordKey(group.project)
+          const hostLabel = remoteHostDisplayLabel(
+            group.project.hostId,
+            group.project.hostName,
+          )
+          const groupTitle = hostLabel
+            ? `${group.project.name} · ${hostLabel}`
+            : group.project.name
+          return (
+            <section
+              key={projectKey}
+              className={styles.group}
+              aria-label={groupTitle}
+              data-routines-v2-group={projectKey}
+            >
+              <h2 className={styles.groupHead}>
+                {onOpenProjectV2 ? (
+                  <button
+                    type="button"
+                    className="p-0 border-0 bg-transparent text-inherit font-inherit cursor-default hover:underline"
+                    onClick={() => onOpenProjectV2(projectKey)}
+                  >
+                    {groupTitle}
+                  </button>
+                ) : (
+                  <span>{groupTitle}</span>
+                )}
+              </h2>
+              {group.error ? (
+                <p className={styles.error} role="alert">
+                  {group.error}
+                </p>
+              ) : group.routines.length === 0 ? (
+                <p className={styles.note}>
+                  {t('projects.routines.emptyGroup')}
+                </p>
               ) : (
-                <span>{group.project.name}</span>
+                <div className="flex flex-col gap-2">
+                  {group.routines.map((routine) => (
+                    <ProjectRoutineCard
+                      key={routine.id}
+                      projectSlug={projectKey}
+                      routine={routine}
+                      hasRepos={group.project.repos.length > 0}
+                      running={runningKey === `${projectKey}:${routine.id}`}
+                      onToggle={(next) =>
+                        void handleToggle(projectKey, routine, next)
+                      }
+                      onRunNow={() => void handleRunNow(projectKey, routine)}
+                      onEdit={() => {
+                        setEditing({ projectSlug: projectKey, routine })
+                        setDialogOpen(true)
+                      }}
+                      onDelete={() => void handleDelete(projectKey, routine)}
+                    />
+                  ))}
+                </div>
               )}
-            </h2>
-            {group.error ? (
-              <p className={styles.error} role="alert">
-                {group.error}
-              </p>
-            ) : group.routines.length === 0 ? (
-              <p className={styles.note}>{t('projects.routines.emptyGroup')}</p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {group.routines.map((routine) => (
-                  <ProjectRoutineCard
-                    key={routine.id}
-                    projectSlug={group.project.slug}
-                    routine={routine}
-                    hasRepos={group.project.repos.length > 0}
-                    running={
-                      runningKey === `${group.project.slug}:${routine.id}`
-                    }
-                    onToggle={(next) =>
-                      void handleToggle(group.project.slug, routine, next)
-                    }
-                    onRunNow={() =>
-                      void handleRunNow(group.project.slug, routine)
-                    }
-                    onEdit={() => {
-                      setEditing({ projectSlug: group.project.slug, routine })
-                      setDialogOpen(true)
-                    }}
-                    onDelete={() =>
-                      void handleDelete(group.project.slug, routine)
-                    }
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        ))}
+            </section>
+          )
+        })}
       </div>
 
       <ProjectRoutineDialog
