@@ -134,5 +134,13 @@ struct HerdrParitySlice3Tests {
         #expect(agyEcho?.isEphemeral == true)
         #expect(agyEcho?.command == "/skills")
         #expect(agyEcho?.output == "Available Skills (3)")
+
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!echo SLICE3_BASH_OUTPUT_OK", engine: "claude") == true)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!git status", engine: "claude") == true)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!766", engine: "claude") == false)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!重要", engine: "claude") == false)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "!echo a\necho b", engine: "claude") == false)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "/skills", engine: "agy") == true)
+        #expect(HerdrSlashCommandHelper.shouldSkipOptimisticBubble(text: "/goal ship it", engine: "agy") == false)
     }
 }

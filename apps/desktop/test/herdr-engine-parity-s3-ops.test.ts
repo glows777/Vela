@@ -678,6 +678,18 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       expect(parseNonJsonlSlashCommand(prompted, 'agy')).toBeNull()
     }
     expect(isNonJsonlSlashCommand('/skills', 'claude')).toBe(false)
+    // Claude single-line `!cmd` shell escapes emit `:local-cmd` system cards and must skip optimistic user bubbles,
+    // while `plainPrompt`-guarded non-commands (`!766`, `!重要`, multiline `!a\nb`) keep optimistic user bubbles.
+    expect(
+      shouldSkipHerdrOptimisticBubble('!echo SLICE3_BASH_OUTPUT_OK', 'claude'),
+    ).toBe(true)
+    expect(shouldSkipHerdrOptimisticBubble('!git status', 'claude')).toBe(true)
+    expect(shouldSkipHerdrOptimisticBubble('!766', 'claude')).toBe(false)
+    expect(shouldSkipHerdrOptimisticBubble('!重要', 'claude')).toBe(false)
+    expect(shouldSkipHerdrOptimisticBubble('!echo a\necho b', 'claude')).toBe(
+      false,
+    )
+    expect(shouldSkipHerdrOptimisticBubble('!git status', 'codex')).toBe(false)
 
     const rule = '─'.repeat(50)
     let currentScreen = [rule, '❯ ', rule, '  Loading usage quota…'].join('\n')

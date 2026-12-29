@@ -10,6 +10,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
+import { plainPrompt } from '../../shared/herdr-plain-prompt.ts'
 import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
 import {
   createTranslator,
@@ -170,7 +171,14 @@ export function shouldSkipHerdrOptimisticBubble(
   engine: string | null | undefined,
 ): boolean {
   if (isNonJsonlSlashCommand(text, engine)) return true
-  if (normalizeHerdrEngine(engine) !== 'vela') return false
+  const normEngine = normalizeHerdrEngine(engine)
+  if (normEngine === 'claude') {
+    const trimmed = text.trim()
+    if (trimmed.startsWith('!') && plainPrompt(trimmed) === trimmed) {
+      return true
+    }
+  }
+  if (normEngine !== 'vela') return false
   const parsed = parseLeadingSlashCommand(text)
   if (!parsed) return false
   return VELA_NON_PROMPT_INLINE_COMMANDS.has(parsed.name)
