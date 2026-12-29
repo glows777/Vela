@@ -450,6 +450,11 @@ describe('Global Settings Shell E2E', () => {
       ).toBe(true)
 
       await searchInput.fill('oklch')
+      // Use type="text" so Chromium never renders a native blue ::-webkit-search-cancel-button beside Vela's <X />.
+      expect(await searchInput.getAttribute('type')).toBe('text')
+      await page
+        .getByRole('button', { name: 'Clear settings search', exact: true })
+        .waitFor()
       const results = page.locator('[data-settings-search-results="true"]')
       await results.waitFor()
       await results.getByRole('button').first().click()
@@ -559,9 +564,23 @@ describe('Global Settings Shell E2E', () => {
         'false',
       )
 
-      // 7. About & Data: inline links, zero fake Running service, 4 storage paths, collapsible Runtime diagnostics + copy
+      // 7. About & Data: switching tabs from a scrolled pane resets scrollTop to 0 so colophon is never clipped,
+      // inline links render, zero fake Running service, 4 storage paths, collapsible Runtime diagnostics + copy.
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-settings-page="true"], .overflow-y-auto',
+        )
+        if (scroller) scroller.scrollTop = 320
+      })
       await nav.locator('[data-settings-tab="about"]').click()
       await page.locator('[data-settings-about="true"]').waitFor()
+      const aboutScrollTop = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-settings-page="true"]',
+        )
+        return scroller?.scrollTop ?? -1
+      })
+      expect(aboutScrollTop).toBe(0)
       const aboutText = await page
         .locator('[data-settings-about="true"]')
         .innerText()
@@ -586,10 +605,24 @@ describe('Global Settings Shell E2E', () => {
       expect(copied.at(-1)).toContain('Vela Desktop 0.14.30')
       expect(copied.at(-1)).not.toContain('Service:')
 
-      // 8. Async SettingsIntegrations search jump waits via MutationObserver & highlights target,
-      // and HostHooksSection onNavigate('herdr') jumps to #row-host-context in-place on Integrations.
+      // 8. Entering search results from a scrolled pane resets scrollTop to 0, async SettingsIntegrations
+      // search jump waits via MutationObserver & highlights target, and HostHooksSection onNavigate('herdr')
+      // jumps to #row-host-context in-place on Integrations.
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-settings-page="true"]',
+        )
+        if (scroller) scroller.scrollTop = 260
+      })
       await searchInput.fill('intelligent-ui')
       await results.waitFor()
+      const searchScrollTop = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-settings-page="true"]',
+        )
+        return scroller?.scrollTop ?? -1
+      })
+      expect(searchScrollTop).toBe(0)
       await results.locator('[data-search-result-row="row-skill-iui"]').click()
       await page
         .locator(

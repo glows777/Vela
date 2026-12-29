@@ -242,28 +242,47 @@ async function developmentCore() {
     await snapshot(page, 'd2-home-dark')
     await page.emulateMedia({ colorScheme: null })
 
-    // Settings › General theme + chat text size persistence, Models Direct, Logs & Data, Mobile, About.
+    // Settings › Appearance (theme + chat text size), General (High contrast), Agents & Models, About & Data.
     const sidebar = page.getByLabel('Sidebar')
     await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
-    const themePicker = page.getByRole('combobox', {
+    const settingsNav = page.getByRole('navigation', {
+      name: 'Settings sections',
+    })
+    await settingsNav
+      .getByRole('button', { name: 'Appearance', exact: true })
+      .click()
+    const themeGroup = page.getByRole('radiogroup', {
       name: 'Theme',
       exact: true,
     })
-    assert.equal((await themePicker.textContent())?.trim(), 'System')
-    await pick(page, themePicker, 'Dark')
+    assert.equal(
+      await themeGroup
+        .getByRole('radio', { name: 'Auto', exact: true })
+        .isChecked(),
+      true,
+    )
+    await themeGroup.getByText('Dark', { exact: true }).click()
     await page.waitForFunction(
       async () =>
         document.documentElement.dataset.theme === 'dark' &&
         (await window.vela.settings()).theme === 'dark',
     )
     await snapshot(page, 'd2-settings-dark')
-    await pick(page, themePicker, 'High contrast')
+
+    await settingsNav
+      .getByRole('button', { name: 'General', exact: true })
+      .click()
+    const hcSwitch = page.locator('[data-high-contrast-switch="true"]')
+    await hcSwitch.click()
     await page.waitForFunction(
       async () =>
         document.documentElement.dataset.theme === 'high-contrast' &&
         (await window.vela.settings()).theme === 'high-contrast',
     )
-    await pick(page, themePicker, 'System')
+    await settingsNav
+      .getByRole('button', { name: 'Appearance', exact: true })
+      .click()
+    await themeGroup.getByText('Auto', { exact: true }).click()
     await page.waitForFunction(
       async () =>
         document.documentElement.dataset.theme === undefined &&
@@ -288,13 +307,16 @@ async function developmentCore() {
       )
     }
 
-    await page.getByRole('button', { name: 'Models', exact: true }).click()
+    await settingsNav
+      .getByRole('button', { name: 'Agents & Models', exact: true })
+      .click()
     const modelsState = await page.evaluate(() =>
       window.vela.modelsConfig.getState(),
     )
     assert.equal(typeof modelsState.files.config, 'string')
-    await page.getByRole('button', { name: 'Logs & Data', exact: true }).click()
-    await page.getByRole('button', { name: 'About', exact: true }).click()
+    await settingsNav
+      .getByRole('button', { name: 'About & Data', exact: true })
+      .click()
 
     await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
     await page

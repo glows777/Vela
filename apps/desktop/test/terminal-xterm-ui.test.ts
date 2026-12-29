@@ -1479,14 +1479,13 @@ test('188x51 terminal defaults to Shrink to fit with 0 RESIZE, supports −/+/re
       () => window.__terminalSwitchScrollTest?.resizeCalls.length ?? 0,
     )
 
-    // Settings -> General -> Terminal exposes independent Terminal font size and Terminal width controls.
+    // Settings -> Appearance -> Terminal exposes independent Terminal font size and Terminal width controls.
     await sidebar.getByRole('button', { name: 'Settings' }).click()
+    await page.locator('[data-settings-tab="appearance"]').click()
     const fontSelect = page.getByRole('combobox', {
       name: 'Terminal font size',
     })
-    const widthSelect = page.getByRole('combobox', {
-      name: 'Terminal width',
-    })
+    const widthSelect = page.getByRole('combobox', { name: 'Terminal width' })
     await fontSelect.waitFor()
     await widthSelect.waitFor()
     expect((await fontSelect.textContent())?.trim()).toBe('Auto (16 px)')

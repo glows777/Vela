@@ -143,6 +143,10 @@ export async function verifyTypography(
       .getByLabel('Sidebar')
       .getByRole('button', { name: 'Settings', exact: true })
       .click()
+    await page
+      .getByRole('navigation', { name: 'Settings sections' })
+      .getByRole('button', { name: 'Appearance', exact: true })
+      .click()
     if (label === 'Small') assert.equal(await size.innerText(), 'Default')
     await size.click()
     await page.getByRole('option', { name: label, exact: true }).click()

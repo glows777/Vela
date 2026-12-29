@@ -77,6 +77,7 @@ export function SettingsPage({
   const integrationsBadge = useIntegrationsBadge()
   const integrationsAttention = getIntegrationsAttentionCount(integrationsBadge)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -102,6 +103,7 @@ export function SettingsPage({
     const next = normalizeSettingsSection(nextRaw)
     setSearch('')
     setHighlightTarget(null)
+    if (pageRef.current) pageRef.current.scrollTop = 0
     setNav((prev) => {
       if (prev.section === next) return prev
       const prevIndex = SETTINGS_SECTION_ORDER.indexOf(prev.section)
@@ -235,6 +237,12 @@ export function SettingsPage({
     [hasSearch, trimmedSearch, t],
   )
 
+  useEffect(() => {
+    if (hasSearch && pageRef.current) {
+      pageRef.current.scrollTop = 0
+    }
+  }, [hasSearch])
+
   const handleJumpHit = useCallback(
     (targetSection: CanonicalSettingsSection, rowId: string) => {
       setSearch('')
@@ -255,7 +263,7 @@ export function SettingsPage({
   let navDelayIndex = 0
 
   return (
-    <div className={styles.page}>
+    <div ref={pageRef} data-settings-page="true" className={styles.page}>
       <div className={styles.column}>
         <h1 className={styles.title}>
           <TurningText text={t('settings.page.title')} delayMs={20} />
@@ -268,7 +276,9 @@ export function SettingsPage({
               </span>
               <input
                 ref={searchInputRef}
-                type="search"
+                type="text"
+                inputMode="search"
+                spellCheck={false}
                 data-settings-search="true"
                 className={styles.searchInput}
                 value={search}
