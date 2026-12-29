@@ -139,14 +139,6 @@ export function ProjectRoutineCard({
             </span>
           </>
         ) : null}
-        {effectiveTarget === 'thread' && routine.notifyMain ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span data-routine-notify-main="true">
-              {t('projects.v2.routines.notifyMainBadge')}
-            </span>
-          </>
-        ) : null}
         {routine.engine?.engine ? (
           <>
             <span aria-hidden="true">·</span>

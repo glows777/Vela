@@ -13,10 +13,11 @@ import type {
   P2PDeliveryReceipt,
   P2PGrant,
   ProjectMemoryFileSummary,
+  ProjectMessage,
   ProjectNotificationEvent,
-  ProjectPendingMainUpdate,
   ProjectRecord,
   ProjectRoutineRunRecord,
+  ProjectSubscriptionSummary,
   ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadTodoSummary,
@@ -39,7 +40,6 @@ type ProjectInfoSnapshot = {
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]
   p2pGrants: P2PGrant[]
-  pendingMainUpdates?: ProjectPendingMainUpdate[]
   memoryFiles?: ProjectMemoryFileSummary[]
   memoryOverviewError?: string
   libraryTree?: LibraryTreeResult
@@ -81,9 +81,28 @@ type ProjectThreadSteerResult = {
   wokeThread: boolean
 }
 
-type ProjectReportThreadResult =
-  | { accepted: true }
-  | { accepted: false; reason: 'rate_limited'; retryAfterMs: number }
+type ProjectMessagesPageResult = {
+  projectSlug: string
+  target: string
+  messages: ProjectMessage[]
+  hasMore: boolean
+}
+
+type ProjectSendMessageResult = {
+  projectSlug: string
+  target: string
+  message: ProjectMessage
+}
+
+type ProjectSubscriptionsListResult = {
+  projectSlug: string
+  subscriptions: ProjectSubscriptionSummary[]
+}
+
+type ProjectPresenceViewResult = {
+  projectSlug: string
+  ok: boolean
+}
 
 /**
  * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
@@ -127,9 +146,15 @@ export type ProjectsBridgeEvent =
   | { type: 'routine_run'; record: ProjectRoutineRunRecord }
   | { type: 'project_notification'; notification: ProjectNotificationEvent }
   | {
-      type: 'pending_main_updates_changed'
+      type: 'project_message_appended'
       projectSlug: string
-      updates: ProjectPendingMainUpdate[]
+      target: string
+      message: ProjectMessage
+    }
+  | {
+      type: 'project_subscriptions_changed'
+      projectSlug: string
+      subscriptions: ProjectSubscriptionSummary[]
     }
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
@@ -139,12 +164,6 @@ export type ProjectsBridgeEvent =
       type: 'thread_worktree_cleaned'
       projectSlug: string
       thread: ProjectThreadRef
-    }
-  | {
-      type: 'main_wake_dispatched'
-      projectSlug: string
-      delivered: boolean
-      itemCount: number
     }
   | {
       type: 'approval_resolved'
@@ -264,7 +283,6 @@ export interface ProjectsRpcBridge {
   read: ProjectsMethodFn<'read', ProjectThreadReadView>
   steer: ProjectsMethodFn<'steer', ProjectThreadSteerResult>
   resolve: ProjectsMethodFn<'resolve'>
-  report: ProjectsMethodFn<'report', ProjectReportThreadResult>
   reopen: ProjectsMethodFn<'reopen', ProjectThreadRef>
   cleanupWorktree: ProjectsMethodFn<
     'cleanupWorktree',
@@ -284,7 +302,16 @@ export interface ProjectsRpcBridge {
     'instructions',
     ProjectInstructionsReadResult | ProjectInstructionsWriteResult
   >
-  pendingMainUpdates: ProjectsMethodFn<'pendingMainUpdates'>
+  listMessages: ProjectsMethodFn<'listMessages', ProjectMessagesPageResult>
+  sendMessage: ProjectsMethodFn<'sendMessage', ProjectSendMessageResult>
+  listSubscriptions: ProjectsMethodFn<
+    'listSubscriptions',
+    ProjectSubscriptionsListResult
+  >
+  setPresenceView: ProjectsMethodFn<
+    'setPresenceView',
+    ProjectPresenceViewResult
+  >
 }
 
 export interface ProjectsBridge extends ProjectsRpcBridge {

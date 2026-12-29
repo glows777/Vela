@@ -253,99 +253,43 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
       ).rejects.toMatchObject({ code: 'unauthorized' })
     }
 
-    expect(projectTokenCount).toBe(18)
-    expect(bridgeExposedCount).toBe(31)
+    expect(projectTokenCount).toBe(17)
+    expect(bridgeExposedCount).toBe(33)
     expect(localOnlyCount).toBe(1)
 
-    // `projects.report` boundary validation & fail-closed caller handling:
-    // - local-electron-only & bridge callers require projectSlug and threadId, valid summary, and non-archived project
-    for (const caller of ['local-electron-only', 'bridge'] as const) {
-      await expect(
-        sharedRouter.dispatch(
-          'projects',
-          { method: 'report', summary: 'Missing slug and threadId' },
-          { caller },
-        ),
-      ).rejects.toMatchObject({ code: 'invalid_request' })
-      await expect(
-        sharedRouter.dispatch(
-          'projects',
-          {
-            method: 'report',
-            projectSlug: 'alpha',
-            summary: 'Missing threadId',
-          },
-          { caller },
-        ),
-      ).rejects.toMatchObject({ code: 'invalid_request' })
-      await expect(
-        sharedRouter.dispatch(
-          'projects',
-          {
-            method: 'report',
-            projectSlug: 'alpha',
-            threadId: 'thr_1',
-            summary: '   ',
-          },
-          { caller },
-        ),
-      ).rejects.toMatchObject({ code: 'invalid_request' })
-      await expect(
-        sharedRouter.dispatch(
-          'projects',
-          {
-            method: 'report',
-            projectSlug: 'alpha',
-            threadId: 'thr_1',
-            summary: 'x'.repeat(2_001),
-          },
-          { caller },
-        ),
-      ).rejects.toMatchObject({ code: 'invalid_request' })
+    // Removed legacy #1300 methods (`report`, `pendingMainUpdates`) fail closed for all callers.
+    for (const removed of [
+      { method: 'report', summary: 'Removed method' },
+      { method: 'pendingMainUpdates', action: 'list', projectSlug: 'alpha' },
+    ]) {
+      for (const caller of [
+        'local-electron-only',
+        'bridge',
+        'project-token',
+      ] as const) {
+        await expect(
+          sharedRouter.dispatch(
+            'projects',
+            removed,
+            caller === 'project-token'
+              ? { caller, projectId: 'proj_any' }
+              : { caller },
+          ),
+        ).rejects.toMatchObject({ code: 'invalid_request' })
+      }
     }
 
-    // Defense in depth: even if invoked without ctx.authorize, router handler rejects role='main'
-    // and spoofed threadId/projectSlug for project-token callers with 403 unauthorized.
-    await expect(
-      sharedRouter.dispatch(
-        'projects',
-        { method: 'report', summary: 'Main should fail closed' },
-        {
-          caller: 'project-token',
-          projectId: 'proj_a',
-          sender: {
-            tokenId: 'ptok_main',
-            projectId: 'proj_a',
-            projectSlug: 'alpha',
-            threadId: 'main_1',
-            role: 'main',
-            issuedAt: Date.now(),
-          },
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized', statusCode: 403 })
-
-    await expect(
-      sharedRouter.dispatch(
-        'projects',
-        {
-          method: 'report',
-          threadId: 'thr_other',
-          summary: 'Spoofed thread should fail closed',
-        },
-        {
-          caller: 'project-token',
-          projectId: 'proj_a',
-          sender: {
-            tokenId: 'ptok_thr',
-            projectId: 'proj_a',
-            projectSlug: 'alpha',
-            threadId: 'thr_self',
-            role: 'thread',
-            issuedAt: Date.now(),
-          },
-        },
-      ),
-    ).rejects.toMatchObject({ code: 'unauthorized', statusCode: 403 })
+    // Projects v3 message/subscription/presence RPCs are exposed to local + bridge and denied for project-token callers.
+    for (const v3Method of [
+      'listMessages',
+      'sendMessage',
+      'listSubscriptions',
+      'setPresenceView',
+    ] as const) {
+      expect(sharedRouter.canInvoke('projects', v3Method, 'bridge')).toBe(true)
+      expect(
+        sharedRouter.canInvoke('projects', v3Method, 'project-token'),
+      ).toBe(false)
+    }
   })
 })

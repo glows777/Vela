@@ -39,10 +39,14 @@ import {
 import { formatVelaSessionLabel } from '../herdr/session-identity.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
 import type { ProjectHandoffService } from './handoff.ts'
-import type { ProjectRemoteApiProvider } from './launcher.ts'
+import type {
+  ProjectMcpSessionProvider,
+  ProjectRemoteApiProvider,
+} from './launcher.ts'
 import {
+  attachProjectSessionBundleToArgv,
   buildProjectEngineArgv,
-  buildProjectEnv,
+  buildProjectWakeEnv,
   dedupeLocalPaths,
   ENGINE_CLI_CAPABILITIES,
   mergeProjectLabels,
@@ -58,6 +62,13 @@ import type {
   ProjectRuntimeEvent,
   ProjectRuntimeHerdrHost,
 } from './runtime-helpers.ts'
+import {
+  disposeProjectSessionBundle,
+  type MaterializedProjectSessionBundle,
+  projectSessionIdFor,
+  restoreProjectSessionBundleConfig,
+  snapshotProjectSessionBundleConfig,
+} from './session-bundle.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import {
@@ -270,7 +281,9 @@ export function createProjectTerminalReplacer(deps: {
   handoff: ProjectHandoffService
   sleepPolicy: ProjectSleepPolicy
   remoteApiProvider: ProjectRemoteApiProvider
+  mcpSessionProvider?: ProjectMcpSessionProvider | null
   getDefaultBypassPermissions?: () => boolean
+  getDefaultInjectHostContext?: () => boolean
   launchHome?: string
   idGenerator: () => string
   now: () => number
@@ -386,9 +399,10 @@ export function createProjectTerminalReplacer(deps: {
           ? dedupeLocalPaths(
               [
                 ...localRepos.map((repo) => repo.path),
+                layout.libraryDir,
                 ...linkedFolders.map((folder) => folder.hostPath),
               ],
-              layout.projectDir,
+              layout.workspaceDir,
               deps.launchHome,
             )
           : []
@@ -436,27 +450,43 @@ export function createProjectTerminalReplacer(deps: {
           await input.beforeSpawn()
           mainBeforeSpawnRan = true
         }
-        const remoteApi = await deps.remoteApiProvider({
+        await ensurePrivateDir(layout.workspaceDir, {
+          rootBoundary: deps.store.root.projectsRoot,
+          mode: PRIVATE_DIR_MODE,
+        })
+        const effectiveInjectHostContext =
+          input.baseRunInput.injectHostContext ??
+          deps.getDefaultInjectHostContext?.()
+        let mainBundle: MaterializedProjectSessionBundle | null = null
+        const env = await buildProjectWakeEnv({
           project,
           threadId: nextMainThreadId,
           role: 'main',
+          engine: input.engine,
           machine: sourceTerminal.machine,
-        })
-        const env = buildProjectEnv({
-          project,
-          threadId: nextMainThreadId,
-          role: 'main',
+          agentDir: deps.store.root.agentDir,
           projectsSockFile: deps.store.root.projectsSockFile,
-          remoteApi,
+          mcpSessionProvider: deps.mcpSessionProvider,
+          injectHostContext: effectiveInjectHostContext,
+          remoteApiProvider: deps.remoteApiProvider,
+          onBundleReady: (bundle) => {
+            mainBundle = bundle
+          },
+          now: deps.now,
         })
+        const mainArgv = attachProjectSessionBundleToArgv(
+          argv,
+          input.engine,
+          mainBundle,
+        )
 
         let spawned: HerdrTerminal
         try {
           spawned = await input.spawn(
             {
               ...input.baseRunInput,
-              argv,
-              cwd: layout.projectDir,
+              argv: mainArgv,
+              cwd: layout.workspaceDir,
               ...(sourceTerminal.machine ? { on: sourceTerminal.machine } : {}),
               env,
               labels,
@@ -475,6 +505,12 @@ export function createProjectTerminalReplacer(deps: {
             },
           )
         } catch (error) {
+          if (mainBundle) {
+            await disposeProjectSessionBundle(
+              deps.store.root.agentDir,
+              (mainBundle as MaterializedProjectSessionBundle).sessionId,
+            ).catch(() => {})
+          }
           deps.rpcAuth.revokeThreadTokens(project.slug, nextMainThreadId)
           if (mainBeforeSpawnRan) {
             deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main')
@@ -528,9 +564,15 @@ export function createProjectTerminalReplacer(deps: {
         input.baseRunInput.cwd?.trim() ||
         (sourceTerminal.foreground?.cwd || sourceTerminal.cwd).trim() ||
         matchedRepoPath?.trim() ||
-        layout.projectDir
+        layout.workspaceDir
+      if (wakeCwd === layout.workspaceDir) {
+        await ensurePrivateDir(layout.workspaceDir, {
+          rootBoundary: deps.store.root.projectsRoot,
+          mode: PRIVATE_DIR_MODE,
+        })
+      }
       const localMounts = isLocalWorker
-        ? dedupeLocalPaths([layout.projectDir], wakeCwd, deps.launchHome)
+        ? dedupeLocalPaths([layout.libraryDir], wakeCwd, deps.launchHome)
         : []
 
       const workerDefaults = project.engineDefaults.defaultThread
@@ -574,30 +616,50 @@ export function createProjectTerminalReplacer(deps: {
         await input.beforeSpawn()
         workerBeforeSpawnRan = true
       }
-      const remoteApi = await deps.remoteApiProvider({
+      let mintedRawToken: string | undefined
+      let workerBundle: MaterializedProjectSessionBundle | null = null
+      const prevBundleSnapshot = await snapshotProjectSessionBundleConfig(
+        deps.store.root.agentDir,
+        projectSessionIdFor(project.slug, activeThread.id),
+      ).catch(() => null)
+      const effectiveInjectHostContext =
+        input.baseRunInput.injectHostContext ??
+        deps.getDefaultInjectHostContext?.()
+      const env = await buildProjectWakeEnv({
         project,
         threadId: activeThread.id,
         role: 'thread',
+        engine: input.engine,
         machine,
+        agentDir: deps.store.root.agentDir,
+        projectsSockFile: deps.store.root.projectsSockFile,
+        mcpSessionProvider: deps.mcpSessionProvider,
+        injectHostContext: effectiveInjectHostContext,
+        remoteApiProvider: deps.remoteApiProvider,
+        onTokenMinted: (tok) => {
+          mintedRawToken = tok
+        },
+        onBundleReady: (bundle) => {
+          workerBundle = bundle
+        },
+        now: deps.now,
       })
+      const workerArgv = attachProjectSessionBundleToArgv(
+        argv,
+        input.engine,
+        workerBundle,
+      )
       const newTokenId = deps.tokenTracker.recordRawToken(
         deps.rpcAuth,
-        remoteApi?.token,
+        mintedRawToken,
       )
-      const env = buildProjectEnv({
-        project,
-        threadId: activeThread.id,
-        role: 'thread',
-        projectsSockFile: deps.store.root.projectsSockFile,
-        remoteApi,
-      })
 
       let spawned: HerdrTerminal
       try {
         spawned = await input.spawn(
           {
             ...input.baseRunInput,
-            argv,
+            argv: workerArgv,
             cwd: wakeCwd,
             ...(machine ? { on: machine } : {}),
             env,
@@ -612,6 +674,9 @@ export function createProjectTerminalReplacer(deps: {
           ...(managedTrustPolicy ? [{ managedTrustPolicy }] : []),
         )
       } catch (error) {
+        if (!workerBeforeSpawnRan) {
+          await restoreProjectSessionBundleConfig(prevBundleSnapshot)
+        }
         if (newTokenId) {
           deps.rpcAuth.revokeToken(newTokenId)
           deps.tokenTracker.forgetToken(

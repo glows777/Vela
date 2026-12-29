@@ -671,9 +671,11 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
     await Bun.sleep(25)
     controller.dispose()
 
+    // Projects v3: HerdrNotificationController suppresses raw `done` alerts for Main
+    // (Main communicates via explicit MCP `post_message(notify: true)`) while keeping `blocked`/`error` fallback alerts.
     expect(
       presented.filter((p) => p.address === 'proj-main').map((p) => p.state),
-    ).toEqual(['blocked', 'done'])
+    ).toEqual(['blocked'])
     expect(
       presented.filter((p) => p.address === 'solo-1').map((p) => p.state),
     ).toEqual(['blocked', 'done'])

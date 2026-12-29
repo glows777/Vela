@@ -83,6 +83,10 @@ function setupProjectsIpc(options: {
     agentDir: options.agentDir,
     controllerOwner: 'desktop',
     socketPath: options.socketPath,
+    isMainWindowFocused: () =>
+      filterMainWindows(BrowserWindow.getAllWindows()).some(
+        (win) => !win.isDestroyed() && win.isFocused(),
+      ),
     onError: (error) => {
       console.error('[projects-runtime]', error)
     },

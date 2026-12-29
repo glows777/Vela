@@ -232,13 +232,13 @@ function buildMainHandoffBootstrapMessage(input: {
   }
 
   const memoryScopeNote = input.project.useAccountMemory
-    ? 'shared project + account memory'
-    : 'project memory (account memory disabled)'
+    ? 'shared project (`/channel_private/`) and account (`/account/`) memory'
+    : 'project memory (`/channel_private/`, account memory disabled)'
   sections.push(
     [
       '## Next Steps',
-      '- Run `vela project info` first to load project goal, `instructions.md`, connected repositories, updated `active-work.md`, active threads, memory index, and library overview.',
-      `- Use \`vela project memory list\` / \`read MEMORY.md\` / \`search <query>\` for ${memoryScopeNote}, and \`vela project library list\` / \`read <path>\` for library files and \`Artifacts/\`.`,
+      '- Call `memory_list` with `path_prefix: "/channel_private/"` and `include_preview: true` to review project memory, and `read_channel_messages` / `list_threads` to restore active conversation context.',
+      `- Use \`memory_read\` / \`memory_write\` / \`memory_str_replace\` for ${memoryScopeNote}, and \`post_message\` / \`no_reply_needed\` to conclude every wake turn explicitly.`,
     ].join('\n'),
   )
 
@@ -249,7 +249,7 @@ function buildMainHandoffBootstrapMessage(input: {
         `- [[thread:${t.id}]] \`${t.status}\` · ${t.title} · engine=${t.engine} · terminal=\`${t.terminalAddress}\`${t.branch ? ` · branch=\`${t.branch}\`` : ''}`,
     )
     sections.push(
-      `## Active Thread References\n\nUse \`vela project read <threadId>\` to inspect any thread on demand (references only; transcripts are not copied into Main).\n\n${summaryLines.join('\n')}`,
+      `## Active Thread References\n\nUse \`read_thread_messages\` to inspect any thread on demand (references only; transcripts are not copied into Main).\n\n${summaryLines.join('\n')}`,
     )
   }
 

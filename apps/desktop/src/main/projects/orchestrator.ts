@@ -34,23 +34,15 @@ import type {
   ProjectLauncher,
 } from './launcher.ts'
 import { mergeProjectEngineTarget } from './launcher-argv.ts'
-import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
 import { mutateProjectThreadById } from './thread-status.ts'
-import {
-  type MainWakeDispatchResult,
-  ProjectWakeBatcher,
-  type ProjectWakeBatchItem,
-} from './wake-batcher.ts'
 
 export {
   computeApprovalFingerprint,
-  type MainWakeDispatchResult,
   type ProjectApprovalAdapter,
   ProjectConflictError,
-  type ProjectWakeBatchItem,
   type ResolveThreadApprovalInput,
 }
 
@@ -58,6 +50,7 @@ export type ProposeThreadItemInput = {
   id?: string
   title: string
   prompt?: string
+  quoteMessageId?: string
   repoId?: string
   repoPath?: string
   machine?: string | null
@@ -69,7 +62,7 @@ export type ProposeThreadItemInput = {
 export type ProposeThreadsOptions = {
   summary?: string
   createdByThreadId?: string
-  notifyMain?: boolean
+  quoteMessageId?: string
 }
 
 export type StartProposedThreadOverrides = {
@@ -77,7 +70,6 @@ export type StartProposedThreadOverrides = {
   branchName?: string
   baseRef?: string
   engineOverride?: Partial<ProjectEngineTarget>
-  notifyMain?: boolean
   runSetupScript?: boolean
   bypassPermissions?: boolean
 }
@@ -99,7 +91,6 @@ export type ProjectOrchestratorEvent =
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
   | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
   | { type: 'thread_reopened'; projectSlug: string; thread: ProjectThreadRef }
-  | { type: 'main_wake_dispatched'; result: MainWakeDispatchResult }
   | {
       type: 'approval_resolved'
       projectSlug: string
@@ -122,19 +113,18 @@ export type ProjectOrchestratorOptions = {
   }
   approval?: ProjectApprovalAdapter | null
   sleepPolicy?: ProjectSleepPolicy | null
-  wakeBatchWindowMs?: number
-  wakeExcerptMaxChars?: number
-  wakeSendRetryDelaysMs?: readonly number[]
-  wakeRequeueDelayMs?: number
-  wakeMaxRequeueAttempts?: number
   idGenerator?: () => string
   now?: () => number
+  onProposedThreadStarted?: (info: {
+    projectSlug: string
+    proposal: ProjectThreadProposal
+    item: ProjectThreadProposalItem
+    launched: LaunchWorkerThreadResult
+  }) => Promise<void> | void
   onThreadResolved?: (info: {
     projectSlug: string
     thread: ProjectThreadRef
     previousStatus: ProjectThreadStatus
-    wasArmed: boolean
-    skipPendingUpdate?: boolean
   }) => Promise<void> | void
   onEvent?: (event: ProjectOrchestratorEvent) => void
   onError?: (error: Error) => void
@@ -158,9 +148,9 @@ export class ProjectOrchestrator {
   private readonly handoff: ProjectHandoffService
   private readonly sleepPolicy: ProjectSleepPolicy | null
   private readonly approvalLock: ProjectApprovalLockManager
-  private readonly wakeBatcher: ProjectWakeBatcher
   private readonly idGenerator: () => string
   private readonly now: () => number
+  private readonly onProposedThreadStarted?: ProjectOrchestratorOptions['onProposedThreadStarted']
   private readonly onThreadResolved?: ProjectOrchestratorOptions['onThreadResolved']
   private readonly onEvent?: (event: ProjectOrchestratorEvent) => void
   private readonly launchingProposalItems = new Set<string>()
@@ -174,6 +164,7 @@ export class ProjectOrchestrator {
       options.idGenerator ??
       (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = options.now ?? Date.now
+    this.onProposedThreadStarted = options.onProposedThreadStarted
     this.onThreadResolved = options.onThreadResolved
     this.onEvent = options.onEvent
 
@@ -185,34 +176,15 @@ export class ProjectOrchestrator {
       onResolved: (info) =>
         this.onEvent?.({ type: 'approval_resolved', ...info }),
     })
-
-    this.wakeBatcher = new ProjectWakeBatcher({
-      store: options.store,
-      handoff: options.handoff,
-      herdrClient: options.herdrClient,
-      approvalLock: this.approvalLock,
-      transcriptService: options.transcriptService,
-      sleepPolicy: options.sleepPolicy,
-      wakeBatchWindowMs: options.wakeBatchWindowMs,
-      wakeExcerptMaxChars: options.wakeExcerptMaxChars,
-      sendRetryDelaysMs: options.wakeSendRetryDelaysMs,
-      requeueDelayMs: options.wakeRequeueDelayMs,
-      maxRequeueAttempts: options.wakeMaxRequeueAttempts,
-      onDispatched: (result) =>
-        this.onEvent?.({ type: 'main_wake_dispatched', result }),
-      onError: options.onError,
-    })
   }
 
   async dispose(): Promise<void> {
-    await this.wakeBatcher.dispose()
     this.approvalLock.clearAll()
     this.launchingProposalItems.clear()
   }
 
-  /** Syncs approval locks & triggers deferred offline wake batches when live snapshots arrive. */
+  /** Syncs approval locks when live snapshots arrive. */
   observeSnapshot(snapshot: HerdrSnapshot): void {
-    this.wakeBatcher.observeSnapshot(snapshot)
     if (snapshot.connection !== 'connected') return
     const liveBlocked = new Set<string>()
     for (const term of snapshot.terminals) {
@@ -255,10 +227,13 @@ export class ProjectOrchestrator {
         throw new Error(`Duplicate proposal item id "${id}".`)
       }
       usedIds.add(id)
+      const quoteMessageId =
+        raw.quoteMessageId?.trim() || options.quoteMessageId?.trim()
       return {
         id,
         title,
         ...(raw.prompt?.trim() ? { prompt: raw.prompt.trim() } : {}),
+        ...(quoteMessageId ? { quoteMessageId } : {}),
         ...(raw.repoId?.trim() ? { repoId: raw.repoId.trim() } : {}),
         ...(raw.repoPath?.trim() ? { repoPath: raw.repoPath.trim() } : {}),
         ...(raw.machine !== undefined ? { machine: raw.machine } : {}),
@@ -279,7 +254,9 @@ export class ProjectOrchestrator {
       ...(options.createdByThreadId?.trim()
         ? { createdByThreadId: options.createdByThreadId.trim() }
         : {}),
-      notifyMain: options.notifyMain === true,
+      ...(options.quoteMessageId?.trim()
+        ? { quoteMessageId: options.quoteMessageId.trim() }
+        : {}),
       status: 'pending',
       items,
       createdAt: timestamp,
@@ -356,6 +333,12 @@ export class ProjectOrchestrator {
       ])
       await this.handoff.syncActiveWork(slug)
       const updatedItem = updatedProposal.items.find((i) => i.id === itemId)!
+      await this.onProposedThreadStarted?.({
+        projectSlug: slug,
+        proposal: updatedProposal,
+        item: updatedItem,
+        launched,
+      })
       return { proposal: updatedProposal, item: updatedItem, launched }
     } finally {
       this.launchingProposalItems.delete(lockKey)
@@ -533,6 +516,19 @@ export class ProjectOrchestrator {
         patches,
       )
       await this.handoff.syncActiveWork(slug)
+      for (const launched of started) {
+        const updatedItem = updatedProposal.items.find(
+          (i) => i.threadId === launched.thread.id,
+        )
+        if (updatedItem) {
+          await this.onProposedThreadStarted?.({
+            projectSlug: slug,
+            proposal: updatedProposal,
+            item: updatedItem,
+            launched,
+          })
+        }
+      }
       return { proposal: updatedProposal, started, failed }
     } finally {
       for (const k of claimedKeys) this.launchingProposalItems.delete(k)
@@ -548,11 +544,11 @@ export class ProjectOrchestrator {
   async resolveThread(
     slug: string,
     threadId: string,
-    options?: { skipPendingUpdate?: boolean },
   ): Promise<ProjectThreadRef> {
     const timestamp = this.now()
-    const { resolved, previousStatus, wasArmed } =
-      await this.store.mutateThreads(slug, (existing) => {
+    const { resolved, previousStatus } = await this.store.mutateThreads(
+      slug,
+      (existing) => {
         const idx = existing.findIndex((t) => t.id === threadId)
         if (idx < 0) {
           throw new Error(
@@ -562,7 +558,6 @@ export class ProjectOrchestrator {
         const cur = existing[idx]!
         const nextThread: ProjectThreadRef = {
           ...cur,
-          notifyMainOnComplete: false,
           status: 'done',
           updatedAt: Math.max(timestamp, cur.updatedAt + 1),
         }
@@ -573,10 +568,10 @@ export class ProjectOrchestrator {
           result: {
             resolved: nextThread,
             previousStatus: cur.status,
-            wasArmed: cur.notifyMainOnComplete === true,
           },
         }
-      })
+      },
+    )
 
     this.approvalLock.clearThread(slug, threadId)
     this.sleepPolicy?.touchActivity(resolved.terminalAddress, timestamp)
@@ -590,8 +585,6 @@ export class ProjectOrchestrator {
       projectSlug: slug,
       thread: resolved,
       previousStatus,
-      wasArmed,
-      skipPendingUpdate: options?.skipPendingUpdate,
     })
     const project = await this.store.getProject(slug)
     if (project?.autoSleepIdleThreads && this.sleepPolicy) {
@@ -664,19 +657,6 @@ export class ProjectOrchestrator {
     return reopened
   }
 
-  enqueueReconcileWakeEvents = (events: readonly ReconcileWakeEvent[]) =>
-    this.wakeBatcher.enqueueReconcileWakeEvents(events)
-  enqueueRoutineWake = (
-    input: Parameters<ProjectWakeBatcher['enqueueRoutineWake']>[0],
-  ) => this.wakeBatcher.enqueueRoutineWake(input)
-  enqueueWakeItems = (items: readonly ProjectWakeBatchItem[]) =>
-    this.wakeBatcher.enqueueWakeItems(items)
-  dispatchImmediate = (
-    projectSlug: string,
-    items: readonly ProjectWakeBatchItem[],
-  ) => this.wakeBatcher.dispatchImmediate(projectSlug, items)
-  flushPendingWakes = (projectSlug?: string) =>
-    this.wakeBatcher.flushPendingWakes(projectSlug)
   getThreadApproval = (
     slug: string,
     threadId: string,
@@ -696,12 +676,13 @@ export class ProjectOrchestrator {
     const engineOverride = item.engine
       ? mergeProjectEngineTarget(item.engine, overrides.engineOverride)
       : overrides.engineOverride
-    const notifyMain = overrides.notifyMain ?? proposal.notifyMain ?? false
+    const rootMessageId =
+      item.quoteMessageId?.trim() || proposal.quoteMessageId?.trim()
     return {
       title: item.title,
       origin: 'main_propose',
       proposalId: proposal.id,
-      notifyMain,
+      ...(rootMessageId ? { rootMessageId } : {}),
       ...((overrides.repoId ?? item.repoId)
         ? { repoId: overrides.repoId ?? item.repoId }
         : {}),
@@ -714,7 +695,7 @@ export class ProjectOrchestrator {
         ? { baseRef: overrides.baseRef ?? item.baseRef }
         : {}),
       ...(engineOverride ? { engineOverride } : {}),
-      ...(item.prompt ? { initialPrompt: item.prompt } : {}),
+      ...(item.prompt && !rootMessageId ? { initialPrompt: item.prompt } : {}),
       ...(overrides.runSetupScript !== undefined
         ? { runSetupScript: overrides.runSetupScript }
         : {}),

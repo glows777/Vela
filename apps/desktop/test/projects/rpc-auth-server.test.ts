@@ -29,6 +29,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -231,13 +232,17 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       ],
     })
 
-    // 1. launchMain injects VELA_PROJECT_SOCK + VELA_PROJECT_API + verifiable 256-bit VELA_PROJECT_TOKEN
+    // 1. launchMain injects VELA_PROJECT_SOCK + VELA_PROJECT_V3=1 and mints 256-bit token into 0700 bundle (zero env leak for Claude)
     const mainLaunch = await runtime.launchMain('alpha')
     expect(mainLaunch.env.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
-    expect(mainLaunch.env.VELA_PROJECT_API).toBe(
-      'https://host.tailnet:4747/v1/projects/rpc',
-    )
-    const mainToken = mainLaunch.env.VELA_PROJECT_TOKEN!
+    expect(mainLaunch.env.VELA_PROJECT_V3).toBe('1')
+    expect(mainLaunch.env.VELA_PROJECT_TOKEN).toBeUndefined()
+    const mainToken = readProjectSessionToken({
+      env: mainLaunch.env,
+      argv: mainLaunch.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainLaunch.sessionBundle,
+    })!
     expect(mainToken).toMatch(/^vpt_[0-9a-f]{64}$/)
     expect(runtime.rpcAuth.verifyToken(mainToken)).toMatchObject({
       projectId: projA.id,
@@ -246,13 +251,18 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       role: 'main',
     })
 
-    // 2. spawnThread injects valid 'thread' role token
+    // 2. spawnThread injects valid 'thread' role token (in env for Codex, in 0700 bundle for Claude)
     const workerLaunch = await runtime.spawnThread('alpha', {
       title: 'Implement auth',
       repoId: 'r1',
       runSetupScript: false,
     })
-    const workerToken = workerLaunch.env.VELA_PROJECT_TOKEN!
+    const workerToken = readProjectSessionToken({
+      env: workerLaunch.env,
+      argv: workerLaunch.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: workerLaunch.sessionBundle,
+    })!
     expect(workerToken).toMatch(/^vpt_[0-9a-f]{64}$/)
     expect(workerToken).not.toBe(mainToken)
     expect(runtime.rpcAuth.verifyToken(workerToken)).toMatchObject({
@@ -302,7 +312,12 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     // 4c. launchMain replacement revokes prior Main token; zero-PTY sleep & finished reconcile revoke worker tokens
     const replacementMain = await runtime.launchMain('alpha')
     expect(runtime.rpcAuth.verifyToken(mainToken)).toBeNull()
-    const replacementMainToken = replacementMain.env.VELA_PROJECT_TOKEN!
+    const replacementMainToken = readProjectSessionToken({
+      env: replacementMain.env,
+      argv: replacementMain.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: replacementMain.sessionBundle,
+    })!
     expect(runtime.rpcAuth.verifyToken(replacementMainToken)).not.toBeNull()
 
     const sleepWorker = await runtime.spawnThread('alpha', {
@@ -310,7 +325,12 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       repoId: 'r1',
       runSetupScript: false,
     })
-    const sleepWorkerToken = sleepWorker.env.VELA_PROJECT_TOKEN!
+    const sleepWorkerToken = readProjectSessionToken({
+      env: sleepWorker.env,
+      argv: sleepWorker.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: sleepWorker.sessionBundle,
+    })!
     const sleepTerm = harness.terminals.get(sleepWorker.terminal.address)!
     harness.terminals.set(sleepTerm.address, {
       ...sleepTerm,
@@ -328,7 +348,12 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       repoId: 'r1',
       runSetupScript: false,
     })
-    const finishWorkerToken = finishWorker.env.VELA_PROJECT_TOKEN!
+    const finishWorkerToken = readProjectSessionToken({
+      env: finishWorker.env,
+      argv: finishWorker.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: finishWorker.sessionBundle,
+    })!
     const finishTerm = harness.terminals.get(finishWorker.terminal.address)!
     harness.terminals.set(finishTerm.address, {
       ...finishTerm,
@@ -344,7 +369,12 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       reason: 'Context rotation',
     })
     expect(runtime.rpcAuth.verifyToken(replacementMainToken)).toBeNull()
-    const newMainToken = handedOff.launched.env.VELA_PROJECT_TOKEN!
+    const newMainToken = readProjectSessionToken({
+      env: handedOff.launched.env,
+      argv: handedOff.launched.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: handedOff.launched.sessionBundle,
+    })!
     expect(runtime.rpcAuth.verifyToken(newMainToken)).not.toBeNull()
 
     // 6. archiveProject revokes all project tokens
@@ -464,13 +494,23 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     expect(writeInstr.ok).toBe(true)
 
     const mainA = await runtime.launchMain('proj-a')
-    const mainAToken = mainA.env.VELA_PROJECT_TOKEN!
+    const mainAToken = readProjectSessionToken({
+      env: mainA.env,
+      argv: mainA.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainA.sessionBundle,
+    })!
     const threadA = await runtime.spawnThread('proj-a', {
       title: 'Worker One',
       repoId: 'repo-a',
       runSetupScript: false,
     })
-    const threadAToken = threadA.env.VELA_PROJECT_TOKEN!
+    const threadAToken = readProjectSessionToken({
+      env: threadA.env,
+      argv: threadA.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: threadA.sessionBundle,
+    })!
 
     // Populate memory (project + account) and library (top-level, Artifacts child, nested grandchild, linked folder)
     await runtime.memoryService.save(
@@ -955,7 +995,7 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
     }
   })
 
-  test('projects.report enforces fail-closed ACL (role, projectSlug, threadId, archived), rate-limit + double-wake suppression over live projects.sock, and retired vela project CLI exits 2', async () => {
+  test('removed legacy methods fail closed on projects.sock, retired vela project CLI exits 2, and archived project tokens revoke on demand', async () => {
     const cliMain = resolve(
       import.meta.dir,
       '../../../../packages/vela/src/cli/main.ts',
@@ -969,7 +1009,6 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
       herdr: harness.host,
       paths: { agentDir: join(root, 'a') },
       launchOptions: { home, env: {} },
-      wakeBatchWindowMs: 10,
       sleepPolicyOptions: { sweepIntervalMs: 0 },
       routinePollIntervalMs: 0,
       now: () => nowMs,
@@ -989,341 +1028,105 @@ describe('Projects Control Plane RPC Auth, Unix Socket (0600), and Bridge HTTP /
         { id: 'repo-a', path: repoDir, machine: null, defaultBranch: 'main' },
       ],
     })
-    await runtime.createProject({ name: 'Beta', slug: 'proj-b' })
 
     const mainA = await runtime.launchMain('proj-a')
-    const mainAToken = mainA.env.VELA_PROJECT_TOKEN!
+    const mainAToken = readProjectSessionToken({
+      env: mainA.env,
+      argv: mainA.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainA.sessionBundle,
+    })!
     const threadA1 = await runtime.spawnThread('proj-a', {
       title: 'Auth worker',
       repoId: 'repo-a',
-      notifyMain: true,
       runSetupScript: false,
     })
-    const threadA1Token = threadA1.env.VELA_PROJECT_TOKEN!
-    const threadA2 = await runtime.spawnThread('proj-a', {
-      title: 'Sibling worker',
-      repoId: 'repo-a',
-      runSetupScript: false,
-    })
-    const threadA2Token = threadA2.env.VELA_PROJECT_TOKEN!
+    const threadA1Token = readProjectSessionToken({
+      env: threadA1.env,
+      argv: threadA1.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: threadA1.sessionBundle,
+    })!
 
-    const runRealCli = async (
-      args: string[],
-      env: Record<string, string>,
-      stdinText?: string,
-    ): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
-      const proc = Bun.spawn(
-        [process.execPath, '--no-env-file', cliMain, ...args],
-        {
-          env: {
-            PATH: process.env.PATH ?? '',
-            HOME: home,
-            ...env,
-          },
-          stdin:
-            stdinText !== undefined
-              ? new Response(stdinText)
-              : ('ignore' as const),
-          stdout: 'pipe',
-          stderr: 'pipe',
-        },
-      )
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ])
-      return { exitCode, stdout, stderr }
-    }
-
-    // 1. Direct ACL unit guardrails: role='main', wrong projectSlug, wrong projectId, spoofed/non-string threadId all throw 403
+    // 1. Direct ACL unit guardrails: removed `report` method is denied for both roles
     const threadClaims = runtime.rpcAuth.verifyToken(threadA1Token)!
     const mainClaims = runtime.rpcAuth.verifyToken(mainAToken)!
     await expect(
       authorizeProjectRpcRequest(mainClaims, 'report', {
         method: 'report',
-        summary: 'Main cannot self-report',
+        summary: 'Removed method',
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
     await expect(
       authorizeProjectRpcRequest(threadClaims, 'report', {
         method: 'report',
-        projectSlug: 'proj-b',
-        summary: 'Cross-project denied',
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
-    await expect(
-      authorizeProjectRpcRequest(threadClaims, 'report', {
-        method: 'report',
-        projectId: 'proj_other',
-        summary: 'Cross-projectId denied',
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
-    await expect(
-      authorizeProjectRpcRequest(threadClaims, 'report', {
-        method: 'report',
-        threadId: threadA2.thread.id,
-        summary: 'Spoofed threadId denied',
-      }),
-    ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
-    await expect(
-      authorizeProjectRpcRequest(threadClaims, 'report', {
-        method: 'report',
-        threadId: 123,
-        summary: 'Non-string threadId denied',
+        summary: 'Removed method',
       }),
     ).rejects.toMatchObject({ statusCode: 403, code: 'unauthorized' })
 
-    // 2. Socket RPC fail-closed ACL checks:
-    //    - main role calling report -> 403
-    //    - thread token with wrong projectSlug -> 403
-    //    - thread token with spoofed sibling threadId -> 403
-    //    - invalid empty / >2000-char summary -> 400
-    for (const bad of [
-      {
-        label: 'main role calling report',
-        token: mainAToken,
-        request: { method: 'report', summary: 'Main call blocked' },
-        expectedStatus: 403,
-      },
-      {
-        label: 'cross-project report',
-        token: threadA1Token,
-        request: {
-          method: 'report',
-          projectSlug: 'proj-b',
-          summary: 'Cross-project blocked',
-        },
-        expectedStatus: 403,
-      },
-      {
-        label: 'spoofed sibling threadId report',
-        token: threadA1Token,
-        request: {
-          method: 'report',
-          threadId: threadA2.thread.id,
-          summary: 'Impersonation blocked',
-        },
-        expectedStatus: 403,
-      },
-      {
-        label: 'empty whitespace summary',
-        token: threadA1Token,
-        request: { method: 'report', summary: '   \n\t  ' },
-        expectedStatus: 400,
-      },
-      {
-        label: 'oversized >2000-char summary',
-        token: threadA1Token,
-        request: { method: 'report', summary: 'x'.repeat(2_001) },
-        expectedStatus: 400,
-      },
+    // 2. Live projects.sock rejects removed `report` & `pendingMainUpdates`
+    for (const removed of [
+      { method: 'report', summary: 'Removed' },
+      { method: 'pendingMainUpdates', action: 'list', projectSlug: 'proj-a' },
     ]) {
       const res = await sendProjectsSocketRequest({
         socketPath: sockServer.socketPath,
-        token: bad.token,
-        request: bad.request,
+        token: threadA1Token,
+        request: removed,
       })
-      expect(res.ok, bad.label).toBe(false)
-      if (!res.ok) {
-        expect(res.status, bad.label).toBe(bad.expectedStatus)
-      }
+      expect(res.ok).toBe(false)
     }
-    await runtime.flushPendingWakes('proj-a')
-    expect(harness.sent).toHaveLength(0)
 
-    // 3. Live `projects.sock` RPC: `spawn --notify-main`, `propose --notify-main`, `steer` disarm & re-arm
-    const rpcSpawn = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'spawn',
-        title: 'RPC Armed Thread',
-        repoId: 'repo-a',
-        notifyMain: true,
-        runSetupScript: false,
+    // 3. Real `vela project` CLI invocation fails closed with RetiredCommandError (exit code 2)
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        '--no-env-file',
+        cliMain,
+        'project',
+        'report',
+        'Retired CLI',
+      ],
+      {
+        env: {
+          PATH: process.env.PATH ?? '',
+          HOME: home,
+          VELA_PROJECT_SOCK: sockServer.socketPath,
+          VELA_PROJECT_TOKEN: threadA1Token,
+        },
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'pipe',
       },
-    })
-    expect(rpcSpawn.ok).toBe(true)
-    const spawnedThread = (
-      rpcSpawn as {
-        ok: true
-        data: {
-          thread: {
-            id: string
-            origin?: string
-            notifyMainOnComplete?: boolean
-          }
-        }
-      }
-    ).data.thread
-    expect(spawnedThread.origin).toBe('main_spawn')
-    expect(spawnedThread.notifyMainOnComplete).toBe(true)
-
-    const rpcPropose = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'propose',
-        proposals: [{ title: 'Batch A' }, { title: 'Batch B' }],
-        notifyMain: true,
-      },
-    })
-    expect(rpcPropose.ok).toBe(true)
-    expect(
-      (rpcPropose as { ok: true; data: { notifyMain?: boolean } }).data
-        .notifyMain,
-    ).toBe(true)
-
-    const rpcSteerDisarm = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'steer',
-        threadId: spawnedThread.id,
-        text: 'Stay quiet while iterating',
-        notifyMain: false,
-      },
-    })
-    expect(rpcSteerDisarm.ok).toBe(true)
-    expect(
-      (await runtime.listThreads('proj-a')).find(
-        (t) => t.id === spawnedThread.id,
-      )?.notifyMainOnComplete,
-    ).toBe(false)
-
-    const rpcSteerRearm = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: mainAToken,
-      request: {
-        method: 'steer',
-        threadId: spawnedThread.id,
-        text: 'Wake Main when finished',
-        notifyMain: true,
-      },
-    })
-    expect(rpcSteerRearm.ok).toBe(true)
-    expect(
-      (await runtime.listThreads('proj-a')).find(
-        (t) => t.id === spawnedThread.id,
-      )?.notifyMainOnComplete,
-    ).toBe(true)
-
-    // 4. Live `projects.sock` `report` RPC:
-    //    Set threadA1 working on turn 1 so report clears notifyMainOnComplete, wakes Main once,
-    //    rate-limits duplicate same-turn reports, AND suppresses subsequent reconciler completion double-wake.
-    const tA1 = harness.terminals.get(threadA1.terminal.address)!
-    harness.terminals.set(tA1.address, {
-      ...tA1,
-      turn: 1,
-      status: { state: 'working' },
-    })
-    await runtime.reconcileNow()
-    const sentBeforeReport = harness.sent.length
-
-    const rpcReportOk = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadA1Token,
-      request: {
-        method: 'report',
-        summary:
-          'Discovered shared OAuth token schema mismatch affecting sibling threads.',
-      },
-    })
-    expect(rpcReportOk.ok).toBe(true)
-    if (rpcReportOk.ok) {
-      expect(rpcReportOk.data).toEqual({ accepted: true })
-    }
-    await runtime.flushPendingWakes('proj-a')
-    expect(harness.sent.length).toBe(sentBeforeReport + 1)
-    expect(harness.sent.at(-1)!.terminal).toBe(mainA.terminal.address)
-    expect(harness.sent.at(-1)!.text).toContain(
-      'Discovered shared OAuth token schema mismatch affecting sibling threads.',
     )
+    const [stderr, exitCode] = await Promise.all([
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect(exitCode).toBe(2)
+    expect(stderr).toContain('`vela project` was retired')
 
-    // Duplicate report in same working turn returns rate_limited without waking Main again
-    const rpcReportDup = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadA1Token,
-      request: {
-        method: 'report',
-        summary: 'Duplicate escalation in same turn',
-      },
-    })
-    expect(rpcReportDup.ok).toBe(true)
-    if (rpcReportDup.ok) {
-      expect(rpcReportDup.data).toMatchObject({
-        accepted: false,
-        reason: 'rate_limited',
-      })
-    }
-    await runtime.flushPendingWakes('proj-a')
-    expect(harness.sent.length).toBe(sentBeforeReport + 1)
-
-    // Reconciler transition to done on the same turn MUST NOT double-wake Main!
-    harness.terminals.set(tA1.address, {
-      ...harness.terminals.get(tA1.address)!,
-      turn: 1,
-      status: { state: 'done', msg: 'Finished turn 1' },
-    })
-    await runtime.reconcileNow()
-    await runtime.flushPendingWakes('proj-a')
-    expect(harness.sent.length).toBe(sentBeforeReport + 1)
-
-    // Next turn (turn 2) allows a fresh report cleanly
-    harness.terminals.set(tA1.address, {
-      ...harness.terminals.get(tA1.address)!,
-      turn: 2,
-      status: { state: 'working' },
-    })
-    await runtime.reconcileNow()
-    const rpcReportTurn2 = await sendProjectsSocketRequest({
-      socketPath: sockServer.socketPath,
-      token: threadA1Token,
-      request: {
-        method: 'report',
-        summary: 'Turn 2 handoff summary delivered cleanly.',
-      },
-    })
-    expect(rpcReportTurn2.ok).toBe(true)
-    if (rpcReportTurn2.ok) {
-      expect(rpcReportTurn2.data).toEqual({ accepted: true })
-    }
-    await runtime.flushPendingWakes('proj-a')
-    expect(harness.sent.length).toBe(sentBeforeReport + 2)
-    expect(harness.sent.at(-1)!.text).toContain(
-      'Turn 2 handoff summary delivered cleanly.',
-    )
-
-    // 5. Real `vela project` CLI invocation fails closed with RetiredCommandError (exit code 2)
-    const retiredCli = await runRealCli(['project', 'report', 'Retired CLI'], {
-      VELA_PROJECT_SOCK: sockServer.socketPath,
-      VELA_PROJECT_TOKEN: threadA1Token,
-    })
-    expect(retiredCli.exitCode).toBe(2)
-    expect(retiredCli.stderr).toContain('`vela project` was retired')
-
-    // 6. Archived project rejection (both direct store archive for scoped token AND local controller token)
+    // 4. Archived project rejects scoped token (401 + revokes) and controller sendMessage (400)
     await runtime.store.archiveProject('proj-a')
     const archivedThreadRes = await sendProjectsSocketRequest({
       socketPath: sockServer.socketPath,
-      token: threadA2Token,
-      request: { method: 'report', summary: 'Archived project report' },
+      token: threadA1Token,
+      request: { method: 'info' },
     })
     expect(archivedThreadRes.ok).toBe(false)
     if (!archivedThreadRes.ok) {
       expect(archivedThreadRes.status).toBe(401)
     }
-    expect(runtime.rpcAuth.verifyToken(threadA2Token)).toBeNull()
+    expect(runtime.rpcAuth.verifyToken(threadA1Token)).toBeNull()
 
     const archivedControllerRes = await sendProjectsSocketRequest({
       socketPath: sockServer.socketPath,
       token: sockServer.controllerToken,
       request: {
-        method: 'report',
+        method: 'sendMessage',
         projectSlug: 'proj-a',
-        threadId: threadA1.thread.id,
-        summary: 'Controller report on archived project',
+        target: 'channel',
+        content: 'Cannot message archived project',
       },
     })
     expect(archivedControllerRes.ok).toBe(false)

@@ -159,9 +159,9 @@ export type LaunchWorkerThreadInput = {
   threadId?: string
   engineOverride?: Partial<ProjectEngineTarget>
   initialPrompt?: string
+  rootMessageId?: string
   origin?: ProjectThreadOrigin
   proposalId?: string
-  notifyMain?: boolean
   runSetupScript?: boolean
   bypassPermissions?: boolean
   injectHostContext?: boolean
@@ -197,6 +197,7 @@ export type ProjectLauncherDeps = {
   herdrClient: ProjectHerdrClient
   launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   getDefaultBypassPermissions?: () => boolean
+  getDefaultInjectHostContext?: () => boolean
   remoteApiProvider?: ProjectRemoteApiProvider | null
   mcpSessionProvider?: ProjectMcpSessionProvider | null
   onLaunchRolledBack?: (context: {
@@ -221,6 +222,7 @@ export class ProjectLauncher {
   private readonly herdrClient: ProjectHerdrClient
   private readonly launchOptions?: Omit<HerdrLaunchOptions, 'worktreeService'>
   private readonly getDefaultBypassPermissions?: () => boolean
+  private readonly getDefaultInjectHostContext?: () => boolean
   private remoteApiProvider: ProjectRemoteApiProvider | null
   private mcpSessionProvider: ProjectMcpSessionProvider | null
   private readonly onLaunchRolledBack?: (context: {
@@ -241,6 +243,7 @@ export class ProjectLauncher {
     this.herdrClient = deps.herdrClient
     this.launchOptions = deps.launchOptions
     this.getDefaultBypassPermissions = deps.getDefaultBypassPermissions
+    this.getDefaultInjectHostContext = deps.getDefaultInjectHostContext
     this.remoteApiProvider = deps.remoteApiProvider ?? null
     this.mcpSessionProvider = deps.mcpSessionProvider ?? null
     this.onLaunchRolledBack = deps.onLaunchRolledBack
@@ -425,6 +428,8 @@ export class ProjectLauncher {
     const effectiveBypass = this.resolveBypassPermissions(
       options.bypassPermissions,
     )
+    const effectiveInjectHostContext =
+      options.injectHostContext ?? this.getDefaultInjectHostContext?.()
     const { argv, nativeMountedDirs, env, sessionBundle } =
       await this.prepareSessionLaunchArtifacts({
         project,
@@ -435,7 +440,7 @@ export class ProjectLauncher {
         mountDirs: localMountCandidates,
         initialPrompt: options.initialPrompt,
         bypassPermissions: effectiveBypass,
-        injectHostContext: options.injectHostContext,
+        injectHostContext: effectiveInjectHostContext,
         explicitRemoteApi: options.remoteApi,
         explicitMcpSession: options.mcpSession,
       })
@@ -458,8 +463,8 @@ export class ProjectLauncher {
       ...(effectiveBypass !== undefined
         ? { bypassPermissions: effectiveBypass }
         : {}),
-      ...(options.injectHostContext !== undefined
-        ? { injectHostContext: options.injectHostContext }
+      ...(effectiveInjectHostContext !== undefined
+        ? { injectHostContext: effectiveInjectHostContext }
         : {}),
     }
 
@@ -592,6 +597,8 @@ export class ProjectLauncher {
     )
 
     try {
+      const effectiveInjectHostContext =
+        input.injectHostContext ?? this.getDefaultInjectHostContext?.()
       const prepared = await this.prepareSessionLaunchArtifacts({
         project,
         threadId,
@@ -601,7 +608,7 @@ export class ProjectLauncher {
         mountDirs: localMountCandidates,
         initialPrompt: input.initialPrompt,
         bypassPermissions: effectiveBypass,
-        injectHostContext: input.injectHostContext,
+        injectHostContext: effectiveInjectHostContext,
         explicitRemoteApi: input.remoteApi,
         explicitMcpSession: input.mcpSession,
       })
@@ -631,8 +638,8 @@ export class ProjectLauncher {
         ...(effectiveBypass !== undefined
           ? { bypassPermissions: effectiveBypass }
           : {}),
-        ...(input.injectHostContext !== undefined
-          ? { injectHostContext: input.injectHostContext }
+        ...(effectiveInjectHostContext !== undefined
+          ? { injectHostContext: effectiveInjectHostContext }
           : {}),
       }
 
@@ -663,6 +670,9 @@ export class ProjectLauncher {
     const thread: ProjectThreadRef = {
       id: threadId,
       title,
+      ...(input.rootMessageId?.trim()
+        ? { rootMessageId: input.rootMessageId.trim() }
+        : {}),
       terminalAddress: terminal.address,
       machine: terminal.machine,
       engine: target.engine,
@@ -674,7 +684,6 @@ export class ProjectLauncher {
       ...(input.proposalId?.trim()
         ? { proposalId: input.proposalId.trim() }
         : {}),
-      notifyMainOnComplete: input.notifyMain === true,
       status: derived.status,
       pinned: false,
       createdAt: now,

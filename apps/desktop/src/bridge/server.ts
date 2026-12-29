@@ -365,6 +365,7 @@ export async function createBridgeServer(
     wss,
     runtime,
     projectRuntime,
+    projectMcpPorts: projectRuntime?.getMcpPorts(),
     clients,
     routerSession,
     isDisposed: () => disposed,

@@ -621,6 +621,10 @@ export async function executeSleepingRecordWake(params: {
   wakeReadyTimeoutMs: number
   injectHostContext?: boolean
   env?: Record<string, string>
+  transformResumeArgv?: (
+    argv: readonly string[],
+    agent: StoredSleepRecord['agent'],
+  ) => string[]
   sleep: (ms: number) => Promise<void>
   client: ShellRestClient & {
     getSnapshot(): HerdrSnapshot
@@ -641,12 +645,15 @@ export async function executeSleepingRecordWake(params: {
     rec.agent === 'pi'
       ? validateSafeLocalPiPath(rec.path, params.homeDir)
       : undefined
-  const resumeArgv = buildResumedEngineArgv(
+  const rawResumeArgv = buildResumedEngineArgv(
     rec.agent,
     rec.sessionId,
     rec.allowedFlags,
     safePiPath,
   )
+  const resumeArgv = params.transformResumeArgv
+    ? params.transformResumeArgv(rawResumeArgv, rec.agent)
+    : rawResumeArgv
   const current =
     (await params.client.get(address).catch(() => undefined)) ??
     params.client.getSnapshot().terminals.find((t) => t.address === address)

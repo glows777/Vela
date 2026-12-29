@@ -163,11 +163,6 @@ function resolveTerminalEngine(
   )
 }
 
-export type HerdrMainSendDecorator = (
-  address: string,
-  text: string,
-) => { wireText: string; onDelivered: () => void } | null
-
 /** Builds terminal control bytes (`\x15\x0b`, capped at 12 lines, leading `\x1b` only for `pi` slash popup). */
 export function clearDraftBytes(draft: string, piSlash: boolean): string {
   const lines = Math.min(

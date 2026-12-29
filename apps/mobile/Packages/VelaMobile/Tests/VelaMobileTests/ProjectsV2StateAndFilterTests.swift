@@ -371,20 +371,25 @@ struct ProjectsV2StateAndFilterTests {
         #expect(state.routinesBySlug["alpha"]?.routines.first?.lastRunStatus == .noOutput)
         #expect(state.routinesBySlug["alpha"]?.recentRuns.first?.silent == true)
 
-        // Clean up pending main updates when project is deleted
-        let pendingUpdate = ProjectPendingMainUpdate(
-            seq: 4,
+        // Track project subscriptions and clear on project deletion
+        let sub = ProjectSubscriptionSummary.pr(
+            id: "sub_1",
             projectSlug: "alpha",
             threadId: "thr_1",
-            threadTitle: "API Wire",
-            status: .readyForReview,
-            kind: .completed,
-            summary: "Finished API wire tests",
-            updatedAt: 200
+            repo: "glows777/Vela",
+            prNumber: 42,
+            events: [.ciStatus, .reviewState],
+            intervalSec: 300,
+            createdAt: 200,
+            lastPolledAt: 200,
+            state: "OPEN",
+            merged: false,
+            title: "Projects v3",
+            ciStatus: "passing",
+            reviewState: "APPROVED"
         )
-        state.apply(.pendingMainUpdatesChanged(projectSlug: "alpha", updates: [pendingUpdate]))
-        #expect(state.pendingMainUpdatesBySlug["alpha"] == [pendingUpdate])
-        #expect(state.infoBySlug["alpha"]?.pendingMainUpdates == [pendingUpdate])
+        state.apply(.projectSubscriptionsChanged(projectSlug: "alpha", subscriptions: [sub]))
+        #expect(state.subscriptionsBySlug["alpha"] == [sub])
 
         // Reconcile removes disappeared threads and updates main address
         state.apply(
@@ -402,62 +407,73 @@ struct ProjectsV2StateAndFilterTests {
         #expect(state.indicator(for: "alpha", snapshot: nil) == .working)
 
         state.apply(.projectDeleted(slug: "alpha"))
-        #expect(state.pendingMainUpdatesBySlug["alpha"] == nil)
+        #expect(state.subscriptionsBySlug["alpha"] == nil)
     }
 
-    @Test("Slice 3 Selective Wake RPCs encode notifyMain overrides, pendingMainUpdates actions, and routine target/notifyMain")
-    func selectiveWakeRpcEncodingAndL10nParity() throws {
-        // 1. startProposedThread / startAllProposedThreads overrides.notifyMain
-        let startItemWire = try BridgeWireParser.encodeRequest(
-            id: "sw1",
+    @Test("Projects v3 RPCs encode listMessages, sendMessage, listSubscriptions, setPresenceView, and routine target")
+    func projectsV3RpcEncodingAndRoutineTriggerParity() throws {
+        // 1. listMessages / sendMessage / listSubscriptions / setPresenceView
+        let listMsgWire = try BridgeWireParser.encodeRequest(
+            id: "v3-lm",
             scope: .projects,
-            payload: ProjectsScopeRequest.startProposedThread(
+            payload: ProjectsScopeRequest.listMessages(
                 projectSlug: "alpha",
-                proposalId: "prop_1",
-                itemId: "item_1",
-                overrides: ProjectStartProposedOverrides(notifyMain: true)
+                target: "channel",
+                limit: 25,
+                beforeMessageId: "msg_10"
             )
         )
-        let startItemObj = try #require(
-            try JSONSerialization.jsonObject(with: Data(startItemWire.utf8)) as? [String: Any]
-        )
-        let startItemPayload = try #require(startItemObj["payload"] as? [String: Any])
-        let startItemOverrides = try #require(startItemPayload["overrides"] as? [String: Any])
-        #expect(startItemOverrides["notifyMain"] as? Bool == true)
+        let listMsgObj = try #require(try JSONSerialization.jsonObject(with: Data(listMsgWire.utf8)) as? [String: Any])
+        let listMsgPayload = try #require(listMsgObj["payload"] as? [String: Any])
+        #expect(listMsgPayload["method"] as? String == "listMessages")
+        #expect(listMsgPayload["target"] as? String == "channel")
+        #expect(listMsgPayload["limit"] as? Int == 25)
+        #expect(listMsgPayload["beforeMessageId"] as? String == "msg_10")
 
-        let startAllWire = try BridgeWireParser.encodeRequest(
-            id: "sw2",
+        let sendMsgWire = try BridgeWireParser.encodeRequest(
+            id: "v3-sm",
             scope: .projects,
-            payload: ProjectsScopeRequest.startAllProposedThreads(
+            payload: ProjectsScopeRequest.sendMessage(
                 projectSlug: "alpha",
-                proposalId: "prop_1",
-                overrides: ProjectStartProposedOverrides(notifyMain: false)
+                target: "channel",
+                content: "Kick off audit",
+                quoteMessageId: "msg_9"
             )
         )
-        let startAllObj = try #require(
-            try JSONSerialization.jsonObject(with: Data(startAllWire.utf8)) as? [String: Any]
+        let sendMsgObj = try #require(try JSONSerialization.jsonObject(with: Data(sendMsgWire.utf8)) as? [String: Any])
+        let sendMsgPayload = try #require(sendMsgObj["payload"] as? [String: Any])
+        #expect(sendMsgPayload["method"] as? String == "sendMessage")
+        #expect(sendMsgPayload["content"] as? String == "Kick off audit")
+        #expect(sendMsgPayload["quoteMessageId"] as? String == "msg_9")
+
+        let subsWire = try BridgeWireParser.encodeRequest(
+            id: "v3-ls",
+            scope: .projects,
+            payload: ProjectsScopeRequest.listSubscriptions(projectSlug: "alpha", threadId: "thr_1")
         )
-        let startAllPayload = try #require(startAllObj["payload"] as? [String: Any])
-        let startAllOverrides = try #require(startAllPayload["overrides"] as? [String: Any])
-        #expect(startAllOverrides["notifyMain"] as? Bool == false)
+        let subsObj = try #require(try JSONSerialization.jsonObject(with: Data(subsWire.utf8)) as? [String: Any])
+        let subsPayload = try #require(subsObj["payload"] as? [String: Any])
+        #expect(subsPayload["method"] as? String == "listSubscriptions")
+        #expect(subsPayload["threadId"] as? String == "thr_1")
 
-        // 2. pendingMainUpdates list / sync / dismiss
-        for (req, expectedAction): (ProjectsScopeRequest, String) in [
-            (.pendingMainUpdatesList(projectSlug: "alpha"), "list"),
-            (.pendingMainUpdatesSync(projectSlug: "alpha"), "sync"),
-            (.pendingMainUpdatesDismiss(projectSlug: "alpha"), "dismiss"),
-        ] {
-            let wire = try BridgeWireParser.encodeRequest(id: "pmu-\(expectedAction)", scope: .projects, payload: req)
-            let obj = try #require(try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
-            let payload = try #require(obj["payload"] as? [String: Any])
-            #expect(payload["method"] as? String == "pendingMainUpdates")
-            #expect(payload["action"] as? String == expectedAction)
-            #expect(payload["projectSlug"] as? String == "alpha")
-        }
+        let presenceWire = try BridgeWireParser.encodeRequest(
+            id: "v3-pv",
+            scope: .projects,
+            payload: ProjectsScopeRequest.setPresenceView(
+                projectSlug: "alpha",
+                view: .channel,
+                hasMainDraft: true
+            )
+        )
+        let presenceObj = try #require(try JSONSerialization.jsonObject(with: Data(presenceWire.utf8)) as? [String: Any])
+        let presencePayload = try #require(presenceObj["payload"] as? [String: Any])
+        #expect(presencePayload["method"] as? String == "setPresenceView")
+        #expect(presencePayload["view"] as? String == "channel")
+        #expect(presencePayload["hasMainDraft"] as? Bool == true)
 
-        // 3. routinesUpsert target & notifyMain
+        // 2. routinesUpsert target
         let routineWire = try BridgeWireParser.encodeRequest(
-            id: "rtn-sw",
+            id: "rtn-v3",
             scope: .projects,
             payload: ProjectsScopeRequest.routinesUpsert(
                 projectSlug: "alpha",
@@ -466,8 +482,7 @@ struct ProjectsV2StateAndFilterTests {
                     prompt: "Check main",
                     enabled: true,
                     trigger: .cron(expression: "0 9 * * *", timezone: nil),
-                    target: .thread,
-                    notifyMain: true
+                    target: .thread
                 )
             )
         )
@@ -477,7 +492,6 @@ struct ProjectsV2StateAndFilterTests {
         let routinePayload = try #require(routineObj["payload"] as? [String: Any])
         let routineBody = try #require(routinePayload["routine"] as? [String: Any])
         #expect(routineBody["target"] as? String == "thread")
-        #expect(routineBody["notifyMain"] as? Bool == true)
 
         // Editing an existing routine on iOS must preserve Cron timezone and Webhook repo/filter
         let cronPreserved = ProjectsHelpers.submittedRoutineTrigger(

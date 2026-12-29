@@ -21,15 +21,16 @@ import {
   PROJECTS_CORE_MODELS,
   ProjectEngineIdWireSchema,
   ProjectMainSessionRecordSchema,
+  ProjectMessageSchema,
   ProjectNotificationEventSchema,
   ProjectP2PApprovalRequestSchema,
   ProjectP2PDeliveryReceiptSchema,
   ProjectP2PGrantSchema,
-  ProjectPendingMainUpdateSchema,
   ProjectRecordSchema,
   ProjectRepoWireSchema,
   ProjectRoleSchema,
   ProjectRoutineRunRecordSchema,
+  ProjectSubscriptionSummarySchema,
   ProjectThreadProposalItemSchema,
   ProjectThreadProposalSchema,
   ProjectThreadRefSchema,
@@ -45,7 +46,6 @@ const ProjectInfoResultSchema = z
     pendingProposals: z.array(ProjectThreadProposalSchema),
     pendingP2PApprovals: z.array(ProjectP2PApprovalRequestSchema),
     p2pGrants: z.array(ProjectP2PGrantSchema),
-    pendingMainUpdates: z.array(ProjectPendingMainUpdateSchema).optional(),
     memoryFiles: z.array(ProjectMemoryFileSummarySchema).optional(),
     memoryOverviewError: z.string().optional(),
     libraryTree: ProjectLibraryTreeResultSchema.optional(),
@@ -93,18 +93,36 @@ const ProjectSteerThreadResultSchema = z
   })
   .meta({ id: 'ProjectSteerThreadResult' })
 
-const ProjectReportThreadResultSchema = z
-  .discriminatedUnion('accepted', [
-    z.object({
-      accepted: z.literal(true),
-    }),
-    z.object({
-      accepted: z.literal(false),
-      reason: z.literal('rate_limited'),
-      retryAfterMs: z.number().int().min(0),
-    }),
-  ])
-  .meta({ id: 'ProjectReportThreadResult' })
+const ProjectMessagesPageResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    target: z.string(),
+    messages: z.array(ProjectMessageSchema),
+    hasMore: z.boolean(),
+  })
+  .meta({ id: 'ProjectMessagesPageResult' })
+
+const ProjectSendMessageResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    target: z.string(),
+    message: ProjectMessageSchema,
+  })
+  .meta({ id: 'ProjectSendMessageResult' })
+
+const ProjectSubscriptionsListResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    subscriptions: z.array(ProjectSubscriptionSummarySchema),
+  })
+  .meta({ id: 'ProjectSubscriptionsListResult' })
+
+const ProjectPresenceViewResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    ok: z.boolean(),
+  })
+  .meta({ id: 'ProjectPresenceViewResult' })
 
 const ProjectThreadApprovalSchema = z
   .object({
@@ -328,23 +346,6 @@ const ProjectRevokedResultSchema = z
   .object({ revoked: z.boolean() })
   .meta({ id: 'ProjectRevokedResult' })
 
-const ProjectSyncPendingMainUpdatesResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    syncedCount: z.number().int(),
-    delivered: z.boolean(),
-    mainTerminalAddress: z.string().nullable(),
-    reason: z.string().optional(),
-  })
-  .meta({ id: 'ProjectSyncPendingMainUpdatesResult' })
-
-const ProjectDismissPendingMainUpdatesResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    dismissedCount: z.number().int(),
-  })
-  .meta({ id: 'ProjectDismissPendingMainUpdatesResult' })
-
 const ProjectReconcileMainStatusSchema = z
   .enum(['live', 'finished', 'missing', 'none', 'reattached'])
   .meta({ id: 'ProjectReconcileMainStatus' })
@@ -472,9 +473,15 @@ const ProjectBridgeEventSchema = z
       notification: ProjectNotificationEventSchema,
     }),
     z.object({
-      type: z.literal('pending_main_updates_changed'),
+      type: z.literal('project_message_appended'),
       projectSlug: z.string(),
-      updates: z.array(ProjectPendingMainUpdateSchema),
+      target: z.string(),
+      message: ProjectMessageSchema,
+    }),
+    z.object({
+      type: z.literal('project_subscriptions_changed'),
+      projectSlug: z.string(),
+      subscriptions: z.array(ProjectSubscriptionSummarySchema),
     }),
     z.object({
       type: z.literal('project_reconciled'),
@@ -498,7 +505,10 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectReadThreadTerminalSummary: ProjectReadThreadTerminalSummarySchema,
   ProjectReadThreadResult: ProjectReadThreadResultSchema,
   ProjectSteerThreadResult: ProjectSteerThreadResultSchema,
-  ProjectReportThreadResult: ProjectReportThreadResultSchema,
+  ProjectMessagesPageResult: ProjectMessagesPageResultSchema,
+  ProjectSendMessageResult: ProjectSendMessageResultSchema,
+  ProjectSubscriptionsListResult: ProjectSubscriptionsListResultSchema,
+  ProjectPresenceViewResult: ProjectPresenceViewResultSchema,
   ProjectThreadApproval: ProjectThreadApprovalSchema,
   ProjectResolveApprovalVia: ProjectResolveApprovalViaSchema,
   ProjectResolveApprovalResult: ProjectResolveApprovalResultSchema,
@@ -525,10 +535,6 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectInstructionsWriteResult: ProjectInstructionsWriteResultSchema,
   ProjectRemovedResult: ProjectRemovedResultSchema,
   ProjectRevokedResult: ProjectRevokedResultSchema,
-  ProjectSyncPendingMainUpdatesResult:
-    ProjectSyncPendingMainUpdatesResultSchema,
-  ProjectDismissPendingMainUpdatesResult:
-    ProjectDismissPendingMainUpdatesResultSchema,
   ProjectReconcileMainStatus: ProjectReconcileMainStatusSchema,
   ProjectBridgeEvent: ProjectBridgeEventSchema,
 } as const

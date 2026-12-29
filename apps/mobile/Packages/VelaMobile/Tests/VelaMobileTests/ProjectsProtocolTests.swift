@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Projects v2 Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
 struct ProjectsProtocolTests {
-    @Test("ProjectsRpcMethod covers all 31 mobile-safe methods and excludes local-electron-only deleteProject")
+    @Test("ProjectsRpcMethod covers all 33 mobile-safe methods and excludes local-electron-only deleteProject")
     func rpcMethodExposureMatrix() {
         let rawValues = Set(ProjectsRpcMethod.allCases.map(\.rawValue))
         let expected: Set<String> = [
@@ -24,7 +24,6 @@ struct ProjectsProtocolTests {
             "read",
             "steer",
             "resolve",
-            "report",
             "reopen",
             "cleanupWorktree",
             "getApproval",
@@ -38,10 +37,15 @@ struct ProjectsProtocolTests {
             "routines",
             "handoff",
             "instructions",
-            "pendingMainUpdates",
+            "listMessages",
+            "sendMessage",
+            "listSubscriptions",
+            "setPresenceView",
         ]
         #expect(rawValues == expected)
         #expect(!rawValues.contains("deleteProject"))
+        #expect(!rawValues.contains("report"))
+        #expect(!rawValues.contains("pendingMainUpdates"))
         #expect(BridgeRequestScope.projects.rawValue == "projects")
     }
 
@@ -473,39 +477,77 @@ struct ProjectsProtocolTests {
         #expect(approvePayload["promptFingerprint"] as? String == "sha256_abc")
     }
 
-    @Test("Round-trips selective Main wake fields (thread origin/proposalId/notifyMainOnComplete, proposal notifyMain, routine target/notifyMain, and pendingMainUpdates events)")
-    func decodeSelectiveWakeAndPendingMainUpdates() throws {
-        let pendingEventFrame = #"""
+    @Test("Round-trips Projects v3 message/subscription events, quoteMessageId, and thread/routine metadata")
+    func decodeProjectsV3MessagesAndSubscriptions() throws {
+        let msgEventFrame = #"""
         {
           "type": "event",
           "event": "project",
           "data": {
-            "type": "pending_main_updates_changed",
+            "type": "project_message_appended",
             "projectSlug": "vela-ios",
-            "updates": [
+            "target": "channel",
+            "message": {
+              "id": "msg_101",
+              "projectSlug": "vela-ios",
+              "target": "channel",
+              "author": { "kind": "coordinator", "threadId": "main_1" },
+              "content": "Ready to review PR #42.",
+              "timestamp": 1798010000000,
+              "notify": true,
+              "attachedOutputs": [
+                { "kind": "url", "label": "PR #42", "pathOrUrl": "https://github.com/glows777/Vela/pull/42" }
+              ]
+            }
+          }
+        }
+        """#
+        let parsedMsg = try BridgeWireParser.parseServerText(msgEventFrame)
+        if case .event(.project(.projectMessageAppended(let slug, let target, let message))) = parsedMsg {
+            #expect(slug == "vela-ios")
+            #expect(target == "channel")
+            #expect(message.id == "msg_101")
+            #expect(message.notify == true)
+            #expect(message.attachedOutputs?.count == 1)
+        } else {
+            Issue.record("Expected .event(.project(.projectMessageAppended))")
+        }
+
+        let subsEventFrame = #"""
+        {
+          "type": "event",
+          "event": "project",
+          "data": {
+            "type": "project_subscriptions_changed",
+            "projectSlug": "vela-ios",
+            "subscriptions": [
               {
-                "seq": 7,
+                "id": "sub_pr_42",
+                "kind": "pr",
                 "projectSlug": "vela-ios",
-                "threadId": "thr_oauth",
-                "threadTitle": "Fix OAuth redirect",
-                "status": "ready_for_review",
-                "kind": "completed",
-                "summary": "Updated callback validation and tests pass.",
-                "updatedAt": 1798010000000
+                "threadId": "thr_2",
+                "repo": "glows777/Vela",
+                "prNumber": 42,
+                "events": ["ci_status", "review_state", "review_comment", "merged"],
+                "intervalSec": 300,
+                "createdAt": 1798010000000,
+                "lastPolledAt": 1798010000000,
+                "state": "OPEN",
+                "merged": false,
+                "title": "Projects v3",
+                "ciStatus": "passing",
+                "reviewState": "APPROVED"
               }
             ]
           }
         }
         """#
-        let parsed = try BridgeWireParser.parseServerText(pendingEventFrame)
-        if case .event(.project(.pendingMainUpdatesChanged(let slug, let updates))) = parsed {
+        let parsedSubs = try BridgeWireParser.parseServerText(subsEventFrame)
+        if case .event(.project(.projectSubscriptionsChanged(let slug, let subscriptions))) = parsedSubs {
             #expect(slug == "vela-ios")
-            #expect(updates.count == 1)
-            #expect(updates[0].seq == 7)
-            #expect(updates[0].kind == .completed)
-            #expect(updates[0].status == .readyForReview)
+            #expect(subscriptions.count == 1)
         } else {
-            Issue.record("Expected .event(.project(.pendingMainUpdatesChanged))")
+            Issue.record("Expected .event(.project(.projectSubscriptionsChanged))")
         }
 
         let threadJSON = #"""
@@ -517,7 +559,7 @@ struct ProjectsProtocolTests {
           "engine": "claude",
           "origin": "main_propose",
           "proposalId": "prop_42",
-          "notifyMainOnComplete": true,
+          "rootMessageId": "msg_100",
           "status": "working",
           "pinned": false,
           "createdAt": 1798001000000,
@@ -527,7 +569,7 @@ struct ProjectsProtocolTests {
         let thread = try JSONDecoder().decode(ProjectThreadRef.self, from: Data(threadJSON.utf8))
         #expect(thread.origin == .mainPropose)
         #expect(thread.proposalId == "prop_42")
-        #expect(thread.notifyMainOnComplete == true)
+        #expect(thread.rootMessageId == "msg_100")
 
         let routineJSON = #"""
         {
@@ -537,36 +579,12 @@ struct ProjectsProtocolTests {
           "enabled": true,
           "trigger": { "kind": "cron", "expression": "0 2 * * *" },
           "target": "thread",
-          "notifyMain": true,
           "createdAt": 1798000000000,
           "updatedAt": 1798000000000
         }
         """#
         let routine = try JSONDecoder().decode(ProjectRoutine.self, from: Data(routineJSON.utf8))
         #expect(routine.target == .thread)
-        #expect(routine.notifyMain == true)
-
-        let reportAccepted = try JSONDecoder().decode(
-            ProjectReportThreadResult.self,
-            from: Data(#"{"accepted":true}"#.utf8)
-        )
-        #expect(reportAccepted == .accepted)
-        let reencodedAccepted = try JSONDecoder().decode(
-            ProjectReportThreadResult.self,
-            from: try JSONEncoder().encode(reportAccepted)
-        )
-        #expect(reencodedAccepted == .accepted)
-
-        let reportLimited = try JSONDecoder().decode(
-            ProjectReportThreadResult.self,
-            from: Data(#"{"accepted":false,"reason":"rate_limited","retryAfterMs":12500}"#.utf8)
-        )
-        #expect(reportLimited == .rateLimited(reason: "rate_limited", retryAfterMs: 12500))
-        let reencodedLimited = try JSONDecoder().decode(
-            ProjectReportThreadResult.self,
-            from: try JSONEncoder().encode(reportLimited)
-        )
-        #expect(reencodedLimited == reportLimited)
     }
 
     @Test("Round-trips worktreeCleanedAt (Int64), ProjectCleanupWorktreeResult, and worktree lifecycle delta events")

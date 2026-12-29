@@ -747,7 +747,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       physicalPath(rt1.store.layoutFor(proj.slug).workspaceDir),
     )
     expect(liveMain.argv).toContain('--append-system-prompt')
-    expect(liveMain.argv).toContain(VELA_PROJECT_MAIN_CONTEXT)
+    expect(liveMain.argv.join(' ')).toContain('role-prompt.md')
+    expect(liveMain.argv).toContain('-e')
+    expect(liveMain.argv.join(' ')).toContain('mcp.ts')
     expect(liveMain.argv).not.toContain(VELA_PROJECT_THREAD_CONTEXT)
     expect(liveMain.argv.join(' ')).not.toContain(
       'LIVE_HC_INSTRUCTIONS_STAY_ON_DISK',
@@ -784,7 +786,9 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
       physicalPath(worker.worktree.worktreePath),
     )
     expect(liveTerm.argv).toContain('--append-system-prompt')
-    expect(liveTerm.argv).toContain(VELA_PROJECT_THREAD_CONTEXT)
+    expect(liveTerm.argv.join(' ')).toContain('role-prompt.md')
+    expect(liveTerm.argv).toContain('-e')
+    expect(liveTerm.argv.join(' ')).toContain('mcp.ts')
     expect(liveTerm.argv).not.toContain(VELA_PROJECT_MAIN_CONTEXT)
     expect(liveTerm.argv.join(' ')).not.toContain(
       'LIVE_HC_INSTRUCTIONS_STAY_ON_DISK',

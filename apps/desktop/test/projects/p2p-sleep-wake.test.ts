@@ -12,6 +12,7 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -240,12 +241,19 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     await runtime.store.grantP2PAlwaysAllow('proj-a', 'proj-b')
     await runtime.launchMain('proj-a')
     const mainB = await runtime.launchMain('proj-b')
-    const oldMainToken = mainB.env.VELA_PROJECT_TOKEN!
+    expect(mainB.env.VELA_PROJECT_V3).toBe('1')
+    expect(mainB.env.VELA_PROJECT_TOKEN).toBeUndefined()
+    const oldMainToken = readProjectSessionToken({
+      env: mainB.env,
+      argv: mainB.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainB.sessionBundle,
+    })!
     expect(runtime.rpcAuth.verifyToken(oldMainToken)?.projectSlug).toBe(
       'proj-b',
     )
 
-    // 1. Sleep Main B via real HerdrSleepService -> P2P notify auto-wakes with fresh env/token!
+    // 1. Sleep Main B via real HerdrSleepService -> P2P notify auto-wakes with fresh bundle token!
     const sleptMain = await sleepService.sleepTerminal(mainB.terminal.address, {
       manual: true,
     })
@@ -264,21 +272,32 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     const wokenMainAddr = receipt1.targetMainTerminalAddress!
     const wokenMainEnv = envsByAddr.get(wokenMainAddr)!
     expect(wokenMainEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
-    expect(wokenMainEnv.VELA_PROJECT_API).toBe('http://127.0.0.1:49999')
+    expect(wokenMainEnv.VELA_PROJECT_V3).toBe('1')
     expect(wokenMainEnv.VELA_PROJECT_ROLE).toBe('main')
     expect(wokenMainEnv.VELA_PROJECT_SLUG).toBe('proj-b')
-    expect(wokenMainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-    expect(wokenMainEnv.VELA_PROJECT_TOKEN).not.toBe(oldMainToken)
+    expect(wokenMainEnv.VELA_PROJECT_TOKEN).toBeUndefined()
+    const wokenMainToken = readProjectSessionToken({
+      env: wokenMainEnv,
+      agentDir: runtime.root.agentDir,
+    })!
+    expect(wokenMainToken).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(wokenMainToken).not.toBe(oldMainToken)
     expect(runtime.rpcAuth.verifyToken(oldMainToken)).toBeNull()
-    expect(
-      runtime.rpcAuth.verifyToken(wokenMainEnv.VELA_PROJECT_TOKEN!),
-    ).toMatchObject({ projectSlug: 'proj-b', role: 'main' })
+    expect(runtime.rpcAuth.verifyToken(wokenMainToken)).toMatchObject({
+      projectSlug: 'proj-b',
+      role: 'main',
+    })
 
-    // 2. Worker sleep -> wakeThread revokes old token and injects fresh VELA_PROJECT_TOKEN/SOCK/API!
+    // 2. Worker sleep -> wakeThread revokes old token and refreshes 0700 bundle token!
     const worker = await runtime.spawnThread('proj-b', {
       title: 'Sleepable worker',
     })
-    const oldWorkerTok = worker.env.VELA_PROJECT_TOKEN!
+    const oldWorkerTok = readProjectSessionToken({
+      env: worker.env,
+      argv: worker.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: worker.sessionBundle,
+    })!
     const sleptWorker = await runtime.sleepThread('proj-b', worker.thread.id, {
       manual: true,
     })
@@ -290,12 +309,14 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     if (wokenWorker.woken) {
       const wEnv = envsByAddr.get(wokenWorker.terminal.address)!
       expect(wEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
-      expect(wEnv.VELA_PROJECT_API).toBe('http://127.0.0.1:49999')
-      expect(wEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-      expect(wEnv.VELA_PROJECT_TOKEN).not.toBe(oldWorkerTok)
-      expect(
-        runtime.rpcAuth.verifyToken(wEnv.VELA_PROJECT_TOKEN!),
-      ).toMatchObject({
+      expect(wEnv.VELA_PROJECT_V3).toBe('1')
+      const wTok = readProjectSessionToken({
+        env: wEnv,
+        agentDir: runtime.root.agentDir,
+      })!
+      expect(wTok).toMatch(/^vpt_[0-9a-f]{64}$/)
+      expect(wTok).not.toBe(oldWorkerTok)
+      expect(runtime.rpcAuth.verifyToken(wTok)).toMatchObject({
         projectSlug: 'proj-b',
         threadId: worker.thread.id,
         role: 'thread',
@@ -324,13 +345,18 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     const fallbackAddr = receipt2.targetMainTerminalAddress!
     expect(fallbackAddr).not.toBe(deadResumedAddr)
     const fallbackEnv = envsByAddr.get(fallbackAddr)!
-    expect(fallbackEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-    expect(
-      runtime.rpcAuth.verifyToken(fallbackEnv.VELA_PROJECT_TOKEN!),
-    ).toMatchObject({ projectSlug: 'proj-b', role: 'main' })
+    const fallbackTok = readProjectSessionToken({
+      env: fallbackEnv,
+      agentDir: runtime.root.agentDir,
+    })!
+    expect(fallbackTok).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(runtime.rpcAuth.verifyToken(fallbackTok)).toMatchObject({
+      projectSlug: 'proj-b',
+      role: 'main',
+    })
 
     // 4. Direct HerdrSleepService.ensureAwakeForSend() / wakeTerminal() on sleeping Project Main & Worker
-    //    delegates through ProjectSleepPolicy (preserving VELA_PROJECT_TOKEN, env, labels & store addresses).
+    //    delegates through ProjectSleepPolicy (preserving v3 bundle token, env, labels & store addresses).
     const sleptMainForDirect = await sleepService.sleepTerminal(fallbackAddr, {
       manual: true,
     })
@@ -340,19 +366,20 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     expect(directWokenMainAddr).not.toBe(fallbackAddr)
     const directMainEnv = envsByAddr.get(directWokenMainAddr)!
     expect(directMainEnv.VELA_PROJECT_SOCK).toBe(runtime.root.projectsSockFile)
-    expect(directMainEnv.VELA_PROJECT_API).toBe('http://127.0.0.1:49999')
+    expect(directMainEnv.VELA_PROJECT_V3).toBe('1')
     expect(directMainEnv.VELA_PROJECT_ROLE).toBe('main')
     expect(directMainEnv.VELA_PROJECT_SLUG).toBe('proj-b')
-    expect(directMainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-    expect(directMainEnv.VELA_PROJECT_TOKEN).not.toBe(
-      fallbackEnv.VELA_PROJECT_TOKEN,
-    )
-    expect(
-      runtime.rpcAuth.verifyToken(fallbackEnv.VELA_PROJECT_TOKEN!),
-    ).toBeNull()
-    expect(
-      runtime.rpcAuth.verifyToken(directMainEnv.VELA_PROJECT_TOKEN!),
-    ).toMatchObject({ projectSlug: 'proj-b', role: 'main' })
+    const directMainTok = readProjectSessionToken({
+      env: directMainEnv,
+      agentDir: runtime.root.agentDir,
+    })!
+    expect(directMainTok).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(directMainTok).not.toBe(fallbackTok)
+    expect(runtime.rpcAuth.verifyToken(fallbackTok)).toBeNull()
+    expect(runtime.rpcAuth.verifyToken(directMainTok)).toMatchObject({
+      projectSlug: 'proj-b',
+      role: 'main',
+    })
     expect(terminals.get(directWokenMainAddr)?.labels['vela.project']).toBe(
       'proj-b',
     )
@@ -364,7 +391,10 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     // Sleep active worker and wake directly via HerdrSleepService.ensureAwakeForSend()
     expect(wokenWorker.woken).toBe(true)
     const liveWorkerAddr = wokenWorker.woken ? wokenWorker.terminal.address : ''
-    const prevWorkerToken = envsByAddr.get(liveWorkerAddr)!.VELA_PROJECT_TOKEN!
+    const prevWorkerToken = readProjectSessionToken({
+      env: envsByAddr.get(liveWorkerAddr)!,
+      agentDir: runtime.root.agentDir,
+    })!
     const sleptWorkerForDirect = await runtime.sleepThread(
       'proj-b',
       worker.thread.id,
@@ -381,11 +411,13 @@ describe('HerdrSleepService wake token/env injection and dead-resume cold-launch
     expect(directWorkerEnv.VELA_PROJECT_ROLE).toBe('thread')
     expect(directWorkerEnv.VELA_PROJECT_SLUG).toBe('proj-b')
     expect(directWorkerEnv.VELA_THREAD_ID).toBe(worker.thread.id)
-    expect(directWorkerEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-    expect(directWorkerEnv.VELA_PROJECT_TOKEN).not.toBe(prevWorkerToken)
-    expect(
-      runtime.rpcAuth.verifyToken(directWorkerEnv.VELA_PROJECT_TOKEN!),
-    ).toMatchObject({
+    const directWorkerTok = readProjectSessionToken({
+      env: directWorkerEnv,
+      agentDir: runtime.root.agentDir,
+    })!
+    expect(directWorkerTok).toMatch(/^vpt_[0-9a-f]{64}$/)
+    expect(directWorkerTok).not.toBe(prevWorkerToken)
+    expect(runtime.rpcAuth.verifyToken(directWorkerTok)).toMatchObject({
       projectSlug: 'proj-b',
       threadId: worker.thread.id,
       role: 'thread',

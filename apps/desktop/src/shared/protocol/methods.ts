@@ -129,7 +129,6 @@ export const PROJECTS_METHODS = [
   'read',
   'steer',
   'resolve',
-  'report',
   'reopen',
   'cleanupWorktree',
   'getApproval',
@@ -143,7 +142,10 @@ export const PROJECTS_METHODS = [
   'routines',
   'handoff',
   'instructions',
-  'pendingMainUpdates',
+  'listMessages',
+  'sendMessage',
+  'listSubscriptions',
+  'setPresenceView',
 ] as const
 
 export const HERDR_REQUEST = 'vela:herdr-request'

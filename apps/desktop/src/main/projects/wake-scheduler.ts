@@ -18,6 +18,7 @@ import {
   type ActiveWakeState,
   buildCoordinatorStalledError,
   buildRelayWakeItem,
+  buildThreadExitedWakeItem,
   buildThreadStalledWakeItem,
   buildUserMessageWakeItem,
   buildWakePacket,
@@ -672,6 +673,62 @@ export class ProjectWakeScheduler {
     } finally {
       active.nudging = false
     }
+  }
+
+  async resetSession(
+    projectSlug: string,
+    target: ProjectWakeTarget,
+    options?: {
+      drainPending?: boolean
+      clearPending?: boolean
+      notifyCoordinatorReason?: string
+    },
+  ): Promise<{ hadUnclosedInFlight: boolean; wakeId: string | null }> {
+    if (this.disposed) {
+      return { hadUnclosedInFlight: false, wakeId: null }
+    }
+    const key = sessionSlotKey(projectSlug, target)
+    const slot = this.slots.get(key)
+    if (!slot) return { hadUnclosedInFlight: false, wakeId: null }
+
+    const active = slot.inFlight
+    const hadUnclosedInFlight = Boolean(active && !active.turnClosed)
+    const wakeId = active?.wakeId ?? null
+    slot.inFlight = null
+    if (options?.clearPending === true) {
+      slot.pending = []
+      if (!slot.draining) this.slots.delete(key)
+    }
+
+    if (
+      target.role === 'thread' &&
+      active &&
+      hadUnclosedInFlight &&
+      options?.notifyCoordinatorReason
+    ) {
+      await this.enqueueWake(
+        projectSlug,
+        COORDINATOR_TARGET,
+        buildThreadExitedWakeItem(
+          target.threadId,
+          active,
+          options.notifyCoordinatorReason,
+          this.cfg.now(),
+        ),
+      )
+    }
+
+    if (
+      options?.drainPending === true &&
+      slot.pending.length > 0 &&
+      this.isSlotAlive(slot)
+    ) {
+      await this.drainSlot(slot)
+    }
+    if (target.role === 'coordinator' && options?.drainPending === true) {
+      await this.rearmHoldIfIdle(projectSlug)
+    }
+    return { hadUnclosedInFlight, wakeId }
   }
 
   clearProject(projectSlug: string): void {

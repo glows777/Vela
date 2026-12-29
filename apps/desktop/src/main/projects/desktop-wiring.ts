@@ -62,6 +62,7 @@ export type DesktopProjectsWiringOptions = {
   controllerOwner?: string
   socketPath?: string
   routineTimeoutMs?: number
+  isMainWindowFocused?: () => boolean
   runtimeOptions?: Omit<
     ProjectRuntimeOptions,
     'herdr' | 'paths' | 'controllerOwner'
@@ -215,11 +216,18 @@ export function toProjectsBridgeEvent(
         type: 'project_notification',
         notification: event.notification,
       }
-    case 'pending_main_updates_changed':
+    case 'project_message_appended':
       return {
-        type: 'pending_main_updates_changed',
+        type: 'project_message_appended',
         projectSlug: event.projectSlug,
-        updates: event.updates,
+        target: event.target,
+        message: event.message,
+      }
+    case 'project_subscriptions_changed':
+      return {
+        type: 'project_subscriptions_changed',
+        projectSlug: event.projectSlug,
+        subscriptions: event.subscriptions,
       }
     case 'proposal_created':
       return { type: 'proposal_created', proposal: event.proposal }
@@ -242,13 +250,6 @@ export function toProjectsBridgeEvent(
         type: 'thread_worktree_cleaned',
         projectSlug: event.projectSlug,
         thread: event.thread,
-      }
-    case 'main_wake_dispatched':
-      return {
-        type: 'main_wake_dispatched',
-        projectSlug: event.result.projectSlug,
-        delivered: event.result.delivered,
-        itemCount: event.result.events.length,
       }
     case 'approval_resolved':
       return {
@@ -382,6 +383,8 @@ export function createDesktopProjectsWiring(
     herdr: {
       client: options.herdrRuntime.client,
       worktreeService: options.herdrRuntime.worktreeService,
+      clientPresence: options.herdrRuntime.clientPresence,
+      isMainWindowFocused: options.isMainWindowFocused,
       transcriptService: options.herdrRuntime.transcriptService,
       sleepService: options.herdrRuntime.sleepService,
       approval: {
@@ -395,8 +398,6 @@ export function createDesktopProjectsWiring(
             readPendingCalls,
           }),
       },
-      setProjectMainSendDecorator: (decorator) =>
-        options.herdrRuntime.setProjectMainSendDecorator(decorator),
       setProjectTerminalReplacer: (replacer) =>
         options.herdrRuntime.setProjectTerminalReplacer(replacer),
       subscribeSnapshot: (listener) =>
@@ -407,6 +408,9 @@ export function createDesktopProjectsWiring(
     getDefaultBypassPermissions:
       options.runtimeOptions?.getDefaultBypassPermissions ??
       (() => options.herdrRuntime.getSettings().bypassPermissionsByDefault),
+    getDefaultInjectHostContext:
+      options.runtimeOptions?.getDefaultInjectHostContext ??
+      (() => options.herdrRuntime.getSettings().injectHostContext),
     routineExecutor:
       options.runtimeOptions?.routineExecutor === undefined
         ? defaultRoutineExecutor

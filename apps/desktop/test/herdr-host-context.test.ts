@@ -710,8 +710,26 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ),
     ).toEqual({})
 
-    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.4.0.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.4.0')
+    // Projects v3 sessions (`VELA_PROJECT_V3=1`) inject their own static role prompt via per-session bundle,
+    // so the global host-context SessionStart hook must emit `{}` (zero double-injection).
+    expect(
+      JSON.parse(
+        execFileSync('/bin/sh', ['./hooks/session-start.sh'], {
+          cwd: expectedDir,
+          env: {
+            PATH: '/usr/bin:/bin',
+            VELA_DESKTOP: '1',
+            VELA_PROJECT_ROLE: 'main',
+            VELA_PROJECT_V3: '1',
+          },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.5.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.5.0')
     rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
@@ -729,8 +747,8 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
 
-    // Previously installed v1.2.0 and v1.3.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.4.0.
-    for (const oldVer of ['1.2.0', '1.3.0'] as const) {
+    // Previously installed v1.2.0, v1.3.0, and v1.4.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.5.0.
+    for (const oldVer of ['1.2.0', '1.3.0', '1.4.0'] as const) {
       writeFileSync(
         join(expectedDir, 'plugin.json'),
         JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: oldVer }),
@@ -742,7 +760,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       const updatedPrior = manageAgyHostContextHook('update', opts)
       expect(updatedPrior.ok).toBe(true)
       expect(updatedPrior.status.state).toBe('installed')
-      expect(updatedPrior.status.installedVersion).toBe('1.4.0')
+      expect(updatedPrior.status.installedVersion).toBe('1.5.0')
     }
 
     // Clean removal restores absent state.
@@ -827,6 +845,21 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
           env: {
             PATH: process.env.PATH ?? '',
             VELA_PROJECT_ROLE: 'main_archive',
+          },
+          input: '',
+          encoding: 'utf8',
+        }),
+      ),
+    ).toEqual({})
+    expect(
+      JSON.parse(
+        execFileSync(process.execPath, [scriptPath], {
+          cwd: expectedDir,
+          env: {
+            PATH: process.env.PATH ?? '',
+            VELA_DESKTOP: '1',
+            VELA_PROJECT_ROLE: 'thread',
+            VELA_PROJECT_V3: '1',
           },
           input: '',
           encoding: 'utf8',

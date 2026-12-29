@@ -260,10 +260,6 @@ export async function handleProjectsRoutinesRpc(
         ...(req.routine.target !== undefined
           ? { target: req.routine.target }
           : {}),
-        ...(req.routine.notifyMain !== undefined &&
-        req.routine.target !== 'main'
-          ? { notifyMain: req.routine.notifyMain }
-          : {}),
         ...(prev?.lastRunAt !== undefined ? { lastRunAt: prev.lastRunAt } : {}),
         ...(prev?.lastRunStatus !== undefined
           ? { lastRunStatus: prev.lastRunStatus }
@@ -285,19 +281,5 @@ export async function handleProjectsRoutinesRpc(
       return await runtime.routines.runRoutine(slug, req.routineId, {
         triggerKind: 'manual',
       })
-  }
-}
-
-export async function handleProjectsPendingMainUpdatesRpc(
-  runtime: ProjectRuntime,
-  req: Extract<ProjectsContractRequest, { method: 'pendingMainUpdates' }>,
-): Promise<unknown> {
-  switch (req.action) {
-    case 'list':
-      return runtime.listPendingMainUpdates(req.projectSlug)
-    case 'sync':
-      return await runtime.syncPendingMainUpdatesToMain(req.projectSlug)
-    case 'dismiss':
-      return runtime.dismissPendingMainUpdates(req.projectSlug)
   }
 }

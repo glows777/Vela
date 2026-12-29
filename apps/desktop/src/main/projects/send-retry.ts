@@ -9,7 +9,7 @@
 
 import type { HerdrSendOptions, HerdrSendResult } from '../../shared/herdr.ts'
 
-export const DEFAULT_HERDR_SEND_RETRY_DELAYS_MS: readonly number[] = [
+const DEFAULT_HERDR_SEND_RETRY_DELAYS_MS: readonly number[] = [
   400, 800, 1_200, 2_000, 3_000, 4_000,
 ]
 

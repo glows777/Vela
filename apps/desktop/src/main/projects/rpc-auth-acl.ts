@@ -26,7 +26,6 @@ const THREAD_ALLOWED_METHODS = new Set<string>([
   'info',
   'threads',
   'read',
-  'report',
   'memory',
   'library',
   'instructions',
@@ -115,22 +114,6 @@ function assertOwnProjectSlug(
     throw new ProjectRpcAuthError(
       403,
       `Project token scoped to "${claims.projectSlug}" cannot access ${fieldLabel} "${String(requestedSlug)}".`,
-    )
-  }
-}
-
-function assertOwnThreadId(
-  claims: ProjectScopedTokenClaims,
-  requestedThreadId: unknown,
-): void {
-  if (requestedThreadId === undefined) return
-  if (
-    typeof requestedThreadId !== 'string' ||
-    requestedThreadId !== claims.threadId
-  ) {
-    throw new ProjectRpcAuthError(
-      403,
-      `Project token scoped to thread "${claims.threadId}" cannot report for thread "${String(requestedThreadId)}".`,
     )
   }
 }
@@ -267,17 +250,6 @@ export async function authorizeProjectRpcRequest(
       403,
       `Project token scoped to "${claims.projectId}" cannot access projectId "${String(request.projectId)}".`,
     )
-  }
-
-  if (method === 'report') {
-    if (claims.role !== 'thread') {
-      throw new ProjectRpcAuthError(
-        403,
-        `Project token with role "${claims.role}" is not authorized to invoke "projects.report".`,
-      )
-    }
-    assertOwnThreadId(claims, request.threadId)
-    return
   }
 
   if (method === 'spawn') {

@@ -193,15 +193,6 @@ public struct ProjectOverviewRoutinesTab: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(colors.inkTertiary)
                 .accessibilityIdentifier("routineTarget_\(routine.id)")
-                if effectiveTarget == .thread && routine.notifyMain == true {
-                    Text(verbatim: "·")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(colors.inkTertiary)
-                    Text(VelaL10n.r("Notify Main", locale: locale))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(colors.inkTertiary)
-                        .accessibilityIdentifier("routineNotifyMain_\(routine.id)")
-                }
             }
 
             HStack(spacing: 8) {
@@ -321,7 +312,6 @@ private struct ProjectCreateRoutineSheet: View {
     @State private var cronExpression: String
     @State private var webhookEvent: String
     @State private var routineTarget: ProjectRoutineTarget
-    @State private var notifyMain: Bool
     @State private var isSaving = false
     @State private var errorMessage: String?
 
@@ -355,7 +345,6 @@ private struct ProjectCreateRoutineSheet: View {
         }
         let defaultTarget: ProjectRoutineTarget = hasRepos ? (editing?.target ?? .thread) : .main
         _routineTarget = State(initialValue: defaultTarget)
-        _notifyMain = State(initialValue: editing?.notifyMain ?? false)
     }
 
     private var effectiveTarget: ProjectRoutineTarget {
@@ -400,18 +389,6 @@ private struct ProjectCreateRoutineSheet: View {
                             .font(.caption)
                             .foregroundStyle(colors.inkTertiary)
                             .accessibilityIdentifier("routineThreadRequiresRepoHint")
-                    }
-                    if effectiveTarget == .thread {
-                        Toggle(isOn: $notifyMain) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(VelaL10n.r("Notify Main on output", locale: locale))
-                                    .font(.callout)
-                                Text(VelaL10n.r("Wake Main automatically when this routine produces non-empty output.", locale: locale))
-                                    .font(.caption)
-                                    .foregroundStyle(colors.inkSecondary)
-                            }
-                        }
-                        .accessibilityIdentifier("routineNotifyMainToggle")
                     }
                 } header: {
                     Text(VelaL10n.r("Run in", locale: locale))
@@ -535,8 +512,7 @@ private struct ProjectCreateRoutineSheet: View {
                     enabled: editing?.enabled ?? true,
                     trigger: trigger,
                     engine: editing?.engine,
-                    target: effectiveTarget,
-                    notifyMain: effectiveTarget == .thread ? notifyMain : nil
+                    target: effectiveTarget
                 )
             )
             await session.projects.refreshRoutines(slug: projectSlug)

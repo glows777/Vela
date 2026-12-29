@@ -43,7 +43,6 @@ import type { HerdrScheduledSendService } from './scheduled-send.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
-import type { HerdrMainSendDecorator } from './submit-guard.ts'
 import type { HerdrTranscriptSearchService } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
@@ -53,6 +52,7 @@ export type { HerdrRuntimeExtras }
 
 export type HerdrRuntime = {
   readonly client: HerdrClient
+  readonly clientPresence: HerdrClientPresence
   readonly seenTracker: SeenTracker<HerdrTerminal>
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
@@ -97,7 +97,6 @@ export type HerdrRuntime = {
   notifyVelaStreamDelta(delta: StreamDeltaEvent): void
   getSettings(): HerdrSettings
   saveSettings(patch: Partial<HerdrSettings>): HerdrSettings
-  setProjectMainSendDecorator(decorator: HerdrMainSendDecorator | null): void
   setProjectTerminalReplacer(
     replacer: HerdrProjectTerminalReplacer | null,
   ): void
@@ -356,6 +355,7 @@ export function createHerdrRuntime(
 
   return {
     client,
+    clientPresence: presence,
     seenTracker,
     registry,
     transcriptService,
@@ -499,7 +499,6 @@ export function createHerdrRuntime(
     },
     getSettings: services.getSettings,
     saveSettings: services.saveSettings,
-    setProjectMainSendDecorator: services.setProjectMainSendDecorator,
     setProjectTerminalReplacer: services.setProjectTerminalReplacer,
     dispose(): void {
       if (disposed) return

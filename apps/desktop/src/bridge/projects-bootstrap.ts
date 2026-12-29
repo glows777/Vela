@@ -35,6 +35,7 @@ function createProjectRuntimeHerdrHost(
     worktreeService: runtime.worktreeService,
     transcriptService: runtime.transcriptService,
     sleepService: runtime.sleepService,
+    clientPresence: runtime.clientPresence,
     approval: {
       getApproval: (address, opts) =>
         getHerdrApproval(runtime.client, address, {
@@ -44,8 +45,6 @@ function createProjectRuntimeHerdrHost(
       resolveApproval: (input) =>
         resolveHerdrApproval(runtime.client, input, { readPendingCalls }),
     },
-    setProjectMainSendDecorator: (decorator) =>
-      runtime.setProjectMainSendDecorator(decorator),
     setProjectTerminalReplacer: (replacer) =>
       runtime.setProjectTerminalReplacer(replacer),
     subscribeSnapshot: (listener) => runtime.subscribeSnapshot(listener),

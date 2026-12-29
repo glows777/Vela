@@ -222,15 +222,6 @@
   "projects.v2.p2pDialog.sendButton": "发送消息",
   "projects.v2.p2pDialog.targetLabel": "目标项目",
   "projects.v2.p2pDialog.title": "向其他项目发信",
-  "projects.v2.pendingUpdates.barAria": "待同步到主对话的线程更新",
-  "projects.v2.pendingUpdates.count": {
-    "other": "{count} 条线程更新待同步"
-  },
-  "projects.v2.pendingUpdates.dismiss": "忽略",
-  "projects.v2.pendingUpdates.dismissAria": "忽略待同步的线程更新",
-  "projects.v2.pendingUpdates.summarize": "汇总到主对话",
-  "projects.v2.pendingUpdates.syncFailed": "无法将更新同步到主对话（{reason}）。",
-  "projects.v2.pendingUpdates.syncing": "正在同步…",
   "projects.v2.pill.openInOverview": "在右侧 Overview 中打开 {title}",
   "projects.v2.previousMains.desc": "已交接的历次 Main Coordinator 只读历史记录。",
   "projects.v2.previousMains.empty": "暂无历史主对话。",
@@ -240,7 +231,6 @@
   "projects.v2.proposal.dismiss": "忽略",
   "projects.v2.proposal.dismissAria": "忽略 {title}",
   "projects.v2.proposal.heading": "启动新 Threads",
-  "projects.v2.proposal.notifyMainLabel": "完成后向主对话汇报",
   "projects.v2.proposal.open": "打开",
   "projects.v2.proposal.start": "启动",
   "projects.v2.proposal.startBatch": {
@@ -273,9 +263,6 @@
   "projects.v2.routines.neverRun": "尚未运行",
   "projects.v2.routines.newTitle": "新建 Routine",
   "projects.v2.routines.noOutput": "(no output)",
-  "projects.v2.routines.notifyMainBadge": "汇报给 Main",
-  "projects.v2.routines.notifyMainHint": "当此 Routine 产出非空结果时自动唤醒 Main。",
-  "projects.v2.routines.notifyMainLabel": "有输出时通知 Main",
   "projects.v2.routines.projectLabel": "所属 Project",
   "projects.v2.routines.promptHint": "无需汇报时返回 (no output) 即可静默收束，不打扰主对话与通知。",
   "projects.v2.routines.promptLabel": "执行提示词",

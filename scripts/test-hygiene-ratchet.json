@@ -123,7 +123,6 @@
     "apps/desktop/test/intelligent-ui-primitives.test.ts": 1217,
     "apps/desktop/test/mobile-bridge-controller.test.ts": 1263,
     "apps/desktop/test/projects/rpc-auth-server.test.ts": 1376,
-    "apps/desktop/test/projects/selective-wake-policy.test.ts": 1707,
     "apps/desktop/test/terminal-profile.test.ts": 1512,
     "apps/desktop/test/terminal-xterm-ui.test.ts": 2834,
     "apps/desktop/test/terminal-xterm.test.ts": 1680,

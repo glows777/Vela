@@ -241,7 +241,6 @@ export async function adoptProjectTerminal(ctx: {
     ...(branch ? { branch } : {}),
     ...(baseRef ? { baseRef } : {}),
     origin: 'adopted',
-    notifyMainOnComplete: false,
     status: derived.status,
     pinned: options.pinned ?? false,
     createdAt:

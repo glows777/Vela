@@ -196,18 +196,13 @@ export async function dispatchHerdrCoreRequest(
         extras?.snoozeService?.cancelOnManualInput(targetAddress)
       }
       await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
-      const piggyback = extras?.prepareProjectMainSend?.(
-        targetAddress,
-        req.text,
-      )
-      const withUpdates = piggyback ? piggyback.wireText : req.text
       const text = shouldCloseMentionForAddress(client, targetAddress)
-        ? closeMention(withUpdates)
-        : withUpdates
+        ? closeMention(req.text)
+        : req.text
       const preEcho = transcriptService
         ? await captureSlashEchoBeforeSend(client, targetAddress, text)
         : null
-      // Gate the final wire text (after wake, piggyback and mention close) so native
+      // Gate the final wire text (after wake and mention close) so native
       // CLI queue take-back never collides with it and can match what the CLI stores.
       const deliver = () =>
         deliverTerminalPrompt(client, targetAddress, text, {
@@ -217,7 +212,6 @@ export async function dispatchHerdrCoreRequest(
       const result = queue?.withPromptSend
         ? await queue.withPromptSend(targetAddress, text, deliver)
         : await deliver()
-      piggyback?.onDelivered()
       if (preEcho) transcriptService?.scheduleSlashEcho(targetAddress, preEcho)
       transcriptService?.notifySent(targetAddress, text)
       return result

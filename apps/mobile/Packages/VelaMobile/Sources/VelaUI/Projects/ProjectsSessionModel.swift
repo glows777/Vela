@@ -47,7 +47,6 @@ public final class ProjectsSessionModel {
     public private(set) var approvalRevisionByThreadId: [String: Int] = [:]
     public private(set) var busyProposalKeys: Set<String> = []
     public private(set) var busyP2PApprovalIds: Set<String> = []
-    public internal(set) var busyPendingUpdateSlugs: Set<String> = []
     public private(set) var globalPendingP2PApprovals: [ProjectP2PApprovalRequest] = []
     public var lastActionError: String?
 
@@ -88,7 +87,6 @@ public final class ProjectsSessionModel {
         approvalRevisionByThreadId = [:]
         busyProposalKeys = []
         busyP2PApprovalIds = []
-        busyPendingUpdateSlugs = []
         globalPendingP2PApprovals = []
         lastActionError = nil
     }
@@ -509,8 +507,7 @@ public final class ProjectsSessionModel {
     public func startProposedItem(
         slug: String,
         proposalId: String,
-        itemId: String,
-        notifyMain: Bool? = nil
+        itemId: String
     ) async {
         guard let session else {
             lastActionError = BridgeClientError.notConnected.localizedDescription
@@ -521,12 +518,10 @@ public final class ProjectsSessionModel {
         busyProposalKeys.insert(key)
         defer { busyProposalKeys.remove(key) }
         do {
-            let overrides = notifyMain.map { ProjectStartProposedOverrides(notifyMain: $0) }
             let res = try await session.startProposedThread(
                 slug: slug,
                 proposalId: proposalId,
-                itemId: itemId,
-                overrides: overrides
+                itemId: itemId
             )
             liveState.apply(.proposalUpdated(proposal: res.proposal))
             liveState.apply(.threadLaunched(projectSlug: slug, thread: res.launched.thread))
@@ -556,8 +551,7 @@ public final class ProjectsSessionModel {
 
     public func startAllProposed(
         slug: String,
-        proposalId: String,
-        notifyMain: Bool? = nil
+        proposalId: String
     ) async {
         guard let session else {
             lastActionError = BridgeClientError.notConnected.localizedDescription
@@ -568,11 +562,9 @@ public final class ProjectsSessionModel {
         busyProposalKeys.insert(key)
         defer { busyProposalKeys.remove(key) }
         do {
-            let overrides = notifyMain.map { ProjectStartProposedOverrides(notifyMain: $0) }
             let res = try await session.startAllProposedThreads(
                 slug: slug,
-                proposalId: proposalId,
-                overrides: overrides
+                proposalId: proposalId
             )
             liveState.apply(.proposalUpdated(proposal: res.proposal))
             for launched in res.started {
@@ -757,8 +749,7 @@ public final class ProjectsSessionModel {
                     enabled: enabled,
                     trigger: routine.trigger,
                     engine: routine.engine,
-                    target: routine.target,
-                    notifyMain: routine.target == .main ? nil : routine.notifyMain
+                    target: routine.target
                 )
             )
             await refreshRoutines(slug: slug)

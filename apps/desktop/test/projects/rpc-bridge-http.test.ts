@@ -18,6 +18,7 @@ import type {
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
 import { FakeHerdrCore } from '../herdr-fake-core.ts'
+import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupFns: Array<() => Promise<void> | void> = []
@@ -184,8 +185,18 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     await runtime.createProject({ name: 'Beta', slug: 'proj-b' })
     const mainA = await runtime.launchMain('proj-a')
     const mainB = await runtime.launchMain('proj-b')
-    const tokA = mainA.env.VELA_PROJECT_TOKEN!
-    const tokB = mainB.env.VELA_PROJECT_TOKEN!
+    const tokA = readProjectSessionToken({
+      env: mainA.env,
+      argv: mainA.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainA.sessionBundle,
+    })!
+    const tokB = readProjectSessionToken({
+      env: mainB.env,
+      argv: mainB.argv,
+      agentDir: runtime.root.agentDir,
+      sessionBundle: mainB.sessionBundle,
+    })!
 
     const noAuth = await postHttpRpc(bridge.baseUrl, { method: 'info' })
     expect(noAuth.status).toBe(401)
@@ -344,70 +355,38 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
       },
     )
 
-    // Fail-closed `projects.report` over remote HTTP POST /v1/projects/rpc:
-    // - role='main' -> 403
-    // - role='thread' cross-project or spoofed threadId -> 403
-    // - role='thread' own project + own threadId -> 200 { accepted: true }
-    const mainReport = await postHttpRpc(
+    // Live Projects v3 Streamable HTTP MCP over Host Bridge `POST /v1/projects/mcp`:
+    const mcpInit = await fetch(`${bridge.baseUrl}/v1/projects/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${tokA}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'bridge-http-test', version: '1.0.0' },
+        },
+      }),
+    })
+    expect(mcpInit.status).toBe(200)
+    const mcpInitJson = (await mcpInit.json()) as {
+      result?: { serverInfo?: { name?: string } }
+    }
+    expect(mcpInitJson.result?.serverInfo?.name).toBe('vela-project')
+
+    // Removed legacy `report` method fails closed over remote HTTP POST /v1/projects/rpc
+    const removedReport = await postHttpRpc(
       bridge.baseUrl,
-      { method: 'report', summary: 'Main cannot call report over HTTP' },
+      { method: 'report', summary: 'Removed legacy report' },
       `Bearer ${tokA}`,
     )
-    expect(mainReport.status).toBe(403)
-    expect(mainReport.json.error?.code).toBe('unauthorized')
-
-    const projA = (await runtime.getProject('proj-a'))!
-    const now = Date.now()
-    await runtime.store.upsertThread('proj-a', {
-      id: 'thr_http_1',
-      title: 'Remote worker 1',
-      terminalAddress: 't_http_1',
-      machine: null,
-      engine: 'codex',
-      status: 'working',
-      pinned: false,
-      createdAt: now,
-      updatedAt: now,
-    })
-    const threadHttpTok = runtime.rpcAuth.mintToken({
-      projectId: projA.id,
-      projectSlug: 'proj-a',
-      threadId: 'thr_http_1',
-      role: 'thread',
-    }).token
-
-    const crossProjReport = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'report',
-        projectSlug: 'proj-b',
-        summary: 'Cross-project HTTP report blocked',
-      },
-      `Bearer ${threadHttpTok}`,
-    )
-    expect(crossProjReport.status).toBe(403)
-
-    const spoofThreadReport = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'report',
-        threadId: 'thr_other',
-        summary: 'Spoofed thread HTTP report blocked',
-      },
-      `Bearer ${threadHttpTok}`,
-    )
-    expect(spoofThreadReport.status).toBe(403)
-
-    const okThreadReport = await postHttpRpc(
-      bridge.baseUrl,
-      {
-        method: 'report',
-        summary: 'Remote thread escalation delivered cleanly',
-      },
-      `Bearer ${threadHttpTok}`,
-    )
-    expect(okThreadReport.status).toBe(200)
-    expect(okThreadReport.json.data).toEqual({ accepted: true })
+    expect(removedReport.status).toBe(400)
   })
 
   test('redacts VELA_PROJECT_TOKEN from every RPC response (launchMain, spawn, startProposedThread, startAllProposedThreads, handoff)', async () => {
@@ -475,8 +454,11 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     expect(JSON.stringify(launchRpc)).not.toContain('VELA_PROJECT_TOKEN')
     expect(JSON.stringify(launchRpc)).not.toContain('vpt_')
     const mainEnv = harness.runEnvs.at(-1)!.env
-    expect(mainEnv.VELA_PROJECT_TOKEN).toMatch(/^vpt_[0-9a-f]{64}$/)
-    const tokMain = mainEnv.VELA_PROJECT_TOKEN!
+    const tokMain = readProjectSessionToken({
+      env: mainEnv,
+      agentDir: runtime.root.agentDir,
+    })!
+    expect(tokMain).toMatch(/^vpt_[0-9a-f]{64}$/)
 
     // 2. spawn via HTTP POST /v1/projects/rpc (Main calling spawn)
     const spawnRes = await postHttpRpc(
@@ -487,9 +469,12 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     expect(spawnRes.status).toBe(200)
     expect(JSON.stringify(spawnRes.json)).not.toContain('VELA_PROJECT_TOKEN')
     expect(JSON.stringify(spawnRes.json)).not.toContain('vpt_')
-    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
-      /^vpt_[0-9a-f]{64}$/,
-    )
+    expect(
+      readProjectSessionToken({
+        env: harness.runEnvs.at(-1)!.env,
+        agentDir: runtime.root.agentDir,
+      }),
+    ).toMatch(/^vpt_[0-9a-f]{64}$/)
 
     // 3. propose + startProposedThread + startAllProposedThreads via router
     const propRes = await postHttpRpc(
@@ -518,9 +503,12 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     )
     expect(JSON.stringify(startOne)).not.toContain('VELA_PROJECT_TOKEN')
     expect(JSON.stringify(startOne)).not.toContain('vpt_')
-    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
-      /^vpt_[0-9a-f]{64}$/,
-    )
+    expect(
+      readProjectSessionToken({
+        env: harness.runEnvs.at(-1)!.env,
+        agentDir: runtime.root.agentDir,
+      }),
+    ).toMatch(/^vpt_[0-9a-f]{64}$/)
 
     const startAll = await bridge.router.dispatch(
       'projects',
@@ -533,9 +521,12 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     )
     expect(JSON.stringify(startAll)).not.toContain('VELA_PROJECT_TOKEN')
     expect(JSON.stringify(startAll)).not.toContain('vpt_')
-    expect(harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN).toMatch(
-      /^vpt_[0-9a-f]{64}$/,
-    )
+    expect(
+      readProjectSessionToken({
+        env: harness.runEnvs.at(-1)!.env,
+        agentDir: runtime.root.agentDir,
+      }),
+    ).toMatch(/^vpt_[0-9a-f]{64}$/)
 
     // 4. handoff via HTTP POST /v1/projects/rpc -> dying old Main MUST NOT receive new Main's token!
     const handoffRes = await postHttpRpc(
@@ -546,7 +537,10 @@ describe('Remote Host Bridge HTTP POST /v1/projects/rpc (Slice C3)', () => {
     expect(handoffRes.status).toBe(200)
     expect(JSON.stringify(handoffRes.json)).not.toContain('VELA_PROJECT_TOKEN')
     expect(JSON.stringify(handoffRes.json)).not.toContain('vpt_')
-    const newMainToken = harness.runEnvs.at(-1)!.env.VELA_PROJECT_TOKEN!
+    const newMainToken = readProjectSessionToken({
+      env: harness.runEnvs.at(-1)!.env,
+      agentDir: runtime.root.agentDir,
+    })!
     expect(newMainToken).toMatch(/^vpt_[0-9a-f]{64}$/)
     expect(newMainToken).not.toBe(tokMain)
 
