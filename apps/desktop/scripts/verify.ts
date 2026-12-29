@@ -145,6 +145,12 @@ async function noOverflow(page: Page) {
   assert(overflow <= 1, `Horizontal overflow detected: ${overflow}px`)
 }
 
+const desktopSandbox = !(
+  process.platform === 'linux' &&
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
+)
+
 async function launchDev(
   extraArgs: string[] = [],
   extraEnv: Record<string, string> = {},
@@ -153,6 +159,7 @@ async function launchDev(
   const session = await ensureDevSession()
   const app = await _electron.launch({
     executablePath: session.electronPath,
+    chromiumSandbox: desktopSandbox,
     cwd: root,
     args: [root, `--user-data-dir=${userDataDir}`, ...extraArgs],
     env: { ...env, ...extraEnv },
@@ -462,12 +469,6 @@ async function developmentExtended() {
   }
 }
 
-const packagedSandbox = !(
-  process.platform === 'linux' &&
-  process.env.GITHUB_ACTIONS === 'true' &&
-  process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
-)
-
 async function packaged(appPath: string) {
   const appRoot = resolve(appPath)
   if (process.platform === 'darwin') {
@@ -514,7 +515,7 @@ async function packaged(appPath: string) {
 
   const app = await _electron.launch({
     executablePath,
-    chromiumSandbox: packagedSandbox,
+    chromiumSandbox: desktopSandbox,
     args: [`--user-data-dir=${profile}`],
     env,
     timeout: 30_000,

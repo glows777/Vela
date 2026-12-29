@@ -4,15 +4,17 @@ import { join, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { testArgs } from '../../scripts/test-args.ts'
 import {
+  buildTimingsPayload,
   checkOffline,
+  DEFAULT_OFFLINE_SHARDS,
   DESKTOP_WEIGHTS,
   extractJunitFileTimings,
   FILE_WEIGHTS,
   validateWeightManifest,
 } from '../../scripts/test-offline.ts'
 
-const workflows = await Promise.all(
-  ['ci', 'ci-cli', 'ci-desktop'].map(async (file) =>
+const componentWorkflows = await Promise.all(
+  ['ci', 'ci-cli', 'ci-desktop', 'ci-docs', 'ci-macos'].map(async (file) =>
     parse(
       await Bun.file(
         new URL(`../../.github/workflows/${file}.yml`, import.meta.url),
@@ -21,46 +23,48 @@ const workflows = await Promise.all(
   ),
 )
 
-test('every main push runs the full offline command and PRs select it by runner paths', async () => {
+test('every main push runs 6-shard full offline CI with cancel-in-progress and cached timings', async () => {
   const workflow = parse(
     await Bun.file(
       new URL('../../.github/workflows/ci-offline.yml', import.meta.url),
     ).text(),
   )
   expect(workflow.on.push).toEqual({ branches: ['main'] })
+  expect(workflow.on).toHaveProperty('workflow_dispatch')
   const selected = (path: string) =>
     workflow.on.pull_request.paths.some((pattern: string) =>
       new Bun.Glob(pattern).match(path),
     )
   expect(selected('scripts/test.ts')).toBe(true)
   expect(selected('README.md')).toBe(false)
-  expect(workflow.concurrency).toEqual({
-    group: 'ci-full-offline',
-    queue: 'max',
-  })
+  expect(workflow.concurrency.group).toMatch(
+    /^ci-full-offline-\$\{\{ github\.ref \}\}$/,
+  )
+  expect(workflow.concurrency['cancel-in-progress']).toBe(true)
   const job = workflow.jobs.shard
   expect(job['runs-on']).toBe('ubuntu-latest')
-  expect(job.strategy.matrix.index).toEqual([1, 2, 3, 4])
+  expect(job.strategy.matrix.index).toEqual([1, 2, 3, 4, 5, 6])
   expect(job.strategy['fail-fast']).toBe(false)
   expect(job.steps.at(-1).if).toBe('always()')
   expect(workflow.jobs.offline.needs).toBe('shard')
-  expect(workflow.jobs.offline.if).toBe('always()')
-  expect(workflow.jobs.offline.steps.at(-1).run).toContain('needs.shard.result')
-  for (const workflow of workflows) {
-    const mac =
-      workflow.jobs['macos-runner'] ?? workflow.jobs['desktop-package']
-    expect(mac['runs-on']).toStartWith('macos-')
-  }
+  expect(workflow.jobs.offline.if).toContain('always()')
+  const offlineRuns = workflow.jobs.offline.steps
+    .map((step: { run?: string }) => step.run)
+    .filter(Boolean)
+    .join('\n')
+  expect(offlineRuns).toContain('needs.shard.result')
+
   const run = job.steps.map((step: { run?: string }) => step.run).join('\n')
-  expect(run).toMatch(/bun run test --shard=\$\{\{ matrix\.index \}\}\/4/)
+  expect(run).toMatch(/bun run test --shard=\$\{\{ matrix\.index \}\}\/6/)
   expect(run).toContain("start=$(node -p 'Date.now()')\nenv ")
   expect(run).toContain("|| status=$?\nend=$(node -p 'Date.now()')")
   expect(run).toContain('|| status=$?')
   expect(run.indexOf('wall.json')).toBeGreaterThan(run.indexOf('|| status=$?'))
   expect(run).toContain('exit "$status"')
+
   const local = await testArgs('all', [])
   expect(local.flags).toContain('--parallel=4')
-  for (const flags of [['--shard=1/4'], ['--shard', '2/4']]) {
+  for (const flags of [['--shard=1/6'], ['--shard', '2/6']]) {
     const part = await testArgs('all', flags)
     expect(part.selected).toEqual(local.selected)
     expect(part.flags).toContain('--isolate')
@@ -81,9 +85,9 @@ test('every main push runs the full offline command and PRs select it by runner 
     expect(desktopSharded.flags).toContain('--isolate')
     const desktopExplicitParallel = await testArgs('desktop', [
       '--shard=1/3',
-      '--parallel=2',
+      '--parallel=3',
     ])
-    expect(desktopExplicitParallel.flags).toContain('--parallel=2')
+    expect(desktopExplicitParallel.flags).toContain('--parallel=3')
     expect(desktopExplicitParallel.flags).not.toContain('--isolate')
   } finally {
     if (prevCi === undefined) delete process.env.CI
@@ -91,14 +95,59 @@ test('every main push runs the full offline command and PRs select it by runner 
   }
 })
 
-test('offline accounting includes launch skew, nested cases and skipped tests', () => {
-  const files = ['a', 'b', 'c', 'd']
+test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid redundant push:main runs', async () => {
+  const byName = Object.fromEntries(
+    componentWorkflows.map((w) => [w.name as string, w]),
+  )
+
+  // CI Desktop has zero macOS jobs and runs desktop-check (3 shards) + desktop-verify (3 suites) on Ubuntu.
+  const desktop = byName['CI Desktop']!
+  expect(desktop.on.push).toBeUndefined()
+  expect(desktop.on.pull_request.types).toContain('ready_for_review')
+  for (const job of Object.values(desktop.jobs) as Array<{
+    'runs-on': string
+  }>) {
+    expect(job['runs-on']).toStartWith('ubuntu-')
+  }
+  expect(desktop.jobs['desktop-check'].if).toContain('draft == false')
+  expect(desktop.jobs['desktop-verify'].if).toContain('draft == false')
+  expect(desktop.jobs['linux-package'].if).toContain('draft == false')
+  expect(desktop.jobs['lint-quality'].if).toBeUndefined()
+
+  // CI Core and CI CLI keep macos-runner strictly for workflow_call (releases) and manual dispatch.
+  for (const name of ['CI Core', 'CI CLI']) {
+    const wf = byName[name]!
+    expect(wf.on.push).toBeUndefined()
+    expect(wf.on.pull_request.types).toContain('ready_for_review')
+    expect(wf.jobs['macos-runner']['runs-on']).toStartWith('macos-')
+    expect(wf.jobs['macos-runner'].if).toContain('workflow_call')
+    expect(wf.jobs['macos-runner'].if).not.toContain('pull_request')
+  }
+
+  // Dedicated macOS workflow handles macOS-native/packaging paths + nightly schedule.
+  const macos = byName['CI macOS']!
+  expect(macos.on.schedule).toBeDefined()
+  expect(macos.on.pull_request.types).toContain('ready_for_review')
+  expect(macos.jobs['macos-desktop']['runs-on']).toStartWith('macos-')
+  expect(macos.jobs['macos-core-cli']['runs-on']).toStartWith('macos-')
+
+  // Retired wake-route workflow is gone.
+  expect(
+    existsSync(
+      resolve(import.meta.dir, '../../.github/workflows/wake-route.yml'),
+    ),
+  ).toBe(false)
+})
+
+test('offline accounting includes launch skew, nested cases, skipped tests, and 6-shard validation', () => {
+  expect(DEFAULT_OFFLINE_SHARDS).toBe(6)
+  const files = ['a', 'b', 'c', 'd', 'e', 'f']
   const reports = files
     .map((file, i) => ({
       run: 'current',
       shard: i + 1,
-      start: 1000 + i * 30000,
-      end: 90999 + i * 30000,
+      start: 1000 + i * 18000,
+      end: 90999 + i * 18000,
       status: 0,
       test: 89000,
       cleanup: 500,
@@ -110,11 +159,11 @@ test('offline accounting includes launch skew, nested cases and skipped tests', 
     const first = { ...reports[0]!, ...patch }
     if (typeof patch.junit === 'string')
       first.junitHash = Bun.SHA256.hash(patch.junit, 'hex')
-    return checkOffline([first, ...reports.slice(1)], 'current', files)
+    return checkOffline([first, ...reports.slice(1)], 'current', files, 6)
   }
-  expect(check({})).toEqual({ files: 4, tests: 8, skipped: 4, wall: 179999 })
+  expect(check({})).toEqual({ files: 6, tests: 12, skipped: 6, wall: 179999 })
   expect(() => check({ start: 999 })).toThrow('180000')
-  // Recorded offsets and managed durations from run 49457966355.
+  // Recorded offsets and managed durations from run 49457966355 (4-shard scenario).
   const staggered = [
     { start: 0, end: 89155, test: 88970, cleanup: 118 },
     { start: 98060, end: 212390, test: 113892, cleanup: 78 },
@@ -126,20 +175,22 @@ test('offline accounting includes launch skew, nested cases and skipped tests', 
     start: 1000 + timing.start,
     end: 1000 + timing.end,
   }))
-  expect(() => checkOffline(staggered, 'current', files)).toThrow('212390')
+  expect(() =>
+    checkOffline(staggered, 'current', files.slice(0, 4), 4),
+  ).toThrow('212390')
   expect(() => check({ end: 1000 + 76520, test: 77176, cleanup: 8 })).toThrow(
     'mistimed',
   )
-  expect(() => checkOffline(reports.slice(1), 'current', files)).toThrow(
+  expect(() => checkOffline(reports.slice(1), 'current', files, 6)).toThrow(
     'distinct',
   )
-  expect(() => checkOffline(reports, 'current', [...files, 'e'])).toThrow(
+  expect(() => checkOffline(reports, 'current', [...files, 'g'], 6)).toThrow(
     'Missing',
   )
   const xml = reports[0]!.junit
   for (const patch of [
     { shard: 2 },
-    { shard: 5 },
+    { shard: 7 },
     { run: 'previous' },
     { junitHash: reports[1]!.junitHash },
     { status: 1 },
@@ -159,44 +210,45 @@ test('offline accounting includes launch skew, nested cases and skipped tests', 
     expect(() => check(patch)).toThrow()
 })
 
-test('PR and main push filters select the affected CI workflows and each can be run manually', () => {
-  const all = ['CI Core', 'CI CLI', 'CI Desktop']
+test('PR path filters route Desktop, Core, CLI, Docs, and macOS changes cleanly and each supports manual dispatch', () => {
+  const coreCliDesktop = ['CI Core', 'CI CLI', 'CI Desktop']
   const cases: [string, string[]][] = [
     ['apps/desktop/src/main/index.ts', ['CI Desktop']],
-    ['docs/cli.md', ['CI CLI']],
+    ['apps/desktop/src/native/darwin/clipboard.mm', ['CI Desktop', 'CI macOS']],
+    ['docs/cli.md', ['CI Docs']],
+    ['docs/desktop.md', ['CI Docs']],
+    ['CONTRIBUTING.md', ['CI Docs']],
     ['packages/vela/src/cli/main.ts', ['CI CLI']],
     ['test/e2e/setup-wizard.test.ts', ['CI CLI']],
     ['packages/vela/test/unit/daemon/server.test.ts', ['CI Core']],
-    ['packages/vela/src/daemon/server.ts', all],
-    ['CONTRIBUTING.md', ['CI Core']],
+    ['packages/vela/src/daemon/server.ts', coreCliDesktop],
     ['.github/actions/verify-linux-desktop/action.yml', ['CI Desktop']],
-    ['bun.lock', all],
-    ['bunfig.toml', all],
-    ['scripts/test.ts', all],
-    ['scripts/test-args.ts', all],
-    ['scripts/managed-script.ts', all],
+    ['bun.lock', coreCliDesktop],
+    ['bunfig.toml', coreCliDesktop],
+    ['scripts/test.ts', coreCliDesktop],
+    ['scripts/test-args.ts', coreCliDesktop],
+    ['scripts/managed-script.ts', coreCliDesktop],
     ['test/unit/desktop-drafts.test.ts', ['CI Desktop']],
-    ['apps/desktop/test/macos-update.test.ts', ['CI Desktop']],
+    ['apps/desktop/test/macos-update.test.ts', ['CI Desktop', 'CI macOS']],
+    ['test/unit/managed-run.test.ts', ['CI Core', 'CI CLI', 'CI macOS']],
   ]
-  for (const workflow of workflows)
+  for (const workflow of componentWorkflows)
     expect(workflow.on).toHaveProperty('workflow_dispatch')
-  for (const event of ['pull_request', 'push']) {
-    for (const [path, expected] of cases) {
-      const selected = workflows.filter((workflow) => {
-        let matches = false
-        for (const pattern of workflow.on[event].paths as string[]) {
-          const exclude = pattern.startsWith('!')
-          if (new Bun.Glob(exclude ? pattern.slice(1) : pattern).match(path))
-            matches = !exclude
-        }
-        return matches
-      })
-      expect(selected.map((workflow) => workflow.name)).toEqual(expected)
-    }
+  for (const [path, expected] of cases) {
+    const selected = componentWorkflows.filter((workflow) => {
+      let matches = false
+      for (const pattern of workflow.on.pull_request.paths as string[]) {
+        const exclude = pattern.startsWith('!')
+        if (new Bun.Glob(exclude ? pattern.slice(1) : pattern).match(path))
+          matches = !exclude
+      }
+      return matches
+    })
+    expect(selected.map((workflow) => workflow.name)).toEqual(expected)
   }
 })
 
-test('shard weight manifests contain no deleted files and extractJunitFileTimings parses per-file durations', () => {
+test('shard weight manifests contain no deleted files, merge cached timings, and extract JUnit timings', () => {
   const repoRoot = resolve(import.meta.dir, '../..')
   const existingAll = Object.keys(FILE_WEIGHTS).filter((file) =>
     existsSync(join(repoRoot, file)),
@@ -219,6 +271,20 @@ test('shard weight manifests contain no deleted files and extractJunitFileTiming
       'FILE_WEIGHTS',
     ),
   ).toThrow('apps/desktop/test/deleted-suite.test.ts')
+
+  const merged = JSON.parse(
+    buildTimingsPayload(['test/e2e/cli.test.ts', 'test/unit/new.test.ts'], {
+      'test/e2e/cli.test.ts': 12345.6,
+      'test/unit/new.test.ts': 10,
+    }),
+  ) as { version: number; files: Record<string, number> }
+  expect(merged).toEqual({
+    version: 1,
+    files: {
+      'test/e2e/cli.test.ts': 12346,
+      'test/unit/new.test.ts': 100,
+    },
+  })
 
   const timings = extractJunitFileTimings([
     '<testsuites tests="5" failures="0"><testsuite file="b.test.ts" tests="2" time="1.25"/><testsuite file="a.test.ts" tests="3" time="12.345"/></testsuites>',

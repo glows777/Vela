@@ -32,13 +32,21 @@ export const suites = {
 export type Suite = keyof typeof suites
 export const all = Object.keys(suites) as Suite[]
 
+/**
+ * Paths that cannot affect the real Docker runtime or its guest/daemon integration suites.
+ * Any path outside this allowlist fails closed and selects `docker`.
+ */
+const NON_DOCKER_PATH =
+  /^(?:docs\/|examples\/|apps\/desktop\/|apps\/mobile\/|packages\/vela\/src\/cli\/|packages\/vela\/test\/|test\/unit\/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|LICENSE$|\.github\/(?:ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/(?:audit|ci|ci-cli|ci-desktop|ci-docs|ci-macos|ci-offline|release|release-desktop)\.yml$|actions\/(?:setup-xvfb|verify-linux-desktop)\/))/
+
 export function required(paths: string[]): Suite[] {
   if (!paths.length) return all
   const result = new Set<Suite>()
   for (const path of paths) {
-    if (/^(?:docs\/|README\.md$|CHANGELOG\.md$|LICENSE$)/.test(path)) continue
+    if (NON_DOCKER_PATH.test(path)) continue
     if (
       path.startsWith('packages/vela/src/runtime/docker/') ||
+      path.startsWith('packages/vela/src/driver/execution/') ||
       Object.hasOwn(suites.docker.files, path)
     )
       result.add('docker')

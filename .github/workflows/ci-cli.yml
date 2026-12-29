@@ -7,7 +7,8 @@ on:
       ref:
         type: string
   pull_request:
-    paths: &paths
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
       - 'packages/vela/src/**'
       - 'packages/vela/package.json'
       - 'packages/vela/tsconfig*.json'
@@ -18,7 +19,6 @@ on:
       - 'test/e2e/*setup*.test.ts'
       - 'test/support/**'
       - 'test/fixtures/**'
-      - 'docs/cli.md'
       - 'scripts/build*.ts'
       - 'scripts/workspaces.ts'
       - 'scripts/component-tests.ts'
@@ -35,9 +35,6 @@ on:
       - '.github/workflows/ci-cli.yml'
       - '.github/workflows/release.yml'
       - '.github/actions/setup/**'
-  push:
-    branches: [main]
-    paths: *paths
 
 permissions:
   contents: read
@@ -48,6 +45,7 @@ concurrency:
 
 jobs:
   macos-runner:
+    if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -61,6 +59,7 @@ jobs:
       - run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=5
 
   test-cli:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -77,6 +76,7 @@ jobs:
       - run: bun run test:cli --shard=${{ matrix.index }}/2 --parallel=4
 
   consumer-cli:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

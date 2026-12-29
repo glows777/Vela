@@ -7,7 +7,8 @@ on:
       ref:
         type: string
   pull_request:
-    paths: &paths
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
       - 'packages/vela/**'
       - '!packages/vela/src/cli/**'
       - '!packages/vela/test/unit/cli/**'
@@ -19,22 +20,13 @@ on:
       - '!test/e2e/*setup*.test.ts'
       - 'scripts/**'
       - '.skills/**'
-      - 'docs/**'
-      - '!docs/cli.md'
       - 'examples/**'
       - '*.json'
       - 'bun.lock'
       - 'bunfig.toml'
-      - 'README.md'
-      - 'CONTRIBUTING.md'
-      - 'LICENSE'
-      - 'CHANGELOG.md'
       - '.github/workflows/ci.yml'
       - '.github/workflows/release.yml'
       - '.github/actions/setup/**'
-  push:
-    branches: [main]
-    paths: *paths
 
 permissions:
   contents: read
@@ -45,6 +37,7 @@ concurrency:
 
 jobs:
   macos-runner:
+    if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -56,6 +49,7 @@ jobs:
       - run: bun run test:core ./test/unit/managed-run.test.ts ./test/unit/runner-recovery.test.ts
 
   test-core:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -72,6 +66,7 @@ jobs:
       - run: bun run test:core --shard=${{ matrix.index }}/2 --parallel=4
 
   journeys:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -96,8 +91,11 @@ jobs:
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run quality
-      - run: bun run smoke:consumer core
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        run: bun run smoke:consumer core
+      - if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      - run: node test/fixtures/message-search.mjs
+      - if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        run: node test/fixtures/message-search.mjs
