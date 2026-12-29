@@ -470,6 +470,12 @@ describe('IntegrationsService startup badge, snapshot, and managed-only updateAl
         action: 'install',
         skillId: 'unknown-skill',
       },
+      {
+        method: 'manageSkill',
+        target: 'shared',
+        action: 'install',
+        skillId: 'vela-project',
+      },
       { method: 'manageHook', id: 'pi', action: 'install' },
       { method: 'manageHook', id: 'agy', action: 'replace' },
       { method: 'manageOpenArtifacts', id: 'cursor', action: 'install' },

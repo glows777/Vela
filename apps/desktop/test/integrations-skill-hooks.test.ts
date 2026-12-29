@@ -12,20 +12,15 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
-import { SkillLoader } from '../../../packages/vela/src/driver/skills/loader.ts'
 
 // Wire Bun's test resolver to the real packages/vela implementation (matching tsconfig.main.json / vite.main.config.mjs).
 mock.module('@glows777/vela/internal/cli/setup-hooks', () => realSetupHooks)
 
 const {
   inspectIntelligentUiSkill,
-  inspectManagedSkill,
   manageIntelligentUiSkill,
-  manageManagedSkill,
   resolveBundledIntelligentUiSkillPath,
-  resolveBundledManagedSkillPath,
   resolveSharedIntelligentUiSkillDir,
-  resolveSharedManagedSkillDir,
   INTELLIGENT_UI_SKILL_META_FILE,
 } = await import('../src/main/integrations/intelligent-ui-skill.ts')
 
@@ -366,175 +361,6 @@ describe('intelligent-ui cross-engine skill manager (Decision 2A)', () => {
       installOnOutdated.snapshot.engines.find((e) => e.id === 'pi')?.state,
     ).toBe('linked')
     expect(installOnOutdated.snapshot.hasOutdatedManaged).toBe(false)
-  })
-
-  it('ships static <=100-line vela-project SKILL.md and manages 5 engines non-destructively alongside intelligent-ui', () => {
-    const devPath = resolveBundledManagedSkillPath('vela-project')
-    expect(devPath).not.toBeNull()
-    expect(
-      devPath!.endsWith(join('examples', 'skills', 'vela-project', 'SKILL.md')),
-    ).toBe(true)
-
-    // Verify bundled vela-project SKILL.md invariants: <85 lines, static, valid frontmatter, role split.
-    const rawSkill = readFileSync(devPath!, 'utf8')
-    const lineCount = rawSkill.trimEnd().split('\n').length
-    expect(lineCount).toBeLessThan(85)
-    expect(rawSkill).not.toMatch(/\{\{|\$\{/)
-    expect(rawSkill).toContain('VELA_PROJECT_ROLE=main')
-    expect(rawSkill).toContain('VELA_PROJECT_ROLE=thread')
-    expect(rawSkill).toContain('[[thread:<id>]]')
-    expect(rawSkill).toContain('vela project propose')
-    expect(rawSkill).toContain('vela project spawn')
-    expect(rawSkill).toContain('--notify-main')
-    expect(rawSkill).toContain('vela project report')
-    expect(rawSkill).toContain('vela project memory')
-    expect(rawSkill).toContain('vela project library')
-    expect(rawSkill).toContain('vela project message')
-    expect(rawSkill).toContain('vela project handoff')
-    expect(rawSkill).toContain('VELA_PROJECT_TOKEN')
-
-    // Real SkillLoader parses bundled vela-project SKILL.md with zero diagnostics.
-    const loader = new SkillLoader([devPath!])
-    const loaded = loader.load()
-    expect(loader.diagnostics).toEqual([])
-    expect(loaded).toHaveLength(1)
-    expect(loaded[0]?.name).toBe('vela-project')
-
-    // Packaged resourcesPath lookup works for vela-project alongside intelligent-ui.
-    const fakeResources = makeTempDir('vela-project-resources-')
-    const packagedSkill = join(
-      fakeResources,
-      'examples',
-      'skills',
-      'vela-project',
-      'SKILL.md',
-    )
-    mkdirSync(join(fakeResources, 'examples', 'skills', 'vela-project'), {
-      recursive: true,
-    })
-    writeFileSync(packagedSkill, rawSkill)
-    expect(
-      resolveBundledManagedSkillPath('vela-project', {
-        isPackaged: true,
-        resourcesPath: fakeResources,
-      }),
-    ).toBe(resolve(packagedSkill))
-
-    // 5-engine lifecycle (install, drift, update, non-destructive external protection, isolation from intelligent-ui).
-    const home = makeTempDir('vela-project-skill-home-')
-    const bundledDir = makeTempDir('vela-project-bundled-')
-    const bundledV1 = join(bundledDir, 'SKILL.md')
-    writeFileSync(
-      bundledV1,
-      '---\nname: vela-project\ndescription: v1\n---\n# vela-project v1\n',
-    )
-    const opts = {
-      home,
-      env: { HOME: home },
-      bundledSkillPath: bundledV1,
-      appVersion: '0.14.29',
-    }
-
-    expect(
-      manageManagedSkill('vela-project', 'claude', 'install', opts).ok,
-    ).toBe(true)
-    expect(manageManagedSkill('vela-project', 'agy', 'install', opts).ok).toBe(
-      true,
-    )
-    expect(manageManagedSkill('vela-project', 'pi', 'install', opts).ok).toBe(
-      true,
-    )
-    const installed = inspectManagedSkill('vela-project', opts)
-    expect(installed.shared.state).toBe('installed')
-    expect(installed.shared.path).toBe(
-      join(home, '.agents', 'skills', 'vela-project'),
-    )
-    expect(installed.engines.map((e) => [e.id, e.state])).toEqual([
-      ['vela', 'native'],
-      ['codex', 'native'],
-      ['claude', 'linked'],
-      ['agy', 'linked'],
-      ['pi', 'linked'],
-    ])
-    // intelligent-ui remains completely untouched (absent).
-    expect(
-      inspectManagedSkill('intelligent-ui', { home, env: { HOME: home } })
-        .shared.state,
-    ).toBe('absent')
-
-    // Drift -> update shared atomically refreshes all 5 engines.
-    writeFileSync(
-      bundledV1,
-      '---\nname: vela-project\ndescription: v2\n---\n# vela-project v2\n',
-    )
-    expect(inspectManagedSkill('vela-project', opts).hasOutdatedManaged).toBe(
-      true,
-    )
-    const updated = manageManagedSkill('vela-project', 'shared', 'update', {
-      ...opts,
-      appVersion: '0.14.30',
-    })
-    expect(updated.ok).toBe(true)
-    expect(updated.snapshot.hasOutdatedManaged).toBe(false)
-    expect(
-      readFileSync(
-        join(resolveSharedManagedSkillDir('vela-project', opts), 'SKILL.md'),
-        'utf8',
-      ),
-    ).toContain('# vela-project v2')
-
-    // Cross-skill metadata sidecar mismatch is treated as unmanaged (never overwritten).
-    const sharedDir = resolveSharedManagedSkillDir('vela-project', opts)
-    const wrongSkillMeta = JSON.parse(
-      readFileSync(join(sharedDir, INTELLIGENT_UI_SKILL_META_FILE), 'utf8'),
-    ) as Record<string, unknown>
-    wrongSkillMeta.skill = 'intelligent-ui'
-    writeFileSync(
-      join(sharedDir, INTELLIGENT_UI_SKILL_META_FILE),
-      JSON.stringify(wrongSkillMeta, null, 2),
-    )
-    expect(inspectManagedSkill('vela-project', opts).shared.state).toBe(
-      'unmanaged',
-    )
-    expect(
-      manageManagedSkill('vela-project', 'shared', 'remove', opts).ok,
-    ).toBe(false)
-
-    // Restore valid sidecar and remove cleanly across all engines.
-    wrongSkillMeta.skill = 'vela-project'
-    writeFileSync(
-      join(sharedDir, INTELLIGENT_UI_SKILL_META_FILE),
-      JSON.stringify(wrongSkillMeta, null, 2),
-    )
-    const removed = manageManagedSkill('vela-project', 'shared', 'remove', opts)
-    expect(removed.ok).toBe(true)
-    expect(removed.snapshot.shared.state).toBe('absent')
-    expect(existsSync(join(home, '.claude', 'skills', 'vela-project'))).toBe(
-      false,
-    )
-    expect(
-      existsSync(join(home, '.gemini', 'config', 'skills', 'vela-project')),
-    ).toBe(false)
-    expect(
-      existsSync(join(home, '.pi', 'agent', 'skills', 'vela-project')),
-    ).toBe(false)
-
-    // External unmanaged directory & external symlink are never overwritten or removed.
-    const extTarget = makeTempDir('vela-project-ext-link-')
-    writeFileSync(join(extTarget, 'SKILL.md'), '# custom external link\n')
-    mkdirSync(join(home, '.claude', 'skills'), { recursive: true })
-    symlinkSync(extTarget, join(home, '.claude', 'skills', 'vela-project'))
-    expect(
-      manageManagedSkill('vela-project', 'claude', 'replace', opts).ok,
-    ).toBe(false)
-    expect(
-      manageManagedSkill('vela-project', 'claude', 'remove', opts).ok,
-    ).toBe(false)
-    expect(
-      lstatSync(
-        join(home, '.claude', 'skills', 'vela-project'),
-      ).isSymbolicLink(),
-    ).toBe(true)
   })
 })
 

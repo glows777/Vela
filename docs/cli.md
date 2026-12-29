@@ -7,7 +7,6 @@ vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>
      [-e <extension>]... [--no-extensions] [--no-session]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version] [-- prompt...]
-vela project <info | threads | propose | spawn | read | steer | resolve | report | memory | library | message | handoff> [options]
 vela sessions <list | read | delete> [options]
 vela daemon [start | stop | status | run | transfer --confirm]
 vela update [--check]
@@ -16,7 +15,7 @@ vela setup hooks [--yes] [--dry-run] [--remove]
 vela setup github [owner/repo...] [--url https://public-origin]
 ```
 
-An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve` and `--mode rpc`) also exit with code 2 and point to `vela daemon` and `connectRuntime()`. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
+An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve`, `--mode rpc`, and `vela project`) also exit with code 2 with migration guidance. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
 
 ## Run the CLI from Desktop
 
@@ -34,7 +33,6 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 | Option | Description |
 |---|---|
-| `project <subcommand> [options]` | Control-plane CLI for Vela Projects over local `projects.sock` or remote scoped Bearer Token HTTP RPC. See [Projects CLI](#projects-cli). |
 | `sessions <list\|read\|delete> [options]` | List, read, or delete standalone local Vela sessions over the daemon IPC socket. See [Managing sessions from the CLI](#managing-sessions-from-the-cli). |
 | `daemon [start\|stop\|status\|run\|transfer --confirm]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
 | `update [--check]` | Check the invoked installation or review an update. See [Updating Vela](#updating-vela). |
@@ -198,32 +196,6 @@ A resumed session restores its history, name, thinking level and model (if the m
 - `vela sessions list [--cwd <dir>] [--limit <n>] [--json]`: list saved standalone sessions, optionally filtered by working directory (`--limit` defaults to `20`, range `1`–`50`).
 - `vela sessions read <sessionId> [--recent | --before <seq>] [--limit <n>] [--json]`: read active-branch messages and session metadata (`--recent` by default, `--limit` defaults to `80`, range `1`–`500`; `--recent` and `--before` are mutually exclusive). Exits `1` if the session does not exist or is ineligible. With `--json`, `session` includes optional `usage` (`{ tokens, contextWindow, percent }`) when finite usage with `tokens >= 0`, `contextWindow > 0`, and `percent >= 0` is available (omitted otherwise); on recent tail reads (when `--before` is omitted), the response also includes top-level `notices` (`Array<{ seq, level, message, createdAt }>`) containing up to the 50 most recent non-empty durable `notify` events in ascending `seq` order after the latest `session_reset` or navigation `branch_changed` boundary (omitted when empty or when `--before` is passed).
 - `vela sessions delete <sessionId> [--parent <parentId>] [--json]`: delete a standalone session. Missing sessions succeed idempotently (exit `0`). Passing `--parent <parentId>` refuses to delete the parent itself or any session whose `parentSessionId` does not match `<parentId>` (exit `1`).
-
-## Projects CLI
-
-`vela project` is a thin control-plane client for Vela Projects. It auto-discovers its transport from the environment:
-
-- **Remote SSH / Host Bridge (`VELA_PROJECT_API`)**: sends `POST <VELA_PROJECT_API>/v1/projects/rpc` with `Authorization: Bearer <VELA_PROJECT_TOKEN>` and a JSON request body.
-- **Local Unix socket (default)**: connects to `VELA_PROJECT_SOCK` (or `<agentDir>/projects.sock`) using NDJSON framing, authenticating with `VELA_PROJECT_TOKEN` or falling back to `<agentDir>/.projects-controller.token` for local human CLI usage outside a spawned project terminal.
-
-When running inside a Project Main Coordinator or Worker terminal, `VELA_PROJECT_SLUG`, `VELA_PROJECT_ID`, `VELA_THREAD_ID`, and `VELA_PROJECT_ROLE` are auto-injected so you do not need to pass IDs manually. Pass `--project <slug>` to target a specific project explicitly, `--json` for single-line JSON output on stdout, or `--help` on any subcommand.
-
-| Subcommand | Description |
-|---|---|
-| `vela project info` | Show project metadata, repos, `instructions.md`, `active-work.md`, active threads, pending proposals, and P2P summary. |
-| `vela project threads [--status <status>] [--proposals]` | List project threads (filter by `waiting_human`, `working`, `ready_for_review`, or `done`) with worktree, branch, PR, and native todo summaries. |
-| `vela project propose (--file <json> \| --item <title\|json>... \| <stdin>) [--summary <text>] [--notify-main \| --no-notify-main]` | Submit a `Start new threads` batch proposal card (JSON payload also accepts `notifyMain: boolean`; `--notify-main` arms Batch Barrier wake once all started siblings finish). |
-| `vela project spawn --title <title> [--prompt <text>] [--repo <id>] [--engine <engine>] [--model <model>] [--effort <effort>] [--machine <name>] [--base-ref <ref>] [--notify-main]` | Spawn a worker thread in an isolated git worktree (`claude`, `codex`, `agy`, `pi`, or `vela`; `--notify-main` wakes Main once on first `ready_for_review`). |
-| `vela project read <threadId> [--limit <n>] [--screen] [--fresh] [--probe-approval]` | Inspect a thread's status, recent messages, native todo summary, and pending Ask approval. |
-| `vela project steer <threadId> <message> [--no-wake] [--force] [--notify-main \| --no-notify-main]` | Send a steering message to a running (or sleeping) worker thread (`--notify-main` arms a one-shot wake; `--no-notify-main` disarms and releases any waiting Batch Barrier). |
-| `vela project resolve <threadId> [--summary <text>]` | Mark a worker thread `done`; optional `--summary` persists a resolution note to project memory. |
-| `vela project report [<summary> \| --stdin] [--json]` | Thread-only high-bar escalation to wake Main with a trimmed summary (max 2,000 chars, rate-limited per turn / 30s cooldown, rejected with `403` for `main` role tokens). |
-| `vela project memory <list \| read <file> \| search <query> \| save \| add <note> \| delete <file> \| lint>` | Read, search, write, delete, and lint project (or account) memory. |
-| `vela project library <list \| read <path> \| register-artifact <path>>` | Browse the library tree (`--type`, `--sort`), lazily fetch chunked file slices (`--offset`, `--max-bytes`), and register thread artifacts (`--title`, inline upload over local or remote RPC). |
-| `vela project message <notify \| ask \| reply \| pending \| grants>` | Cross-project P2P messaging (`notify <targetSlug> <msg>`, `ask <targetSlug> <msg> [--timeout <ms>]`, `reply (<correlationId> \| --correlation-id <id>) <msg>`, `pending`, `grants`). |
-| `vela project handoff [--engine <engine>] [--model <model>] [--effort <effort>] [--reason <text>]` | Hand off the Main Coordinator to a clean session (optionally switching engines). |
-
-Exit codes: `0` success, `1` transport/runtime/RPC error (missing socket, timeout, 400, 500, 503), `2` usage/argument error, `3` authentication failure (`401`), `4` authorization/ACL rejection (`403`), and `5` optimistic lock or state conflict (`409`).
 
 ## Interactive mode
 
@@ -393,14 +365,6 @@ Set `VELA_DEBUG=1` to see debug logs. In interactive mode they are appended to `
 | `VELA_DEBUG` | `1` enables debug logging (see above). |
 | `VELA_SKIP_VERSION_CHECK` | Set to `1` to skip automatic update discovery. |
 | `VELA_OFFLINE` | `1`, `true` or `yes`: skip update checks and never download `rg` / `fd` for the search tools. See [Tools](tools.md). |
-| `VELA_PROJECT_API` | Remote Host Bridge base URL for `vela project` (`POST <url>/v1/projects/rpc`). |
-| `VELA_PROJECT_SOCK` | Local Unix socket path for `vela project` (default `<agentDir>/projects.sock`). |
-| `VELA_PROJECT_TOKEN` | Scoped Bearer token for `vela project` (local socket falls back to `<agentDir>/.projects-controller.token`). |
-| `VELA_PROJECT_SLUG` | Default project slug auto-injected by `vela project`. |
-| `VELA_PROJECT_ID` | Project identifier bound to the current project terminal session. |
-| `VELA_THREAD_ID` | Default source thread ID auto-injected by `vela project`. |
-| `VELA_PROJECT_ROLE` | Session role (`main` or `thread`) used for scope hints. |
-| `VELA_PROJECT_TIMEOUT_MS` | Optional RPC timeout override in milliseconds for `vela project`. |
 | `OPENAI_API_KEY` | API key of the built-in `openai` provider. |
 | `OPENAI_API_BASE_URL` | Base URL of the built-in `openai` provider, for proxies and OpenAI-compatible services. |
 | `ANTHROPIC_API_KEY` | API key of the built-in `anthropic` provider. |
