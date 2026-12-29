@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Add the built-in loopback Streamable HTTP `vela-project-mcp` server (`POST /mcp` and remote Bridge `POST /v1/projects/mcp`), fail-closed scoped ACL across all 18 canonical project tools, isolated Coordinator `workspace/` launches, and zero-pollution `0700`/`0600` per-session MCP/hook/extension bundles across all five Herdr engines (`claude`, `agy`, `codex`, `pi`, and `vela`). [#1327](https://github.com/glows777/Vela/issues/1327)
 
+### Changed
+
+- Retire the bundled `vela-project` skill (`examples/skills/vela-project/SKILL.md`), the **Vela Project Skill** card in **Settings → Integrations**, and the 12-subcommand `vela project` CLI (now exiting with code `2` and migration guidance pointing to Desktop Projects v3's per-session `vela-project-mcp` server). [#1327](https://github.com/glows777/Vela/issues/1327)
+
 ### Fixed
 
 - Align Herdr Rewind, Retry/Edit-and-Resend, and Session Branch message IDs with byte-offset transcript numbering (`:L<byteOffset+1>`) across Claude Code, Codex, pi, and Antigravity (`agy`), fixing local `"That message is no longer present in this session."` failures. [#1337](https://github.com/glows777/Vela/issues/1337)

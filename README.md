@@ -10,7 +10,7 @@ The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agen
 
 Vela provides two cleanly separated runtime layers depending on whether you are working interactively on desktop/mobile or hosting headless chat bots and SDK services:
 
-- **Desktop Projects v2 (single-core over `herdr-core`):** File-backed workspaces under `~/.vela/projects/<slug>/` (`project.json`, `instructions.md`, `MEMORY.md` + topic memory files, `library/`, `routines.json`) orchestrated by `ProjectRuntime` + `HerdrRuntime` over a `0600` local socket (`~/.vela/projects.sock`) with zero `vela daemon` spawned on cold start. Features symmetric dual floating cards — a left `240px` navigation card, a center **Main Coordinator** supporting clickable `[[thread:<id>]]` pills, **`Start new threads`** batch proposals (`vela project propose`), **Handoff Main**, and 3-button cross-project messaging approvals (**Allow once** / **Always allow** / **Deny**), and a right `440px` **`Overview`** card with strictly three tabs (**Threads**, **Library**, **Routines**) — plus borderless 3-Tab **Project Settings** (**General**, **Memory**, **Repositories**), isolated local/remote Git worktree worker threads, and the thin `vela project` CLI paired with the bundled static `vela-project` skill (`examples/skills/vela-project/SKILL.md`).
+- **Desktop Projects (single-core over `herdr-core`):** File-backed workspaces under `~/.vela/projects/<slug>/` (`project.json`, `instructions.md`, `MEMORY.md` + topic memory files, `library/`, `routines.json`) orchestrated by `ProjectRuntime` + `HerdrRuntime` over a `0600` local socket (`~/.vela/projects.sock`) and built-in loopback Streamable HTTP `vela-project-mcp` server with zero `vela daemon` spawned on cold start. Features symmetric dual floating cards — a left `240px` navigation card, a center **Main Coordinator** supporting clickable `[[thread:<id>]]` pills, **`Start new threads`** batch proposals, **Handoff Main**, and 3-button cross-project messaging approvals (**Allow once** / **Always allow** / **Deny**), and a right `440px` **`Overview`** card with strictly three tabs (**Threads**, **Library**, **Routines**) — plus borderless 3-Tab **Project Settings** (**General**, **Memory**, **Repositories**) and isolated local/remote Git worktree worker threads.
 - **Headless CLI, Lark & SDK daemon (`vela daemon`):** Persistent SQLite WAL runtime (`~/.vela/vela.db`) for **Lark** group chats over Lark's outbound WebSocket long connection (no public URL required) and custom [`ChannelAdapter`](docs/channels-reference.md) transports. Quick questions are answered in the group while larger jobs open a topic with a live progress card, Steer/Stop controls, managed Git worktrees, FTS5 full-text search, scoped memory (with Dream consolidation), routines, and optional [Docker execution environments](docs/docker.md).
 
 ## Vela Desktop & Herdr client
@@ -22,7 +22,7 @@ Vela provides two cleanly separated runtime layers depending on whether you are 
 - **Local & remote Git worktrees, PR/CI badges, and safe cleanup:** Launch isolated linked worktrees locally or on remote SSH hosts (supporting `.vela/worktree-setup.sh`) from **New agent**, sidebar spaces, **Home**, or the `⌘N` quick launcher (`Tab`). Agent rows display throttled `#N` GitHub PR badges with CI status dots and `Landed` status indicators, and closing or removing a worktree agent opens a safe cleanup preview detailing dirty files, unpushed commits, and `Landed` state before force removal.
 - **Artifacts & Intelligent UI v2:** Render inline Mermaid diagrams and standalone artifacts inside isolated `vela-artifact://<token>/` sandboxes with offline React 19 JSX/TSX preview, full-bleed `PanZoomCanvas` inspection, bundled **Open Artifacts** started on demand, and **SEP-1865 MCP Apps** (`<McpAppFrame />`). Stream full-message **Intelligent UI** MDX replies inline (Markdown prose interleaved with `<vela-js>` state blocks, live `{expr}` interpolations, and native Vela JSX primitives, plus `/ui` shortcut) inside a dedicated QuickJS-NG WASM sandbox (`16 MiB` memory cap, `30 ms` CPU interrupt) on Desktop and Apple `JavaScriptCore` on iOS.
 - **Native controls, `/btw` Side Chat, `⌘J` Terminal, and Workspace sidebar:** Switch Model, Reasoning Effort / Thinking, and Mode from the composer toolbar, ask read-only `/btw` & `/side` parallel side questions across all five engines, monitor the **Context Usage Ring**, invoke `/` commands and Skills, switch split panes (`[ 1 | 2 ]`), toggle GUI **Chat** and interactive `@xterm/xterm` **Terminal** mode (`⌘J` / `Ctrl+J`, with Space Terminals sub-tabs and default terminal profile inheritance), and use the adaptive right sidebar (**Artifacts**, **Files**, **Changes**, **Commits**).
-- **Mono default + multi-theme, Local Integrations, i18n, and Vela for iPhone:** Ships **Mono** as the default Light/Dark theme alongside **Vela** (Paper & ink), **Linen**, **Pacific**, **Dusk**, High contrast, custom **OKLCH** accents with WCAG AA contrast enforcement, and live English (`en`) / Simplified Chinese (`zh-Hans`) localization. Manage opt-in `intelligent-ui` and `vela-project` skills, host hooks, shared artifact plugins, and the `~/.local/bin/vela` CLI launcher in **Settings → Integrations**, and pair **Vela for iPhone** ([apps/mobile](apps/mobile/README.md) — iOS 26 native Mono + Liquid Glass, zero `WKWebView`) over private Tailscale HTTPS via the **Mobile Host Bridge**.
+- **Mono default + multi-theme, Local Integrations, i18n, and Vela for iPhone:** Ships **Mono** as the default Light/Dark theme alongside **Vela** (Paper & ink), **Linen**, **Pacific**, **Dusk**, High contrast, custom **OKLCH** accents with WCAG AA contrast enforcement, and live English (`en`) / Simplified Chinese (`zh-Hans`) localization. Manage opt-in `intelligent-ui` skill, host hooks, shared artifact plugins, and the `~/.local/bin/vela` CLI launcher in **Settings → Integrations**, and pair **Vela for iPhone** ([apps/mobile](apps/mobile/README.md) — iOS 26 native Mono + Liquid Glass, zero `WKWebView`) over private Tailscale HTTPS via the **Mobile Host Bridge**.
 
 See the [Vela Desktop guide](docs/desktop.md) for setup, socket discovery, shortcuts, and security boundaries.
 
@@ -103,16 +103,15 @@ The SDK reads no environment variables by default (`hostEnv` defaults to `{}`). 
 
 ## Use it from the terminal
 
-Vela is also an agent in the folder you start it in: ask for a task and it reads files, runs commands and edits code until it is done, showing each tool call. Run it non-interactively with `-p`, pipe input in, manage standalone sessions via `vela sessions`, or control Projects v2 workspaces via `vela project`:
+Vela is also an agent in the folder you start it in: ask for a task and it reads files, runs commands and edits code until it is done, showing each tool call. Run it non-interactively with `-p`, pipe input in, or manage standalone sessions via `vela sessions`:
 
 ```bash
 vela -p "List the TODOs in src/"
 git diff | vela -p "Review this change"
 vela sessions list --json
-vela project threads --json
 ```
 
-See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, `vela project`, and keys.
+See [CLI](docs/cli.md) for flags, run modes, `vela sessions`, and keys.
 
 ## Documentation
 
