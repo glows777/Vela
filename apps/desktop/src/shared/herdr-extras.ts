@@ -32,6 +32,8 @@ export type HerdrSetScheduledSendInput = {
   sendAt: number
 }
 
+type HerdrArchivedChatSource = 'archived' | 'past'
+
 export type HerdrArchivedChat = {
   id: string
   title: string
@@ -45,6 +47,7 @@ export type HerdrArchivedChat = {
   terminalAddress: string
   archivedAt: number
   canReopen: boolean
+  source?: HerdrArchivedChatSource
 }
 
 export interface HerdrExtrasBridge<

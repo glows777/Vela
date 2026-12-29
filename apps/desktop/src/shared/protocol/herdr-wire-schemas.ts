@@ -264,6 +264,7 @@ export const HerdrSnapshotSchema = z
       .optional(),
     disconnected: z.record(z.string(), HerdrDisconnectedInfoSchema).optional(),
     archivedChats: z.array(HerdrArchivedChatSchema).optional(),
+    pastChatsCount: z.number().int().nonnegative().optional(),
     error: z.string().optional(),
   })
   .meta({ id: 'HerdrSnapshot' })

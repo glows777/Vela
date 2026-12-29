@@ -38,11 +38,13 @@ import {
   type HerdrTransportRetryState,
 } from '../../shared/herdr.ts'
 import {
+  applyHerdrArchivedChats,
   applyHerdrMapOverlay,
+  applyHerdrPastChatsCount,
   buildReconciledHerdrSnapshot,
   collectConnectedDocTargets,
   createEmptyHerdrOverlays,
-  DEFAULT_HERDR_CLIENT_CONFIG,
+  type HerdrClientConfig,
   type HerdrClientOverlays,
   type HerdrMapOverlayKey,
   type HerdrSnapshotBuildState,
@@ -50,6 +52,7 @@ import {
   type HerdrSnapshotDeltaUpdate,
   isCoalescedHerdrEventType,
   resetVolatileHerdrOverlays,
+  resolveHerdrClientConfig,
 } from './client-snapshot.ts'
 import {
   AttachSizeRegistry,
@@ -92,18 +95,14 @@ import { HcReplyError, HerdrTransport } from './transport.ts'
 
 export { HcReplyError }
 
-export type HerdrClientOptions = Partial<
-  Record<keyof typeof DEFAULT_HERDR_CLIENT_CONFIG, number>
-> & {
+export type HerdrClientOptions = Partial<HerdrClientConfig> & {
   socketPath?: string
   env?: Record<string, string | undefined>
   home?: string
 }
 
 export class HerdrClient {
-  private readonly cfg: {
-    -readonly [K in keyof typeof DEFAULT_HERDR_CLIENT_CONFIG]: number
-  }
+  private readonly cfg: HerdrClientConfig
 
   private readonly listeners = new Set<(snapshot: HerdrSnapshot) => void>()
   private readonly deltaListeners = new Set<
@@ -142,13 +141,7 @@ export class HerdrClient {
   private docGen = 0
 
   constructor(private readonly options: HerdrClientOptions = {}) {
-    this.cfg = { ...DEFAULT_HERDR_CLIENT_CONFIG }
-    for (const key of Object.keys(
-      DEFAULT_HERDR_CLIENT_CONFIG,
-    ) as (keyof typeof DEFAULT_HERDR_CLIENT_CONFIG)[]) {
-      const value = options[key]
-      if (value !== undefined) this.cfg[key] = value
-    }
+    this.cfg = resolveHerdrClientConfig(options)
     this.herdrAppAvailable = isHerdrAppAvailable({
       home: options.home,
       env: options.env,
@@ -181,16 +174,20 @@ export class HerdrClient {
     this.connect()
   }
 
+  private dropTransport(reason: string): void {
+    this.clearTimers()
+    const current = this.transport
+    this.transport = null
+    current?.destroy(reason)
+  }
+
   stop(): void {
     if (this.stopped && !this.transport && this.reconnectTimer === undefined) {
       return
     }
     this.stopped = true
     this.connectGen += 1
-    this.clearTimers()
-    const current = this.transport
-    this.transport = null
-    if (current) current.destroy('HerdrClient stopped')
+    this.dropTransport('HerdrClient stopped')
     this.clearState()
     if (this.connection !== 'disabled') this.connection = 'disconnected'
     this.lastError = undefined
@@ -206,10 +203,7 @@ export class HerdrClient {
     this.started = true
     this.stopped = false
     this.attempt = 0
-    this.clearTimers()
-    const current = this.transport
-    this.transport = null
-    if (current) current.destroy('HerdrClient reconnecting')
+    this.dropTransport('HerdrClient reconnecting')
     this.connect()
   }
 
@@ -225,9 +219,7 @@ export class HerdrClient {
 
   subscribe(listener: (snapshot: HerdrSnapshot) => void): () => void {
     this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
+    return () => void this.listeners.delete(listener)
   }
 
   subscribeDelta(
@@ -285,14 +277,17 @@ export class HerdrClient {
   setActiveSubagents(
     next: Readonly<Record<string, HerdrActiveSubagentsState>>,
   ): void {
-    if (applyHerdrMapOverlay(this.overlays, 'activeSubagents', next, true)) {
+    this.setMapOverlay('activeSubagents', next, true)
+  }
+  setArchivedChats(next: readonly HerdrArchivedChat[]): void {
+    if (applyHerdrArchivedChats(this.overlays, next)) {
       this.emitSnapshot('immediate')
     }
   }
-  setArchivedChats(next: readonly HerdrArchivedChat[]): void {
-    if (this.overlays.archivedChats.length === 0 && next.length === 0) return
-    this.overlays.archivedChats = [...next]
-    this.emitSnapshot('immediate')
+  setPastChatsCount(count: number): void {
+    if (applyHerdrPastChatsCount(this.overlays, count)) {
+      this.emitSnapshot('immediate')
+    }
   }
 
   async run(input: HerdrRunInput, prepareOptions?: RunTerminalPrepareOptions) {
@@ -754,8 +749,7 @@ export class HerdrClient {
   private clearTimers(): void {
     clearTimeout(this.reconnectTimer)
     clearTimeout(this.heartbeatTimer)
-    this.reconnectTimer = undefined
-    this.heartbeatTimer = undefined
+    this.reconnectTimer = this.heartbeatTimer = undefined
     this.snapshotCoalescer.clearTimer()
   }
 

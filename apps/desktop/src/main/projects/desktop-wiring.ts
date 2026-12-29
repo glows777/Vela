@@ -39,6 +39,10 @@ import {
   type HostDomainHandle,
   type HostServiceRouter,
 } from '../protocol-router/index.ts'
+import {
+  attachProjectsPastSessionsBridge,
+  type ProjectsPastSessionsBridge,
+} from './past-sessions-bridge.ts'
 import { registerProjectsDomain } from './router-domain.ts'
 import { createDesktopRoutineExecutor } from './routine-executor.ts'
 import {
@@ -454,6 +458,7 @@ export function createDesktopProjectsWiring(
 
   let domainHandle: HostDomainHandle | null = null
   let socketServer: ProjectRpcSocketServerHandle | null = null
+  let pastSessionsBridge: ProjectsPastSessionsBridge | null = null
   let startPromise: Promise<void> | null = null
   let disposePromise: Promise<void> | null = null
   let started = false
@@ -494,6 +499,11 @@ export function createDesktopProjectsWiring(
         return
       }
       started = true
+      pastSessionsBridge = attachProjectsPastSessionsBridge(
+        runtime,
+        options.herdrRuntime,
+      )
+      void pastSessionsBridge.refresh()
       void refreshProjectRootsCache()
     })()
     try {
@@ -513,6 +523,8 @@ export function createDesktopProjectsWiring(
       }
       activeRoutineAborts.clear()
       unsubscribeRuntime()
+      pastSessionsBridge?.dispose()
+      pastSessionsBridge = null
       eventListeners.clear()
       await startPromise?.catch(() => {})
       const handle = socketServer

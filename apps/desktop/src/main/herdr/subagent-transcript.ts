@@ -369,7 +369,12 @@ export type HerdrSubagentTranscriptServiceOptions = {
   resolveLiveTarget: (
     address: string,
   ) => Promise<SubagentTranscriptTarget | null>
-  resolveArchivedTarget?: (archiveId: string) => SubagentTranscriptTarget | null
+  resolveArchivedTarget?: (
+    archiveId: string,
+  ) =>
+    | SubagentTranscriptTarget
+    | null
+    | Promise<SubagentTranscriptTarget | null>
   now?: () => number
 }
 
@@ -396,9 +401,9 @@ export class HerdrSubagentTranscriptService {
   ): Promise<HerdrSubagentTranscriptResult<Message>> {
     const isArchived = input.terminal.startsWith(ARCHIVED_PREFIX)
     const target = isArchived
-      ? (this.resolveArchivedTarget?.(
+      ? ((await this.resolveArchivedTarget?.(
           input.terminal.slice(ARCHIVED_PREFIX.length),
-        ) ?? null)
+        )) ?? null)
       : await this.resolveLiveTarget(input.terminal)
 
     if (!target) {

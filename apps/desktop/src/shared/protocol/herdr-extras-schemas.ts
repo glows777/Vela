@@ -42,6 +42,10 @@ export const HerdrSetScheduledSendInputSchema = z
   })
   .meta({ id: 'HerdrSetScheduledSendInput' })
 
+export const HerdrArchivedChatSourceSchema = z
+  .enum(['archived', 'past'])
+  .meta({ id: 'HerdrArchivedChatSource' })
+
 export const HerdrArchivedChatSchema = z
   .object({
     id: z.string(),
@@ -56,5 +60,6 @@ export const HerdrArchivedChatSchema = z
     terminalAddress: z.string(),
     archivedAt: z.number().int(),
     canReopen: z.boolean(),
+    source: HerdrArchivedChatSourceSchema.optional(),
   })
   .meta({ id: 'HerdrArchivedChat' })

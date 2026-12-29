@@ -993,6 +993,7 @@ public extension GeneratedProtocol {
         public var terminalAddress: String
         public var archivedAt: Int64
         public var canReopen: Bool
+        public var source: HerdrArchivedChatSource?
 
         public init(
             id: String,
@@ -1006,7 +1007,8 @@ public extension GeneratedProtocol {
             transcriptPath: String? = nil,
             terminalAddress: String,
             archivedAt: Int64,
-            canReopen: Bool
+            canReopen: Bool,
+            source: HerdrArchivedChatSource? = nil
         ) {
             self.id = id
             self.title = title
@@ -1020,6 +1022,7 @@ public extension GeneratedProtocol {
             self.terminalAddress = terminalAddress
             self.archivedAt = archivedAt
             self.canReopen = canReopen
+            self.source = source
         }
 
         enum CodingKeys: String, CodingKey {
@@ -1035,6 +1038,7 @@ public extension GeneratedProtocol {
             case terminalAddress
             case archivedAt
             case canReopen
+            case source
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -1051,7 +1055,13 @@ public extension GeneratedProtocol {
             try container.encode(terminalAddress, forKey: .terminalAddress)
             try container.encode(archivedAt, forKey: .archivedAt)
             try container.encode(canReopen, forKey: .canReopen)
+            try container.encodeIfPresent(source, forKey: .source)
         }
+    }
+
+    enum HerdrArchivedChatSource: String, Codable, Sendable, Equatable {
+        case archived
+        case past
     }
 
     struct HerdrAttachInfo: Codable, Sendable, Equatable {
@@ -3780,6 +3790,7 @@ public extension GeneratedProtocol {
         public var activeSubagents: [String: HerdrActiveSubagentsState]?
         public var disconnected: [String: HerdrDisconnectedInfo]?
         public var archivedChats: [HerdrArchivedChat]?
+        public var pastChatsCount: Int?
         public var error: String?
 
         public init(
@@ -3805,6 +3816,7 @@ public extension GeneratedProtocol {
             activeSubagents: [String: HerdrActiveSubagentsState]? = nil,
             disconnected: [String: HerdrDisconnectedInfo]? = nil,
             archivedChats: [HerdrArchivedChat]? = nil,
+            pastChatsCount: Int? = nil,
             error: String? = nil
         ) {
             self.connection = connection
@@ -3829,6 +3841,7 @@ public extension GeneratedProtocol {
             self.activeSubagents = activeSubagents
             self.disconnected = disconnected
             self.archivedChats = archivedChats
+            self.pastChatsCount = pastChatsCount
             self.error = error
         }
 
@@ -3855,6 +3868,7 @@ public extension GeneratedProtocol {
             case activeSubagents
             case disconnected
             case archivedChats
+            case pastChatsCount
             case error
         }
 
@@ -3882,6 +3896,7 @@ public extension GeneratedProtocol {
             try container.encodeIfPresent(activeSubagents, forKey: .activeSubagents)
             try container.encodeIfPresent(disconnected, forKey: .disconnected)
             try container.encodeIfPresent(archivedChats, forKey: .archivedChats)
+            try container.encodeIfPresent(pastChatsCount, forKey: .pastChatsCount)
             try container.encodeIfPresent(error, forKey: .error)
         }
     }

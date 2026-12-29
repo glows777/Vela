@@ -11,6 +11,10 @@ import {
 import { readPendingApprovalToolCalls } from '../main/herdr/approval-subagent-calls.ts'
 import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import {
+  attachProjectsPastSessionsBridge,
+  type ProjectsPastSessionsBridge,
+} from '../main/projects/past-sessions-bridge.ts'
+import {
   type ProjectRpcSocketServerHandle,
   startProjectsRpcSocketServer,
 } from '../main/projects/rpc-server.ts'
@@ -119,6 +123,9 @@ export async function bootstrapBridgeProjectRuntime(options: {
   }
 
   let socketServer: ProjectRpcSocketServerHandle | null = null
+  let pastSessionsBridge: ProjectsPastSessionsBridge | null =
+    attachProjectsPastSessionsBridge(projectRuntime, options.runtime)
+  void pastSessionsBridge.refresh()
   let disposed = false
 
   return {
@@ -140,6 +147,8 @@ export async function bootstrapBridgeProjectRuntime(options: {
     async dispose(): Promise<void> {
       if (disposed) return
       disposed = true
+      pastSessionsBridge?.dispose()
+      pastSessionsBridge = null
       if (socketServer) {
         const handle = socketServer
         socketServer = null
