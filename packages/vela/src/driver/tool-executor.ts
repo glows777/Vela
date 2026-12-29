@@ -42,6 +42,24 @@ export type {
   VelaToolCallRow,
 } from './tool-call-helpers.ts'
 
+const INTERNAL_TERMINATE_TURN = Symbol.for('vela.internal.terminateTurn')
+
+function requestsInternalTurnTermination(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  if ((raw as Record<symbol, unknown>)[INTERNAL_TERMINATE_TURN] === true) {
+    return true
+  }
+  if (
+    raw instanceof ToolExecutionResult &&
+    typeof raw.value === 'object' &&
+    raw.value !== null &&
+    (raw.value as Record<symbol, unknown>)[INTERNAL_TERMINATE_TURN] === true
+  ) {
+    return true
+  }
+  return false
+}
+
 async function runSingleToolCall(
   options: ExecuteStepCallsOptions,
   row: VelaToolCallRow,
@@ -50,7 +68,7 @@ async function runSingleToolCall(
   interception: ToolInterception | undefined,
   recoveryLocation: ExecutionLocation | undefined,
   sharedResolveEnv?: (envSignal?: AbortSignal) => Promise<ExecutionEnv>,
-): Promise<void> {
+): Promise<{ terminateTurn: boolean }> {
   const {
     db,
     store,
@@ -64,7 +82,7 @@ async function runSingleToolCall(
   const name = tool.name
   const mode = tool.executionMode ?? 'sequential'
 
-  await registry.trackCall(() =>
+  return await registry.trackCall(() =>
     registry.runInGate(mode, async () => {
       if (shouldSkipForSteer?.()) {
         const reason = 'Skipped due to queued user message.'
@@ -74,7 +92,7 @@ async function runSingleToolCall(
           durationMs: 0,
         })
         emitImmediateError(emit, row, input, reason)
-        return
+        return { terminateTurn: false }
       }
       if (isDraining?.()) {
         await failPrecheck(
@@ -84,11 +102,11 @@ async function runSingleToolCall(
           `Tool ${name} was not executed because the session is shutting down`,
           emit,
         )
-        return
+        return { terminateTurn: false }
       }
       if (signal?.aborted) {
         await failPrecheck(db, row, input, 'Operation aborted', emit)
-        return
+        return { terminateTurn: false }
       }
 
       registry.logger.debug(`[tools] ${name} started (${mode})`)
@@ -120,7 +138,7 @@ async function runSingleToolCall(
           await located.requireEnv(signal)
         } catch (error) {
           await failPrecheck(db, row, input, errorMessageOf(error), emit)
-          return
+          return { terminateTurn: false }
         }
       }
 
@@ -262,10 +280,11 @@ async function runSingleToolCall(
           isError: true,
           durationMs: Math.round(durationMs),
         })
-        return
+        return { terminateTurn: false }
       }
 
       settled = true
+      const requestedTerminateTurn = requestsInternalTurnTermination(raw)
       const rawDetails =
         raw instanceof ToolExecutionResult ? raw.value : undefined
       let prepared: Awaited<ReturnType<typeof prepareCallResult>>
@@ -365,6 +384,7 @@ async function runSingleToolCall(
         ...(details !== undefined ? { details } : {}),
         durationMs: Math.round(durationMs),
       })
+      return { terminateTurn: !isError && requestedTerminateTurn }
     }),
   )
 }
@@ -417,6 +437,7 @@ export async function executeStepCalls(
 
   let blockedByApproval = false
   let steered = false
+  let terminatedCount = 0
 
   for (let waveIndex = 0; waveIndex < waves.length; waveIndex++) {
     if (blockedByApproval || steered) break
@@ -662,9 +683,22 @@ export async function executeStepCalls(
           result.status === 'rejected',
       )
       if (rejected) throw rejected.reason
+      for (const settledResult of results) {
+        if (
+          settledResult.status === 'fulfilled' &&
+          settledResult.value.terminateTurn
+        ) {
+          terminatedCount++
+        }
+      }
     }
   }
 
   const waitingHuman = rows.some((row) => row.status === 'awaiting_approval')
-  return { waitingHuman }
+  const terminateTurn =
+    !waitingHuman &&
+    !steered &&
+    rows.length > 0 &&
+    terminatedCount === rows.length
+  return { waitingHuman, ...(terminateTurn ? { terminateTurn: true } : {}) }
 }
