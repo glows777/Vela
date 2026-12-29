@@ -10,26 +10,20 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { readJsonStrict, withFileLock, writeJsonAtomic } from './atomic-fs.ts'
 import {
+  applyUrlPollPatch,
   assertExistingProjectDir,
   assertSubscriptionCaps,
   assertValidPrNumber,
   assertValidRepo,
   assertValidThreadId,
+  buildPrActivityEvent,
+  buildUrlChangedEvent,
   clampIntervalSec,
   DEFAULT_PR_POLL_INTERVAL_SEC,
   DEFAULT_WATCH_INTERVAL_SEC,
-  defaultRunGhApi,
-  diffPrSnapshots,
-  fetchPrActivitySnapshot,
   type GhApiRequest,
   type GhApiResponse,
-  MAX_SUBSCRIPTIONS_PER_PROJECT,
-  MAX_SUBSCRIPTIONS_PER_THREAD,
-  MAX_WATCH_INTERVAL_SEC,
-  MIN_WATCH_INTERVAL_SEC,
   normalizePrEvents,
-  PR_ACTIVITY_EVENT_KINDS,
-  type PrActivityChange,
   type PrActivityEventKind,
   type PrActivitySnapshot,
   type PrActivitySubscription,
@@ -40,12 +34,13 @@ import {
   validatePersistedSubscriptionsFile,
 } from './event-watcher-helpers.ts'
 import {
-  assertSafeWatchUrl,
-  createPinnedLookup,
+  defaultRunGhApi,
+  diffPrSnapshots,
+  fetchPrActivitySnapshot,
+} from './event-watcher-pr.ts'
+import {
   type DnsLookupFn,
   fetchSafeWatchUrl,
-  isPrivateOrReservedIp,
-  MAX_URL_BODY_BYTES,
   parseSafeWatchUrlSyntax,
   URL_FETCH_TIMEOUT_MS,
 } from './event-watcher-ssrf.ts'
@@ -59,32 +54,32 @@ import {
   type VelaProjectsRootLayout,
 } from './paths.ts'
 
-export type {
-  DnsLookupFn,
-  GhApiRequest,
-  GhApiResponse,
-  PrActivityChange,
-  PrActivityEventKind,
-  PrActivitySnapshot,
-  PrActivitySubscription,
-  ProjectSubscriptionRecord,
-  ProjectWatcherEvent,
-  UrlWatchSubscription,
-}
 export {
-  assertSafeWatchUrl,
-  createPinnedLookup,
   DEFAULT_PR_POLL_INTERVAL_SEC,
   DEFAULT_WATCH_INTERVAL_SEC,
-  isPrivateOrReservedIp,
+  type GhApiRequest,
+  type GhApiResponse,
   MAX_SUBSCRIPTIONS_PER_PROJECT,
   MAX_SUBSCRIPTIONS_PER_THREAD,
-  MAX_URL_BODY_BYTES,
   MAX_WATCH_INTERVAL_SEC,
   MIN_WATCH_INTERVAL_SEC,
   PR_ACTIVITY_EVENT_KINDS,
+  type PrActivityChange,
+  type PrActivityEventKind,
+  type PrActivitySnapshot,
+  type PrActivitySubscription,
+  type ProjectSubscriptionRecord,
+  type ProjectWatcherEvent,
+  type UrlWatchSubscription,
+} from './event-watcher-helpers.ts'
+export {
+  assertSafeWatchUrl,
+  createPinnedLookup,
+  type DnsLookupFn,
+  isPrivateOrReservedIp,
+  MAX_URL_BODY_BYTES,
   URL_FETCH_TIMEOUT_MS,
-}
+} from './event-watcher-ssrf.ts'
 
 const MAX_SUBSCRIPTIONS_FILE_BYTES = 1024 * 1024
 
@@ -207,10 +202,19 @@ export class ProjectEventWatcher {
     if (existing) clearInterval(existing)
     const handle = setInterval(() => {
       void this.pollSubscriptionNow(sub.projectSlug, sub.id).catch((error) => {
-        this.onError?.(
-          error instanceof Error ? error : new Error(String(error)),
-          { projectSlug: sub.projectSlug, subscriptionId: sub.id },
-        )
+        if (this.disposed) return
+        const err = error instanceof Error ? error : new Error(String(error))
+        if (this.onError) {
+          this.onError(err, {
+            projectSlug: sub.projectSlug,
+            subscriptionId: sub.id,
+          })
+        } else {
+          console.error(
+            `[ProjectEventWatcher] Scheduled poll failed for ${sub.projectSlug}/${sub.id}: ${err.message}`,
+            err,
+          )
+        }
       })
     }, sub.intervalSec * 1000)
     handle.unref?.()
@@ -511,6 +515,30 @@ export class ProjectEventWatcher {
     return ids.length
   }
 
+  private async deliverAndCommitPoll(
+    projectSlug: string,
+    subscriptionId: string,
+    emitted: ProjectWatcherEvent | null,
+    patch: (sub: ProjectSubscriptionRecord) => ProjectSubscriptionRecord,
+  ): Promise<ProjectWatcherEvent | null> {
+    if (!emitted) {
+      await this.patchSubscription(projectSlug, subscriptionId, patch)
+      return null
+    }
+    if (this.disposed) return null
+    const stillActive = (await this.listSubscriptions(projectSlug)).some(
+      (s) => s.id === subscriptionId,
+    )
+    if (!stillActive) {
+      this.clearTimer(projectSlug, subscriptionId)
+      return null
+    }
+    // Deliver before committing state so transient onEvent failures retain the change for retry
+    await this.onEvent?.(emitted)
+    await this.patchSubscription(projectSlug, subscriptionId, patch)
+    return emitted
+  }
+
   /** Runs one deterministic poll cycle for a subscription and emits an event if state changed. */
   async pollSubscriptionNow(
     rawSlug: string,
@@ -531,7 +559,6 @@ export class ProjectEventWatcher {
         return null
       }
       const timestamp = this.now()
-      let emitted: ProjectWatcherEvent | null = null
 
       if (current.kind === 'pr') {
         const polled = await fetchPrActivitySnapshot({
@@ -548,9 +575,16 @@ export class ProjectEventWatcher {
           polled.snapshot,
           current.events,
         )
-        const updated = await this.patchSubscription(
+        const emitted = buildPrActivityEvent(
+          current,
+          changes,
+          polled.snapshot,
+          timestamp,
+        )
+        return await this.deliverAndCommitPoll(
           projectSlug,
           subscriptionId,
+          emitted,
           (s) =>
             s.kind === 'pr'
               ? {
@@ -561,67 +595,34 @@ export class ProjectEventWatcher {
                 }
               : s,
         )
-        if (updated && changes.length > 0) {
-          emitted = {
-            kind: 'pr_activity',
-            projectSlug,
-            threadId: current.threadId,
-            subscriptionId,
-            repo: current.repo,
-            prNumber: current.prNumber,
-            changes,
-            snapshot: polled.snapshot,
-            timestamp,
-          }
-        }
-      } else {
-        const res = await fetchSafeWatchUrl({
-          rawUrl: current.url,
-          etag: current.lastEtag,
-          fetchFn: this.fetchFn,
-          dnsLookup: this.dnsLookup,
-          timeoutMs: this.urlFetchTimeoutMs,
-          abortSignal: this.abortController.signal,
-        })
-        if (res.status === 304) return null
-        const nextHash = res.hash ?? current.lastHash
-        const changed =
-          res.status !== current.lastStatus || nextHash !== current.lastHash
-        const updated = await this.patchSubscription(
-          projectSlug,
-          subscriptionId,
-          (s) => {
-            if (s.kind !== 'url') return s
-            const { lastEtag: _staleEtag, ...rest } = s
-            return {
-              ...rest,
-              lastPolledAt: timestamp,
-              lastStatus: res.status,
-              ...(res.etag ? { lastEtag: res.etag } : {}),
-              lastHash: nextHash,
-            }
-          },
-        )
-        if (updated && changed) {
-          emitted = {
-            kind: 'url_changed',
-            projectSlug,
-            threadId: current.threadId,
-            subscriptionId,
-            url: current.url,
-            ...(current.matchHint ? { matchHint: current.matchHint } : {}),
-            previousStatus: current.lastStatus,
-            status: res.status,
-            previousHash: current.lastHash,
-            hash: nextHash,
-            ...(res.etag ? { etag: res.etag } : {}),
-            timestamp,
-          }
-        }
       }
 
-      if (emitted && !this.disposed) await this.onEvent?.(emitted)
-      return emitted
+      const res = await fetchSafeWatchUrl({
+        rawUrl: current.url,
+        etag: current.lastEtag,
+        fetchFn: this.fetchFn,
+        dnsLookup: this.dnsLookup,
+        timeoutMs: this.urlFetchTimeoutMs,
+        abortSignal: this.abortController.signal,
+      })
+      if (res.status === 304) return null
+      const { event: emitted, nextHash } = buildUrlChangedEvent(
+        current,
+        res,
+        timestamp,
+      )
+      return await this.deliverAndCommitPoll(
+        projectSlug,
+        subscriptionId,
+        emitted,
+        (s) =>
+          applyUrlPollPatch(s, {
+            timestamp,
+            status: res.status,
+            etag: res.etag,
+            nextHash,
+          }),
+      )
     } finally {
       this.inFlightPolls.delete(key)
     }
