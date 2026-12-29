@@ -8,18 +8,16 @@ import {
   getIntegrationsAttentionCount,
   syncIntegrationsBadge,
 } from '../src/renderer/settings/integrations-badge-store.ts'
-import { IntegrationsRuntimeSupplement } from '../src/renderer/settings/integrations-runtime-supplement.tsx'
 import { SettingsAgents } from '../src/renderer/settings/settings-agents.tsx'
 import {
   CliLauncherSection,
   HostHooksSection,
   ManagedScriptsSection,
 } from '../src/renderer/settings/settings-integrations-hooks.tsx'
-import {
-  formatUpdateItemLabel,
-  ManagedSkillSection,
-  OpenArtifactsIntegrationsSection,
-} from '../src/renderer/settings/settings-integrations-skill.tsx'
+import { ManagedMcpSection } from '../src/renderer/settings/settings-integrations-mcp.tsx'
+import { HostContextPromptSection } from '../src/renderer/settings/settings-integrations-prompt.tsx'
+import { formatUpdateItemLabel } from '../src/renderer/settings/settings-integrations-shared.tsx'
+import { ManagedSkillSection } from '../src/renderer/settings/settings-integrations-skill.tsx'
 import {
   SettingsPage,
   type SettingsSection,
@@ -32,8 +30,12 @@ import type {
   IntelligentUiSkillReasonCode,
   IntelligentUiSkillSnapshot,
   ManagedInternalScriptItem,
+  ProjectMcpIntegrationMetadata,
 } from '../src/shared/integrations.ts'
-import type { OpenArtifactsAgentIntegrationsSnapshot } from '../src/shared/open-artifacts.ts'
+import type {
+  OpenArtifactsAgentIntegrationsSnapshot,
+  OpenArtifactsStatus,
+} from '../src/shared/open-artifacts.ts'
 import { FINAL_PLUMBING_DENYLIST } from './fixtures/artifacts-final-samples.ts'
 
 const ALL_SKILL_REASON_CODES: readonly IntelligentUiSkillReasonCode[] = [
@@ -161,6 +163,60 @@ const SAMPLE_OA_SNAPSHOT: OpenArtifactsAgentIntegrationsSnapshot = {
       actions: ['update', 'uninstall'],
     },
   ],
+}
+
+const SAMPLE_PROJECT_MCP: ProjectMcpIntegrationMetadata = {
+  id: 'vela-project-mcp',
+  isolationMode: 'per-session',
+  sessionDirMode: '0700',
+  secretFileMode: '0600',
+  sessionRootPath: '/Users/test/.vela/projects-sessions',
+  touchesGlobalConfig: false,
+  engines: [
+    {
+      id: 'claude',
+      title: 'Claude Code',
+      mechanism: 'claude-mcp-config',
+      flagSummary: '--mcp-config <session>/claude-mcp.json',
+      touchesGlobalConfig: false,
+    },
+    {
+      id: 'agy',
+      title: 'Antigravity',
+      mechanism: 'agy-add-dir',
+      flagSummary: '--add-dir <session>/.agents/plugins/vela-project',
+      touchesGlobalConfig: false,
+    },
+    {
+      id: 'codex',
+      title: 'Codex',
+      mechanism: 'codex-config-override',
+      flagSummary: '-c mcp_servers.vela-project=...',
+      touchesGlobalConfig: false,
+    },
+    {
+      id: 'pi',
+      title: 'pi',
+      mechanism: 'extension-mcp-ts',
+      flagSummary: '-e <session>/mcp.ts',
+      touchesGlobalConfig: false,
+    },
+    {
+      id: 'vela',
+      title: 'Vela CLI',
+      mechanism: 'extension-mcp-ts',
+      flagSummary: '-e <session>/mcp.ts',
+      touchesGlobalConfig: false,
+    },
+  ],
+}
+
+const SAMPLE_SERVICE_STATUS: OpenArtifactsStatus = {
+  state: 'connected',
+  version: '0.32.1',
+  daemonUrl: 'http://127.0.0.1:4800',
+  features: ['embed', 'wake'],
+  embedOrigins: [],
 }
 
 const SAMPLE_SCRIPTS: ManagedInternalScriptItem[] = [
@@ -332,7 +388,7 @@ describe('Settings › Integrations UI & badge store', () => {
     expect(clearedSidebarHtml).not.toContain('data-settings-integrations-dot')
   })
 
-  test('renders all 6 Integrations sections cleanly in en and zh-Hans with zero plumbing leaks', () => {
+  test('renders all 4 Integrations groups cleanly in en and zh-Hans with zero plumbing leaks', () => {
     for (const locale of ['en', 'zh-Hans'] as const) {
       applyLocalePreference(locale, locale, false)
       const t = createTranslator(locale)
@@ -342,11 +398,52 @@ describe('Settings › Integrations UI & badge store', () => {
           null,
           createElement(ManagedSkillSection, {
             skillId: 'intelligent-ui',
-            snapshot: SAMPLE_SKILL_SNAPSHOT,
+            snapshot: {
+              ...SAMPLE_SKILL_SNAPSHOT,
+              engines: [
+                ...SAMPLE_SKILL_SNAPSHOT.engines,
+                {
+                  id: 'pi',
+                  title: 'pi',
+                  path: '/Users/test/.pi/agent/skills/intelligent-ui',
+                  nativeShared: false,
+                  state: 'absent',
+                  managed: false,
+                  actions: ['install'],
+                },
+              ],
+            },
             busyKey: null,
             anyBusy: false,
             onAction: noop,
+            onInstallMissing: noop,
             onRequestReplace: noop,
+            onReveal: noop,
+            t,
+          }),
+          createElement(ManagedMcpSection, {
+            serviceStatus: SAMPLE_SERVICE_STATUS,
+            syncedCardsCount: 2,
+            serviceBusyAction: null,
+            canReconnectService: true,
+            onReconnectService: noop,
+            openArtifacts: SAMPLE_OA_SNAPSHOT,
+            projectMcp: SAMPLE_PROJECT_MCP,
+            busyKey: null,
+            anyBusy: false,
+            onOpenArtifactsAction: noop,
+            onInstallMissingOpenArtifacts: noop,
+            t,
+          }),
+          createElement(HostContextPromptSection, {
+            injectHostContext: true,
+            onToggleHostContext: noop,
+            agy: SAMPLE_HOOKS_SNAPSHOT.agy,
+            hostContextPreview: 'Vela Desktop host context preview text.',
+            busyKey: null,
+            anyBusy: false,
+            onHookAction: noop,
+            defaultOpen: true,
             t,
           }),
           createElement(HostHooksSection, {
@@ -354,14 +451,7 @@ describe('Settings › Integrations UI & badge store', () => {
             busyKey: null,
             anyBusy: false,
             onAction: noop,
-            onNavigate: noop,
-            t,
-          }),
-          createElement(OpenArtifactsIntegrationsSection, {
-            snapshot: SAMPLE_OA_SNAPSHOT,
-            busyKey: null,
-            anyBusy: false,
-            onAction: noop,
+            defaultOpen: true,
             t,
           }),
           createElement(CliLauncherSection, {
@@ -381,10 +471,21 @@ describe('Settings › Integrations UI & badge store', () => {
 
       expect(html).toContain('data-integrations-intelligent-ui="true"')
       expect(html).not.toContain('data-integrations-vela-project="true"')
+      expect(html).toContain('data-iui-chip="claude"')
+      expect(html).toContain('data-iui-switch="pi"')
+      expect(html).toContain('data-iui-link-missing="true"')
       expect(html).toContain('data-skill-state="external_outdated"')
+      expect(html).toContain('data-settings-artifacts="true"')
+      expect(html).toContain('data-settings-artifacts-agents="true"')
+      expect(html).toContain('data-oa-chip="vela"')
+      expect(html).toContain('data-integrations-project-mcp="true"')
+      expect(html).toContain('vela-project-mcp')
+      expect(html).toContain('data-settings-herdr-host-context="true"')
+      expect(html).toContain('data-host-context-switch="true"')
       expect(html).toContain('data-integration-hook="agy"')
       expect(html).toContain('v1.0.0 → v1.2.0')
-      expect(html).toContain('data-settings-artifacts-agents="true"')
+      expect(html).toContain('data-integrations-hooks="true"')
+      expect(html).toContain('data-exthook-switch="claude"')
       expect(html).toContain('data-integrations-cli="true"')
       expect(html).toContain('data-integrations-managed-scripts="true"')
       // Collapsed by default: individual script rows stay hidden until expanded.
@@ -397,7 +498,8 @@ describe('Settings › Integrations UI & badge store', () => {
     }
   })
 
-  test('removes cross-tab redirect stubs from Agents & Models and Terminal while hosting runtime capabilities in Integrations', () => {
+  test('removes cross-tab redirect stubs across Agents & Models, Terminal, and Integrations', () => {
+    const t = createTranslator('en')
     const agentsHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
@@ -410,16 +512,26 @@ describe('Settings › Integrations UI & badge store', () => {
     expect(agentsHtml).not.toContain('data-settings-agy-host-hook')
     expect(agentsHtml).not.toContain('data-engine-id=')
 
-    const supplementHtml = renderToStaticMarkup(
+    const promptHtml = renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
-        createElement(IntegrationsRuntimeSupplement, null),
+        createElement(HostContextPromptSection, {
+          injectHostContext: true,
+          onToggleHostContext: noop,
+          agy: SAMPLE_HOOKS_SNAPSHOT.agy,
+          hostContextPreview: 'Vela Desktop host context',
+          busyKey: null,
+          anyBusy: false,
+          onHookAction: noop,
+          defaultOpen: true,
+          t,
+        }),
       ),
     )
-    expect(supplementHtml).toContain('data-settings-artifacts="true"')
-    expect(supplementHtml).toContain('data-settings-herdr-host-context="true"')
-    expect(supplementHtml).not.toContain('data-artifacts-integrations-link')
+    expect(promptHtml).toContain('data-settings-herdr-host-context="true"')
+    expect(promptHtml).toContain('data-integration-hook="agy"')
+    expect(promptHtml).not.toContain('Open Herdr')
 
     const terminalHtml = renderToStaticMarkup(
       createElement(
@@ -571,17 +683,26 @@ describe('Settings › Integrations UI & badge store', () => {
       createElement(
         I18nProvider,
         null,
-        createElement(OpenArtifactsIntegrationsSection, {
-          snapshot: {
+        createElement(ManagedMcpSection, {
+          serviceStatus: {
+            ...SAMPLE_SERVICE_STATUS,
+            state: 'disabled',
+          },
+          syncedCardsCount: 0,
+          serviceBusyAction: null,
+          canReconnectService: false,
+          onReconnectService: noop,
+          openArtifacts: {
             runtimeVersion: null,
             available: false,
             agents: [],
             error: 'should stay hidden while disabled',
           },
-          disabled: true,
+          projectMcp: SAMPLE_PROJECT_MCP,
           busyKey: null,
           anyBusy: false,
-          onAction: noop,
+          onOpenArtifactsAction: noop,
+          onInstallMissingOpenArtifacts: noop,
           t,
         }),
       ),
@@ -595,6 +716,22 @@ describe('Settings › Integrations UI & badge store', () => {
       createElement(
         I18nProvider,
         null,
+        createElement(HostContextPromptSection, {
+          injectHostContext: true,
+          onToggleHostContext: noop,
+          agy: {
+            state: 'outdated',
+            path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
+            pluginVersion: '1.2.0',
+            installedVersion: '1.2.0',
+          },
+          hostContextPreview: 'Vela Desktop host context',
+          busyKey: null,
+          anyBusy: false,
+          onHookAction: noop,
+          defaultOpen: true,
+          t,
+        }),
         createElement(HostHooksSection, {
           hooks: {
             agy: {
@@ -619,6 +756,7 @@ describe('Settings › Integrations UI & badge store', () => {
           busyKey: null,
           anyBusy: false,
           onAction: noop,
+          defaultOpen: true,
           t,
         }),
       ),
@@ -632,21 +770,21 @@ describe('Settings › Integrations UI & badge store', () => {
       createElement(
         I18nProvider,
         null,
-        createElement(HostHooksSection, {
-          hooks: {
-            agy: {
-              state: 'unmanaged',
-              path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
-              pluginVersion: '1.2.0',
-              installedVersion: null,
-              detail: 'Parent directory is a symlink.',
-            },
-            external: [],
-            hasOutdatedManaged: false,
+        createElement(HostContextPromptSection, {
+          injectHostContext: true,
+          onToggleHostContext: noop,
+          agy: {
+            state: 'unmanaged',
+            path: '/Users/test/.gemini/config/plugins/vela-desktop-host',
+            pluginVersion: '1.2.0',
+            installedVersion: null,
+            detail: 'Parent directory is a symlink.',
           },
+          hostContextPreview: 'Vela Desktop host context',
           busyKey: null,
           anyBusy: false,
-          onAction: noop,
+          onHookAction: noop,
+          defaultOpen: true,
           t,
         }),
       ),

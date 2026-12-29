@@ -430,35 +430,53 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     expect(initialText).not.toContain(forbidden)
   }
 
-  // 4. Open Herdr inside HostHooksSection jumps directly to #row-host-context on Integrations.
-  await panel.getByRole('button', { name: 'Open Herdr' }).click()
-  await panel.waitFor()
-  await page.locator('#row-host-context[data-search-hit="true"]').waitFor()
+  // 4. Group 2 vela-project-mcp zero-pollution disclosure + Group 3 Prompt Injection (co-located Antigravity plugin + preview).
+  const projectMcpRow = panel.locator('#row-project-mcp')
+  await projectMcpRow.locator('button[aria-expanded]').click()
+  await projectMcpRow.locator('[data-project-mcp-engine="claude"]').waitFor()
+  await projectMcpRow.locator('[data-project-mcp-engine="agy"]').waitFor()
+  expect(await projectMcpRow.innerText()).toContain('0700')
+
+  const promptCard = panel.locator('#row-host-context')
+  await promptCard.locator('button[aria-expanded]').first().click()
+  await promptCard.locator('[data-integration-hook="agy"]').waitFor()
+  await promptCard.locator('[data-host-context-preview-toggle="true"]').click()
+  await promptCard.locator('[data-host-context-preview="true"]').waitFor()
+  expect(
+    await promptCard.locator('[data-host-context-preview="true"]').innerText(),
+  ).toContain('Vela Desktop host context')
   expect(
     await page.locator('[data-settings-agy-host-hook="true"]').count(),
   ).toBe(0)
 
-  // 5. External Claude hook: Preview diff -> Install -> Remove against real ~/.claude/settings.json.
-  const claudeHookRow = panel.locator('[data-integration-hook="claude"]')
+  // 5. Group 4 External Claude hook: expand disclosure, Preview diff (Collapsible), toggle Switch on/off against real ~/.claude/settings.json.
+  const extHooksCard = panel.locator('#row-hooks')
+  await extHooksCard.locator('button[aria-expanded]').first().click()
+  const claudeHookRow = extHooksCard.locator('[data-integration-hook="claude"]')
+  await claudeHookRow.waitFor()
   await claudeHookRow.getByRole('button', { name: 'Preview diff' }).click()
   const diffPre = claudeHookRow.locator('[data-hook-diff="claude"]')
   await diffPre.waitFor()
   expect(await diffPre.innerText()).toContain('SessionStart')
 
-  await claudeHookRow.getByRole('button', { name: 'Install' }).click()
+  const claudeHookSwitch = claudeHookRow.locator(
+    '[data-exthook-switch="claude"]',
+  )
+  await claudeHookSwitch.click()
   await claudeHookRow.locator('[data-hook-state="installed"]').waitFor()
   expect(
     readFileSync(join(fakeHome, '.claude', 'settings.json'), 'utf8'),
   ).toContain('SessionStart')
-  await claudeHookRow.getByRole('button', { name: 'Remove' }).click()
+  await claudeHookSwitch.click()
   await claudeHookRow.locator('[data-hook-state="absent"]').waitFor()
 
-  // 6. Managed-only Update all (2): upgrades agy 1.0.0 -> 1.4.0 and managed intelligent-ui skill, leaving external skill untouched.
+  // 6. Managed-only Fix & update (2): upgrades agy 1.0.0 -> 1.5.0 and managed intelligent-ui skill,
+  // emits floating zero-layout-shift toast, and leaves external Claude skill untouched.
   const intelligentUiCard = panel.locator(
     '[data-integrations-intelligent-ui="true"]',
   )
   const updateAllBtn = panel.locator('[data-integrations-update-all="true"]')
-  expect(await updateAllBtn.innerText()).toContain('Update all (2)')
+  expect(await updateAllBtn.innerText()).toContain('Fix & update (2)')
   await updateAllBtn.click()
   await panel
     .locator('[data-integration-hook="agy"] [data-hook-state="installed"]')
@@ -466,6 +484,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await intelligentUiCard
     .locator('[data-skill-target="shared"] [data-skill-state="installed"]')
     .waitFor()
+  await panel.locator('[data-integrations-toast="notice"]').waitFor()
 
   // Verify real disk upgrades & non-destructive external skill preservation.
   const agyManifest = JSON.parse(
@@ -505,7 +524,39 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   ).toBe(0)
   expect(await nav.locator('[data-integrations-nav-badge]').count()).toBe(0)
 
-  // 7. Explicit Replace… ConfirmDialog on external Claude intelligent-ui skill replaces it atomically with Vela-managed copy.
+  // 7. Batch Link missing (N) symlinks absent non-native engines (agy + pi) via Slice 2 API,
+  // while leaving external Claude copy protected until explicit Replace… ConfirmDialog.
+  await intelligentUiCard.locator('[data-iui-link-missing="true"]').click()
+  const agySkillRow = intelligentUiCard.locator('[data-skill-target="agy"]')
+  await agySkillRow
+    .locator('[data-skill-state="linked"], [data-skill-state="installed"]')
+    .waitFor()
+  if (process.platform !== 'win32') {
+    expect(
+      lstatSync(
+        join(fakeHome, '.gemini', 'config', 'skills', 'intelligent-ui'),
+      ).isSymbolicLink(),
+    ).toBe(true)
+  }
+
+  // Toggle agy Switch off and back on via parent chip, verifying bidirectional sync while keeping drawer open.
+  const agySkillSwitch = agySkillRow.locator('[data-iui-switch="agy"]')
+  const agySkillChip = intelligentUiCard.locator('[data-iui-chip="agy"]')
+  expect(await agySkillSwitch.getAttribute('aria-checked')).toBe('true')
+  expect(await agySkillChip.getAttribute('data-engine-chip-state')).toBe(
+    'active',
+  )
+  await agySkillSwitch.click()
+  await agySkillRow.locator('[data-skill-state="absent"]').waitFor()
+  expect(await agySkillChip.getAttribute('data-engine-chip-state')).toBe('off')
+  await agySkillChip.click()
+  await agySkillRow
+    .locator('[data-skill-state="linked"], [data-skill-state="installed"]')
+    .waitFor()
+  expect(await agySkillSwitch.getAttribute('aria-checked')).toBe('true')
+  expect(await agySkillRow.isVisible()).toBe(true)
+
+  // Explicit Replace… ConfirmDialog on external Claude intelligent-ui skill replaces it atomically.
   const claudeSkillRow = intelligentUiCard.locator(
     '[data-skill-target="claude"]',
   )
@@ -522,20 +573,6 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   )
   expect(replacedContent).not.toContain('manual content')
   expect(existsSync(join(claudeSkillPath, '.vela-skill-meta.json'))).toBe(true)
-
-  // Fresh install on absent non-native engine (Antigravity) creates symlink for intelligent-ui.
-  const agySkillRow = intelligentUiCard.locator('[data-skill-target="agy"]')
-  await agySkillRow.getByRole('button', { name: 'Install' }).click()
-  await agySkillRow
-    .locator('[data-skill-state="linked"], [data-skill-state="installed"]')
-    .waitFor()
-  if (process.platform !== 'win32') {
-    expect(
-      lstatSync(
-        join(fakeHome, '.gemini', 'config', 'skills', 'intelligent-ui'),
-      ).isSymbolicLink(),
-    ).toBe(true)
-  }
 
   // 8. Collapsible read-only managed scripts section stays collapsed by default and reveals existing scripts.
   const scriptsCard = panel.locator(
@@ -555,7 +592,7 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     join(fakeHome, '.vela', 'herdr', 'vela-pi-telemetry.mjs'),
   ])
 
-  // 9. Dark theme + zh-Hans localization switch renders cleanly with zero overflow or plumbing leaks.
+  // 9. Dark theme + zh-Hans localization switch renders all 4 groups cleanly with zero overflow or plumbing leaks.
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'dark'
   })
@@ -567,13 +604,13 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     .getByRole('button', { name: '集成' })
     .click()
   await panel.waitFor()
-  await panel.getByText('Intelligent UI 技能').waitFor()
+  await panel.getByText('Vela 接入的 Skill').waitFor()
   const zhText = await panel.innerText()
-  expect(zhText).toContain('本地集成')
-  expect(zhText).toContain('Intelligent UI 技能')
+  expect(zhText).toContain('Vela 接入的 Skill')
+  expect(zhText).toContain('Vela 接入的 MCP 与插件')
+  expect(zhText).toContain('Vela 注入的 Prompt')
+  expect(zhText).toContain('外部终端 Hooks、命令行与内部脚本')
   expect(zhText).not.toContain('Vela Project 技能')
-  expect(zhText).toContain('宿主上下文与引擎钩子')
-  expect(zhText).toContain('Vela 内部托管脚本')
   for (const forbidden of FINAL_PLUMBING_DENYLIST) {
     expect(zhText).not.toContain(forbidden)
   }

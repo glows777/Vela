@@ -26,16 +26,14 @@ export type SimpleMessageKey =
   | "settings.artifacts.startService" | "settings.artifacts.statusConnected"
   | "settings.artifacts.statusConnectedDetail" | "settings.artifacts.statusDisabled"
   | "settings.artifacts.statusDisabledDetail" | "settings.artifacts.statusError"
-  | "settings.artifacts.statusErrorDetail" | "settings.artifacts.statusLabel"
-  | "settings.artifacts.statusNotInstalled" | "settings.artifacts.statusNotInstalledDetail"
-  | "settings.artifacts.statusNotRunning" | "settings.artifacts.statusNotRunningDetail"
-  | "settings.artifacts.statusSyncIssue" | "settings.artifacts.syncedEmpty"
-  | "settings.artifacts.syncedTitle" | "settings.artifacts.title" | "settings.artifacts.update"
-  | "settings.clusters.preferences" | "settings.clusters.system" | "settings.clusters.workspace"
-  | "settings.devices.bridgeLabel" | "settings.devices.machinesGroup"
-  | "settings.devices.mobileGroup" | "settings.devices.note" | "settings.devices.pairDisclosureSub"
-  | "settings.devices.pairDisclosureTitle" | "settings.devices.title"
-  | "settings.general.a11y.group" | "settings.general.a11y.highContrast"
+  | "settings.artifacts.statusErrorDetail" | "settings.artifacts.statusNotInstalled"
+  | "settings.artifacts.statusNotInstalledDetail" | "settings.artifacts.statusNotRunning"
+  | "settings.artifacts.statusNotRunningDetail" | "settings.artifacts.statusSyncIssue"
+  | "settings.artifacts.syncedEmpty" | "settings.artifacts.update" | "settings.clusters.preferences"
+  | "settings.clusters.system" | "settings.clusters.workspace" | "settings.devices.bridgeLabel"
+  | "settings.devices.machinesGroup" | "settings.devices.mobileGroup" | "settings.devices.note"
+  | "settings.devices.pairDisclosureSub" | "settings.devices.pairDisclosureTitle"
+  | "settings.devices.title" | "settings.general.a11y.group" | "settings.general.a11y.highContrast"
   | "settings.general.a11y.highContrastSub" | "settings.general.appearance.chatSize.default"
   | "settings.general.appearance.chatSize.large" | "settings.general.appearance.chatSize.small"
   | "settings.general.appearance.chatSize.xl" | "settings.general.appearance.chatTextSize"
@@ -95,27 +93,47 @@ export type SimpleMessageKey =
   | "settings.herdr.statusNotRunningDetail" | "settings.herdr.statusUnavailable"
   | "settings.herdr.statusUnavailableDetail" | "settings.herdr.suppressHerdrLabel"
   | "settings.herdr.suppressHerdrSub" | "settings.herdr.title" | "settings.herdr.unmuteAll"
-  | "settings.integrations.actionFailed" | "settings.integrations.cli.devOnlyBadge"
-  | "settings.integrations.cli.devOnlyDetail" | "settings.integrations.hooks.agyDetailAbsent"
+  | "settings.integrations.actionDone" | "settings.integrations.actionFailed"
+  | "settings.integrations.cli.devOnlyBadge" | "settings.integrations.cli.devOnlyDetail"
+  | "settings.integrations.cliDone" | "settings.integrations.hooks.agyDetailAbsent"
   | "settings.integrations.hooks.agyDetailInstalled"
   | "settings.integrations.hooks.agyDetailUnmanaged" | "settings.integrations.hooks.badgeCustom"
   | "settings.integrations.hooks.badgeInstalled" | "settings.integrations.hooks.badgeInvalidJson"
   | "settings.integrations.hooks.badgeNotInstalled" | "settings.integrations.hooks.badgeOutdated"
-  | "settings.integrations.hooks.badgeZeroDisk" | "settings.integrations.hooks.claudeExternalTitle"
-  | "settings.integrations.hooks.codexExternalTitle" | "settings.integrations.hooks.desc"
-  | "settings.integrations.hooks.desktopFlagsTitle" | "settings.integrations.hooks.group"
+  | "settings.integrations.hooks.claudeExternalTitle"
+  | "settings.integrations.hooks.codexExternalTitle" | "settings.integrations.hooks.extDesc"
+  | "settings.integrations.hooks.extTitle" | "settings.integrations.hooks.group"
   | "settings.integrations.hooks.hideDiff" | "settings.integrations.hooks.invalidJsonFallback"
-  | "settings.integrations.hooks.openHerdr" | "settings.integrations.hooks.previewDiff"
-  | "settings.integrations.loading" | "settings.integrations.note"
-  | "settings.integrations.runtimeGroup" | "settings.integrations.scripts.desc"
-  | "settings.integrations.scripts.group" | "settings.integrations.scripts.herdrShellRestTitle"
-  | "settings.integrations.scripts.notCreated" | "settings.integrations.scripts.piTelemetryTitle"
+  | "settings.integrations.hooks.previewDiff" | "settings.integrations.loading"
+  | "settings.integrations.mcp.group" | "settings.integrations.mcp.groupHint"
+  | "settings.integrations.mcp.oaDesc" | "settings.integrations.mcp.oaExpandAria"
+  | "settings.integrations.mcp.oaInstalledNoop" | "settings.integrations.mcp.oaTitle"
+  | "settings.integrations.mcp.projectMcpBadge" | "settings.integrations.mcp.projectMcpNoteCodex"
+  | "settings.integrations.mcp.projectMcpNoteExtension"
+  | "settings.integrations.mcp.projectMcpNoteHttp"
+  | "settings.integrations.mcp.projectMcpNotePlugin"
+  | "settings.integrations.mcp.projectMcpSessionRoot" | "settings.integrations.mcp.projectMcpTitle"
+  | "settings.integrations.note" | "settings.integrations.prompt.agyMissingBadge"
+  | "settings.integrations.prompt.agyUpdateBadge" | "settings.integrations.prompt.desc"
+  | "settings.integrations.prompt.disabledFeedback" | "settings.integrations.prompt.enabledFeedback"
+  | "settings.integrations.prompt.expandAria" | "settings.integrations.prompt.flagAppendNote"
+  | "settings.integrations.prompt.flagCodexNote" | "settings.integrations.prompt.followingMasterOff"
+  | "settings.integrations.prompt.group" | "settings.integrations.prompt.groupHint"
+  | "settings.integrations.prompt.offBadge" | "settings.integrations.prompt.previewHide"
+  | "settings.integrations.prompt.previewHint" | "settings.integrations.prompt.previewShow"
+  | "settings.integrations.prompt.zeroDiskReady" | "settings.integrations.refreshDone"
+  | "settings.integrations.scripts.desc" | "settings.integrations.scripts.group"
+  | "settings.integrations.scripts.herdrShellRestTitle" | "settings.integrations.scripts.notCreated"
+  | "settings.integrations.scripts.piTelemetryTitle" | "settings.integrations.skill.awaitingSource"
   | "settings.integrations.skill.badgeAbsent" | "settings.integrations.skill.badgeExternalCurrent"
   | "settings.integrations.skill.badgeExternalOutdated"
   | "settings.integrations.skill.badgeInstalled" | "settings.integrations.skill.badgeLinked"
   | "settings.integrations.skill.badgeNative" | "settings.integrations.skill.badgeOutdated"
-  | "settings.integrations.skill.badgeUnmanaged" | "settings.integrations.skill.desc"
-  | "settings.integrations.skill.group" | "settings.integrations.skill.reason.externalCurrent"
+  | "settings.integrations.skill.badgeUnmanaged" | "settings.integrations.skill.builtInBadge"
+  | "settings.integrations.skill.desc" | "settings.integrations.skill.group"
+  | "settings.integrations.skill.groupHint" | "settings.integrations.skill.installAndLink"
+  | "settings.integrations.skill.installOnDemandHint" | "settings.integrations.skill.legendHint"
+  | "settings.integrations.skill.linkedNoop" | "settings.integrations.skill.reason.externalCurrent"
   | "settings.integrations.skill.reason.externalOutdated"
   | "settings.integrations.skill.reason.externalSymlinkCurrent"
   | "settings.integrations.skill.reason.externalSymlinkOutdated"
@@ -243,12 +261,37 @@ export interface ParameterizedMessageParams {
   readonly "settings.integrations.hooks.badgeOutdatedVersion": { readonly installed: string | number; readonly latest: string | number }
   readonly "settings.integrations.hooks.claudeExternalDesc": { readonly cmd: string | number }
   readonly "settings.integrations.hooks.codexExternalDesc": { readonly cmd: string | number; readonly flag: string | number }
-  readonly "settings.integrations.hooks.desktopFlagsDesc": { readonly flag: string | number }
+  readonly "settings.integrations.hooks.extInstalledCount": { readonly installed: string | number; readonly total: string | number }
+  readonly "settings.integrations.hooks.extSwitchAria": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaChipAbsentTitle": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaChipBrokenTitle": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaChipInstalledTitle": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaChipNotFoundTitle": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaChipOutdatedTitle": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaConnectedCount": { readonly ready: string | number; readonly total: string | number }
+  readonly "settings.integrations.mcp.oaInstalledFeedback": { readonly count: number }
+  readonly "settings.integrations.mcp.oaInstallMissing": { readonly count: string | number }
+  readonly "settings.integrations.mcp.oaMissingBar": { readonly count: number }
+  readonly "settings.integrations.mcp.oaSwitchAria": { readonly engine: string | number }
+  readonly "settings.integrations.mcp.oaUpdateCount": { readonly count: number }
+  readonly "settings.integrations.mcp.projectMcpDesc": { readonly dirMode: string | number; readonly secretMode: string | number }
+  readonly "settings.integrations.mcp.projectMcpReady": { readonly count: string | number }
+  readonly "settings.integrations.prompt.readyCount": { readonly ready: string | number; readonly total: string | number }
   readonly "settings.integrations.scripts.toggle": { readonly count: number }
+  readonly "settings.integrations.skill.chipAbsentTitle": { readonly engine: string | number }
+  readonly "settings.integrations.skill.chipLinkedTitle": { readonly engine: string | number }
+  readonly "settings.integrations.skill.chipNativeTitle": { readonly engine: string | number }
+  readonly "settings.integrations.skill.chipOutdatedTitle": { readonly engine: string | number }
+  readonly "settings.integrations.skill.chipReplaceTitle": { readonly engine: string | number }
+  readonly "settings.integrations.skill.expandAria": { readonly skill: string | number }
+  readonly "settings.integrations.skill.linkedFeedback": { readonly count: number }
+  readonly "settings.integrations.skill.linkMissing": { readonly count: string | number }
+  readonly "settings.integrations.skill.readyCount": { readonly ready: string | number; readonly total: string | number }
   readonly "settings.integrations.skill.reason.linkedShared": { readonly skill: string | number }
   readonly "settings.integrations.skill.reason.nativeShared": { readonly skill: string | number }
   readonly "settings.integrations.skill.reason.sharedBlocked": { readonly skill: string | number }
   readonly "settings.integrations.skill.replaceConfirmDesc": { readonly path: string | number; readonly skill: string | number }
+  readonly "settings.integrations.skill.switchAria": { readonly engine: string | number; readonly skill: string | number }
   readonly "settings.integrations.updateAll": { readonly count: string | number }
   readonly "settings.integrations.updateAllDone": { readonly count: number }
   readonly "settings.integrations.updateAllError": { readonly details: string | number }
