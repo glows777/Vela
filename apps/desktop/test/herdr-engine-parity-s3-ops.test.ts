@@ -156,7 +156,7 @@ describe('Slice 3 G9: Flag-preserving Ask <-> Bypass & Restart agent', () => {
           foreground: { pid: 1002, name: 'pi', argv: ['pi'], cwd: '/repo' },
         }),
       ),
-    ).toEqual(['-e', '/tmp/vela-pi-telemetry.mjs', '--model', 'gpt-5.4'])
+    ).toEqual(['--model', 'gpt-5.4'])
   })
 
   test('setPermissionMode & restartTerminal preserve launch flags, space/title, and never double resume', async () => {
@@ -565,6 +565,7 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
     )
     expect(agyBypassLaunch.argv).toContain('--dangerously-skip-permissions')
 
+    // Arbitrary `-e`/`--extension` scripts remain strictly excluded by Slice C3's code-execution boundary.
     const piExtFlags = extractAllowedLaunchFlags('pi', [
       'pi',
       '-e',
@@ -574,14 +575,7 @@ describe('Slice 3 G14: AgyPanel extractor & dynamic non-JSONL local slash comman
       '--model',
       'gpt-5.4',
     ])
-    expect(piExtFlags).toEqual([
-      '-e',
-      '/Users/test/.pi/custom-ext.mjs',
-      '--extension',
-      '/Users/test/.pi/second-ext.mjs',
-      '--model',
-      'gpt-5.4',
-    ])
+    expect(piExtFlags).toEqual(['--model', 'gpt-5.4'])
 
     const rule = '─'.repeat(40)
     const screens: Record<string, string> = {

@@ -330,8 +330,6 @@ const ENGINE_FLAG_ALLOWLISTS: Readonly<
       '-n',
       '--name',
       '--tools',
-      '-e',
-      '--extension',
       '--use-theme',
       '--tui-mode',
     ]),
