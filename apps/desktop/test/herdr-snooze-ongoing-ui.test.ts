@@ -708,4 +708,76 @@ test('Slice 5 end-to-end in real Electron: Snoozed shelf, Snooze banner, Ongoing
     cancelled: window.__herdrSnoozeUiTest?.cancelled ?? [],
   }))
   expect(harness.resumed).toEqual(['t-snoozed'])
+
+  // 6. Non-limit live `status.state === 'error'` renders compact dismissible HerdrErrorBanner with detail & Open Terminal,
+  //    while quota errors without snooze still surface HerdrUsageLimitBanner instead.
+  const genericErrSnap: HerdrSnapshot = {
+    ...baseSnap,
+    terminals: baseSnap.terminals.map((term) =>
+      term.address === 't-goal'
+        ? {
+            ...term,
+            status: {
+              state: 'error',
+              app: 'antigravity',
+              msg: 'Upstream transport error: stream closed unexpectedly (502)',
+            },
+            status_ms: now + 10_000,
+          }
+        : term,
+    ),
+  }
+  await page.evaluate((snap: HerdrSnapshot) => {
+    window.__herdrSnoozeUiTest?.emitSnapshot(snap)
+  }, genericErrSnap)
+  await page.locator('[data-herdr-row="t-goal"] button').first().click()
+  const errBanner = page.locator('[data-herdr-error-banner="true"]')
+  await errBanner.waitFor({ state: 'visible' })
+  expect(await errBanner.textContent()).toContain(
+    'Upstream transport error: stream closed unexpectedly (502)',
+  )
+  await page.locator('[data-herdr-error-open-terminal="true"]').waitFor({
+    state: 'visible',
+  })
+  expect(await page.locator('[data-herdr-usage-limit="true"]').count()).toBe(0)
+
+  // Dismissing hides the error banner cleanly and stays dismissed across status_ms churn.
+  await page.locator('[data-herdr-error-dismiss="true"]').click()
+  await errBanner.waitFor({ state: 'hidden' })
+  await page.evaluate((snap: HerdrSnapshot) => {
+    window.__herdrSnoozeUiTest?.emitSnapshot({
+      ...snap,
+      terminals: snap.terminals.map((term) =>
+        term.address === 't-goal'
+          ? { ...term, status_ms: (term.status_ms ?? 0) + 5_000 }
+          : term,
+      ),
+    })
+  }, genericErrSnap)
+  expect(await errBanner.count()).toBe(0)
+
+  // Agy Gemini Individual quota error without snooze renders HerdrUsageLimitBanner (not generic error banner).
+  const agyQuotaSnap: HerdrSnapshot = {
+    ...baseSnap,
+    terminals: baseSnap.terminals.map((term) =>
+      term.address === 't-goal'
+        ? {
+            ...term,
+            status: {
+              state: 'error',
+              app: 'antigravity',
+              msg: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h54m5s.',
+            },
+            status_ms: now + 20_000,
+          }
+        : term,
+    ),
+  }
+  await page.evaluate((snap: HerdrSnapshot) => {
+    window.__herdrSnoozeUiTest?.emitSnapshot(snap)
+  }, agyQuotaSnap)
+  const limitBanner = page.locator('[data-herdr-usage-limit="true"]')
+  await limitBanner.waitFor({ state: 'visible' })
+  expect(await limitBanner.textContent()).toContain('Individual quota reached')
+  expect(await errBanner.count()).toBe(0)
 }, 30_000)

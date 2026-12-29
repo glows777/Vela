@@ -957,4 +957,166 @@ describe('HerdrNotificationController', () => {
 
     controller.dispose()
   })
+
+  test('deduplicates unchanged error across status_ms churn, working flickers, and remote machine reconnects, and replaces lingering same-terminal cards', async () => {
+    const shown: Array<{
+      payload: HerdrNotificationPayload
+      closed: boolean
+    }> = []
+
+    const controller = new HerdrNotificationController({
+      present: (payload) => {
+        const rec = { payload, closed: false }
+        shown.push(rec)
+        return () => {
+          rec.closed = true
+        }
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      env: {},
+    })
+
+    const quotaMsg =
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h54m5s.'
+    const remoteTerm = (
+      state: 'working' | 'error' | 'done',
+      statusMs: number,
+      msg?: string,
+      turn = 43,
+    ) =>
+      makeTerminal({
+        address: '100.92.149.22/t1mm',
+        machine: '100.92.149.22',
+        engine: 'agy',
+        title: 'Review Alma AI provider adaptations',
+        created_ms: 1_798_508_497_393,
+        turn,
+        status:
+          msg !== undefined
+            ? { state, app: 'antigravity', msg }
+            : { state, app: 'antigravity' },
+        status_ms: statusMs,
+      })
+
+    const snapWithMachine = (
+      terminals: HerdrTerminal[],
+      machineState: 'connected' | 'disconnected' = 'connected',
+    ): HerdrSnapshot => ({
+      ...makeSnapshot(terminals),
+      machines: [
+        {
+          name: '100.92.149.22',
+          target: '100.92.149.22',
+          id: 'm1',
+          host: '100.92.149.22',
+          version: '0.1.23',
+          state: machineState,
+          session: null,
+          temporary: false,
+          via: false,
+          since_ms: 1,
+          why: null,
+        },
+      ],
+    })
+
+    // Baseline connect while working.
+    controller.observeSnapshot(snapWithMachine([remoteTerm('working', 1_000)]))
+
+    // 1. Live transition working -> error notifies ONCE.
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 2_000, quotaMsg)]),
+    )
+    await waitUntil(() => shown.length >= 1, 'initial remote error alert')
+    expect(shown).toHaveLength(1)
+    expect(shown[0]!.payload.body).toBe(quotaMsg)
+
+    // 2. Repeated status_ms bump with identical error text MUST NOT re-notify.
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 3_000, quotaMsg)]),
+    )
+    await Bun.sleep(20)
+    expect(shown).toHaveLength(1)
+
+    // 3. Brief swarm monitor working -> error flicker (including ticked-down countdown) MUST NOT re-notify.
+    controller.observeSnapshot(snapWithMachine([remoteTerm('working', 4_000)]))
+    controller.observeSnapshot(
+      snapWithMachine([
+        remoteTerm(
+          'error',
+          5_000,
+          'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h53m58s.',
+        ),
+      ]),
+    )
+    await Bun.sleep(20)
+    expect(shown).toHaveLength(1)
+
+    // 3b. Concurrent in-flight awaitSnoozeCheck during error -> working -> error flicker still presents only once.
+    const raceShown: HerdrNotificationPayload[] = []
+    let releaseRace!: () => void
+    const raceGate = new Promise<void>((r) => {
+      releaseRace = r
+    })
+    const raceCtrl = new HerdrNotificationController({
+      present: (p) => {
+        raceShown.push(p)
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isHerdrFrontmost: async () => false,
+      awaitSnoozeCheck: async () => {
+        await raceGate
+        return false
+      },
+      env: {},
+    })
+    raceCtrl.observeSnapshot(snapWithMachine([remoteTerm('working', 1_000)]))
+    raceCtrl.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 2_000, quotaMsg)]),
+    )
+    raceCtrl.observeSnapshot(snapWithMachine([remoteTerm('working', 2_500)]))
+    raceCtrl.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 3_000, quotaMsg)]),
+    )
+    releaseRace()
+    await waitUntil(() => raceShown.length >= 1, 'race single error alert')
+    await Bun.sleep(20)
+    expect(raceShown).toHaveLength(1)
+    raceCtrl.dispose()
+
+    // 4. Remote machine drops & reconnects (local herdr-core stays connected) with the same error -> MUST NOT re-notify.
+    controller.observeSnapshot(snapWithMachine([], 'disconnected'))
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 5_000, quotaMsg)], 'connected'),
+    )
+    await Bun.sleep(20)
+    expect(shown).toHaveLength(1)
+
+    // 5. Distinct new error message DOES notify and immediately dismisses the lingering prior card for the same terminal.
+    const nextErr = 'Connection reset by peer (502)'
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 6_000, nextErr)]),
+    )
+    await waitUntil(() => shown.length >= 2, 'distinct second error alert')
+    expect(shown).toHaveLength(2)
+    expect(shown[0]!.closed).toBe(true)
+    expect(shown[1]!.payload.body).toBe(nextErr)
+
+    // 6. After genuine recovery (`done`), a later occurrence of the earlier error message notifies again.
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('done', 7_000, undefined, 44)]),
+    )
+    controller.observeSnapshot(
+      snapWithMachine([remoteTerm('error', 8_000, nextErr, 44)]),
+    )
+    await waitUntil(() => shown.length >= 3, 'post-recovery error alert')
+    expect(shown).toHaveLength(3)
+    expect(shown[1]!.closed).toBe(true)
+
+    controller.dispose()
+  })
 })

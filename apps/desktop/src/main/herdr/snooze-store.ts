@@ -13,14 +13,202 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { HerdrSnoozeState } from '../../shared/herdr.ts'
+import { normalizeRelativeResetText } from './snooze-parse.ts'
 
 export const MAX_SNOOZED_ENTRIES = 128
 export const SNOOZE_STATE_TTL_MS = 35 * 24 * 60 * 60_000
+const SNOOZE_WORKING_FLICKER_MS = 10_000
 const SNOOZE_STALE_RESTORE_MS = 12 * 60 * 60_000
 const SNOOZE_RELOAD_DELAY_MS = 5_000
 
-export type IncidentMark = { key: string; atMs: number; turn?: number }
+export type IncidentMark = {
+  key: string
+  atMs: number
+  turn?: number
+  detail?: string
+}
 export type AutoRunMark = { count: number; atMs: number }
+
+export type SuspendedWorkingSnooze = {
+  workingSinceMs: number
+  item?: StoredSnoozeItem
+  dismissed?: IncidentMark
+  autoRun?: AutoRunMark
+}
+
+export function normalizeSnoozeDetail(raw: string | undefined): string {
+  return normalizeRelativeResetText(raw ?? '')
+}
+
+export function captureSuspendedWorkingSnooze(
+  nowMs: number,
+  item: StoredSnoozeItem | undefined,
+  dismissed: IncidentMark | undefined,
+  autoRun: AutoRunMark | undefined,
+): SuspendedWorkingSnooze | null {
+  const autoLimitItem =
+    item?.auto && item.reason === 'usage_limit' ? item : undefined
+  if (!autoLimitItem && !dismissed) return null
+  return {
+    workingSinceMs: nowMs,
+    ...(autoLimitItem ? { item: autoLimitItem } : {}),
+    ...(dismissed ? { dismissed } : {}),
+    ...(autoRun ? { autoRun } : {}),
+  }
+}
+
+export function isDismissedIncident(
+  mark: IncidentMark | undefined,
+  incKey: string,
+  normMsg: string,
+  cutoffMs: number,
+): boolean {
+  if (!mark || mark.atMs <= cutoffMs) return false
+  return (
+    mark.key === incKey ||
+    (mark.detail !== undefined &&
+      normalizeSnoozeDetail(mark.detail) === normMsg)
+  )
+}
+
+export function resolveSuspendedWorkingSnooze(
+  saved: SuspendedWorkingSnooze | undefined,
+  message: string,
+  nowMs: number,
+  cutoffMs: number,
+):
+  | { kind: 'none' }
+  | { kind: 'dismissed'; mark: IncidentMark }
+  | { kind: 'restore'; item: StoredSnoozeItem; autoRun?: AutoRunMark } {
+  if (!saved || !matchesSuspendedDetail(saved, message, nowMs)) {
+    return { kind: 'none' }
+  }
+  if (saved.dismissed && saved.dismissed.atMs > cutoffMs) {
+    return { kind: 'dismissed', mark: saved.dismissed }
+  }
+  if (saved.item) {
+    return {
+      kind: 'restore',
+      item: saved.item,
+      ...(saved.autoRun ? { autoRun: saved.autoRun } : {}),
+    }
+  }
+  return { kind: 'none' }
+}
+
+function matchesSuspendedDetail(
+  saved: SuspendedWorkingSnooze,
+  message: string,
+  nowMs: number,
+): boolean {
+  if (nowMs < saved.workingSinceMs) return false
+  if (nowMs - saved.workingSinceMs >= SNOOZE_WORKING_FLICKER_MS) return false
+  const norm = normalizeSnoozeDetail(message)
+  if (!norm) return false
+  return (
+    (saved.item?.detail !== undefined &&
+      normalizeSnoozeDetail(saved.item.detail) === norm) ||
+    (saved.dismissed?.detail !== undefined &&
+      normalizeSnoozeDetail(saved.dismissed.detail) === norm)
+  )
+}
+
+export function computeSnoozeSchedule(params: {
+  resetAtMs: number | null
+  nowMs: number
+  rapidBounce: boolean
+  runCount: number
+  backoffMs: readonly number[]
+  resetMarginMs: number
+  expiredGraceMs: number
+  maxWaitMs: number
+}): { resumeAtMs: number; attempt?: number; maxAttempts?: number } | null {
+  const {
+    resetAtMs,
+    nowMs,
+    rapidBounce,
+    runCount,
+    backoffMs,
+    resetMarginMs,
+    expiredGraceMs,
+    maxWaitMs,
+  } = params
+  const maxAttemptsCap = backoffMs.length
+  const pickBackoff = () => {
+    if (runCount >= maxAttemptsCap) return null
+    const idx = Math.min(runCount, maxAttemptsCap - 1)
+    return {
+      resumeAtMs: nowMs + backoffMs[idx]!,
+      attempt: runCount + 1,
+      maxAttempts: maxAttemptsCap,
+    }
+  }
+
+  if (rapidBounce) return pickBackoff()
+  if (
+    resetAtMs !== null &&
+    resetAtMs > nowMs &&
+    resetAtMs - nowMs <= maxWaitMs
+  ) {
+    return { resumeAtMs: resetAtMs + resetMarginMs }
+  }
+  if (resetAtMs !== null && resetAtMs <= nowMs - expiredGraceMs) {
+    // Reset timestamp already passed beyond clock-skew grace: stale notice, do not loop.
+    return null
+  }
+  if (
+    resetAtMs !== null &&
+    resetAtMs > nowMs - expiredGraceMs &&
+    resetAtMs <= nowMs
+  ) {
+    return { resumeAtMs: nowMs + resetMarginMs }
+  }
+  return pickBackoff()
+}
+
+export function migrateSnoozeAddressMarks(
+  oldAddr: string,
+  newAddr: string,
+  fired: Map<string, IncidentMark>,
+  autoRuns: Map<string, AutoRunMark>,
+): void {
+  if (oldAddr === newAddr) return
+  const firedMark = fired.get(oldAddr)
+  if (firedMark) {
+    fired.delete(oldAddr)
+    fired.set(newAddr, firedMark)
+  }
+  const runMark = autoRuns.get(oldAddr)
+  if (runMark) {
+    autoRuns.delete(oldAddr)
+    autoRuns.set(newAddr, runMark)
+  }
+}
+
+export function buildPersistedSnoozeDoc(
+  items: Map<string, StoredSnoozeItem>,
+  dismissed: Map<string, IncidentMark>,
+  fired: Map<string, IncidentMark>,
+  autoRuns: Map<string, AutoRunMark>,
+  nowMs: number,
+): PersistedSnoozeDoc {
+  const cutoff = nowMs - SNOOZE_STATE_TTL_MS
+  for (const [k, v] of [...dismissed]) {
+    if (v.atMs <= cutoff) dismissed.delete(k)
+  }
+  for (const [k, v] of [...fired]) {
+    if (v.atMs <= cutoff) fired.delete(k)
+  }
+  for (const [k, v] of [...autoRuns]) {
+    if (v.atMs <= cutoff) autoRuns.delete(k)
+  }
+  return {
+    items: [...items.values()],
+    ...(dismissed.size > 0 ? { dismissed: Object.fromEntries(dismissed) } : {}),
+    ...(fired.size > 0 ? { fired: Object.fromEntries(fired) } : {}),
+    ...(autoRuns.size > 0 ? { autoRuns: Object.fromEntries(autoRuns) } : {}),
+  }
+}
 
 export type StoredSnoozeItem = HerdrSnoozeState & {
   incidentKey?: string
@@ -67,6 +255,9 @@ function sanitizeMarks(
         atMs: Math.round(rec.atMs),
         ...(typeof rec.turn === 'number' && Number.isInteger(rec.turn)
           ? { turn: rec.turn }
+          : {}),
+        ...(typeof rec.detail === 'string' && rec.detail.trim()
+          ? { detail: rec.detail.trim() }
           : {}),
       })
     }

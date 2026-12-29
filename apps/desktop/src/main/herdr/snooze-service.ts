@@ -25,16 +25,24 @@ import {
   type ParsedRateLimit,
   parseRateLimitText,
   parseScreenRateLimit,
+  parseTerminalStatusRateLimit,
 } from './snooze-parse.ts'
 import {
   type AutoRunMark,
+  buildPersistedSnoozeDoc,
+  captureSuspendedWorkingSnooze,
+  computeSnoozeSchedule,
   type IncidentMark,
+  isDismissedIncident,
   loadPersistedSnoozeDoc,
   MAX_SNOOZED_ENTRIES,
-  type PersistedSnoozeDoc,
+  migrateSnoozeAddressMarks,
+  normalizeSnoozeDetail,
   resolveSnoozeStorePath,
+  resolveSuspendedWorkingSnooze,
   SNOOZE_STATE_TTL_MS,
   type StoredSnoozeItem,
+  type SuspendedWorkingSnooze,
   savePersistedSnoozeDoc,
   toPublicSnoozeState,
 } from './snooze-store.ts'
@@ -90,6 +98,10 @@ export class HerdrSnoozeService {
   private readonly autoRuns: Map<string, AutoRunMark>
   private readonly prevStatus = new Map<string, string>()
   private readonly evaluatedSig = new Map<string, string>()
+  private readonly suspendedOnWorking = new Map<
+    string,
+    SuspendedWorkingSnooze
+  >()
   private readonly inFlightEvaluations = new Map<string, Promise<void>>()
   private readonly inFlightWakes = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -221,12 +233,14 @@ export class HerdrSnoozeService {
   /** Cancels an active snooze and remembers its incident so it does not re-arm. */
   cancelSnooze(terminal: string): boolean {
     if (this.disposed) return false
+    this.suspendedOnWorking.delete(terminal)
     return this.clearSnoozeEntry(terminal, true) !== null
   }
 
   /** Clears active snooze when the user manually sends input to `terminal`. */
   cancelOnManualInput(terminal: string): void {
     if (this.disposed) return
+    this.suspendedOnWorking.delete(terminal)
     this.clearSnoozeEntry(terminal, false)
   }
 
@@ -238,9 +252,11 @@ export class HerdrSnoozeService {
     if (!existing) return null
     this.items.delete(terminal)
     if (existing.incidentKey) {
+      const detail = normalizeSnoozeDetail(existing.detail)
       this.dismissed.set(terminal, {
         key: existing.incidentKey,
         atMs: this.now(),
+        ...(detail ? { detail } : {}),
       })
     }
     if (clearAutoState) {
@@ -263,10 +279,18 @@ export class HerdrSnoozeService {
   cancelBecauseWorking(terminal: string): void {
     if (this.disposed) return
     const nowMs = this.now()
+    const existingAutoRun = this.autoRuns.get(terminal)
+    const captured = captureSuspendedWorkingSnooze(
+      nowMs,
+      this.items.get(terminal),
+      this.dismissed.get(terminal),
+      existingAutoRun,
+    )
+    if (captured) this.suspendedOnWorking.set(terminal, captured)
     const hadItem = this.items.delete(terminal)
     const lastFireAt = Math.max(
       this.fired.get(terminal)?.atMs ?? 0,
-      this.autoRuns.get(terminal)?.atMs ?? 0,
+      existingAutoRun?.atMs ?? 0,
     )
     const inBounceGuard =
       lastFireAt > 0 &&
@@ -305,10 +329,45 @@ export class HerdrSnoozeService {
     const nowMs = this.now()
     const cutoff = nowMs - SNOOZE_STATE_TTL_MS
     const incKey = limit.incidentKey
+    const normMsg = normalizeSnoozeDetail(limit.message)
+
+    // Restore active snooze / user cancellation across <10s background `working -> error` flickers.
+    const suspended = this.suspendedOnWorking.get(terminal)
+    if (suspended) {
+      this.suspendedOnWorking.delete(terminal)
+      const outcome = resolveSuspendedWorkingSnooze(
+        suspended,
+        limit.message,
+        nowMs,
+        cutoff,
+      )
+      if (outcome.kind === 'dismissed') {
+        this.dismissed.set(terminal, outcome.mark)
+        this.persist()
+        return null
+      }
+      if (outcome.kind === 'restore') {
+        this.items.set(terminal, outcome.item)
+        if (outcome.autoRun) this.autoRuns.set(terminal, outcome.autoRun)
+        this.persist()
+        this.publish()
+        this.armTimer()
+        this.opts.onSnoozed?.(terminal)
+        return toPublicSnoozeState(outcome.item)
+      }
+    }
 
     if (incKey) {
-      const dis = this.dismissed.get(terminal)
-      if (dis && dis.key === incKey && dis.atMs > cutoff) return null
+      if (
+        isDismissedIncident(
+          this.dismissed.get(terminal),
+          incKey,
+          normMsg,
+          cutoff,
+        )
+      ) {
+        return null
+      }
       const fir = this.fired.get(terminal)
       const isNewPostWakeEvent =
         fir !== undefined &&
@@ -331,59 +390,31 @@ export class HerdrSnoozeService {
       nowMs >= lastFireAt &&
       nowMs - lastFireAt < SNOOZE_BOUNCE_GUARD_MS
 
-    let resumeAtMs: number
-    let attempt: number | undefined
-    let maxAttempts: number | undefined
-
-    const maxAttemptsCap = this.backoffMs.length
-    const pickBackoff = (): number | null => {
-      if (runCount >= maxAttemptsCap) return null
-      const idx = Math.min(runCount, maxAttemptsCap - 1)
-      attempt = runCount + 1
-      maxAttempts = maxAttemptsCap
-      return nowMs + this.backoffMs[idx]!
-    }
-
-    if (rapidBounce) {
-      // Agent hit another rate limit within 60s of auto-resume: escalate backoff, never tight-loop.
-      const nextMs = pickBackoff()
-      if (nextMs === null) return null
-      resumeAtMs = nextMs
-    } else if (
-      limit.resetAtMs !== null &&
-      limit.resetAtMs > nowMs &&
-      limit.resetAtMs - nowMs <= SNOOZE_MAX_WAIT_MS
-    ) {
-      resumeAtMs = limit.resetAtMs + SNOOZE_RESET_MARGIN_MS
-    } else if (
-      limit.resetAtMs !== null &&
-      limit.resetAtMs <= nowMs - SNOOZE_EXPIRED_GRACE_MS
-    ) {
-      // Reset timestamp already passed beyond clock-skew grace: stale notice, do not loop.
-      return null
-    } else if (
-      limit.resetAtMs !== null &&
-      limit.resetAtMs > nowMs - SNOOZE_EXPIRED_GRACE_MS &&
-      limit.resetAtMs <= nowMs
-    ) {
-      resumeAtMs = nowMs + SNOOZE_RESET_MARGIN_MS
-    } else {
-      const nextMs = pickBackoff()
-      if (nextMs === null) return null
-      resumeAtMs = nextMs
-    }
+    const schedule = computeSnoozeSchedule({
+      resetAtMs: limit.resetAtMs,
+      nowMs,
+      rapidBounce,
+      runCount,
+      backoffMs: this.backoffMs,
+      resetMarginMs: SNOOZE_RESET_MARGIN_MS,
+      expiredGraceMs: SNOOZE_EXPIRED_GRACE_MS,
+      maxWaitMs: SNOOZE_MAX_WAIT_MS,
+    })
+    if (!schedule) return null
 
     const item: StoredSnoozeItem = {
       terminal,
-      resumeAtMs: Math.round(resumeAtMs),
+      resumeAtMs: Math.round(schedule.resumeAtMs),
       snoozedAtMs: nowMs,
       reason: 'usage_limit',
       auto: true,
       prompt: DEFAULT_RESUME_PROMPT,
       detail: limit.message,
       ...(limit.windowKind ? { windowKind: limit.windowKind } : {}),
-      ...(attempt !== undefined ? { attempt } : {}),
-      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      ...(schedule.attempt !== undefined ? { attempt: schedule.attempt } : {}),
+      ...(schedule.maxAttempts !== undefined
+        ? { maxAttempts: schedule.maxAttempts }
+        : {}),
       ...(incKey ? { incidentKey: incKey } : {}),
     }
     this.items.set(terminal, item)
@@ -432,26 +463,23 @@ export class HerdrSnoozeService {
         this.cancelBecauseWorking(addr)
         continue
       }
+      if (next === 'done' || next === 'idle') {
+        this.suspendedOnWorking.delete(addr)
+      }
 
       if (this.items.has(addr)) continue
 
       // Fast synchronous check on status.msg/title so notification suppression has 0ms race.
-      const statusText = [terminal.status?.msg, terminal.status?.title]
-        .filter((part): part is string => Boolean(part?.trim()))
-        .join(' — ')
-      if (statusText) {
-        const directLimit = parseRateLimitText(
-          statusText,
-          this.now(),
-          next === 'error' || next === 'blocked',
-        )
-        if (directLimit) {
-          this.observeRateLimit(addr, directLimit, {
-            turn: terminal.turn,
-            statusMs: terminal.status_ms ?? undefined,
-          })
-          continue
-        }
+      const directLimit = parseTerminalStatusRateLimit(
+        terminal.status,
+        this.now(),
+      )
+      if (directLimit) {
+        this.observeRateLimit(addr, directLimit, {
+          turn: terminal.turn,
+          statusMs: terminal.status_ms ?? undefined,
+        })
+        continue
       }
 
       const stoppedFromWorking =
@@ -477,6 +505,7 @@ export class HerdrSnoozeService {
   forgetTerminal(address: string): void {
     this.prevStatus.delete(address)
     this.evaluatedSig.delete(address)
+    this.suspendedOnWorking.delete(address)
     const hadItem = this.items.delete(address)
     const hadMeta =
       this.dismissed.delete(address) ||
@@ -510,6 +539,7 @@ export class HerdrSnoozeService {
     this.inFlightEvaluations.clear()
     this.prevStatus.clear()
     this.evaluatedSig.clear()
+    this.suspendedOnWorking.clear()
   }
 
   private scheduleAsyncProbe(terminal: HerdrTerminal): void {
@@ -614,18 +644,7 @@ export class HerdrSnoozeService {
         shouldPrompt ? prompt : null,
       )
       if (this.disposed) return
-      if (targetAddr !== addr) {
-        const firedMark = this.fired.get(addr)
-        if (firedMark) {
-          this.fired.delete(addr)
-          this.fired.set(targetAddr, firedMark)
-        }
-        const runMark = this.autoRuns.get(addr)
-        if (runMark) {
-          this.autoRuns.delete(addr)
-          this.autoRuns.set(targetAddr, runMark)
-        }
-      }
+      migrateSnoozeAddressMarks(addr, targetAddr, this.fired, this.autoRuns)
       const after = this.items.get(addr)
       if (after && after.snoozedAtMs === item.snoozedAtMs) {
         this.items.delete(addr)
@@ -745,27 +764,13 @@ export class HerdrSnoozeService {
   }
 
   private persist(): void {
-    const nowMs = this.now()
-    const cutoff = nowMs - SNOOZE_STATE_TTL_MS
-    for (const [k, v] of [...this.dismissed]) {
-      if (v.atMs <= cutoff) this.dismissed.delete(k)
-    }
-    for (const [k, v] of [...this.fired]) {
-      if (v.atMs <= cutoff) this.fired.delete(k)
-    }
-    for (const [k, v] of [...this.autoRuns]) {
-      if (v.atMs <= cutoff) this.autoRuns.delete(k)
-    }
-    const doc: PersistedSnoozeDoc = {
-      items: [...this.items.values()],
-      ...(this.dismissed.size > 0
-        ? { dismissed: Object.fromEntries(this.dismissed) }
-        : {}),
-      ...(this.fired.size > 0 ? { fired: Object.fromEntries(this.fired) } : {}),
-      ...(this.autoRuns.size > 0
-        ? { autoRuns: Object.fromEntries(this.autoRuns) }
-        : {}),
-    }
+    const doc = buildPersistedSnoozeDoc(
+      this.items,
+      this.dismissed,
+      this.fired,
+      this.autoRuns,
+      this.now(),
+    )
     try {
       savePersistedSnoozeDoc(this.filePath, doc)
     } catch (error) {

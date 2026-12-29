@@ -11,9 +11,14 @@ import { Button } from '../ui/button.tsx'
 
 const MAX_ASSISTANT_LIMIT_CHARS = 420
 const USAGE_LIMIT_RE =
-  /(?:\busage limit\b|\brate limit(?:ed|ing)?\b|\bquota exceeded\b|\btoo many requests\b|\bhit your limit\b|\breached your (?:usage |rate |daily |weekly |monthly |plan )?limit\b|\blimit reached\b|\bout of credits\b|\bcredit balance is too low\b|\bcapacity limit\b|\bhttp\s*429\b|\berror\s*429\b)/i
+  /(?:\busage limit\b|\brate limit(?:ed|ing)?\b|\bquota (?:exceeded|reached)\b|\btoo many requests\b|\bhit your limit\b|\breached your (?:(?:usage |rate |daily |weekly |monthly |plan )?|(?:[a-z0-9][a-z0-9-]*\s+){1,4}(?:usage|quota|rate)\s+)limit\b|\blimit reached\b|\bout of credits\b|\bcredit balance is too low\b|\bcapacity limit\b|\bhttp\s*429\b|\berror\s*429\b)/i
 
 export type HerdrUsageLimitStop = {
+  signature: string
+  detail: string
+}
+
+export type HerdrStatusErrorStop = {
   signature: string
   detail: string
 }
@@ -96,6 +101,26 @@ export function detectHerdrUsageLimit(
   return null
 }
 
+/**
+ * Extracts a live Herdr terminal's OSC 7501 `state=error` notice for display in
+ * the chat view when the error is neither snoozed nor handled as a usage limit.
+ */
+export function detectHerdrStatusError(
+  terminal: Pick<HerdrTerminal, 'state' | 'turn' | 'status'>,
+): HerdrStatusErrorStop | null {
+  if (terminal.state !== 'live' || terminal.status?.state !== 'error') {
+    return null
+  }
+  const raw = [terminal.status.msg, terminal.status.title]
+    .filter((part): part is string => Boolean(part?.trim()))
+    .join(' — ')
+  const detail = raw ? normalizeLimitDetail(raw) : ''
+  return {
+    signature: `${terminal.turn}:${detail.slice(0, 120)}`,
+    detail,
+  }
+}
+
 export function HerdrUsageLimitBanner({
   detail,
   disabled = false,
@@ -141,6 +166,67 @@ export function HerdrUsageLimitBanner({
           type="button"
           className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
           aria-label={t('herdr.usageLimit.dismissAria')}
+          onClick={onDismiss}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function HerdrErrorBanner({
+  detail,
+  onOpenTerminal,
+  onDismiss,
+}: {
+  detail: string
+  onOpenTerminal?: () => void
+  onDismiss: () => void
+}) {
+  const { t } = useI18n()
+  const body = detail || t('herdr.errorBanner.fallback')
+  return (
+    <div
+      role="alert"
+      aria-label={t('herdr.errorBanner.aria')}
+      data-herdr-error-banner="true"
+      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/30 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] text-accent-ink"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <AlertCircle
+          size={14}
+          className="mt-[2px] flex-none"
+          aria-hidden="true"
+        />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-semibold leading-[1.3]">
+            {t('herdr.errorBanner.title')}
+          </span>
+          <span
+            className="line-clamp-2 break-words text-[11.5px] opacity-90"
+            title={body}
+          >
+            {body}
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-none items-center gap-1.5">
+        {onOpenTerminal ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            data-herdr-error-open-terminal="true"
+            onClick={onOpenTerminal}
+          >
+            <span>{t('herdr.disconnected.openTerminal')}</span>
+          </Button>
+        ) : null}
+        <button
+          type="button"
+          className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
+          aria-label={t('herdr.errorBanner.dismissAria')}
+          data-herdr-error-dismiss="true"
           onClick={onDismiss}
         >
           <X size={12} aria-hidden="true" />

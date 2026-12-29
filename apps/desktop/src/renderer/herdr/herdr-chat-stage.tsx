@@ -58,7 +58,11 @@ import { HerdrSideChatButton, HerdrSideChatStack } from './herdr-side-chat.tsx'
 import { HerdrSnoozeBanner } from './herdr-snooze-shelf.tsx'
 import { HerdrSuggestionChip } from './herdr-suggestion-chip.tsx'
 import type { HerdrTopbarSlotCtx } from './herdr-topbar.tsx'
-import { HerdrUsageLimitBanner } from './herdr-usage-limit.tsx'
+import {
+  detectHerdrStatusError,
+  HerdrErrorBanner,
+  HerdrUsageLimitBanner,
+} from './herdr-usage-limit.tsx'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 import { useHerdrQueueHotkeys } from './use-herdr-queue-hotkeys.ts'
@@ -222,6 +226,10 @@ export function HerdrChatComposerDock({
   const { t } = useI18n()
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [scheduleSeedDraft, setScheduleSeedDraft] = useState(true)
+  const [dismissedError, setDismissedError] = useState<{
+    address: string
+    signature: string
+  } | null>(null)
   const activeAddressRef = useRef(terminal.address)
   activeAddressRef.current = terminal.address
   const draftKey = `herdr:${terminal.address}`
@@ -283,6 +291,17 @@ export function HerdrChatComposerDock({
     draft.replyQuotes.length === 0 &&
     !draft.waiting &&
     !editingResend
+  const statusError = detectHerdrStatusError(terminal)
+  const visibleStatusError =
+    statusError &&
+    !snooze &&
+    !compactAndContinue?.usageLimit &&
+    !(
+      dismissedError?.address === terminal.address &&
+      dismissedError.signature === statusError.signature
+    )
+      ? statusError
+      : null
   const isSleeping = Boolean(snapshot?.sleeping?.[terminal.address])
   const effectiveDisconnected = isSleeping
     ? undefined
@@ -417,6 +436,17 @@ export function HerdrChatComposerDock({
               disabled={isWorking || isBlocked}
               onSwitchAndContinue={compactAndContinue.onSwitchAndContinue}
               onDismiss={compactAndContinue.onDismissUsageLimit}
+            />
+          ) : visibleStatusError ? (
+            <HerdrErrorBanner
+              detail={visibleStatusError.detail}
+              onOpenTerminal={onOpenTerminal}
+              onDismiss={() =>
+                setDismissedError({
+                  address: terminal.address,
+                  signature: visibleStatusError.signature,
+                })
+              }
             />
           ) : null}
           <HerdrSnoozeBanner snooze={snooze} onError={onScheduleError} />

@@ -26,6 +26,7 @@ import {
   SNOOZE_RESET_MARGIN_MS,
   SNOOZE_UNKNOWN_BACKOFF_MS,
 } from '../src/main/herdr/snooze-service.ts'
+import { detectHerdrUsageLimit } from '../src/renderer/herdr/herdr-usage-limit.tsx'
 import type {
   HerdrSnapshot,
   HerdrSnoozeState,
@@ -241,6 +242,98 @@ describe('snooze-parse multi-engine rate-limit & timezone parser', () => {
     const parsed = parseScreenRateLimit(screen, nowMs)
     expect(parsed).not.toBeNull()
     expect(parsed!.resetAtMs).toBe(Date.UTC(2026, 11, 28, 9, 0, 0))
+  })
+
+  test('parses Agy Gemini Individual/Ultra quota notices and compact Go durations without spaces', () => {
+    const nowMs = Date.UTC(2026, 11, 29, 3, 30, 44)
+
+    const individual = parseRateLimitText(
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h54m5s.',
+      nowMs,
+      true,
+    )
+    expect(individual).not.toBeNull()
+    expect(individual!.resetAtMs).toBe(nowMs + (1 * 3600 + 54 * 60 + 5) * 1000)
+    expect(individual!.billingQuotaWithoutReset).toBe(false)
+
+    const modelQuota = parseRateLimitText(
+      'Model quota reached. Resets in 2h30m.',
+      nowMs,
+      false,
+    )
+    expect(modelQuota).not.toBeNull()
+    expect(modelQuota!.resetAtMs).toBe(nowMs + (2 * 3600 + 30 * 60) * 1000)
+
+    const thirdParty = parseRateLimitText(
+      '5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h49m30s.',
+      nowMs,
+      true,
+    )
+    expect(thirdParty).not.toBeNull()
+    expect(thirdParty!.windowKind).toBe('five_hour')
+    expect(thirdParty!.resetAtMs).toBe(nowMs + (4 * 3600 + 49 * 60 + 30) * 1000)
+
+    const fullCompact = parseRateLimitText(
+      'Individual quota reached. Resets in 1d2h3m4s.',
+      nowMs,
+      true,
+    )
+    expect(fullCompact?.resetAtMs).toBe(
+      nowMs + (86_400 + 2 * 3600 + 3 * 60 + 4) * 1000,
+    )
+
+    const agyScreen = [
+      "⚠ You've reached your Google AI Ultra quota limit. Resets 4:12 PM.",
+      'You are subscribed to the best Google AI plan.',
+      'Add AI credits:',
+      'https://antigravity.google/g1-credits',
+      'Error ID: 177ff265-0f6f-411f-b961-7be67b28c1ce-224',
+    ].join('\n')
+    const screenParsed = parseScreenRateLimit(agyScreen, nowMs)
+    expect(screenParsed).not.toBeNull()
+    expect(screenParsed!.resetAtMs).not.toBeNull()
+    expect(screenParsed!.billingQuotaWithoutReset).toBe(false)
+
+    // Ensure "ms" is not misparsed as minutes, and unrelated "retry limit" prose does not match.
+    const msOnly = parseRateLimitText(
+      'Individual quota reached. Resets in 5 ms.',
+      nowMs,
+      true,
+    )
+    expect(msOnly?.resetAtMs).toBeNull()
+    expect(
+      parseRateLimitText("You've reached your retry limit.", nowMs, false),
+    ).toBeNull()
+
+    // Renderer fallback usage-limit banner detects the same Agy Gemini quota notices.
+    expect(
+      detectHerdrUsageLimit(
+        {
+          state: 'live',
+          turn: 43,
+          status: {
+            state: 'error',
+            app: 'antigravity',
+            msg: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h54m5s.',
+          },
+        },
+        null,
+      ),
+    ).not.toBeNull()
+    expect(
+      detectHerdrUsageLimit(
+        {
+          state: 'live',
+          turn: 12,
+          status: {
+            state: 'error',
+            app: 'antigravity',
+            msg: "You've reached your Google AI Ultra quota limit. Resets 1:24 PM.",
+          },
+        },
+        null,
+      ),
+    ).not.toBeNull()
   })
 })
 
@@ -725,5 +818,171 @@ describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () =
     expect(s2?.attempt).toBe(2)
     expect(s2?.resumeAtMs).toBe(nowMs + SNOOZE_UNKNOWN_BACKOFF_MS[1])
     svc.dispose()
+  })
+
+  test('preserves active snooze deadline, backoff attempt, and user cancellation across transient working -> error flickers', async () => {
+    const dir = makeTempDir()
+    let nowMs = Date.UTC(2026, 11, 29, 3, 30, 44)
+    const msg =
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h54m5s.'
+    const makeSwarmTerm = (state: 'working' | 'error' | 'done', ms: number) =>
+      makeTerminal('t-swarm', {
+        engine: 'agy',
+        turn: 43,
+        status:
+          state === 'error'
+            ? { state: 'error', app: 'antigravity', msg }
+            : { state, app: 'antigravity' },
+        status_ms: ms,
+      })
+
+    const fake = makeFakeClient([makeSwarmTerm('working', nowMs - 1_000)])
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+      deliverPrompt: async () => {},
+    })
+
+    // 1. Enter error -> snoozed until original resetAt + 30s
+    svc.observeSnapshot(fake.getSnapshot())
+    fake.setTerminals([makeSwarmTerm('error', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    const initial = svc.getSnapshot()['t-swarm']
+    expect(initial).toBeDefined()
+    const originalResumeAt = initial!.resumeAtMs
+    expect(originalResumeAt).toBe(
+      nowMs + (1 * 3600 + 54 * 60 + 5) * 1000 + SNOOZE_RESET_MARGIN_MS,
+    )
+
+    // 2. 12 minutes later, background swarm monitor flickers `working` for 1s and returns to the same error (even with a ticked-down countdown)
+    nowMs += 12 * 60_000
+    fake.setTerminals([makeSwarmTerm('working', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.isSnoozed('t-swarm')).toBe(false)
+
+    nowMs += 1_000
+    fake.setTerminals([
+      makeTerminal('t-swarm', {
+        engine: 'agy',
+        turn: 43,
+        status: {
+          state: 'error',
+          app: 'antigravity',
+          msg: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h42m4s.',
+        },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    const restored = svc.getSnapshot()['t-swarm']
+    expect(restored).toBeDefined()
+    expect(restored!.resumeAtMs).toBe(originalResumeAt)
+
+    // 3. User cancels snooze -> another 1s monitor flicker back to the same error (even with ticked countdown) must NOT re-arm snooze
+    expect(svc.cancelSnooze('t-swarm')).toBe(true)
+    expect(svc.isSnoozed('t-swarm')).toBe(false)
+
+    nowMs += 3 * 60_000
+    fake.setTerminals([makeSwarmTerm('working', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    nowMs += 1_000
+    fake.setTerminals([
+      makeTerminal('t-swarm', {
+        engine: 'agy',
+        turn: 43,
+        status: {
+          state: 'error',
+          app: 'antigravity',
+          msg: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h39m3s.',
+        },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.isSnoozed('t-swarm')).toBe(false)
+
+    // 4. Genuine recovery (`working` -> `done`) clears cancelled/suspended memory so a real later error can snooze again
+    nowMs += 5_000
+    fake.setTerminals([makeSwarmTerm('working', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    nowMs += 2_000
+    fake.setTerminals([makeSwarmTerm('done', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+
+    nowMs += 5_000
+    fake.setTerminals([makeSwarmTerm('error', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.isSnoozed('t-swarm')).toBe(true)
+
+    // 4b. Sustained work (>= 10s) before hitting a new error clears suspended state and schedules fresh from current time
+    const prevResume = svc.getSnapshot()['t-swarm']!.resumeAtMs
+    nowMs += 5_000
+    fake.setTerminals([makeSwarmTerm('working', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    nowMs += 15_000
+    fake.setTerminals([makeSwarmTerm('error', nowMs)])
+    svc.observeSnapshot(fake.getSnapshot())
+    expect(svc.getSnapshot()['t-swarm']!.resumeAtMs).toBeGreaterThan(prevResume)
+
+    // 5. Unknown-reset backoff at attempt 2/3 keeps attempt=2 across a 1s flicker (never resets to 1/3)
+    const unknownMsg = 'HTTP 429 Too Many Requests'
+    const fake2 = makeFakeClient([
+      makeTerminal('t-backoff', {
+        engine: 'agy',
+        turn: 10,
+        status: { state: 'error', app: 'antigravity', msg: unknownMsg },
+        status_ms: nowMs,
+      }),
+    ])
+    const svc2 = new HerdrSnoozeService({
+      client: fake2.client,
+      userDataDir: makeTempDir(),
+      now: () => nowMs,
+      deliverPrompt: async () => {},
+    })
+    const l1 = parseRateLimitText(unknownMsg, nowMs, true)!
+    const a1 = svc2.observeRateLimit('t-backoff', l1)!
+    expect(a1.attempt).toBe(1)
+    nowMs = a1.resumeAtMs + 100
+    svc2.checkDue()
+    await new Promise((r) => setTimeout(r, 15))
+    nowMs += 5_000
+    svc2.cancelBecauseWorking('t-backoff')
+    nowMs += 5_000
+    const a2 = svc2.observeRateLimit(
+      't-backoff',
+      parseRateLimitText(unknownMsg, nowMs, true)!,
+    )!
+    expect(a2.attempt).toBe(2)
+    const a2ResumeAt = a2.resumeAtMs
+
+    // 3 minutes later (> 60s bounce guard), 1s working flicker back to same error keeps attempt=2 and original resumeAt
+    nowMs += 3 * 60_000
+    fake2.setTerminals([
+      makeTerminal('t-backoff', {
+        engine: 'agy',
+        turn: 10,
+        status: { state: 'working', app: 'antigravity' },
+        status_ms: nowMs,
+      }),
+    ])
+    svc2.observeSnapshot(fake2.getSnapshot())
+    nowMs += 1_000
+    fake2.setTerminals([
+      makeTerminal('t-backoff', {
+        engine: 'agy',
+        turn: 10,
+        status: { state: 'error', app: 'antigravity', msg: unknownMsg },
+        status_ms: nowMs,
+      }),
+    ])
+    svc2.observeSnapshot(fake2.getSnapshot())
+    const afterFlicker = svc2.getSnapshot()['t-backoff']
+    expect(afterFlicker?.attempt).toBe(2)
+    expect(afterFlicker?.resumeAtMs).toBe(a2ResumeAt)
+
+    svc.dispose()
+    svc2.dispose()
   })
 })
